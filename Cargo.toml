@@ -1,0 +1,75 @@
+[package]
+name = "wxele"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+description = "A native Rust office workspace"
+license = "MIT"
+
+[dependencies]
+iced = { version = "=0.14.0", default-features = false, features = ["wgpu-bare", "advanced", "advanced-shaping", "canvas", "image-without-codecs", "thread-pool", "x11", "wayland", "web-colors"] }
+wgpu = { version = "=27.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "metal", "dx12", "wgsl"] }
+cosmic-text = { version = "=0.19.0", default-features = false, features = ["std", "swash"] }
+quick-xml = { version = "=0.42.0", default-features = false }
+regex = "=1.13.1"
+zip = { version = "=9.4.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+ironcalc_base = "=0.9.1"
+calamine = { version = "=0.38.0", default-features = false }
+cfb = "=0.16.0"
+md4 = "=0.10.2"
+pdf-writer = "=0.15.0"
+libm = { version = "=0.2.16", default-features = false }
+flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs"] }
+subsetter = "=0.2.6"
+ttf-parser = "=0.25.1"
+tiny-skia = { version = "=0.12.0", default-features = false, features = ["std", "simd"] }
+unicode-script = "=0.5.9"
+unicode-segmentation = "=1.13.3"
+unicode-bidi = "=0.3.18"
+unicode-linebreak = "=0.1.5"
+unicode-normalization = "=0.1.26"
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = "1.0"
+arboard = { version = "=3.7.0", default-features = false, features = ["wayland-data-control"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+encoding_rs = "=0.8.44"
+wasmi = { version = "=2.0.0", default-features = false, features = ["auto-dispatch", "stable", "std", "validate"] }
+
+[dev-dependencies]
+docx-rs = { version = "=0.4.22", default-features = false }
+pptx = { version = "=0.1.0", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Graphics_Printing", "Win32_Storage_Xps", "Win32_UI_Controls_Dialogs", "Win32_System_Memory", "Win32_System_SystemInformation"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+iced = { version = "=0.14.0", default-features = false, features = ["tiny-skia"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "=0.6.5"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSApplication", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSResponder", "NSWindow", "objc2-uniform-type-identifiers"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSArray", "NSAppleEventDescriptor", "NSAppleEventManager", "NSLocale", "NSNotification", "NSObject", "NSString", "NSURL"] }
+objc2-uniform-type-identifiers = { version = "=0.3.2", default-features = false, features = ["UTType"] }
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false
+
+[profile.release]
+lto = "thin"
+strip = true
+
+
+[patch.crates-io]
+iced_graphics = { path = "vendor/iced_graphics" }
+iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
+ironcalc_base = { path = "vendor/ironcalc_base" }
+calamine = { path = "vendor/calamine" }

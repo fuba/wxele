@@ -1,0 +1,347 @@
+use super::*;
+
+struct Run<'a> {
+    end: usize,
+    properties: &'a [u8],
+}
+
+fn paragraph_properties(bytes: &[u8]) -> Option<usize> {
+    // The first two bytes carry the paragraph indent level.
+    let mask = u32at(bytes, 2).ok()?;
+    if mask & !0x003f_ffff != 0 {
+        return None;
+    }
+    let mut size = 6
+        + 2 * usize::from(mask & 0xf != 0)
+        + 4 * usize::from(mask & (1 << 5) != 0)
+        + 2 * (mask & 0xfdd0).count_ones() as usize;
+    if mask & (1 << 20) != 0 {
+        let tabs = u16at(bytes, size).ok()? as usize;
+        size += 2 + tabs * 4;
+    }
+    size += 2 * (mask & 0x0021_0000).count_ones() as usize;
+    size += 2 * usize::from(mask & 0x000e_0000 != 0);
+    Some(size)
+}
+
+fn character_properties(bytes: &[u8]) -> Option<usize> {
+    let mask = u32at(bytes, 0).ok()?;
+    if mask & !0x00ef_ffff != 0 {
+        return None;
+    }
+    Some(
+        4 + 2 * usize::from(mask & 0x3eb7 != 0)
+            + 2 * (mask & 0x00eb_0000).count_ones() as usize
+            + 4 * usize::from(mask & (1 << 18) != 0),
+    )
+}
+
+fn read_runs<'a>(
+    bytes: &mut &'a [u8],
+    total: usize,
+    properties_size: fn(&[u8]) -> Option<usize>,
+) -> Option<Vec<Run<'a>>> {
+    let mut end = 0;
+    let mut runs = Vec::new();
+    while end < total {
+        let count = u32at(bytes, 0).ok()? as usize;
+        end = end.checked_add(count)?;
+        if count == 0 || end > total {
+            return None;
+        }
+        let properties = &bytes[4..];
+        let (properties, tail) = properties.split_at_checked(properties_size(properties)?)?;
+        *bytes = tail;
+        runs.push(Run { end, properties });
+    }
+    Some(runs)
+}
+
+fn push_run<'a>(runs: &mut Vec<Run<'a>>, end: usize, properties: &'a [u8]) {
+    if let Some(last) = runs.last_mut()
+        && last.properties == properties
+    {
+        last.end = end;
+    } else {
+        runs.push(Run { end, properties });
+    }
+}
+
+fn properties_at<'a>(runs: &[Run<'a>], position: usize) -> &'a [u8] {
+    runs[runs.partition_point(|run| run.end <= position)].properties
+}
+
+pub(super) fn rebase(mut bytes: &[u8], edit: &TextEdit, new_text: &[u16]) -> Option<Vec<u8>> {
+    // The format counts the implicit final paragraph break in both arrays.
+    let total = edit.old_len + 1;
+    let paragraphs = read_runs(&mut bytes, total, paragraph_properties)?;
+    let characters = read_runs(&mut bytes, total, character_properties)?;
+    if !bytes.is_empty() {
+        return None;
+    }
+    let mut new_paragraphs = Vec::new();
+    let mut start = 0;
+    let ends = new_text
+        .iter()
+        .enumerate()
+        .filter_map(|(index, &unit)| (unit == 13).then_some(index + 1))
+        .chain(std::iter::once(new_text.len() + 1));
+    for end in ends {
+        let source = if start < edit.prefix {
+            start
+        } else if start >= edit.new_suffix {
+            edit.old_suffix + (start - edit.new_suffix)
+        } else {
+            edit.prefix
+        };
+        push_run(&mut new_paragraphs, end, properties_at(&paragraphs, source));
+        start = end;
+    }
+    let mut output = Vec::new();
+    write_runs(&mut output, &new_paragraphs)?;
+    write_runs(&mut output, &rebase_characters(&characters, edit))?;
+    Some(output)
+}
+
+fn copy_runs<'a>(
+    out: &mut Vec<Run<'a>>,
+    runs: &[Run<'a>],
+    start: usize,
+    end: usize,
+    target: usize,
+) {
+    if start == end {
+        return;
+    }
+    for run in &runs[runs.partition_point(|run| run.end <= start)..] {
+        push_run(out, target + (run.end.min(end) - start), run.properties);
+        if run.end >= end {
+            break;
+        }
+    }
+}
+
+fn rebase_characters<'a>(characters: &[Run<'a>], edit: &TextEdit) -> Vec<Run<'a>> {
+    let mut output = Vec::new();
+    copy_runs(&mut output, characters, 0, edit.prefix, 0);
+    if edit.new_suffix > edit.prefix {
+        let inherited = properties_at(characters, edit.prefix.saturating_sub(1));
+        push_run(&mut output, edit.new_suffix, inherited);
+    }
+    copy_runs(
+        &mut output,
+        characters,
+        edit.old_suffix,
+        edit.old_len + 1,
+        edit.new_suffix,
+    );
+    output
+}
+
+fn write_runs(output: &mut Vec<u8>, runs: &[Run<'_>]) -> Option<()> {
+    let mut previous = 0;
+    for run in runs {
+        write_run(output, run.end - previous, run.properties)?;
+        previous = run.end;
+    }
+    Some(())
+}
+
+fn write_run(output: &mut Vec<u8>, count: usize, properties: &[u8]) -> Option<()> {
+    output.extend(u32::try_from(count).ok()?.to_le_bytes());
+    output.extend(properties);
+    Some(())
+}
+
+const SPELL: u32 = 1;
+const LANGUAGES: u32 = 0x6;
+const EXTENSION: u32 = 1 << 5;
+const BIDI: u32 = 1 << 6;
+const SMART_TAG: u32 = 1 << 9;
+
+fn special_properties(bytes: &[u8]) -> Option<usize> {
+    let flags = u32at(bytes, 0).ok()?;
+    if flags & !0x3ff != 0 {
+        return None;
+    }
+    let mut size = 4
+        + 2 * (flags & (SPELL | LANGUAGES | BIDI)).count_ones() as usize
+        + 4 * usize::from(flags & EXTENSION != 0);
+    if flags & SMART_TAG != 0 {
+        let count = u32at(bytes, size).ok()? as usize;
+        size = size.checked_add(4)?.checked_add(count.checked_mul(4)?)?;
+    }
+    Some(size)
+}
+
+fn language_properties(properties: &[u8]) -> Option<Vec<u8>> {
+    let flags = u32at(properties, 0).ok()?;
+    let start = 4 + 2 * usize::from(flags & SPELL != 0);
+    let end = start + 2 * (flags & LANGUAGES).count_ones() as usize;
+    let mut output = (flags & LANGUAGES).to_le_bytes().to_vec();
+    output.extend(properties.get(start..end)?);
+    Some(output)
+}
+
+pub(super) fn rebase_special(
+    mut bytes: &[u8],
+    edit: &TextEdit,
+    stable_positions: bool,
+) -> Option<Vec<u8>> {
+    let runs = read_runs(&mut bytes, edit.old_len + 1, special_properties)?;
+    if !bytes.is_empty() {
+        return None;
+    }
+    let mut prefix = Vec::new();
+    let mut changed = Vec::new();
+    let mut suffix = Vec::new();
+    copy_runs(&mut prefix, &runs, 0, edit.prefix, 0);
+    if stable_positions {
+        copy_runs(&mut changed, &runs, edit.prefix, edit.old_suffix, 0);
+    } else if edit.new_suffix > edit.prefix {
+        let inherited = properties_at(&runs, edit.prefix.saturating_sub(1));
+        push_run(&mut changed, edit.new_suffix - edit.prefix, inherited);
+    }
+    copy_runs(&mut suffix, &runs, edit.old_suffix, edit.old_len + 1, 0);
+    let mut output = Vec::new();
+    write_runs(&mut output, &prefix)?;
+    let mut previous = 0;
+    for run in changed {
+        // Keep the proofing languages, but discard stale proofing results,
+        // direction detection and smart tags on the changed text.
+        write_run(
+            &mut output,
+            run.end - previous,
+            &language_properties(run.properties)?,
+        )?;
+        previous = run.end;
+    }
+    write_runs(&mut output, &suffix)?;
+    Some(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn special_runs_keep_languages_and_reset_changed_proofing_results() {
+        let japanese = [3, 0, 0, 0, 1, 0, 0x11, 4];
+        let english = [0x66, 0, 0, 0, 9, 4, 0x11, 4, 0, 0, 1, 0, 0, 0x80];
+        let japanese_language = [2, 0, 0, 0, 0x11, 4];
+        let english_language = [6, 0, 0, 0, 9, 4, 0x11, 4];
+        let mut source = Vec::new();
+        write_run(&mut source, 2, &japanese).unwrap();
+        write_run(&mut source, 3, &english).unwrap();
+        let old: Vec<_> = "日本AB".encode_utf16().collect();
+        for (value, stable, expected) in [
+            (
+                "日本🦀AB",
+                false,
+                vec![
+                    (2, japanese.as_slice()),
+                    (4, japanese_language.as_slice()),
+                    (7, english.as_slice()),
+                ],
+            ),
+            (
+                "韓国CD",
+                true,
+                vec![
+                    (2, japanese_language.as_slice()),
+                    (4, english_language.as_slice()),
+                    (5, english.as_slice()),
+                ],
+            ),
+            ("AB", false, vec![(3, english.as_slice())]),
+        ] {
+            let new: Vec<_> = value.encode_utf16().collect();
+            let result = rebase_special(&source, &TextEdit::between(&old, &new), stable).unwrap();
+            let mut bytes = result.as_slice();
+            let runs = read_runs(&mut bytes, new.len() + 1, special_properties).unwrap();
+            assert_eq!(
+                runs.iter()
+                    .map(|run| (run.end, run.properties))
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            assert!(bytes.is_empty());
+        }
+        assert!(
+            rebase_special(
+                &source[..source.len() - 1],
+                &TextEdit::between(&old, &[]),
+                false
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn preserves_distinct_character_and_paragraph_runs_across_edits() {
+        let mut source = Vec::new();
+        let left = [0, 0, 0, 8, 0, 0, 0, 0]; // paragraph alignment mask and left
+        let right = [0, 0, 0, 8, 0, 0, 2, 0];
+        let bold = [1, 0, 0, 0, 1, 0];
+        let plain = [0; 4];
+        for (count, properties) in [
+            (3u32, left.as_slice()),
+            (3, right.as_slice()),
+            (2, bold.as_slice()),
+            (4, plain.as_slice()),
+        ] {
+            source.extend(count.to_le_bytes());
+            source.extend(properties);
+        }
+        let old: Vec<_> = "AB\rCD".encode_utf16().collect();
+        for (value, paragraph_runs, character_runs) in [
+            (
+                "A🦀B\rCD",
+                vec![(5, left.as_slice()), (8, right.as_slice())],
+                vec![(4, bold.as_slice()), (8, plain.as_slice())],
+            ),
+            (
+                "CD",
+                vec![(3, right.as_slice())],
+                vec![(3, plain.as_slice())],
+            ),
+            (
+                "ABCD",
+                vec![(5, left.as_slice())],
+                vec![(2, bold.as_slice()), (5, plain.as_slice())],
+            ),
+            (
+                "AB\rX\rCD",
+                vec![(3, left.as_slice()), (8, right.as_slice())],
+                vec![(2, bold.as_slice()), (8, plain.as_slice())],
+            ),
+        ] {
+            let new: Vec<_> = value.encode_utf16().collect();
+            let result = rebase(&source, &TextEdit::between(&old, &new), &new).unwrap();
+            let mut bytes = result.as_slice();
+            let runs = read_runs(&mut bytes, new.len() + 1, paragraph_properties).unwrap();
+            assert_eq!(
+                runs.iter()
+                    .map(|run| (run.end, run.properties))
+                    .collect::<Vec<_>>(),
+                paragraph_runs
+            );
+            let runs = read_runs(&mut bytes, new.len() + 1, character_properties).unwrap();
+            assert_eq!(
+                runs.iter()
+                    .map(|run| (run.end, run.properties))
+                    .collect::<Vec<_>>(),
+                character_runs
+            );
+            assert!(bytes.is_empty());
+        }
+        assert!(
+            rebase(
+                &source[..source.len() - 1],
+                &TextEdit::between(&old, &[]),
+                &[]
+            )
+            .is_none()
+        );
+    }
+}

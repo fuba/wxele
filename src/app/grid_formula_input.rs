@@ -1,0 +1,196 @@
+use super::{Element, Message, Renderer, Theme, ui_runtime};
+use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, renderer, text, widget};
+use iced::{Event, Length, Rectangle, Size, keyboard, widget::text_input};
+
+pub(super) fn entry_text<'a>(
+    key: &keyboard::Key,
+    modifiers: keyboard::Modifiers,
+    text: Option<&'a str>,
+) -> Option<&'a str> {
+    if !(modifiers.is_empty() || modifiers == keyboard::Modifiers::SHIFT)
+        || !matches!(
+            key,
+            keyboard::Key::Character(_) | keyboard::Key::Named(keyboard::key::Named::Space)
+        )
+    {
+        return None;
+    }
+    text.filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
+}
+
+pub(super) struct GridFormulaInput<'a> {
+    pub(super) input: Element<'a, Message>,
+    pub(super) cell_shortcuts: bool,
+}
+
+impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
+    fn size(&self) -> Size<Length> {
+        self.input.as_widget().size()
+    }
+
+    fn children(&self) -> Vec<widget::Tree> {
+        vec![widget::Tree::new(&self.input)]
+    }
+
+    fn diff(&self, tree: &mut widget::Tree) {
+        tree.diff_children(std::slice::from_ref(&self.input));
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut widget::Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.input
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn draw(
+        &self,
+        tree: &widget::Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.input.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut widget::Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        if self.cell_shortcuts
+            && matches!(
+                event,
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+            )
+            && cursor.is_over(layout.bounds())
+        {
+            shell.publish(Message::LeaveGridQuickEntry);
+        }
+        let cell_shortcuts = self.cell_shortcuts
+            && tree.children[0]
+                .state
+                .downcast_ref::<text_input::State<<Renderer as text::Renderer>::Paragraph>>()
+                .is_focused();
+        if cell_shortcuts
+            && let Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                modifiers,
+                text,
+                ..
+            }) = event
+            && let Some(text) = entry_text(key, *modifiers, text.as_deref())
+        {
+            shell.publish(Message::GridType(text.to_owned()));
+            shell.capture_event();
+            return;
+        }
+        if cell_shortcuts
+            && let Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::Delete),
+                modifiers,
+                repeat,
+                ..
+            }) = event
+            && modifiers.is_empty()
+        {
+            if !repeat {
+                shell.publish(Message::Key(
+                    keyboard::Key::Named(keyboard::key::Named::Delete),
+                    *modifiers,
+                ));
+            }
+            shell.capture_event();
+            return;
+        }
+        if cell_shortcuts
+            && let Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                physical_key,
+                modifiers,
+                ..
+            }) = event
+            && modifiers.command()
+            && !modifiers.alt()
+            && let Some(letter) = key.to_latin(*physical_key)
+        {
+            use crate::ui_abi::Shortcut;
+            let message = match ui_runtime::keyboard_shortcut(
+                u32::from(letter),
+                modifiers.control(),
+                modifiers.command(),
+                modifiers.shift(),
+            ) {
+                Shortcut::CutCells => Some(Message::Cut),
+                Shortcut::CopyCells => Some(Message::Copy),
+                Shortcut::PasteCells => Some(Message::Paste),
+                _ => None,
+            };
+            if let Some(message) = message {
+                shell.publish(message);
+                shell.capture_event();
+                return;
+            }
+        }
+        self.input.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut widget::Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn widget::Operation,
+    ) {
+        self.input
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &widget::Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.input.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+}

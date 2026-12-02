@@ -1,0 +1,132 @@
+use std::{borrow::Cow, ops::Range};
+use unicode_normalization::{UnicodeNormalization, is_nfc};
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
+
+fn complete_graphemes(text: &str, range: &Range<usize>) -> bool {
+    [range.start, range.end].into_iter().all(|offset| {
+        GraphemeCursor::new(offset, text.len(), true)
+            .is_boundary(text, 0)
+            .unwrap_or(false)
+    })
+}
+
+pub(crate) struct Search<'a> {
+    needle: Cow<'a, str>,
+    canonical: bool,
+}
+
+impl<'a> Search<'a> {
+    pub(crate) fn new(needle: &'a str, canonical: bool) -> Self {
+        let needle = if canonical && !is_nfc(needle) {
+            Cow::Owned(needle.nfc().collect())
+        } else {
+            Cow::Borrowed(needle)
+        };
+        Self { needle, canonical }
+    }
+
+    pub(crate) fn replace(&self, text: &str, replacement: &str) -> Option<String> {
+        self.replace_with_ranges(text, replacement)
+            .map(|(value, _)| value)
+    }
+
+    pub(crate) fn replace_with_ranges(
+        &self,
+        text: &str,
+        replacement: &str,
+    ) -> Option<(String, Vec<Range<usize>>)> {
+        let mut ranges = self.ranges(text);
+        ranges.retain(|range| text[range.clone()] != *replacement);
+        if ranges.is_empty() {
+            return None;
+        }
+        let mut result = String::new();
+        let mut copied = 0;
+        for range in &ranges {
+            result.push_str(&text[copied..range.start]);
+            result.push_str(replacement);
+            copied = range.end;
+        }
+        result.push_str(&text[copied..]);
+        Some((result, ranges))
+    }
+
+    pub(crate) fn ranges(&self, text: &str) -> Vec<Range<usize>> {
+        if self.needle.is_empty() {
+            return Vec::new();
+        }
+        let complete = |range: &Range<usize>| !self.canonical || complete_graphemes(text, range);
+        if !self.canonical || is_nfc(text) {
+            return text
+                .match_indices(self.needle.as_ref())
+                .map(|(start, value)| start..start + value.len())
+                .filter(complete)
+                .collect();
+        }
+        let mut normalized = String::with_capacity(text.len());
+        let mut changes = Vec::new();
+        for (start, cluster) in text.grapheme_indices(true) {
+            let normalized_start = normalized.len();
+            normalized.extend(cluster.nfc());
+            if normalized[normalized_start..] != *cluster {
+                changes.push((
+                    normalized_start..normalized.len(),
+                    start..start + cluster.len(),
+                ));
+            }
+        }
+        // A boundary within a rewritten cluster may have no equivalent byte
+        // position in the source. Avoid selecting or deleting unrelated marks.
+        let source_offset = |offset| {
+            let next = changes.partition_point(|(range, _)| range.end <= offset);
+            if changes
+                .get(next)
+                .is_some_and(|(range, _)| offset > range.start)
+            {
+                return None;
+            }
+            Some(if next == 0 {
+                offset
+            } else {
+                let (normalized, original) = &changes[next - 1];
+                original.end + offset - normalized.end
+            })
+        };
+        normalized
+            .match_indices(self.needle.as_ref())
+            .filter_map(|(start, value)| {
+                Some(source_offset(start)?..source_offset(start + value.len())?)
+            })
+            .filter(complete)
+            .collect()
+    }
+
+    pub(crate) fn contains(&self, text: &str) -> bool {
+        if self.needle.is_empty() {
+            return false;
+        }
+        if !self.canonical || is_nfc(text) {
+            return text
+                .match_indices(self.needle.as_ref())
+                .any(|(start, value)| {
+                    !self.canonical || complete_graphemes(text, &(start..start + value.len()))
+                });
+        }
+        !self.ranges(text).is_empty()
+    }
+}
+
+#[test]
+fn canonical_search_preserves_emoji_and_ideographic_variation_sequences() {
+    for suffix in ["", "か\u{3099}"] {
+        let text = format!("👩‍💻 👩 葛\u{e0100} 葛 🇯🇵 {suffix}");
+        assert_eq!(
+            Search::new("👩", true).replace(&text, "人").unwrap(),
+            format!("👩‍💻 人 葛\u{e0100} 葛 🇯🇵 {suffix}")
+        );
+        assert_eq!(Search::new("葛", true).ranges(&text).len(), 1);
+        assert!(Search::new("🇯", true).ranges(&text).is_empty());
+        assert_eq!(Search::new("🇯🇵", true).ranges(&text).len(), 1);
+        assert_eq!(Search::new("👩", false).ranges(&text).len(), 2);
+    }
+}

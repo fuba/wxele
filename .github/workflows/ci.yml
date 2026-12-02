@@ -1,0 +1,963 @@
+name: Rust native checks
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, macos-15-intel, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      # No JavaScript actions (including actions/checkout or Node-based Rust setup).
+      - name: Fetch source with Git
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          REVISION: ${{ github.sha }}
+          SERVER: ${{ github.server_url }}
+        run: |
+          git init .
+          $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:GH_TOKEN"))
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" fetch --depth 1 "$env:SERVER/$env:REPOSITORY.git" $env:REVISION
+          if ($LASTEXITCODE -ne 0) { throw 'Git fetch failed' }
+          git checkout --detach FETCH_HEAD
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.94.0 --profile minimal --component rustfmt --component clippy --target wasm32v1-none
+          rustup override set 1.94.0
+      - name: Verify dependencies
+        run: ./scripts/verify-dependencies.ps1 -CurrentTargetOnly
+      - name: Install Linux layout and display dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          if ($LASTEXITCODE -ne 0) { throw 'Package index update failed' }
+          sudo apt-get install -y fonts-noto-cjk fonts-noto-color-emoji xvfb xauth xdotool mesa-vulkan-drivers libvulkan1 libxkbcommon-x11-0
+          if ($LASTEXITCODE -ne 0) { throw 'Linux display dependency installation failed' }
+      - name: Format
+        run: |
+          cargo fmt --check
+          if ($LASTEXITCODE -ne 0) { throw 'Rust formatting check failed' }
+          rustfmt --edition 2024 --check src/ui_guest.rs
+      - name: Test Linux build budget guard
+        if: runner.os == 'Linux'
+        run: |
+          bash scripts/test-cargo-limited-linux.sh
+          if ($LASTEXITCODE -ne 0) { throw 'Linux build budget guard failed' }
+      - name: Test PowerShell build budget guard
+        run: ./scripts/test-cargo-limited.ps1
+      - name: Check and test
+        run: |
+          if ($IsWindows) {
+            # Debug tests for legacy and OOXML formats can exceed Rust's default thread stack.
+            $env:RUST_MIN_STACK = '16777216'
+          }
+          ./scripts/cargo-limited.ps1 test --locked -j 1
+          if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
+          if ($IsLinux) {
+            env -u WAYLAND_DISPLAY xvfb-run -a pwsh -NoProfile -File scripts/cargo-limited.ps1 test --locked --lib -j 1 app::format_editor_tests::native_clipboard_cut_paste_updates_the_saved_spreadsheet_formula -- --exact --ignored
+            if ($LASTEXITCODE -ne 0) { throw 'Isolated native clipboard test failed' }
+          }
+          ./scripts/cargo-limited.ps1 clippy -CargoArguments @('--locked', '--all-targets', '-j', '1', '--', '-D', 'warnings')
+          if ($LASTEXITCODE -ne 0) { throw 'Clippy failed' }
+      - name: Build and unpack the native distribution
+        run: |
+          $dist = Join-Path $env:RUNNER_TEMP 'wxele-dist'
+          $fonts = Join-Path $env:RUNNER_TEMP 'wxele-release-fonts'
+          ./scripts/fetch-release-fonts.ps1 -Output $fonts
+          $env:WXELE_TEST_PACKAGED_FONT_DIR = $fonts
+          try {
+            ./scripts/cargo-limited.ps1 -Command test -CargoArguments @(
+              '--locked', '--lib', '-j', '1', 'layout::font_fallback::tests::packaged_cjk_is_used_by_print_shaping',
+              '--', '--exact', '--ignored'
+            )
+            if ($LASTEXITCODE -ne 0) { throw 'Packaged CJK font shaping failed' }
+            if ($IsLinux) {
+              ./scripts/cargo-limited.ps1 -Command test -CargoArguments @(
+                '--locked', '--test', 'editor_render', '-j', '1',
+                'italic_single_line_input_keeps_cjk_and_latin_glyphs', '--', '--exact', '--ignored'
+              )
+              if ($LASTEXITCODE -ne 0) { throw 'Packaged CJK italic input shaping failed' }
+            }
+          } finally {
+            Remove-Item Env:WXELE_TEST_PACKAGED_FONT_DIR
+          }
+          ./scripts/package.ps1 -Output $dist -FontDirectory $fonts
+          $filter = if ($IsWindows) { '*.zip' } else { '*.tar.gz' }
+          $archives = @(Get-ChildItem -LiteralPath $dist -Filter $filter)
+          if ($archives.Count -ne 1) { throw 'Expected one native archive' }
+          $unpacked = Join-Path $env:RUNNER_TEMP 'wxele-unpacked'
+          New-Item -ItemType Directory -Path $unpacked | Out-Null
+          if ($IsWindows) {
+            Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath $unpacked
+          } else {
+            tar -xzf $archives[0].FullName -C $unpacked
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot unpack Unix distribution' }
+          }
+          $bundles = @(Get-ChildItem -LiteralPath $unpacked -Directory)
+          if ($bundles.Count -ne 1) { throw 'Expected one unpacked native bundle' }
+          ./scripts/verify-package.ps1 -Bundle $bundles[0].FullName -ReleaseFontDirectory $fonts
+          "WXELE_BUNDLE=$($bundles[0].FullName)" >> $env:GITHUB_ENV
+          $manifest = Get-Content -LiteralPath (Join-Path $bundles[0].FullName 'package-manifest.json') -Raw | ConvertFrom-Json
+          "WXELE_BINARY=$(Join-Path $bundles[0].FullName $manifest.binary)" >> $env:GITHUB_ENV
+      - name: Draw the Linux spreadsheet window with both renderers
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        run: |
+          $binary = $env:WXELE_BINARY
+          $sample = Join-Path $env:WXELE_BUNDLE 'examples/売上集計.xlsx'
+          foreach ($backend in @('wgpu', 'tiny-skia')) {
+            $env:ICED_BACKEND = $backend
+            $capture = Join-Path $env:RUNNER_TEMP "wxele-sheet-$backend.png"
+            timeout 60s xvfb-run -a -s '-screen 0 1600x1000x24' $binary --open $sample --ribbon 'ホーム' --capture $capture
+            if ($LASTEXITCODE -ne 0) { throw "Linux window capture failed with $backend" }
+            $image = [IO.File]::ReadAllBytes($capture)
+            if ($image.Length -lt 33 -or [Convert]::ToHexString($image[0..7]) -ne '89504E470D0A1A0A') {
+              throw "Linux window capture with $backend did not produce a PNG"
+            }
+            $width = [Convert]::ToInt32([Convert]::ToHexString($image[16..19]), 16)
+            $height = [Convert]::ToInt32([Convert]::ToHexString($image[20..23]), 16)
+            if ($width -lt 960 -or $height -lt 600) { throw "Linux window capture with $backend is too small" }
+          }
+      - name: Keep fixed rows and embedded chart printing independent on Linux
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        run: |
+          $sample = 'research/compatibility-fixtures/apache-poi/SimpleScatterChart.xls'
+          $json = & xvfb-run -a -s '-screen 0 1600x1000x24 -dpi 96' bash scripts/test-linux-frozen-xls-chart.sh $env:WXELE_BINARY $sample
+          if ($LASTEXITCODE -ne 0) { throw 'The frozen XLS chart scenario failed' }
+          $saved, $edited, $deleted, $restored, $redone = ($json -join "`n" | ConvertFrom-Json -AsHashtable)
+          $sheet = $saved.content.Sheets[0]
+          $afterEdit = $edited.content.Sheets[0]
+          $afterDelete = $deleted.content.Sheets[0]
+          if (($sheet.frozen_panes -join ',') -ne '1,0' -or
+              ($sheet.view_origin -join ',') -ne '14,1' -or
+              ($sheet.active_cell -join ',') -ne '1,1' -or
+              $sheet.charts.Count -ne 1 -or $afterEdit.charts.Count -ne 1 -or
+              $afterEdit.charts[0].title -cne 'Frozen chart regression' -or
+              $edited.content.Sheets[1].charts.Count -ne 1 -or
+              ($afterEdit.frozen_panes -join ',') -ne '1,0' -or
+              $afterDelete.charts.Count -ne 0 -or
+              $deleted.content.Sheets[1].charts.Count -ne 1 -or
+              ($afterDelete.frozen_panes -join ',') -ne '1,0' -or
+              ($afterDelete.view_origin -join ',') -ne '14,1' -or
+              $restored.content.Sheets[0].charts.Count -ne 1 -or
+              $restored.content.Sheets[0].charts[0].title -cne 'Frozen chart regression' -or
+              $redone.content.Sheets[0].charts.Count -ne 0 -or
+              ($redone.content.Sheets[0].frozen_panes -join ',') -ne '1,0') {
+            throw 'Fixed row or chart selection did not match the saved workbook'
+          }
+      - name: Resize spreadsheet ruby from the Linux Home ribbon
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        run: |
+          foreach ($extension in 'xls', 'xlsx') {
+            $sample = Join-Path $env:WXELE_BUNDLE "examples/セルのふりがな.$extension"
+            $baseline = & $env:WXELE_BINARY --inspect $sample
+            if ($LASTEXITCODE -ne 0) { throw "Cannot inspect the ruby size fixture for $extension" }
+            $original = ($baseline -join "`n" | ConvertFrom-Json -AsHashtable).content.Sheets[0].cells
+            $json = & xvfb-run -a -s '-screen 0 1600x1000x24 -dpi 96' bash scripts/test-linux-sheet-ruby-size.sh $env:WXELE_BINARY $sample
+            if ($LASTEXITCODE -ne 0) { throw "The Home ribbon scenario failed for $extension" }
+            $saved = @(($json -join "`n" | ConvertFrom-Json -AsHashtable) |
+              ForEach-Object { $_.content.Sheets[0].cells })
+            if ($saved.Count -ne 3 -or $saved[0].A2.phonetic_font.size -ne 4.5 -or
+                $saved[1].A1.phonetic_font.size -ne 3.5 -or $saved[1].A2.phonetic_font.size -ne 3.5 -or
+                $saved[2].A1.phonetic_font.size -ne $original.A1.phonetic_font.size -or
+                $saved[2].A2.phonetic_font.size -ne 4.5 -or
+                $saved[0].A1.phonetic_font.size -ne $original.A1.phonetic_font.size) {
+              throw "Wrong sizes after single-cell edit, range edit or Undo for $extension"
+            }
+            foreach ($cells in $saved) {
+              foreach ($address in 'A1', 'A2') {
+                foreach ($property in 'input', 'style', 'phonetic_text', 'phonetic_runs') {
+                  $before = ConvertTo-Json -Depth 12 -Compress -InputObject $original[$address][$property]
+                  $after = ConvertTo-Json -Depth 12 -Compress -InputObject $cells[$address][$property]
+                  if ($before -cne $after) { throw "Ruby sizing changed $address $property in $extension" }
+                }
+              }
+            }
+          }
+      - name: Preserve styles and ruby with Linux cell clipboard shortcuts
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        run: |
+          foreach ($extension in 'xls', 'xlsx') {
+            $sample = Join-Path $env:WXELE_BUNDLE "examples/セルのふりがな.$extension"
+            $originalJson = & $env:WXELE_BINARY --inspect $sample
+            if ($LASTEXITCODE -ne 0) { throw "Cannot inspect clipboard fixture for $extension" }
+            $original = ($originalJson -join "`n" | ConvertFrom-Json -AsHashtable).content.Sheets[0].cells
+            $json = & xvfb-run -a -s '-screen 0 1600x1000x24 -dpi 96' bash scripts/test-linux-cell-clipboard.sh $env:WXELE_BINARY $sample
+            if ($LASTEXITCODE -ne 0) { throw "The native clipboard scenario failed for $extension" }
+            $cells = ($json -join "`n" | ConvertFrom-Json -AsHashtable).content.Sheets[0].cells
+            if (!$cells.A1.phonetic_text -or !$cells.A3) { throw "Missing copied cell or ruby fixture for $extension" }
+            $movedJson = & xvfb-run -a -s '-screen 0 1600x1000x24 -dpi 96' bash scripts/test-linux-cell-clipboard.sh $env:WXELE_BINARY $sample ctrl+x
+            if ($LASTEXITCODE -ne 0) { throw "The native cut scenario failed for $extension" }
+            $moved = ($movedJson -join "`n" | ConvertFrom-Json -AsHashtable).content.Sheets[0].cells
+            if ($moved.A1.input -or !$moved.A3) { throw "The cut did not move the source cell for $extension" }
+            $menuJson = & xvfb-run -a -s '-screen 0 1600x1000x24 -dpi 96' bash scripts/test-linux-cell-clipboard.sh $env:WXELE_BINARY $sample menu-copy
+            if ($LASTEXITCODE -ne 0) { throw "The cell context menu scenario failed for $extension" }
+            $menu = ($menuJson -join "`n" | ConvertFrom-Json -AsHashtable).content.Sheets[0].cells
+            if (!$menu.A3) { throw "Missing context-menu paste destination for $extension" }
+            $paddingJson = & xvfb-run -a -s '-screen 0 1600x1000x24 -dpi 96' bash scripts/test-linux-cell-clipboard.sh $env:WXELE_BINARY $sample menu-padding-clear
+            if ($LASTEXITCODE -ne 0) { throw "The context-menu padding scenario failed for $extension" }
+            $padding = ($paddingJson -join "`n" | ConvertFrom-Json -AsHashtable).content.Sheets[0].cells
+            if ($padding.A1.input -or $padding.A2.input -cne $original.A2.input) {
+              throw "Clicking menu padding prevented clearing the selected cell for $extension"
+            }
+            $menuCutJson = & xvfb-run -a -s '-screen 0 1600x1000x24 -dpi 96' bash scripts/test-linux-cell-clipboard.sh $env:WXELE_BINARY $sample menu-cut
+            if ($LASTEXITCODE -ne 0) { throw "The cell context menu cut scenario failed for $extension" }
+            $menuCut = ($menuCutJson -join "`n" | ConvertFrom-Json -AsHashtable).content.Sheets[0].cells
+            if ($menuCut.A1.input -or !$menuCut.A3) { throw "Context-menu cut did not move the source cell for $extension" }
+            $dragJson = & xvfb-run -a -s '-screen 0 1600x1000x24 -dpi 96' bash scripts/test-linux-cell-clipboard.sh $env:WXELE_BINARY $sample drag-copy
+            if ($LASTEXITCODE -ne 0) { throw "The drag selection copy scenario failed for $extension" }
+            $drag = ($dragJson -join "`n" | ConvertFrom-Json -AsHashtable).content.Sheets[0].cells
+            if (!$drag.A3 -or !$drag.A4) { throw "Missing destination cells for drag selection in $extension" }
+            foreach ($address in 'A2', 'B1', 'B2') {
+              $expectedCell = $original[$address] | ConvertTo-Json -Depth 16 -Compress
+              if (!$original[$address]) { throw "Missing fixture cell $address for $extension" }
+              foreach ($saved in @($cells, $moved, $menu, $menuCut, $drag)) {
+                if (($saved[$address] | ConvertTo-Json -Depth 16 -Compress) -cne $expectedCell) {
+                  throw "Clipboard operation changed unrelated cell $address in $extension"
+                }
+              }
+            }
+            foreach ($field in 'input', 'style', 'show_phonetic', 'phonetic_text', 'phonetic_runs', 'phonetic_font') {
+              $expected = $original.A1[$field] | ConvertTo-Json -Depth 12 -Compress
+              foreach ($cell in @($cells.A1, $menu.A1, $drag.A1, $cells.A3, $moved.A3, $menu.A3, $menuCut.A3, $drag.A3)) {
+                if (($cell[$field] | ConvertTo-Json -Depth 12 -Compress) -cne $expected) {
+                  throw "Clipboard paste did not preserve $field after reopening $extension"
+                }
+              }
+              $secondSource = $original.A2[$field] | ConvertTo-Json -Depth 12 -Compress
+              if (($drag.A4[$field] | ConvertTo-Json -Depth 12 -Compress) -cne $secondSource) {
+                throw "Drag selection paste did not preserve A2 $field after reopening $extension"
+              }
+            }
+          }
+      - name: Verify Linux desktop registration from the unpacked bundle
+        if: runner.os == 'Linux'
+        run: |
+          $installer = Join-Path $env:WXELE_BUNDLE 'install-linux-desktop.sh'
+          $env:XDG_DATA_HOME = Join-Path $env:RUNNER_TEMP "wxele-desktop-$([guid]::NewGuid())"
+          $entry = Join-Path $env:XDG_DATA_HOME 'applications/org.wxele.wxele.desktop'
+          try {
+            & sh $installer
+            if ($LASTEXITCODE -ne 0) { throw 'Linux desktop registration failed' }
+            $lines = Get-Content -LiteralPath $entry
+            $mimeLine = $lines | Where-Object { $_.StartsWith('MimeType=') }
+            $types = $mimeLine.Substring('MimeType='.Length).TrimEnd(';').Split(';') | Sort-Object
+            $expected = @(
+              'application/msword'
+              'application/vnd.ms-excel'
+              'application/vnd.ms-powerpoint'
+              'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+              'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+            ) | Sort-Object
+            if (($types -join ' ') -cne ($expected -join ' ')) {
+              throw 'Unexpected Linux document type registration'
+            }
+            $command = $lines | Where-Object { $_.StartsWith('Exec=') }
+            if (!$command.EndsWith(('"{0}" %F' -f $env:WXELE_BINARY), [StringComparison]::Ordinal)) {
+              throw 'Linux desktop entry does not point to the packaged executable'
+            }
+          } finally {
+            & sh $installer --remove
+            if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $entry)) { throw 'Linux desktop entry cleanup failed' }
+          }
+      - name: Verify Windows Open with registration from the unpacked bundle
+        if: runner.os == 'Windows'
+        run: |
+          $installer = Join-Path $env:WXELE_BUNDLE 'install-windows-open-with.ps1'
+          $app = 'HKCU:\Software\Classes\Applications\wxele.exe'
+          if (Test-Path -LiteralPath $app) { throw 'Expected a clean Windows registration' }
+          $foreign = New-Item -Path $app
+          $foreign.SetValue('ForeignMarker', 'original')
+          $foreign.Dispose()
+          try {
+            $refused = $false
+            try { & $installer } catch {
+              if ($_.Exception.Message -notmatch 'managed by another installer') { throw }
+              $refused = $true
+            }
+            if (!$refused) { throw 'Registration unexpectedly accepted an unowned key' }
+            & $installer -Remove
+            $unchanged = Get-Item -LiteralPath $app
+            try {
+              if ($unchanged.GetValue('ForeignMarker') -cne 'original' -or
+                  $null -ne $unchanged.GetValue('WxeleManagedRegistration')) {
+                throw 'Registration changed an unowned key'
+              }
+            } finally { $unchanged.Dispose() }
+          } finally {
+            Remove-Item -LiteralPath $app
+          }
+          & $installer
+          try {
+            $types = (Get-Item -LiteralPath "$app\SupportedTypes").GetValueNames() | Sort-Object
+            if (($types -join ' ') -cne '.doc .docx .ppt .pptx .xls .xlsx') {
+              throw 'Unexpected Windows document type registration'
+            }
+            $command = (Get-Item -LiteralPath "$app\shell\open\command").GetValue('')
+            if ($command -cne ('"{0}" "%1"' -f $env:WXELE_BINARY)) {
+              throw 'Windows document command does not point to the packaged executable'
+            }
+          } finally {
+            & $installer -Remove
+          }
+          if (Test-Path -LiteralPath $app) { throw 'Windows registration was not removed' }
+      - name: Verify PDF export and spreadsheet pagination in the native distribution
+        timeout-minutes: 2
+        run: |
+          $binary = $env:WXELE_BINARY
+          $fixtureRoot = Join-Path $env:GITHUB_WORKSPACE 'research/compatibility-fixtures/apache-poi'
+          $stockFixtures = Join-Path $env:GITHUB_WORKSPACE 'research/compatibility-fixtures/xls-paper-stock'
+          $fitPages = @{
+            'ページ数指定-1x1.xlsx' = 1
+            'ページ数指定-2x1.xlsx' = 2
+            'ページ数指定-2x2.xlsx' = 4
+            '範囲別の自動縮小.xlsx' = 2
+            '末尾ページの抑制.xlsx' = 1
+            '旧形式の印刷設定.xls' = 1
+          }
+          $unicodeSamples = @(
+            '絵文字と文字情報の表計算.xlsx'
+            '絵文字と文字情報の文書.docx'
+            '絵文字と文字情報のスライド.pptx'
+          )
+          $samples = @(
+            (Join-Path $env:WXELE_BUNDLE 'examples/売上集計.xlsx')
+            foreach ($name in $fitPages.Keys) { Join-Path $env:WXELE_BUNDLE "examples/$name" }
+            (Join-Path $env:WXELE_BUNDLE 'examples/旧XLSの対数軸.xls')
+            (Join-Path $env:WXELE_BUNDLE 'examples/セルのふりがな.xls')
+            (Join-Path $env:WXELE_BUNDLE 'examples/セルのふりがな.xlsx')
+            (Join-Path $env:WXELE_BUNDLE 'examples/はじめに.docx')
+            (Join-Path $env:WXELE_BUNDLE 'examples/横書きのルビ.docx')
+            (Join-Path $env:WXELE_BUNDLE 'examples/縦書きのルビ.docx')
+            (Join-Path $env:WXELE_BUNDLE 'examples/紹介.pptx')
+            foreach ($name in $unicodeSamples) { Join-Path $env:WXELE_BUNDLE "examples/$name" }
+            foreach ($name in @('SimpleChart.xls', 'SimpleScatterChart.xls', 'WithChart.xls',
+                'ExcelPivotTableSample.xlsx', 'simple.doc', 'basic_test_ppt_file.ppt')) {
+              Join-Path $fixtureRoot $name
+            }
+          )
+          $rangeSamples = @(
+            (Join-Path $env:WXELE_BUNDLE 'examples/ページ数指定-2x2.xlsx')
+            (Join-Path $fixtureRoot 'SimpleChart.xls')
+          )
+          $printCases = @(
+            foreach ($sample in $samples) { @{ Path = $sample; Pages = $null } }
+            foreach ($sample in $rangeSamples) { @{ Path = $sample; Pages = '2,4' } }
+            @{ Path = (Join-Path $fixtureRoot 'SimpleChart.xls'); Chart = 1 }
+            @{ Path = (Join-Path $fixtureRoot 'SimpleScatterChart.xls'); Chart = 1 }
+            @{ Path = (Join-Path $fixtureRoot 'WithChart.xls'); Chart = 1; Sheet = 'Sheet2' }
+            @{ Path = (Join-Path $stockFixtures 'matching.xls'); PaperPoints = @(150 * 72 / 25.4; 240 * 72 / 25.4) }
+            @{ Path = (Join-Path $stockFixtures 'mismatched.xls'); PaperPoints = @(612; 792) }
+          )
+          foreach ($case in $printCases) {
+            $sample = $case.Path
+            $name = Split-Path -Leaf $sample
+            $suffix = if ($case.Pages) { '-selected-pages' } elseif ($case.Chart) { '-chart' } else { '' }
+            $pdf = Join-Path $env:RUNNER_TEMP "$name$suffix.pdf"
+            $export = if ($case.Pages -or $case.PaperPoints -or $name -cin $unicodeSamples -or $name -ceq '旧XLSの対数軸.xls') {
+              '--export-print'
+            } else { '--export' }
+            $scopeArguments = @(
+              if ($case.Pages) { '--pages'; $case.Pages }
+              if ($case.Chart) { '--chart'; "$($case.Chart)" }
+              if ($case.Sheet) { '--sheet'; $case.Sheet }
+            )
+            if ($IsWindows) {
+              $arguments = @($export, ('"' + $sample + '"'), ('"' + $pdf + '"')) + $scopeArguments
+              $process = Start-Process -FilePath $binary -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+              $exitCode = $process.ExitCode
+            } else {
+              & $binary $export $sample $pdf @scopeArguments
+              $exitCode = $LASTEXITCODE
+            }
+            if ($exitCode -ne 0) { throw "PDF export failed for $name" }
+            $pdfBytes = [IO.File]::ReadAllBytes($pdf)
+            if ($pdfBytes.Length -lt 5 -or [Text.Encoding]::ASCII.GetString($pdfBytes, 0, 5) -ne '%PDF-') {
+              throw "Print export did not produce a PDF for $name"
+            }
+            $tailLength = [Math]::Min(1024, $pdfBytes.Length)
+            $pdfTail = [Text.Encoding]::ASCII.GetString($pdfBytes, $pdfBytes.Length - $tailLength, $tailLength)
+            if (!$pdfTail.TrimEnd().EndsWith('%%EOF', [StringComparison]::Ordinal)) {
+              throw "Print export produced an incomplete PDF for $name"
+            }
+            $structure = [Text.Encoding]::ASCII.GetString($pdfBytes)
+            $actualPages = [regex]::Matches($structure, '/Type\s*/Page\b').Count
+            if ($actualPages -eq 0) { throw "$name produced a PDF without pages" }
+            if ($case.PaperPoints) {
+              $box = [regex]::Match($structure, '/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*\]')
+              if ($actualPages -ne 1 -or !$box.Success) { throw "$name must have one page with a MediaBox" }
+              $culture = [Globalization.CultureInfo]::InvariantCulture
+              $width = [double]::Parse($box.Groups[1].Value, $culture)
+              $height = [double]::Parse($box.Groups[2].Value, $culture)
+              if ([Math]::Abs($width - $case.PaperPoints[0]) -gt 0.05 -or
+                  [Math]::Abs($height - $case.PaperPoints[1]) -gt 0.05) {
+                throw "$name produced paper ${width} x ${height} pt; expected $($case.PaperPoints -join ' x ') pt"
+              }
+            }
+            if ($case.Pages -and $actualPages -ne 2) {
+              throw "$name produced $actualPages pages for selection $($case.Pages), expected 2"
+            }
+            if (!$case.Pages -and $fitPages.ContainsKey($name) -and $actualPages -ne $fitPages[$name]) {
+              throw "$name produced $actualPages pages, expected $($fitPages[$name])"
+            }
+            if ($name -cin $unicodeSamples -and ($actualPages -ne 1 -or $structure -notmatch '/ToUnicode\b')) {
+              throw "$name must print on one page with Unicode text mapping"
+            }
+            if (($case.Chart -or $name -ceq '旧XLSの対数軸.xls') -and ($actualPages -ne 1 -or
+                $structure -notmatch '/FontFile[23]\b' -or $structure -match '/Subtype\s*/Image\b')) {
+              throw "$name must print on one vector page with an embedded font"
+            }
+          }
+      - name: Verify macOS application bundle identity and signature
+        if: runner.os == 'macOS'
+        timeout-minutes: 2
+        run: |
+          $app = Join-Path $env:WXELE_BUNDLE 'Wxele.app'
+          & plutil -lint (Join-Path $app 'Contents/Info.plist')
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid macOS bundle metadata' }
+          & codesign --verify --strict $app
+          if ($LASTEXITCODE -ne 0) { throw 'macOS bundle signature verification failed' }
+          $expectedArchitecture = switch ($env:RUNNER_ARCH) {
+            'ARM64' { 'arm64' }
+            'X64' { 'x86_64' }
+            default { throw "Unexpected macOS runner architecture: $env:RUNNER_ARCH" }
+          }
+          $architecture = & lipo -archs $env:WXELE_BINARY
+          if ($LASTEXITCODE -ne 0 -or $architecture -cne $expectedArchitecture) {
+            throw "macOS binary architecture was $architecture, expected $expectedArchitecture"
+          }
+      - name: Verify six-format Windows printing from the unpacked app
+        if: runner.os == 'Windows'
+        timeout-minutes: 4
+        run: |
+          if (!(Get-Printer -Name 'Microsoft Print to PDF' -ErrorAction SilentlyContinue)) {
+            Write-Warning 'Microsoft Print to PDF is unavailable on this runner.'
+            exit 0
+          }
+          $legacy = Join-Path $env:GITHUB_WORKSPACE 'research/compatibility-fixtures/apache-poi'
+          $examples = Join-Path $env:WXELE_BUNDLE 'examples'
+          $fixtures = @(
+            (Join-Path $examples 'セルのふりがな.xlsx')
+            (Join-Path $examples 'セルのふりがな.xls')
+            (Join-Path $examples '縦書きのルビ.docx')
+            (Join-Path $legacy 'simple.doc')
+            (Join-Path $examples '紹介.pptx')
+            (Join-Path $legacy 'basic_test_ppt_file.ppt')
+          )
+          $output = Join-Path $env:RUNNER_TEMP ('wxele-printer-' + [guid]::NewGuid())
+          ./scripts/verify-windows-print-formats.ps1 -Executable $env:WXELE_BINARY -InputFiles $fixtures -OutputDirectory $output
+      - name: Verify six-format CUPS submission and ruby from the unpacked app
+        if: runner.os != 'Windows'
+        timeout-minutes: 2
+        run: |
+          $fixtureRoot = Join-Path $env:GITHUB_WORKSPACE 'research/compatibility-fixtures/apache-poi'
+          $cases = @(
+            @{ Source = (Join-Path $env:WXELE_BUNDLE 'examples/売上集計.xlsx'); Pages = 1 }
+            @{ Source = (Join-Path $env:WXELE_BUNDLE 'examples/旧形式の印刷設定.xls'); Pages = 1 }
+            @{ Source = (Join-Path $env:WXELE_BUNDLE 'examples/はじめに.docx'); Pages = 1 }
+            @{ Source = (Join-Path $fixtureRoot 'simple.doc'); Pages = 1 }
+            @{ Source = (Join-Path $env:WXELE_BUNDLE 'examples/紹介.pptx'); Pages = 2 }
+            @{ Source = (Join-Path $fixtureRoot 'basic_test_ppt_file.ppt'); Pages = 2 }
+            @{ Source = (Join-Path $env:WXELE_BUNDLE 'examples/セルのふりがな.xlsx'); Pages = 1 }
+            @{ Source = (Join-Path $env:WXELE_BUNDLE 'examples/セルのふりがな.xls'); Pages = 1 }
+            @{ Source = (Join-Path $env:WXELE_BUNDLE 'examples/縦書きのルビ.docx'); Pages = 1 }
+          )
+          $scratch = Join-Path $env:RUNNER_TEMP ('wxele-cups-' + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $scratch | Out-Null
+          $lpr = Join-Path $scratch 'lpr'
+          @'
+          #!/bin/sh
+          set -eu
+          test "$1" = "-P"
+          test "$2" = "WxeleCI"
+          for pdf do :; done
+          test -s "$pdf"
+          cp "$pdf" "$WXELE_CUPS_CAPTURE"
+          '@ | Set-Content -LiteralPath $lpr -Encoding utf8NoBOM
+          & chmod +x $lpr
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot prepare the CUPS capture command' }
+          $env:PATH = "${scratch}:$env:PATH"
+          for ($index = 0; $index -lt $cases.Count; $index++) {
+            $case = $cases[$index]
+            $extension = [IO.Path]::GetExtension($case.Source)
+            $label = "${index}$extension"
+            $source = Join-Path $scratch "印刷確認 🦀$label"
+            Copy-Item -LiteralPath $case.Source -Destination $source
+            $direct = Join-Path $scratch "direct-$label.pdf"
+            $env:WXELE_CUPS_CAPTURE = Join-Path $scratch "submitted-$label.pdf"
+            & $env:WXELE_BINARY --export-print $source $direct --locale ja-JP
+            if ($LASTEXITCODE -ne 0) { throw "Direct PDF export failed for $label" }
+            & $env:WXELE_BINARY --print-cups $source WxeleCI --locale ja-JP
+            if ($LASTEXITCODE -ne 0) { throw "CUPS submission failed for $label" }
+            if ((Get-FileHash -LiteralPath $direct).Hash -ne
+                (Get-FileHash -LiteralPath $env:WXELE_CUPS_CAPTURE).Hash) {
+              throw "CUPS PDF differs from the direct PDF for $label"
+            }
+            $structure = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($direct))
+            if ([regex]::Matches($structure, '/Type\s*/Page\b').Count -ne $case.Pages) {
+              throw "Unexpected page count for $label"
+            }
+          }
+      - name: Open all six document formats in one launch
+        timeout-minutes: 2
+        run: |
+          $fixtureRoot = Join-Path $env:GITHUB_WORKSPACE 'research/compatibility-fixtures/apache-poi'
+          $documents = @(
+            (Join-Path $env:WXELE_BUNDLE 'examples/売上集計.xlsx')
+            (Join-Path $env:WXELE_BUNDLE 'examples/旧形式の印刷設定.xls')
+            (Join-Path $env:WXELE_BUNDLE 'examples/はじめに.docx')
+            (Join-Path $fixtureRoot 'simple.doc')
+            (Join-Path $env:WXELE_BUNDLE 'examples/紹介.pptx')
+            (Join-Path $fixtureRoot 'basic_test_ppt_file.ppt')
+          )
+          $paths = @(
+            foreach ($source in $documents) {
+              $path = Join-Path $env:RUNNER_TEMP ('起動確認 🦀' + [IO.Path]::GetExtension($source))
+              Copy-Item -LiteralPath $source -Destination $path
+              $path
+            }
+          )
+          $capture = Join-Path $env:RUNNER_TEMP 'wxele-six-format-startup.png'
+          $captureArguments = @('--capture', $capture, '--capture-open-count', $paths.Count)
+          if ($IsMacOS) {
+            $app = Join-Path $env:WXELE_BUNDLE 'Wxele.app'
+            & open -n -W -a $app @paths --args @captureArguments
+            $exitCode = $LASTEXITCODE
+          } else {
+            $openArguments = @(foreach ($path in $paths) { '--open'; $path })
+            if ($IsWindows) {
+              $arguments = @($openArguments + $captureArguments | ForEach-Object { '"' + $_ + '"' })
+              $process = Start-Process $env:WXELE_BINARY -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+              $exitCode = $process.ExitCode
+            } else {
+              $env:ICED_BACKEND = 'tiny-skia'
+              & timeout 60s xvfb-run -a $env:WXELE_BINARY @openArguments @captureArguments
+              $exitCode = $LASTEXITCODE
+            }
+          }
+          if ($exitCode -ne 0) { throw 'Six-format document launch failed' }
+          $image = [IO.File]::ReadAllBytes($capture)
+          if ($image.Length -lt 33 -or [Convert]::ToHexString($image[0..7]) -ne '89504E470D0A1A0A') {
+            throw 'The app did not capture a window after opening all six documents'
+          }
+      - name: Verify legacy DOC append and DOCX recovery in the unpacked app
+        timeout-minutes: 2
+        run: |
+          $source = Join-Path $env:GITHUB_WORKSPACE 'research/compatibility-fixtures/apache-poi/simple.doc'
+          $edited = Join-Path $env:RUNNER_TEMP 'DOC追記 🦀.doc'
+          Copy-Item -LiteralPath $source -Destination $edited
+          $sourceHash = (Get-FileHash -LiteralPath $source).Hash
+
+          function Read-Document([string]$Path) {
+            if ($IsWindows) {
+              $json = Join-Path $env:RUNNER_TEMP 'doc-append-inspection.json'
+              $process = Start-Process -FilePath $env:WXELE_BINARY -ArgumentList ('--inspect "{0}"' -f $Path) -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $json
+              if ($process.ExitCode -ne 0) { throw "Cannot reopen $Path" }
+              return Get-Content -LiteralPath $json -Raw -Encoding utf8 | ConvertFrom-Json
+            }
+            $lines = & $env:WXELE_BINARY --inspect $Path
+            if ($LASTEXITCODE -ne 0) { throw "Cannot reopen $Path" }
+            return ($lines -join "`n") | ConvertFrom-Json
+          }
+
+          function Invoke-DocumentCapture([string]$Capture, [string[]]$Arguments) {
+            $Arguments = @('--capture', $Capture) + $Arguments
+            if ($IsWindows) {
+              $quoted = @($Arguments | ForEach-Object { '"' + $_ + '"' })
+              $process = Start-Process $env:WXELE_BINARY -ArgumentList $quoted -WindowStyle Hidden -Wait -PassThru
+              $code = $process.ExitCode
+            } elseif ($IsLinux) {
+              $env:ICED_BACKEND = 'tiny-skia'
+              & timeout 45s xvfb-run -a $env:WXELE_BINARY @Arguments
+              $code = $LASTEXITCODE
+            } else {
+              & open -n -W -a (Join-Path $env:WXELE_BUNDLE 'Wxele.app') --args @Arguments
+              $code = $LASTEXITCODE
+            }
+            if ($code -ne 0 -or !(Test-Path -LiteralPath $Capture)) { throw "Document capture failed for $Capture" }
+          }
+
+          $original = Read-Document $source
+          $previous = @($original.content.Text)
+          $expected = @($previous | ForEach-Object text)
+          $pass = 0
+          foreach ($paragraph in '東京 🦀', '你好 한글 Tiếng Việt') {
+            $pass++
+            $capture = Join-Path $env:RUNNER_TEMP "doc-append-$pass.png"
+            Invoke-DocumentCapture $capture @('--open', $edited, '--capture-save-text', $paragraph)
+            $expected += $paragraph
+            $reopened = Read-Document $edited
+            $actual = @($reopened.content.Text | ForEach-Object text)
+            if (($actual -join "`n") -cne ($expected -join "`n") -or
+                ($reopened.print | ConvertTo-Json -Depth 100 -Compress) -cne
+                ($original.print | ConvertTo-Json -Depth 100 -Compress)) {
+              throw "The reopened DOC lost text or print settings on pass $pass"
+            }
+            for ($i = 0; $i -lt $previous.Count; $i++) {
+              if (($reopened.content.Text[$i] | ConvertTo-Json -Depth 100 -Compress) -cne
+                  ($previous[$i] | ConvertTo-Json -Depth 100 -Compress)) {
+                throw "The DOC changed an existing paragraph on pass $pass"
+              }
+            }
+            $previous = @($reopened.content.Text)
+          }
+          $bytes = [IO.File]::ReadAllBytes($edited)
+          if ($bytes.Length -lt 8 -or [Convert]::ToHexString($bytes[0..7]) -ne 'D0CF11E0A1B11AE1' -or
+              (Test-Path -LiteralPath ([IO.Path]::ChangeExtension($edited, 'docx'))) -or
+              (Get-FileHash -LiteralPath $source).Hash -ne $sourceHash) {
+            throw 'DOC append changed the source fixture or the legacy output format'
+          }
+
+          $noteFixture = Join-Path (Split-Path $source) 'footnote.doc'
+          $legacy = Join-Path $env:RUNNER_TEMP '脚注付き 🦀.doc'
+          $modern = [IO.Path]::ChangeExtension($legacy, 'docx')
+          Copy-Item -LiteralPath $noteFixture -Destination $legacy
+          $noteHash = (Get-FileHash -LiteralPath $legacy).Hash
+          $before = Read-Document $legacy
+          $marker = '東京 🦀 你好 한글 Tiếng Việt'
+          $edit = @('--open', $legacy, '--capture-min-window', '--capture-save-text', $marker)
+          Invoke-DocumentCapture (Join-Path $env:RUNNER_TEMP 'doc-notes-offered.png') $edit
+          if ((Test-Path -LiteralPath $modern) -or (Get-FileHash -LiteralPath $legacy).Hash -ne $noteHash) {
+            throw 'Offering DOCX recovery changed a file'
+          }
+          Invoke-DocumentCapture (Join-Path $env:RUNNER_TEMP 'doc-notes-saved.png') ($edit + @('--capture-save-replace', "$marker=$marker"))
+          $reopened = Read-Document $modern
+          $expected = @($before.content.Text | ForEach-Object text) + $marker
+          if (($reopened.content.Text.text -join "`n") -cne ($expected -join "`n") -or
+              ($reopened.print | ConvertTo-Json -Depth 100 -Compress) -cne
+              ($before.print | ConvertTo-Json -Depth 100 -Compress)) {
+            throw 'DOCX recovery lost text or print settings'
+          }
+          $archive = [IO.Compression.ZipFile]::OpenRead($modern)
+          try {
+            $entry = $archive.GetEntry('word/document.xml')
+            if (!$entry) { throw 'Missing main document in recovered DOCX' }
+            $reader = [Xml.XmlReader]::Create($entry.Open(), [Xml.XmlReaderSettings]@{CloseInput=$true})
+            try {
+              while ($reader.Read()) {}
+            } finally { $reader.Dispose() }
+            foreach ($note in @(@{Part='footnotes'; Text='TestFootnote'}, @{Part='endnotes'; Text='TestEndnote'})) {
+              $entry = $archive.GetEntry("word/$($note.Part).xml")
+              if (!$entry) { throw "Missing $($note.Part) in recovered DOCX" }
+              $reader = [IO.StreamReader]::new($entry.Open())
+              try { [xml]$story = $reader.ReadToEnd() } finally { $reader.Dispose() }
+              if (!$story.DocumentElement.InnerText.Contains($note.Text)) {
+                throw "Recovered DOCX lost $($note.Text)"
+              }
+            }
+          } finally { $archive.Dispose() }
+          $modernHash = (Get-FileHash -LiteralPath $modern).Hash
+          Invoke-DocumentCapture (Join-Path $env:RUNNER_TEMP 'doc-notes-existing.png') $edit
+          if ((Get-FileHash -LiteralPath $legacy).Hash -ne $noteHash -or
+              (Get-FileHash -LiteralPath $modern).Hash -ne $modernHash) {
+            throw 'DOCX recovery changed the source or overwrote an existing DOCX'
+          }
+      - name: Capture the cell menu at minimum window size on macOS
+        if: runner.os == 'macOS'
+        timeout-minutes: 2
+        run: |
+          $app = Join-Path $env:WXELE_BUNDLE 'Wxele.app'
+          $sample = Join-Path $env:WXELE_BUNDLE 'examples/セルのふりがな.xlsx'
+          $capture = Join-Path $env:RUNNER_TEMP 'wxele-macos-cell-menu.png'
+          & open -n -W -a $app --args --open $sample --capture $capture --capture-open-count 1 --capture-min-window --capture-cell-menu
+          if ($LASTEXITCODE -ne 0) { throw 'macOS cell menu capture failed' }
+          $image = [IO.File]::ReadAllBytes($capture)
+          if ($image.Length -lt 33 -or [Convert]::ToHexString($image[0..7]) -ne '89504E470D0A1A0A') {
+            throw 'macOS cell menu capture is not a PNG'
+          }
+          $width = [Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt32($image, 16))
+          $height = [Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt32($image, 20))
+          if (($width -ne 960 -or $height -ne 600) -and ($width -ne 1920 -or $height -ne 1200)) {
+            throw "Unexpected macOS capture dimensions: ${width}x${height}"
+          }
+          Write-Output "macOS capture dimensions verified: ${width}x${height}"
+      - name: Preserve the other workbook when saving same-named files
+        timeout-minutes: 2
+        run: |
+          $paths = @(
+            foreach ($folder in '原本', '編集用') {
+              $directory = (New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP $folder)).FullName
+              $path = Join-Path $directory '集計 🦀.xlsx'
+              Copy-Item -LiteralPath (Join-Path $env:WXELE_BUNDLE 'examples/セルのふりがな.xlsx') -Destination $path
+              $path
+            }
+          )
+          $before = (Get-FileHash -LiteralPath $paths[0]).Hash
+          $capture = Join-Path $env:RUNNER_TEMP 'wxele-same-named-save.png'
+          $arguments = @(
+            '--open', $paths[0], '--open', $paths[1], '--capture-open-count', '2',
+            '--capture-save-cell', 'A3=編集用のみ', '--capture', $capture
+          )
+          if ($IsWindows) {
+            $quoted = @($arguments | ForEach-Object { '"' + $_ + '"' })
+            $process = Start-Process $env:WXELE_BINARY -ArgumentList $quoted -WindowStyle Hidden -Wait -PassThru
+            $exitCode = $process.ExitCode
+          } elseif ($IsLinux) {
+            $env:ICED_BACKEND = 'tiny-skia'
+            & timeout 60s xvfb-run -a $env:WXELE_BINARY @arguments
+            $exitCode = $LASTEXITCODE
+          } else {
+            & $env:WXELE_BINARY @arguments
+            $exitCode = $LASTEXITCODE
+          }
+          if ($exitCode -ne 0 -or !(Test-Path -LiteralPath $capture)) { throw 'Same-named workbook capture failed' }
+          if ((Get-FileHash -LiteralPath $paths[0]).Hash -ne $before -or
+              (Get-FileHash -LiteralPath $paths[1]).Hash -eq $before) {
+            throw 'Saving a same-named workbook changed the wrong file'
+          }
+          $inspection = Join-Path $env:RUNNER_TEMP 'wxele-same-named-save.json'
+          if ($IsWindows) {
+            $inspectArgs = @('--inspect', ('"{0}"' -f $paths[1]))
+            $process = Start-Process $env:WXELE_BINARY -ArgumentList $inspectArgs -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $inspection
+            $exitCode = $process.ExitCode
+          } else {
+            & $env:WXELE_BINARY --inspect $paths[1] | Set-Content -LiteralPath $inspection -Encoding utf8
+            $exitCode = $LASTEXITCODE
+          }
+          if ($exitCode -ne 0) { throw 'Reopening the edited workbook failed' }
+          $saved = Get-Content -LiteralPath $inspection -Raw -Encoding utf8 | ConvertFrom-Json
+          if ($saved.content.Sheets[0].cells.A3.input -cne '編集用のみ') {
+            throw 'The edit was missing from the selected workbook'
+          }
+      - name: Save, reopen, and print Unicode edits and Japanese ruby in the unpacked app
+        timeout-minutes: 5
+        run: |
+          $unicodeText = '東京 & 台北 🦀'
+          if ($IsLinux) { $env:ICED_BACKEND = 'tiny-skia' }
+          $samples = [ordered]@{}
+          foreach ($name in @('売上集計.xlsx', '旧形式の印刷設定.xls', '旧XLSの対数軸.xls', 'セルのふりがな.xls', 'セルのふりがな.xlsx',
+              'はじめに.docx', '横書きのルビ.docx', '縦書きのルビ.docx', '紹介.pptx')) {
+            $samples[$name] = Join-Path $env:WXELE_BUNDLE "examples/$name"
+          }
+          $fixtureRoot = Join-Path $env:GITHUB_WORKSPACE 'research/compatibility-fixtures/apache-poi'
+          $samples['simple.doc'] = Join-Path $fixtureRoot 'simple.doc'
+          $samples['basic_test_ppt_file.ppt'] = Join-Path $fixtureRoot 'basic_test_ppt_file.ppt'
+          foreach ($name in $samples.Keys) {
+            $edited = Join-Path $env:RUNNER_TEMP $name
+            $capture = Join-Path $env:RUNNER_TEMP "$name-saved.png"
+            Copy-Item -LiteralPath $samples[$name] -Destination $edited
+            $expected = $unicodeText
+            $spreadsheet = $name -match '\.xlsx?$'
+            $legacyAxisSample = $name -ceq '旧XLSの対数軸.xls'
+            $cellAddress = if ($legacyAxisSample) { 'B4' } else { 'A2' }
+            if ($legacyAxisSample) { $expected = '6' }
+            $editFlag = if ($spreadsheet) { '--capture-save-cell' } else { '--capture-save-text' }
+            $edit = if ($spreadsheet) { "$cellAddress=$expected" } else { $expected }
+            $legacy = $name -match '\.(doc|ppt)$'
+            if ($legacy) {
+              $source = $samples[$name]
+              if ($IsWindows) {
+                $baselinePath = Join-Path $env:RUNNER_TEMP "$name-original.json"
+                $process = Start-Process -FilePath $env:WXELE_BINARY -ArgumentList ('--inspect "{0}"' -f $source) -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $baselinePath
+                if ($process.ExitCode -ne 0) { throw "Cannot inspect legacy fixture $name" }
+                $original = Get-Content -LiteralPath $baselinePath -Raw -Encoding utf8 | ConvertFrom-Json
+              } else {
+                $baseline = & $env:WXELE_BINARY --inspect $source
+                if ($LASTEXITCODE -ne 0) { throw "Cannot inspect legacy fixture $name" }
+                $original = $baseline -join "`n" | ConvertFrom-Json
+              }
+              $editFlag = '--capture-save-replace'
+              if ($name -like '*.doc') {
+                $edit = 'simple=台北語 🦀'
+                $expected = 'This is a 台北語 🦀 file created with Word 97-SR2.'
+              } else {
+                $edit = "This is a test title=$expected"
+              }
+            }
+            $rubyArguments = @()
+            $word = $name -like '*.docx'
+            $rubySample = $name -in @('横書きのルビ.docx', '縦書きのルビ.docx')
+            $phoneticSample = $name -in @('セルのふりがな.xls', 'セルのふりがな.xlsx')
+            $rubyBase = if ($rubySample) { '山' } else { '東京' }
+            $rubyReading = if ($rubySample) { 'さん' } else { 'とうきょう' }
+            $editArguments = @($editFlag, $edit)
+            if ($word) {
+              if ($rubySample) {
+                $expected = $rubyBase
+                $editArguments = @()
+              }
+              $rubyArguments = @('--capture-save-ruby', "$rubyBase=$rubyReading", '--capture-ruby-half-points', '7', '--preview')
+            } elseif ($phoneticSample) {
+              $expected = '🦀 日本語'
+              $editArguments = @()
+              $rubyArguments = @('--capture-save-phonetic', 'A2:日本=にっぽん', '--preview')
+            } elseif ($legacyAxisSample) {
+              $rubyArguments = @('--preview')
+            } elseif ($spreadsheet) {
+              $rubyArguments = @('--capture-save-phonetic', 'A2:東京=とうきょう', '--preview',
+                '--capture-range', 'A2:A2', '--capture-autofit-columns', '--capture-save-autofit')
+            }
+            if ($IsWindows) {
+              $arguments = ((@('--open', $edited, '--capture', $capture) + $editArguments + $rubyArguments) |
+                ForEach-Object { '"{0}"' -f $_ }) -join ' '
+              $process = Start-Process -FilePath $env:WXELE_BINARY -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+              if ($process.ExitCode -ne 0) { throw "Document edit capture failed for $name" }
+              $jsonPath = Join-Path $env:RUNNER_TEMP "$name-saved.json"
+              $process = Start-Process -FilePath $env:WXELE_BINARY -ArgumentList ('--inspect "{0}"' -f $edited) -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $jsonPath
+              if ($process.ExitCode -ne 0) { throw "Document reopen failed for $name" }
+              $reopened = Get-Content -LiteralPath $jsonPath -Raw -Encoding utf8 | ConvertFrom-Json
+            } else {
+              if ($IsLinux) {
+                timeout 60s xvfb-run -a $env:WXELE_BINARY --open $edited --capture $capture @editArguments @rubyArguments
+              } else {
+                & open -n -W -a (Join-Path $env:WXELE_BUNDLE 'Wxele.app') --args --open $edited --capture $capture @editArguments @rubyArguments
+              }
+              if ($LASTEXITCODE -ne 0) { throw "Document edit capture failed for $name" }
+              $json = & $env:WXELE_BINARY --inspect $edited
+              if ($LASTEXITCODE -ne 0) { throw "Document reopen failed for $name" }
+              $reopened = $json -join "`n" | ConvertFrom-Json
+            }
+            $actual = switch -Regex ($name) {
+              '\.xlsx?$' { $reopened.content.Sheets[0].cells.$cellAddress.value }
+              '\.doc$' { $reopened.content.Text[0].text }
+              '\.docx$' { $reopened.content.Text[-1].text }
+              '\.pptx?$' { $reopened.content.Slides[0].title }
+            }
+            if (-not (Test-Path -LiteralPath $capture) -or $actual -cne $expected) {
+              throw "Saved edit did not round-trip for $name"
+            }
+            if ($name -like '*.doc') {
+              $before = $original.content.Text
+              $after = $reopened.content.Text
+              if ($before.Count -ne $after.Count) { throw "Paragraph count changed for $name" }
+              for ($i = 1; $i -lt $before.Count; $i++) {
+                if ($before[$i].text -cne $after[$i].text) { throw "Unedited paragraph $i changed for $name" }
+              }
+            } elseif ($name -like '*.ppt') {
+              $before = $original.content.Slides
+              $after = $reopened.content.Slides
+              if ($before.Count -ne $after.Count) { throw "Slide count changed for $name" }
+              for ($i = 0; $i -lt $before.Count; $i++) {
+                if ($before[$i].body -cne $after[$i].body -or $before[$i].notes -cne $after[$i].notes -or
+                    ($i -gt 0 -and $before[$i].title -cne $after[$i].title)) {
+                  throw "Unedited slide content changed for $name at slide $($i + 1)"
+                }
+              }
+            }
+            if ($legacy -or $name -like '*.xls') {
+              $savedBytes = [IO.File]::ReadAllBytes($edited)
+              if ($savedBytes.Length -lt 8 -or [Convert]::ToHexString($savedBytes[0..7]) -ne 'D0CF11E0A1B11AE1') {
+                throw "Saved document lost its legacy binary format: $name"
+              }
+            }
+            if ($phoneticSample) {
+              $cell = $reopened.content.Sheets[0].cells.A2
+              $runs = $cell.phonetic_runs
+              if (!$cell.show_phonetic -or $runs.Count -ne 2 -or
+                  $runs[0].start -ne 3 -or $runs[0].end -ne 5 -or $runs[0].text -cne 'にっぽん' -or
+                  $runs[1].start -ne 5 -or $runs[1].end -ne 6 -or $runs[1].text -cne 'ご') {
+                throw "Edited partial phonetic reading did not round-trip for $name"
+              }
+              if ($reopened.content.Sheets[0].cells.B2.value -cne 'にっぽんご') {
+                throw "PHONETIC did not recalculate after the edit in $name"
+              }
+            } elseif ($legacyAxisSample) {
+              $chart = $reopened.content.Sheets[0].charts[0]
+              if ($chart.scale.log_base -ne 2 -or $chart.scale.minimum -ne 1.1 -or
+                  $chart.scale.maximum -ne 11.5 -or !$chart.axis_display.gridlines) {
+                throw "Saved logarithmic axis or its gridlines changed in $name"
+              }
+            } elseif ($spreadsheet) {
+              $sheet = $reopened.content.Sheets[0]
+              $cell = $sheet.cells.A2
+              $run = $cell.phonetic_runs[0]
+              if (!$cell.show_phonetic -or $cell.phonetic_runs.Count -ne 1 -or
+                  $run.start -ne 0 -or $run.end -ne 2 -or $run.text -cne 'とうきょう') {
+                throw "Saved Japanese phonetic reading did not round-trip for $name"
+              }
+              if ($sheet.widths.'1' -le 0 -or $sheet.automatic_column_widths.'1' -ne $sheet.widths.'1') {
+                throw "Saved automatic column width did not round-trip for $name"
+              }
+            }
+            if ($word) {
+              $archive = [IO.Compression.ZipFile]::OpenRead($edited)
+              try {
+                $reader = [IO.StreamReader]::new($archive.GetEntry('word/document.xml').Open())
+                try {
+                  [xml]$document = $reader.ReadToEnd()
+                } finally {
+                  $reader.Dispose()
+                }
+              } finally {
+                $archive.Dispose()
+              }
+              $xpath = '//*[local-name()="ruby"][*[local-name()="rubyBase" and .="{0}"] and *[local-name()="rt" and .="{1}"]]' -f $rubyBase,$rubyReading
+              $ruby = $document.SelectSingleNode($xpath)
+              if ($null -eq $ruby) { throw "Saved Japanese ruby did not round-trip for $name" }
+              $w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+              $rubySize = $ruby.SelectSingleNode('./*[local-name()="rubyPr"]/*[local-name()="hps"]')
+              if ($null -eq $rubySize -or $rubySize.GetAttribute('val', $w) -cne '7') {
+                throw "Saved ruby size did not round-trip for $name"
+              }
+              if ($rubySample) {
+                $align = $ruby.SelectSingleNode('./*[local-name()="rubyPr"]/*[local-name()="rubyAlign"]').GetAttribute('val', $w)
+                $expectedAlign = if ($name -eq '縦書きのルビ.docx') { 'rightVertical' } else { 'center' }
+                if ($align -cne $expectedAlign) { throw "Saved ruby alignment changed for $name" }
+              }
+            }
+            $editedPdf = Join-Path $env:RUNNER_TEMP "$name-saved.pdf"
+            if ($IsWindows) {
+              $printArgs = @('--export-print', ('"{0}"' -f $edited), ('"{0}"' -f $editedPdf), '--locale', 'ja-JP')
+              $process = Start-Process -FilePath $env:WXELE_BINARY -ArgumentList $printArgs -WindowStyle Hidden -Wait -PassThru
+              $printExitCode = $process.ExitCode
+            } else {
+              & $env:WXELE_BINARY --export-print $edited $editedPdf --locale ja-JP
+              $printExitCode = $LASTEXITCODE
+            }
+            if ($printExitCode -ne 0) { throw "PDF output failed after saving $name" }
+            $pdfText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($editedPdf))
+            if (!$pdfText.StartsWith('%PDF-') -or !$pdfText.TrimEnd().EndsWith('%%EOF') -or
+                $pdfText -notmatch '/Type\s*/Page\b') {
+              throw "PDF output after saving $name has no complete page"
+            }
+            $slideSample = $name -ceq '紹介.pptx'
+            if ($phoneticSample -or $rubySample -or $slideSample) {
+              $pageImage = Join-Path $env:RUNNER_TEMP "$name-print.png"
+              $renderOptions = @('--print-layout', '--locale', 'ja-JP')
+              if ($slideSample) { $renderOptions += @('--page', '2') }
+              if ($IsWindows) {
+                $renderArgs = @('--render', ('"{0}"' -f $edited), ('"{0}"' -f $pageImage)) + $renderOptions
+                $process = Start-Process -FilePath $env:WXELE_BINARY -ArgumentList $renderArgs -WindowStyle Hidden -Wait -PassThru
+                $renderExitCode = $process.ExitCode
+              } else {
+                & $env:WXELE_BINARY --render $edited $pageImage @renderOptions
+                $renderExitCode = $LASTEXITCODE
+              }
+              if ($renderExitCode -ne 0 -or !(Test-Path -LiteralPath $pageImage)) { throw "Print image failed for $name" }
+              if ($slideSample) {
+                $image = [IO.File]::ReadAllBytes($pageImage)
+                $boxes = [regex]::Matches($pdfText, '/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*\]')
+                if ($image.Length -lt 33 -or [Convert]::ToHexString($image[0..7]) -ne '89504E470D0A1A0A' -or $boxes.Count -lt 2) {
+                  throw 'Missing second printed slide or PNG'
+                }
+                $width = [Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt32($image, 16))
+                $height = [Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt32($image, 20))
+                $culture = [Globalization.CultureInfo]::InvariantCulture
+                $paperWidth = [double]::Parse($boxes[1].Groups[1].Value, $culture)
+                $paperHeight = [double]::Parse($boxes[1].Groups[2].Value, $culture)
+                if ([Math]::Abs($width - 1.5 * $paperWidth) -gt 1 -or [Math]::Abs($height - 1.5 * $paperHeight) -gt 1) {
+                  throw 'Slide PNG and print PDF use different page dimensions'
+                }
+              }
+              $digest = (Get-FileHash -LiteralPath $pageImage -Algorithm SHA256).Hash
+              Write-Output "Print image SHA256 for ${name}: $digest"
+            }
+          }
+      - name: Export, edit, and reopen legacy DOC and PPT from the native distribution
+        timeout-minutes: 5
+        run: |
+          $env:WXELE_TEST_DISTRIBUTION_BINARY = $env:WXELE_BINARY
+          ./scripts/cargo-limited.ps1 test -CargoArguments @('--locked', '--test', 'office', '-j', '1', 'legacy_doc_reads_only_main_story_and_joins_unicode_across_pieces', '--', '--exact')
+          if ($LASTEXITCODE -ne 0) { throw 'Legacy DOC distribution smoke test failed' }
+          ./scripts/cargo-limited.ps1 test -CargoArguments @('--locked', '--test', 'legacy_ppt', '-j', '1', 'ppt_uses_active_slide_list_and_newest_persist_records', '--', '--exact')
+          if ($LASTEXITCODE -ne 0) { throw 'Legacy PPT distribution smoke test failed' }

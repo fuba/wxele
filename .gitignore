@@ -1,0 +1,11 @@
+/target/
+/.wxele-cargo-build.lock
+/dist/
+/artifacts/
+/*.deb
+/research/dependency-audit/
+*.tmp
+*.wxele-recovery
+
+
+/*.log

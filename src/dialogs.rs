@@ -1,0 +1,214 @@
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unavailable;
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn choose(
+    save: bool,
+    extension: &str,
+    suggested: Option<&Path>,
+) -> Result<Option<PathBuf>, Unavailable> {
+    Ok(choose_native(save, extension, suggested))
+}
+
+#[cfg(windows)]
+fn choose_native(save: bool, extension: &str, suggested: Option<&Path>) -> Option<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::UI::Controls::Dialogs::*;
+    let presentation_save = save && matches!(extension, "pptx" | "ppt");
+    let filter: Vec<u16> = (if presentation_save {
+        "プレゼンテーション (*.pptx)\0*.pptx\0旧形式プレゼンテーション (*.ppt)\0*.ppt\0\0"
+    } else if extension == "pdf" {
+        "PDF\0*.pdf\0\0"
+    } else if extension == "png" {
+        "Images\0*.png;*.jpg;*.jpeg\0All files\0*.*\0\0"
+    } else {
+        "Office files\0*.xlsx;*.xls;*.docx;*.doc;*.pptx;*.ppt\0All files\0*.*\0\0"
+    })
+    .encode_utf16()
+    .collect();
+    let ext: Vec<u16> = extension.encode_utf16().chain(Some(0)).collect();
+    let mut path = vec![0u16; 32768];
+    if let Some(suggested) = suggested {
+        let initial: Vec<_> = suggested.as_os_str().encode_wide().collect();
+        if initial.len() < path.len() {
+            path[..initial.len()].copy_from_slice(&initial);
+        }
+    }
+    unsafe {
+        let mut dialog: OPENFILENAMEW = std::mem::zeroed();
+        dialog.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        dialog.lpstrFilter = filter.as_ptr();
+        if presentation_save {
+            dialog.nFilterIndex = if extension == "ppt" { 2 } else { 1 };
+        }
+        dialog.lpstrFile = path.as_mut_ptr();
+        dialog.nMaxFile = path.len() as u32;
+        dialog.lpstrDefExt = ext.as_ptr();
+        dialog.Flags = OFN_EXPLORER
+            | OFN_PATHMUSTEXIST
+            | OFN_NOCHANGEDIR
+            | if save {
+                OFN_OVERWRITEPROMPT
+            } else {
+                OFN_FILEMUSTEXIST
+            };
+        let success = if save {
+            GetSaveFileNameW(&mut dialog)
+        } else {
+            GetOpenFileNameW(&mut dialog)
+        };
+        if success == 0 {
+            return None;
+        }
+    }
+    let end = path.iter().position(|c| *c == 0).unwrap_or(path.len());
+    Some(PathBuf::from(std::ffi::OsString::from_wide(&path[..end])))
+}
+#[cfg(target_os = "macos")]
+fn choose_native(save: bool, extension: &str, suggested: Option<&Path>) -> Option<PathBuf> {
+    use objc2::{MainThreadMarker, rc::autoreleasepool};
+    use objc2_app_kit::{NSModalResponseOK, NSOpenPanel, NSSavePanel};
+    use objc2_foundation::{NSArray, NSString, NSURL};
+    use objc2_uniform_type_identifiers::UTType;
+    use std::{
+        ffi::{CStr, OsStr},
+        os::unix::ffi::OsStrExt,
+    };
+
+    let main_thread = MainThreadMarker::new()?;
+    let extensions: &[&str] = if save && matches!(extension, "ppt" | "pptx") {
+        if extension == "ppt" {
+            &["ppt", "pptx"]
+        } else {
+            &["pptx", "ppt"]
+        }
+    } else if save {
+        std::slice::from_ref(&extension)
+    } else if extension == "png" {
+        &["png", "jpg", "jpeg"]
+    } else {
+        &["xlsx", "xls", "docx", "doc", "pptx", "ppt"]
+    };
+    autoreleasepool(|_| {
+        let types: Vec<_> = extensions
+            .iter()
+            .filter_map(|extension| {
+                UTType::typeWithFilenameExtension(&NSString::from_str(extension))
+            })
+            .collect();
+        let types = NSArray::from_retained_slice(&types);
+        let show = |panel: &NSSavePanel| {
+            panel.setAllowedContentTypes(&types);
+            if panel.runModal() != NSModalResponseOK {
+                return None;
+            }
+            let url = panel.URL()?;
+            // The URL and its filesystem bytes remain valid inside this pool.
+            let path = unsafe { CStr::from_ptr(url.fileSystemRepresentation().as_ptr()) };
+            Some(PathBuf::from(OsStr::from_bytes(path.to_bytes())))
+        };
+        if save {
+            let panel = NSSavePanel::savePanel(main_thread);
+            panel.setAllowsOtherFileTypes(extension != "pdf");
+            if let Some(suggested) = suggested {
+                if let Some(name) = suggested.file_name().and_then(OsStr::to_str) {
+                    panel.setNameFieldStringValue(&NSString::from_str(name));
+                }
+                if let Some(directory) = suggested
+                    .parent()
+                    .filter(|path| path.is_absolute())
+                    .and_then(Path::to_str)
+                {
+                    let url =
+                        NSURL::fileURLWithPath_isDirectory(&NSString::from_str(directory), true);
+                    panel.setDirectoryURL(Some(&url));
+                }
+            }
+            show(&panel)
+        } else {
+            let panel = NSOpenPanel::openPanel(main_thread);
+            panel.setCanChooseFiles(true);
+            panel.setCanChooseDirectories(false);
+            panel.setAllowsMultipleSelection(false);
+            show(&panel)
+        }
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub fn choose(
+    save: bool,
+    extension: &str,
+    suggested: Option<&Path>,
+) -> Result<Option<PathBuf>, Unavailable> {
+    use std::{env, ffi::OsString, process::Command};
+
+    if env::var_os("DISPLAY").is_none_or(|value| value.is_empty())
+        && env::var_os("WAYLAND_DISPLAY").is_none_or(|value| value.is_empty())
+    {
+        return Err(Unavailable);
+    }
+    let mut dialog = Command::new("zenity");
+    dialog.arg("--file-selection");
+    if save {
+        let mut filename = OsString::from("--filename=");
+        if let Some(suggested) = suggested {
+            filename.push(suggested.as_os_str());
+        } else {
+            filename.push(format!("無題.{extension}"));
+        }
+        dialog
+            .args(["--title=名前を付けて保存", "--save", "--confirm-overwrite"])
+            .arg(filename);
+    } else {
+        dialog.arg("--title=開く").arg(if extension == "png" {
+            "--file-filter=画像 | *.png *.jpg *.jpeg *.PNG *.JPG *.JPEG"
+        } else {
+            "--file-filter=Office | *.xlsx *.xls *.docx *.doc *.pptx *.ppt *.XLSX *.XLS *.DOCX *.DOC *.PPTX *.PPT"
+        }).arg("--file-filter=すべてのファイル | *");
+    }
+    linux_selection(dialog.output().map_err(|_| Unavailable)?)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_selection(output: std::process::Output) -> Result<Option<PathBuf>, Unavailable> {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    match output.status.code() {
+        Some(0) => {
+            let path = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
+            if path.is_empty() || path.contains(&0) {
+                return Err(Unavailable);
+            }
+            Ok(Some(PathBuf::from(OsStr::from_bytes(path))))
+        }
+        Some(1) => Ok(None),
+        _ => Err(Unavailable),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub fn choose(_: bool, _: &str, _: Option<&Path>) -> Result<Option<PathBuf>, Unavailable> {
+    Err(Unavailable)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn linux_file_picker_keeps_path_bytes_and_distinguishes_cancel_from_failure() {
+    use std::os::unix::{ffi::OsStrExt, process::ExitStatusExt};
+    use std::process::{ExitStatus, Output};
+    let output = |code, stdout: &[u8]| Output {
+        status: ExitStatus::from_raw(code << 8),
+        stdout: stdout.to_vec(),
+        stderr: vec![],
+    };
+    let path = "/tmp/帳票 🦀 \n.xlsx ";
+    let selected = linux_selection(output(0, format!("{path}\n").as_bytes()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected.as_os_str().as_bytes(), path.as_bytes());
+    assert_eq!(linux_selection(output(1, b"")), Ok(None));
+    assert!(linux_selection(output(255, b"")).is_err());
+    assert!(linux_selection(output(0, b"\n")).is_err());
+}

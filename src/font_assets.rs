@@ -1,0 +1,283 @@
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+pub(crate) fn families() -> &'static [String] {
+    static FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
+    FAMILIES.get_or_init(|| {
+        let mut database = cosmic_text::fontdb::Database::new();
+        database.load_system_fonts();
+        load_portable_fonts(&mut database);
+        database
+            .faces()
+            .flat_map(|face| &face.families)
+            .map(|(name, _)| name)
+            .filter(|name| {
+                !name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control)
+            })
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    })
+}
+
+pub(crate) fn canonical_family(name: &str) -> Option<&'static str> {
+    let families = families();
+    families
+        .binary_search_by(|family| family.as_str().cmp(name))
+        .ok()
+        .map(|index| &families[index])
+        .or_else(|| {
+            families
+                .iter()
+                .find(|family| family.eq_ignore_ascii_case(name))
+        })
+        .or_else(|| {
+            let fallback = compatible_family(name)?;
+            families.iter().find(|family| family.as_str() == fallback)
+        })
+        .map(String::as_str)
+}
+
+pub(crate) fn text_family(name: &str) -> cosmic_text::Family<'_> {
+    let name = name.trim();
+    generic_family(name)
+        .unwrap_or_else(|| cosmic_text::Family::Name(canonical_family(name).unwrap_or(name)))
+}
+
+pub(crate) fn generic_family(name: &str) -> Option<cosmic_text::Family<'static>> {
+    use cosmic_text::Family;
+    let name = name.trim();
+    Some(if name.eq_ignore_ascii_case("sans-serif") {
+        Family::SansSerif
+    } else if name.eq_ignore_ascii_case("serif") {
+        Family::Serif
+    } else if name.eq_ignore_ascii_case("monospace") {
+        Family::Monospace
+    } else if name.eq_ignore_ascii_case("cursive") {
+        Family::Cursive
+    } else if name.eq_ignore_ascii_case("fantasy") {
+        Family::Fantasy
+    } else {
+        return None;
+    })
+}
+
+pub(crate) fn document_sans_serif(db: &cosmic_text::fontdb::Database) -> Option<&str> {
+    use cosmic_text::fontdb::{Family, Query};
+    let id = db
+        .query(&Query {
+            families: &[Family::SansSerif],
+            ..Default::default()
+        })
+        .or_else(|| query_named_face(db, "Arial", Query::default()))?;
+    db.face(id)?.families.first().map(|(name, _)| name.as_str())
+}
+
+pub(crate) fn editor_font(style: &crate::model::Style) -> iced::Font {
+    use iced::font::{Family, Style, Weight};
+    let name = style.font.trim();
+    let family = match name.to_ascii_lowercase().as_str() {
+        "sans-serif" => Family::SansSerif,
+        "serif" => Family::Serif,
+        "monospace" => Family::Monospace,
+        "cursive" => Family::Cursive,
+        "fantasy" => Family::Fantasy,
+        _ => canonical_family(name).map_or(iced::Font::DEFAULT.family, Family::Name),
+    };
+    iced::Font {
+        family,
+        weight: if style.bold {
+            Weight::Bold
+        } else {
+            Weight::Normal
+        },
+        style: if style.italic {
+            Style::Italic
+        } else {
+            Style::Normal
+        },
+        ..iced::Font::DEFAULT
+    }
+}
+
+fn compatible_family(name: &str) -> Option<&'static str> {
+    if name.eq_ignore_ascii_case("Calibri") {
+        Some("Carlito")
+    } else if name.eq_ignore_ascii_case("Arial") {
+        Some("Liberation Sans")
+    } else if name.eq_ignore_ascii_case("Times New Roman") {
+        Some("Liberation Serif")
+    } else if name.eq_ignore_ascii_case("Courier New") {
+        Some("Liberation Mono")
+    } else if name.eq_ignore_ascii_case("Yu Gothic") || name == "游ゴシック" {
+        Some("Noto Sans CJK JP")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn query_named_face(
+    db: &cosmic_text::fontdb::Database,
+    name: &str,
+    query: cosmic_text::fontdb::Query<'_>,
+) -> Option<cosmic_text::fontdb::ID> {
+    use cosmic_text::fontdb::{Family, Query};
+    let find = |name| {
+        db.query(&Query {
+            families: &[Family::Name(name)],
+            ..query
+        })
+    };
+    find(name)
+        .or_else(|| {
+            let family = db
+                .faces()
+                .flat_map(|face| &face.families)
+                .find(|(family, _)| family.eq_ignore_ascii_case(name))?;
+            find(&family.0)
+        })
+        .or_else(|| compatible_family(name).and_then(find))
+}
+
+/// Fonts supplied with the portable application, in addition to OS fonts.
+pub fn paths() -> &'static [PathBuf] {
+    static PATHS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    PATHS.get_or_init(|| {
+        #[cfg(test)]
+        if let Some(directory) = std::env::var_os("WXELE_TEST_PACKAGED_FONT_DIR") {
+            return font_paths(Path::new(&directory));
+        }
+        let Ok(executable) = std::env::current_exe() else {
+            return Vec::new();
+        };
+        let Some(parent) = executable.parent() else {
+            return Vec::new();
+        };
+        let directory = if cfg!(target_os = "macos") && parent.ends_with("Contents/MacOS") {
+            parent.join("../Resources/fonts")
+        } else {
+            parent.join("fonts")
+        };
+        font_paths(&directory)
+    })
+}
+
+pub(crate) fn load_portable_fonts(db: &mut cosmic_text::fontdb::Database) {
+    let paths = paths();
+    for path in paths {
+        let _ = db.load_font_file(path);
+    }
+    prefer_portable_fonts(db, paths);
+}
+
+pub(crate) fn font_system() -> cosmic_text::FontSystem {
+    let mut fonts = cosmic_text::FontSystem::new_with_fonts(
+        paths()
+            .iter()
+            .cloned()
+            .map(cosmic_text::fontdb::Source::File),
+    );
+    prefer_portable_fonts(fonts.db_mut(), paths());
+    fonts
+}
+
+/// Prefer packaged faces over installed revisions of those same faces.
+pub(crate) fn prefer_portable_fonts(db: &mut cosmic_text::fontdb::Database, paths: &[PathBuf]) {
+    use cosmic_text::fontdb::Source;
+    const GENERIC_FAMILIES: [&str; 3] = ["DejaVu Sans", "Liberation Serif", "Liberation Mono"];
+    let is_packaged = |face: &cosmic_text::fontdb::FaceInfo| match &face.source {
+        Source::File(path) | Source::SharedFile(path, _) => paths.contains(path),
+        Source::Binary(_) => false,
+    };
+    let mut packaged_names = std::collections::BTreeSet::new();
+    let mut packaged_regular = [false; GENERIC_FAMILIES.len()];
+    for face in db.faces().filter(|face| is_packaged(face)) {
+        if !face.post_script_name.is_empty() {
+            packaged_names.insert(face.post_script_name.clone());
+        }
+        if face.style == cosmic_text::fontdb::Style::Normal
+            && face.weight == cosmic_text::fontdb::Weight::NORMAL
+        {
+            for (present, family) in packaged_regular.iter_mut().zip(GENERIC_FAMILIES) {
+                *present |= face.families.iter().any(|(name, _)| name == family);
+            }
+        }
+    }
+    let duplicates: Vec<_> = db
+        .faces()
+        .filter(|face| !is_packaged(face) && packaged_names.contains(&face.post_script_name))
+        .map(|face| face.id)
+        .collect();
+    for id in duplicates {
+        db.remove_face(id);
+    }
+    let [sans, serif, mono] = GENERIC_FAMILIES;
+    if packaged_regular[0] {
+        db.set_sans_serif_family(sans);
+    }
+    if packaged_regular[1] {
+        db.set_serif_family(serif);
+    }
+    if packaged_regular[2] {
+        db.set_monospace_family(mono);
+    }
+}
+
+fn font_paths(directory: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = std::fs::read_dir(directory)
+        .into_iter()
+        .flatten()
+        .filter_map(std::result::Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    ["ttf", "ttc", "otf", "otc"]
+                        .iter()
+                        .any(|kind| ext.eq_ignore_ascii_case(kind))
+                })
+        })
+        .collect();
+    paths.sort_unstable();
+    paths
+}
+
+#[test]
+fn packaged_cjk_face_wins_without_replacing_other_regional_faces() {
+    use cosmic_text::fontdb::{
+        Database, FaceInfo, Family, ID, Language, Query, Source, Stretch, Style, Weight,
+    };
+    let mut db = Database::new();
+    let packaged = PathBuf::from("fonts/NotoSansCJK-Regular.ttc");
+    let face = |path: &Path, region: &str| FaceInfo {
+        id: ID::dummy(),
+        source: Source::File(path.into()),
+        index: 0,
+        families: vec![(
+            format!("Noto Sans CJK {region}"),
+            Language::English_UnitedStates,
+        )],
+        post_script_name: format!("NotoSansCJK{region}-Regular"),
+        style: Style::Normal,
+        weight: Weight::NORMAL,
+        stretch: Stretch::Normal,
+        monospaced: false,
+    };
+    let installed = db.push_face_info(face(Path::new("system/NotoSansCJK-Regular.ttc"), "JP"));
+    let korean = db.push_face_info(face(Path::new("system/NotoSansCJK-Regular.ttc"), "KR"));
+    let japanese = db.push_face_info(face(&packaged, "JP"));
+    prefer_portable_fonts(&mut db, &[packaged]);
+    assert!(db.face(installed).is_none());
+    for (name, expected) in [("Noto Sans CJK JP", japanese), ("Noto Sans CJK KR", korean)] {
+        assert_eq!(
+            db.query(&Query {
+                families: &[Family::Name(name)],
+                ..Query::default()
+            }),
+            Some(expected)
+        );
+    }
+}

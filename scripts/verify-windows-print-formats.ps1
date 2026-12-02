@@ -1,0 +1,88 @@
+#Requires -Version 7.0
+param(
+    [Parameter(Mandatory)][string]$Executable,
+    [Parameter(Mandatory)][string[]]$InputFiles,
+    [Parameter(Mandatory)][string]$OutputDirectory
+)
+
+$ErrorActionPreference = 'Stop'
+if (!$IsWindows) { throw 'Microsoft Print to PDF requires Windows.' }
+$program = (Resolve-Path -LiteralPath $Executable).Path
+$expected = @('.xlsx', '.xls', '.docx', '.doc', '.pptx', '.ppt')
+$fixtures = @{}
+foreach ($file in $InputFiles) {
+    $path = (Resolve-Path -LiteralPath $file).Path
+    $extension = [IO.Path]::GetExtension($path).ToLowerInvariant()
+    if ($extension -notin $expected -or $fixtures.ContainsKey($extension)) {
+        throw "Expected one fixture per Office format. Unexpected or duplicate path: $file"
+    }
+    $fixtures[$extension] = $path
+}
+if ($fixtures.Count -ne $expected.Count) { throw 'Supply one fixture for each of XLSX, XLS, DOCX, DOC, PPTX and PPT.' }
+
+$directory = New-Item -ItemType Directory -Path $OutputDirectory
+function Invoke-Wxele([string[]]$Arguments) {
+    $start = [Diagnostics.ProcessStartInfo]::new($program)
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (!$process.WaitForExit(60000)) {
+            $process.Kill()
+            $process.WaitForExit()
+            throw "Wxele timed out running $($Arguments[0])."
+        }
+        if ($process.ExitCode -ne 0) {
+            throw "Wxele failed running $($Arguments[0]) on $($Arguments[1]): $($stderr.GetAwaiter().GetResult())"
+        }
+        return $stdout.GetAwaiter().GetResult()
+    } finally {
+        $process.Dispose()
+    }
+}
+
+$results = foreach ($extension in $expected) {
+    $format = $extension.Substring(1)
+    $export = Join-Path $directory.FullName "$format-export.pdf"
+    $spooled = Join-Path $directory.FullName "$format-spooled.pdf"
+    $summary = Invoke-Wxele @('--export-print', $fixtures[$extension], $export)
+    if ($summary -notmatch '(?m)^(\d+) pages, \d+ raster pages\s*$') {
+        throw "Missing print export summary for $format."
+    }
+    $pages = [int]$Matches[1]
+    $audit = @(Invoke-Wxele @('--verify-printer-pdf', $fixtures[$extension], $spooled) | ConvertFrom-Json)
+    if ($pages -lt 1 -or $audit.Count -ne $pages) {
+        throw "Export and printer page counts differ for $format."
+    }
+    for ($index = 0; $index -lt $pages; $index++) {
+        if ($audit[$index].source_page -ne ($index + 1)) {
+            throw "Unexpected printer page order for $format."
+        }
+    }
+    foreach ($path in $export, $spooled) {
+        $stream = [IO.File]::OpenRead($path)
+        try {
+            $header = [byte[]]::new(5)
+            if ($stream.Read($header) -ne 5 -or [Text.Encoding]::ASCII.GetString($header) -cne '%PDF-') {
+                throw "Invalid PDF output: $path"
+            }
+        } finally {
+            $stream.Dispose()
+        }
+    }
+    [ordered]@{
+        format = $format
+        input = $fixtures[$extension]
+        export = $export
+        printer_pdf = $spooled
+        pages = $pages
+        printer_pages = $audit
+    }
+}
+ConvertTo-Json -InputObject @($results) -Depth 12 |
+    Set-Content -LiteralPath (Join-Path $directory.FullName 'verification.json') -Encoding utf8
+$results | ForEach-Object { Write-Output "$($_.format): $($_.pages) pages verified" }

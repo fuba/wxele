@@ -1,0 +1,1509 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum HeaderItem {
+    Open = 1,
+    Save,
+    Undo,
+    Redo,
+    Divider,
+    Tabs,
+    Documents,
+    PreviousPage,
+    PageCounter,
+    NextPage,
+    Edit,
+    Slides,
+    Expand,
+    Collapse,
+    PreviewActions,
+    PreviewZoom,
+    Preview,
+}
+
+// The low 60 bits hold up to twelve ordered five-bit header codes, zero-padded.
+pub const HEADER_ITEM_BITS: usize = 5;
+pub const HEADER_RASTER_SIDE: usize = 52;
+pub const RIBBON_ICON_CAPACITY: usize = 128;
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum ToolbarIcon {
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
+    Bold,
+    Italic,
+    Underline,
+    Strike,
+    Merge,
+    Open,
+    Save,
+    Undo,
+    Redo,
+    MoveLeft,
+    MoveRight,
+    Close,
+    Expand,
+    FileNew,
+    Sheet,
+    Print,
+    Pdf,
+    Preview,
+    AlignJustify,
+    AutoFit,
+    AutoFitWidth,
+    OuterBorders,
+    BottomBorder,
+    BetweenBorder,
+    InsideBorder,
+    Borders,
+    NoBorders,
+    SheetHeadings,
+    TextFormat,
+    Ruby,
+    Zero,
+    Copy,
+    DoubleUnderline,
+    TextShadow,
+    TextOutline,
+    TextSuperscript,
+    TextSubscript,
+    Fill,
+    Erase,
+    SortUp,
+    SortDown,
+    MoveUp,
+    MoveDown,
+    Find,
+    Chart,
+    Picture,
+    Shape,
+    FlipHorizontal,
+    FlipVertical,
+    Aggregate,
+    Add,
+    Remove,
+    HideSheet,
+    TopBorder,
+    LeftBorder,
+    RightBorder,
+}
+
+impl ToolbarIcon {
+    pub const ALL: [Self; 59] = [
+        Self::AlignLeft,
+        Self::AlignCenter,
+        Self::AlignRight,
+        Self::Bold,
+        Self::Italic,
+        Self::Underline,
+        Self::Strike,
+        Self::Merge,
+        Self::Open,
+        Self::Save,
+        Self::Undo,
+        Self::Redo,
+        Self::MoveLeft,
+        Self::MoveRight,
+        Self::Close,
+        Self::Expand,
+        Self::FileNew,
+        Self::Sheet,
+        Self::Print,
+        Self::Pdf,
+        Self::Preview,
+        Self::AlignJustify,
+        Self::AutoFit,
+        Self::AutoFitWidth,
+        Self::OuterBorders,
+        Self::BottomBorder,
+        Self::BetweenBorder,
+        Self::InsideBorder,
+        Self::Borders,
+        Self::NoBorders,
+        Self::SheetHeadings,
+        Self::TextFormat,
+        Self::Ruby,
+        Self::Zero,
+        Self::Copy,
+        Self::DoubleUnderline,
+        Self::TextShadow,
+        Self::TextOutline,
+        Self::TextSuperscript,
+        Self::TextSubscript,
+        Self::Fill,
+        Self::Erase,
+        Self::SortUp,
+        Self::SortDown,
+        Self::MoveUp,
+        Self::MoveDown,
+        Self::Find,
+        Self::Chart,
+        Self::Picture,
+        Self::Shape,
+        Self::FlipHorizontal,
+        Self::FlipVertical,
+        Self::Aggregate,
+        Self::Add,
+        Self::Remove,
+        Self::HideSheet,
+        Self::TopBorder,
+        Self::LeftBorder,
+        Self::RightBorder,
+    ];
+}
+pub const PREVIEW_FIT_PAGE: u32 = 0;
+pub const PREVIEW_FIT_WIDTH: u32 = 1;
+pub const PREVIEW_PAGE_INPUT_CAPACITY: usize = 128;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum PreviewScroll {
+    None,
+    Vertical,
+    Both,
+    Horizontal,
+}
+
+impl PreviewScroll {
+    pub fn from_code(code: u32) -> Option<Self> {
+        match code {
+            0 => Some(Self::None),
+            1 => Some(Self::Vertical),
+            2 => Some(Self::Both),
+            3 => Some(Self::Horizontal),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+#[repr(u32)]
+pub enum PreviewLabel {
+    PageInput,
+    PageHint,
+    Location,
+    EmptyCounter = 4,
+    EmptyPreview,
+    FitPage,
+    FitWidth,
+}
+pub const RUBY_EDIT_READING: u32 = 1;
+pub const RUBY_EDIT_BASE: u32 = 2;
+pub const RUBY_APPLY: u32 = 4;
+pub const RUBY_PREVIOUS: u32 = 8;
+pub const RUBY_NEXT: u32 = 16;
+
+pub const NAMES_OPEN: u32 = 1;
+pub const NAMES_EDITABLE: u32 = 2;
+pub const NAMES_SELECTED: u32 = 4;
+pub const NAMES_VALID: u32 = 8;
+pub const NAMES_CONTEXT: u32 = 16;
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum NameControl {
+    Open,
+    Choice,
+    New,
+    Name,
+    Scope,
+    Formula,
+    Hidden,
+    Selection,
+    Apply,
+    Remove,
+    Close,
+}
+impl NameControl {
+    pub const ALL: [Self; 11] = [
+        Self::Open,
+        Self::Choice,
+        Self::New,
+        Self::Name,
+        Self::Scope,
+        Self::Formula,
+        Self::Hidden,
+        Self::Selection,
+        Self::Apply,
+        Self::Remove,
+        Self::Close,
+    ];
+}
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum WordRubyControl {
+    Group,
+    Focus,
+    Reading,
+    Base,
+    Apply,
+    Remove,
+    AlignCenter,
+    AlignStart,
+    AlignEnd,
+    AlignDistributeLetter,
+    AlignDistributeSpace,
+    AlignRightVertical,
+    Previous,
+    Next,
+    AlignmentPicker,
+    SizePicker,
+}
+
+impl WordRubyControl {
+    pub const ALL: [Self; 16] = [
+        Self::Group,
+        Self::Focus,
+        Self::Reading,
+        Self::Base,
+        Self::Apply,
+        Self::Remove,
+        Self::AlignCenter,
+        Self::AlignStart,
+        Self::AlignEnd,
+        Self::AlignDistributeLetter,
+        Self::AlignDistributeSpace,
+        Self::AlignRightVertical,
+        Self::Previous,
+        Self::Next,
+        Self::AlignmentPicker,
+        Self::SizePicker,
+    ];
+}
+pub const SHEET_RUBY_EDITABLE: u32 = 1;
+pub const SHEET_RUBY_TEXT_CELL: u32 = 2;
+pub const SHEET_RUBY_HAS_READING: u32 = 4;
+pub const SHEET_RUBY_HAS_RANGE_READINGS: u32 = 8;
+pub const SHEET_RUBY_HAS_DRAFT: u32 = 16;
+pub const SHEET_RUBY_FORMATTING: u32 = 32;
+pub const SHEET_RUBY_MULTIPLE_READINGS: u32 = 64;
+pub const SHEET_RUBY_CAN_MOVE_PREVIOUS: u32 = 128;
+pub const SHEET_RUBY_CAN_MOVE_NEXT: u32 = 256;
+pub const RUBY_POSITION_BATCH: usize = 256;
+
+pub const TRENDLINE_TYPES: [&str; 6] = ["線形", "指数", "対数", "累乗", "多項式", "移動平均"];
+pub const TRENDLINE_EDITABLE: u32 = 1;
+pub const TRENDLINE_SELECTED: u32 = 2;
+pub const TRENDLINE_CUSTOM_DASH: u32 = 4;
+pub const TRENDLINE_HAS_LABEL: u32 = 8;
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum TrendlineControl {
+    Group,
+    Apply,
+    Remove,
+    Name,
+    Order,
+    Period,
+    Forward,
+    Backward,
+    Intercept,
+    Color,
+    Width,
+    CustomDash,
+    Curve,
+    Kind,
+    Dash,
+    Equation,
+    RSquared,
+    LabelLayout,
+    LabelNumberFormat,
+}
+
+impl TrendlineControl {
+    pub const ALL: [Self; 19] = [
+        Self::Group,
+        Self::Apply,
+        Self::Remove,
+        Self::Name,
+        Self::Order,
+        Self::Period,
+        Self::Forward,
+        Self::Backward,
+        Self::Intercept,
+        Self::Color,
+        Self::Width,
+        Self::CustomDash,
+        Self::Curve,
+        Self::Kind,
+        Self::Dash,
+        Self::Equation,
+        Self::RSquared,
+        Self::LabelLayout,
+        Self::LabelNumberFormat,
+    ];
+
+    pub fn bit(self) -> u32 {
+        1 << self as u8
+    }
+}
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum SheetRubyControl {
+    Show,
+    Base,
+    Occurrence,
+    Reading,
+    Apply,
+    Remove,
+    Alignment,
+    TextKind,
+    Size,
+    Font,
+    Color,
+    ResetFormat,
+    ChooseReading,
+    PreviousCell,
+    NextCell,
+    Emphasis,
+}
+
+impl SheetRubyControl {
+    pub const ALL: [Self; 16] = [
+        Self::Show,
+        Self::Base,
+        Self::Occurrence,
+        Self::Reading,
+        Self::Apply,
+        Self::Remove,
+        Self::Alignment,
+        Self::TextKind,
+        Self::Size,
+        Self::Font,
+        Self::Color,
+        Self::ResetFormat,
+        Self::ChooseReading,
+        Self::PreviousCell,
+        Self::NextCell,
+        Self::Emphasis,
+    ];
+}
+pub const HEADER_ITEM_CAPACITY: usize = 60 / HEADER_ITEM_BITS;
+pub const PREVIOUS_ENABLED: u64 = 1 << 60;
+pub const NEXT_ENABLED: u64 = 1 << 61;
+pub const HEADER_WRITES_ENABLED: u64 = 1 << 62;
+pub const GRID_AXIS_CAPACITY: usize = 64;
+pub const GRID_WHEEL_HORIZONTAL: i32 = 1;
+pub const GRID_WHEEL_ZOOM: i32 = 2;
+pub const HOME_GROUP_HEIGHT: u32 = 132;
+pub const RIBBON_COMMAND_HOME: u8 = 1 << 6;
+pub const RIBBON_RESET_HEADER: u32 = 1 << 0;
+pub const RIBBON_PRIORITIZE_PRINT_TITLES: u32 = 1 << 1;
+pub const RIBBON_SELECT_INITIAL_PHONETIC: u32 = 1 << 2;
+pub const RIBBON_FOCUS_FIND: u32 = 1 << 3;
+pub const CELL_UNDERLINES: [&str; 5] = [
+    "none",
+    "single",
+    "double",
+    "singleAccounting",
+    "doubleAccounting",
+];
+pub const RIBBON_COMMAND_TEXT_SIZE: u8 = 15;
+pub const RIBBON_TAB_PREVIOUS: u8 = 1;
+pub const RIBBON_TAB_LIST: u8 = 2;
+pub const RIBBON_TAB_NEXT: u8 = 3;
+pub const RIBBON_REGION_HEADER: u8 = 1;
+pub const RIBBON_REGION_COMMANDS: u8 = 2;
+pub const RIBBON_REGION_DIVIDER: u8 = 3;
+pub const RIBBON_HEADER_WRAP: u8 = 1;
+pub const RIBBON_HEADER_SHEET_SCOPE: u8 = 2;
+pub const WORKSPACE_PRINT_WARNING: u32 = 1;
+pub const WORKSPACE_PRINT_SETTINGS: u32 = 2;
+pub const WORKSPACE_CELL_PALETTE: u32 = 4;
+pub const STATUS_SHEET: u8 = 1;
+pub const STATUS_NOTICE: u8 = 2;
+pub const STATUS_PREVIEW: u8 = 3;
+pub const STATUS_RUBY: u8 = 4;
+pub const STATUS_WARNINGS: u8 = 5;
+pub const WORKSPACE_REGION_RIBBON: usize = 1;
+pub const WORKSPACE_REGION_PRINT_WARNING: usize = 2;
+pub const WORKSPACE_REGION_PALETTE: usize = 3;
+pub const WORKSPACE_REGION_CLOSE: usize = 4;
+pub const WORKSPACE_REGION_CONTENT: usize = 5;
+pub const WORKSPACE_REGION_WARNINGS: usize = 6;
+pub const WORKSPACE_REGION_STATUS: usize = 7;
+pub const SHEET_MENU_EDIT: u8 = 1;
+pub const SHEET_MENU_LEFT: u8 = 2;
+pub const SHEET_MENU_RIGHT: u8 = 4;
+pub const SHEET_MENU_HIDE_REMOVE: u8 = 8;
+pub const SHEET_MENU_REVEAL: u8 = 16;
+pub const SHEET_MENU_NAME_ROW: u8 = 1;
+pub const SHEET_MENU_MOVE_ROW: u8 = 2;
+pub const SHEET_MENU_STRUCTURE_ROW: u8 = 3;
+pub const SHEET_MENU_REVEAL_ROW: u8 = 4;
+pub const SHEET_MENU_OPEN: u32 = 1;
+pub const SHEET_MENU_FOCUS_NAME: u32 = 2;
+pub const ACCESSORY_BROWSER: u32 = 1 << 0;
+pub const ACCESSORY_PREVIEW: u32 = 1 << 1;
+pub const ACCESSORY_CHART_SHEET: u32 = 1 << 2;
+pub const ACCESSORY_READ_ONLY: u32 = 1 << 3;
+pub const ACCESSORY_UNRESOLVED_TITLES: u32 = 1 << 4;
+pub const ACCESSORY_PAGE_LAYOUT: u32 = 1 << 5;
+pub const ACCESSORY_PALETTE_REQUESTED: u32 = 1 << 6;
+pub const RIBBON_COMMAND_ICON_SIZE: u8 = 24;
+pub const RIBBON_COMMAND_HEIGHT: u8 = 60;
+pub const RIBBON_FIELD_TEXT_SIZE: u8 = 15;
+pub const RIBBON_FIELD_PADDING: [u8; 2] = [6, 8];
+pub const GRID_CONTEXT_KEEP: u32 = 1;
+pub const GRID_HEADING_DRAG_UPDATE: u32 = 1;
+pub const GRID_HEADING_DRAG_SCROLL: u32 = 2;
+pub const GRID_HEADING_DRAG_TRACK: u32 = 4;
+pub const GRID_BREAK_PIN_WHOLE: u32 = 1;
+pub const GRID_BREAK_PIN_PARTIAL: u32 = 2;
+pub const GRID_BREAK_MOVE_WHOLE: u32 = 3;
+pub const GRID_BREAK_MOVE_PARTIAL: u32 = 4;
+pub const GRID_PAGE_LABEL_HEIGHT: f32 = 18.;
+pub const GRID_HANDLE_CLEAR_CLICK: u32 = 1;
+pub const GRID_HANDLE_APPLY_DRAG: u32 = 2;
+pub const GRID_HANDLE_DOUBLE_CLICK: u32 = 3;
+pub const GRID_CELL_RELEASE_DRAG: u32 = 1;
+pub const GRID_CELL_RELEASE_SELECT: u32 = 2;
+pub const GRID_CELL_RELEASE_EDIT: u32 = 3;
+pub const GRID_CELL_DRAG_EXTEND: u32 = 1;
+pub const GRID_COMMIT_APPLY: u32 = 1;
+pub const GRID_COMMIT_ENTER: u32 = 2;
+pub const GRID_COMMIT_TAB: u32 = 3;
+pub const GRID_COMMIT_BACKTAB: u32 = 4;
+pub const GRID_FILL_HANDLE_SIZE: f32 = 6.;
+pub const GRID_INLINE_PADDING: [u16; 2] = [3, 4];
+pub const FORMULA_RUBY_ADD: u8 = 1;
+pub const FORMULA_RUBY_VISIBLE: u8 = 2;
+pub const FORMULA_RUBY_HIDDEN: u8 = 3;
+pub const GRID_CELL_DRAG_CLEAR_CLICK: u32 = 2;
+pub const GRID_CONTEXT_COMMIT: u32 = 2;
+pub const RIBBON_CHART_SHEET: i32 = 1 << 15;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum WordDecoration {
+    Group = 0,
+    DoubleStrike,
+    ClearDoubleStrike,
+    Highlight,
+    UnderlineColor,
+    Position,
+    PositionHint,
+    HorizontalInVertical,
+    ClearHorizontalInVertical,
+    CharacterSpacing,
+    CharacterSpacingHint,
+}
+
+pub const WORD_DECORATION_ENABLED: u64 = 1 << 60;
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum ChartDisplayUnitControl {
+    Group,
+    Unit,
+    XAxis,
+    YAxis,
+    Apply,
+    ShowName,
+    Name,
+    ApplyName,
+}
+
+impl ChartDisplayUnitControl {
+    pub const COUNT: usize = Self::ApplyName as usize + 1;
+}
+
+pub const CHART_UNIT_ROW: u32 = 1;
+pub const CHART_UNIT_EDIT: u32 = 2;
+pub const CHART_UNIT_TOGGLE: u32 = 4;
+pub const CHART_UNIT_CHECKED: u32 = 8;
+pub const CHART_UNIT_EDIT_NAME: u32 = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum CellAppearance {
+    Heading = 1,
+    Accent,
+    Attention,
+    Input,
+    Good,
+    Bad,
+    Total,
+    Note,
+}
+
+impl CellAppearance {
+    pub const ALL: [Self; 8] = [
+        Self::Heading,
+        Self::Accent,
+        Self::Attention,
+        Self::Input,
+        Self::Good,
+        Self::Bad,
+        Self::Total,
+        Self::Note,
+    ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum HomeFormat {
+    Bold = 1,
+    Italic,
+    Underline,
+    Strike,
+    Fill,
+    TextColor,
+    Superscript,
+    Subscript,
+    Baseline,
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
+    AlignTop,
+    AlignMiddle,
+    AlignBottom,
+    Wrap,
+    Shrink,
+    MergeCells,
+    UnmergeCells,
+    Borders,
+}
+
+impl HomeFormat {
+    pub const ALL: [Self; 20] = [
+        Self::Bold,
+        Self::Italic,
+        Self::Underline,
+        Self::Strike,
+        Self::Fill,
+        Self::TextColor,
+        Self::Superscript,
+        Self::Subscript,
+        Self::Baseline,
+        Self::AlignLeft,
+        Self::AlignCenter,
+        Self::AlignRight,
+        Self::AlignTop,
+        Self::AlignMiddle,
+        Self::AlignBottom,
+        Self::Wrap,
+        Self::Shrink,
+        Self::MergeCells,
+        Self::UnmergeCells,
+        Self::Borders,
+    ];
+}
+
+#[derive(Clone, Copy)]
+#[repr(i32)]
+pub enum HomeFormatGroup {
+    Font,
+    Horizontal,
+    Vertical,
+    TextFit,
+    Script,
+}
+
+pub const HOME_READ_ONLY: u32 = 1;
+pub const HOME_WORD_SELECTION: u32 = 1 << 1;
+pub const HOME_CELL_RANGE: u32 = 1 << 2;
+pub const HOME_BOLD: u32 = 1 << 3;
+pub const HOME_ITALIC: u32 = 1 << 4;
+pub const HOME_UNDERLINE: u32 = 1 << 5;
+pub const HOME_STRIKE: u32 = 1 << 6;
+pub const HOME_WRAP_ON: u32 = 1 << 7;
+pub const HOME_WRAP_MIXED: u32 = 1 << 8;
+pub const HOME_SHRINK_ON: u32 = 1 << 9;
+pub const HOME_SHRINK_MIXED: u32 = 1 << 10;
+pub const HOME_CAN_MERGE: u32 = 1 << 11;
+pub const HOME_CAN_UNMERGE: u32 = 1 << 12;
+pub const HOME_BOLD_MIXED: u32 = 1 << 13;
+pub const HOME_ITALIC_MIXED: u32 = 1 << 14;
+pub const HOME_UNDERLINE_MIXED: u32 = 1 << 15;
+pub const HOME_STRIKE_MIXED: u32 = 1 << 16;
+pub const HOME_CELL_SUPERSCRIPT: u32 = 1 << 17;
+pub const HOME_CELL_SUBSCRIPT: u32 = 1 << 18;
+pub const HOME_CELL_SCRIPT_MIXED: u32 = 1 << 19;
+
+pub const HOME_ENABLED: u64 = 1;
+pub const HOME_SELECTED: u64 = 2;
+pub const HOME_MIXED: u64 = 4;
+pub const HOME_STATE_BITS: usize = 3;
+
+pub const KEY_F1: u32 = 0x11_0000;
+pub const KEY_DELETE: u32 = 0x11_0001;
+pub const KEY_ESCAPE: u32 = 0x11_0002;
+pub const KEY_F2: u32 = 0x11_0003;
+pub const KEY_TAB: u32 = 0x11_0004;
+pub const KEY_ARROW_UP: u32 = 0x11_0005;
+pub const KEY_ARROW_DOWN: u32 = 0x11_0006;
+pub const KEY_ARROW_LEFT: u32 = 0x11_0007;
+pub const KEY_ARROW_RIGHT: u32 = 0x11_0008;
+pub const KEY_PAGE_UP: u32 = 0x11_0009;
+pub const KEY_PAGE_DOWN: u32 = 0x11_000a;
+pub const KEY_HOME: u32 = 0x11_000b;
+pub const KEY_END: u32 = 0x11_000c;
+pub const MOD_CONTROL: u32 = 1;
+pub const MOD_COMMAND: u32 = 1 << 1;
+pub const MOD_SHIFT: u32 = 1 << 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Shortcut {
+    None,
+    ToggleRibbon,
+    Save,
+    SaveAs,
+    Open,
+    Undo,
+    Redo,
+    Preview,
+    Find,
+    ToggleFormulas,
+    ClearCellContents,
+    CancelCellDraft,
+    CutCells,
+    CopyCells,
+    PasteCells,
+    EditCell,
+    CommitCellAcross,
+    MoveCellSelection,
+    FormatCells,
+    PreviewPreviousPage,
+    PreviewNextPage,
+    PreviewFirstPage,
+    PreviewLastPage,
+    MoveSheet,
+}
+
+#[derive(Clone, Copy)]
+#[repr(i32)]
+pub enum GridPointerEvent {
+    Press = 1,
+    Move,
+    Release,
+    Cancel,
+    Other,
+}
+
+#[derive(Clone, Copy)]
+#[repr(i32)]
+pub enum GridTarget {
+    None,
+    Cell,
+    Drawing,
+    Outline,
+    PreviewPage,
+    PageBreak,
+    ActivePageBreak,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum GridPointerAction {
+    None,
+    SelectCell,
+    ExtendSelection,
+    SelectDrawing,
+    FinishSelection,
+    ToggleOutline,
+    SelectPreviewPage,
+    BeginPageBreakDrag,
+    UpdatePageBreakDrag,
+    FinishPageBreakDrag,
+    CancelPageBreakDrag,
+    CapturePageBreakDrag,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum GridContextCommand {
+    Edit,
+    Cut,
+    Copy,
+    Paste,
+    Clear,
+    Format,
+    Phonetics,
+    Insert,
+    Delete,
+    AutoFit,
+    Hide,
+    Show,
+    ShowPhonetics,
+    HidePhonetics,
+    ClearFormatting,
+    PivotDetails,
+}
+
+impl GridContextCommand {
+    pub const CODE_BITS: u32 = 6;
+    pub const ENABLED: u64 = 1 << (Self::CODE_BITS - 1);
+    pub const INDEX_MASK: u64 = Self::ENABLED - 1;
+    pub const ALL: [Self; 16] = [
+        Self::Edit,
+        Self::Cut,
+        Self::Copy,
+        Self::Paste,
+        Self::Clear,
+        Self::Format,
+        Self::Phonetics,
+        Self::Insert,
+        Self::Delete,
+        Self::AutoFit,
+        Self::Hide,
+        Self::Show,
+        Self::ShowPhonetics,
+        Self::HidePhonetics,
+        Self::ClearFormatting,
+        Self::PivotDetails,
+    ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum WorkspacePane {
+    Files = 1,
+    PrintPreview,
+    Spreadsheet,
+    Word,
+    Slides,
+    SlideNotes,
+    ReadOnlySlideNotes,
+}
+
+pub const WORKSPACE_FILES: i32 = 1;
+pub const WORKSPACE_PREVIEW: i32 = 1 << 1;
+pub const WORKSPACE_NOTES: i32 = 1 << 2;
+pub const WORKSPACE_NOTES_EDITABLE: i32 = 1 << 3;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl WorkspacePane {
+    pub fn from_code(code: u8) -> Self {
+        [
+            Self::Files,
+            Self::PrintPreview,
+            Self::Spreadsheet,
+            Self::Word,
+            Self::Slides,
+            Self::SlideNotes,
+            Self::ReadOnlySlideNotes,
+        ][usize::from(code) - 1]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SectionGroup {
+    LineNumbers = 1,
+    TabInterval,
+    TabStops,
+    SectionBreak,
+    PageNumber,
+    PageAlignment,
+    Columns,
+    SlideSize,
+    SlidePaper,
+    SlideMargins,
+    SlidePrint,
+    SlidePdf,
+    SlideTarget,
+    SlideHandout,
+    Gutter,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SectionGroup {
+    pub fn from_code(code: u64) -> Self {
+        [
+            Self::LineNumbers,
+            Self::TabInterval,
+            Self::TabStops,
+            Self::SectionBreak,
+            Self::PageNumber,
+            Self::PageAlignment,
+            Self::Columns,
+            Self::SlideSize,
+            Self::SlidePaper,
+            Self::SlideMargins,
+            Self::SlidePrint,
+            Self::SlidePdf,
+            Self::SlideTarget,
+            Self::SlideHandout,
+            Self::Gutter,
+        ][code as usize - 1]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PrintGroup {
+    // The print plan stores the number of entries in its high nibble,
+    // allowing zero to represent a group in the lower nibbles.
+    ChartSize = 0,
+    PartialBreaks = 1,
+    Setup,
+    Scale,
+    PaperSize,
+    Margins,
+    Range,
+    FitPages,
+    RowHeadings,
+    ColumnHeadings,
+    HeaderFooter,
+    HeaderVariants,
+    Placement,
+    Items,
+    FirstPage,
+    Output,
+}
+
+pub const PRINT_GROUP_SEPARATOR: u64 = 1;
+pub const PRINT_GROUP_HEADER_FORMAT: u64 = 1 << 1;
+pub const PRINT_RIBBON_CHART: i32 = 1;
+pub const PRINT_RIBBON_TITLES: i32 = 1 << 1;
+
+pub const RIBBON_CONTROL_ENABLED: u8 = 0x80;
+pub const CHART_PRINT_SIZE_SELECTED: u8 = 0x40;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DimensionCommand {
+    InsertRows,
+    DeleteRows,
+    InsertColumns,
+    DeleteColumns,
+    GroupRows,
+    UngroupRows,
+    GroupColumns,
+    UngroupColumns,
+    ToggleRows,
+    ToggleColumns,
+    HideRows,
+    ShowRows,
+    HideColumns,
+    ShowColumns,
+}
+
+impl DimensionCommand {
+    pub const ALL: [Self; 14] = [
+        Self::InsertRows,
+        Self::DeleteRows,
+        Self::InsertColumns,
+        Self::DeleteColumns,
+        Self::GroupRows,
+        Self::UngroupRows,
+        Self::GroupColumns,
+        Self::UngroupColumns,
+        Self::ToggleRows,
+        Self::ToggleColumns,
+        Self::HideRows,
+        Self::ShowRows,
+        Self::HideColumns,
+        Self::ShowColumns,
+    ];
+}
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum ClipboardButton {
+    Paste,
+    Copy,
+    Cut,
+}
+
+impl ClipboardButton {
+    pub const ALL: [Self; 3] = [Self::Paste, Self::Copy, Self::Cut];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ItemStructureButton {
+    Add,
+    Remove,
+    MoveEarlier,
+    MoveLater,
+    Hide,
+    Show,
+}
+
+impl ItemStructureButton {
+    pub const ALL: [Self; 6] = [
+        Self::Add,
+        Self::Remove,
+        Self::MoveEarlier,
+        Self::MoveLater,
+        Self::Hide,
+        Self::Show,
+    ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SlideHandoutButton {
+    Frame,
+    Hidden,
+    Fit,
+}
+
+impl SlideHandoutButton {
+    pub const ALL: [Self; 3] = [Self::Frame, Self::Hidden, Self::Fit];
+}
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum DataControl {
+    Ascending,
+    Descending,
+    KeyColumn,
+    Header,
+    FilterQuery,
+    FilterInactive,
+    FilterActive,
+    ApplyFilter,
+    ClearFilter,
+    SummaryRange,
+    SummaryGuide,
+    Summarize,
+    CreatePivot,
+    PivotRows,
+    PivotValues,
+    PivotColumns,
+    PivotAggregate,
+    PivotDisplay,
+    PivotFilterColumns,
+    PivotFilterValue,
+    PivotFilterCells,
+    PivotItemsPerColumn,
+    PivotItemsPerRow,
+    PivotAcross,
+    SheetName,
+    RenameSheet,
+    MoveSheetLeft,
+    MoveSheetRight,
+    PivotRefresh,
+    PivotSource,
+    PivotDetails,
+    PivotSchedule,
+    PivotUnschedule,
+    CacheCompare,
+    CacheRefresh,
+    CacheSchedule,
+    CacheUnschedule,
+    PivotName,
+    ApplyPivotName,
+    PivotErrorCaption,
+    PivotMissingCaption,
+    ApplyPivotCaption,
+    ResetPivotCaption,
+    PivotTableChoice,
+    PivotValueField,
+    PivotValueAggregate,
+    PivotValueDisplay,
+    ResizeTable,
+    PivotPageItems,
+    PivotPageApply,
+    PivotSourceRange,
+    ApplyPivotSourceRange,
+    ResetPivotSourceRange,
+    PivotPrintTitles,
+    PreviewPivot,
+    PivotItemPageBreak,
+    PivotPrintItems,
+}
+
+impl DataControl {
+    pub const ALL: [Self; 57] = [
+        Self::Ascending,
+        Self::Descending,
+        Self::KeyColumn,
+        Self::Header,
+        Self::FilterQuery,
+        Self::FilterInactive,
+        Self::FilterActive,
+        Self::ApplyFilter,
+        Self::ClearFilter,
+        Self::SummaryRange,
+        Self::SummaryGuide,
+        Self::Summarize,
+        Self::CreatePivot,
+        Self::PivotRows,
+        Self::PivotValues,
+        Self::PivotColumns,
+        Self::PivotAggregate,
+        Self::PivotDisplay,
+        Self::PivotFilterColumns,
+        Self::PivotFilterValue,
+        Self::PivotFilterCells,
+        Self::PivotItemsPerColumn,
+        Self::PivotItemsPerRow,
+        Self::PivotAcross,
+        Self::SheetName,
+        Self::RenameSheet,
+        Self::MoveSheetLeft,
+        Self::MoveSheetRight,
+        Self::PivotRefresh,
+        Self::PivotSource,
+        Self::PivotDetails,
+        Self::PivotSchedule,
+        Self::PivotUnschedule,
+        Self::CacheCompare,
+        Self::CacheRefresh,
+        Self::CacheSchedule,
+        Self::CacheUnschedule,
+        Self::PivotName,
+        Self::ApplyPivotName,
+        Self::PivotErrorCaption,
+        Self::PivotMissingCaption,
+        Self::ApplyPivotCaption,
+        Self::ResetPivotCaption,
+        Self::PivotTableChoice,
+        Self::PivotValueField,
+        Self::PivotValueAggregate,
+        Self::PivotValueDisplay,
+        Self::ResizeTable,
+        Self::PivotPageItems,
+        Self::PivotPageApply,
+        Self::PivotSourceRange,
+        Self::ApplyPivotSourceRange,
+        Self::ResetPivotSourceRange,
+        Self::PivotPrintTitles,
+        Self::PreviewPivot,
+        Self::PivotItemPageBreak,
+        Self::PivotPrintItems,
+    ];
+}
+
+#[derive(Clone, Copy)]
+#[repr(i32)]
+pub enum DataSection {
+    SortAndFilter,
+    Summary,
+    PivotFields,
+    PivotFilters,
+    Sheet,
+    SelectedPivot,
+    PivotCaches,
+    PivotIdentity,
+    PivotErrorCaption,
+    PivotMissingCaption,
+    PivotValues,
+    Table,
+}
+
+pub const DATA_SHEET_CAN_MOVE_LEFT: u8 = 1;
+pub const DATA_SHEET_CAN_MOVE_RIGHT: u8 = 2;
+pub const DATA_PIVOT_CAN_REFRESH: u8 = 1;
+pub const DATA_PIVOT_HAS_SOURCE: u8 = 2;
+pub const DATA_PIVOT_SELECTED: u8 = 4;
+pub const DATA_PIVOT_SCHEDULED: u8 = 8;
+pub const DATA_PIVOT_EDIT_SOURCE: u8 = 16;
+pub const DATA_PIVOT_SOURCE_DRAFT: u8 = 32;
+pub const DATA_CACHE_CAN_SCHEDULE: u8 = 1;
+pub const DATA_CACHE_CAN_UNSCHEDULE: u8 = 2;
+pub const DATA_TABLE_HAS_PACKAGE: u8 = 1;
+pub const DATA_TABLE_HAS_ROWS: u8 = 2;
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum DataGroup {
+    Names,
+    Table,
+    SelectedPivot,
+    PivotName,
+    PivotError,
+    PivotMissing,
+    PivotValues,
+    PivotCaches,
+    Sort,
+    Filter,
+    Summary,
+    Sheet,
+}
+
+impl DataGroup {
+    pub const ALL: [Self; 12] = [
+        Self::Names,
+        Self::Table,
+        Self::SelectedPivot,
+        Self::PivotName,
+        Self::PivotError,
+        Self::PivotMissing,
+        Self::PivotValues,
+        Self::PivotCaches,
+        Self::Sort,
+        Self::Filter,
+        Self::Summary,
+        Self::Sheet,
+    ];
+}
+
+pub const DATA_GROUP_SEPARATOR: u8 = 0x80;
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum SearchControl {
+    Query,
+    FindNext,
+    Replacement,
+    ReplaceSelection,
+    ReplaceAll,
+    WordControls,
+}
+
+impl SearchControl {
+    pub const ALL: [Self; 6] = [
+        Self::Query,
+        Self::FindNext,
+        Self::Replacement,
+        Self::ReplaceSelection,
+        Self::ReplaceAll,
+        Self::WordControls,
+    ];
+}
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum ViewButton {
+    Preview,
+    Edit,
+    Collapse,
+    SlideNotes,
+    Close,
+    Open,
+    FreezePanes,
+    UnfreezePanes,
+}
+
+impl ViewButton {
+    pub const ALL: [Self; 8] = [
+        Self::Preview,
+        Self::Edit,
+        Self::Collapse,
+        Self::SlideNotes,
+        Self::Close,
+        Self::Open,
+        Self::FreezePanes,
+        Self::UnfreezePanes,
+    ];
+}
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum PrintButton {
+    Scale,
+    ActualSize,
+    PaperDimensions,
+    Preview,
+    Print,
+    Pdf,
+    HeaderFormat,
+    ChartFillPage,
+    ChartProportional,
+    ChartActualSize,
+    ApplySettings,
+    SelectionRange,
+    AddSelectionRange,
+    ApplyFitPages,
+    ApplyBreaks,
+    DefaultSlideShow,
+}
+
+impl PrintButton {
+    pub const ALL: [Self; 16] = [
+        Self::Scale,
+        Self::ActualSize,
+        Self::PaperDimensions,
+        Self::Preview,
+        Self::Print,
+        Self::Pdf,
+        Self::HeaderFormat,
+        Self::ChartFillPage,
+        Self::ChartProportional,
+        Self::ChartActualSize,
+        Self::ApplySettings,
+        Self::SelectionRange,
+        Self::AddSelectionRange,
+        Self::ApplyFitPages,
+        Self::ApplyBreaks,
+        Self::DefaultSlideShow,
+    ];
+}
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum PrintField {
+    Range,
+    LegacyRange,
+    FitWide,
+    FitTall,
+    RepeatRows,
+    RepeatColumns,
+    RowBreaks,
+    ColumnBreaks,
+    Scale,
+    PaperWidth,
+    PaperHeight,
+    MarginLeft,
+    MarginRight,
+    MarginTop,
+    MarginBottom,
+    MarginHeader,
+    MarginFooter,
+    Copies,
+    FirstPage,
+    HorizontalDpi,
+    VerticalDpi,
+    Header,
+    Footer,
+    HeaderFont,
+    HeaderSize,
+    HeaderColor,
+    OutputPages,
+    SlideRange,
+    SlideScope,
+    SlideShow,
+    PartialBreaks,
+}
+
+#[derive(Clone, Copy)]
+#[repr(u32)]
+pub enum PrintItem {
+    Errors,
+    Notes,
+}
+
+impl PrintField {
+    pub const ALL: [Self; 31] = [
+        Self::Range,
+        Self::LegacyRange,
+        Self::FitWide,
+        Self::FitTall,
+        Self::RepeatRows,
+        Self::RepeatColumns,
+        Self::RowBreaks,
+        Self::ColumnBreaks,
+        Self::Scale,
+        Self::PaperWidth,
+        Self::PaperHeight,
+        Self::MarginLeft,
+        Self::MarginRight,
+        Self::MarginTop,
+        Self::MarginBottom,
+        Self::MarginHeader,
+        Self::MarginFooter,
+        Self::Copies,
+        Self::FirstPage,
+        Self::HorizontalDpi,
+        Self::VerticalDpi,
+        Self::Header,
+        Self::Footer,
+        Self::HeaderFont,
+        Self::HeaderSize,
+        Self::HeaderColor,
+        Self::OutputPages,
+        Self::SlideRange,
+        Self::SlideScope,
+        Self::SlideShow,
+        Self::PartialBreaks,
+    ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PrintTarget {
+    CurrentSheet,
+    Workbook,
+    ChosenSheets,
+    Selection,
+    SelectedChart,
+}
+
+impl PrintTarget {
+    pub const ALL: [Self; 5] = [
+        Self::CurrentSheet,
+        Self::Workbook,
+        Self::ChosenSheets,
+        Self::Selection,
+        Self::SelectedChart,
+    ];
+}
+
+pub const PRINT_TARGET_SHEET_MENU: u32 = 1 << 8;
+pub const PRINT_TARGET_IGNORE_AREA: u32 = 1 << 9;
+pub const PRINT_TARGET_CURRENT_SHIFT: u32 = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SlidePrintTarget {
+    All,
+    Current,
+    Range,
+    SavedShow,
+}
+
+impl SlidePrintTarget {
+    pub const ALL: [Self; 4] = [Self::All, Self::Current, Self::Range, Self::SavedShow];
+}
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum PrintToggle {
+    Landscape,
+    Monochrome,
+    Draft,
+    Fit,
+    DifferentFirst,
+    DifferentOddEven,
+    CenterHorizontal,
+    CenterVertical,
+    OverThenDown,
+    Headings,
+    Grid,
+    IgnoreArea,
+    IncludeHiddenSlides,
+}
+
+impl PrintToggle {
+    pub const ALL: [Self; 13] = [
+        Self::Landscape,
+        Self::Monochrome,
+        Self::Draft,
+        Self::Fit,
+        Self::DifferentFirst,
+        Self::DifferentOddEven,
+        Self::CenterHorizontal,
+        Self::CenterVertical,
+        Self::OverThenDown,
+        Self::Headings,
+        Self::Grid,
+        Self::IgnoreArea,
+        Self::IncludeHiddenSlides,
+    ];
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PrintGroup {
+    pub fn from_code(code: u64) -> Self {
+        [
+            Self::ChartSize,
+            Self::PartialBreaks,
+            Self::Setup,
+            Self::Scale,
+            Self::PaperSize,
+            Self::Margins,
+            Self::Range,
+            Self::FitPages,
+            Self::RowHeadings,
+            Self::ColumnHeadings,
+            Self::HeaderFooter,
+            Self::HeaderVariants,
+            Self::Placement,
+            Self::Items,
+            Self::FirstPage,
+            Self::Output,
+        ][code as usize]
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl HeaderItem {
+    pub fn from_code(code: u64) -> Self {
+        [
+            Self::Open,
+            Self::Save,
+            Self::Undo,
+            Self::Redo,
+            Self::Divider,
+            Self::Tabs,
+            Self::Documents,
+            Self::PreviousPage,
+            Self::PageCounter,
+            Self::NextPage,
+            Self::Edit,
+            Self::Slides,
+            Self::Expand,
+            Self::Collapse,
+            Self::PreviewActions,
+            Self::PreviewZoom,
+            Self::Preview,
+        ][code as usize - 1]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FileGroup {
+    Create = 1,
+    Separator,
+    Storage,
+    SheetTarget,
+    DocumentTarget,
+    SlideTarget,
+    Pages,
+    Output,
+    SlideOutput,
+    Path,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FileCommand {
+    NewBook = 1,
+    NewDocument,
+    NewSlides,
+    Open,
+    Browse,
+    Save,
+    SaveAs,
+    Preview,
+    Pdf,
+    SlidePdf,
+    HandoutPdf,
+    Print,
+    Close,
+    OpenPath,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl FileCommand {
+    pub fn from_code(code: u64) -> Self {
+        [
+            Self::NewBook,
+            Self::NewDocument,
+            Self::NewSlides,
+            Self::Open,
+            Self::Browse,
+            Self::Save,
+            Self::SaveAs,
+            Self::Preview,
+            Self::Pdf,
+            Self::SlidePdf,
+            Self::HandoutPdf,
+            Self::Print,
+            Self::Close,
+            Self::OpenPath,
+        ][code as usize - 1]
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl FileGroup {
+    pub fn from_code(code: u64) -> Self {
+        [
+            Self::Create,
+            Self::Separator,
+            Self::Storage,
+            Self::SheetTarget,
+            Self::DocumentTarget,
+            Self::SlideTarget,
+            Self::Pages,
+            Self::Output,
+            Self::SlideOutput,
+            Self::Path,
+        ][code as usize - 1]
+    }
+}
+pub const HEADER_COLLAPSED: i32 = 1 << 0;
+pub const HEADER_MULTIPLE_DOCUMENTS: i32 = 1 << 1;
+pub const HEADER_READ_ONLY: i32 = 1 << 2;
+pub const GRID_OUTLINE_BUTTON_SIZE: f32 = 12.;

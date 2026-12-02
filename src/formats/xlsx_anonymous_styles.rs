@@ -1,0 +1,607 @@
+use super::{Element, NS, Node, Package, read_style, stylesheet_record};
+use std::collections::BTreeSet;
+
+fn known_element(node: &Element, attributes: &[&str]) -> bool {
+    node.namespace_uri() == Some(NS)
+        && node
+            .attrs
+            .iter()
+            .all(|(name, _)| attributes.contains(&name.as_str()))
+        && node.children.iter().all(|child| match child {
+            Node::Element(_) => true,
+            Node::Text(text) => text.trim().is_empty(),
+            Node::Raw(_) => false,
+        })
+}
+
+fn known_leaf(node: &Element, attributes: &[&str]) -> bool {
+    known_element(node, attributes) && node.elements().next().is_none()
+}
+
+fn boolean(value: &str) -> bool {
+    matches!(value, "0" | "1" | "false" | "true")
+}
+
+fn known_alignment(node: &Element) -> bool {
+    matches!(node.local(), "alignment")
+        && known_leaf(
+            node,
+            &[
+                "horizontal",
+                "vertical",
+                "wrapText",
+                "shrinkToFit",
+                "indent",
+                "textRotation",
+                "justifyLastLine",
+                "readingOrder",
+            ],
+        )
+        && node.attrs.iter().all(|(name, value)| match name.as_str() {
+            "horizontal" => [
+                "general",
+                "left",
+                "center",
+                "right",
+                "fill",
+                "justify",
+                "centerContinuous",
+                "distributed",
+            ]
+            .contains(&value.as_str()),
+            "vertical" => {
+                ["top", "center", "bottom", "justify", "distributed"].contains(&value.as_str())
+            }
+            "wrapText" | "shrinkToFit" | "justifyLastLine" => boolean(value),
+            "indent" => value.parse::<u8>().is_ok_and(|n| n <= 15),
+            "textRotation" => value.parse::<u8>().is_ok_and(|n| n <= 180 || n == 255),
+            "readingOrder" => value.parse::<u8>().is_ok_and(|n| n <= 2),
+            _ => false,
+        })
+}
+
+fn known_xf(root: &Element, record: &Element) -> bool {
+    known_element(
+        record,
+        &[
+            "fontId",
+            "fillId",
+            "borderId",
+            "numFmtId",
+            "xfId",
+            "applyFont",
+            "applyFill",
+            "applyBorder",
+            "applyNumberFormat",
+            "applyAlignment",
+        ],
+    ) && record.elements().count() <= 1
+        && record.elements().all(known_alignment)
+        && record.attrs.iter().all(|(name, value)| {
+            let (table, item) = match name.as_str() {
+                "fontId" => ("fonts", "font"),
+                "fillId" => ("fills", "fill"),
+                "borderId" => ("borders", "border"),
+                "xfId" => ("cellStyleXfs", "xf"),
+                "numFmtId" => {
+                    return value.parse::<u32>().is_ok_and(|id| {
+                        id == 0 || super::number_format_code(Some(root), id) != "General"
+                    });
+                }
+                _ => return boolean(value),
+            };
+            value
+                .parse::<usize>()
+                .is_ok_and(|index| stylesheet_record(root, table, item, index).is_some())
+        })
+}
+
+fn known_font_charset(node: &Element) -> bool {
+    known_leaf(node, &["val"])
+        && node
+            .attr("val")
+            .and_then(|value| value.parse::<u8>().ok())
+            .is_some_and(|value| {
+                // The BIFF reader represents ANSI (0) as an unspecified charset.
+                matches!(
+                    value,
+                    0x01 | 0x02
+                        | 0x4d
+                        | 0x80
+                        | 0x81
+                        | 0x82
+                        | 0x86
+                        | 0x88
+                        | 0xa1
+                        | 0xa2
+                        | 0xa3
+                        | 0xb1
+                        | 0xb2
+                        | 0xba
+                        | 0xcc
+                        | 0xdd
+                        | 0xee
+                        | 0xff
+                )
+            })
+}
+
+fn known_color(node: &Element) -> bool {
+    if !node.attr("tint").is_none_or(|value| {
+        value
+            .parse::<f64>()
+            .is_ok_and(|tint| (-1. ..=1.).contains(&tint))
+    }) {
+        return false;
+    }
+    if let Some(value) = node.attr("indexed") {
+        // Slots 64 and 65 refer to system colors rather than fixed palette entries.
+        return known_leaf(node, &["indexed", "tint"])
+            && value.parse::<u8>().is_ok_and(|index| index < 64);
+    }
+    known_leaf(node, &["rgb", "tint"])
+        && node.attr("rgb").is_some_and(|value| {
+            value.len() == 8
+                && value.starts_with("FF")
+                && value.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+}
+
+fn unique_elements(node: &Element) -> bool {
+    let mut names = BTreeSet::new();
+    node.elements().all(|child| names.insert(child.local()))
+}
+
+fn known_palette(colors: &Element, defaults_only: bool) -> bool {
+    if colors.local() != "colors" || !known_element(colors, &[]) || colors.elements().count() != 1 {
+        return false;
+    }
+    let Some(indexed) = colors.child_ns("indexedColors", NS) else {
+        return false;
+    };
+    known_element(indexed, &[])
+        && indexed.elements().count() == 64
+        && indexed.elements().enumerate().all(|(index, color)| {
+            color.local() == "rgbColor"
+                && known_leaf(color, &["rgb"])
+                && color.attr("rgb").is_some_and(|rgb| {
+                    rgb.len() == 8
+                        && rgb.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        && (rgb.starts_with("00") || rgb[..2].eq_ignore_ascii_case("ff"))
+                        && (!defaults_only && index >= 8
+                            || super::super::colors::rgb(rgb)
+                                == Some(super::super::colors::indexed(index)))
+                })
+        })
+}
+
+pub(super) fn is_explicit_default_palette(colors: &Element) -> bool {
+    known_palette(colors, true)
+}
+
+fn known_styles(root: &Element) -> bool {
+    unique_elements(root)
+        && root.local() == "styleSheet"
+        && root.namespace_uri() == Some(NS)
+        && root
+            .attrs
+            .iter()
+            .all(|(name, value)| (name == "xmlns" || name.starts_with("xmlns:")) && value == NS)
+        && root.children.iter().all(|child| {
+            matches!(child, Node::Element(_))
+                || matches!(child, Node::Text(text) if text.trim().is_empty())
+        })
+        && root.elements().all(|section| {
+            if section.local() == "colors" {
+                return known_palette(section, false);
+            }
+            known_element(section, &["count"])
+                && section
+                    .attr("count")
+                    .is_none_or(|count| count.parse::<usize>() == Ok(section.elements().count()))
+                && section
+                    .elements()
+                    .all(|record| match (section.local(), record.local()) {
+                        ("fonts", "font") => {
+                            known_element(record, &[])
+                                && unique_elements(record)
+                                && record.elements().all(|item| match item.local() {
+                                    "name" => {
+                                        known_leaf(item, &["val"])
+                                            && item.attr("val").is_some_and(|v| !v.is_empty())
+                                    }
+                                    "sz" => {
+                                        known_leaf(item, &["val"])
+                                            && item
+                                                .attr("val")
+                                                .and_then(|v| v.parse::<f32>().ok())
+                                                .is_some_and(|v| (1. ..=409.).contains(&v))
+                                    }
+                                    "b" | "i" | "strike" => {
+                                        known_leaf(item, &["val"])
+                                            && item.attr("val").is_none_or(boolean)
+                                    }
+                                    "u" => {
+                                        known_leaf(item, &["val"])
+                                            && item.attr("val").is_none_or(|v| {
+                                                [
+                                                    "none",
+                                                    "single",
+                                                    "double",
+                                                    "singleAccounting",
+                                                    "doubleAccounting",
+                                                ]
+                                                .contains(&v)
+                                            })
+                                    }
+                                    "vertAlign" => {
+                                        known_leaf(item, &["val"])
+                                            && item.attr("val").is_some_and(|v| {
+                                                ["baseline", "superscript", "subscript"]
+                                                    .contains(&v)
+                                            })
+                                    }
+                                    "charset" => known_font_charset(item),
+                                    "color" => known_color(item),
+                                    _ => false,
+                                })
+                        }
+                        ("fills", "fill") => {
+                            known_element(record, &[])
+                                && record.elements().count() <= 1
+                                && record.elements().all(|pattern| {
+                                    pattern.local() == "patternFill"
+                                        && known_element(pattern, &["patternType"])
+                                        && unique_elements(pattern)
+                                        && pattern
+                                            .attr("patternType")
+                                            .and_then(crate::model::StripeFill::pattern_code)
+                                            .is_some()
+                                        && pattern.elements().all(|color| {
+                                            matches!(color.local(), "fgColor" | "bgColor")
+                                                && known_color(color)
+                                        })
+                                })
+                        }
+                        ("borders", "border") => {
+                            known_element(record, &["diagonalUp", "diagonalDown"])
+                                && unique_elements(record)
+                                && !(record.child_ns("start", NS).is_some()
+                                    && record.child_ns("left", NS).is_some())
+                                && !(record.child_ns("end", NS).is_some()
+                                    && record.child_ns("right", NS).is_some())
+                                && record.attrs.iter().all(|(_, value)| boolean(value))
+                                && record.elements().all(|edge| {
+                                    matches!(
+                                        edge.local(),
+                                        "left"
+                                            | "right"
+                                            | "top"
+                                            | "bottom"
+                                            | "diagonal"
+                                            | "start"
+                                            | "end"
+                                    ) && known_element(edge, &["style"])
+                                        && edge.elements().count() <= 1
+                                        && edge.elements().all(|color| {
+                                            color.local() == "color" && known_color(color)
+                                        })
+                                })
+                        }
+                        ("numFmts", "numFmt") => {
+                            known_leaf(record, &["numFmtId", "formatCode"])
+                                && record
+                                    .attr("numFmtId")
+                                    .is_some_and(|v| v.parse::<u32>().is_ok_and(|id| id >= 164))
+                                && record.attr("formatCode").is_some()
+                        }
+                        ("cellStyleXfs", "xf") => {
+                            record.attr("xfId").is_none() && known_xf(root, record)
+                        }
+                        ("cellXfs", "xf") => known_xf(root, record),
+                        ("cellStyles", "cellStyle") => {
+                            known_leaf(record, &["name", "xfId", "builtinId"])
+                                && record.attr("name") == Some("Normal")
+                                && record.attr("xfId") == Some("0")
+                                && record.attr("builtinId") == Some("0")
+                        }
+                        _ => false,
+                    })
+                && matches!(
+                    section.local(),
+                    "fonts"
+                        | "fills"
+                        | "borders"
+                        | "numFmts"
+                        | "cellStyleXfs"
+                        | "cellXfs"
+                        | "cellStyles"
+                )
+        })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum StyleReference<'a> {
+    Row(&'a str),
+    Cell(&'a str),
+    Column(&'a str, &'a str),
+}
+
+impl<'a> StyleReference<'a> {
+    fn from_element(node: &'a Element) -> Option<Self> {
+        match node.local() {
+            "row" => Some(Self::Row(node.attr("r")?)),
+            "c" => Some(Self::Cell(node.attr("r")?)),
+            "col" => Some(Self::Column(node.attr("min")?, node.attr("max")?)),
+            _ => None,
+        }
+    }
+
+    fn attribute(self) -> &'static str {
+        match self {
+            Self::Column(..) => "style",
+            _ => "s",
+        }
+    }
+}
+
+fn restore_matching_elements<'a, 'b>(
+    before: impl Iterator<Item = &'a Element>,
+    mut after: impl Iterator<Item = &'b mut Element>,
+    mut restore: impl FnMut(&Element, &mut Element) -> Option<()>,
+) -> Option<()> {
+    for original in before {
+        restore(original, after.next()?)?;
+    }
+    after.next().is_none().then_some(())
+}
+
+pub(super) fn restore_equivalent_references(
+    source: &Package,
+    rebuilt: &Package,
+) -> Option<Package> {
+    let part = "xl/styles.xml";
+    let original = source.get(part).ok()?;
+    let generated = rebuilt.get(part).ok()?;
+    let inherited = original.child_ns("cellXfs", NS)?.elements().any(|xf| {
+        xf.attr("xfId")
+            .and_then(|id| id.parse::<usize>().ok())
+            .is_some_and(|id| id != 0)
+    });
+    if !inherited || !known_styles(&original) || !known_styles(&generated) {
+        return None;
+    }
+    let colors = super::super::colors::WorkbookColors::read(source, Some(&original));
+    let generated_colors = super::super::colors::WorkbookColors::read(rebuilt, Some(&generated));
+    if (0..64).any(|index| colors.indexed_color(index) != generated_colors.indexed_color(index)) {
+        return None;
+    }
+    let normal = stylesheet_record(&original, "cellStyleXfs", "xf", 0)?;
+    let generated_normal = stylesheet_record(&generated, "cellStyleXfs", "xf", 0)?;
+    if !super::super::xml::same_markup_ignoring_redundant_bindings(
+        &normal.bytes(),
+        &generated_normal.bytes(),
+    ) {
+        return None;
+    }
+    if read_style(Some(&original), None, &colors)
+        != read_style(Some(&generated), None, &generated_colors)
+    {
+        return None;
+    }
+    let mut candidate = rebuilt.clone();
+    let mut equivalent = BTreeSet::new();
+    for name in source
+        .parts
+        .keys()
+        .filter(|name| name.starts_with("xl/worksheets/") && name.ends_with(".xml"))
+    {
+        let before = source.get(name).ok()?;
+        let mut after = rebuilt.get(name).ok()?;
+        let mut restore = |before: &Element, after: &mut Element| -> Option<()> {
+            let key = StyleReference::from_element(before)?;
+            if StyleReference::from_element(after)? != key {
+                return None;
+            }
+            let attr = key.attribute();
+            let previous = before.attr(attr);
+            let current = after.attr(attr);
+            if !matches!(key, StyleReference::Cell(_)) && previous.is_some() != current.is_some() {
+                return None;
+            }
+            let index = |id: Option<&str>| id.unwrap_or("0").parse::<usize>().ok();
+            let pair = (index(previous)?, index(current)?);
+            if !equivalent.contains(&pair) {
+                stylesheet_record(&original, "cellXfs", "xf", pair.0)?;
+                stylesheet_record(&generated, "cellXfs", "xf", pair.1)?;
+                let style = read_style(Some(&original), previous, &colors);
+                let regenerated = read_style(Some(&generated), current, &generated_colors);
+                if style != regenerated {
+                    return None;
+                }
+                equivalent.insert(pair);
+            }
+            if let Some(id) = previous {
+                after.set(attr, id);
+            } else {
+                after.remove_attribute(attr);
+            }
+            Some(())
+        };
+        let original_rows = before
+            .child_ns("sheetData", NS)
+            .into_iter()
+            .flat_map(Element::elements)
+            .filter(|e| super::is_sheet_element(e, "row"));
+        let generated_rows = after
+            .child_ns_mut("sheetData", NS)
+            .into_iter()
+            .flat_map(Element::elements_mut)
+            .filter(|e| super::is_sheet_element(e, "row"));
+        restore_matching_elements(original_rows, generated_rows, |before, after| {
+            restore(before, after)?;
+            let original_cells = before
+                .elements()
+                .filter(|e| super::is_sheet_element(e, "c"));
+            let generated_cells = after
+                .elements_mut()
+                .filter(|e| super::is_sheet_element(e, "c"));
+            restore_matching_elements(original_cells, generated_cells, &mut restore)
+        })?;
+
+        let original_columns = before
+            .child_ns("cols", NS)
+            .into_iter()
+            .flat_map(Element::elements)
+            .filter(|e| super::is_sheet_element(e, "col"));
+        let generated_columns = after
+            .child_ns_mut("cols", NS)
+            .into_iter()
+            .flat_map(Element::elements_mut)
+            .filter(|e| super::is_sheet_element(e, "col"));
+        restore_matching_elements(original_columns, generated_columns, restore)?;
+        candidate.put(name, &after);
+    }
+    candidate
+        .parts
+        .insert(part.into(), source.parts.get(part)?.clone());
+    Some(candidate)
+}
+
+#[test]
+fn xls_conversion_keeps_anonymous_inherited_cell_display_and_refuses_named_styles() {
+    use crate::model::{Content, Document, Kind};
+
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let sheet = &mut sheets[0];
+    sheet.widths.insert(1, 145.);
+    let cell = sheet.ensure_cell(1, 1);
+    cell.input = "0.25".into();
+    cell.style.number_format = "0.00%".into();
+    cell.style.text_language = Some("ko-KR".into());
+    cell.style.font_charset = Some(0x82);
+    cell.style.horizontal = "right".into();
+    cell.style.fill = Some([153, 153, 255]);
+    doc.recalculate();
+    let mut package = super::super::xlsx::write(&doc).unwrap();
+    let sheet_part = package
+        .parts
+        .keys()
+        .find(|name| name.starts_with("xl/worksheets/") && name.ends_with(".xml"))
+        .unwrap()
+        .clone();
+    let original_sheet = package.get(&sheet_part).unwrap();
+    let index: usize = original_sheet
+        .child_ns("sheetData", NS)
+        .unwrap()
+        .child_ns("row", NS)
+        .unwrap()
+        .child_ns("c", NS)
+        .unwrap()
+        .attr("s")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut styles = package.get("xl/styles.xml").unwrap();
+    let mut parent = stylesheet_record(&styles, "cellXfs", "xf", index)
+        .unwrap()
+        .clone();
+    parent.remove_attribute("xfId");
+    let fill: usize = parent.attr("fillId").unwrap().parse().unwrap();
+    let fg = styles
+        .child_ns_mut("fills", NS)
+        .unwrap()
+        .elements_mut()
+        .nth(fill)
+        .unwrap()
+        .child_ns_mut("patternFill", NS)
+        .unwrap()
+        .child_ns_mut("fgColor", NS)
+        .unwrap();
+    fg.remove_attribute("rgb");
+    fg.set("indexed", "24");
+    fg.set("tint", "-0.5");
+    let parents = styles.child_ns_mut("cellStyleXfs", NS).unwrap();
+    let parent_index = parents.elements().count();
+    parents.push(parent);
+    parents.set("count", &parents.elements().count().to_string());
+    let cell_xf = styles
+        .child_ns_mut("cellXfs", NS)
+        .unwrap()
+        .elements_mut()
+        .nth(index)
+        .unwrap();
+    *cell_xf = cell_xf
+        .new_child("xf")
+        .with("xfId", &parent_index.to_string());
+    let mut colors = styles.new_child("colors");
+    let mut indexed = colors.new_child("indexedColors");
+    for index in 0..64 {
+        let [r, g, b] = super::super::colors::indexed(index);
+        indexed.push(
+            indexed
+                .new_child("rgbColor")
+                .with("rgb", &format!("00{r:02X}{g:02X}{b:02X}")),
+        );
+    }
+    colors.push(indexed);
+    assert!(is_explicit_default_palette(&colors));
+    let mut modified = colors.clone();
+    modified
+        .child_mut("indexedColors")
+        .unwrap()
+        .elements_mut()
+        .nth(24)
+        .unwrap()
+        .set("rgb", "00FF0000");
+    assert!(!is_explicit_default_palette(&modified));
+    styles.push(colors);
+    package.put("xl/styles.xml", &styles);
+
+    let path = std::env::temp_dir().join(format!(
+        "wxele-inherited-xf-{}.xls",
+        crate::model::new_chart_id()
+    ));
+    let mut opened = super::read(package.clone()).unwrap();
+    super::super::save(&mut opened, &path).unwrap();
+    let reopened = super::super::open(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let Content::Sheets(sheets) = reopened.content else {
+        unreachable!()
+    };
+    let cell = sheets[0].cell(1, 1).unwrap();
+    assert_eq!(cell.display, "25.00%");
+    assert_eq!(cell.style.horizontal, "right");
+    assert_eq!(cell.style.fill, Some([0, 0, 204]));
+    assert_eq!(cell.style.text_language.as_deref(), Some("ko-KR"));
+    assert_eq!(cell.style.font_charset, Some(0x82));
+
+    styles.remove_ns("colors", NS);
+    styles.push(modified);
+    package.put("xl/styles.xml", &styles);
+    let mut custom = super::read(package.clone()).unwrap();
+    super::super::save(&mut custom, &path).unwrap();
+    let reopened = super::super::open(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(reopened.indexed_colors[24], [255, 0, 0]);
+    let Content::Sheets(sheets) = reopened.content else {
+        unreachable!()
+    };
+    assert_eq!(sheets[0].cell(1, 1).unwrap().style.fill, Some([128, 0, 0]));
+
+    let mut names = styles.new_child("cellStyles").with("count", "1");
+    names.push(
+        names
+            .new_child("cellStyle")
+            .with("name", "Forecast")
+            .with("xfId", &parent_index.to_string()),
+    );
+    styles.push(names);
+    package.put("xl/styles.xml", &styles);
+    let mut named = super::read(package).unwrap();
+    assert!(super::super::save(&mut named, &path).is_err());
+    assert!(!path.exists());
+}
