@@ -18968,6 +18968,30 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn reset_chart_drafts_restores_selected_grouped_chart_without_editing_it() {
+        let (mut app, path, _) = nested_chart_fixture("散布図", true);
+        let _ = app.update(Message::DrawingGroupSelect(0));
+        let _ = app.update(Message::GroupChildChoice("chart-0: グラフ".into()));
+        assert_eq!(app.selected_chart_print_target(), Some((0, true)));
+        let title = app.chart_title.clone();
+        let range = app.chart_data_range.clone();
+        let undo_count = app.tabs[0].undo.len();
+        let before = serde_json::to_value(app.doc()).unwrap();
+
+        let _ = app.update(Message::ChartTitleDraft("未適用タイトル".into()));
+        let _ = app.update(Message::ChartRangeDraft("未適用範囲".into()));
+        let _ = app.update(Message::ResetChartDrafts);
+
+        assert_eq!(app.chart_title, title);
+        assert_eq!(app.chart_title_editor.text().trim_end_matches('\n'), title);
+        assert_eq!(app.chart_data_range, range);
+        assert_eq!(app.selected_chart_print_target(), Some((0, true)));
+        assert_eq!(app.tabs[0].undo.len(), undo_count);
+        assert_eq!(serde_json::to_value(app.doc()).unwrap(), before);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn grouped_chart_named_source_inputs_survive_undo_save_and_reopen() {
         for kind in ["棒", "円", "ドーナツ", "散布図", "バブル"] {
             let (mut app, path, _) = nested_chart_fixture(kind, true);
@@ -50881,6 +50905,7 @@ impl App {
                 if let Some(index) = self.selected_chart {
                     return self.update(Message::ChartSelect(index));
                 }
+                self.sync_group_chart_drafts();
             }
             Message::ApplyChartTitle | Message::ApplyChartRange => {
                 let title = matches!(message, Message::ApplyChartTitle);
