@@ -770,6 +770,7 @@ struct CellContent {
     floating: Vec<CellFloating>,
     measured_width: f32,
     notes: Vec<CellNote>,
+    page_break_before: bool,
 }
 
 struct CellNote {
@@ -905,8 +906,11 @@ fn body_cell(
     let mut after: f32 = 0.;
     let mut measured_width = 0_f32;
     let mut notes = Vec::new();
-    for mut block in blocks {
-        if block.break_before != BreakBefore::None {
+    let page_break_before = blocks
+        .first()
+        .is_some_and(|block| block.break_before == BreakBefore::Paragraph);
+    for (index, mut block) in blocks.into_iter().enumerate() {
+        if block.break_before != BreakBefore::None && !(index == 0 && page_break_before) {
             return Err("表セル内の改ページは現在のレイアウトでは未対応です".into());
         }
         let gap = block.gap(after, true);
@@ -1038,6 +1042,7 @@ fn body_cell(
         floating,
         measured_width,
         notes,
+        page_break_before,
     })
 }
 
@@ -1703,6 +1708,7 @@ fn table_blocks(
     let mut result: Vec<Block> = Vec::new();
     let mut group_start = 0;
     let mut group_end = 0;
+    let mut group_page_break = false;
     let mut count = 0;
     let mut group_owners = Vec::new();
     let mut group_notes = Vec::new();
@@ -1710,9 +1716,16 @@ fn table_blocks(
     let pattern_unit = 1.25_f32.max(width / 96.);
     for (ri, (row, content)) in table.rows.iter().zip(contents).enumerate() {
         let height = heights[ri];
+        let page_break = content.iter().any(|cell| cell.page_break_before);
+        if page_break && (ri < group_end || (repeating && ri > 0 && ri < header_rows)) {
+            return Err(
+                "表の改ページは縦結合や繰り返し見出しを分断しない行の先頭に指定してください".into(),
+            );
+        }
         if ri == group_end {
             group_start = ri;
             group_end = group_ends[ri];
+            group_page_break = page_break;
             group_owners.clear();
             group_notes.clear();
         }
@@ -2116,6 +2129,7 @@ fn table_blocks(
                     0.
                 };
             let mut added = 1;
+            let first_block = result.len() - 1;
             let single = group_end == group_start + 1;
             let row = &table.rows[group_start];
             let split_normal = body.is_some()
@@ -2149,6 +2163,9 @@ fn table_blocks(
             if group_end <= header_rows {
                 count += added;
             }
+            if group_page_break {
+                result[first_block].break_before = BreakBefore::Paragraph;
+            }
         }
     }
     if count > 0 && count < result.len() {
@@ -2176,8 +2193,12 @@ fn table_blocks(
             }
             block.repeat_header = Some(header.clone());
         }
-        result[0].keep_height =
-            header.height + result[count].height().max(result[count].keep_height);
+        result[0].keep_height = header.height
+            + if result[count].break_before == BreakBefore::Paragraph {
+                0.
+            } else {
+                result[count].height().max(result[count].keep_height)
+            };
     }
     Ok(result)
 }
@@ -2237,6 +2258,7 @@ pub(super) fn furniture_table(
                 floating,
                 measured_width,
                 notes: Vec::new(),
+                page_break_before: false,
             })
         },
     )?;

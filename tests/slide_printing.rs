@@ -19,7 +19,7 @@ fn page(width: f32, height: f32) -> Page {
     }
 }
 #[test]
-fn actual_size_print_centers_and_clips_an_oversized_slide() {
+fn actual_size_print_aligns_an_oversized_axis_and_centers_the_axis_that_fits() {
     let mut settings = PrintSettings {
         landscape: false,
         custom_paper: Some([300., 400.]),
@@ -38,7 +38,7 @@ fn actual_size_print_centers_and_clips_an_oversized_slide() {
     };
     let actual = render(&settings);
     assert!(actual[0].draws.iter().any(|draw| matches!(draw,
-        Draw::Rect { x, y, w, h, .. } if [*x, *y, *w, *h] == [-50., 100., 400., 200.]
+        Draw::Rect { x, y, w, h, .. } if [*x, *y, *w, *h] == [25., 100., 400., 200.]
     )));
     assert!(actual[0].draws.iter().any(|draw| matches!(
         draw,
@@ -999,6 +999,90 @@ fn slide_superscript_and_subscript_apply_inherited_and_direct_baselines() {
     assert!((normal.y - sup.y - 9.).abs() < 0.01);
     assert!((sub.y - normal.y - 7.5).abs() < 0.01);
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn outline_keeps_a_soft_break_inside_an_inherited_bullet() {
+    let path = std::env::temp_dir().join(format!(
+        "wxele-outline-soft-break-{}.pptx",
+        std::process::id()
+    ));
+    let mut doc = Document::new(Kind::Presentation);
+    let Content::Slides(slides) = &mut doc.content else {
+        unreachable!();
+    };
+    slides[0].title = "見出し".into();
+    slides[0].body = "語甲\n終".into();
+    formats::save(&mut doc, &path).unwrap();
+    let mut package = Package::read(&path).unwrap();
+    let part = "ppt/slides/wxele-slide1.xml";
+    let mut slide = package.get(part).unwrap();
+    let body = slide
+        .child_mut("cSld")
+        .unwrap()
+        .child_mut("spTree")
+        .unwrap()
+        .elements_mut()
+        .filter(|element| element.local() == "sp")
+        .nth(1)
+        .unwrap()
+        .child_mut("txBody")
+        .unwrap();
+    let mut level = Element::new("a:lvl3pPr");
+    level.push(Element::new("a:buChar").with("char", "◆"));
+    body.child_mut("lstStyle").unwrap().push(level);
+    let paragraph = body.child_mut("p").unwrap();
+    paragraph.children.insert(
+        0,
+        wxele::formats::Node::Element(Element::new("a:pPr").with("lvl", "2")),
+    );
+    let mut run = Element::new("a:r");
+    let mut text = Element::new("a:t");
+    text.children
+        .push(wxele::formats::Node::Text("語乙".into()));
+    run.push(text);
+    let insertion = paragraph
+        .children
+        .iter()
+        .position(|node| matches!(node, wxele::formats::Node::Element(child) if child.local() == "endParaRPr"))
+        .unwrap_or(paragraph.children.len());
+    paragraph.children.insert(
+        insertion,
+        wxele::formats::Node::Element(Element::new("a:br")),
+    );
+    paragraph
+        .children
+        .insert(insertion + 1, wxele::formats::Node::Element(run));
+    package.put(part, &slide);
+    package.write(&path).unwrap();
+    let mut doc = formats::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    doc.print.slide_handout = wxele::slides::Handout::Outline;
+    let pages = layout::print_pages_for(
+        &doc,
+        &mut TextEngine::default(),
+        layout::PrintScope::Workbook,
+    )
+    .unwrap();
+    assert_eq!(pages.len(), 1);
+    let glyphs = |text| {
+        pages[0]
+            .draws
+            .iter()
+            .filter_map(move |draw| match draw {
+                Draw::Glyph(glyph) if glyph.unicode == text => Some(glyph),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let marker = glyphs("◆");
+    assert_eq!(marker.len(), 1);
+    let word = glyphs("語");
+    assert_eq!(word.len(), 2);
+    let next = glyphs("終")[0];
+    assert!(word[0].y < word[1].y && word[1].y < next.y);
+    assert_eq!(word[0].x, word[1].x);
+    assert!(marker[0].x > next.x);
 }
 
 #[test]

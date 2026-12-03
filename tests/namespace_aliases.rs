@@ -314,6 +314,8 @@ fn powerpoint_reads_and_edits_drawingml_aliases_without_treating_foreign_a_as_te
         legacy_text_rotations: Vec::new(),
         legacy_text_bounds: Default::default(),
         legacy_body_line_flows: Vec::new(),
+        legacy_outline_levels: Vec::new(),
+        legacy_outline_bullets: Vec::new(),
         legacy_text_flow: [0; 2],
         legacy_gradient: None,
         legacy_shapes: Vec::new(),

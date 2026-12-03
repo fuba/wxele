@@ -757,6 +757,113 @@ impl Drop for Temp {
 }
 
 #[test]
+fn right_to_left_presentation_prints_handouts_from_the_upper_right_in_both_formats() {
+    use wxele::model::{Document, Kind};
+    let temp = Temp::new("rtl-handout.ppt");
+    let modern = Temp::new("rtl-handout.pptx");
+    let mut doc = Document::new(Kind::Presentation);
+    doc.print.slide_handout = Handout::Four;
+    doc.slide_right_to_left = true;
+    let Content::Slides(slides) = &mut doc.content else {
+        unreachable!()
+    };
+    let template = slides[0].clone();
+    slides.clear();
+    for index in 1..=4 {
+        let mut slide = template.clone();
+        slide.title = format!("Slide {index}");
+        slides.push(slide);
+    }
+    formats::save(&mut doc, &temp.0).unwrap();
+    let mut doc = formats::open(&temp.0).unwrap();
+    let assert_order = |doc: &Document| {
+        assert!(doc.slide_right_to_left);
+        let pages = layout::print_pages_for(
+            doc,
+            &mut layout::TextEngine::default(),
+            layout::PrintScope::Workbook,
+        )
+        .unwrap();
+        assert_eq!(pages.len(), 1);
+        let positions: Vec<_> = pages[0]
+            .draws
+            .iter()
+            .filter_map(|draw| match draw {
+                layout::Draw::OutlineHeading { position, .. } => Some(*position),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(positions.len(), 4);
+        assert!(positions[0][0] > positions[1][0]);
+        assert_eq!(positions[0][1], positions[1][1]);
+        assert!(positions[0][1] < positions[2][1]);
+    };
+    assert_order(&doc);
+    formats::save(&mut doc, &modern.0).unwrap();
+    assert_order(&formats::open(&modern.0).unwrap());
+
+    for path in [&temp.0, &modern.0] {
+        let mut saved = formats::open(path).unwrap();
+        let print = saved.print.clone();
+        let size = saved.slide_size;
+        saved.slide_right_to_left = false;
+        formats::save(&mut saved, path).unwrap();
+        let mut saved = formats::open(path).unwrap();
+        assert!(!saved.slide_right_to_left);
+        assert_eq!(saved.print, print);
+        assert_eq!(saved.slide_size, size);
+
+        saved.slide_right_to_left = true;
+        formats::save(&mut saved, path).unwrap();
+        assert_order(&formats::open(path).unwrap());
+    }
+}
+
+#[test]
+fn vertical_handout_order_round_trips_without_rewriting_native_print_options() {
+    use wxele::model::{Document, Kind};
+    let temp = Temp::new("handout-order.ppt");
+    let mut doc = Document::new(Kind::Presentation);
+    doc.print.slide_handout = Handout::Four;
+    formats::save(&mut doc, &temp.0).unwrap();
+    let native_streams = || {
+        let mut compound = cfb::open(&temp.0).unwrap();
+        ["/PowerPoint Document", "/Current User"].map(|name| {
+            let mut bytes = Vec::new();
+            compound
+                .open_stream(name)
+                .unwrap()
+                .read_to_end(&mut bytes)
+                .unwrap();
+            bytes
+        })
+    };
+    let native = native_streams();
+    let mut doc = formats::open(&temp.0).unwrap();
+    assert!(!doc.print.slide_handout_vertical);
+    doc.print.slide_handout_vertical = true;
+    formats::save(&mut doc, &temp.0).unwrap();
+    assert_eq!(native_streams(), native);
+    let mut reopened = formats::open(&temp.0).unwrap();
+    assert_eq!(reopened.print.slide_handout, Handout::Four);
+    assert!(reopened.print.slide_handout_vertical);
+    reopened.print.slide_handout_vertical = false;
+    formats::save(&mut reopened, &temp.0).unwrap();
+    assert_eq!(native_streams(), native);
+    assert!(!cfb::open(&temp.0).unwrap().exists("/Wxele.HandoutOrder"));
+    assert!(!formats::open(&temp.0).unwrap().print.slide_handout_vertical);
+
+    let fresh = Temp::new("handout-order-new.ppt");
+    let mut doc = Document::new(Kind::Presentation);
+    doc.print.slide_handout = Handout::Six;
+    doc.print.slide_handout_vertical = true;
+    formats::save(&mut doc, &fresh.0).unwrap();
+    let reopened = formats::open(&fresh.0).unwrap();
+    assert!(reopened.print.slide_handout_vertical);
+    assert_eq!(reopened.print.slide_handout, Handout::Six);
+}
+
+#[test]
 fn ppt_uses_active_slide_list_and_newest_persist_records() {
     let mut bytes = Vec::new();
     let deck = document(&mut bytes);
@@ -1797,5 +1904,128 @@ fn verify_gradient_background(custom_stops: bool, focus: i32, radial: bool) {
                 .windows(shading.len())
                 .any(|bytes| bytes == shading)
         );
+    }
+}
+
+#[test]
+fn legacy_ppt_keeps_custom_handout_paper_when_editing_and_converting() {
+    use wxele::model::{Document, Kind, PageMargins};
+
+    let binary = Temp::new("handout-paper.ppt");
+    let modern = Temp::new("handout-paper.pptx");
+    let mut doc = Document::new(Kind::Presentation);
+    doc.print.slide_handout = Handout::Four;
+    doc.print.slide_handout_vertical = true;
+    doc.print.custom_paper = Some([432., 612.]);
+    doc.print.landscape = true;
+    doc.print.margins = Some(PageMargins {
+        left: 20.,
+        right: 41.,
+        top: 31.,
+        bottom: 51.,
+        header: 6.,
+        footer: 8.,
+    });
+    formats::save(&mut doc, &binary.0).unwrap();
+
+    let mut doc = formats::open(&binary.0).unwrap();
+    assert_eq!(doc.print.custom_paper, Some([432., 612.]));
+    let streams = || {
+        let mut compound = cfb::open(&binary.0).unwrap();
+        ["/PowerPoint Document", "/Current User"].map(|name| {
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut compound.open_stream(name).unwrap(), &mut bytes)
+                .unwrap();
+            bytes
+        })
+    };
+    let original_streams = streams();
+    doc.print.landscape = false;
+    formats::save(&mut doc, &binary.0).unwrap();
+    assert_eq!(streams(), original_streams);
+    let expected = doc.print.clone();
+    let mut doc = formats::open(&binary.0).unwrap();
+    assert_eq!(doc.print, expected);
+    formats::save(&mut doc, &modern.0).unwrap();
+
+    for path in [&binary.0, &modern.0] {
+        let doc = formats::open(path).unwrap();
+        assert_eq!(doc.print, expected);
+        let pages = layout::print_pages_for(
+            &doc,
+            &mut layout::TextEngine::default(),
+            layout::PrintScope::Workbook,
+        )
+        .unwrap();
+        assert_eq!((pages[0].width, pages[0].height), (432., 612.));
+    }
+
+    let mut doc = formats::open(&binary.0).unwrap();
+    doc.print = Document::new(Kind::Presentation).print;
+    formats::save(&mut doc, &binary.0).unwrap();
+    assert_eq!(
+        formats::open(&binary.0).unwrap().print,
+        Document::new(Kind::Presentation).print
+    );
+    assert!(!cfb::open(&binary.0).unwrap().exists("/Wxele.PrintPaper"));
+}
+
+#[test]
+fn canonical_pptx_list_paragraphs_convert_to_native_ppt() {
+    use wxele::model::{Document, Kind};
+
+    let modern = Temp::new("outline.pptx");
+    let legacy = Temp::new("outline.ppt");
+    let mut doc = Document::new(Kind::Presentation);
+    let Content::Slides(slides) = &mut doc.content else {
+        unreachable!()
+    };
+    let slide = &mut slides[0];
+    slide.title = "項目".into();
+    let body = "日本語 🦀\n한국어\nTiếng Việt\n ";
+    slide.body = body.into();
+    slide.legacy_outline_levels = vec![2, 0, 1, 3];
+    slide.legacy_outline_bullets = vec![Some('◆'), None, Some('○'), Some('■')];
+    formats::save(&mut doc, &modern.0).unwrap();
+    let mut doc = formats::open(&modern.0).unwrap();
+    formats::save(&mut doc, &legacy.0).unwrap();
+    let reopened = formats::open(&legacy.0).unwrap();
+    let Content::Slides(slides) = &reopened.content else {
+        unreachable!()
+    };
+    assert_eq!(slides[0].body, body);
+    assert_eq!(slides[0].legacy_outline_levels, [2, 0, 1, 3]);
+    assert_eq!(
+        slides[0].legacy_outline_bullets,
+        [Some('◆'), None, Some('○'), Some('■')]
+    );
+    let mut engine = layout::TextEngine::default();
+    for path in [&modern.0, &legacy.0] {
+        let mut saved = formats::open(path).unwrap();
+        for handout in [Handout::Single, Handout::Outline] {
+            saved.print.slide_handout = handout;
+            let pages =
+                layout::print_pages_for(&saved, &mut engine, layout::PrintScope::Workbook).unwrap();
+            assert_eq!(pages.len(), 1);
+            let glyph = |text| {
+                pages[0]
+                    .draws
+                    .iter()
+                    .find_map(|draw| match draw {
+                        layout::Draw::Glyph(glyph) if glyph.unicode == text => Some(glyph),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing {text} for {path:?}, {handout:?}"))
+            };
+            let first = glyph("◆");
+            let last = glyph("○");
+            let unmarked = glyph("한");
+            assert!(first.y < unmarked.y && unmarked.y < last.y);
+            if handout == Handout::Outline {
+                let trailing = glyph("■");
+                assert!(trailing.y > last.y && trailing.x > first.x);
+                assert!(first.x > last.x && last.x > unmarked.x);
+            }
+        }
     }
 }

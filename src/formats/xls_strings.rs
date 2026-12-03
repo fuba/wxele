@@ -965,7 +965,7 @@ fn recovered_biff_phonetics_print_and_convert_to_xlsx() {
 #[test]
 fn print_keeps_phonetic_font_and_alignment_after_xls_and_xlsx_saves() {
     use crate::layout::{self, Draw, TextEngine};
-    use crate::model::{Content, Document, Kind, Style};
+    use crate::model::{CellTextRun, Content, Document, Kind, Style};
 
     let mut book = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut book.content else {
@@ -994,14 +994,45 @@ fn print_keeps_phonetic_font_and_alignment_after_xls_and_xlsx_saves() {
             ..Style::default()
         });
     }
+    let base_color = [142, 35, 70];
+    let default_reading_color = [35, 75, 152];
+    sheet.heights.insert(3, 60.);
+    let cell = sheet.ensure_cell(3, 1);
+    cell.input = "🦀山".into();
+    cell.original_input = Some(cell.input.clone());
+    cell.style.size = 20.;
+    cell.style.color = default_reading_color;
+    cell.rich_text_runs.push(CellTextRun {
+        range: 0.."🦀".len(),
+        size: Some(6.),
+        ..Default::default()
+    });
+    cell.rich_text_runs.push(CellTextRun {
+        range: "🦀".len().."🦀山".len(),
+        color: Some(base_color),
+        size: Some(12.),
+        ..Default::default()
+    });
+    cell.rich_text_edited = true;
+    cell.phonetic_text = Some("やま".into());
+    cell.phonetic_runs.push(PhoneticRun {
+        start: 2,
+        end: 3,
+        text: "やま".into(),
+    });
+    cell.show_phonetic = true;
+    cell.phonetic_type = Some(PhoneticType::NoConversion);
+    cell.phonetic_edited = true;
     let path = std::env::temp_dir().join(format!("wxele-printed-ruby-{}.xls", std::process::id()));
-    super::legacy::write_xls(&mut book, &path).unwrap();
+    let mut xlsx = super::xlsx::read(super::xlsx::write(&book).unwrap()).unwrap();
+    let modern = xlsx.clone();
+    super::legacy::write_xls(&mut xlsx, &path).unwrap();
     let reopened = super::open(&path);
     std::fs::remove_file(path).unwrap();
     let xls = reopened.unwrap();
-    let xlsx = super::xlsx::read(super::xlsx::write(&xls).unwrap()).unwrap();
+    let converted = super::xlsx::read(super::xlsx::write(&xls).unwrap()).unwrap();
     let mut engine = TextEngine::default();
-    for mut saved in [xls, xlsx] {
+    for mut saved in [book, modern, xls, converted] {
         saved.recalculate();
         let pages = layout::pages(&saved, &mut engine).unwrap();
         assert_eq!(pages.len(), 1);
@@ -1020,6 +1051,12 @@ fn print_keeps_phonetic_font_and_alignment_after_xls_and_xlsx_saves() {
             assert!((reading.size / base.size - 0.4).abs() < 0.01);
             assert_eq!(reading.color, reading_color);
         }
+        let base = glyphs("山").next().unwrap();
+        let reading = glyphs("や").next().unwrap();
+        assert_eq!(base.color, base_color);
+        assert_eq!(reading.color, default_reading_color);
+        assert!((reading.size - crate::model::default_ruby_size(12.)).abs() < 0.03);
+        assert!(reading.y < base.y);
         let left_offset = readings[0].x - bases[0].x;
         let center_offset = readings[1].x - bases[1].x;
         assert!(center_offset > left_offset + 5.);

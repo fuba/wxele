@@ -1804,6 +1804,11 @@ fn rotated_phonetics_align_against_the_formatted_base_width() {
         Some(cosmic_text::Align::Right),
     )
     .unwrap();
+    let reading_size = draws.iter().find_map(|draw| match draw {
+        Draw::Glyph(glyph) if glyph.unicode == "と" => Some(glyph.size),
+        _ => None,
+    });
+    assert_eq!(reading_size, Some(crate::model::default_ruby_size(12.)));
     let mut horizontal = cell.clone();
     horizontal.style.text_rotation = 0;
     horizontal.show_phonetic = false;
@@ -3298,13 +3303,12 @@ fn shape_stacked_phonetic(
         (draws, height, width, 0., Some(lines))
     };
     let pitch = style.size * 1.2;
-    let mut ruby_style = cell.phonetic_font.clone().unwrap_or_else(|| style.clone());
+    let mut ruby_style = cell
+        .phonetic_font
+        .clone()
+        .unwrap_or_else(|| cell.default_phonetic_font());
     ruby_style.size = cell.scaled_phonetic_size(style.size);
     ruby_style.wrap = false;
-    if cell.phonetic_font.is_none() {
-        ruby_style.underline = "none".into();
-        ruby_style.strike = false;
-    }
     ruby_style.reading_order = CellReadingOrder::Context;
     ruby_style.vertical = if cell.phonetic_alignment == Some(PhoneticAlignment::Distributed) {
         "distributed".into()
@@ -5038,6 +5042,61 @@ fn rotated_cell_text_overflows_only_into_contiguous_empty_columns() {
 }
 
 #[test]
+fn cell_reading_keeps_its_cell_font_when_base_text_has_inline_formatting() {
+    let mut sheet = Sheet::new("Sheet");
+    let cell_color = [17, 64, 125];
+    let base_color = [164, 20, 45];
+    let cell = sheet.ensure_cell(1, 1);
+    cell.input = "山".into();
+    cell.original_input = Some(cell.input.clone());
+    cell.display = cell.input.clone();
+    cell.style.color = cell_color;
+    cell.style.size = 16.;
+    cell.rich_text_runs.push(crate::model::CellTextRun {
+        range: 0.."山".len(),
+        size: Some(24.),
+        color: Some(base_color),
+        ..Default::default()
+    });
+    cell.phonetic_text = Some("やま".into());
+    cell.phonetic_runs.push(PhoneticRun {
+        start: 0,
+        end: 1,
+        text: "やま".into(),
+    });
+    cell.show_phonetic = true;
+    let rows = [(1, 0., 75.)];
+    let columns = [(1, 0., 100.)];
+    let mut engine = TextEngine::default();
+    for rotation in [0, 45, 255] {
+        sheet.ensure_cell(1, 1).style.text_rotation = rotation;
+        for (draws, size) in [
+            (
+                viewport_sheet_draws(&sheet, &rows, &columns, &mut engine, 1., &BTreeMap::new()),
+                16. * 0.12,
+            ),
+            (
+                sheet_draws(&sheet, &rows, &columns, &mut engine, 1., false),
+                crate::model::default_ruby_size(16.),
+            ),
+        ] {
+            let glyph = |text| {
+                draws
+                    .iter()
+                    .find_map(|draw| match draw {
+                        Draw::Glyph(glyph) if glyph.unicode == text => Some(glyph),
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            assert_eq!(glyph("山").color, base_color);
+            assert_eq!(glyph("や").color, cell_color);
+            assert!((glyph("や").size - size).abs() < 0.001);
+        }
+    }
+}
+
+#[test]
 fn viewport_limits_large_readings_without_changing_printed_size() {
     let mut sheet = Sheet::new("Sheet");
     let cell = sheet.ensure_cell(1, 1);
@@ -5222,7 +5281,7 @@ pub(crate) fn compact_phonetic_font(cell: &Cell) -> Option<Style> {
     if !cell.shows_current_phonetic() {
         return None;
     }
-    let max_size = (cell.style.size * 0.12).min(2.25);
+    let max_size = (cell.phonetic_parent_size() * 0.12).min(2.25);
     (max_size > 0. && cell.scaled_phonetic_size(cell.style.size) > max_size).then(|| Style {
         size: max_size,
         ..cell
@@ -5236,6 +5295,7 @@ pub(crate) fn compact_phonetic_font(cell: &Cell) -> Option<Style> {
 pub(crate) struct CellPrintOptions {
     pub errors: PrintErrors,
     pub black_and_white: bool,
+    pub suppress_fills: bool,
     pub hide_zeros: bool,
     pub show_formulas: bool,
     pub whole_repeats: bool,
@@ -5856,7 +5916,7 @@ fn sheet_draws_with_options(
                     texts.extend(black_text(draws));
                 }
             }
-            let fill = if options.black_and_white {
+            let fill = if options.black_and_white || options.suppress_fills {
                 None
             } else {
                 style.and_then(Style::visible_cell_fill)

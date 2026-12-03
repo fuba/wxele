@@ -811,6 +811,7 @@ struct BinaryChart {
     category_between: Option<bool>,
     category_crossing: Option<CategoryCrossing>,
     category_intervals: [u16; 2],
+    category_auto_date: bool,
     date_axis: Option<BinaryDateAxis>,
     axis_ticks: [Option<[u8; 3]>; 2],
     axis_formats: [Option<String>; 2],
@@ -1184,6 +1185,77 @@ fn xls_date_axis_rejects_minor_intervals_above_major_in_the_same_unit() {
     axis.child_mut("minorUnit").unwrap().set("val", "3");
     axis.child_mut("minorTimeUnit").unwrap().set("val", "days");
     assert!(BinaryDateAxis::from_xml(&axis, DateSystem::Excel1900).is_ok());
+}
+
+#[test]
+fn biff_automatic_date_axis_uses_sheet_categories_and_generated_numbers() {
+    let mut source = Sheet::new("Source data");
+    for (row, input, format) in [(1, "45000", "yyyy-mm-dd"), (2, "45007", "General")] {
+        source.cells.insert(
+            address(row, 1),
+            Cell {
+                input: input.into(),
+                style: Style {
+                    number_format: format.into(),
+                    ..Style::default()
+                },
+                ..Cell::default()
+            },
+        );
+    }
+    let sheets = [Sheet::new("Chart"), source];
+    let mut chart = BinaryChart {
+        kind: "lineChart",
+        category_auto_date: true,
+        series: vec![Series::default()],
+        ..BinaryChart::default()
+    };
+    let resolve = |chart: &mut BinaryChart| {
+        chart.resolve_automatic_date_axis(&sheets[0], &sheets, DateSystem::Excel1900);
+        chart.date_axis.is_some()
+    };
+    chart.series[0].formulas[2] = Some("'Source data'!$A$1".into());
+    assert!(resolve(&mut chart));
+    chart.series[0].formulas[2] = Some("'Missing sheet'!$A$1".into());
+    assert!(resolve(&mut chart));
+    chart.series[0].formulas[2] = Some("'Source data'!$A$1:$A$2".into());
+    assert!(resolve(&mut chart));
+    chart.series[0].formulas[2] = Some("'Source data'!$A$2".into());
+    assert!(!resolve(&mut chart));
+    chart.series[0].formulas[2] = Some("'Source data'!$A$1".into());
+    assert!(resolve(&mut chart));
+    chart.series[0].formulas[2] = None;
+    chart.series[0].automatic_categories = true;
+    assert!(!resolve(&mut chart));
+    assert!(chart.category_auto_date);
+}
+
+#[test]
+fn biff_implicit_category_labels_survive_chart_xml_conversion() {
+    let series = Series {
+        automatic_categories: true,
+        counts: [3, 3, 0],
+        ..Series::default()
+    };
+    let chart = BinaryChart {
+        kind: "lineChart",
+        series: vec![series],
+        ..BinaryChart::default()
+    };
+    let xml = chart.xml(None, DateSystem::Excel1900).unwrap();
+    let series = xml
+        .child("chart")
+        .unwrap()
+        .child("plotArea")
+        .unwrap()
+        .child("lineChart")
+        .unwrap()
+        .child("ser")
+        .unwrap();
+    assert!(series.child("cat").is_none());
+    let converted = Series::from_xml(series, false, false).unwrap();
+    assert!(converted.automatic_categories);
+    assert_eq!(converted.counts, [3, 3, 0]);
 }
 
 #[test]
@@ -1643,6 +1715,41 @@ impl ValueAxis {
     }
 }
 
+fn calendar_categories(
+    reference: &str,
+    sheet: &Sheet,
+    sheets: &[Sheet],
+    system: DateSystem,
+) -> Option<bool> {
+    let Ok((source, (top, left, bottom, right), _)) =
+        super::charts::chart_input_reference(sheet, sheets, reference, &BTreeMap::new())
+    else {
+        return None;
+    };
+    if (top != bottom && left != right) || (bottom - top).max(right - left) >= 65_536 {
+        return None;
+    }
+    let mut category_is_date = None;
+    for step in 0..=(bottom - top).max(right - left) {
+        let row = if top == bottom { top } else { top + step };
+        let col = if left == right { left } else { left + step };
+        let Some(cell) = source.cell(row, col).filter(|cell| !cell.input.is_empty()) else {
+            continue;
+        };
+        let is_date = !cell.input.starts_with('\'')
+            && crate::date_format::is_calendar_format(&cell.style.number_format)
+            && cell
+                .number()
+                .and_then(|value| crate::date_format::serial_month(value, system))
+                .is_some();
+        if category_is_date.is_some_and(|previous| previous != is_date) {
+            return None;
+        }
+        category_is_date = Some(is_date);
+    }
+    category_is_date
+}
+
 impl BinaryChart {
     fn varies_by_point(&self) -> bool {
         // BIFF8 ignores ChartFormat.fVaried for multiple series and area charts.
@@ -1747,7 +1854,18 @@ impl BinaryChart {
                     out,
                 );
                 let dates = self.date_axis.as_ref().map(BinaryDateAxis::bytes);
-                record(0x1062, dates.as_deref().unwrap_or(&[0; 18]), out);
+                let category = words(&[
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    u16::from(self.category_auto_date) << 7,
+                ]);
+                record(0x1062, dates.as_deref().unwrap_or(&category), out);
             } else {
                 let range = self.value_axes[usize::from(axis)]
                     .unwrap_or_default()
@@ -3155,6 +3273,18 @@ fn chart_group_for_write(
             edits.range = false;
             edits.source_template = None;
         }
+        if (supports_series_order || radar)
+            && edits
+                .source_ranges
+                .as_ref()
+                .is_some_and(|[categories, values]| {
+                    (categories.is_empty()
+                        || super::charts::qualified_chart_area(categories).is_some())
+                        && super::charts::qualified_chart_area(values).is_some()
+                })
+        {
+            edits.source_ranges = None;
+        }
         if filled_series(group.local()) || radar_filled {
             edits.color = false;
             edits.fill_outline_color = false;
@@ -3661,6 +3791,10 @@ fn chart_group_for_write(
         }),
         value_axes,
         category_intervals,
+        category_auto_date: category_axis
+            .filter(|axis| axis.local() == "catAx")
+            .and_then(|axis| axis.child_ns("auto", C))
+            .is_some_and(super::charts::chart_boolean_enabled),
         date_axis,
         category_between,
         category_crossing,
@@ -4370,6 +4504,7 @@ impl BinaryChart {
                 0x1062 if axis == Some(0) && depth == axis_depth + 1 => {
                     let axes = chart.axes_for_parent(axis_parent);
                     axes.date_axis = BinaryDateAxis::read(data)?;
+                    axes.category_auto_date = word(data, 16)? & 0x80 != 0;
                 }
                 0x1020 if axis == Some(0) => {
                     let axes = chart.axes_for_parent(axis_parent);
@@ -4526,6 +4661,67 @@ impl BinaryChart {
                 .kind;
         }
         Ok(chart)
+    }
+
+    fn resolve_automatic_date_axis(&mut self, sheet: &Sheet, sheets: &[Sheet], system: DateSystem) {
+        if !matches!(self.kind, "barChart" | "lineChart" | "areaChart") {
+            return;
+        }
+        let detect = |parent, axes: &BinaryChart| -> Option<bool> {
+            if !axes.category_auto_date {
+                return Some(axes.date_axis.is_some());
+            }
+            let series = self.series.iter().filter(|series| {
+                let group = series
+                    .group
+                    .and_then(|index| self.groups.get(usize::from(index)));
+                group.map_or(parent == 0, |group| group.axis_parent == parent)
+            });
+            let mut detected = None;
+            for series in series {
+                let is_date = if series.automatic_categories {
+                    false
+                } else {
+                    calendar_categories(series.formulas[2].as_deref()?, sheet, sheets, system)?
+                };
+                if detected.is_some_and(|previous| previous != is_date) {
+                    return None;
+                }
+                detected = Some(is_date);
+            }
+            detected
+        };
+        let Some(primary) = detect(0, self) else {
+            return;
+        };
+        // The shared model needs both category axes to have the same type.
+        if self
+            .secondary_axes
+            .as_deref()
+            .is_some_and(|axes| detect(1, axes) != Some(primary))
+        {
+            return;
+        }
+        let apply = |axes: &mut BinaryChart| {
+            if primary {
+                axes.date_axis.get_or_insert_with(|| BinaryDateAxis {
+                    auto_type: true,
+                    stored_auto_base: None,
+                    base: None,
+                    bounds: [None, None],
+                    intervals: [None, None],
+                    crossing: None,
+                });
+            } else if axes.date_axis.take().is_some() {
+                if matches!(axes.category_crossing, Some(CategoryCrossing::Index(_))) {
+                    axes.category_crossing = Some(CategoryCrossing::Index(1));
+                }
+            }
+        };
+        apply(self);
+        if let Some(axes) = &mut self.secondary_axes {
+            apply(axes);
+        }
     }
 
     fn group_xml(
@@ -4760,6 +4956,13 @@ impl BinaryChart {
                 ("bubbleSize", 2, 3, true),
             ] {
                 if part == "bubbleSize" && style.kind != "bubbleChart" {
+                    continue;
+                }
+                if part == "cat"
+                    && !numeric
+                    && series.automatic_categories
+                    && series.points[cache_index].is_empty()
+                {
                     continue;
                 }
                 let mut container = root.new_child(part);
@@ -5099,6 +5302,8 @@ impl BinaryChart {
                     extensions.push(extension);
                     axis.push(extensions);
                 }
+            } else if !numeric && self.category_auto_date {
+                axis.push(root.new_child("auto").with("val", "1"));
             } else if !numeric {
                 for (name, interval) in ["tickLblSkip", "tickMarkSkip"]
                     .into_iter()
@@ -5431,7 +5636,7 @@ pub(super) fn read(
                 },
             );
         }
-        for (object, skip_print, chart, print_size, dimensions, page) in charts {
+        for (object, skip_print, mut chart, print_size, dimensions, page) in charts {
             let super::xls_print::EmbeddedChartPageSetup {
                 setup,
                 margins,
@@ -5447,6 +5652,7 @@ pub(super) fn read(
                 continue;
             };
             let chart_size = anchor.bounds(&sheets[index]).map(|[_, _, w, h]| [w, h]);
+            chart.resolve_automatic_date_axis(&sheets[index], sheets, system);
             let mut xml = match chart.xml(chart_size, system) {
                 Ok(xml) => xml,
                 Err(error) => {

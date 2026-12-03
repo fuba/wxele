@@ -997,6 +997,39 @@ mod tests {
         };
         assert_eq!(sheets[1].cell(header + 1, 1).unwrap().value, "総計");
         assert_eq!(sheets[1].cell(header + 1, 2).unwrap().value, "0");
+        let mut ratios = reopened.clone();
+        pivot_cache::prepare_display_change(
+            &ratios,
+            1,
+            (header, 1),
+            0,
+            pivot_cache::DisplayMode::GrandPercent,
+        )
+        .unwrap()
+        .apply(&mut ratios);
+        let saved = xlsx::write(&ratios).unwrap();
+        let table = saved.get("xl/pivotTables/wxele-pivot1.xml").unwrap();
+        let field = table
+            .child("dataFields")
+            .unwrap()
+            .child("dataField")
+            .unwrap();
+        assert_eq!(field.attr("showDataAs"), Some("percentOfTotal"));
+        assert_eq!(field.attr("numFmtId"), Some("10"));
+        let mut ratios = xlsx::read(saved).unwrap();
+        ratios.recalculate();
+        pivot_cache::prepare_page_filter_change(&ratios, 1, (header, 1), 3, None)
+            .unwrap()
+            .apply(&mut ratios);
+        let mut ratios = xlsx::read(xlsx::write(&ratios).unwrap()).unwrap();
+        ratios.recalculate();
+        let Content::Sheets(sheets) = &ratios.content else {
+            unreachable!()
+        };
+        let result = sheets[1].cell(header + 1, 2).unwrap();
+        assert_eq!(result.number(), Some(1.));
+        assert_eq!(result.style.number_format, "0.00%");
+
         pivot_cache::prepare_page_filter_change(&reopened, 1, (header, 1), 3, None)
             .unwrap()
             .apply(&mut reopened);
@@ -3843,6 +3876,7 @@ mod tests {
                 }));
             }
             let mut reopened = xlsx::read(saved).unwrap();
+            reopened.recalculate();
             let Content::Sheets(sheets) = &reopened.content else {
                 unreachable!()
             };
@@ -3860,14 +3894,37 @@ mod tests {
                 _ => None,
             };
             if let Some(expected) = expected_total {
-                reopened.recalculate();
-                let Content::Sheets(sheets) = &reopened.content else {
-                    unreachable!()
-                };
                 assert_eq!(sheets[1].cell(4, 2).unwrap().number(), Some(expected));
             }
+            let mut engine = crate::layout::TextEngine::default();
+            let mut printed_text = |doc: &Document| {
+                let pages = crate::layout::print_pages_for(
+                    doc,
+                    &mut engine,
+                    crate::layout::PrintScope::Sheet(1),
+                )
+                .unwrap();
+                assert_eq!(pages.len(), 1);
+                pages[0]
+                    .draws
+                    .iter()
+                    .filter_map(|draw| match draw {
+                        crate::layout::Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                        _ => None,
+                    })
+                    .collect::<String>()
+            };
+            let printed = printed_text(&reopened);
+            assert_eq!(printed, printed_text(&pivot));
+            let expected_total = match aggregate {
+                Aggregate::Sum => "円12.00",
+                Aggregate::Count => "2",
+                Aggregate::Product => "円32.00",
+                Aggregate::Dispersion { .. } => "円2.00",
+                _ => unreachable!(),
+            };
+            assert!(printed.ends_with(expected_total), "{printed}");
             if aggregate == Aggregate::Sum {
-                reopened.recalculate();
                 let mut variance = reopened.clone();
                 pivot_cache::prepare_aggregate_change(
                     &variance,
@@ -3952,15 +4009,20 @@ mod tests {
                     .unwrap()
                     .set("numFmtId", " 010 ");
                 package.put(&pivot_part, &pivot);
-                let mut cache = package.get(part).unwrap();
-                let field = cache
-                    .child_mut("cacheFields")
+                let cache = package.get(part).unwrap();
+                let cached_id = cache
+                    .child("cacheFields")
                     .unwrap()
-                    .elements_mut()
+                    .elements()
                     .nth(1)
+                    .unwrap()
+                    .attr("numFmtId")
                     .unwrap();
-                field.set("numFmtId", "99999");
-                package.put(part, &cache);
+                let styles = package.get("xl/styles.xml").unwrap();
+                assert!(styles.child("numFmts").unwrap().elements().any(|format| {
+                    format.attr("numFmtId") == Some(cached_id)
+                        && format.attr("formatCode") == Some(currency)
+                }));
                 let fresh_currency = "\"円\"#,##0.000";
                 let Content::Sheets(sheets) = &mut ratios.content else {
                     unreachable!()
@@ -3968,6 +4030,8 @@ mod tests {
                 for row in 2..=3 {
                     sheets[0].ensure_cell(row, 2).style.number_format = fresh_currency.into();
                 }
+                sheets[0].ensure_cell(2, 2).input = "6".into();
+                ratios.recalculate();
                 pivot_cache::prepare_display_change(
                     &ratios,
                     1,
@@ -4002,6 +4066,14 @@ mod tests {
                     entry.attr("numFmtId") == field.attr("numFmtId")
                         && entry.attr("formatCode") == Some(fresh_currency)
                 }));
+                let cache = saved.get(part).unwrap();
+                let cached_field = cache
+                    .child("cacheFields")
+                    .unwrap()
+                    .elements()
+                    .nth(1)
+                    .unwrap();
+                assert_eq!(cached_field.attr("numFmtId"), field.attr("numFmtId"));
                 let mut normal = xlsx::read(saved).unwrap();
                 normal.recalculate();
                 let Content::Sheets(sheets) = &normal.content else {
@@ -4011,11 +4083,21 @@ mod tests {
                     sheets[1].cell(4, 2).unwrap().style.number_format,
                     fresh_currency
                 );
-                assert_eq!(sheets[1].cell(4, 2).unwrap().number(), Some(12.));
+                assert_eq!(sheets[1].cell(4, 2).unwrap().number(), Some(14.));
+                assert!(printed_text(&normal).ends_with("円14.000"));
                 assert_eq!(
                     sheets[0].cell(2, 4).unwrap().style.number_format,
                     second_format
                 );
+                let Content::Sheets(sheets) = &mut normal.content else {
+                    unreachable!()
+                };
+                sheets[0].ensure_cell(2, 2).input = "9".into();
+                normal.recalculate();
+                let detail = pivot_cache::detail_sheet(&normal, 1, (2, 2)).unwrap();
+                let cached = detail.cell(2, 2).unwrap();
+                assert_eq!(cached.input, "6");
+                assert_eq!(cached.style.number_format, fresh_currency);
                 let mut indices = reopened.clone();
                 pivot_cache::prepare_display_change(
                     &indices,

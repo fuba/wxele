@@ -153,6 +153,40 @@ edition = "2024"
     } finally {
         $process.Dispose()
     }
+    # Hard-limit recovery must also find project artifacts in a release
+    # profile under an explicit target triple.
+    $start.ArgumentList.RemoveAt($start.ArgumentList.Count - 1)
+    $start.ArgumentList.Add('--release')
+    $start.Environment['WXELE_CARGO_RESERVED_BYTES'] = '4995000000'
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $errorText = $process.StandardError.ReadToEnd()
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0) { throw "Could not populate the release target: $errorText" }
+    } finally {
+        $process.Dispose()
+    }
+    $release = Join-Path $active.FullName 'release/deps'
+    if (!(Get-ChildItem -LiteralPath $release -Filter 'libwxele-*.rmeta')) {
+        throw 'Expected a release artifact for the explicit target.'
+    }
+    $targetBytes = (Get-ChildItem -LiteralPath $targetDir.FullName -Recurse -Force -File |
+        Measure-Object -Property Length -Sum).Sum
+    $start.Environment['WXELE_CARGO_RESERVED_BYTES'] = [string][long](5000000000 - $targetBytes + 1)
+    $start.ArgumentList.Add('--target-dir=outside')
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $errorText = $process.StandardError.ReadToEnd()
+        $process.WaitForExit()
+        if ($process.ExitCode -eq 0 -or !$errorText.Contains('conflicts with the managed Cargo target directory') -or
+            (Get-ChildItem -LiteralPath $release -Filter 'libwxele-*.rmeta' -ErrorAction SilentlyContinue) -or
+            !(Test-Path -LiteralPath $probe) -or !(Test-Path -LiteralPath $activeProbe)) {
+            throw "Release cleanup failed to reclaim project output while preserving reusable files: $errorText"
+        }
+    } finally {
+        $process.Dispose()
+    }
+    $start.ArgumentList.RemoveAt($start.ArgumentList.Count - 1)
     # Return to the implicit host build. Cross-target output can be reclaimed
     # without discarding the host cache when Cargo has no target override.
     $start.ArgumentList.RemoveAt($start.ArgumentList.Count - 1)

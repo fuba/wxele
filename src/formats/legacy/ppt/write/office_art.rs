@@ -13,7 +13,23 @@ pub(super) fn text_box(
     title: bool,
     text: &str,
 ) -> Result<(u16, Vec<u8>)> {
-    text_shape([left, top, right, bottom], u32::from(!title), text, None)
+    text_shape(
+        [left, top, right, bottom],
+        u32::from(!title),
+        text,
+        None,
+        (&[], &[]),
+    )
+}
+
+pub(super) fn body_box(bounds: [i16; 4], slide: &crate::model::Slide) -> Result<(u16, Vec<u8>)> {
+    text_shape(
+        bounds,
+        1,
+        &slide.body,
+        None,
+        (&slide.legacy_outline_levels, &slide.legacy_outline_bullets),
+    )
 }
 
 fn text_shape(
@@ -21,6 +37,7 @@ fn text_shape(
     text_type: u32,
     text: &str,
     placeholder: Option<(u32, u8)>,
+    (levels, bullets): (&[u8], &[Option<char>]),
 ) -> Result<(u16, Vec<u8>)> {
     if left >= right || top >= bottom {
         return Err("ppt のテキスト枠の寸法が不正です".into());
@@ -47,11 +64,11 @@ fn text_shape(
     }
     let mut contents = Vec::new();
     append(&mut contents, TEXT_HEADER, 0, &text_type.to_le_bytes())?;
-    let text = Replacement::new(text)?;
-    if !text.bytes.is_empty() {
-        append(&mut contents, TEXT_CHARS, 0, &text.bytes)?;
+    let replacement = Replacement::new(text)?;
+    if !replacement.bytes.is_empty() {
+        append(&mut contents, TEXT_CHARS, 0, &replacement.bytes)?;
     }
-    let count = u32::try_from(text.bytes.len() / 2 + 1)
+    let count = u32::try_from(replacement.bytes.len() / 2 + 1)
         .map_err(|_| "ppt のテキスト枠の文字数が範囲外です")?;
     let (size, bold) = match text_type {
         0 => (32u16, true),
@@ -60,9 +77,30 @@ fn text_shape(
     };
     let mut style = Vec::new();
     // Both runs include the implicit paragraph terminator.
-    style.extend(count.to_le_bytes());
-    style.extend(0u16.to_le_bytes()); // Indentation level.
-    style.extend(0u32.to_le_bytes()); // No paragraph property overrides.
+    if levels.is_empty() && bullets.is_empty() {
+        style.extend(count.to_le_bytes());
+        style.extend(0u16.to_le_bytes());
+        style.extend(0u32.to_le_bytes());
+    } else {
+        for (index, line) in text.split('\n').enumerate() {
+            let level = u16::from(levels.get(index).copied().unwrap_or_default());
+            let bullet = bullets.get(index).copied().flatten();
+            let length = u32::try_from(line.encode_utf16().count() + 1)
+                .map_err(|_| "ppt の段落が長すぎます")?;
+            style.extend(length.to_le_bytes());
+            style.extend(level.to_le_bytes());
+            if let Some(bullet) = bullet {
+                let character = u16::try_from(u32::from(bullet))
+                    .map_err(|_| "旧 ppt に保存できない箇条書き記号です")?;
+                style.extend(0x81u32.to_le_bytes());
+                style.extend(1u16.to_le_bytes());
+                style.extend(character.to_le_bytes());
+            } else {
+                style.extend(1u32.to_le_bytes());
+                style.extend(0u16.to_le_bytes());
+            }
+        }
+    }
     style.extend(count.to_le_bytes());
     style.extend((0x0002_0000u32 | u32::from(bold)).to_le_bytes());
     if bold {
@@ -86,12 +124,14 @@ pub(super) fn notes_placeholders(master: bool, notes: &str) -> Result<Vec<(u16, 
             4,
             "",
             Some((0, if master { 5 } else { 11 })),
+            (&[], &[]),
         )?,
         text_shape(
             [left, height / 2, right, height - height / 12],
             2,
             notes,
             Some((1, if master { 6 } else { 12 })),
+            (&[], &[]),
         )?,
     ])
 }
@@ -119,6 +159,7 @@ pub(super) fn master_placeholders(
             u32::from(index != 0),
             "",
             Some((index as u32, kind)),
+            (&[], &[]),
         )
     })
     .collect()
@@ -265,7 +306,7 @@ mod tests {
         use crate::formats::legacy::ppt::u16at;
         let bounds = [10, 20, 3000, 1000];
         for (kind, size, bold) in [(0, 32, true), (1, 20, false), (2, 12, false)] {
-            let (_, records) = text_shape(bounds, kind, "🦀\n文", None).unwrap();
+            let (_, records) = text_shape(bounds, kind, "🦀\n文", None, (&[], &[])).unwrap();
             let mut tail = records.as_slice();
             Record::take(&mut tail).unwrap();
             Record::take(&mut tail).unwrap();

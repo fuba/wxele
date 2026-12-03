@@ -2593,6 +2593,7 @@ fn prepare_refresh_with_edit(
     let mut output = BTreeMap::<usize, Vec<_>>::new();
     let mut errors = BTreeMap::<usize, Vec<_>>::new();
     let mut updated_cache: Option<(Element, BTreeMap<usize, FieldStats>)> = None;
+    let mut cache_format = None;
     let mut parts = BTreeMap::new();
     let mut formats = Vec::new();
     let mut labels = Vec::new();
@@ -3072,36 +3073,38 @@ fn prepare_refresh_with_edit(
                         .and_then(|entry| entry.attr("numFmtId"))
                         .and_then(|id| id.trim().parse::<u32>().ok())
                         .filter(|&id| id == 0 || format_code(id) != "General");
-                    let (id, code) = if let Some(id) = cached_id {
-                        (Some(id), format_code(id))
-                    } else {
-                        (|| {
-                            let mut values = numbers();
-                            let (_, code) = values.next()?;
-                            if !values.all(|(_, other)| other == code) {
-                                return None;
-                            }
-                            let id = styles
-                                .as_ref()
-                                .and_then(|root| root.child("numFmts"))
-                                .into_iter()
-                                .flat_map(Element::elements)
-                                .find_map(|entry| {
-                                    (cache_text(entry.attr("formatCode")?) == code)
-                                        .then(|| entry.attr("numFmtId")?.trim().parse::<u32>().ok())
-                                        .flatten()
-                                })
-                                .or_else(|| {
-                                    (0..164).find(|&id| crate::number_format::builtin(id) == code)
-                                });
-                            Some((id, Cow::Borrowed(code)))
-                        })()
-                        .unwrap_or((Some(0), Cow::Borrowed("General")))
-                    };
+                    let current = (|| {
+                        let mut values = numbers();
+                        let (_, code) = values.next()?;
+                        if !values.all(|(_, other)| other == code) {
+                            return None;
+                        }
+                        if let Some(id) = cached_id.filter(|&id| format_code(id) == code) {
+                            return Some((Some(id), Cow::Borrowed(code)));
+                        }
+                        let id = styles
+                            .as_ref()
+                            .and_then(|root| root.child("numFmts"))
+                            .into_iter()
+                            .flat_map(Element::elements)
+                            .find_map(|entry| {
+                                (cache_text(entry.attr("formatCode")?) == code)
+                                    .then(|| entry.attr("numFmtId")?.trim().parse::<u32>().ok())
+                                    .flatten()
+                            })
+                            .or_else(|| {
+                                (0..164).find(|&id| crate::number_format::builtin(id) == code)
+                            });
+                        Some((id, Cow::Borrowed(code)))
+                    })();
+                    let from_source = current.is_some();
+                    let (id, code) = current
+                        .or_else(|| cached_id.map(|id| (Some(id), format_code(id))))
+                        .unwrap_or((Some(0), Cow::Borrowed("General")));
                     if crate::number_format::has_calendar_section(&code) {
-                        (Some(0), Cow::Borrowed("General"))
+                        (Some(0), Cow::Borrowed("General"), false)
                     } else {
-                        (id, code)
+                        (id, code, from_source)
                     }
                 };
                 let mut update_formats =
@@ -3188,9 +3191,12 @@ fn prepare_refresh_with_edit(
                                     )
                             )
                         {
-                            let (id, code) = source_format();
+                            let (id, code, from_source) = source_format();
                             let id = update_formats(Some(&from), &code, id)?;
                             field.set("numFmtId", &id.to_string());
+                            if from_source {
+                                cache_format = Some((fields.values[metric].index, id));
+                            }
                         }
                     }
                     ValueEdit::Display(mode) => {
@@ -3200,14 +3206,17 @@ fn prepare_refresh_with_edit(
                         let current_code = format_code(id);
                         let format = match (old_mode, mode, id) {
                             (old, new, _) if !old.is_percent() && new.is_percent() => {
-                                Some((current_code, Cow::Borrowed("0.00%"), Some(10)))
+                                Some((current_code, Cow::Borrowed("0.00%"), Some(10), false))
                             }
                             (DisplayMode::Normal, DisplayMode::Index, _) => {
-                                Some((current_code, Cow::Borrowed("General"), Some(0)))
+                                Some((current_code, Cow::Borrowed("General"), Some(0), false))
                             }
-                            (old, DisplayMode::Index, 10) if old.is_percent() => {
-                                Some((Cow::Borrowed("0.00%"), Cow::Borrowed("General"), Some(0)))
-                            }
+                            (old, DisplayMode::Index, 10) if old.is_percent() => Some((
+                                Cow::Borrowed("0.00%"),
+                                Cow::Borrowed("General"),
+                                Some(0),
+                                false,
+                            )),
                             (DisplayMode::Index, DisplayMode::Normal, 0)
                             | (
                                 DisplayMode::GrandPercent
@@ -3216,23 +3225,24 @@ fn prepare_refresh_with_edit(
                                 DisplayMode::Normal,
                                 10,
                             ) => {
-                                let (id, code) = match fields.values[metric].aggregate {
+                                let (id, code, from_source) = match fields.values[metric].aggregate
+                                {
                                     Aggregate::Count | Aggregate::CountNumbers => {
-                                        (Some(1), Cow::Borrowed("0"))
+                                        (Some(1), Cow::Borrowed("0"), false)
                                     }
                                     method if method.uses_source_number_format() => source_format(),
-                                    _ => (Some(0), Cow::Borrowed("General")),
+                                    _ => (Some(0), Cow::Borrowed("General"), false),
                                 };
-                                Some((current_code, code, id))
+                                Some((current_code, code, id, from_source))
                             }
                             _ => None,
                         };
-                        if let Some((from, to, id)) = format
-                            && (!update.display_cells.is_empty()
-                                || !update.relocated_format_cells.is_empty())
-                        {
+                        if let Some((from, to, id, from_source)) = format {
                             let id = update_formats(Some(&from), &to, id)?;
                             field.set("numFmtId", &id.to_string());
+                            if from_source {
+                                cache_format = Some((fields.values[metric].index, id));
+                            }
                         }
                     }
                 }
@@ -3283,6 +3293,22 @@ fn prepare_refresh_with_edit(
             }
         }
     }
+    let mut definition_changed = false;
+    if let Some((index, id)) = cache_format
+        && let Some(field) = definition.child_mut("cacheFields").and_then(|fields| {
+            fields
+                .elements_mut()
+                .filter(|field| field.local() == "cacheField")
+                .nth(index)
+        })
+        && field
+            .attr("numFmtId")
+            .and_then(|id| id.trim().parse::<u32>().ok())
+            != Some(id)
+    {
+        field.set("numFmtId", &id.to_string());
+        definition_changed = true;
+    }
     if let Some((records, stats)) = updated_cache {
         let record_count = records
             .elements()
@@ -3293,9 +3319,9 @@ fn prepare_refresh_with_edit(
             record_part,
             String::from_utf8(records.bytes()).map_err(|e| e.to_string())?,
         );
-        let mut definition_changed = definition.attr("recordCount") != Some(&record_count);
-        if definition_changed {
+        if definition.attr("recordCount") != Some(&record_count) {
             definition.set("recordCount", &record_count);
+            definition_changed = true;
         }
         if let Some(cache_fields) = definition.child_mut("cacheFields") {
             for (index, field) in cache_fields
@@ -3432,12 +3458,12 @@ fn prepare_refresh_with_edit(
                 }
             }
         }
-        if definition_changed {
-            parts.insert(
-                cache_part,
-                String::from_utf8(definition.bytes()).map_err(|e| e.to_string())?,
-            );
-        }
+    }
+    if definition_changed {
+        parts.insert(
+            cache_part,
+            String::from_utf8(definition.bytes()).map_err(|e| e.to_string())?,
+        );
     }
     let plan = RefreshPlan {
         before: None,

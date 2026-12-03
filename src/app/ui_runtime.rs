@@ -45,6 +45,7 @@ struct UiRuntime {
     tab_page: TypedFunc<(u32, f32, f32, i32), f32>,
     command_page: TypedFunc<(f32, f32, f32, f32), f32>,
     tab_reveal: TypedFunc<(u32, u32, f32, f32), f32>,
+    range_reveal: TypedFunc<(f32, f32, f32, f32), f32>,
     ribbon_strip: RibbonStrip,
     collapsed: TypedFunc<(i32, i32), i32>,
     command_layout: TypedFunc<(i32, i32, i32), u64>,
@@ -301,6 +302,7 @@ impl UiRuntime {
             tab_page: instance.get_typed_func(&store, "ribbon_tab_page")?,
             command_page: instance.get_typed_func(&store, "ribbon_command_page")?,
             tab_reveal: instance.get_typed_func(&store, "ribbon_tab_reveal")?,
+            range_reveal: instance.get_typed_func(&store, "ribbon_range_reveal")?,
             ribbon_strip,
             collapsed: instance.get_typed_func(&store, "ribbon_collapsed")?,
             command_layout: instance.get_typed_func(&store, "ribbon_command_layout")?,
@@ -2131,6 +2133,22 @@ pub(super) fn grid_axis_hit(
     project_grid_axis(entries, offset, limit, origin, rtl, pointer, None)
 }
 
+#[test]
+fn grid_axis_hit_has_no_gap_between_fractional_cells() {
+    let entries = [(1, 20.8), (2, 1.1), (3, 30.)];
+    for (rtl, expected) in [(false, [2, 3]), (true, [3, 2])] {
+        let origin = if rtl { 100. } else { 42. };
+        let edge = if rtl {
+            origin - (20.8_f32 + 1.1)
+        } else {
+            origin + (20.8_f32 + 1.1)
+        };
+        let hit = |point| grid_axis_hit(entries.into_iter(), 0., 100., origin, rtl, point);
+        assert_eq!(hit(edge.next_down()), Some(expected[0]));
+        assert_eq!(hit(edge), Some(expected[1]));
+    }
+}
+
 fn project_grid_axis(
     mut entries: impl Iterator<Item = (u32, f32)>,
     mut offset: f32,
@@ -3088,7 +3106,7 @@ pub(super) fn slide_picker_select(index: usize, count: usize) -> Option<usize> {
 }
 
 pub(super) struct SlideHandoutControls {
-    buttons: [u8; 3],
+    buttons: [u8; SlideHandoutButton::ALL.len()],
     selected: u8,
     pub layout_width: u32,
     pub text_size: u32,
@@ -3106,31 +3124,39 @@ impl SlideHandoutControls {
 
 pub(super) fn slide_handout_controls(
     read_only: bool,
-    single: bool,
+    layout: Handout,
     frame: bool,
     hidden: bool,
     fit: bool,
+    vertical: bool,
+    right_to_left: bool,
 ) -> SlideHandoutControls {
-    let flags = [read_only, single, frame, hidden, fit]
-        .into_iter()
-        .enumerate()
-        .fold(0, |flags, (bit, set)| flags | (u32::from(set) << bit));
-    let [frame, hidden, fit, selected, width, size, padding, spacing] = UI.with_borrow_mut(|ui| {
+    let flags = [
+        read_only,
+        layout == Handout::Single,
+        frame,
+        hidden,
+        fit,
+        vertical,
+        layout.supports_order(),
+        right_to_left,
+    ]
+    .into_iter()
+    .enumerate()
+    .fold(0, |flags, (bit, set)| flags | (u32::from(set) << bit));
+    let [frame, hidden, fit, vertical, direction, state, width, size] = UI.with_borrow_mut(|ui| {
         ui.slide_handout_commands
             .call(&mut ui.store, flags)
             .expect("read slide handout ribbon from Wasm")
             .to_le_bytes()
     });
     SlideHandoutControls {
-        buttons: [frame, hidden, fit],
-        selected,
+        buttons: [frame, hidden, fit, vertical, direction],
+        selected: state & 31,
         layout_width: width.into(),
         text_size: size.into(),
-        padding: [
-            padding.into(),
-            crate::ui_abi::RIBBON_FIELD_PADDING[1].into(),
-        ],
-        spacing: spacing.into(),
+        padding: crate::ui_abi::RIBBON_FIELD_PADDING.map(u16::from),
+        spacing: (state >> 5).into(),
     }
 }
 
@@ -3202,27 +3228,32 @@ fn slide_handout_options<T: Copy>(colors: bool, values: &[T]) -> Vec<SlideHandou
 #[test]
 fn wasm_handout_ribbon_disables_fit_outside_single_slide_output() {
     use SlideHandoutButton::*;
-    let controls = slide_handout_controls(false, true, true, false, true);
+    let controls = slide_handout_controls(false, Handout::Single, true, false, true, true, false);
     assert_eq!(
         controls.buttons().collect::<Vec<_>>(),
         [
             (Frame, true, true),
             (Hidden, true, false),
             (Fit, true, true),
+            (Vertical, false, false),
+            (RightToLeft, true, false),
         ]
     );
-    let controls = slide_handout_controls(false, false, true, true, true);
+    let controls = slide_handout_controls(false, Handout::Six, true, true, true, true, true);
     assert_eq!(
         controls.buttons().collect::<Vec<_>>(),
         [
             (Frame, true, true),
             (Hidden, true, true),
             (Fit, false, false),
+            (Vertical, true, true),
+            (RightToLeft, true, true),
         ]
     );
-    let controls = slide_handout_controls(true, true, false, true, true);
+    let controls = slide_handout_controls(true, Handout::Six, false, true, true, true, true);
     assert!(controls.buttons().all(|(_, enabled, _)| !enabled));
     assert_eq!(slide_handout_button(Fit).label, "用紙に合わせる");
+    assert_eq!(slide_handout_button(RightToLeft).label, "右から左");
     let layouts = slide_handout_layouts();
     assert_eq!(
         layouts
@@ -4208,6 +4239,58 @@ pub(super) fn sheet_ruby_field(item: SheetRubyControl) -> &'static RibbonInput {
     })
 }
 
+pub(super) struct SheetRubyPreview {
+    pub width: u32,
+    pub height: u32,
+    pub padding: [u16; 2],
+    pub row_gap: u32,
+    pub preview_gap: u32,
+    pub text_size: f32,
+    pub invalid_parent: String,
+    pub missing_cell: String,
+    pub compact_hint: String,
+    pub label: String,
+}
+
+pub(super) fn ribbon_range_reveal(start: f32, end: f32, offset: f32, width: f32) -> f32 {
+    UI.with_borrow_mut(|ui| {
+        ui.range_reveal
+            .call(&mut ui.store, (start, end, offset, width))
+            .expect("reveal a ribbon group in Wasm")
+    })
+}
+
+pub(super) fn sheet_ruby_preview() -> &'static SheetRubyPreview {
+    static PREVIEW: OnceLock<SheetRubyPreview> = OnceLock::new();
+    PREVIEW.get_or_init(|| {
+        UI.with_borrow_mut(|ui| {
+            let [metrics, invalid_parent, missing_cell, compact_hint, label] =
+                [0, 1, 2, 3, 4].map(|part| {
+                    ui.sheet_ruby_spec
+                        .call(
+                            &mut ui.store,
+                            (crate::ui_abi::SHEET_RUBY_PREVIEW_SPEC, part),
+                        )
+                        .expect("read spreadsheet ruby preview from Wasm")
+                });
+            let [width, height, top, side, row_gap, preview_gap, text_size, _] =
+                metrics.to_le_bytes();
+            SheetRubyPreview {
+                width: width.into(),
+                height: height.into(),
+                padding: [top.into(), side.into()],
+                row_gap: row_gap.into(),
+                preview_gap: preview_gap.into(),
+                text_size: text_size.into(),
+                invalid_parent: ui.text(invalid_parent),
+                missing_cell: ui.text(missing_cell),
+                compact_hint: ui.text(compact_hint),
+                label: ui.text(label),
+            }
+        })
+    })
+}
+
 pub(super) fn sheet_ruby_options(item: SheetRubyControl) -> [&'static str; 4] {
     static OPTIONS: [OnceLock<[String; 4]>; SheetRubyControl::ALL.len()] =
         [const { OnceLock::new() }; SheetRubyControl::ALL.len()];
@@ -4995,6 +5078,12 @@ mod tests {
         }
         assert_eq!(sheet_ruby_field(ChooseReading).label, "既存の読み");
         assert_eq!(sheet_ruby_field(ChooseReading).text_size, 15.);
+        let preview = sheet_ruby_preview();
+        assert_eq!(
+            (preview.width, preview.height, preview.text_size),
+            (142, 48, 15.)
+        );
+        assert_eq!(preview.missing_cell, "文字のセルを選択");
         assert_eq!(sheet_ruby_field(TextKind).width, 172);
         let range_only =
             SHEET_RUBY_EDITABLE | SHEET_RUBY_FORMATTING | SHEET_RUBY_HAS_RANGE_READINGS;
@@ -5112,7 +5201,7 @@ mod tests {
             controls(
                 SHEET_RUBY_EDITABLE | SHEET_RUBY_HAS_RANGE_READINGS | SHEET_RUBY_CAN_MOVE_NEXT
             ),
-            [NextCell, Show].map(|item| item as u8)
+            [Show, NextCell].map(|item| item as u8)
         );
         assert_eq!(
             controls(
@@ -5124,17 +5213,18 @@ mod tests {
                     | SHEET_RUBY_HAS_READING
             ),
             [
-                PreviousCell,
-                NextCell,
                 Base,
                 Occurrence,
                 Reading,
                 Apply,
-                Remove
+                Remove,
+                PreviousCell,
+                NextCell,
             ]
             .map(|item| item as u8)
         );
         assert_eq!(sheet_ruby_field(Reading).label, "読み仮名");
+        assert!(sheet_ruby_field(Reading).hint.contains("Enter"));
         assert!(!sheet_ruby_button(Show).icon.is_empty());
     }
 

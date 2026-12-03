@@ -320,6 +320,62 @@ fn manual_break_inside_repeating_rows_does_not_duplicate_the_title_cells() {
 }
 
 #[test]
+fn hidden_bands_between_partial_breaks_keep_print_titles_in_both_formats() {
+    for extension in ["xlsx", "xls"] {
+        let path = std::env::temp_dir().join(format!(
+            "wxele-breaks-with-titles-{}.{extension}",
+            std::process::id()
+        ));
+        let mut doc = Document::new(Kind::Spreadsheet);
+        let sheet = &mut ss(&mut doc)[0];
+        sheet.print.range = "A1:D4".into();
+        sheet.print.repeat_rows = "1:1".into();
+        sheet.print.repeat_columns = "A:A".into();
+        sheet.print.fit_width = false;
+        sheet.print.over_then_down = true;
+        sheet.hidden_rows.extend([2, 3]);
+        sheet.hidden_columns.extend([2, 3]);
+        let breaks = vec![
+            PartialPageBreak {
+                position: 1,
+                first: 1,
+                last: 2,
+            },
+            PartialPageBreak {
+                position: 3,
+                first: 3,
+                last: 4,
+            },
+        ];
+        sheet.print.partial_row_breaks = breaks.clone();
+        sheet.print.partial_column_breaks = breaks;
+        for (row, column, input) in [
+            (1, 1, "表"),
+            (1, 4, "列"),
+            (4, 1, "行"),
+            (4, 4, "値"),
+            (2, 1, "隠"),
+            (1, 3, "秘"),
+        ] {
+            sheet.ensure_cell(row, column).input = input.into();
+        }
+        doc.recalculate();
+        wxele::formats::save(&mut doc, &path).unwrap();
+        let reopened = wxele::formats::open(&path);
+        std::fs::remove_file(path).unwrap();
+        let reopened = reopened.unwrap();
+        let pages =
+            layout::print_pages_for(&reopened, &mut TextEngine::default(), PrintScope::Workbook)
+                .unwrap();
+        let contents: Vec<_> = pages
+            .iter()
+            .map(|page| text(std::slice::from_ref(page)))
+            .collect();
+        assert_eq!(contents, ["表", "表列", "表行", "表列行値"], "{extension}");
+    }
+}
+
+#[test]
 fn inferred_print_area_trims_only_the_blank_tail_in_page_order() {
     let mut d = Document::new(Kind::Spreadsheet);
     let sheet = &mut ss(&mut d)[0];

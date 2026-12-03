@@ -52,6 +52,33 @@ pub fn read(p: Package) -> Result<Document> {
                     .collect::<Vec<_>>()
                     .join("\n")
             };
+            let (mut outline_levels, mut outline_bullets) = (Vec::new(), Vec::new());
+            for paragraph in &body {
+                let properties = paragraph.child_ns("pPr", A);
+                let level = properties
+                    .and_then(|p| p.attr("lvl"))
+                    .and_then(|level| level.parse::<u8>().ok())
+                    .filter(|level| *level <= 4)
+                    .unwrap_or(0);
+                let bullet = properties
+                    .and_then(|p| p.child_ns("buChar", A))
+                    .and_then(|bullet| bullet.attr("char"))
+                    .and_then(|text| {
+                        let mut chars = text.chars();
+                        let first = chars.next()?;
+                        (chars.next().is_none() && first.len_utf16() == 1).then_some(first)
+                    });
+                for _ in paragraph_text(paragraph).split('\n') {
+                    outline_levels.push(level);
+                    outline_bullets.push(bullet);
+                }
+            }
+            if outline_levels.iter().all(|&level| level == 0) {
+                outline_levels.clear();
+            }
+            if outline_bullets.iter().all(Option::is_none) {
+                outline_bullets.clear();
+            }
             let notes = match speaker_notes(&p, &part) {
                 Ok(notes) => notes,
                 Err(error) => {
@@ -87,8 +114,8 @@ pub fn read(p: Package) -> Result<Document> {
                 legacy_text_rotations: Vec::new(),
                 legacy_text_bounds: Default::default(),
                 legacy_body_line_flows: Vec::new(),
-                legacy_outline_levels: Vec::new(),
-                legacy_outline_bullets: Vec::new(),
+                legacy_outline_levels: outline_levels,
+                legacy_outline_bullets: outline_bullets,
                 legacy_text_flow: [0; 2],
                 legacy_gradient: None,
                 legacy_shapes: Vec::new(),
@@ -98,6 +125,7 @@ pub fn read(p: Package) -> Result<Document> {
         }
     }
     let mut d = Document::new(Kind::Presentation);
+    d.slide_right_to_left = matches!(root.attr("rtl"), Some("1" | "true"));
     d.content = Content::Slides(slides);
     d.warnings.extend(warnings);
     let sizes = root
@@ -1182,7 +1210,7 @@ fn speaker_notes(package: &Package, slide_part: &str) -> Result<String> {
 fn notes_text(notes: &Element) -> String {
     notes_paragraphs(notes)
         .into_iter()
-        .map(|(_, paragraph)| notes_paragraph_text(paragraph))
+        .map(|(_, paragraph)| paragraph_text_with_breaks(paragraph))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -1204,7 +1232,7 @@ fn notes_paragraphs(notes: &Element) -> Vec<(&Element, &Element)> {
         .collect()
 }
 
-fn notes_paragraph_text(paragraph: &Element) -> String {
+fn paragraph_text_with_breaks(paragraph: &Element) -> String {
     let mut text = String::new();
     for child in paragraph
         .elements()
@@ -1277,7 +1305,7 @@ pub(crate) fn speaker_note_lines<'a>(
         if index > 0 {
             remaining = remaining.strip_prefix('\n')?;
         }
-        let text = notes_paragraph_text(paragraph);
+        let text = paragraph_text_with_breaks(paragraph);
         let original = remaining.get(..text.len())?;
         remaining = remaining.strip_prefix(&text)?;
         let properties = slide_paragraph_properties(
@@ -2549,6 +2577,9 @@ pub(crate) fn outline_body(
         edit_slide_text(&mut root, slide, doc.slide_size, part).ok()?;
         slide_text_paragraphs(&root, part).1
     };
+    if read_text(&body) != slide.body {
+        return None;
+    }
     let context = themes.get(package, part);
     let colors = context.colors(&root);
     let mut images = SlideBulletImages::for_slide(package, part, &colors);
@@ -2581,7 +2612,11 @@ pub(crate) fn outline_body(
         .into_iter()
         .map(|p| {
             (
-                paragraph_text(p),
+                if p.child_ns("br", A).is_some() {
+                    paragraph_text_with_breaks(p)
+                } else {
+                    paragraph_text(p)
+                },
                 slide_paragraph_level(p.child_ns("pPr", A)),
                 bullets.remove(&std::ptr::from_ref(p)),
             )
@@ -2589,21 +2624,14 @@ pub(crate) fn outline_body(
         .collect();
     if !paragraphs
         .iter()
-        .any(|(_, level, bullet)| *level > 0 || bullet.is_some())
-    {
-        return None;
-    }
-    if !paragraphs
-        .iter()
-        .flat_map(|(text, _, _)| text.split('\n'))
-        .eq(slide.body.split('\n'))
+        .any(|(text, level, bullet)| text.contains('\n') || *level > 0 || bullet.is_some())
     {
         return None;
     }
     paragraphs.truncate(
         paragraphs
             .iter()
-            .rposition(|(text, _, _)| !text.trim().is_empty())
+            .rposition(|(text, _, bullet)| !text.trim().is_empty() || bullet.is_some())
             .map_or(0, |index| index + 1),
     );
     Some(paragraphs)
@@ -8838,6 +8866,9 @@ pub fn write(d: &Document) -> Result<Package> {
         })
         .unwrap_or(root.children.len());
     root.children.insert(pos, Node::Element(ids.clone()));
+    if matches!(root.attr("rtl"), Some("1" | "true")) != d.slide_right_to_left {
+        root.set("rtl", if d.slide_right_to_left { "1" } else { "0" });
+    }
     let existing = root.child_ns("sldSz", P);
     let unchanged = existing.is_some_and(|e| {
         e.attr("cx").and_then(|v| v.parse::<u32>().ok()) == Some(d.slide_size.width)

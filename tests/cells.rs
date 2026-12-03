@@ -79,6 +79,7 @@ fn xlsx_preserves_unedited_automatic_and_default_row_heights() {
     let target = sheet(&mut reopened);
     target.heights.insert(1, 31.);
     target.default_row_height = 22.;
+    target.default_row_height_custom = Some(true);
     formats::save(&mut reopened, &path).unwrap();
     let xml = read_xml();
     let defaults = xml.child("sheetFormatPr").unwrap();
@@ -1488,18 +1489,19 @@ fn merged_outer_borders_follow_hidden_rows_and_columns_into_print() {
     let margins = s.print.page_margins();
     let mut engine = TextEngine::default();
     let assert_outline =
-        |draws: &[Draw], x, y| {
+        |draws: &[Draw], x, y, inset| {
             for (color, start, end) in [
-                ([160, 0, 0, 255], [x, y], [x + width, y]),
+                ([160, 0, 0, 255], [x, y + inset], [x + width, y + inset]),
                 ([0, 160, 0, 255], [x, y + height], [x + width, y + height]),
-                ([0, 0, 160, 255], [x, y], [x, y + height]),
+                ([0, 0, 160, 255], [x + inset, y], [x + inset, y + height]),
                 ([160, 0, 160, 255], [x + width, y], [x + width, y + height]),
             ] {
                 assert!(draws.iter().any(|draw| matches!(draw,
                 Draw::Path { commands, stroke: Some(stroke), .. }
                 if stroke.color == color
+                    && stroke.width == 0.5
                     && commands.as_slice() == [PathCommand::Move(start), PathCommand::Line(end)]
-            )), "missing border {color:?}");
+            )), "missing border {color:?} from {start:?} to {end:?}");
             }
         };
     let draws = cells::sheet_draws(
@@ -1510,10 +1512,10 @@ fn merged_outer_borders_follow_hidden_rows_and_columns_into_print() {
         1.,
         false,
     );
-    assert_outline(&draws, 0., 0.);
+    assert_outline(&draws, 0., 0., 0.);
     let pages = wxele::layout::pages(&doc, &mut engine).unwrap();
     assert_eq!(pages.len(), 1);
-    assert_outline(&pages[0].draws, margins.left, margins.top);
+    assert_outline(&pages[0].draws, margins.left, margins.top, 0.25);
 }
 
 #[test]
@@ -1562,16 +1564,34 @@ fn merged_diagonal_survives_hidden_zero_and_is_clipped_at_page_break() {
     let pages = wxele::layout::pages(&doc, &mut engine).unwrap();
     assert_eq!(pages.len(), 2);
     for (page, offset, clip_height) in [(&pages[0], 0., 20.), (&pages[1], 20., 40.)] {
-        assert!(page.draws.windows(3).any(|draws| {
-            matches!(&draws[0], Draw::Clip { x, y, w, h }
+        assert!(
+            page.draws.windows(3).any(|draws| {
+                let Draw::Path {
+                    commands,
+                    stroke: Some(stroke),
+                    ..
+                } = &draws[1]
+                else {
+                    return false;
+                };
+                let [PathCommand::Move(start), PathCommand::Line(end)] = commands.as_slice() else {
+                    return false;
+                };
+                let on_diagonal = |point: &[f32; 2]| {
+                    ((point[0] - m.left) * 0.75 + m.top - offset - point[1]).abs() < 0.001
+                };
+                matches!(&draws[0], Draw::Clip { x, y, w, h }
                 if *x == m.left && *y == m.top && *w == 80. && *h == clip_height)
-                && diagonal(
-                    &draws[1],
-                    [m.left, m.top - offset],
-                    [m.left + 80., m.top + 60. - offset],
-                )
-                && matches!(draws[2], Draw::EndClip)
-        }));
+                    && stroke.color == [144, 16, 115, 255]
+                    && on_diagonal(start)
+                    && on_diagonal(end)
+                    && start[1] <= m.top
+                    && end[1] >= m.top + clip_height
+                    && matches!(draws[2], Draw::EndClip)
+            }),
+            "offset {offset}: {:?}",
+            page.draws
+        );
     }
 }
 

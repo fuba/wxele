@@ -286,15 +286,16 @@ impl ClusterFallback {
         self.refresh(fonts);
         let normalized = cluster.nfc().collect::<String>();
         let primary = Self::query(fonts, &style.font, style);
-        let key = (primary, style.bold, style.italic, cluster.to_owned());
+        let key = (primary, style.bold, style.italic, normalized.clone());
         if let Some(value) = self.choices.get(&key) {
             return value.clone();
         }
-        // The shaper receives the original cluster, including any marks that
-        // could combine into a different glyph in the NFC representation.
+        // Use the same fallback for canonically equivalent text. The original
+        // spelling still reaches the shaper and remains available for extraction.
+        let decomposed = normalized.nfd().collect::<String>();
         let mut covers_cluster = |id| {
             self.covers(fonts, id, &normalized)
-                && (cluster == normalized || self.covers(fonts, id, cluster))
+                && (decomposed == normalized || self.covers(fonts, id, &decomposed))
         };
         if primary.is_some_and(&mut covers_cluster) {
             self.choices.insert(key, None);

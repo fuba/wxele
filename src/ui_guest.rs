@@ -372,14 +372,14 @@ pub extern "C" fn sheet_ruby_controls(state: u32) -> u64 {
         ]);
     }
     u64::from_le_bytes([
-        control(PreviousCell, editable && has(SHEET_RUBY_CAN_MOVE_PREVIOUS)),
-        control(NextCell, editable && has(SHEET_RUBY_CAN_MOVE_NEXT)),
-        control(Show, editable && has(SHEET_RUBY_HAS_RANGE_READINGS)),
         control(Base, text),
         control(Occurrence, text),
         control(Reading, text),
         control(Apply, text && has(SHEET_RUBY_HAS_DRAFT)),
         control(Remove, editable && has(SHEET_RUBY_HAS_READING)),
+        control(Show, editable && has(SHEET_RUBY_HAS_RANGE_READINGS)),
+        control(PreviousCell, editable && has(SHEET_RUBY_CAN_MOVE_PREVIOUS)),
+        control(NextCell, editable && has(SHEET_RUBY_CAN_MOVE_NEXT)),
     ])
 }
 
@@ -410,6 +410,18 @@ pub extern "C" fn ruby_neighbor(count: u32, cursor: u64, forward: i32, mut best:
 #[unsafe(no_mangle)]
 pub extern "C" fn sheet_ruby_spec(index: u32, part: u32) -> u64 {
     use ui_abi::SheetRubyControl::*;
+    if index == ui_abi::SHEET_RUBY_PREVIEW_SPEC {
+        return match part {
+            0 => u64::from_le_bytes([142, 48, 2, 5, 2, 4, ui_abi::RIBBON_FIELD_TEXT_SIZE, 0]),
+            1 => word_decoration_string("親文字を確認"),
+            2 => word_decoration_string("文字のセルを選択"),
+            3 => word_decoration_string(
+                "セル上では読み仮名を小さく表示します。印刷には指定したサイズを使います。",
+            ),
+            4 => word_decoration_string("ふりがな"),
+            _ => 0,
+        };
+    }
     static RESET: [[u8; 5]; 5] = [
         line(4, 10, 17, 10),
         line(17, 10, 22, 15),
@@ -444,6 +456,11 @@ pub extern "C" fn sheet_ruby_spec(index: u32, part: u32) -> u64 {
         1 if !icon.is_empty() => u64::from_le_bytes(compact_command_metrics(label, metrics[0])),
         1 => u64::from_le_bytes(metrics),
         2 if !icon.is_empty() => icon_descriptor(icon),
+        3 if index == Base as u32 => word_decoration_string("読みを付ける親文字。空欄ならセル全体"),
+        3 if index == Occurrence as u32 => {
+            word_decoration_string("同じ親文字が複数ある場合の出現順")
+        }
+        3 if index == Reading as u32 => word_decoration_string("読み仮名を入力して Enter で適用"),
         3 if index == Remove as u32 => word_decoration_string(
             "親文字を指定して個別に削除。親文字が空欄ならセル内の読みをすべて削除します",
         ),
@@ -1637,15 +1654,17 @@ pub extern "C" fn grid_axis(
         // The loop bounds keep the record inside the fixed Wasm buffer.
         let record = unsafe { buffer.add(processed as usize) };
         let extent = unsafe { record.read() }[0];
-        let position = if rtl != 0 {
-            origin - offset - extent
+        let next = offset + extent;
+        let (position, end) = if rtl != 0 {
+            (origin - next, origin - offset)
         } else {
-            origin + offset
+            (origin + offset, origin + next)
         };
         unsafe { record.write([extent, position]) };
-        offset += extent;
+        offset = next;
         processed += 1;
-        if extent > 0. && pointer >= position && pointer < position + extent {
+        // Neighboring cells share the edge calculated from the same offset.
+        if extent > 0. && (position..end).contains(&pointer) {
             hit = processed;
             break;
         }
@@ -3000,11 +3019,16 @@ pub extern "C" fn ribbon_tab_reveal(visible: u32, target: u32, offset: f32, widt
     for (index, label) in visible_ribbon_tabs(visible) {
         let end = start + f32::from(ribbon_tab_width(label));
         if index as u32 == target {
-            return offset.clamp((end - width).min(start), start);
+            return ribbon_range_reveal(start, end, offset, width);
         }
         start = end + f32::from(RIBBON_TAB_SPACING);
     }
     offset
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ribbon_range_reveal(start: f32, end: f32, offset: f32, width: f32) -> f32 {
+    offset.clamp((end - width).min(start), start)
 }
 
 #[unsafe(no_mangle)]
@@ -4624,23 +4648,25 @@ pub extern "C" fn slide_picker_select(index: u64, count: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn slide_handout_commands(flags: u32) -> u64 {
-    use ui_abi::{
-        RIBBON_CONTROL_ENABLED, RIBBON_FIELD_PADDING, RIBBON_FIELD_TEXT_SIZE, SlideHandoutButton::*,
-    };
+    use ui_abi::{RIBBON_CONTROL_ENABLED, RIBBON_FIELD_TEXT_SIZE, SlideHandoutButton::*};
     let editable = flags & 1 == 0;
     let single = flags & 2 != 0;
+    let ordered = flags & 64 != 0;
     let command =
         |item, enabled| (item as u8 + 1) | (u8::from(editable && enabled) * RIBBON_CONTROL_ENABLED);
-    let selected = ((flags >> 2) as u8 & 0b011) | if single { (flags >> 2) as u8 & 4 } else { 0 };
+    let selected = ((flags >> 2) as u8 & 0b011)
+        | if single { (flags >> 2) as u8 & 4 } else { 0 }
+        | if ordered { (flags >> 2) as u8 & 8 } else { 0 }
+        | ((flags >> 3) as u8 & 16);
     u64::from_le_bytes([
         command(Frame, true),
         command(Hidden, true),
         command(Fit, single),
-        selected,
+        command(Vertical, ordered),
+        command(RightToLeft, true),
+        selected | (4 << 5),
         208,
         RIBBON_FIELD_TEXT_SIZE,
-        RIBBON_FIELD_PADDING[0],
-        4,
     ])
 }
 
@@ -4655,11 +4681,26 @@ pub extern "C" fn slide_handout_button(index: u32, part: u32) -> u64 {
         line(7, 7, 12, 7),
         line(12, 17, 17, 17),
     ];
+    static VERTICAL: [[u8; 5]; 4] = [
+        rectangle(3, 3, 11, 7),
+        rectangle(3, 14, 11, 7),
+        line(18, 4, 18, 19),
+        line(18, 19, 21, 15),
+    ];
+    static RIGHT_TO_LEFT: [[u8; 5]; 5] = [
+        rectangle(3, 3, 7, 8),
+        rectangle(14, 3, 7, 8),
+        line(20, 17, 4, 17),
+        line(4, 17, 8, 13),
+        line(4, 17, 8, 21),
+    ];
     let (label, width, icon): (&str, u8, &[[u8; 5]]) =
         match ui_abi::SlideHandoutButton::ALL.get(index as usize) {
             Some(Frame) => ("枠線", 36, &FRAME),
             Some(Hidden) => ("非表示も印刷", 58, &HIDDEN),
             Some(Fit) => ("用紙に合わせる", 66, &FIT),
+            Some(Vertical) => ("縦に並べる", 58, &VERTICAL),
+            Some(RightToLeft) => ("右から左", 52, &RIGHT_TO_LEFT),
             None => return 0,
         };
     match part {

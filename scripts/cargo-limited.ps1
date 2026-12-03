@@ -210,9 +210,17 @@ function Get-TargetBytes {
 }
 
 function Clear-OverBudgetTarget {
+    param([string[]]$Arguments = @())
+
     $bytes = Get-TargetBytes
     if ($bytes -le $limitBytes) { return $false }
     Write-Host ("Cargo target is {0:N2} GB. Cleaning wxele artifacts to stay within its {1:N2} GB budget." -f ($bytes / 1e9), ($limitBytes / 1e9))
+    if ($Arguments.Count) {
+        $scope = Get-CargoCleanupScope -Arguments $Arguments
+        $cleanTargets = $scope.Targets
+        & cargo clean @outputOptions --package wxele --profile $scope.Profile @cleanTargets | Out-Host
+        if ($LASTEXITCODE -eq 0 -and (Get-TargetBytes) -le $limitBytes) { return $true }
+    }
     & cargo clean @outputOptions --package wxele | Out-Host
     if ($LASTEXITCODE -eq 0 -and (Get-TargetBytes) -le $limitBytes) { return $true }
     Write-Host 'Cleaning the remaining Cargo target because project cleanup did not meet the budget.'
@@ -275,7 +283,7 @@ function Invoke-MonitoredCargo {
             try {
                 if ($env:WXELE_CARGO_WSL_TARGET -or $cacheDirs.Count) { $limitBytes = Get-TargetBudget }
             } finally {
-                $cleaned = Clear-OverBudgetTarget
+                $cleaned = Clear-OverBudgetTarget -Arguments $Arguments
             }
             if ($cleaned) {
                 throw "Cargo exceeded its $limitBytes byte target budget. Its generated output was cleaned."
@@ -336,6 +344,29 @@ function Test-ImplicitHostTarget {
     return $true
 }
 
+function Get-CargoCleanupScope {
+    param([string[]]$Arguments)
+
+    $profile = if ($Arguments[0] -eq 'test') { 'test' } else { 'dev' }
+    $cleanTargets = @()
+    for ($i = 1; $i -lt $Arguments.Length -and $Arguments[$i] -ne '--'; $i++) {
+        if ($Arguments[$i] -in @('--release', '-r')) { $profile = 'release' }
+        elseif ($Arguments[$i] -eq '--profile' -and $i + 1 -lt $Arguments.Length) {
+            $profile = $Arguments[++$i]
+        }
+        elseif ($Arguments[$i].StartsWith('--profile=')) {
+            $profile = $Arguments[$i].Substring(10)
+        }
+        elseif ($Arguments[$i] -eq '--target' -and $i + 1 -lt $Arguments.Length) {
+            $cleanTargets += @('--target', $Arguments[++$i])
+        }
+        elseif ($Arguments[$i].StartsWith('--target=')) {
+            $cleanTargets += @('--target', $Arguments[$i].Substring(9))
+        }
+    }
+    return @{ Profile = $profile; Targets = $cleanTargets }
+}
+
 function Prepare-TargetCapacity {
     param([string[]]$Arguments)
 
@@ -354,23 +385,9 @@ function Prepare-TargetCapacity {
         return
     }
     if ($bytes -ge $cleanupBytes) {
-        $profile = if ($Arguments[0] -eq 'test') { 'test' } else { 'dev' }
-        $cleanTargets = @()
-        for ($i = 1; $i -lt $Arguments.Length -and $Arguments[$i] -ne '--'; $i++) {
-            if ($Arguments[$i] -in @('--release', '-r')) { $profile = 'release' }
-            elseif ($Arguments[$i] -eq '--profile' -and $i + 1 -lt $Arguments.Length) {
-                $profile = $Arguments[++$i]
-            }
-            elseif ($Arguments[$i].StartsWith('--profile=')) {
-                $profile = $Arguments[$i].Substring(10)
-            }
-            elseif ($Arguments[$i] -eq '--target' -and $i + 1 -lt $Arguments.Length) {
-                $cleanTargets += @('--target', $Arguments[++$i])
-            }
-            elseif ($Arguments[$i].StartsWith('--target=')) {
-                $cleanTargets += @('--target', $Arguments[$i].Substring(9))
-            }
-        }
+        $scope = Get-CargoCleanupScope -Arguments $Arguments
+        $profile = $scope.Profile
+        $cleanTargets = $scope.Targets
         $explicitTargets = @($cleanTargets | Where-Object { $_ -cne '--target' })
         if (($explicitTargets.Count -and !($explicitTargets -cnotmatch '^[a-z0-9_]+(-[a-z0-9_]+)+$')) -or
             (!$explicitTargets.Count -and (Test-ImplicitHostTarget -Arguments $Arguments))) {
@@ -433,7 +450,7 @@ try {
         $wslLock = Enter-WslBuildLock $env:WXELE_CARGO_WSL_TARGET
     }
     $limitBytes = Get-TargetBudget -Report
-    $null = Clear-OverBudgetTarget
+    $null = Clear-OverBudgetTarget -Arguments (@($Command) + $CargoArguments)
     if ($limitBytes -eq 0) { throw 'Other reserved build output has used the entire 5 GB budget.' }
     if ($Command -eq 'test' -and (Test-DefaultSuiteArguments)) {
         exit (Invoke-DefaultTestSuite)

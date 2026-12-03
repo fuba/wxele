@@ -605,7 +605,7 @@ fn rewrite_named_shows(mut records: &[u8], removed: &HashSet<u32>) -> Result<Vec
 
 fn rewrite_document(
     mut records: &[u8],
-    units: Option<[u32; 2]>,
+    (units, right_to_left): (Option<[u32; 2]>, Option<bool>),
     order: Option<&[u32]>,
     text: &mut HashMap<u32, TextChanges>,
     print: Option<&PrintSettings>,
@@ -631,10 +631,16 @@ fn rewrite_document(
         {
             print_insertion = Some(output.len());
         }
-        if record.kind == DOCUMENT_ATOM
-            && let Some(units) = units
-        {
-            let data = document_atom(Some(record.data), units)?;
+        if record.kind == DOCUMENT_ATOM && (units.is_some() || right_to_left.is_some()) {
+            let mut data = match units {
+                Some(units) => document_atom(Some(record.data), units)?,
+                None => record.data.to_vec(),
+            };
+            if let Some(right_to_left) = right_to_left {
+                *data
+                    .get_mut(DOCUMENT_RIGHT_TO_LEFT)
+                    .ok_or("PPT の DocumentAtom に並び方向がありません")? = u8::from(right_to_left);
+            }
             append(&mut output, record.kind, record.options, &data)?;
         } else if record.kind == SLIDE_LIST
             && record.options == 0xf
@@ -976,7 +982,9 @@ fn update_streams(
             changed_units = Some(units);
         }
     }
-    if changed_units.is_some() || rewrite_list || print_changed {
+    let changed_direction = (doc.slide_right_to_left != original.document.slide_right_to_left)
+        .then_some(doc.slide_right_to_left);
+    if changed_units.is_some() || changed_direction.is_some() || rewrite_list || print_changed {
         append_object(
             bytes,
             &mut entries,
@@ -985,7 +993,7 @@ fn update_streams(
             |data| {
                 rewrite_document(
                     data,
-                    changed_units,
+                    (changed_units, changed_direction),
                     rewrite_list.then_some(order.as_slice()),
                     &mut text,
                     print_changed.then_some(&doc.print),
@@ -1051,6 +1059,7 @@ fn update_streams(
 
     let reopened = parse(bytes, user)?.document;
     if reopened.slide_size != saved_size
+        || reopened.slide_right_to_left != doc.slide_right_to_left
         || slides(&reopened).iter().zip(new_slides).zip(&matches).any(
             |((saved, requested), &old)| !matches_saved_slide(saved, requested, &old_slides[old]),
         )
@@ -1153,8 +1162,8 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
                 .and_then(|mut stream| stream.write_all(&data))
                 .map_err(|e| e.to_string())?;
         }
-        file.flush().map_err(|e| e.to_string())?;
     }
+    file.flush().map_err(|e| e.to_string())?;
     if stamp(source) != doc.source_stamp {
         return Err("保存中に元の PPT ファイルが変更されました".into());
     }
@@ -1172,14 +1181,19 @@ fn update_presentation(
     let mut bytes = read_stream(file, DOCUMENT_STREAM)?;
     let mut user = read_stream(file, USER_STREAM)?;
     let original = parse(&bytes, &user)?;
+    let vertical = doc.print.slide_handout_vertical;
+    let owned_order = has_vertical_handout_order(file)?;
+    set_vertical_handout_order(file, owned_order, vertical)?;
+    let has_paper = write_print_paper(file, &doc.print)?;
+    let native = native_print_document(doc);
     if slides(doc).len() > slides(&original.document).len()
-        && file.walk().count() == 3
+        && file.walk().count() == 3 + usize::from(vertical) + usize::from(has_paper)
         && let Some((bytes, user, reopened)) =
-            expand_generated_presentation(&bytes, &user, &original.document, doc)?
+            expand_generated_presentation(&bytes, &user, &original.document, &native)?
     {
         return Ok((true, bytes, user, reopened));
     }
-    let (updated, reopened) = update_streams(&mut bytes, &mut user, original, doc)?;
+    let (updated, reopened) = update_streams(&mut bytes, &mut user, original, &native)?;
     Ok((updated, bytes, user, reopened))
 }
 
@@ -1277,7 +1291,7 @@ fn prepare_modern_export(doc: &Document) -> Result<Document> {
 }
 
 fn new_presentation(doc: &Document) -> Result<(Vec<u8>, Document)> {
-    let (bytes, user, reopened) = new_streams(doc)?;
+    let (bytes, user, reopened) = new_streams(&native_print_document(doc))?;
     let mut file =
         cfb::CompoundFile::create_with_version(cfb::Version::V3, Cursor::new(Vec::new()))
             .map_err(|e| e.to_string())?;
@@ -1286,8 +1300,79 @@ fn new_presentation(doc: &Document) -> Result<(Vec<u8>, Document)> {
             .and_then(|mut stream| stream.write_all(&data))
             .map_err(|e| e.to_string())?;
     }
+    set_vertical_handout_order(&mut file, false, doc.print.slide_handout_vertical)?;
+    write_print_paper(&mut file, &doc.print)?;
     file.flush().map_err(|e| e.to_string())?;
     Ok((file.into_inner().into_inner(), reopened))
+}
+
+fn native_print_document(doc: &Document) -> std::borrow::Cow<'_, Document> {
+    let default_paper = PrintPaper::from(&Document::new(Kind::Presentation).print);
+    if !doc.print.slide_handout_vertical && PrintPaper::from(&doc.print) == default_paper {
+        return std::borrow::Cow::Borrowed(doc);
+    }
+    let mut native = doc.clone();
+    default_paper.apply(&mut native.print);
+    native.print.slide_handout_vertical = false;
+    std::borrow::Cow::Owned(native)
+}
+
+fn write_print_paper(
+    file: &mut cfb::CompoundFile<Cursor<Vec<u8>>>,
+    print: &PrintSettings,
+) -> Result<bool> {
+    let paper = PrintPaper::from(print);
+    let existing = read_print_paper(file)?;
+    if paper == PrintPaper::from(&Document::new(Kind::Presentation).print) {
+        if existing.is_some() {
+            file.remove_stream(PRINT_PAPER_STREAM)
+                .map_err(|e| e.to_string())?;
+        }
+        return Ok(false);
+    }
+    if !paper.is_valid() {
+        return Err("旧 PPT の印刷用紙または余白が不正です".into());
+    }
+    if existing.as_ref() == Some(&paper) {
+        return Ok(true);
+    }
+    if existing.is_none() && file.exists(PRINT_PAPER_STREAM) {
+        return Err("旧 PPT 内に同名のストリームがあるため、印刷用紙設定を保存できません".into());
+    }
+    let data = serde_json::to_vec(&paper).map_err(|e| e.to_string())?;
+    if data.len() + PRINT_PAPER_SIGNATURE.len() > PRINT_PAPER_MAX_BYTES {
+        return Err("旧 PPT の印刷用紙設定が大きすぎます".into());
+    }
+    file.create_stream(PRINT_PAPER_STREAM)
+        .and_then(|mut stream| {
+            stream.write_all(PRINT_PAPER_SIGNATURE)?;
+            stream.write_all(&data)
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+fn set_vertical_handout_order(
+    file: &mut cfb::CompoundFile<Cursor<Vec<u8>>>,
+    owned: bool,
+    vertical: bool,
+) -> Result<()> {
+    if vertical == owned {
+        return Ok(());
+    }
+    if vertical {
+        if file.exists(HANDOUT_ORDER_STREAM) {
+            return Err(
+                "旧 PPT 内に同名のストリームがあるため、配布資料の順序を保存できません".into(),
+            );
+        }
+        file.create_new_stream(HANDOUT_ORDER_STREAM)
+            .and_then(|mut stream| stream.write_all(VERTICAL_HANDOUT_ORDER))
+            .map_err(|e| e.to_string())
+    } else {
+        file.remove_stream(HANDOUT_ORDER_STREAM)
+            .map_err(|e| e.to_string())
+    }
 }
 
 fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
@@ -1300,10 +1385,7 @@ fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
     }
     let default_print = Document::new(Kind::Presentation).print;
     if doc.print != supported_print_settings(default_print, &doc.print) {
-        return Err(
-            "旧 ppt では変更した用紙・余白などの印刷設定を保存できません。PPTX で保存してください"
-                .into(),
-        );
+        return Err("旧 ppt で保存できない印刷設定が含まれます。PPTX で保存してください".into());
     }
     let size = doc.slide_size.validate()?;
     let units = [size.width, size.height].map(|emu| (emu * 2 + 1587) / 3175);
@@ -1345,7 +1427,7 @@ fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
         }
         shapes.push(vec![
             text_box(title_bounds, true, &slide.title)?,
-            text_box(body_bounds, false, &slide.body)?,
+            office_art::body_box(body_bounds, slide)?,
         ]);
     }
     let notes_start = shapes.len();
@@ -1375,6 +1457,7 @@ fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
     let mut document = Vec::new();
     let mut atom = document_atom(None, units)?;
     atom[24..28].copy_from_slice(&notes_master_persist.to_le_bytes());
+    atom[DOCUMENT_RIGHT_TO_LEFT] = u8::from(doc.slide_right_to_left);
     append(&mut document, DOCUMENT_ATOM, 1, &atom)?;
     let mut text_defaults = Vec::new();
     append(&mut text_defaults, 0x0fa9, 0, &0u32.to_le_bytes())?;
@@ -1475,6 +1558,7 @@ fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
     append_edit(&mut bytes, &mut user, &entries, edit)?;
     let reopened = parse(&bytes, &user)?.document;
     if reopened.slide_size != saved_size
+        || reopened.slide_right_to_left != doc.slide_right_to_left
         || reopened.print != doc.print
         || slides(&reopened).len() != input.len()
         || slides(&reopened)
@@ -1484,6 +1568,8 @@ fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
                 saved.title != original.title
                     || saved.body != original.body
                     || saved.notes != original.notes
+                    || saved.legacy_outline_levels != original.legacy_outline_levels
+                    || saved.legacy_outline_bullets != original.legacy_outline_bullets
                     || saved.background != original.background
                     || saved.hidden != original.hidden
             })
@@ -1753,15 +1839,15 @@ mod tests {
     }
 
     #[test]
-    fn new_ppt_reports_unsupported_paper_without_overwriting_destination() {
+    fn new_ppt_reports_invalid_paper_without_overwriting_destination() {
         let mut doc = Document::new(crate::model::Kind::Presentation);
-        doc.print.paper = "Letter".into();
+        doc.print.paper = "無効な用紙".into();
         let path = std::env::temp_dir().join(format!("wxele-new-ppt-paper-{}.ppt", new_chart_id()));
         std::fs::write(&path, b"original").unwrap();
         let result = crate::formats::save(&mut doc, &path);
         let destination = std::fs::read(&path);
         let _ = std::fs::remove_file(&path);
-        assert!(result.unwrap_err().contains("用紙・余白"));
+        assert!(result.unwrap_err().contains("用紙または余白"));
         assert_eq!(destination.unwrap(), b"original");
         assert!(doc.path.is_none());
     }
@@ -1878,7 +1964,7 @@ mod tests {
             append(&mut input, END_DOCUMENT, 0, &[]).unwrap();
             let output = rewrite_document(
                 &input,
-                None,
+                (None, None),
                 Some(&[256, 258, 257]),
                 &mut HashMap::new(),
                 None,
@@ -1947,7 +2033,7 @@ mod tests {
             append(&mut input, END_DOCUMENT, 0, &[]).unwrap();
             let output = rewrite_document(
                 &input,
-                None,
+                (None, None),
                 None,
                 &mut HashMap::new(),
                 Some(&settings),

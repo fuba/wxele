@@ -1103,6 +1103,106 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn xls_phonetic_size_matches_the_reopened_workbook() {
+        let mut app = app();
+        let _ = app.update(Message::CellInput("東京".into()));
+        let _ = app.update(Message::SheetPhoneticDraft("とうきょう".into()));
+        let _ = app.update(Message::ApplySheetPhonetic);
+        let path = std::env::temp_dir().join(format!("wxele-ruby-twips-{}.xls", new_chart_id()));
+        app.path = path.display().to_string();
+        let _ = app.update(Message::Save);
+        assert!(app.is_legacy_xls(), "{}", app.status);
+
+        let _ = app.update(Message::SheetPhoneticSizeDraft("９．５３".into()));
+        let _ = app.update(Message::ApplySheetPhoneticSize);
+        let size = |doc: &Document| {
+            let Content::Sheets(sheets) = &doc.content else {
+                unreachable!()
+            };
+            sheets[0]
+                .cell(1, 1)
+                .unwrap()
+                .phonetic_font
+                .as_ref()
+                .unwrap()
+                .size
+        };
+        assert_eq!(size(app.doc()), 9.55);
+        let history = app.tabs[app.active].undo.len();
+        let _ = app.update(Message::SheetPhoneticSizeDraft("9.54".into()));
+        let _ = app.update(Message::ApplySheetPhoneticSize);
+        assert_eq!(app.tabs[app.active].undo.len(), history);
+
+        let _ = app.update(Message::Save);
+        assert!(!app.doc().dirty, "{}", app.status);
+        let reopened = formats::open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(size(&reopened), size(app.doc()));
+        assert_eq!(sheet_phonetic_font_size("9.53", false), Some(9.53));
+    }
+
+    #[test]
+    fn xlsx_ribbon_saves_a_reading_smaller_than_one_point() {
+        let mut app = app();
+        let _ = app.update(Message::CellInput("東京".into()));
+        let _ = app.update(Message::SheetPhoneticDraft("とうきょう".into()));
+        let _ = app.update(Message::ApplySheetPhonetic);
+        let _ = app.update(Message::SheetPhoneticSizeDraft("０．８５".into()));
+        let _ = app.update(Message::ApplySheetPhoneticSize);
+        let path = std::env::temp_dir().join(format!("wxele-small-ruby-{}.xlsx", new_chart_id()));
+        formats::save(app.doc_mut(), &path).unwrap();
+        let saved = formats::open(&path);
+        std::fs::remove_file(&path).unwrap();
+        let mut saved = saved.unwrap();
+        let Content::Sheets(sheets) = &saved.content else {
+            unreachable!();
+        };
+        let cell = sheets[0].cell(1, 1).unwrap();
+        assert_eq!(cell.phonetic_text.as_deref(), Some("とうきょう"));
+        assert_eq!(cell.phonetic_font.as_ref().unwrap().size, 0.85);
+        assert_eq!(sheet_phonetic_font_size("0.85", true), None);
+        assert_eq!(sheet_phonetic_font_size("0", false), None);
+
+        let path = path.with_extension("xls");
+        let mut compatible = saved.clone();
+        let Content::Sheets(sheets) = &mut compatible.content else {
+            unreachable!();
+        };
+        sheets[0]
+            .ensure_cell(1, 1)
+            .phonetic_font
+            .as_mut()
+            .unwrap()
+            .size = 1.;
+        formats::save(&mut compatible, &path).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let error = formats::save(&mut saved, &path).unwrap_err();
+        let after = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(after, before);
+        assert!(
+            error.contains("!A1") && error.contains("1 pt") && error.contains("XLSX"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn legacy_xls_phonetic_font_validation_uses_utf16_length() {
+        // This supplementary-plane character occupies two UTF-16 units.
+        let at_limit = format!("{}あ", "𠮷".repeat(15));
+        let over_limit = format!("{at_limit}い");
+        assert_eq!(
+            sheet_phonetic_font_family(&at_limit, true),
+            Some(at_limit.as_str())
+        );
+        assert_eq!(sheet_phonetic_font_family(&over_limit, true), None);
+        assert_eq!(
+            sheet_phonetic_font_family(&over_limit, false),
+            Some(over_limit.as_str())
+        );
+    }
+
+    #[test]
     fn navigating_to_partial_phonetic_edits_the_same_range_in_xls_and_xlsx() {
         let mut app = app();
         let _ = app.update(Message::Select(2, 1));
@@ -2757,6 +2857,21 @@ mod format_editor_tests {
                 );
                 let next_deadline = state.edge_scroll_at.unwrap();
                 assert!(next_deadline > deadline);
+                let progress = state.edge_scroll_progress;
+                let reverse = Point::new(start.x, grid.print_guide_body(bounds).y - 2.);
+                let action = canvas::Program::update(
+                    &grid,
+                    &mut state,
+                    &canvas::Event::Window(iced::window::Event::RedrawRequested(next_deadline)),
+                    bounds,
+                    mouse::Cursor::Available(reverse),
+                )
+                .unwrap();
+                assert!(
+                    matches!(action.into_inner().0, Some(Message::Scroll(rows, 0)) if rows < 0)
+                );
+                state.edge_scroll_progress = progress;
+                state.edge_scroll_at = Some(next_deadline);
                 let stopped = canvas::Program::update(
                     &grid,
                     &mut state,
@@ -6403,6 +6518,107 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn scrolling_to_sheet_end_keeps_surrounding_cells_in_view() {
+        use crate::sheet_edit::Axis;
+        let mut app = app();
+        let (rows, columns) = app.doc().sheet_cell_limits();
+        app.grid_body_size.set(Some(iced::Size::new(320., 200.)));
+        app.row_offset = rows - 3;
+        app.col_offset = columns - 3;
+        let _ = app.update(Message::Scroll(3, 3));
+        let end = (app.row_offset, app.col_offset);
+        assert!(end.0 < rows - 3);
+        assert!(end.1 < columns - 1);
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        let sheet = &sheets[0];
+        let height = sheet.row_span_height_precise(end.0 + 1, rows + 1);
+        let width = sheet.column_span_width_precise(end.1 + 1, columns + 1);
+        assert!(height <= 150. && height + f64::from(sheet.row_height(end.0)) > 150.);
+        assert!(width <= 240. && width + f64::from(sheet.column_width(end.1)) > 240.);
+
+        let _ = app.update(Message::ScrollSheetTo(Axis::Row, rows - 1));
+        let _ = app.update(Message::ScrollSheetTo(Axis::Column, columns - 1));
+        assert_eq!((app.row_offset, app.col_offset), end);
+
+        let _ = app.update(Message::CellAddressDraft("A1".into()));
+        let _ = app.update(Message::GoToCellAddress);
+        assert_eq!((app.row_offset, app.col_offset), (0, 0));
+        let _ = app.update(Message::CellAddressDraft(address(rows, columns)));
+        let _ = app.update(Message::GoToCellAddress);
+        assert_eq!(app.selected, (rows, columns));
+        assert_eq!((app.row_offset, app.col_offset), end);
+    }
+
+    #[test]
+    fn jumping_to_another_sheet_end_uses_its_heading_dimensions() {
+        let mut app = app();
+        let (rows, columns) = app.doc().sheet_cell_limits();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        sheets[0].show_headings = false;
+        let mut destination = Sheet::new("末尾");
+        destination.default_row_height = 15.;
+        destination.show_headings = true;
+        sheets.push(destination);
+        let frame = iced::Size::new(320., 230.);
+        app.grid_frame_size.set(Some(frame));
+        app.grid_body_size.set(Some(frame));
+        let _ = app.update(Message::CellAddressDraft(format!(
+            "末尾!{}",
+            address(rows, columns)
+        )));
+        let _ = app.update(Message::GoToCellAddress);
+        assert_eq!(app.sheet, 1);
+        assert_eq!(app.selected, (rows, columns));
+        assert_eq!(app.grid_body_size.get(), Some(iced::Size::new(266., 200.)));
+        assert_eq!(app.row_offset, rows - 10);
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        let sheet = &sheets[1];
+        let width = sheet.column_span_width_precise(app.col_offset + 1, columns + 1) * 4. / 3.;
+        assert!(
+            width <= 266. && width + f64::from(sheet.column_width(app.col_offset)) * 4. / 3. > 266.
+        );
+    }
+
+    #[test]
+    fn filtered_scroll_end_keeps_the_last_matching_rows_with_a_frozen_pane() {
+        use crate::sheet_edit::Axis;
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        let sheet = &mut sheets[0];
+        sheet.frozen_panes = Some((1, 0));
+        for row in [1, 10, 500, 1000, 1800, 2000] {
+            sheet.heights.insert(row, 15.);
+            sheet.ensure_cell(row, 1).display = "表示対象".into();
+        }
+        sheet.hidden_rows.insert(2000);
+        app.filter_active = true;
+        app.filter = "表示対象".into();
+        app.grid_body_size.set(Some(iced::Size::new(320., 60.)));
+        app.row_offset = 499;
+
+        let _ = app.update(Message::Scroll(10, 0));
+        assert_eq!(app.row_offset, 999);
+        let _ = app.update(Message::ScrollSheetTo(Axis::Row, 2000));
+        assert_eq!(app.row_offset, 999);
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        let visible = app.filtered_sheet_rows(&sheets[0]).unwrap();
+        assert_eq!(
+            app.sheet_view_rows(&sheets[0], Some(&visible), 60.),
+            [1, 1000, 1800]
+        );
+    }
+
+    #[test]
     fn grid_heading_selects_the_complete_dimension() {
         let mut app = app();
         let (rows, columns) = app.doc().sheet_cell_limits();
@@ -6642,6 +6858,54 @@ mod format_editor_tests {
                 source: (1, 1, 1, 1),
                 target: (2, 1, 2, 1),
                 copy_only: false,
+            })
+        ));
+        let mut edge_fill = GridState {
+            fill_drag: Some(((1, 1, 1, 1), None)),
+            ..Default::default()
+        };
+        let edge = Point::new(covered.x, fill_bounds.height + 2.);
+        let cursor = mouse::Cursor::Available(edge);
+        assert!(matches!(
+            canvas::Program::update(
+                &fill_grid,
+                &mut edge_fill,
+                &canvas::Event::Mouse(mouse::Event::CursorMoved { position: edge }),
+                fill_bounds,
+                cursor,
+            )
+            .and_then(|action| action.into_inner().0),
+            Some(Message::Scroll(1, 0))
+        ));
+        let deadline = edge_fill.edge_scroll_at.unwrap();
+        assert!(
+            canvas::Program::update(
+                &fill_grid,
+                &mut edge_fill,
+                &canvas::Event::Window(iced::window::Event::RedrawRequested(deadline)),
+                fill_bounds,
+                cursor,
+            )
+            .and_then(|action| action.into_inner().0)
+            .is_none()
+        );
+        assert!(edge_fill.edge_scroll_at.is_none());
+        assert_eq!(
+            edge_fill.fill_drag,
+            Some(((1, 1, 1, 1), Some((2, 1, 2, 1))))
+        );
+        assert!(matches!(
+            canvas::Program::update(
+                &fill_grid,
+                &mut edge_fill,
+                &canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                fill_bounds,
+                cursor,
+            )
+            .and_then(|action| action.into_inner().0),
+            Some(Message::GridFill {
+                target: (2, 1, 2, 1),
+                ..
             })
         ));
         let mut wheel_fill = GridState {
@@ -7139,6 +7403,38 @@ mod format_editor_tests {
             .is_none()
         );
         let deadline = iced::time::Instant::now();
+        let edge_grid = Grid {
+            rows: vec![1, 2],
+            ..grid.clone()
+        };
+        let edge_row = edge_grid.visible_rows(bounds.height)[1];
+        let along_edge = Point::new(outside.x, edge_row.1 + edge_row.2 / 2.);
+        let mut waiting = GridState {
+            dragging: true,
+            last_drag_cell: Some((
+                1,
+                grid.drag_cell_at(Point::new(0., outside.y), bounds)
+                    .unwrap()
+                    .1,
+            )),
+            edge_scroll_at: Some(deadline),
+            ..Default::default()
+        };
+        let move_along_edge = canvas::Event::Mouse(mouse::Event::CursorMoved {
+            position: along_edge,
+        });
+        assert!(matches!(
+            canvas::Program::update(
+                &edge_grid,
+                &mut waiting,
+                &move_along_edge,
+                bounds,
+                mouse::Cursor::Available(along_edge),
+            )
+            .and_then(|action| action.into_inner().0),
+            Some(Message::Extend(2, _))
+        ));
+        assert_eq!(waiting.edge_scroll_at, Some(deadline));
         state.dragging = true;
         state.edge_scroll_at = Some(deadline);
         let redraw = canvas::Event::Window(iced::window::Event::RedrawRequested(deadline));
@@ -7164,6 +7460,33 @@ mod format_editor_tests {
             .and_then(|action| action.into_inner().0),
             Some(Message::Extend(1, _))
         ));
+        let next_deadline = state.edge_scroll_at.unwrap();
+        let timer = canvas::Event::Window(iced::window::Event::RedrawRequested(next_deadline));
+        let mut reversed = GridState {
+            dragging: true,
+            edge_scroll_at: Some(next_deadline),
+            edge_scroll_progress: state.edge_scroll_progress,
+            ..Default::default()
+        };
+        let other_edge = mouse::Cursor::Available(Point::new(bounds.width + 3., outside.y));
+        assert!(matches!(
+            canvas::Program::update(&grid, &mut reversed, &timer, bounds, other_edge)
+                .and_then(|action| action.into_inner().0),
+            Some(Message::GridExtendAtEdge {
+                scroll: (0, -1),
+                ..
+            })
+        ));
+        let stopped = canvas::Program::update(
+            &grid,
+            &mut state,
+            &timer,
+            bounds,
+            mouse::Cursor::Available(outside),
+        );
+        assert!(stopped.is_none());
+        assert!(state.edge_scroll_at.is_none());
+        assert!(state.dragging);
         let release = canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
         assert!(matches!(
             canvas::Program::update(
@@ -7443,9 +7766,13 @@ mod format_editor_tests {
             })
         ));
         let deadline = state.edge_scroll_at.unwrap();
+        let scrolled = Grid {
+            offset: drag_grid.offset + 1,
+            ..drag_grid.clone()
+        };
         assert!(matches!(
             canvas::Program::update(
-                &drag_grid,
+                &scrolled,
                 &mut state,
                 &canvas::Event::Window(iced::window::Event::RedrawRequested(deadline)),
                 bounds,
@@ -7458,9 +7785,23 @@ mod format_editor_tests {
                 ..
             })
         ));
+        let deadline = state.edge_scroll_at.unwrap();
         assert!(matches!(
             canvas::Program::update(
-                &drag_grid,
+                &scrolled,
+                &mut state,
+                &canvas::Event::Window(iced::window::Event::RedrawRequested(deadline)),
+                bounds,
+                mouse::Cursor::Available(outside),
+            )
+            .and_then(|action| action.into_inner().0),
+            Some(Message::GridDragDimension { scroll: (0, 0), .. })
+        ));
+        assert!(state.edge_scroll_at.is_none());
+        assert!(state.dimension_drag.is_some());
+        assert!(matches!(
+            canvas::Program::update(
+                &scrolled,
                 &mut state,
                 &release,
                 bounds,
@@ -11013,6 +11354,23 @@ mod format_editor_tests {
         std::fs::remove_file(pdf).unwrap();
     }
     #[test]
+    fn slide_handout_direction_is_undoable_and_respects_read_only() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Presentation));
+        assert!(!app.doc().slide_right_to_left);
+        let _ = app.update(Message::SlideRightToLeft(true));
+        assert!(app.doc().slide_right_to_left);
+        let _ = app.update(Message::Undo);
+        assert!(!app.doc().slide_right_to_left);
+        let _ = app.update(Message::Redo);
+        assert!(app.doc().slide_right_to_left);
+
+        app.doc_mut().read_only = true;
+        let _ = app.update(Message::SlideRightToLeft(false));
+        assert!(app.doc().slide_right_to_left);
+    }
+
+    #[test]
     fn slide_size_ribbon_is_atomic_undoable_and_survives_actual_save() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Presentation));
@@ -11050,6 +11408,73 @@ mod format_editor_tests {
         assert_eq!(reopened.slide_size, changed);
         std::fs::remove_file(path).unwrap();
     }
+    #[test]
+    fn presentation_paper_dimensions_update_preview_and_save_in_existing_ppt() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Presentation));
+        let path = std::env::temp_dir().join(format!("wxele-slide-paper-{}.ppt", new_chart_id()));
+        app.path = path.display().to_string();
+        let _ = app.update(Message::Save);
+        assert!(!app.doc().dirty, "{}", app.status);
+        assert!(path.is_file());
+
+        let canvas = app.doc().slide_size;
+        let original_paper = app.doc().print.size();
+        let _ = app.update(Message::PaperWidthDraft("6 in".into()));
+        let _ = app.update(Message::PaperHeightDraft("8.5 in".into()));
+        let _ = app.update(Message::ApplyPaperDimensions);
+        assert_eq!(app.doc().print.custom_paper, Some([432., 612.]));
+        assert!(app.build_preview());
+        assert_eq!((app.pages[0].width, app.pages[0].height), (612., 432.));
+        assert_eq!(app.doc().slide_size, canvas);
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.doc().print.size(), original_paper);
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.doc().print.size(), (612., 432.));
+        let _ = app.update(Message::MarginSideDraft(0, "560 pt".into()));
+        let _ = app.update(Message::ApplyMarginSide(0));
+        assert_eq!(app.doc().print.page_margins().left, 560.);
+        let history = app.tabs[app.active].undo.len();
+        let _ = app.update(Message::Landscape(false));
+        assert!(app.status.contains("印刷領域"));
+        let _ = app.update(Message::Paper("A5".into()));
+        let _ = app.update(Message::PaperHeightDraft("500 pt".into()));
+        let _ = app.update(Message::ApplyPaperDimensions);
+        assert_eq!(app.doc().print.size(), (612., 432.));
+        assert_eq!(app.tabs[app.active].undo.len(), history);
+
+        let prior_margins = app.doc().print.page_margins();
+        let undo = app.tabs[app.active].undo.len();
+        let _ = app.update(Message::MarginSideDraft(0, "600 pt".into()));
+        let _ = app.update(Message::ApplyMarginSide(0));
+        assert!(app.status.contains("印刷領域"));
+        assert_eq!(app.doc().print.page_margins(), prior_margins);
+        assert_eq!(app.tabs[app.active].undo.len(), undo);
+        for (side, draft) in [(0, "1 in"), (1, "18 pt"), (2, "0.5 in"), (3, "12 pt")] {
+            let _ = app.update(Message::MarginSideDraft(side, draft.into()));
+            let _ = app.update(Message::ApplyMarginSide(side));
+        }
+        let margins = app.doc().print.page_margins();
+        assert_eq!(
+            [margins.left, margins.right, margins.top, margins.bottom],
+            [72., 18., 36., 12.]
+        );
+        assert!(app.build_preview());
+        let crate::layout::Draw::Clip { x, y, w, h } = app.pages[0].draws[0] else {
+            panic!("expected slide clip");
+        };
+        assert_eq!((x, w), (72., 522.));
+        assert!(y >= 36. && y + h <= 420.);
+
+        let _ = app.update(Message::Save);
+        assert!(!app.doc().dirty, "{}", app.status);
+        let reopened = formats::open(&path).unwrap();
+        assert_eq!(reopened.print.custom_paper, Some([432., 612.]));
+        assert_eq!(reopened.print.page_margins(), margins);
+        assert_eq!(reopened.slide_size, canvas);
+        std::fs::remove_file(path).unwrap();
+    }
+
     fn vertical_table_app() -> App {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Document));
@@ -12080,6 +12505,89 @@ mod format_editor_tests {
         assert_eq!(
             formats::docx_tables::header_at(app.doc(), 2).unwrap(),
             Some((1, true))
+        );
+        let _ = app.update(Message::Undo);
+        app.editor.perform(text_editor::Action::Move(
+            text_editor::Motion::DocumentStart,
+        ));
+        app.editor
+            .perform(text_editor::Action::Move(text_editor::Motion::Down));
+        for _ in 0..3 {
+            app.editor
+                .perform(text_editor::Action::Select(text_editor::Motion::Down));
+        }
+        assert_eq!(app.document_paragraph_range(), Some(1..4));
+        let _ = app.update(Message::WordTableHeader(true));
+        assert_eq!(app.tabs[app.active].undo.len(), start + 1);
+        let flags =
+            |doc: &Document| formats::docx_tables::header_rows_in(doc, 1..4, false).unwrap();
+        assert_eq!(flags(app.doc()), Some(vec![(1, true), (3, true)]));
+        let split_flags =
+            |doc: &Document| formats::docx_tables::cant_split_rows_in(doc, 1..4).unwrap();
+        let _ = app.update(Message::WordTableCantSplit(true));
+        assert_eq!(app.tabs[app.active].undo.len(), start + 2);
+        assert_eq!(split_flags(app.doc()), Some(vec![(1, true), (3, true)]));
+        let path = std::env::temp_dir().join(format!(
+            "wxele-repeating-row-selection-{}.docx",
+            std::process::id()
+        ));
+        formats::save(&mut app.doc().clone(), &path).unwrap();
+        let reopened = formats::open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(flags(&reopened), Some(vec![(1, true), (3, true)]));
+        assert_eq!(split_flags(&reopened), Some(vec![(1, true), (3, true)]));
+        let _ = app.update(Message::Undo);
+        assert_eq!(split_flags(app.doc()), Some(vec![(1, false), (3, false)]));
+        assert_eq!(flags(app.doc()), Some(vec![(1, true), (3, true)]));
+        let _ = app.update(Message::Undo);
+        assert_eq!(flags(app.doc()), Some(vec![(1, false), (3, false)]));
+        app.editor.perform(text_editor::Action::Move(
+            text_editor::Motion::DocumentStart,
+        ));
+        for _ in 0..4 {
+            app.editor
+                .perform(text_editor::Action::Move(text_editor::Motion::Down));
+        }
+        assert_eq!(app.document_paragraph_index(), Some(4));
+        let _ = app.update(Message::InsertWordPageBreak);
+        let Content::Text(paragraphs) = &app.doc().content else {
+            panic!()
+        };
+        assert!(paragraphs[3].page_break_before);
+        assert!(!paragraphs[4].page_break_before);
+        let Content::Text(paragraphs) = &mut app.doc_mut().content else {
+            panic!()
+        };
+        paragraphs[4].page_break_before = true;
+        assert_eq!(
+            layout::pages(app.doc(), &mut TextEngine::default())
+                .unwrap()
+                .len(),
+            2
+        );
+        let path = std::env::temp_dir().join(format!(
+            "wxele-table-row-break-ribbon-{}.docx",
+            std::process::id()
+        ));
+        formats::save(&mut app.doc().clone(), &path).unwrap();
+        let reopened = formats::open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(
+            layout::pages(&reopened, &mut TextEngine::default())
+                .unwrap()
+                .len(),
+            2
+        );
+        let _ = app.update(Message::ParagraphPageBreak(false));
+        let Content::Text(paragraphs) = &app.doc().content else {
+            panic!()
+        };
+        assert!(!paragraphs[3].page_break_before && !paragraphs[4].page_break_before);
+        assert_eq!(
+            layout::pages(app.doc(), &mut TextEngine::default())
+                .unwrap()
+                .len(),
+            1
         );
     }
     #[test]
@@ -14202,10 +14710,13 @@ mod format_editor_tests {
     fn document_page_break_ribbon_edit_is_undoable_and_reaches_layout() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Document));
-        let before = app.tabs[app.active].undo.len();
         let _ = app.update(Message::Editor(text_editor::Action::Edit(
-            text_editor::Edit::Paste(std::sync::Arc::new("A\u{c}B".into())),
+            text_editor::Edit::Paste(std::sync::Arc::new("AB".into())),
         )));
+        app.editor
+            .perform(text_editor::Action::Move(text_editor::Motion::Left));
+        let before = app.tabs[app.active].undo.len();
+        let _ = app.update(Message::InsertWordPageBreak);
         assert_eq!(app.doc().text(), "A\u{c}B");
         assert_eq!(app.tabs[app.active].undo.len(), before + 1);
         assert_eq!(
@@ -14215,7 +14726,7 @@ mod format_editor_tests {
             2
         );
         let _ = app.update(Message::Undo);
-        assert_eq!(app.doc().text(), "");
+        assert_eq!(app.doc().text(), "AB");
         let _ = app.update(Message::Redo);
         assert_eq!(app.doc().text(), "A\u{c}B");
         assert_eq!(app.editor.text(), "A\u{c}B");
@@ -32474,6 +32985,8 @@ pub enum Message {
     SlidePrintFrame(bool),
     SlidePrintHidden(bool),
     SlidePrintFit(bool),
+    SlideHandoutVertical(bool),
+    SlideRightToLeft(bool),
     SlidePrintColor(crate::model::SlidePrintColor),
     SlidePrintTarget(SlidePrintTarget),
     SlidePrintRange(String),
@@ -32674,6 +33187,7 @@ pub enum Message {
     BlackAndWhite(bool),
     DraftPrint(bool),
     ChartSheetPrintSize(XlsChartPrintSize),
+    InsertWordPageBreak,
     ParagraphPageBreak(bool),
     ParagraphPagination(u8, bool),
     SuppressParagraphLineNumbers(bool),
@@ -33365,6 +33879,7 @@ struct Snapshot {
     r1c1_headings: bool,
     sheet_object_display: SheetObjectDisplay,
     slide_size: crate::slides::SlideSize,
+    slide_right_to_left: bool,
     word_document_xml: Option<std::sync::Arc<String>>,
     word_parts: std::collections::BTreeMap<String, Vec<u8>>,
     clipboard_state: Option<(String, crate::sheet_clipboard::CopyBuffer)>,
@@ -33415,6 +33930,7 @@ impl Tab {
             pivot_record_edits: self.doc.pivot_record_edits.clone(),
             pivot_refresh_on_load: self.doc.pivot_refresh_on_load,
             slide_size: self.doc.slide_size,
+            slide_right_to_left: self.doc.slide_right_to_left,
             word_document_xml: self.doc.word_document_xml.clone(),
             word_parts: self.doc.word_parts.clone(),
             clipboard_state: None,
@@ -33614,6 +34130,70 @@ fn grid_height_stops_once_the_viewport_is_covered() {
         ),
         28.
     );
+}
+
+fn grid_row_heading_width(last_row: Option<u32>) -> f32 {
+    if last_row.is_some_and(|row| row >= 1_000_000) {
+        54.
+    } else {
+        44.
+    }
+}
+
+fn grid_heading_width(sheet: &Sheet, last_row: Option<u32>) -> f32 {
+    if !sheet.show_headings {
+        0.
+    } else if sheet.show_outline_symbols && !sheet.row_outline_levels.is_empty() {
+        grid_row_heading_width(last_row) + 16.
+    } else {
+        grid_row_heading_width(last_row)
+    }
+}
+
+fn grid_heading_height(sheet: &Sheet) -> f32 {
+    if !sheet.show_headings {
+        0.
+    } else if sheet.show_outline_symbols && !sheet.column_outline_levels.is_empty() {
+        44.
+    } else {
+        30.
+    }
+}
+
+fn terminal_grid_offset(
+    offset: u32,
+    floor: u32,
+    limit: u32,
+    viewport: f64,
+    span: impl Fn(u32, u32) -> f64,
+) -> u32 {
+    // Check a short forward span first to keep typical scroll events inexpensive.
+    let start = offset + 1;
+    let end = limit + 1;
+    if viewport <= 0.
+        || span(start, (start + 256).min(end)) >= viewport
+        || span(start, end) >= viewport
+    {
+        return offset;
+    }
+    // Search backward from the candidate so only the cells near the end are measured.
+    let mut high = offset;
+    let mut step = 1;
+    let mut low = offset.saturating_sub(step).max(floor);
+    while low > floor && span(low + 1, end) <= viewport {
+        high = low;
+        step *= 2;
+        low = offset.saturating_sub(step).max(floor);
+    }
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if span(middle + 1, end) > viewport {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    low
 }
 
 fn least_grid_scroll(
@@ -34099,6 +34679,7 @@ pub struct App {
     preview_viewport: iced::Size,
     grid_page: std::cell::Cell<(usize, f32)>,
     grid_body_size: std::cell::Cell<Option<iced::Size>>,
+    grid_frame_size: std::cell::Cell<Option<iced::Size>>,
     preview_image_key: Option<(usize, f32)>,
     preview_image: Option<image::Handle>,
     previous_preview_image: Option<((usize, f32), image::Handle)>,
@@ -34146,6 +34727,7 @@ pub struct App {
     ui_scale: UiScale,
     reveal_active_ribbon_tab: bool,
     reset_ribbon_commands: bool,
+    reveal_sheet_phonetics: bool,
     document_picker_open: bool,
     cell_palette: Option<CellPalette>,
     cell_palette_color: String,
@@ -35172,6 +35754,7 @@ impl App {
             preview_viewport: iced::Size::ZERO,
             grid_page: std::cell::Cell::new((20, 480.)),
             grid_body_size: std::cell::Cell::new(None),
+            grid_frame_size: std::cell::Cell::new(None),
             preview_image_key: None,
             preview_image: None,
             previous_preview_image: None,
@@ -35226,6 +35809,7 @@ impl App {
             ui_scale: UiScale::default(),
             reveal_active_ribbon_tab: false,
             reset_ribbon_commands: false,
+            reveal_sheet_phonetics: false,
             document_picker_open: false,
             cell_palette: None,
             cell_palette_color: String::new(),
@@ -35247,11 +35831,15 @@ impl App {
         let changed = self.ribbon_tab != name;
         self.reveal_active_ribbon_tab |= changed;
         self.reset_ribbon_commands |= changed;
+        if name != "表示" {
+            self.reveal_sheet_phonetics = false;
+        }
         self.ribbon_tab = name;
     }
 
     fn sync(&mut self) {
         self.grid_body_size.set(None);
+        self.grid_frame_size.set(None);
         self.word_table_panel_cache.get_mut().take();
         self.document_picker_open = false;
         self.save_then_close = false;
@@ -35669,6 +36257,23 @@ impl App {
             .map(|size| size.map(|v| format!("{:.2}", v * 25.4 / 72.)))
             .unwrap_or_default()
     }
+    fn can_apply_slide_paper(&mut self, [width, height]: [f32; 2], landscape: bool) -> bool {
+        if self.doc().kind() == Kind::Presentation {
+            let size = if landscape {
+                (height, width)
+            } else {
+                (width, height)
+            };
+            if let Err(error) =
+                crate::printing::validate_slide_print_area(size, self.settings().page_margins())
+            {
+                self.status = error;
+                return false;
+            }
+        }
+        true
+    }
+
     fn sync_paper(&mut self) {
         [self.slide_width, self.slide_height] = self.doc().slide_size.millimeters();
         [self.paper_width, self.paper_height] = self.paper_dimensions_text();
@@ -40003,7 +40608,10 @@ impl App {
         ]);
         if self.capture_path.is_some() {
             Subscription::batch([events, iced::window::frames().map(|_| Message::CaptureTick)])
-        } else if self.reveal_active_ribbon_tab || self.reset_ribbon_commands {
+        } else if self.reveal_active_ribbon_tab
+            || self.reset_ribbon_commands
+            || self.reveal_sheet_phonetics
+        {
             Subscription::batch([
                 events,
                 iced::window::frames().map(|_| Message::RevealActiveRibbonTab),
@@ -40197,7 +40805,12 @@ impl App {
                 } else {
                     Task::none()
                 };
-                let reset = if std::mem::take(&mut self.reset_ribbon_commands) {
+                let reset_requested = std::mem::take(&mut self.reset_ribbon_commands);
+                let reset = if std::mem::take(&mut self.reveal_sheet_phonetics) {
+                    iced::advanced::widget::operate(ribbon::RevealRibbonItem::new(
+                        ribbon::RIBBON_SHEET_PHONETICS,
+                    ))
+                } else if reset_requested {
                     widget::operation::scroll_to(
                         ribbon::RIBBON_COMMANDS_SCROLL,
                         scrollable::AbsoluteOffset { x: 0., y: 0. },
@@ -40238,7 +40851,10 @@ impl App {
                 }
                 // Finish the initial ribbon reset before applying the offset
                 // requested by the capture.
-                if self.reveal_active_ribbon_tab || self.reset_ribbon_commands {
+                if self.reveal_active_ribbon_tab
+                    || self.reset_ribbon_commands
+                    || self.reveal_sheet_phonetics
+                {
                     return self.update(Message::RevealActiveRibbonTab);
                 }
                 if let Some(x) = self.capture_ribbon_x.take() {
@@ -41120,6 +41736,9 @@ impl App {
                 };
                 self.row_offset = self.row_offset.max(row_floor);
                 self.col_offset = self.col_offset.max(column_floor);
+                if dr > 0 || dc > 0 {
+                    self.cap_terminal_sheet_scroll(dr > 0, dc > 0);
+                }
                 self.remember_sheet_view_origin();
             }
             Message::ScrollSheetTo(axis, offset) => {
@@ -41130,6 +41749,10 @@ impl App {
                 self.commit();
                 self.grid_inline_edit = false;
                 self.scroll_sheet_to(axis, offset);
+                self.cap_terminal_sheet_scroll(
+                    axis == crate::sheet_edit::Axis::Row,
+                    axis == crate::sheet_edit::Axis::Column,
+                );
                 self.remember_sheet_view_origin();
             }
             Message::CellInput(s) => {
@@ -41208,6 +41831,19 @@ impl App {
                 }
                 self.row_offset = r - 1;
                 self.col_offset = c - 1;
+                if let Some(frame) = self.grid_frame_size.get()
+                    && let Content::Sheets(sheets) = &self.doc().content
+                {
+                    let sheet = &sheets[self.sheet];
+                    let height = (frame.height - grid_heading_height(sheet)).max(0.);
+                    let filtered = self.filtered_sheet_rows(sheet);
+                    let rows = self.sheet_view_rows(sheet, filtered.as_deref(), height);
+                    let width =
+                        (frame.width - grid_heading_width(sheet, rows.last().copied())).max(0.);
+                    self.grid_body_size
+                        .set(Some(iced::Size::new(width, height)));
+                }
+                self.cap_terminal_sheet_scroll(true, true);
                 self.select_cells((r, c), (end_row, end_col));
                 if self.selected == self.end {
                     return self.focus_cell_input();
@@ -41765,6 +42401,7 @@ impl App {
                     }
                     tab.doc.print = s.print;
                     tab.doc.slide_size = s.slide_size;
+                    tab.doc.slide_right_to_left = s.slide_right_to_left;
                     tab.doc.dirty = true;
                     tab.last_edit = Instant::now() - std::time::Duration::from_secs(3);
                     tab.doc.recalculate();
@@ -44254,6 +44891,7 @@ impl App {
                 if self.preview_viewport != size {
                     self.preview_wheel_remainder = 0.;
                     self.grid_body_size.set(None);
+                    self.grid_frame_size.set(None);
                 }
                 self.reveal_active_ribbon_tab |= size.width < self.preview_viewport.width;
                 self.preview_viewport = size;
@@ -44329,12 +44967,20 @@ impl App {
                     });
                 let automatic = automatic_paper.is_some();
                 let (paper, dimensions) = automatic_paper.unwrap_or((s, None));
+                let Some(standard_size) = crate::paper::dimensions(&paper) else {
+                    return Task::none();
+                };
                 if self.doc().read_only
-                    || crate::paper::dimensions(&paper).is_none()
                     || (self.settings().paper == paper
                         && self.settings().custom_paper == dimensions
                         && self.settings().automatic_paper == automatic)
                 {
+                    return Task::none();
+                }
+                if !self.can_apply_slide_paper(
+                    dimensions.unwrap_or(standard_size),
+                    self.settings().landscape,
+                ) {
                     return Task::none();
                 }
                 self.checkpoint(false);
@@ -44541,6 +45187,9 @@ impl App {
                     self.status = error;
                     return Task::none();
                 }
+                if !self.can_apply_slide_paper(size, self.settings().landscape) {
+                    return Task::none();
+                }
                 self.checkpoint(false);
                 self.settings_mut().custom_paper = custom;
                 self.settings_mut().automatic_paper = false;
@@ -44557,6 +45206,15 @@ impl App {
                     return Task::none();
                 }
                 if self.doc().read_only || self.settings().landscape == v {
+                    return Task::none();
+                }
+                let settings = self.settings();
+                if self.doc().kind() == Kind::Presentation
+                    && let Some(size) = settings
+                        .custom_paper
+                        .or_else(|| crate::paper::dimensions(&settings.paper))
+                    && !self.can_apply_slide_paper(size, v)
+                {
                     return Task::none();
                 }
                 self.checkpoint(false);
@@ -44657,14 +45315,51 @@ impl App {
                     self.persist();
                 }
             }
+            Message::InsertWordPageBreak => {
+                if self.doc().read_only {
+                    return Task::none();
+                }
+                let Some(current) = self.document_paragraph_index() else {
+                    return Task::none();
+                };
+                match formats::docx_tables::table_page_break_targets(self.doc(), current, true) {
+                    Ok(Some(_)) => return self.update(Message::ParagraphPageBreak(true)),
+                    Ok(None) => {
+                        self.edit_word_body_with_history(
+                            text_editor::Action::Edit(text_editor::Edit::Paste(
+                                std::sync::Arc::new("\u{c}".into()),
+                            )),
+                            false,
+                        );
+                    }
+                    Err(error) => self.status = error,
+                }
+            }
             Message::ParagraphPageBreak(value) => {
-                if let Some(index) = self.document_paragraph_index()
-                    && let Content::Text(paragraphs) = &self.doc().content
-                    && paragraphs[index].page_break_before != value
+                if self.doc().read_only {
+                    return Task::none();
+                }
+                let Some(current) = self.document_paragraph_index() else {
+                    return Task::none();
+                };
+                let targets =
+                    match formats::docx_tables::page_break_targets(self.doc(), current, value) {
+                        Ok(targets) => targets,
+                        Err(error) => {
+                            self.status = error;
+                            return Task::none();
+                        }
+                    };
+                if let Content::Text(paragraphs) = &self.doc().content
+                    && targets
+                        .iter()
+                        .any(|&index| paragraphs[index].page_break_before != value)
                 {
                     self.checkpoint(false);
                     if let Content::Text(paragraphs) = &mut self.doc_mut().content {
-                        paragraphs[index].page_break_before = value;
+                        for index in targets {
+                            paragraphs[index].page_break_before = value;
+                        }
                     }
                     self.preview = false;
                     self.persist();
@@ -44741,8 +45436,11 @@ impl App {
                     && !self.doc().read_only
                     && self.word_ruby_selection().is_some()
                 {
-                    return widget::operation::focus("ribbon-word-ruby-reading")
-                        .chain(widget::operation::select_all("ribbon-word-ruby-reading"));
+                    return iced::advanced::widget::operate(ribbon::RevealRibbonItem::new(
+                        "ribbon-word-ruby-reading",
+                    ))
+                    .chain(widget::operation::focus("ribbon-word-ruby-reading"))
+                    .chain(widget::operation::select_all("ribbon-word-ruby-reading"));
                 }
             }
             Message::NavigateWordRuby(forward) => {
@@ -46029,23 +46727,32 @@ impl App {
                 }
             }
             Message::WordTableHeader(value) | Message::WordTableCantSplit(value) => {
-                let split = matches!(message, Message::WordTableCantSplit(_));
-                let Some(index) = self.document_paragraph_index() else {
+                if self.doc().read_only {
+                    self.status = "読み取り専用の文書です".into();
+                    return Task::none();
+                }
+                let Some(selection) = self.document_paragraph_range() else {
                     return Task::none();
                 };
-                let flag = if split {
-                    formats::docx_tables::cant_split_at(self.doc(), index)
+                let cant_split = matches!(message, Message::WordTableCantSplit(_));
+                let selected = if cant_split {
+                    formats::docx_tables::cant_split_rows_in(self.doc(), selection)
                 } else {
-                    formats::docx_tables::header_at(self.doc(), index)
+                    formats::docx_tables::header_rows_in(self.doc(), selection, value)
                 };
-                match flag {
-                    Ok(Some((anchor, previous))) if previous != value => {
+                match selected {
+                    Ok(Some(rows)) if rows.iter().any(|(_, previous)| *previous != value) => {
                         self.checkpoint(false);
                         if let Content::Text(paragraphs) = &mut self.doc_mut().content {
-                            if split {
-                                paragraphs[anchor].format.table_cant_split = Some(value);
-                            } else {
-                                paragraphs[anchor].format.table_header = Some(value);
+                            for (anchor, previous) in rows {
+                                if previous != value {
+                                    let format = &mut paragraphs[anchor].format;
+                                    if cant_split {
+                                        format.table_cant_split = Some(value);
+                                    } else {
+                                        format.table_header = Some(value);
+                                    }
+                                }
                             }
                         }
                         self.preview = false;
@@ -46760,8 +47467,23 @@ impl App {
                     }
                     return Task::none();
                 }
-                self.all_margins_draft = None;
                 let current = self.settings().page_margins();
+                if self.doc().kind() == Kind::Presentation
+                    && let Err(error) = crate::printing::validate_slide_print_area(
+                        self.settings().size(),
+                        PageMargins {
+                            left: points,
+                            right: points,
+                            top: points,
+                            bottom: points,
+                            ..current
+                        },
+                    )
+                {
+                    self.status = error;
+                    return Task::none();
+                }
+                self.all_margins_draft = None;
                 if [current.left, current.right, current.top, current.bottom] == [points; 4] {
                     return Task::none();
                 }
@@ -46823,12 +47545,22 @@ impl App {
                         5 => &mut m.footer,
                         _ => return Task::none(),
                     };
-                    self.margin_drafts[usize::from(side)] = None;
-                    if *field == v {
+                    let changed = *field != v;
+                    *field = v;
+                    let presentation = self.doc().kind() == Kind::Presentation;
+                    if changed
+                        && presentation
+                        && let Err(error) =
+                            crate::printing::validate_slide_print_area(self.settings().size(), m)
+                    {
+                        self.status = error;
                         return Task::none();
                     }
-                    *field = v;
-                    self.checkpoint(true);
+                    self.margin_drafts[usize::from(side)] = None;
+                    if !changed {
+                        return Task::none();
+                    }
+                    self.checkpoint(!presentation);
                     self.settings_mut().margins = Some(m);
                     self.clear_preview_pages();
                     self.persist();
@@ -47914,6 +48646,9 @@ impl App {
                     return iced::advanced::widget::operate(
                         iced::advanced::widget::operation::focusable::unfocus(),
                     )
+                    .chain(iced::advanced::widget::operate(
+                        ribbon::RevealRibbonItem::new("ribbon-word-header-ruby-reading"),
+                    ))
                     .chain(widget::operation::focus("ribbon-word-header-ruby-reading"))
                     .chain(widget::operation::select_all(
                         "ribbon-word-header-ruby-reading",
@@ -53573,6 +54308,7 @@ impl App {
                 }
                 self.select_initial_partial_phonetic();
                 self.show_ribbon_tab("表示");
+                self.reveal_sheet_phonetics = true;
                 self.ribbon_collapsed = ui_runtime::ribbon_collapsed(self.ribbon_collapsed, false);
                 if !self.doc().read_only && !self.preview && !self.browser {
                     return Task::batch([
@@ -53891,9 +54627,14 @@ impl App {
                         if !self.sheet_phonetic_font_drafts_dirty[0] {
                             return Task::none();
                         }
-                        let Some(size) = sheet_phonetic_font_size(&self.sheet_phonetic_size) else {
-                            self.status =
-                                "読み仮名の文字サイズを1〜409 ptで入力してください".into();
+                        let Some(size) = sheet_phonetic_font_size(
+                            &self.sheet_phonetic_size,
+                            self.is_legacy_xls(),
+                        ) else {
+                            let minimum = sheet_phonetic_min_size(self.is_legacy_xls());
+                            self.status = format!(
+                                "読み仮名の文字サイズを {minimum}〜409 pt で入力してください"
+                            );
                             return Task::none();
                         };
                         Edit::Size(size)
@@ -53907,9 +54648,15 @@ impl App {
                         Edit::Color(color)
                     }
                     Message::ApplySheetPhoneticFont => {
-                        let Some(family) = sheet_phonetic_font_family(&self.sheet_phonetic_font)
+                        let legacy = self.is_legacy_xls();
+                        let Some(family) =
+                            sheet_phonetic_font_family(&self.sheet_phonetic_font, legacy)
                         else {
-                            self.status = "有効な読み仮名のフォント名を入力してください".into();
+                            self.status = if legacy {
+                                "XLS の読み仮名のフォント名は UTF-16 で 1〜31 文字です".into()
+                            } else {
+                                "有効な読み仮名のフォント名を入力してください".into()
+                            };
                             return Task::none();
                         };
                         Edit::Family(family.to_owned())
@@ -54186,6 +54933,29 @@ impl App {
                 {
                     self.checkpoint(false);
                     self.doc_mut().print.slide_print_fit = fit;
+                    self.preview = false;
+                    self.persist();
+                }
+            }
+            Message::SlideHandoutVertical(vertical) => {
+                if self.doc().kind() == Kind::Presentation
+                    && !self.doc().read_only
+                    && self.doc().print.slide_handout.supports_order()
+                    && self.doc().print.slide_handout_vertical != vertical
+                {
+                    self.checkpoint(false);
+                    self.doc_mut().print.slide_handout_vertical = vertical;
+                    self.preview = false;
+                    self.persist();
+                }
+            }
+            Message::SlideRightToLeft(right_to_left) => {
+                if self.doc().kind() == Kind::Presentation
+                    && !self.doc().read_only
+                    && self.doc().slide_right_to_left != right_to_left
+                {
+                    self.checkpoint(false);
+                    self.doc_mut().slide_right_to_left = right_to_left;
                     self.preview = false;
                     self.persist();
                 }
@@ -55146,6 +55916,9 @@ impl App {
         if let Some(offset) = column_offset {
             self.col_offset = offset;
         }
+        if row_offset.is_some() || column_offset.is_some() {
+            self.cap_terminal_sheet_scroll(row_offset.is_some(), column_offset.is_some());
+        }
     }
 
     fn reselect_after_filter(&mut self) {
@@ -55307,6 +56080,73 @@ impl App {
             self.row_offset = self.row_offset.max(rows);
             self.col_offset = self.col_offset.max(columns);
             sheet.view_origin = Some((self.row_offset + 1, self.col_offset + 1));
+        }
+    }
+
+    fn cap_terminal_sheet_scroll(&mut self, rows: bool, columns: bool) {
+        let Some(body) = self.grid_body_size.get() else {
+            return;
+        };
+        let Content::Sheets(sheets) = &self.doc().content else {
+            return;
+        };
+        let sheet = &sheets[self.sheet];
+        let (row_limit, column_limit) = self.doc().sheet_cell_limits();
+        let (frozen_rows, frozen_columns) = sheet.frozen_panes.unwrap_or_default();
+        let frozen_rows = frozen_rows.min(row_limit - 1);
+        let frozen_columns = frozen_columns.min(column_limit - 1);
+        let row = rows.then(|| {
+            let mut height = f64::from(body.height) * 0.75;
+            if let Some(visible) = self.filtered_sheet_rows(sheet) {
+                height -= grid_height_until(
+                    visible
+                        .range(..=frozen_rows)
+                        .map(|&row| f64::from(sheet.row_height(row))),
+                    height,
+                );
+                if height <= 0. {
+                    return self.row_offset;
+                }
+                let mut scrollable = visible.range(frozen_rows + 1..=row_limit).rev();
+                let Some(&last) = scrollable.next() else {
+                    return self.row_offset;
+                };
+                let mut start = last;
+                height -= f64::from(sheet.row_height(last));
+                for &row in scrollable {
+                    height -= f64::from(sheet.row_height(row));
+                    if height < 0. {
+                        break;
+                    }
+                    start = row;
+                }
+                return self.row_offset.min(start - 1);
+            }
+            height -= sheet.row_span_height_precise(1, frozen_rows + 1);
+            terminal_grid_offset(
+                self.row_offset,
+                frozen_rows,
+                row_limit,
+                height,
+                |start, end| sheet.row_span_height_precise(start, end),
+            )
+        });
+        let column = columns.then(|| {
+            let width = f64::from(body.width) * 0.75
+                - sheet.column_span_width_precise(1, frozen_columns + 1);
+            terminal_grid_offset(
+                self.col_offset,
+                frozen_columns,
+                column_limit,
+                width,
+                |start, end| sheet.column_span_width_precise(start, end),
+            )
+        });
+        if let Some(row) = row {
+            self.row_offset = row;
+        }
+        if let Some(column) = column {
+            self.col_offset = column;
         }
     }
 
@@ -56741,6 +57581,7 @@ impl App {
                         rows,
                         ..grid.clone()
                     };
+                    self.grid_frame_size.set(Some(size));
                     self.grid_body_size.set(Some(iced::Size::new(
                         (size.width - grid.heading_width()).max(0.),
                         height.max(0.),
@@ -57159,15 +58000,26 @@ impl App {
         }
     }
 }
-fn sheet_phonetic_font_size(input: &str) -> Option<f32> {
-    crate::output_number::decimal(input).filter(|size| (1. ..=409.).contains(size))
+fn sheet_phonetic_min_size(legacy: bool) -> f32 {
+    if legacy { 1. } else { 0.1 }
 }
 
-fn sheet_phonetic_font_family(input: &str) -> Option<&str> {
+fn sheet_phonetic_font_size(input: &str, legacy: bool) -> Option<f32> {
+    let size = crate::output_number::decimal(input)
+        .filter(|size| (sheet_phonetic_min_size(legacy)..=409.).contains(size))?;
+    Some(if legacy {
+        (size * 20.).round() / 20.
+    } else {
+        size
+    })
+}
+
+fn sheet_phonetic_font_family(input: &str, legacy: bool) -> Option<&str> {
     let family = input.trim();
+    let limit = if legacy { 31 } else { 255 };
     (!family.is_empty()
         && !family.chars().any(char::is_control)
-        && family.encode_utf16().count() <= 255)
+        && family.encode_utf16().count() <= limit)
         .then_some(family)
 }
 
@@ -58145,6 +58997,7 @@ struct GridState {
     fill_copy_only: bool,
     fill_click: Option<(PrintArea, iced::advanced::mouse::Click)>,
     edge_scroll_at: Option<iced::time::Instant>,
+    edge_scroll_progress: Option<GridEdgeScrollProgress>,
     dimension_drag: Option<(crate::sheet_edit::Axis, Option<u32>)>,
     corner_hovered: bool,
     hovered_heading: Option<(crate::sheet_edit::Axis, u32)>,
@@ -58159,12 +59012,17 @@ struct GridState {
     chart_images: std::cell::RefCell<Vec<(u64, image::Handle)>>,
     chart_engine: std::cell::RefCell<Option<TextEngine>>,
 }
+#[derive(Clone, Copy)]
+struct GridEdgeScrollProgress {
+    origin: (Option<u32>, u32),
+    step: (i32, i32),
+}
+
 struct PrintBreakDrag {
     key: (usize, usize, bool),
     guide: print_breaks::BreakGuide,
     start: Point,
     target: Option<(u32, f32)>,
-    scroll_origin: Option<u32>,
 }
 #[derive(Clone, Copy)]
 struct GridCellClick {
@@ -58586,29 +59444,13 @@ impl Grid<'_> {
         }
     }
     fn heading_width(&self) -> f32 {
-        if !self.sheet.show_headings {
-            0.
-        } else if self.sheet.show_outline_symbols && !self.sheet.row_outline_levels.is_empty() {
-            self.row_heading_width() + 16.
-        } else {
-            self.row_heading_width()
-        }
+        grid_heading_width(self.sheet, self.rows.last().copied())
     }
     fn row_heading_width(&self) -> f32 {
-        if self.rows.last().is_some_and(|&row| row >= 1_000_000) {
-            54.
-        } else {
-            44.
-        }
+        grid_row_heading_width(self.rows.last().copied())
     }
     fn body_top(&self) -> f32 {
-        if !self.sheet.show_headings {
-            0.
-        } else if self.sheet.show_outline_symbols && !self.sheet.column_outline_levels.is_empty() {
-            44.
-        } else {
-            30.
-        }
+        grid_heading_height(self.sheet)
     }
     fn drawing_rect(&self, bounds: [f32; 4], viewport: f32) -> Rectangle {
         self.drawing_visual_rect(bounds, bounds, viewport)
@@ -58850,6 +59692,35 @@ impl Grid<'_> {
             ],
             self.sheet.right_to_left,
         )
+    }
+
+    fn edge_drag_step(
+        &self,
+        state: &mut GridState,
+        (mut rows, mut columns): (i32, i32),
+        timed: bool,
+    ) -> (i32, i32) {
+        if (rows, columns) == (0, 0) {
+            return (0, 0);
+        }
+        let frozen_rows = self.sheet.frozen_panes.map_or(0, |(rows, _)| rows);
+        let origin = (
+            self.rows.iter().copied().find(|&row| row > frozen_rows),
+            self.offset,
+        );
+        if timed && let Some(previous) = state.edge_scroll_progress {
+            if previous.origin.0 == origin.0 && previous.step.0.signum() == rows.signum() {
+                rows = 0;
+            }
+            if previous.origin.1 == origin.1 && previous.step.1.signum() == columns.signum() {
+                columns = 0;
+            }
+        }
+        let step = (rows, columns);
+        if step != (0, 0) && (state.edge_scroll_at.is_none() || timed) {
+            state.edge_scroll_progress = Some(GridEdgeScrollProgress { origin, step });
+        }
+        step
     }
 
     fn fill_target(
@@ -59710,6 +60581,7 @@ impl canvas::Program<Message> for Grid<'_> {
             match event {
                 canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                     state.fill_drag = None;
+                    state.edge_scroll_progress = None;
                     state.wheel_drag_recheck = false;
                     state.edge_scroll_at = None;
                     let release = cursor
@@ -59765,12 +60637,15 @@ impl canvas::Program<Message> for Grid<'_> {
                             canvas::Action::request_redraw().and_capture()
                         });
                     }
+                    let (rows, columns) =
+                        self.edge_drag_step(state, (rows, columns), redraw.is_some());
                     if (rows, columns) != (0, 0) {
                         return Some(
                             state.scroll_selection_at_edge(Message::Scroll(rows, columns), redraw),
                         );
                     }
                     state.edge_scroll_at = None;
+                    state.edge_scroll_progress = None;
                     return Some(if target == previous {
                         canvas::Action::capture()
                     } else {
@@ -59784,6 +60659,7 @@ impl canvas::Program<Message> for Grid<'_> {
                     ..
                 }) => {
                     state.fill_drag = None;
+                    state.edge_scroll_progress = None;
                     state.wheel_drag_recheck = false;
                     state.fill_click = None;
                     state.edge_scroll_at = None;
@@ -59810,6 +60686,7 @@ impl canvas::Program<Message> for Grid<'_> {
             let click = iced::advanced::mouse::Click::new(point, mouse::Button::Left, previous);
             state.fill_click = Some((source, click));
             state.fill_drag = Some((source, None));
+            state.edge_scroll_progress = None;
             state.wheel_drag_recheck = false;
             return Some(canvas::Action::request_redraw().and_capture());
         }
@@ -59850,9 +60727,11 @@ impl canvas::Program<Message> for Grid<'_> {
                         state.dimension_drag = None;
                         state.wheel_drag_recheck = false;
                         state.edge_scroll_at = None;
+                        state.edge_scroll_progress = None;
                     }
                     let Some(position) = cursor.position() else {
                         state.edge_scroll_at = None;
+                        state.edge_scroll_progress = None;
                         return Some(canvas::Action::capture());
                     };
                     let (coordinate, leading, trailing, headings) = match axis {
@@ -59872,7 +60751,7 @@ impl canvas::Program<Message> for Grid<'_> {
                             )
                         }
                     };
-                    let step = if wheel_drag_recheck {
+                    let step = if wheel_drag_recheck || release {
                         0
                     } else {
                         ui_runtime::grid_drag_edge(
@@ -59886,6 +60765,11 @@ impl canvas::Program<Message> for Grid<'_> {
                     let scroll = match axis {
                         Axis::Row => (step, 0),
                         Axis::Column => (0, step),
+                    };
+                    let scroll = self.edge_drag_step(state, scroll, redraw.is_some());
+                    let step = match axis {
+                        Axis::Row => scroll.0,
+                        Axis::Column => scroll.1,
                     };
                     let heading = ui_runtime::grid_drag_heading(&headings, coordinate, true);
                     use crate::ui_abi::{
@@ -59920,8 +60804,9 @@ impl canvas::Program<Message> for Grid<'_> {
                     }
                     if !wheel_drag_recheck {
                         state.edge_scroll_at = None;
+                        state.edge_scroll_progress = None;
                     }
-                    if redraw.is_some() {
+                    if redraw.is_some() && message.is_none() {
                         return None;
                     }
                     return Some(match message {
@@ -59932,6 +60817,8 @@ impl canvas::Program<Message> for Grid<'_> {
                 canvas::Event::Mouse(mouse::Event::CursorLeft)
                 | canvas::Event::Window(iced::window::Event::Unfocused) => {
                     state.dimension_drag = None;
+                    state.edge_scroll_at = None;
+                    state.edge_scroll_progress = None;
                 }
                 _ => {}
             }
@@ -59981,29 +60868,23 @@ impl canvas::Program<Message> for Grid<'_> {
                         let step = ui_runtime::grid_break_drag_scroll(
                             coordinate, start, leading, trailing, reversed,
                         );
-                        if step != 0 {
-                            let origin = if drag.guide.column {
-                                Some(self.offset)
-                            } else {
-                                let frozen = self.sheet.frozen_panes.map_or(0, |(rows, _)| rows);
-                                self.rows.iter().copied().find(|&row| row > frozen)
-                            };
-                            if origin.is_some()
-                                && (redraw.is_none() || drag.scroll_origin != origin)
-                            {
-                                if state.edge_scroll_at.is_none() || redraw.is_some() {
-                                    drag.scroll_origin = origin;
-                                }
-                                let message = if drag.guide.column {
-                                    Message::Scroll(0, step)
-                                } else {
-                                    Message::Scroll(step, 0)
-                                };
-                                return Some(state.scroll_selection_at_edge(message, redraw));
-                            }
+                        let scroll = if drag.guide.column {
+                            (0, step)
+                        } else {
+                            (step, 0)
+                        };
+                        let (rows, columns) = self.edge_drag_step(state, scroll, redraw.is_some());
+                        if (rows, columns) != (0, 0) {
+                            return Some(
+                                state.scroll_selection_at_edge(
+                                    Message::Scroll(rows, columns),
+                                    redraw,
+                                ),
+                            );
                         }
                     }
                     state.edge_scroll_at = None;
+                    state.edge_scroll_progress = None;
                     return Some(canvas::Action::request_redraw().and_capture());
                 }
                 A::FinishPageBreakDrag => {
@@ -60012,6 +60893,7 @@ impl canvas::Program<Message> for Grid<'_> {
                         GRID_BREAK_PIN_WHOLE,
                     };
                     state.edge_scroll_at = None;
+                    state.edge_scroll_progress = None;
                     let drag = state.break_drag.take().unwrap();
                     let to = point
                         .and_then(|point| self.break_drag_target(&drag, point, bounds))
@@ -60081,6 +60963,7 @@ impl canvas::Program<Message> for Grid<'_> {
                 }
                 A::CancelPageBreakDrag => {
                     state.edge_scroll_at = None;
+                    state.edge_scroll_progress = None;
                     state.break_drag = None;
                     return Some(canvas::Action::request_redraw().and_capture());
                 }
@@ -60119,6 +61002,7 @@ impl canvas::Program<Message> for Grid<'_> {
                     point = Some(clamped);
                 }
                 state.edge_scroll_at = None;
+                state.edge_scroll_progress = None;
                 E::Release
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) if state.dragging => E::Move,
@@ -60208,11 +61092,21 @@ impl canvas::Program<Message> for Grid<'_> {
                 let (y, rows) = ui_runtime::grid_drag_edge(position.y, top, bottom, false);
                 let (x, columns) =
                     ui_runtime::grid_drag_edge(position.x, left, right, self.sheet.right_to_left);
+                let (rows, columns) = self.edge_drag_step(state, (rows, columns), redraw.is_some());
                 if (rows != 0 || columns != 0)
                     && let Some(cell) = self.drag_cell_at(Point::new(x, y), bounds)
                 {
-                    state.last_drag_cell = None;
                     state.cell_click = None;
+                    if redraw.is_none() && state.edge_scroll_at.is_some() {
+                        if state.last_drag_cell.replace(cell) != Some(cell) {
+                            return Some(
+                                canvas::Action::publish(Message::Extend(cell.0, cell.1))
+                                    .and_capture(),
+                            );
+                        }
+                    } else {
+                        state.last_drag_cell = None;
+                    }
                     let message = Message::GridExtendAtEdge {
                         cell,
                         scroll: (rows, columns),
@@ -60223,6 +61117,7 @@ impl canvas::Program<Message> for Grid<'_> {
         }
         if matches!(event, E::Move) {
             state.edge_scroll_at = None;
+            state.edge_scroll_progress = None;
             if redraw.is_some() {
                 return None;
             }
@@ -60298,6 +61193,7 @@ impl canvas::Program<Message> for Grid<'_> {
             state.dragging = false;
             state.edge_scroll_at = None;
             state.dimension_drag = Some((axis, Some(index)));
+            state.edge_scroll_progress = None;
             state.wheel_drag_recheck = false;
             let message = if state.shift_down {
                 Message::GridExtendDimension(axis, index)
@@ -60327,7 +61223,6 @@ impl canvas::Program<Message> for Grid<'_> {
                         guide,
                         start: point,
                         target: None,
-                        scroll_origin: None,
                     });
                 }
                 if let Some(index) = self.page_guide_at(point, bounds) {
@@ -60373,6 +61268,7 @@ impl canvas::Program<Message> for Grid<'_> {
             }
             (A::BeginPageBreakDrag, Hit::PageBreak(drag)) => {
                 state.edge_scroll_at = None;
+                state.edge_scroll_progress = None;
                 state.break_drag = Some(drag);
                 return Some(canvas::Action::capture());
             }

@@ -21,12 +21,38 @@ pub(crate) fn slide_frame(x: f32, y: f32, width: f32, height: f32) -> Draw {
         }),
     }
 }
+pub(crate) fn validate_slide_print_area(
+    (width, height): (f32, f32),
+    m: crate::model::PageMargins,
+) -> Result<()> {
+    if !crate::paper::valid([width, height]) {
+        return Err("印刷用紙の寸法が不正です".into());
+    }
+    let margins = [m.left, m.right, m.top, m.bottom];
+    if margins.iter().any(|n| !n.is_finite() || *n < 0.)
+        || width - m.left - m.right < 12.
+        || height - m.top - m.bottom < 12.
+    {
+        return Err("用紙に印刷領域を確保できません。用紙サイズと余白を確認してください。".into());
+    }
+    Ok(())
+}
+
 /// Fit presentation pages onto physical paper without changing source slides.
 /// Other document kinds retain their established physical page coordinates.
 pub fn prepare(
     pages: Vec<Page>,
     kind: crate::model::Kind,
     settings: &crate::model::PrintSettings,
+) -> Result<Vec<Page>> {
+    prepare_in_direction(pages, kind, settings, false)
+}
+
+pub(crate) fn prepare_in_direction(
+    pages: Vec<Page>,
+    kind: crate::model::Kind,
+    settings: &crate::model::PrintSettings,
+    right_to_left: bool,
 ) -> Result<Vec<Page>> {
     plan::validate(&pages)?;
     if kind != crate::model::Kind::Presentation {
@@ -39,17 +65,8 @@ pub fn prepare(
         return Err("アウトラインの生成には元のプレゼンテーションが必要です".into());
     }
     let (width, height) = settings.size();
-    if !crate::paper::valid([width, height]) {
-        return Err("印刷用紙の寸法が不正です".into());
-    }
     let m = settings.page_margins();
-    let margins = [m.left, m.right, m.top, m.bottom];
-    if margins.iter().any(|n| !n.is_finite() || *n < 0.)
-        || width - m.left - m.right < 12.
-        || height - m.top - m.bottom < 12.
-    {
-        return Err("用紙に印刷領域を確保できません。用紙サイズと余白を確認してください。".into());
-    }
+    validate_slide_print_area((width, height), m)?;
     let actual_size =
         settings.slide_handout == crate::slides::Handout::Single && !settings.slide_print_fit;
     let [columns, rows] = settings.slide_handout.grid(width > height);
@@ -85,11 +102,22 @@ pub fn prepare(
             } else {
                 (cell_width / page.width).min(cell_height / page.height)
             };
+            let (column, row) =
+                if settings.slide_handout_vertical && settings.slide_handout.supports_order() {
+                    (index / rows, index % rows)
+                } else {
+                    (index % columns, index / columns)
+                };
+            let column = if right_to_left {
+                horizontal_slots - 1 - column
+            } else {
+                column
+            };
             let x = m.left
-                + (index % columns) as f32 * (cell_width + gap)
+                + column as f32 * (cell_width + gap)
                 + (cell_width - page.width * scale).max(0.) / 2.;
             let y = m.top
-                + (index / columns) as f32 * (cell_height + gap)
+                + row as f32 * (cell_height + gap)
                 + (cell_height - page.height * scale).max(0.) / 2.;
             draws.push(Draw::Clip {
                 x,
@@ -113,14 +141,23 @@ pub fn prepare(
                 draws.push(Draw::EndClip);
             }
             if notes {
-                let left = m.left + cell_width + gap;
+                let left = if right_to_left {
+                    m.left
+                } else {
+                    m.left + cell_width + gap
+                };
+                let right = if right_to_left {
+                    m.left + cell_width
+                } else {
+                    width - m.right
+                };
                 let top = m.top + index as f32 * (cell_height + gap);
                 for line in 1..=7 {
                     let y = top + cell_height * line as f32 / 8.;
                     draws.push(Draw::Line {
                         x: left,
                         y,
-                        x2: width - m.right,
+                        x2: right,
                         y2: y,
                         width: 0.5,
                         color: [110, 110, 110],
@@ -138,6 +175,49 @@ pub fn prepare(
         });
     }
     Ok(sheets)
+}
+
+#[test]
+fn vertical_handout_order_survives_pptx_and_fills_columns_first() {
+    use crate::{
+        formats::pptx,
+        model::{Document, Kind},
+        slides::Handout,
+    };
+    let mut doc = Document::new(Kind::Presentation);
+    doc.print.slide_handout = Handout::Four;
+    doc.print.slide_handout_vertical = true;
+    let reopened = pptx::read(pptx::write(&doc).unwrap()).unwrap();
+    assert!(reopened.print.slide_handout_vertical);
+    let slides: Vec<_> = (0..4)
+        .map(|index| Page {
+            width: 960.,
+            height: 540.,
+            draws: Vec::new(),
+            label: index.to_string(),
+        })
+        .collect();
+    let positions = |settings: &crate::model::PrintSettings| {
+        let pages = prepare(slides.clone(), Kind::Presentation, settings).unwrap();
+        assert_eq!(pages.len(), 1);
+        pages[0]
+            .draws
+            .iter()
+            .filter_map(|draw| match draw {
+                Draw::Clip { x, y, .. } => Some([*x, *y]),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let vertical = positions(&reopened.print);
+    let mut settings = reopened.print;
+    settings.slide_handout_vertical = false;
+    let horizontal = positions(&settings);
+    assert_eq!(horizontal.len(), 4);
+    assert_eq!(
+        vertical.as_slice(),
+        &[horizontal[0], horizontal[2], horizontal[1], horizontal[3]]
+    );
 }
 
 #[test]

@@ -387,6 +387,7 @@ pub const PREVIOUS_ENABLED: u64 = 1 << 60;
 pub const NEXT_ENABLED: u64 = 1 << 61;
 pub const HEADER_WRITES_ENABLED: u64 = 1 << 62;
 pub const GRID_AXIS_CAPACITY: usize = 64;
+pub const SHEET_RUBY_PREVIEW_SPEC: u32 = u32::MAX;
 pub const GRID_WHEEL_HORIZONTAL: i32 = 1;
 pub const GRID_WHEEL_ZOOM: i32 = 2;
 pub const HOME_GROUP_HEIGHT: u32 = 132;
@@ -944,10 +945,18 @@ pub enum SlideHandoutButton {
     Frame,
     Hidden,
     Fit,
+    Vertical,
+    RightToLeft,
 }
 
 impl SlideHandoutButton {
-    pub const ALL: [Self; 3] = [Self::Frame, Self::Hidden, Self::Fit];
+    pub const ALL: [Self; 5] = [
+        Self::Frame,
+        Self::Hidden,
+        Self::Fit,
+        Self::Vertical,
+        Self::RightToLeft,
+    ];
 }
 
 #[derive(Clone, Copy)]

@@ -3176,7 +3176,7 @@ fn chart_workbook_series_sources(
                     .resolved_reference(values)
                     .and_then(crate::chart_names::Value::points_by_row)
                     .unwrap_or(true);
-                let categories = if category_points.is_some() {
+                let categories = if categories.is_empty() || category_points.is_some() {
                     None
                 } else {
                     Some(resolve(categories)?)
@@ -3323,6 +3323,14 @@ pub(crate) fn referenced_series_ranges(
                     .and_then(|reference| reference.child_ns("f", C))
                     .map(Element::text)
             };
+            if matches!(
+                chart.kind.as_str(),
+                "棒" | "横棒" | "折れ線" | "面" | "レーダー"
+            ) && series.child_ns("cat", C).is_none()
+                && let Some(values) = reference("val")
+            {
+                return Some(([String::new(), values], false));
+            }
             if let (Some(categories), Some(values)) = (reference("cat"), reference("val"))
                 && [&categories, &values]
                     .iter()
@@ -5973,6 +5981,9 @@ fn update_category_labels(
     let converted = date_axis != (axis.local() == "dateAx");
     if converted {
         axis.name = qualified(axis, if date_axis { "dateAx" } else { "catAx" });
+        if let Some(automatic) = axis.child_ns_mut("auto", C) {
+            automatic.set("val", "0");
+        }
         if date_axis {
             for name in ["lblAlgn", "tickLblSkip", "tickMarkSkip", "noMultiLvlLbl"] {
                 axis.remove_ns(name, C);
@@ -18228,8 +18239,98 @@ fn replace_series_references(series: &mut Element, ranges: [String; 2]) {
     }
 }
 
+pub(crate) fn can_use_automatic_categories(chart: &Chart, index: usize) -> bool {
+    if chart.category_labels.date_axis {
+        return false;
+    }
+    let Some(bytes) = chart.source_xml.as_deref() else {
+        return chart
+            .series
+            .get(index)
+            .is_some_and(|series| series.range.is_some());
+    };
+    let original = chart
+        .edits
+        .series_order
+        .as_ref()
+        .and_then(|order| order.get(index))
+        .copied()
+        .flatten()
+        .unwrap_or(index);
+    super::xml::parse(bytes)
+        .ok()
+        .and_then(|xml| {
+            let group = primary_chart_group(xml.child_ns("chart", C)?.child_ns("plotArea", C)?)?;
+            let series = group
+                .elements()
+                .filter(|node| node.local() == "ser" && node.namespace_uri() == Some(C))
+                .nth(original)?;
+            Some(
+                series
+                    .child_ns("cat", C)
+                    .is_none_or(simple_category_reference),
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn simple_category_reference(category: &Element) -> bool {
+    fn known(element: &Element) -> bool {
+        let children: &[&str] = match element.local() {
+            "cat" => &["strRef", "numRef"],
+            "strRef" => &["f", "strCache"],
+            "numRef" => &["f", "numCache"],
+            "strCache" => &["ptCount", "pt"],
+            "numCache" => &["formatCode", "ptCount", "pt"],
+            "pt" => &["v"],
+            _ => &[],
+        };
+        element.namespace_uri() == Some(C)
+            && element.attrs.iter().all(|(name, _)| {
+                name == "xmlns"
+                    || name.starts_with("xmlns:")
+                    || matches!(
+                        (element.local(), name.as_str()),
+                        ("pt", "idx") | ("ptCount", "val")
+                    )
+            })
+            && element.children.iter().all(|node| match node {
+                Node::Element(child) => children.contains(&child.local()) && known(child),
+                Node::Text(text) => children.is_empty() || text.trim().is_empty(),
+                Node::Raw(_) => false,
+            })
+    }
+    known(category)
+}
+
 fn update_independent_series_references(series: &mut Element, ranges: &[String; 2]) -> Result<()> {
     for (kind, formula) in ["cat", "val"].into_iter().zip(ranges) {
+        if kind == "cat" && formula.is_empty() {
+            if series
+                .child_ns(kind, C)
+                .is_some_and(|category| !simple_category_reference(category))
+            {
+                return Err("項目の書式を保持するため自動連番に変更できません".into());
+            }
+            series.remove_ns(kind, C);
+            continue;
+        }
+        if kind == "cat" && series.child_ns(kind, C).is_none() {
+            let mut category = series.new_child("cat");
+            let mut reference = category.new_child("strRef");
+            reference.push(reference.value_child("f", formula));
+            category.push(reference);
+            let index = series
+                .children
+                .iter()
+                .position(|node| {
+                    matches!(node, Node::Element(element)
+                    if element.local() == "val" && element.namespace_uri() == Some(C))
+                })
+                .ok_or("系列の値の参照元がありません")?;
+            series.children.insert(index, Node::Element(category));
+            continue;
+        }
         let container = series
             .child_ns_mut(kind, C)
             .ok_or("系列の参照元がありません")?;

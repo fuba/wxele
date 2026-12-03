@@ -625,7 +625,7 @@ fn print_mode_removes_cell_fill_and_forces_text_and_borders_black_without_mutati
     )));
 }
 #[test]
-fn draft_pages_preserve_cell_shading_in_raster_and_pdf() {
+fn draft_pages_omit_cell_shading_in_raster_and_pdf() {
     let mut doc = book();
     let mut draft = sm(&mut doc).clone();
     draft.name = "Draft".into();
@@ -645,16 +645,16 @@ fn draft_pages_preserve_cell_shading_in_raster_and_pdf() {
             .iter()
             .any(|draw| matches!(draw, Draw::DraftPrintQuality))
     );
-    for page in &pages {
+    for (page, expected) in pages.iter().zip([[255, 0, 0, 255], [255; 4]]) {
         let (width, _, pixels) = engine.raster(page, 1.);
         let offset = ((37 * width + 55) * 4) as usize;
-        assert_eq!(pixels[offset..offset + 4], [255, 0, 0, 255]);
+        assert_eq!(pixels[offset..offset + 4], expected);
     }
     let path = Temp::new();
     wxele::pdf::export(&pages, &mut engine, &path.0.join("draft.pdf")).unwrap();
     let bytes = std::fs::read(path.0.join("draft.pdf")).unwrap();
     let text = String::from_utf8_lossy(&bytes);
-    assert_eq!(text.lines().filter(|&line| line == "1 0 0 rg").count(), 2);
+    assert_eq!(text.lines().filter(|&line| line == "1 0 0 rg").count(), 1);
 }
 
 #[test]

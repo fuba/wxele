@@ -10,9 +10,15 @@ mod drawing;
 
 const DOCUMENT: u16 = 1000;
 const DOCUMENT_ATOM: u16 = 1001;
+const DOCUMENT_RIGHT_TO_LEFT: usize = 38;
 const END_DOCUMENT: u16 = 1002;
 const ROUND_TRIP_TABLE_STYLES: u16 = 0x0428;
 const PRINT_OPTIONS: u16 = 0x1770;
+const PRINT_PAPER_MAX_BYTES: usize = 4096;
+const PRINT_PAPER_STREAM: &str = "/Wxele.PrintPaper";
+const PRINT_PAPER_SIGNATURE: &[u8] = b"WXPP\x01";
+const HANDOUT_ORDER_STREAM: &str = "/Wxele.HandoutOrder";
+const VERTICAL_HANDOUT_ORDER: &[u8] = b"WXHO\x01\x01";
 const PRINT_COLORS: [SlidePrintColor; 3] = [
     SlidePrintColor::BlackWhite,
     SlidePrintColor::Grayscale,
@@ -1082,6 +1088,7 @@ fn parse(bytes: &[u8], current_user: &[u8]) -> Result<Presentation> {
     };
     let mut children = resolve(document_id, DOCUMENT)?.data;
     let mut size = None;
+    let mut right_to_left = false;
     let mut print = None;
     let mut slides = Vec::new();
     let mut slide_objects = Vec::new();
@@ -1109,6 +1116,7 @@ fn parse(bytes: &[u8], current_user: &[u8]) -> Result<Presentation> {
                     width: master_units_to_emu(width),
                     height: master_units_to_emu(height),
                 });
+                right_to_left = record.data.get(DOCUMENT_RIGHT_TO_LEFT) == Some(&1);
             }
             PRINT_OPTIONS => {
                 if print.replace(print_option_bytes(record)?).is_some() {
@@ -1194,6 +1202,7 @@ fn parse(bytes: &[u8], current_user: &[u8]) -> Result<Presentation> {
     }
     let mut document = Document::new(Kind::Presentation);
     document.slide_size = size.ok_or("ppt にスライド寸法がありません")?;
+    document.slide_right_to_left = right_to_left;
     if let Some([mode, color, hidden, fit, frame]) = print {
         document.print.slide_handout = PRINT_MODES
             .get(usize::from(mode))
@@ -1292,11 +1301,99 @@ fn print_color(value: u8) -> SlidePrintColor {
 }
 
 pub(in crate::formats) fn read(path: &Path) -> Result<Document> {
-    Ok(parse(
-        &stream(path, "/PowerPoint Document")?,
-        &stream(path, "/Current User")?,
-    )?
-    .document)
+    let mut file = cfb::open(path).map_err(|e| e.to_string())?;
+    let bytes = compound_stream(&mut file, "/PowerPoint Document")?;
+    let user = compound_stream(&mut file, "/Current User")?;
+    let mut document = parse(&bytes, &user)?.document;
+    document.print.slide_handout_vertical = has_vertical_handout_order(&mut file)?;
+    if let Some(paper) = read_print_paper(&mut file)? {
+        paper.apply(&mut document.print);
+    }
+    Ok(document)
+}
+
+fn has_vertical_handout_order<F: Read + std::io::Seek>(
+    file: &mut cfb::CompoundFile<F>,
+) -> Result<bool> {
+    if !file.is_stream(HANDOUT_ORDER_STREAM) {
+        return Ok(false);
+    }
+    let mut stream = file
+        .open_stream(HANDOUT_ORDER_STREAM)
+        .map_err(|e| e.to_string())?;
+    if stream.len() != VERTICAL_HANDOUT_ORDER.len() as u64 {
+        return Ok(false);
+    }
+    let mut value = [0; VERTICAL_HANDOUT_ORDER.len()];
+    stream.read_exact(&mut value).map_err(|e| e.to_string())?;
+    Ok(value == VERTICAL_HANDOUT_ORDER)
+}
+
+#[derive(PartialEq, serde::Serialize, serde::Deserialize)]
+struct PrintPaper {
+    paper: String,
+    landscape: bool,
+    custom_paper: Option<[f32; 2]>,
+    margin: f32,
+    margins: Option<crate::model::PageMargins>,
+}
+
+impl From<&crate::model::PrintSettings> for PrintPaper {
+    fn from(print: &crate::model::PrintSettings) -> Self {
+        Self {
+            paper: print.paper.clone(),
+            landscape: print.landscape,
+            custom_paper: print.custom_paper,
+            margin: print.margin,
+            margins: print.margins,
+        }
+    }
+}
+
+impl PrintPaper {
+    fn apply(self, print: &mut crate::model::PrintSettings) {
+        print.paper = self.paper;
+        print.landscape = self.landscape;
+        print.custom_paper = self.custom_paper;
+        print.margin = self.margin;
+        print.margins = self.margins;
+    }
+
+    fn is_valid(&self) -> bool {
+        self.custom_paper
+            .or_else(|| crate::paper::dimensions(&self.paper))
+            .is_some_and(crate::paper::valid)
+            && self.margin.is_finite()
+            && self.margin >= 0.
+            && self.margins.as_ref().is_none_or(|m| {
+                [m.left, m.right, m.top, m.bottom, m.header, m.footer]
+                    .into_iter()
+                    .all(|value| value.is_finite() && value >= 0.)
+            })
+    }
+}
+
+fn read_print_paper<F: Read + std::io::Seek>(
+    file: &mut cfb::CompoundFile<F>,
+) -> Result<Option<PrintPaper>> {
+    if !file.is_stream(PRINT_PAPER_STREAM) {
+        return Ok(None);
+    }
+    let mut stream = file
+        .open_stream(PRINT_PAPER_STREAM)
+        .map_err(|e| e.to_string())?;
+    if stream.len() > PRINT_PAPER_MAX_BYTES as u64 {
+        return Ok(None);
+    }
+    let mut data = Vec::new();
+    stream.read_to_end(&mut data).map_err(|e| e.to_string())?;
+    let Some(data) = data.strip_prefix(PRINT_PAPER_SIGNATURE) else {
+        return Ok(None);
+    };
+    let paper = serde_json::from_slice::<PrintPaper>(data)
+        .ok()
+        .filter(PrintPaper::is_valid);
+    Ok(paper)
 }
 
 mod write;

@@ -1385,6 +1385,7 @@ fn edit_table_properties(table: &mut Element, edit: TableLayoutEdit) -> Result<(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn cant_split_at(
     doc: &crate::model::Document,
     paragraph: usize,
@@ -1396,6 +1397,101 @@ fn row_flag_at(
     paragraph: usize,
     split: bool,
 ) -> Result<Option<(usize, bool)>> {
+    Ok(row_flags(doc, paragraph..paragraph + 1, split, false)?
+        .and_then(|rows| rows.into_iter().next()))
+}
+
+pub(crate) fn header_rows_in(
+    doc: &crate::model::Document,
+    selection: Range<usize>,
+    require_prefix: bool,
+) -> Result<Option<Vec<(usize, bool)>>> {
+    row_flags(doc, selection, false, require_prefix)
+}
+
+pub(crate) fn cant_split_rows_in(
+    doc: &crate::model::Document,
+    selection: Range<usize>,
+) -> Result<Option<Vec<(usize, bool)>>> {
+    row_flags(doc, selection, true, false)
+}
+
+pub(crate) fn page_break_targets(
+    doc: &crate::model::Document,
+    paragraph: usize,
+    enabling: bool,
+) -> Result<Vec<usize>> {
+    Ok(table_page_break_targets(doc, paragraph, enabling)?.unwrap_or_else(|| vec![paragraph]))
+}
+
+pub(crate) fn table_page_break_targets(
+    doc: &crate::model::Document,
+    paragraph: usize,
+    enabling: bool,
+) -> Result<Option<Vec<usize>>> {
+    let crate::model::Content::Text(paragraphs) = &doc.content else {
+        return Ok(None);
+    };
+    let Some(root) = super::word_document(doc)? else {
+        return Ok(None);
+    };
+    let package = super::word_package(doc);
+    let plan = read_for_layout(&root, package.as_deref())?;
+    if plan.paragraphs != paragraphs.len() {
+        return Err("表の段落数が変わっています".into());
+    }
+    let Some(table) = plan
+        .tables
+        .iter()
+        .find(|table| table.paragraphs.contains(&paragraph))
+    else {
+        return Ok(None);
+    };
+    let Some(index) = row_at_paragraph(table, paragraph) else {
+        return Ok(None);
+    };
+    let row = &table.rows[index];
+    let mut active: Vec<_> = row
+        .cells
+        .iter()
+        .filter(|cell| !cell.continuation)
+        .map(|cell| cell.paragraphs.start)
+        .filter(|&anchor| paragraphs[anchor].page_break_before)
+        .collect();
+    if !enabling {
+        // An imported break inside a cell can still be cleared at its source.
+        if paragraphs[paragraph].page_break_before && !active.contains(&paragraph) {
+            active.push(paragraph);
+        }
+        return Ok(Some(active));
+    }
+    if !active.is_empty() {
+        return Ok(Some(active));
+    }
+    let headers = table
+        .rows
+        .iter()
+        .take_while(|row| {
+            paragraphs[row.cells[0].paragraphs.start]
+                .format
+                .table_header
+                .unwrap_or(row.header)
+        })
+        .count();
+    if row.cells.iter().any(|cell| cell.continuation)
+        || (index > 0 && index < headers && headers < table.rows.len())
+    {
+        return Err("縦結合や繰り返し見出しの途中には改ページを設定できません".into());
+    }
+    Ok(Some(vec![row.cells[0].paragraphs.start]))
+}
+
+fn row_flags(
+    doc: &crate::model::Document,
+    selection: Range<usize>,
+    split: bool,
+    require_prefix: bool,
+) -> Result<Option<Vec<(usize, bool)>>> {
     use crate::model::Content;
     let Content::Text(paragraphs) = &doc.content else {
         return Ok(None);
@@ -1408,29 +1504,35 @@ fn row_flag_at(
     if plan.paragraphs != paragraphs.len() {
         return Err("表の段落数が変わっています".into());
     }
-    for table in &plan.tables {
-        for row in &table.rows {
-            if row
-                .cells
-                .iter()
-                .any(|cell| cell.paragraphs.contains(&paragraph))
-            {
-                let anchor = row.cells[0].paragraphs.start;
-                return Ok(Some((
-                    anchor,
-                    if split {
-                        paragraphs[anchor]
-                            .format
-                            .table_cant_split
-                            .unwrap_or(row.cant_split)
-                    } else {
-                        paragraphs[anchor].format.table_header.unwrap_or(row.header)
-                    },
-                )));
-            }
-        }
+    let Some(table) = plan.tables.iter().find(|table| {
+        !selection.is_empty()
+            && table.paragraphs.start <= selection.start
+            && selection.end <= table.paragraphs.end
+    }) else {
+        return Ok(None);
+    };
+    let Some(first) = row_at_paragraph(table, selection.start) else {
+        return Ok(None);
+    };
+    let Some(last) = row_at_paragraph(table, selection.end - 1) else {
+        return Ok(None);
+    };
+    let flag = |row: &Row| {
+        let anchor = row.cells[0].paragraphs.start;
+        let format = &paragraphs[anchor].format;
+        (
+            anchor,
+            if split {
+                format.table_cant_split.unwrap_or(row.cant_split)
+            } else {
+                format.table_header.unwrap_or(row.header)
+            },
+        )
+    };
+    if require_prefix && table.rows[..first].iter().any(|row| !flag(row).1) {
+        return Err("見出しにするには表の先頭から連続する行を選んでください".into());
     }
-    Ok(None)
+    Ok(Some(table.rows[first..=last].iter().map(flag).collect()))
 }
 pub(crate) fn patch_row_flags(
     root: &mut Element,

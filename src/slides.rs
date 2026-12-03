@@ -27,6 +27,10 @@ pub enum Handout {
 }
 
 impl Handout {
+    pub(crate) fn supports_order(self) -> bool {
+        matches!(self, Self::Four | Self::Six | Self::Nine)
+    }
+
     pub const ALL: [Self; 9] = [
         Self::Single,
         Self::Two,

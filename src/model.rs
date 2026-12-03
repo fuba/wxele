@@ -901,7 +901,7 @@ impl Cell {
 
     pub(crate) fn default_phonetic_font(&self) -> Style {
         Style {
-            size: default_ruby_size(self.style.size),
+            size: default_ruby_size(self.phonetic_parent_size()),
             cell_script: CellTextScript::Baseline,
             underline: "none".into(),
             strike: false,
@@ -909,12 +909,63 @@ impl Cell {
         }
     }
 
+    pub(crate) fn phonetic_parent_size(&self) -> f32 {
+        let parent = self.style.size;
+        let base = self.input.strip_prefix('\'').unwrap_or(&self.input);
+        let Some(rich) = self.current_rich_text(base) else {
+            return parent;
+        };
+        let Some(reading) = self.phonetic_text.as_deref() else {
+            return parent;
+        };
+        let annotated = self.phonetic_runs_for(base, reading);
+        let mut offset = 0;
+        let mut boundaries: Vec<_> = base
+            .char_indices()
+            .map(|(byte, character)| {
+                let boundary = (byte, offset);
+                offset += character.len_utf16();
+                boundary
+            })
+            .collect();
+        boundaries.push((base.len(), offset));
+        let utf16 = |byte| {
+            boundaries
+                .binary_search_by_key(&byte, |&(byte, _)| byte)
+                .ok()
+                .map(|index| boundaries[index].1)
+        };
+        rich.iter().fold(parent, |smallest, run| {
+            let Some((start, end)) = utf16(run.range.start).zip(utf16(run.range.end)) else {
+                return smallest;
+            };
+            let first = annotated.partition_point(|run| run.end <= start);
+            if start >= end
+                || (!annotated.is_empty()
+                    && !annotated.get(first).is_some_and(|run| run.start < end))
+            {
+                return smallest;
+            }
+            let mut size = run.size.unwrap_or(parent);
+            let mut baseline_shift = 0.;
+            crate::formats::word_runs::apply_script(
+                &mut size,
+                &mut baseline_shift,
+                run.script.unwrap_or(self.style.cell_script).direction(),
+            );
+            if size.is_finite() && size > 0. {
+                smallest.min(size)
+            } else {
+                smallest
+            }
+        })
+    }
+
     pub(crate) fn scaled_phonetic_size(&self, base_size: f32) -> f32 {
-        let size = self
-            .phonetic_font
-            .as_ref()
-            .map_or_else(|| default_ruby_size(self.style.size), |font| font.size)
-            * (base_size / self.style.size);
+        let size = self.phonetic_font.as_ref().map_or_else(
+            || default_ruby_size(self.phonetic_parent_size()),
+            |font| font.size,
+        ) * (base_size / self.style.size);
         if size.is_finite() && size > 0. {
             size
         } else {
@@ -1731,6 +1782,8 @@ pub enum PrintDuplex {
 pub struct PrintSettings {
     #[serde(default)]
     pub slide_handout: crate::slides::Handout,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slide_handout_vertical: bool,
     #[serde(default)]
     pub slide_print_frame: bool,
     #[serde(default)]
@@ -1879,6 +1932,7 @@ impl Default for PrintSettings {
     fn default() -> Self {
         Self {
             slide_handout: Default::default(),
+            slide_handout_vertical: false,
             slide_print_frame: false,
             slide_print_hidden: false,
             slide_print_fit: true,
@@ -6763,6 +6817,8 @@ pub struct Document {
     pub first_sheet_name: Option<String>,
     #[serde(default)]
     pub slide_size: crate::slides::SlideSize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slide_right_to_left: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legacy_ppt_shows: Option<crate::slides::LegacyPptShows>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6926,6 +6982,7 @@ impl Document {
             sheet_object_display: SheetObjectDisplay::All,
             date_system: Default::default(),
             slide_size: Default::default(),
+            slide_right_to_left: false,
             legacy_ppt_shows: None,
             word_document_xml: None,
             word_parts: BTreeMap::new(),

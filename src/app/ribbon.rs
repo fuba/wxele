@@ -82,6 +82,114 @@ impl canvas::Program<Message> for SheetCellSample {
     }
 }
 
+fn sheet_ruby_preview_parent(
+    cell: &Cell,
+    start: usize,
+    end: usize,
+) -> Option<(&str, Vec<CellTextRun>)> {
+    let base = cell.input.strip_prefix('\'').unwrap_or(&cell.input);
+    let byte_at = |offset| {
+        let mut units = 0;
+        for (byte, ch) in base.char_indices() {
+            if units == offset {
+                return Some(byte);
+            }
+            units += ch.len_utf16();
+        }
+        (units == offset).then_some(base.len())
+    };
+    let start = byte_at(start)?;
+    let end = byte_at(end)?;
+    let parent = base.get(start..end).filter(|text| !text.is_empty())?;
+    let runs = cell
+        .current_rich_text(base)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|run| {
+            let from = start.max(run.range.start);
+            let to = end.min(run.range.end);
+            (from < to).then(|| CellTextRun {
+                range: from - start..to - start,
+                ..run.clone()
+            })
+        })
+        .collect();
+    Some((parent, runs))
+}
+
+fn sheet_ruby_sample(
+    cell: &Cell,
+    style: &Style,
+    (parent, rich_text_runs): (&str, Vec<CellTextRun>),
+    reading: &str,
+) -> Cell {
+    let input = format!("'{parent}");
+    Cell {
+        original_input: Some(input.clone()),
+        input,
+        display: parent.into(),
+        value_type: 2,
+        style: style.clone(),
+        rich_text_runs,
+        phonetic_runs: (!reading.is_empty())
+            .then(|| PhoneticRun {
+                start: 0,
+                end: parent.encode_utf16().count(),
+                text: reading.into(),
+            })
+            .into_iter()
+            .collect(),
+        phonetic_text: (!reading.is_empty()).then(|| reading.into()),
+        phonetic_font: cell.phonetic_font.clone(),
+        phonetic_type: cell.phonetic_type,
+        phonetic_alignment: cell.phonetic_alignment,
+        show_phonetic: true,
+        ..Cell::default()
+    }
+}
+
+#[test]
+fn ruby_preview_retains_partial_parent_formatting_after_supplementary_characters() {
+    let mut cell = Cell {
+        input: "🦀日本橋".into(),
+        original_input: Some("🦀日本橋".into()),
+        rich_text_runs: vec![CellTextRun {
+            range: "🦀".len().."🦀日本".len(),
+            size: Some(22.),
+            color: Some([17, 104, 166]),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let (parent, runs) = sheet_ruby_preview_parent(&cell, 3, 5).unwrap();
+    assert_eq!(parent, "本橋");
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].range, 0.."本".len());
+    assert_eq!(runs[0].size, Some(22.));
+    assert_eq!(runs[0].color, Some([17, 104, 166]));
+    assert!(sheet_ruby_preview_parent(&cell, 1, 5).is_none());
+
+    cell.style.size = 30.;
+    cell.rich_text_runs[0].size = Some(6.);
+    cell.phonetic_text = Some("にほん".into());
+    cell.phonetic_runs.push(PhoneticRun {
+        start: 2,
+        end: 4,
+        text: "にほん".into(),
+    });
+    let parent = sheet_ruby_preview_parent(&cell, 4, 5).unwrap();
+    let sample = sheet_ruby_sample(&cell, &cell.style, parent, "はし");
+    assert_eq!(sample.default_phonetic_font().size, 3.);
+    assert!(cell.default_phonetic_font().size < 1.);
+    assert_eq!(
+        crate::cells::compact_phonetic_font(&sample).unwrap().size,
+        2.25
+    );
+
+    cell.original_input = None;
+    assert!(sheet_ruby_preview_parent(&cell, 3, 5).unwrap().1.is_empty());
+}
+
 fn valid_ruby_drafts(reading: &str, base: &str) -> bool {
     use crate::formats::word_selection::valid_ruby_text;
     valid_ruby_text(reading) && (base.is_empty() || valid_ruby_text(base))
@@ -789,14 +897,7 @@ impl App {
                 &self.sheet_phonetic_base,
                 &self.sheet_phonetic_occurrence,
             )?;
-            let units = base
-                .encode_utf16()
-                .skip(start)
-                .take(end - start)
-                .collect::<Vec<_>>();
-            String::from_utf16(&units)
-                .ok()
-                .filter(|parent| !parent.is_empty())
+            sheet_ruby_preview_parent(cell, start, end)
         });
         let existing = cell_with_reading
             .filter(|cell| cell.phonetic_runs.len() > 1)
@@ -854,13 +955,7 @@ impl App {
                                 .id("ribbon-phonetic-reading")
                                 .on_submit_maybe(apply.clone());
                         }
-                        let label = match item {
-                            R::Base => "読みを付ける親文字。空欄ならセル全体",
-                            R::Occurrence => "同じ親文字が複数ある場合の出現順",
-                            R::Reading => "読み仮名を入力して Enter で適用",
-                            _ => unreachable!(),
-                        };
-                        hint(input, label)
+                        hint(input, spec.hint.as_str())
                     }
                     R::Show | R::Apply | R::Remove | R::PreviousCell | R::NextCell => {
                         let spec = ui_runtime::sheet_ruby_button(item);
@@ -1143,6 +1238,7 @@ impl App {
                 },
             ),
         );
+        let preview_spec = ui_runtime::sheet_ruby_preview();
         let preview = {
             let displayed_cell = sheet.display_cell(self.selected.0, self.selected.1);
             let fill = displayed_cell
@@ -1151,19 +1247,33 @@ impl App {
             let sample: Element<'_, Message> = match (text_cell, preview_parent) {
                 (Some(cell), Some(parent)) => {
                     let displayed_cell = displayed_cell.unwrap_or(cell);
-                    let mut reading_style = cell
-                        .phonetic_font
-                        .clone()
-                        .unwrap_or_else(|| displayed_cell.default_phonetic_font());
-                    if cell_with_reading.is_some() {
+                    let mut sample = sheet_ruby_sample(
+                        cell,
+                        &displayed_cell.style,
+                        parent,
+                        &self.sheet_phonetic_draft,
+                    );
+                    if cell_with_reading.is_some()
+                        && self
+                            .sheet_phonetic_font_drafts_dirty
+                            .iter()
+                            .any(|&dirty| dirty)
+                    {
+                        let default = sample.default_phonetic_font();
+                        let reading_style = sample.phonetic_font.get_or_insert(default);
                         if self.sheet_phonetic_font_drafts_dirty[0]
-                            && let Some(size) = sheet_phonetic_font_size(&self.sheet_phonetic_size)
+                            && let Some(size) = sheet_phonetic_font_size(
+                                &self.sheet_phonetic_size,
+                                self.is_legacy_xls(),
+                            )
                         {
                             reading_style.size = size;
                         }
                         if self.sheet_phonetic_font_drafts_dirty[1]
-                            && let Some(family) =
-                                sheet_phonetic_font_family(&self.sheet_phonetic_font)
+                            && let Some(family) = sheet_phonetic_font_family(
+                                &self.sheet_phonetic_font,
+                                self.is_legacy_xls(),
+                            )
                         {
                             reading_style.font = family.to_owned();
                         }
@@ -1173,30 +1283,6 @@ impl App {
                             reading_style.color = color;
                         }
                     }
-                    let parent = parent.to_string();
-                    let reading = self.sheet_phonetic_draft.clone();
-                    let input = format!("'{parent}");
-                    let mut sample = Cell {
-                        original_input: Some(input.clone()),
-                        input,
-                        display: parent.clone(),
-                        value_type: 2,
-                        style: displayed_cell.style.clone(),
-                        phonetic_runs: (!reading.is_empty())
-                            .then(|| PhoneticRun {
-                                start: 0,
-                                end: parent.encode_utf16().count(),
-                                text: reading.clone(),
-                            })
-                            .into_iter()
-                            .collect(),
-                        phonetic_text: (!reading.is_empty()).then_some(reading),
-                        phonetic_font: Some(reading_style),
-                        phonetic_type: cell.phonetic_type,
-                        phonetic_alignment: cell.phonetic_alignment,
-                        show_phonetic: true,
-                        ..Cell::default()
-                    };
                     let compact_font = crate::cells::compact_phonetic_font(&sample);
                     let limited = compact_font.is_some();
                     if let Some(font) = compact_font {
@@ -1206,21 +1292,22 @@ impl App {
                         .width(Length::Fill)
                         .height(Length::Fill);
                     if limited {
-                        hint(
-                            canvas,
-                            "セル上では親文字の20%を上限に表示します。印刷には指定したサイズを使います。",
-                        )
+                        hint(canvas, preview_spec.compact_hint.as_str())
                     } else {
                         canvas.into()
                     }
                 }
-                (Some(_), None) => text("親文字を確認").size(11).into(),
-                (None, _) => text("文字のセルを選択").size(11).into(),
+                (Some(_), None) => text(preview_spec.invalid_parent.as_str())
+                    .size(preview_spec.text_size)
+                    .into(),
+                (None, _) => text(preview_spec.missing_cell.as_str())
+                    .size(preview_spec.text_size)
+                    .into(),
             };
             container(sample)
-                .padding([2, 5])
-                .width(142)
-                .height(48)
+                .padding(preview_spec.padding)
+                .width(preview_spec.width)
+                .height(preview_spec.height)
                 .align_x(iced::Alignment::Center)
                 .align_y(iced::alignment::Vertical::Center)
                 .clip(true)
@@ -1232,12 +1319,17 @@ impl App {
                     style
                 })
         };
-        group(
-            "ふりがな",
-            row![preview, column![inputs, formatting].spacing(2)]
-                .align_y(iced::Alignment::Center)
-                .spacing(4),
-        )
+        container(group(
+            preview_spec.label.as_str(),
+            row![
+                preview,
+                column![inputs, formatting].spacing(preview_spec.row_gap)
+            ]
+            .align_y(iced::Alignment::Center)
+            .spacing(preview_spec.preview_gap),
+        ))
+        .id(RIBBON_SHEET_PHONETICS)
+        .into()
     }
 
     fn word_ruby_group(&self) -> Option<Element<'_, Message>> {
@@ -4378,18 +4470,31 @@ impl App {
         };
         let numeric = matches!(chart.kind.as_str(), "散布図" | "バブル");
         let mut controls = row![selector].spacing(4);
-        if numeric || formats::referenced_series_ranges(chart, sheet, source_index).is_some() {
+        let references = formats::referenced_series_ranges(chart, sheet, source_index);
+        let automatic = references.as_ref().is_some_and(|(ranges, hierarchical)| {
+            !numeric
+                && !matches!(chart.kind.as_str(), "円" | "ドーナツ")
+                && (ranges[0].is_empty()
+                    || (!hierarchical
+                        && formats::charts::can_use_automatic_categories(chart, source_index)))
+        });
+        if numeric || references.is_some() {
+            let category = if automatic {
+                field(0, "項目", "範囲 / 名前・空欄で自動連番")
+            } else {
+                field(
+                    0,
+                    if numeric { "X" } else { "項目" },
+                    if numeric {
+                        "X範囲 / 名前"
+                    } else {
+                        "項目の範囲 / 名前"
+                    },
+                )
+            };
             let mut fields = row![
                 column![
-                    field(
-                        0,
-                        if numeric { "X" } else { "項目" },
-                        if numeric {
-                            "X範囲 / 名前"
-                        } else {
-                            "項目の範囲 / 名前"
-                        }
-                    ),
+                    category,
                     field(
                         1,
                         if numeric { "Y" } else { "値" },
@@ -10028,30 +10133,82 @@ impl App {
                                 ]
                                 .spacing(5),
                             ),
-                            G::SlidePaper => group(
-                                "スライドの印刷用紙",
-                                column![
-                                    print_paper_picker(
-                                        s.paper.clone(),
-                                        None,
-                                        !self.doc().read_only,
-                                        Message::Paper,
-                                    ),
-                                    print_checkbox(PrintToggle::Landscape, s.landscape)
-                                        .on_toggle_maybe(
-                                            (!self.doc().read_only).then_some(Message::Landscape)
-                                        )
-                                ]
-                                .spacing(4),
-                            ),
-                            G::SlideMargins => group(
-                                "余白",
-                                all_margins_field(
-                                    !self.doc().read_only,
-                                    self.all_margins_draft.as_deref(),
-                                    Some(s.margin),
-                                ),
-                            ),
+                            G::SlidePaper => {
+                                let editable = !self.doc().read_only;
+                                let apply = ui_runtime::print_button(PrintButton::PaperDimensions);
+                                group(
+                                    "スライドの印刷用紙",
+                                    row![
+                                        column![
+                                            print_paper_picker(
+                                                s.paper.clone(),
+                                                None,
+                                                editable,
+                                                Message::Paper,
+                                            ),
+                                            print_checkbox(PrintToggle::Landscape, s.landscape)
+                                                .on_toggle_maybe(
+                                                    editable.then_some(Message::Landscape)
+                                                ),
+                                        ]
+                                        .spacing(4),
+                                        column![
+                                            paper_dimension_field(
+                                                PrintField::PaperWidth,
+                                                &self.paper_width,
+                                                editable
+                                            ),
+                                            paper_dimension_field(
+                                                PrintField::PaperHeight,
+                                                &self.paper_height,
+                                                editable
+                                            ),
+                                        ]
+                                        .spacing(4),
+                                        hint(
+                                            described_command(
+                                                apply,
+                                                editable.then_some(Message::ApplyPaperDimensions)
+                                            ),
+                                            &apply.label,
+                                        ),
+                                    ]
+                                    .spacing(5)
+                                    .align_y(iced::Alignment::Center),
+                                )
+                            }
+                            G::SlideMargins => {
+                                let editable = !self.doc().read_only;
+                                let m = s.page_margins();
+                                let uniform =
+                                    ([m.right, m.top, m.bottom] == [m.left; 3]).then_some(m.left);
+                                let field = |side, item, points| {
+                                    let draft = self.margin_drafts[usize::from(side)].as_deref();
+                                    margin_side_field(side, item, draft, points, editable)
+                                };
+                                group(
+                                    "余白 pt",
+                                    row![
+                                        all_margins_field(
+                                            editable,
+                                            self.all_margins_draft.as_deref(),
+                                            uniform
+                                        ),
+                                        column![
+                                            field(0, PrintField::MarginLeft, m.left),
+                                            field(1, PrintField::MarginRight, m.right),
+                                        ]
+                                        .spacing(4),
+                                        column![
+                                            field(2, PrintField::MarginTop, m.top),
+                                            field(3, PrintField::MarginBottom, m.bottom),
+                                        ]
+                                        .spacing(4),
+                                    ]
+                                    .spacing(8)
+                                    .align_y(iced::Alignment::Center),
+                                )
+                            }
                             G::SlidePrint => group(
                                 &ui_runtime::print_group(PrintGroup::Output).label,
                                 row![
@@ -10076,10 +10233,12 @@ impl App {
                                 use crate::ui_abi::SlideHandoutButton as Button;
                                 let controls = ui_runtime::slide_handout_controls(
                                     self.doc().read_only,
-                                    s.slide_handout == crate::slides::Handout::Single,
+                                    s.slide_handout,
                                     s.slide_print_frame,
                                     s.slide_print_hidden,
                                     s.slide_print_fit,
+                                    s.slide_handout_vertical,
+                                    self.doc().slide_right_to_left,
                                 );
                                 let layouts = ui_runtime::slide_handout_layouts();
                                 let layouts = pick_list(
@@ -10116,6 +10275,12 @@ impl App {
                                                     }
                                                     Button::Fit => {
                                                         Message::SlidePrintFit(!selected)
+                                                    }
+                                                    Button::Vertical => {
+                                                        Message::SlideHandoutVertical(!selected)
+                                                    }
+                                                    Button::RightToLeft => {
+                                                        Message::SlideRightToLeft(!selected)
                                                     }
                                                 };
                                                 let spec = ui_runtime::slide_handout_button(item);
@@ -10947,17 +11112,6 @@ impl App {
                         &spec.hint,
                     )
                 };
-                let paper_field = |item, value: &str, message: fn(String) -> Message| {
-                    let spec = ui_runtime::print_field(item);
-                    row![
-                        text(&spec.label).size(spec.height),
-                        described_print_input(spec, "", value)
-                            .on_input_maybe(editable.then_some(message))
-                            .on_submit_maybe(editable.then_some(Message::ApplyPaperDimensions)),
-                    ]
-                    .spacing(5)
-                    .align_y(iced::Alignment::Center)
-                };
                 let break_at_selection = |column| {
                     let position = self.whole_break_position(column);
                     let positions = if column {
@@ -11108,8 +11262,8 @@ impl App {
                             );
                             row![
                                 column![
-                                    paper_field(PrintField::PaperWidth, width, Message::PaperWidthDraft),
-                                    paper_field(PrintField::PaperHeight, height, Message::PaperHeightDraft)
+                                    paper_dimension_field(PrintField::PaperWidth, width, editable),
+                                    paper_dimension_field(PrintField::PaperHeight, height, editable)
                                 ]
                                 .spacing(4),
                                 print_command(PrintButton::PaperDimensions, Message::ApplyPaperDimensions)
@@ -11123,20 +11277,10 @@ impl App {
                                 .unwrap_or_else(|| (None, s.page_margins()));
                             let editable = editable && (paragraph.is_none() || word_page.is_some());
                             let field = |side: u8, item, points: f32| {
-                                let spec = ui_runtime::print_field(item);
-                                let value = self.margin_drafts[usize::from(side)]
-                                    .as_ref()
-                                    .filter(|_| self.margin_draft_section == ordinal)
-                                    .cloned()
-                                    .unwrap_or_else(|| points.to_string());
-                                row![
-                                    text(&spec.label).size(spec.height),
-                                    described_print_input(spec, "pt", &value)
-                                        .on_input_maybe(editable.then_some(move |s| Message::MarginSideDraft(side, s)))
-                                        .on_submit_maybe(editable.then_some(Message::ApplyMarginSide(side)))
-                                ]
-                                .spacing(5)
-                                .align_y(iced::Alignment::Center)
+                                let draft = self.margin_drafts[usize::from(side)]
+                                    .as_deref()
+                                    .filter(|_| self.margin_draft_section == ordinal);
+                                margin_side_field(side, item, draft, points, editable)
                             };
                             let mut controls = row![
                                 column![
@@ -11372,9 +11516,16 @@ impl App {
                             let Content::Text(paragraphs) = &self.doc().content else {
                                 return None;
                             };
+                            let break_before =
+                                formats::docx_tables::page_break_targets(self.doc(), index, false)
+                                    .map_or(paragraphs[index].page_break_before, |targets| {
+                                        targets
+                                            .iter()
+                                            .any(|&index| paragraphs[index].page_break_before)
+                                    });
                             Some((
                                 index,
-                                paragraphs[index].page_break_before,
+                                break_before,
                                 &paragraphs
                                     [self.document_paragraph_range().unwrap_or(index..index + 1)],
                             ))
@@ -11421,11 +11572,9 @@ impl App {
                                 command_toggle(
                                     FileNew,
                                     label(PageBreak),
-                                    insert.enabled(PageBreak).then(|| Message::Editor(
-                                        text_editor::Action::Edit(text_editor::Edit::Paste(
-                                            std::sync::Arc::new("\u{c}".into())
-                                        ))
-                                    )),
+                                    insert
+                                        .enabled(PageBreak)
+                                        .then_some(Message::InsertWordPageBreak),
                                     false,
                                 )
                             ],
@@ -11503,9 +11652,27 @@ impl App {
                                 ]
                                 .spacing(12),
                             ));
-                            if let Ok(Some((_, enabled))) =
+                            if let Ok(Some((_, current_header))) =
                                 formats::docx_tables::header_at(self.doc(), index)
                             {
+                                let selected_headers = self
+                                    .document_paragraph_range()
+                                    .filter(|selection| selection.len() > 1)
+                                    .map(|selection| {
+                                        formats::docx_tables::header_rows_in(
+                                            self.doc(),
+                                            selection,
+                                            false,
+                                        )
+                                        .ok()
+                                        .flatten()
+                                    });
+                                let enabled =
+                                    selected_headers.as_ref().map_or(current_header, |rows| {
+                                        rows.as_ref().is_some_and(|rows| {
+                                            rows.iter().all(|(_, value)| *value)
+                                        })
+                                    });
                                 if let Ok(Some(settings)) =
                                     formats::docx_tables::table_layout_at(self.doc(), index)
                                 {
@@ -11966,24 +12133,40 @@ impl App {
                                         .align_y(iced::Alignment::Center),
                                     ));
                                 }
-                                let cant_split =
-                                    formats::docx_tables::cant_split_at(self.doc(), index)
+                                let selected_cant_split =
+                                    self.document_paragraph_range().and_then(|selection| {
+                                        formats::docx_tables::cant_split_rows_in(
+                                            self.doc(),
+                                            selection,
+                                        )
                                         .ok()
                                         .flatten()
-                                        .is_some_and(|(_, value)| value);
+                                    });
+                                let cant_split = selected_cant_split
+                                    .as_ref()
+                                    .is_some_and(|rows| rows.iter().all(|(_, value)| *value));
                                 groups = groups.push(separator()).push(group(
-                                    "表 / 現在の行",
+                                    "表 / 行",
                                     column![
                                         checkbox(enabled)
                                             .label("見出し行として繰り返す")
                                             .size(13)
                                             .text_size(10)
-                                            .on_toggle(Message::WordTableHeader),
+                                            .on_toggle_maybe(
+                                                selected_headers
+                                                    .as_ref()
+                                                    .is_none_or(Option::is_some)
+                                                    .then_some(Message::WordTableHeader)
+                                            ),
                                         checkbox(cant_split)
                                             .label("行をページ途中で分割しない")
                                             .size(13)
                                             .text_size(10)
-                                            .on_toggle(Message::WordTableCantSplit),
+                                            .on_toggle_maybe(
+                                                selected_cant_split
+                                                    .is_some()
+                                                    .then_some(Message::WordTableCantSplit)
+                                            ),
                                         text("繰り返しは先頭の連続行に有効").size(9)
                                     ]
                                     .spacing(7),
@@ -16137,6 +16320,26 @@ fn small_field<'a>(
     small_field_editable(true, label, value, message, width)
 }
 
+fn margin_side_field(
+    side: u8,
+    item: PrintField,
+    draft: Option<&str>,
+    points: f32,
+    editable: bool,
+) -> Element<'static, Message> {
+    let spec = ui_runtime::print_field(item);
+    let value = draft.map_or_else(|| points.to_string(), str::to_owned);
+    row![
+        text(&spec.label).size(spec.height),
+        described_print_input(spec, "pt", &value)
+            .on_input_maybe(editable.then_some(move |text| Message::MarginSideDraft(side, text)))
+            .on_submit_maybe(editable.then_some(Message::ApplyMarginSide(side))),
+    ]
+    .spacing(5)
+    .align_y(iced::Alignment::Center)
+    .into()
+}
+
 fn all_margins_field(
     editable: bool,
     draft: Option<&str>,
@@ -17013,6 +17216,83 @@ fn header_command(
 }
 const RIBBON_TABS_SCROLL: &str = "ribbon-tabs";
 pub(super) const RIBBON_COMMANDS_SCROLL: &str = "ribbon-commands";
+pub(super) const RIBBON_SHEET_PHONETICS: &str = "ribbon-sheet-phonetics";
+
+pub(super) struct RevealRibbonItem {
+    target: &'static str,
+    viewport: Option<(Rectangle, Rectangle, f32)>,
+    item: Option<Rectangle>,
+}
+
+impl RevealRibbonItem {
+    pub(super) fn new(target: &'static str) -> Self {
+        Self {
+            target,
+            viewport: None,
+            item: None,
+        }
+    }
+}
+
+impl iced::advanced::widget::Operation<Message> for RevealRibbonItem {
+    fn traverse(
+        &mut self,
+        operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<Message>),
+    ) {
+        operate(self);
+    }
+
+    fn container(&mut self, id: Option<&iced::advanced::widget::Id>, bounds: Rectangle) {
+        if id == Some(&iced::advanced::widget::Id::new(self.target)) {
+            self.item = Some(bounds);
+        }
+    }
+
+    fn focusable(
+        &mut self,
+        id: Option<&iced::advanced::widget::Id>,
+        bounds: Rectangle,
+        _: &mut dyn iced::advanced::widget::operation::Focusable,
+    ) {
+        self.container(id, bounds);
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&iced::advanced::widget::Id>,
+        bounds: Rectangle,
+        content: Rectangle,
+        offset: iced::Vector,
+        _: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        if id == Some(&iced::advanced::widget::Id::new(RIBBON_COMMANDS_SCROLL)) {
+            self.viewport = Some((bounds, content, offset.x));
+        }
+    }
+
+    fn finish(&self) -> iced::advanced::widget::operation::Outcome<Message> {
+        use iced::advanced::widget::{Id, operation::Outcome};
+        let (Some((viewport, content, offset)), Some(item)) = (self.viewport, self.item) else {
+            return Outcome::None;
+        };
+        let start = item.x - content.x;
+        let target =
+            ui_runtime::ribbon_range_reveal(start, start + item.width, offset, viewport.width)
+                .clamp(0., (content.width - viewport.width).max(0.));
+        if target == offset {
+            return Outcome::None;
+        }
+        Outcome::Chain(Box::new(
+            iced::advanced::widget::operation::scrollable::scroll_to(
+                Id::new(RIBBON_COMMANDS_SCROLL),
+                scrollable::AbsoluteOffset {
+                    x: Some(target),
+                    y: None,
+                },
+            ),
+        ))
+    }
+}
 
 pub(super) struct PageRibbonCommands(pub f32);
 
@@ -17084,6 +17364,12 @@ fn revealing_a_ribbon_tab_scrolls_only_as_far_as_needed() {
         start
     );
     assert_eq!(ui_runtime::ribbon_tab_reveal(1, &target.name, 0., 30.), 0.);
+    assert_eq!(ui_runtime::ribbon_range_reveal(900., 1700., 0., 960.), 740.);
+    assert_eq!(
+        ui_runtime::ribbon_range_reveal(900., 1700., 800., 960.),
+        800.
+    );
+    assert_eq!(ui_runtime::ribbon_range_reveal(900., 1700., 0., 600.), 900.);
 }
 
 impl iced::advanced::widget::Operation<Message> for ScrollRibbonTabs {
@@ -17252,6 +17538,28 @@ fn gradient_series_field<'a>(
             .width(spec.width),
         &spec.hint,
     )
+}
+
+fn paper_dimension_field(
+    item: PrintField,
+    value: &str,
+    editable: bool,
+) -> Element<'static, Message> {
+    let message = match item {
+        PrintField::PaperWidth => Message::PaperWidthDraft,
+        PrintField::PaperHeight => Message::PaperHeightDraft,
+        _ => unreachable!("paper dimension field"),
+    };
+    let spec = ui_runtime::print_field(item);
+    row![
+        text(&spec.label).size(spec.height),
+        described_print_input(spec, "", value)
+            .on_input_maybe(editable.then_some(message))
+            .on_submit_maybe(editable.then_some(Message::ApplyPaperDimensions)),
+    ]
+    .spacing(5)
+    .align_y(iced::Alignment::Center)
+    .into()
 }
 
 fn print_paper_picker<'a>(

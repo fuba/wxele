@@ -610,6 +610,10 @@ impl TextEngine {
         }
         offsets.insert(index, base.len());
         let reading_size = cell.scaled_phonetic_size(style.size);
+        let reading_style = cell
+            .phonetic_font
+            .clone()
+            .unwrap_or_else(|| cell.default_phonetic_font());
         let span = |range, ruby| {
             let mut span = Span {
                 range,
@@ -669,7 +673,7 @@ impl TextEngine {
                         .unwrap_or(PhoneticType::NoConversion)
                         .display(&run.text),
                     size: Some(reading_size),
-                    style: cell.phonetic_font.clone(),
+                    style: Some(reading_style.clone()),
                     gap: 0.,
                     alignment: match cell.phonetic_alignment {
                         Some(PhoneticAlignment::Left) => RubyAlignment::Left,
@@ -735,6 +739,14 @@ impl TextEngine {
                 }
             }
             spans = combined;
+        }
+        if cell.phonetic_font.is_none() {
+            for span in &mut spans {
+                if let Some(ruby) = &mut span.ruby {
+                    ruby.size =
+                        Some(reading_size.min(crate::model::default_ruby_size(span.style.size)));
+                }
+            }
         }
         let distribution = match style.horizontal.as_str() {
             "justify" => word_text::LineDistribution::CellJustify,
@@ -2995,6 +3007,17 @@ fn build_pages(
     }
     let (print_date, print_time) = crate::header_footer::local_date_time()?;
     let header_theme = crate::header_footer::Theme::new(doc.package.as_deref());
+    let file = doc
+        .path
+        .as_ref()
+        .and_then(|path| path.file_name())
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_else(|| std::borrow::Cow::Borrowed(doc.title.as_str()));
+    let directory = doc
+        .path
+        .as_deref()
+        .map(crate::header_footer::directory)
+        .unwrap_or_default();
     let mut header_images = std::collections::BTreeMap::new();
     let mut next_page_number = 1_i64;
     // Presentation paper settings belong to physical printing, not the slide canvas.
@@ -3030,11 +3053,10 @@ fn build_pages(
             Some(v) if v.different_odd_even && page_number % 2 == 0 => Even,
             _ => Ordinary,
         };
-        let contents: [(&str, Variant); 2] = match &settings.header_footer_variants {
-            Some(v) if v.different_first && local_page == 1 => {
-                [(&v.first_header, First), (&v.first_footer, First)]
-            }
-            Some(v) if v.different_odd_even && page_number % 2 == 0 => {
+        let contents: [(&str, Variant); 2] = match (&settings.header_footer_variants, page_variant)
+        {
+            (Some(v), First) => [(&v.first_header, First), (&v.first_footer, First)],
+            (Some(v), Even) => {
                 let (header, footer) = v.even_text(settings);
                 [
                     (
@@ -3057,28 +3079,17 @@ fn build_pages(
             }
             _ => [(&settings.header, Ordinary), (&settings.footer, Ordinary)],
         };
+        let fields = crate::header_footer::Fields {
+            page: page_number,
+            total: total_pages,
+            sheet: sheet.map_or(p.label.as_str(), |(_, sheet)| sheet.name.as_str()),
+            file: &file,
+            directory: &directory,
+            date: &print_date,
+            time: &print_time,
+        };
         for (index, (value, variant)) in contents.into_iter().enumerate() {
             let footer = index == 1;
-            let file = doc
-                .path
-                .as_ref()
-                .and_then(|p| p.file_name())
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| doc.title.clone());
-            let directory = doc
-                .path
-                .as_deref()
-                .map(crate::header_footer::directory)
-                .unwrap_or_default();
-            let fields = crate::header_footer::Fields {
-                page: page_number,
-                total: total_pages,
-                sheet: sheet.map_or(p.label.as_str(), |(_, sheet)| sheet.name.as_str()),
-                file: &file,
-                directory: &directory,
-                date: &print_date,
-                time: &print_time,
-            };
             let (images, standalone) = if !settings.draft
                 && let Some((sheet_index, sheet)) = sheet
             {
@@ -3192,7 +3203,7 @@ fn build_pages(
     }
 
     if physical {
-        crate::printing::prepare(out, doc.kind(), &doc.print)
+        crate::printing::prepare_in_direction(out, doc.kind(), &doc.print, doc.slide_right_to_left)
     } else {
         Ok(out)
     }
@@ -3832,9 +3843,8 @@ fn slide_outline_pages(
         let body = crate::formats::pptx::outline_body(doc, slide, &mut themes).or_else(|| {
             (!slide.legacy_outline_levels.is_empty() || !slide.legacy_outline_bullets.is_empty())
                 .then(|| {
-                    slide
+                    let mut paragraphs: Vec<_> = slide
                         .body
-                        .trim_end()
                         .split('\n')
                         .enumerate()
                         .map(|(index, text)| {
@@ -3848,7 +3858,16 @@ fn slide_outline_pages(
                                 .map(crate::formats::pptx::SlideBullet::from_character);
                             (text.to_owned(), usize::from(level), bullet)
                         })
-                        .collect()
+                        .collect();
+                    paragraphs.truncate(
+                        paragraphs
+                            .iter()
+                            .rposition(|(text, _, bullet)| {
+                                !text.trim().is_empty() || bullet.is_some()
+                            })
+                            .map_or(0, |index| index + 1),
+                    );
+                    paragraphs
                 })
         });
         let body = body.as_deref().unwrap_or_default();
@@ -5511,9 +5530,26 @@ pub(crate) fn drawing_sheet_bounds(
     mut bounds: [f32; 4],
 ) -> [f32; 4] {
     if sheet.right_to_left {
-        bounds[0] = anchor[0] + anchor[2] - (bounds[0] - anchor[0]) - bounds[2];
+        let anchor_x = f64::from(anchor[0]);
+        let relative_x = f64::from(bounds[0]) - anchor_x;
+        let right_offset = relative_x + f64::from(bounds[2]);
+        bounds[0] = (anchor_x + (f64::from(anchor[2]) - right_offset)) as f32;
     }
     bounds
+}
+
+#[test]
+fn rtl_painted_bounds_round_once_after_reflecting_across_a_far_anchor() {
+    let mut sheet = Sheet::new("図形");
+    let x = 16_777_216.;
+    let anchor = [x, 6., 3., 4.];
+    let painted = [x, 7., 1., 2.];
+    assert_eq!(drawing_sheet_bounds(&sheet, anchor, painted), painted);
+    sheet.right_to_left = true;
+    assert_eq!(
+        drawing_sheet_bounds(&sheet, anchor, painted),
+        [x + 2., 7., 1., 2.]
+    );
 }
 
 fn chart_print_edges(sheet: &Sheet, width: f32, edges: &mut [[f32; 4]]) {
@@ -6284,6 +6320,29 @@ fn prepare_sheet_drawings(
     object_display: SheetObjectDisplay,
     mut renderer: Option<(&mut TextEngine, &mut PictureCache)>,
 ) -> Result<SheetDrawings> {
+    let mut diagonals = Vec::new();
+    let mut occupied = if needs_print_extent(areas) {
+        visible_print_occupancy(sheet, settings, areas.is_empty().then_some(&mut diagonals))
+    } else {
+        Vec::new()
+    };
+    occupied.sort_unstable();
+    let mut extent = occupied
+        .iter()
+        .chain(diagonals.iter().map(|diagonal| &diagonal.area))
+        .copied()
+        .fold((1, 1), |(row, col), (_, _, last_row, last_col)| {
+            (row.max(last_row), col.max(last_col))
+        });
+    if settings.draft || object_display == SheetObjectDisplay::Hidden {
+        return Ok(SheetDrawings {
+            extent,
+            occupied,
+            diagonals,
+            items: Vec::new(),
+            notes: Vec::new(),
+        });
+    }
     let row_titles = print_title_ranges(&settings.repeat_rows, false).unwrap_or_default();
     let column_titles = print_title_ranges(&settings.repeat_columns, true).unwrap_or_default();
     let axis_bands = |body: Option<(u32, u32)>,
@@ -6355,29 +6414,6 @@ fn prepare_sheet_drawings(
         label: String::new(),
         draws: Vec::new(),
     };
-    let mut diagonals = Vec::new();
-    let mut occupied = if needs_print_extent(areas) {
-        visible_print_occupancy(sheet, settings, areas.is_empty().then_some(&mut diagonals))
-    } else {
-        Vec::new()
-    };
-    occupied.sort_unstable();
-    let mut extent = occupied
-        .iter()
-        .chain(diagonals.iter().map(|diagonal| &diagonal.area))
-        .copied()
-        .fold((1, 1), |(row, col), (_, _, last_row, last_col)| {
-            (row.max(last_row), col.max(last_col))
-        });
-    if settings.draft || object_display == SheetObjectDisplay::Hidden {
-        return Ok(SheetDrawings {
-            extent,
-            occupied,
-            diagonals,
-            items: Vec::new(),
-            notes: Vec::new(),
-        });
-    }
     let mut charts = vec![];
     let mut effect_renderer = None;
     let mut guide_images = std::collections::HashMap::new();
@@ -6787,6 +6823,7 @@ fn visible_print_occupancy(
     settings: &PrintSettings,
     mut diagonals: Option<&mut Vec<PrintDiagonal>>,
 ) -> Vec<PrintArea> {
+    let suppress_fills = settings.black_and_white || settings.draft;
     let visible_row = |row| sheet.row_height(row) > 0.;
     let visible_column = |col| sheet.column_width(col) > 0.;
     let options = crate::cells::CellPrintOptions {
@@ -6864,10 +6901,7 @@ fn visible_print_occupancy(
                 });
             }
             if merge_owners.contains(&(row, col)) {
-                if has_text
-                    || has_indicator
-                    || merge_body_paints(&cell.style, settings.black_and_white)
-                {
+                if has_text || has_indicator || merge_body_paints(&cell.style, suppress_fills) {
                     painted_merge_bodies.insert((row, col));
                 }
                 return None;
@@ -6879,16 +6913,14 @@ fn visible_print_occupancy(
             {
                 Some(inherited) => {
                     let fill = cell.style.visible_cell_fill();
-                    (!settings.black_and_white
-                        && fill.is_some()
-                        && fill != inherited.visible_cell_fill())
+                    (!suppress_fills && fill.is_some() && fill != inherited.visible_cell_fill())
                         || borders_add_paint(&cell.style.borders, &inherited.borders)
                 }
-                None => style_paints_on_sheet(&cell.style, settings.black_and_white),
+                None => style_paints_on_sheet(&cell.style, suppress_fills),
             };
             (has_text || has_indicator || paints).then_some((row, col))
         })
-        .chain(conditional_print_cells(sheet, settings.black_and_white))
+        .chain(conditional_print_cells(sheet, suppress_fills))
         .collect();
     let mut areas = aligned_areas;
     let mut push_standalone = |row, col| {
@@ -6936,7 +6968,7 @@ fn visible_print_occupancy(
             .take_while(|&&(row, _)| row <= bottom);
         let owner = sheet.display_cell(top, left);
         let whole_merge = painted_merge_bodies.contains(&(top, left))
-            || owner.is_some_and(|cell| merge_body_paints(&cell.style, settings.black_and_white));
+            || owner.is_some_and(|cell| merge_body_paints(&cell.style, suppress_fills));
         let row_styles = sheet.row_style_cells.range(top..=bottom);
         let column_styles = sheet.column_style_cells.range(left..=right);
         if !whole_merge
@@ -7366,6 +7398,46 @@ fn automatic_print_area_uses_rendered_cell_text() {
 }
 
 #[test]
+fn draft_print_omits_cell_shading_without_expanding_the_print_area() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let sheet = &mut sheets[0];
+    let fill = [242, 237, 249];
+    let ink = [45, 68, 92];
+    let cell = sheet.ensure_cell(1, 1);
+    cell.input = "本文".into();
+    cell.display = cell.input.clone();
+    cell.style.fill = Some(fill);
+    cell.style.color = ink;
+    cell.style.borders.bottom = Some(CellBorder {
+        style: "thin".into(),
+        color: ink,
+    });
+    sheet.ensure_cell(400, 1).style.fill = Some(fill);
+    sheet.merges.push("A400:C401".into());
+    let mut engine = TextEngine::default();
+    let normal = pages(&doc, &mut engine).unwrap();
+    assert!(normal.len() > 1);
+    assert!(normal[0].draws.iter().any(|draw| matches!(draw,
+        Draw::Rect { color, .. } if *color == fill)));
+
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    sheets[0].print.draft = true;
+    let draft = pages(&doc, &mut engine).unwrap();
+    assert_eq!(draft.len(), 1);
+    assert!(!draft[0].draws.iter().any(|draw| matches!(draw,
+        Draw::Rect { color, .. } if *color == fill)));
+    assert!(draft[0].draws.iter().any(|draw| matches!(draw,
+        Draw::Path { stroke: Some(stroke), .. } if stroke.color[..3] == ink)));
+    assert!(draft[0].draws.iter().any(|draw| matches!(draw,
+        Draw::Glyph(glyph) if glyph.unicode == "本" && glyph.color == ink)));
+}
+
+#[test]
 fn inherited_formatting_exceptions_do_not_extend_the_automatic_print_range() {
     let mut doc = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut doc.content else {
@@ -7395,13 +7467,13 @@ fn inherited_formatting_exceptions_do_not_extend_the_automatic_print_range() {
     assert!(pages(&doc, &mut engine).unwrap().len() > 1);
 }
 
-fn style_paints_on_sheet(style: &Style, black_and_white: bool) -> bool {
-    (!black_and_white && style.visible_cell_fill().is_some())
+fn style_paints_on_sheet(style: &Style, suppress_fills: bool) -> bool {
+    (!suppress_fills && style.visible_cell_fill().is_some())
         || borders_paint_on_sheet(&style.borders)
 }
 
-fn merge_body_paints(style: &Style, black_and_white: bool) -> bool {
-    !black_and_white && style.visible_cell_fill().is_some()
+fn merge_body_paints(style: &Style, suppress_fills: bool) -> bool {
+    !suppress_fills && style.visible_cell_fill().is_some()
 }
 
 fn borders_paint_on_sheet(borders: &CellBorders) -> bool {
@@ -7452,7 +7524,7 @@ fn merge_perimeter_paints(
 
 fn conditional_print_cells(
     sheet: &Sheet,
-    black_and_white: bool,
+    suppress_fills: bool,
 ) -> impl Iterator<Item = (u32, u32)> + '_ {
     sheet
         .conditional_cells
@@ -7465,7 +7537,7 @@ fn conditional_print_cells(
             let style = &cell.style;
             let base = sheet.cell_with_defaults(row, col).map(|cell| &cell.style);
             let fill = style.visible_cell_fill();
-            let painted_fill = !black_and_white
+            let painted_fill = !suppress_fills
                 && fill.is_some()
                 && fill != base.and_then(Style::visible_cell_fill);
             let borders = &style.borders;
@@ -9551,7 +9623,8 @@ fn last_occupied_print_tile(
             Some(*bottom)
         })
         .collect();
-    let paints = |style: &Style| style_paints_on_sheet(style, settings.black_and_white);
+    let paints =
+        |style: &Style| style_paints_on_sheet(style, settings.black_and_white || settings.draft);
     let mut merges = crate::cells::MergeRows::new(&sheet.merges);
     let mut row_merges = Vec::new();
     let mut intersects_area = |tile: PrintArea| {
@@ -10407,6 +10480,7 @@ fn sheet_area_pages(
         let cell_print = crate::cells::CellPrintOptions {
             errors: settings.errors,
             black_and_white: settings.black_and_white,
+            suppress_fills: settings.draft,
             hide_zeros: !sheet.show_zeros,
             show_formulas: sheet.show_formulas,
             whole_repeats: true,

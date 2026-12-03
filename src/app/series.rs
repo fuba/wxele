@@ -3606,31 +3606,31 @@ impl App {
             self.status = "この系列の項目・値の参照を取得できません".into();
             return;
         };
-        let [categories, values] = &self.scatter_series_ranges;
-        let ranges = match formats::charts::chart_series_references_with_names(
-            sheet,
-            sheets,
-            [categories, values],
-            hierarchical,
-            bindings,
-        ) {
+        let validate = |[categories, values]: &[String; 2]| {
+            let automatic = categories.trim().is_empty()
+                && (current[0].is_empty()
+                    || (!hierarchical
+                        && formats::charts::can_use_automatic_categories(chart, index)));
+            let mut ranges = formats::charts::chart_series_references_with_names(
+                sheet,
+                sheets,
+                [if automatic { values } else { categories }, values],
+                hierarchical,
+                bindings,
+            )?;
+            if automatic {
+                ranges[0].clear();
+            }
+            Ok::<_, String>(ranges)
+        };
+        let ranges = match validate(&self.scatter_series_ranges) {
             Ok(ranges) => ranges,
             Err(error) => {
                 self.status = error;
                 return;
             }
         };
-        if formats::charts::chart_series_references_with_names(
-            sheet,
-            sheets,
-            [&current[0], &current[1]],
-            hierarchical,
-            bindings,
-        )
-        .ok()
-        .as_ref()
-            == Some(&ranges)
-        {
+        if validate(&current).ok().as_ref() == Some(&ranges) {
             return;
         }
         let grouped_edit = if grouped {
@@ -8010,6 +8010,130 @@ mod tests {
             draw,
             crate::layout::Draw::Glyph(glyph) if glyph.unicode == "中" && glyph.color == [55, 65, 80]
         )));
+    }
+
+    #[test]
+    fn implicit_category_series_can_change_its_value_range() {
+        let mut app = fixture();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            panic!()
+        };
+        let chart = &mut sheets[0].charts[0];
+        chart.kind = "折れ線".into();
+        chart.range.clear();
+        chart.series[0].range = None;
+        chart.source_xml = Some(std::sync::Arc::new(br#"<chartSpace xmlns="http://schemas.openxmlformats.org/drawingml/2006/chart"><chart><plotArea><lineChart><ser><idx val="0"/><order val="0"/><val><numRef><f>'Sheet1'!$B$2:$B$5</f></numRef></val></ser></lineChart></plotArea></chart></chartSpace>"#.to_vec()));
+        let _ = app.update(Message::ChartSelect(0));
+        assert_eq!(app.scatter_series_ranges, ["", "'Sheet1'!$B$2:$B$5"]);
+        let _ = app.update(Message::ScatterSeriesRange(1, "B2:B6".into()));
+        let _ = app.update(Message::ApplyScatterSeriesRanges);
+        let Content::Sheets(sheets) = &app.doc().content else {
+            panic!()
+        };
+        let chart = &sheets[0].charts[0];
+        let sources = formats::workbook_chart_series_sources(chart, &sheets[0]);
+        let source = sources[0].as_ref().unwrap();
+        assert!(source.categories.is_none() && source.literal_categories.is_none());
+        assert_eq!(source.values.as_ref().unwrap().area, (2, 2, 6, 2));
+        for extension in ["xlsx", "xls"] {
+            let path = std::env::temp_dir().join(format!(
+                "wxele-implicit-chart-range-{}.{extension}",
+                std::process::id()
+            ));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let reopened = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let Content::Sheets(sheets) = &reopened.content else {
+                panic!()
+            };
+            let sources = formats::workbook_chart_series_sources(&sheets[0].charts[0], &sheets[0]);
+            let source = sources[0].as_ref().unwrap();
+            assert!(source.categories.is_none() && source.literal_categories.is_none());
+            assert_eq!(source.values.as_ref().unwrap().area, (2, 2, 6, 2));
+        }
+        let _ = app.update(Message::ScatterSeriesRange(0, "A2:A5".into()));
+        let _ = app.update(Message::ApplyScatterSeriesRanges);
+        assert_eq!(app.status, "項目と値のセル数をそろえてください");
+        let _ = app.update(Message::ScatterSeriesRange(0, "A2:A6".into()));
+        let _ = app.update(Message::ApplyScatterSeriesRanges);
+        for extension in ["xlsx", "xls"] {
+            let path = std::env::temp_dir().join(format!(
+                "wxele-added-chart-labels-{}.{extension}",
+                std::process::id()
+            ));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let reopened = formats::open(&path).unwrap();
+            let Content::Sheets(sheets) = &reopened.content else {
+                panic!()
+            };
+            let (ranges, hierarchical) =
+                formats::referenced_series_ranges(&sheets[0].charts[0], &sheets[0], 0).unwrap();
+            assert_eq!(ranges, ["'Sheet1'!A2:A6", "'Sheet1'!B2:B6"]);
+            assert!(!hierarchical);
+            let mut reopened_app = App::from_tabs(
+                vec![Tab::new(reopened)],
+                0,
+                String::new(),
+                PathBuf::new(),
+                Some(PathBuf::from("series-test.png")),
+            );
+            let _ = reopened_app.update(Message::ChartSelect(0));
+            let _ = reopened_app.update(Message::ScatterSeriesRange(0, String::new()));
+            let _ = reopened_app.update(Message::ApplyScatterSeriesRanges);
+            formats::save(reopened_app.doc_mut(), &path).unwrap();
+            let reverted = formats::open(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let Content::Sheets(sheets) = &reverted.content else {
+                panic!()
+            };
+            let sources = formats::workbook_chart_series_sources(&sheets[0].charts[0], &sheets[0]);
+            let source = sources[0].as_ref().unwrap();
+            assert!(source.categories.is_none() && source.literal_categories.is_none());
+            assert_eq!(source.values.as_ref().unwrap().area, (2, 2, 6, 2));
+        }
+    }
+
+    #[test]
+    fn xls_series_range_edit_can_save_references_to_another_sheet() {
+        let mut app = fixture();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            panic!()
+        };
+        let mut source = Sheet::new("元 データ");
+        source.ensure_cell(2, 1).input = "先頭".into();
+        source.ensure_cell(2, 2).input = "42".into();
+        sheets.push(source);
+        let chart = &mut sheets[0].charts[0];
+        chart.kind = "折れ線".into();
+        chart.range.clear();
+        chart.series[0].range = None;
+        chart.source_xml = Some(std::sync::Arc::new(br#"<chartSpace xmlns="http://schemas.openxmlformats.org/drawingml/2006/chart"><chart><plotArea><lineChart><ser><idx val="0"/><order val="0"/><cat><strRef><f>'Sheet1'!$A$2:$A$5</f></strRef></cat><val><numRef><f>'Sheet1'!$B$2:$B$5</f></numRef></val></ser></lineChart></plotArea></chart></chartSpace>"#.to_vec()));
+        let _ = app.update(Message::ChartSelect(0));
+        let _ = app.update(Message::ScatterSeriesRange(0, "'元 データ'!A2:A6".into()));
+        let _ = app.update(Message::ScatterSeriesRange(1, "'元 データ'!B2:B6".into()));
+        let _ = app.update(Message::ApplyScatterSeriesRanges);
+        let path = std::env::temp_dir().join(format!(
+            "wxele-explicit-chart-range-{}.xls",
+            std::process::id()
+        ));
+        formats::save(&mut app.doc().clone(), &path).unwrap();
+        let reopened = formats::open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let Content::Sheets(sheets) = &reopened.content else {
+            panic!()
+        };
+        let sources = formats::workbook_chart_series_sources(&sheets[0].charts[0], &sheets[0]);
+        let source = sources[0].as_ref().unwrap();
+        let categories = source.categories.as_ref().unwrap();
+        assert_eq!(
+            (categories.sheet.as_str(), categories.area),
+            ("元 データ", (2, 1, 6, 1))
+        );
+        let values = source.values.as_ref().unwrap();
+        assert_eq!(
+            (values.sheet.as_str(), values.area),
+            ("元 データ", (2, 2, 6, 2))
+        );
     }
 
     #[test]

@@ -1004,6 +1004,40 @@ fn repeated_header_rows_reserve_space_and_remain_single_source_rows_after_saves(
     }
 }
 #[test]
+fn row_start_page_break_keeps_repeated_headers_on_its_target_page() {
+    let temp = Temp::new();
+    let mut doc = header_fixture(
+        &temp,
+        &[
+            true, true, false, false, false, false, false, false, false, false,
+        ],
+        140.,
+        "Intro",
+    );
+    let Content::Text(paragraphs) = &mut doc.content else {
+        panic!()
+    };
+    paragraphs[4].page_break_before = true;
+    let path = temp.0.join("table-row-page-break.docx");
+    formats::save(&mut doc, &path).unwrap();
+    let reopened = formats::open(&path).unwrap();
+    let pages = layout::pages(&reopened, &mut TextEngine::default()).unwrap();
+    assert!(pages.len() >= 3);
+    let text: Vec<_> = pages.iter().map(page_text).collect();
+    assert!(text[0].contains("H0") && text[0].contains("H1") && text[0].contains("D2"));
+    assert!(text[1].starts_with("H0H1D3"), "{text:?}");
+    assert!(text[2].starts_with("H0H1"), "{text:?}");
+    for row in 2..10 {
+        assert_eq!(
+            text.iter()
+                .map(|page| page.matches(&format!("D{row}")).count())
+                .sum::<usize>(),
+            1
+        );
+    }
+}
+
+#[test]
 fn header_overrides_survive_recovery_and_save_without_creating_paragraph_properties() {
     let temp = Temp::new();
     let mut doc = header_fixture(

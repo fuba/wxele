@@ -93,6 +93,10 @@ impl App {
         self.status = "次に入力する文字の書式を設定しました".into();
     }
     pub(super) fn edit_word_body(&mut self, action: text_editor::Action) {
+        self.edit_word_body_with_history(action, true);
+    }
+
+    pub(super) fn edit_word_body_with_history(&mut self, action: text_editor::Action, group: bool) {
         if !action.is_edit() {
             let selection_action = !matches!(action, text_editor::Action::Scroll { .. });
             let before = self.editor.cursor();
@@ -193,7 +197,7 @@ impl App {
             self.status = error;
             return;
         }
-        self.checkpoint(true);
+        self.checkpoint(group);
         self.tabs[self.active].doc = next;
         if paragraph_break {
             self.word_typing_style = Some(style);

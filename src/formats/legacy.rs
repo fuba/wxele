@@ -2331,7 +2331,16 @@ fn write_xls_with_notes(doc: &mut Document, path: &Path) -> Result<()> {
                     } else {
                         let phonetic_font = if v.has_current_phonetic() {
                             if let Some(style) = &v.phonetic_font {
-                                fonts.note_font(style, 0)?
+                                if 0. < style.size && style.size < 1. {
+                                    return Err(format!(
+                                        "{}!{}: XLS の読み仮名は 1 pt 以上です。現在の読みのサイズを保つには XLSX で保存してください",
+                                        s.name,
+                                        address(r, c)
+                                    ));
+                                }
+                                fonts.note_font(style, 0).map_err(|error| {
+                                    format!("{}!{}: 読み仮名の書式: {error}", s.name, address(r, c))
+                                })?
                             } else {
                                 let mut style = v.default_phonetic_font();
                                 style.size = style.size.max(1.);
