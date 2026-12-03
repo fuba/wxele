@@ -911,9 +911,18 @@ impl Cell {
 
     pub(crate) fn phonetic_parent_size(&self) -> f32 {
         let parent = self.style.size;
+        let script_size = |mut size, script: CellTextScript| {
+            let mut baseline_shift = 0.;
+            crate::formats::word_runs::apply_script(
+                &mut size,
+                &mut baseline_shift,
+                script.direction(),
+            );
+            size
+        };
         let base = self.input.strip_prefix('\'').unwrap_or(&self.input);
         let Some(rich) = self.current_rich_text(base) else {
-            return parent;
+            return script_size(parent, self.style.cell_script);
         };
         let Some(reading) = self.phonetic_text.as_deref() else {
             return parent;
@@ -946,12 +955,9 @@ impl Cell {
             {
                 return smallest;
             }
-            let mut size = run.size.unwrap_or(parent);
-            let mut baseline_shift = 0.;
-            crate::formats::word_runs::apply_script(
-                &mut size,
-                &mut baseline_shift,
-                run.script.unwrap_or(self.style.cell_script).direction(),
+            let size = script_size(
+                run.size.unwrap_or(parent),
+                run.script.unwrap_or(self.style.cell_script),
             );
             if size.is_finite() && size > 0. {
                 smallest.min(size)

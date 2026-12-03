@@ -5165,6 +5165,25 @@ fn viewport_limits_large_readings_without_changing_printed_size() {
     let cell = sheet.ensure_cell(1, 1);
     cell.style.size = 32.;
     assert_eq!(compact_phonetic_font(cell).unwrap().size, 2.25);
+
+    for script in [CellTextScript::Superscript, CellTextScript::Subscript] {
+        let cell = sheet.ensure_cell(1, 1);
+        cell.style.size = 16.;
+        cell.style.cell_script = script;
+        let parent_size = 16. * 0.65;
+        assert!((cell.default_phonetic_font().size - parent_size * 0.14).abs() < 0.001);
+        let printed = reading_size(sheet_draws(&sheet, &rows, &columns, &mut engine, 1., false));
+        assert!((printed.unwrap() - parent_size * 0.14).abs() < 0.001);
+        let shown = reading_size(viewport_sheet_draws(
+            &sheet,
+            &rows,
+            &columns,
+            &mut engine,
+            1.,
+            &BTreeMap::new(),
+        ));
+        assert!((shown.unwrap() - parent_size * 0.12).abs() < 0.001);
+    }
 }
 
 #[test]
