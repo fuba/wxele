@@ -431,6 +431,20 @@ impl Styles {
         Ok(result)
     }
 }
+#[test]
+fn clear_tab_matches_inherited_stop_in_equivalent_units() {
+    let properties = |tabs| {
+        super::xml::parse(
+            format!(r#"<w:pPr xmlns:w="{W}"><w:tabs>{tabs}</w:tabs></w:pPr>"#).as_bytes(),
+        )
+        .unwrap()
+    };
+    let mut inherited = properties(r#"<w:tab w:val="left" w:pos="2.54cm"/>"#);
+    let direct = properties(r#"<w:tab w:val="clear" w:pos="1440"/>"#);
+    merge(&mut inherited, &direct, false);
+    assert_eq!(inherited.child_ns("tabs", W).unwrap().elements().count(), 0);
+}
+
 fn merge(target: &mut Element, source: &Element, toggles: bool) {
     if let Some(borders) = child(source, "pBdr") {
         let mut effective = target
@@ -460,7 +474,7 @@ fn merge(target: &mut Element, source: &Element, toggles: bool) {
             .chain(tabs.elements())
             .filter(|tab| tab.namespace_uri() == Some(W) && tab.local() == "tab")
         {
-            let Some(position) = tab.attr("w:pos").and_then(|pos| pos.parse::<i32>().ok()) else {
+            let Some(position) = tab.attr("w:pos").and_then(super::docx::measure_twips) else {
                 continue;
             };
             if tab.attr("w:val") == Some("clear") {

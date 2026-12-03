@@ -199,8 +199,8 @@ pub(super) fn ruby_base_size(properties: Option<&Element>) -> Option<&str> {
         .child_ns("hpsBaseText", W)?
         .attr("w:val")?
         .trim();
-    (1..=2000)
-        .contains(&value.parse::<u16>().ok()?)
+    (0.5..=1000.)
+        .contains(&docx::half_point_measure(value)?)
         .then_some(value)
 }
 
@@ -277,12 +277,20 @@ impl RunDecorations {
     }
 }
 
-fn run_baseline_shift(properties: Option<&Element>) -> f32 {
+pub(super) fn run_baseline_shift(properties: Option<&Element>) -> f32 {
     properties
         .and_then(|p| p.child_ns("position", W))
         .and_then(|element| element.attr("w:val"))
-        .and_then(|value| value.trim().parse::<i16>().ok())
-        .map_or(0., |value| f32::from(value) / 2.)
+        .and_then(|value| {
+            value
+                .trim()
+                .parse::<i16>()
+                .ok()
+                .map(|half_points| f32::from(half_points) / 2.)
+                .or_else(|| crate::paper::universal_points(value, None))
+        })
+        .filter(|points| (-16384.0..=16383.5).contains(points))
+        .unwrap_or(0.)
 }
 
 fn run_script(properties: Option<&Element>) -> i8 {
@@ -509,8 +517,7 @@ pub(super) fn read_paragraph(
                 let mut size = properties
                     .and_then(|properties| properties.child_ns("hps", W))
                     .and_then(|size| size.attr("w:val"))
-                    .and_then(|size| size.trim().parse::<u16>().ok())
-                    .map(|size| f32::from(size) / 2.)
+                    .and_then(docx::half_point_measure)
                     .filter(|size| (0.5..=1000.).contains(size));
                 let style = if let Some(run) = super::docx_styles::first_run(rt) {
                     let effective = styles.resolve_table_run(paragraph, Some(run), table)?;
@@ -533,9 +540,9 @@ pub(super) fn read_paragraph(
                 let gap = properties
                     .and_then(|p| p.child_ns("hpsRaise", W))
                     .and_then(|raise| raise.attr("w:val"))
-                    .and_then(|raise| raise.trim().parse::<u16>().ok())
-                    .filter(|&raise| raise <= 2000)
-                    .map_or(0., |raise| f32::from(raise) / 2.);
+                    .and_then(docx::half_point_measure)
+                    .filter(|&raise| raise <= 1000.)
+                    .unwrap_or(0.);
                 span.ruby = Some(Ruby {
                     reflow_breaks: None,
                     reading_styles,
@@ -872,7 +879,7 @@ mod tests {
         let mut package = docx::write(&Document::new(Kind::Document)).unwrap();
         package.parts.insert("word/document.xml".into(), format!(
             r#"<w:document xmlns:w="{W}"><w:body><w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid>
-            <w:tr><w:tc><w:p><w:r><w:ruby><w:rubyPr><w:rubyAlign w:val=" left "/><w:hps w:val=" 16 "/><w:hpsRaise w:val=" 24 "/><w:hpsBaseText w:val=" 36 "/></w:rubyPr><w:rt><w:r><w:rPr><w:sz w:val="12"/></w:rPr><w:t>やま</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>山</w:t></w:r></w:rubyBase></w:ruby></w:r></w:p></w:tc></w:tr>
+            <w:tr><w:tc><w:p><w:r><w:ruby><w:rubyPr><w:rubyAlign w:val=" left "/><w:hps w:val=" 8pt "/><w:hpsRaise w:val=" 1pc "/><w:hpsBaseText w:val=" 18pt "/></w:rubyPr><w:rt><w:r><w:rPr><w:sz w:val="6pt"/></w:rPr><w:t>やま</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>山</w:t></w:r></w:rubyBase></w:ruby></w:r></w:p></w:tc></w:tr>
             <w:tr><w:tc><w:p><w:r><w:t>川</w:t></w:r></w:p></w:tc></w:tr>
             </w:tbl><w:sectPr/></w:body></w:document>"#
         ).into_bytes());
@@ -898,6 +905,9 @@ mod tests {
             })
             .unwrap();
         assert!((size - 6.).abs() < 0.01, "reading size: {size}");
+        assert!(output[0].draws.iter().any(|draw| matches!(
+            draw, Draw::Glyph(glyph) if glyph.unicode == "山" && (glyph.size - 18.).abs() < 0.01
+        )));
         let mut plain = doc.clone();
         assert!(
             crate::formats::word_selection::edit_ruby_reading(&mut plain, 0.."山".len(), None)
@@ -1144,7 +1154,7 @@ mod tests {
             r#"<w:document xmlns:w="{W}"><w:body><w:p>
             <w:r><w:rPr><w:sz w:val="40"/></w:rPr><w:t>A</w:t></w:r>
             <w:r><w:rPr><w:rStyle w:val="Raised"/><w:dstrike/><w:u w:val="single" w:color="008000"/><w:highlight w:val="yellow"/></w:rPr><w:t>甲</w:t></w:r>
-            <w:r><w:rPr><w:sz w:val="40"/><w:vertAlign w:val="subscript"/><w:position w:val="-4"/></w:rPr><w:t>乙</w:t></w:r>
+            <w:r><w:rPr><w:sz w:val="40"/><w:vertAlign w:val="subscript"/><w:position w:val="-2pt"/><w:spacing w:val="1.25pt"/></w:rPr><w:t>乙</w:t></w:r>
             </w:p><w:sectPr/></w:body></w:document>"#
         );
         let styles = format!(
@@ -1168,6 +1178,7 @@ mod tests {
         assert_eq!(raised.underline_color, Some([0, 128, 0]));
         assert_eq!(raised.highlight, Some([255, 255, 0, 255]));
         assert_eq!(spans[0][2].baseline_shift, -6.);
+        assert_eq!(spans[0][2].style.drawing_letter_spacing, 1.25);
         let pages = layout::pages(&doc, &mut TextEngine::default()).unwrap();
         let draws = &pages[0].draws;
         let glyph = |text| {

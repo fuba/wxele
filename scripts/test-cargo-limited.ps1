@@ -135,6 +135,55 @@ edition = "2024"
     } finally {
         $process.Dispose()
     }
+    # Put the current target just above its hard limit. Reclaiming wxele's
+    # compiled artifacts should suffice and preserve unrelated target files.
+    $targetBytes = (Get-ChildItem -LiteralPath $targetDir.FullName -Recurse -Force -File |
+        Measure-Object -Property Length -Sum).Sum
+    $start.Environment['WXELE_CARGO_RESERVED_BYTES'] = [string][long](5000000000 - $targetBytes + 1)
+    $start.ArgumentList.Add('--target-dir=outside')
+    $start.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $errorText = $process.StandardError.ReadToEnd()
+        $process.WaitForExit()
+        if ($process.ExitCode -eq 0 -or !$errorText.Contains('conflicts with the managed Cargo target directory') -or
+            !(Test-Path -LiteralPath $probe) -or !(Test-Path -LiteralPath $activeProbe)) {
+            throw "Hard-limit cleanup did not preserve reusable files: $errorText"
+        }
+    } finally {
+        $process.Dispose()
+    }
+    # Return to the implicit host build. Cross-target output can be reclaimed
+    # without discarding the host cache when Cargo has no target override.
+    $start.ArgumentList.RemoveAt($start.ArgumentList.Count - 1)
+    $start.ArgumentList.RemoveAt($start.ArgumentList.Count - 1)
+    $start.RedirectStandardError = $false
+    $start.Environment['WXELE_CARGO_RESERVED_BYTES'] = '4995000000'
+    $null = $start.Environment.Remove('CARGO_BUILD_TARGET')
+    $idle = $targetDir.CreateSubdirectory($idleTriple)
+    [IO.File]::WriteAllBytes((Join-Path $idle.FullName 'cache-probe'), [byte[]]::new(800000))
+    $start.ArgumentList.Add('--config')
+    $start.ArgumentList.Add("build.target='$hostTriple'")
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $activeProbe)) {
+            throw 'Implicit host cleanup ran despite a Cargo configuration override.'
+        }
+    } finally {
+        $process.Dispose()
+    }
+    $start.ArgumentList.RemoveAt($start.ArgumentList.Count - 1)
+    $start.ArgumentList.RemoveAt($start.ArgumentList.Count - 1)
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0 -or (Test-Path -LiteralPath $idle.FullName) -or !(Test-Path -LiteralPath $probe)) {
+            throw 'Implicit host cleanup did not reclaim the cross-target output and retain the host files.'
+        }
+    } finally {
+        $process.Dispose()
+    }
     Write-Host 'PowerShell build-budget checks passed.'
 } finally {
     if ($wslScratch -cmatch '^/tmp/wxele-budget\.[A-Za-z0-9]+$') {

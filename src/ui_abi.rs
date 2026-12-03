@@ -24,6 +24,7 @@ pub enum HeaderItem {
 pub const HEADER_ITEM_BITS: usize = 5;
 pub const HEADER_RASTER_SIDE: usize = 52;
 pub const RIBBON_ICON_CAPACITY: usize = 128;
+pub const UI_SCALE_PERCENTAGES: [u8; 3] = [85, 100, 115];
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -1163,6 +1164,40 @@ impl SearchControl {
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
+pub enum WordInsertControl {
+    AppendParagraph,
+    PageBreak,
+    BreakBefore,
+    KeepNext,
+    KeepLines,
+    WidowControl,
+    SuppressLineNumbers,
+    TableRows,
+    TableColumns,
+    InsertTable,
+}
+
+impl WordInsertControl {
+    pub const ALL: [Self; 10] = [
+        Self::AppendParagraph,
+        Self::PageBreak,
+        Self::BreakBefore,
+        Self::KeepNext,
+        Self::KeepLines,
+        Self::WidowControl,
+        Self::SuppressLineNumbers,
+        Self::TableRows,
+        Self::TableColumns,
+        Self::InsertTable,
+    ];
+
+    pub const fn bit(self) -> u32 {
+        1 << self as u32
+    }
+}
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
 pub enum ViewButton {
     Preview,
     Edit,
@@ -1172,10 +1207,12 @@ pub enum ViewButton {
     Open,
     FreezePanes,
     UnfreezePanes,
+    FreezeTopRow,
+    FreezeFirstColumn,
 }
 
 impl ViewButton {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Preview,
         Self::Edit,
         Self::Collapse,
@@ -1184,7 +1221,20 @@ impl ViewButton {
         Self::Open,
         Self::FreezePanes,
         Self::UnfreezePanes,
+        Self::FreezeTopRow,
+        Self::FreezeFirstColumn,
     ];
+}
+
+pub mod view_flags {
+    pub const PREVIEW: u32 = 1;
+    pub const WINDOW: u32 = 2;
+    pub const NOTES_VISIBLE: u32 = 4;
+    pub const CAN_CHANGE_PANES: u32 = 8;
+    pub const SELECTION_AFTER_A1: u32 = 16;
+    pub const COMMAND_MASK: u8 = 15;
+    pub const ENABLED: u8 = 16;
+    pub const SELECTED: u8 = 32;
 }
 
 #[derive(Clone, Copy)]
@@ -1361,10 +1411,12 @@ pub enum PrintToggle {
     Grid,
     IgnoreArea,
     IncludeHiddenSlides,
+    SheetScreenGrid,
+    SheetPrintGrid,
 }
 
 impl PrintToggle {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::Landscape,
         Self::Monochrome,
         Self::Draft,
@@ -1378,6 +1430,8 @@ impl PrintToggle {
         Self::Grid,
         Self::IgnoreArea,
         Self::IncludeHiddenSlides,
+        Self::SheetScreenGrid,
+        Self::SheetPrintGrid,
     ];
 }
 

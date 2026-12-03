@@ -710,52 +710,69 @@ pub(crate) fn section_fixed_vertical_margins(doc: &Document, index: usize) -> Re
 }
 
 pub(crate) fn section_margins(doc: &Document, index: usize) -> Result<(usize, PageMargins)> {
-    let (target, print) = section_page_settings(doc, index)?;
+    let (target, print, _) = section_page_settings(doc, index)?;
     Ok((target, print.page_margins()))
 }
 
 pub(crate) fn section_page_settings(
     doc: &Document,
     index: usize,
-) -> Result<(usize, PrintSettings)> {
+) -> Result<(usize, PrintSettings, Option<u32>)> {
     let root = super::word_document(doc)?;
     let sections = root.as_ref().map_or_else(Vec::new, page_sections);
     let target = section_page_index(&sections, index);
-    Ok((
-        target,
-        section_prints(&sections, &doc.print).swap_remove(target),
-    ))
+    let print = section_prints(&sections, &doc.print).swap_remove(target);
+    let code = sections
+        .get(target)
+        .and_then(|(_, section)| section_paper_code(section));
+    Ok((target, print, code))
 }
 
 pub(crate) fn set_section_paper(
     doc: &mut Document,
     index: usize,
     print: &PrintSettings,
+    code: Option<u32>,
 ) -> Result<bool> {
+    let code = code.filter(|_| {
+        !doc.path
+            .as_ref()
+            .and_then(|path| path.extension())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("doc"))
+    });
     let root = super::word_document(doc)?;
     let sections = root.as_ref().map_or_else(Vec::new, page_sections);
     let target = section_page_index(&sections, index);
     let previous = &section_prints(&sections, &doc.print)[target];
-    if previous.size() == print.size() && previous.landscape == print.landscape {
+    let previous_code = sections
+        .get(target)
+        .and_then(|(_, section)| section_paper_code(section))
+        .or_else(|| previous.print_paper_code());
+    if previous.size() == print.size()
+        && previous.landscape == print.landscape
+        && code.is_none_or(|code| Some(code) == previous_code)
+    {
         return Ok(false);
     }
     let (width, height) = print.size();
     if !crate::paper::valid([width, height]) {
         return Err("用紙の寸法が不正または未対応です".into());
     }
-    if target + 1 >= sections.len() {
+    let final_section = target + 1 >= sections.len();
+    if !final_section || code.is_some() {
+        edit_section(doc, index, |section| {
+            write_section_paper(section, print, code);
+            order_section_properties(section);
+            true
+        })?;
+    }
+    if final_section {
         doc.print.paper.clone_from(&print.paper);
         doc.print.custom_paper = print.custom_paper;
         doc.print.landscape = print.landscape;
         doc.print.automatic_paper = false;
-        doc.dirty = true;
-        return Ok(true);
     }
-    edit_section(doc, index, |section| {
-        write_section_paper(section, print);
-        order_section_properties(section);
-        true
-    })
+    Ok(true)
 }
 
 const MARGIN_ATTRIBUTES: [&str; 6] = [
@@ -1708,8 +1725,15 @@ pub(crate) fn set_section_custom_columns(
                 .get(index)
                 .cloned()
                 .unwrap_or_else(|| container.new_child("col"));
-            column.set("w:w", &width.to_string());
-            column.set("w:space", &gap.to_string());
+            for (attribute, twips) in [("w:w", width), ("w:space", gap)] {
+                if !column
+                    .attr(attribute)
+                    .and_then(page_measure_points)
+                    .is_some_and(|points| points >= 0. && (points * 20.).round() as u32 == *twips)
+                {
+                    column.set(attribute, &twips.to_string());
+                }
+            }
             container.push(column);
         }
         order_section_properties(section);
@@ -1877,10 +1901,9 @@ pub(crate) fn section_columns(section: Option<&Element>) -> Result<SectionColumn
             .filter(|col| col.namespace_uri() == Some(W) && col.local() == "col")
         {
             let points = |value: &str| {
-                value
-                    .parse::<u32>()
-                    .map(|value| value as f32 / 20.)
-                    .map_err(|_| "Word の段幅または段間隔が不正です")
+                page_measure_points(value)
+                    .filter(|points| *points >= 0.)
+                    .ok_or("Word の段幅または段間隔が不正です")
             };
             let width = points(
                 column
@@ -1908,12 +1931,9 @@ pub(crate) fn section_columns(section: Option<&Element>) -> Result<SectionColumn
         .ok()
         .filter(|count| (1..=45).contains(count))
         .ok_or("Word の段数が不正です")?;
-    let gap = columns
-        .attr("w:space")
-        .unwrap_or("720")
-        .parse::<u32>()
-        .map_err(|_| "Word の段間隔が不正です")? as f32
-        / 20.;
+    let gap = page_measure_points(columns.attr("w:space").unwrap_or("720"))
+        .filter(|points| *points >= 0.)
+        .ok_or("Word の段間隔が不正です")?;
     Ok(SectionColumns {
         count,
         gap,
@@ -1922,6 +1942,36 @@ pub(crate) fn section_columns(section: Option<&Element>) -> Result<SectionColumn
         right_to_left,
     })
 }
+
+#[test]
+fn word_columns_read_unit_qualified_widths_and_gaps() {
+    let mut section = super::xml::parse(
+        format!(
+            r#"<w:sectPr xmlns:w="{W}"><w:cols w:num="2" w:space="0.5in" w:sep="1"/></w:sectPr>"#
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let equal = section_columns(Some(&section)).unwrap();
+    assert_eq!(equal.count, 2);
+    assert_eq!(equal.gap, 36.);
+    assert!(equal.separator);
+    let columns = section.child_ns_mut("cols", W).unwrap();
+    columns.set("w:equalWidth", "0");
+    columns.push(
+        columns
+            .new_child("col")
+            .with("w:w", "2.5in")
+            .with("w:space", "0.635cm"),
+    );
+    columns.push(columns.new_child("col").with("w:w", "2880"));
+    let custom = section_columns(Some(&section)).unwrap();
+    assert_eq!(custom.custom, [(180., 18.), (144., 0.)]);
+    let columns = section.child_ns_mut("cols", W).unwrap();
+    columns.child_ns_mut("col", W).unwrap().set("w:w", "-2in");
+    assert!(section_columns(Some(&section)).is_err());
+}
+
 pub fn read(p: Package) -> Result<Document> {
     let root = p.get("word/document.xml")?;
     let styles = Styles::read(&p)?;
@@ -1988,12 +2038,23 @@ pub fn read(p: Package) -> Result<Document> {
     Ok(d)
 }
 pub(crate) fn section_paper_code(sec: &Element) -> Option<u32> {
-    sec.child_ns("pgSz", W)?
-        .attr("w:code")?
-        .parse::<u16>()
-        .ok()
-        .filter(|code| *code != 0)
-        .map(u32::from)
+    let size = sec.child_ns("pgSz", W)?;
+    if let Some(code) = size.attr("w:code") {
+        return code.trim().parse::<u16>().ok().map(u32::from);
+    }
+    // Word may record only the dimensions rounded to a whole twip.
+    let [width, height] = [
+        page_measure_points(size.attr("w:w")?)?,
+        page_measure_points(size.attr("w:h")?)?,
+    ];
+    let stock_twips = |width: f32, height: f32| {
+        [width.min(height), width.max(height)].map(|points| (points * 20.).round())
+    };
+    let dimensions = stock_twips(width, height);
+    crate::paper::PAPERS
+        .iter()
+        .find(|(_, _, [w, h])| stock_twips(*w, *h) == dimensions)
+        .map(|(_, code, _)| *code)
 }
 
 pub(crate) fn section_paper_sources(sec: &Element) -> [Option<i16>; 2] {
@@ -2006,37 +2067,120 @@ pub(crate) fn section_paper_sources(sec: &Element) -> [Option<i16>; 2] {
     })
 }
 
+pub(super) fn page_measure_points(value: &str) -> Option<f32> {
+    let value = value.trim();
+    if let Ok(twips) = value.parse::<f32>() {
+        return twips.is_finite().then_some(twips / 20.);
+    }
+    crate::paper::universal_points(value, None)
+}
+
+pub(super) fn measure_twips(value: &str) -> Option<i32> {
+    if let Ok(twips) = value.trim().parse::<i32>() {
+        return Some(twips);
+    }
+    let twips = (f64::from(page_measure_points(value)?) * 20.).round();
+    i32::try_from(twips as i64).ok()
+}
+
+#[test]
+fn changing_paper_kind_at_identical_dimensions_saves_the_selected_code() {
+    let mut doc = Document::new(Kind::Document);
+    doc.set_text("本文");
+    let mut print = doc.print.clone();
+    for (paper, custom, code) in [
+        ("Letter", None, 1),
+        ("Letter Small", None, 2),
+        ("Letter Small", Some([612., 792.]), 0),
+    ] {
+        print.paper = paper.into();
+        print.custom_paper = custom;
+        assert!(set_section_paper(&mut doc, 0, &print, Some(code)).unwrap());
+        let saved = write(&doc).unwrap();
+        let xml = saved.get("word/document.xml").unwrap();
+        let sections = page_sections(&xml);
+        assert_eq!(section_paper_code(sections[0].1), Some(code));
+        doc = read(saved).unwrap();
+        assert_eq!(doc.print.size(), (612., 792.));
+        assert_eq!(section_page_settings(&doc, 0).unwrap().2, Some(code));
+    }
+}
+
+#[test]
+fn word_section_reads_paper_and_margins_with_explicit_units() {
+    let mut section = super::xml::parse(
+        format!(
+            r#"<w:sectPr xmlns:w="{W}"><w:pgSz w:w="11in" w:h="8.5in" w:orient="landscape" w:code="1"/><w:pgMar w:left="2.54cm" w:right="25.4mm" w:top="-3pc" w:bottom="720" w:header="0pt" w:footer="1pi" w:gutter="0.5in"/></w:sectPr>"#
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let mut print = PrintSettings::default();
+    section_print(&section, &mut print);
+    assert!(print.landscape);
+    assert_eq!(print.size(), (792., 612.));
+    write_section_paper(&mut section, &print, None);
+    let paper = section.child_ns("pgSz", W).unwrap();
+    assert_eq!(paper.attr("w:w"), Some("11in"));
+    assert_eq!(paper.attr("w:h"), Some("8.5in"));
+    assert_eq!(paper.attr("w:orient"), Some("landscape"));
+    assert_eq!(docx_headers::Headers::section_gutter(&section), 36.);
+    assert_eq!(docx_headers::Headers::section_gutter_twips(&section), 720);
+    assert_eq!(
+        docx_headers::Headers::section_fixed_vertical_margins(&section),
+        [true, false]
+    );
+    let margins = print.margins.unwrap();
+    assert_eq!(
+        [
+            margins.left,
+            margins.right,
+            margins.top,
+            margins.bottom,
+            margins.header,
+            margins.footer
+        ],
+        [72., 72., 36., 36., 0., 12.]
+    );
+    print.landscape = false;
+    write_section_paper(&mut section, &print, None);
+    assert_eq!(section_paper_code(&section), Some(1));
+    section_print(&section, &mut print);
+    assert_eq!(print.size(), (612., 792.));
+    let element = section.child_ns_mut("pgMar", W).unwrap();
+    let mut updated = margins;
+    updated.left = 54.;
+    write_page_margins(element, updated);
+    assert_eq!(element.attr("w:left"), Some("1080"));
+    assert_eq!(element.attr("w:right"), Some("25.4mm"));
+    assert_eq!(element.attr("w:top"), Some("-3pc"));
+    assert_eq!(element.attr("w:gutter"), Some("0.5in"));
+    updated.top = 24.;
+    write_page_margins(element, updated);
+    assert_eq!(element.attr("w:top"), Some("-480"));
+}
+
 pub(crate) fn section_print(sec: &Element, print: &mut PrintSettings) {
     if let Some(size) = sec.child_ns("pgSz", W) {
         print.landscape = size.attr("w:orient") == Some("landscape");
         if let (Some(w), Some(h)) = (
-            size.attr("w:w").and_then(|s| s.parse::<f32>().ok()),
-            size.attr("w:h").and_then(|s| s.parse::<f32>().ok()),
-        ) && w.is_finite()
-            && h.is_finite()
-            && w > 0.
+            size.attr("w:w").and_then(page_measure_points),
+            size.attr("w:h").and_then(page_measure_points),
+        ) && w > 0.
             && h > 0.
         {
-            print.custom_paper = Some(if print.landscape {
-                [h / 20., w / 20.]
-            } else {
-                [w / 20., h / 20.]
-            });
+            print.custom_paper = Some(if print.landscape { [h, w] } else { [w, h] });
         }
     }
     if let Some(m) = sec.child_ns("pgMar", W) {
-        print.margin = m
-            .attr("w:left")
-            .and_then(|s| s.parse::<f32>().ok())
-            .unwrap_or(720.)
-            / 20.;
         let get = |key: &str, default, signed| {
             m.attr(key)
-                .and_then(|s| s.parse::<f32>().ok())
-                .filter(|v| v.is_finite() && (signed || *v >= 0.))
-                .map(|v| v.abs() / 20.)
+                .and_then(page_measure_points)
+                .filter(|v| signed || *v >= 0.)
+                .map(f32::abs)
                 .unwrap_or(default)
         };
+        print.margin = get("w:left", 36., false);
         print.margins = Some(PageMargins {
             left: get("w:left", 36., false),
             right: get("w:right", 36., false),
@@ -2057,6 +2201,7 @@ pub(super) fn text_control(e: &Element) -> Option<char> {
         return None;
     }
     match e.local() {
+        "commentReference" if e.attr("wxeleComment:legacy") == Some("1") => Some('\u{5}'),
         "tab" => Some('\t'),
         "br" if e.attr("w:type") == Some("page") => Some('\u{c}'),
         "br" if e.attr("w:type") == Some("column") => Some('\u{e}'),
@@ -2066,8 +2211,15 @@ pub(super) fn text_control(e: &Element) -> Option<char> {
 }
 
 pub(super) fn paragraph_text(e: &Element) -> String {
+    paragraph_text_with(e, &|_| None)
+}
+
+pub(super) fn paragraph_text_with(
+    e: &Element,
+    reference: &impl Fn(&Element) -> Option<char>,
+) -> String {
     let mut s = String::new();
-    fn walk(e: &Element, s: &mut String) {
+    fn walk(e: &Element, s: &mut String, reference: &impl Fn(&Element) -> Option<char>) {
         match if e.namespace_uri() == Some(W) {
             e.local()
         } else {
@@ -2079,19 +2231,19 @@ pub(super) fn paragraph_text(e: &Element) -> String {
             }
             "ruby" => {
                 if let Some(base) = e.child_ns("rubyBase", W) {
-                    walk(base, s);
+                    walk(base, s, reference);
                 }
                 return;
             }
-            _ => s.extend(text_control(e)),
+            _ => s.extend(text_control(e).or_else(|| reference(e))),
         }
         for c in e.elements() {
             if !(c.namespace_uri() == Some(W) && matches!(c.local(), "p" | "pPr" | "rPr")) {
-                walk(c, s)
+                walk(c, s, reference)
             }
         }
     }
-    walk(e, &mut s);
+    walk(e, &mut s, reference);
     s
 }
 pub(super) fn font_attribute_order(text: &str, hint: Option<&str>) -> [&'static str; 4] {
@@ -2121,6 +2273,16 @@ pub(super) fn font_attribute_order(text: &str, hint: Option<&str>) -> [&'static 
                 } else { ["w:ascii", "w:hAnsi", "w:eastAsia", "w:cs"] }
 }
 
+pub(super) fn half_point_measure(value: &str) -> Option<f32> {
+    let value = value.trim();
+    let size = if let Ok(half_points) = value.parse::<f32>() {
+        half_points / 2.
+    } else {
+        crate::paper::universal_points(value, None)?
+    };
+    (size.is_finite() && size >= 0.).then_some(size)
+}
+
 pub(super) fn style(e: &Element, text: &str) -> Style {
     let mut s = Style::default();
     let properties = first_run(e).and_then(|r| r.child_ns("rPr", W)).or_else(|| {
@@ -2148,14 +2310,16 @@ pub(super) fn style(e: &Element, text: &str) -> Style {
         s.size = r
             .child_ns("sz", W)
             .and_then(|e| e.attr("w:val"))
-            .and_then(|v| v.parse::<f32>().ok())
-            .unwrap_or(22.)
-            / 2.;
+            .and_then(half_point_measure)
+            .unwrap_or(11.);
         s.drawing_letter_spacing = r
             .child_ns("spacing", W)
             .and_then(|spacing| spacing.attr("w:val"))
-            .and_then(|value| value.parse::<i16>().ok())
-            .map_or(0., |twips| f32::from(twips) / 20.);
+            .and_then(page_measure_points)
+            .filter(|points| {
+                (f32::from(i16::MIN) / 20. ..=f32::from(i16::MAX) / 20.).contains(points)
+            })
+            .unwrap_or(0.);
         s.font = r
             .child_ns("rFonts", W)
             .and_then(|e| {
@@ -2234,7 +2398,7 @@ pub(super) fn paragraph_format(e: &Element) -> ParagraphFormat {
         .flat_map(Element::elements)
         .filter(|tab| tab.namespace_uri() == Some(W) && tab.local() == "tab")
         .filter_map(|tab| {
-            let position = tab.attr("w:pos")?.parse::<i32>().ok()? as f32 / 20.;
+            let position = measure_twips(tab.attr("w:pos")?)? as f32 / 20.;
             let alignment = match tab.attr("w:val")? {
                 "left" | "start" => TabAlignment::Start,
                 "center" => TabAlignment::Center,
@@ -2280,8 +2444,9 @@ pub(super) fn paragraph_format(e: &Element) -> ParagraphFormat {
                 .and_then(|v| v.parse::<f32>().ok())
                 .filter(|v| v.is_finite())
         };
-        format.indent.left = number("w:start").or_else(|| number("w:left")).unwrap_or(0.) / 20.;
-        format.indent.right = number("w:end").or_else(|| number("w:right")).unwrap_or(0.) / 20.;
+        let points = |name| ind.attr(name).and_then(page_measure_points);
+        format.indent.left = points("w:start").or_else(|| points("w:left")).unwrap_or(0.);
+        format.indent.right = points("w:end").or_else(|| points("w:right")).unwrap_or(0.);
         format.indent.left_chars = number("w:startChars")
             .or_else(|| number("w:leftChars"))
             .map(|v| v / 100.);
@@ -2295,11 +2460,10 @@ pub(super) fn paragraph_format(e: &Element) -> ParagraphFormat {
             .map(|v| -v)
             .or_else(|| number("w:firstLineChars"))
             .map(|v| v / 100.);
-        format.indent.first_line = number("w:hanging")
+        format.indent.first_line = points("w:hanging")
             .map(|v| -v)
-            .or_else(|| number("w:firstLine"))
-            .unwrap_or(0.)
-            / 20.;
+            .or_else(|| points("w:firstLine"))
+            .unwrap_or(0.);
     }
     format.alignment = match properties.child_ns("jc", W).and_then(|e| e.attr("w:val")) {
         Some("center") => ParagraphAlignment::Center,
@@ -2311,14 +2475,14 @@ pub(super) fn paragraph_format(e: &Element) -> ParagraphFormat {
         _ => ParagraphAlignment::Left,
     };
     if let Some(spacing) = properties.child_ns("spacing", W) {
-        let number = |name| {
+        let points = |name| {
             spacing
                 .attr(name)
-                .and_then(|s| s.parse::<f32>().ok())
-                .filter(|n| n.is_finite() && *n >= 0.)
+                .and_then(page_measure_points)
+                .filter(|n| *n >= 0.)
         };
-        format.before = number("w:before").unwrap_or(0.) / 20.;
-        format.after = number("w:after").map(|n| n / 20.);
+        format.before = points("w:before").unwrap_or(0.);
+        format.after = points("w:after");
         let automatic = |name| {
             spacing
                 .attr(name)
@@ -2329,13 +2493,46 @@ pub(super) fn paragraph_format(e: &Element) -> ParagraphFormat {
         format.after_lines = lines("w:afterLines");
         format.before_auto = automatic("w:beforeAutospacing");
         format.after_auto = automatic("w:afterAutospacing");
-        format.line = number("w:line").map(|n| match spacing.attr("w:lineRule") {
-            Some("exact") => ParagraphLineSpacing::Exact(n / 20.),
-            Some("atLeast") => ParagraphLineSpacing::AtLeast(n / 20.),
-            _ => ParagraphLineSpacing::Multiple(n / 240.),
-        });
+        format.line = match spacing.attr("w:lineRule") {
+            Some("exact") => points("w:line").map(ParagraphLineSpacing::Exact),
+            Some("atLeast") => points("w:line").map(ParagraphLineSpacing::AtLeast),
+            _ => spacing
+                .attr("w:line")
+                .and_then(|value| value.parse::<f32>().ok())
+                .filter(|value| value.is_finite() && *value >= 0.)
+                .map(|value| ParagraphLineSpacing::Multiple(value / 240.)),
+        };
     }
     format
+}
+
+#[test]
+fn paragraph_lengths_read_units_without_reinterpreting_line_multiples() {
+    let mut paragraph = super::xml::parse(
+        format!(
+            r#"<w:p xmlns:w="{W}"><w:pPr><w:ind w:start="0.5in" w:end="-1pc" w:hanging="6pt" w:startChars="150"/><w:spacing w:before="2.54mm" w:after="240" w:line="1pi" w:lineRule="exact"/></w:pPr></w:p>"#
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let theme = super::docx_theme::Theme::default();
+    let format = effective_paragraph_format(&paragraph, &theme);
+    assert_eq!((format.indent.left, format.indent.right), (36., -12.));
+    assert_eq!(format.indent.first_line, -6.);
+    assert_eq!(format.indent.left_chars, Some(1.5));
+    assert_eq!((format.before, format.after), (7.2, Some(12.)));
+    assert_eq!(format.line, Some(ParagraphLineSpacing::Exact(12.)));
+    let spacing = paragraph
+        .child_ns_mut("pPr", W)
+        .unwrap()
+        .child_ns_mut("spacing", W)
+        .unwrap();
+    spacing.set("w:lineRule", "auto");
+    spacing.set("w:line", "360");
+    assert_eq!(
+        effective_paragraph_format(&paragraph, &theme).line,
+        Some(ParagraphLineSpacing::Multiple(1.5))
+    );
 }
 
 fn read_paragraph_borders(
@@ -2596,15 +2793,14 @@ fn patch_paragraph_tab(
     let tabs = properties.child_ns_mut("tabs", W).unwrap();
     let tab_position = |tab: &Element| {
         (tab.namespace_uri() == Some(W) && tab.local() == "tab")
-            .then(|| tab.attr("w:pos")?.parse::<i32>().ok())
+            .then(|| measure_twips(tab.attr("w:pos")?))
             .flatten()
     };
     let mut tab = tabs
         .elements()
         .find(|tab| tab_position(tab) == Some(position))
         .cloned()
-        .unwrap_or_else(|| tabs.new_child("tab"));
-    tab.set("w:pos", &position.to_string());
+        .unwrap_or_else(|| tabs.new_child("tab").with("w:pos", &position.to_string()));
     tab.set(
         "w:val",
         match kind.map(|(alignment, _)| alignment) {
@@ -3342,6 +3538,31 @@ pub(super) fn projected_paragraph_properties(
     properties
 }
 
+#[test]
+fn edits_unit_qualified_tab_without_creating_a_second_stop() {
+    let mut paragraph = super::xml::parse(
+        format!(
+            r#"<w:p xmlns:w="{W}"><w:pPr><w:tabs><w:tab w:val="left" w:pos="1in"/></w:tabs></w:pPr></w:p>"#
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let theme = super::docx_theme::Theme::default();
+    let format = effective_paragraph_format(&paragraph, &theme);
+    assert_eq!(format.tabs[0].position, 72.);
+    patch_paragraph_tab(&mut paragraph, 1440, Some((TabAlignment::End, None)));
+    let format = effective_paragraph_format(&paragraph, &theme);
+    assert_eq!(format.tabs.len(), 1);
+    assert_eq!(format.tabs[0].position, 72.);
+    assert_eq!(format.tabs[0].alignment, TabAlignment::End);
+    let settings = super::xml::parse(
+        format!(r#"<w:settings xmlns:w="{W}"><w:defaultTabStop w:val="0.5in"/></w:settings>"#)
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(docx_headers::tab_interval_twips(&settings), Some(720));
+}
+
 pub(super) fn paragraph(p: &Paragraph) -> Element {
     let mut e = Element::new("w:p").with("xmlns:w", W);
     patch_paragraph_format(&mut e, &p.format);
@@ -3412,11 +3633,14 @@ pub(super) fn paragraph(p: &Paragraph) -> Element {
 pub(super) fn text_nodes(parent: &Element, text: &str, breaks: &[Element]) -> Vec<Node> {
     let mut nodes = Vec::new();
     let mut start = 0;
-    let mut soft_breaks = breaks
-        .iter()
-        .filter(|b| !matches!(b.attr("w:type"), Some("page" | "column")));
+    let mut soft_breaks = breaks.iter().filter(|b| {
+        matches!(b.local(), "br" | "cr") && !matches!(b.attr("w:type"), Some("page" | "column"))
+    });
     let mut page_breaks = breaks.iter().filter(|b| b.attr("w:type") == Some("page"));
     let mut column_breaks = breaks.iter().filter(|b| b.attr("w:type") == Some("column"));
+    let mut comments = breaks
+        .iter()
+        .filter(|node| node.local() == "commentReference" && text_control(node) == Some('\u{5}'));
     for (index, ch) in text.char_indices() {
         if !matches!(ch, '\n' | '\t' | '\u{5}' | '\u{c}' | '\u{e}') {
             continue;
@@ -3431,13 +3655,15 @@ pub(super) fn text_nodes(parent: &Element, text: &str, breaks: &[Element]) -> Ve
         let control = if ch == '\t' {
             parent.new_child("tab")
         } else if ch == '\u{5}' {
-            Element::new("wxeleComment:reference")
-                .with("xmlns:wxeleComment", LEGACY_COMMENT_NS)
-                .with(
-                    "xmlns:mc",
-                    "http://schemas.openxmlformats.org/markup-compatibility/2006",
-                )
-                .with("mc:Ignorable", "wxeleComment")
+            comments.next().cloned().unwrap_or_else(|| {
+                Element::new("wxeleComment:reference")
+                    .with("xmlns:wxeleComment", LEGACY_COMMENT_NS)
+                    .with(
+                        "xmlns:mc",
+                        "http://schemas.openxmlformats.org/markup-compatibility/2006",
+                    )
+                    .with("mc:Ignorable", "wxeleComment")
+            })
         } else {
             let (existing, kind) = match ch {
                 '\u{c}' => (page_breaks.next(), Some("page")),
@@ -3636,7 +3862,9 @@ fn patch_paragraphs(
                             if matches!(child.local(), "p" | "pPr" | "rPr") {
                                 continue;
                             }
-                            if matches!(child.local(), "br" | "cr") {
+                            if matches!(child.local(), "br" | "cr")
+                                || text_control(child) == Some('\u{5}')
+                            {
                                 out.push(child.clone());
                                 continue;
                             }
@@ -3795,7 +4023,11 @@ pub(super) fn ruby_readings(root: &Element) -> Vec<RubyReadingValue> {
             let [reading, base] = ["rt", "rubyBase"]
                 .map(|name| e.child_ns(name, W).map_or_else(String::new, paragraph_text));
             let properties = e.child_ns("rubyPr", W);
-            let number = |name| properties?.child_ns(name, W)?.attr("w:val")?.parse().ok();
+            let number = |name| {
+                let value = properties?.child_ns(name, W)?.attr("w:val")?;
+                let half_points = (half_point_measure(value)? * 2.).round();
+                (half_points <= f32::from(u16::MAX)).then_some(half_points as u16)
+            };
             let alignment = super::word_runs::RubyAlignment::read(properties);
             readings.push(RubyReadingValue {
                 reading,
@@ -3899,7 +4131,7 @@ pub fn write(d: &Document) -> Result<Package> {
     if !crate::paper::valid([w, h]) {
         return Err("用紙の寸法が不正または未対応です".into());
     }
-    write_section_paper(&mut sec, &d.print);
+    write_section_paper(&mut sec, &d.print, None);
     let m = d.print.page_margins();
     let mut margins = sec
         .child_ns("pgMar", W)
@@ -3925,22 +4157,34 @@ pub fn write(d: &Document) -> Result<Package> {
     Ok(p)
 }
 
-fn write_section_paper(sec: &mut Element, print: &PrintSettings) {
+fn write_section_paper(sec: &mut Element, print: &PrintSettings, code: Option<u32>) {
     let (w, h) = print.size();
-    let mut sz = sec
-        .child_ns("pgSz", W)
-        .cloned()
-        .unwrap_or_else(|| sec.new_child("pgSz"));
+    let original = sec.child_ns("pgSz", W);
+    let dimensions = original
+        .and_then(|size| size.attr("w:w").zip(size.attr("w:h")))
+        .and_then(|(width, height)| page_measure_points(width).zip(page_measure_points(height)));
+    if dimensions == Some((w, h))
+        && original
+            .is_some_and(|size| (size.attr("w:orient") == Some("landscape")) == print.landscape)
+    {
+        if let Some(code) = code {
+            sec.child_ns_mut("pgSz", W)
+                .unwrap()
+                .set("w:code", &code.to_string());
+        }
+        return;
+    }
+    let mut sz = original.cloned().unwrap_or_else(|| sec.new_child("pgSz"));
     let width = (w * 20.).round() as u32;
     let height = (h * 20.).round() as u32;
-    let original = sz
-        .attr("w:w")
-        .and_then(|v| v.parse::<u32>().ok())
-        .zip(sz.attr("w:h").and_then(|v| v.parse::<u32>().ok()));
+    let original = dimensions.map(|(w, h)| ((w * 20.).round() as u32, (h * 20.).round() as u32));
     if !matches!(original, Some((a, b)) if (a == width && b == height) || (a == height && b == width))
     {
         // A device-specific paper code is stale when selecting another size.
         sz.remove_attribute("w:code");
+    }
+    if let Some(code) = code {
+        sz.set("w:code", &code.to_string());
     }
     sz.set("w:w", &width.to_string());
     sz.set("w:h", &height.to_string());
@@ -3961,12 +4205,13 @@ fn write_page_margins(element: &mut Element, margins: PageMargins) {
         ("w:header", margins.header),
         ("w:footer", margins.footer),
     ] {
+        let previous = element.attr(key).and_then(page_measure_points);
+        let vertical = matches!(key, "w:top" | "w:bottom");
+        if previous.is_some_and(|points| (vertical || points >= 0.) && points.abs() == value) {
+            continue;
+        }
         let distance = (value * 20.).round() as u32;
-        let fixed = matches!(key, "w:top" | "w:bottom")
-            && element
-                .attr(key)
-                .and_then(|value| value.parse::<i32>().ok())
-                .is_some_and(|value| value < 0);
+        let fixed = vertical && previous.is_some_and(|points| points < 0.);
         element.set(
             key,
             &if fixed && distance != 0 {

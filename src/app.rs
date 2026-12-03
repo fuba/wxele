@@ -18,6 +18,7 @@ mod slide_picker;
 mod ui_runtime;
 mod word_editor;
 mod word_header;
+mod word_table_panel;
 mod word_typing;
 pub use crate::formats::pptx::SlideShapeCoordinate;
 pub use crate::formats::word_runs::RubyAlignment;
@@ -948,6 +949,32 @@ mod format_editor_tests {
         app.grid_body_size.set(Some(iced::Size::new(1., 1.)));
         app.reveal_grid_cell((2, 2));
         assert_eq!((app.row_offset, app.col_offset), (1, 1));
+    }
+
+    #[test]
+    fn revealing_filtered_rows_only_reserves_visible_frozen_rows() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        let sheet = &mut sheets[0];
+        sheet.frozen_panes = Some((2, 0));
+        for row in [1, 3, 4] {
+            sheet.ensure_cell(row, 1).display = "東京".into();
+        }
+        let row_height = sheet.row_height(1) * 4. / 3.;
+        app.filter = "東京".into();
+        app.filter_active = true;
+        app.row_offset = 2;
+        app.grid_body_size
+            .set(Some(iced::Size::new(500., row_height * 3. + 1.)));
+        app.reveal_grid_cell((4, 1));
+        assert_eq!(app.row_offset, 2);
+
+        app.grid_body_size
+            .set(Some(iced::Size::new(500., row_height * 2.5)));
+        app.reveal_grid_cell((4, 1));
+        assert_eq!(app.row_offset, 3);
     }
 
     #[test]
@@ -5624,6 +5651,28 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn scrolling_stays_within_the_scrollable_pane_when_the_first_cells_are_hidden() {
+        use crate::sheet_edit::Axis;
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        sheets[0].frozen_panes = Some((2, 2));
+        sheets[0].hidden_rows.insert(3);
+        sheets[0].hidden_columns.insert(3);
+        app.row_offset = 5;
+        app.col_offset = 5;
+
+        let _ = app.update(Message::Scroll(-5, -5));
+        assert_eq!((app.row_offset, app.col_offset), (3, 3));
+        let _ = app.update(Message::Scroll(-5, -5));
+        assert_eq!((app.row_offset, app.col_offset), (3, 3));
+        let _ = app.update(Message::ScrollSheetTo(Axis::Row, 0));
+        let _ = app.update(Message::ScrollSheetTo(Axis::Column, 0));
+        assert_eq!((app.row_offset, app.col_offset), (3, 3));
+    }
+
+    #[test]
     fn opening_a_visible_merged_cell_keeps_the_viewport() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -5735,6 +5784,193 @@ mod format_editor_tests {
         };
         assert_eq!(sheets[0].cell(7, 5).unwrap().input, "=D7");
         assert!(sheets[0].cell(8, 5).is_none());
+    }
+
+    #[test]
+    fn applying_search_filter_reveals_matches_above_the_viewport() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        let sheet = &mut sheets[0];
+        sheet.frozen_panes = Some((2, 0));
+        for row in [1, 4, 6] {
+            sheet.ensure_cell(row, 1).display = "東京".into();
+        }
+        app.grid_body_size.set(Some(iced::Size::new(400., 300.)));
+        app.row_offset = 19;
+        let _ = app.update(Message::Filter("東京".into()));
+        let _ = app.update(Message::ApplyFilter);
+        assert_eq!(app.selected, (1, 1));
+        assert_eq!(app.row_offset, 5);
+
+        let _ = app.update(Message::ApplyFilter);
+        app.select_cells((4, 1), (6, 1));
+        app.row_offset = 19;
+        let _ = app.update(Message::ApplyFilter);
+        assert_eq!((app.selected, app.end), ((4, 1), (6, 1)));
+        assert_eq!(app.row_offset, 3);
+    }
+
+    #[test]
+    fn full_cell_paste_skips_filtered_rows_and_preserves_formula_offsets() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        let sheet = &mut sheets[0];
+        for row in [1, 3] {
+            sheet.ensure_cell(row, 1).input = "対象".into();
+        }
+        sheet.ensure_cell(1, 2).input = "11".into();
+        let source = sheet.ensure_cell(2, 2);
+        source.input = "=B1+9".into();
+        source.style.bold = true;
+        sheet.ensure_cell(2, 3).input = "99".into();
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        app.select_cells((1, 2), (2, 2));
+        let _ = app.update(Message::Copy);
+        let (_, token, buffer) = app.sheet_clipboard.as_ref().unwrap();
+        let paste = Message::PastedRich(buffer.text().to_owned(), Some(buffer.html(token)));
+        let _ = app.update(Message::Filter("対象".into()));
+        let _ = app.update(Message::ApplyFilter);
+        app.select_cells((1, 3), (1, 3));
+        let _ = app.update(paste);
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        assert_eq!(
+            [1, 2, 3].map(|row| sheets[0].cell(row, 3).unwrap().input.as_str()),
+            ["11", "99", "=C2+9"]
+        );
+        assert!(sheets[0].cell(3, 3).unwrap().style.bold);
+        app.select_cells((1, 3), (3, 3));
+        let _ = app.update(Message::Cut);
+        assert_eq!(app.status, "切り取る範囲は連続した表示行を選んでください");
+    }
+
+    #[test]
+    fn pasting_values_and_styles_uses_filtered_row_order() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        let sheet = &mut sheets[0];
+        for row in [1, 3] {
+            sheet.ensure_cell(row, 1).input = "対象".into();
+        }
+        sheet.ensure_cell(1, 2).input = "11".into();
+        let source = sheet.ensure_cell(2, 2);
+        source.input = "22".into();
+        source.style.bold = true;
+        sheet.ensure_cell(2, 3).input = "99".into();
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        app.select_cells((1, 2), (2, 2));
+        let _ = app.update(Message::Copy);
+        let _ = app.update(Message::Filter("対象".into()));
+        let _ = app.update(Message::ApplyFilter);
+        app.select_cells((1, 3), (1, 3));
+        let _ = app.update(Message::PasteCellValues);
+        app.select_cells((1, 3), (3, 3));
+        let _ = app.update(Message::PasteCellStyles);
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        assert_eq!(
+            [1, 2, 3].map(|row| sheets[0].cell(row, 3).unwrap().number()),
+            [Some(11.), Some(99.), Some(22.)]
+        );
+        assert_eq!(
+            [1, 2, 3].map(|row| sheets[0].cell(row, 3).unwrap().style.bold),
+            [false, false, true]
+        );
+    }
+
+    #[test]
+    fn pasting_text_uses_search_visible_rows_and_rejects_an_incomplete_destination() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        for (row, text) in [(1, "東京一"), (2, "大阪"), (3, "東京三")] {
+            sheets[0].ensure_cell(row, 1).input = text.into();
+        }
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        let _ = app.update(Message::Filter("東京".into()));
+        let _ = app.update(Message::ApplyFilter);
+        let contents = |app: &App| {
+            let Content::Sheets(sheets) = &app.doc().content else {
+                unreachable!()
+            };
+            [1, 2, 3].map(|row| sheets[0].cell(row, 1).unwrap().input.clone())
+        };
+        let _ = app.update(Message::Pasted(Some("東京A\n東京B\n東京C".into())));
+        assert_eq!(app.status, "貼り付け先に表示中の行が足りません");
+        assert_eq!(contents(&app), ["東京一", "大阪", "東京三"]);
+        let _ = app.update(Message::Pasted(Some("東京A\n東京B".into())));
+        assert_eq!(contents(&app), ["東京A", "大阪", "東京B"]);
+        assert_eq!((app.selected, app.end), ((1, 1), (3, 1)));
+        let _ = app.update(Message::Undo);
+        assert_eq!(contents(&app), ["東京一", "大阪", "東京三"]);
+    }
+
+    #[test]
+    fn clearing_search_filtered_selection_preserves_nonmatching_rows_and_undo() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        for (row, text) in [(1, "東京"), (2, "大阪"), (3, "東京")] {
+            sheets[0].ensure_cell(row, 1).input = text.into();
+        }
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        let _ = app.update(Message::Filter("東京".into()));
+        let _ = app.update(Message::ApplyFilter);
+        app.select_cells((1, 1), (3, 1));
+        let _ = app.update(Message::Clear);
+        let contents = |app: &App| {
+            let Content::Sheets(sheets) = &app.doc().content else {
+                unreachable!()
+            };
+            [1, 2, 3].map(|row| {
+                sheets[0]
+                    .cell(row, 1)
+                    .map_or_else(String::new, |cell| cell.input.clone())
+            })
+        };
+        assert_eq!(contents(&app), ["", "大阪", ""]);
+        let _ = app.update(Message::Undo);
+        assert_eq!(contents(&app), ["東京", "大阪", "東京"]);
+    }
+
+    #[test]
+    fn worksheet_search_filter_matches_equivalent_unicode_sequences() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        for (row, text) in [
+            (1, "Tiếng Việt"),
+            (2, "Tiếng Viê\u{0323}t"),
+            (3, "Tiếng Viet"),
+        ] {
+            sheets[0].ensure_cell(row, 1).display = text.into();
+        }
+        let _ = app.update(Message::Filter("Việt".into()));
+        let _ = app.update(Message::ApplyFilter);
+        for query in ["Việt", "Viê\u{0323}t"] {
+            let _ = app.update(Message::Filter(query.into()));
+            let Content::Sheets(sheets) = &app.doc().content else {
+                unreachable!()
+            };
+            let rows = app.filtered_sheet_rows(&sheets[0]).unwrap();
+            assert_eq!(rows.iter().copied().collect::<Vec<_>>(), [1, 2]);
+            assert_eq!(sheets[0].cell(2, 1).unwrap().display, "Tiếng Viê\u{0323}t");
+        }
     }
 
     #[test]
@@ -6193,19 +6429,49 @@ mod format_editor_tests {
     }
 
     #[test]
-    fn freeze_and_unfreeze_use_selected_cell_and_support_undo() {
+    fn freeze_presets_replace_the_split_and_support_undo() {
         let mut app = app();
         let panes = |app: &App| match &app.doc().content {
             Content::Sheets(sheets) => sheets[0].frozen_panes.unwrap_or_default(),
             _ => unreachable!(),
         };
-        let _ = app.update(Message::Select(3, 2));
-        let _ = app.update(Message::SetFrozenPanes(true));
+        let _ = app.update(Message::SetFrozenPanes((2, 1)));
         assert_eq!(panes(&app), (2, 1));
-        let _ = app.update(Message::SetFrozenPanes(false));
+        let _ = app.update(Message::SetFrozenPanes((1, 0)));
+        assert_eq!(panes(&app), (1, 0));
+        let _ = app.update(Message::SetFrozenPanes((0, 1)));
+        assert_eq!(panes(&app), (0, 1));
+        let _ = app.update(Message::SetFrozenPanes((0, 0)));
         assert_eq!(panes(&app), (0, 0));
         let _ = app.update(Message::Undo);
+        assert_eq!(panes(&app), (0, 1));
+        let row_limit = app.doc().sheet_cell_limits().0;
+        let _ = app.update(Message::SetFrozenPanes((row_limit, 0)));
+        assert_eq!(panes(&app), (0, 1));
+        let _ = app.update(Message::Undo);
+        assert_eq!(panes(&app), (1, 0));
+        let _ = app.update(Message::Undo);
         assert_eq!(panes(&app), (2, 1));
+    }
+
+    #[test]
+    fn releasing_a_selected_frozen_axis_keeps_the_cell_in_view() {
+        let mut app = app();
+        let _ = app.update(Message::SetFrozenPanes((2, 2)));
+        let _ = app.update(Message::Select(2, 2));
+        app.row_offset = 40;
+        app.col_offset = 12;
+        app.remember_sheet_view_origin();
+
+        let _ = app.update(Message::SetFrozenPanes((2, 0)));
+        assert_eq!((app.row_offset, app.col_offset), (40, 1));
+        let _ = app.update(Message::SetFrozenPanes((0, 0)));
+        assert_eq!((app.row_offset, app.col_offset), (1, 1));
+        assert_eq!(app.selected, (2, 2));
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!();
+        };
+        assert_eq!(sheets[0].view_origin, Some((2, 2)));
     }
 
     #[test]
@@ -6844,13 +7110,13 @@ mod format_editor_tests {
                 scroll: (0, 1)
             })
         ));
-        assert!(
+        assert!(matches!(
             send(
                 mouse::Event::ButtonReleased(mouse::Button::Left),
                 mouse::Cursor::Unavailable
-            )
-            .is_none()
-        );
+            ),
+            Some(Message::GridFinishDrag(None))
+        ));
         assert!(
             send(
                 mouse::Event::CursorMoved { position: second },
@@ -6872,6 +7138,17 @@ mod format_editor_tests {
             )
             .and_then(|action| action.into_inner().0),
             Some(Message::GridExtendAtEdge { scroll: (0, 3), .. })
+        ));
+        assert!(matches!(
+            canvas::Program::update(
+                &grid,
+                &mut state,
+                &redraw,
+                bounds,
+                mouse::Cursor::Available(outside),
+            )
+            .and_then(|action| action.into_inner().0),
+            Some(Message::Extend(1, _))
         ));
         let release = canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
         assert!(matches!(
@@ -7224,8 +7501,23 @@ mod format_editor_tests {
                 mouse::Cursor::Available(second),
             )
             .and_then(|action| action.into_inner().0),
-            Some(Message::StepUiScale(true))
+            Some(Message::StepUiScale(1))
         ));
+        assert!(matches!(
+            canvas::Program::update(
+                &drag_grid,
+                &mut state,
+                &canvas::Event::Mouse(mouse::Event::WheelScrolled {
+                    delta: mouse::ScrollDelta::Lines { x: 0., y: -2. },
+                }),
+                bounds,
+                mouse::Cursor::Available(second),
+            )
+            .and_then(|action| action.into_inner().0),
+            Some(Message::StepUiScale(-2))
+        ));
+        assert_eq!(UiScale::Large.step(-2), UiScale::Compact);
+        assert_eq!(UiScale::Compact.step(i32::MAX), UiScale::Large);
         for (dragging, dimension_drag) in [
             (true, None),
             (false, Some((crate::sheet_edit::Axis::Column, Some(1)))),
@@ -9353,10 +9645,21 @@ mod format_editor_tests {
         let _ = app.update(Message::New(Kind::Presentation));
         let _ = app.update(Message::ToggleSlideNotes);
         assert!(app.slide_notes_editable);
+        let preview_id = |app: &App| {
+            app.slide_notes_preview
+                .as_ref()
+                .and_then(|preview| preview.image.as_ref())
+                .unwrap()
+                .id()
+        };
+        let original_preview = preview_id(&app);
         let note = "日本語 🦀\nTiếng Việt";
         let _ = app.update(Message::SlideNotes(text_editor::Action::Edit(
             text_editor::Edit::Paste(std::sync::Arc::new(note.into())),
         )));
+        assert_eq!(preview_id(&app), original_preview);
+        let _ = app.update(Message::SlideTitle("ノート付きスライド".into()));
+        assert_ne!(preview_id(&app), original_preview);
         let path = std::env::temp_dir().join(format!("wxele-new-notes-{}.pptx", new_chart_id()));
         formats::save(app.doc_mut(), &path).unwrap();
         let reopened = formats::open(&path).unwrap();
@@ -9456,6 +9759,49 @@ mod format_editor_tests {
         std::fs::remove_file(slide_pdf).unwrap();
         std::fs::remove_file(handout_pdf).unwrap();
     }
+    #[test]
+    fn changing_saved_hidden_slide_print_setting_clears_sheet_page_selection() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Presentation));
+        let _ = app.update(Message::ToggleSlideHidden);
+        let _ = app.update(Message::AddItem);
+        assert!(app.build_preview());
+        assert_eq!(app.pages[0].label, "スライド 2");
+        let _ = app.update(Message::PrintPagesDraft("1".into()));
+        let _ = app.update(Message::ApplyPrintPages);
+        assert_eq!(app.preview_page_selection, [0]);
+
+        let _ = app.update(Message::SlidePrintHidden(true));
+
+        assert!(app.print_pages_draft.is_empty());
+        assert!(app.preview_page_selection.is_empty());
+        assert!(app.build_preview());
+        assert_eq!(app.pages.len(), 2);
+        assert_eq!(app.pages[0].label, "スライド 1");
+    }
+
+    #[test]
+    fn slide_structure_changes_clear_printed_page_numbers() {
+        for message in [
+            Message::AddItem,
+            Message::RemoveItem,
+            Message::MoveSlide(true),
+            Message::ToggleSlideHidden,
+            Message::Undo,
+        ] {
+            let mut app = app();
+            let _ = app.update(Message::New(Kind::Presentation));
+            let _ = app.update(Message::AddItem);
+            assert!(app.build_preview());
+            let _ = app.update(Message::PrintPagesDraft("1".into()));
+            let _ = app.update(Message::ApplyPrintPages);
+            assert_eq!(app.preview_page_selection, [0]);
+            let _ = app.update(message);
+            assert!(app.print_pages_draft.is_empty());
+            assert!(app.preview_page_selection.is_empty());
+        }
+    }
+
     #[test]
     fn slide_output_targets_use_deck_order_and_clear_invalid_preview() {
         let mut app = app();
@@ -9756,7 +10102,24 @@ mod format_editor_tests {
         assert_eq!(app.preview_zoom, PreviewZoom(100));
         let _ = app.update(zoom_wheel());
         assert_eq!(app.preview_zoom, PreviewZoom(125));
+        let _ = app.update(Message::PreviewZoomWheel(
+            125. / 75.,
+            mouse::ScrollDelta::Lines { x: 0., y: -2. },
+        ));
+        assert_eq!(app.preview_zoom, PreviewZoom(75));
+        let _ = app.update(Message::PreviewZoomWheel(
+            1.,
+            mouse::ScrollDelta::Pixels { x: 0., y: 160. },
+        ));
+        assert_eq!(app.preview_zoom, PreviewZoom(125));
         assert_eq!(app.preview_page_draft, "3");
+        let queued =
+            Message::PreviewZoomWheel(125. / 75., mouse::ScrollDelta::Lines { x: 0., y: 1. });
+        let _ = app.update(queued.clone());
+        assert_eq!(app.preview_zoom, PreviewZoom(150));
+        let _ = app.update(queued);
+        assert_eq!(app.preview_zoom, PreviewZoom(200));
+        let _ = app.update(Message::PreviewZoom(PreviewZoom(125)));
         let position = scrollable::RelativeOffset { x: 0.25, y: 0.6 };
         let _ = app.update(Message::PreviewScrolled(2, PreviewZoom(125), position));
         assert!(app.update(Message::PreviewZoom(PreviewZoom(150))).units() > 0);
@@ -11543,6 +11906,14 @@ mod format_editor_tests {
             text_editor::Edit::Paste(std::sync::Arc::new("前文".into())),
         )));
         let start = app.tabs[app.active].undo.len();
+        app.doc_mut().read_only = true;
+        let _ = app.update(Message::WordTableSize(false, "2".into()));
+        let _ = app.update(Message::InsertWordTable);
+        assert_eq!(app.word_table_rows, "3");
+        assert_eq!(app.tabs[app.active].undo.len(), start);
+        assert!(app.doc().word_document_xml.is_none());
+        assert!(formats::insert_word_table(&mut app.doc().clone(), 0, 2, 3).is_err());
+        app.doc_mut().read_only = false;
         let _ = app.update(Message::WordTableSize(false, "0".into()));
         let _ = app.update(Message::InsertWordTable);
         assert_eq!(app.tabs[app.active].undo.len(), start);
@@ -11590,6 +11961,61 @@ mod format_editor_tests {
         let _ = app.update(Message::Undo);
         assert!(app.doc().word_document_xml.is_none());
     }
+    #[test]
+    fn word_table_panel_moves_the_caret_and_edits_the_target_cell() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Document));
+        let _ = app.update(Message::Editor(text_editor::Action::Edit(
+            text_editor::Edit::Paste(std::sync::Arc::new("表の前".into())),
+        )));
+        let _ = app.update(Message::WordTableSize(false, "2".into()));
+        let _ = app.update(Message::InsertWordTable);
+        assert!(app.word_table_panel().is_some());
+        let before = app.tabs[app.active].undo.len();
+        let _ = app.update(Message::WordTableCellFocus(6));
+        assert_eq!(app.document_paragraph_index(), Some(6));
+        assert_eq!(app.tabs[app.active].undo.len(), before);
+        let _ = app.update(Message::Editor(text_editor::Action::Edit(
+            text_editor::Edit::Paste(std::sync::Arc::new("右下".into())),
+        )));
+        let _ = app.update(Message::WordTableCellInput(6, "右👩‍💻下".into()));
+        let _ = app.update(Message::WordTableCellInput(5, "別セル".into()));
+        let _ = app.update(Message::WordTableCellInput(6, "改行\n禁止".into()));
+        let Content::Text(paragraphs) = &app.doc().content else {
+            panic!()
+        };
+        assert_eq!(paragraphs[0].text, "表の前");
+        assert_eq!(paragraphs[6].text, "右👩‍💻下");
+        assert!(
+            paragraphs[1..6]
+                .iter()
+                .all(|paragraph| paragraph.text.is_empty())
+        );
+        assert_eq!(ui_runtime::word_table_panel_rows(9, 10), 6..10);
+        assert_eq!(ui_runtime::word_table_panel_rows(0, 2), 0..2);
+        let _ = app.update(Message::WordTableCellInput(6, "右下".into()));
+        assert!(matches!(&app.doc().content, Content::Text(p) if p[6].text == "右下"));
+        app.doc_mut().read_only = true;
+        let _ = app.update(Message::WordTableCellInput(6, String::new()));
+        assert!(matches!(&app.doc().content, Content::Text(p) if p[6].text == "右下"));
+        app.doc_mut().read_only = false;
+        let _ = app.update(Message::WordTableCellInput(6, String::new()));
+        assert!(matches!(&app.doc().content, Content::Text(p) if p[6].text.is_empty()));
+        let history = app.tabs[app.active].undo.len();
+        for (backwards, focused, target) in [
+            (true, false, 6),
+            (false, true, 6),
+            (true, true, 5),
+            (true, true, 4),
+            (true, true, 3),
+            (false, true, 4),
+        ] {
+            let _ = app.update(Message::WordTableCellStep { backwards, focused });
+            assert_eq!(app.document_paragraph_index(), Some(target));
+        }
+        assert_eq!(app.tabs[app.active].undo.len(), history);
+    }
+
     #[test]
     fn table_header_control_targets_the_row_from_any_cell_and_undoes_atomically() {
         let mut app = app();
@@ -11878,7 +12304,10 @@ mod format_editor_tests {
         let pages =
             crate::layout::pages(&reopened, &mut crate::layout::TextEngine::default()).unwrap();
         assert_eq!(pages.len(), 3);
-        assert!(pages[1].draws.is_empty());
+        assert!(matches!(
+            pages[1].draws.as_slice(),
+            [crate::layout::Draw::PrintPaper(9)]
+        ));
         assert!(pages[0].draws.iter().any(
             |draw| matches!(draw, crate::layout::Draw::Glyph(glyph) if glyph.unicode == "前")
         ));
@@ -12749,6 +13178,21 @@ mod format_editor_tests {
         assert_eq!((pages[0].width, pages[0].height), settings.size());
         assert!((pages[1].width - final_size.0).abs() < 0.05);
         assert!((pages[1].height - final_size.1).abs() < 0.05);
+    }
+
+    #[test]
+    fn word_dimension_fields_can_select_custom_at_the_same_stock_size() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Document));
+        let _ = app.update(Message::Paper("Letter".into()));
+        assert!(matches!(app.word_page_settings(), Some((_, _, _, Some(1)))));
+        let _ = app.update(Message::PaperWidthDraft("8.5 in".into()));
+        let _ = app.update(Message::ApplyPaperDimensions);
+        let (_, _, settings, code) = app.word_page_settings().unwrap();
+        assert_eq!(settings.size(), (612., 792.));
+        assert_eq!(code, Some(0));
+        let _ = app.update(Message::Undo);
+        assert!(matches!(app.word_page_settings(), Some((_, _, _, Some(1)))));
     }
 
     #[test]
@@ -31657,6 +32101,71 @@ struct PreviewLocation {
     title: String,
 }
 
+struct SlideNotesPreview {
+    index: usize,
+    size: crate::slides::SlideSize,
+    package: Option<std::sync::Weak<formats::Package>>,
+    slide: Slide,
+    image: Option<image::Handle>,
+    reduced: std::cell::RefCell<Option<([u32; 2], image::Handle)>>,
+}
+
+impl SlideNotesPreview {
+    fn image_for_viewport(&self, original: &image::Handle, viewport: iced::Size) -> image::Handle {
+        let image::Handle::Rgba {
+            width,
+            height,
+            pixels,
+            ..
+        } = original
+        else {
+            return original.clone();
+        };
+        let Some(size) = ui_runtime::slide_notes_image_size(*width, *height, viewport) else {
+            return original.clone();
+        };
+        let mut reduced = self.reduced.borrow_mut();
+        if let Some((cached_size, handle)) = reduced.as_ref()
+            && *cached_size == size
+        {
+            return handle.clone();
+        }
+        let Some(source) = ::image::ImageBuffer::<::image::Rgba<u8>, _>::from_raw(
+            *width,
+            *height,
+            pixels.as_ref(),
+        ) else {
+            return original.clone();
+        };
+        let [width, height] = size;
+        let pixels = ::image::imageops::resize(
+            &source,
+            width,
+            height,
+            ::image::imageops::FilterType::Triangle,
+        );
+        let handle = image::Handle::from_rgba(width, height, pixels.into_raw());
+        *reduced = Some((size, handle.clone()));
+        handle
+    }
+}
+
+enum SlideNotesRegion {
+    Slide,
+    Notes,
+}
+
+fn slide_notes_panes() -> widget::pane_grid::State<SlideNotesRegion> {
+    use widget::pane_grid::{Axis, Configuration, State};
+    let (slide, notes) = ui_runtime::slide_notes_portions();
+    State::with_configuration(Configuration::Split {
+        axis: Axis::Horizontal,
+        ratio: f32::from(slide) / (f32::from(slide) + f32::from(notes)),
+        a: Box::new(Configuration::Pane(SlideNotesRegion::Slide)),
+        b: Box::new(Configuration::Pane(SlideNotesRegion::Notes)),
+    })
+}
+
 impl std::fmt::Display for PreviewLocation {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "{}　{}", self.index + 1, self.title)
@@ -31762,7 +32271,7 @@ pub enum Message {
     RibbonTab(&'static str),
     ToggleRibbon,
     UiScale(UiScale),
-    StepUiScale(bool),
+    StepUiScale(i32),
     RevealActiveRibbonTab,
     ToggleWarnings,
     ScrollRibbon(f32),
@@ -31873,6 +32382,7 @@ pub enum Message {
     MoveSlide(bool),
     ToggleSlideHidden,
     ToggleSlideNotes,
+    ResizeSlideNotes(widget::pane_grid::ResizeEvent),
     IncludeHiddenSlides(bool),
     SlideHandout(crate::slides::Handout),
     SlidePrintFrame(bool),
@@ -31884,7 +32394,7 @@ pub enum Message {
     SlidePrintShow(Option<String>),
     SetSheetVisibility(usize, SheetVisibility),
     SheetRightToLeft(bool),
-    SetFrozenPanes(bool),
+    SetFrozenPanes((u32, u32)),
     SheetShowGridlines(bool),
     SheetShowAutoPageBreaks(bool),
     TogglePrintBreakGuides,
@@ -32166,6 +32676,13 @@ pub enum Message {
     WordTableSize(bool, String),
     InsertWordTable,
     WordTableRow(WordTableRowEdit),
+    WordTableCellFocus(usize),
+    WordTableCellInput(usize, String),
+    WordTableCellStep {
+        backwards: bool,
+        focused: bool,
+    },
+    WordTableCellReturnToBody,
     WordTableColumn(WordTableColumnEdit),
     ParagraphIndentUnit(&'static str),
     ApplyParagraphIndent,
@@ -32856,23 +33373,15 @@ pub enum UiScale {
 }
 
 impl UiScale {
-    const ALL: [Self; 3] = [Self::Compact, Self::Standard, Self::Large];
+    const ALL: [Self; crate::ui_abi::UI_SCALE_PERCENTAGES.len()] =
+        [Self::Compact, Self::Standard, Self::Large];
 
     fn percent(self) -> u8 {
-        match self {
-            Self::Compact => 85,
-            Self::Standard => 100,
-            Self::Large => 115,
-        }
+        crate::ui_abi::UI_SCALE_PERCENTAGES[self as usize]
     }
 
-    fn step(self, larger: bool) -> Self {
-        match (self, larger) {
-            (Self::Compact, true) | (Self::Large, false) => Self::Standard,
-            (Self::Standard, true) => Self::Large,
-            (Self::Standard, false) => Self::Compact,
-            _ => self,
-        }
+    fn step(self, steps: i32) -> Self {
+        Self::ALL[ui_runtime::ui_scale_step(self as i32, steps)]
     }
 
     pub fn factor(self) -> f32 {
@@ -33165,9 +33674,12 @@ pub struct App {
     cell_rotation_draft: Option<String>,
     editor: text_editor::Content,
     word_editor: word_editor::Settings,
+    word_table_panel_cache: std::cell::RefCell<Option<word_table_panel::Cache>>,
     word_typing_style: Option<Style>,
     slide_editor: text_editor::Content,
     slide_notes_editor: text_editor::Content,
+    slide_notes_preview: Option<SlideNotesPreview>,
+    slide_notes_panes: widget::pane_grid::State<SlideNotesRegion>,
     slide_notes_editable: bool,
     show_slide_notes: bool,
     show_warnings: bool,
@@ -34205,9 +34717,12 @@ impl App {
             cell_rotation_draft: None,
             editor: text_editor::Content::new(),
             word_editor: word_editor::Settings::default(),
+            word_table_panel_cache: Default::default(),
             word_typing_style: None,
             slide_editor: text_editor::Content::new(),
             slide_notes_editor: text_editor::Content::new(),
+            slide_notes_preview: None,
+            slide_notes_panes: slide_notes_panes(),
             slide_notes_editable: false,
             show_slide_notes: false,
             status,
@@ -34651,6 +35166,7 @@ impl App {
 
     fn sync(&mut self) {
         self.grid_body_size.set(None);
+        self.word_table_panel_cache.get_mut().take();
         self.document_picker_open = false;
         self.save_then_close = false;
         self.additional_chart_sources = Default::default();
@@ -34762,6 +35278,57 @@ impl App {
                 self.slide_notes_editor = text_editor::Content::with_text(&slide.notes);
             }
         }
+        self.refresh_slide_notes_preview();
+    }
+
+    fn refresh_slide_notes_preview(&mut self) {
+        let doc = &self.tabs[self.active].doc;
+        let Content::Slides(slides) = &doc.content else {
+            self.slide_notes_preview = None;
+            return;
+        };
+        let Some(slide) = slides.get(self.slide).filter(|_| self.show_slide_notes) else {
+            self.slide_notes_preview = None;
+            return;
+        };
+        let mut visual = slide.clone();
+        visual.notes = String::new();
+        if self.slide_notes_preview.as_ref().is_some_and(|preview| {
+            preview.index == self.slide
+                && preview.size == doc.slide_size
+                && preview.slide == visual
+                && match (&preview.package, &doc.package) {
+                    (Some(a), Some(b)) => a.as_ptr() == std::sync::Arc::as_ptr(b),
+                    (None, None) => true,
+                    _ => false,
+                }
+        }) {
+            return;
+        }
+        let image = layout::pages_with_slide_selection(
+            doc,
+            &mut self.engine,
+            layout::PrintScope::Workbook,
+            layout::SlideSelection::Current(self.slide),
+            true,
+            false,
+            false,
+        )
+        .ok()
+        .and_then(|pages| {
+            let page = pages.first()?;
+            let scale = (1120. / page.width).min(700. / page.height);
+            let (width, height, rgba) = self.engine.raster(page, scale);
+            Some(image::Handle::from_rgba(width, height, rgba))
+        });
+        self.slide_notes_preview = Some(SlideNotesPreview {
+            index: self.slide,
+            size: doc.slide_size,
+            package: doc.package.as_ref().map(std::sync::Arc::downgrade),
+            slide: visual,
+            image,
+            reduced: Default::default(),
+        });
     }
     fn selected_slide_object<'a>(
         &self,
@@ -35021,15 +35588,15 @@ impl App {
         [self.paper_width, self.paper_height] = self.paper_dimensions_text();
         self.paper_draft_section = None;
     }
-    fn word_page_settings(&self) -> Option<(usize, usize, PrintSettings)> {
+    fn word_page_settings(&self) -> Option<(usize, usize, PrintSettings, Option<u32>)> {
         let paragraph = self.document_paragraph_index()?;
-        let (section, settings) =
+        let (section, settings, code) =
             formats::docx::section_page_settings(self.doc(), paragraph).ok()?;
-        Some((paragraph, section, settings))
+        Some((paragraph, section, settings, code))
     }
-    fn apply_word_paper(&mut self, paragraph: usize, settings: &PrintSettings) {
+    fn apply_word_paper(&mut self, paragraph: usize, settings: &PrintSettings, code: Option<u32>) {
         let mut next = self.doc().clone();
-        match formats::docx::set_section_paper(&mut next, paragraph, settings) {
+        match formats::docx::set_section_paper(&mut next, paragraph, settings, code) {
             Ok(true) => {
                 self.checkpoint(false);
                 *self.doc_mut() = next;
@@ -35055,7 +35622,7 @@ impl App {
         }
     }
     fn bind_margin_drafts(&mut self) {
-        let section = self.word_page_settings().map(|(_, ordinal, _)| ordinal);
+        let section = self.word_page_settings().map(|(_, ordinal, _, _)| ordinal);
         if self.margin_draft_section != section {
             self.all_margins_draft = None;
             self.margin_drafts = Default::default();
@@ -35179,6 +35746,10 @@ impl App {
         }
         self.commit();
         let mut next = self.doc().clone();
+        let filtered = match &self.doc().content {
+            Content::Sheets(sheets) => self.filtered_sheet_rows(&sheets[self.sheet]),
+            _ => None,
+        };
         let mut move_cells = false;
         let mut move_across_sheets = false;
         let result = if let Some((origin, _, buffer)) = self
@@ -35198,6 +35769,17 @@ impl App {
                 {
                     move_across_sheets = source != self.sheet;
                     buffer.validate_cut_source(&next, source).and_then(|()| {
+                        if let Some(rows) = filtered.as_deref() {
+                            use crate::sheet_clipboard::paste_range_is_visible;
+                            if !paste_range_is_visible(rows, buffer.area_at(self.selected)?)
+                                || source == self.sheet
+                                    && !paste_range_is_visible(rows, buffer.area)
+                            {
+                                return Err(
+                                    "切り取ったセルは連続した表示行に移動してください".into()
+                                );
+                            }
+                        }
                         crate::sheet_clipboard::move_range_between(
                             &mut next,
                             source,
@@ -35216,10 +35798,18 @@ impl App {
                     self.selected_range(),
                     self.selected,
                     same_document,
+                    filtered.as_deref(),
                 )
             }
         } else {
-            crate::sheet_clipboard::paste_text(&mut next, self.sheet, self.selected, text)
+            crate::sheet_clipboard::paste_text_with_html(
+                &mut next,
+                self.sheet,
+                self.selected,
+                text,
+                html,
+                filtered.as_deref(),
+            )
         };
         match result {
             Ok((a, b, z, d)) => {
@@ -35348,6 +35938,11 @@ impl App {
         true
     }
     fn persist(&mut self) {
+        self.refresh_slide_notes_preview();
+        self.persist_session();
+    }
+
+    fn persist_session(&mut self) {
         self.print_guide_cache.get_mut().take();
         self.overflow_index.get_mut().take();
         self.filtered_rows_cache.get_mut().take();
@@ -39496,8 +40091,8 @@ impl App {
                     self.status = format!("画面の倍率を保存できません: {error}");
                 }
             }
-            Message::StepUiScale(larger) => {
-                let scale = self.ui_scale.step(larger);
+            Message::StepUiScale(steps) => {
+                let scale = self.ui_scale.step(steps);
                 if scale != self.ui_scale {
                     return self.update(Message::UiScale(scale));
                 }
@@ -40351,8 +40946,10 @@ impl App {
                         .unwrap_or_default(),
                     _ => (0, 0),
                 };
-                self.row_offset = self.row_offset.max(frozen_rows).min(row_limit - 1);
-                self.col_offset = self.col_offset.max(frozen_columns).min(column_limit - 1);
+                let row_floor = frozen_rows.min(row_limit - 1);
+                let column_floor = frozen_columns.min(column_limit - 1);
+                self.row_offset = self.row_offset.clamp(row_floor, row_limit - 1);
+                self.col_offset = self.col_offset.clamp(column_floor, column_limit - 1);
                 let filtered = if dr != 0
                     && let Content::Sheets(sheets) = &self.doc().content
                 {
@@ -40371,7 +40968,7 @@ impl App {
                             .take(dr as usize)
                             .last()
                     } else {
-                        rows.range(..top.unwrap_or(origin))
+                        rows.range(row_floor + 1..top.unwrap_or(origin))
                             .rev()
                             .take(dr.unsigned_abs() as usize)
                             .last()
@@ -40397,7 +40994,7 @@ impl App {
                             .last(),
                         std::cmp::Ordering::Less => sheet
                             .heights
-                            .range(..current)
+                            .range(row_floor + 1..current)
                             .rev()
                             .map(|(r, _)| r)
                             .filter(visible)
@@ -40411,16 +41008,17 @@ impl App {
                 } else if let Content::Sheets(sheets) = &self.doc().content
                     && let Some(sheet) = sheets.get(self.sheet)
                 {
-                    self.row_offset = scroll_visible_axis(self.row_offset, dr, row_limit, |row| {
-                        sheet.row_height(row) > 0.
-                    });
+                    self.row_offset =
+                        scroll_visible_axis(self.row_offset, dr, row_floor, row_limit, |row| {
+                            sheet.row_height(row) > 0.
+                        });
                 } else {
                     self.row_offset = self.row_offset.saturating_add_signed(dr).min(row_limit - 1);
                 }
                 self.col_offset = if let Content::Sheets(sheets) = &self.doc().content
                     && let Some(sheet) = sheets.get(self.sheet)
                 {
-                    scroll_visible_axis(self.col_offset, dc, column_limit, |column| {
+                    scroll_visible_axis(self.col_offset, dc, column_floor, column_limit, |column| {
                         sheet.column_width(column) > 0.
                     })
                 } else {
@@ -40429,6 +41027,8 @@ impl App {
                         .saturating_add_signed(dc)
                         .min(column_limit - 1)
                 };
+                self.row_offset = self.row_offset.max(row_floor);
+                self.col_offset = self.col_offset.max(column_floor);
                 self.remember_sheet_view_origin();
             }
             Message::ScrollSheetTo(axis, offset) => {
@@ -40778,7 +41378,8 @@ impl App {
                             slides[index].notes = value;
                         }
                         self.preview = false;
-                        self.persist();
+                        // Changes to notes leave the rendered slide intact.
+                        self.persist_session();
                     }
                 }
             }
@@ -40816,7 +41417,11 @@ impl App {
                 } else if matches!(&self.doc().content, Content::Slides(slides) if i < slides.len())
                 {
                     if self.slide != i {
-                        self.clear_preview_pages();
+                        if self.slide_print_target == SlidePrintTarget::Current {
+                            self.clear_slide_output_preview();
+                        } else {
+                            self.clear_preview_pages();
+                        }
                     }
                     self.slide = i;
                     self.sync_slide()
@@ -40874,6 +41479,7 @@ impl App {
                             source_part: None,
                         });
                         self.slide = s.len() - 1;
+                        self.clear_slide_output_preview();
                     }
                     _ => {}
                 }
@@ -40957,6 +41563,7 @@ impl App {
                         ss.remove(index);
                     }
                     self.slide = 0;
+                    self.clear_slide_output_preview();
                     self.sync_slide();
                     self.persist();
                 }
@@ -41098,6 +41705,9 @@ impl App {
                     self.editor = text_editor::Content::with_text(&self.doc().text());
                     self.word_ruby.clear();
                     self.word_ruby_base.clear();
+                    if self.doc().kind() == Kind::Presentation {
+                        self.clear_slide_output_preview();
+                    }
                     self.sync_slide();
                     if s.restore_sheet_selection || s.restore_sheet_tab_view {
                         self.selected_chart = None;
@@ -41184,6 +41794,14 @@ impl App {
                     return Task::none();
                 }
                 self.commit();
+                if cut
+                    && let Content::Sheets(sheets) = &self.doc().content
+                    && let Some(rows) = self.filtered_sheet_rows(&sheets[self.sheet])
+                    && !crate::sheet_clipboard::paste_range_is_visible(&rows, self.selected_range())
+                {
+                    self.status = "切り取る範囲は連続した表示行を選んでください".into();
+                    return Task::none();
+                }
                 if matches!(self.doc().content, Content::Sheets(_)) {
                     match crate::sheet_clipboard::CopyBuffer::copy(
                         self.doc(),
@@ -41207,8 +41825,15 @@ impl App {
                                         c.set().html(html, Some(text)).map_err(|e| e.to_string())
                                     });
                                 if let Err(e) = result {
-                                    self.status = format!("コピーできませんでした: {e}");
-                                    return Task::none();
+                                    if cut {
+                                        self.status = format!(
+                                            "切り取りに必要なクリップボードを利用できません: {e}"
+                                        );
+                                        return Task::none();
+                                    }
+                                    self.sheet_clipboard = None;
+                                    self.status = "テキストとしてコピーしました".into();
+                                    return iced::clipboard::write(buffer.text().to_owned());
                                 }
                             }
                             self.sheet_clipboard =
@@ -41287,7 +41912,17 @@ impl App {
                     return Task::none();
                 };
                 let mut next = self.doc().clone();
-                match buffer.paste_part(&mut next, self.sheet, self.selected_range(), part) {
+                let filtered = match &self.doc().content {
+                    Content::Sheets(sheets) => self.filtered_sheet_rows(&sheets[self.sheet]),
+                    _ => None,
+                };
+                match buffer.paste_part(
+                    &mut next,
+                    self.sheet,
+                    self.selected_range(),
+                    part,
+                    filtered.as_deref(),
+                ) {
                     Ok(true) => {
                         self.checkpoint_sheet_selection();
                         self.tabs[self.active].doc = next;
@@ -43250,14 +43885,17 @@ impl App {
                 }
                 let si = self.sheet;
                 let (top, left, bottom, right) = self.selected_range();
+                let Content::Sheets(sheets) = &self.doc().content else {
+                    return Task::none();
+                };
+                let filtered = self.filtered_sheet_rows(&sheets[si]);
                 let target = |address: &str, cell: &Cell| {
                     (!cell.input.is_empty() || cell.phonetic_text.is_some())
                         && parse_address(address).is_some_and(|(row, col)| {
-                            (top..=bottom).contains(&row) && (left..=right).contains(&col)
+                            (top..=bottom).contains(&row)
+                                && (left..=right).contains(&col)
+                                && filtered.as_ref().is_none_or(|rows| rows.contains(&row))
                         })
-                };
-                let Content::Sheets(sheets) = &self.doc().content else {
-                    return Task::none();
                 };
                 if !sheets[si]
                     .cells
@@ -43491,8 +44129,11 @@ impl App {
                 if !self.preview || self.page_index >= self.pages.len() {
                     return Task::none();
                 }
-                let page_step =
-                    ui_runtime::preview_wheel(scroll, delta, &mut self.preview_wheel_remainder);
+                let page_step = ui_runtime::preview_wheel(
+                    Some(scroll),
+                    delta,
+                    &mut self.preview_wheel_remainder,
+                );
                 if page_step != 0 {
                     return self.update(Message::Page(page_step));
                 }
@@ -43501,12 +44142,11 @@ impl App {
                 if !self.preview || self.page_index >= self.pages.len() {
                     return Task::none();
                 }
-                let wheel = ui_runtime::preview_wheel(
-                    crate::ui_abi::PreviewScroll::None,
-                    delta,
-                    &mut self.preview_zoom_wheel_remainder,
-                );
-                if let Some(zoom) = ui_runtime::preview_zoom_step(displayed_scale, wheel) {
+                let wheel =
+                    ui_runtime::preview_wheel(None, delta, &mut self.preview_zoom_wheel_remainder);
+                if let Some(zoom) =
+                    ui_runtime::preview_zoom_step(self.preview_zoom.0, displayed_scale, wheel)
+                {
                     return self.update(Message::PreviewZoom(PreviewZoom(zoom)));
                 }
             }
@@ -43579,11 +44219,11 @@ impl App {
                 }
             }
             Message::Paper(s) => {
-                if let Some((paragraph, _, mut settings)) = self.word_page_settings() {
+                if let Some((paragraph, _, mut settings, _)) = self.word_page_settings() {
                     if !self.doc().read_only && crate::paper::dimensions(&s).is_some() {
                         settings.paper = s;
                         settings.custom_paper = None;
-                        self.apply_word_paper(paragraph, &settings);
+                        self.apply_word_paper(paragraph, &settings, settings.print_paper_code());
                     }
                     return Task::none();
                 }
@@ -43724,7 +44364,7 @@ impl App {
                 self.persist();
             }
             Message::PaperWidthDraft(_) | Message::PaperHeightDraft(_) => {
-                if let Some((_, section, settings)) = self.word_page_settings()
+                if let Some((_, section, settings, _)) = self.word_page_settings()
                     && self.paper_draft_section != Some(section)
                 {
                     [self.paper_width, self.paper_height] = Self::paper_dimensions_for(&settings);
@@ -43743,13 +44383,13 @@ impl App {
                 let word = self.word_page_settings();
                 if word
                     .as_ref()
-                    .is_some_and(|(_, section, _)| self.paper_draft_section != Some(*section))
+                    .is_some_and(|(_, section, _, _)| self.paper_draft_section != Some(*section))
                 {
                     return Task::none();
                 }
                 let settings = word
                     .as_ref()
-                    .map_or_else(|| self.settings(), |(_, _, settings)| settings);
+                    .map_or_else(|| self.settings(), |(_, _, settings, _)| settings);
                 let drafts = [&self.paper_width, &self.paper_height];
                 let current = Self::paper_dimensions_for(settings);
                 if drafts
@@ -43782,6 +44422,11 @@ impl App {
                     self.status = "用紙の幅・高さは0より大きく5080mm以下で指定してください".into();
                     return Task::none();
                 }
+                if let Some((paragraph, _, mut settings, _)) = word {
+                    settings.custom_paper = Some(size);
+                    self.apply_word_paper(paragraph, &settings, Some(0));
+                    return Task::none();
+                }
                 let same_size =
                     |old: [f32; 2]| old.iter().zip(size).all(|(a, b)| (*a - b).abs() < 0.001);
                 let custom = (!crate::paper::dimensions(&settings.paper).is_some_and(same_size))
@@ -43792,11 +44437,6 @@ impl App {
                     _ => false,
                 };
                 if unchanged {
-                    return Task::none();
-                }
-                if let Some((paragraph, _, mut settings)) = word {
-                    settings.custom_paper = custom;
-                    self.apply_word_paper(paragraph, &settings);
                     return Task::none();
                 }
                 if self.is_legacy_xls()
@@ -43816,10 +44456,10 @@ impl App {
                 self.persist();
             }
             Message::Landscape(v) => {
-                if let Some((paragraph, _, mut settings)) = self.word_page_settings() {
+                if let Some((paragraph, _, mut settings, _)) = self.word_page_settings() {
                     if !self.doc().read_only {
                         settings.landscape = v;
-                        self.apply_word_paper(paragraph, &settings);
+                        self.apply_word_paper(paragraph, &settings, None);
                     }
                     return Task::none();
                 }
@@ -44953,6 +45593,9 @@ impl App {
                 }
             }
             Message::WordTableSize(columns, value) => {
+                if self.doc().read_only || self.doc().kind() != Kind::Document {
+                    return Task::none();
+                }
                 if columns {
                     self.word_table_columns = value;
                 } else {
@@ -44960,6 +45603,9 @@ impl App {
                 }
             }
             Message::InsertWordTable => {
+                if self.doc().read_only {
+                    return Task::none();
+                }
                 let Some(index) = self.document_paragraph_index() else {
                     return Task::none();
                 };
@@ -45000,6 +45646,16 @@ impl App {
                     Err(error) => self.status = error,
                 }
             }
+            Message::WordTableCellFocus(paragraph) => {
+                return self.jump_to_word_table_cell(paragraph);
+            }
+            Message::WordTableCellInput(paragraph, value) => {
+                self.edit_word_table_cell(paragraph, value);
+            }
+            Message::WordTableCellStep { backwards, focused } => {
+                return self.step_word_table_cell(backwards, focused);
+            }
+            Message::WordTableCellReturnToBody => return self.word_editor_focus(),
             Message::WordTableRow(edit) => {
                 let Some(index) = self.document_paragraph_index() else {
                     return Task::none();
@@ -46000,7 +46656,7 @@ impl App {
                     self.status = "全辺の印刷余白は 0〜144 pt で指定してください".into();
                     return Task::none();
                 };
-                if let Some((paragraph, section, _)) = self.word_page_settings() {
+                if let Some((paragraph, section, _, _)) = self.word_page_settings() {
                     if self.margin_draft_section == Some(section) {
                         self.all_margins_draft = None;
                         self.margin_drafts[..4].fill(None);
@@ -52642,20 +53298,19 @@ impl App {
                 self.preview = false;
                 self.persist();
             }
-            Message::SetFrozenPanes(freeze) => {
+            Message::SetFrozenPanes(splits) => {
                 if self.doc().read_only || self.on_chart_sheet() {
                     return Task::none();
                 }
-                let splits = if freeze {
-                    (self.selected.0 - 1, self.selected.1 - 1)
-                } else {
-                    (0, 0)
-                };
+                let (row_limit, column_limit) = self.doc().sheet_cell_limits();
+                if splits.0 >= row_limit || splits.1 >= column_limit {
+                    return Task::none();
+                }
                 let Content::Sheets(sheets) = &self.doc().content else {
                     return Task::none();
                 };
                 let current = sheets[self.sheet].frozen_panes.unwrap_or_default();
-                if current == splits || freeze && splits == (0, 0) {
+                if current == splits {
                     return Task::none();
                 }
                 if let Some(task) = self.rejected_cell_input() {
@@ -52666,6 +53321,13 @@ impl App {
                 let index = self.sheet;
                 if let Content::Sheets(sheets) = &mut self.doc_mut().content {
                     sheets[index].frozen_panes = Some(splits);
+                }
+                let (row, column) = self.selected;
+                if row <= current.0 && row > splits.0 {
+                    self.row_offset = self.row_offset.min(row - 1);
+                }
+                if column <= current.1 && column > splits.1 {
+                    self.col_offset = self.col_offset.min(column - 1);
                 }
                 self.remember_sheet_view_origin();
                 self.preview = false;
@@ -53341,7 +54003,7 @@ impl App {
                 {
                     self.checkpoint(false);
                     self.doc_mut().print.slide_print_hidden = hidden;
-                    self.preview = false;
+                    self.clear_slide_output_preview();
                     self.persist();
                 }
             }
@@ -53406,6 +54068,12 @@ impl App {
                     self.show_slide_notes = !self.show_slide_notes;
                     self.preview = false;
                     self.browser = false;
+                    self.refresh_slide_notes_preview();
+                }
+            }
+            Message::ResizeSlideNotes(event) => {
+                if self.show_slide_notes && event.ratio.is_finite() {
+                    self.slide_notes_panes.resize(event.split, event.ratio);
                 }
             }
             Message::ToggleSlideHidden => {
@@ -53424,7 +54092,7 @@ impl App {
                 if let Content::Slides(slides) = &mut self.doc_mut().content {
                     slides[index].hidden = hidden;
                 }
-                self.preview = false;
+                self.clear_slide_output_preview();
                 self.persist();
                 self.status = if hidden {
                     "スライドを非表示にしました"
@@ -53461,7 +54129,7 @@ impl App {
                     slides.swap(from, to);
                 }
                 self.slide = to;
-                self.preview = false;
+                self.clear_slide_output_preview();
                 self.persist();
                 self.status = format!("スライドを {} 番目に移動しました", to + 1);
             }
@@ -53899,6 +54567,14 @@ impl App {
                         return widget::operation::is_focused("cell-input")
                             .map(move |focused| Message::CommitCellAcross { backwards, focused });
                     }
+                    Shortcut::CommitCellAcross
+                        if self.doc().kind() == Kind::Document
+                            && !self.preview
+                            && !self.browser
+                            && !self.doc().read_only =>
+                    {
+                        return self.word_table_tab_key(modifiers.shift());
+                    }
                     Shortcut::CommitCellAcross => return Task::none(),
                     Shortcut::MoveCellSelection => {
                         let rtl = matches!(&self.doc().content, Content::Sheets(sheets) if sheets[self.sheet].right_to_left);
@@ -54195,7 +54871,17 @@ impl App {
                 self.preview_viewport.height - 180.,
             )
         });
-        let height = body.height - sheet.row_y(frozen_rows + 1) * (4. / 3.);
+        let frozen_height = filtered_rows.as_ref().map_or_else(
+            || sheet.row_y(frozen_rows + 1),
+            |rows| {
+                grid_height_until(
+                    rows.range(..=frozen_rows)
+                        .map(|&row| f64::from(sheet.row_height(row))),
+                    f64::from(body.height) * 3. / 4.,
+                ) as f32
+            },
+        );
+        let height = body.height - frozen_height * (4. / 3.);
         let width = body.width - sheet.column_x(frozen_columns + 1) * (4. / 3.);
         let row_distance = if row > frozen_rows && row >= first.0 && height > 0. {
             let distance = filtered_rows.as_ref().map_or_else(
@@ -54294,11 +54980,20 @@ impl App {
         let Content::Sheets(sheets) = &self.doc().content else {
             return;
         };
-        let Some(rows) = self.filtered_sheet_rows(&sheets[self.sheet]) else {
+        let sheet = &sheets[self.sheet];
+        let Some(rows) = self.filtered_sheet_rows(sheet) else {
             return;
         };
+        let frozen = sheet.frozen_panes.map_or(0, |(rows, _)| rows);
+        if let Some(&last) = rows.last()
+            && last > frozen
+            && last <= self.row_offset
+        {
+            self.row_offset = last - 1;
+        }
         let (row, column) = self.selected;
         if rows.contains(&row) {
+            self.reveal_grid_cell((row, column));
             return;
         }
         self.grid_quick_entry = false;
@@ -54325,12 +55020,13 @@ impl App {
         {
             return Some(cached.rows.clone());
         }
+        let search = crate::text_search::Search::new(&self.filter, true);
         let rows = std::rc::Rc::new(
             sheet
                 .cells
                 .iter()
                 .filter_map(|(address, cell)| {
-                    if !cell.display.contains(&self.filter) {
+                    if !search.contains(&cell.display) {
                         return None;
                     }
                     let (row, _) = parse_address(address)?;
@@ -54449,30 +55145,37 @@ impl App {
         };
         let sheet = &sheets[self.sheet];
         let (row_limit, column_limit) = self.doc().sheet_cell_limits();
+        let (frozen_rows, frozen_columns) = sheet.frozen_panes.unwrap_or_default();
         match axis {
             Axis::Row => {
-                let row = offset.min(row_limit - 1) + 1;
+                let first_scrollable = frozen_rows.min(row_limit - 1) + 1;
+                let row = (offset.min(row_limit - 1) + 1).max(first_scrollable);
                 let first = match self.filtered_sheet_rows(sheet) {
                     Some(rows) => rows
                         .range(row..=row_limit)
                         .next()
-                        .or_else(|| rows.range(..row).next_back())
+                        .or_else(|| rows.range(first_scrollable..row).next_back())
                         .copied(),
                     None => sheet
                         .visible_row_bounds(row, row_limit)
                         .map(|(first, _)| first)
-                        .or_else(|| sheet.visible_row_bounds(1, row).map(|(_, last)| last)),
+                        .or_else(|| {
+                            sheet
+                                .visible_row_bounds(first_scrollable, row)
+                                .map(|(_, last)| last)
+                        }),
                 };
                 if let Some(first) = first {
                     self.row_offset = first - 1;
                 }
             }
             Axis::Column => {
-                let column = offset.min(column_limit - 1) + 1;
+                let first_scrollable = frozen_columns.min(column_limit - 1) + 1;
+                let column = (offset.min(column_limit - 1) + 1).max(first_scrollable);
                 let visible = |&index: &u32| sheet.column_width(index) > 0.;
                 if let Some(first) = (column..=column_limit)
                     .find(visible)
-                    .or_else(|| (1..column).rfind(visible))
+                    .or_else(|| (first_scrollable..column).rfind(visible))
                 {
                     self.col_offset = first - 1;
                 }
@@ -56119,24 +56822,30 @@ impl App {
                 .spacing(0)
                 .into()
             }
-            (WorkspacePane::Word, Content::Text(_)) => text_editor(&self.editor)
-                .id("word-editor")
-                .highlight_with::<word_editor::WordHighlighter>(
-                    self.word_editor.clone(),
-                    word_editor::format,
-                )
-                .on_action(Message::Editor)
-                .size(16)
-                .padding([6, 10])
-                .style(|theme, status| {
-                    let mut style = text_editor::default(theme, status);
-                    style.background = iced::Background::Color(Color::WHITE);
-                    style.border.radius = 0.into();
-                    style.border.width = 0.;
-                    style
-                })
-                .height(Length::Fill)
-                .into(),
+            (WorkspacePane::Word, Content::Text(_)) => {
+                let editor = text_editor(&self.editor)
+                    .id("word-editor")
+                    .highlight_with::<word_editor::WordHighlighter>(
+                        self.word_editor.clone(),
+                        word_editor::format,
+                    )
+                    .on_action(Message::Editor)
+                    .size(16)
+                    .padding([6, 10])
+                    .style(|theme, status| {
+                        let mut style = text_editor::default(theme, status);
+                        style.background = iced::Background::Color(Color::WHITE);
+                        style.border.radius = 0.into();
+                        style.border.width = 0.;
+                        style
+                    })
+                    .height(Length::Fill);
+                column![]
+                    .extend(self.word_table_panel())
+                    .push(editor)
+                    .height(Length::Fill)
+                    .into()
+            }
             (
                 WorkspacePane::Slides
                 | WorkspacePane::SlideNotes
@@ -56151,41 +56860,95 @@ impl App {
                 );
                 let labels = ui_runtime::slide_workspace_labels();
                 if pane != WorkspacePane::Slides {
-                    let notes = selected.map(|s| s.notes.as_str()).unwrap_or_default();
-                    let editor: Element<'_, Message> = if layout.editable {
-                        text_editor(&self.slide_notes_editor)
-                            .on_action(Message::SlideNotes)
-                            .size(layout.body_size)
-                            .height(Length::Fill)
-                            .into()
-                    } else {
-                        scrollable(
-                            text(if notes.is_empty() {
-                                labels.empty_notes.as_str()
-                            } else {
-                                notes
-                            })
-                            .size(layout.body_size),
-                        )
-                        .height(Length::Fill)
-                        .into()
-                    };
-                    container(
-                        column![
-                            text(if layout.editable {
-                                labels.notes.as_str()
-                            } else {
-                                labels.read_only_notes.as_str()
-                            })
-                            .size(layout.title_size),
-                            editor
-                        ]
-                        .spacing(layout.spacing),
-                    )
-                    .padding(layout.title_padding)
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .style(|_| container::Style::default().background(Color::WHITE))
+                    let slide_layout = ui_runtime::slide_workspace_layout(
+                        WorkspacePane::Slides,
+                        selected.is_some(),
+                        true,
+                    );
+                    widget::pane_grid(&self.slide_notes_panes, |_, region, _| {
+                        let content: Element<'_, Message> = match region {
+                            SlideNotesRegion::Slide => {
+                                if let Some((preview, image)) =
+                                    self.slide_notes_preview.as_ref().and_then(|preview| {
+                                        preview.image.as_ref().map(|image| (preview, image))
+                                    })
+                                {
+                                    widget::responsive(move |viewport| {
+                                        image::Image::new(
+                                            preview.image_for_viewport(image, viewport),
+                                        )
+                                        .width(Length::Fill)
+                                        .height(Length::Fill)
+                                        .content_fit(iced::ContentFit::Contain)
+                                        .into()
+                                    })
+                                    .into()
+                                } else {
+                                    scrollable(
+                                        column![
+                                            container(
+                                                text(selected.map_or("", |s| s.title.as_str()))
+                                                    .size(slide_layout.title_size)
+                                            )
+                                            .padding(slide_layout.title_padding),
+                                            widget::rule::horizontal(slide_layout.spacing),
+                                            container(
+                                                text(selected.map_or("", |s| s.body.as_str()))
+                                                    .size(slide_layout.body_size)
+                                            )
+                                            .padding(slide_layout.body_padding),
+                                        ]
+                                        .width(Length::Fill),
+                                    )
+                                    .width(Length::Fill)
+                                    .height(Length::Fill)
+                                    .into()
+                                }
+                            }
+                            SlideNotesRegion::Notes => {
+                                let notes = selected.map(|s| s.notes.as_str()).unwrap_or_default();
+                                let editor: Element<'_, Message> = if layout.editable {
+                                    text_editor(&self.slide_notes_editor)
+                                        .on_action(Message::SlideNotes)
+                                        .size(layout.body_size)
+                                        .height(Length::Fill)
+                                        .into()
+                                } else {
+                                    scrollable(
+                                        text(if notes.is_empty() {
+                                            &labels.empty_notes
+                                        } else {
+                                            notes
+                                        })
+                                        .size(layout.body_size),
+                                    )
+                                    .height(Length::Fill)
+                                    .into()
+                                };
+                                container(
+                                    column![
+                                        text(if layout.editable {
+                                            &labels.notes
+                                        } else {
+                                            &labels.read_only_notes
+                                        })
+                                        .size(layout.title_size),
+                                        editor
+                                    ]
+                                    .spacing(layout.spacing),
+                                )
+                                .padding(layout.title_padding)
+                                .width(Length::Fill)
+                                .height(Length::Fill)
+                                .style(|_| container::Style::default().background(Color::WHITE))
+                                .into()
+                            }
+                        };
+                        widget::pane_grid::Content::new(content)
+                    })
+                    .spacing(layout.spacing)
+                    .min_size(84)
+                    .on_resize(5, Message::ResizeSlideNotes)
                     .into()
                 } else {
                     let title = selected.map_or("", |slide| slide.title.as_str());
@@ -57779,6 +58542,17 @@ impl Grid<'_> {
             bounds.width,
         )
     }
+    fn clamped_drag_point(&self, position: Point, bounds: Rectangle) -> Option<Point> {
+        let left = self.body_left();
+        let right = left + bounds.width - self.heading_width();
+        let top = self.body_top();
+        (left < right && top < bounds.height).then(|| {
+            Point::new(
+                (position.x - bounds.x).clamp(left, right.next_down()),
+                (position.y - bounds.y).clamp(top, bounds.height.next_down()),
+            )
+        })
+    }
     fn column_axis(&self, width: f32) -> (f32, f32, bool) {
         let heading = self.heading_width();
         let limit = width - heading;
@@ -58401,14 +59175,20 @@ fn fill_down_target(sheet: &Sheet, source: PrintArea, limits: (u32, u32)) -> Opt
     })
 }
 
-fn scroll_visible_axis(offset: u32, step: i32, limit: u32, visible: impl Fn(u32) -> bool) -> u32 {
-    let origin = offset.min(limit - 1) + 1;
+fn scroll_visible_axis(
+    offset: u32,
+    step: i32,
+    floor: u32,
+    limit: u32,
+    visible: impl Fn(u32) -> bool,
+) -> u32 {
+    let origin = offset.clamp(floor, limit - 1) + 1;
     if step == 0 {
         return origin - 1;
     }
     let count = step.unsigned_abs() as usize;
     let target = if step < 0 {
-        (1..origin)
+        (floor + 1..origin)
             .rev()
             .filter(|&index| visible(index))
             .take(count)
@@ -58532,6 +59312,9 @@ impl GridState {
         }
         let now = redraw.unwrap_or_else(iced::time::Instant::now);
         self.edge_scroll_at = Some(now + iced::time::Duration::from_millis(85));
+        if matches!(message, Message::GridExtendAtEdge { .. }) {
+            self.wheel_drag_recheck = true;
+        }
         canvas::Action::publish(message).and_capture()
     }
 }
@@ -58710,14 +59493,17 @@ impl canvas::Program<Message> for Grid<'_> {
         ) && std::mem::take(&mut state.wheel_drag_recheck);
         if wheel_drag_recheck
             && state.dragging
-            && let Some(cell) = point.and_then(|point| self.drag_cell_at(point, bounds))
+            && let Some(cell) = cursor
+                .position()
+                .and_then(|position| self.clamped_drag_point(position, bounds))
+                .and_then(|point| self.drag_cell_at(point, bounds))
             && state.last_drag_cell.replace(cell) != Some(cell)
         {
             return Some(canvas::Action::publish(Message::Extend(cell.0, cell.1)).and_capture());
         }
         let redraw = match event {
             canvas::Event::Window(iced::window::Event::RedrawRequested(now))
-                if !wheel_drag_recheck
+                if (!wheel_drag_recheck || state.dragging)
                     && (state.dragging
                         || state.dimension_drag.is_some()
                         || state.fill_drag.is_some()
@@ -59137,17 +59923,11 @@ impl canvas::Program<Message> for Grid<'_> {
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 state.wheel_drag_recheck = false;
                 if state.dragging
-                    && let Some(position) = cursor.position()
+                    && let Some(clamped) = cursor
+                        .position()
+                        .and_then(|position| self.clamped_drag_point(position, bounds))
                 {
-                    let left = self.body_left();
-                    let right = left + bounds.width - self.heading_width();
-                    let top = self.body_top();
-                    if left < right && top < bounds.height {
-                        point = Some(Point::new(
-                            (position.x - bounds.x).clamp(left, right.next_down()),
-                            (position.y - bounds.y).clamp(top, bounds.height.next_down()),
-                        ));
-                    }
+                    point = Some(clamped);
                 }
                 state.edge_scroll_at = None;
                 E::Release
@@ -59182,7 +59962,7 @@ impl canvas::Program<Message> for Grid<'_> {
                     return Some(canvas::Action::capture());
                 }
                 let message = if state.control_down {
-                    Message::StepUiScale(rows < 0)
+                    Message::StepUiScale(rows.saturating_neg())
                 } else {
                     state.wheel_drag_recheck = selecting;
                     Message::Scroll(rows, columns)
@@ -59467,7 +60247,7 @@ impl canvas::Program<Message> for Grid<'_> {
             }
             (A::FinishSelection, _) => {
                 state.cell_click = None;
-                point.map(|_| Message::GridFinishDrag(None))
+                Some(Message::GridFinishDrag(None))
             }
             _ => None,
         };

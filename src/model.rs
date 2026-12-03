@@ -757,6 +757,17 @@ impl PhoneticType {
             Self::NoConversion => "noConversion",
         }
     }
+
+    pub(crate) fn from_xml(value: &str) -> Option<Self> {
+        [
+            Self::HalfWidthKatakana,
+            Self::FullWidthKatakana,
+            Self::Hiragana,
+            Self::NoConversion,
+        ]
+        .into_iter()
+        .find(|kind| kind.xml() == value.trim())
+    }
 }
 
 impl PhoneticAlignment {

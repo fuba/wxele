@@ -22,10 +22,11 @@ pub enum Handout {
     Six,
     Nine,
     SpeakerNotes,
+    OnePerPage,
 }
 
 impl Handout {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Single,
         Self::Two,
         Self::ThreeWithNotes,
@@ -33,11 +34,12 @@ impl Handout {
         Self::Six,
         Self::Nine,
         Self::SpeakerNotes,
+        Self::OnePerPage,
     ];
 
     pub(crate) fn grid(self, landscape: bool) -> [usize; 2] {
         let [columns, rows] = match self {
-            Self::Single | Self::SpeakerNotes => [1, 1],
+            Self::Single | Self::SpeakerNotes | Self::OnePerPage => [1, 1],
             Self::Two => [1, 2],
             Self::ThreeWithNotes => return [1, 3],
             Self::Four => [2, 2],
@@ -54,11 +56,17 @@ impl Handout {
 
 impl std::fmt::Display for Handout {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if *self == Self::Single {
+            return f.write_str("フルページのスライド");
+        }
         if *self == Self::ThreeWithNotes {
             return f.write_str("3スライド＋メモ欄");
         }
         if *self == Self::SpeakerNotes {
             return f.write_str("ノートページ");
+        }
+        if *self == Self::OnePerPage {
+            return f.write_str("配布資料（1スライド）");
         }
         let [columns, rows] = self.grid(false);
         write!(f, "用紙1枚に{}スライド", columns * rows)

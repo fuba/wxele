@@ -150,9 +150,14 @@ pub fn valid(dimensions: [f32; 2]) -> bool {
 }
 /// OOXML universal measures. `units` accepts older numeric + paperUnits files.
 pub fn measure(value: &str, units: Option<&str>) -> Option<f32> {
+    let points = universal_points(value, units)?;
+    (points > 0. && points <= 14400.).then_some(points)
+}
+
+pub(crate) fn universal_points(value: &str, units: Option<&str>) -> Option<f32> {
     let (number, unit) = measure_parts(value, units)?;
     let points = points_in_unit(number.parse().ok()?, unit)?;
-    (points.is_finite() && points > 0. && points <= 14400.).then_some(points)
+    points.is_finite().then_some(points)
 }
 
 /// A unitless paper size is in millimeters.

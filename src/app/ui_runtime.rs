@@ -43,10 +43,11 @@ struct UiRuntime {
     tab_icon: TypedFunc<i32, u64>,
     tab_viewport: TypedFunc<(u32, f32), u32>,
     tab_page: TypedFunc<(u32, f32, f32, i32), f32>,
+    command_page: TypedFunc<(f32, f32, f32, f32), f32>,
     tab_reveal: TypedFunc<(u32, u32, f32, f32), f32>,
     ribbon_strip: RibbonStrip,
     collapsed: TypedFunc<(i32, i32), i32>,
-    command_layout: TypedFunc<(i32, i32), u64>,
+    command_layout: TypedFunc<(i32, i32, i32), u64>,
     ribbon_regions: TypedFunc<(i32, i32, i32), u32>,
     header: TypedFunc<(i32, i32, i32, i32), u64>,
     header_text: TypedFunc<(i32, i32), u64>,
@@ -89,6 +90,12 @@ struct UiRuntime {
     chart_display_unit_spec: TypedFunc<(u32, u32), u64>,
     home_font_search_spec: TypedFunc<u32, u64>,
     chart_gradient_spec: TypedFunc<(u32, u32), u64>,
+    chart_bubble_spec: TypedFunc<(u32, u32), u64>,
+    chart_bubble_states: TypedFunc<(u32, u32, u32), u32>,
+    chart_scatter_spec: TypedFunc<(u32, u32), u64>,
+    word_insert_states: TypedFunc<(i32, i32, u32), u64>,
+    word_insert_label: TypedFunc<(u32, i32), u64>,
+    word_table_panel_rows: TypedFunc<(u32, u32), u64>,
     home_format_text: TypedFunc<i32, u64>,
     home_format_metrics: TypedFunc<i32, u64>,
     home_format_icon: TypedFunc<i32, u64>,
@@ -99,6 +106,7 @@ struct UiRuntime {
     print: TypedFunc<(i32, i32, i32), u64>,
     print_group: TypedFunc<(u32, u32), u64>,
     print_button: TypedFunc<(u32, u32), u64>,
+    print_button_states: TypedFunc<(i32, i32, f32, i32), u32>,
     print_field: TypedFunc<(u32, u32), u64>,
     print_toggle: TypedFunc<(u32, u32), u64>,
     chart_print_size_plan: TypedFunc<(u32, i32), u32>,
@@ -108,7 +116,7 @@ struct UiRuntime {
     slide_print_target_options: TypedFunc<i32, u32>,
     slide_print_target_label: TypedFunc<u32, u64>,
     view_button: TypedFunc<(u32, u32), u64>,
-    view_commands: TypedFunc<(u32, u32, u32), u32>,
+    view_commands: TypedFunc<(u32, u32, u32, u32), u64>,
     search: TypedFunc<(i32, i32, i32), u64>,
     search_button: TypedFunc<(u32, u32), u64>,
     clipboard_commands: TypedFunc<i32, u32>,
@@ -144,6 +152,8 @@ struct UiRuntime {
     workspace_accessories: TypedFunc<(i32, u32), u32>,
     workspace_regions: TypedFunc<(u32, i32, i32), u32>,
     slide_workspace_layout: TypedFunc<(u32, u32, u32), u64>,
+    slide_notes_portions: TypedFunc<(), u32>,
+    slide_notes_image_size: TypedFunc<(u32, u32, f32, f32), u64>,
     slide_workspace_label: TypedFunc<u32, u64>,
     grid_axis: TypedFunc<(u32, f32, f32, f32, i32, f32), u64>,
     grid_axis_buffer: usize,
@@ -197,14 +207,15 @@ struct UiRuntime {
     shortcut: TypedFunc<(u32, u32), u32>,
     preview_page: TypedFunc<(u64, u64, i32), u64>,
     preview_page_from_text: TypedFunc<(u32, u64), u64>,
-    preview_wheel: TypedFunc<(f32, f32, f32, i32, u32), u64>,
+    preview_wheel: TypedFunc<(f32, f32, f32, i32, u32, i32), u64>,
     preview_page_input_buffer: usize,
     preview_layout: TypedFunc<(f32, f32, f32, f32, u32), u64>,
     chart_sheet_layout: TypedFunc<(f32, f32, f32, f32, f32, f32), u64>,
     preview_toolbar: TypedFunc<(i32, u32), u64>,
     preview_label: TypedFunc<(i32, u32), u64>,
     preview_zoom_options: TypedFunc<(), u64>,
-    preview_zoom_step: TypedFunc<(f32, i32), u32>,
+    preview_zoom_step: TypedFunc<(u32, f32, i32), u32>,
+    ui_scale_step: TypedFunc<(i32, i32), u32>,
 }
 
 impl UiRuntime {
@@ -267,7 +278,6 @@ impl UiRuntime {
         let ribbon_strip = RibbonStrip {
             spacing: (metrics as u16).into(),
             height: u32::from((metrics >> 16) as u16),
-            commands_overlap: ((metrics >> 48) as u16).into(),
         };
         let data_group_metrics = instance
             .get_typed_func::<(), u32>(&store, "data_group_metrics")?
@@ -288,6 +298,7 @@ impl UiRuntime {
             tab_icon: instance.get_typed_func(&store, "ribbon_tab_icon")?,
             tab_viewport: instance.get_typed_func(&store, "ribbon_tab_viewport")?,
             tab_page: instance.get_typed_func(&store, "ribbon_tab_page")?,
+            command_page: instance.get_typed_func(&store, "ribbon_command_page")?,
             tab_reveal: instance.get_typed_func(&store, "ribbon_tab_reveal")?,
             ribbon_strip,
             collapsed: instance.get_typed_func(&store, "ribbon_collapsed")?,
@@ -342,6 +353,12 @@ impl UiRuntime {
             chart_display_unit_spec: instance.get_typed_func(&store, "chart_display_unit_spec")?,
             home_font_search_spec: instance.get_typed_func(&store, "home_font_search_spec")?,
             chart_gradient_spec: instance.get_typed_func(&store, "chart_gradient_spec")?,
+            chart_bubble_spec: instance.get_typed_func(&store, "chart_bubble_spec")?,
+            chart_bubble_states: instance.get_typed_func(&store, "chart_bubble_states")?,
+            chart_scatter_spec: instance.get_typed_func(&store, "chart_scatter_spec")?,
+            word_insert_states: instance.get_typed_func(&store, "word_insert_states")?,
+            word_insert_label: instance.get_typed_func(&store, "word_insert_label")?,
+            word_table_panel_rows: instance.get_typed_func(&store, "word_table_panel_rows")?,
             home_format_text: instance.get_typed_func(&store, "home_format_text")?,
             home_format_metrics: instance.get_typed_func(&store, "home_format_metrics")?,
             home_format_icon: instance.get_typed_func(&store, "home_format_icon")?,
@@ -354,6 +371,7 @@ impl UiRuntime {
             print: instance.get_typed_func(&store, "ribbon_print")?,
             print_group: instance.get_typed_func(&store, "print_group")?,
             print_button: instance.get_typed_func(&store, "print_button")?,
+            print_button_states: instance.get_typed_func(&store, "print_button_states")?,
             print_field: instance.get_typed_func(&store, "print_field")?,
             print_toggle: instance.get_typed_func(&store, "print_toggle")?,
             chart_print_size_plan: instance.get_typed_func(&store, "chart_print_size_plan")?,
@@ -404,6 +422,8 @@ impl UiRuntime {
             workspace_accessories: instance.get_typed_func(&store, "workspace_accessories")?,
             workspace_regions: instance.get_typed_func(&store, "workspace_regions")?,
             slide_workspace_layout: instance.get_typed_func(&store, "slide_workspace_layout")?,
+            slide_notes_portions: instance.get_typed_func(&store, "slide_notes_portions")?,
+            slide_notes_image_size: instance.get_typed_func(&store, "slide_notes_image_size")?,
             slide_workspace_label: instance.get_typed_func(&store, "slide_workspace_label")?,
             grid_axis: instance.get_typed_func(&store, "grid_axis")?,
             grid_axis_buffer,
@@ -476,6 +496,7 @@ impl UiRuntime {
             preview_label: instance.get_typed_func(&store, "preview_label")?,
             preview_zoom_options: instance.get_typed_func(&store, "preview_zoom_options")?,
             preview_zoom_step: instance.get_typed_func(&store, "preview_zoom_step")?,
+            ui_scale_step: instance.get_typed_func(&store, "ui_scale_step")?,
             store,
         })
     }
@@ -514,11 +535,18 @@ pub(super) struct RibbonCommandLayout {
     pub(super) padding: [u8; 2],
 }
 
-pub(super) fn ribbon_command_layout(name: &str, kind: Kind) -> RibbonCommandLayout {
+pub(super) fn ribbon_command_layout(
+    name: &str,
+    kind: Kind,
+    grouped_chart: bool,
+) -> RibbonCommandLayout {
     let index = ribbon_tab_index(name).map_or(-1, |index| index as i32);
     let layout = UI.with_borrow_mut(|ui| {
         ui.command_layout
-            .call(&mut ui.store, (index, document_kind_code(kind)))
+            .call(
+                &mut ui.store,
+                (index, document_kind_code(kind), i32::from(grouped_chart)),
+            )
             .expect("read ribbon command layout in Wasm")
     });
     let [
@@ -1566,7 +1594,7 @@ pub(super) fn grid_pointer(
 }
 
 pub(super) fn preview_wheel(
-    scroll: crate::ui_abi::PreviewScroll,
+    scroll: Option<crate::ui_abi::PreviewScroll>,
     delta: iced::mouse::ScrollDelta,
     remainder: &mut f32,
 ) -> i32 {
@@ -1575,21 +1603,33 @@ pub(super) fn preview_wheel(
         iced::mouse::ScrollDelta::Pixels { x, y } => (x, y, 1),
     };
     let result = UI.with_borrow_mut(|ui| {
+        let mode = scroll.unwrap_or(crate::ui_abi::PreviewScroll::None) as u32;
         ui.preview_wheel
-            .call(&mut ui.store, (x, y, *remainder, pixels, scroll as u32))
+            .call(
+                &mut ui.store,
+                (x, y, *remainder, pixels, mode, scroll.is_none().into()),
+            )
             .expect("handle preview wheel in Wasm")
     });
     *remainder = f32::from_bits((result >> 32) as u32);
     result as i32
 }
 
-pub(super) fn preview_zoom_step(displayed_scale: f32, wheel: i32) -> Option<u32> {
+pub(super) fn preview_zoom_step(zoom: u32, displayed_scale: f32, wheel: i32) -> Option<u32> {
     let zoom = UI.with_borrow_mut(|ui| {
         ui.preview_zoom_step
-            .call(&mut ui.store, (displayed_scale, wheel))
+            .call(&mut ui.store, (zoom, displayed_scale, wheel))
             .expect("step preview zoom in Wasm")
     });
     (zoom != 0).then_some(zoom)
+}
+
+pub(super) fn ui_scale_step(current: i32, steps: i32) -> usize {
+    UI.with_borrow_mut(|ui| {
+        ui.ui_scale_step
+            .call(&mut ui.store, (current, steps))
+            .expect("step interface scale in Wasm")
+    }) as usize
 }
 
 pub(super) fn grid_drag_edge(position: f32, start: f32, end: f32, reversed: bool) -> (f32, i32) {
@@ -2267,6 +2307,31 @@ pub(super) struct SlideWorkspaceLabels {
     pub empty_notes: String,
 }
 
+pub(super) fn slide_notes_portions() -> (u16, u16) {
+    let packed = UI.with_borrow_mut(|ui| {
+        ui.slide_notes_portions
+            .call(&mut ui.store, ())
+            .expect("read slide notes workspace proportions in Wasm")
+    });
+    (packed as u16, (packed >> 16) as u16)
+}
+
+pub(super) fn slide_notes_image_size(
+    width: u32,
+    height: u32,
+    viewport: iced::Size,
+) -> Option<[u32; 2]> {
+    let packed = UI.with_borrow_mut(|ui| {
+        ui.slide_notes_image_size
+            .call(
+                &mut ui.store,
+                (width, height, viewport.width, viewport.height),
+            )
+            .expect("size the slide notes preview in Wasm")
+    });
+    (packed != 0).then_some([packed as u32, (packed >> 32) as u32])
+}
+
 pub(super) fn slide_workspace_labels() -> &'static SlideWorkspaceLabels {
     static LABELS: OnceLock<SlideWorkspaceLabels> = OnceLock::new();
     LABELS.get_or_init(|| {
@@ -2308,6 +2373,15 @@ fn wasm_slide_workspace_applies_editor_and_notes_pane_metrics() {
     );
     assert_eq!(notes.title_padding, [6., 10.]);
     assert!(notes.editable);
+    assert_eq!(slide_notes_portions(), (2, 1));
+    assert_eq!(
+        slide_notes_image_size(1120, 630, iced::Size::new(960., 150.)),
+        Some([400, 225])
+    );
+    assert_eq!(
+        slide_notes_image_size(1120, 630, iced::Size::new(960., 480.)),
+        None
+    );
     assert!(!slide_workspace_layout(ReadOnlySlideNotes, true, false).editable);
     assert!(!slide_workspace_layout(SlideNotes, true, true).editable);
     assert_eq!(
@@ -2386,7 +2460,6 @@ pub(super) fn ribbon_active_tab(
 pub(super) struct RibbonStrip {
     pub spacing: f32,
     pub height: u32,
-    pub commands_overlap: f32,
 }
 
 pub(super) fn ribbon_strip() -> RibbonStrip {
@@ -2409,6 +2482,23 @@ pub(super) fn ribbon_tab_page(visible: u32, offset: f32, width: f32, forward: bo
             .call(&mut ui.store, (visible, offset, width, i32::from(forward)))
             .expect("page ribbon tabs in Wasm")
     })
+}
+
+pub(super) fn ribbon_command_page(offset: f32, width: f32, content: f32, direction: f32) -> f32 {
+    UI.with_borrow_mut(|ui| {
+        ui.command_page
+            .call(&mut ui.store, (offset, width, content, direction))
+            .expect("page ribbon commands in Wasm")
+    })
+}
+
+#[test]
+fn bundled_ribbon_command_paging_keeps_overlap_and_clamps_edges() {
+    assert_eq!(ribbon_command_page(0., 300., 900., 1.), 248.);
+    assert_eq!(ribbon_command_page(580., 300., 900., 1.), 600.);
+    assert_eq!(ribbon_command_page(10., 300., 900., -1.), 0.);
+    assert_eq!(ribbon_command_page(0., 300., 200., 1.), 0.);
+    assert_eq!(ribbon_command_page(10., 80., 900., 1.), 50.);
 }
 
 pub(super) fn ribbon_tab_reveal(visible: u32, name: &str, offset: f32, width: f32) -> f32 {
@@ -2589,6 +2679,31 @@ pub(super) fn chart_print_size_controls(
                 code & CHART_PRINT_SIZE_SELECTED != 0,
             )
         })
+}
+
+pub(super) fn print_button_states(
+    editable: bool,
+    fit_pages: bool,
+    scale: f32,
+    append_range: bool,
+) -> impl Fn(PrintButton) -> (bool, bool) {
+    let states = UI.with_borrow_mut(|ui| {
+        ui.print_button_states
+            .call(
+                &mut ui.store,
+                (
+                    editable.into(),
+                    fit_pages.into(),
+                    scale,
+                    append_range.into(),
+                ),
+            )
+            .expect("project print button states in Wasm")
+    });
+    move |item| {
+        let bit = 1 << item as u32;
+        (states & bit != 0, (states >> 16) & bit != 0)
+    }
 }
 
 pub(super) fn print_button(item: PrintButton) -> &'static RibbonButton {
@@ -2975,7 +3090,7 @@ pub(super) struct SlideHandoutControls {
     selected: u8,
     pub layout_width: u32,
     pub text_size: u32,
-    pub padding: f32,
+    pub padding: [u16; 2],
     pub spacing: u32,
 }
 
@@ -3009,7 +3124,10 @@ pub(super) fn slide_handout_controls(
         selected,
         layout_width: width.into(),
         text_size: size.into(),
-        padding: padding.into(),
+        padding: [
+            padding.into(),
+            crate::ui_abi::RIBBON_FIELD_PADDING[1].into(),
+        ],
         spacing: spacing.into(),
     }
 }
@@ -3112,8 +3230,10 @@ fn wasm_handout_ribbon_disables_fit_outside_single_slide_output() {
             .collect::<Vec<_>>(),
         Handout::ALL
     );
+    assert_eq!(layouts[0].to_string(), "フルページのスライド");
     assert_eq!(layouts[2].to_string(), "3スライド＋メモ欄");
     assert_eq!(layouts[6].to_string(), "ノートページ");
+    assert_eq!(layouts[7].to_string(), "配布資料（1スライド）");
     let colors = slide_handout_colors();
     assert_eq!(
         colors.iter().map(|option| option.value).collect::<Vec<_>>(),
@@ -3651,6 +3771,171 @@ pub(super) fn chart_gradient_spec(item: usize) -> &'static RibbonInput {
     })
 }
 
+pub(super) fn chart_bubble_spec(item: usize) -> &'static RibbonInput {
+    static FIELDS: [OnceLock<RibbonInput>; 6] = [const { OnceLock::new() }; 6];
+    FIELDS[item].get_or_init(|| {
+        UI.with_borrow_mut(|ui| {
+            let [label, metrics] = [0, 1].map(|part| {
+                ui.chart_bubble_spec
+                    .call(&mut ui.store, (item as u32, part))
+                    .expect("read bubble chart controls from Wasm")
+            });
+            ribbon_input(ui, label, metrics, 0)
+        })
+    })
+}
+
+pub(super) fn chart_bubble_states(editable: bool, by_area: bool, negative: bool) -> [bool; 4] {
+    let states = UI.with_borrow_mut(|ui| {
+        ui.chart_bubble_states
+            .call(
+                &mut ui.store,
+                (editable.into(), by_area.into(), negative.into()),
+            )
+            .expect("read bubble chart control states from Wasm")
+    });
+    std::array::from_fn(|index| states & (1 << index) != 0)
+}
+
+#[test]
+fn bundled_bubble_controls_keep_selection_in_read_only_charts() {
+    let scale = chart_bubble_spec(1);
+    assert_eq!(
+        (&*scale.label, scale.width, scale.padding),
+        ("倍率 %", 70, [3, 3])
+    );
+    assert_eq!(
+        chart_bubble_states(true, true, false),
+        [true, true, false, false]
+    );
+    assert_eq!(
+        chart_bubble_states(false, false, true),
+        [false, false, true, true]
+    );
+}
+
+pub(super) fn word_table_panel_rows(active: usize, count: usize) -> std::ops::Range<usize> {
+    let bounds = UI.with_borrow_mut(|ui| {
+        ui.word_table_panel_rows
+            .call(&mut ui.store, (active as u32, count as u32))
+            .expect("read Word table row window from Wasm")
+    });
+    bounds as u32 as usize..(bounds >> 32) as usize
+}
+
+pub(super) struct WordInsertStates(u64);
+
+impl WordInsertStates {
+    pub(super) fn visible(&self, item: crate::ui_abi::WordInsertControl) -> bool {
+        self.0 & u64::from(item.bit()) != 0
+    }
+
+    pub(super) fn enabled(&self, item: crate::ui_abi::WordInsertControl) -> bool {
+        (self.0 >> 16) & u64::from(item.bit()) != 0
+    }
+
+    pub(super) fn selected(&self, item: crate::ui_abi::WordInsertControl) -> bool {
+        (self.0 >> 32) & u64::from(item.bit()) != 0
+    }
+}
+
+pub(super) fn word_insert_states(
+    editable: bool,
+    paragraph: bool,
+    selected: u32,
+) -> WordInsertStates {
+    WordInsertStates(UI.with_borrow_mut(|ui| {
+        ui.word_insert_states
+            .call(&mut ui.store, (editable.into(), paragraph.into(), selected))
+            .expect("read Word insert states from Wasm")
+    }))
+}
+
+pub(super) fn word_insert_label(item: crate::ui_abi::WordInsertControl) -> &'static str {
+    word_insert_text(item, false)
+}
+
+pub(super) fn word_insert_text(item: crate::ui_abi::WordInsertControl, hint: bool) -> &'static str {
+    use crate::ui_abi::WordInsertControl;
+    static LABELS: [[OnceLock<String>; 2]; WordInsertControl::ALL.len()] =
+        [const { [const { OnceLock::new() }; 2] }; WordInsertControl::ALL.len()];
+    LABELS[item as usize][usize::from(hint)].get_or_init(|| {
+        UI.with_borrow_mut(|ui| {
+            let text = ui
+                .word_insert_label
+                .call(&mut ui.store, (item as u32, hint.into()))
+                .expect("read Word insert label from Wasm");
+            ui.text(text)
+        })
+    })
+}
+
+#[test]
+fn bundled_word_insert_states_follow_paragraph_selection_and_editability() {
+    use crate::ui_abi::WordInsertControl::*;
+    let empty = word_insert_states(true, false, u32::MAX);
+    assert!(empty.enabled(AppendParagraph) && empty.enabled(PageBreak));
+    assert!(!empty.visible(KeepNext) && !empty.selected(KeepNext));
+    assert!(empty.enabled(TableRows) && empty.visible(InsertTable));
+    assert!(!empty.enabled(InsertTable));
+    assert!(word_insert_states(true, true, 0).enabled(InsertTable));
+    let current = word_insert_states(false, true, BreakBefore.bit() | KeepLines.bit());
+    assert!(current.visible(WidowControl));
+    assert!(!current.enabled(AppendParagraph) && !current.enabled(BreakBefore));
+    assert!(!current.enabled(TableColumns) && !current.enabled(InsertTable));
+    assert!(current.selected(BreakBefore) && current.selected(KeepLines));
+    assert!(!current.selected(KeepNext));
+    assert_eq!(word_insert_label(SuppressLineNumbers), "行番号を抑制");
+    assert_eq!(word_insert_text(TableColumns, true), "列数");
+}
+
+pub(super) fn chart_scatter_styles() -> &'static [(String, String); 5] {
+    static STYLES: OnceLock<[(String, String); 5]> = OnceLock::new();
+    STYLES.get_or_init(|| {
+        UI.with_borrow_mut(|ui| {
+            std::array::from_fn(|index| {
+                let [label, value] = [0, 1].map(|part| {
+                    let text = ui
+                        .chart_scatter_spec
+                        .call(&mut ui.store, (index as u32, part))
+                        .expect("read scatter style from Wasm");
+                    ui.text(text)
+                });
+                (label, value)
+            })
+        })
+    })
+}
+
+pub(super) fn chart_scatter_field() -> &'static RibbonInput {
+    static FIELD: OnceLock<RibbonInput> = OnceLock::new();
+    FIELD.get_or_init(|| {
+        UI.with_borrow_mut(|ui| {
+            let [label, metrics, placeholder] = [0, 1, 3].map(|part| {
+                ui.chart_scatter_spec
+                    .call(&mut ui.store, (5, part))
+                    .expect("read scatter field from Wasm")
+            });
+            ribbon_input(ui, label, metrics, placeholder)
+        })
+    })
+}
+
+#[test]
+fn bundled_scatter_picker_exposes_all_file_format_values() {
+    assert_eq!(
+        chart_scatter_styles()
+            .each_ref()
+            .map(|(_, value)| value.as_str()),
+        ["marker", "line", "lineMarker", "smooth", "smoothMarker"]
+    );
+    let field = chart_scatter_field();
+    assert_eq!(
+        (&*field.label, &*field.hint, field.width),
+        ("散布図の表示形式", "表示形式", 120)
+    );
+}
+
 #[test]
 fn bundled_chart_gradient_fields_include_rectangular_focus_help() {
     assert_eq!(chart_gradient_spec(0).label, "プロット領域のグラデーション");
@@ -3873,22 +4158,28 @@ pub(super) fn sheet_ruby_options(item: SheetRubyControl) -> [&'static str; 4] {
 
 pub(super) fn view_commands(
     kind: Kind,
-    preview: bool,
-    window: bool,
-) -> impl Iterator<Item = ViewButton> {
+    flags: u32,
+    (rows, columns): (u32, u32),
+) -> impl Iterator<Item = (ViewButton, bool, bool)> {
+    use crate::ui_abi::view_flags::*;
     let plan = UI.with_borrow_mut(|ui| {
         ui.view_commands
             .call(
                 &mut ui.store,
-                (
-                    document_kind_code(kind) as u32,
-                    preview.into(),
-                    window.into(),
-                ),
+                (document_kind_code(kind) as u32, flags, rows, columns),
             )
             .expect("build View ribbon in Wasm")
     });
-    ordered_codes(plan.into()).map(|code| ViewButton::ALL[code as usize - 1])
+    plan.to_le_bytes()
+        .into_iter()
+        .take_while(|&entry| entry != 0)
+        .map(|entry| {
+            (
+                ViewButton::ALL[(entry & COMMAND_MASK) as usize - 1],
+                entry & ENABLED != 0,
+                entry & SELECTED != 0,
+            )
+        })
 }
 
 pub(super) fn header_button(item: HeaderItem) -> &'static HeaderButton {
@@ -5899,9 +6190,10 @@ mod tests {
 
     #[test]
     fn bundled_guest_supplies_view_commands_for_each_workspace() {
-        let labels = |kind, preview, window| {
-            view_commands(kind, preview, window)
-                .map(|item| {
+        use crate::ui_abi::view_flags::*;
+        let labels = |kind, flags| {
+            view_commands(kind, flags, (0, 0))
+                .map(|(item, _, _)| {
                     let button = view_button(item);
                     assert_eq!(button.height, 60);
                     assert!(!button.icon.is_empty());
@@ -5910,20 +6202,94 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            labels(Kind::Spreadsheet, false, false),
-            ["印刷プレビュー", "リボン最小化", "行・列を固定", "固定解除"]
+            labels(Kind::Spreadsheet, 0),
+            [
+                "印刷プレビュー",
+                "リボン最小化",
+                "行・列を固定",
+                "先頭行を固定",
+                "先頭列を固定",
+                "固定解除"
+            ]
         );
         assert_eq!(
-            labels(Kind::Document, true, false),
+            labels(Kind::Document, PREVIEW),
             ["編集画面", "リボン最小化"]
         );
         assert_eq!(
-            labels(Kind::Presentation, false, false),
+            labels(Kind::Presentation, 0),
             ["印刷プレビュー", "リボン最小化", "発表者ノート"]
         );
         assert_eq!(
-            labels(Kind::Presentation, false, true),
+            labels(Kind::Presentation, WINDOW),
             ["文書を閉じる", "ファイルを開く"]
+        );
+    }
+
+    #[test]
+    fn bundled_guest_supplies_view_command_states() {
+        use crate::ui_abi::{ViewButton::*, view_flags::*};
+        let panes = |flags, frozen| {
+            view_commands(Kind::Spreadsheet, flags, frozen)
+                .skip(2)
+                .map(|(item, enabled, selected)| (item as u8, enabled, selected))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            panes(CAN_CHANGE_PANES, (0, 0)),
+            [
+                (FreezePanes as u8, false, false),
+                (FreezeTopRow as u8, true, false),
+                (FreezeFirstColumn as u8, true, false),
+                (UnfreezePanes as u8, false, false),
+            ]
+        );
+        assert_eq!(
+            panes(CAN_CHANGE_PANES | SELECTION_AFTER_A1, (1, 0)),
+            [
+                (FreezePanes as u8, true, false),
+                (FreezeTopRow as u8, true, true),
+                (FreezeFirstColumn as u8, true, false),
+                (UnfreezePanes as u8, true, false),
+            ]
+        );
+        assert_eq!(
+            panes(SELECTION_AFTER_A1, (0, 1))[2],
+            (FreezeFirstColumn as u8, false, true)
+        );
+        assert_eq!(
+            panes(SELECTION_AFTER_A1, (2, 3))[0],
+            (FreezePanes as u8, false, true)
+        );
+        assert!(matches!(
+            view_commands(Kind::Presentation, NOTES_VISIBLE, (0, 0)).last(),
+            Some((SlideNotes, true, true))
+        ));
+    }
+
+    #[test]
+    fn bundled_guest_supplies_print_button_states() {
+        use PrintButton::*;
+        let read_only = print_button_states(false, false, 1., true);
+        for item in PrintButton::ALL {
+            assert_eq!(
+                read_only(item),
+                (
+                    matches!(item, Preview | Print | Pdf | HeaderFormat),
+                    matches!(item, ActualSize),
+                )
+            );
+        }
+        let invalid_range = print_button_states(true, false, 1., false);
+        assert_eq!(invalid_range(AddSelectionRange), (false, false));
+        assert_eq!(invalid_range(SelectionRange), (true, false));
+        assert_eq!(invalid_range(ActualSize), (true, true));
+        let fit_pages = print_button_states(true, true, 1., true);
+        assert_eq!(fit_pages(ActualSize), (true, false));
+        assert_eq!(fit_pages(AddSelectionRange), (true, false));
+        assert_eq!(
+            print_button_states(true, false, 0.9, true)(ActualSize),
+            (true, false)
         );
     }
 
@@ -5935,6 +6301,10 @@ mod tests {
             ("名前を付けて", 102, 52)
         );
         assert_eq!(file_button(FileCommand::HandoutPdf).label, "配布資料PDF");
+        assert_ne!(
+            file_button(FileCommand::HandoutPdf).icon,
+            file_button(FileCommand::SlidePdf).icon,
+        );
         for id in 1..=FileCommand::OpenPath as u64 {
             let spec = file_button(FileCommand::from_code(id));
             assert!(
@@ -6411,32 +6781,44 @@ mod tests {
     #[test]
     fn bundled_guest_selects_command_layout_for_tab_and_document_kind() {
         let sheet = Kind::Spreadsheet;
-        let home = ribbon_command_layout("ホーム", sheet);
+        let home = ribbon_command_layout("ホーム", sheet, false);
         assert_eq!((home.height, home.home), (158, true));
         assert_eq!(home.children, [1, 2, 3]);
         assert_eq!(
             (home.horizontal, home.vertical, home.padding),
             ([5, 3], [0, 0], [0, 3])
         );
-        let page = ribbon_command_layout("ページ レイアウト", sheet);
+        let page = ribbon_command_layout("ページ レイアウト", sheet, false);
         assert_eq!((page.height, page.home), (148, false));
         assert_eq!(
             (page.horizontal, page.vertical, page.padding),
             ([5, 3], [7, 4], [7, 4])
         );
         assert_eq!(
-            ribbon_command_layout("ページ レイアウト", Kind::Document).height,
+            ribbon_command_layout("ページ レイアウト", Kind::Document, false).height,
             144
         );
-        assert_eq!(ribbon_command_layout("グラフの書式", sheet).height, 164);
-        assert_eq!(ribbon_command_layout("表示", sheet).height, 144);
-        assert_eq!(ribbon_command_layout("", sheet).height, 144);
+        assert_eq!(
+            ribbon_command_layout("グラフの書式", sheet, false).height,
+            164
+        );
+        assert_eq!(
+            ribbon_command_layout("グラフの系列", sheet, false).height,
+            164
+        );
+        assert_eq!(ribbon_command_layout("図形の書式", sheet, true).height, 164);
+        assert_eq!(
+            ribbon_command_layout("図形の書式", sheet, false).height,
+            144
+        );
+        assert_eq!(ribbon_command_layout("表示", sheet, false).height, 144);
+        assert_eq!(ribbon_command_layout("", sheet, false).height, 144);
     }
 
     #[test]
     fn bundled_guest_shows_tab_scroll_only_below_the_required_width() {
         let strip = ribbon_strip();
-        assert_eq!((strip.height, strip.commands_overlap), (56, 52.));
+        assert_eq!(strip.height, 56);
         for kind in [Kind::Spreadsheet, Kind::Document, Kind::Presentation] {
             for context in [false, true] {
                 let visible = ribbon_visibility(kind, context, context, context, false);
@@ -6559,11 +6941,11 @@ mod tests {
         assert_eq!(
             ribbon_sections(Kind::Presentation, []).collect::<Vec<_>>(),
             [
+                SlidePrint,
+                SlidePdf,
                 SlideSize,
                 SlidePaper,
                 SlideMargins,
-                SlidePrint,
-                SlidePdf,
                 SlideTarget,
                 SlideHandout
             ]
@@ -6574,9 +6956,10 @@ mod tests {
     fn bundled_guest_keeps_all_print_groups_in_order_for_legacy_and_modern_sheets() {
         use PrintGroup::*;
         let modern = [
+            Output,
+            Scale,
             Range,
             Setup,
-            Scale,
             PaperSize,
             Margins,
             FitPages,
@@ -6587,7 +6970,6 @@ mod tests {
             Placement,
             Items,
             FirstPage,
-            Output,
         ];
         assert_eq!(
             ribbon_print(Kind::Spreadsheet, false, false, false).collect::<Vec<_>>(),
@@ -6595,11 +6977,11 @@ mod tests {
         );
         assert_eq!(
             ribbon_print(Kind::Spreadsheet, true, false, false).collect::<Vec<_>>(),
-            [&[Range, PartialBreaks], &modern[1..]].concat()
+            [&modern[..4], &[PartialBreaks], &modern[4..]].concat()
         );
         assert_eq!(
             ribbon_print(Kind::Document, false, false, false).collect::<Vec<_>>(),
-            [Setup, PaperSize, Margins, Output, Scale]
+            [Output, Setup, PaperSize, Margins, Scale]
         );
         assert!(
             ribbon_print(Kind::Presentation, true, false, false)
@@ -6609,36 +6991,41 @@ mod tests {
         assert_eq!(
             ribbon_print(Kind::Spreadsheet, true, true, true).collect::<Vec<_>>(),
             [
+                Output,
                 Setup,
                 ChartSize,
                 PaperSize,
                 Margins,
                 HeaderFooter,
                 HeaderVariants,
-                FirstPage,
-                Output
+                FirstPage
             ]
         );
         assert_eq!(print_group(ChartSize).label, "グラフの印刷サイズ");
         let repair: Vec<_> = ribbon_print(Kind::Spreadsheet, true, false, true).collect();
         assert_eq!(
-            &repair[..4],
-            &[RowHeadings, ColumnHeadings, Range, PartialBreaks]
+            &repair[..7],
+            &[
+                RowHeadings,
+                ColumnHeadings,
+                Output,
+                Scale,
+                Range,
+                Setup,
+                PartialBreaks
+            ]
         );
         assert!(
-            repair[4..].iter().copied().eq(modern
+            repair[7..].iter().copied().eq(modern
                 .into_iter()
-                .skip(1)
+                .skip(4)
                 .filter(|group| { !matches!(group, RowHeadings | ColumnHeadings) }))
         );
         for group in ribbon_print(Kind::Spreadsheet, true, false, false) {
             let spec = print_group(group);
             assert!(!spec.label.is_empty());
             assert_eq!(spec.header_format, group == HeaderFooter);
-            assert_eq!(
-                spec.separator,
-                !matches!(group, RowHeadings | HeaderFooter | Output)
-            );
+            assert_eq!(spec.separator, !matches!(group, RowHeadings | HeaderFooter));
         }
         assert_eq!(print_group(PaperSize).label, "用紙寸法 mm");
         assert_eq!(print_group(HeaderFooter).label, "ヘッダー / フッター");

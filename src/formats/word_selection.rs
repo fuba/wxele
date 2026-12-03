@@ -619,18 +619,20 @@ pub(super) fn update_ruby_size(element: &mut Element, size: u16, styles: &Styles
     if !(1..=200).contains(&size) {
         return Err("ルビの文字サイズは0.5〜100 ptで指定してください".into());
     }
-    fn set_property(parent: &mut Element, name: &str, value: &str) -> bool {
+    fn set_property(parent: &mut Element, name: &str, value: u16) -> bool {
         if let Some(property) = parent.child_ns_mut(name, W) {
-            if property.attr("w:val") == Some(value) {
+            if property.attr("w:val").and_then(docx::half_point_measure)
+                == Some(f32::from(value) / 2.)
+            {
                 return false;
             }
-            property.set("w:val", value);
+            property.set("w:val", &value.to_string());
         } else {
-            parent.push(parent.new_child(name).with("w:val", value));
+            parent.push(parent.new_child(name).with("w:val", &value.to_string()));
         }
         true
     }
-    fn resize_reading_runs(element: &mut Element, size: &str, styles: &Styles) -> Result<bool> {
+    fn resize_reading_runs(element: &mut Element, size: u16, styles: &Styles) -> Result<bool> {
         if element.namespace_uri() == Some(W) && element.local() == "r" {
             let mut changed = false;
             for name in ["sz", "szCs"] {
@@ -657,9 +659,8 @@ pub(super) fn update_ruby_size(element: &mut Element, size: u16, styles: &Styles
             .children
             .insert(0, Node::Element(element.new_child("rubyPr")));
     }
-    let size = size.to_string();
     let properties = element.child_ns_mut("rubyPr", W).unwrap();
-    let mut changed = set_property(properties, "hps", &size);
+    let mut changed = set_property(properties, "hps", size);
     // hps follows rubyAlign and precedes the other ruby properties.
     if changed
         && let Some(index) = properties.children.iter().position(|node|
@@ -674,7 +675,7 @@ pub(super) fn update_ruby_size(element: &mut Element, size: u16, styles: &Styles
         }
     }
     if let Some(reading) = element.child_ns_mut("rt", W) {
-        changed |= resize_reading_runs(reading, &size, styles)?;
+        changed |= resize_reading_runs(reading, size, styles)?;
     }
     Ok(changed)
 }
@@ -1639,9 +1640,10 @@ mod tests {
     fn changing_reading_preserves_run_properties_and_rejects_partial_updates() {
         let mut package = docx::write(&Document::new(Kind::Document)).unwrap();
         package.parts.insert("word/document.xml".into(), format!(
-            r#"<w:document xmlns:w="{W}"><w:body><w:p><w:r><w:ruby><w:rt><w:r><w:rPr><w:b/></w:rPr><w:t>とう</w:t></w:r><w:hyperlink w:anchor="reading"><w:r><w:rPr><w:i/></w:rPr><w:t>きょう</w:t></w:r></w:hyperlink></w:rt><w:rubyBase><w:r><w:t>東京</w:t></w:r></w:rubyBase></w:ruby></w:r></w:p><w:sectPr/></w:body></w:document>"#
+            r#"<w:document xmlns:w="{W}"><w:body><w:p><w:r><w:ruby><w:rubyPr><w:hps w:val="6pt"/></w:rubyPr><w:rt><w:r><w:rPr><w:b/><w:sz w:val="6pt"/></w:rPr><w:t>とう</w:t></w:r><w:hyperlink w:anchor="reading"><w:r><w:rPr><w:i/></w:rPr><w:t>きょう</w:t></w:r></w:hyperlink></w:rt><w:rubyBase><w:r><w:t>東京</w:t></w:r></w:rubyBase></w:ruby></w:r></w:p><w:sectPr/></w:body></w:document>"#
         ).into_bytes());
         let mut doc = docx::read(package).unwrap();
+        assert!(!edit_ruby_size(&mut doc, 0.."東京".len(), "とうきょう", 12).unwrap());
         assert!(edit_ruby_reading(&mut doc, 0.."東京".len(), Some("ひがしきょう")).unwrap());
         let saved = docx::write(&doc).unwrap();
         let root = saved.get("word/document.xml").unwrap();
@@ -1649,6 +1651,11 @@ mod tests {
             .into_iter()
             .fold(&root, |node, tag| node.child_ns(tag, W).unwrap())
             .clone();
+        let ruby_properties = ruby.child_ns("rubyPr", W).unwrap();
+        assert_eq!(
+            ruby_properties.child_ns("hps", W).unwrap().attr("w:val"),
+            Some("6pt")
+        );
         let runs: Vec<_> = ruby.child_ns("rt", W).unwrap().elements().collect();
         assert_eq!(runs.len(), 2);
         assert_eq!(runs[1].attr("w:anchor"), Some("reading"));

@@ -437,6 +437,9 @@ pub(crate) fn insert(
     columns: usize,
 ) -> Result<usize> {
     use crate::model::*;
+    if doc.read_only {
+        return Err("読み取り専用の文書には表を挿入できません".into());
+    }
     let Content::Text(paragraphs) = &doc.content else {
         return Err("表の挿入は文書で使えます".into());
     };
@@ -1663,9 +1666,12 @@ pub(crate) struct Shading {
 fn number(e: &Element, attr: &str) -> Option<f32> {
     e.attr(attr)?.parse::<f32>().ok().filter(|v| v.is_finite())
 }
+fn measure(e: &Element, attr: &str) -> Option<f32> {
+    super::docx::page_measure_points(e.attr(attr)?)
+}
 fn preferred_width(element: &Element) -> Option<(f32, bool)> {
     let (width, pct) = match element.attr("w:type")? {
-        "dxa" => (number(element, "w:w")? / 20., false),
+        "dxa" => (measure(element, "w:w")?, false),
         "pct" => {
             let value = element.attr("w:w")?;
             let ratio = if let Some(percent) = value.strip_suffix('%') {
@@ -1799,9 +1805,9 @@ fn margins(e: Option<&Element>, mut values: [f32; 4]) -> [f32; 4] {
             };
             if let Some(edge) = e.child_ns(logical, W).or_else(|| e.child_ns(name, W))
                 && matches!(edge.attr("w:type"), None | Some("dxa"))
-                && let Some(n) = number(edge, "w:w")
+                && let Some(n) = measure(edge, "w:w")
             {
-                values[i] = n.max(0.) / 20.;
+                values[i] = n.max(0.);
             }
         }
     }
@@ -2095,6 +2101,36 @@ pub(super) fn cell_properties_at_mut<'a>(
     cell_properties_mut(row, col)
 }
 
+#[test]
+fn word_table_reads_dimensions_with_explicit_units() {
+    let source = format!(
+        r#"<w:tbl xmlns:w="{W}">
+          <w:tblPr>
+            <w:tblW w:type="dxa" w:w="3in"/>
+            <w:tblInd w:type="dxa" w:w="-1pc"/>
+            <w:tblCellSpacing w:type="dxa" w:w="0.1in"/>
+            <w:tblCellMar><w:start w:type="dxa" w:w="2.54mm"/></w:tblCellMar>
+          </w:tblPr>
+          <w:tblGrid><w:gridCol w:w="3in"/></w:tblGrid>
+          <w:tr>
+            <w:trPr><w:trHeight w:val="1pi" w:hRule="exact"/></w:trPr>
+            <w:tc><w:tcPr><w:tcW w:type="dxa" w:w="216pt"/></w:tcPr><w:p/></w:tc>
+          </w:tr>
+        </w:tbl>"#
+    );
+    let root = super::xml::parse(source.as_bytes()).unwrap();
+    let tables = read_styled(&root, &super::docx_styles::Styles::default()).unwrap();
+    let table = &tables.tables[0];
+    assert_eq!(table.width, Some((216., false)));
+    assert_eq!(table.grid, [216.]);
+    assert_eq!(table.indent, -12.);
+    let row = &table.rows[0];
+    assert_eq!(row.spacing, 7.2);
+    assert_eq!(row.height, 12.);
+    assert!(row.exact);
+    assert_eq!(row.cells[0].margins[3], 7.2);
+}
+
 pub(super) fn read_styled(root: &Element, styles: &super::docx_styles::Styles) -> Result<Tables> {
     fn count(e: &Element, index: &mut usize) -> Result<()> {
         if e.namespace_uri() == Some(W) {
@@ -2163,7 +2199,7 @@ pub(super) fn read_styled(root: &Element, styles: &super::docx_styles::Styles) -
             .map(|g| {
                 g.elements()
                     .filter(|c| c.local() == "gridCol" && c.namespace_uri() == Some(W))
-                    .map(|c| number(c, "w:w").unwrap_or(0.).max(0.) / 20.)
+                    .map(|c| measure(c, "w:w").unwrap_or(0.).max(0.))
                     .collect()
             })
             .unwrap_or_default();
@@ -2245,10 +2281,9 @@ pub(super) fn read_styled(root: &Element, styles: &super::docx_styles::Styles) -
                 .or_else(|| row_styles().find_map(|p| p.child_ns("tblCellSpacing", W)))
                 .or_else(|| table_property("tblCellSpacing"))
                 .filter(|spacing| matches!(spacing.attr("w:type"), None | Some("dxa")))
-                .and_then(|spacing| number(spacing, "w:w"))
+                .and_then(|spacing| measure(spacing, "w:w"))
                 .unwrap_or(0.)
-                .max(0.)
-                / 20.;
+                .max(0.);
             let row_margins = margins(
                 exceptions.and_then(|p| p.child_ns("tblCellMar", W)),
                 default_margins,
@@ -2453,10 +2488,9 @@ pub(super) fn read_styled(root: &Element, styles: &super::docx_styles::Styles) -
                     .or(shading)
                     .and_then(|shading| shading_fill(shading, theme)),
                 height: height
-                    .and_then(|h| number(h, "w:val"))
+                    .and_then(|h| measure(h, "w:val"))
                     .unwrap_or(0.)
-                    .max(0.)
-                    / 20.,
+                    .max(0.),
                 exact: height.is_some_and(|h| h.attr("w:hRule") == Some("exact")),
                 cant_split: row_property("cantSplit").is_some_and(super::docx_styles::on),
             });
@@ -2473,9 +2507,8 @@ pub(super) fn read_styled(root: &Element, styles: &super::docx_styles::Styles) -
             width,
             indent: table_or_first_row_property("tblInd")
                 .filter(|i| matches!(i.attr("w:type"), None | Some("dxa")))
-                .and_then(|i| number(i, "w:w"))
-                .unwrap_or(0.)
-                / 20.,
+                .and_then(|i| measure(i, "w:w"))
+                .unwrap_or(0.),
             align: table_property("jc")
                 .and_then(|j| j.attr("w:val"))
                 .unwrap_or("left")

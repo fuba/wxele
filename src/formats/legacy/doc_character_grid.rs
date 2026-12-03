@@ -75,7 +75,7 @@ impl FontTable {
             .any(|&index| self.name(index).is_some())
     }
 
-    fn name(&self, index: u16) -> Option<&str> {
+    pub(super) fn name(&self, index: u16) -> Option<&str> {
         self.names
             .get(usize::from(index))
             .map(String::as_str)
@@ -545,6 +545,7 @@ pub(super) struct RunProperties {
     fonts: [Option<u16>; 4],
     font_hint: Option<&'static str>,
     style: Option<u16>,
+    symbol: Option<(u16, u16)>,
     effects: RunEffects,
 }
 
@@ -692,6 +693,7 @@ impl RunProperties {
             fonts: std::array::from_fn(|i| piece.fonts[i].or(self.fonts[i])),
             font_hint: piece.font_hint.or(self.font_hint),
             style: piece.style.or(self.style),
+            symbol: piece.symbol.or(self.symbol),
             effects: RunEffects {
                 double_strike: piece.effects.double_strike.or(self.effects.double_strike),
                 script: piece.effects.script.or(self.effects.script),
@@ -736,6 +738,7 @@ impl RunProperties {
                 .and_then(|fonts| fonts.attr("w:hint"))
                 .and_then(|value| FONT_HINTS.into_iter().find(|&hint| hint == value)),
             style: None,
+            symbol: None,
             effects: RunEffects {
                 double_strike: toggle("dstrike"),
                 script: SCRIPTS
@@ -769,6 +772,7 @@ impl RunProperties {
             fonts: [None; 4],
             font_hint: field(self.font_hint, before.font_hint),
             style: None,
+            symbol: None,
             effects: RunEffects {
                 double_strike: field(self.effects.double_strike, before.effects.double_strike),
                 script: field(self.effects.script, before.effects.script),
@@ -920,9 +924,20 @@ impl RunProperties {
                 run.fonts[slot] = Some(u16::from_le_bytes([record[2], record[3]]));
             }
             0x4a30 => run.style = Some(u16::from_le_bytes([record[2], record[3]])),
+            0x6a09 => {
+                run.symbol = Some((
+                    u16::from_le_bytes([record[2], record[3]]),
+                    u16::from_le_bytes([record[4], record[5]]),
+                ));
+            }
             _ => {}
         })?;
         Ok(run)
+    }
+
+    pub(super) fn symbol_at(runs: &[(Range<usize>, Self)], cp: usize) -> Option<(u16, u16)> {
+        let (range, props) = runs.get(runs.partition_point(|(range, _)| range.end <= cp))?;
+        range.contains(&cp).then_some(props.symbol).flatten()
     }
 
     pub(super) fn formats(self) -> Vec<super::super::word_headers::Format> {

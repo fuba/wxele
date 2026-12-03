@@ -6317,7 +6317,7 @@ fn update_records(
         let mut column_key = None;
         let mut included = [true; 2];
         let appended = added_rows.binary_search(&row).is_ok();
-        let mut unsupported_measure_error = false;
+        let mut unsupported_measure_errors = [false; 2];
         for (index, item) in record.elements_mut().enumerate() {
             let current = (!removed)
                 .then(|| source.cell(row, first_col + index as u32))
@@ -6401,7 +6401,8 @@ fn update_records(
                             .filter(|field| field.index == index)
                             .all(|field| field.aggregates().into_iter().all(counts_values)))
                 {
-                    unsupported_measure_error = true;
+                    unsupported_measure_errors[0] |= !appended && matches!(old, RowKey::Error(_));
+                    unsupported_measure_errors[1] |= !removed && matches!(new, RowKey::Error(_));
                 }
                 if is_measure {
                     values[index] = Some([
@@ -6529,7 +6530,11 @@ fn update_records(
                 }
             }
         }
-        if unsupported_measure_error {
+        if unsupported_measure_errors
+            .into_iter()
+            .zip(included)
+            .any(|(error, included)| error && included)
+        {
             return None;
         }
         if shrinking {

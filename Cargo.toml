@@ -69,6 +69,7 @@ strip = true
 
 
 [patch.crates-io]
+winit = { path = "vendor/winit" }
 iced_graphics = { path = "vendor/iced_graphics" }
 iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
 ironcalc_base = { path = "vendor/ironcalc_base" }

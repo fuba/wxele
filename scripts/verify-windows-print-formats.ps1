@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][string]$Executable,
     [Parameter(Mandatory)][string[]]$InputFiles,
-    [Parameter(Mandatory)][string]$OutputDirectory
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [string]$Locale
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,6 +22,7 @@ foreach ($file in $InputFiles) {
 if ($fixtures.Count -ne $expected.Count) { throw 'Supply one fixture for each of XLSX, XLS, DOCX, DOC, PPTX and PPT.' }
 
 $directory = New-Item -ItemType Directory -Path $OutputDirectory
+$localeArguments = @(if ($Locale) { '--locale'; $Locale })
 function Invoke-Wxele([string[]]$Arguments) {
     $start = [Diagnostics.ProcessStartInfo]::new($program)
     $start.UseShellExecute = $false
@@ -49,12 +51,12 @@ $results = foreach ($extension in $expected) {
     $format = $extension.Substring(1)
     $export = Join-Path $directory.FullName "$format-export.pdf"
     $spooled = Join-Path $directory.FullName "$format-spooled.pdf"
-    $summary = Invoke-Wxele @('--export-print', $fixtures[$extension], $export)
+    $summary = Invoke-Wxele (@('--export-print', $fixtures[$extension], $export) + $localeArguments)
     if ($summary -notmatch '(?m)^(\d+) pages, \d+ raster pages\s*$') {
         throw "Missing print export summary for $format."
     }
     $pages = [int]$Matches[1]
-    $audit = @(Invoke-Wxele @('--verify-printer-pdf', $fixtures[$extension], $spooled) | ConvertFrom-Json)
+    $audit = @(Invoke-Wxele (@('--verify-printer-pdf', $fixtures[$extension], $spooled) + $localeArguments) | ConvertFrom-Json)
     if ($pages -lt 1 -or $audit.Count -ne $pages) {
         throw "Export and printer page counts differ for $format."
     }

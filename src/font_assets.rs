@@ -112,6 +112,19 @@ fn compatible_family(name: &str) -> Option<&'static str> {
         Some("Liberation Mono")
     } else if name.eq_ignore_ascii_case("Yu Gothic") || name == "游ゴシック" {
         Some("Noto Sans CJK JP")
+    } else if name.eq_ignore_ascii_case("Yu Mincho")
+        || name.eq_ignore_ascii_case("MS Mincho")
+        || matches!(name, "游明朝" | "ＭＳ 明朝")
+    {
+        Some("Noto Serif CJK JP")
+    } else if name.eq_ignore_ascii_case("SimSun") || name == "宋体" {
+        Some("Noto Serif CJK SC")
+    } else if name.eq_ignore_ascii_case("MingLiU") || name == "細明體" {
+        Some("Noto Serif CJK TC")
+    } else if name.eq_ignore_ascii_case("MingLiU_HKSCS") || name == "細明體_HKSCS" {
+        Some("Noto Serif CJK HK")
+    } else if name.eq_ignore_ascii_case("Batang") || name == "바탕" {
+        Some("Noto Serif CJK KR")
     } else {
         None
     }

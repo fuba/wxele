@@ -1,10 +1,10 @@
 use super::*;
 use crate::ui_abi::ToolbarIcon as IconKind;
+use crate::ui_abi::{FileCommand, PrintButton, PrintField, PrintGroup, PrintToggle};
 use crate::ui_abi::{
     HomeFormat, HomeFormatGroup, RUBY_APPLY, RUBY_EDIT_BASE, RUBY_EDIT_READING, RUBY_NEXT,
     RUBY_PREVIOUS,
 };
-use crate::ui_abi::{PrintButton, PrintField, PrintGroup, PrintToggle};
 use iced::widget::{column, row, tooltip};
 
 const RIBBON_FIELD_TEXT_SIZE: u32 = crate::ui_abi::RIBBON_FIELD_TEXT_SIZE as u32;
@@ -2724,7 +2724,9 @@ impl App {
                     })
                     .into(),
                 RIBBON_REGION_COMMANDS => {
-                    let layout = ui_runtime::ribbon_command_layout(active_tab, kind);
+                    let grouped_chart =
+                        active_tab == "図形の書式" && self.selected_group_chart().is_some();
+                    let layout = ui_runtime::ribbon_command_layout(active_tab, kind, grouped_chart);
                     let controls = if layout.home {
                         self.home_controls()
                     } else {
@@ -4189,39 +4191,46 @@ impl App {
     fn bubble_display_controls(&self, chart: &Chart) -> Option<Element<'_, Message>> {
         use IconKind::Save;
         formats::bubble_options(chart).map(|(_, by_area, negative)| {
-            let editable = !self.doc().read_only;
+            let [
+                editable,
+                area_selected,
+                diameter_selected,
+                negative_selected,
+            ] = ui_runtime::chart_bubble_states(!self.doc().read_only, by_area, negative);
+            let spec = ui_runtime::chart_bubble_spec;
+            let scale = spec(1);
             let apply = editable.then_some(Message::ApplyBubbleScale);
             group(
-                "バブルの表示",
+                &spec(0).label,
                 column![
                     row![
-                        text_input("倍率 %", &self.bubble_scale_draft)
+                        text_input(&scale.label, &self.bubble_scale_draft)
                             .on_input_maybe(editable.then_some(Message::BubbleScaleDraft))
                             .on_submit_maybe(apply.clone())
-                            .size(11)
-                            .padding(3)
-                            .width(70),
-                        compact_toggle(Save, "倍率適用", apply, false),
+                            .size(scale.text_size)
+                            .padding(scale.padding)
+                            .width(scale.width),
+                        compact_toggle(Save, &spec(2).label, apply, false),
                     ]
                     .spacing(3),
                     row![
                         compact_toggle(
                             Save,
-                            "面積",
+                            &spec(3).label,
                             editable.then_some(Message::BubbleArea(true)),
-                            by_area
+                            area_selected
                         ),
                         compact_toggle(
                             Save,
-                            "直径",
+                            &spec(4).label,
                             editable.then_some(Message::BubbleArea(false)),
-                            !by_area
+                            diameter_selected
                         ),
                         compact_toggle(
                             Save,
-                            "負の値",
+                            &spec(5).label,
                             editable.then_some(Message::BubbleShowNegative(!negative)),
-                            negative
+                            negative_selected
                         ),
                     ]
                     .spacing(3),
@@ -4229,6 +4238,27 @@ impl App {
                 .spacing(3),
             )
         })
+    }
+
+    fn scatter_display_picker(&self, show_placeholder: bool) -> Element<'_, Message> {
+        let spec = ui_runtime::chart_scatter_field();
+        let choices = ui_runtime::chart_scatter_styles()
+            .iter()
+            .map(|(label, _)| label.as_str())
+            .collect::<Vec<_>>();
+        let picker = pick_list(
+            choices,
+            self.scatter_display_style,
+            Message::ScatterDisplayStyle,
+        )
+        .text_size(spec.text_size)
+        .padding(spec.padding)
+        .width(spec.width);
+        if show_placeholder {
+            picker.placeholder(&spec.hint).into()
+        } else {
+            picker.into()
+        }
     }
 
     fn additional_chart_source_controls(&self) -> Option<Element<'_, Message>> {
@@ -7817,18 +7847,7 @@ impl App {
                                         .then_some(Message::MoveChartSeries(false)),
                                     false
                                 ),
-                                pick_list(
-                                    series::SCATTER_DISPLAY_STYLES
-                                        .iter()
-                                        .map(|&(label, _)| label)
-                                        .collect::<Vec<_>>(),
-                                    self.scatter_display_style,
-                                    Message::ScatterDisplayStyle,
-                                )
-                                .placeholder("表示形式")
-                                .text_size(11)
-                                .padding(3)
-                                .width(120),
+                                self.scatter_display_picker(true),
                             ]
                             .spacing(4)
                             .align_y(iced::Alignment::Center),
@@ -10034,18 +10053,21 @@ impl App {
                                 ),
                             ),
                             G::SlidePrint => group(
-                                "用紙に合わせて印刷",
+                                &ui_runtime::print_group(PrintGroup::Output).label,
                                 row![
-                                    command(Preview, "プレビュー", Message::Preview),
-                                    command(Print, "印刷", Message::Print)
+                                    slide_output_button(FileCommand::Preview, Message::Preview),
+                                    slide_output_button(FileCommand::Print, Message::Print)
                                 ]
                                 .spacing(3),
                             ),
                             G::SlidePdf => group(
                                 "PDF",
                                 row![
-                                    command(Pdf, "スライドPDF", Message::Export),
-                                    command(Print, "配布資料PDF", Message::ExportHandout)
+                                    slide_output_button(FileCommand::SlidePdf, Message::Export),
+                                    slide_output_button(
+                                        FileCommand::HandoutPdf,
+                                        Message::ExportHandout
+                                    )
                                 ]
                                 .spacing(2),
                             ),
@@ -10896,16 +10918,15 @@ impl App {
                 let unsupported_titles = effective_titles.is_err();
                 let title_settings = effective_titles.as_deref().unwrap_or(s);
                 let title_editable = editable && !unsupported_titles;
-                let print_command = |item, message, selected| {
+                let print_state = ui_runtime::print_button_states(
+                    editable,
+                    s.fit_width,
+                    s.scale,
+                    s.unsupported_legacy_print_range.is_none() && s.range != "#REF!",
+                );
+                let print_command = |item, message| {
                     let spec = ui_runtime::print_button(item);
-                    let enabled = editable
-                        || matches!(
-                            &message,
-                            Message::Preview
-                                | Message::Print
-                                | Message::Export
-                                | Message::RibbonTab(_)
-                        );
+                    let (enabled, selected) = print_state(item);
                     hint(
                         described_command(spec, enabled.then_some(message))
                             .style(move |_, status| command_style(status, selected)),
@@ -11007,7 +11028,7 @@ impl App {
                             ].spacing(3).align_y(iced::Alignment::Center).into(),
                         PrintGroup::Setup => {
                             let word = &word_page;
-                            let paper = word.as_ref().map_or(s, |(_, _, paper)| paper);
+                            let paper = word.as_ref().map_or(s, |(_, _, paper, _)| paper);
                             let margins = paper.page_margins();
                             let all_margins = if word.is_none() {
                                 Some(s.margin)
@@ -11016,18 +11037,16 @@ impl App {
                                     .then_some(margins.left)
                             };
                             let margin_draft = self.all_margins_draft.as_deref()
-                                .filter(|_| self.margin_draft_section == word.as_ref().map(|(_, ordinal, _)| *ordinal));
+                                .filter(|_| self.margin_draft_section == word.as_ref().map(|(_, ordinal, _, _)| *ordinal));
                             let label = if paper.automatic_paper {
                                 Self::automatic_paper_label(&paper.paper, paper.custom_paper)
-                            } else if let Some(size) = paper.custom_paper {
-                                let matching = crate::paper::PAPERS.iter().find(|(_, _, standard)| {
-                                    size.map(|v| (v * 20.).round()) == standard.map(|v| (v * 20.).round())
-                                });
-                                if word.is_some() {
-                                    matching.map_or("カスタム", |(name, _, _)| *name).to_owned()
-                                } else {
-                                    "カスタム".into()
-                                }
+                            } else if let Some(code) = word.as_ref().and_then(|(_, _, _, code)| *code) {
+                                crate::paper::PAPERS.iter()
+                                    .find(|(_, candidate, _)| *candidate == code)
+                                    .map_or("カスタム", |(name, _, _)| *name)
+                                    .to_owned()
+                            } else if paper.custom_paper.is_some() {
+                                "カスタム".into()
                             } else {
                                 paper.paper.clone()
                             };
@@ -11072,18 +11091,17 @@ impl App {
                                     text(&ui_runtime::print_field(PrintField::Scale).hint).size(12)
                                 ]
                                 .spacing(4),
-                                print_command(PrintButton::Scale, Message::ApplyScale, false),
+                                print_command(PrintButton::Scale, Message::ApplyScale),
                                 print_command(
                                     PrintButton::ActualSize,
                                     Message::PrintActualSize,
-                                    !s.fit_width && s.scale == 1.,
                                 )
                             ]
                             .spacing(5).into(),
                         PrintGroup::PaperSize => {
                             let current = word_page.as_ref()
-                                .filter(|(_, ordinal, _)| self.paper_draft_section != Some(*ordinal))
-                                .map(|(_, _, settings)| Self::paper_dimensions_for(settings));
+                                .filter(|(_, ordinal, _, _)| self.paper_draft_section != Some(*ordinal))
+                                .map(|(_, _, settings, _)| Self::paper_dimensions_for(settings));
                             let [width, height] = current.as_ref().map_or(
                                 [self.paper_width.as_str(), self.paper_height.as_str()],
                                 |values| [values[0].as_str(), values[1].as_str()],
@@ -11094,14 +11112,14 @@ impl App {
                                     paper_field(PrintField::PaperHeight, height, Message::PaperHeightDraft)
                                 ]
                                 .spacing(4),
-                                print_command(PrintButton::PaperDimensions, Message::ApplyPaperDimensions, false)
+                                print_command(PrintButton::PaperDimensions, Message::ApplyPaperDimensions)
                             ]
                             .spacing(5).into()
                         },
                         PrintGroup::Margins => {
                             let paragraph = self.document_paragraph_index();
                             let (ordinal, m) = word_page.as_ref()
-                                .map(|(_, index, settings)| (Some(*index), settings.page_margins()))
+                                .map(|(_, index, settings, _)| (Some(*index), settings.page_margins()))
                                 .unwrap_or_else(|| (None, s.page_margins()));
                             let editable = editable && (paragraph.is_none() || word_page.is_some());
                             let field = |side: u8, item, points: f32| {
@@ -11163,22 +11181,22 @@ impl App {
                                     )
                                     .on_input_maybe(editable.then_some(Message::PrintRange))
                                     .on_submit_maybe(editable.then_some(Message::ApplyPrintRange)),
-                                    print_command(PrintButton::ApplySettings, Message::ApplyPrintRange, false),
+                                    print_command(PrintButton::ApplySettings, Message::ApplyPrintRange),
                                 ].spacing(3).align_y(iced::Alignment::Center),
                                 row![
                                     print_checkbox(PrintToggle::Fit, s.fit_width)
                                         .on_toggle_maybe(editable.then_some(Message::Fit)),
                                     if s.range == "#REF!" {
                                         hint(
-                                            print_command(PrintButton::SelectionRange, Message::UseSelectionAsPrintRange, false),
+                                            print_command(PrintButton::SelectionRange, Message::UseSelectionAsPrintRange),
                                             "印刷範囲が参照切れです。現在選択しているセル範囲で置き換えます。",
                                         )
                                     } else {
-                                        print_command(PrintButton::SelectionRange, Message::UseSelectionAsPrintRange, false)
+                                        print_command(PrintButton::SelectionRange, Message::UseSelectionAsPrintRange)
                                     },
                                     described_command(
                                         ui_runtime::print_button(PrintButton::AddSelectionRange),
-                                        (editable && s.unsupported_legacy_print_range.is_none() && s.range != "#REF!").then_some(Message::AddSelectionToPrintRange),
+                                        print_state(PrintButton::AddSelectionRange).0.then_some(Message::AddSelectionToPrintRange),
                                     ),
                                 ].spacing(3).align_y(iced::Alignment::Center)
                             ]
@@ -11189,7 +11207,7 @@ impl App {
                                     fit_field(PrintField::FitTall, &self.fit_tall, Message::FitTallDraft)
                                 ]
                                 .spacing(4),
-                                print_command(PrintButton::ApplyFitPages, Message::ApplyFitPages, false)
+                                print_command(PrintButton::ApplyFitPages, Message::ApplyFitPages)
                             ]
                             .spacing(5).into(),
                         PrintGroup::RowHeadings => column![]
@@ -11211,7 +11229,7 @@ impl App {
                                     print_input(PrintField::RowBreaks, &self.break_input)
                                         .on_input_maybe(editable.then_some(Message::RowBreaks))
                                         .on_submit_maybe(editable.then_some(Message::ApplyWholeBreaks(false))),
-                                    print_command(PrintButton::ApplyBreaks, Message::ApplyWholeBreaks(false), false),
+                                    print_command(PrintButton::ApplyBreaks, Message::ApplyWholeBreaks(false)),
                                     break_at_selection(false),
                                     hint(
                                         command_toggle(Erase, "全解除", (editable && s.has_manual_breaks()).then_some(Message::ResetManualPageBreaks), false),
@@ -11234,7 +11252,7 @@ impl App {
                                     print_input(PrintField::ColumnBreaks, &self.column_break_input)
                                         .on_input_maybe(editable.then_some(Message::ColumnBreaks))
                                         .on_submit_maybe(editable.then_some(Message::ApplyWholeBreaks(true))),
-                                    print_command(PrintButton::ApplyBreaks, Message::ApplyWholeBreaks(true), false),
+                                    print_command(PrintButton::ApplyBreaks, Message::ApplyWholeBreaks(true)),
                                     break_at_selection(true),
                                 ].spacing(3).align_y(iced::Alignment::Center)
                             ]
@@ -11303,16 +11321,16 @@ impl App {
                                     print_input(PrintField::FirstPage, &self.first_page_draft)
                                         .on_input_maybe(editable.then_some(Message::FirstPageNumber))
                                         .on_submit_maybe(editable.then_some(Message::ApplyFirstPageNumber)),
-                                    print_command(PrintButton::ApplySettings, Message::ApplyFirstPageNumber, false)
+                                    print_command(PrintButton::ApplySettings, Message::ApplyFirstPageNumber)
                                 ]
                                 .spacing(4),
                                 text(&ui_runtime::print_field(PrintField::FirstPage).hint).size(9)
                             ]
                             .spacing(4).into(),
                         PrintGroup::Output => row![
-                                print_command(PrintButton::Preview, Message::Preview, false),
-                                print_command(PrintButton::Print, Message::Print, false),
-                                print_command(PrintButton::Pdf, Message::Export, false)
+                                print_command(PrintButton::Preview, Message::Preview),
+                                print_command(PrintButton::Print, Message::Print),
+                                print_command(PrintButton::Pdf, Message::Export)
                             ]
                             .spacing(2).into(),
                         PrintGroup::ChartSize => chart_print_size_buttons(
@@ -11324,7 +11342,7 @@ impl App {
                     let section_label = word_page
                         .as_ref()
                         .filter(|_| item == PrintGroup::Setup)
-                        .map(|(_, ordinal, _)| format!("セクション {}", ordinal + 1));
+                        .map(|(_, ordinal, _, _)| format!("セクション {}", ordinal + 1));
                     print_groups = print_groups.push(if let Some(label) = section_label {
                         group(label, control)
                     } else {
@@ -11334,7 +11352,6 @@ impl App {
                         print_groups = print_groups.push(print_command(
                             PrintButton::HeaderFormat,
                             Message::RibbonTab("ヘッダー/フッター"),
-                            false,
                         ));
                     }
                     if spec.separator {
@@ -11350,99 +11367,137 @@ impl App {
             "挿入" | "グラフの書式" | "画像の書式" | "図形の書式" => {
                 if self.ribbon_tab == "挿入" {
                     if self.doc().kind() == Kind::Document {
+                        use crate::ui_abi::WordInsertControl::*;
+                        let paragraph = self.document_paragraph_index().and_then(|index| {
+                            let Content::Text(paragraphs) = &self.doc().content else {
+                                return None;
+                            };
+                            Some((
+                                index,
+                                paragraphs[index].page_break_before,
+                                &paragraphs
+                                    [self.document_paragraph_range().unwrap_or(index..index + 1)],
+                            ))
+                        });
+                        let selected = paragraph.map_or(0, |(_, break_before, paragraphs)| {
+                            [
+                                (BreakBefore, break_before),
+                                (
+                                    KeepNext,
+                                    paragraphs.iter().all(|p| p.format.pagination.keep_next),
+                                ),
+                                (
+                                    KeepLines,
+                                    paragraphs.iter().all(|p| p.format.pagination.keep_lines),
+                                ),
+                                (
+                                    WidowControl,
+                                    paragraphs.iter().all(|p| p.format.pagination.widow_control),
+                                ),
+                                (
+                                    SuppressLineNumbers,
+                                    paragraphs.iter().all(|p| p.format.suppress_line_numbers),
+                                ),
+                            ]
+                            .into_iter()
+                            .filter(|&(_, checked)| checked)
+                            .fold(0, |mask, (item, _)| mask | item.bit())
+                        });
+                        let insert = ui_runtime::word_insert_states(
+                            !self.doc().read_only,
+                            paragraph.is_some(),
+                            selected,
+                        );
+                        let label = ui_runtime::word_insert_label;
                         groups = groups.push(group(
                             "段落",
                             row![
-                                command(Add, "末尾に段落", Message::AddItem),
-                                command(
+                                command_toggle(
+                                    Add,
+                                    label(AppendParagraph),
+                                    insert.enabled(AppendParagraph).then_some(Message::AddItem),
+                                    false,
+                                ),
+                                command_toggle(
                                     FileNew,
-                                    "改ページ",
-                                    Message::Editor(text_editor::Action::Edit(
-                                        text_editor::Edit::Paste(std::sync::Arc::new(
-                                            "\u{c}".into()
+                                    label(PageBreak),
+                                    insert.enabled(PageBreak).then(|| Message::Editor(
+                                        text_editor::Action::Edit(text_editor::Edit::Paste(
+                                            std::sync::Arc::new("\u{c}".into())
                                         ))
-                                    ))
+                                    )),
+                                    false,
                                 )
                             ],
                         ));
+                        let submit = insert
+                            .enabled(InsertTable)
+                            .then_some(Message::InsertWordTable);
+                        let table_dimension = |item, value, columns| {
+                            row![
+                                text(label(item)).size(10),
+                                text_input(ui_runtime::word_insert_text(item, true), value)
+                                    .size(11)
+                                    .padding(3)
+                                    .width(46)
+                                    .on_input_maybe(insert.enabled(item).then_some(move |value| {
+                                        Message::WordTableSize(columns, value)
+                                    }))
+                                    .on_submit_maybe(submit.clone())
+                            ]
+                            .spacing(4)
+                        };
                         groups = groups.push(separator()).push(group(
                             "段落の後に表",
                             row![
                                 column![
-                                    row![
-                                        text("行").size(10),
-                                        text_input("行数", &self.word_table_rows)
-                                            .size(11)
-                                            .padding(3)
-                                            .width(46)
-                                            .on_input(|v| Message::WordTableSize(false, v))
-                                            .on_submit(Message::InsertWordTable)
-                                    ]
-                                    .spacing(4),
-                                    row![
-                                        text("列").size(10),
-                                        text_input("列数", &self.word_table_columns)
-                                            .size(11)
-                                            .padding(3)
-                                            .width(46)
-                                            .on_input(|v| Message::WordTableSize(true, v))
-                                            .on_submit(Message::InsertWordTable)
-                                    ]
-                                    .spacing(4)
+                                    table_dimension(TableRows, &self.word_table_rows, false),
+                                    table_dimension(TableColumns, &self.word_table_columns, true),
                                 ]
                                 .spacing(4),
-                                command(Borders, "表を挿入", Message::InsertWordTable)
+                                command_toggle(Borders, label(InsertTable), submit.clone(), false)
                             ]
                             .spacing(5),
                         ));
-                        if let Some(index) = self.document_paragraph_index()
-                            && let Content::Text(paragraphs) = &self.doc().content
+                        if let Some((index, _, _)) = paragraph
+                            && insert.visible(BreakBefore)
                         {
-                            let selected = &paragraphs
-                                [self.document_paragraph_range().unwrap_or(index..index + 1)];
-                            let suppress_numbers =
-                                selected.iter().all(|p| p.format.suppress_line_numbers);
+                            let pagination = |item, message: fn(bool) -> Message| {
+                                checkbox(insert.selected(item))
+                                    .label(label(item))
+                                    .size(13)
+                                    .text_size(10)
+                                    .on_toggle_maybe(insert.enabled(item).then_some(message))
+                            };
+                            let suppress_numbers = insert.selected(SuppressLineNumbers);
                             groups = groups.push(separator()).push(group(
                                 "改ページと行番号",
                                 row![
                                     column![
-                                        checkbox(paragraphs[index].page_break_before)
-                                            .label("現在の段落の前で改ページ")
-                                            .size(13)
-                                            .text_size(10)
-                                            .on_toggle(Message::ParagraphPageBreak),
-                                        checkbox(
-                                            selected.iter().all(|p| p.format.pagination.keep_next)
-                                        )
-                                        .label("次の段落と分離しない")
-                                        .size(13)
-                                        .text_size(10)
-                                        .on_toggle(|v| Message::ParagraphPagination(0, v))
+                                        pagination(BreakBefore, Message::ParagraphPageBreak),
+                                        pagination(KeepNext, |value| Message::ParagraphPagination(
+                                            0, value
+                                        )),
                                     ]
                                     .spacing(5),
                                     column![
-                                        checkbox(
-                                            selected.iter().all(|p| p.format.pagination.keep_lines)
-                                        )
-                                        .label("段落内で改ページしない")
-                                        .size(13)
-                                        .text_size(10)
-                                        .on_toggle(|v| Message::ParagraphPagination(1, v)),
-                                        checkbox(
-                                            selected
-                                                .iter()
-                                                .all(|p| p.format.pagination.widow_control)
-                                        )
-                                        .label("段落の先頭・末尾の1行を分離しない")
-                                        .size(13)
-                                        .text_size(10)
-                                        .on_toggle(|v| Message::ParagraphPagination(2, v))
+                                        pagination(
+                                            KeepLines,
+                                            |value| Message::ParagraphPagination(1, value)
+                                        ),
+                                        pagination(WidowControl, |value| {
+                                            Message::ParagraphPagination(2, value)
+                                        }),
                                     ]
                                     .spacing(5),
-                                    command_selected(
+                                    command_toggle(
                                         SheetHeadings,
-                                        "行番号を抑制",
-                                        Message::SuppressParagraphLineNumbers(!suppress_numbers),
+                                        label(SuppressLineNumbers),
+                                        insert.enabled(SuppressLineNumbers).then_some(
+                                            Message::SuppressParagraphLineNumbers(
+                                                !suppress_numbers
+                                            )
+                                        ),
                                         suppress_numbers,
                                     ),
                                 ]
@@ -12322,18 +12377,8 @@ impl App {
                                             .push(self.scatter_point_marker_controls());
                                     }
                                     groups = groups.push(group(
-                                        "散布図の表示形式",
-                                        pick_list(
-                                            series::SCATTER_DISPLAY_STYLES
-                                                .iter()
-                                                .map(|&(label, _)| label)
-                                                .collect::<Vec<_>>(),
-                                            self.scatter_display_style,
-                                            Message::ScatterDisplayStyle,
-                                        )
-                                        .text_size(11)
-                                        .padding(3)
-                                        .width(120),
+                                        &ui_runtime::chart_scatter_field().label,
+                                        self.scatter_display_picker(false),
                                     ));
                                 }
                                 if !self.doc().read_only {
@@ -15070,6 +15115,7 @@ impl App {
             }
             "表示" => {
                 use crate::ui_abi::ViewButton as V;
+                use crate::ui_abi::view_flags::*;
                 groups = groups
                     .push(group(
                         "画面の倍率",
@@ -15087,28 +15133,28 @@ impl App {
                         _ => (0, 0),
                     };
                     let can_change_panes = !self.doc().read_only && !self.on_chart_sheet();
+                    let flags = (u32::from(self.preview) * PREVIEW)
+                        | (u32::from(window) * WINDOW)
+                        | (u32::from(self.show_slide_notes) * NOTES_VISIBLE)
+                        | (u32::from(can_change_panes) * CAN_CHANGE_PANES)
+                        | (u32::from(self.selected != (1, 1)) * SELECTION_AFTER_A1);
                     row![].spacing(2).extend(
-                        ui_runtime::view_commands(self.doc().kind(), self.preview, window).map(
-                            |item| {
-                                let (message, selected) = match item {
-                                    V::Preview | V::Edit => (Some(Message::Preview), false),
-                                    V::Collapse => (Some(Message::ToggleRibbon), false),
-                                    V::SlideNotes => {
-                                        (Some(Message::ToggleSlideNotes), self.show_slide_notes)
-                                    }
-                                    V::Close => (Some(Message::Close(self.active)), false),
-                                    V::Open => (Some(Message::Open), false),
-                                    V::FreezePanes => (
-                                        (can_change_panes && self.selected != (1, 1))
-                                            .then_some(Message::SetFrozenPanes(true)),
-                                        frozen != (0, 0),
-                                    ),
-                                    V::UnfreezePanes => (
-                                        (can_change_panes && frozen != (0, 0))
-                                            .then_some(Message::SetFrozenPanes(false)),
-                                        false,
-                                    ),
-                                };
+                        ui_runtime::view_commands(self.doc().kind(), flags, frozen).map(
+                            |(item, enabled, selected)| {
+                                let message = enabled.then(|| match item {
+                                    V::Preview | V::Edit => Message::Preview,
+                                    V::Collapse => Message::ToggleRibbon,
+                                    V::SlideNotes => Message::ToggleSlideNotes,
+                                    V::Close => Message::Close(self.active),
+                                    V::Open => Message::Open,
+                                    V::FreezePanes => Message::SetFrozenPanes((
+                                        self.selected.0 - 1,
+                                        self.selected.1 - 1,
+                                    )),
+                                    V::FreezeTopRow => Message::SetFrozenPanes((1, 0)),
+                                    V::FreezeFirstColumn => Message::SetFrozenPanes((0, 1)),
+                                    V::UnfreezePanes => Message::SetFrozenPanes((0, 0)),
+                                });
                                 let spec = ui_runtime::view_button(item);
                                 hint(
                                     described_command(spec, message)
@@ -15130,15 +15176,7 @@ impl App {
                 groups = groups
                     .push(group(
                         "ページの表示",
-                        column![
-                            checkbox(self.settings().grid)
-                                .label("印刷時のセル枠線")
-                                .size(14)
-                                .text_size(11)
-                                .on_toggle(Message::Grid),
-                            text(format!("開いているファイル: {}", self.tabs.len())).size(11)
-                        ]
-                        .spacing(10),
+                        text(format!("開いているファイル: {}", self.tabs.len())).size(11),
                     ))
                     .push(separator())
                     .push(group("ウィンドウ", commands(true)));
@@ -15183,24 +15221,19 @@ impl App {
                         pick_list(choices, Some(selected), |choice| {
                             Message::SheetGridlineColor(choice.0)
                         })
-                        .text_size(11)
-                        .padding([2, 5])
+                        .text_size(RIBBON_FIELD_TEXT_SIZE)
+                        .padding(RIBBON_FIELD_PADDING)
                         .style(toolbar_picker)
-                        .width(84)
+                        .width(115)
                         .into()
                     } else {
-                        text(selected.to_string()).size(11).into()
+                        text(selected.to_string())
+                            .size(RIBBON_FIELD_TEXT_SIZE)
+                            .into()
                     };
                     groups = groups.push(separator()).push(group(
                         "表示する項目",
                         row![
-                            command_toggle(
-                                Borders,
-                                "枠線",
-                                editable
-                                    .then_some(Message::SheetShowGridlines(!sheet.show_gridlines)),
-                                sheet.show_gridlines,
-                            ),
                             hint(
                                 command_selected(
                                     FileNew,
@@ -15274,10 +15307,23 @@ impl App {
                         )),
                     ));
                     groups = groups.push(separator()).push(group(
-                        "格子線の色",
-                        row![text("■").size(12).color(Color::from_rgb8(r, g, b)), color]
-                            .spacing(4)
-                            .align_y(iced::Alignment::Center),
+                        "セルの枠線",
+                        row![
+                            column![
+                                print_checkbox(PrintToggle::SheetScreenGrid, sheet.show_gridlines)
+                                    .on_toggle_maybe(
+                                        editable.then_some(Message::SheetShowGridlines)
+                                    ),
+                                print_checkbox(PrintToggle::SheetPrintGrid, sheet.print.grid)
+                                    .on_toggle_maybe(editable.then_some(Message::Grid)),
+                            ]
+                            .spacing(4),
+                            row![text("■").size(14).color(Color::from_rgb8(r, g, b)), color]
+                                .spacing(4)
+                                .align_y(iced::Alignment::Center),
+                        ]
+                        .spacing(8)
+                        .align_y(iced::Alignment::Center),
                     ));
                     let hidden = ss
                         .iter()
@@ -16463,6 +16509,14 @@ fn chart_print_size_buttons(
     .into()
 }
 
+fn slide_output_button(command: FileCommand, message: Message) -> Element<'static, Message> {
+    let spec = ui_runtime::file_button(command);
+    hint(
+        described_command(spec, Some(message)).style(|_, status| command_style(status, false)),
+        &spec.label,
+    )
+}
+
 fn described_command(
     spec: &'static ui_runtime::RibbonButton,
     message: Option<Message>,
@@ -16978,10 +17032,12 @@ impl iced::advanced::widget::Operation<Message> for PageRibbonCommands {
         if id != Some(&iced::advanced::widget::Id::new(RIBBON_COMMANDS_SCROLL)) {
             return;
         }
-        let overlap = ui_runtime::ribbon_strip().commands_overlap;
-        let step = bounds.width - overlap.min(bounds.width / 2.);
-        let end = (content_bounds.width - bounds.width).max(0.);
-        let offset = (translation.x + self.0 * step).clamp(0., end);
+        let offset = ui_runtime::ribbon_command_page(
+            translation.x,
+            bounds.width,
+            content_bounds.width,
+            self.0,
+        );
         if offset != translation.x {
             state.scroll_to(scrollable::AbsoluteOffset {
                 x: Some(offset),

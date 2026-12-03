@@ -1,0 +1,369 @@
+use super::{App, Message, ui_runtime};
+use crate::formats;
+use crate::formats::docx_tables::{Cell, Table, Tables};
+use crate::model::{Content, Paragraph};
+use iced::widget::{
+    self, button, column, container, row, scrollable, text, text_editor, text_input,
+};
+use iced::{Color, Element, Length, Task};
+use std::rc::Rc;
+use std::sync::Arc;
+use unicode_segmentation::UnicodeSegmentation;
+
+const CELL_INPUT: &str = "word-table-cell-input";
+
+pub(super) struct Cache {
+    xml: Option<Arc<String>>,
+    package: Option<Arc<formats::Package>>,
+    plan: Option<Rc<Tables>>,
+}
+
+fn same_source<T>(stored: &Option<Arc<T>>, current: &Option<Arc<T>>) -> bool {
+    match (stored, current) {
+        (Some(stored), Some(current)) => Arc::ptr_eq(stored, current),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn table_near(plan: &Tables, paragraph: usize) -> Option<&Table> {
+    plan.tables.iter().find(|table| {
+        table.paragraphs.contains(&paragraph) || table.paragraphs.start == paragraph + 1
+    })
+}
+
+fn cell_target(table: &Table, row: usize, cell: &Cell) -> Option<usize> {
+    let owner = if cell.continuation {
+        table.rows[..row]
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, candidate)| {
+                candidate.cells.iter().find(|owner| {
+                    !owner.continuation
+                        && owner.column == cell.column
+                        && owner.span == cell.span
+                        && index.saturating_add(owner.row_span) > row
+                })
+            })?
+    } else {
+        cell
+    };
+    (!owner.paragraphs.is_empty()).then_some(owner.paragraphs.start)
+}
+
+fn inline_value<'a>(paragraphs: &'a [Paragraph], cell: &Cell) -> Option<&'a str> {
+    if cell.continuation || cell.paragraphs.len() != 1 {
+        return None;
+    }
+    let value = paragraphs.get(cell.paragraphs.start)?.text.as_str();
+    (!value.chars().any(char::is_control)).then_some(value)
+}
+
+fn adjacent_cell(table: &Table, target: usize, backwards: bool) -> Option<usize> {
+    let cells = table
+        .rows
+        .iter()
+        .flat_map(|row| &row.cells)
+        .filter(|cell| !cell.continuation && !cell.paragraphs.is_empty());
+    if backwards {
+        cells
+            .rev()
+            .skip_while(|cell| !cell.paragraphs.contains(&target))
+            .nth(1)
+            .map(|cell| cell.paragraphs.start)
+    } else {
+        cells
+            .skip_while(|cell| !cell.paragraphs.contains(&target))
+            .nth(1)
+            .map(|cell| cell.paragraphs.start)
+    }
+}
+
+impl App {
+    fn word_table_plan(&self) -> Option<Rc<Tables>> {
+        let doc = self.doc();
+        let mut cache = self.word_table_panel_cache.borrow_mut();
+        if let Some(cached) = cache.as_ref()
+            && same_source(&cached.xml, &doc.word_document_xml)
+            && same_source(&cached.package, &doc.package)
+        {
+            return cached.plan.clone();
+        }
+        let plan = formats::word_document(doc)
+            .ok()
+            .flatten()
+            .and_then(|root| formats::docx_tables::read(&root).ok())
+            .filter(|plan| !plan.tables.is_empty())
+            .map(Rc::new);
+        *cache = Some(Cache {
+            xml: doc.word_document_xml.clone(),
+            package: doc.package.clone(),
+            plan: plan.clone(),
+        });
+        plan
+    }
+
+    pub(super) fn jump_to_word_table_cell(&mut self, target: usize) -> Task<Message> {
+        let Content::Text(paragraphs) = &self.doc().content else {
+            return Task::none();
+        };
+        let Some(plan) = self.word_table_plan() else {
+            return Task::none();
+        };
+        let Some(cell) = self
+            .document_paragraph_index()
+            .and_then(|current| table_near(&plan, current))
+            .and_then(|table| {
+                table.rows.iter().flat_map(|row| &row.cells).find(|cell| {
+                    !cell.continuation
+                        && cell.paragraphs.start == target
+                        && !cell.paragraphs.is_empty()
+                })
+            })
+            .filter(|_| paragraphs.len() == plan.paragraphs)
+        else {
+            return Task::none();
+        };
+        let inline = !self.doc().read_only && inline_value(paragraphs, cell).is_some();
+        let line = paragraphs[..target]
+            .iter()
+            .map(|paragraph| 1 + paragraph.text.bytes().filter(|&byte| byte == b'\n').count())
+            .sum();
+        let before = self.editor.cursor();
+        self.editor.move_to(text_editor::Cursor {
+            position: text_editor::Position { line, column: 0 },
+            selection: None,
+        });
+        self.word_typing_style = None;
+        self.sync_paragraph_format();
+        self.sync_word_ruby_after_move(before);
+        if inline {
+            widget::operation::focus(CELL_INPUT)
+        } else {
+            self.word_editor_focus()
+        }
+    }
+
+    pub(super) fn edit_word_table_cell(&mut self, target: usize, value: String) {
+        if self.doc().read_only
+            || value.chars().any(char::is_control)
+            || self.document_paragraph_index() != Some(target)
+        {
+            return;
+        }
+        let Content::Text(paragraphs) = &self.doc().content else {
+            return;
+        };
+        let Some(plan) = self
+            .word_table_plan()
+            .filter(|plan| plan.paragraphs == paragraphs.len())
+        else {
+            return;
+        };
+        let Some(old) = table_near(&plan, target)
+            .and_then(|table| {
+                table
+                    .rows
+                    .iter()
+                    .flat_map(|row| &row.cells)
+                    .find(|cell| cell.paragraphs.contains(&target))
+            })
+            .and_then(|cell| inline_value(paragraphs, cell))
+            .filter(|old| *old != value)
+        else {
+            return;
+        };
+
+        // Replace only changed graphemes so adjacent runs and ruby remain intact.
+        let prefix: usize = old
+            .graphemes(true)
+            .zip(value.graphemes(true))
+            .take_while(|(a, b)| a == b)
+            .map(|(g, _)| g.len())
+            .sum();
+        let suffix: usize = old[prefix..]
+            .graphemes(true)
+            .rev()
+            .zip(value[prefix..].graphemes(true).rev())
+            .take_while(|(a, b)| a == b)
+            .map(|(g, _)| g.len())
+            .sum();
+        let end = old.len() - suffix;
+        let replacement = &value[prefix..value.len() - suffix];
+        let line = self.editor.cursor().position.line;
+        self.editor.move_to(text_editor::Cursor {
+            position: text_editor::Position { line, column: end },
+            selection: (prefix != end).then_some(text_editor::Position {
+                line,
+                column: prefix,
+            }),
+        });
+        self.word_typing_style = None;
+        self.edit_word_body(text_editor::Action::Edit(if replacement.is_empty() {
+            text_editor::Edit::Backspace
+        } else {
+            text_editor::Edit::Paste(Arc::new(replacement.into()))
+        }));
+    }
+
+    pub(super) fn word_table_tab_key(&self, backwards: bool) -> Task<Message> {
+        widget::operation::is_focused(CELL_INPUT)
+            .map(move |focused| Message::WordTableCellStep { backwards, focused })
+    }
+
+    pub(super) fn step_word_table_cell(&mut self, backwards: bool, focused: bool) -> Task<Message> {
+        if !focused || self.doc().read_only || self.preview || self.browser {
+            return Task::none();
+        }
+        let Some(current) = self.document_paragraph_index() else {
+            return Task::none();
+        };
+        let Some(plan) = self.word_table_plan() else {
+            return Task::none();
+        };
+        match table_near(&plan, current).and_then(|table| adjacent_cell(table, current, backwards))
+        {
+            Some(target) => self.jump_to_word_table_cell(target),
+            None => self.word_editor_focus(),
+        }
+    }
+
+    pub(super) fn word_table_panel(&self) -> Option<Element<'_, Message>> {
+        let Content::Text(paragraphs) = &self.doc().content else {
+            return None;
+        };
+        let current = self.document_paragraph_index()?;
+        let plan = self.word_table_plan()?;
+        if paragraphs.len() != plan.paragraphs {
+            return None;
+        }
+        let table = table_near(&plan, current)?;
+        let active_row = table
+            .rows
+            .iter()
+            .position(|row| {
+                row.cells
+                    .iter()
+                    .any(|cell| cell.paragraphs.contains(&current))
+            })
+            .unwrap_or_default();
+        let window = ui_runtime::word_table_panel_rows(active_row, table.rows.len());
+        let mut grid = column![].spacing(1);
+        for row_number in window {
+            let mut cells = row![text((row_number + 1).to_string()).size(12).width(24)]
+                .spacing(1)
+                .align_y(iced::Alignment::Center);
+            let mut column = 0;
+            for cell in &table.rows[row_number].cells {
+                if column < cell.column {
+                    cells = cells
+                        .push(widget::Space::new().width((cell.column - column) as f32 * 112.));
+                }
+                column = cell.column + cell.span;
+                let label = if cell.continuation {
+                    ""
+                } else {
+                    paragraphs
+                        .get(cell.paragraphs.clone())
+                        .into_iter()
+                        .flatten()
+                        .find_map(|p| p.text.lines().find(|line| !line.is_empty()))
+                        .unwrap_or_default()
+                };
+                let selected = cell.paragraphs.contains(&current);
+                let width = 112. * cell.span as f32 + cell.span.saturating_sub(1) as f32;
+                if selected
+                    && !self.doc().read_only
+                    && let Some(value) = inline_value(paragraphs, cell)
+                {
+                    cells = cells.push(
+                        container(
+                            text_input("", value)
+                                .id(CELL_INPUT)
+                                .on_input(move |value| Message::WordTableCellInput(current, value))
+                                .on_submit(Message::WordTableCellReturnToBody)
+                                .size(13)
+                                .padding([4, 6]),
+                        )
+                        .width(width)
+                        .height(28)
+                        .center_y(28),
+                    );
+                    continue;
+                }
+                let cell_button = button(
+                    container(text(label).size(13).wrapping(text::Wrapping::None))
+                        .width(Length::Fill)
+                        .clip(true),
+                )
+                .width(width)
+                .height(28)
+                .padding([3, 6])
+                .style(move |theme, status| {
+                    let mut style = button::secondary(theme, status);
+                    style.background = Some(
+                        Color::from_rgb8(
+                            if selected { 222 } else { 248 },
+                            if selected { 237 } else { 250 },
+                            if selected { 249 } else { 252 },
+                        )
+                        .into(),
+                    );
+                    style.text_color = Color::from_rgb8(31, 42, 54);
+                    style.border = iced::Border {
+                        color: Color::from_rgb8(179, 196, 207),
+                        width: 1.,
+                        radius: 0.into(),
+                    };
+                    style
+                })
+                .on_press_maybe(
+                    cell_target(table, row_number, cell).map(Message::WordTableCellFocus),
+                );
+                cells = cells.push(cell_button);
+            }
+            grid = grid.push(cells);
+        }
+        Some(
+            container(
+                column![
+                    text("表のセル").size(12),
+                    scrollable(container(grid).padding(iced::Padding {
+                        bottom: 8.,
+                        ..iced::Padding::ZERO
+                    }))
+                    .direction(scrollable::Direction::Horizontal(
+                        scrollable::Scrollbar::new().width(7).scroller_width(6),
+                    ))
+                    .height(Length::Shrink)
+                ]
+                .spacing(3),
+            )
+            .padding([4, 10])
+            .width(Length::Fill)
+            .style(|_| container::Style::default().background(Color::from_rgb8(238, 243, 247)))
+            .into(),
+        )
+    }
+}
+
+#[test]
+fn cell_steps_skip_vertical_merge_continuations_and_respect_table_edges() {
+    let mut package = formats::Package::default();
+    package.parts.insert(
+        "word/document.xml".into(),
+        br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+          <w:body><w:tbl><w:tblGrid><w:gridCol w:w="720"/><w:gridCol w:w="720"/><w:gridCol w:w="720"/></w:tblGrid>
+          <w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge w:val="restart"/></w:tcPr><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr>
+          <w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge/></w:tcPr><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr>
+          </w:tbl></w:body></w:document>"#.to_vec(),
+    );
+    let plan = formats::docx_tables::read(&package.get("word/document.xml").unwrap()).unwrap();
+    let table = &plan.tables[0];
+    assert_eq!(adjacent_cell(table, 0, false), Some(1));
+    assert_eq!(adjacent_cell(table, 1, false), Some(3));
+    assert_eq!(adjacent_cell(table, 3, true), Some(1));
+    assert_eq!(adjacent_cell(table, 0, true), None);
+    assert_eq!(adjacent_cell(table, 3, false), None);
+}

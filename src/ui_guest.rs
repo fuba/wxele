@@ -125,6 +125,56 @@ pub extern "C" fn home_font_search_spec(part: u32) -> u64 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn chart_bubble_spec(index: u32, part: u32) -> u64 {
+    match part {
+        0 => [
+            "バブルの表示",
+            "倍率 %",
+            "倍率適用",
+            "面積",
+            "直径",
+            "負の値",
+        ]
+        .get(index as usize)
+        .map_or(0, |label| word_decoration_string(label)),
+        1 if index == 1 => u64::from_le_bytes([70, 0, 0, 11, 3, 3, 0, 0]),
+        _ => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn chart_bubble_states(editable: u32, by_area: u32, negative: u32) -> u32 {
+    u32::from(editable != 0)
+        | (u32::from(by_area != 0) << 1)
+        | (u32::from(by_area == 0) << 2)
+        | (u32::from(negative != 0) << 3)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn chart_scatter_spec(index: u32, part: u32) -> u64 {
+    let options = [
+        ("点のみ", "marker"),
+        ("直線", "line"),
+        ("直線と点", "lineMarker"),
+        ("滑らかな線", "smooth"),
+        ("滑らかな線と点", "smoothMarker"),
+    ];
+    if let Some(&(label, value)) = options.get(index as usize) {
+        return match part {
+            0 => word_decoration_string(label),
+            1 => word_decoration_string(value),
+            _ => 0,
+        };
+    }
+    match (index, part) {
+        (5, 0) => word_decoration_string("散布図の表示形式"),
+        (5, 1) => u64::from_le_bytes([120, 0, 0, 11, 3, 3, 0, 0]),
+        (5, 3) => word_decoration_string("表示形式"),
+        _ => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn chart_gradient_spec(index: u32, part: u32) -> u64 {
     let (label, width, size) = match index {
         0 => ("プロット領域のグラデーション", 0, 10),
@@ -1159,25 +1209,40 @@ pub extern "C" fn preview_zoom_options() -> u64 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn preview_zoom_step(displayed_scale: f32, wheel: i32) -> u32 {
-    if !displayed_scale.is_finite() || displayed_scale <= 0. || wheel == 0 {
+pub extern "C" fn preview_zoom_step(zoom: u32, displayed_scale: f32, wheel: i32) -> u32 {
+    let current = match zoom {
+        ui_abi::PREVIEW_FIT_PAGE | ui_abi::PREVIEW_FIT_WIDTH => displayed_scale * 75.,
+        fixed => fixed as f32,
+    };
+    if !current.is_finite() || current <= 0. || wheel == 0 {
         return 0;
     }
-    let current = displayed_scale * 75.;
     let percentages = &PREVIEW_ZOOM_OPTIONS[2..];
+    let steps = wheel.unsigned_abs() as usize;
     if wheel < 0 {
         percentages
             .iter()
             .copied()
-            .find(|&zoom| zoom as f32 > current + 0.01)
+            .filter(|&zoom| zoom as f32 > current + 0.01)
+            .take(steps)
+            .last()
     } else {
         percentages
             .iter()
             .rev()
             .copied()
-            .find(|&zoom| (zoom as f32) < current - 0.01)
+            .filter(|&zoom| (zoom as f32) < current - 0.01)
+            .take(steps)
+            .last()
     }
     .unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ui_scale_step(current: i32, steps: i32) -> u32 {
+    current
+        .saturating_add(steps)
+        .clamp(0, ui_abi::UI_SCALE_PERCENTAGES.len() as i32 - 1) as u32
 }
 
 #[unsafe(no_mangle)]
@@ -2273,7 +2338,14 @@ pub extern "C" fn grid_pointer(event: i32, target: i32, dragging: i32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn preview_wheel(x: f32, y: f32, remainder: f32, pixels: i32, scroll: u32) -> u64 {
+pub extern "C" fn preview_wheel(
+    x: f32,
+    y: f32,
+    remainder: f32,
+    pixels: i32,
+    scroll: u32,
+    zoom: i32,
+) -> u64 {
     if !matches!(
         ui_abi::PreviewScroll::from_code(scroll),
         Some(ui_abi::PreviewScroll::None | ui_abi::PreviewScroll::Horizontal)
@@ -2283,10 +2355,15 @@ pub extern "C" fn preview_wheel(x: f32, y: f32, remainder: f32, pixels: i32, scr
     if !(x.is_finite() && y.is_finite() && y.abs() > x.abs()) {
         return 0;
     }
-    let (steps, remainder) = if pixels != 0 {
+    let (steps, remainder) = if pixels != 0 || zoom != 0 {
         const PIXELS_PER_PAGE: f32 = 80.;
         let unit = GRID_WHEEL_PIXELS_PER_STEP;
-        let total = remainder + y * (unit / PIXELS_PER_PAGE);
+        let total = remainder
+            + y * if pixels != 0 {
+                unit / PIXELS_PER_PAGE
+            } else {
+                unit
+            };
         if !total.is_finite() {
             return 0;
         }
@@ -2294,7 +2371,8 @@ pub extern "C" fn preview_wheel(x: f32, y: f32, remainder: f32, pixels: i32, scr
     } else {
         (grid_wheel(y, 0), 0.)
     };
-    u64::from(steps.signum() as u32) | (u64::from(remainder.to_bits()) << 32)
+    let steps = if zoom != 0 { steps } else { steps.signum() };
+    u64::from(steps as u32) | (u64::from(remainder.to_bits()) << 32)
 }
 
 const GRID_WHEEL_PIXELS_PER_STEP: f32 = 10.;
@@ -2568,11 +2646,11 @@ pub extern "C" fn ribbon_sections(document_kind: i32, available: i32) -> u64 {
     };
     if document_kind == 2 {
         for group in [
+            SlidePrint,
+            SlidePdf,
             SlideSize,
             SlidePaper,
             SlideMargins,
-            SlidePrint,
-            SlidePdf,
             SlideTarget,
             SlideHandout,
         ] {
@@ -2699,6 +2777,37 @@ pub extern "C" fn slide_workspace_layout(pane: u32, has_slide: u32, read_only: u
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn slide_notes_portions() -> u32 {
+    u32::from_le_bytes([2, 0, 1, 0])
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn slide_notes_image_size(
+    width: u32,
+    height: u32,
+    viewport_width: f32,
+    viewport_height: f32,
+) -> u64 {
+    if width == 0
+        || height == 0
+        || !viewport_width.is_finite()
+        || !viewport_height.is_finite()
+        || viewport_width <= 0.
+        || viewport_height <= 0.
+    {
+        return 0;
+    }
+    // Retain resolution for high-DPI screens, but prefilter large reductions.
+    let scale = 1.5 * (viewport_width / width as f32).min(viewport_height / height as f32);
+    if scale >= 0.75 {
+        return 0;
+    }
+    let width = ((width as f32 * scale + 0.5) as u32).max(1);
+    let height = ((height as f32 * scale + 0.5) as u32).max(1);
+    u64::from(width) | (u64::from(height) << 32)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn slide_workspace_label(part: u32) -> u64 {
     word_decoration_string(match part {
         0 => "スライドのタイトル",
@@ -2810,12 +2919,23 @@ pub extern "C" fn ribbon_tab_order(visible: u32) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ribbon_strip_metrics() -> u64 {
-    let [spacing, height, commands_overlap] = [
+    let [spacing, height] = [
         RIBBON_TAB_SPACING,
         u16::from(RIBBON_HEADER_BUTTON_HEIGHT) + 2 + u16::from(RIBBON_TAB_SCROLLBAR_WIDTH),
-        u16::from(RIBBON_HEADER_BUTTON_HEIGHT),
     ];
-    u64::from(spacing) | (u64::from(height) << 16) | (u64::from(commands_overlap) << 48)
+    u64::from(spacing) | (u64::from(height) << 16)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ribbon_command_page(
+    offset: f32,
+    width: f32,
+    content: f32,
+    direction: f32,
+) -> f32 {
+    let overlap = f32::from(RIBBON_HEADER_BUTTON_HEIGHT).min(width / 2.);
+    let end = (content - width).max(0.);
+    (offset + direction * (width - overlap)).clamp(0., end)
 }
 
 #[unsafe(no_mangle)]
@@ -2928,12 +3048,13 @@ pub extern "C" fn ribbon_tab_actions(tab: i32, kind: i32, changed: i32, editor: 
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ribbon_command_layout(tab: i32, document_kind: i32) -> u64 {
+pub extern "C" fn ribbon_command_layout(tab: i32, document_kind: i32, grouped_chart: i32) -> u64 {
     let name = TABS.get(tab as usize).map(|&(name, _)| name);
     let height = match name {
         Some("ホーム") => (ui_abi::HOME_GROUP_HEIGHT + 26) as u8,
         Some("ページ レイアウト") if document_kind == 0 => 148,
-        Some("グラフの書式") => 164,
+        Some("グラフの書式" | "グラフの系列") => 164,
+        Some("図形の書式") if grouped_chart != 0 => 164,
         _ => 144,
     };
     let order = ui_abi::RIBBON_TAB_PREVIOUS
@@ -3686,6 +3807,15 @@ fn file_icon_commands(command: i32) -> &'static [[u8; 5]] {
         line(17, 12, 20, 12),
         line(17, 15, 19, 15),
     ];
+    static HANDOUT_PDF: [[u8; 5]; 7] = [
+        PAGE[0],
+        PAGE[1],
+        PAGE[2],
+        rectangle(7, 10, 12, 4),
+        rectangle(7, 17, 12, 4),
+        line(9, 12, 15, 12),
+        line(9, 19, 15, 19),
+    ];
     let commands: &[[u8; 5]] = match command {
         id if id == F::NewBook as i32 => &BOOK,
         id if id == F::NewDocument as i32 => &PAGE_TEXT,
@@ -3698,7 +3828,8 @@ fn file_icon_commands(command: i32) -> &'static [[u8; 5]] {
         id if id == F::Preview as i32 => &PAGE_PREVIEW,
         id if id == F::Print as i32 => &PRINTER,
         id if id == F::Close as i32 => header_icon_commands(Edit as i32),
-        id if id == F::Pdf as i32 || id == F::SlidePdf as i32 || id == F::HandoutPdf as i32 => &PDF,
+        id if id == F::Pdf as i32 || id == F::SlidePdf as i32 => &PDF,
+        id if id == F::HandoutPdf as i32 => &HANDOUT_PDF,
         _ => &[],
     };
     commands
@@ -3720,6 +3851,7 @@ pub extern "C" fn ribbon_print(document_kind: i32, partial_breaks: i32, context:
     };
     if chart_sheet {
         for group in [
+            Output,
             Setup,
             ChartSize,
             PaperSize,
@@ -3727,14 +3859,13 @@ pub extern "C" fn ribbon_print(document_kind: i32, partial_breaks: i32, context:
             HeaderFooter,
             HeaderVariants,
             FirstPage,
-            Output,
         ] {
             append(group);
         }
         return plan | ((shift / 4) as u64) << 60;
     }
     if document_kind == 1 {
-        for group in [Setup, PaperSize, Margins, Output, Scale] {
+        for group in [Output, Setup, PaperSize, Margins, Scale] {
             append(group);
         }
         return plan | ((shift / 4) as u64) << 60;
@@ -3743,13 +3874,16 @@ pub extern "C" fn ribbon_print(document_kind: i32, partial_breaks: i32, context:
         append(RowHeadings);
         append(ColumnHeadings);
     }
+    append(Output);
+    append(Scale);
     if document_kind == 0 {
         append(Range);
-        if partial_breaks != 0 {
-            append(PartialBreaks);
-        }
     }
-    for group in [Setup, Scale, PaperSize, Margins] {
+    append(Setup);
+    if document_kind == 0 && partial_breaks != 0 {
+        append(PartialBreaks);
+    }
+    for group in [PaperSize, Margins] {
         append(group);
     }
     if document_kind == 0 {
@@ -3768,7 +3902,6 @@ pub extern "C" fn ribbon_print(document_kind: i32, partial_breaks: i32, context:
             }
         }
     }
-    append(Output);
     plan | ((shift / 4) as u64) << 60
 }
 
@@ -3778,7 +3911,7 @@ pub extern "C" fn print_group(index: u32, part: u32) -> u64 {
     if part == 1 {
         return match index {
             id if id == HeaderFooter as u32 => PRINT_GROUP_HEADER_FORMAT,
-            id if id == RowHeadings as u32 || id == Output as u32 => 0,
+            id if id == RowHeadings as u32 => 0,
             0..=15 => PRINT_GROUP_SEPARATOR,
             _ => 0,
         };
@@ -3822,6 +3955,33 @@ pub extern "C" fn chart_print_size_plan(current: u32, editable: i32) -> u32 {
         control(ChartActualSize),
         0,
     ])
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn print_button_states(
+    editable: i32,
+    fit_pages: i32,
+    scale: f32,
+    append_range: i32,
+) -> u32 {
+    use ui_abi::PrintButton::*;
+    let bit = |item: ui_abi::PrintButton| 1 << item as u32;
+    let enabled = if editable != 0 {
+        let all = (1 << ui_abi::PrintButton::ALL.len()) - 1;
+        if append_range != 0 {
+            all
+        } else {
+            all & !bit(AddSelectionRange)
+        }
+    } else {
+        bit(Preview) | bit(Print) | bit(Pdf) | bit(HeaderFormat)
+    };
+    let selected = if fit_pages == 0 && scale == 1. {
+        bit(ActualSize)
+    } else {
+        0
+    };
+    enabled | (selected << 16)
 }
 
 #[unsafe(no_mangle)]
@@ -4000,6 +4160,8 @@ pub extern "C" fn print_toggle(index: u32, part: u32) -> u64 {
         Grid => ("枠線", 13, 10),
         IgnoreArea => ("範囲を無視", 18, 16),
         IncludeHiddenSlides => ("非表示を含める", 14, 11),
+        SheetScreenGrid => ("画面に表示", 18, ui_abi::RIBBON_FIELD_TEXT_SIZE),
+        SheetPrintGrid => ("印刷に含める", 18, ui_abi::RIBBON_FIELD_TEXT_SIZE),
     };
     match part {
         0 => word_decoration_string(label),
@@ -4462,7 +4624,9 @@ pub extern "C" fn slide_picker_select(index: u64, count: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn slide_handout_commands(flags: u32) -> u64 {
-    use ui_abi::{RIBBON_CONTROL_ENABLED, SlideHandoutButton::*};
+    use ui_abi::{
+        RIBBON_CONTROL_ENABLED, RIBBON_FIELD_PADDING, RIBBON_FIELD_TEXT_SIZE, SlideHandoutButton::*,
+    };
     let editable = flags & 1 == 0;
     let single = flags & 2 != 0;
     let command =
@@ -4473,9 +4637,9 @@ pub extern "C" fn slide_handout_commands(flags: u32) -> u64 {
         command(Hidden, true),
         command(Fit, single),
         selected,
-        150,
-        11,
-        3,
+        208,
+        RIBBON_FIELD_TEXT_SIZE,
+        RIBBON_FIELD_PADDING[0],
         4,
     ])
 }
@@ -4511,7 +4675,7 @@ pub extern "C" fn slide_handout_options(colors: u32) -> u64 {
     u64::from_le_bytes(if colors != 0 {
         [1, 2, 3, 0, 0, 0, 0, 0]
     } else {
-        [1, 2, 3, 4, 5, 6, 7, 0]
+        [1, 2, 3, 4, 5, 6, 7, 8]
     })
 }
 
@@ -4521,13 +4685,14 @@ pub extern "C" fn slide_handout_option_label(colors: u32, index: u32) -> u64 {
         &["カラー", "グレー印刷", "白黒印刷"]
     } else {
         &[
-            "用紙1枚に1スライド",
+            "フルページのスライド",
             "用紙1枚に2スライド",
             "3スライド＋メモ欄",
             "用紙1枚に4スライド",
             "用紙1枚に6スライド",
             "用紙1枚に9スライド",
             "ノートページ",
+            "配布資料（1スライド）",
         ]
     };
     labels
@@ -4977,6 +5142,64 @@ static FIND: [[u8; 5]; 2] = [[6, 11, 11, 7, 0], line(16, 16, 24, 24)];
 static REPLACE: [[u8; 5]; 4] = [FIND[0], FIND[1], line(2, 23, 11, 23), line(2, 23, 5, 20)];
 
 #[unsafe(no_mangle)]
+pub extern "C" fn word_table_panel_rows(active: u32, count: u32) -> u64 {
+    let start = active.saturating_sub(1).min(count.saturating_sub(4));
+    let end = start.saturating_add(4).min(count);
+    u64::from(start) | (u64::from(end) << 32)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn word_insert_states(editable: i32, paragraph: i32, selected: u32) -> u64 {
+    use ui_abi::WordInsertControl::{
+        self, AppendParagraph, InsertTable, PageBreak, TableColumns, TableRows,
+    };
+    let all = (1 << WordInsertControl::ALL.len()) - 1;
+    let insert = AppendParagraph.bit()
+        | PageBreak.bit()
+        | TableRows.bit()
+        | TableColumns.bit()
+        | InsertTable.bit();
+    let visible = if paragraph != 0 { all } else { insert };
+    let enabled = if editable == 0 {
+        0
+    } else if paragraph == 0 {
+        visible & !InsertTable.bit()
+    } else {
+        visible
+    };
+    u64::from(visible)
+        | (u64::from(enabled) << 16)
+        | (u64::from(selected & visible & !insert) << 32)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn word_insert_label(index: u32, hint: i32) -> u64 {
+    use ui_abi::WordInsertControl::*;
+    let Some(control) = ui_abi::WordInsertControl::ALL.get(index as usize) else {
+        return 0;
+    };
+    if hint != 0 {
+        return word_decoration_string(match control {
+            TableRows => "行数",
+            TableColumns => "列数",
+            _ => "",
+        });
+    }
+    word_decoration_string(match control {
+        AppendParagraph => "末尾に段落",
+        PageBreak => "改ページ",
+        BreakBefore => "現在の段落の前で改ページ",
+        KeepNext => "次の段落と分離しない",
+        KeepLines => "段落内で改ページしない",
+        WidowControl => "段落の先頭・末尾の1行を分離しない",
+        SuppressLineNumbers => "行番号を抑制",
+        TableRows => "行",
+        TableColumns => "列",
+        InsertTable => "表を挿入",
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn view_button(index: u32, part: u32) -> u64 {
     use ui_abi::ViewButton::*;
     let Some(item) = ui_abi::ViewButton::ALL.get(index as usize) else {
@@ -4991,6 +5214,8 @@ pub extern "C" fn view_button(index: u32, part: u32) -> u64 {
         Open => "ファイルを開く",
         FreezePanes => "行・列を固定",
         UnfreezePanes => "固定解除",
+        FreezeTopRow => "先頭行を固定",
+        FreezeFirstColumn => "先頭列を固定",
     };
     match part {
         0 => word_decoration_string(label),
@@ -5019,27 +5244,59 @@ pub extern "C" fn view_button(index: u32, part: u32) -> u64 {
                 icon_descriptor(&PANE)
             }
             UnfreezePanes => icon_descriptor(&RUBY_REMOVE_ICON),
+            FreezeTopRow => {
+                static ROW: [[u8; 5]; 2] = [rectangle(3, 4, 23, 22), line(3, 10, 23, 10)];
+                icon_descriptor(&ROW)
+            }
+            FreezeFirstColumn => {
+                static COLUMN: [[u8; 5]; 2] = [rectangle(3, 4, 23, 22), line(9, 4, 9, 22)];
+                icon_descriptor(&COLUMN)
+            }
         },
         _ => 0,
     }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ribbon_view_commands(kind: u32, preview: u32, window: u32) -> u32 {
+pub extern "C" fn ribbon_view_commands(kind: u32, flags: u32, rows: u32, columns: u32) -> u64 {
     use ui_abi::ViewButton::*;
-    let first = if preview != 0 { Edit } else { Preview };
-    let items: &[ui_abi::ViewButton] = if window != 0 {
+    use ui_abi::view_flags::*;
+    let preview = flags & PREVIEW != 0;
+    let first = if preview { Edit } else { Preview };
+    let items: &[ui_abi::ViewButton] = if flags & WINDOW != 0 {
         &[Close, Open]
-    } else if kind == 0 && preview == 0 {
-        &[first, Collapse, FreezePanes, UnfreezePanes]
+    } else if kind == 0 && !preview {
+        &[
+            first,
+            Collapse,
+            FreezePanes,
+            FreezeTopRow,
+            FreezeFirstColumn,
+            UnfreezePanes,
+        ]
     } else if kind == 2 {
         &[first, Collapse, SlideNotes]
     } else {
         &[first, Collapse]
     };
-    items.iter().enumerate().fold(0, |plan, (index, item)| {
-        plan | ((*item as u32 + 1) << (index * 4))
-    })
+    let frozen = (rows, columns);
+    let editable = flags & CAN_CHANGE_PANES != 0;
+    let mut plan = [0; 8];
+    for (&item, entry) in items.iter().zip(&mut plan) {
+        let (enabled, selected) = match item {
+            FreezePanes => (
+                editable && flags & SELECTION_AFTER_A1 != 0,
+                !matches!(frozen, (0, 0) | (1, 0) | (0, 1)),
+            ),
+            FreezeTopRow => (editable, frozen == (1, 0)),
+            FreezeFirstColumn => (editable, frozen == (0, 1)),
+            UnfreezePanes => (editable && frozen != (0, 0), false),
+            SlideNotes => (true, flags & NOTES_VISIBLE != 0),
+            _ => (true, false),
+        };
+        *entry = (item as u8 + 1) | (u8::from(enabled) * ENABLED) | (u8::from(selected) * SELECTED);
+    }
+    u64::from_le_bytes(plan)
 }
 
 #[unsafe(no_mangle)]

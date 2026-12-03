@@ -7,3 +7,6 @@ Raster drawing translates the destination origin in logical coordinates before
 scaling the source pixmap. Converting the origin to an integer source coordinate
 rounded it by as much as one scaled source pixel. This was especially visible
 when stretching a single pixel into spreadsheet selection edges and fills.
+
+Text editor rendering applies the editor clip to glyph ink. The editor's
+viewport can fit inside the clip while a partly visible line extends beyond it.

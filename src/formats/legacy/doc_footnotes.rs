@@ -21,6 +21,24 @@ pub(super) fn plain_custom_mark(unit: u16) -> Option<char> {
     char::from_u32(unit.into()).filter(|mark| !mark.is_control() && !mark.is_whitespace())
 }
 
+fn symbol_mark(font: &str, code: u16) -> Option<char> {
+    if font.eq_ignore_ascii_case("Symbol") {
+        // Unicode equivalents for common note marks in Adobe Symbol encoding.
+        let slot = code.checked_sub(0xF000).unwrap_or(code);
+        match slot {
+            0x2A => return Some('∗'),
+            0xA7 => return Some('♣'),
+            0xA8 => return Some('♦'),
+            0xA9 => return Some('♥'),
+            0xAA => return Some('♠'),
+            0xB7 => return Some('•'),
+            0xE0 => return Some('◊'),
+            _ => {}
+        }
+    }
+    plain_custom_mark(code).filter(|_| code > 0xff && !(0xE000..=0xF8FF).contains(&code))
+}
+
 impl Notes {
     pub(super) fn read(
         word: &[u8],
@@ -105,10 +123,32 @@ impl Notes {
         &mut self,
         units: &mut [u16],
         warnings: &mut Vec<String>,
+        symbol_at: impl Fn(usize) -> Option<(u16, u16)>,
+        fonts: &super::doc_character_grid::FontTable,
     ) -> Result<Option<char>> {
         let count = self.entries.len();
+        let mut missing_symbol = false;
         self.entries.retain_mut(|entry| {
             if entry.automatic {
+                return true;
+            }
+            if units.get(entry.cp) == Some(&0x28)
+                && let Some((font, code)) = symbol_at(entry.cp)
+            {
+                if units.get(entry.text.start) != Some(&0x28)
+                    || symbol_at(entry.text.start) != Some((font, code))
+                {
+                    return false;
+                }
+                entry.mark = Some(
+                    fonts
+                        .name(font)
+                        .and_then(|name| symbol_mark(name, code))
+                        .unwrap_or_else(|| {
+                            missing_symbol = true;
+                            '\u{FFFD}'
+                        }),
+                );
                 return true;
             }
             entry.mark = units
@@ -118,7 +158,7 @@ impl Notes {
                 .and_then(plain_custom_mark);
             entry.mark.is_some()
         });
-        if self.entries.len() < count {
+        if self.entries.len() < count || missing_symbol {
             warnings.push("旧 DOC の一部の独自脚注記号を読み込めませんでした。".into());
         }
         if self.entries.is_empty() {
@@ -137,8 +177,19 @@ impl Notes {
         }
         for entry in &self.entries {
             units[entry.cp] = marker;
+            if let Some(mark) = entry.mark {
+                units[entry.text.start] = mark as u16;
+            }
         }
         Ok(char::from_u32(marker.into()))
+    }
+
+    pub(super) fn restore_custom_marks(&self, units: &mut [u16]) {
+        for entry in &self.entries {
+            if let Some(mark) = entry.mark {
+                units[entry.cp] = mark as u16;
+            }
+        }
     }
 
     pub(super) fn project(
@@ -353,6 +404,95 @@ fn opens_an_automatic_footnote_from_doc_streams_and_prints_it() {
         ["†注意 Việt"]
     );
 
+    custom_word[518..520].copy_from_slice(&0x28_u16.to_le_bytes());
+    custom_word[story_start..story_start + 2].copy_from_slice(&0x28_u16.to_le_bytes());
+    let ffn_name: Vec<_> = "Symbol\0"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let font_start = custom_table.len();
+    custom_table.extend([1, 0, 0, 0, (39 + ffn_name.len()) as u8]);
+    custom_table.extend([0; 39]);
+    custom_table.extend(ffn_name);
+    let bin_start = custom_table.len();
+    put(&mut custom_word, 15, font_start, bin_start - font_start);
+    put(&mut custom_word, 12, bin_start, 12);
+    let boundaries = [
+        512,
+        518,
+        520,
+        story_start as u32,
+        story_start as u32 + 2,
+        custom_word.len() as u32,
+    ];
+    for value in [boundaries[0], boundaries[5], 2] {
+        custom_table.extend(value.to_le_bytes());
+    }
+    custom_word.resize(1536, 0);
+    let page = &mut custom_word[1024..];
+    for (index, value) in boundaries.into_iter().enumerate() {
+        page[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    page[24..29].copy_from_slice(&[0, 16, 0, 16, 0]);
+    page[32..39].copy_from_slice(&[6, 0x09, 0x6A, 0, 0, 0xB7, 0xF0]);
+    page[511] = 5;
+    let doc = read_doc_streams(&custom_word, &custom_table, &[]).unwrap();
+    assert_eq!(doc.text(), "山🦀•");
+    let doc = docx::read(docx::write(&doc).unwrap()).unwrap();
+    let notes = crate::formats::word_notes::read(&doc).unwrap();
+    assert!(notes.references[0].custom_mark);
+    assert_eq!(
+        notes.stories.values().next().unwrap().paragraphs,
+        ["•注意 Việt"]
+    );
+
+    use std::io::{Cursor, Write};
+    let id = crate::model::new_chart_id();
+    let input = std::env::temp_dir().join(format!("wxele-symbol-note-{id}.doc"));
+    let output = std::env::temp_dir().join(format!("wxele-symbol-note-edited-{id}.doc"));
+    let mut file = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+    file.create_stream("/WordDocument")
+        .unwrap()
+        .write_all(&custom_word)
+        .unwrap();
+    file.create_stream("/0Table")
+        .unwrap()
+        .write_all(&custom_table)
+        .unwrap();
+    std::fs::write(&input, file.into_inner().into_inner()).unwrap();
+    let mut opened = crate::formats::open(&input).unwrap();
+    assert!(opened.set_text_edit("日本山🦀•", Some(0..0)));
+    crate::formats::save(&mut opened, &output).unwrap();
+    let saved = crate::formats::open(&output).unwrap();
+    assert_eq!(saved.text(), "日本山🦀•");
+    let saved_notes = crate::formats::word_notes::read(&saved).unwrap();
+    assert_eq!(saved_notes.references[0].offset, "日本山🦀".len());
+    assert!(saved_notes.references[0].custom_mark);
+    assert_eq!(
+        saved_notes.stories.values().next().unwrap().paragraphs,
+        ["•注意 Việt"]
+    );
+    let mut engine = crate::layout::TextEngine::default();
+    let pages = crate::layout::pages(&saved, &mut engine).unwrap();
+    assert_eq!(pages.len(), 1);
+    let marks: Vec<_> = pages[0]
+        .draws
+        .iter()
+        .filter_map(|draw| match draw {
+            crate::layout::Draw::Glyph(glyph) if glyph.unicode == "•" => Some(glyph),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(marks.len(), 2);
+    assert!(marks.iter().all(|glyph| glyph.id != 0));
+    assert!((marks[0].y - marks[1].y).abs() > 100.);
+    let pdf = output.with_extension("pdf");
+    crate::pdf::export(&pages, &mut engine, &pdf).unwrap();
+    assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
+    std::fs::remove_file(pdf).unwrap();
+    std::fs::remove_file(input).unwrap();
+    std::fs::remove_file(output).unwrap();
+
     word[2..4].copy_from_slice(&0x00C1_u16.to_le_bytes());
     let mut dop = vec![0; 500];
     dop[0] = 2 << 5;
@@ -421,10 +561,25 @@ fn imports_word_notes_with_an_empty_header_position_table() {
     let package = docx::write(&doc).unwrap();
     let body = &package.parts["word/document.xml"];
     assert!(!body.contains(&0x05));
+    let comments = package.get("word/comments.xml").unwrap();
+    let comment = comments.child("comment").unwrap();
+    assert_eq!(comment.attr("w:id"), Some("0"));
+    assert_eq!(comment.attr("w:author"), Some("Maxim Valyanskiy"));
+    assert_eq!(comment.attr("w:initials"), Some("Maxim Val"));
+    assert_eq!(comment.attr("w:date"), Some("2009-06-22T14:46:00Z"));
+    assert_eq!(
+        docx::paragraph_text(comment.child("p").unwrap()),
+        "TestComment"
+    );
     assert!(
         std::str::from_utf8(body)
             .unwrap()
-            .contains("wxeleComment:reference")
+            .contains("w:commentReference w:id=\"0\"")
+    );
+    assert!(
+        std::str::from_utf8(body)
+            .unwrap()
+            .contains("wxeleComment:legacy=\"1\"")
     );
     let doc = docx::read(package).unwrap();
     assert_eq!(doc.text(), edited);
@@ -457,6 +612,22 @@ fn imports_word_notes_with_an_empty_header_position_table() {
         "{text}"
     );
     assert!(!text.contains('\u{5}'));
+
+    let output = std::env::temp_dir().join(format!("wxele-doc-comments-{}.doc", new_chart_id()));
+    let mut original = crate::formats::open(&path).unwrap();
+    let text = original.text();
+    let start = text.find("Test text").unwrap();
+    let replaced = text.replace("Test text", "Test body");
+    assert!(original.set_text_edit(&replaced, Some(start..start + "Test text".len())));
+    crate::formats::save(&mut original, &output).unwrap();
+    let reopened = crate::formats::open(&output).unwrap();
+    std::fs::remove_file(output).unwrap();
+    assert_eq!(reopened.text(), replaced);
+    let reopened_package = docx::write(&reopened).unwrap();
+    assert_eq!(
+        reopened_package.parts["word/comments.xml"],
+        comments.bytes()
+    );
 }
 
 #[test]
@@ -574,7 +745,10 @@ fn imports_footnote_and_endnote_stories_from_the_same_doc() {
     }
     let original_output = std::fs::read(&output).unwrap();
     assert!(saved.set_text_edit("日本文末尾", Some(0..0)));
-    assert!(crate::formats::save(&mut saved, &output).is_err());
+    let error = crate::formats::save(&mut saved, &output).unwrap_err();
+    assert!(error.contains("コメント付きの旧 DOC"));
+    assert!(error.ends_with("DOCX で保存してください。"));
+    assert_eq!(saved.text(), "日本文末尾");
     assert_eq!(std::fs::read(&output).unwrap(), original_output);
 
     // A separate file without a comment story can relocate both note tables.

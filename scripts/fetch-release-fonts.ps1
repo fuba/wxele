@@ -13,12 +13,16 @@ function Get-VerifiedFile([string]$Uri, [string]$Path, [string]$Sha256) {
 }
 
 $cjk = 'https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004'
+$serif = 'https://raw.githubusercontent.com/notofonts/noto-cjk/Serif2.003'
 $emoji = 'https://raw.githubusercontent.com/googlefonts/noto-emoji/v2.051/fonts'
 $licenseHash = '6A73F9541C2DE74158C0E7CF6B0A58EF774F5A780BF191F2D7EC9CC53EFE2BF2'
 $downloads = @(
     @("$cjk/Sans/OTC/NotoSansCJK-Regular.ttc", 'NotoSansCJK-Regular.ttc', 'B76B0433203017CA80401B2EE0DD69350349871C4B19D504C34DBDD80541690A'),
     @("$cjk/Sans/OTC/NotoSansCJK-Bold.ttc", 'NotoSansCJK-Bold.ttc', 'FAA5F3656A78B2E2D450D27FE8382C778BC2B6BB5EA29C986664A6A435056CEB'),
     @("$cjk/LICENSE", 'LICENSE-NotoSansCJK.txt', $licenseHash),
+    @("$serif/Serif/OTC/NotoSerifCJK-Regular.ttc", 'NotoSerifCJK-Regular.ttc', '5D9C31A059600193C9D7968A998BDE886CCDC77E934006AD243B41794C496A7D'),
+    @("$serif/Serif/OTC/NotoSerifCJK-Bold.ttc", 'NotoSerifCJK-Bold.ttc', '1505EE3B9C0890FAE6302EE0E9C6FD74D690F4A55A6ACE1D9944F3F6352D622D'),
+    @("$serif/Serif/LICENSE", 'LICENSE-NotoSerifCJK.txt', $licenseHash),
     @("$emoji/NotoColorEmoji.ttf", 'NotoColorEmoji.ttf', '72A635CB3D2F3524C51620CDDE406B217204E8A6A06C6A096FF8ED4B5FD6E27B'),
     @("$emoji/LICENSE", 'LICENSE-NotoColorEmoji.txt', $licenseHash)
 )

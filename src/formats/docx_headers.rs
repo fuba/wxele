@@ -3,11 +3,8 @@ use super::{Element, Package, Result, docx, docx_styles::Styles};
 use crate::model::{ParagraphFormat, Style};
 pub(crate) const DEFAULT_TAB_INTERVAL: f32 = 36.;
 pub(super) fn tab_interval_twips(settings: &Element) -> Option<u16> {
-    child(settings, "defaultTabStop")?
-        .attr("w:val")?
-        .parse::<u16>()
-        .ok()
-        .filter(|value| *value > 0)
+    let twips = docx::measure_twips(child(settings, "defaultTabStop")?.attr("w:val")?)?;
+    u16::try_from(twips).ok().filter(|value| *value > 0)
 }
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -40,6 +37,7 @@ pub(crate) struct Span {
     pub value: Value,
     pub style: Style,
     pub script: i8,
+    pub baseline_shift: f32,
     pub horizontal_in_vertical: Option<usize>,
     pub decorations: Option<super::word_runs::RunDecorations>,
 }
@@ -299,8 +297,8 @@ impl Headers {
         ["w:top", "w:bottom"].map(|attribute| {
             child(section, "pgMar")
                 .and_then(|margins| margins.attr(attribute))
-                .and_then(|value| value.parse::<i32>().ok())
-                .is_some_and(|value| value < 0)
+                .and_then(super::docx::page_measure_points)
+                .is_some_and(|value| value < 0.)
         })
     }
     pub(super) fn section_character_grid(section: &Element) -> Option<(CharacterGridMode, i32)> {
@@ -342,14 +340,18 @@ impl Headers {
     }
 
     pub(super) fn section_gutter(section: &Element) -> f32 {
-        Self::section_gutter_twips(section) as f32 / 20.
+        child(section, "pgMar")
+            .and_then(|margins| margins.attr("w:gutter"))
+            .and_then(super::docx::page_measure_points)
+            .filter(|value| *value >= 0.)
+            .unwrap_or_default()
     }
 
     pub(super) fn section_gutter_twips(section: &Element) -> u32 {
         child(section, "pgMar")
             .and_then(|margins| margins.attr("w:gutter"))
             .and_then(|value| value.parse::<u32>().ok())
-            .unwrap_or_default()
+            .unwrap_or_else(|| (Self::section_gutter(section) * 20.).round() as u32)
     }
 
     pub(super) fn section_rtl_gutter(section: &Element) -> bool {
@@ -972,6 +974,7 @@ struct Field {
     locked: bool,
     style: Style,
     script: i8,
+    baseline_shift: f32,
 }
 struct Parser<'a> {
     paragraph: &'a Element,
@@ -1016,14 +1019,15 @@ impl Parser<'_> {
             self.omit_field_result();
             return Ok(());
         }
-        let (style, script) = field
+        let (style, script, baseline_shift) = field
             .cached
             .first()
-            .map(|s| (s.style.clone(), s.script))
-            .unwrap_or((field.style, field.script));
+            .map(|s| (s.style.clone(), s.script, s.baseline_shift))
+            .unwrap_or((field.style, field.script, field.baseline_shift));
         self.push(Span {
             style,
             script,
+            baseline_shift,
             horizontal_in_vertical: None,
             decorations: None,
             value: Value::Field {
@@ -1072,6 +1076,7 @@ impl Parser<'_> {
         };
         let default = Style::default();
         let (style, script, properties, group) = current.unwrap_or((&default, 0, None, &run_group));
+        let baseline_shift = super::word_runs::run_baseline_shift(properties);
         if !self.print_hidden_text
             && matches!(e.local(), "t" | "tab" | "br" | "cr" | "ruby")
             && properties.and_then(|p| child(p, "vanish")).is_some_and(on)
@@ -1098,8 +1103,7 @@ impl Parser<'_> {
                         properties
                             .and_then(|p| child(p, name))
                             .and_then(|p| p.attr("w:val"))
-                            .and_then(|value| value.trim().parse::<u16>().ok())
-                            .map(|value| f32::from(value) / 2.)
+                            .and_then(docx::half_point_measure)
                     };
                     let value = if base.is_empty()
                         || reading.is_empty()
@@ -1214,6 +1218,9 @@ impl Parser<'_> {
                                             value: Value::Text(text[range].into()),
                                             style,
                                             script,
+                                            baseline_shift: super::word_runs::run_baseline_shift(
+                                                properties,
+                                            ),
                                             horizontal_in_vertical: None,
                                             decorations: None,
                                         });
@@ -1235,6 +1242,7 @@ impl Parser<'_> {
                                 value: Value::Text(base.clone()),
                                 style: style.clone(),
                                 script,
+                                baseline_shift,
                                 horizontal_in_vertical: None,
                                 decorations: None,
                             }];
@@ -1266,6 +1274,7 @@ impl Parser<'_> {
                         value,
                         style: style.clone(),
                         script,
+                        baseline_shift,
                         horizontal_in_vertical: None,
                         decorations: None,
                     });
@@ -1279,6 +1288,7 @@ impl Parser<'_> {
                         value,
                         style: style.clone(),
                         script,
+                        baseline_shift,
                         horizontal_in_vertical: None,
                         decorations: None,
                     }),
@@ -1306,6 +1316,7 @@ impl Parser<'_> {
                         .is_some_and(|s| matches!(s, "1" | "true" | "on")),
                     style: style.clone(),
                     script,
+                    baseline_shift,
                 });
                 for c in e.elements() {
                     self.walk(c, current, outer)?;
@@ -1324,6 +1335,7 @@ impl Parser<'_> {
                             .is_some_and(|s| matches!(s, "1" | "true" | "on")),
                         style: style.clone(),
                         script,
+                        baseline_shift,
                     }),
                     Some("separate") => {
                         self.fields
@@ -1367,6 +1379,7 @@ impl Parser<'_> {
                         value: Value::Text(text[range].into()),
                         style,
                         script,
+                        baseline_shift,
                         horizontal_in_vertical,
                         decorations,
                     });
@@ -1447,7 +1460,7 @@ mod tests {
         doc.set_text("本文");
         let mut package = docx::write(&doc).unwrap();
         let header = format!(
-            r#"<w:hdr xmlns:w="{W}"><w:p><w:r><w:rPr><w:rStyle w:val="Mixed"/></w:rPr><w:t>A🦀甲</w:t></w:r><w:fldSimple w:instr="PAGE"><w:r><w:rPr><w:rStyle w:val="Mixed"/></w:rPr><w:t>99</w:t></w:r></w:fldSimple></w:p></w:hdr>"#
+            r#"<w:hdr xmlns:w="{W}"><w:p><w:r><w:rPr><w:rStyle w:val="Mixed"/></w:rPr><w:t>A🦀甲</w:t></w:r><w:fldSimple w:instr="PAGE"><w:r><w:rPr><w:rStyle w:val="Mixed"/><w:position w:val="3pt"/></w:rPr><w:t>99</w:t></w:r></w:fldSimple></w:p></w:hdr>"#
         );
         let styles = format!(
             r#"<w:styles xmlns:w="{W}"><w:style w:type="character" w:styleId="Mixed"><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="游明朝"/></w:rPr></w:style></w:styles>"#
@@ -1502,12 +1515,18 @@ mod tests {
             .draws
             .iter()
             .filter_map(|draw| match draw {
-                layout::Draw::Glyph(g) => Some(g.unicode.as_str()),
+                layout::Draw::Glyph(g) => Some(g),
                 _ => None,
             })
             .collect();
-        assert!(glyphs.contains(&"甲"));
-        assert!(glyphs.contains(&"1"));
-        assert!(!glyphs.contains(&"9"));
+        let position = |text| {
+            glyphs
+                .iter()
+                .find(|glyph| glyph.unicode == text)
+                .map(|g| g.y)
+        };
+        assert!(position("甲").is_some());
+        assert!(position("9").is_none());
+        assert!((position("A").unwrap() - position("1").unwrap() - 3.).abs() < 0.01);
     }
 }

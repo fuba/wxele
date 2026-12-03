@@ -322,6 +322,7 @@ fn fixed_vertical_margins_keep_the_body_in_place_with_tall_headers_and_footers()
                 value: Value::Text("見出し".into()),
                 style: style.clone(),
                 script: 0,
+                baseline_shift: 0.,
                 horizontal_in_vertical: None,
                 decorations: None,
             }],
@@ -605,6 +606,7 @@ fn field(instruction: &str, numbers: PageNumbers, default_format: &str) -> Optio
 #[derive(Default)]
 struct Runs {
     text: Vec<crate::header_footer::Run>,
+    baseline_shifts: std::collections::BTreeMap<usize, f32>,
     rubies: std::collections::BTreeMap<usize, crate::formats::word_runs::Ruby>,
     horizontal_in_vertical: std::collections::BTreeMap<usize, usize>,
     decorations: std::collections::BTreeMap<usize, crate::formats::word_runs::RunDecorations>,
@@ -623,14 +625,12 @@ impl Runs {
         let mut style = run.style.clone();
         let decoration = self.decorations.get(&index).copied().unwrap_or_default();
         style.strike |= decoration.double_strike;
-        let baseline_shift = match run.script {
-            1 => style.size * 0.33,
-            -1 => -style.size * 0.2,
-            _ => 0.,
-        };
-        if run.script != 0 {
-            style.size *= 0.65;
-        }
+        let mut baseline_shift = self
+            .baseline_shifts
+            .get(&index)
+            .copied()
+            .unwrap_or_default();
+        crate::formats::word_runs::apply_script(&mut style.size, &mut baseline_shift, run.script);
         crate::formats::word_runs::Span {
             range: start..start + run.text.len(),
             style,
@@ -703,6 +703,11 @@ fn runs(
         }
         if let Some(decorations) = span.decorations {
             output.decorations.insert(output.text.len(), decorations);
+        }
+        if span.baseline_shift != 0. {
+            output
+                .baseline_shifts
+                .insert(output.text.len(), span.baseline_shift);
         }
         output.text.push(crate::header_footer::Run {
             text,
@@ -1087,7 +1092,7 @@ fn measure_paragraph(
         let width = image.image.bounds()[0];
         Some(place_axis(image.horizontal, 0., 0., 0., [x, 0.], width, true) + width)
     };
-    let rich = (!resolved.rubies.is_empty()).then(|| {
+    let rich = (!resolved.rubies.is_empty() || !resolved.baseline_shifts.is_empty()).then(|| {
         let anchored_runs: std::collections::BTreeSet<_> = resolved
             .floating
             .iter()
@@ -1258,6 +1263,7 @@ fn header_table_auto_width_accounts_for_implicit_decimal_tab() {
             value: Value::Text("12kg".into()),
             style: style.clone(),
             script: 0,
+            baseline_shift: 0.,
             horizontal_in_vertical: None,
             decorations: None,
         }],
@@ -1316,6 +1322,7 @@ fn header_table_autofit_reserves_width_for_side_ruby() {
         value: Value::Text("東京".into()),
         style: style.clone(),
         script: 0,
+        baseline_shift: 0.,
         horizontal_in_vertical: None,
         decorations: None,
     };
@@ -1385,6 +1392,7 @@ fn header_table_ruby_keeps_spacing_when_manual_break_is_justified() {
         value: Value::Text(value.into()),
         style: style.clone(),
         script: 0,
+        baseline_shift: 0.,
         horizontal_in_vertical: None,
         decorations: None,
     };
@@ -1407,6 +1415,7 @@ fn header_table_ruby_keeps_spacing_when_manual_break_is_justified() {
                 ),
                 style: style.clone(),
                 script: 0,
+                baseline_shift: 0.,
                 horizontal_in_vertical: None,
                 decorations: None,
             },
@@ -1468,6 +1477,7 @@ fn japanese_header_preserves_image_anchors_during_justification_and_autofit() {
         value,
         style: style.clone(),
         script: 0,
+        baseline_shift: 0.,
         horizontal_in_vertical: None,
         decorations: None,
     };
@@ -1700,6 +1710,7 @@ fn render_paragraphs(
             || !spans.rubies.is_empty()
             || !spans.horizontal_in_vertical.is_empty()
             || !spans.decorations.is_empty()
+            || !spans.baseline_shifts.is_empty()
             || justify_anchored_text
             || implicit_decimal
         {

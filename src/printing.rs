@@ -84,10 +84,10 @@ pub fn prepare(
             };
             let x = m.left
                 + (index % columns) as f32 * (cell_width + gap)
-                + (cell_width - page.width * scale) / 2.;
+                + (cell_width - page.width * scale).max(0.) / 2.;
             let y = m.top
                 + (index / columns) as f32 * (cell_height + gap)
-                + (cell_height - page.height * scale) / 2.;
+                + (cell_height - page.height * scale).max(0.) / 2.;
             draws.push(Draw::Clip {
                 x,
                 y,
@@ -136,6 +136,61 @@ pub fn prepare(
     }
     Ok(sheets)
 }
+
+#[test]
+fn single_slide_handout_round_trips_and_fits_the_printable_area() {
+    use crate::{
+        formats::pptx,
+        model::{Document, Kind},
+        slides::Handout,
+    };
+    let mut doc = Document::new(Kind::Presentation);
+    doc.print.slide_handout = Handout::OnePerPage;
+    doc.print.slide_print_fit = false;
+    let package = pptx::write(&doc).unwrap();
+    let properties = package.get("ppt/wxele-presProps1.xml").unwrap();
+    assert_eq!(
+        properties.child("prnPr").unwrap().attr("prnWhat"),
+        Some("handouts1")
+    );
+    let reopened = pptx::read(package).unwrap();
+    assert_eq!(reopened.print.slide_handout, Handout::OnePerPage);
+    assert!(!reopened.print.slide_print_fit);
+    let slide = Page {
+        width: 1200.,
+        height: 675.,
+        draws: Vec::new(),
+        label: "Slide 1".into(),
+    };
+    let handout = prepare(vec![slide.clone()], Kind::Presentation, &reopened.print).unwrap();
+    assert_eq!(handout.len(), 1);
+    let margin = reopened.print.page_margins();
+    let printable_width = handout[0].width - margin.left - margin.right;
+    assert!(matches!(
+        handout[0].draws.first(),
+        Some(Draw::Clip { w, .. }) if (*w - printable_width).abs() < 0.01
+    ));
+    let mut settings = reopened.print;
+    settings.slide_handout = Handout::Single;
+    let oversized = Page {
+        height: 1200.,
+        ..slide.clone()
+    };
+    let slides = prepare(vec![slide, oversized], Kind::Presentation, &settings).unwrap();
+    let printable_height = slides[0].height - margin.top - margin.bottom;
+    assert!(matches!(
+        slides[0].draws.get(1),
+        Some(Draw::Clip { x, y, w, h })
+            if *x == margin.left && *w == 1200. && *h == 675.
+                && *y == margin.top + (printable_height - *h).max(0.) / 2.
+    ));
+    assert!(matches!(
+        slides[1].draws.get(1),
+        Some(Draw::Clip { x, y, w, h })
+            if *x == margin.left && *y == margin.top && *w == 1200. && *h == 1200.
+    ));
+}
+
 pub mod plan;
 fn page_duplex(page: &Page) -> Option<crate::model::PrintDuplex> {
     page.draws.iter().find_map(|draw| match draw {
@@ -1673,6 +1728,53 @@ mod tests {
         assert!(plan::validate_copies(2, 32767).is_ok());
         assert!(plan::validate_copies(3, 32767).is_err());
         assert!(plan::validate_copies(1, 0).is_err());
+    }
+
+    #[test]
+    fn docx_rounded_paper_dimensions_select_stock_without_resizing_pages() {
+        use crate::{
+            formats::docx,
+            model::{Document, Kind},
+        };
+        let mut doc = Document::new(Kind::Document);
+        doc.set_text("A4");
+        let template = docx::write(&doc).unwrap();
+        for (width, height, code, stock, media) in [
+            (11906, 16838, None, 9, "iso_a4_210x297mm"),
+            (16838, 11906, None, 9, "iso_a4_210x297mm"),
+            (11908, 16838, None, 9, "Custom.210.04x297.00mm"),
+            (11906, 16838, Some("0"), 0, "Custom.210.01x297.00mm"),
+        ] {
+            let mut package = template.clone();
+            let mut root = package.get("word/document.xml").unwrap();
+            let size = root
+                .child_mut("body")
+                .unwrap()
+                .child_mut("sectPr")
+                .unwrap()
+                .child_mut("pgSz")
+                .unwrap();
+            size.set("w:w", &width.to_string());
+            size.set("w:h", &height.to_string());
+            size.remove_attribute("w:code");
+            if let Some(code) = code {
+                size.set("w:code", code);
+            }
+            if width > height {
+                size.set("w:orient", "landscape");
+            }
+            package.put("word/document.xml", &root);
+            let doc = docx::read(package).unwrap();
+            let pages = crate::layout::pages(&doc, &mut TextEngine::default()).unwrap();
+            assert_eq!(pages.len(), 1);
+            let page = &pages[0];
+            assert_eq!(
+                [page.width, page.height],
+                [width as f32 / 20., height as f32 / 20.]
+            );
+            assert_eq!(plan::PaperRequest::for_page(page).unwrap().code, stock);
+            assert_eq!(spool_media(page).unwrap(), format!("media={media}"));
+        }
     }
 
     #[test]

@@ -203,17 +203,38 @@ fn subtract(a: PrintArea, cut: PrintArea) -> Vec<PrintArea> {
 }
 pub(super) fn replace(
     sheet: &Sheet,
-    area: PrintArea,
+    areas_to_replace: &[PrintArea],
     parser: &mut Parser,
 ) -> Result<Vec<ConditionalRule>> {
     let mut out = vec![];
     for r in &sheet.conditional_rules {
         let old = areas(r)?;
-        if old.iter().any(|a| overlaps(*a, area)) {
-            let new = old
-                .into_iter()
-                .flat_map(|a| subtract(a, area))
-                .collect::<Vec<_>>();
+        let mut changed = false;
+        let mut new = Vec::new();
+        for area in old {
+            let start = areas_to_replace.partition_point(|cut| cut.2 < area.0);
+            let end = areas_to_replace.partition_point(|cut| cut.0 <= area.2);
+            let cuts = &areas_to_replace[start..end];
+            let Some(first) = cuts
+                .first()
+                .filter(|cut| cut.1 <= area.3 && cut.3 >= area.1)
+            else {
+                new.push(area);
+                continue;
+            };
+            changed = true;
+            // All cuts share their column span. Subtract the envelope once,
+            // then restore the gaps between adjacent visible row bands.
+            let last = cuts.last().unwrap();
+            new.extend(subtract(area, (first.0, first.1, last.2, first.3)));
+            for pair in cuts.windows(2) {
+                if let Some(gap) = intersect(area, (pair[0].2 + 1, first.1, pair[1].0 - 1, first.3))
+                {
+                    new.push(gap);
+                }
+            }
+        }
+        if changed {
             if !new.is_empty() {
                 out.push(rebase(
                     r.clone(),

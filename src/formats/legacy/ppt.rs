@@ -54,7 +54,7 @@ const PRINT_MODES: [Option<Handout>; 10] = {
         None, // Outline.
         Some(Four),
         Some(Nine),
-        Some(Single), // One-slide handout.
+        Some(OnePerPage),
     ]
 };
 

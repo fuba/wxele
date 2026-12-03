@@ -935,8 +935,15 @@ fn resize_main_story(
     if flags & 0x8100 != 0 {
         return Err(FALLBACK.into());
     }
+    // The comment story and its anchors still use the original character positions.
+    if u32at(word, lw + 2 + 7 * 4)? != 0 {
+        return Err(
+            "コメント付きの旧 DOC では、文字数の変わる本文編集を保存できません。DOCX で保存してください。"
+                .into(),
+        );
+    }
     prepare_resize_tables(word, table, fib)?;
-    for index in [7, 9, 10] {
+    for index in [9, 10] {
         if u32at(word, lw + 2 + index * 4)? != 0 {
             return Err(FALLBACK.into());
         }
@@ -953,8 +960,8 @@ fn resize_main_story(
         }
         Ok(notes)
     };
-    let footnotes = note_story(NoteKind::Footnote, u32at(word, lw + 18)?)?;
-    let endnotes = note_story(NoteKind::Endnote, u32at(word, lw + 34)?)?;
+    let mut footnotes = note_story(NoteKind::Footnote, u32at(word, lw + 18)?)?;
+    let mut endnotes = note_story(NoteKind::Endnote, u32at(word, lw + 34)?)?;
     let has_notes = footnotes.is_some() || endnotes.is_some();
     let story_end = [
         main_end,
@@ -979,6 +986,33 @@ fn resize_main_story(
     let original_pieces = pieces(word, table, fib, final_cp as usize)?;
     let original = main_units(word, &original_pieces, final_cp as usize);
     let (main, tail) = original.split_at(main_end as usize);
+    let mut shown_notes = Vec::new();
+    if has_notes && main.contains(&0x28) {
+        use doc_character_grid::{FontTable, RunProperties, Runs};
+        let properties = Runs::read(word, table, fib + 2)?;
+        let fonts = FontTable::read(word, table, fib + 2)?;
+        let mut runs = Vec::new();
+        for piece in &original_pieces {
+            properties.map_piece(
+                piece.bytes.clone(),
+                piece.text.start,
+                if piece.compressed { 1 } else { 2 },
+                RunProperties::default(),
+                &mut runs,
+            );
+        }
+        shown_notes.clone_from(&original);
+        for notes in [&mut footnotes, &mut endnotes].into_iter().flatten() {
+            notes.mark(
+                &mut shown_notes,
+                &mut Vec::new(),
+                |cp| RunProperties::symbol_at(&runs, cp),
+                &fonts,
+            )?;
+            notes.restore_custom_marks(&mut shown_notes);
+        }
+    }
+    let shown_unit = |cp, unit| shown_notes.get(cp).copied().unwrap_or(unit);
     let mut next = Vec::with_capacity(original.len());
     let mut edits = Vec::new();
     let mut fields = DocFields::default();
@@ -1002,10 +1036,10 @@ fn resize_main_story(
         if protected
             || positions
                 .iter()
-                .map(|&(_, unit, _)| match unit {
+                .map(|&(cp, unit, _)| match shown_unit(cp, unit) {
                     7 => 9,
                     11 => 10,
-                    _ => unit,
+                    shown => shown,
                 })
                 .ne(old.text.encode_utf16())
         {
@@ -1037,7 +1071,10 @@ fn resize_main_story(
                     .iter()
                     .enumerate()
                     .any(|(offset, &(cp, unit, protected))| {
-                        cp != from + offset || protected || (unit < 32 && !matches!(unit, 9 | 11))
+                        cp != from + offset
+                            || protected
+                            || shown_unit(cp, unit) != unit
+                            || (unit < 32 && !matches!(unit, 9 | 11))
                     })
                 {
                     return Err(FALLBACK.into());
@@ -4150,7 +4187,7 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
                 if let Some(side) = margin_opcodes.iter().position(|&value| value == opcode) {
                     docx::set_section_margin(&mut expected, paragraph, side, twips as f32 / 20.)?;
                 } else {
-                    docx::set_section_paper(&mut expected, paragraph, next_print)?;
+                    docx::set_section_paper(&mut expected, paragraph, next_print, None)?;
                 }
                 sections.entry(index).or_default().push((opcode, twips));
             }

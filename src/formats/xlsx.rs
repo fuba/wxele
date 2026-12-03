@@ -2652,14 +2652,7 @@ fn cell_string(
             .child_ns("phoneticPr", NS)
             .map_or_else(PhoneticProperties::default, |p| PhoneticProperties {
                 font: p.attr("fontId").and_then(|value| value.trim().parse().ok()),
-                kind: [
-                    PhoneticType::HalfWidthKatakana,
-                    PhoneticType::FullWidthKatakana,
-                    PhoneticType::Hiragana,
-                    PhoneticType::NoConversion,
-                ]
-                .into_iter()
-                .find(|kind| p.attr("type").map(str::trim) == Some(kind.xml())),
+                kind: p.attr("type").and_then(PhoneticType::from_xml),
                 alignment: match p.attr("alignment").map(str::trim) {
                     Some("noControl") => Some(PhoneticAlignment::NoControl),
                     Some("left") => Some(PhoneticAlignment::Left),
@@ -13224,7 +13217,10 @@ fn has_custom_view(sheet: &Sheet) -> bool {
 
 fn view_origin_element(view: &Element) -> &Element {
     view.child("pane")
-        .filter(|pane| pane.attr("topLeftCell").is_some() && active_pane(view) != "topLeft")
+        .filter(|pane| {
+            pane.attr("topLeftCell").is_some()
+                && (active_pane(view) != "topLeft" || frozen_pane_splits(view).is_some())
+        })
         .unwrap_or(view)
 }
 
@@ -13363,6 +13359,7 @@ fn frozen_view_keeps_scroll_origin_outside_fixed_rows_and_columns() {
         );
         let pane = view.child("pane").unwrap();
         assert_eq!(pane.attr("topLeftCell"), Some(origin));
+        assert_eq!(view_origin_element(&view).attr("topLeftCell"), Some(origin));
         assert_eq!(
             (pane.attr("xSplit"), pane.attr("ySplit")),
             (Some("1.0"), Some("2"))
@@ -14187,13 +14184,24 @@ fn base_column_width_accepts_xml_whitespace() {
 }
 
 fn gridline_index(view: &Element) -> Option<usize> {
-    if !matches!(view.attr("defaultGridColor"), Some("0" | "false")) {
+    if !matches!(
+        view.attr("defaultGridColor").map(str::trim),
+        Some("0" | "false")
+    ) {
         return None;
     }
     view.attr("colorId")?
+        .trim()
         .parse::<usize>()
         .ok()
         .filter(|&index| index < 64)
+}
+
+#[test]
+fn gridline_color_index_accepts_xml_whitespace() {
+    let view =
+        super::xml::parse(br#"<sheetView defaultGridColor=" false " colorId=" 12 "/>"#).unwrap();
+    assert_eq!(gridline_index(&view), Some(12));
 }
 fn cell_child(c: &mut Element, mut child: Element) {
     // These are newly constructed f/v/is/t nodes, not source extension nodes.

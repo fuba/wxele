@@ -16,7 +16,7 @@ type VerticalGlyphKey = (fontdb::ID, u16, Option<(char, char)>);
 #[derive(Clone, Copy)]
 enum CjkPreference {
     Regional(&'static str),
-    MixedJapaneseKorean(Option<&'static str>),
+    Mixed(Option<&'static str>),
     Unspecified,
 }
 
@@ -25,28 +25,25 @@ pub(super) fn has_regional_cjk_preference(locale: &str) -> bool {
 }
 
 fn cjk_preference(text: &str, locale: &str) -> CjkPreference {
-    let mut japanese = false;
-    let mut korean = false;
+    let mut strong = None;
+    let mut mixed = false;
     let mut han = false;
     let mut punctuation = false;
     for character in text.chars() {
         punctuation |= cjk_punctuation(character);
-        japanese |= kana_length_mark(character);
-        match character.script() {
-            Script::Hiragana | Script::Katakana => japanese = true,
-            Script::Hangul => korean = true,
-            Script::Han => han = true,
-            _ => {}
+        han |= character.script() == Script::Han;
+        if let Some(family) = strong_cjk_family(character) {
+            mixed |= *strong.get_or_insert(family) != family;
         }
     }
-    let family = match (japanese, korean) {
-        (true, false) => Some("Noto Sans CJK JP"),
-        (false, true) => Some("Noto Sans CJK KR"),
-        (true, true) => return CjkPreference::MixedJapaneseKorean(locale_cjk_family(locale)),
-        (false, false) if han => locale_cjk_family(locale).or(Some("Noto Sans CJK SC")),
-        (false, false) if punctuation => locale_cjk_family(locale),
-        _ => None,
-    };
+    if mixed {
+        return CjkPreference::Mixed(locale_cjk_family(locale));
+    }
+    let family = strong.or_else(|| {
+        locale_cjk_family(locale)
+            .filter(|_| han || punctuation)
+            .or(han.then_some("Noto Sans CJK SC"))
+    });
     family.map_or(CjkPreference::Unspecified, CjkPreference::Regional)
 }
 
@@ -84,6 +81,7 @@ fn strong_cjk_family(ch: char) -> Option<&'static str> {
     match ch.script() {
         Script::Hiragana | Script::Katakana => Some("Noto Sans CJK JP"),
         Script::Hangul => Some("Noto Sans CJK KR"),
+        Script::Bopomofo => Some("Noto Sans CJK TC"),
         _ if kana_length_mark(ch) => Some("Noto Sans CJK JP"),
         _ => None,
     }
@@ -288,11 +286,17 @@ impl ClusterFallback {
         self.refresh(fonts);
         let normalized = cluster.nfc().collect::<String>();
         let primary = Self::query(fonts, &style.font, style);
-        let key = (primary, style.bold, style.italic, normalized.clone());
+        let key = (primary, style.bold, style.italic, cluster.to_owned());
         if let Some(value) = self.choices.get(&key) {
             return value.clone();
         }
-        if primary.is_some_and(|id| self.covers(fonts, id, &normalized)) {
+        // The shaper receives the original cluster, including any marks that
+        // could combine into a different glyph in the NFC representation.
+        let mut covers_cluster = |id| {
+            self.covers(fonts, id, &normalized)
+                && (cluster == normalized || self.covers(fonts, id, cluster))
+        };
+        if primary.is_some_and(&mut covers_cluster) {
             self.choices.insert(key, None);
             return None;
         }
@@ -339,7 +343,7 @@ impl ClusterFallback {
         }
         let result = names.into_iter().find(|name| {
             Self::query(fonts, name, style)
-                .is_some_and(|id| Some(id) != primary && self.covers(fonts, id, &normalized))
+                .is_some_and(|id| Some(id) != primary && covers_cluster(id))
         });
         self.choices.insert(key, result.clone());
         result
@@ -373,11 +377,20 @@ impl ClusterFallback {
                 .filter_map(|(index, ch)| Some((index, strong_cjk_family(ch)?)))
                 .peekable();
             let mut preceding_family = None;
-            for (start, cluster) in line.grapheme_indices(true) {
-                let start = offset + start;
+            for (column, cluster) in line.grapheme_indices(true) {
+                let start = offset + column;
                 let style = style_at(start);
+                // Spacing tone marks have Common script. Use the adjacent
+                // syllable's coverage to decide whether they need fallback.
+                let is_bopomofo = |ch: char| ch.script() == Script::Bopomofo;
+                let syllable_letter = match cluster {
+                    "ˉ" | "ˊ" | "ˇ" | "ˋ" => line[..column].chars().next_back(),
+                    "˙" => line[column + cluster.len()..].chars().next(),
+                    _ => None,
+                }
+                .filter(|&ch| is_bopomofo(ch));
                 if let Some(name) = style.east_asian_font.as_deref()
-                    && cluster.chars().any(east_asian_character)
+                    && (syllable_letter.is_some() || cluster.chars().any(east_asian_character))
                 {
                     let id = *explicit_faces
                         .entry((name, style.bold, style.italic))
@@ -410,30 +423,35 @@ impl ClusterFallback {
                         }
                     })
                 });
-                let candidate = match preference {
-                    CjkPreference::Regional(name) => {
-                        cluster.chars().any(east_asian_character).then_some(name)
-                    }
-                    CjkPreference::MixedJapaneseKorean(ambiguous) => {
-                        cluster.chars().find_map(strong_cjk_family).or_else(|| {
-                            if !cluster.chars().any(east_asian_character) {
-                                return None;
-                            }
-                            ambiguous.or_else(|| {
-                                // Use the preceding script, or the first following
-                                // script when the line begins with ambiguous text.
-                                while strong_families
-                                    .peek()
-                                    .is_some_and(|&(index, _)| index < start - offset)
-                                {
-                                    preceding_family = strong_families.next().map(|(_, name)| name);
+                let candidate = if let Some(letter) = syllable_letter {
+                    strong_cjk_family(letter)
+                } else {
+                    match preference {
+                        CjkPreference::Regional(name) => {
+                            cluster.chars().any(east_asian_character).then_some(name)
+                        }
+                        CjkPreference::Mixed(ambiguous) => {
+                            cluster.chars().find_map(strong_cjk_family).or_else(|| {
+                                if !cluster.chars().any(east_asian_character) {
+                                    return None;
                                 }
-                                preceding_family
-                                    .or_else(|| strong_families.peek().map(|&(_, name)| name))
+                                ambiguous.or_else(|| {
+                                    // Use the preceding script, or the first following
+                                    // script when the line begins with ambiguous text.
+                                    while strong_families
+                                        .peek()
+                                        .is_some_and(|&(index, _)| index < start - offset)
+                                    {
+                                        preceding_family =
+                                            strong_families.next().map(|(_, name)| name);
+                                    }
+                                    preceding_family
+                                        .or_else(|| strong_families.peek().map(|&(_, name)| name))
+                                })
                             })
-                        })
+                        }
+                        CjkPreference::Unspecified => None,
                     }
-                    CjkPreference::Unspecified => None,
                 };
                 let regional = candidate.and_then(|name| {
                     let pair = font_pairs
@@ -444,9 +462,14 @@ impl ClusterFallback {
                         self.refresh(fonts);
                         refreshed = true;
                     }
-                    (!primary.is_some_and(|id| self.covers(fonts, id, cluster))
-                        && self.covers(fonts, face, cluster))
-                    .then_some(name.to_owned())
+                    let primary_covers = primary.is_some_and(|id| {
+                        self.covers(fonts, id, cluster)
+                            && syllable_letter.is_none_or(|letter| {
+                                self.covers(fonts, id, letter.encode_utf8(&mut [0; 4]))
+                            })
+                    });
+                    (!primary_covers && self.covers(fonts, face, cluster))
+                        .then_some(name.to_owned())
                 });
                 if let Some(name) = regional.or_else(|| self.family(fonts, cluster, style)) {
                     ranges.push((start..start + cluster.len(), name));
@@ -480,6 +503,48 @@ impl ClusterFallback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires the release fonts directory"]
+    fn packaged_combining_fallback_covers_the_original_vietnamese_cluster() {
+        use crate::layout::{Draw, TextEngine};
+
+        let mut engine = TextEngine::with_locale("ja-JP".into());
+        let style = Style {
+            font: "Noto Sans CJK JP".into(),
+            ..Style::default()
+        };
+        let composed = "ệ";
+        let partially_composed = "ê\u{0323}";
+        let mut fallback = ClusterFallback::default();
+        assert_eq!(fallback.family(&engine.fonts, composed, &style), None);
+        assert_eq!(
+            fallback
+                .family(&engine.fonts, partially_composed, &style)
+                .as_deref(),
+            Some("DejaVu Sans")
+        );
+        let (draws, _) = engine.shape(partially_composed, &style, 0., 0., 120., 18.);
+        let glyphs: Vec<_> = draws
+            .into_iter()
+            .filter_map(|draw| match draw {
+                Draw::Glyph(glyph) => Some(glyph),
+                _ => None,
+            })
+            .collect();
+        assert!(!glyphs.is_empty());
+        assert_eq!(
+            glyphs
+                .iter()
+                .map(|glyph| glyph.unicode.as_str())
+                .collect::<String>(),
+            partially_composed
+        );
+        for glyph in glyphs {
+            let face = engine.fonts.db().face(glyph.font).unwrap();
+            assert!(face.families.iter().any(|(name, _)| name == "DejaVu Sans"));
+        }
+    }
 
     #[test]
     #[ignore = "requires the release fonts directory"]
@@ -553,6 +618,29 @@ mod tests {
                     .iter()
                     .any(|(name, _)| name == "Noto Sans CJK JP")
             );
+        }
+        for (name, expected) in [
+            ("yu mincho", "Noto Serif CJK JP"),
+            ("ＭＳ 明朝", "Noto Serif CJK JP"),
+            ("宋体", "Noto Serif CJK SC"),
+            ("細明體", "Noto Serif CJK TC"),
+            ("MingLiU_HKSCS", "Noto Serif CJK HK"),
+            ("바탕", "Noto Serif CJK KR"),
+        ] {
+            for weight in [fontdb::Weight::NORMAL, fontdb::Weight::BOLD] {
+                let face = crate::font_assets::query_named_face(
+                    &portable,
+                    name,
+                    fontdb::Query {
+                        weight,
+                        ..Default::default()
+                    },
+                )
+                .and_then(|id| portable.face(id))
+                .expect("packaged CJK serif fallback");
+                assert!(face.families.iter().any(|(name, _)| name == expected));
+                assert_eq!(face.weight, weight);
+            }
         }
         if crate::font_assets::canonical_family("Calibri") == Some("Carlito") {
             let style = Style {
@@ -779,6 +867,23 @@ mod tests {
                 (17..20, "Noto Sans CJK KR".into()),
             ]
         );
+        assert_eq!(
+            ClusterFallback::default().ranges(&engine.fonts, "A漢ㄏㄢˋ", &latin_style),
+            vec![
+                (1..4, "Noto Sans CJK TC".into()),
+                (4..7, "Noto Sans CJK TC".into()),
+                (7..10, "Noto Sans CJK TC".into()),
+                (10..12, "Noto Sans CJK TC".into()),
+            ]
+        );
+        assert_eq!(
+            ClusterFallback::default().ranges(&engine.fonts, "ˋA ˙ㄇㄚ", &latin_style),
+            vec![
+                (4..6, "Noto Sans CJK TC".into()),
+                (6..9, "Noto Sans CJK TC".into()),
+                (9..12, "Noto Sans CJK TC".into()),
+            ]
+        );
         let mut book = crate::model::Document::new(crate::model::Kind::Spreadsheet);
         let crate::model::Content::Sheets(sheets) = &mut book.content else {
             unreachable!()
@@ -957,6 +1062,15 @@ mod tests {
             Some("Noto Sans CJK SC")
         );
         assert_eq!(cjk_regional_family("かな 한국어", "ja"), None);
+        assert_eq!(
+            cjk_regional_family("漢字ㄏㄢˋㄗˋ", "ja-JP"),
+            Some("Noto Sans CJK TC")
+        );
+        assert_eq!(strong_cjk_family('ㄋ'), Some("Noto Sans CJK TC"));
+        assert!(matches!(
+            cjk_preference("かな ㄓㄨˋ 한글", "en-US"),
+            CjkPreference::Mixed(None)
+        ));
         for (locale, region) in [
             ("ja_JP.UTF-8", "JP"),
             ("ko-KR", "KR"),

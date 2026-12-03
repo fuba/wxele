@@ -1578,6 +1578,19 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
     let (_, cslw_pos, lcb_pos, main_end) = doc_fib(word)?;
     let headers = DocHeaderStories::read(word, table, lcb_pos + 2, cslw_pos + 2, main_end)?;
     let mut warnings = Vec::new();
+    let mut comments = match doc_comments::Comments::read(
+        word,
+        table,
+        lcb_pos + 2,
+        cslw_pos + 2,
+        main_end as usize,
+    ) {
+        Ok(comments) => comments,
+        Err(error) => {
+            warnings.push(error);
+            None
+        }
+    };
     let mut notes = [NoteKind::Footnote, NoteKind::Endnote].map(|kind| {
         match doc_footnotes::Notes::read(word, table, lcb_pos + 2, cslw_pos + 2, main_end, kind) {
             Ok(notes) => notes,
@@ -1601,15 +1614,25 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
     if read_end > 128 * 1024 * 1024 {
         return Err("doc の文字データが大きすぎます".into());
     }
-    let read_end = read_end as u32;
     let DocPieceTable {
         plc,
         count: n,
         groups,
     } = doc_piece_table(word, table, lcb_pos)?;
-    if u32at(plc, 0)? != 0 || u32at(plc, n * 4)? < read_end {
+    let piece_end = u32at(plc, n * 4)? as usize;
+    if u32at(plc, 0)? != 0 || piece_end < read_end {
         return Err("doc の文字データが piece table の範囲外です".into());
     }
+    if comments
+        .as_ref()
+        .is_some_and(|comments| comments.end > piece_end || comments.end > 128 * 1024 * 1024)
+    {
+        warnings.push("旧 DOC のコメント本文が文字データの範囲外です。".into());
+        comments = None;
+    }
+    let read_end = comments
+        .as_ref()
+        .map_or(read_end, |comments| read_end.max(comments.end)) as u32;
     let character_properties = match doc_character_grid::Runs::read(word, table, lcb_pos + 2) {
         Ok(runs) => runs,
         Err(error) => {
@@ -1693,7 +1716,12 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
     let mut note_markers = [None; 2];
     for (notes, marker) in notes.iter_mut().zip(&mut note_markers) {
         if let Some(notes) = notes {
-            *marker = notes.mark(&mut units, &mut warnings)?;
+            *marker = notes.mark(
+                &mut units,
+                &mut warnings,
+                |cp| doc_character_grid::RunProperties::symbol_at(&character_runs, cp),
+                &fonts,
+            )?;
         }
     }
     let main = units
@@ -1705,20 +1733,21 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
     if character_options_warning {
         warnings.push("本文の断片に付随する一部の文字書式を読み込めませんでした。".into());
     }
-    let apply_paragraph_properties = |paragraphs: &mut [Paragraph], range, final_section| {
-        doc_paragraph_grid::ParagraphProperties::apply(
-            paragraph_properties.as_ref(),
-            &units,
-            range,
-            final_section,
-            paragraphs,
-            |cp| {
-                let index = piece_positions.partition_point(|&(start, _, _, _)| start <= cp);
-                let &(start, fc, stride, prm) = piece_positions.get(index.checked_sub(1)?)?;
-                Some((fc + (cp - start) * stride, piece_options.get(&prm)?))
-            },
-        );
-    };
+    let apply_paragraph_properties =
+        |units: &[u16], paragraphs: &mut [Paragraph], range, final_section| {
+            doc_paragraph_grid::ParagraphProperties::apply(
+                paragraph_properties.as_ref(),
+                units,
+                range,
+                final_section,
+                paragraphs,
+                |cp| {
+                    let index = piece_positions.partition_point(|&(start, _, _, _)| start <= cp);
+                    let &(start, fc, stride, prm) = piece_positions.get(index.checked_sub(1)?)?;
+                    Some((fc + (cp - start) * stride, piece_options.get(&prm)?))
+                },
+            );
+        };
     let mut sections = doc_sections(word, table, lcb_pos + 2, main, &mut warnings)?;
     let settings = doc_settings(
         word,
@@ -1733,7 +1762,7 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
             return Err("doc のヘッダーに対応するセクションがありません".into());
         }
         let mut paragraphs = doc_paragraphs(main, true)?;
-        apply_paragraph_properties(&mut paragraphs, 0..main.len(), true);
+        apply_paragraph_properties(&units, &mut paragraphs, 0..main.len(), true);
         let count = paragraphs.len();
         d.content = Content::Text(paragraphs);
         if settings.is_some()
@@ -1769,7 +1798,12 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
         for (i, (range, _)) in sections.iter().enumerate() {
             let final_section = i + 1 == sections.len();
             let mut section_paragraphs = doc_paragraphs(&main[range.clone()], final_section)?;
-            apply_paragraph_properties(&mut section_paragraphs, range.clone(), final_section);
+            apply_paragraph_properties(
+                &units,
+                &mut section_paragraphs,
+                range.clone(),
+                final_section,
+            );
             paragraphs.extend(section_paragraphs);
             ends.push(paragraphs.len());
         }
@@ -1839,24 +1873,46 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
             }
         }
     }
-    for (notes, marker) in notes.into_iter().zip(note_markers) {
+    let format_story_runs = |units: &[u16], story: &mut Element, range, count| {
+        doc_character_grid::apply(
+            story,
+            units,
+            [(range, count)],
+            &character_runs,
+            &fonts,
+            paragraph_properties.as_ref(),
+        )
+    };
+    for (notes, marker) in notes.iter().zip(note_markers) {
         if let (Some(notes), Some(marker)) = (notes, marker) {
             d = notes.project(
                 &d,
                 &units,
                 marker,
-                apply_paragraph_properties,
-                |note, range, count| {
-                    doc_character_grid::apply(
-                        note,
-                        &units,
-                        [(range, count)],
-                        &character_runs,
-                        &fonts,
-                        paragraph_properties.as_ref(),
-                    )
+                |paragraphs, range, final_section| {
+                    apply_paragraph_properties(&units, paragraphs, range, final_section)
                 },
+                |story, range, count| format_story_runs(&units, story, range, count),
             )?;
+        }
+    }
+    if let Some(comments) = comments {
+        // In DOCX, a custom note mark is present as text beside its reference.
+        for notes in notes.iter().flatten() {
+            notes.restore_custom_marks(&mut units);
+        }
+        match comments.project(
+            &d,
+            &units,
+            main_end as usize,
+            note_markers,
+            |paragraphs, range, final_section| {
+                apply_paragraph_properties(&units, paragraphs, range, final_section)
+            },
+            |story, range, count| format_story_runs(&units, story, range, count),
+        ) {
+            Ok(document) => d = document,
+            Err(error) => warnings.push(error),
         }
     }
     d.warnings.extend(warnings);
@@ -1864,6 +1920,7 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
     Ok(d)
 }
 mod doc_character_grid;
+mod doc_comments;
 mod doc_footnotes;
 mod doc_paragraph_grid;
 mod doc_write;

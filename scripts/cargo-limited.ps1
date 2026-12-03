@@ -28,14 +28,14 @@ if ($env:WXELE_CARGO_WSL_CACHE_DIRS) {
 }
 $cacheDirs = @()
 $explicitCaches = ![string]::IsNullOrEmpty($env:WXELE_CARGO_CACHE_DIRS)
+$cargoRoot = if ($env:CARGO_HOME) {
+    [IO.Path]::GetFullPath($env:CARGO_HOME, $workspace)
+} else {
+    Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)) '.cargo'
+}
 if ($explicitCaches) {
     $requestedCaches = $env:WXELE_CARGO_CACHE_DIRS.Split([IO.Path]::PathSeparator)
 } else {
-    $cargoRoot = if ($env:CARGO_HOME) {
-        [IO.Path]::GetFullPath($env:CARGO_HOME, $workspace)
-    } else {
-        Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)) '.cargo'
-    }
     $requestedCaches = @((Join-Path $cargoRoot 'registry'), (Join-Path $cargoRoot 'git'))
 }
 foreach ($path in $requestedCaches) {
@@ -212,7 +212,10 @@ function Get-TargetBytes {
 function Clear-OverBudgetTarget {
     $bytes = Get-TargetBytes
     if ($bytes -le $limitBytes) { return $false }
-    Write-Host ("Cargo target is {0:N2} GB. Cleaning project build output to stay within its {1:N2} GB budget." -f ($bytes / 1e9), ($limitBytes / 1e9))
+    Write-Host ("Cargo target is {0:N2} GB. Cleaning wxele artifacts to stay within its {1:N2} GB budget." -f ($bytes / 1e9), ($limitBytes / 1e9))
+    & cargo clean @outputOptions --package wxele | Out-Host
+    if ($LASTEXITCODE -eq 0 -and (Get-TargetBytes) -le $limitBytes) { return $true }
+    Write-Host 'Cleaning the remaining Cargo target because project cleanup did not meet the budget.'
     & cargo clean @outputOptions | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'Cargo cache cleanup failed' }
     return $true
@@ -315,6 +318,24 @@ function Clear-UnusedCrossTargets {
     }
 }
 
+function Test-ImplicitHostTarget {
+    param([string[]]$Arguments)
+    if ($env:CARGO_BUILD_TARGET) { return $false }
+    foreach ($argument in $Arguments) {
+        if ($argument -eq '--') { break }
+        if ($argument -match '^--config(?:=|$)') { return $false }
+    }
+    $directories = @($cargoRoot)
+    for ($directory = [IO.DirectoryInfo]::new($workspace); $directory; $directory = $directory.Parent) {
+        $directories += Join-Path $directory.FullName '.cargo'
+    }
+    foreach ($directory in $directories) {
+        if ((Test-Path -LiteralPath (Join-Path $directory 'config')) -or
+            (Test-Path -LiteralPath (Join-Path $directory 'config.toml'))) { return $false }
+    }
+    return $true
+}
+
 function Prepare-TargetCapacity {
     param([string[]]$Arguments)
 
@@ -324,7 +345,7 @@ function Prepare-TargetCapacity {
     if ($limitBytes -eq 0) { throw 'Other reserved build output has used the entire 5 GB budget.' }
     if ($PreferCachedBuild -and $Arguments[0] -eq 'build' -and $bytes -le $limitBytes) {
         $hostBinary = if ($IsWindows) { 'wxele.exe' } else { 'wxele' }
-        $hostRelease = $Arguments -contains '--release' -and !$env:CARGO_BUILD_TARGET -and
+        $hostRelease = $Arguments -contains '--release' -and (Test-ImplicitHostTarget -Arguments $Arguments) -and
             !($Arguments -match '^--target(?:=|$)')
         $hasHostRelease = Test-Path -LiteralPath (Join-Path $target "release/$hostBinary") -PathType Leaf
         if ($hostRelease -and (!$hasHostRelease -or $bytes -ge $cleanupBytes)) {
@@ -351,7 +372,8 @@ function Prepare-TargetCapacity {
             }
         }
         $explicitTargets = @($cleanTargets | Where-Object { $_ -cne '--target' })
-        if ($explicitTargets.Count -and !($explicitTargets -cnotmatch '^[a-z0-9_]+(-[a-z0-9_]+)+$')) {
+        if (($explicitTargets.Count -and !($explicitTargets -cnotmatch '^[a-z0-9_]+(-[a-z0-9_]+)+$')) -or
+            (!$explicitTargets.Count -and (Test-ImplicitHostTarget -Arguments $Arguments))) {
             Clear-UnusedCrossTargets -Keep $explicitTargets
             $bytes = Get-TargetBytes
             if ($bytes -lt $cleanupBytes) { return }

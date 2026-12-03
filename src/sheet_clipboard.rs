@@ -1,4 +1,5 @@
 use crate::{Result, formats, model::*};
+use std::fmt::Write as _;
 use std::sync::Arc;
 pub(crate) mod formulas;
 pub use formulas::FormulaMove;
@@ -8,6 +9,61 @@ mod rules;
 pub mod sorting;
 pub const MAX_CELLS: u64 = 100_000;
 const MAX_TEXT: usize = 16 * 1024 * 1024;
+
+fn clipboard_css_stroke(style: &str) -> Option<&'static str> {
+    Some(match style {
+        "hair" | "thin" | "medium" | "thick" => "solid",
+        "dotted" => "dotted",
+        "double" => "double",
+        "dashed" | "mediumDashed" | "dashDot" | "mediumDashDot" | "dashDotDot"
+        | "mediumDashDotDot" | "slantDashDot" => "dashed",
+        _ => return None,
+    })
+}
+
+fn clipboard_font_css(style: &Style) -> String {
+    let mut css = String::new();
+    if style.size.is_finite() && style.size > 0. {
+        let _ = write!(css, "font-size:{}pt;", style.size);
+    }
+    let weight = if style.bold { "bold" } else { "normal" };
+    let slant = if style.italic { "italic" } else { "normal" };
+    let [r, g, b] = style.color;
+    let _ = write!(
+        css,
+        "font-weight:{weight};font-style:{slant};color:#{r:02X}{g:02X}{b:02X};"
+    );
+    let underline = matches!(
+        style.underline.as_str(),
+        "single" | "double" | "singleAccounting" | "doubleAccounting"
+    );
+    match (underline, style.strike) {
+        (true, true) => css.push_str("text-decoration-line:underline line-through;"),
+        (true, false) => css.push_str("text-decoration-line:underline;"),
+        (false, true) => css.push_str("text-decoration-line:line-through;"),
+        (false, false) => {}
+    }
+    if matches!(style.underline.as_str(), "double" | "doubleAccounting") {
+        css.push_str("text-decoration-style:double;");
+    }
+    css
+}
+
+fn append_clipboard_font_family(css: &mut String, font: &str) {
+    // Keep the quoted family last, after the independently readable properties.
+    if font != "sans-serif" && !font.is_empty() {
+        css.push_str("font-family:'");
+        for ch in font.chars() {
+            if ch == '\'' || ch == '\\' || ch.is_control() {
+                let _ = write!(css, "\\{:x} ", ch as u32);
+            } else {
+                css.push(ch);
+            }
+        }
+        css.push_str("';");
+    }
+}
+
 #[derive(Clone)]
 pub struct CopyBuffer {
     pub area: PrintArea,
@@ -18,6 +74,7 @@ pub struct CopyBuffer {
     pub(crate) rules: Vec<ConditionalRule>,
     package: Option<Arc<formats::Package>>,
     palette: Vec<[u8; 3]>,
+    date_system: crate::date_format::DateSystem,
     text: String,
     pub(crate) cut: bool,
     pub(crate) cut_finished: bool,
@@ -160,20 +217,44 @@ impl CopyBuffer {
         sheet: usize,
         selection: PrintArea,
         part: PastePart,
+        visible_rows: Option<&std::collections::BTreeSet<u32>>,
     ) -> Result<bool> {
-        validate(selection, document.sheet_cell_limits())?;
+        let limits = document.sheet_cell_limits();
+        if visible_rows.is_some() {
+            validate_bounds(selection, limits)?;
+        } else {
+            validate(selection, limits)?;
+        }
         let (top, left, bottom, right) = selection;
         let source_rows = self.area.2 - self.area.0 + 1;
         let source_columns = self.area.3 - self.area.1 + 1;
-        let area = if top == bottom && left == right {
-            (top, left, top + source_rows - 1, left + source_columns - 1)
+        let single = top == bottom && left == right;
+        let (rows, right) = if single {
+            let rows = if let Some(visible) = visible_rows {
+                visible_paste_rows(visible, top, limits.0, source_rows as usize)?
+            } else {
+                (top..top + source_rows).collect()
+            };
+            (rows, left + source_columns - 1)
         } else {
-            if (bottom - top + 1) % source_rows != 0 || (right - left + 1) % source_columns != 0 {
+            let rows: Vec<_> = match visible_rows {
+                Some(visible) => visible.range(top..=bottom).copied().collect(),
+                None => (top..=bottom).collect(),
+            };
+            if rows.is_empty()
+                || rows.len() as u32 % source_rows != 0
+                || (right - left + 1) % source_columns != 0
+            {
                 return Err("貼り付け範囲をコピー元の行数・列数の倍数にしてください".into());
             }
-            selection
+            (rows, right)
         };
-        validate(area, document.sheet_cell_limits())?;
+        let last = if visible_rows.is_some() {
+            top + rows.len() as u32 - 1
+        } else {
+            *rows.last().unwrap()
+        };
+        validate((top, left, last, right), limits)?;
         let Content::Sheets(sheets) = &mut document.content else {
             return Ok(false);
         };
@@ -182,10 +263,10 @@ impl CopyBuffer {
         };
         let default_style = Cell::default().style;
         let mut changed = false;
-        for row in area.0..=area.2 {
-            for column in area.1..=area.3 {
+        for (offset, row) in rows.into_iter().enumerate() {
+            for column in left..=right {
                 let index =
-                    (row - top) % source_rows * source_columns + (column - left) % source_columns;
+                    offset as u32 % source_rows * source_columns + (column - left) % source_columns;
                 let source = &self.cells[index as usize];
                 match part {
                     PastePart::Style => {
@@ -232,7 +313,7 @@ fn values_only_paste_keeps_destination_format_and_value_types() {
     document.recalculate();
     let copy = CopyBuffer::copy(&document, 0, (1, 1, 4, 1)).unwrap();
     assert!(
-        copy.paste_part(&mut document, 0, (1, 2, 1, 2), PastePart::Value)
+        copy.paste_part(&mut document, 0, (1, 2, 1, 2), PastePart::Value, None)
             .unwrap()
     );
     document.recalculate();
@@ -269,10 +350,10 @@ fn partial_paste_round_trips_xls_and_xlsx() {
         let values = CopyBuffer::copy(&document, 0, (1, 1, 2, 1)).unwrap();
         let styles = CopyBuffer::copy(&document, 0, (1, 1, 1, 1)).unwrap();
         values
-            .paste_part(&mut document, 0, (1, 2, 1, 2), PastePart::Value)
+            .paste_part(&mut document, 0, (1, 2, 1, 2), PastePart::Value, None)
             .unwrap();
         styles
-            .paste_part(&mut document, 0, (1, 3, 1, 3), PastePart::Style)
+            .paste_part(&mut document, 0, (1, 3, 1, 3), PastePart::Style, None)
             .unwrap();
         document.recalculate();
         let path = std::env::temp_dir().join(format!(
@@ -312,7 +393,7 @@ fn styles_only_paste_repeats_format_without_replacing_formulas() {
     sheet.ensure_cell(2, 2).input = "=1+2".into();
     let copy = CopyBuffer::copy(&document, 0, (1, 1, 1, 1)).unwrap();
     assert!(
-        copy.paste_part(&mut document, 0, (2, 2, 3, 2), PastePart::Style)
+        copy.paste_part(&mut document, 0, (2, 2, 3, 2), PastePart::Style, None)
             .unwrap()
     );
     let Content::Sheets(sheets) = &document.content else {
@@ -341,11 +422,11 @@ fn styles_only_paste_compares_the_effective_spreadsheet_style() {
     let copy = CopyBuffer::copy(&document, 0, (1, 1, 1, 1)).unwrap();
     assert!(
         !copy
-            .paste_part(&mut document, 0, (1, 2, 1, 2), PastePart::Style)
+            .paste_part(&mut document, 0, (1, 2, 1, 2), PastePart::Style, None)
             .unwrap()
     );
     assert!(
-        copy.paste_part(&mut document, 0, (1, 3, 1, 3), PastePart::Style)
+        copy.paste_part(&mut document, 0, (1, 3, 1, 3), PastePart::Style, None)
             .unwrap()
     );
     let Content::Sheets(sheets) = &document.content else {
@@ -389,7 +470,7 @@ fn full_paste_repeats_formulas_and_styles_across_a_selection() {
     document.recalculate();
     let copy = CopyBuffer::copy(&document, 0, (1, 1, 1, 1)).unwrap();
     assert_eq!(
-        copy.paste_in_selection(&mut document, 0, (2, 1, 4, 2), (4, 2), true)
+        copy.paste_in_selection(&mut document, 0, (2, 1, 4, 2), (4, 2), true, None)
             .unwrap(),
         (2, 1, 4, 2)
     );
@@ -687,13 +768,19 @@ fn partial_fill_clips_conditional_rules_but_keeps_merges_whole() {
     );
 }
 
-fn validate((a, b, z, d): PrintArea, (last_row, last_col): (u32, u32)) -> Result<()> {
+fn validate_bounds((a, b, z, d): PrintArea, (last_row, last_col): (u32, u32)) -> Result<()> {
     if a == 0 || b == 0 || z < a || d < b || z > last_row || d > last_col {
         return Err(format!(
             "選択範囲がシートの上限（{}）を超えています",
             address(last_row, last_col)
         ));
     }
+    Ok(())
+}
+
+fn validate(area: PrintArea, limits: (u32, u32)) -> Result<()> {
+    validate_bounds(area, limits)?;
+    let (a, b, z, d) = area;
     if u64::from(z - a + 1) * u64::from(d - b + 1) > MAX_CELLS {
         return Err("コピー・貼り付けは10万セル以内で指定してください".into());
     }
@@ -821,6 +908,7 @@ impl CopyBuffer {
             rules: vec![],
             package: doc.package.clone(),
             palette: doc.indexed_colors.clone(),
+            date_system: doc.date_system,
             text: lines.join("\n"),
             cut: false,
             cut_finished: false,
@@ -897,24 +985,197 @@ impl CopyBuffer {
                 .replace('>', "&gt;")
                 .replace('"', "&quot;")
         }
-        let mut html = format!("<html><body><table data-wxele-copy=\"{}\">", escape(token));
+        fn write_cell_text(html: &mut String, cell: &Cell) {
+            use unicode_segmentation::UnicodeSegmentation;
+
+            fn write_text(html: &mut String, text: &str) {
+                html.push_str(&escape(text).replace('\n', "<br>"));
+            }
+
+            let base = &cell.display;
+            let runs = cell
+                .phonetic_text
+                .as_deref()
+                .filter(|_| {
+                    cell.shows_current_phonetic()
+                        && base == cell.input.strip_prefix('\'').unwrap_or(&cell.input)
+                })
+                .map_or(&[][..], |reading| cell.phonetic_runs_for(base, reading));
+            if runs.is_empty() {
+                write_text(html, base);
+                return;
+            }
+
+            let mut offsets = std::collections::BTreeMap::new();
+            let mut units = 0;
+            for (byte, grapheme) in base.grapheme_indices(true) {
+                offsets.insert(units, byte);
+                units += grapheme.encode_utf16().count();
+            }
+            offsets.insert(units, base.len());
+            let size = cell.scaled_phonetic_size(cell.style.size);
+            let reading_type = cell.phonetic_type.unwrap_or(PhoneticType::NoConversion);
+            let mut cursor = 0;
+            for run in runs {
+                let (Some(&start), Some(&end)) = (offsets.get(&run.start), offsets.get(&run.end))
+                else {
+                    continue;
+                };
+                write_text(html, &base[cursor..start]);
+                html.push_str("<ruby>");
+                write_text(html, &base[start..end]);
+                html.push_str("<rt");
+                if let Some(font) = &cell.phonetic_font {
+                    let mut css = clipboard_font_css(font);
+                    append_clipboard_font_family(&mut css, &font.font);
+                    let _ = write!(
+                        html,
+                        " style=\"{}\" data-wxele-font=\"{}\"",
+                        escape(&css),
+                        escape(&font.font)
+                    );
+                } else {
+                    let _ = write!(html, " style=\"font-size:{size}pt\"");
+                }
+                if let Some(alignment) = cell.phonetic_alignment {
+                    let _ = write!(html, " data-wxele-ruby-align=\"{}\"", alignment.xml());
+                }
+                if let Some(kind) = cell.phonetic_type {
+                    let original = serde_json::to_string(&run.text).expect("serialize reading");
+                    let _ = write!(
+                        html,
+                        " data-wxele-ruby-type=\"{}\" data-wxele-ruby-raw=\"{}\"",
+                        kind.xml(),
+                        escape(&original)
+                    );
+                }
+                html.push('>');
+                write_text(html, &reading_type.display(&run.text));
+                html.push_str("</rt></ruby>");
+                cursor = end;
+            }
+            write_text(html, &base[cursor..]);
+        }
+        let epoch = match self.date_system {
+            crate::date_format::DateSystem::Excel1900 => "1900",
+            crate::date_format::DateSystem::Excel1904 => "1904",
+        };
+        let mut html = format!(
+            "<html><body><table data-wxele-copy=\"{}\" data-wxele-date-system=\"{epoch}\" style=\"border-collapse:collapse\">",
+            escape(token)
+        );
         let width = (self.area.3 - self.area.1 + 1) as usize;
-        for row in self.cells.chunks(width) {
+        let mut spans = vec![Some((1, 1)); self.cells.len()];
+        for &(top, left, bottom, right) in &self.merges {
+            let first_row = (top - self.area.0) as usize;
+            let first_col = (left - self.area.1) as usize;
+            let rows = (bottom - top + 1) as usize;
+            let cols = (right - left + 1) as usize;
+            let row_starts = (first_row..first_row + rows).map(|row| row * width + first_col);
+            if row_starts.clone().any(|start| {
+                spans[start..start + cols]
+                    .iter()
+                    .any(|span| *span != Some((1, 1)))
+            }) {
+                continue;
+            }
+            for start in row_starts {
+                spans[start..start + cols].fill(None);
+            }
+            spans[first_row * width + first_col] = Some((rows, cols));
+        }
+        for (row, spans) in self.cells.chunks(width).zip(spans.chunks(width)) {
             html.push_str("<tr>");
-            for cell in row {
-                html.push_str(&format!(
-                    "<td style=\"font-weight:{};font-style:{};color:#{:02X}{:02X}{:02X}\">{}</td>",
-                    if cell.style.bold { "bold" } else { "normal" },
-                    if cell.style.italic {
-                        "italic"
-                    } else {
-                        "normal"
-                    },
-                    cell.style.color[0],
-                    cell.style.color[1],
-                    cell.style.color[2],
-                    escape(&cell.display).replace('\n', "<br>")
-                ));
+            for (cell, span) in row.iter().zip(spans) {
+                let Some((rows, cols)) = *span else {
+                    continue;
+                };
+                let style = &cell.style;
+                let mut css = clipboard_font_css(style);
+                if let Some(CellFill::Solid([r, g, b])) = style.visible_cell_fill() {
+                    let _ = write!(css, "background-color:#{r:02X}{g:02X}{b:02X};");
+                }
+                for (side, border) in [
+                    ("left", &style.borders.left),
+                    ("right", &style.borders.right),
+                    ("top", &style.borders.top),
+                    ("bottom", &style.borders.bottom),
+                ] {
+                    let Some(border) = border else {
+                        continue;
+                    };
+                    let Some(stroke) = clipboard_css_stroke(&border.style) else {
+                        continue;
+                    };
+                    let width = crate::cells::border_width(&border.style);
+                    let [r, g, b] = border.color;
+                    let _ = write!(
+                        css,
+                        "border-{side}:{width}pt {stroke} #{r:02X}{g:02X}{b:02X};"
+                    );
+                }
+                match style.horizontal.as_str() {
+                    "left" | "center" | "right" | "justify" => {
+                        let _ = write!(css, "text-align:{};", style.horizontal);
+                    }
+                    _ => {}
+                }
+                match style.vertical.as_str() {
+                    "top" => css.push_str("vertical-align:top;"),
+                    "center" => css.push_str("vertical-align:middle;"),
+                    _ => css.push_str("vertical-align:bottom;"),
+                }
+                html.push_str("<td");
+                if rows > 1 {
+                    let _ = write!(html, " rowspan=\"{rows}\"");
+                }
+                if cols > 1 {
+                    let _ = write!(html, " colspan=\"{cols}\"");
+                }
+                append_clipboard_font_family(&mut css, &style.font);
+                let _ = write!(
+                    html,
+                    " style=\"{}\" data-wxele-font=\"{}\"",
+                    escape(&css),
+                    escape(&style.font)
+                );
+                let borders = if style.borders == CellBorders::default() {
+                    String::new()
+                } else {
+                    serde_json::to_string(&style.borders).expect("serialize cell borders")
+                };
+                let _ = write!(html, " data-wxele-borders=\"{}\"", escape(&borders));
+                if let Some(reading) = cell.phonetic_text.as_deref()
+                    && cell.has_current_phonetic()
+                    && !cell.shows_current_phonetic()
+                    && cell.display == cell.input.strip_prefix('\'').unwrap_or(&cell.input)
+                {
+                    let runs = cell.phonetic_runs_for(&cell.display, reading);
+                    if !runs.is_empty() {
+                        let hidden = ClipboardHiddenRuby {
+                            runs: runs.to_vec(),
+                            font: cell
+                                .phonetic_font
+                                .as_ref()
+                                .and_then(ClipboardRubyFont::from_style),
+                            alignment: cell.phonetic_alignment,
+                            kind: cell.phonetic_type,
+                        };
+                        let hidden = serde_json::to_string(&hidden).expect("serialize hidden ruby");
+                        let _ = write!(html, " data-wxele-hidden-ruby=\"{}\"", escape(&hidden));
+                    }
+                }
+                if cell.value_type == 1 && cell.value.parse::<f64>().is_ok_and(f64::is_finite) {
+                    let _ = write!(
+                        html,
+                        " data-wxele-number=\"{}\" data-wxele-number-format=\"{}\"",
+                        escape(&cell.value),
+                        escape(&style.number_format),
+                    );
+                }
+                html.push('>');
+                write_cell_text(&mut html, cell);
+                html.push_str("</td>");
             }
             html.push_str("</tr>");
         }
@@ -932,15 +1193,19 @@ impl CopyBuffer {
         at: (u32, u32),
         same_document: bool,
     ) -> Result<PrintArea> {
-        let h = self.area.2 - self.area.0;
-        let w = self.area.3 - self.area.1;
-        let area = (
+        let area = self.area_at(at)?;
+        self.paste_area(doc, index, area, same_document, None, None)
+    }
+
+    pub(crate) fn area_at(&self, at: (u32, u32)) -> Result<PrintArea> {
+        Ok((
             at.0,
             at.1,
-            at.0.checked_add(h).ok_or("貼り付け範囲が範囲外です")?,
-            at.1.checked_add(w).ok_or("貼り付け範囲が範囲外です")?,
-        );
-        self.paste_area(doc, index, area, same_document, None)
+            at.0.checked_add(self.area.2 - self.area.0)
+                .ok_or("貼り付け範囲が範囲外です")?,
+            at.1.checked_add(self.area.3 - self.area.1)
+                .ok_or("貼り付け範囲が範囲外です")?,
+        ))
     }
 
     pub(crate) fn paste_in_selection(
@@ -950,12 +1215,41 @@ impl CopyBuffer {
         selection: PrintArea,
         active: (u32, u32),
         same_document: bool,
+        visible: Option<&std::collections::BTreeSet<u32>>,
     ) -> Result<PrintArea> {
         let height = self.area.2 - self.area.0 + 1;
         let width = self.area.3 - self.area.1 + 1;
         let (a, b, z, d) = selection;
-        if (z - a + 1).is_multiple_of(height) && (d - b + 1).is_multiple_of(width) {
-            self.paste_area(doc, index, selection, same_document, None)
+        if let Some(visible) = visible {
+            let limits = doc.sheet_cell_limits();
+            validate_bounds(selection, limits)?;
+            let selected: Vec<_> = visible.range(a..=z).copied().collect();
+            let (rows, left, right) = if !selected.is_empty()
+                && selected.len().is_multiple_of(height as usize)
+                && (d - b + 1).is_multiple_of(width)
+            {
+                (selected, b, d)
+            } else {
+                let area = self.area_at(active)?;
+                validate_bounds((active.0, active.1, active.0, area.3), limits)?;
+                (
+                    visible_paste_rows(visible, active.0, limits.0, height as usize)?,
+                    active.1,
+                    area.3,
+                )
+            };
+            let area = (rows[0], left, *rows.last().unwrap(), right);
+            let sparse = rows.len() != (area.2 - area.0 + 1) as usize;
+            self.paste_area(
+                doc,
+                index,
+                area,
+                same_document,
+                None,
+                sparse.then_some(&rows),
+            )
+        } else if (z - a + 1).is_multiple_of(height) && (d - b + 1).is_multiple_of(width) {
+            self.paste_area(doc, index, selection, same_document, None, None)
         } else {
             self.paste(doc, index, active, same_document)
         }
@@ -1003,6 +1297,7 @@ impl CopyBuffer {
                 ),
                 series: series.as_ref(),
             }),
+            None,
         )
     }
 
@@ -1092,21 +1387,45 @@ impl CopyBuffer {
         area: PrintArea,
         same_document: bool,
         fill: Option<FillPlacement<'_>>,
+        visible_rows: Option<&[u32]>,
     ) -> Result<PrintArea> {
         let phase = fill.as_ref().map_or((0, 0), |fill| fill.phase);
         let series = fill.as_ref().and_then(|fill| fill.series);
-        validate(area, doc.sheet_cell_limits())?;
+        let limits = doc.sheet_cell_limits();
+        validate_bounds(area, limits)?;
+        let pasted_rows = visible_rows.map_or(area.2 - area.0 + 1, |rows| rows.len() as u32);
+        validate((area.0, area.1, area.0 + pasted_rows - 1, area.3), limits)?;
         let ss = sheets(doc)?;
         let dest = ss.get(index).ok_or("シートがありません")?;
-        let (top, left, bottom, right) = area;
+        let (top, left, _, right) = area;
         let height = self.area.2 - self.area.0 + 1;
         let width = self.area.3 - self.area.1 + 1;
+        let mut bands: Vec<PrintArea> = Vec::new();
+        if let Some(rows) = visible_rows {
+            for &row in rows {
+                if let Some(band) = bands.last_mut()
+                    && band.2 + 1 == row
+                {
+                    band.2 = row;
+                } else {
+                    bands.push((row, left, row, right));
+                }
+            }
+        } else {
+            bands.push(area);
+        }
         let mut merges = merge_ranges(dest)?;
-        for &m in &merges {
-            if overlaps(m, area) && !contains(area, m) {
+        let intersecting_band = |merge: PrintArea| {
+            bands
+                .get(bands.partition_point(|band| band.2 < merge.0))
+                .filter(|&&band| overlaps(band, merge))
+        };
+        for &merge in &merges {
+            if intersecting_band(merge).is_some_and(|&band| !contains(band, merge)) {
                 return Err("貼り付け先の結合セルを一部だけ変更できません".into());
             }
         }
+        merges.retain(|&merge| intersecting_band(merge).is_none());
         let compatible = self.palette == doc.indexed_colors
             && self
                 .package
@@ -1128,8 +1447,11 @@ impl CopyBuffer {
             .transpose()?;
         let default_style = Cell::default().style;
         let mut cells = vec![];
-        for (r, c) in (top..=bottom).flat_map(|r| (left..=right).map(move |c| (r, c))) {
-            let delta_row = (r - top + phase.0) % height;
+        for (row_offset, r, c) in (0..pasted_rows).flat_map(|row_offset| {
+            let row = visible_rows.map_or(top + row_offset, |rows| rows[row_offset as usize]);
+            (left..=right).map(move |column| (row_offset, row, column))
+        }) {
+            let delta_row = (row_offset + phase.0) % height;
             let delta_column = (c - left + phase.1) % width;
             let source = &self.cells[(delta_row * width + delta_column) as usize];
             let sr = self.area.0 + delta_row;
@@ -1203,19 +1525,28 @@ impl CopyBuffer {
                 },
             ));
         }
-        let mut new_rules = rules::replace(dest, area, &mut parser)?;
+        let mut new_rules = rules::replace(dest, &bands, &mut parser)?;
         let mut priority = new_rules.iter().map(|r| r.priority).max().unwrap_or(0);
-        merges.retain(|m| !overlaps(*m, area));
-        for tile_row in (0..=bottom - top + phase.0).step_by(height as usize) {
-            let row = top + tile_row.saturating_sub(phase.0);
-            let row_skip = phase.0.saturating_sub(tile_row);
+        let mut row_phase = phase.0;
+        let row_tiles = bands.into_iter().flat_map(|(first, _, last, _)| {
+            let start_phase = row_phase;
+            row_phase = (row_phase + last - first + 1) % height;
+            (0..=last - first + start_phase)
+                .step_by(height as usize)
+                .map(move |tile_row| {
+                    let row = first + tile_row.saturating_sub(start_phase);
+                    let skip = start_phase.saturating_sub(tile_row);
+                    (row, skip, (skip + last - row).min(height - 1))
+                })
+        });
+        for (row, row_skip, row_end) in row_tiles {
             for tile_column in (0..=right - left + phase.1).step_by(width as usize) {
                 let column = left + tile_column.saturating_sub(phase.1);
                 let column_skip = phase.1.saturating_sub(tile_column);
                 let slice = (
                     self.area.0 + row_skip,
                     self.area.1 + column_skip,
-                    self.area.0 + (row_skip + bottom - row).min(height - 1),
+                    self.area.0 + row_end,
                     self.area.1 + (column_skip + right - column).min(width - 1),
                 );
                 for rule in &self.rules {
@@ -1269,6 +1600,80 @@ impl CopyBuffer {
         Ok(area)
     }
 }
+#[test]
+fn full_paste_copies_rules_and_merge_without_replacing_the_hidden_row() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let sheet = &mut sheets[0];
+    sheet.merges = vec!["A1:B1".into(), "C5:D5".into()];
+    sheet.ensure_cell(5, 3).input = "保持する行".into();
+    for (range, formula, priority) in [("A1:A2", "A1>10", 1), ("C4:C6", "C4>0", 2)] {
+        sheet.conditional_rules.push(ConditionalRule {
+            range: range.into(),
+            kind: "expression".into(),
+            formulas: vec![formula.into()],
+            priority,
+            ..Default::default()
+        });
+    }
+    let buffer = CopyBuffer::copy(&doc, 0, (1, 1, 2, 2)).unwrap();
+    let rows = [4, 6].into_iter().collect();
+    assert_eq!(
+        buffer
+            .paste_in_selection(&mut doc, 0, (4, 3, 4, 3), (4, 3), true, Some(&rows))
+            .unwrap(),
+        (4, 3, 6, 4)
+    );
+    let verify = |doc: &Document| {
+        let Content::Sheets(sheets) = &doc.content else {
+            unreachable!()
+        };
+        let sheet = &sheets[0];
+        assert!(sheet.merges.iter().any(|merge| merge == "C4:D4"));
+        assert!(sheet.merges.iter().any(|merge| merge == "C5:D5"));
+        assert_eq!(sheet.cell(5, 3).unwrap().input, "保持する行");
+        for (cell, formula) in [("C4", "C4>10"), ("C5", "C5>0"), ("C6", "C6>10")] {
+            let (row, col) = parse_address(cell).unwrap();
+            assert!(sheet.conditional_rules.iter().any(|rule| {
+                range(&rule.range) == Some((row, col, row, col)) && rule.formulas == [formula]
+            }));
+        }
+    };
+    verify(&doc);
+    let path = std::env::temp_dir().join(format!("wxele-filtered-paste-{}.xlsx", new_chart_id()));
+    formats::save(&mut doc, &path).unwrap();
+    let reopened = formats::open(&path);
+    std::fs::remove_file(path).unwrap();
+    verify(&reopened.unwrap());
+}
+
+#[test]
+fn full_paste_rejects_splitting_a_vertical_merge_without_writing_cells() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let sheet = &mut sheets[0];
+    sheet.merges.push("A1:A2".into());
+    sheet.ensure_cell(1, 1).input = "コピー元".into();
+    sheet.ensure_cell(5, 3).input = "変更前".into();
+    let buffer = CopyBuffer::copy(&doc, 0, (1, 1, 2, 1)).unwrap();
+    let rows = [4, 6].into_iter().collect();
+    assert!(
+        buffer
+            .paste_in_selection(&mut doc, 0, (4, 3, 4, 3), (4, 3), true, Some(&rows))
+            .is_err()
+    );
+    let Content::Sheets(sheets) = &doc.content else {
+        unreachable!()
+    };
+    assert_eq!(sheets[0].merges, ["A1:A2"]);
+    assert!(sheets[0].cell(4, 3).is_none() && sheets[0].cell(6, 3).is_none());
+    assert_eq!(sheets[0].cell(5, 3).unwrap().input, "変更前");
+}
+
 /// Parse quoted TSV, preserving embedded newlines, quotes and trailing empty rows.
 pub fn parse_text(text: &str) -> Result<Vec<Vec<String>>> {
     if text.len() > MAX_TEXT {
@@ -1342,10 +1747,447 @@ pub fn parse_text(text: &str) -> Result<Vec<Vec<String>>> {
 pub fn paste_text(
     doc: &mut Document,
     index: usize,
-    mut at: (u32, u32),
+    at: (u32, u32),
     text: &str,
 ) -> Result<PrintArea> {
+    paste_text_with_html(doc, index, at, text, None, None)
+}
+
+fn visible_paste_rows(
+    visible: &std::collections::BTreeSet<u32>,
+    first: u32,
+    last: u32,
+    required: usize,
+) -> Result<Vec<u32>> {
+    if !visible.contains(&first) {
+        return Err("表示中のセルを選んで貼り付けてください".into());
+    }
+    let rows: Vec<_> = visible
+        .range(first..=last)
+        .take(required)
+        .copied()
+        .collect();
+    if rows.len() != required {
+        return Err("貼り付け先に表示中の行が足りません".into());
+    }
+    Ok(rows)
+}
+
+pub(crate) fn paste_range_is_visible(
+    visible: &std::collections::BTreeSet<u32>,
+    area: PrintArea,
+) -> bool {
+    visible.range(area.0..=area.2).count() == (area.2 - area.0 + 1) as usize
+}
+
+#[derive(Default)]
+struct ClipboardCell {
+    runs: Vec<PhoneticRun>,
+    phonetic_font: Option<Style>,
+    phonetic_alignment: Option<PhoneticAlignment>,
+    phonetic_type: Option<PhoneticType>,
+    phonetic_hidden: bool,
+    appearance: Option<Style>,
+    borders: Option<CellBorders>,
+    number: Option<ClipboardNumber>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ClipboardHiddenRuby {
+    runs: Vec<PhoneticRun>,
+    font: Option<ClipboardRubyFont>,
+    alignment: Option<PhoneticAlignment>,
+    kind: Option<PhoneticType>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ClipboardRubyFont {
+    family: String,
+    size: f32,
+    bold: bool,
+    italic: bool,
+    underline: String,
+    strike: bool,
+    color: [u8; 3],
+}
+
+impl ClipboardRubyFont {
+    fn from_style(style: &Style) -> Option<Self> {
+        let font = Self {
+            family: style.font.clone(),
+            size: style.size,
+            bold: style.bold,
+            italic: style.italic,
+            underline: style.underline.clone(),
+            strike: style.strike,
+            color: style.color,
+        };
+        font.valid().then_some(font)
+    }
+
+    fn valid(&self) -> bool {
+        !self.family.is_empty()
+            && !self.family.chars().any(char::is_control)
+            && self.family.encode_utf16().count() <= 255
+            && (0.05..=409.).contains(&self.size)
+            && matches!(
+                self.underline.as_str(),
+                "none" | "single" | "double" | "singleAccounting" | "doubleAccounting"
+            )
+    }
+
+    fn into_style(self) -> Option<Style> {
+        self.valid().then(|| Style {
+            font: self.family,
+            size: self.size,
+            bold: self.bold,
+            italic: self.italic,
+            underline: self.underline,
+            strike: self.strike,
+            color: self.color,
+            ..Style::default()
+        })
+    }
+}
+
+struct ClipboardNumber {
+    raw: String,
+    format: String,
+    system: crate::date_format::DateSystem,
+}
+
+impl ClipboardNumber {
+    fn parse(
+        cell: &formats::Element,
+        display: &str,
+        system: crate::date_format::DateSystem,
+    ) -> Option<Self> {
+        let raw = cell.attr("data-wxele-number")?;
+        let format = cell.attr("data-wxele-number-format")?;
+        if raw.len() > 128
+            || !raw.parse::<f64>().is_ok_and(f64::is_finite)
+            || crate::number_format::validate(format).is_err()
+            || crate::number_format::numeric_in(raw, format, system) != display
+        {
+            return None;
+        }
+        Some(Self {
+            raw: raw.into(),
+            format: format.into(),
+            system,
+        })
+    }
+
+    fn into_input(self, target: crate::date_format::DateSystem) -> Option<(String, String)> {
+        let number = self.raw.parse::<f64>().ok()?;
+        let input = if self.system != target
+            && crate::number_format::is_calendar_number(number, &self.format)
+        {
+            self.system.convert_serial(number, target)?.to_string()
+        } else {
+            self.raw
+        };
+        Some((input, self.format))
+    }
+}
+
+fn clipboard_borders(cell: &formats::Element) -> Option<CellBorders> {
+    let data = cell.attr("data-wxele-borders")?;
+    if data.is_empty() {
+        return Some(CellBorders::default());
+    }
+    if data.len() > 1024 {
+        return None;
+    }
+    let borders: CellBorders = serde_json::from_str(data).ok()?;
+    let supported = [
+        &borders.left,
+        &borders.right,
+        &borders.top,
+        &borders.bottom,
+        &borders.diagonal,
+    ]
+    .into_iter()
+    .flatten()
+    .all(|border| border.style == "none" || clipboard_css_stroke(&border.style).is_some());
+    supported.then_some(borders)
+}
+
+fn clipboard_appearance(cell: &formats::Element) -> Option<Style> {
+    let font = cell.attr("data-wxele-font")?;
+    let css = cell.attr("style")?;
+    let styles = css
+        .split_once("font-family:")
+        .map_or(css, |(plain, _)| plain);
+    let mut style = Style::default();
+    if !font.is_empty() && !font.chars().any(char::is_control) && font.encode_utf16().count() <= 255
+    {
+        style.font = font.into();
+    }
+    let color = |text: &str| {
+        let hex = text.strip_prefix('#').filter(|hex| hex.len() == 6)?;
+        let [_, r, g, b] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
+        Some([r, g, b])
+    };
+    let reading = cell.name == "rt";
+    let minimum_size = if reading { 0.05 } else { 1. };
+    let mut valid_size = false;
+    let mut double_underline = false;
+    for (property, value) in styles.split(';').filter_map(|entry| entry.split_once(':')) {
+        match (property, value) {
+            ("font-size", value) => {
+                if let Some(points) = value.strip_suffix("pt").and_then(|v| v.parse().ok())
+                    && (minimum_size..=409.).contains(&points)
+                {
+                    style.size = points;
+                    valid_size = true;
+                }
+            }
+            ("font-weight", "bold") => style.bold = true,
+            ("font-style", "italic") => style.italic = true,
+            ("color", value) => {
+                if let Some(color) = color(value) {
+                    style.color = color;
+                }
+            }
+            ("background-color", value) => style.fill = color(value),
+            ("text-decoration-line", value) => {
+                for effect in value.split_whitespace() {
+                    match effect {
+                        "underline" => style.underline = "single".into(),
+                        "line-through" => style.strike = true,
+                        _ => {}
+                    }
+                }
+            }
+            ("text-decoration-style", "double") => double_underline = true,
+            ("text-align", "left" | "center" | "right" | "justify") => {
+                style.horizontal = value.into()
+            }
+            ("vertical-align", "top") => style.vertical = "top".into(),
+            ("vertical-align", "middle") => style.vertical = "center".into(),
+            _ => {}
+        }
+    }
+    if double_underline && style.underline == "single" {
+        style.underline = "double".into();
+    }
+    (!reading || valid_size).then_some(style)
+}
+
+struct ClipboardTable {
+    cells: Vec<Vec<ClipboardCell>>,
+    merges: Vec<(usize, usize, usize, usize)>,
+}
+
+fn clipboard_cell(
+    cell: &formats::Element,
+    value: &str,
+    system: Option<crate::date_format::DateSystem>,
+) -> Option<ClipboardCell> {
+    use formats::Node::{Element, Text};
+    fn text_segment(node: &formats::Node) -> Option<&str> {
+        match node {
+            Text(text) => Some(text),
+            Element(node) if node.name == "br" && node.children.is_empty() => Some("\n"),
+            _ => None,
+        }
+    }
+    let mut base = String::new();
+    let mut length = 0;
+    let mut runs = Vec::new();
+    let mut formatting = Vec::new();
+    let mut originals = Vec::new();
+    for node in &cell.children {
+        if let Element(node) = node
+            && node.name == "ruby"
+        {
+            let (Element(reading), parent) = node.children.split_last()? else {
+                return None;
+            };
+            if reading.name != "rt" {
+                return None;
+            }
+            let start = length;
+            for segment in parent {
+                let segment = text_segment(segment)?;
+                length += segment.encode_utf16().count();
+                base.push_str(segment);
+            }
+            let reading_text = reading
+                .children
+                .iter()
+                .map(text_segment)
+                .collect::<Option<String>>()?;
+            let alignment = match reading.attr("data-wxele-ruby-align") {
+                Some("noControl") => Some(PhoneticAlignment::NoControl),
+                Some("left") => Some(PhoneticAlignment::Left),
+                Some("center") => Some(PhoneticAlignment::Center),
+                Some("distributed") => Some(PhoneticAlignment::Distributed),
+                _ => None,
+            };
+            formatting.push((clipboard_appearance(reading), alignment));
+            let original = reading
+                .attr("data-wxele-ruby-raw")
+                .and_then(|text| serde_json::from_str::<String>(text).ok());
+            originals.push(
+                reading
+                    .attr("data-wxele-ruby-type")
+                    .and_then(PhoneticType::from_xml)
+                    .zip(original)
+                    .filter(|(kind, raw)| kind.display(raw) == reading_text),
+            );
+            runs.push(PhoneticRun {
+                start,
+                end: length,
+                text: reading_text,
+            });
+        } else {
+            let segment = text_segment(node)?;
+            length += segment.encode_utf16().count();
+            base.push_str(segment);
+        }
+    }
+    if base.replace("\r\n", "\n") != value.replace("\r\n", "\n") {
+        return None;
+    }
+    // Both flavors must use the same offsets before attaching readings.
+    if base != value {
+        runs.clear();
+    }
+    let phonetic_type = originals
+        .first()
+        .and_then(Option::as_ref)
+        .map(|(kind, _)| *kind)
+        .filter(|kind| {
+            !runs.is_empty()
+                && originals
+                    .iter()
+                    .all(|original| original.as_ref().is_some_and(|(other, _)| kind == other))
+        });
+    if phonetic_type.is_some() {
+        for (run, original) in runs.iter_mut().zip(originals) {
+            if let Some((_, text)) = original {
+                run.text = text;
+            }
+        }
+    }
+    retain_valid_phonetic_runs(&base, &mut runs);
+    // The workbook model stores one reading style per cell.
+    let (phonetic_font, phonetic_alignment) = formatting
+        .first()
+        .filter(|first| !runs.is_empty() && formatting.iter().all(|item| item == *first))
+        .cloned()
+        .unwrap_or_default();
+    let mut imported = ClipboardCell {
+        phonetic_type: if runs.is_empty() { None } else { phonetic_type },
+        runs,
+        phonetic_font,
+        phonetic_alignment,
+        phonetic_hidden: false,
+        appearance: clipboard_appearance(cell),
+        borders: clipboard_borders(cell),
+        number: system.and_then(|system| ClipboardNumber::parse(cell, value, system)),
+    };
+    if imported.runs.is_empty()
+        && base == value
+        && let Some(mut hidden) = cell
+            .attr("data-wxele-hidden-ruby")
+            .and_then(|value| serde_json::from_str::<ClipboardHiddenRuby>(value).ok())
+    {
+        let count = hidden.runs.len();
+        retain_valid_phonetic_runs(&base, &mut hidden.runs);
+        if count > 0 && count == hidden.runs.len() {
+            imported.runs = hidden.runs;
+            imported.phonetic_font = hidden.font.and_then(ClipboardRubyFont::into_style);
+            imported.phonetic_alignment = hidden.alignment;
+            imported.phonetic_type = hidden.kind;
+            imported.phonetic_hidden = true;
+        }
+    }
+    Some(imported)
+}
+
+fn clipboard_table(html: &str, values: &[Vec<String>]) -> Option<ClipboardTable> {
+    if html.len() > MAX_TEXT || !(html.contains("<ruby>") || html.contains(" data-wxele-font=")) {
+        return None;
+    }
+    let start = html.find("<table data-wxele-copy=")?;
+    let fragment = &html[start..];
+    let end = fragment.find("</table>")? + "</table>".len();
+    let table = formats::xml_for_structural_edit(&fragment[..end].replace("<br>", "<br/>")).ok()?;
+    let system = match table.attr("data-wxele-date-system") {
+        Some("1900") => Some(crate::date_format::DateSystem::Excel1900),
+        Some("1904") => Some(crate::date_format::DateSystem::Excel1904),
+        _ => None,
+    };
+    let height = values.len();
+    let width = values.first()?.len();
+    if table.elements().count() != height {
+        return None;
+    }
+    let mut occupied = vec![vec![false; width]; height];
+    let mut imported = ClipboardTable {
+        cells: values
+            .iter()
+            .map(|row| row.iter().map(|_| ClipboardCell::default()).collect())
+            .collect(),
+        merges: Vec::new(),
+    };
+    let span = |cell: &formats::Element, key| {
+        cell.attr(key)
+            .unwrap_or("1")
+            .parse::<usize>()
+            .ok()
+            .filter(|&n| n > 0)
+    };
+    for (top, row) in table.elements().enumerate() {
+        if row.name != "tr" {
+            return None;
+        }
+        let mut left = 0;
+        for cell in row.elements() {
+            left += occupied[top].get(left..)?.iter().position(|&used| !used)?;
+            let bottom = top.checked_add(span(cell, "rowspan")?)?;
+            let right = left.checked_add(span(cell, "colspan")?)?;
+            if cell.name != "td" || bottom > height || right > width {
+                return None;
+            }
+            for row in top..bottom {
+                for col in left..right {
+                    if occupied[row][col]
+                        || (row, col) != (top, left) && !values[row][col].is_empty()
+                    {
+                        return None;
+                    }
+                    occupied[row][col] = true;
+                }
+            }
+            imported.cells[top][left] = clipboard_cell(cell, &values[top][left], system)?;
+            if bottom > top + 1 || right > left + 1 {
+                imported.merges.push((top, left, bottom - 1, right - 1));
+            }
+            left = right;
+        }
+        if occupied[top].iter().any(|&used| !used) {
+            return None;
+        }
+    }
+    Some(imported)
+}
+
+pub(crate) fn paste_text_with_html(
+    doc: &mut Document,
+    index: usize,
+    mut at: (u32, u32),
+    text: &str,
+    html: Option<&str>,
+    visible_rows: Option<&std::collections::BTreeSet<u32>>,
+) -> Result<PrintArea> {
     let rows = parse_text(text)?;
+    let mut imported = html.and_then(|html| clipboard_table(html, &rows));
+    let legacy = doc.is_legacy_xls();
+    let date_system = doc.date_system;
     let ss = sheets(doc)?;
     let dest = ss.get(index).ok_or("シートがありません")?;
     let merges = merge_ranges(dest)?;
@@ -1357,17 +2199,47 @@ pub fn paste_text(
     {
         at = (m.0, m.1);
     }
-    let area = (
-        at.0,
-        at.1,
-        at.0.checked_add(rows.len() as u32 - 1)
-            .ok_or("貼り付け範囲が範囲外です")?,
+    let limits = doc.sheet_cell_limits();
+    let right =
         at.1.checked_add(rows[0].len() as u32 - 1)
-            .ok_or("貼り付け範囲が範囲外です")?,
-    );
-    validate(area, doc.sheet_cell_limits())?;
-    if (rows.len() > 1 || rows[0].len() > 1) && merges.iter().any(|m| overlaps(*m, area)) {
+            .ok_or("貼り付け範囲が範囲外です")?;
+    validate((at.0, at.1, at.0, right), limits)?;
+    let destination_rows: Vec<_> = if let Some(visible) = visible_rows {
+        visible_paste_rows(visible, at.0, limits.0, rows.len())?
+    } else {
+        let bottom =
+            at.0.checked_add(rows.len() as u32 - 1)
+                .ok_or("貼り付け範囲が範囲外です")?;
+        validate((at.0, at.1, bottom, right), limits)?;
+        (at.0..=bottom).collect()
+    };
+    let area = (at.0, at.1, *destination_rows.last().unwrap(), right);
+    if (rows.len() > 1 || rows[0].len() > 1)
+        && merges.iter().any(|&(top, left, bottom, merge_right)| {
+            at.1 <= merge_right
+                && left <= right
+                && destination_rows
+                    .get(destination_rows.partition_point(|&row| row < top))
+                    .is_some_and(|&row| row <= bottom)
+        })
+    {
         return Err("複数セルのテキストは結合セルのない範囲に貼り付けてください".into());
+    }
+    let mut new_merges = Vec::new();
+    if let Some(table) = &imported {
+        for &(top, left, bottom, right) in &table.merges {
+            let first = destination_rows[top];
+            let last = destination_rows[bottom];
+            if last - first != (bottom - top) as u32 {
+                return Err("結合セルは連続した表示行に貼り付けてください".into());
+            }
+            new_merges.push(rect_text((
+                first,
+                at.1 + left as u32,
+                last,
+                at.1 + right as u32,
+            )));
+        }
     }
     let mut legacy_compiler = doc
         .is_legacy_xls()
@@ -1378,16 +2250,85 @@ pub fn paste_text(
         unreachable!()
     };
     let sheet = &mut ss[index];
-    for (dr, row) in rows.into_iter().enumerate() {
-        for (dc, value) in row.into_iter().enumerate() {
-            let (row, col) = (at.0 + dr as u32, at.1 + dc as u32);
+    sheet.merges.extend(new_merges);
+    for (offset, (row, values)) in destination_rows.into_iter().zip(rows).enumerate() {
+        for (dc, value) in values.into_iter().enumerate() {
+            let col = at.1 + dc as u32;
             let cell = sheet.ensure_cell(row, col);
             if cell.phonetic_text.is_some() {
                 cell.clear_phonetic();
             }
-            cell.set_user_input(value);
+            let ClipboardCell {
+                mut runs,
+                phonetic_font,
+                phonetic_alignment,
+                phonetic_type,
+                phonetic_hidden,
+                appearance,
+                borders,
+                number,
+            } = imported
+                .as_mut()
+                .map_or_else(ClipboardCell::default, |table| {
+                    std::mem::take(&mut table.cells[offset][dc])
+                });
+            if let Some(appearance) = appearance {
+                cell.style.font = appearance.font;
+                cell.style.size = appearance.size;
+                cell.style.bold = appearance.bold;
+                cell.style.italic = appearance.italic;
+                cell.style.underline = appearance.underline;
+                cell.style.strike = appearance.strike;
+                cell.style.color = appearance.color;
+                cell.style.fill = appearance.fill;
+                cell.style.stripe_fill = None;
+                cell.style.gradient_fill = None;
+                cell.style.horizontal = appearance.horizontal;
+                cell.style.vertical = appearance.vertical;
+            }
+            if let Some(borders) = borders {
+                cell.style.borders = borders;
+            }
+            if legacy
+                && runs
+                    .iter()
+                    .map(|run| run.text.encode_utf16().count())
+                    .sum::<usize>()
+                    > usize::from(u16::MAX)
+            {
+                runs.clear();
+            }
+            if runs.is_empty() {
+                if let Some((input, format)) =
+                    number.and_then(|number| number.into_input(date_system))
+                {
+                    cell.style.number_format = format;
+                    cell.set_input(input);
+                } else {
+                    cell.set_user_input(value);
+                }
+            } else {
+                let input = if Cell::needs_text_prefix(&value) {
+                    format!("'{value}")
+                } else {
+                    value
+                };
+                cell.set_input(input);
+                cell.original_input = Some(cell.input.clone());
+                cell.phonetic_text = Some(runs.iter().map(|run| run.text.as_str()).collect());
+                cell.phonetic_runs = runs;
+                cell.phonetic_font = phonetic_font;
+                cell.phonetic_alignment = phonetic_alignment;
+                cell.phonetic_type = phonetic_type;
+                cell.show_phonetic = !phonetic_hidden;
+                cell.phonetic_visibility = Some(!phonetic_hidden);
+                cell.phonetic_edited = true;
+            }
             if let Some(compiler) = &mut legacy_compiler {
                 compiler.check_cell(&cell.input, &dest.name, row, col)?;
+            }
+            if cell.show_phonetic {
+                sheet.track_phonetic_row_height(row, col);
             }
         }
     }
@@ -1397,8 +2338,314 @@ pub fn paste_text(
     Ok(area)
 }
 #[cfg(test)]
-mod rename_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_html_preserves_formatted_numeric_results_across_date_systems() {
+        use crate::date_format::DateSystem;
+        let mut source = Document::new(Kind::Spreadsheet);
+        source.date_system = DateSystem::Excel1904;
+        let Content::Sheets(sheets) = &mut source.content else {
+            unreachable!()
+        };
+        for (column, input, format) in [
+            (1, "=1/8", "0.0%"),
+            (2, "1234.567", "\"¥\"#,##0.00"),
+            (3, "0", "yyyy-mm-dd"),
+        ] {
+            let cell = sheets[0].ensure_cell(1, column);
+            cell.input = input.into();
+            cell.style.number_format = format.into();
+        }
+        source.recalculate();
+        let copy = CopyBuffer::copy(&source, 0, (1, 1, 1, 3)).unwrap();
+        let html = copy.html("nonce");
+        let mut destination = Document::new(Kind::Spreadsheet);
+        paste_text_with_html(&mut destination, 0, (1, 1), copy.text(), Some(&html), None).unwrap();
+        let Content::Sheets(sheets) = &destination.content else {
+            unreachable!()
+        };
+        for (column, (expected, format)) in [
+            ("0.125", "0.0%"),
+            ("1234.567", "\"¥\"#,##0.00"),
+            ("1462", "yyyy-mm-dd"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let cell = sheets[0].cell(1, column as u32 + 1).unwrap();
+            assert_eq!(cell.input, expected);
+            assert_eq!(cell.style.number_format, format);
+            assert_eq!(cell.display, copy.cells[column].display);
+        }
+    }
+
+    #[test]
+    fn clipboard_html_exports_visible_phonetic_ranges_without_splitting_graphemes() {
+        let mut doc = Document::new(Kind::Spreadsheet);
+        let Content::Sheets(sheets) = &mut doc.content else {
+            panic!()
+        };
+        let prefix = "👩‍💻";
+        let start = prefix.encode_utf16().count();
+        let base = format!("{prefix}漢字&");
+        let cell = Cell {
+            input: format!("'{base}"),
+            original_input: Some(format!("'{base}")),
+            display: base.clone(),
+            phonetic_text: Some("かんじ<&".into()),
+            phonetic_runs: vec![PhoneticRun {
+                start,
+                end: start + 2,
+                text: "かんじ<&".into(),
+            }],
+            phonetic_font: Some(Style {
+                size: 3.,
+                font: "Noto Sans CJK JP".into(),
+                color: [43, 90, 163],
+                bold: true,
+                italic: true,
+                underline: "double".into(),
+                strike: true,
+                ..Style::default()
+            }),
+            phonetic_alignment: Some(PhoneticAlignment::Distributed),
+            phonetic_type: Some(PhoneticType::HalfWidthKatakana),
+            show_phonetic: true,
+            ..Cell::default()
+        };
+        sheets[0].cells.insert("A1".into(), cell.clone());
+        sheets[0].cells.insert(
+            "B1".into(),
+            Cell {
+                show_phonetic: false,
+                phonetic_visibility: Some(false),
+                ..cell.clone()
+            },
+        );
+        let mut invalid = cell;
+        invalid.phonetic_runs[0].start = 2;
+        sheets[0].cells.insert("C1".into(), invalid);
+
+        let copy = CopyBuffer::copy(&doc, 0, (1, 1, 1, 3)).unwrap();
+        let html = copy.html("nonce");
+        assert!(html.contains("👩‍💻<ruby>漢字<rt style=\"font-size:3pt;"));
+        assert!(html.contains("data-wxele-ruby-align=\"distributed\""));
+        assert!(html.contains("data-wxele-ruby-type=\"halfwidthKatakana\""));
+        assert!(html.contains(">ｶﾝｼﾞ&lt;&amp;</rt>"));
+        assert_eq!(html.matches("<ruby>").count(), 1);
+        assert_eq!(html.matches("data-wxele-hidden-ruby=").count(), 1);
+        assert_eq!(html.matches("👩‍💻漢字&amp;").count(), 2);
+        assert_eq!(copy.text(), format!("{base}\t{base}\t{base}"));
+        assert!(copy.matches("nonce", copy.text(), Some(&html)));
+
+        let mut destination = Document::new(Kind::Spreadsheet);
+        paste_text_with_html(&mut destination, 0, (2, 1), copy.text(), Some(&html), None).unwrap();
+        paste_text_with_html(
+            &mut destination,
+            0,
+            (3, 1),
+            &copy.text().replace("漢字", "別の文字"),
+            Some(&html),
+            None,
+        )
+        .unwrap();
+        paste_text_with_html(
+            &mut destination,
+            0,
+            (4, 1),
+            copy.text(),
+            Some(&html.replace("かんじ", "不一致")),
+            None,
+        )
+        .unwrap();
+        if let Content::Sheets(sheets) = &mut destination.content {
+            sheets[0]
+                .ensure_cell(2, 5)
+                .set_user_input("=PHONETIC(A2)".into());
+            sheets[0]
+                .ensure_cell(2, 6)
+                .set_user_input("=PHONETIC(B2)".into());
+        }
+        destination.recalculate();
+        let Content::Sheets(sheets) = &destination.content else {
+            unreachable!()
+        };
+        let pasted = &sheets[0].cells["A2"];
+        assert_eq!(pasted.display, base);
+        assert_eq!(pasted.phonetic_runs, copy.cells[0].phonetic_runs);
+        assert_eq!(pasted.phonetic_font, copy.cells[0].phonetic_font);
+        assert_eq!(pasted.phonetic_alignment, copy.cells[0].phonetic_alignment);
+        assert_eq!(pasted.phonetic_type, Some(PhoneticType::HalfWidthKatakana));
+        assert_eq!(sheets[0].cells["E2"].display, "かんじ<&");
+        assert!(pasted.shows_current_phonetic());
+        let hidden = &sheets[0].cells["B2"];
+        assert!(hidden.has_current_phonetic());
+        assert!(!hidden.shows_current_phonetic());
+        assert_eq!(hidden.phonetic_visibility, Some(false));
+        assert_eq!(hidden.phonetic_runs, pasted.phonetic_runs);
+        assert_eq!(hidden.phonetic_font, pasted.phonetic_font);
+        assert_eq!(hidden.phonetic_type, pasted.phonetic_type);
+        assert_eq!(hidden.phonetic_alignment, pasted.phonetic_alignment);
+        assert_eq!(sheets[0].cells["F2"].display, "かんじ<&");
+        assert!(!sheets[0].cells["A3"].has_current_phonetic());
+        assert!(!sheets[0].cells["B3"].has_current_phonetic());
+        assert_eq!(sheets[0].cells["A4"].phonetic_type, None);
+        assert_eq!(
+            sheets[0].cells["A4"].phonetic_text.as_deref(),
+            Some("ｶﾝｼﾞ<&")
+        );
+    }
+
+    #[test]
+    fn clipboard_html_encodes_merge_spans_and_keeps_plain_text_ownership() {
+        let mut doc = Document::new(Kind::Spreadsheet);
+        let Content::Sheets(sheets) = &mut doc.content else {
+            panic!()
+        };
+        sheets[0].merges = vec!["B2:C3".into(), "D3:D4".into()];
+        for (address, display) in [
+            ("B2", "結合"),
+            ("C3", "covered"),
+            ("D2", "adjacent"),
+            ("D3", "vertical"),
+            ("C4", "last"),
+        ] {
+            sheets[0].cells.insert(
+                address.into(),
+                Cell {
+                    display: display.into(),
+                    ..Cell::default()
+                },
+            );
+        }
+        let copy = CopyBuffer::copy(&doc, 0, (2, 2, 4, 4)).unwrap();
+        let html = copy.html("nonce");
+        assert!(html.contains("<td rowspan=\"2\" colspan=\"2\" style="));
+        assert!(html.contains("</td></tr><tr><td rowspan=\"2\" style="));
+        assert!(html.contains(">結合</td>"));
+        assert!(html.contains(">adjacent</td>"));
+        assert!(html.contains(">vertical</td>"));
+        assert!(html.contains(">last</td>"));
+        assert!(!html.contains("covered"));
+        assert_eq!(html.matches("<td").count(), 5);
+        assert!(copy.matches("nonce", copy.text(), Some(&html)));
+        assert!(clipboard_table(&html, &parse_text(copy.text()).unwrap()).is_none());
+
+        let Content::Sheets(sheets) = &mut doc.content else {
+            unreachable!()
+        };
+        sheets[0].cells.remove("C3");
+        let copy = CopyBuffer::copy(&doc, 0, (2, 2, 4, 4)).unwrap();
+        let html = copy.html("nonce");
+        let mut destination = Document::new(Kind::Spreadsheet);
+        assert_eq!(
+            paste_text_with_html(&mut destination, 0, (10, 2), copy.text(), Some(&html), None)
+                .unwrap(),
+            (10, 2, 12, 4)
+        );
+        let Content::Sheets(sheets) = &destination.content else {
+            unreachable!()
+        };
+        assert_eq!(sheets[0].merges, ["B10:C11", "D11:D12"]);
+        assert_eq!(sheets[0].cells["B10"].display, "結合");
+        assert!(
+            paste_text_with_html(&mut destination, 0, (10, 2), copy.text(), Some(&html), None)
+                .is_err()
+        );
+        let visible = [20, 22, 23].into_iter().collect();
+        assert!(
+            paste_text_with_html(
+                &mut destination,
+                0,
+                (20, 2),
+                copy.text(),
+                Some(&html),
+                Some(&visible)
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn clipboard_html_keeps_basic_cell_formatting_and_escapes_font_names() {
+        let mut doc = Document::new(Kind::Spreadsheet);
+        let Content::Sheets(sheets) = &mut doc.content else {
+            panic!()
+        };
+        sheets[0].cells.insert(
+            "A1".into(),
+            Cell {
+                input: "日本語 <&>".into(),
+                display: "日本語 <&>".into(),
+                style: Style {
+                    font: "字'\\\"&".into(),
+                    size: 14.5,
+                    fill: Some([1, 35, 69]),
+                    underline: "double".into(),
+                    strike: true,
+                    horizontal: "right".into(),
+                    vertical: "center".into(),
+                    borders: CellBorders {
+                        left: Some(CellBorder {
+                            style: "thin".into(),
+                            color: [1, 2, 3],
+                        }),
+                        right: Some(CellBorder {
+                            style: "mediumDashDot".into(),
+                            color: [4, 5, 6],
+                        }),
+                        top: Some(CellBorder {
+                            style: "double".into(),
+                            color: [7, 8, 9],
+                        }),
+                        bottom: Some(CellBorder {
+                            style: "dotted".into(),
+                            color: [10, 11, 12],
+                        }),
+                        diagonal: Some(CellBorder {
+                            style: "dashDotDot".into(),
+                            color: [13, 14, 15],
+                        }),
+                        diagonal_up: true,
+                        ..CellBorders::default()
+                    },
+                    ..Style::default()
+                },
+                ..Cell::default()
+            },
+        );
+        let copy = CopyBuffer::copy(&doc, 0, (1, 1, 1, 1)).unwrap();
+        let html = copy.html("nonce");
+        assert!(html.contains("font-family:'字\\27 \\5c &quot;&amp;';"));
+        assert!(html.contains("font-size:14.5pt;"));
+        assert!(html.contains("background-color:#012345;"));
+        assert!(html.contains("border-collapse:collapse"));
+        assert!(html.contains("border-left:0.5pt solid #010203;"));
+        assert!(html.contains("border-right:1.5pt dashed #040506;"));
+        assert!(html.contains("border-top:2.5pt double #070809;"));
+        assert!(html.contains("border-bottom:0.5pt dotted #0A0B0C;"));
+        assert!(html.contains("text-decoration-line:underline line-through;"));
+        assert!(html.contains("text-decoration-style:double;"));
+        assert!(html.contains("text-align:right;vertical-align:middle;"));
+        assert!(html.contains("日本語 &lt;&amp;&gt;"));
+        assert!(copy.matches("nonce", copy.text(), Some(&html)));
+        paste_text_with_html(&mut doc, 0, (2, 1), copy.text(), Some(&html), None).unwrap();
+        let Content::Sheets(sheets) = &doc.content else {
+            unreachable!()
+        };
+        let pasted = &sheets[0].cells["A2"].style;
+        assert_eq!(pasted.font, "字'\\\"&");
+        assert_eq!(pasted.size, 14.5);
+        assert_eq!(pasted.fill, Some([1, 35, 69]));
+        assert_eq!(pasted.underline, "double");
+        assert!(pasted.strike);
+        assert_eq!(pasted.horizontal, "right");
+        assert_eq!(pasted.vertical, "center");
+        assert_eq!(pasted.borders, copy.cells[0].style.borders);
+    }
+
     #[test]
     fn copied_conditional_rule_references_follow_rename_without_changing_ownership_text() {
         let mut doc = Document::new(Kind::Spreadsheet);

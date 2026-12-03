@@ -14166,63 +14166,10 @@ pub(crate) fn grouped_chart_surface(
 ) -> Result<([f32; 4], Page)> {
     validate_grouped_chart_shear(member)?;
     let data = member.data_sheet(sheet, sheets);
-    let mut page = if !matches!(member.chart.kind.as_str(), "散布図" | "バブル")
-        && member.series_sources.iter().any(Option::is_some)
-    {
-        engine.with_chart_language(&member.chart, |engine| {
-            let mut page = Page {
-                width: w,
-                height: h,
-                draws: vec![Draw::Clip { x: 0., y: 0., w, h }],
-                label: chart_title(&member.chart, sheets).to_owned(),
-            };
-            let area = [0., 0., w, h];
-            draw_chart_area(&mut page, &member.chart, area);
-            let sources = &member.series_sources;
-            if matches!(member.chart.kind.as_str(), "円" | "ドーナツ") {
-                draw_referenced_pie(
-                    &mut page,
-                    (data, sheets, sources),
-                    &member.chart,
-                    engine,
-                    area,
-                );
-            } else if member.chart.kind == "レーダー" {
-                let (plot, titles) = draw_chart_axis_titles(&member.chart, sheets, engine, area);
-                draw_radar_chart(
-                    &mut page,
-                    data,
-                    sheets,
-                    &member.chart,
-                    engine,
-                    (plot, area),
-                    sources,
-                );
-                page.draws.extend(titles);
-            } else {
-                let (plot, titles) = draw_chart_axis_titles(&member.chart, sheets, engine, area);
-                draw_multi_chart(
-                    &mut page,
-                    data,
-                    &member.chart,
-                    chart_title(&member.chart, sheets),
-                    engine,
-                    (
-                        plot,
-                        area,
-                        ManualPlotLayout::read(&member.chart, area),
-                        None,
-                    ),
-                    Some((sources, sheets)),
-                );
-                page.draws.extend(titles);
-            }
-            page.draws.push(Draw::EndClip);
-            page
-        })
-    } else {
-        chart_surface_in_workbook(data, sheets, &member.chart, engine, w, h)
-    };
+    let sources = (!matches!(member.chart.kind.as_str(), "散布図" | "バブル")
+        && member.series_sources.iter().any(Option::is_some))
+    .then_some(member.series_sources.as_slice());
+    let mut page = chart_surface_with_sources(data, sheets, &member.chart, engine, [w, h], sources);
     let transformed = member.rotation.rem_euclid(360.) != 0.
         || member.flips != [false; 2]
         || member.shear.is_some();
@@ -14672,6 +14619,17 @@ pub(crate) fn chart_surface_in_workbook(
     width: f32,
     height: f32,
 ) -> Page {
+    chart_surface_with_sources(sheet, sheets, chart, engine, [width, height], None)
+}
+
+fn chart_surface_with_sources(
+    sheet: &Sheet,
+    sheets: &[Sheet],
+    chart: &Chart,
+    engine: &mut TextEngine,
+    [width, height]: [f32; 2],
+    sources: Option<&[Option<GroupedChartSeriesSource>]>,
+) -> Page {
     let mut page = Page {
         width,
         height,
@@ -14683,14 +14641,17 @@ pub(crate) fn chart_surface_in_workbook(
         }],
         label: chart_title(chart, sheets).to_owned(),
     };
-    draw_chart(
-        &mut page,
-        sheet,
-        sheets,
-        chart,
-        engine,
-        [0., 0., width, height],
-    );
+    engine.with_chart_language(chart, |engine| {
+        draw_chart_contents(
+            &mut page,
+            sheet,
+            sheets,
+            chart,
+            engine,
+            [0., 0., width, height],
+            sources,
+        );
+    });
     page.draws.push(Draw::EndClip);
     page
 }
@@ -16480,7 +16441,7 @@ fn draw_chart(
     area: [f32; 4],
 ) {
     engine.with_chart_language(chart, |engine| {
-        draw_chart_contents(page, s, sheets, chart, engine, area);
+        draw_chart_contents(page, s, sheets, chart, engine, area, None);
     });
 }
 
@@ -16491,6 +16452,7 @@ fn draw_chart_contents(
     chart: &Chart,
     engine: &mut TextEngine,
     area: [f32; 4],
+    grouped_sources: Option<&[Option<GroupedChartSeriesSource>]>,
 ) {
     let bounds = area;
     draw_chart_area(page, chart, bounds);
@@ -16499,9 +16461,15 @@ fn draw_chart_contents(
     let offsets = crate::formats::chart_axis_title_offsets(chart);
     let mut axis_extent = None;
     let extent = (offsets != [[0; 2]; 2]).then_some(&mut axis_extent);
-    let sources = crate::formats::workbook_chart_series_sources(chart, s);
+    let workbook_sources;
+    let sources = if let Some(sources) = grouped_sources {
+        sources
+    } else {
+        workbook_sources = crate::formats::workbook_chart_series_sources(chart, s);
+        &workbook_sources
+    };
     if chart.kind == "レーダー" {
-        draw_radar_chart(page, s, sheets, chart, engine, (area, bounds), &sources);
+        draw_radar_chart(page, s, sheets, chart, engine, (area, bounds), sources);
     } else if matches!(chart.kind.as_str(), "散布図" | "バブル") {
         draw_scatter_chart(
             page,
@@ -16514,8 +16482,9 @@ fn draw_chart_contents(
     } else if matches!(chart.kind.as_str(), "円" | "ドーナツ")
         && sources.iter().any(Option::is_some)
     {
-        draw_referenced_pie(page, (s, sheets, &sources), chart, engine, area);
-    } else if chart.series.is_empty()
+        draw_referenced_pie(page, (s, sheets, sources), chart, engine, area);
+    } else if grouped_sources.is_none()
+        && chart.series.is_empty()
         && chart.shared_axis_series.is_empty()
         && matches!(chart.kind.as_str(), "棒" | "横棒" | "折れ線" | "面")
         && (chart.kind == "面"
@@ -16554,7 +16523,9 @@ fn draw_chart_contents(
             (area, bounds, manual, extent),
             None,
         );
-    } else if (chart.series.is_empty() && chart.shared_axis_series.is_empty())
+    } else if (grouped_sources.is_none()
+        && chart.series.is_empty()
+        && chart.shared_axis_series.is_empty())
         || matches!(chart.kind.as_str(), "円" | "ドーナツ")
     {
         let mut heading = Vec::new();
@@ -16588,7 +16559,7 @@ fn draw_chart_contents(
             chart_title(chart, sheets),
             engine,
             (area, bounds, manual, extent),
-            Some((&sources, sheets)),
+            Some((sources, sheets)),
         );
     }
     if let Some(extent) = axis_extent {
@@ -18340,6 +18311,44 @@ fn legacy_axis_title_offset_moves_the_printed_title_by_the_plot_width() {
     page.draws.clear();
     draw_chart(&mut page, sheet, sheets, &chart, &mut engine, area);
     assert!((title_x(&page) - original - width / 10.).abs() < 0.1);
+
+    chart.series.push(ChartSeries {
+        range: Some("A1:B3".into()),
+        ..serde_json::from_value(serde_json::json!({
+            "name": "売上", "color": [20, 130, 120, 255]
+        }))
+        .unwrap()
+    });
+    let mut member = GroupedSheetChart {
+        chart,
+        group_anchor: DrawingAnchor::Absolute {
+            x: 0.,
+            y: 0.,
+            width: area[2],
+            height: area[3],
+        },
+        relative: [0., 0., 1., 1.],
+        source_sheet: Some(sheet.name.clone()),
+        series_sources: vec![Some(GroupedChartSeriesSource {
+            categories: Some(GroupedChartRange {
+                sheet: sheet.name.clone(),
+                area: (2, 1, 3, 1),
+            }),
+            values: Some(GroupedChartRange {
+                sheet: sheet.name.clone(),
+                area: (2, 2, 3, 2),
+            }),
+            ..Default::default()
+        })],
+        rotation: 0.,
+        flips: [false; 2],
+        shear: None,
+        order: 0,
+    };
+    let (_, positioned) = grouped_chart_surface(sheet, sheets, &member, area, &mut engine).unwrap();
+    member.chart.source_xml = None;
+    let (_, default) = grouped_chart_surface(sheet, sheets, &member, area, &mut engine).unwrap();
+    assert!(title_x(&positioned) > title_x(&default) + 10.);
 }
 
 fn draw_chart_axis_titles_at(

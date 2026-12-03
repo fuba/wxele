@@ -3825,23 +3825,22 @@ pub(crate) fn bubble_series_ranges(chart: &Chart, index: usize) -> Option<[Strin
 pub(crate) fn bubble_options(chart: &Chart) -> Option<(u16, bool, bool)> {
     let xml = rendering_xml(chart)?;
     Some(read_bubble_options(
-        xml.child("chart")?
-            .child("plotArea")?
-            .child("bubbleChart")?,
+        xml.child_ns("chart", C)?
+            .child_ns("plotArea", C)?
+            .child_ns("bubbleChart", C)?,
     ))
 }
 
 pub(super) fn read_bubble_options(group: &Element) -> (u16, bool, bool) {
-    let scale = group
-        .child("bubbleScale")
-        .and_then(|e| e.attr("val"))
+    let option = |name| group.child_ns(name, C);
+    let scale = option("bubbleScale")
+        .and_then(|e| e.attr("val").map(str::trim))
         .and_then(|value| value.parse::<u16>().ok())
         .filter(|value| *value <= 300)
         .unwrap_or(100);
-    let by_area = group.child("sizeRepresents").and_then(|e| e.attr("val")) != Some("w");
-    let show_negative = group
-        .child("showNegBubbles")
-        .is_some_and(|e| matches!(e.attr("val"), None | Some("1" | "true")));
+    let by_area = option("sizeRepresents").and_then(|e| e.attr("val").map(str::trim)) != Some("w");
+    let show_negative = option("showNegBubbles")
+        .is_some_and(|e| matches!(e.attr("val").map(str::trim), None | Some("1" | "true")));
     (scale, by_area, show_negative)
 }
 
@@ -3861,9 +3860,9 @@ pub(crate) fn edit_bubble_options(
             .ok_or("グラフの元データがありません")?,
     )?;
     let group = xml
-        .child_mut("chart")
-        .and_then(|root| root.child_mut("plotArea"))
-        .and_then(|plot| plot.child_mut("bubbleChart"))
+        .child_ns_mut("chart", C)
+        .and_then(|root| root.child_ns_mut("plotArea", C))
+        .and_then(|plot| plot.child_ns_mut("bubbleChart", C))
         .ok_or("バブルチャートがありません")?;
     let old = read_bubble_options(group);
     if old == (scale, by_area, show_negative) {
@@ -3894,6 +3893,42 @@ pub(crate) fn edit_bubble_options(
         );
     }
     Ok(Some(xml.bytes()))
+}
+
+#[test]
+fn bubble_options_read_and_edit_only_chart_elements() {
+    let mut chart = Chart::new("", "バブル", "A1:C2");
+    chart.source_xml = Some(format!(
+        r#"<c:chartSpace xmlns:c="{C}" xmlns:o="urn:other"><o:chart/><c:chart><o:plotArea/><c:plotArea><o:bubbleChart/><c:bubbleChart><o:bubbleScale val="70"/><c:bubbleScale val=" 150 "/><o:sizeRepresents val="area"/><c:sizeRepresents val=" w "/><o:showNegBubbles val="0"/><c:showNegBubbles val=" true "/></c:bubbleChart></c:plotArea></c:chart></c:chartSpace>"#
+    ).into_bytes().into());
+    assert_eq!(bubble_options(&chart), Some((150, false, true)));
+    assert!(
+        edit_bubble_options(&chart, 150, false, true)
+            .unwrap()
+            .is_none()
+    );
+    chart.source_xml = edit_bubble_options(&chart, 125, true, false)
+        .unwrap()
+        .map(Into::into);
+    assert_eq!(bubble_options(&chart), Some((125, true, false)));
+    let xml = super::xml::parse(chart.source_xml.as_deref().unwrap()).unwrap();
+    let group = xml
+        .child_ns("chart", C)
+        .unwrap()
+        .child_ns("plotArea", C)
+        .unwrap()
+        .child_ns("bubbleChart", C)
+        .unwrap();
+    for (name, value) in [
+        ("bubbleScale", "70"),
+        ("sizeRepresents", "area"),
+        ("showNegBubbles", "0"),
+    ] {
+        assert_eq!(
+            group.child_ns(name, "urn:other").unwrap().attr("val"),
+            Some(value)
+        );
+    }
 }
 
 fn numeric_series_ranges<const N: usize>(

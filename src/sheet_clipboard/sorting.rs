@@ -244,7 +244,7 @@ pub fn apply(
             changed.push((address(to, c), cell));
         }
     }
-    let mut rules = rules::replace(sheet, area, &mut parser)?;
+    let mut rules = rules::replace(sheet, &[area], &mut parser)?;
     if !sheet.conditional_rules.is_empty() {
         for (&from, &to) in &mapping {
             let band = (from, area.1, from, area.3);

@@ -784,7 +784,12 @@ fn visit_replacement_tokens(
                 *offset += text.len();
                 if value != text {
                     let vocabulary = if word { &*child } else { &*parent };
-                    let mut nodes = super::docx::text_nodes(vocabulary, &value, &[]);
+                    let retained = if control == Some('\u{5}') {
+                        std::slice::from_ref(child)
+                    } else {
+                        &[]
+                    };
+                    let mut nodes = super::docx::text_nodes(vocabulary, &value, retained);
                     if is_text
                         && let Some(Node::Element(first)) = nodes
                             .iter_mut()
@@ -809,6 +814,33 @@ fn visit_replacement_tokens(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn editing_before_an_imported_comment_keeps_its_reference_at_the_marker() {
+        use super::*;
+        let xml = format!(
+            r#"<w:p xmlns:w="{W}" xmlns:wxeleComment="urn:wxele:legacy-word-comments:1"><w:r><w:t>左</w:t><w:commentReference w:id="7" wxeleComment:legacy="1"/><w:t>右</w:t></w:r></w:p>"#
+        );
+        let mut paragraph = crate::formats::xml::parse(xml.as_bytes()).unwrap();
+        assert!(patch_at(
+            &mut paragraph,
+            "左\u{5}右",
+            "東京🦀\u{5}右",
+            Some(0.."左".len()),
+            None,
+        ));
+        assert_eq!(
+            super::super::docx::paragraph_text(&paragraph),
+            "東京🦀\u{5}右"
+        );
+        let references = paragraph
+            .elements()
+            .flat_map(|run| run.elements())
+            .filter(|element| element.local() == "commentReference")
+            .collect::<Vec<_>>();
+        assert_eq!(references.len(), 1);
+        assert_eq!(references[0].attr("w:id"), Some("7"));
+    }
+
     #[test]
     fn editing_ruby_base_text_keeps_link_and_parent_formatting() {
         use super::*;

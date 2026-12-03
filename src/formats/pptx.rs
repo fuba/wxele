@@ -175,10 +175,11 @@ pub fn read(p: Package) -> Result<Document> {
     Ok(d)
 }
 
-const HANDOUTS: [(crate::slides::Handout, &str); 7] = {
+const HANDOUTS: [(crate::slides::Handout, &str); 8] = {
     use crate::slides::Handout::*;
     [
         (Single, "slides"),
+        (OnePerPage, "handouts1"),
         (Two, "handouts2"),
         (ThreeWithNotes, "handouts3"),
         (Four, "handouts4"),
@@ -189,9 +190,6 @@ const HANDOUTS: [(crate::slides::Handout, &str); 7] = {
 };
 
 fn read_handout(value: &str) -> Option<crate::slides::Handout> {
-    if value == "handouts1" {
-        return Some(crate::slides::Handout::Single);
-    }
     HANDOUTS
         .iter()
         .find(|(_, name)| *name == value)

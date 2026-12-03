@@ -162,6 +162,9 @@ pub(crate) fn create_pivot(
         .with("count", &(last - header).to_string());
     let mut grand_total = Accumulator::initial(aggregate);
     let mut numeric_measure = true;
+    let mut measure_min = f64::INFINITY;
+    let mut measure_max = f64::NEG_INFINITY;
+    let mut measure_integers = true;
     let mut measure_formats = BTreeSet::new();
     for row in header + 1..=last {
         let mut included = true;
@@ -237,7 +240,14 @@ pub(crate) fn create_pivot(
                 } else {
                     &item
                 };
-                numeric_measure &= value.local() == "n";
+                if let Some(RowKey::Number(bits)) = RowKey::from_item(value) {
+                    let number = f64::from_bits(bits);
+                    measure_min = measure_min.min(number);
+                    measure_max = measure_max.max(number);
+                    measure_integers &= number.fract() == 0.;
+                } else {
+                    numeric_measure = false;
+                }
                 if included {
                     summary
                         .push_initial(value, source.date_system)
@@ -548,8 +558,11 @@ pub(crate) fn create_pivot(
                     .new_child("sharedItems")
                     .with("count", "0")
                     .with("containsNumber", "1")
+                    .with("containsInteger", if measure_integers { "1" } else { "0" })
                     .with("containsString", "0")
-                    .with("containsSemiMixedTypes", "0"),
+                    .with("containsSemiMixedTypes", "0")
+                    .with("minValue", &measure_min.to_string())
+                    .with("maxValue", &measure_max.to_string()),
             );
         }
         fields.push(field);
@@ -1153,6 +1166,87 @@ mod tests {
             assert_eq!(sheets[1].cell(top + 2, 1).unwrap().value, label);
             assert_eq!(sheets[1].cell(top + 2, 2).unwrap().value, value);
         }
+    }
+
+    #[test]
+    fn report_filter_can_exclude_a_new_measure_error_and_reinclude_a_repair() {
+        let mut doc = Document::new(Kind::Spreadsheet);
+        let Content::Sheets(sheets) = &mut doc.content else {
+            unreachable!()
+        };
+        for (row, values) in [
+            ["分類", "金額", "地域"],
+            ["甲", "12", "東"],
+            ["乙", "25", "西"],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (col, value) in values.into_iter().enumerate() {
+                sheets[0].ensure_cell(row as u32 + 1, col as u32 + 1).input = value.into();
+            }
+        }
+        doc.recalculate();
+        let created = create_pivot(
+            &doc,
+            0,
+            (1, 1, 3, 3),
+            [1, 2],
+            None,
+            (
+                &[(3, Some(PageSelection::Text("東")))],
+                PageFilterArrangement::default(),
+            ),
+            Aggregate::Sum,
+        )
+        .unwrap();
+        let mut edited = xlsx::read(xlsx::write(&created).unwrap()).unwrap();
+        let Content::Sheets(sheets) = &mut edited.content else {
+            unreachable!()
+        };
+        sheets[0].ensure_cell(2, 2).input = "=1/0".into();
+        edited.recalculate();
+        pivot_cache::prepare_page_filter_change(&edited, 1, (1, 2), 2, Some(1))
+            .unwrap()
+            .apply(&mut edited);
+        let package = xlsx::write(&edited).unwrap();
+        let mut saved = xlsx::read(package).unwrap();
+        saved.recalculate();
+        let Content::Sheets(sheets) = &saved.content else {
+            unreachable!()
+        };
+        assert_eq!(sheets[1].cell(1, 2).unwrap().value, "西");
+        assert_eq!(sheets[0].cell(2, 2).unwrap().value, "#DIV/0!");
+        assert!(
+            sheets[1]
+                .cells
+                .values()
+                .any(|cell| cell.number() == Some(25.))
+        );
+        assert!(pivot_cache::prepare_page_filter_change(&saved, 1, (1, 2), 2, Some(0)).is_err());
+
+        let Content::Sheets(sheets) = &mut saved.content else {
+            unreachable!()
+        };
+        sheets[0].ensure_cell(2, 2).input = "32".into();
+        saved.recalculate();
+        pivot_cache::prepare_page_filter_change(&saved, 1, (1, 2), 2, Some(0))
+            .unwrap()
+            .apply(&mut saved);
+        let table = xlsx::write(&saved)
+            .unwrap()
+            .get("xl/pivotTables/wxele-pivot1.xml")
+            .unwrap();
+        let (_, _, total_row, total_col) =
+            crate::model::range(table.child("location").unwrap().attr("ref").unwrap()).unwrap();
+        let Content::Sheets(sheets) = &saved.content else {
+            unreachable!()
+        };
+        assert_eq!(sheets[1].cell(1, 2).unwrap().value, "東");
+        assert_eq!(
+            sheets[1].cell(total_row, total_col).unwrap().number(),
+            Some(32.)
+        );
     }
 
     #[test]
@@ -4079,7 +4173,20 @@ mod tests {
             Aggregate::Sum,
         )
         .unwrap();
-        let mut reopened = xlsx::read(xlsx::write(&pivot).unwrap()).unwrap();
+        let package = xlsx::write(&pivot).unwrap();
+        let cache = package.get("xl/pivotCache/wxele-cache1.xml").unwrap();
+        let measure = cache
+            .child("cacheFields")
+            .unwrap()
+            .elements()
+            .nth(1)
+            .unwrap()
+            .child("sharedItems")
+            .unwrap();
+        assert_eq!(measure.attr("minValue"), Some("4"));
+        assert_eq!(measure.attr("maxValue"), Some("10"));
+        assert_eq!(measure.attr("containsInteger"), Some("1"));
+        let mut reopened = xlsx::read(package).unwrap();
         reopened.recalculate();
         let mut colliding = reopened.clone();
         let package = std::sync::Arc::make_mut(colliding.package.as_mut().unwrap());

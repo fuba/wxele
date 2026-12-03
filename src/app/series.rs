@@ -518,13 +518,6 @@ impl ErrorBarsDraft {
 pub(super) const KEEP_MARKER: &str = "変更なし";
 pub(super) const KEEP_MARKER_DASH: &str = "元の線種";
 pub(super) const INHERIT_POINT_DASH: &str = "系列の線種";
-pub(super) const SCATTER_DISPLAY_STYLES: [(&str, &str); 5] = [
-    ("点のみ", "marker"),
-    ("直線", "line"),
-    ("直線と点", "lineMarker"),
-    ("滑らかな線", "smooth"),
-    ("滑らかな線と点", "smoothMarker"),
-];
 pub(super) fn parse_chart_crossing(text: &str) -> crate::Result<ChartCrossing> {
     match text.trim() {
         "" | "自動" => Ok(ChartCrossing::AutoZero),
@@ -3020,9 +3013,9 @@ impl App {
                 .filter(|chart| chart.kind == "散布図")
                 .and_then(formats::scatter_style)
                 .and_then(|style| {
-                    SCATTER_DISPLAY_STYLES
+                    super::ui_runtime::chart_scatter_styles()
                         .iter()
-                        .find_map(|&(label, code)| (code == style).then_some(label))
+                        .find_map(|(label, code)| (code == &style).then_some(label.as_str()))
                 }),
             _ => None,
         };
@@ -3041,9 +3034,9 @@ impl App {
         if chart.kind != "散布図" {
             return;
         }
-        let Some((_, code)) = SCATTER_DISPLAY_STYLES
+        let Some((_, code)) = super::ui_runtime::chart_scatter_styles()
             .iter()
-            .find(|&&(name, _)| name == label)
+            .find(|(name, _)| name == label)
         else {
             return;
         };
@@ -5129,7 +5122,8 @@ mod tests {
 
     #[test]
     fn scatter_whole_names_keep_styles_and_single_row_references() {
-        for (label, style) in SCATTER_DISPLAY_STYLES {
+        for (label, style) in super::super::ui_runtime::chart_scatter_styles() {
+            let (label, style) = (label.as_str(), style.as_str());
             let mut app = named_input_fixture("散布図");
             let _ = app.update(Message::ChartSelect(0));
             let _ = app.update(Message::ScatterDisplayStyle(label));

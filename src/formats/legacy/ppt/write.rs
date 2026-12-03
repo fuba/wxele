@@ -821,6 +821,15 @@ fn append_print_options(
     append(output, PRINT_OPTIONS, 0, &data)
 }
 
+fn supported_print_settings(mut base: PrintSettings, requested: &PrintSettings) -> PrintSettings {
+    base.slide_handout = requested.slide_handout;
+    base.slide_print_hidden = requested.slide_print_hidden;
+    base.slide_print_fit = requested.slide_print_fit;
+    base.slide_print_color = requested.slide_print_color;
+    base.slide_print_frame = requested.slide_print_frame;
+    base
+}
+
 fn rewrite_visibility(records: &[u8], hidden: bool) -> Result<Vec<u8>> {
     let mut children = records;
     let mut transition = None;
@@ -881,12 +890,7 @@ fn update_streams(
     let old_slides = slides(&original.document);
     let new_slides = slides(doc);
     let unsupported = "旧 ppt では既存スライドの並べ替え・削除、寸法、表示・非表示、既存の単色背景、タイトル・本文・ノートと一部の印刷設定を保存できます。他の変更は PPTX で保存してください";
-    let mut supported_print = original.document.print.clone();
-    supported_print.slide_handout = doc.print.slide_handout;
-    supported_print.slide_print_hidden = doc.print.slide_print_hidden;
-    supported_print.slide_print_fit = doc.print.slide_print_fit;
-    supported_print.slide_print_color = doc.print.slide_print_color;
-    supported_print.slide_print_frame = doc.print.slide_print_frame;
+    let supported_print = supported_print_settings(original.document.print.clone(), &doc.print);
     if new_slides.is_empty() && !old_slides.is_empty()
         || new_slides.len() > old_slides.len()
         || doc.print != supported_print
@@ -1293,8 +1297,19 @@ fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
     if input.is_empty() || input.len() > (0xffe - 2) / 2 || doc.legacy_ppt_shows.is_some() {
         return Err(unsupported.into());
     }
+    let default_print = Document::new(Kind::Presentation).print;
+    if doc.print != supported_print_settings(default_print, &doc.print) {
+        return Err(
+            "旧 ppt では変更した用紙・余白などの印刷設定を保存できません。PPTX で保存してください"
+                .into(),
+        );
+    }
     let size = doc.slide_size.validate()?;
     let units = [size.width, size.height].map(|emu| (emu * 2 + 1587) / 3175);
+    let saved_size = SlideSize {
+        width: master_units_to_emu(units[0]),
+        height: master_units_to_emu(units[1]),
+    };
     let [width, height] = units.map(|value| value as i16);
     let bounds = |title| {
         let [x, y, w, h] =
@@ -1458,7 +1473,8 @@ fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
     edit[24..26].copy_from_slice(&1u16.to_le_bytes());
     append_edit(&mut bytes, &mut user, &entries, edit)?;
     let reopened = parse(&bytes, &user)?.document;
-    if reopened.print != doc.print
+    if reopened.slide_size != saved_size
+        || reopened.print != doc.print
         || slides(&reopened).len() != input.len()
         || slides(&reopened)
             .iter()
@@ -1585,6 +1601,8 @@ mod tests {
         slides.push(second);
         doc.print.slide_handout = Handout::SpeakerNotes;
         doc.print.slide_print_hidden = true;
+        doc.slide_size = SlideSize::from_mm("253.4", "143.6").unwrap();
+        let requested_size = doc.slide_size;
         let path = std::env::temp_dir().join(format!("wxele-new-ppt-{}.ppt", std::process::id()));
         let pdf_path = path.with_extension("pdf");
         let result = (|| -> Result<()> {
@@ -1619,7 +1637,12 @@ mod tests {
             }
             let mut reopened = crate::formats::open(&path)?;
             assert_eq!(super::slides(&reopened), super::slides(&doc));
+            assert_eq!(reopened.slide_size, doc.slide_size);
+            assert!(reopened.slide_size.width.abs_diff(requested_size.width) <= 794);
+            assert!(reopened.slide_size.height.abs_diff(requested_size.height) <= 794);
             let after = crate::layout::pages(&reopened, &mut engine)?;
+            let [width, height] = reopened.slide_size.points()?;
+            assert_eq!([after[0].width, after[0].height], [width, height]);
             let position = |page: &crate::layout::Page, character| {
                 page.draws
                     .iter()
@@ -1724,6 +1747,20 @@ mod tests {
         let destination = std::fs::read(&path);
         let _ = std::fs::remove_file(&path);
         assert!(result.is_err());
+        assert_eq!(destination.unwrap(), b"original");
+        assert!(doc.path.is_none());
+    }
+
+    #[test]
+    fn new_ppt_reports_unsupported_paper_without_overwriting_destination() {
+        let mut doc = Document::new(crate::model::Kind::Presentation);
+        doc.print.paper = "Letter".into();
+        let path = std::env::temp_dir().join(format!("wxele-new-ppt-paper-{}.ppt", new_chart_id()));
+        std::fs::write(&path, b"original").unwrap();
+        let result = crate::formats::save(&mut doc, &path);
+        let destination = std::fs::read(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(result.unwrap_err().contains("用紙・余白"));
         assert_eq!(destination.unwrap(), b"original");
         assert!(doc.path.is_none());
     }
@@ -1888,6 +1925,9 @@ mod tests {
         };
         for previous in [None, Some([6, 1, 0, 1, 0]), Some([9, 0, 0, 1, 0])] {
             let settings = PrintSettings {
+                slide_handout: previous
+                    .and_then(|data| PRINT_MODES[usize::from(data[0])])
+                    .unwrap_or_default(),
                 slide_print_color: previous
                     .map(|data| print_color(data[1]))
                     .unwrap_or_default(),
