@@ -3,7 +3,7 @@ param(
     [string]$ReleaseFontDirectory
 )
 $ErrorActionPreference = 'Stop'
-$bundleRoot = (Resolve-Path -LiteralPath $Bundle).Path
+$bundleRoot = (Resolve-Path -LiteralPath $Bundle).ProviderPath
 $prefix = $bundleRoot.TrimEnd([IO.Path]::DirectorySeparatorChar,[IO.Path]::AltDirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
 $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
 $comparer = if ($IsWindows) { [StringComparer]::OrdinalIgnoreCase } else { [StringComparer]::Ordinal }
