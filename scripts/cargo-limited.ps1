@@ -386,11 +386,10 @@ function Prepare-TargetCapacity {
         $hostBinary = if ($IsWindows) { 'wxele.exe' } else { 'wxele' }
         $hostRelease = $Arguments -contains '--release' -and (Test-ImplicitHostTarget -Arguments $Arguments) -and
             !($Arguments -match '^--target(?:=|$)')
-        $hasHostRelease = Test-Path -LiteralPath (Join-Path $target "release/$hostBinary") -PathType Leaf
-        if ($hostRelease -and (!$hasHostRelease -or $bytes -ge $cleanupBytes)) {
-            Clear-UnusedCrossTargets
+        if ($hostRelease -and (Test-Path -LiteralPath (Join-Path $target "release/$hostBinary") -PathType Leaf)) {
+            if ($bytes -ge $cleanupBytes) { Clear-UnusedCrossTargets }
+            return
         }
-        return
     }
     if ($bytes -ge $cleanupBytes) {
         $scope = Get-CargoCleanupScope -Arguments $Arguments

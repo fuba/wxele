@@ -230,6 +230,46 @@ edition = "2024"
     } finally {
         $process.Dispose()
     }
+    # Packaging can reuse a release executable, but an empty executable slot
+    # must get the same preflight cleanup as a regular release build.
+    $start.Environment['WXELE_CARGO_RESERVED_BYTES'] = '4984000000'
+    [IO.File]::WriteAllBytes($probe, [byte[]]::new(12000000))
+    'fn main() {}' | Set-Content -LiteralPath (Join-Path $sourceDir.FullName 'main.rs')
+    $start.ArgumentList.Add('--release')
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0) { throw 'Could not populate the uncached host release.' }
+    } finally {
+        $process.Dispose()
+    }
+    $start.ArgumentList[3] = 'build'
+    $start.ArgumentList.Insert(4, '-PreferCachedBuild')
+    $start.RedirectStandardOutput = $true
+    function Invoke-PackageBuild {
+        $process = [Diagnostics.Process]::Start($start)
+        try {
+            $output = $process.StandardOutput.ReadToEnd()
+            $process.WaitForExit()
+            if ($process.ExitCode -ne 0) { throw "Package build failed: $output" }
+            return $output
+        } finally {
+            $process.Dispose()
+        }
+    }
+    $output = Invoke-PackageBuild
+    $hostBinary = if ($IsWindows) { 'wxele.exe' } else { 'wxele' }
+    $executable = Join-Path $targetDir.FullName "release/$hostBinary"
+    if ($output -notmatch 'Cleaning wxele release artifacts' -or
+        !(Test-Path -LiteralPath $executable -PathType Leaf) -or !(Test-Path -LiteralPath $probe)) {
+        throw "Cold package build skipped scoped cleanup: $output"
+    }
+    $built = (Get-Item -LiteralPath $executable).LastWriteTimeUtc
+    $output = Invoke-PackageBuild
+    if ($output -match 'Cleaning wxele release artifacts' -or
+        (Get-Item -LiteralPath $executable).LastWriteTimeUtc -ne $built) {
+        throw "Warm package build discarded the release executable: $output"
+    }
     Write-Host 'PowerShell build-budget checks passed.'
 } finally {
     if ($wslScratch -cmatch '^/tmp/wxele-budget\.[A-Za-z0-9]+$') {
@@ -249,7 +289,8 @@ edition = "2024"
     }
     if ($targetDir) {
         & cargo clean --manifest-path $manifest --target-dir $targetDir.FullName | Out-Host
-        foreach ($path in @($manifest, (Join-Path $scratch.FullName 'Cargo.lock'), (Join-Path $sourceDir.FullName 'lib.rs'))) {
+        foreach ($path in @($manifest, (Join-Path $scratch.FullName 'Cargo.lock'),
+                (Join-Path $sourceDir.FullName 'lib.rs'), (Join-Path $sourceDir.FullName 'main.rs'))) {
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
         }
         [IO.Directory]::Delete($sourceDir.FullName)
