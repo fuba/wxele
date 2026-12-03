@@ -5097,6 +5097,41 @@ fn cell_reading_keeps_its_cell_font_when_base_text_has_inline_formatting() {
 }
 
 #[test]
+fn phonetic_size_accounts_for_script_on_parent_text_between_inline_runs() {
+    let mut sheet = Sheet::new("Sheet");
+    let cell = sheet.ensure_cell(1, 1);
+    cell.input = "😀山川".into();
+    cell.original_input = Some(cell.input.clone());
+    cell.style.size = 16.;
+    cell.style.cell_script = CellTextScript::Superscript;
+    cell.rich_text_runs = vec![
+        CellTextRun {
+            range: 0.."😀".len(),
+            size: Some(8.),
+            ..Default::default()
+        },
+        CellTextRun {
+            range: "😀山".len().."😀山川".len(),
+            script: Some(CellTextScript::Baseline),
+            ..Default::default()
+        },
+    ];
+    cell.phonetic_text = Some("かわ".into());
+    cell.phonetic_runs = vec![PhoneticRun {
+        start: 3,
+        end: 4,
+        text: "かわ".into(),
+    }];
+    cell.show_phonetic = true;
+    assert!((compact_phonetic_font(cell).unwrap().size - 16. * 0.12).abs() < 0.001);
+    cell.phonetic_text = Some("やまかわ".into());
+    cell.phonetic_runs[0].start = 2;
+    cell.phonetic_runs[0].text = "やまかわ".into();
+    assert!((compact_phonetic_font(cell).unwrap().size - 16. * 0.65 * 0.12).abs() < 0.001);
+    assert!((cell.default_phonetic_font().size - 16. * 0.65 * 0.14).abs() < 0.001);
+}
+
+#[test]
 fn viewport_limits_large_readings_without_changing_printed_size() {
     let mut sheet = Sheet::new("Sheet");
     let cell = sheet.ensure_cell(1, 1);

@@ -920,12 +920,13 @@ impl Cell {
             );
             size
         };
+        let unformatted = script_size(parent, self.style.cell_script);
         let base = self.input.strip_prefix('\'').unwrap_or(&self.input);
         let Some(rich) = self.current_rich_text(base) else {
-            return script_size(parent, self.style.cell_script);
+            return unformatted;
         };
         let Some(reading) = self.phonetic_text.as_deref() else {
-            return parent;
+            return unformatted;
         };
         let annotated = self.phonetic_runs_for(base, reading);
         let mut offset = 0;
@@ -944,27 +945,38 @@ impl Cell {
                 .ok()
                 .map(|index| boundaries[index].1)
         };
-        rich.iter().fold(parent, |smallest, run| {
-            let Some((start, end)) = utf16(run.range.start).zip(utf16(run.range.end)) else {
-                return smallest;
-            };
+        let includes_reading = |start, end| {
             let first = annotated.partition_point(|run| run.end <= start);
-            if start >= end
-                || (!annotated.is_empty()
-                    && !annotated.get(first).is_some_and(|run| run.start < end))
-            {
-                return smallest;
+            start < end
+                && (annotated.is_empty() || annotated.get(first).is_some_and(|run| run.start < end))
+        };
+        let mut smallest = parent;
+        let mut previous_end = 0;
+        for run in rich {
+            let Some((start, end)) = utf16(run.range.start).zip(utf16(run.range.end)) else {
+                continue;
+            };
+            if start < previous_end || start >= end {
+                continue;
             }
-            let size = script_size(
-                run.size.unwrap_or(parent),
-                run.script.unwrap_or(self.style.cell_script),
-            );
-            if size.is_finite() && size > 0. {
-                smallest.min(size)
-            } else {
-                smallest
+            if includes_reading(previous_end, start) {
+                smallest = smallest.min(unformatted);
             }
-        })
+            if includes_reading(start, end) {
+                let size = script_size(
+                    run.size.unwrap_or(parent),
+                    run.script.unwrap_or(self.style.cell_script),
+                );
+                if size.is_finite() && size > 0. {
+                    smallest = smallest.min(size);
+                }
+            }
+            previous_end = end;
+        }
+        if includes_reading(previous_end, offset) {
+            smallest = smallest.min(unformatted);
+        }
+        smallest
     }
 
     pub(crate) fn scaled_phonetic_size(&self, base_size: f32) -> f32 {
