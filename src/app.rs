@@ -8756,7 +8756,14 @@ mod format_editor_tests {
         assert_eq!(app.picture_transparency, "0");
         let _ = app.update(Message::PictureTransparencyDraft("50".into()));
         let _ = app.update(Message::ApplyPictureTransparency);
-        formats::save(app.doc_mut(), &path).unwrap();
+        let _ = app.update(Message::Save);
+        assert!(app.status.starts_with("保存しました"));
+        assert_eq!(app.ribbon_tab, "図形の書式");
+        assert_eq!(app.selected_group_child.as_deref(), Some("5"));
+        assert_eq!(
+            app.selected_group_picture().unwrap().1.alpha_multipliers,
+            [50_000]
+        );
         let reopened = formats::open(&path).unwrap();
         let pages = layout::pages(&reopened, &mut TextEngine::default()).unwrap();
         assert!(pages[0].draws.iter().any(|draw| matches!(
@@ -9013,6 +9020,9 @@ mod format_editor_tests {
         let _ = app.update(Message::ApplyGroupChildFill);
         let _ = app.update(Message::Save);
         assert!(app.status.starts_with("保存しました"));
+        assert_eq!(app.ribbon_tab, "図形の書式");
+        assert_eq!(app.selected_group_child.as_deref(), Some("2"));
+        assert!(app.selected_group_child_shape().unwrap().fill.is_none());
         let reopened = formats::open(&path).unwrap();
         let Content::Sheets(sheets) = &reopened.content else {
             unreachable!()
@@ -34341,6 +34351,13 @@ struct SheetNoteCache {
     notes: std::rc::Rc<GridNotes>,
 }
 
+#[derive(PartialEq)]
+enum GroupChildSaveSource {
+    Chart(String),
+    Shape(String),
+    Picture(String, String),
+}
+
 pub struct App {
     name_editor: name_editor::State,
     chart_sheet_revision: u64,
@@ -39053,20 +39070,39 @@ impl App {
             .position(|member| !member.chart.hidden && member.matches_selection(group, id))
     }
 
-    fn selected_group_chart_save_identity(
+    fn selected_group_child_save_identity(
         &self,
-    ) -> Option<(String, String, DrawingAnchor, [f32; 4])> {
+    ) -> Option<(String, GroupChildSaveSource, DrawingAnchor, [f32; 4])> {
         let Content::Sheets(sheets) = &self.doc().content else {
             return None;
         };
         let sheet = sheets.get(self.sheet)?;
-        let member = sheet.grouped_charts.get(self.selected_group_chart()?)?;
-        Some((
-            sheet.name.clone(),
-            member.chart.source_part.clone()?,
-            member.group_anchor.clone(),
-            member.relative,
-        ))
+        let (source, anchor, relative) = if let Some(index) = self.selected_group_chart() {
+            let member = sheet.grouped_charts.get(index)?;
+            (
+                GroupChildSaveSource::Chart(member.chart.source_part.clone()?),
+                &member.group_anchor,
+                member.relative,
+            )
+        } else if let Some(member) = self.selected_group_child() {
+            (
+                GroupChildSaveSource::Shape(member.shape.source_id.clone()?),
+                &member.group_anchor,
+                member.relative,
+            )
+        } else {
+            let (index, picture) = self.selected_group_picture()?;
+            let member = sheet.grouped_pictures.get(index)?;
+            (
+                GroupChildSaveSource::Picture(
+                    picture.source_id.clone()?,
+                    picture.source_part.clone()?,
+                ),
+                &member.group_anchor,
+                member.relative,
+            )
+        };
+        Some((sheet.name.clone(), source, anchor.clone(), relative))
     }
 
     fn selected_group_picture(&self) -> Option<(usize, &Picture)> {
@@ -41137,7 +41173,7 @@ impl App {
                 self.commit();
                 let slide_size = self.doc().slide_size;
                 let chart_sources = self.chart_sources_before_save();
-                let grouped_chart = self.selected_group_chart_save_identity();
+                let group_child = self.selected_group_child_save_identity();
                 let saving_xls = path
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("xls"));
@@ -41159,8 +41195,8 @@ impl App {
                         self.suggested_save_path = None;
                         self.path = path.display().to_string();
                         if self.selected_group.is_some()
-                            && (grouped_chart.is_none()
-                                || grouped_chart != self.selected_group_chart_save_identity())
+                            && (group_child.is_none()
+                                || group_child != self.selected_group_child_save_identity())
                         {
                             self.selected_group = None;
                             self.selected_group_child = None;
