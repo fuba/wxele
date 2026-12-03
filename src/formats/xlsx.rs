@@ -516,6 +516,48 @@ fn xls_conversion_accepts_a_group_containing_only_automatic_breaks() {
 }
 
 #[test]
+fn padded_custom_row_format_preserves_printed_fill() {
+    let mut document = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut document.content else {
+        unreachable!()
+    };
+    let sheet = &mut sheets[0];
+    sheet.print.range = "A1:B2".into();
+    sheet.ensure_cell(1, 1).input = "本文".into();
+    let fill = [240, 80, 32];
+    sheet.row_styles.insert(
+        2,
+        Style {
+            fill: Some(fill),
+            ..Style::default()
+        },
+    );
+    let mut package = write(&document).unwrap();
+    let path = "xl/worksheets/wxele-sheet1.xml";
+    let mut root = package.get(path).unwrap();
+    let row = root
+        .child_mut("sheetData")
+        .unwrap()
+        .elements_mut()
+        .find(|row| row.attr("r") == Some("2"))
+        .unwrap();
+    assert_eq!(row.attr("customFormat"), Some("1"));
+    row.set("customFormat", " true ");
+    package.put(path, &root);
+
+    let imported = read(package).unwrap();
+    let reopened = read(write(&imported).unwrap()).unwrap();
+    let mut engine = crate::layout::TextEngine::default();
+    for mut document in [imported, reopened] {
+        document.recalculate();
+        let pages = crate::layout::pages(&document, &mut engine).unwrap();
+        assert!(pages.iter().flat_map(|page| &page.draws).any(|draw| {
+            matches!(draw, crate::layout::Draw::Rect { color, .. } if color[..3] == fill)
+        }));
+    }
+}
+
+#[test]
 fn worksheet_edge_breaks_survive_save_and_split_the_print_area() {
     let mut doc = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut doc.content else {
@@ -3042,7 +3084,7 @@ pub fn read(mut p: Package) -> Result<Document> {
                             sheet.collapsed_rows.insert(r);
                         }
                     }
-                    if matches!(row.attr("customFormat"), Some("1" | "true"))
+                    if matches!(row.attr("customFormat").map(str::trim), Some("1" | "true"))
                         && let (Some(r), Some(id)) = (
                             row.attr("r").and_then(|s| s.parse::<u32>().ok()),
                             row.attr("s"),
