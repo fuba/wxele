@@ -1571,6 +1571,119 @@ fn xls_conversion_accepts_equivalent_column_width_encodings() {
 #[path = "xlsx_anonymous_styles.rs"]
 mod anonymous_styles;
 
+#[test]
+fn xls_conversion_preserves_grouped_hidden_columns() {
+    let mut document = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut document.content else {
+        unreachable!()
+    };
+    let sheet = &mut sheets[0];
+    sheet.ensure_cell(1, 1).input = "列見出し".into();
+    sheet.ensure_cell(1, 4).input = "表示列".into();
+    sheet.widths.insert(1, 100.5);
+    sheet.hidden_columns.extend([2, 3]);
+    sheet.print.repeat_columns = "A:A".into();
+    let mut package = write(&document).unwrap();
+    let part = "xl/worksheets/wxele-sheet1.xml";
+    let mut root = package.get(part).unwrap();
+    let columns = root.child_ns_mut("cols", NS).unwrap();
+    let mut range = columns
+        .elements()
+        .find(|column| column.attr("min") == Some("2"))
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (range.attr("min"), range.attr("max")),
+        (Some("2"), Some("2"))
+    );
+    range.set("max", "3");
+    let mut first = columns.child_ns("col", NS).unwrap().clone();
+    let width = first.attr("width").unwrap();
+    first.set(
+        "width",
+        &format!("{width}{}", if width.contains('.') { "0" } else { ".0" }),
+    );
+    columns.remove_ns("col", NS);
+    columns.push(first);
+    columns.push(range);
+    package.put(part, &root);
+
+    let path = std::env::temp_dir().join(format!(
+        "wxele-hidden-column-band-{}.xls",
+        std::process::id()
+    ));
+    super::save(&mut read(package.clone()).unwrap(), &path).unwrap();
+    let reopened = super::open(&path);
+    std::fs::remove_file(&path).unwrap();
+    let Content::Sheets(sheets) = reopened.unwrap().content else {
+        unreachable!()
+    };
+    assert!(sheets[0].hidden_columns.iter().copied().eq([2, 3]));
+    assert_eq!(sheets[0].print.repeat_columns, "A:A");
+
+    root.child_ns_mut("cols", NS)
+        .unwrap()
+        .child_ns_mut("col", NS)
+        .unwrap()
+        .set("vendor", "retain");
+    package.put(part, &root);
+    assert!(super::save(&mut read(package).unwrap(), &path).is_err());
+    assert!(!path.exists());
+}
+
+// The writer can expand an imported column range into individual columns.
+// Compare the effective bands before restoring the original grouping.
+fn same_column_bands(original: &Element, candidate: &Element, digit_width: f64) -> bool {
+    if !original.attrs.is_empty() || !candidate.attrs.is_empty() {
+        return false;
+    }
+    let spans = |columns: &Element| {
+        let mut previous = 0;
+        columns
+            .children
+            .iter()
+            .map(|node| {
+                let Node::Element(col) = node else {
+                    return None;
+                };
+                if col.namespace_uri() != Some(NS)
+                    || col.local() != "col"
+                    || !col.children.is_empty()
+                {
+                    return None;
+                }
+                let first = col.attr("min")?.parse::<u32>().ok()?;
+                let last = col.attr("max")?.parse::<u32>().ok()?;
+                if first <= previous || first > last || last > 16_384 {
+                    return None;
+                }
+                previous = last;
+                let mut properties = col.clone();
+                properties.remove_attribute("min");
+                properties.remove_attribute("max");
+                let width = stored_column_points(col.attr("width"), digit_width);
+                if width.is_some() {
+                    properties.remove_attribute("width");
+                }
+                properties.attrs.sort_unstable();
+                Some((first..=last, (properties.bytes(), width.map(f32::to_bits))))
+            })
+            .collect::<Option<Vec<_>>>()
+    };
+    let (Some(original), Some(candidate)) = (spans(original), spans(candidate)) else {
+        return false;
+    };
+    type ColumnProperties = (Vec<u8>, Option<u32>);
+    fn columns(
+        spans: &[(std::ops::RangeInclusive<u32>, ColumnProperties)],
+    ) -> impl Iterator<Item = (u32, &ColumnProperties)> {
+        spans
+            .iter()
+            .flat_map(|(range, properties)| range.clone().map(move |column| (column, properties)))
+    }
+    columns(&original).eq(columns(&candidate))
+}
+
 fn restore_equivalent_sheet_dimensions(
     original: &Element,
     candidate: &mut Element,
@@ -1613,6 +1726,12 @@ fn restore_equivalent_sheet_dimensions(
         original.child_ns("cols", NS),
         candidate.child_ns_mut("cols", NS),
     ) {
+        if source.children.len() != destination.children.len()
+            && same_column_bands(source, destination, digit_width)
+        {
+            *destination = source.clone();
+            return true;
+        }
         for (old, new) in source.elements().zip(destination.elements_mut()) {
             if old.namespace_uri() == Some(NS)
                 && new.namespace_uri() == Some(NS)
