@@ -3401,6 +3401,7 @@ impl App {
         let Some(selection @ (index, grouped)) = self.editable_chart_frame_selection() else {
             return;
         };
+        let previous_source = self.chart_source_text(selection);
         let inputs = vec![
             self.scatter_series_ranges[0].clone(),
             self.scatter_series_ranges[1].clone(),
@@ -3416,10 +3417,12 @@ impl App {
         };
         if matches!(chart.kind.as_str(), "円" | "ドーナツ") {
             self.apply_pie_references(selection, &bindings);
+            self.sync_chart_source_after_series_change(selection, previous_source.as_deref());
             return;
         }
         if !matches!(chart.kind.as_str(), "散布図" | "バブル") {
             self.apply_referenced_series_ranges((index, grouped), &bindings);
+            self.sync_chart_source_after_series_change(selection, previous_source.as_deref());
             return;
         }
         let mut chart = chart.clone();
@@ -3452,8 +3455,32 @@ impl App {
         };
         let scale_draft = (chart.kind == "バブル").then(|| self.bubble_scale_draft.clone());
         self.commit_scatter_source(selection, source);
+        self.sync_chart_source_after_series_change(selection, previous_source.as_deref());
         if let Some(draft) = scale_draft {
             self.bubble_scale_draft = draft;
+        }
+    }
+
+    fn chart_source_text(&self, selection: (usize, bool)) -> Option<String> {
+        let Content::Sheets(sheets) = &self.doc().content else {
+            return None;
+        };
+        let chart = sheets.get(self.sheet)?.chart_for_print(selection)?;
+        Some(
+            named_chart_data_range(self.doc(), self.sheet, chart)
+                .unwrap_or_else(|| chart.range.clone()),
+        )
+    }
+
+    fn sync_chart_source_after_series_change(
+        &mut self,
+        selection: (usize, bool),
+        previous: Option<&str>,
+    ) {
+        if previous == Some(self.chart_data_range.as_str())
+            && let Some(source) = self.chart_source_text(selection)
+        {
+            self.chart_data_range = source;
         }
     }
 
@@ -4882,6 +4909,25 @@ mod tests {
         };
         assert_eq!(ranges, expected);
         assert_eq!(app.scatter_series_ranges, expected);
+    }
+
+    #[test]
+    fn series_reference_edit_updates_the_displayed_source_but_keeps_a_pending_draft() {
+        for (draft, expected) in [("全体表", ""), ("別の入力", "別の入力")] {
+            let mut app = named_input_fixture("散布図");
+            define_chart_name(&mut app, "全体表", None, "Sheet1!$B$2:$D$5");
+            let _ = app.update(Message::ChartRangeDraft("全体表".into()));
+            let _ = app.update(Message::ApplyChartRange);
+            assert_eq!(app.chart_source_text((0, false)).as_deref(), Some("全体表"));
+
+            let _ = app.update(Message::ChartRangeDraft(draft.into()));
+            let before = app.tabs[0].undo.len();
+            input_chart_names(&mut app, "横軸名", "値名");
+            assert_eq!(app.tabs[0].undo.len(), before + 1, "{}", app.status);
+            assert_named_series(&app, "散布図", ["横軸名", "値名"]);
+            assert_eq!(app.chart_source_text((0, false)).as_deref(), Some(""));
+            assert_eq!(app.chart_data_range, expected);
+        }
     }
 
     #[test]
