@@ -1,7 +1,7 @@
 use crate::model::{Kind, SlidePrintColor};
 use crate::slides::Handout;
 use crate::ui_abi::ToolbarIcon;
-use crate::ui_abi::{ChartDisplayUnitControl, ChartSourceControl};
+use crate::ui_abi::{ChartDisplayUnitControl, ChartSourceControl, ChartSourceKind};
 use crate::ui_abi::{
     ClipboardButton, DATA_GROUP_SEPARATOR, DataControl, DataGroup, DataSection, FileCommand,
     FileGroup, HeaderItem, NEXT_ENABLED, PREVIOUS_ENABLED, PrintButton, PrintField, PrintGroup,
@@ -90,6 +90,7 @@ struct UiRuntime {
     chart_display_unit_rows: TypedFunc<(u32, u32, u32, u32), u32>,
     chart_display_unit_spec: TypedFunc<(u32, u32), u64>,
     chart_source_spec: TypedFunc<(u32, u32), u64>,
+    chart_source_plan: TypedFunc<(u32, i32, i32), u32>,
     home_font_search_spec: TypedFunc<u32, u64>,
     chart_gradient_spec: TypedFunc<(u32, u32), u64>,
     chart_bubble_spec: TypedFunc<(u32, u32), u64>,
@@ -356,6 +357,7 @@ impl UiRuntime {
             chart_display_unit_rows: instance.get_typed_func(&store, "chart_display_unit_rows")?,
             chart_display_unit_spec: instance.get_typed_func(&store, "chart_display_unit_spec")?,
             chart_source_spec: instance.get_typed_func(&store, "chart_source_spec")?,
+            chart_source_plan: instance.get_typed_func(&store, "chart_source_plan")?,
             home_font_search_spec: instance.get_typed_func(&store, "home_font_search_spec")?,
             chart_gradient_spec: instance.get_typed_func(&store, "chart_gradient_spec")?,
             chart_bubble_spec: instance.get_typed_func(&store, "chart_bubble_spec")?,
@@ -3778,6 +3780,39 @@ pub(super) fn chart_display_unit_spec(item: ChartDisplayUnitControl) -> &'static
     })
 }
 
+pub(super) fn chart_source_plan(
+    kind: ChartSourceKind,
+    grouped: bool,
+    read_only: bool,
+) -> (&'static RibbonInput, bool, bool) {
+    use crate::ui_abi::{CHART_SOURCE_EDIT, CHART_SOURCE_GROUPED_SERIES};
+    use ChartSourceControl as C;
+    let plan = UI.with_borrow_mut(|ui| {
+        ui.chart_source_plan
+            .call(
+                &mut ui.store,
+                (kind as u32, grouped.into(), read_only.into()),
+            )
+            .expect("build the chart source controls in Wasm")
+    });
+    let range = [
+        C::Range,
+        C::GroupedRange,
+        C::ScatterRange,
+        C::BubbleRange,
+        C::PieRange,
+        C::DoughnutRange,
+    ]
+    .into_iter()
+    .find(|item| *item as u32 == plan & 0xff)
+    .expect("Wasm returned a chart source field");
+    (
+        chart_source_spec(range),
+        plan & CHART_SOURCE_EDIT != 0,
+        plan & CHART_SOURCE_GROUPED_SERIES != 0,
+    )
+}
+
 pub(super) fn chart_source_spec(item: ChartSourceControl) -> &'static RibbonInput {
     static FIELDS: [OnceLock<RibbonInput>; ChartSourceControl::COUNT] =
         [const { OnceLock::new() }; ChartSourceControl::COUNT];
@@ -3802,20 +3837,31 @@ fn wasm_chart_source_fields_keep_the_ribbon_dimensions_and_range_hints() {
         (250, 32., 14.)
     );
     assert_eq!(title.padding, [5, 7]);
-    for (item, label) in [
-        (Range, "A3:B6 または名前"),
-        (GroupedRange, "項目・各系列の値列を含む名前"),
-        (ScatterRange, "X列・Y列を含む名前"),
-        (BubbleRange, "X列・Yとサイズの組を含む名前"),
-        (PieRange, "項目列・値列を含む名前"),
-        (DoughnutRange, "項目列・各リングの値列を含む名前"),
+    use ChartSourceKind as K;
+    for (kind, grouped, expected_series, label) in [
+        (K::Other, false, false, "A3:B6 または名前"),
+        (K::Other, true, false, "項目・各系列の値列を含む名前"),
+        (K::Scatter, false, false, "X列・Y列を含む名前"),
+        (K::Scatter, true, true, "X列・Y列を含む名前"),
+        (K::Bubble, true, true, "X列・Yとサイズの組を含む名前"),
+        (K::Pie, true, false, "項目列・値列を含む名前"),
+        (
+            K::Doughnut,
+            false,
+            false,
+            "項目列・各リングの値列を含む名前",
+        ),
     ] {
-        let field = chart_source_spec(item);
-        assert_eq!(field.label, label);
-        assert_eq!(
-            (field.width, field.text_size, field.padding),
-            (250, 14., [5, 7])
-        );
+        for read_only in [false, true] {
+            let (field, editable, grouped_series) = chart_source_plan(kind, grouped, read_only);
+            assert_eq!(field.label, label);
+            assert_eq!(
+                (field.width, field.text_size, field.padding),
+                (250, 14., [5, 7])
+            );
+            assert_eq!(editable, !read_only);
+            assert_eq!(grouped_series, expected_series);
+        }
     }
 }
 

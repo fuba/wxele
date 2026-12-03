@@ -212,6 +212,27 @@ pub extern "C" fn chart_gradient_spec(index: u32, part: u32) -> u64 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn chart_source_plan(kind: u32, grouped: i32, read_only: i32) -> u32 {
+    use ui_abi::{ChartSourceControl as C, ChartSourceKind as K};
+    let range = match kind {
+        k if k == K::Scatter as u32 => C::ScatterRange,
+        k if k == K::Bubble as u32 => C::BubbleRange,
+        k if k == K::Pie as u32 => C::PieRange,
+        k if k == K::Doughnut as u32 => C::DoughnutRange,
+        _ if grouped != 0 => C::GroupedRange,
+        _ => C::Range,
+    };
+    let mut plan = range as u32;
+    if read_only == 0 {
+        plan |= ui_abi::CHART_SOURCE_EDIT;
+    }
+    if grouped != 0 && matches!(range, C::ScatterRange | C::BubbleRange) {
+        plan |= ui_abi::CHART_SOURCE_GROUPED_SERIES;
+    }
+    plan
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn chart_source_spec(index: u32, part: u32) -> u64 {
     use ui_abi::ChartSourceControl::*;
     let text = match index {

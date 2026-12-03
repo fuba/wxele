@@ -3538,9 +3538,8 @@ impl App {
         )
     }
 
-    fn chart_title_input(&self) -> Element<'_, Message> {
+    fn chart_title_input(&self, editable: bool) -> Element<'_, Message> {
         use crate::ui_abi::ChartSourceControl as C;
-        let editable = !self.doc().read_only;
         let field = ui_runtime::chart_source_spec(C::Title);
         let editor = text_editor(&self.chart_title_editor)
             .placeholder(&field.label)
@@ -7379,7 +7378,7 @@ impl App {
     }
 
     fn ribbon_controls(&self, active_tab: &'static str) -> Element<'_, Message> {
-        use crate::ui_abi::ChartSourceControl as C;
+        use crate::ui_abi::{ChartSourceControl as C, ChartSourceKind as K};
         use IconKind::*;
         // A tall settings group should not push neighboring commands below the viewport.
         let mut groups = row![].spacing(4).align_y(iced::Alignment::Start);
@@ -7388,34 +7387,31 @@ impl App {
             && let Some(selection) = self.selected_chart_print_target()
             && let Some(chart) = sheets[self.sheet].chart_for_print(selection)
         {
-            let range_field = ui_runtime::chart_source_spec(match chart.kind.as_str() {
-                "散布図" => C::ScatterRange,
-                "バブル" => C::BubbleRange,
-                "円" => C::PieRange,
-                "ドーナツ" => C::DoughnutRange,
-                _ if selection.1 => C::GroupedRange,
-                _ => C::Range,
-            });
+            let kind = match chart.kind.as_str() {
+                "散布図" => K::Scatter,
+                "バブル" => K::Bubble,
+                "円" => K::Pie,
+                "ドーナツ" => K::Doughnut,
+                _ => K::Other,
+            };
+            let (range_field, editable, grouped_series) =
+                ui_runtime::chart_source_plan(kind, selection.1, self.doc().read_only);
             groups = groups.push(group(
                 &ui_runtime::chart_source_spec(C::Group).label,
                 row![
                     column![
-                        self.chart_title_input(),
+                        self.chart_title_input(editable),
                         row![
                             text_input(&range_field.label, &self.chart_data_range)
-                                .on_input_maybe(
-                                    (!self.doc().read_only).then_some(Message::ChartRangeDraft)
-                                )
-                                .on_submit_maybe(
-                                    (!self.doc().read_only).then_some(Message::ApplyChartRange)
-                                )
+                                .on_input_maybe(editable.then_some(Message::ChartRangeDraft))
+                                .on_submit_maybe(editable.then_some(Message::ApplyChartRange))
                                 .size(range_field.text_size)
                                 .padding(range_field.padding)
                                 .width(range_field.width),
                             compact_toggle(
                                 Save,
                                 &ui_runtime::chart_source_spec(C::ApplyRange).label,
-                                (!self.doc().read_only).then_some(Message::ApplyChartRange),
+                                editable.then_some(Message::ApplyChartRange),
                                 false
                             )
                         ]
@@ -7429,7 +7425,7 @@ impl App {
                     )
                 ],
             ));
-            if selection.1 && matches!(chart.kind.as_str(), "散布図" | "バブル") {
+            if grouped_series {
                 groups = groups
                     .push(separator())
                     .push(self.grouped_scatter_series_controls(chart));
@@ -12738,7 +12734,10 @@ impl App {
                                 }
                             }
                             groups = groups
-                                .push(group("タイトル（=セル）", self.chart_title_input()))
+                                .push(group(
+                                    "タイトル（=セル）",
+                                    self.chart_title_input(!self.doc().read_only),
+                                ))
                                 .push(self.chart_title_layout_controls(
                                     chart,
                                     ChartTitleTarget::Main,

@@ -518,6 +518,19 @@ impl ChartSourceControl {
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
+pub enum ChartSourceKind {
+    Other,
+    Scatter,
+    Bubble,
+    Pie,
+    Doughnut,
+}
+
+pub const CHART_SOURCE_EDIT: u32 = 1 << 8;
+pub const CHART_SOURCE_GROUPED_SERIES: u32 = 1 << 9;
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
 pub enum ChartDisplayUnitControl {
     Group,
     Unit,
