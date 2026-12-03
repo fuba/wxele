@@ -498,6 +498,26 @@ pub const WORD_DECORATION_ENABLED: u64 = 1 << 60;
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
+pub enum ChartSourceControl {
+    Group,
+    Title,
+    ApplyTitle,
+    Range,
+    GroupedRange,
+    ScatterRange,
+    BubbleRange,
+    PieRange,
+    DoughnutRange,
+    ApplyRange,
+    Reset,
+}
+
+impl ChartSourceControl {
+    pub const COUNT: usize = Self::Reset as usize + 1;
+}
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
 pub enum ChartDisplayUnitControl {
     Group,
     Unit,

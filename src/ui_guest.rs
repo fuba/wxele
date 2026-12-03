@@ -212,6 +212,39 @@ pub extern "C" fn chart_gradient_spec(index: u32, part: u32) -> u64 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn chart_source_spec(index: u32, part: u32) -> u64 {
+    use ui_abi::ChartSourceControl::*;
+    let text = match index {
+        i if i == Group as u32 => "タイトル（=セル） / 元データ",
+        i if i == Title as u32 => "グラフのタイトル（=セル可）",
+        i if i == ApplyTitle as u32 => "タイトル適用",
+        i if i == Range as u32 => "A3:B6 または名前",
+        i if i == GroupedRange as u32 => "項目・各系列の値列を含む名前",
+        i if i == ScatterRange as u32 => "X列・Y列を含む名前",
+        i if i == BubbleRange as u32 => "X列・Yとサイズの組を含む名前",
+        i if i == PieRange as u32 => "項目列・値列を含む名前",
+        i if i == DoughnutRange as u32 => "項目列・各リングの値列を含む名前",
+        i if i == ApplyRange as u32 => "範囲を適用",
+        i if i == Reset as u32 => "入力を戻す",
+        _ => return 0,
+    };
+    match part {
+        0 => word_decoration_string(text),
+        1 => u64::from_le_bytes([
+            250,
+            if index == Title as u32 { 32 } else { 0 },
+            0,
+            14,
+            5,
+            7,
+            0,
+            0,
+        ]),
+        _ => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn chart_display_unit_spec(index: u32, part: u32) -> u64 {
     use ui_abi::ChartDisplayUnitControl::*;
     let (text, width, text_size) = match index {

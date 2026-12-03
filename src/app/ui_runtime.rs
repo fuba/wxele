@@ -1,7 +1,7 @@
 use crate::model::{Kind, SlidePrintColor};
 use crate::slides::Handout;
-use crate::ui_abi::ChartDisplayUnitControl;
 use crate::ui_abi::ToolbarIcon;
+use crate::ui_abi::{ChartDisplayUnitControl, ChartSourceControl};
 use crate::ui_abi::{
     ClipboardButton, DATA_GROUP_SEPARATOR, DataControl, DataGroup, DataSection, FileCommand,
     FileGroup, HeaderItem, NEXT_ENABLED, PREVIOUS_ENABLED, PrintButton, PrintField, PrintGroup,
@@ -89,6 +89,7 @@ struct UiRuntime {
     chart_trendline_spec: TypedFunc<(u32, u32), u64>,
     chart_display_unit_rows: TypedFunc<(u32, u32, u32, u32), u32>,
     chart_display_unit_spec: TypedFunc<(u32, u32), u64>,
+    chart_source_spec: TypedFunc<(u32, u32), u64>,
     home_font_search_spec: TypedFunc<u32, u64>,
     chart_gradient_spec: TypedFunc<(u32, u32), u64>,
     chart_bubble_spec: TypedFunc<(u32, u32), u64>,
@@ -354,6 +355,7 @@ impl UiRuntime {
             chart_trendline_spec: instance.get_typed_func(&store, "chart_trendline_spec")?,
             chart_display_unit_rows: instance.get_typed_func(&store, "chart_display_unit_rows")?,
             chart_display_unit_spec: instance.get_typed_func(&store, "chart_display_unit_spec")?,
+            chart_source_spec: instance.get_typed_func(&store, "chart_source_spec")?,
             home_font_search_spec: instance.get_typed_func(&store, "home_font_search_spec")?,
             chart_gradient_spec: instance.get_typed_func(&store, "chart_gradient_spec")?,
             chart_bubble_spec: instance.get_typed_func(&store, "chart_bubble_spec")?,
@@ -3774,6 +3776,47 @@ pub(super) fn chart_display_unit_spec(item: ChartDisplayUnitControl) -> &'static
             ribbon_input(ui, label, metrics, hint)
         })
     })
+}
+
+pub(super) fn chart_source_spec(item: ChartSourceControl) -> &'static RibbonInput {
+    static FIELDS: [OnceLock<RibbonInput>; ChartSourceControl::COUNT] =
+        [const { OnceLock::new() }; ChartSourceControl::COUNT];
+    FIELDS[item as usize].get_or_init(|| {
+        UI.with_borrow_mut(|ui| {
+            let [label, metrics] = [0, 1].map(|part| {
+                ui.chart_source_spec
+                    .call(&mut ui.store, (item as u32, part))
+                    .expect("read chart source controls from Wasm")
+            });
+            ribbon_input(ui, label, metrics, 0)
+        })
+    })
+}
+
+#[test]
+fn wasm_chart_source_fields_keep_the_ribbon_dimensions_and_range_hints() {
+    use ChartSourceControl::*;
+    let title = chart_source_spec(Title);
+    assert_eq!(
+        (title.width, title.height, title.text_size),
+        (250, 32., 14.)
+    );
+    assert_eq!(title.padding, [5, 7]);
+    for (item, label) in [
+        (Range, "A3:B6 または名前"),
+        (GroupedRange, "項目・各系列の値列を含む名前"),
+        (ScatterRange, "X列・Y列を含む名前"),
+        (BubbleRange, "X列・Yとサイズの組を含む名前"),
+        (PieRange, "項目列・値列を含む名前"),
+        (DoughnutRange, "項目列・各リングの値列を含む名前"),
+    ] {
+        let field = chart_source_spec(item);
+        assert_eq!(field.label, label);
+        assert_eq!(
+            (field.width, field.text_size, field.padding),
+            (250, 14., [5, 7])
+        );
+    }
 }
 
 pub(super) fn home_font_search_spec() -> &'static RibbonInput {

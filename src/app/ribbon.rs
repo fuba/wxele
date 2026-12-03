@@ -3539,14 +3539,16 @@ impl App {
     }
 
     fn chart_title_input(&self) -> Element<'_, Message> {
+        use crate::ui_abi::ChartSourceControl as C;
         let editable = !self.doc().read_only;
+        let field = ui_runtime::chart_source_spec(C::Title);
         let editor = text_editor(&self.chart_title_editor)
-            .placeholder("グラフのタイトル（=セル可）")
-            .size(14)
+            .placeholder(&field.label)
+            .size(field.text_size)
             .line_height(1.0)
-            .padding([5, 7])
-            .height(32)
-            .width(250);
+            .padding(field.padding)
+            .height(field.height)
+            .width(field.width);
         let editor = if editable {
             editor.on_action(Message::ChartTitleEditor)
         } else {
@@ -3556,7 +3558,7 @@ impl App {
             editor,
             compact_toggle(
                 IconKind::Save,
-                "タイトル適用",
+                &ui_runtime::chart_source_spec(C::ApplyTitle).label,
                 editable.then_some(Message::ApplyChartTitle),
                 false
             ),
@@ -7377,6 +7379,7 @@ impl App {
     }
 
     fn ribbon_controls(&self, active_tab: &'static str) -> Element<'_, Message> {
+        use crate::ui_abi::ChartSourceControl as C;
         use IconKind::*;
         // A tall settings group should not push neighboring commands below the viewport.
         let mut groups = row![].spacing(4).align_y(iced::Alignment::Start);
@@ -7385,35 +7388,33 @@ impl App {
             && let Some(selection) = self.selected_chart_print_target()
             && let Some(chart) = sheets[self.sheet].chart_for_print(selection)
         {
+            let range_field = ui_runtime::chart_source_spec(match chart.kind.as_str() {
+                "散布図" => C::ScatterRange,
+                "バブル" => C::BubbleRange,
+                "円" => C::PieRange,
+                "ドーナツ" => C::DoughnutRange,
+                _ if selection.1 => C::GroupedRange,
+                _ => C::Range,
+            });
             groups = groups.push(group(
-                "タイトル（=セル） / 元データ",
+                &ui_runtime::chart_source_spec(C::Group).label,
                 row![
                     column![
                         self.chart_title_input(),
                         row![
-                            text_input(
-                                match chart.kind.as_str() {
-                                    "散布図" => "X列・Y列を含む名前",
-                                    "バブル" => "X列・Yとサイズの組を含む名前",
-                                    "円" => "項目列・値列を含む名前",
-                                    "ドーナツ" => "項目列・各リングの値列を含む名前",
-                                    _ if selection.1 => "項目・各系列の値列を含む名前",
-                                    _ => "A3:B6 または名前",
-                                },
-                                &self.chart_data_range
-                            )
-                            .on_input_maybe(
-                                (!self.doc().read_only).then_some(Message::ChartRangeDraft)
-                            )
-                            .on_submit_maybe(
-                                (!self.doc().read_only).then_some(Message::ApplyChartRange)
-                            )
-                            .size(14)
-                            .padding([5, 7])
-                            .width(250),
+                            text_input(&range_field.label, &self.chart_data_range)
+                                .on_input_maybe(
+                                    (!self.doc().read_only).then_some(Message::ChartRangeDraft)
+                                )
+                                .on_submit_maybe(
+                                    (!self.doc().read_only).then_some(Message::ApplyChartRange)
+                                )
+                                .size(range_field.text_size)
+                                .padding(range_field.padding)
+                                .width(range_field.width),
                             compact_toggle(
                                 Save,
-                                "範囲を適用",
+                                &ui_runtime::chart_source_spec(C::ApplyRange).label,
                                 (!self.doc().read_only).then_some(Message::ApplyChartRange),
                                 false
                             )
@@ -7421,7 +7422,11 @@ impl App {
                         .spacing(3)
                         .align_y(iced::Alignment::Center)
                     ],
-                    command(Undo, "入力を戻す", Message::ResetChartDrafts)
+                    command(
+                        Undo,
+                        &ui_runtime::chart_source_spec(C::Reset).label,
+                        Message::ResetChartDrafts
+                    )
                 ],
             ));
             if selection.1 && matches!(chart.kind.as_str(), "散布図" | "バブル") {
