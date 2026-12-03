@@ -1747,6 +1747,94 @@ fn restore_equivalent_sheet_dimensions(
     changed
 }
 
+fn restore_implicit_worksheet_metadata(original: &Element, candidate: &mut Element) -> bool {
+    let mut changed = false;
+    for (name, attribute, value) in [
+        ("dimension", "ref", None),
+        ("sheetFormatPr", "defaultRowHeight", Some("15")),
+    ] {
+        if original.child_ns(name, NS).is_none()
+            && candidate.child_ns(name, NS).is_some_and(|element| {
+                element.attrs.len() == 1
+                    && element.children.is_empty()
+                    && element
+                        .attr(attribute)
+                        .is_some_and(|actual| value.is_none_or(|expected| actual == expected))
+            })
+        {
+            candidate.remove_ns(name, NS);
+            changed = true;
+        }
+    }
+    if original.child_ns("sheetViews", NS).is_none()
+        && candidate
+            .child_ns("sheetViews", NS)
+            .is_some_and(|views| default_sheet_view(views, true))
+    {
+        // The active tab remains recorded in the independently compared workbook view.
+        candidate.remove_ns("sheetViews", NS);
+        changed = true;
+    }
+    if let (Some(source), Some(destination)) = (
+        original.child_ns("sheetData", NS),
+        candidate.child_ns_mut("sheetData", NS),
+    ) {
+        for (old, new) in source.elements().zip(destination.elements_mut()) {
+            if is_sheet_element(old, "row")
+                && is_sheet_element(new, "row")
+                && old.attr("r").is_some()
+                && old.attr("r") == new.attr("r")
+                && old.attr("hidden").is_none()
+                && new.attr("hidden") == Some("0")
+            {
+                new.remove_attribute("hidden");
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+#[test]
+fn xls_conversion_ignores_only_implicit_worksheet_metadata() {
+    let sheet = |metadata: &str, row: &str| {
+        super::xml::parse(
+            format!(
+                r#"<worksheet xmlns="{NS}">{metadata}<sheetData>{row}</sheetData></worksheet>"#
+            )
+            .as_bytes(),
+        )
+        .unwrap()
+    };
+    let original = sheet("", r#"<row r="1"/>"#);
+    let mut candidate = sheet(
+        concat!(
+            r#"<dimension ref="A1"/><sheetViews><sheetView workbookViewId="0" tabSelected="1" "#,
+            r#"showGridLines="1" showRowColHeaders="1" showZeros="1"/></sheetViews>"#,
+            r#"<sheetFormatPr defaultRowHeight="15"/>"#,
+        ),
+        r#"<row r="1" hidden="0"/>"#,
+    );
+    assert!(restore_implicit_worksheet_metadata(
+        &original,
+        &mut candidate
+    ));
+    assert!(super::xml::same_markup(
+        &original.bytes(),
+        &candidate.bytes()
+    ));
+
+    let mut nondefault = sheet(
+        r#"<dimension ref="A1" vendor="retain"/><sheetViews><sheetView workbookViewId="0"
+            showGridLines="0"/></sheetViews><sheetFormatPr defaultRowHeight="20"/>"#,
+        r#"<row r="1" hidden="1"/>"#,
+    );
+    assert!(!restore_implicit_worksheet_metadata(
+        &original,
+        &mut nondefault
+    ));
+}
+
 pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) -> Option<String> {
     fn same_part(name: &str, original: &[u8], candidate: &[u8]) -> bool {
         original == candidate
@@ -1809,9 +1897,10 @@ pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) 
                         .unwrap_or(false);
             }
             changed |= restore_equivalent_sheet_dimensions(&original, &mut candidate, digit_width);
+            changed |= restore_implicit_worksheet_metadata(&original, &mut candidate);
             if let Some(original_views) = original.child_ns("sheetViews", NS)
                 && candidate.child_ns("sheetViews", NS).is_none()
-                && inactive_default_sheet_view(original_views)
+                && default_sheet_view(original_views, false)
             {
                 replace_ordered(&mut candidate, original_views.clone());
                 changed = true;
@@ -2415,7 +2504,7 @@ pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) 
         })
 }
 
-fn inactive_default_sheet_view(views: &Element) -> bool {
+fn default_sheet_view(views: &Element, allow_selected_tab: bool) -> bool {
     let [Node::Element(view)] = views.children.as_slice() else {
         return false;
     };
@@ -2426,7 +2515,11 @@ fn inactive_default_sheet_view(views: &Element) -> bool {
         && view.attr("workbookViewId") == Some("0")
         && view.attrs.iter().all(|(name, value)| match name.as_str() {
             "workbookViewId" => true,
-            "tabSelected" | "rightToLeft" | "showFormulas" => same_print_boolean(value, "0"),
+            "tabSelected" => {
+                same_print_boolean(value, "0")
+                    || allow_selected_tab && same_print_boolean(value, "1")
+            }
+            "rightToLeft" | "showFormulas" => same_print_boolean(value, "0"),
             "showGridLines" | "showRowColHeaders" | "showZeros" => same_print_boolean(value, "1"),
             _ => false,
         })
