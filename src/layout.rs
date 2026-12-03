@@ -6322,7 +6322,8 @@ fn prepare_sheet_drawings(
 ) -> Result<SheetDrawings> {
     let mut diagonals = Vec::new();
     let mut occupied = if needs_print_extent(areas) {
-        visible_print_occupancy(sheet, settings, areas.is_empty().then_some(&mut diagonals))
+        let measure_diagonals = areas.is_empty() || !settings.grid || settings.draft;
+        visible_print_occupancy(sheet, settings, measure_diagonals.then_some(&mut diagonals))
     } else {
         Vec::new()
     };
@@ -8549,6 +8550,41 @@ fn print_region_extent(
             })
             .max()
     };
+    let diagonal_extent_in_bands = |bands: &[(f64, f32)], axis: usize| {
+        let across = 1 - axis;
+        drawings
+            .diagonals
+            .iter()
+            .filter_map(|diagonal| {
+                let segment = diagonal.segment.map(|point| [point[axis], point[across]]);
+                let low = segment[0][0].min(segment[1][0]);
+                let high = segment[0][0].max(segment[1][0]);
+                let edge = bands
+                    .iter()
+                    .filter_map(|&(origin, span)| {
+                        let start = origin.max(low);
+                        let end = (origin + f64::from(span)).min(high);
+                        if start >= end {
+                            return None;
+                        }
+                        let [first, last] = crate::chart_scale::clip_horizontal_segment(
+                            segment,
+                            [start - diagonal.pad, end + diagonal.pad],
+                        )?;
+                        Some(first[1].max(last[1]) + diagonal.pad)
+                    })
+                    .reduce(f64::max)?;
+                let mut end = [0.; 2];
+                end[across] = edge;
+                let (row, col) = sheet.drawing_extent_with_origin([0.; 4], Some(end));
+                Some(if axis == 0 {
+                    row.min(diagonal.area.2)
+                } else {
+                    col.min(diagonal.area.3)
+                })
+            })
+            .max()
+    };
     match region {
         PrintRegion::Cells(_) => drawings.extent,
         PrintRegion::Rows(first, last) => {
@@ -8584,6 +8620,7 @@ fn print_region_extent(
                 last,
                 columns
                     .chain(drawing_columns)
+                    .chain(diagonal_extent_in_bands(&bands, 1))
                     .chain(note_columns)
                     .max()
                     .unwrap_or(1),
@@ -8619,10 +8656,66 @@ fn print_region_extent(
                 .filter(|note| spans.clone().any(|span| span.contains(&note.cell.1)))
                 .map(|note| note_extent(&bands, note, 0).unwrap_or(0).max(note.cell.0));
             (
-                rows.chain(drawing_rows).chain(note_rows).max().unwrap_or(1),
+                rows.chain(drawing_rows)
+                    .chain(diagonal_extent_in_bands(&bands, 0))
+                    .chain(note_rows)
+                    .max()
+                    .unwrap_or(1),
                 last,
             )
         }
+    }
+}
+
+#[test]
+fn whole_axis_print_extent_follows_the_visible_segment_of_a_merge_diagonal() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let sheet = &mut sheets[0];
+    sheet.default_column_width = 40.;
+    sheet.default_row_height = 35.;
+    sheet.hidden_rows.insert(2);
+    sheet.hidden_columns.insert(2);
+    sheet.merges.push("A1:J10".into());
+    let border = &mut sheet.ensure_cell(1, 1).style.borders;
+    border.diagonal_down = true;
+    border.diagonal = Some(CellBorder {
+        style: "thin".into(),
+        color: [170, 0, 0],
+    });
+    sheet.print.fit_width = false;
+    sheet.print.grid = false;
+    sheet.print.custom_paper = Some([140., 160.]);
+    sheet.print.margin = 10.;
+    for (range, region) in [
+        ("1:1", PrintRegion::Rows(1, 1)),
+        ("A:A", PrintRegion::Columns(1, 1)),
+    ] {
+        let Content::Sheets(sheets) = &mut doc.content else {
+            unreachable!()
+        };
+        sheets[0].print.range = range.into();
+        let guides = print_guide_pages(
+            &sheets[0],
+            sheets,
+            None,
+            &[region],
+            false,
+            SheetObjectDisplay::All,
+        )
+        .unwrap();
+        assert_eq!(guides.len(), 1, "{range}: {guides:?}");
+        let mut engine = TextEngine::default();
+        let preview = pages(&doc, &mut engine).unwrap();
+        assert_eq!(preview.len(), 1, "{range}");
+        let (_, _, rgba) = engine.raster(&preview[0], 2.);
+        assert!(
+            rgba.chunks_exact(4)
+                .any(|pixel| pixel[0] > 100 && pixel[1] < 80 && pixel[2] < 80),
+            "{range} must still print the diagonal"
+        );
     }
 }
 
