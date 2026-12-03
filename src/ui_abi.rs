@@ -899,6 +899,11 @@ pub const PRINT_RIBBON_TITLES: i32 = 1 << 1;
 
 pub const RIBBON_CONTROL_ENABLED: u8 = 0x80;
 pub const CHART_PRINT_SIZE_SELECTED: u8 = 0x40;
+pub const EMBEDDED_CHART_PRINT_SELECTED: u32 = 1;
+pub const EMBEDDED_CHART_PRINT_CHART_SHEET: u32 = 1 << 1;
+pub const EMBEDDED_CHART_PRINT_READ_ONLY: u32 = 1 << 2;
+pub const EMBEDDED_CHART_PRINT_VISIBLE: u64 = 1;
+pub const EMBEDDED_CHART_PRINT_EDITABLE: u64 = 1 << 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]

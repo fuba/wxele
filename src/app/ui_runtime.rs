@@ -114,6 +114,7 @@ struct UiRuntime {
     print_field: TypedFunc<(u32, u32), u64>,
     print_toggle: TypedFunc<(u32, u32), u64>,
     chart_print_size_plan: TypedFunc<(u32, i32), u32>,
+    embedded_chart_print_ribbon: TypedFunc<(i32, u32, u32), u64>,
     print_item: TypedFunc<(u32, u32), u64>,
     print_target_options: TypedFunc<(i32, i32, u32), u32>,
     print_target_label: TypedFunc<u32, u64>,
@@ -383,6 +384,8 @@ impl UiRuntime {
             print_field: instance.get_typed_func(&store, "print_field")?,
             print_toggle: instance.get_typed_func(&store, "print_toggle")?,
             chart_print_size_plan: instance.get_typed_func(&store, "chart_print_size_plan")?,
+            embedded_chart_print_ribbon: instance
+                .get_typed_func(&store, "embedded_chart_print_ribbon")?,
             print_item: instance.get_typed_func(&store, "print_item")?,
             print_target_options: instance.get_typed_func(&store, "print_target_options")?,
             print_target_label: instance.get_typed_func(&store, "print_target_label")?,
@@ -2677,6 +2680,85 @@ pub(super) fn print_group(item: PrintGroup) -> &'static PrintGroupStyle {
             }
         })
     })
+}
+
+pub(super) struct EmbeddedChartPrintLabels {
+    pub size_group: String,
+    pub paper_group: String,
+    pub preview: String,
+    pub inherited_paper: String,
+    pub custom_paper: String,
+}
+
+pub(super) fn embedded_chart_print_ribbon(
+    tab: &str,
+    selected: bool,
+    chart_sheet: bool,
+    read_only: bool,
+) -> Option<(&'static EmbeddedChartPrintLabels, bool)> {
+    use crate::ui_abi::{
+        EMBEDDED_CHART_PRINT_CHART_SHEET, EMBEDDED_CHART_PRINT_EDITABLE,
+        EMBEDDED_CHART_PRINT_READ_ONLY, EMBEDDED_CHART_PRINT_SELECTED,
+        EMBEDDED_CHART_PRINT_VISIBLE,
+    };
+    static LABELS: OnceLock<EmbeddedChartPrintLabels> = OnceLock::new();
+    let tab = ribbon_tab_index(tab).map_or(-1, |index| index as i32);
+    let context = u32::from(selected) * EMBEDDED_CHART_PRINT_SELECTED
+        | u32::from(chart_sheet) * EMBEDDED_CHART_PRINT_CHART_SHEET
+        | u32::from(read_only) * EMBEDDED_CHART_PRINT_READ_ONLY;
+    UI.with_borrow_mut(|ui| {
+        let plan = ui
+            .embedded_chart_print_ribbon
+            .call(&mut ui.store, (tab, context, 0))
+            .expect("project embedded chart print controls in Wasm");
+        if plan & EMBEDDED_CHART_PRINT_VISIBLE == 0 {
+            return None;
+        }
+        let labels = LABELS.get_or_init(|| {
+            let [
+                size_group,
+                paper_group,
+                preview,
+                inherited_paper,
+                custom_paper,
+            ] = [1, 2, 3, 4, 5].map(|part| {
+                let label = ui
+                    .embedded_chart_print_ribbon
+                    .call(&mut ui.store, (tab, context, part))
+                    .expect("read embedded chart print labels in Wasm");
+                ui.text(label)
+            });
+            EmbeddedChartPrintLabels {
+                size_group,
+                paper_group,
+                preview,
+                inherited_paper,
+                custom_paper,
+            }
+        });
+        Some((labels, plan & EMBEDDED_CHART_PRINT_EDITABLE != 0))
+    })
+}
+
+#[test]
+fn wasm_embedded_chart_print_ribbon_keeps_preview_available_in_read_only_documents() {
+    for tab in ["グラフの書式", "図形の書式"] {
+        assert!(embedded_chart_print_ribbon(tab, false, false, false).is_none());
+        assert!(embedded_chart_print_ribbon(tab, true, true, false).is_none());
+        for read_only in [false, true] {
+            let (labels, editable) =
+                embedded_chart_print_ribbon(tab, true, false, read_only).unwrap();
+            assert_eq!(labels.size_group, "単独印刷のサイズ");
+            assert_eq!(labels.paper_group, "単独印刷の用紙");
+            assert_eq!(labels.preview, "印刷確認");
+            assert_eq!(labels.inherited_paper, "シートと同じ");
+            assert_eq!(labels.custom_paper, "カスタム");
+            assert_eq!(editable, !read_only);
+        }
+    }
+    for tab in ["グラフの系列", "ページ レイアウト", ""] {
+        assert!(embedded_chart_print_ribbon(tab, true, false, false).is_none());
+    }
 }
 
 pub(super) fn chart_print_size_controls(

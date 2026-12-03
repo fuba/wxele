@@ -7445,21 +7445,22 @@ impl App {
                 ),
             ));
         }
-        let chart_print = if matches!(active_tab, "グラフの書式" | "図形の書式")
-            && !self.on_chart_sheet()
+        let chart_print_ribbon = ui_runtime::embedded_chart_print_ribbon(
+            active_tab,
+            self.selected_chart_print_target().is_some(),
+            self.on_chart_sheet(),
+            self.doc().read_only,
+        );
+        let chart_print = chart_print_ribbon.and_then(|_| self.selected_chart_print_state());
+        if let (Some((labels, editable)), Some((print, _, print_size))) =
+            (chart_print_ribbon, &chart_print)
         {
-            self.selected_chart_print_state()
-        } else {
-            None
-        };
-        if let Some((print, _, print_size)) = &chart_print {
-            let editable = !self.doc().read_only;
             groups = groups.push(separator()).push(group(
-                "単独印刷のサイズ",
+                &labels.size_group,
                 row![
                     command(
                         Preview,
-                        "印刷確認",
+                        &labels.preview,
                         Message::PreviewTarget(PrintTarget::SelectedChart)
                     ),
                     chart_print_size_buttons(Some(*print_size), editable, |size| {
@@ -7469,14 +7470,14 @@ impl App {
                 .spacing(4),
             ));
             groups = groups.push(separator()).push(group(
-                "単独印刷の用紙",
+                &labels.paper_group,
                 row![
                     column![
                         print_paper_picker(
                             if print.automatic_paper {
-                                "シートと同じ".into()
+                                labels.inherited_paper.clone()
                             } else if print.custom_paper.is_some() {
-                                "カスタム".into()
+                                labels.custom_paper.clone()
                             } else {
                                 print.paper.clone()
                             },
@@ -13069,8 +13070,9 @@ impl App {
                                 ),
                         ));
                     }
-                    if let Some((print, [tray_linked, duplex_linked], _)) = chart_print {
-                        let editable = !self.doc().read_only;
+                    if let (Some((_, editable)), Some((print, [tray_linked, duplex_linked], _))) =
+                        (chart_print_ribbon, chart_print)
+                    {
                         groups = groups.push(separator()).push(command_toggle(
                             Sheet,
                             "グラフシートへ",

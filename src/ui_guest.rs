@@ -4017,6 +4017,32 @@ pub extern "C" fn print_group(index: u32, part: u32) -> u64 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn embedded_chart_print_ribbon(tab: i32, context: u32, part: u32) -> u64 {
+    if part == 0 {
+        let tab = usize::try_from(tab).ok().and_then(|index| TABS.get(index));
+        if !matches!(tab.map(|tab| tab.0), Some("グラフの書式" | "図形の書式"))
+            || context & ui_abi::EMBEDDED_CHART_PRINT_SELECTED == 0
+            || context & ui_abi::EMBEDDED_CHART_PRINT_CHART_SHEET != 0
+        {
+            return 0;
+        }
+        return if context & ui_abi::EMBEDDED_CHART_PRINT_READ_ONLY != 0 {
+            ui_abi::EMBEDDED_CHART_PRINT_VISIBLE
+        } else {
+            ui_abi::EMBEDDED_CHART_PRINT_VISIBLE | ui_abi::EMBEDDED_CHART_PRINT_EDITABLE
+        };
+    }
+    word_decoration_string(match part {
+        1 => "単独印刷のサイズ",
+        2 => "単独印刷の用紙",
+        3 => "印刷確認",
+        4 => "シートと同じ",
+        5 => "カスタム",
+        _ => "",
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn chart_print_size_plan(current: u32, editable: i32) -> u32 {
     use ui_abi::PrintButton::{ChartActualSize, ChartFillPage, ChartProportional};
     if current == 0 {
