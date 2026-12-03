@@ -16,7 +16,7 @@ try {
     $hostLine = & rustc -vV | Select-String '^host: '
     if ($LASTEXITCODE -ne 0 -or -not $hostLine) { throw 'Cannot determine the Rust host target' }
     $hostTarget = $hostLine.Line.Substring(6)
-    $buildArguments = @('--release', '--locked')
+    $buildArguments = @('--release', '--locked', '--bin', 'wxele')
     if (-not $ReuseHostBuildCache) { $buildArguments += @('--target', $hostTarget) }
     & (Join-Path $PSScriptRoot 'cargo-limited.ps1') build -PreferCachedBuild:$ReuseHostBuildCache -CargoArguments $buildArguments
     if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
