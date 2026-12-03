@@ -2118,6 +2118,7 @@ impl App {
         let Some(selection) = self.editable_chart_frame_selection() else {
             return;
         };
+        let previous_source = self.chart_source_text(selection);
         let sheet = self.sheet;
         let index = self.chart_series_index;
         let Content::Sheets(sheets) = &self.doc().content else {
@@ -2286,6 +2287,7 @@ impl App {
         }
         self.chart_series_index = next_index;
         self.sync_chart_series();
+        self.sync_chart_source_after_series_change(selection, previous_source.as_deref());
         self.preview = false;
         self.persist();
     }
@@ -2317,6 +2319,8 @@ impl App {
             self.change_embedded_chart_series(message);
             return;
         }
+        let selection = (ci, false);
+        let previous_source = self.chart_source_text(selection);
         let count = chart.series.len().max(1);
         let sources = formats::workbook_chart_series_sources(chart, &ss[si]);
         if count > 64
@@ -2470,9 +2474,7 @@ impl App {
         }
         self.chart_series_index = next_index;
         self.sync_chart_series();
-        if let Content::Sheets(ss) = &self.doc().content {
-            self.chart_data_range = ss[si].charts[ci].range.clone();
-        }
+        self.sync_chart_source_after_series_change(selection, previous_source.as_deref());
         self.status = match message {
             Message::AddChartSeries => "系列を追加しました。参照範囲と名前を編集できます",
             Message::DeleteChartSeries => "選択した系列を削除しました",
@@ -4909,6 +4911,46 @@ mod tests {
         };
         assert_eq!(ranges, expected);
         assert_eq!(app.scatter_series_ranges, expected);
+    }
+
+    #[test]
+    fn chart_series_structure_changes_keep_the_source_field_in_sync() {
+        for kind in ["棒", "散布図"] {
+            let mut app = named_input_fixture(kind);
+            let reference = if kind == "散布図" {
+                "Sheet1!$B$2:$D$5"
+            } else {
+                "Sheet1!$A$2:$C$5"
+            };
+            define_chart_name(&mut app, "全体表", None, reference);
+            let _ = app.update(Message::ChartRangeDraft("全体表".into()));
+            let _ = app.update(Message::ApplyChartRange);
+            assert_eq!(app.chart_data_range, "全体表");
+            for (message, expected) in [
+                (Message::MoveChartSeries(false), ""),
+                (Message::MoveChartSeries(true), "全体表"),
+            ] {
+                let undo_count = app.tabs[0].undo.len();
+                let _ = app.update(message);
+                assert_eq!(
+                    app.tabs[0].undo.len(),
+                    undo_count + 1,
+                    "{kind}: {}",
+                    app.status
+                );
+                assert_eq!(app.chart_data_range, expected, "{kind}");
+            }
+            let _ = app.update(Message::ChartRangeDraft("未適用の入力".into()));
+            let undo_count = app.tabs[0].undo.len();
+            let _ = app.update(Message::DeleteChartSeries);
+            assert_eq!(
+                app.tabs[0].undo.len(),
+                undo_count + 1,
+                "{kind}: {}",
+                app.status
+            );
+            assert_eq!(app.chart_data_range, "未適用の入力", "{kind}");
+        }
     }
 
     #[test]
