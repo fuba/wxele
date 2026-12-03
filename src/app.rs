@@ -19085,12 +19085,16 @@ mod format_editor_tests {
             let _ = app.update(Message::Undo);
             let _ = app.update(Message::Redo);
             assert_eq!(app.scatter_series_ranges, [category, "群数値"], "{kind}");
-            formats::save(app.doc_mut(), &path).unwrap();
-            app.tabs[0].doc = formats::open(&path).unwrap();
-            let _ = app.update(Message::DrawingGroupSelect(0));
-            let _ = app.update(Message::GroupChildChoice("chart-0: グラフ".into()));
+            app.path = path.display().to_string();
+            let _ = app.update(Message::Save);
+            assert!(app.status.starts_with("保存しました"), "{}", app.status);
+            assert_eq!(app.selected_group_chart(), Some(0), "{kind}");
+            assert_eq!(app.ribbon_tab, "図形の書式");
             assert_eq!(app.scatter_series_ranges, [category, "群数値"], "{kind}");
-            let Content::Sheets(sheets) = &app.doc().content else {
+            let _ = app.update(Message::PreviewTarget(PrintTarget::SelectedChart));
+            assert!(app.preview && !app.pages.is_empty(), "{}", app.status);
+            let reopened = formats::open(&path).unwrap();
+            let Content::Sheets(sheets) = &reopened.content else {
                 panic!()
             };
             let member = &sheets[0].grouped_charts[0];
@@ -36147,6 +36151,7 @@ impl App {
         if self.selected_chart.is_none()
             && self.selected_picture.is_none()
             && self.selected_shape.is_none()
+            && self.selected_group.is_none()
             && matches!(
                 self.ribbon_tab,
                 "グラフの書式" | "グラフの系列" | "画像の書式" | "図形の書式"
@@ -39048,6 +39053,22 @@ impl App {
             .position(|member| !member.chart.hidden && member.matches_selection(group, id))
     }
 
+    fn selected_group_chart_save_identity(
+        &self,
+    ) -> Option<(String, String, DrawingAnchor, [f32; 4])> {
+        let Content::Sheets(sheets) = &self.doc().content else {
+            return None;
+        };
+        let sheet = sheets.get(self.sheet)?;
+        let member = sheet.grouped_charts.get(self.selected_group_chart()?)?;
+        Some((
+            sheet.name.clone(),
+            member.chart.source_part.clone()?,
+            member.group_anchor.clone(),
+            member.relative,
+        ))
+    }
+
     fn selected_group_picture(&self) -> Option<(usize, &Picture)> {
         let order = self.selected_group?;
         let id = self.selected_group_child.as_deref()?;
@@ -41116,6 +41137,7 @@ impl App {
                 self.commit();
                 let slide_size = self.doc().slide_size;
                 let chart_sources = self.chart_sources_before_save();
+                let grouped_chart = self.selected_group_chart_save_identity();
                 let saving_xls = path
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("xls"));
@@ -41136,9 +41158,12 @@ impl App {
                         self.entering_save_path = false;
                         self.suggested_save_path = None;
                         self.path = path.display().to_string();
-                        if self.selected_group.take().is_some() && self.ribbon_tab == "図形の書式"
+                        if self.selected_group.is_some()
+                            && (grouped_chart.is_none()
+                                || grouped_chart != self.selected_group_chart_save_identity())
                         {
-                            self.show_ribbon_tab("ホーム");
+                            self.selected_group = None;
+                            self.selected_group_child = None;
                         }
                         self.sync_cell();
                         self.chart_sources_after_save(chart_sources);
