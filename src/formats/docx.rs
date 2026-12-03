@@ -1,4 +1,4 @@
-use super::docx_styles::{Styles, first_run};
+use super::docx_styles::{Styles, first_run, on};
 use super::*;
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
@@ -1989,7 +1989,7 @@ pub fn read(p: Package) -> Result<Document> {
                 format: effective_paragraph_format(effective, &styles.theme),
                 page_break_before: properties
                     .and_then(|p| p.child_ns("pageBreakBefore", W))
-                    .is_some_and(|p| !matches!(p.attr("w:val"), Some("0" | "false" | "off"))),
+                    .is_some_and(on),
                 text: paragraph_text(e),
                 style: style(effective, &paragraph_text(e)),
             }
@@ -2123,6 +2123,34 @@ fn docx_save_keeps_implicit_page_settings_until_edited() {
         Some("landscape"),
     );
     assert!(section.child_ns("pgMar", W).is_none());
+}
+
+#[test]
+fn padded_false_page_break_does_not_add_a_print_page() {
+    let document = Document::new(Kind::Document);
+    let mut package = write(&document).unwrap();
+    let body = format!(
+        r#"<w:document xmlns:w="{W}"><w:body>
+        <w:p><w:r><w:t>Before</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pageBreakBefore w:val=" false "/></w:pPr>
+        <w:r><w:t>After</w:t></w:r></w:p>
+        <w:sectPr/></w:body></w:document>"#
+    );
+    package
+        .parts
+        .insert("word/document.xml".into(), body.into_bytes());
+    let document = read(package).unwrap();
+    let mut engine = crate::layout::TextEngine::default();
+    assert_eq!(
+        crate::layout::pages(&document, &mut engine).unwrap().len(),
+        1
+    );
+
+    let reopened = read(write(&document).unwrap()).unwrap();
+    assert_eq!(
+        crate::layout::pages(&reopened, &mut engine).unwrap().len(),
+        1
+    );
 }
 
 #[test]
@@ -3785,7 +3813,7 @@ fn patch_paragraphs(
             let old_break = effective
                 .child_ns("pPr", W)
                 .and_then(|p| p.child_ns("pageBreakBefore", W))
-                .is_some_and(|p| !matches!(p.attr("w:val"), Some("0" | "false" | "off")));
+                .is_some_and(on);
             if old_break != p.page_break_before {
                 if e.child_ns("pPr", W).is_none() {
                     e.children.insert(0, Node::Element(e.new_child("pPr")));

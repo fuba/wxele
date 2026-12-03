@@ -1,5 +1,8 @@
 //! Word page furniture. Original XML remains authoritative for saving.
-use super::{Element, Package, Result, docx, docx_styles::Styles};
+use super::{
+    Element, Package, Result, docx,
+    docx_styles::{Styles, on},
+};
 use crate::model::{ParagraphFormat, Style};
 pub(crate) const DEFAULT_TAB_INTERVAL: f32 = 36.;
 pub(super) fn tab_interval_twips(settings: &Element) -> Option<u16> {
@@ -17,10 +20,6 @@ fn child<'a>(e: &'a Element, name: &str) -> Option<&'a Element> {
     e.elements()
         .find(|c| c.namespace_uri() == Some(W) && c.local() == name)
 }
-fn on(e: &Element) -> bool {
-    !matches!(e.attr("w:val"), Some("0" | "false" | "off"))
-}
-
 fn run_script(run: &Element) -> i8 {
     match child(run, "rPr")
         .and_then(|r| child(r, "vertAlign"))

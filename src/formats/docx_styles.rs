@@ -24,7 +24,7 @@ fn child<'a>(e: &'a Element, name: &str) -> Option<&'a Element> {
         .find(|c| c.namespace_uri() == Some(W) && c.local() == name)
 }
 pub(super) fn on(e: &Element) -> bool {
-    !matches!(e.attr("w:val"), Some("0" | "false" | "off"))
+    !matches!(e.attr("w:val").map(str::trim), Some("0" | "false" | "off"))
 }
 pub(super) fn first_run(e: &Element) -> Option<&Element> {
     fn has_text(e: &Element) -> bool {
