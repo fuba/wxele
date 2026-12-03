@@ -2445,17 +2445,22 @@ fn write_xls_with_notes(doc: &mut Document, path: &Path) -> Result<()> {
             pane.extend([active_pane, 0]);
             record(0x0041, &pane, &mut b);
         }
-        if let Some((row, col)) = active {
-            let (row, col) = ((row - 1) as u16, (col - 1) as u16);
+        if let Some(active @ (row, col)) = active {
             let mut selection = vec![active_pane];
-            let (end_row, end_col) = s
+            let end = s
                 .selection_end
                 .filter(|&(r, c)| (1..=65_536).contains(&r) && (1..=256).contains(&c))
-                .map_or((row, col), |(r, c)| ((r - 1) as u16, (c - 1) as u16));
-            for value in [row, col, 0, 1, row.min(end_row), row.max(end_row)] {
-                selection.extend(value.to_le_bytes());
+                .unwrap_or(active);
+            let area = grid_rect(active, end);
+            let (top, left, bottom, right) = if end == active {
+                area
+            } else {
+                expand_grid_selection(s, area, (65_536, 256))
+            };
+            for value in [row - 1, col - 1, 0, 1, top - 1, bottom - 1] {
+                selection.extend((value as u16).to_le_bytes());
             }
-            selection.extend([col.min(end_col) as u8, col.max(end_col) as u8]);
+            selection.extend([(left - 1) as u8, (right - 1) as u8]);
             record(0x001d, &selection, &mut b);
         }
         super::xls_conditional::write(s, &mut fonts, &mut compiler, &mut b)?;

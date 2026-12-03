@@ -5,7 +5,7 @@ use crate::model::{Content, Paragraph};
 use iced::widget::{
     self, button, column, container, row, scrollable, text, text_editor, text_input,
 };
-use iced::{Color, Element, Length, Task};
+use iced::{Element, Length, Task};
 use std::rc::Rc;
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
@@ -249,16 +249,22 @@ impl App {
             })
             .unwrap_or_default();
         let window = ui_runtime::word_table_panel_rows(active_row, table.rows.len());
-        let mut grid = column![].spacing(1);
+        let spec = ui_runtime::word_table_panel_spec();
+        let mut grid = column![].spacing(spec.cell_spacing);
         for row_number in window {
-            let mut cells = row![text((row_number + 1).to_string()).size(12).width(24)]
-                .spacing(1)
-                .align_y(iced::Alignment::Center);
+            let mut cells = row![
+                text((row_number + 1).to_string())
+                    .size(spec.label_text_size)
+                    .width(spec.row_label_width)
+            ]
+            .spacing(spec.cell_spacing)
+            .align_y(iced::Alignment::Center);
             let mut column = 0;
             for cell in &table.rows[row_number].cells {
                 if column < cell.column {
-                    cells = cells
-                        .push(widget::Space::new().width((cell.column - column) as f32 * 112.));
+                    cells = cells.push(
+                        widget::Space::new().width((cell.column - column) as f32 * spec.cell_width),
+                    );
                 }
                 column = cell.column + cell.span;
                 let label = if cell.continuation {
@@ -272,7 +278,8 @@ impl App {
                         .unwrap_or_default()
                 };
                 let selected = cell.paragraphs.contains(&current);
-                let width = 112. * cell.span as f32 + cell.span.saturating_sub(1) as f32;
+                let width = spec.cell_width * cell.span as f32
+                    + spec.cell_spacing * cell.span.saturating_sub(1) as f32;
                 if selected
                     && !self.doc().read_only
                     && let Some(value) = inline_value(paragraphs, cell)
@@ -283,36 +290,40 @@ impl App {
                                 .id(CELL_INPUT)
                                 .on_input(move |value| Message::WordTableCellInput(current, value))
                                 .on_submit(Message::WordTableCellReturnToBody)
-                                .size(13)
+                                .size(spec.cell_text_size)
                                 .padding([4, 6]),
                         )
                         .width(width)
-                        .height(28)
-                        .center_y(28),
+                        .height(spec.cell_height)
+                        .center_y(spec.cell_height),
                     );
                     continue;
                 }
                 let cell_button = button(
-                    container(text(label).size(13).wrapping(text::Wrapping::None))
-                        .width(Length::Fill)
-                        .clip(true),
+                    container(
+                        text(label)
+                            .size(spec.cell_text_size)
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .width(Length::Fill)
+                    .clip(true),
                 )
                 .width(width)
-                .height(28)
+                .height(spec.cell_height)
                 .padding([3, 6])
                 .style(move |theme, status| {
                     let mut style = button::secondary(theme, status);
                     style.background = Some(
-                        Color::from_rgb8(
-                            if selected { 222 } else { 248 },
-                            if selected { 237 } else { 250 },
-                            if selected { 249 } else { 252 },
-                        )
+                        if selected {
+                            spec.selected
+                        } else {
+                            spec.unselected
+                        }
                         .into(),
                     );
-                    style.text_color = Color::from_rgb8(31, 42, 54);
+                    style.text_color = spec.text;
                     style.border = iced::Border {
-                        color: Color::from_rgb8(179, 196, 207),
+                        color: spec.border,
                         width: 1.,
                         radius: 0.into(),
                     };
@@ -328,7 +339,7 @@ impl App {
         Some(
             container(
                 column![
-                    text("表のセル").size(12),
+                    text(spec.label.as_str()).size(spec.label_text_size),
                     scrollable(container(grid).padding(iced::Padding {
                         bottom: 8.,
                         ..iced::Padding::ZERO
@@ -338,11 +349,11 @@ impl App {
                     ))
                     .height(Length::Shrink)
                 ]
-                .spacing(3),
+                .spacing(spec.heading_spacing),
             )
             .padding([4, 10])
             .width(Length::Fill)
-            .style(|_| container::Style::default().background(Color::from_rgb8(238, 243, 247)))
+            .style(|_| container::Style::default().background(spec.background))
             .into(),
         )
     }

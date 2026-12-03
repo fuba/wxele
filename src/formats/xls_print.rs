@@ -826,6 +826,7 @@ pub(super) fn read(b: &[u8], sheets: &mut [Sheet]) -> Result<WorkbookPrintMetada
         let mut substream_depth = 0_u32;
         let mut custom_view = false;
         let mut phonetic_ranges = Vec::new();
+        let mut selection_area = None;
         let mut phonetic_default_font = None;
         let mut phonetic_default_flags = None;
         let mut phonetic_columns = [false; 256];
@@ -949,7 +950,7 @@ pub(super) fn read(b: &[u8], sheets: &mut [Sheet]) -> Result<WorkbookPrintMetada
                     let column = u32::from(word(data, 3)?) + 1;
                     if column <= 256 {
                         sheet.active_cell = Some((row, column));
-                        sheet.selection_end = None;
+                        selection_area = None;
                         if data.len() == 15 && word(data, 5)? == 0 && word(data, 7)? == 1 {
                             let area = (
                                 u32::from(word(data, 9)?) + 1,
@@ -958,8 +959,7 @@ pub(super) fn read(b: &[u8], sheets: &mut [Sheet]) -> Result<WorkbookPrintMetada
                                 u32::from(data[14]) + 1,
                             );
                             if area.0 <= area.2 && area.1 <= area.3 {
-                                sheet.selection_end =
-                                    opposite_selection_corner((row, column), area);
+                                selection_area = Some(area);
                             }
                         }
                     }
@@ -1220,6 +1220,10 @@ pub(super) fn read(b: &[u8], sheets: &mut [Sheet]) -> Result<WorkbookPrintMetada
                 .automatic_row_heights
                 .retain(|row, _| sheet.heights.contains_key(row));
         }
+        sheet.selection_end = sheet
+            .active_cell
+            .zip(selection_area)
+            .and_then(|(active, area)| grid_selection_endpoint(sheet, active, area, (65_536, 256)));
         sheet.legacy_notes = notes.finish(sheet, &fonts)?;
         if sheet.view_origin == Some((1, 1)) && sheet.active_cell.unwrap_or((1, 1)) == (1, 1) {
             sheet.view_origin = None;

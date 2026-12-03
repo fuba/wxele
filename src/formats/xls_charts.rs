@@ -847,6 +847,48 @@ struct BinaryDateAxis {
     crossing: Option<u16>,
 }
 
+pub(crate) fn validate_xls_date_intervals([major, minor]: [Option<(u16, &str)>; 2]) -> Result<()> {
+    if let (Some((major, major_unit)), Some((minor, minor_unit))) = (major, minor)
+        && major_unit == minor_unit
+        && minor > major
+    {
+        return Err("XLS の日付軸では同じ単位の補助目盛間隔を主目盛間隔以下にしてください".into());
+    }
+    Ok(())
+}
+
+const XLS_DATE_RANGE_ERROR: &str =
+    "XLS 日付軸の範囲または交点を基準単位で表せません。XLSX で保存してください";
+const XLS_DATE_CROSSING_ERROR: &str =
+    "XLS 日付軸の開始日から交点までの距離が範囲外です。XLSX で保存してください";
+
+fn relative_date_crossing(minimum: Option<u16>, crossing: Option<u16>) -> Option<u16> {
+    match (minimum, crossing) {
+        (Some(minimum), Some(crossing)) => {
+            i16::try_from(i32::from(crossing) - i32::from(minimum) + 1)
+                .ok()
+                .map(|offset| offset as u16)
+        }
+        _ => Some(1),
+    }
+}
+
+pub(crate) fn validate_xls_date_range(
+    base: DateAxisBaseUnit,
+    [minimum, maximum]: [Option<f64>; 2],
+    crossing: Option<f64>,
+    system: DateSystem,
+) -> Result<()> {
+    let base = match base {
+        DateAxisBaseUnit::Automatic => None,
+        DateAxisBaseUnit::Days => Some(0),
+        DateAxisBaseUnit::Months => Some(1),
+        DateAxisBaseUnit::Years => Some(2),
+    };
+    BinaryDateAxis::encode_dates(base, base, [minimum, maximum, crossing], system)?;
+    Ok(())
+}
+
 impl BinaryDateAxis {
     const AUTO_BASE_EXTENSION: &str = "urn:wxele:xls-date-auto-base";
 
@@ -855,13 +897,8 @@ impl BinaryDateAxis {
     }
 
     fn category_crossing(&self) -> Result<u16> {
-        let (Some(minimum), Some(crossing)) = (self.bounds[0], self.crossing) else {
-            return Ok(1);
-        };
-        let index = i32::from(crossing) - i32::from(minimum) + 1;
-        Ok(i16::try_from(index).map_err(
-            |_| "XLS 日付軸の開始日から交点までの距離が範囲外です。XLSX で保存してください",
-        )? as u16)
+        relative_date_crossing(self.bounds[0], self.crossing)
+            .ok_or_else(|| XLS_DATE_CROSSING_ERROR.into())
     }
 
     fn serial(base: Option<&str>, offset: u16, system: DateSystem) -> Option<f64> {
@@ -902,6 +939,37 @@ impl BinaryDateAxis {
             _ => serial as i64,
         };
         u16::try_from(offset).ok()
+    }
+
+    fn encode_dates(
+        base: Option<u16>,
+        preferred: Option<u16>,
+        dates: [Option<f64>; 3],
+        system: DateSystem,
+    ) -> Result<(Option<u16>, [Option<u16>; 3])> {
+        let encode = |storage| {
+            let offset = |serial| match serial {
+                Some(serial) => Self::offset(storage, serial, system).map(Some),
+                None => Some(None),
+            };
+            let [min, max, cross] = dates.map(offset);
+            Some((storage, [min?, max?, cross?]))
+        };
+        let try_storage = std::iter::once(preferred).chain(
+            base.is_none()
+                .then_some([None, Some(1), Some(2)])
+                .into_iter()
+                .flatten()
+                .filter(|unit| *unit != preferred),
+        );
+        let mut error = XLS_DATE_RANGE_ERROR;
+        for candidate in try_storage.filter_map(encode) {
+            if relative_date_crossing(candidate.1[0], candidate.1[2]).is_some() {
+                return Ok(candidate);
+            }
+            error = XLS_DATE_CROSSING_ERROR;
+        }
+        Err(error.into())
     }
 
     fn read(data: &[u8]) -> Result<Option<Self>> {
@@ -999,24 +1067,19 @@ impl BinaryDateAxis {
                 .and_then(|node| node.child_ns(name, C))
                 .and_then(|node| node.attr("val"))
         };
-        let dates = [bound("min"), bound("max"), field("crossesAt")];
-        let encode_dates = |storage_base| {
-            let offset = |value: Option<&str>| match value {
-                Some(value) => {
-                    Self::offset(storage_base, value.trim().parse().ok()?, system).map(Some)
-                }
-                None => Some(None),
-            };
-            let [min, max, cross] = dates.map(offset);
-            Some((storage_base, [min?, max?, cross?]))
+        let parse_date = |value: Option<&str>| {
+            value
+                .map(|value| value.trim().parse::<f64>())
+                .transpose()
+                .map_err(|_| XLS_DATE_RANGE_ERROR)
         };
-        let (storage_base, date_offsets) = encode_dates(preferred_storage_base)
-            .or_else(|| {
-                base.is_none()
-                    .then(|| [None, Some(1), Some(2)].into_iter().find_map(encode_dates))
-                    .flatten()
-            })
-            .ok_or("XLS 日付軸の範囲または交点を基準単位で表せません。XLSX で保存してください")?;
+        let dates = [
+            parse_date(bound("min"))?,
+            parse_date(bound("max"))?,
+            parse_date(field("crossesAt"))?,
+        ];
+        let (storage_base, date_offsets) =
+            Self::encode_dates(base, preferred_storage_base, dates, system)?;
         let mut flags = 0x10;
         if axis
             .child_ns("auto", C)
@@ -1050,7 +1113,9 @@ impl BinaryDateAxis {
             }
         }
         fields[8] = flags;
-        Self::read(&words(&fields))?.ok_or_else(|| "XLS の日付軸を設定できません".into())
+        let date = Self::read(&words(&fields))?.ok_or("XLS の日付軸を設定できません")?;
+        validate_xls_date_intervals(date.intervals)?;
+        Ok(date)
     }
 
     fn bytes(&self) -> Vec<u8> {
@@ -1083,6 +1148,42 @@ impl BinaryDateAxis {
             | (u16::from(self.crossing.is_none()) << 6);
         words(&fields)
     }
+}
+
+#[test]
+fn xls_automatic_date_axis_uses_months_when_the_day_crossing_overflows() {
+    let system = DateSystem::Excel1900;
+    let serial = |date| crate::date_format::iso_cell_in(date, system).unwrap().0;
+    let dates = [
+        Some(serial("1910-01-01")),
+        Some(serial("2020-01-01")),
+        Some(serial("2010-01-01")),
+    ];
+    assert!(BinaryDateAxis::encode_dates(Some(0), Some(0), dates, system).is_err());
+    assert_eq!(
+        BinaryDateAxis::encode_dates(None, None, dates, system).unwrap(),
+        (Some(1), [Some(120), Some(1440), Some(1320)])
+    );
+}
+
+#[test]
+fn xls_date_axis_rejects_minor_intervals_above_major_in_the_same_unit() {
+    let mut axis = Element::new("c:dateAx").with("xmlns:c", C);
+    for (name, value) in [
+        ("majorUnit", "2"),
+        ("majorTimeUnit", "months"),
+        ("minorUnit", "3"),
+        ("minorTimeUnit", "months"),
+    ] {
+        axis.push(Element::new(&format!("c:{name}")).with("val", value));
+    }
+    axis.resolve_created_namespaces();
+    assert!(BinaryDateAxis::from_xml(&axis, DateSystem::Excel1900).is_err());
+    axis.child_mut("minorUnit").unwrap().set("val", "2");
+    assert!(BinaryDateAxis::from_xml(&axis, DateSystem::Excel1900).is_ok());
+    axis.child_mut("minorUnit").unwrap().set("val", "3");
+    axis.child_mut("minorTimeUnit").unwrap().set("val", "days");
+    assert!(BinaryDateAxis::from_xml(&axis, DateSystem::Excel1900).is_ok());
 }
 
 #[test]

@@ -3,12 +3,13 @@ use std::io::Cursor;
 
 mod office_art;
 mod styles;
+pub(super) use styles::{BulletProperties, master_bullets, outline_paragraphs};
 
 const DOCUMENT_STREAM: &str = "/PowerPoint Document";
 const USER_STREAM: &str = "/Current User";
 const STREAM_LIMIT: u64 = 128 * 1024 * 1024;
 const DOCUMENT_TEXT_INFO: u16 = 1010;
-const STYLE_TEXT_PROP: u16 = 0x0fa1;
+pub(super) const STYLE_TEXT_PROP: u16 = 0x0fa1;
 
 fn read_stream(file: &mut cfb::CompoundFile<Cursor<Vec<u8>>>, name: &str) -> Result<Vec<u8>> {
     let mut stream = file.open_stream(name).map_err(|e| e.to_string())?;
@@ -1923,7 +1924,12 @@ mod tests {
             slide_print_frame: true,
             ..Default::default()
         };
-        for previous in [None, Some([6, 1, 0, 1, 0]), Some([9, 0, 0, 1, 0])] {
+        for previous in [
+            None,
+            Some([1, 1, 0, 1, 0]),
+            Some([6, 1, 0, 1, 0]),
+            Some([9, 0, 0, 1, 0]),
+        ] {
             let settings = PrintSettings {
                 slide_handout: previous
                     .and_then(|data| PRINT_MODES[usize::from(data[0])])

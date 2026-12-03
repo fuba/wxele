@@ -128,6 +128,26 @@ clean_target() {
         cargo clean "${managed[@]}" || return $?
     fi
 }
+prepare_target_capacity() {
+    # A linker can briefly have both the old and replacement output present.
+    # Reclaim the selected profile's project output before starting when the
+    # remaining space is below both 20% of the budget and 256 MB.
+    local available=$((limit - own_bytes))
+    if (( available < limit / 5 && available < 256000000 )); then
+        local scope=( "${clean_scope[@]}" ) arg
+        local has_profile=false
+        for arg in "${scope[@]}"; do
+            case "$arg" in
+                --profile|--profile=*|--release|-r) has_profile=true ;;
+            esac
+        done
+        if ! "$has_profile"; then scope+=(--profile dev); fi
+        validate_target || return $?
+        printf '%s\n' 'Reclaiming wxele output to leave room for temporary build files.'
+        cargo clean "${managed[@]}" --package wxele "${scope[@]}" || return $?
+        measure_targets || return $?
+    fi
+}
 build_pid=
 target_monitor_pid=
 monitor_local_target() {
@@ -187,6 +207,8 @@ if (( limit <= 0 )); then
     printf '%s\n' 'Other reserved output has used the entire 5 GB budget.' >&2
     exit 75
 fi
+prepare_target_capacity
+if (( limit <= 0 )); then exit 75; fi
 printf 'Managed target budget: %s bytes; other target: %s; extra caches: %s; reserved: %s.\n' "$limit" "$other_bytes" "$cache_bytes" "$reserved"
 setsid cargo "${args[@]}" &
 build_pid=$!

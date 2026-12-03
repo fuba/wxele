@@ -35,6 +35,9 @@ pub fn prepare(
     if settings.slide_handout == crate::slides::Handout::SpeakerNotes {
         return Err("ノートページの生成には元のプレゼンテーションが必要です".into());
     }
+    if settings.slide_handout == crate::slides::Handout::Outline {
+        return Err("アウトラインの生成には元のプレゼンテーションが必要です".into());
+    }
     let (width, height) = settings.size();
     if !crate::paper::valid([width, height]) {
         return Err("印刷用紙の寸法が不正です".into());
@@ -230,20 +233,30 @@ pub use windows::{
 pub(crate) struct PrintReport {
     pub mismatched_pages: usize,
     pub first_resolution_change: Option<(usize, [Option<u32>; 2], [i32; 2])>,
+    paper_source_fallbacks: usize,
+    first_paper_source_fallback: Option<(usize, i16)>,
 }
 
 impl PrintReport {
     pub(crate) fn status(&self) -> String {
-        let Some((page, [x, y], [actual_x, actual_y])) = self.first_resolution_change else {
-            return "印刷ジョブを送信しました".into();
-        };
-        let requested = |dpi: Option<u32>| dpi.map_or_else(|| "自動".into(), |dpi| dpi.to_string());
-        format!(
-            "印刷ジョブを送信しました。{} ページで解像度が変わりました（{page} ページ目は指定 {}×{}、実際 {actual_x}×{actual_y} dpi）",
-            self.mismatched_pages,
-            requested(x),
-            requested(y)
-        )
+        let mut status = "印刷ジョブを送信しました".to_owned();
+        if let Some((page, [x, y], [actual_x, actual_y])) = self.first_resolution_change {
+            let requested =
+                |dpi: Option<u32>| dpi.map_or_else(|| "自動".into(), |dpi| dpi.to_string());
+            status.push_str(&format!(
+                "。{} ページで解像度が変わりました（{page} ページ目は指定 {}×{}、実際 {actual_x}×{actual_y} dpi）",
+                self.mismatched_pages,
+                requested(x),
+                requested(y)
+            ));
+        }
+        if let Some((page, source)) = self.first_paper_source_fallback {
+            status.push_str(&format!(
+                "。{} ページは印刷キューの既定の給紙を使用します（{page} ページ目の給紙指定 {source} に対応するトレイを特定できませんでした）",
+                self.paper_source_fallbacks
+            ));
+        }
+        status
     }
 }
 
@@ -253,6 +266,7 @@ fn print_status_reports_requested_and_actual_resolution() {
     let status = PrintReport {
         mismatched_pages: 2,
         first_resolution_change: Some((5, [Some(300), None], [600, 600])),
+        ..PrintReport::default()
     }
     .status();
     assert!(status.contains("2 ページ"));
@@ -287,8 +301,19 @@ pub fn print_to_cups_with_copy_override(
     copies: Option<u16>,
     page_range: &str,
 ) -> Result<()> {
+    print_to_cups_status(pages, engine, destination, copies, page_range).map(|_| ())
+}
+
+#[cfg(not(windows))]
+pub fn print_to_cups_status(
+    pages: &[Page],
+    engine: &mut TextEngine,
+    destination: &str,
+    copies: Option<u16>,
+    page_range: &str,
+) -> Result<String> {
     let ranges = page_ranges(page_range, pages.len())?;
-    print_job(pages, engine, copies, &ranges, Some(destination)).map(|_| ())
+    print_job(pages, engine, copies, &ranges, Some(destination)).map(|report| report.status())
 }
 
 pub(crate) fn page_ranges(value: &str, page_count: usize) -> Result<Vec<(u16, u16)>> {
@@ -436,11 +461,15 @@ fn spool_media(page: &Page) -> Result<String> {
 }
 
 #[cfg(any(test, not(windows)))]
-fn spool_source(page: &Page) -> Option<(&'static str, &'static str)> {
-    let source = page.draws.iter().find_map(|draw| match draw {
+fn requested_spool_source(page: &Page) -> Option<i16> {
+    page.draws.iter().find_map(|draw| match draw {
         Draw::PrintPaperSource(bin) => Some(*bin),
         _ => None,
-    })?;
+    })
+}
+
+#[cfg(any(test, not(windows)))]
+fn spool_source(source: i16) -> Option<(&'static str, &'static str)> {
     // Pair each known Windows tray with its PPD slot and IPP media-source.
     match source {
         1 => Some(("Upper", "top")),
@@ -506,8 +535,9 @@ fn spool_batches_for(
     source_indices: &[usize],
     default_dpi: Option<[u32; 2]>,
     listed_options: Option<&str>,
-) -> Result<Vec<SpoolBatch>> {
+) -> Result<(Vec<SpoolBatch>, PrintReport)> {
     let mut batches: Vec<SpoolBatch> = Vec::new();
+    let mut report = PrintReport::default();
     let input_slots = listed_options.map(|listing| {
         listing
             .lines()
@@ -528,19 +558,28 @@ fn spool_batches_for(
             spool_media(page)
                 .map_err(|error| format!("印刷する{source}ページ目の用紙設定: {error}"))?,
         ];
-        if let Some((legacy, standard)) = spool_source(page)
-            && let Some(slot) = input_slots.map_or(Some(legacy), |choices| {
-                // An advertised list with no matching tray leaves selection to the queue.
-                choices
-                    .split_whitespace()
-                    .map(|choice| choice.trim_start_matches('*'))
-                    .find(|choice| {
-                        choice.eq_ignore_ascii_case(legacy) || choice.eq_ignore_ascii_case(standard)
-                    })
-            })
-        {
-            options[0].push(',');
-            options[0].push_str(slot);
+        if let Some(requested) = requested_spool_source(page) {
+            let slot = spool_source(requested).and_then(|(legacy, standard)| {
+                input_slots.map_or(Some(legacy), |choices| {
+                    // An advertised list with no matching tray leaves selection to the queue.
+                    choices
+                        .split_whitespace()
+                        .map(|choice| choice.trim_start_matches('*'))
+                        .find(|choice| {
+                            choice.eq_ignore_ascii_case(legacy)
+                                || choice.eq_ignore_ascii_case(standard)
+                        })
+                })
+            });
+            if let Some(slot) = slot {
+                options[0].push(',');
+                options[0].push_str(slot);
+            } else {
+                report.paper_source_fallbacks += 1;
+                report
+                    .first_paper_source_fallback
+                    .get_or_insert((source, requested));
+            }
         }
         if let Some(duplex) = page_duplex(page) {
             use crate::model::PrintDuplex;
@@ -572,12 +611,12 @@ fn spool_batches_for(
             });
         }
     }
-    Ok(batches)
+    Ok((batches, report))
 }
 
 #[cfg(test)]
 fn spool_batches(pages: &[&Page], default_dpi: Option<[u32; 2]>) -> Result<Vec<SpoolBatch>> {
-    spool_batches_for(pages, &[], default_dpi, None)
+    spool_batches_for(pages, &[], default_dpi, None).map(|(batches, _)| batches)
 }
 
 #[cfg(any(test, not(windows)))]
@@ -662,8 +701,11 @@ fn spool_queue_settings(
         .then(|| query(false).and_then(|options| parse_spool_default_resolution(&options)))
         .flatten();
     let listed = if needs_default_resolution && defaults.is_none()
-        || pages.iter().any(|page| spool_source(page).is_some())
-    {
+        || pages.iter().any(|page| {
+            requested_spool_source(page)
+                .and_then(spool_source)
+                .is_some()
+        }) {
         query(true)
     } else {
         None
@@ -772,26 +814,27 @@ pub(crate) fn print_job(
     let counts = plan::selected_copies(pages.iter().copied(), copies, 1)?;
     let (default_dpi, listed_options) =
         spool_queue_settings(&pages, |list| query_spool_options(destination, list));
-    let batches: Vec<_> =
-        spool_batches_for(&pages, &indices, default_dpi, listed_options.as_deref())?
-            .into_iter()
-            .flat_map(|batch| {
-                let mut start = batch.pages.start;
-                counts[batch.pages.clone()]
-                    .chunk_by(|a, b| a == b)
-                    .map(move |group| {
-                        let pages = start..start + group.len();
-                        start = pages.end;
-                        (
-                            SpoolBatch {
-                                pages,
-                                options: batch.options.clone(),
-                            },
-                            group[0],
-                        )
-                    })
-            })
-            .collect();
+    let (batches, report) =
+        spool_batches_for(&pages, &indices, default_dpi, listed_options.as_deref())?;
+    let batches: Vec<_> = batches
+        .into_iter()
+        .flat_map(|batch| {
+            let mut start = batch.pages.start;
+            counts[batch.pages.clone()]
+                .chunk_by(|a, b| a == b)
+                .map(move |group| {
+                    let pages = start..start + group.len();
+                    start = pages.end;
+                    (
+                        SpoolBatch {
+                            pages,
+                            options: batch.options.clone(),
+                        },
+                        group[0],
+                    )
+                })
+        })
+        .collect();
     // Finish every PDF before submitting anything to the OS queue.
     let files = batches
         .iter()
@@ -818,7 +861,7 @@ pub(crate) fn print_job(
             );
         }
     }
-    Ok(PrintReport::default())
+    Ok(report)
 }
 
 #[cfg(not(windows))]
@@ -1186,13 +1229,16 @@ mod tests {
             draws: source.map(Draw::PrintPaperSource).into_iter().collect(),
             ..page(595.28, 841.89)
         });
-        let batches = spool_batches_for(
+        let (batches, report) = spool_batches_for(
             &pages.each_ref(),
-            &[],
+            &[2, 4, 6, 7, 8, 9, 10, 11, 12],
             None,
             Some("InputSlot/Media Source: *Top Bottom Middle Manual Envelope LargeCapacity"),
         )
         .unwrap();
+        assert_eq!(report.paper_source_fallbacks, 1);
+        assert_eq!(report.first_paper_source_fallback, Some((5, 301)));
+        assert!(report.status().contains("5 ページ目の給紙指定 301"));
         assert_eq!(batches.len(), 7);
         assert_eq!(batches[0].pages, 0..2);
         assert_eq!(batches[0].options, ["media=iso_a4_210x297mm"]);
@@ -1207,25 +1253,27 @@ mod tests {
         ]) {
             assert_eq!(batch.options, [format!("media=iso_a4_210x297mm,{slot}")]);
         }
-        let batches = spool_batches_for(
+        let (batches, report) = spool_batches_for(
             &pages.each_ref(),
             &[],
             None,
             Some("InputSlot/Media Source: *Auto Top"),
         )
         .unwrap();
+        assert_eq!(report.paper_source_fallbacks, 6);
         assert_eq!(batches.len(), 3);
         assert_eq!(batches[1].options, ["media=iso_a4_210x297mm,Top"]);
         assert_eq!(batches[2].pages, 4..9);
         assert_eq!(batches[2].options, ["media=iso_a4_210x297mm"]);
 
-        let batches = spool_batches_for(
+        let (batches, report) = spool_batches_for(
             &pages.each_ref(),
             &[],
             None,
             Some("PageSize/Media Size: *A4 Letter"),
         )
         .unwrap();
+        assert_eq!(report.paper_source_fallbacks, 8);
         assert_eq!(batches.len(), 1);
         assert_eq!(batches[0].pages, 0..9);
         assert_eq!(batches[0].options, ["media=iso_a4_210x297mm"]);
@@ -1497,7 +1545,8 @@ mod tests {
             })
         });
         assert_eq!(queries, [false, true]);
-        let batches = spool_batches_for(&[&sheet], &[], resolution, listing.as_deref()).unwrap();
+        let (batches, _) =
+            spool_batches_for(&[&sheet], &[], resolution, listing.as_deref()).unwrap();
         assert_eq!(
             batches[0].options,
             [

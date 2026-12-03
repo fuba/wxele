@@ -2878,6 +2878,13 @@ pub fn read(mut p: Package) -> Result<Document> {
                         .any(|name| color.attr(name).is_some())
                 })
                 .map(|color| colors.resolve(color, [24, 104, 69]));
+            if let Some(m) = root.child_ns("mergeCells", NS) {
+                sheet.merges = m
+                    .elements()
+                    .filter(|e| is_sheet_element(e, "mergeCell"))
+                    .filter_map(|e| e.attr("ref").map(str::trim).map(str::to_owned))
+                    .collect();
+            }
             sheet.show_outline_symbols = outline_symbols_default(&root);
             if let Some(view) = root.child_ns("sheetViews", NS).and_then(|views| {
                 views
@@ -2899,8 +2906,11 @@ pub fn read(mut p: Package) -> Result<Document> {
                 sheet.frozen_panes = frozen_pane_splits(view);
                 if let Some(selection) = active_selection(view) {
                     sheet.active_cell = selection.attr("activeCell").and_then(parse_address);
-                    sheet.selection_end =
-                        rectangular_selection_end(selection, sheet.active_cell.unwrap_or((1, 1)));
+                    sheet.selection_end = rectangular_selection_end(
+                        selection,
+                        &sheet,
+                        sheet.active_cell.unwrap_or((1, 1)),
+                    );
                     if sheet.selection_end.is_some() {
                         sheet.active_cell.get_or_insert((1, 1));
                     }
@@ -3227,13 +3237,6 @@ pub fn read(mut p: Package) -> Result<Document> {
                         );
                     }
                 }
-            }
-            if let Some(m) = root.child_ns("mergeCells", NS) {
-                sheet.merges = m
-                    .elements()
-                    .filter(|e| is_sheet_element(e, "mergeCell"))
-                    .filter_map(|e| e.attr("ref").map(str::trim).map(str::to_owned))
-                    .collect();
             }
             let (rules, warnings) = super::conditional::read(&root, styles.as_ref(), &colors);
             sheet.conditional_rules = rules;
@@ -11907,7 +11910,7 @@ fn write_with_print_definitions(
                 patch_frozen_panes(view, splits);
             }
             if let Some(cell) = sheet.active_cell.or(sheet.selection_end.map(|_| (1, 1))) {
-                patch_active_selection(view, cell, sheet.selection_end);
+                patch_active_selection(view, sheet, cell, sheet.selection_end);
             }
             if let Some(origin) = sheet.view_origin {
                 patch_view_origin(view, origin);
@@ -13350,7 +13353,7 @@ fn frozen_view_keeps_scroll_origin_outside_fixed_rows_and_columns() {
         ((4, 1), "bottomLeft", "A4", "B4"),
         ((5, 4), "bottomRight", "D5", "D5"),
     ] {
-        patch_active_selection(&mut view, cell, None);
+        patch_active_selection(&mut view, &Sheet::new("Sheet1"), cell, None);
         patch_view_origin(&mut view, cell);
         assert_eq!(active_pane(&view), pane);
         assert_eq!(
@@ -13367,29 +13370,63 @@ fn frozen_view_keeps_scroll_origin_outside_fixed_rows_and_columns() {
     }
 }
 
-fn rectangular_selection_end(selection: &Element, active: (u32, u32)) -> Option<(u32, u32)> {
+const XLSX_VIEW_LIMITS: (u32, u32) = (1_048_576, 16_384);
+
+#[test]
+fn merged_view_selection_retains_an_interior_active_cell() {
+    let mut sheet = Sheet::new("Sheet1");
+    sheet.merges.push("C2:D3".into());
+    let mut view = Element::new("sheetView");
+    patch_active_selection(&mut view, &sheet, (2, 3), Some((1, 1)));
+    let selection = view.child("selection").unwrap();
+    assert_eq!(selection.attr("activeCell"), Some("C2"));
+    assert_eq!(selection.attr("sqref"), Some("A1:D3"));
+    assert_eq!(
+        rectangular_selection_end(selection, &sheet, (2, 3)),
+        Some((1, 1))
+    );
+}
+
+fn rectangular_selection_area(selection: &Element) -> Option<PrintArea> {
     let reference = selection.attr("sqref")?.trim();
     if reference.split_whitespace().count() != 1 {
         return None;
     }
-    opposite_selection_corner(active, range(reference)?)
+    range(reference)
 }
 
-fn patch_active_selection(view: &mut Element, (row, column): (u32, u32), end: Option<(u32, u32)>) {
-    if !(1..=1_048_576).contains(&row) || !(1..=16_384).contains(&column) {
+fn rectangular_selection_end(
+    selection: &Element,
+    sheet: &Sheet,
+    active: (u32, u32),
+) -> Option<(u32, u32)> {
+    grid_selection_endpoint(
+        sheet,
+        active,
+        rectangular_selection_area(selection)?,
+        XLSX_VIEW_LIMITS,
+    )
+}
+
+fn patch_active_selection(
+    view: &mut Element,
+    sheet: &Sheet,
+    (row, column): (u32, u32),
+    end: Option<(u32, u32)>,
+) {
+    let active = (row, column);
+    let inside_sheet =
+        |(r, c)| (1..=XLSX_VIEW_LIMITS.0).contains(&r) && (1..=XLSX_VIEW_LIMITS.1).contains(&c);
+    if !inside_sheet(active) {
         return;
     }
-    let active = (row, column);
-    let end = end.filter(|&(r, c)| {
-        (1..=1_048_576).contains(&r) && (1..=16_384).contains(&c) && (r, c) != active
-    });
+    let end = end.filter(|&cell| inside_sheet(cell) && cell != active);
     let address = address(row, column);
-    let reference = end.map_or_else(
+    let area =
+        end.map(|end| expand_grid_selection(sheet, grid_rect(active, end), XLSX_VIEW_LIMITS));
+    let reference = area.map_or_else(
         || address.clone(),
-        |(r, c)| {
-            PrintRegion::Cells((row.min(r), column.min(c), row.max(r), column.max(c)))
-                .reference(false)
-        },
+        |area| PrintRegion::Cells(area).reference(false),
     );
     let pane = if let Some((top, left)) = frozen_pane_splits(view) {
         let pane = match (top > 0 && row > top, left > 0 && column > left) {
@@ -13408,7 +13445,10 @@ fn patch_active_selection(view: &mut Element, (row, column): (u32, u32), end: Op
     };
     let update = |selection: &mut Element| {
         if selection.attr("activeCell") != Some(address.as_str())
-            || rectangular_selection_end(selection, active) != end
+            || match area {
+                Some(area) => rectangular_selection_area(selection) != Some(area),
+                None => rectangular_selection_end(selection, sheet, active).is_some(),
+            }
         {
             selection.set("activeCell", &address);
             selection.set("sqref", &reference);

@@ -6585,6 +6585,10 @@ pub struct Slide {
     pub legacy_text_flow: [u8; 2],
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub legacy_body_line_flows: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub legacy_outline_levels: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub legacy_outline_bullets: Vec<Option<char>>,
     /// Original text box anchors in PowerPoint master units, title first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub legacy_text_bounds: Vec<Option<[i32; 4]>>,
@@ -6618,7 +6622,10 @@ impl Slide {
         let old_lines = self.body.split('\n').count();
         // A line-for-line edit keeps the existing box assignment even when
         // longer or shorter text shifts the byte offset of a separator.
-        if value.split('\n').count() != old_lines && self.legacy_body_line_flows.len() == old_lines
+        if value.split('\n').count() != old_lines
+            && (self.legacy_body_line_flows.len() == old_lines
+                || self.legacy_outline_levels.len() == old_lines
+                || self.legacy_outline_bullets.len() == old_lines)
         {
             let prefix = self
                 .body
@@ -6642,7 +6649,17 @@ impl Slide {
                 .count();
             let new_edit = &value.as_bytes()[prefix..value.len() - suffix];
             let added = new_edit.iter().filter(|&&byte| byte == b'\n').count();
-            {
+            if self.legacy_outline_levels.len() == old_lines {
+                let level = self.legacy_outline_levels[first];
+                self.legacy_outline_levels
+                    .splice(first..=last, std::iter::repeat_n(level, added + 1));
+            }
+            if self.legacy_outline_bullets.len() == old_lines {
+                let bullet = self.legacy_outline_bullets[first];
+                self.legacy_outline_bullets
+                    .splice(first..=last, std::iter::repeat_n(bullet, added + 1));
+            }
+            if self.legacy_body_line_flows.len() == old_lines {
                 self.legacy_body_box_starts
                     .retain(|&start| start <= first || start > last);
                 let flow = self.legacy_body_line_flows[first];
@@ -6888,6 +6905,8 @@ impl Document {
                     legacy_text_rotations: Vec::new(),
                     legacy_text_bounds: Default::default(),
                     legacy_body_line_flows: Vec::new(),
+                    legacy_outline_levels: Vec::new(),
+                    legacy_outline_bullets: Vec::new(),
                     legacy_text_flow: [0; 2],
                     legacy_gradient: None,
                     legacy_shapes: Vec::new(),
@@ -7551,6 +7570,48 @@ pub(crate) fn split_sheet_reference(value: &str) -> Option<(String, &str)> {
 
 pub type PrintArea = (u32, u32, u32, u32);
 
+pub(crate) fn grid_rect(start: (u32, u32), end: (u32, u32)) -> PrintArea {
+    (
+        start.0.min(end.0),
+        start.1.min(end.1),
+        start.0.max(end.0),
+        start.1.max(end.1),
+    )
+}
+
+pub(crate) fn expand_grid_selection(
+    sheet: &Sheet,
+    mut area: PrintArea,
+    limits: (u32, u32),
+) -> PrintArea {
+    // Whole-row and whole-column heading selections retain their axis.
+    if (area.0 == 1 && area.2 == limits.0) || (area.1 == 1 && area.3 == limits.1) {
+        return area;
+    }
+    let merges: Vec<_> = sheet
+        .merges
+        .iter()
+        .filter_map(|value| range(value))
+        .filter(|&(_, _, bottom, right)| bottom <= limits.0 && right <= limits.1)
+        .collect();
+    loop {
+        let previous = area;
+        for &(top, left, bottom, right) in &merges {
+            if top <= area.2 && bottom >= area.0 && left <= area.3 && right >= area.1 {
+                area = (
+                    top.min(area.0),
+                    left.min(area.1),
+                    bottom.max(area.2),
+                    right.max(area.3),
+                );
+            }
+        }
+        if area == previous {
+            return area;
+        }
+    }
+}
+
 pub(crate) fn opposite_selection_corner(
     active: (u32, u32),
     (top, left, bottom, right): PrintArea,
@@ -7569,6 +7630,23 @@ pub(crate) fn opposite_selection_corner(
         opposite(active.1, left, right)?,
     );
     (end != active).then_some(end)
+}
+
+pub(crate) fn grid_selection_endpoint(
+    sheet: &Sheet,
+    active: (u32, u32),
+    area @ (top, left, bottom, right): PrintArea,
+    limits: (u32, u32),
+) -> Option<(u32, u32)> {
+    if !(top..=bottom).contains(&active.0) || !(left..=right).contains(&active.1) {
+        return None;
+    }
+    opposite_selection_corner(active, area).or_else(|| {
+        [(top, left), (top, right), (bottom, left), (bottom, right)]
+            .into_iter()
+            .filter(|&end| end != active)
+            .find(|&end| expand_grid_selection(sheet, grid_rect(active, end), limits) == area)
+    })
 }
 
 pub(crate) fn conditional_range_anchor(

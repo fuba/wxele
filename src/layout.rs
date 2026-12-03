@@ -2689,6 +2689,16 @@ fn build_pages(
                     crate::formats::pptx::saved_show_order(doc, slides, name)?.unwrap_or_else(all)
                 }
             };
+            if physical && doc.print.slide_handout == crate::slides::Handout::Outline {
+                return slide_outline_pages(
+                    doc,
+                    slides,
+                    selected
+                        .into_iter()
+                        .filter(|&i| include_hidden_slides || !slides[i].hidden),
+                    engine,
+                );
+            }
             if selected
                 .iter()
                 .filter(|&&index| include_hidden_slides || !slides[index].hidden)
@@ -3692,6 +3702,245 @@ fn wrapped_spreadsheet_cells_keep_combining_marks_on_their_line() {
     let mark = glyph(|text| text.contains('\u{3099}'));
     assert!((space.y - mark.y).abs() < 6.);
     assert!(height > style.size * 1.2);
+}
+
+#[test]
+fn outline_print_uses_paper_and_paginates_text_without_slide_artwork() {
+    use crate::slides::Handout;
+    let mut document = Document::new(Kind::Presentation);
+    document.print.slide_handout = Handout::Outline;
+    document.print.paper = "A5".into();
+    document.print.landscape = false;
+    let Content::Slides(slides) = &mut document.content else {
+        unreachable!()
+    };
+    slides[0].title = "東京 👩‍💻".into();
+    slides[0].body = "Tiếng Việt / 한국어 / 中文\n".repeat(90);
+    slides[0].notes = "EXCLUDED-NOTES".into();
+    slides[0].background = Some([138, 160, 180]);
+    let mut hidden = slides[0].clone();
+    hidden.title = "HIDDEN".into();
+    hidden.body.clear();
+    hidden.hidden = true;
+    slides.push(hidden);
+    let mut document =
+        crate::formats::pptx::read(crate::formats::pptx::write(&document).unwrap()).unwrap();
+    assert_eq!(document.print.slide_handout, Handout::Outline);
+    let mut engine = TextEngine::default();
+    let output = print_pages_for(&document, &mut engine, PrintScope::Workbook).unwrap();
+    assert!(output.len() > 1);
+    let headings = |pages: &[Page]| {
+        pages
+            .iter()
+            .flat_map(|page| &page.draws)
+            .filter_map(|draw| match draw {
+                Draw::OutlineHeading { title, .. } => Some(title.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(headings(&output), ["1. 東京 👩‍💻"]);
+    assert!(
+        output
+            .iter()
+            .all(|page| (page.width, page.height) == document.print.size())
+    );
+    let text = |pages: &[Page]| {
+        pages
+            .iter()
+            .flat_map(|page| &page.draws)
+            .filter_map(|draw| match draw {
+                Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                _ => None,
+            })
+            .collect::<String>()
+    };
+    assert!(text(&output).contains("Tiếng"));
+    assert!(!text(&output).contains("EXCLUDED-NOTES"));
+    assert!(
+        !output
+            .iter()
+            .flat_map(|page| &page.draws)
+            .any(|draw| matches!(
+                draw,
+                Draw::Rect {
+                    color: [138, 160, 180],
+                    ..
+                }
+            ))
+    );
+    assert_eq!(pages(&document, &mut engine).unwrap().len(), 1);
+    document.print.slide_print_hidden = true;
+    let output = print_pages_for(&document, &mut engine, PrintScope::Workbook).unwrap();
+    assert_eq!(headings(&output), ["1. 東京 👩‍💻", "2. HIDDEN"]);
+}
+
+fn slide_outline_pages(
+    doc: &Document,
+    slides: &[Slide],
+    selected: impl Iterator<Item = usize>,
+    engine: &mut TextEngine,
+) -> Result<Vec<Page>> {
+    let settings = &doc.print;
+    let (width, height) = settings.size();
+    let margins = page_margins(settings, width, height)?;
+    let body_width = width - margins.left - margins.right;
+    let bottom = height - margins.bottom;
+    let indent = 14_f32.min(body_width / 4.);
+    let heading_style = Style {
+        size: 14.,
+        bold: true,
+        color: [0; 3],
+        ..Style::default()
+    };
+    let body_style = Style {
+        size: 11.,
+        color: [0; 3],
+        ..Style::default()
+    };
+    let new_page = |number| Page {
+        width,
+        height,
+        label: format!("アウトライン {number}"),
+        draws: settings
+            .print_paper_code()
+            .map(Draw::PrintPaper)
+            .into_iter()
+            .chain(crate::print_color::marker(settings.slide_print_color))
+            .chain([Draw::Clip {
+                x: margins.left,
+                y: margins.top,
+                w: body_width,
+                h: bottom - margins.top,
+            }])
+            .collect(),
+    };
+    let mut pages = Vec::new();
+    let mut page = new_page(1);
+    let mut y = margins.top;
+    let mut any_slide = false;
+    let mut themes = crate::formats::pptx::SlideThemeCache::default();
+    for i in selected {
+        any_slide = true;
+        let slide = &slides[i];
+        let title = if slide.title.trim().is_empty() {
+            format!("スライド {}", i + 1)
+        } else {
+            format!("{}. {}", i + 1, slide.title.trim())
+        };
+        let mut bookmark = Some(title.split_whitespace().collect::<Vec<_>>().join(" "));
+        let body = crate::formats::pptx::outline_body(doc, slide, &mut themes).or_else(|| {
+            (!slide.legacy_outline_levels.is_empty() || !slide.legacy_outline_bullets.is_empty())
+                .then(|| {
+                    slide
+                        .body
+                        .trim_end()
+                        .split('\n')
+                        .enumerate()
+                        .map(|(index, text)| {
+                            let level =
+                                slide.legacy_outline_levels.get(index).copied().unwrap_or(0);
+                            let bullet = slide
+                                .legacy_outline_bullets
+                                .get(index)
+                                .copied()
+                                .flatten()
+                                .map(crate::formats::pptx::SlideBullet::from_character);
+                            (text.to_owned(), usize::from(level), bullet)
+                        })
+                        .collect()
+                })
+        });
+        let body = body.as_deref().unwrap_or_default();
+        let paragraphs = body.iter().map(|(text, level, bullet)| {
+            let offset = (indent * (*level + 1) as f32).min(body_width / 2.);
+            (
+                if text.is_empty() { " " } else { text },
+                &body_style,
+                offset,
+                bullet.as_ref(),
+            )
+        });
+        let fallback =
+            body.is_empty()
+                .then_some((slide.body.trim_end(), &body_style, indent, None));
+        for (text, style, offset, bullet) in
+            std::iter::once((title.as_str(), &heading_style, 0., None))
+                .chain(paragraphs)
+                .chain(fallback)
+        {
+            if text.is_empty() {
+                continue;
+            }
+            let (mut marker, marker_width) = bullet.map_or((Vec::new(), 0.), |bullet| {
+                let mut bullet = bullet.clone();
+                bullet.color = None;
+                bullet.size = None;
+                bullet.left_margin = None;
+                bullet.indent = None;
+                let (draws, width, _) = slide_bullet_draws(
+                    engine,
+                    &bullet,
+                    style,
+                    [0., 0., body_width - offset],
+                    &ParagraphFormat::default(),
+                );
+                (draws, width.min((body_width - offset) / 3.))
+            });
+            let text_offset = offset + marker_width;
+            let (draws, _, _, lines) = engine.shape_lines(
+                text,
+                style,
+                0.,
+                0.,
+                body_width - text_offset,
+                f32::MAX,
+                None,
+                style.size * 1.25,
+                false,
+            );
+            for line in lines {
+                let line_height = line.height.max(line.ink_height);
+                if line_height > bottom - margins.top {
+                    return Err("アウトラインの文字を配置する領域が足りません".into());
+                }
+                if y + line_height > bottom {
+                    page.draws.push(Draw::EndClip);
+                    pages.push(page);
+                    if pages.len() >= MAX_LAYOUT_PAGES {
+                        return Err(PAGE_LIMIT_ERROR.into());
+                    }
+                    page = new_page(pages.len() + 1);
+                    y = margins.top;
+                }
+                if let Some(title) = bookmark.take() {
+                    page.draws.push(Draw::OutlineHeading {
+                        title,
+                        level: 0,
+                        position: [margins.left, y],
+                    });
+                }
+                let line_draws = &draws[line.range];
+                let marker_y = slide_draw_baseline(line_draws).unwrap_or(line.top + style.size)
+                    - slide_draw_baseline(&marker).unwrap_or(0.);
+                page.draws.extend(marker.drain(..).map(|draw| {
+                    transform_draw(draw, 1., margins.left + offset, y - line.top + marker_y)
+                }));
+                page.draws.extend(line_draws.iter().cloned().map(|draw| {
+                    transform_draw(draw, 1., margins.left + text_offset, y - line.top)
+                }));
+                y += line_height;
+            }
+        }
+        y += 8.;
+    }
+    if !any_slide {
+        return Err("印刷・PDF出力の対象となるスライドがありません".into());
+    }
+    page.draws.push(Draw::EndClip);
+    pages.push(page);
+    crate::printing::plan::validate(&pages)?;
+    Ok(pages)
 }
 
 fn speaker_notes_pages(
@@ -23791,9 +24040,7 @@ fn draw_date_ticks(
             || (!labels.axis_hidden && labels.minor_tick.unwrap_or_default() != AxisTickMark::None))
     {
         minor = match labels.date_base_unit {
-            DateAxisBaseUnit::Months if fixed_major != Some((1., "months")) => {
-                calendar_minor(1., "months")
-            }
+            DateAxisBaseUnit::Months => calendar_minor(1., "months"),
             DateAxisBaseUnit::Years => calendar_minor(1., "years"),
             _ => match fixed_major {
                 Some((amount, "days")) if amount.is_finite() && amount > 0. => {
@@ -23855,6 +24102,38 @@ fn draw_date_ticks(
         }
     }
     major
+}
+
+#[test]
+fn automatic_minor_gridlines_respect_monthly_base_units() {
+    let mut labels = CategoryLabels {
+        gridlines: [false, true],
+        date_base_unit: DateAxisBaseUnit::Months,
+        date_intervals: [Some(("1".into(), "months".into())), None],
+        ..CategoryLabels::default()
+    };
+    let draw = |labels: &CategoryLabels| {
+        let mut page = Page {
+            width: 300.,
+            height: 200.,
+            draws: Vec::new(),
+            label: String::new(),
+        };
+        draw_date_ticks(
+            &mut page,
+            labels,
+            [45_322., 45_474.],
+            false,
+            (20., 1., false),
+            [20., 20., 250., 150.],
+            DateSystem::Excel1900,
+            30.,
+        );
+        page.draws.len()
+    };
+    assert_eq!(draw(&labels), 0);
+    labels.date_intervals[0].as_mut().unwrap().0 = "2".into();
+    assert!(draw(&labels) > 0);
 }
 
 #[test]

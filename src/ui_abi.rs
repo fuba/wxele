@@ -1209,10 +1209,12 @@ pub enum ViewButton {
     UnfreezePanes,
     FreezeTopRow,
     FreezeFirstColumn,
+    PrintGuides,
+    AutoPageBreaks,
 }
 
 impl ViewButton {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::Preview,
         Self::Edit,
         Self::Collapse,
@@ -1223,6 +1225,8 @@ impl ViewButton {
         Self::UnfreezePanes,
         Self::FreezeTopRow,
         Self::FreezeFirstColumn,
+        Self::PrintGuides,
+        Self::AutoPageBreaks,
     ];
 }
 
@@ -1232,6 +1236,9 @@ pub mod view_flags {
     pub const NOTES_VISIBLE: u32 = 4;
     pub const CAN_CHANGE_PANES: u32 = 8;
     pub const SELECTION_AFTER_A1: u32 = 16;
+    pub const PRINT_GUIDES_VISIBLE: u32 = 32;
+    pub const AUTO_PAGE_BREAKS_VISIBLE: u32 = 64;
+    pub const CAN_CHANGE_AUTO_PAGE_BREAKS: u32 = 128;
     pub const COMMAND_MASK: u8 = 15;
     pub const ENABLED: u8 = 16;
     pub const SELECTED: u8 = 32;

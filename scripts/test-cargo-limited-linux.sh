@@ -34,6 +34,11 @@ case "${WXELE_FAKE_MODE:-ok}" in
         (sleep 12; printf 'leaked\n' >"$WXELE_FAKE_LATE") &
         wait
         ;;
+    replace)
+        # Simulate a linker producing the new artifact before replacing the old.
+        truncate -s 350000 "$WXELE_FAKE_TARGET/replacement"
+        sleep 2
+        ;;
     finish_during_measure)
         truncate -s 2000000 "$WXELE_FAKE_TARGET/probe"
         for _ in {1..200}; do
@@ -138,6 +143,13 @@ truncate -s 100000 "$project/target/dependency"
 WXELE_CARGO_RESERVED_BYTES=4999000000 run_case 0 "${runner[@]}" check --release
 [[ ! -e "$project/target/probe" && -f "$project/source-sentinel" && -f "$project/target/dependency" ]]
 [[ "$(cat "$WXELE_FAKE_LOG")" == *$'--package\nwxele\n--release'* ]]
+truncate -s 750000 "$project/target/probe"
+truncate -s 100000 "$project/target/dependency"
+WXELE_CARGO_RESERVED_BYTES=4999000000 WXELE_FAKE_MODE=replace \
+    run_case 0 "${runner[@]}" build --release
+[[ ! -e "$project/target/probe" && -f "$project/target/dependency" && -f "$project/target/replacement" ]]
+[[ "$(cat "$test_root/output")" == *'Reclaiming wxele output to leave room for temporary build files.'* ]]
+rm -- "$project/target/replacement"
 truncate -s 2000000 "$project/target/dependency"
 WXELE_CARGO_RESERVED_BYTES=4999000000 run_case 0 "${runner[@]}" check
 [[ ! -e "$project/target/dependency" && -f "$project/source-sentinel" ]]
@@ -193,4 +205,4 @@ mkdir -- "$project/target"
 sleep 8
 [[ ! -e "$test_root/late1" && ! -e "$test_root/late2" && ! -e "$test_root/late_cache" ]]
 [[ "$(cat "$project/source-sentinel")" == keep && "$(cat "$test_root/other/sentinel")" == other ]]
-printf '%s\n' '21 Linux build-budget checks passed (arguments, validation, exit status, scoped and full cleanup, process groups, combined budget, newly created targets and Cargo caches, symlinks, hard links, measurement retries, slow external measurement and build completion during measurement).'
+printf '%s\n' '22 Linux build-budget checks passed (arguments, validation, exit status, pre-build headroom, scoped and full cleanup, process groups, combined budget, newly created targets and Cargo caches, symlinks, hard links, measurement retries, slow external measurement and build completion during measurement).'

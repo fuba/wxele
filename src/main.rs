@@ -243,7 +243,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .transpose()?;
         #[cfg(not(windows))]
         if print_cups {
-            wxele::printing::print_to_cups_with_copy_override(
+            let status = wxele::printing::print_to_cups_status(
                 &pages,
                 &mut engine,
                 output,
@@ -251,7 +251,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 page_range.unwrap_or(""),
             )
             .map_err(std::io::Error::other)?;
-            println!("印刷ジョブを送信しました");
+            println!("{status}");
             return Ok(());
         }
         #[cfg(windows)]
@@ -3151,7 +3151,7 @@ fn demos(dir: &Path) -> wxele::Result<()> {
         &dir.join("段落の先頭末尾の分離防止-分離を許可.docx"),
     )?;
     let mut slides = Document::new(Kind::Presentation);
-    slides.content=Content::Slides(vec![Slide{background:None,inherited_background:None,hidden:false,title:"Wxele".into(),body:"Rust で作る Office ワークスペース\n日本語 / 中文 / 한국어 / Tiếng Việt".into(),notes:String::new(),legacy_body_box_starts:vec![],legacy_text_font_scales:vec![],legacy_text_no_wrap:vec![],legacy_text_alignment:vec![],legacy_text_insets:vec![],legacy_text_rotations:vec![],legacy_text_bounds:Default::default(),legacy_body_line_flows:vec![],legacy_text_flow:[0;2],legacy_gradient:None,legacy_shapes:vec![],legacy_ppt_id:None,source_part:None},Slide{background:None,inherited_background:None,hidden:false,title:"最初のステップ".into(),body:"セルを選び、数式バーで編集\nファイルのパスを指定して保存\n印刷プレビューから PDF 出力".into(),notes:String::new(),legacy_body_box_starts:vec![],legacy_text_font_scales:vec![],legacy_text_no_wrap:vec![],legacy_text_alignment:vec![],legacy_text_insets:vec![],legacy_text_rotations:vec![],legacy_text_bounds:Default::default(),legacy_body_line_flows:vec![],legacy_text_flow:[0;2],legacy_gradient:None,legacy_shapes:vec![],legacy_ppt_id:None,source_part:None}]);
+    slides.content=Content::Slides(vec![Slide{background:None,inherited_background:None,hidden:false,title:"Wxele".into(),body:"Rust で作る Office ワークスペース\n日本語 / 中文 / 한국어 / Tiếng Việt".into(),notes:String::new(),legacy_body_box_starts:vec![],legacy_text_font_scales:vec![],legacy_text_no_wrap:vec![],legacy_text_alignment:vec![],legacy_text_insets:vec![],legacy_text_rotations:vec![],legacy_text_bounds:Default::default(),legacy_body_line_flows:vec![],legacy_outline_levels:vec![],legacy_outline_bullets:vec![],legacy_text_flow:[0;2],legacy_gradient:None,legacy_shapes:vec![],legacy_ppt_id:None,source_part:None},Slide{background:None,inherited_background:None,hidden:false,title:"最初のステップ".into(),body:"セルを選び、数式バーで編集\nファイルのパスを指定して保存\n印刷プレビューから PDF 出力".into(),notes:String::new(),legacy_body_box_starts:vec![],legacy_text_font_scales:vec![],legacy_text_no_wrap:vec![],legacy_text_alignment:vec![],legacy_text_insets:vec![],legacy_text_rotations:vec![],legacy_text_bounds:Default::default(),legacy_body_line_flows:vec![],legacy_outline_levels:vec![],legacy_outline_bullets:vec![],legacy_text_flow:[0;2],legacy_gradient:None,legacy_shapes:vec![],legacy_ppt_id:None,source_part:None}]);
     formats::save(&mut slides, &dir.join("紹介.pptx"))?;
     let mut sorted_demo = Document::new(Kind::Spreadsheet);
     if let Content::Sheets(ss) = &mut sorted_demo.content {

@@ -15126,18 +15126,25 @@ impl App {
                     ))
                     .push(separator());
                 let commands = |window| {
-                    let frozen = match &self.doc().content {
+                    let (frozen, auto_page_breaks) = match &self.doc().content {
                         Content::Sheets(sheets) => {
-                            sheets[self.sheet].frozen_panes.unwrap_or_default()
+                            let sheet = &sheets[self.sheet];
+                            (
+                                sheet.frozen_panes.unwrap_or_default(),
+                                sheet.show_auto_page_breaks,
+                            )
                         }
-                        _ => (0, 0),
+                        _ => ((0, 0), false),
                     };
                     let can_change_panes = !self.doc().read_only && !self.on_chart_sheet();
                     let flags = (u32::from(self.preview) * PREVIEW)
                         | (u32::from(window) * WINDOW)
                         | (u32::from(self.show_slide_notes) * NOTES_VISIBLE)
                         | (u32::from(can_change_panes) * CAN_CHANGE_PANES)
-                        | (u32::from(self.selected != (1, 1)) * SELECTION_AFTER_A1);
+                        | (u32::from(self.selected != (1, 1)) * SELECTION_AFTER_A1)
+                        | (u32::from(self.show_print_break_guides) * PRINT_GUIDES_VISIBLE)
+                        | (u32::from(auto_page_breaks) * AUTO_PAGE_BREAKS_VISIBLE)
+                        | (u32::from(!self.doc().read_only) * CAN_CHANGE_AUTO_PAGE_BREAKS);
                     row![].spacing(2).extend(
                         ui_runtime::view_commands(self.doc().kind(), flags, frozen).map(
                             |(item, enabled, selected)| {
@@ -15154,12 +15161,19 @@ impl App {
                                     V::FreezeTopRow => Message::SetFrozenPanes((1, 0)),
                                     V::FreezeFirstColumn => Message::SetFrozenPanes((0, 1)),
                                     V::UnfreezePanes => Message::SetFrozenPanes((0, 0)),
+                                    V::PrintGuides => Message::TogglePrintBreakGuides,
+                                    V::AutoPageBreaks => Message::SheetShowAutoPageBreaks(!auto_page_breaks),
                                 });
                                 let spec = ui_runtime::view_button(item);
+                                let tooltip = if matches!(item, V::PrintGuides) {
+                                    "印刷範囲とページ境界を表示します。倍率指定時は境界をドラッグして手動改ページを設定できます。"
+                                } else {
+                                    &spec.label
+                                };
                                 hint(
                                     described_command(spec, message)
                                         .style(move |_, status| command_style(status, selected)),
-                                    &spec.label,
+                                    tooltip,
                                 )
                             },
                         ),
@@ -15234,21 +15248,6 @@ impl App {
                     groups = groups.push(separator()).push(group(
                         "表示する項目",
                         row![
-                            hint(
-                                command_selected(
-                                    FileNew,
-                                    "印刷ガイド",
-                                    Message::TogglePrintBreakGuides,
-                                    self.show_print_break_guides,
-                                ),
-                                "印刷範囲とページ境界を表示します。倍率指定時は境界をドラッグして手動改ページを設定できます。",
-                            ),
-                            command_toggle(
-                                FileNew,
-                                "自動改ページ線",
-                                editable.then_some(Message::SheetShowAutoPageBreaks(!sheet.show_auto_page_breaks)),
-                                sheet.show_auto_page_breaks,
-                            ),
                             command_toggle(
                                 SheetHeadings,
                                 "行・列見出し",
@@ -15259,7 +15258,9 @@ impl App {
                             command_toggle(
                                 Add,
                                 "アウトライン記号",
-                                editable.then_some(Message::SheetShowOutlineSymbols(!sheet.show_outline_symbols)),
+                                editable.then_some(Message::SheetShowOutlineSymbols(
+                                    !sheet.show_outline_symbols
+                                )),
                                 sheet.show_outline_symbols,
                             ),
                             command_toggle(
@@ -15272,7 +15273,9 @@ impl App {
                                 command_toggle_button(
                                     AlignJustify,
                                     "数式を表示",
-                                    editable.then_some(Message::SheetShowFormulas(!sheet.show_formulas)),
+                                    editable.then_some(Message::SheetShowFormulas(
+                                        !sheet.show_formulas
+                                    )),
                                     sheet.show_formulas,
                                 ),
                                 "数式を表示（Ctrl + バッククォート）",

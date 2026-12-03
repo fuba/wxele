@@ -65,6 +65,7 @@ mod xls_borders;
 mod xls_charts;
 pub(crate) use xls_charts::chart_axis_title_offsets;
 pub(crate) use xls_charts::edit_chart_references as edit_xls_chart_references;
+pub(crate) use xls_charts::{validate_xls_date_intervals, validate_xls_date_range};
 mod xls_columns;
 mod xls_conditional;
 mod xls_fonts;

@@ -4672,11 +4672,8 @@ pub extern "C" fn slide_handout_button(index: u32, part: u32) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn slide_handout_options(colors: u32) -> u64 {
-    u64::from_le_bytes(if colors != 0 {
-        [1, 2, 3, 0, 0, 0, 0, 0]
-    } else {
-        [1, 2, 3, 4, 5, 6, 7, 8]
-    })
+    // Each nonzero nibble is a one-based index into the matching option list.
+    if colors != 0 { 0x321 } else { 0x9_8765_4321 }
 }
 
 #[unsafe(no_mangle)]
@@ -4693,6 +4690,7 @@ pub extern "C" fn slide_handout_option_label(colors: u32, index: u32) -> u64 {
             "用紙1枚に9スライド",
             "ノートページ",
             "配布資料（1スライド）",
+            "アウトライン",
         ]
     };
     labels
@@ -5149,6 +5147,21 @@ pub extern "C" fn word_table_panel_rows(active: u32, count: u32) -> u64 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn word_table_panel_spec(part: u32) -> u64 {
+    match part {
+        0 => {
+            let label = "表のセル";
+            label.as_ptr() as u64 | ((label.len() as u64) << 32)
+        }
+        1 => u64::from_le_bytes([112, 28, 24, 13, 12, 1, 3, 0]),
+        2 => u64::from_le_bytes([222, 237, 249, 248, 250, 252, 0, 0]),
+        3 => u64::from_le_bytes([31, 42, 54, 179, 196, 207, 0, 0]),
+        4 => u64::from_le_bytes([238, 243, 247, 0, 0, 0, 0, 0]),
+        _ => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn word_insert_states(editable: i32, paragraph: i32, selected: u32) -> u64 {
     use ui_abi::WordInsertControl::{
         self, AppendParagraph, InsertTable, PageBreak, TableColumns, TableRows,
@@ -5216,6 +5229,8 @@ pub extern "C" fn view_button(index: u32, part: u32) -> u64 {
         UnfreezePanes => "固定解除",
         FreezeTopRow => "先頭行を固定",
         FreezeFirstColumn => "先頭列を固定",
+        PrintGuides => "印刷ガイド",
+        AutoPageBreaks => "自動改ページ線",
     };
     match part {
         0 => word_decoration_string(label),
@@ -5252,6 +5267,17 @@ pub extern "C" fn view_button(index: u32, part: u32) -> u64 {
                 static COLUMN: [[u8; 5]; 2] = [rectangle(3, 4, 23, 22), line(9, 4, 9, 22)];
                 icon_descriptor(&COLUMN)
             }
+            PrintGuides => icon_descriptor(&PAGE_TEXT),
+            AutoPageBreaks => {
+                static BREAK: [[u8; 5]; 5] = [
+                    rectangle(3, 2, 23, 24),
+                    line(5, 13, 8, 13),
+                    line(10, 13, 13, 13),
+                    line(15, 13, 18, 13),
+                    line(20, 13, 22, 13),
+                ];
+                icon_descriptor(&BREAK)
+            }
         },
         _ => 0,
     }
@@ -5268,12 +5294,16 @@ pub extern "C" fn ribbon_view_commands(kind: u32, flags: u32, rows: u32, columns
     } else if kind == 0 && !preview {
         &[
             first,
+            PrintGuides,
+            AutoPageBreaks,
             Collapse,
             FreezePanes,
             FreezeTopRow,
             FreezeFirstColumn,
             UnfreezePanes,
         ]
+    } else if kind == 0 {
+        &[first, PrintGuides, AutoPageBreaks, Collapse]
     } else if kind == 2 {
         &[first, Collapse, SlideNotes]
     } else {
@@ -5292,6 +5322,11 @@ pub extern "C" fn ribbon_view_commands(kind: u32, flags: u32, rows: u32, columns
             FreezeFirstColumn => (editable, frozen == (0, 1)),
             UnfreezePanes => (editable && frozen != (0, 0), false),
             SlideNotes => (true, flags & NOTES_VISIBLE != 0),
+            PrintGuides => (true, flags & PRINT_GUIDES_VISIBLE != 0),
+            AutoPageBreaks => (
+                flags & CAN_CHANGE_AUTO_PAGE_BREAKS != 0,
+                flags & AUTO_PAGE_BREAKS_VISIBLE != 0,
+            ),
             _ => (true, false),
         };
         *entry = (item as u8 + 1) | (u8::from(enabled) * ENABLED) | (u8::from(selected) * SELECTED);

@@ -96,6 +96,7 @@ struct UiRuntime {
     word_insert_states: TypedFunc<(i32, i32, u32), u64>,
     word_insert_label: TypedFunc<(u32, i32), u64>,
     word_table_panel_rows: TypedFunc<(u32, u32), u64>,
+    word_table_panel_spec: TypedFunc<u32, u64>,
     home_format_text: TypedFunc<i32, u64>,
     home_format_metrics: TypedFunc<i32, u64>,
     home_format_icon: TypedFunc<i32, u64>,
@@ -359,6 +360,7 @@ impl UiRuntime {
             word_insert_states: instance.get_typed_func(&store, "word_insert_states")?,
             word_insert_label: instance.get_typed_func(&store, "word_insert_label")?,
             word_table_panel_rows: instance.get_typed_func(&store, "word_table_panel_rows")?,
+            word_table_panel_spec: instance.get_typed_func(&store, "word_table_panel_spec")?,
             home_format_text: instance.get_typed_func(&store, "home_format_text")?,
             home_format_metrics: instance.get_typed_func(&store, "home_format_metrics")?,
             home_format_icon: instance.get_typed_func(&store, "home_format_icon")?,
@@ -3179,9 +3181,8 @@ fn slide_handout_options<T: Copy>(colors: bool, values: &[T]) -> Vec<SlideHandou
             .slide_handout_options
             .call(&mut ui.store, kind)
             .expect("read slide handout options in Wasm");
-        options
-            .to_le_bytes()
-            .into_iter()
+        (0..16)
+            .map(|slot| ((options >> (slot * 4)) & 15) as u8)
             .take_while(|code| *code != 0)
             .map(|code| {
                 let index = u32::from(code - 1);
@@ -3234,6 +3235,7 @@ fn wasm_handout_ribbon_disables_fit_outside_single_slide_output() {
     assert_eq!(layouts[2].to_string(), "3スライド＋メモ欄");
     assert_eq!(layouts[6].to_string(), "ノートページ");
     assert_eq!(layouts[7].to_string(), "配布資料（1スライド）");
+    assert_eq!(layouts[8].to_string(), "アウトライン");
     let colors = slide_handout_colors();
     assert_eq!(
         colors.iter().map(|option| option.value).collect::<Vec<_>>(),
@@ -3821,6 +3823,75 @@ pub(super) fn word_table_panel_rows(active: usize, count: usize) -> std::ops::Ra
             .expect("read Word table row window from Wasm")
     });
     bounds as u32 as usize..(bounds >> 32) as usize
+}
+
+pub(super) struct WordTablePanelSpec {
+    pub label: String,
+    pub cell_width: f32,
+    pub cell_height: f32,
+    pub row_label_width: f32,
+    pub cell_text_size: f32,
+    pub label_text_size: f32,
+    pub cell_spacing: f32,
+    pub heading_spacing: f32,
+    pub selected: iced::Color,
+    pub unselected: iced::Color,
+    pub text: iced::Color,
+    pub border: iced::Color,
+    pub background: iced::Color,
+}
+
+pub(super) fn word_table_panel_spec() -> &'static WordTablePanelSpec {
+    static SPEC: OnceLock<WordTablePanelSpec> = OnceLock::new();
+    SPEC.get_or_init(|| {
+        UI.with_borrow_mut(|ui| {
+            let mut part = |index| {
+                ui.word_table_panel_spec
+                    .call(&mut ui.store, index)
+                    .expect("read Word table panel appearance from Wasm")
+            };
+            let label = part(0);
+            let [
+                width,
+                height,
+                row_width,
+                cell_text,
+                label_text,
+                spacing,
+                heading_spacing,
+                _,
+            ] = part(1).to_le_bytes();
+            let [sr, sg, sb, ur, ug, ub, ..] = part(2).to_le_bytes();
+            let [tr, tg, tb, br, bg, bb, ..] = part(3).to_le_bytes();
+            let [r, g, b, ..] = part(4).to_le_bytes();
+            let rgb = iced::Color::from_rgb8;
+            WordTablePanelSpec {
+                label: ui.text(label),
+                cell_width: width.into(),
+                cell_height: height.into(),
+                row_label_width: row_width.into(),
+                cell_text_size: cell_text.into(),
+                label_text_size: label_text.into(),
+                cell_spacing: spacing.into(),
+                heading_spacing: heading_spacing.into(),
+                selected: rgb(sr, sg, sb),
+                unselected: rgb(ur, ug, ub),
+                text: rgb(tr, tg, tb),
+                border: rgb(br, bg, bb),
+                background: rgb(r, g, b),
+            }
+        })
+    })
+}
+
+#[test]
+fn bundled_guest_defines_word_table_panel_appearance() {
+    let spec = word_table_panel_spec();
+    assert_eq!(spec.label, "表のセル");
+    assert_eq!((spec.cell_width, spec.cell_height), (112., 28.));
+    assert_eq!(spec.selected, iced::Color::from_rgb8(222, 237, 249));
+    assert_ne!(spec.selected, spec.unselected);
+    assert_eq!(word_table_panel_rows(6, 10), 5..9);
 }
 
 pub(super) struct WordInsertStates(u64);
@@ -6205,6 +6276,8 @@ mod tests {
             labels(Kind::Spreadsheet, 0),
             [
                 "印刷プレビュー",
+                "印刷ガイド",
+                "自動改ページ線",
                 "リボン最小化",
                 "行・列を固定",
                 "先頭行を固定",
@@ -6231,7 +6304,7 @@ mod tests {
         use crate::ui_abi::{ViewButton::*, view_flags::*};
         let panes = |flags, frozen| {
             view_commands(Kind::Spreadsheet, flags, frozen)
-                .skip(2)
+                .skip(4)
                 .map(|(item, enabled, selected)| (item as u8, enabled, selected))
                 .collect::<Vec<_>>()
         };
@@ -6264,6 +6337,24 @@ mod tests {
         assert!(matches!(
             view_commands(Kind::Presentation, NOTES_VISIBLE, (0, 0)).last(),
             Some((SlideNotes, true, true))
+        ));
+        let print = |flags| {
+            view_commands(Kind::Spreadsheet, flags, (0, 0))
+                .skip(1)
+                .take(2)
+        };
+        let flags = PRINT_GUIDES_VISIBLE | AUTO_PAGE_BREAKS_VISIBLE;
+        assert!(matches!(
+            print(flags).next(),
+            Some((PrintGuides, true, true))
+        ));
+        assert!(matches!(
+            print(flags).last(),
+            Some((AutoPageBreaks, false, true))
+        ));
+        assert!(matches!(
+            print(CAN_CHANGE_AUTO_PAGE_BREAKS).last(),
+            Some((AutoPageBreaks, true, false))
         ));
     }
 

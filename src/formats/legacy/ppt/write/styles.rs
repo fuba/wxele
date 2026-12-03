@@ -7,11 +7,15 @@ struct Run<'a> {
 
 fn paragraph_properties(bytes: &[u8]) -> Option<usize> {
     // The first two bytes carry the paragraph indent level.
-    let mask = u32at(bytes, 2).ok()?;
+    Some(2 + paragraph_exception_size(bytes.get(2..)?)?)
+}
+
+fn paragraph_exception_size(bytes: &[u8]) -> Option<usize> {
+    let mask = u32at(bytes, 0).ok()?;
     if mask & !0x003f_ffff != 0 {
         return None;
     }
-    let mut size = 6
+    let mut size = 4
         + 2 * usize::from(mask & 0xf != 0)
         + 4 * usize::from(mask & (1 << 5) != 0)
         + 2 * (mask & 0xfdd0).count_ones() as usize;
@@ -69,6 +73,92 @@ fn push_run<'a>(runs: &mut Vec<Run<'a>>, end: usize, properties: &'a [u8]) {
 
 fn properties_at<'a>(runs: &[Run<'a>], position: usize) -> &'a [u8] {
     runs[runs.partition_point(|run| run.end <= position)].properties
+}
+
+#[derive(Clone, Copy, Default)]
+pub(in crate::formats::legacy::ppt) struct BulletProperties {
+    enabled: Option<bool>,
+    character: Option<char>,
+}
+
+impl BulletProperties {
+    pub(in crate::formats::legacy::ppt) fn resolve(self, inherited: Self) -> Option<char> {
+        if self.enabled.or(inherited.enabled) == Some(true) {
+            self.character.or(inherited.character)
+        } else {
+            None
+        }
+    }
+
+    pub(in crate::formats::legacy::ppt) fn is_specified(self) -> bool {
+        self.enabled.is_some() || self.character.is_some()
+    }
+}
+
+// Both paragraph runs and master styles use TextPFException.
+fn bullet_properties(bytes: &[u8]) -> BulletProperties {
+    let mask = u32at(bytes, 0).unwrap_or(0);
+    let enabled = (mask & 1 != 0)
+        .then(|| u16at(bytes, 4).ok().map(|flags| flags & 1 != 0))
+        .flatten();
+    let character = (mask & 0x80 != 0)
+        .then(|| u16at(bytes, 4 + 2 * usize::from(mask & 0xf != 0)).ok())
+        .flatten()
+        .and_then(|unit| char::from_u32(u32::from(unit)))
+        .filter(|ch| !ch.is_control());
+    BulletProperties { enabled, character }
+}
+
+pub(in crate::formats::legacy::ppt) fn master_bullets(
+    bytes: &[u8],
+    explicit_levels: bool,
+) -> Option<[BulletProperties; 5]> {
+    let count = u16at(bytes, 0).ok()?;
+    if !(1..=5).contains(&count) {
+        return None;
+    }
+    let mut levels = [BulletProperties::default(); 5];
+    let mut bytes = &bytes[2..];
+    for index in 0..count {
+        let level = if explicit_levels {
+            u16at(bytes, 0).ok()?
+        } else {
+            index
+        };
+        if explicit_levels {
+            bytes = &bytes[2..];
+        }
+        let (pf, rest) = bytes.split_at_checked(paragraph_exception_size(bytes)?)?;
+        *levels.get_mut(usize::from(level))? = bullet_properties(pf);
+        bytes = rest.get(character_properties(rest)?..)?;
+    }
+    Some(levels)
+}
+
+pub(in crate::formats::legacy::ppt) fn outline_paragraphs(
+    bytes: &[u8],
+    text: &str,
+) -> Option<Vec<(u8, BulletProperties)>> {
+    let total = text.encode_utf16().count();
+    let runs = read_runs(&mut { bytes }, total + 1, paragraph_properties)
+        .or_else(|| read_runs(&mut { bytes }, total, paragraph_properties))?;
+    let mut start = 0;
+    Some(
+        text.split('\n')
+            .map(|line| {
+                let index = runs.partition_point(|run| run.end <= start);
+                start += line.encode_utf16().count() + 1;
+                let Some(run) = runs.get(index) else {
+                    return (0, BulletProperties::default());
+                };
+                let level = u16at(run.properties, 0)
+                    .ok()
+                    .filter(|level| *level <= 4)
+                    .unwrap_or(0) as u8;
+                (level, bullet_properties(&run.properties[2..]))
+            })
+            .collect(),
+    )
 }
 
 pub(super) fn rebase(mut bytes: &[u8], edit: &TextEdit, new_text: &[u16]) -> Option<Vec<u8>> {

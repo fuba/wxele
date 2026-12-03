@@ -2788,16 +2788,26 @@ mod format_editor_tests {
             for interruption in [
                 canvas::Event::Window(iced::window::Event::Unfocused),
                 canvas::Event::Mouse(mouse::Event::CursorLeft),
+                canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
             ] {
-                let action = canvas::Program::update(
-                    &grid,
-                    &mut state,
-                    &interruption,
-                    bounds,
-                    mouse::Cursor::Unavailable,
-                )
-                .unwrap();
-                assert!(action.into_inner().0.is_none());
+                let right_click = matches!(
+                    interruption,
+                    canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right))
+                );
+                let cursor = if right_click {
+                    mouse::Cursor::Available(end)
+                } else {
+                    mouse::Cursor::Unavailable
+                };
+                let action =
+                    canvas::Program::update(&grid, &mut state, &interruption, bounds, cursor)
+                        .unwrap();
+                let message = action.into_inner().0;
+                if right_click {
+                    assert!(matches!(message, Some(Message::OpenGridContextMenu { .. })));
+                } else {
+                    assert!(message.is_none());
+                }
                 assert!(state.break_drag.is_none());
                 assert!(
                     canvas::Program::update(
@@ -5139,13 +5149,14 @@ mod format_editor_tests {
     }
 
     #[test]
-    fn formatting_a_range_includes_a_merged_anchor_outside_it() {
+    fn formatting_uses_the_rectangle_expanded_by_a_merge() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
             unreachable!()
         };
         sheets[0].merges.push("B2:C3".into());
         app.select_cells((3, 3), (3, 4));
+        assert_eq!(app.selected_range(), (2, 2, 3, 4));
         let color = [172, 221, 237];
         let _ = app.update(Message::SetCellFill(Some(color)));
         let Content::Sheets(sheets) = &app.doc().content else {
@@ -5154,19 +5165,22 @@ mod format_editor_tests {
         assert_eq!(sheets[0].cell(2, 2).unwrap().style.fill, Some(color));
         assert_eq!(sheets[0].cell(3, 4).unwrap().style.fill, Some(color));
         assert!(sheets[0].cell(3, 3).is_none());
-        assert!(sheets[0].cell(2, 4).is_none());
+        assert_eq!(sheets[0].cell(2, 4).unwrap().style.fill, Some(color));
+        assert!(sheets[0].cell(2, 5).is_none());
         let _ = app.update(Message::ClearCellFormatting);
         let Content::Sheets(sheets) = &app.doc().content else {
             unreachable!()
         };
         assert_eq!(sheets[0].cell(2, 2).unwrap().style.fill, None);
         assert_eq!(sheets[0].cell(3, 4).unwrap().style.fill, None);
-        assert!(sheets[0].cell(2, 4).is_none());
+        assert_eq!(sheets[0].cell(2, 4).unwrap().style.fill, None);
+        assert!(sheets[0].cell(2, 5).is_none());
         let _ = app.update(Message::Undo);
         let Content::Sheets(sheets) = &app.doc().content else {
             unreachable!()
         };
         assert_eq!(sheets[0].cell(2, 2).unwrap().style.fill, Some(color));
+        assert_eq!(sheets[0].cell(2, 4).unwrap().style.fill, Some(color));
     }
 
     #[test]
@@ -28600,6 +28614,78 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn legacy_date_interval_editor_rejects_invalid_pairs_before_creating_history() {
+        let mut app = app();
+        let _ = app.update(Message::Chart);
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        let chart = &mut sheets[0].charts[0];
+        chart.kind = "折れ線".into();
+        chart.category_labels.date_axis = true;
+        chart.category_labels.date_intervals[0] = Some(("2.0".into(), "months".into()));
+        app.doc_mut().path = Some("sample.xls".into());
+        let _ = app.update(Message::ChartDateIntervalUnit {
+            minor: true,
+            unit: "月",
+        });
+        let _ = app.update(Message::ChartDateIntervalDraft {
+            minor: true,
+            text: "3".into(),
+        });
+        let history = app.tabs[0].undo.len();
+        let _ = app.update(Message::ApplyChartDateInterval(true));
+        assert_eq!(app.tabs[0].undo.len(), history);
+        assert!(app.status.contains("主目盛間隔以下"));
+        let _ = app.update(Message::ChartDateIntervalUnit {
+            minor: true,
+            unit: "日",
+        });
+        let _ = app.update(Message::ApplyChartDateInterval(true));
+        assert_eq!(app.tabs[0].undo.len(), history + 1);
+    }
+
+    #[test]
+    fn legacy_date_axis_editor_checks_fixed_dates_against_the_base_unit() {
+        let mut app = app();
+        let _ = app.update(Message::Chart);
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        let chart = &mut sheets[0].charts[0];
+        chart.kind = "折れ線".into();
+        chart.category_labels.date_axis = true;
+        chart.category_labels.date_base_unit = DateAxisBaseUnit::Months;
+        app.doc_mut().path = Some("sample.xls".into());
+        let _ = app.update(Message::ChartDateBoundDraft {
+            maximum: false,
+            text: "2024-02-15".into(),
+        });
+        let history = app.tabs[0].undo.len();
+        let _ = app.update(Message::ApplyChartDateBounds);
+        assert_eq!(app.tabs[0].undo.len(), history);
+        assert!(app.status.contains("基準単位で表せません"));
+        let _ = app.update(Message::ChartDateBoundDraft {
+            maximum: false,
+            text: "2024-02-01".into(),
+        });
+        let _ = app.update(Message::ApplyChartDateBounds);
+        assert_eq!(app.tabs[0].undo.len(), history + 1);
+        let _ = app.update(Message::ChartValueAxisCrossingDraft("2024-02-15".into()));
+        let _ = app.update(Message::ApplyChartValueAxisCrossing);
+        assert_eq!(app.tabs[0].undo.len(), history + 1);
+        assert!(app.status.contains("基準単位で表せません"));
+        let _ = app.update(Message::ChartValueAxisCrossingDraft("2024-03-01".into()));
+        let _ = app.update(Message::ApplyChartValueAxisCrossing);
+        assert_eq!(app.tabs[0].undo.len(), history + 2);
+        let _ = app.update(Message::ChartDateBaseUnit(DateAxisBaseUnit::Years));
+        assert_eq!(app.tabs[0].undo.len(), history + 2);
+        assert!(app.status.contains("基準単位で表せません"));
+        let _ = app.update(Message::ChartDateBaseUnit(DateAxisBaseUnit::Days));
+        assert_eq!(app.tabs[0].undo.len(), history + 3);
+    }
+
+    #[test]
     fn date_axis_range_accepts_iso_dates_and_resets_with_undo() {
         let mut app = app();
         let _ = app.update(Message::Chart);
@@ -36376,12 +36462,17 @@ impl App {
     }
 
     fn selected_range(&self) -> (u32, u32, u32, u32) {
-        (
-            self.selected.0.min(self.end.0),
-            self.selected.1.min(self.end.1),
-            self.selected.0.max(self.end.0),
-            self.selected.1.max(self.end.1),
-        )
+        let area = grid_rect(self.selected, self.end);
+        if self.selected != self.end
+            && let Content::Sheets(sheets) = &self.doc().content
+        {
+            return expand_grid_selection(
+                &sheets[self.sheet],
+                area,
+                self.doc().sheet_cell_limits(),
+            );
+        }
+        area
     }
 
     fn print_selection_area(&self, sheet: &Sheet) -> crate::Result<PrintArea> {
@@ -41472,6 +41563,8 @@ impl App {
                             legacy_text_rotations: Vec::new(),
                             legacy_text_bounds: Default::default(),
                             legacy_body_line_flows: Vec::new(),
+                            legacy_outline_levels: Vec::new(),
+                            legacy_outline_bullets: Vec::new(),
                             legacy_text_flow: [0; 2],
                             legacy_gradient: None,
                             legacy_shapes: Vec::new(),
@@ -48247,6 +48340,23 @@ impl App {
                             if !labels.date_axis || !supports_marks {
                                 return Task::none();
                             }
+                            if unit != labels.date_base_unit
+                                && self.doc().is_legacy_xls()
+                                && let Err(error) = formats::validate_xls_date_range(
+                                    unit,
+                                    labels.date_bounds.each_ref().map(|value| {
+                                        value.as_deref().and_then(|text| text.trim().parse().ok())
+                                    }),
+                                    labels
+                                        .value_axis_crossing
+                                        .as_deref()
+                                        .and_then(|text| text.trim().parse().ok()),
+                                    self.doc().date_system,
+                                )
+                            {
+                                self.status = error;
+                                return Task::none();
+                            }
                             labels.date_base_unit = unit;
                         }
                         Message::ChartCategoryGridlines { minor, enabled } => {
@@ -48889,6 +48999,20 @@ impl App {
                     Some(category.to_string())
                 };
                 if value != chart.category_labels.value_axis_crossing {
+                    if self.doc().is_legacy_xls()
+                        && chart.category_labels.date_axis
+                        && let Err(error) = formats::validate_xls_date_range(
+                            chart.category_labels.date_base_unit,
+                            chart.category_labels.date_bounds.each_ref().map(|value| {
+                                value.as_deref().and_then(|text| text.trim().parse().ok())
+                            }),
+                            value.as_deref().and_then(|text| text.parse().ok()),
+                            self.doc().date_system,
+                        )
+                    {
+                        self.status = error;
+                        return Task::none();
+                    }
                     self.checkpoint(false);
                     if let Some(chart) = self.chart_frame_mut(selection) {
                         chart.category_labels.value_axis_crossing.clone_from(&value);
@@ -49287,6 +49411,39 @@ impl App {
                         Some((value.to_string(), unit.into()))
                     };
                     if chart.category_labels.date_intervals[axis_index] != interval {
+                        if self.doc().is_legacy_xls() {
+                            let mut intervals = chart
+                                .category_labels
+                                .date_intervals
+                                .each_ref()
+                                .map(|value| {
+                                    value
+                                        .as_ref()
+                                        .map(|(amount, unit)| (amount.as_str(), unit.as_str()))
+                                });
+                            intervals[axis_index] = interval
+                                .as_ref()
+                                .map(|(amount, unit)| (amount.as_str(), unit.as_str()));
+                            let parsed = intervals.map(|entry| {
+                                entry.map(|(amount, unit)| {
+                                    amount.trim().parse::<f64>()
+                                        .ok()
+                                        .filter(|&value| (1. ..=65_535.).contains(&value) && value.fract() == 0.)
+                                        .map(|value| (value as u16, unit))
+                                        .ok_or("XLS の日付軸の目盛間隔は 1〜65535 の整数で指定してください")
+                                }).transpose()
+                            });
+                            let validation = match parsed {
+                                [Ok(major), Ok(minor)] => {
+                                    formats::validate_xls_date_intervals([major, minor])
+                                }
+                                [Err(error), _] | [_, Err(error)] => Err(error.into()),
+                            };
+                            if let Err(error) = validation {
+                                self.status = error;
+                                return Task::none();
+                            }
+                        }
                         self.checkpoint(false);
                         if let Some(chart) = self.chart_frame_mut(selection) {
                             chart.category_labels.date_intervals[axis_index] = interval;
@@ -49345,6 +49502,21 @@ impl App {
                     };
                     if matches!(bounds, [Some(minimum), Some(maximum)] if minimum >= maximum) {
                         self.status = "日付軸の最小日は最大日より前にしてください".into();
+                        return Task::none();
+                    }
+                    if self.doc().is_legacy_xls()
+                        && let Err(error) = formats::validate_xls_date_range(
+                            chart.category_labels.date_base_unit,
+                            bounds,
+                            chart
+                                .category_labels
+                                .value_axis_crossing
+                                .as_deref()
+                                .and_then(|value| value.trim().parse().ok()),
+                            self.doc().date_system,
+                        )
+                    {
+                        self.status = error;
                         return Task::none();
                     }
                     let bounds = bounds.map(|value| value.map(|serial| serial.to_string()));
@@ -59249,6 +59421,21 @@ fn visible_grid_span(axis: &[(u32, f32, f32)], first: u32, last: u32) -> Option<
     Some((low, (start + size).max(end + end_size) - low))
 }
 
+#[test]
+fn grid_selection_expands_across_all_intersected_merges() {
+    let mut sheet = Sheet::new("Sheet1");
+    sheet.merges = vec!["C3:D4".into(), "B1:C2".into()];
+    let limits = (65_536, 256);
+    assert_eq!(
+        expand_grid_selection(&sheet, (1, 1, 3, 2), limits),
+        (1, 1, 4, 4)
+    );
+    assert_eq!(
+        expand_grid_selection(&sheet, (1, 1, 2, 256), limits),
+        (1, 1, 2, 256)
+    );
+}
+
 fn merged_viewport_cell_addresses(
     (top, left, bottom, right): (u32, u32, u32, u32),
     rows: &[(u32, f32, f32)],
@@ -59421,6 +59608,8 @@ impl canvas::Program<Message> for Grid<'_> {
             state.fill_drag = None;
             state.dimension_drag = None;
             state.dimension_resize = None;
+            state.break_drag = None;
+            state.wheel_drag_recheck = false;
             state.edge_scroll_at = None;
             return Some(canvas::Action::publish(message).and_capture());
         }
@@ -60322,12 +60511,12 @@ impl canvas::Program<Message> for Grid<'_> {
                 );
             }
         }
-        let (a, b, z, d) = (
-            self.selected.0.min(self.end.0),
-            self.selected.1.min(self.end.1),
-            self.selected.0.max(self.end.0),
-            self.selected.1.max(self.end.1),
-        );
+        let selection = grid_rect(self.selected, self.end);
+        let (a, b, z, d) = if self.selected == self.end {
+            selection
+        } else {
+            expand_grid_selection(self.sheet, selection, (self.row_limit, self.column_limit))
+        };
         let (heading_top, heading_left, heading_bottom, heading_right) =
             self.heading_selection((a, b, z, d));
         let whole_rows = b == 1 && d == self.column_limit;

@@ -44,24 +44,14 @@ pub fn read(p: Package) -> Result<Document> {
                     slides.len() + 1
                 ));
             }
-            let mut ps = vec![];
-            slide.all("p", &mut ps);
-            let lines = ps
-                .iter()
-                .filter(|e| e.namespace_uri() == Some(A))
-                .map(|e| paragraph_text(e))
-                .collect::<Vec<_>>();
-            let title_lines = title_body_path(&slide, &part)
-                .map_or(1, |path| {
-                    let body = path.iter().fold(&slide, |element, &index| {
-                        let Node::Element(child) = &element.children[index] else {
-                            unreachable!()
-                        };
-                        child
-                    });
-                    body.elements().filter(|e| is_text_paragraph(e)).count()
-                })
-                .min(lines.len());
+            let (title, body) = slide_text_paragraphs(&slide, &part);
+            let join = |paragraphs: &[&Element]| {
+                paragraphs
+                    .iter()
+                    .map(|p| paragraph_text(p))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
             let notes = match speaker_notes(&p, &part) {
                 Ok(notes) => notes,
                 Err(error) => {
@@ -86,8 +76,8 @@ pub fn read(p: Package) -> Result<Document> {
                 background,
                 inherited_background,
                 hidden: matches!(slide.attr("show"), Some("0" | "false")),
-                title: lines[..title_lines].join("\n"),
-                body: lines[title_lines..].join("\n"),
+                title: join(&title),
+                body: join(&body),
                 notes,
                 legacy_body_box_starts: Vec::new(),
                 legacy_text_font_scales: Vec::new(),
@@ -97,6 +87,8 @@ pub fn read(p: Package) -> Result<Document> {
                 legacy_text_rotations: Vec::new(),
                 legacy_text_bounds: Default::default(),
                 legacy_body_line_flows: Vec::new(),
+                legacy_outline_levels: Vec::new(),
+                legacy_outline_bullets: Vec::new(),
                 legacy_text_flow: [0; 2],
                 legacy_gradient: None,
                 legacy_shapes: Vec::new(),
@@ -175,7 +167,7 @@ pub fn read(p: Package) -> Result<Document> {
     Ok(d)
 }
 
-const HANDOUTS: [(crate::slides::Handout, &str); 8] = {
+const HANDOUTS: [(crate::slides::Handout, &str); 9] = {
     use crate::slides::Handout::*;
     [
         (Single, "slides"),
@@ -186,6 +178,7 @@ const HANDOUTS: [(crate::slides::Handout, &str); 8] = {
         (Six, "handouts6"),
         (Nine, "handouts9"),
         (SpeakerNotes, "notes"),
+        (Outline, "outline"),
     ]
 };
 
@@ -2206,6 +2199,33 @@ fn blank_slide(slide: &Slide, size: crate::slides::SlideSize) -> Element {
     }
     tree.push(title);
     let lines: Vec<_> = slide.body.split('\n').collect();
+    let body_shape = |id, text: &str, flow, start: usize| {
+        let mut body = text_shape(id, text, false, flow);
+        if !slide.legacy_outline_levels.is_empty() || !slide.legacy_outline_bullets.is_empty() {
+            for (index, paragraph) in body
+                .child_mut("txBody")
+                .unwrap()
+                .elements_mut()
+                .filter(|element| element.local() == "p")
+                .enumerate()
+            {
+                let index = start + index;
+                let level = slide.legacy_outline_levels.get(index).copied().unwrap_or(0);
+                let bullet = slide.legacy_outline_bullets.get(index).copied().flatten();
+                let mut properties = Element::new("a:pPr");
+                if (1..=4).contains(&level) {
+                    properties.set("lvl", &level.to_string());
+                }
+                if let Some(bullet) = bullet {
+                    properties.push(Element::new("a:buChar").with("char", &bullet.to_string()));
+                }
+                if level != 0 || bullet.is_some() {
+                    paragraph.children.insert(0, Node::Element(properties));
+                }
+            }
+        }
+        body
+    };
     if slide.legacy_body_line_flows.len() == lines.len() {
         let mut start = 0;
         let mut id = slide.legacy_shapes.len() as u32 + 4;
@@ -2226,7 +2246,7 @@ fn blank_slide(slide: &Slide, size: crate::slides::SlideSize) -> Element {
             {
                 end += 1;
             }
-            let mut body = text_shape(id, &lines[start..end].join("\n"), false, flow);
+            let mut body = body_shape(id, &lines[start..end].join("\n"), flow, start);
             set_rotation(&mut body, rotation(start + 1));
             set_insets(&mut body, start + 1);
             if let Some(anchor) = anchor {
@@ -2263,7 +2283,7 @@ fn blank_slide(slide: &Slide, size: crate::slides::SlideSize) -> Element {
             id += 1;
         }
     } else {
-        tree.push(text_shape(3, &slide.body, false, slide.legacy_text_flow[1]));
+        tree.push(body_shape(3, &slide.body, slide.legacy_text_flow[1], 0));
     }
     common.push(tree);
     e.push(common);
@@ -2484,6 +2504,109 @@ fn empty_shape_tree() -> Element {
 }
 fn is_text_paragraph(element: &Element) -> bool {
     element.local() == "p" && element.namespace_uri() == Some(A)
+}
+
+fn slide_text_paragraphs<'a>(
+    root: &'a Element,
+    part: &str,
+) -> (Vec<&'a Element>, Vec<&'a Element>) {
+    let mut paragraphs = Vec::new();
+    root.all("p", &mut paragraphs);
+    paragraphs.retain(|p| is_text_paragraph(p));
+    let title_count = title_body_path(root, part).map_or(1, |path| {
+        let body = path.iter().fold(root, |element, &index| {
+            let Node::Element(child) = &element.children[index] else {
+                unreachable!()
+            };
+            child
+        });
+        body.elements().filter(|p| is_text_paragraph(p)).count()
+    });
+    let body = paragraphs.split_off(title_count.min(paragraphs.len()));
+    (paragraphs, body)
+}
+
+pub(crate) type OutlineParagraph = (String, usize, Option<SlideBullet>);
+
+pub(crate) fn outline_body(
+    doc: &Document,
+    slide: &Slide,
+    themes: &mut SlideThemeCache,
+) -> Option<Vec<OutlineParagraph>> {
+    let (package, part) = doc.package.as_deref().zip(slide.source_part.as_deref())?;
+    let mut root = package.get(part).ok()?;
+    let (title, body) = slide_text_paragraphs(&root, part);
+    let read_text = |paragraphs: &[&Element]| {
+        paragraphs
+            .iter()
+            .map(|p| paragraph_text(p))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let body = if read_text(&title) == slide.title && read_text(&body) == slide.body {
+        body
+    } else {
+        edit_slide_text(&mut root, slide, doc.slide_size, part).ok()?;
+        slide_text_paragraphs(&root, part).1
+    };
+    let context = themes.get(package, part);
+    let colors = context.colors(&root);
+    let mut images = SlideBulletImages::for_slide(package, part, &colors);
+    let mut bullets = std::collections::HashMap::new();
+    for (shape, _) in slide_shapes(&root) {
+        let Some(text) = shape.child_ns("txBody", P) else {
+            continue;
+        };
+        let list = text.child_ns("lstStyle", A);
+        let ancestors = context
+            .theme
+            .map_or([None, None], |theme| theme.placeholder_ancestors(shape));
+        let inherited = inherited_list_styles(shape, ancestors, context);
+        let mut numbers = [None; 9];
+        for paragraph in text.elements().filter(|p| is_text_paragraph(p)) {
+            let layout = slide_paragraph_layout(
+                paragraph,
+                list,
+                inherited,
+                &mut numbers,
+                &colors,
+                &mut images,
+            );
+            if let Some(bullet) = layout.bullet {
+                bullets.insert(std::ptr::from_ref(paragraph), bullet);
+            }
+        }
+    }
+    let mut paragraphs: Vec<_> = body
+        .into_iter()
+        .map(|p| {
+            (
+                paragraph_text(p),
+                slide_paragraph_level(p.child_ns("pPr", A)),
+                bullets.remove(&std::ptr::from_ref(p)),
+            )
+        })
+        .collect();
+    if !paragraphs
+        .iter()
+        .any(|(_, level, bullet)| *level > 0 || bullet.is_some())
+    {
+        return None;
+    }
+    if !paragraphs
+        .iter()
+        .flat_map(|(text, _, _)| text.split('\n'))
+        .eq(slide.body.split('\n'))
+    {
+        return None;
+    }
+    paragraphs.truncate(
+        paragraphs
+            .iter()
+            .rposition(|(text, _, _)| !text.trim().is_empty())
+            .map_or(0, |index| index + 1),
+    );
+    Some(paragraphs)
 }
 
 fn title_body_path(root: &Element, part: &str) -> Option<Vec<usize>> {
@@ -3810,6 +3933,19 @@ pub(crate) struct SlideBullet {
     pub indent: Option<f32>,
 }
 
+impl SlideBullet {
+    pub(crate) fn from_character(character: char) -> Self {
+        Self {
+            marker: SlideBulletMarker::Text(character.to_string()),
+            font: None,
+            color: None,
+            size: None,
+            left_margin: None,
+            indent: None,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum SlideBulletMarker {
     Text(String),
@@ -3823,7 +3959,20 @@ struct SlideBulletImages<'a> {
     colors: &'a ThemeColors<'a>,
 }
 
-impl SlideBulletImages<'_> {
+impl<'a> SlideBulletImages<'a> {
+    fn for_slide(package: &'a Package, part: &str, colors: &'a ThemeColors<'a>) -> Self {
+        let layout = related_part(package, part, "slideLayout");
+        let master = layout
+            .as_deref()
+            .and_then(|layout| related_part(package, layout, "slideMaster"));
+        Self {
+            package,
+            colors,
+            parts: [Some(part.into()), layout, master, Some(PRESENTATION.into())],
+            decoded: SlideImages::new(),
+        }
+    }
+
     fn get(&mut self, property: usize, bullet: &Element) -> Option<SlideBulletMarker> {
         let slot = match property {
             0..=2 => 0,

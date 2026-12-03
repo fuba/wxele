@@ -2084,6 +2084,48 @@ pub(super) fn measure_twips(value: &str) -> Option<i32> {
 }
 
 #[test]
+fn docx_save_keeps_implicit_page_settings_until_edited() {
+    let mut package = base_package(
+        "word/document.xml",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+    );
+    package.parts.insert(
+        "word/document.xml".into(),
+        format!(
+            r#"<w:document xmlns:w="{W}"><w:body><w:p><w:r><w:t>帳票</w:t></w:r></w:p>
+               <w:sectPr/></w:body></w:document>"#,
+        )
+        .into_bytes(),
+    );
+    let mut document = read(package).unwrap();
+    let expected_size = document.print.size();
+    let saved = write(&document).unwrap();
+    let xml = saved.get("word/document.xml").unwrap();
+    let section = xml
+        .child_ns("body", W)
+        .unwrap()
+        .child_ns("sectPr", W)
+        .unwrap();
+    assert!(section.child_ns("pgSz", W).is_none());
+    assert!(section.child_ns("pgMar", W).is_none());
+    assert_eq!(read(saved).unwrap().print.size(), expected_size);
+
+    document.print.landscape = true;
+    let saved = write(&document).unwrap();
+    let xml = saved.get("word/document.xml").unwrap();
+    let section = xml
+        .child_ns("body", W)
+        .unwrap()
+        .child_ns("sectPr", W)
+        .unwrap();
+    assert_eq!(
+        section.child_ns("pgSz", W).unwrap().attr("w:orient"),
+        Some("landscape"),
+    );
+    assert!(section.child_ns("pgMar", W).is_none());
+}
+
+#[test]
 fn changing_paper_kind_at_identical_dimensions_saves_the_selected_code() {
     let mut doc = Document::new(Kind::Document);
     doc.set_text("本文");
@@ -4123,26 +4165,40 @@ pub fn write(d: &Document) -> Result<Package> {
             body.push(sec)
         }
     }
-    let mut sec = body
-        .child_ns("sectPr", W)
-        .cloned()
-        .unwrap_or_else(|| body.new_child("sectPr"));
     let (w, h) = d.print.size();
     if !crate::paper::valid([w, h]) {
         return Err("用紙の寸法が不正または未対応です".into());
     }
-    write_section_paper(&mut sec, &d.print, None);
+    let original = body.child_ns("sectPr", W);
+    let mut original_print = PrintSettings::default();
+    if let Some(original) = original {
+        section_print(original, &mut original_print);
+    }
+    let paper_changed = !has_source
+        || original_print.size() != (w, h)
+        || original_print.landscape != d.print.landscape;
     let m = d.print.page_margins();
-    let mut margins = sec
-        .child_ns("pgMar", W)
-        .cloned()
-        .unwrap_or_else(|| sec.new_child("pgMar").with("w:gutter", "0"));
-    write_page_margins(&mut margins, m);
-    sec.remove_ns("pgMar", W);
-    sec.push(margins);
-    order_section_properties(&mut sec);
-    body.remove_ns("sectPr", W);
-    body.push(sec);
+    let margins_changed = !has_source || original_print.page_margins() != m;
+    if paper_changed || margins_changed {
+        let mut sec = original
+            .cloned()
+            .unwrap_or_else(|| body.new_child("sectPr"));
+        if paper_changed {
+            write_section_paper(&mut sec, &d.print, None);
+        }
+        if margins_changed {
+            let mut margins = sec
+                .child_ns("pgMar", W)
+                .cloned()
+                .unwrap_or_else(|| sec.new_child("pgMar").with("w:gutter", "0"));
+            write_page_margins(&mut margins, m);
+            sec.remove_ns("pgMar", W);
+            sec.push(margins);
+        }
+        order_section_properties(&mut sec);
+        body.remove_ns("sectPr", W);
+        body.push(sec);
+    }
     super::docx_tables::patch_row_flags(&mut root, ps)?;
     p.put("word/document.xml", &root);
     if !p.parts.contains_key("word/_rels/document.xml.rels") {
