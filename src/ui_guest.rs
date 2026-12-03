@@ -4032,12 +4032,40 @@ pub extern "C" fn embedded_chart_print_ribbon(tab: i32, context: u32, part: u32)
             ui_abi::EMBEDDED_CHART_PRINT_VISIBLE | ui_abi::EMBEDDED_CHART_PRINT_EDITABLE
         };
     }
+    if part == 10 {
+        // Four bits for each draft index, plus the automatic placeholder flag.
+        return [0_u64, 1, 2, 3, 4, 5, 6 | 16, 7 | 16, 8, 9 | 16, 10, 11]
+            .into_iter()
+            .enumerate()
+            .fold(0, |plan, (index, field)| plan | (field << (5 * index)));
+    }
+    if part == 11 {
+        return 116;
+    }
     word_decoration_string(match part {
         1 => "単独印刷のサイズ",
         2 => "単独印刷の用紙",
         3 => "印刷確認",
         4 => "シートと同じ",
         5 => "カスタム",
+        6 => "単独印刷の詳細（余白 pt）",
+        7 => "適用",
+        8 => "シート用紙設定に戻す",
+        9 => "自動",
+        16..=27 => [
+            "左",
+            "右",
+            "上",
+            "下",
+            "ヘッダー",
+            "フッター",
+            "横 DPI",
+            "縦 DPI",
+            "部数",
+            "先頭番号",
+            "幅 mm",
+            "高さ mm",
+        ][(part - 16) as usize],
         _ => "",
     })
 }

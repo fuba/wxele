@@ -13070,8 +13070,10 @@ impl App {
                                 ),
                         ));
                     }
-                    if let (Some((_, editable)), Some((print, [tray_linked, duplex_linked], _))) =
-                        (chart_print_ribbon, chart_print)
+                    if let (
+                        Some((ribbon, editable)),
+                        Some((print, [tray_linked, duplex_linked], _)),
+                    ) = (chart_print_ribbon, chart_print)
                     {
                         groups = groups.push(separator()).push(command_toggle(
                             Sheet,
@@ -13123,12 +13125,13 @@ impl App {
                                 .align_y(iced::Alignment::Center),
                             ));
                         }
-                        let field = |label: &'static str, index: usize| {
+                        let field = |field: &'static ui_runtime::ChartPrintDetailField| {
+                            let index = field.index;
                             row![
-                                text(label).size(RIBBON_FIELD_TEXT_SIZE),
+                                text(&field.label).size(RIBBON_FIELD_TEXT_SIZE),
                                 text_input(
-                                    if matches!(index, 6 | 7 | 9) {
-                                        "自動"
+                                    if field.automatic {
+                                        ribbon.automatic.as_str()
                                     } else {
                                         ""
                                     },
@@ -13142,37 +13145,35 @@ impl App {
                                 )
                                 .size(RIBBON_FIELD_TEXT_SIZE)
                                 .padding(RIBBON_FIELD_PADDING)
-                                .width(116),
+                                .width(ribbon.detail_width),
                             ]
                             .spacing(3)
                             .align_y(iced::Alignment::Center)
                         };
                         groups = groups.push(separator()).push(group(
-                            "単独印刷の詳細（余白 pt）",
-                            row![
-                                column![field("左", 0), field("右", 1)].spacing(3),
-                                column![field("上", 2), field("下", 3)].spacing(3),
-                                column![field("ヘッダー", 4), field("フッター", 5)].spacing(3),
-                                column![field("横 DPI", 6), field("縦 DPI", 7)].spacing(3),
-                                column![field("部数", 8), field("先頭番号", 9)].spacing(3),
-                                column![field("幅 mm", 10), field("高さ mm", 11)].spacing(3),
-                                command_toggle(
+                            &ribbon.details_group,
+                            row![]
+                                .extend(ribbon.detail_fields.chunks_exact(2).map(|fields| {
+                                    column(fields.iter().map(|item| field(item).into()))
+                                        .spacing(3)
+                                        .into()
+                                }))
+                                .push(command_toggle(
                                     Save,
-                                    "適用",
+                                    &ribbon.apply_details,
                                     editable.then_some(Message::ApplyChartPrintDetails),
-                                    false
-                                ),
-                                command_toggle(
+                                    false,
+                                ))
+                                .push(command_toggle(
                                     Sheet,
-                                    "シート用紙設定に戻す",
+                                    &ribbon.reset_page_setup,
                                     editable.then_some(Message::ChartPrintSetup(
-                                        ChartPrintOption::InheritSheetPageSetup
+                                        ChartPrintOption::InheritSheetPageSetup,
                                     )),
-                                    false
-                                ),
-                            ]
-                            .spacing(5)
-                            .align_y(iced::Alignment::Center),
+                                    false,
+                                ))
+                                .spacing(5)
+                                .align_y(iced::Alignment::Center),
                         ));
                         groups = groups.push(separator()).push(group(
                             "単独印刷のヘッダー／フッター",

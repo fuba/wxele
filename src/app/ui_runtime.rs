@@ -2682,12 +2682,24 @@ pub(super) fn print_group(item: PrintGroup) -> &'static PrintGroupStyle {
     })
 }
 
-pub(super) struct EmbeddedChartPrintLabels {
+pub(super) struct EmbeddedChartPrintRibbon {
     pub size_group: String,
     pub paper_group: String,
     pub preview: String,
     pub inherited_paper: String,
     pub custom_paper: String,
+    pub details_group: String,
+    pub apply_details: String,
+    pub reset_page_setup: String,
+    pub automatic: String,
+    pub detail_width: u32,
+    pub detail_fields: [ChartPrintDetailField; 12],
+}
+
+pub(super) struct ChartPrintDetailField {
+    pub index: usize,
+    pub label: String,
+    pub automatic: bool,
 }
 
 pub(super) fn embedded_chart_print_ribbon(
@@ -2695,13 +2707,13 @@ pub(super) fn embedded_chart_print_ribbon(
     selected: bool,
     chart_sheet: bool,
     read_only: bool,
-) -> Option<(&'static EmbeddedChartPrintLabels, bool)> {
+) -> Option<(&'static EmbeddedChartPrintRibbon, bool)> {
     use crate::ui_abi::{
         EMBEDDED_CHART_PRINT_CHART_SHEET, EMBEDDED_CHART_PRINT_EDITABLE,
         EMBEDDED_CHART_PRINT_READ_ONLY, EMBEDDED_CHART_PRINT_SELECTED,
         EMBEDDED_CHART_PRINT_VISIBLE,
     };
-    static LABELS: OnceLock<EmbeddedChartPrintLabels> = OnceLock::new();
+    static RIBBON: OnceLock<EmbeddedChartPrintRibbon> = OnceLock::new();
     let tab = ribbon_tab_index(tab).map_or(-1, |index| index as i32);
     let context = u32::from(selected) * EMBEDDED_CHART_PRINT_SELECTED
         | u32::from(chart_sheet) * EMBEDDED_CHART_PRINT_CHART_SHEET
@@ -2714,29 +2726,52 @@ pub(super) fn embedded_chart_print_ribbon(
         if plan & EMBEDDED_CHART_PRINT_VISIBLE == 0 {
             return None;
         }
-        let labels = LABELS.get_or_init(|| {
+        let ribbon = RIBBON.get_or_init(|| {
+            let spec = |ui: &mut UiRuntime, part| {
+                ui.embedded_chart_print_ribbon
+                    .call(&mut ui.store, (tab, context, part))
+                    .expect("read embedded chart print ribbon definition in Wasm")
+            };
+            let label = |ui: &mut UiRuntime, part| {
+                let value = spec(ui, part);
+                ui.text(value)
+            };
             let [
                 size_group,
                 paper_group,
                 preview,
                 inherited_paper,
                 custom_paper,
-            ] = [1, 2, 3, 4, 5].map(|part| {
-                let label = ui
-                    .embedded_chart_print_ribbon
-                    .call(&mut ui.store, (tab, context, part))
-                    .expect("read embedded chart print labels in Wasm");
-                ui.text(label)
+                details_group,
+                apply_details,
+                reset_page_setup,
+                automatic,
+            ] = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(|part| label(ui, part));
+            let order = spec(ui, 10);
+            let detail_fields = std::array::from_fn(|position| {
+                let descriptor = (order >> (position * 5)) & 31;
+                let index = (descriptor & 15) as usize;
+                ChartPrintDetailField {
+                    index,
+                    label: label(ui, 16 + index as u32),
+                    automatic: descriptor & 16 != 0,
+                }
             });
-            EmbeddedChartPrintLabels {
+            EmbeddedChartPrintRibbon {
                 size_group,
                 paper_group,
                 preview,
                 inherited_paper,
                 custom_paper,
+                details_group,
+                apply_details,
+                reset_page_setup,
+                automatic,
+                detail_width: spec(ui, 11) as u32,
+                detail_fields,
             }
         });
-        Some((labels, plan & EMBEDDED_CHART_PRINT_EDITABLE != 0))
+        Some((ribbon, plan & EMBEDDED_CHART_PRINT_EDITABLE != 0))
     })
 }
 
@@ -2753,6 +2788,21 @@ fn wasm_embedded_chart_print_ribbon_keeps_preview_available_in_read_only_documen
             assert_eq!(labels.preview, "印刷確認");
             assert_eq!(labels.inherited_paper, "シートと同じ");
             assert_eq!(labels.custom_paper, "カスタム");
+            assert_eq!(labels.details_group, "単独印刷の詳細（余白 pt）");
+            assert_eq!(labels.reset_page_setup, "シート用紙設定に戻す");
+            assert_eq!(labels.detail_width, 116);
+            assert_eq!(
+                labels.detail_fields.each_ref().map(|field| field.index),
+                std::array::from_fn::<_, 12, _>(|index| index),
+            );
+            assert_eq!(
+                labels.detail_fields.each_ref().map(|field| field.automatic),
+                [
+                    false, false, false, false, false, false, true, true, false, true, false, false
+                ],
+            );
+            assert_eq!(labels.detail_fields[6].label, "横 DPI");
+            assert_eq!(labels.detail_fields[11].label, "高さ mm");
             assert_eq!(editable, !read_only);
         }
     }
