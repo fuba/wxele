@@ -4469,6 +4469,7 @@ impl App {
         if next == old {
             return;
         }
+        let range_changed = old.range != next.range;
         self.checkpoint(false);
         let si = self.sheet;
         let index = self.chart_series_index;
@@ -4478,7 +4479,7 @@ impl App {
             }
             let edits = chart.edits.series.entry(index).or_default();
             edits.name |= old.name != next.name || old.name_cell != next.name_cell;
-            edits.range |= old.range != next.range;
+            edits.range |= range_changed;
             edits.color |= old.color != next.color || old.fill_gradient != next.fill_gradient;
             edits.negative_fill |= old.negative_fill != next.negative_fill;
             edits.smooth |= old.smooth != next.smooth;
@@ -4511,7 +4512,8 @@ impl App {
                     || prior.and_then(|p| p.outline.custom_dash.as_ref())
                         != marker.outline.custom_dash.as_ref();
             }
-            if index == 0
+            if range_changed
+                && index == 0
                 && let Some(data) = &next.range
             {
                 chart.range = data.clone();
@@ -4519,7 +4521,8 @@ impl App {
             chart.series[index] = next;
         }
         self.sync_chart_series();
-        if !selection.1
+        if range_changed
+            && !selection.1
             && let Content::Sheets(ss) = &self.doc().content
         {
             self.chart_data_range = ss[si].charts[selection.0].range.clone();
@@ -4879,6 +4882,35 @@ mod tests {
         };
         assert_eq!(ranges, expected);
         assert_eq!(app.scatter_series_ranges, expected);
+    }
+
+    #[test]
+    fn series_style_edit_keeps_the_whole_chart_source_and_pending_input() {
+        let mut app = named_input_fixture("散布図");
+        define_chart_name(&mut app, "全体表", None, "Sheet1!$B$2:$D$5");
+        let _ = app.update(Message::ChartRangeDraft("全体表".into()));
+        let _ = app.update(Message::ApplyChartRange);
+        assert_eq!(app.chart_data_range, "全体表");
+
+        for (draft, color, expected) in [
+            ("全体表", "#24568A", [36, 86, 138, 255]),
+            ("未適用の名前", "#472886", [71, 40, 134, 255]),
+        ] {
+            let _ = app.update(Message::ChartRangeDraft(draft.into()));
+            let _ = app.update(Message::ChartSeriesColor(color.into()));
+            let before = app.tabs[0].undo.len();
+            let _ = app.update(Message::ApplyChartSeries);
+            assert_eq!(app.tabs[0].undo.len(), before + 1, "{}", app.status);
+            assert_eq!(app.chart_data_range, draft);
+            let Content::Sheets(sheets) = &app.doc().content else {
+                unreachable!()
+            };
+            assert_eq!(sheets[0].charts[0].series[0].color, expected);
+            assert_eq!(
+                named_chart_data_range(app.doc(), 0, &sheets[0].charts[0]).as_deref(),
+                Some("全体表")
+            );
+        }
     }
 
     #[test]
