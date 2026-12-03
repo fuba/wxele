@@ -8565,7 +8565,14 @@ fn print_region_extent(
                 .collect();
             let columns = occupied
                 .iter()
-                .filter(|(a, _, z, _)| spans.clone().any(|span| *a < span.end && *z >= span.start))
+                .filter(|&&(top, _, bottom, _)| {
+                    spans.clone().any(|span| {
+                        sheet.row_span_height_precise(
+                            top.max(span.start),
+                            (bottom + 1).min(span.end),
+                        ) > 0.
+                    })
+                })
                 .map(|(_, _, _, d)| *d);
             let drawing_columns = drawing_extent_in_bands(&bands, 1);
             let note_columns = drawings
@@ -8596,7 +8603,14 @@ fn print_region_extent(
                 .collect();
             let rows = occupied
                 .iter()
-                .filter(|(_, b, _, d)| spans.clone().any(|span| *b < span.end && *d >= span.start))
+                .filter(|&&(_, left, _, right)| {
+                    spans.clone().any(|span| {
+                        sheet.column_span_width_precise(
+                            left.max(span.start),
+                            (right + 1).min(span.end),
+                        ) > 0.
+                    })
+                })
                 .map(|(_, _, z, _)| *z);
             let drawing_rows = drawing_extent_in_bands(&bands, 0);
             let note_rows = drawings
@@ -8610,6 +8624,61 @@ fn print_region_extent(
             )
         }
     }
+}
+
+#[test]
+fn whole_axis_print_extent_ignores_merged_cells_overlapping_only_hidden_dimensions() {
+    let mut sheet = Sheet::new("印刷");
+    sheet.hidden_rows.insert(2);
+    sheet.hidden_columns.insert(2);
+    let drawings = SheetDrawings {
+        diagonals: vec![],
+        extent: (80, 90),
+        occupied: vec![(1, 80, 2, 90), (3, 3, 3, 3), (70, 1, 80, 2)],
+        items: vec![],
+        notes: vec![],
+    };
+    for region in [PrintRegion::Rows(2, 3), PrintRegion::Columns(2, 3)] {
+        assert_eq!(
+            print_region_extent(&sheet, &sheet.print, &drawings, region),
+            (3, 3)
+        );
+    }
+    sheet.print.repeat_rows = "1:1".into();
+    sheet.print.repeat_columns = "A:A".into();
+    assert_eq!(
+        print_region_extent(&sheet, &sheet.print, &drawings, PrintRegion::Rows(2, 3)),
+        (3, 90)
+    );
+    assert_eq!(
+        print_region_extent(&sheet, &sheet.print, &drawings, PrintRegion::Columns(2, 3)),
+        (80, 3)
+    );
+
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let sheet = &mut sheets[0];
+    sheet.merges.push("J1:Z3".into());
+    sheet.ensure_cell(1, 10).style.fill = Some([70, 120, 190]);
+    sheet.hidden_rows.insert(2);
+    sheet.print.range = "2:2".into();
+    sheet.print.headings = true;
+    sheet.print.fit_width = false;
+    sheet.print.custom_paper = Some([140., 160.]);
+    let sheets = sheets.as_slice();
+    let guides = print_guide_pages(
+        &sheets[0],
+        sheets,
+        None,
+        &[PrintRegion::Rows(2, 2)],
+        false,
+        SheetObjectDisplay::All,
+    )
+    .unwrap();
+    assert_eq!(guides, [PrintRegion::Cells((2, 1, 2, 1))]);
+    assert_eq!(pages(&doc, &mut TextEngine::default()).unwrap().len(), 1);
 }
 
 #[test]
