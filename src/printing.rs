@@ -1004,6 +1004,9 @@ fn spool_job_command(
         // Older CUPS filters use these flags for the same layout decision.
         "fitplot=false",
         "fit-to-page=false",
+        // Keep the orientation in the PDF even when a saved queue preset rotates jobs.
+        "orientation-requested=3",
+        "landscape=false",
         "position=center",
         "number-up=1",
         "booklet=off",
@@ -1169,6 +1172,10 @@ mod tests {
                 "fitplot=false",
                 "-o",
                 "fit-to-page=false",
+                "-o",
+                "orientation-requested=3",
+                "-o",
+                "landscape=false",
                 "-o",
                 "position=center",
                 "-o",
