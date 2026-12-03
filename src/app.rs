@@ -7217,12 +7217,35 @@ mod format_editor_tests {
                     .is_none()
             );
         }
+        let wheel = canvas::Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0., y: 1. },
+        });
+        for modifiers in [keyboard::Modifiers::empty(), keyboard::Modifiers::CTRL] {
+            let _ = canvas::Program::update(
+                &grid,
+                &mut resize,
+                &canvas::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)),
+                bounds,
+                boundary_cursor,
+            );
+            let (message, _, status) =
+                canvas::Program::update(&grid, &mut resize, &wheel, bounds, boundary_cursor)
+                    .expect("wheel input is captured during a resize")
+                    .into_inner();
+            assert!(message.is_none());
+            assert_eq!(status, iced::event::Status::Captured);
+        }
         assert!(matches!(canvas::Program::update(&grid, &mut resize,
             &canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
             bounds, mouse::Cursor::Available(Point::new(boundary.x - 16., boundary.y)))
             .and_then(|action| action.into_inner().0),
             Some(Message::GridResizeDimension(crate::sheet_edit::Axis::Column, 1, width))
                 if width == sheets[0].stored_column_width(1) + 12.));
+        assert!(matches!(
+            canvas::Program::update(&grid, &mut resize, &wheel, bounds, boundary_cursor)
+                .and_then(|action| action.into_inner().0),
+            Some(Message::StepUiScale(_))
+        ));
         for event in [&press, &release, &press] {
             assert!(
                 canvas::Program::update(&grid, &mut resize, event, bounds, boundary_cursor)
@@ -60515,6 +60538,9 @@ impl canvas::Program<Message> for Grid<'_> {
                     == Some((resize.axis, resize.index))
             };
             match event {
+                canvas::Event::Mouse(mouse::Event::WheelScrolled { .. }) => {
+                    return Some(canvas::Action::capture());
+                }
                 canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                     if cursor
                         .position()
