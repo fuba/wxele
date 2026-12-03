@@ -1,10 +1,12 @@
 #Requires -Version 7.0
 
-param([switch]$WithWsl)
+param([switch]$WithWsl, [string]$WslDistribution)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 if ($WithWsl -and -not $IsWindows) { throw '-WithWsl requires Windows with WSL.' }
+if ($WslDistribution -and -not $WithWsl) { throw '-WslDistribution requires -WithWsl.' }
+$wslArguments = if ($WslDistribution) { @('--distribution', $WslDistribution, '--exec') } else { @('--exec') }
 
 $scratchPath = Join-Path ([IO.Path]::GetTempPath()) ('wxele-budget-' + [guid]::NewGuid())
 $scratch = New-Item -ItemType Directory -Path $scratchPath
@@ -16,7 +18,8 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'cargo-limited.ps1') -Destination $guard
 
     function Assert-GuardError {
-        param([string]$Expected, [string]$Reserved, [string]$WslTarget = '', [string]$WslCaches = '')
+        param([string]$Expected, [string]$Reserved, [string]$WslTarget = '', [string]$WslCaches = '',
+            [string]$Distribution = '')
 
         $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
         $start.UseShellExecute = $false
@@ -27,6 +30,11 @@ try {
         $start.Environment['WXELE_CARGO_RESERVED_BYTES'] = $Reserved
         $start.Environment['WXELE_CARGO_WSL_TARGET'] = $WslTarget
         $start.Environment['WXELE_CARGO_WSL_CACHE_DIRS'] = $WslCaches
+        $start.Environment['WXELE_CARGO_WSL_DISTRO'] = if ($WslTarget -and !$Distribution) {
+            $WslDistribution
+        } else {
+            $Distribution
+        }
         $start.Environment['CARGO_HOME'] = $cargoRoot.FullName
         $null = $start.Environment.Remove('WXELE_CARGO_CACHE_DIRS')
         $process = [Diagnostics.Process]::Start($start)
@@ -43,6 +51,7 @@ try {
 
     Assert-GuardError -Expected 'conflicts with the managed Cargo target directory' -Reserved '0'
     Assert-GuardError -Expected 'WXELE_CARGO_RESERVED_BYTES must be an integer' -Reserved '5000000000'
+    Assert-GuardError -Expected 'WXELE_CARGO_WSL_DISTRO requires WXELE_CARGO_WSL_TARGET' -Reserved '0' -Distribution 'Ubuntu'
     $registry = $cargoRoot.CreateSubdirectory('registry')
     $git = $cargoRoot.CreateSubdirectory('git')
     foreach ($cache in $registry, $git) {
@@ -56,26 +65,28 @@ try {
         [IO.Directory]::Delete($cache.FullName)
     }
     if ($WithWsl) {
-        $wslScratch = wsl.exe --exec mktemp -d /tmp/wxele-budget.XXXXXXXX
+        $wslScratch = wsl.exe @wslArguments mktemp -d /tmp/wxele-budget.XXXXXXXX
         if ($LASTEXITCODE -ne 0 -or $wslScratch -cnotmatch '^/tmp/wxele-budget\.[A-Za-z0-9]+$') {
             throw 'Could not create a WSL test directory.'
         }
         $wslTarget = "$wslScratch/target"
-        wsl.exe --exec bash -ec 'mkdir -- "$1"; truncate -s 600000 -- "$1/first"' wxele $wslTarget
+        wsl.exe @wslArguments bash -ec 'mkdir -- "$1"; truncate -s 600000 -- "$1/first"' wxele $wslTarget
         if ($LASTEXITCODE -ne 0) { throw 'Could not create the WSL test file.' }
+        $missingDistro = "wxele-missing-$([guid]::NewGuid().ToString('N'))"
+        Assert-GuardError -Expected 'Could not acquire the WSL workspace Cargo lock' -Reserved '0' -WslTarget $wslTarget -Distribution $missingDistro
         Assert-GuardError -Expected 'conflicts with the managed Cargo target directory' -Reserved '4999000000' -WslTarget $wslTarget
         $wslCache = "$wslScratch/registry test"
-        wsl.exe --exec bash -ec 'mkdir -- "$1"; truncate -s 500000 -- "$1/cache"' wxele $wslCache
+        wsl.exe @wslArguments bash -ec 'mkdir -- "$1"; truncate -s 500000 -- "$1/cache"' wxele $wslCache
         if ($LASTEXITCODE -ne 0) { throw 'Could not create the WSL test cache.' }
         Assert-GuardError -Expected 'entire 5 GB budget' -Reserved '4999000000' -WslTarget $wslTarget -WslCaches $wslCache
         Assert-GuardError -Expected 'must be disjoint' -Reserved '0' -WslTarget $wslTarget -WslCaches $wslTarget
-        wsl.exe --exec test -f "$wslCache/cache"
+        wsl.exe @wslArguments test -f "$wslCache/cache"
         if ($LASTEXITCODE -ne 0) { throw 'The shared WSL cache file was modified.' }
 
-        wsl.exe --exec ln -- "$wslTarget/first" "$wslTarget/second"
+        wsl.exe @wslArguments ln -- "$wslTarget/first" "$wslTarget/second"
         if ($LASTEXITCODE -ne 0) { throw 'Could not create the WSL test hard link.' }
         Assert-GuardError -Expected 'entire 5 GB budget' -Reserved '4999000000' -WslTarget $wslTarget
-        wsl.exe --exec test "$wslTarget/first" -ef "$wslTarget/second"
+        wsl.exe @wslArguments test "$wslTarget/first" -ef "$wslTarget/second"
         if ($LASTEXITCODE -ne 0) { throw 'The WSL target files were modified.' }
     }
     if (Test-Path -LiteralPath (Join-Path $scratch.FullName 'target')) {
@@ -105,6 +116,7 @@ edition = "2024"
     $start.Environment['WXELE_CARGO_CACHE_DIRS'] = $cargoRoot.FullName
     $null = $start.Environment.Remove('WXELE_CARGO_WSL_TARGET')
     $null = $start.Environment.Remove('WXELE_CARGO_WSL_CACHE_DIRS')
+    $null = $start.Environment.Remove('WXELE_CARGO_WSL_DISTRO')
     $process = [Diagnostics.Process]::Start($start)
     try {
         $process.WaitForExit()
@@ -221,10 +233,10 @@ edition = "2024"
     Write-Host 'PowerShell build-budget checks passed.'
 } finally {
     if ($wslScratch -cmatch '^/tmp/wxele-budget\.[A-Za-z0-9]+$') {
-        wsl.exe --exec rm -f -- "$wslScratch/registry test/cache"
-        wsl.exe --exec bash -c 'if test -d "$1"; then rmdir -- "$1"; fi' wxele "$wslScratch/registry test"
-        wsl.exe --exec rm -f -- "$wslScratch/target/first" "$wslScratch/target/second" "$wslScratch/.wxele-cargo-build.lock"
-        wsl.exe --exec rmdir -- "$wslScratch/target" "$wslScratch"
+        wsl.exe @wslArguments rm -f -- "$wslScratch/registry test/cache"
+        wsl.exe @wslArguments bash -c 'if test -d "$1"; then rmdir -- "$1"; fi' wxele "$wslScratch/registry test"
+        wsl.exe @wslArguments rm -f -- "$wslScratch/target/first" "$wslScratch/target/second" "$wslScratch/.wxele-cargo-build.lock"
+        wsl.exe @wslArguments rmdir -- "$wslScratch/target" "$wslScratch"
     }
     if (Test-Path -LiteralPath (Join-Path $scratch.FullName 'scripts/cargo-limited.ps1')) {
         Remove-Item -LiteralPath (Join-Path $scratch.FullName 'scripts/cargo-limited.ps1')

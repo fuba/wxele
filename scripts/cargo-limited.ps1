@@ -14,6 +14,14 @@ param(
 $ErrorActionPreference = 'Stop'
 $workspace = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
 $target = Join-Path $workspace 'target'
+$wslArguments = @('--exec')
+if ($env:WXELE_CARGO_WSL_DISTRO) {
+    if (!$env:WXELE_CARGO_WSL_TARGET -or $env:WXELE_CARGO_WSL_DISTRO -match '[\r\n]' -or
+        [string]::IsNullOrWhiteSpace($env:WXELE_CARGO_WSL_DISTRO)) {
+        throw 'WXELE_CARGO_WSL_DISTRO requires WXELE_CARGO_WSL_TARGET and a WSL distribution name.'
+    }
+    $wslArguments = @('--distribution', $env:WXELE_CARGO_WSL_DISTRO, '--exec')
+}
 $wslCacheDirs = @()
 if ($env:WXELE_CARGO_WSL_CACHE_DIRS) {
     if (!$env:WXELE_CARGO_WSL_TARGET) {
@@ -81,7 +89,7 @@ function Enter-WslBuildLock {
     $startInfo.RedirectStandardInput = $true
     $startInfo.RedirectStandardOutput = $true
     $holdLock = 'set -e; target=${1%/}; parent=$(realpath -e -- "${target%/*}"); test -d "$parent"; target="$parent/target"; test ! -L "$target"; if test -e "$target"; then test -d "$target"; fi; exec 9>>"$parent/.wxele-cargo-build.lock"; flock 9; printf "locked\n"; cat >/dev/null'
-    foreach ($argument in @('--exec', 'bash', '-c', $holdLock, 'wxele', $WslTarget)) {
+    foreach ($argument in ($wslArguments + @('bash', '-c', $holdLock, 'wxele', $WslTarget))) {
         $startInfo.ArgumentList.Add($argument)
     }
     $process = [Diagnostics.Process]::Start($startInfo)
@@ -148,7 +156,7 @@ for path do
 done
 printf '%s %s\n' "$target_bytes" "$cache_bytes"
 '@
-            $measurement = & wsl.exe --exec bash -c $measureTarget wxele $wslTarget @wslCacheDirs 2>&1
+            $measurement = & wsl.exe @wslArguments bash -c $measureTarget wxele $wslTarget @wslCacheDirs 2>&1
             if ($LASTEXITCODE -eq 0 -and $measurement -is [string] -and
                 $measurement -match '^(\d+) (\d+)$' -and
                 [long]::TryParse($Matches[1], [ref]$wslBytes) -and
