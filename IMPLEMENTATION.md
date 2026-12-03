@@ -88,6 +88,8 @@
 
 ### 検証・実装の記録
 
+- 公開版 887b09b を Windows 上から Apple Silicon・Intel Mac 向けに `cargo check --release --tests` で検証し、両方でアプリとテストコードの型検査が通過した。Intel 向けビルドで生成した Rust 製 Wasm UI はインポート0件で、グラフ元データ欄の定義と状態のエクスポートを確認した。Windows・WSLの合算5 GBの監視下で実行した。macOS SDKと実機でのリンク・起動・印刷は未検証。ログは `artifacts/macos-current-887b09b/`。
+
 - 公開版 da5be57 の Windows x64 ポータブル ZIP を合算5 GBのビルドキャッシュ監視下で作成した。展開した925ファイルと、23点のフォント・6点のライセンスを検証した。展開先から6形式を Microsoft Print to PDF に出力し、直接 PDF と計10ページのページ数・順序が一致した。Windows の最小ウィンドウにおけるルビ表示と DOCX 保存、個別系列の参照変更後のグラフ元データ欄を内蔵キャプチャで確認した。証跡は `artifacts/portable-windows-current-da5be57/`。
 
 - 公開版 3e10b6c の Linux x64 ポータブル配布物を作成した。23点のフォントと6点のライセンスを含む1,045ファイルを、Linuxで展開・照合し、WindowsからWSLの共有パスを指定して公式の検証スクリプトでも確認した。展開先の実行ファイルを Linux X11 で起動し、6形式の代表サンプルを別名保存して開き直した前後の印刷用 PDF が計10ページで一致した。証跡は `artifacts/portable-linux-current-3e10b6c/`。
