@@ -7382,6 +7382,7 @@ impl App {
         use IconKind::*;
         // A tall settings group should not push neighboring commands below the viewport.
         let mut groups = row![].spacing(4).align_y(iced::Alignment::Start);
+        let mut grouped_chart_series = None;
         if matches!(self.ribbon_tab, "グラフの書式" | "図形の書式")
             && let Content::Sheets(sheets) = &self.doc().content
             && let Some(selection) = self.selected_chart_print_target()
@@ -7425,11 +7426,7 @@ impl App {
                     )
                 ],
             ));
-            if grouped_series {
-                groups = groups
-                    .push(separator())
-                    .push(self.grouped_scatter_series_controls(chart));
-            }
+            grouped_chart_series = grouped_series.then_some(chart);
         }
         if matches!(self.ribbon_tab, "グラフの書式" | "グラフの系列")
             && self.selected_chart_print_target().is_some()
@@ -7507,6 +7504,11 @@ impl App {
                 ]
                 .spacing(5),
             ));
+        }
+        if let Some(chart) = grouped_chart_series {
+            groups = groups
+                .push(separator())
+                .push(self.grouped_scatter_series_controls(chart));
         }
         if self.ribbon_tab == "グラフの書式"
             && let Content::Sheets(ss) = &self.doc().content
