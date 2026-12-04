@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 const C: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
 const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const PACKAGE_REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 pub(super) const CHART_2010: &str = "http://schemas.microsoft.com/office/drawing/2007/8/2/chart";
 pub(super) const INVERT_SOLID_FILL_EXT: &str = "{6F2FDCE9-48DA-4B69-8628-5D25D57E5C99}";
 const DATA_DISPLAY_EXT: &str = "{56B9EC1D-385E-4148-901F-78D8002777C0}";
@@ -8354,7 +8355,6 @@ pub(super) fn drawing_target_in(
     id: &str,
     kind: &str,
 ) -> Result<String> {
-    const PACKAGE_REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
     if rels.local() != "Relationships" || rels.namespace_uri() != Some(PACKAGE_REL) {
         return Err("描画の参照先がありません".into());
     }
@@ -8364,8 +8364,14 @@ pub(super) fn drawing_target_in(
             && element.attr("Id") == Some(id)
     });
     let rel = links.next().ok_or("描画の参照先がありません")?;
-    if links.next().is_some()
-        || !matches!(rel.attr("TargetMode"), None | Some("Internal"))
+    if links.next().is_some() {
+        return Err("描画の参照先が不正です".into());
+    }
+    resolve_drawing_link(rel, owner, kind)
+}
+
+fn resolve_drawing_link(rel: &Element, owner: &str, kind: &str) -> Result<String> {
+    if !matches!(rel.attr("TargetMode"), None | Some("Internal"))
         || rel.attr("Type").and_then(|kind| kind.rsplit('/').next()) != Some(kind)
     {
         return Err("描画の参照先が不正です".into());
@@ -9720,8 +9726,45 @@ impl ChartPartNames {
             .attr("Target")?;
         let relations = source.get(&relpath(&drawing)).ok()?;
         let drawing_root = source.get(&drawing).ok()?;
-        if drawing == part {
+        if drawing == part
+            || relations.local() != "Relationships"
+            || relations.namespace_uri() != Some(PACKAGE_REL)
+        {
             return None;
+        }
+        let mut ids = BTreeSet::new();
+        let mut targets = std::collections::BTreeMap::new();
+        for rel in relations
+            .elements()
+            .filter(|rel| rel.local() == "Relationship" && rel.namespace_uri() == Some(PACKAGE_REL))
+        {
+            let Some(id) = rel.attr("Id") else { continue };
+            if !ids.insert(id) {
+                return None;
+            }
+            if let Ok(target) = resolve_drawing_link(rel, &drawing, "chart") {
+                targets
+                    .entry(target)
+                    .and_modify(|value| *value = None)
+                    .or_insert(Some((id, rel.attr("Target")?)));
+            }
+        }
+        let mut frames = std::collections::BTreeMap::new();
+        for frame in drawing_root
+            .elements()
+            .filter_map(|anchor| anchor.child("graphicFrame"))
+        {
+            let id = frame
+                .child("graphic")
+                .and_then(|graphic| graphic.child("graphicData"))
+                .and_then(|data| data.child_ns("chart", C))
+                .and_then(|chart| chart.attr("r:id"));
+            if let Some(id) = id {
+                frames
+                    .entry(id)
+                    .and_modify(|value| *value = None)
+                    .or_insert(Some(frame));
+            }
         }
         let mut seen = BTreeSet::new();
         let charts = charts
@@ -9731,25 +9774,8 @@ impl ChartPartNames {
                 if chart_part == drawing || chart_part == part || !seen.insert(chart_part) {
                     return None;
                 }
-                let mut matches = relations.elements().filter_map(|relation| {
-                    let id = relation.attr("Id")?;
-                    let target = relation.attr("Target")?;
-                    (drawing_target_in(&relations, &drawing, id, "chart").ok()? == chart_part)
-                        .then_some((id, target))
-                });
-                let (id, target) = matches.next()?;
-                if matches.next().is_some() {
-                    return None;
-                }
-                let mut frames = drawing_root.elements().filter_map(|anchor| {
-                    let frame = anchor.child("graphicFrame")?;
-                    let chart = frame
-                        .child("graphic")?
-                        .child("graphicData")?
-                        .child_ns("chart", C)?;
-                    (chart.attr("r:id") == Some(id)).then_some(frame)
-                });
-                let frame = frames.next().filter(|_| frames.next().is_none());
+                let (id, target) = targets.get(chart_part).copied().flatten()?;
+                let frame = frames.get(id).copied().flatten();
                 let props = frame.and_then(|frame| frame.child("nvGraphicFramePr")?.child("cNvPr"));
                 let frame_id = props
                     .and_then(|props| props.attr("id")?.parse().ok())
