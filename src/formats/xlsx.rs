@@ -1603,6 +1603,7 @@ fn xls_conversion_preserves_grouped_hidden_columns() {
         "width",
         &format!("{width}{}", if width.contains('.') { "0" } else { ".0" }),
     );
+    first.remove_attribute("customWidth");
     columns.remove_ns("col", NS);
     columns.push(first);
     columns.push(range);
@@ -1619,13 +1620,25 @@ fn xls_conversion_preserves_grouped_hidden_columns() {
         unreachable!()
     };
     assert!(sheets[0].hidden_columns.iter().copied().eq([2, 3]));
+    assert!((sheets[0].widths[&1] - 100.5).abs() < 0.03);
     assert_eq!(sheets[0].print.repeat_columns, "A:A");
 
     root.child_ns_mut("cols", NS)
         .unwrap()
         .child_ns_mut("col", NS)
         .unwrap()
-        .set("vendor", "retain");
+        .set("customWidth", "0");
+    package.put(part, &root);
+    assert!(super::save(&mut read(package.clone()).unwrap(), &path).is_err());
+    assert!(!path.exists());
+
+    let col = root
+        .child_ns_mut("cols", NS)
+        .unwrap()
+        .child_ns_mut("col", NS)
+        .unwrap();
+    col.remove_attribute("customWidth");
+    col.set("vendor", "retain");
     package.put(part, &root);
     assert!(super::save(&mut read(package).unwrap(), &path).is_err());
     assert!(!path.exists());
@@ -1665,15 +1678,20 @@ fn same_column_bands(original: &Element, candidate: &Element, digit_width: f64) 
                 if width.is_some() {
                     properties.remove_attribute("width");
                 }
+                let custom = properties.attr("customWidth").map(str::to_owned);
+                properties.remove_attribute("customWidth");
                 properties.attrs.sort_unstable();
-                Some((first..=last, (properties.bytes(), width.map(f32::to_bits))))
+                Some((
+                    first..=last,
+                    (properties.bytes(), width.map(f32::to_bits), custom),
+                ))
             })
             .collect::<Option<Vec<_>>>()
     };
     let (Some(original), Some(candidate)) = (spans(original), spans(candidate)) else {
         return false;
     };
-    type ColumnProperties = (Vec<u8>, Option<u32>);
+    type ColumnProperties = (Vec<u8>, Option<u32>, Option<String>);
     fn columns(
         spans: &[(std::ops::RangeInclusive<u32>, ColumnProperties)],
     ) -> impl Iterator<Item = (u32, &ColumnProperties)> {
@@ -1681,7 +1699,23 @@ fn same_column_bands(original: &Element, candidate: &Element, digit_width: f64) 
             .iter()
             .flat_map(|(range, properties)| range.clone().map(move |column| (column, properties)))
     }
-    columns(&original).eq(columns(&candidate))
+    let mut original = columns(&original);
+    let mut candidate = columns(&candidate);
+    loop {
+        match (original.next(), candidate.next()) {
+            (None, None) => return true,
+            (Some((a, (old, old_width, old_custom))), Some((b, (new, new_width, new_custom))))
+                if a == b
+                    && old == new
+                    && old_width == new_width
+                    && (old_custom == new_custom
+                        // Regeneration annotates an explicit numeric width.
+                        // A source can supply that width with no annotation.
+                        || old_width.is_some() && old_custom.is_none()
+                            && new_custom.as_deref() == Some("1")) => {}
+            _ => return false,
+        }
+    }
 }
 
 fn restore_equivalent_sheet_dimensions(
@@ -1726,7 +1760,7 @@ fn restore_equivalent_sheet_dimensions(
         original.child_ns("cols", NS),
         candidate.child_ns_mut("cols", NS),
     ) {
-        if source.children.len() != destination.children.len()
+        if !super::xml::same_markup(&source.bytes(), &destination.bytes())
             && same_column_bands(source, destination, digit_width)
         {
             *destination = source.clone();
