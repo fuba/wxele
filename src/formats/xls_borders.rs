@@ -1,5 +1,5 @@
 use crate::{Result, model::*};
-const STYLES: [&str; 14] = [
+pub(super) const STYLES: [&str; 14] = [
     "none",
     "thin",
     "medium",

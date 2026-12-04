@@ -282,6 +282,9 @@ fn known_styles(root: &Element) -> bool {
                                             | "start"
                                             | "end"
                                     ) && known_element(edge, &["style"])
+                                        && edge.attr("style").is_none_or(|style| {
+                                            super::super::xls_borders::STYLES.contains(&style)
+                                        })
                                         && edge.elements().count() <= 1
                                         && edge.elements().all(|color| {
                                             color.local() == "color" && known_color(color)
@@ -356,6 +359,46 @@ fn restore_matching_elements<'a, 'b>(
     after.next().is_none().then_some(())
 }
 
+fn border_only_styles(root: &Element) -> bool {
+    // A plain border table can be regenerated with an explicit font and
+    // alignment on each cell XF. Only accept this for the otherwise default
+    // stylesheet, so other formatting still goes through the full loss check.
+    let Some(formats) = root.child_ns("cellXfs", NS) else {
+        return false;
+    };
+    if formats.elements().count() < 2
+        || !formats.elements().skip(1).all(|xf| {
+            xf.children.is_empty()
+                && xf.attrs.len() == 6
+                && ["xfId", "fontId", "fillId", "numFmtId"]
+                    .iter()
+                    .all(|name| xf.attr(name) == Some("0"))
+                && matches!(xf.attr("applyBorder"), Some("1" | "true"))
+                && xf
+                    .attr("borderId")
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .is_some_and(|index| index > 0)
+        })
+    {
+        return false;
+    }
+    let mut defaults = root.clone();
+    for table in ["borders", "cellXfs"] {
+        let Some(table) = defaults.child_ns_mut(table, NS) else {
+            return false;
+        };
+        let Some(first) = table.elements().next().cloned() else {
+            return false;
+        };
+        table.children = vec![Node::Element(first)];
+        table.set("count", "1");
+    }
+    super::same_styles_with_defaults(
+        &defaults.bytes(),
+        &super::default_workbook_styles(None).bytes(),
+    )
+}
+
 pub(super) fn restore_equivalent_references(
     source: &Package,
     rebuilt: &Package,
@@ -368,7 +411,10 @@ pub(super) fn restore_equivalent_references(
             .and_then(|id| id.parse::<usize>().ok())
             .is_some_and(|id| id != 0)
     });
-    if !inherited || !known_styles(&original) || !known_styles(&generated) {
+    if !known_styles(&original)
+        || !known_styles(&generated)
+        || !(inherited || border_only_styles(&original))
+    {
         return None;
     }
     let colors = super::super::colors::WorkbookColors::read(source, Some(&original));
@@ -466,6 +512,63 @@ pub(super) fn restore_equivalent_references(
         .parts
         .insert(part.into(), source.parts.get(part)?.clone());
     Some(candidate)
+}
+
+#[test]
+fn xls_conversion_preserves_compact_border_styles() {
+    use crate::model::{CellBorder, Content, Document, Kind, new_chart_id};
+
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    sheets[0].merges.push("A1:D3".into());
+    let borders = &mut sheets[0].ensure_cell(1, 1).style.borders;
+    borders.diagonal_down = true;
+    borders.diagonal = Some(CellBorder {
+        style: "thin".into(),
+        color: [170, 0, 0],
+    });
+    let mut package = super::write(&doc).unwrap();
+    let mut styles = super::default_workbook_styles(None);
+    let borders = styles.child_ns_mut("borders", NS).unwrap();
+    let mut border = borders.new_child("border").with("diagonalDown", "1");
+    let mut line = border.new_child("diagonal").with("style", "thin");
+    line.push(line.new_child("color").with("rgb", "FFAA0000"));
+    border.push(line);
+    borders.push(border);
+    borders.set("count", "2");
+    let formats = styles.child_ns_mut("cellXfs", NS).unwrap();
+    let mut xf = formats.child_ns("xf", NS).unwrap().clone();
+    xf.set("borderId", "1");
+    xf.set("applyBorder", "1");
+    formats.push(xf);
+    formats.set("count", "2");
+    let styles_part = "xl/styles.xml";
+    package.put(styles_part, &styles);
+    let path = std::env::temp_dir().join(format!("wxele-compact-border-{}.xls", new_chart_id()));
+    super::super::save(&mut super::read(package.clone()).unwrap(), &path).unwrap();
+    let reopened = super::super::open(&path);
+    std::fs::remove_file(&path).unwrap();
+    let Content::Sheets(sheets) = reopened.unwrap().content else {
+        unreachable!()
+    };
+    let borders = &sheets[0].cells["A1"].style.borders;
+    assert!(borders.diagonal_down);
+    assert_eq!(borders.diagonal.as_ref().unwrap().color, [170, 0, 0]);
+    assert_eq!(sheets[0].merges, ["A1:D3"]);
+
+    styles
+        .child_ns_mut("borders", NS)
+        .unwrap()
+        .elements_mut()
+        .nth(1)
+        .unwrap()
+        .set("outline", "0");
+    package.put(styles_part, &styles);
+    let error = super::super::save(&mut super::read(package).unwrap(), &path).unwrap_err();
+    assert!(error.contains(styles_part), "{error}");
+    assert!(!path.exists());
 }
 
 #[test]

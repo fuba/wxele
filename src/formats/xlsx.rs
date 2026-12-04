@@ -1604,6 +1604,7 @@ fn xls_conversion_preserves_grouped_hidden_columns() {
         &format!("{width}{}", if width.contains('.') { "0" } else { ".0" }),
     );
     first.remove_attribute("customWidth");
+    first.remove_attribute("hidden");
     columns.remove_ns("col", NS);
     columns.push(first);
     columns.push(range);
@@ -1680,6 +1681,9 @@ fn same_column_bands(original: &Element, candidate: &Element, digit_width: f64) 
                 }
                 let custom = properties.attr("customWidth").map(str::to_owned);
                 properties.remove_attribute("customWidth");
+                if matches!(properties.attr("hidden"), Some("0" | "false")) {
+                    properties.remove_attribute("hidden");
+                }
                 properties.attrs.sort_unstable();
                 Some((
                     first..=last,
