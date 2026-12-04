@@ -7893,6 +7893,46 @@ mod format_editor_tests {
             ..last_column
         };
         let first_heading = Point::new(first_cell.x, 15.);
+        let axis = crate::sheet_edit::Axis::Column;
+        let mut heading_edge = GridState {
+            dimension_drag: Some((axis, Some(2))),
+            ..Default::default()
+        };
+        let edge_heading = Point::new(inside_edge.x, first_heading.y);
+        let edge_cursor = mouse::Cursor::Available(edge_heading);
+        assert!(matches!(
+            canvas::Program::update(
+                &drag_grid,
+                &mut heading_edge,
+                &canvas::Event::Mouse(mouse::Event::CursorMoved {
+                    position: edge_heading
+                }),
+                bounds,
+                edge_cursor,
+            )
+            .and_then(|action| action.into_inner().0),
+            Some(Message::GridDragDimension {
+                index: 1,
+                scroll: (0, 0),
+                ..
+            })
+        ));
+        let deadline = heading_edge.edge_scroll_at.unwrap();
+        assert!(matches!(
+            canvas::Program::update(
+                &drag_grid,
+                &mut heading_edge,
+                &canvas::Event::Window(iced::window::Event::RedrawRequested(deadline)),
+                bounds,
+                edge_cursor,
+            )
+            .and_then(|action| action.into_inner().0),
+            Some(Message::GridDragDimension {
+                index: 1,
+                scroll: (0, -1),
+                ..
+            })
+        ));
         for (axis, start, finish) in [
             (crate::sheet_edit::Axis::Column, first_heading, second),
             (
@@ -61355,12 +61395,22 @@ impl canvas::Program<Message> for Grid<'_> {
                         Axis::Row => (step, 0),
                         Axis::Column => (0, step),
                     };
-                    let scroll = self.edge_drag_step(state, scroll, redraw.is_some());
+                    let heading = ui_runtime::grid_drag_heading(&headings, coordinate, true);
+                    let waiting = (redraw.is_none()
+                        && state.edge_scroll_progress.is_none()
+                        && step != 0
+                        && (leading..trailing).contains(&coordinate)
+                        && heading.is_some())
+                    .then(|| state.start_edge_scroll_wait());
+                    let scroll = if waiting.is_some() {
+                        (0, 0)
+                    } else {
+                        self.edge_drag_step(state, scroll, redraw.is_some())
+                    };
                     let step = match axis {
                         Axis::Row => scroll.0,
                         Axis::Column => scroll.1,
                     };
-                    let heading = ui_runtime::grid_drag_heading(&headings, coordinate, true);
                     use crate::ui_abi::{
                         GRID_HEADING_DRAG_SCROLL, GRID_HEADING_DRAG_TRACK, GRID_HEADING_DRAG_UPDATE,
                     };
@@ -61391,7 +61441,7 @@ impl canvas::Program<Message> for Grid<'_> {
                     {
                         return Some(state.scroll_selection_at_edge(message, redraw));
                     }
-                    if !wheel_drag_recheck {
+                    if !wheel_drag_recheck && waiting.is_none() {
                         state.edge_scroll_at = None;
                         state.edge_scroll_progress = None;
                     }
@@ -61400,7 +61450,9 @@ impl canvas::Program<Message> for Grid<'_> {
                     }
                     return Some(match message {
                         Some(message) => canvas::Action::publish(message).and_capture(),
-                        _ => canvas::Action::capture(),
+                        None => waiting.map_or_else(canvas::Action::capture, |deadline| {
+                            canvas::Action::request_redraw_at(deadline).and_capture()
+                        }),
                     });
                 }
                 canvas::Event::Mouse(mouse::Event::CursorLeft)
