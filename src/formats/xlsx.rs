@@ -1836,6 +1836,46 @@ fn xls_conversion_ignores_only_implicit_worksheet_metadata() {
 }
 
 #[test]
+fn xlsx_without_styles_converts_to_xls_with_default_formatting() {
+    let mut workbook = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut workbook.content else {
+        unreachable!()
+    };
+    sheets[0].ensure_cell(1, 1).input = "標準書式".into();
+    let mut package = write(&workbook).unwrap();
+    package.parts.remove("xl/styles.xml").unwrap();
+    let sheet = "xl/worksheets/wxele-sheet1.xml";
+    let mut worksheet = package.get(sheet).unwrap();
+    worksheet
+        .child_mut("sheetData")
+        .unwrap()
+        .child_mut("row")
+        .unwrap()
+        .child_mut("c")
+        .unwrap()
+        .remove_attribute("s");
+    package.put(sheet, &worksheet);
+    for (part, key, value) in [
+        ("[Content_Types].xml", "PartName", "/xl/styles.xml"),
+        ("xl/_rels/workbook.xml.rels", "Target", "styles.xml"),
+    ] {
+        let mut root = package.get(part).unwrap();
+        root.children
+            .retain(|node| !matches!(node, Node::Element(entry) if entry.attr(key) == Some(value)));
+        package.put(part, &root);
+    }
+    let path =
+        std::env::temp_dir().join(format!("wxele-xls-implicit-styles-{}.xls", new_chart_id()));
+    super::save(&mut read(package).unwrap(), &path).unwrap();
+    let reopened = super::open(&path);
+    std::fs::remove_file(path).unwrap();
+    let Content::Sheets(sheets) = reopened.unwrap().content else {
+        unreachable!()
+    };
+    assert_eq!(sheets[0].cells["A1"].input, "標準書式");
+}
+
+#[test]
 fn xlsx_to_xls_accepts_indented_content_type_declarations() {
     let mut workbook = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut workbook.content else {
@@ -12015,6 +12055,9 @@ fn write_with_print_definitions(
     let mut default_style_cache = BTreeMap::new();
     let default_colors = super::colors::WorkbookColors::read(&p, Some(&styles));
     let digit_width = column_digit_width(&default_colors, Some(&styles));
+    let styleless_source =
+        rebuild_source.is_some_and(|source| !source.parts.contains_key("xl/styles.xml"));
+    let implicit_cell_style = styleless_source.then(|| read_style(None, None, &default_colors));
     for (index, sheet) in sheets.iter().enumerate() {
         if sheet.row_styles.keys().any(|r| *r == 0 || *r > 1_048_576)
             || sheet.column_styles.keys().any(|c| *c == 0 || *c > 16384)
@@ -12380,18 +12423,23 @@ fn write_with_print_definitions(
             c.remove_ns("v", NS);
             c.remove_ns("is", NS);
             c.attrs.retain(|(k, _)| k != "t");
-            // Inherited blanks can reuse an XF without reusing any source cell XML.
-            let has_style_source = d.package.is_some() && cell.source_style.is_some();
-            let key = serde_json::to_string(&(&cell.style, &cell.source_style, has_style_source))
-                .map_err(|e| e.to_string())?;
-            let si = if let Some(n) = style_cache.get(&key) {
-                *n
-            } else {
-                let n = append_style(&mut styles, cell, has_style_source)?;
-                style_cache.insert(key, n);
-                n
-            };
-            c.set("s", &si.to_string());
+            if implicit_cell_style.as_ref() != Some(&cell.style)
+                || !matches!(cell.source_style.as_deref(), None | Some("0"))
+            {
+                // Inherited blanks can reuse an XF without reusing any source cell XML.
+                let has_style_source = d.package.is_some() && cell.source_style.is_some();
+                let key =
+                    serde_json::to_string(&(&cell.style, &cell.source_style, has_style_source))
+                        .map_err(|e| e.to_string())?;
+                let si = if let Some(n) = style_cache.get(&key) {
+                    *n
+                } else {
+                    let n = append_style(&mut styles, cell, has_style_source)?;
+                    style_cache.insert(key, n);
+                    n
+                };
+                c.set("s", &si.to_string());
+            }
             if let Some((kind, value)) = preserved_text_storage {
                 c.set("t", kind);
                 cell_child(&mut c, value);
@@ -13407,9 +13455,16 @@ fn write_with_print_definitions(
         book.children.insert(pos, Node::Element(names));
     }
 
-    if relationships
-        .elements()
-        .all(|e| !e.attr("Type").is_some_and(|s| s.ends_with("/styles")))
+    // A workbook can use implicit default formatting without a styles part.
+    // Keep that representation for comparison only if regeneration produced
+    // exactly the implicit default stylesheet.
+    let implicit_styles = styleless_source
+        && d.indexed_colors.is_empty()
+        && super::xml::same_markup(&styles.bytes(), &default_workbook_styles(None).bytes());
+    if !implicit_styles
+        && relationships
+            .elements()
+            .all(|e| !e.attr("Type").is_some_and(|s| s.ends_with("/styles")))
     {
         relationships.push(
             Element::new("Relationship")
@@ -13469,12 +13524,14 @@ fn write_with_print_definitions(
             colors.children.insert(0, Node::Element(indexed));
         }
     }
-    p.put("xl/styles.xml", &styles);
-    add_type(
-        &mut p,
-        "/xl/styles.xml",
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml",
-    )?;
+    if !implicit_styles {
+        p.put("xl/styles.xml", &styles);
+        add_type(
+            &mut p,
+            "/xl/styles.xml",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml",
+        )?;
+    }
     super::charts::refresh_named_chart_parts(&mut p, sheets)?;
     Ok(p)
 }
