@@ -57,18 +57,39 @@ fn define(doc: &mut Document, name: &str, scope: Option<usize>, formula: &str) {
 #[test]
 fn edited_workbook_name_saves_extension_functions_and_recalculates() {
     let mut doc = Document::new(Kind::Spreadsheet);
+    define(&mut doc, "文字番号", None, "=26085");
     let key = Key {
         name: "名札".into(),
         scope: None,
     };
     let entry = Entry {
         key: key.clone(),
-        formula: Some(r#"=UNICHAR(26085)&"UNICODE(😀)""#.into()),
+        formula: Some(r#"=UNICHAR(文字番号)&"UNICODE(😀)""#.into()),
         hidden: false,
     };
     assert!(defined_names::apply(&mut doc, None, entry.clone()).unwrap());
     assert!(!defined_names::apply(&mut doc, Some(&key), entry).unwrap());
     sheets_mut(&mut doc)[0].ensure_cell(1, 1).input = "=名札".into();
+    sheets_mut(&mut doc)[0].ensure_cell(1, 2).input = "=UNICHAR(文字番号)".into();
+    let base_name = Key {
+        name: "文字番号".into(),
+        scope: None,
+    };
+    assert!(
+        defined_names::apply(
+            &mut doc,
+            Some(&base_name),
+            Entry {
+                key: Key {
+                    name: "文字コード".into(),
+                    ..base_name.clone()
+                },
+                formula: Some("26085".into()),
+                hidden: false,
+            },
+        )
+        .unwrap()
+    );
     let temp = Temp::new();
     let path = temp.0.join("named-unicode.xlsx");
     formats::save(&mut doc, &path).unwrap();
@@ -81,10 +102,13 @@ fn edited_workbook_name_saves_extension_functions_and_recalculates() {
         .unwrap();
     assert_eq!(
         name.formula.as_deref(),
-        Some(r#"_xlfn.UNICHAR(26085)&"UNICODE(😀)""#)
+        Some(r#"_xlfn.UNICHAR(文字コード)&"UNICODE(😀)""#)
     );
     reopened.recalculate();
     assert_eq!(sheets(&reopened)[0].cells["A1"].value, "日UNICODE(😀)");
+    let direct = &sheets(&reopened)[0].cells["B1"];
+    assert_eq!(direct.input, "=_xlfn.UNICHAR(文字コード)");
+    assert_eq!(direct.value, "日");
 }
 
 fn source(parent: &mut Element, child: &str, kind: &str, formula: &str) {

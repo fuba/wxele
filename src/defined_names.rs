@@ -340,6 +340,7 @@ fn rewrite(
     let mut parser =
         new_parser_english(sheet_names.to_vec(), definitions(next), Default::default());
     parser.set_workbook_aliases(aliases);
+    let rewritten = formats::xlsx::xlsx_formula_text(&rewritten, &mut parser, &context);
     let mut reparsed = parser.parse(&rewritten, &context);
     let mut actual = Vec::new();
     walk(
@@ -356,7 +357,7 @@ fn rewrite(
     Ok(if formula.trim_start().starts_with('=') {
         format!("={rewritten}")
     } else {
-        rewritten
+        rewritten.into_owned()
     })
 }
 #[allow(clippy::too_many_arguments)]
