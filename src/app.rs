@@ -34342,6 +34342,7 @@ struct FilteredSheetRows {
     sheet_name: String,
     query: String,
     rows: std::rc::Rc<std::collections::BTreeSet<u32>>,
+    ordered: std::rc::Rc<[u32]>,
 }
 
 type GridNotes = std::collections::BTreeMap<(u32, u32), String>;
@@ -56095,6 +56096,7 @@ impl App {
             sheet_name: sheet.name.clone(),
             query: self.filter.clone(),
             rows: rows.clone(),
+            ordered: rows.iter().copied().collect(),
         });
         Some(rows)
     }
@@ -56218,20 +56220,12 @@ impl App {
                 if height <= 0. {
                     return self.row_offset;
                 }
-                let mut scrollable = visible.range(frozen_rows + 1..=row_limit).rev();
-                let Some(&last) = scrollable.next() else {
-                    return self.row_offset;
-                };
-                let mut start = last;
-                height -= f64::from(sheet.row_height(last));
-                for &row in scrollable {
-                    height -= f64::from(sheet.row_height(row));
-                    if height < 0. {
-                        break;
-                    }
-                    start = row;
-                }
-                return self.row_offset.min(start - 1);
+                return filtered_terminal_row(
+                    sheet,
+                    visible.range(frozen_rows + 1..=row_limit).copied().rev(),
+                    height,
+                )
+                .map_or(self.row_offset, |start| self.row_offset.min(start - 1));
             }
             height -= sheet.row_span_height_precise(1, frozen_rows + 1);
             terminal_grid_offset(
@@ -57656,23 +57650,45 @@ impl App {
                         .max(last.saturating_add(padding))
                         .min(limit - 1)
                 };
-                let scrollbar = |axis, offset, maximum, reversed| {
+                let scrollbar = move |axis, offset, maximum, reversed, row_order| {
                     canvas(sheet_scrollbar::SheetScrollbar {
                         axis,
                         offset,
                         maximum,
                         reversed,
                         page: &self.grid_scroll_page,
+                        row_order,
                     })
                 };
                 use crate::sheet_edit::Axis;
                 use sheet_scrollbar::THICKNESS;
-                let vertical = scrollbar(
-                    Axis::Row,
-                    self.row_offset,
-                    scroll_max(self.row_offset, last_row, 64, row_limit),
-                    false,
-                )
+                let row_offset = self.row_offset;
+                let row_order = self
+                    .filtered_rows_cache
+                    .borrow()
+                    .as_ref()
+                    .filter(|_| filtered_rows.is_some())
+                    .map(|cache| cache.ordered.clone());
+                let body_top = grid.body_top();
+                let vertical = widget::responsive(move |size| {
+                    let (offset, maximum, row_order) = if let Some(rows) = &row_order {
+                        let frozen = sheet.frozen_panes.map_or(0, |(rows, _)| rows);
+                        let height = f64::from((size.height - body_top).max(0.)) * 0.75;
+                        let (offset, maximum, first) =
+                            filtered_scrollbar_position(sheet, rows, frozen, row_offset, height);
+                        (offset, maximum, Some((rows.clone(), first)))
+                    } else {
+                        (
+                            row_offset,
+                            scroll_max(row_offset, last_row, 64, row_limit),
+                            None,
+                        )
+                    };
+                    scrollbar(Axis::Row, offset, maximum, false, row_order)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .into()
+                })
                 .width(THICKNESS)
                 .height(Length::Fill);
                 let horizontal = scrollbar(
@@ -57680,6 +57696,7 @@ impl App {
                     self.col_offset,
                     scroll_max(self.col_offset, last_column, 16, column_limit),
                     sheet.right_to_left,
+                    None,
                 )
                 .width(Length::Fill)
                 .height(THICKNESS);
@@ -60343,6 +60360,50 @@ fn fill_down_target(sheet: &Sheet, source: PrintArea, limits: (u32, u32)) -> Opt
             .last()?;
         Some((bottom + 1, left, end, right))
     })
+}
+
+fn filtered_terminal_row(
+    sheet: &Sheet,
+    mut rows_from_end: impl Iterator<Item = u32>,
+    mut height: f64,
+) -> Option<u32> {
+    let mut start = rows_from_end.next()?;
+    height -= f64::from(sheet.row_height(start));
+    for row in rows_from_end {
+        height -= f64::from(sheet.row_height(row));
+        if height < 0. {
+            break;
+        }
+        start = row;
+    }
+    Some(start)
+}
+
+fn filtered_scrollbar_position(
+    sheet: &Sheet,
+    rows: &[u32],
+    frozen: u32,
+    offset: u32,
+    height: f64,
+) -> (u32, u32, usize) {
+    let first = rows.partition_point(|&row| row <= frozen);
+    let visible = &rows[first..];
+    let height = height
+        - grid_height_until(
+            rows[..first]
+                .iter()
+                .map(|&row| f64::from(sheet.row_height(row))),
+            height,
+        );
+    if height <= 0. {
+        return (0, 0, first);
+    }
+    let maximum = filtered_terminal_row(sheet, visible.iter().copied().rev(), height)
+        .map_or(0, |row| {
+            visible.partition_point(|&candidate| candidate < row)
+        });
+    let current = visible.partition_point(|&row| row <= offset).min(maximum);
+    (current as u32, maximum as u32, first)
 }
 
 fn scroll_visible_axis(

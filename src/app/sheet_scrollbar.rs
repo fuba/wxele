@@ -9,6 +9,7 @@ pub(super) struct SheetScrollbar<'a> {
     pub maximum: u32,
     pub reversed: bool,
     pub page: &'a std::cell::Cell<(i32, i32)>,
+    pub row_order: Option<(std::rc::Rc<[u32]>, usize)>,
 }
 
 #[derive(Default)]
@@ -43,6 +44,9 @@ impl SheetScrollbar<'_> {
             Axis::Row => bounds.height,
             Axis::Column => bounds.width,
         };
+        if maximum == 0 && self.row_order.is_some() {
+            return (0., length, 0.);
+        }
         let (start, size) =
             ui_runtime::sheet_scroll_thumb(self.offset, maximum, length, self.reversed);
         (start, size, length - size)
@@ -83,7 +87,16 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
             if self.offset == offset || travel <= 0. {
                 canvas::Action::request_redraw()
             } else {
-                canvas::Action::publish(Message::ScrollSheetTo(self.axis, offset))
+                let row_offset = self.row_order.as_ref().and_then(|(rows, first)| {
+                    rows.get(first + offset as usize).map(|&row| row - 1)
+                });
+                match (&self.row_order, row_offset) {
+                    (Some(_), None) => canvas::Action::capture(),
+                    (_, row) => canvas::Action::publish(Message::ScrollSheetTo(
+                        self.axis,
+                        row.unwrap_or(offset),
+                    )),
+                }
             }
             .and_capture()
         };
@@ -100,6 +113,9 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
         match event {
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let point = cursor.position_in(bounds)?;
+                if self.maximum == 0 && self.row_order.is_some() {
+                    return Some(canvas::Action::capture());
+                }
                 let position = self.coordinate(point);
                 let (start, size, _) = self.thumb(bounds, self.maximum);
                 let direction =
@@ -267,6 +283,7 @@ fn scrollbar_track_pages_without_grabbing_the_thumb() {
             maximum: 100,
             reversed,
             page: &page,
+            row_order: None,
         };
         let mut state = ScrollbarState::default();
         let (message, _, status) = canvas::Program::update(
@@ -316,6 +333,7 @@ fn scrollbar_grab_uses_the_original_scale_when_the_range_grows() {
             maximum: 100,
             reversed,
             page: &page,
+            row_order: None,
         };
         let mut state = ScrollbarState::default();
         let (start, _, travel) = bar.displayed_thumb(bounds, &state);
@@ -355,6 +373,50 @@ fn scrollbar_grab_uses_the_original_scale_when_the_range_grows() {
 }
 
 #[test]
+fn filtered_scrollbar_drags_by_matching_row_position() {
+    let page = std::cell::Cell::new((1, 8));
+    let mut sheet = Sheet::new("検索結果");
+    sheet.default_row_height = 15.;
+    let rows: std::rc::Rc<[u32]> = std::rc::Rc::from([1, 5, 100, 1000, 2000, 3000]);
+    let (offset, maximum, first) = filtered_scrollbar_position(&sheet, &rows, 1, 4, 45.);
+    assert_eq!((offset, maximum, first), (0, 3, 1));
+    assert_eq!(
+        filtered_scrollbar_position(&sheet, &rows, 1, 999, 45.),
+        (2, 3, 1)
+    );
+    let bar = SheetScrollbar {
+        axis: Axis::Row,
+        offset,
+        maximum,
+        reversed: false,
+        page: &page,
+        row_order: Some((rows, first)),
+    };
+    let bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(11., 200.));
+    let mut state = ScrollbarState::default();
+    let start = mouse::Cursor::Available(Point::new(5., 10.));
+    let press = canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let _ = canvas::Program::update(&bar, &mut state, &press, bounds, start);
+    let (_, _, travel) = bar.displayed_thumb(bounds, &state);
+    let position = Point::new(5., 10. + travel / 3.);
+    let movement = canvas::Event::Mouse(mouse::Event::CursorMoved { position });
+    let message = canvas::Program::update(
+        &bar,
+        &mut state,
+        &movement,
+        bounds,
+        mouse::Cursor::Available(position),
+    )
+    .unwrap()
+    .into_inner()
+    .0;
+    assert!(matches!(
+        message,
+        Some(Message::ScrollSheetTo(Axis::Row, 99))
+    ));
+}
+
+#[test]
 fn scrollbar_track_hold_repeats_toward_the_pointer_then_stops() {
     let page = std::cell::Cell::new((17, 8));
     let mut bar = SheetScrollbar {
@@ -363,6 +425,7 @@ fn scrollbar_track_hold_repeats_toward_the_pointer_then_stops() {
         maximum: 100,
         reversed: false,
         page: &page,
+        row_order: None,
     };
     let bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(11., 200.));
     let cursor = mouse::Cursor::Available(Point::new(5., 110.));
