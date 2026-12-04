@@ -32,6 +32,9 @@ fn worksheet_unicode_functions_accept_ranges_and_arrays_after_xlsx_roundtrip() {
         "=textjoin(\"-\",TRUE,\"中文\",\"한국어\")",
         "=IFNA(XLOOKUP(2,C1:C2,D1:D2),\"missing\")",
         "=SUM(INDEX(SORT({3;1;2}),1),2)",
+        r#"=LET(phrase,A1,LAMBDA(s,s&phrase&UNICHAR(128512))("越"))"#,
+        "=LET(amount,7,LAMBDA(amount,amount*2)(3)+amount)",
+        r#"=_xlfn.LET(_xlpm.note,"LAMBDA(😀)",_xlpm.note)"#,
     ]
     .into_iter()
     .enumerate()
@@ -79,6 +82,18 @@ fn worksheet_unicode_functions_accept_ranges_and_arrays_after_xlsx_roundtrip() {
         "_xlfn.IFNA(_xlfn.XLOOKUP(2,C1:C2,D1:D2),\"missing\")"
     );
     assert_eq!(formula("B10"), "SUM(INDEX(_xlfn._xlws.SORT({3;1;2}),1),2)");
+    assert_eq!(
+        formula("B11"),
+        r#"_xlfn.LET(_xlpm.phrase,A1,_xlfn.LAMBDA(_xlpm.s,_xlpm.s&_xlpm.phrase&_xlfn.UNICHAR(128512))("越"))"#
+    );
+    assert_eq!(
+        formula("B12"),
+        "_xlfn.LET(_xlpm.amount,7,_xlfn.LAMBDA(_xlpm.amount,_xlpm.amount*2)(3)+_xlpm.amount)"
+    );
+    assert_eq!(
+        formula("B13"),
+        r#"_xlfn.LET(_xlpm.note,"LAMBDA(😀)",_xlpm.note)"#
+    );
     for mut book in [doc, reopened.unwrap()] {
         book.recalculate();
         let sheet = &ss(&mut book)[0];
@@ -93,6 +108,9 @@ fn worksheet_unicode_functions_accept_ranges_and_arrays_after_xlsx_roundtrip() {
             "中文-한국어",
             "Tiếng Việt",
             "3",
+            "越日本語😀",
+            "13",
+            "LAMBDA(😀)",
         ]
         .into_iter()
         .enumerate()
@@ -109,7 +127,8 @@ fn worksheet_unicode_functions_accept_ranges_and_arrays_after_xlsx_roundtrip() {
             })
             .collect();
         assert!(text.contains("128512"), "{text}");
-        assert_eq!(text.matches('😀').count(), 4, "{text}");
+        assert!(text.contains("越日本語😀"), "{text}");
+        assert_eq!(text.matches('😀').count(), 6, "{text}");
     }
 }
 fn book() -> Document {

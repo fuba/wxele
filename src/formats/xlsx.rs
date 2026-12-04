@@ -12117,6 +12117,13 @@ fn write_with_print_definitions(
     let styleless_source =
         rebuild_source.is_some_and(|source| !source.parts.contains_key("xl/styles.xml"));
     let implicit_cell_style = styleless_source.then(|| read_style(None, None, &default_colors));
+    let mut binding_parser = ironcalc_base::expressions::parser::new_parser_english(
+        sheets.iter().map(|sheet| sheet.name.clone()).collect(),
+        crate::defined_names::list(d)
+            .map(|names| crate::defined_names::definitions(&names))
+            .unwrap_or_default(),
+        Default::default(),
+    );
     for (index, sheet) in sheets.iter().enumerate() {
         if sheet.row_styles.keys().any(|r| *r == 0 || *r > 1_048_576)
             || sheet.column_styles.keys().any(|c| *c == 0 || *c > 16384)
@@ -12370,8 +12377,13 @@ fn write_with_print_definitions(
             }
         }
 
+        let mut formula_context = ironcalc_base::expressions::types::CellReferenceRC {
+            sheet: sheet.name.clone(),
+            row: 1,
+            column: 1,
+        };
         for (addr, cell) in &sheet.cells {
-            let Some((r, _)) = parse_address(addr) else {
+            let Some((r, col)) = parse_address(addr) else {
                 continue;
             };
             let row = rows.entry(r).or_insert_with(|| {
@@ -12503,9 +12515,14 @@ fn write_with_print_definitions(
                 c.set("t", kind);
                 cell_child(&mut c, value);
             } else if cell.input.starts_with('=') {
+                formula_context.row = r as i32;
+                formula_context.column = col as i32;
                 cell_child(
                     &mut c,
-                    Element::value("f", &xlsx_formula_text(&cell.input[1..])),
+                    Element::value(
+                        "f",
+                        &xlsx_formula_text(&cell.input[1..], &mut binding_parser, &formula_context),
+                    ),
                 );
                 formula_cache(&mut c, cell);
             } else if cell.input.is_empty() {
@@ -14661,9 +14678,17 @@ fn cell_child(c: &mut Element, mut child: Element) {
     let pos=c.children.iter().position(|n|matches!(n,Node::Element(e)if order.iter().position(|v|*v==e.local()).is_some_and(|i|i>rank))).unwrap_or(c.children.len());
     c.children.insert(pos, Node::Element(child));
 }
-fn xlsx_formula_text(formula: &str) -> std::borrow::Cow<'_, str> {
+fn xlsx_formula_text<'a>(
+    formula: &'a str,
+    binding_parser: &mut ironcalc_base::expressions::parser::Parser<'_>,
+    context: &ironcalc_base::expressions::types::CellReferenceRC,
+) -> std::borrow::Cow<'a, str> {
     use ironcalc_base::expressions::{
         lexer::{Lexer, LexerMode},
+        parser::{
+            Node,
+            stringify::{to_english_string, to_excel_string},
+        },
         token::TokenType,
     };
     if !formula.contains('(') {
@@ -14683,11 +14708,17 @@ fn xlsx_formula_text(formula: &str) -> std::borrow::Cow<'_, str> {
         .collect();
     let mut result = String::new();
     let mut copied = 0;
+    let mut has_unprefixed_binding = false;
     loop {
         match lexer.next_token() {
             TokenType::EOF => break,
             TokenType::Illegal(_) => return formula.into(),
             TokenType::Ident(name) => {
+                if (name.eq_ignore_ascii_case("LET") || name.eq_ignore_ascii_case("LAMBDA"))
+                    && lexer.peek_token() == TokenType::LeftParenthesis
+                {
+                    has_unprefixed_binding = true;
+                }
                 let Some(replacement) = ironcalc_base::xlsx_function_name(&name) else {
                     continue;
                 };
@@ -14706,11 +14737,25 @@ fn xlsx_formula_text(formula: &str) -> std::borrow::Cow<'_, str> {
             _ => {}
         }
     }
-    if copied == 0 {
-        return formula.into();
+    let text: std::borrow::Cow<'_, str> = if copied == 0 {
+        formula.into()
+    } else {
+        result.push_str(&formula[copied..]);
+        result.into()
+    };
+    if has_unprefixed_binding {
+        let expression = binding_parser.parse(&text, context);
+        if !matches!(expression, Node::ParseErrorKind { .. }) {
+            let serialized = to_excel_string(&expression, context);
+            let reread = binding_parser.parse(&serialized, context);
+            if !matches!(reread, Node::ParseErrorKind { .. })
+                && to_english_string(&expression, context) == to_english_string(&reread, context)
+            {
+                return serialized.into();
+            }
+        }
     }
-    result.push_str(&formula[copied..]);
-    result.into()
+    text
 }
 
 fn formula_cache(c: &mut Element, cell: &Cell) {

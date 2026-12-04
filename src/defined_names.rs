@@ -106,7 +106,7 @@ pub fn list(doc: &Document) -> Result<Vec<Entry>> {
         .filter(|entry| !entry.key.name.to_ascii_lowercase().starts_with("_xlnm."))
         .collect())
 }
-fn definitions(entries: &[Entry]) -> Vec<(String, Option<u32>, String)> {
+pub(crate) fn definitions(entries: &[Entry]) -> Vec<(String, Option<u32>, String)> {
     entries
         .iter()
         .filter_map(|entry| {
