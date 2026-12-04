@@ -592,6 +592,18 @@ impl TextEngine {
         align: Option<cosmic_text::Align>,
         height_for_distribution: Option<f32>,
     ) -> Option<(Vec<Draw>, f32, f32)> {
+        self.shape_cell_phonetic_with_line_count(cell, style, width, align, height_for_distribution)
+            .map(|(draws, height, width, _)| (draws, height, width))
+    }
+
+    pub(crate) fn shape_cell_phonetic_with_line_count(
+        &mut self,
+        cell: &Cell,
+        style: &Style,
+        width: f32,
+        align: Option<cosmic_text::Align>,
+        height_for_distribution: Option<f32>,
+    ) -> Option<(Vec<Draw>, f32, f32, usize)> {
         use crate::formats::word_runs::{Ruby, RubyAlignment, Span};
         use unicode_segmentation::UnicodeSegmentation;
         let reading = cell.phonetic_text.as_deref()?;
@@ -774,7 +786,7 @@ impl TextEngine {
         let height = height_for_distribution.map_or(measured, |height| {
             distribute_cell_lines(&mut draws, &mut lines, measured, height, style).0
         });
-        Some((draws, height, measured_width))
+        Some((draws, height, measured_width, lines.len()))
     }
     pub fn shape(
         &mut self,

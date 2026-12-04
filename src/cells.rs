@@ -1291,7 +1291,8 @@ fn short_fixed_rows_keep_the_parent_visible_across_vertical_alignments() {
         ..cell.default_phonetic_font()
     });
     let mut engine = TextEngine::default();
-    let mut parent_baseline = |align: &str, height| {
+    let mut parent_baseline = |wrap, align: &str, height| {
+        cell.style.wrap = wrap;
         cell.style.vertical = align.into();
         text_draws(&cell, &mut engine, [0., 0., 100., height], 1.)
             .into_iter()
@@ -1301,17 +1302,19 @@ fn short_fixed_rows_keep_the_parent_visible_across_vertical_alignments() {
             })
             .unwrap()
     };
-    let bottom = parent_baseline("bottom", 22.);
+    let bottom = parent_baseline(false, "bottom", 22.);
     assert!(bottom > 0. && bottom < 22.);
-    for alignment in ["top", "center", "distributed", "justify"] {
-        assert!(
-            (parent_baseline(alignment, 22.) - bottom).abs() < 0.001,
-            "{alignment}"
-        );
+    for wrap in [false, true] {
+        for alignment in ["top", "center", "distributed", "justify", "bottom"] {
+            assert!(
+                (parent_baseline(wrap, alignment, 22.) - bottom).abs() < 0.001,
+                "wrap={wrap}, {alignment}"
+            );
+        }
+        let top = parent_baseline(wrap, "top", 70.);
+        let center = parent_baseline(wrap, "center", 70.);
+        assert!(top < center && center < parent_baseline(wrap, "bottom", 70.));
     }
-    let top = parent_baseline("top", 70.);
-    let center = parent_baseline("center", 70.);
-    assert!(top < center && center < parent_baseline("bottom", 70.));
 }
 
 #[test]
@@ -3896,13 +3899,22 @@ fn cell_text_draws_clipped(
         };
         let phonetic = if style.text_rotation == 0 && show_phonetic && text == cell.display {
             let ruby_width = if repeats { tw.max(1.) } else { shape_width };
-            engine.shape_cell_phonetic(cell, &style, ruby_width, align_value, Some(ch))
+            engine.shape_cell_phonetic_with_line_count(
+                cell,
+                &style,
+                ruby_width,
+                align_value,
+                Some(ch),
+            )
         } else {
             None
         };
         let rendered_phonetic = phonetic.is_some();
+        let single_phonetic_line = phonetic
+            .as_ref()
+            .is_some_and(|(_, _, _, line_count)| *line_count == 1);
         let (draws, th) = phonetic
-            .map(|(draws, height, _)| (draws, height))
+            .map(|(draws, height, _, _)| (draws, height))
             .unwrap_or_else(|| {
                 if let Some(runs) = rich_runs {
                     let (draws, height, _) = engine.shape_rich_cell_lines(
@@ -3918,11 +3930,7 @@ fn cell_text_draws_clipped(
                 engine.shape_cell_lines(&text, &style, shape_width, ch, align_value)
             });
         let spare_height = ch - th;
-        let vertical_offset = if rendered_phonetic
-            && !style.wrap
-            && !text.contains(['\r', '\n'])
-            && spare_height < 0.
-        {
+        let vertical_offset = if single_phonetic_line && spare_height < 0. {
             // Keep the parent line inside a short fixed row. The cell clip
             // trims the reading above it when the two lines cannot both fit.
             spare_height
