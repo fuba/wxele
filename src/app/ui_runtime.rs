@@ -1861,6 +1861,8 @@ pub(super) enum GridWheelMode {
     Scroll,
     Horizontal,
     Zoom,
+    RowScrollbar,
+    ColumnScrollbar,
 }
 
 pub(super) fn grid_wheel_axes(
@@ -1877,6 +1879,8 @@ pub(super) fn grid_wheel_axes(
         GridWheelMode::Scroll => 0,
         GridWheelMode::Horizontal => crate::ui_abi::GRID_WHEEL_HORIZONTAL,
         GridWheelMode::Zoom => crate::ui_abi::GRID_WHEEL_ZOOM,
+        GridWheelMode::RowScrollbar => crate::ui_abi::GRID_WHEEL_ROW_SCROLLBAR,
+        GridWheelMode::ColumnScrollbar => crate::ui_abi::GRID_WHEEL_COLUMN_SCROLLBAR,
     };
     let mode = Some((pixels, wheel_mode, rtl));
     if state.mode != mode {

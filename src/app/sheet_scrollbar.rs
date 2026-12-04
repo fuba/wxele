@@ -202,27 +202,12 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
                             .and_capture()
                     });
                 }
-                let orient = |x: f32, y: f32| match self.axis {
-                    Axis::Row => (0., y),
-                    Axis::Column if x.abs() > y.abs() => (x, 0.),
-                    Axis::Column => (if self.reversed { -y } else { y }, 0.),
+                let mode = match self.axis {
+                    Axis::Row => ui_runtime::GridWheelMode::RowScrollbar,
+                    Axis::Column => ui_runtime::GridWheelMode::ColumnScrollbar,
                 };
-                let delta = match *delta {
-                    mouse::ScrollDelta::Lines { x, y } => {
-                        let (x, y) = orient(x, y);
-                        mouse::ScrollDelta::Lines { x, y }
-                    }
-                    mouse::ScrollDelta::Pixels { x, y } => {
-                        let (x, y) = orient(x, y);
-                        mouse::ScrollDelta::Pixels { x, y }
-                    }
-                };
-                let [columns, rows] = ui_runtime::grid_wheel_axes(
-                    delta,
-                    &mut state.wheel,
-                    ui_runtime::GridWheelMode::Scroll,
-                    self.reversed,
-                );
+                let [columns, rows] =
+                    ui_runtime::grid_wheel_axes(*delta, &mut state.wheel, mode, self.reversed);
                 Some(if (rows, columns) == (0, 0) {
                     canvas::Action::capture()
                 } else {
@@ -333,6 +318,12 @@ fn scrollbar_control_wheel_zooms_on_both_axes_and_resets_on_focus_loss() {
             send(wheel(0., 30.)),
             Some(Message::Scroll(rows, columns)) if (rows, columns) == expected
         ));
+        assert!(send(wheel(5., 0.)).is_none());
+        let second = send(wheel(5., 0.));
+        match axis {
+            Axis::Row => assert!(second.is_none()),
+            Axis::Column => assert!(matches!(second, Some(Message::Scroll(0, 1)))),
+        }
     }
 }
 

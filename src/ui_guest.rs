@@ -2696,12 +2696,15 @@ pub extern "C" fn grid_wheel_axes(
 ) -> u64 {
     static mut WHEEL: [u32; 4] = [0; 4];
     let zoom = mode == ui_abi::GRID_WHEEL_ZOOM;
-    let (x, y) = if zoom {
-        (0., if y.abs() > x.abs() { y } else { 0. })
-    } else if mode == ui_abi::GRID_WHEEL_HORIZONTAL {
-        (if y.abs() > x.abs() { y } else { x }, 0.)
-    } else {
-        (x, y)
+    let (x, y) = match mode {
+        ui_abi::GRID_WHEEL_ZOOM => (0., if y.abs() > x.abs() { y } else { 0. }),
+        ui_abi::GRID_WHEEL_HORIZONTAL => (if y.abs() > x.abs() { y } else { x }, 0.),
+        ui_abi::GRID_WHEEL_ROW_SCROLLBAR => (0., y),
+        ui_abi::GRID_WHEEL_COLUMN_SCROLLBAR if x.abs() > y.abs() => (x, 0.),
+        // Physical horizontal input follows the sheet direction. A vertical
+        // wheel over the column scrollbar always follows logical column order.
+        ui_abi::GRID_WHEEL_COLUMN_SCROLLBAR => (if rtl != 0 { -y } else { y }, 0.),
+        _ => (x, y),
     };
     let x = if rtl != 0 { -x } else { x };
     let axis = |delta: f32, remainder: f32| {
