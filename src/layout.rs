@@ -9975,20 +9975,16 @@ fn last_occupied_print_tile(
         {
             return true;
         }
-        if drawings.items.is_empty() && notes.is_empty() {
-            return false;
-        }
-        let left = sheet.column_span_width_precise(1, c);
-        let top = sheet.row_span_height_precise(1, r);
+        false
+    };
+    let drawings_intersect = |rows: &[[f64; 2]], columns: &[[f64; 2]]| {
         let intersects_bounds = |[x, y, w, h]: [f32; 4], origin: Option<[f64; 2]>| {
             let [x, y] = origin.unwrap_or([f64::from(x), f64::from(y)]);
-            let (left, top) = if origin.is_some() {
-                (left, top)
-            } else {
-                (f64::from(left as f32), f64::from(top as f32))
-            };
-            let (x, y) = ((x - left) as f32, (y - top) as f32);
-            x < width && x + w > 0. && y < height && y + h > 0.
+            rows.iter().any(|&[top, bottom]| {
+                print_band_overlaps((top, bottom - top), y, h, origin.is_some())
+            }) && columns.iter().any(|&[left, right]| {
+                print_band_overlaps((left, right - left), x, w, origin.is_some())
+            })
         };
         drawings
             .items
@@ -10005,7 +10001,18 @@ fn last_occupied_print_tile(
                 })
             })
             || notes.iter().any(|note| {
-                note.intersects([left, top, left + f64::from(width), top + f64::from(height)])
+                rows.iter().any(|&[top, bottom]| {
+                    columns
+                        .iter()
+                        .any(|&[left, right]| note.intersects([left, top, right, bottom]))
+                })
+            })
+            || drawings.diagonals.iter().any(|diagonal| {
+                rows.iter().any(|&[top, bottom]| {
+                    columns
+                        .iter()
+                        .any(|&[left, right]| diagonal.intersects([left, top, right, bottom]))
+                })
             })
     };
     let visible_bands =
@@ -10035,17 +10042,11 @@ fn last_occupied_print_tile(
     tiles.iter().rposition(|&(r, c, end_row, end_col)| {
         let repeated_rows = print_titles_for_page(&title_rows, r, last_row);
         let repeated_columns = print_titles_for_page(&title_columns, c, last_column);
-        if !drawings.diagonals.is_empty() {
+        if !drawings.items.is_empty() || !notes.is_empty() || !drawings.diagonals.is_empty() {
             let rows = visible_bands(1, &repeated_rows.clone().collect::<Vec<_>>(), r..end_row);
             let columns =
                 visible_bands(0, &repeated_columns.clone().collect::<Vec<_>>(), c..end_col);
-            if drawings.diagonals.iter().any(|diagonal| {
-                rows.iter().any(|&[top, bottom]| {
-                    columns
-                        .iter()
-                        .any(|&[left, right]| diagonal.intersects([left, top, right, bottom]))
-                })
-            }) {
+            if drawings_intersect(&rows, &columns) {
                 return true;
             }
         }
@@ -28903,6 +28904,55 @@ fn automatic_print_pages_track_stroke_on_picture_filled_shape() {
                 .iter()
                 .any(|draw| matches!(draw, Draw::Image { .. }))
         );
+    }
+}
+
+#[test]
+fn inferred_print_skips_a_trailing_shape_hidden_by_the_paper_edge() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let sheet = &mut sheets[0];
+    sheet.default_row_height = 20.;
+    sheet.heights.insert(2, 300.);
+    sheet.print.custom_paper = Some([120., 120.]);
+    sheet.print.margin = 10.;
+    sheet.print.fit_width = false;
+    sheet.ensure_cell(1, 1).set_user_input("First page".into());
+    let mut shape = Shape::new(
+        "Clipped shape",
+        "rect",
+        DrawingAnchor::Absolute {
+            x: 8.,
+            y: 160.,
+            width: 24.,
+            height: 12.,
+        },
+        0,
+    );
+    shape.text.clear();
+    sheet.shapes.push(shape);
+    let mut engine = TextEngine::default();
+    for (y, expected) in [(160., 1), (115., 2)] {
+        let Content::Sheets(sheets) = &mut doc.content else {
+            unreachable!()
+        };
+        let DrawingAnchor::Absolute { y: anchor_y, .. } = &mut sheets[0].shapes[0].anchor else {
+            unreachable!()
+        };
+        *anchor_y = y;
+        let guide = print_guide_pages(
+            &sheets[0],
+            sheets,
+            None,
+            &[],
+            false,
+            SheetObjectDisplay::All,
+        )
+        .unwrap();
+        let preview = pages(&doc, &mut engine).unwrap();
+        assert_eq!((guide.len(), preview.len()), (expected, expected));
     }
 }
 
