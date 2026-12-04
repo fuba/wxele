@@ -6131,9 +6131,37 @@ mod format_editor_tests {
             ));
             assert!(std::rc::Rc::ptr_eq(&original, &rows(&app)));
         }
-        let _ = app.update(Message::CellInput("大阪".into()));
-        app.commit();
+        let order = app
+            .filtered_rows_cache
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .ordered
+            .clone();
+        for axis in [
+            crate::sheet_edit::Axis::Row,
+            crate::sheet_edit::Axis::Column,
+        ] {
+            let _ = app.update(Message::ScrollSheetTo(axis, 100));
+            assert!(std::rc::Rc::ptr_eq(&original, &rows(&app)));
+            let cache = app.filtered_rows_cache.borrow();
+            assert!(std::rc::Rc::ptr_eq(
+                &order,
+                &cache.as_ref().unwrap().ordered
+            ));
+        }
+        // Commit pending text through the same handler used by a thumb drag.
+        app.cell_input = "大阪".into();
+        let _ = app.update(Message::ScrollSheetTo(crate::sheet_edit::Axis::Row, 0));
         assert!(rows(&app).is_empty());
+        assert!(
+            app.filtered_rows_cache
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .ordered
+                .is_empty()
+        );
         let _ = app.update(Message::Undo);
         assert!(rows(&app).contains(&1));
     }
@@ -40736,6 +40764,7 @@ impl App {
                 | Message::GridQuickArrow(..)
                 | Message::MoveGridSelection { .. }
                 | Message::Scroll(..)
+                | Message::ScrollSheetTo(..)
                 | Message::OpenGridContextMenu { .. }
                 | Message::CloseGridContextMenu
                 | Message::PreviewViewport(_)
