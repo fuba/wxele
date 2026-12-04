@@ -10,3 +10,7 @@ when stretching a single pixel into spreadsheet selection edges and fills.
 
 Text editor rendering applies the editor clip to glyph ink. The editor's
 viewport can fit inside the clip while a partly visible line extends beyond it.
+
+For fragmented updates, the compositor paints the union of the affected
+rectangles once when grouping leaves more than four regions. Each region would
+otherwise traverse the software renderer's scene separately.

@@ -194,10 +194,17 @@ pub fn present(
         surface.layer_stack.push_front(renderer.layers().to_vec());
         surface.background_color = background_color;
 
-        let damage = damage::group(
-            damage,
-            Rectangle::with_size(viewport.logical_size()),
-        );
+        let mut damage = damage::group(damage, Rectangle::with_size(viewport.logical_size()));
+        // Each region traverses the scene again. For fragmented updates,
+        // painting the bounding rectangle once keeps interactive redraws bounded.
+        if damage.len() > 4 {
+            let bounds = damage
+                .iter()
+                .skip(1)
+                .fold(damage[0], |bounds, region| bounds.union(region));
+            damage.truncate(1);
+            damage[0] = bounds;
+        }
 
         let mut pixels = tiny_skia::PixmapMut::from_bytes(
             bytemuck::cast_slice_mut(&mut buffer),
