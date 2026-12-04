@@ -1633,6 +1633,20 @@ fn paragraph_blocks(
             settings.split_page_break_and_mark && paragraph.text.ends_with('\u{c}');
         let first_content_offset =
             paragraph.text.len() - paragraph.text.trim_start_matches(breaks).len();
+        let postpone_before = paragraph.text[..first_content_offset].contains('\u{c}')
+            && pictures.is_none_or(|pictures| {
+                !pictures
+                    .floating
+                    .iter()
+                    .any(|(position, _)| *position < first_content_offset)
+            });
+        let spacing_offset = if postpone_before {
+            (!settings.suppress_spacing_after_page_break
+                && first_content_offset < paragraph.text.len())
+            .then_some(first_content_offset)
+        } else {
+            Some(0)
+        };
         let last_border_offset = if split_trailing_mark {
             paragraph.text.len()
         } else {
@@ -1713,12 +1727,17 @@ fn paragraph_blocks(
             }
             let mut rules = paragraph.format.pagination;
             rules.keep_next &= last;
+            let block_before = if spacing_offset == Some(source_offset) {
+                before
+            } else {
+                0.
+            };
             let spacing_discount = if index == 0 && paragraph_index > 0 {
                 contextual_spacing_discount(
                     &paragraphs[paragraph_index - 1].format,
                     &paragraph.format,
                     blocks.last().map_or(0., |block| block.after),
-                    before,
+                    block_before,
                 )
             } else {
                 0.
@@ -1795,7 +1814,7 @@ fn paragraph_blocks(
                     }
                 }),
                 lines,
-                before: if index == 0 { before } else { 0. },
+                before: block_before,
                 after: if !last || (!paragraph_mark && paragraph.text.ends_with(breaks)) {
                     0.
                 } else {

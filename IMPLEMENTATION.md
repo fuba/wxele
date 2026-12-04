@@ -3392,3 +3392,7 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 
 - DOCX の互換設定 `splitPgBreakAndParaMark` が有効なとき、段落末尾の手動改ページに続く段落記号が次ページの先頭で1行分を使うようにした。その段落の後余白と下罫線も段落記号の位置に従う。互換設定の有無と、同じ段落に改ページ後の文字がある場合を、保存・再読込後のページ位置と照合する。[WordprocessingML の互換設定](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.splitpagebreakandparagraphmark)
 - 行高20 ptの日本語入りDOCXをWindowsで検証した。互換設定を有効にすると次ページの本文は144 dpiで直接PDFでは40ピクセル、Microsoft Print to PDFでは41ピクセル下がり、どちらも前段落の下罫線が次ページへ移動した。明示的な無効設定のPDFは旧版とバイト一致し、改ページ後に同じ段落の文字が続くケースでは有効・無効のPDFがバイト一致した。証跡は `artifacts/word-trailing-page-break-715aef20/`。
+
+## Word の段落冒頭の手動改ページ
+
+- 段落冒頭に手動改ページがあり、その前に本文がない場合は、段落前の余白を改ページ後の本文の直前へ移す。DOCX の互換設定 `suppressSpBfAfterPgBrk` が有効なときはその余白を省く。50 pt の余白を指定した文書で、設定の有無、改ページ前に本文がある場合、保存・再読込後の文字位置を検証する。[WordprocessingML の互換設定](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.suppressspacingbeforeafterpagebreak)

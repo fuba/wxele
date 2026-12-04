@@ -2209,6 +2209,56 @@ fn split_page_break_and_paragraph_mark_moves_only_a_trailing_mark() {
 }
 
 #[test]
+fn leading_page_break_postpones_before_spacing_unless_suppressed() {
+    use crate::layout::{Draw, TextEngine, pages};
+    let mut engine = TextEngine::default();
+    for before_break in ["", "<w:t>前</w:t>"] {
+        let mut positions = Vec::new();
+        for option in [
+            "",
+            r#"<w:suppressSpBfAfterPgBrk w:val="false"/>"#,
+            "<w:suppressSpBfAfterPgBrk/>",
+        ] {
+            let mut package = write(&Document::new(Kind::Document)).unwrap();
+            package.parts.insert(
+                "word/document.xml".into(),
+                format!(
+                    r#"<w:document xmlns:w="{W}"><w:body><w:p><w:pPr><w:spacing w:before="1000"/></w:pPr><w:r>{before_break}<w:br w:type="page"/><w:t>後</w:t></w:r></w:p><w:sectPr/></w:body></w:document>"#,
+                ).into_bytes(),
+            );
+            package.parts.insert(
+                "word/settings.xml".into(),
+                format!(r#"<w:settings xmlns:w="{W}"><w:compat>{option}</w:compat></w:settings>"#)
+                    .into_bytes(),
+            );
+            let doc = read(package).unwrap();
+            let reopened = read(write(&doc).unwrap()).unwrap();
+            let position = |doc: &Document, engine: &mut TextEngine| {
+                let output = pages(doc, engine).unwrap();
+                assert_eq!(output.len(), 2);
+                output[1]
+                    .draws
+                    .iter()
+                    .find_map(|draw| match draw {
+                        Draw::Glyph(glyph) if glyph.unicode == "後" => Some(glyph.y),
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            let y = position(&doc, &mut engine);
+            assert_eq!(position(&reopened, &mut engine), y);
+            positions.push(y);
+        }
+        assert_eq!(positions[0], positions[1]);
+        let expected = if before_break.is_empty() { 50. } else { 0. };
+        assert!(
+            (positions[0] - positions[2] - expected).abs() < 0.01,
+            "{positions:?}"
+        );
+    }
+}
+
+#[test]
 fn changing_paper_kind_at_identical_dimensions_saves_the_selected_code() {
     let mut doc = Document::new(Kind::Document);
     doc.set_text("本文");

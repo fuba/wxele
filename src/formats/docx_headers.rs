@@ -124,6 +124,7 @@ pub(crate) struct Headers {
     pub keep_soft_break_ragged: bool,
     pub fixed_auto_spacing: bool,
     pub split_page_break_and_mark: bool,
+    pub suppress_spacing_after_page_break: bool,
     pub print_hidden_text: bool,
     pub warnings: Vec<String>,
     pub page_borders: Option<PageBorders>,
@@ -406,6 +407,9 @@ impl Headers {
                 .is_some_and(on);
             result.split_page_break_and_mark = child(&settings, "compat")
                 .and_then(|compat| child(compat, "splitPgBreakAndParaMark"))
+                .is_some_and(on);
+            result.suppress_spacing_after_page_break = child(&settings, "compat")
+                .and_then(|compat| child(compat, "suppressSpBfAfterPgBrk"))
                 .is_some_and(on);
             result.no_column_balance = Self::unbalanced_columns(&settings);
             result.grid_in_table_cells = child(&settings, "compat")
