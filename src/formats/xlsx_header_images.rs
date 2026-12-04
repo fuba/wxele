@@ -214,12 +214,11 @@ pub(super) fn remove_with_xls_images(
         .zip(sheet.source_part.as_deref())
         .and_then(|(p, part)| p.get(part).ok())
         .is_some_and(|root| {
-            root.child_in_vocabulary("drawingHF")
-                .is_some_and(|reference| {
-                    reference
-                        .attr(DRAWING_SLOTS[variant as usize][slot])
-                        .is_some_and(|id| drawing_slot_number(id) != Some(0))
-                })
+            header_drawing_reference(&root, "drawingHF").is_some_and(|reference| {
+                reference
+                    .attr(DRAWING_SLOTS[variant as usize][slot])
+                    .is_some_and(|id| drawing_slot_number(id) != Some(0))
+            })
         });
     let inherited = inherits_even_text(&print, variant, footer);
     let text = editable_text(&mut print, variant, footer, inherited);
@@ -359,6 +358,7 @@ pub(super) fn write(
 ) -> crate::Result<Option<String>> {
     let mut empty_drawing = None;
     let worksheet = sheet_xml.local() == "worksheet";
+    let supports_removing_empty_drawing = worksheet || sheet_xml.local() == "printSettings";
     if let Some(reference) = sheet_xml.child_in_vocabulary_mut("drawingHF") {
         let mut changed = false;
         for id in sheet
@@ -373,7 +373,7 @@ pub(super) fn write(
             }
         }
         if changed
-            && worksheet
+            && supports_removing_empty_drawing
             && reference.attrs.iter().all(|(key, value)| {
                 key == "xmlns"
                     || key.starts_with("xmlns:")
@@ -395,13 +395,15 @@ pub(super) fn write(
         && let Some(namespace) = sheet_xml.namespace_uri().map(str::to_owned)
     {
         sheet_xml.remove_ns("drawingHF", &namespace);
-        super::charts::remove_unused_drawing_assets(
-            package,
-            sheet_part,
-            &[id.as_str()].into_iter().collect(),
-            sheet_xml,
-            &["drawing"],
-        )?;
+        if worksheet {
+            super::charts::remove_unused_drawing_assets(
+                package,
+                sheet_part,
+                &[id.as_str()].into_iter().collect(),
+                sheet_xml,
+                &["drawing"],
+            )?;
+        }
     }
     if sheet.header_images.is_empty()
         && (sheet_xml.child_in_vocabulary("legacyDrawingHF").is_none()
@@ -1246,47 +1248,51 @@ fn shared_vml_picture_survives_removing_one_header_slot() {
 }
 
 #[test]
-fn embedded_chart_header_drawing_uses_its_own_image_without_header_text() {
+fn embedded_chart_header_drawing_can_be_printed_and_removed_without_header_text() {
     use crate::layout::{Draw, PrintScope, TextEngine, pages_for};
-    use crate::model::{Content, Document, Kind};
+    use crate::model::{ChartPrintHeaderVariant, ChartPrintOption, Content, Document, Kind};
     use image::ImageEncoder;
     const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
-    let owner = "xl/charts/header-chart.xml";
+    const C: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+    let owner = "xl/charts/wxele-chart0-0.xml";
     let drawing = "xl/drawings/header-chart.xml";
     let media = "xl/media/header-chart.png";
     let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        panic!()
+    };
+    sheets[0].charts.push(
+        serde_json::from_value(serde_json::json!({"title":"集計", "kind":"棒", "range":"A1:B2"}))
+            .unwrap(),
+    );
     let mut package = super::xlsx::write(&doc).unwrap();
     let drawing_id = add_relationship(&mut package, owner, drawing, "drawing").unwrap();
     let image_id = add_relationship(&mut package, drawing, media, "image").unwrap();
     let drawing_xml = format!(
         r#"<xdr:wsDr xmlns:xdr="{XDR}" xmlns:a="{A}" xmlns:r="{R}"><xdr:oneCellAnchor><xdr:ext cx="254000" cy="127000"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="7"/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="{image_id}"/></xdr:blipFill></xdr:pic></xdr:oneCellAnchor></xdr:wsDr>"#
     );
-    let chart_xml = format!(
-        r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="{R}"><c:printSettings><c:drawingHF r:id="{drawing_id}" lho="7"/></c:printSettings></c:chartSpace>"#
+    let mut chart_xml = package.get(owner).unwrap();
+    chart_xml.ensure_namespace("r", R);
+    super::charts::ensure_chart_print_settings(&mut chart_xml);
+    let settings = chart_xml.child_ns_mut("printSettings", C).unwrap();
+    settings.push(
+        settings
+            .new_child("drawingHF")
+            .with("r:id", &drawing_id)
+            .with("lho", "7"),
     );
     package
         .parts
         .insert(drawing.into(), drawing_xml.into_bytes());
-    package
-        .parts
-        .insert(owner.into(), chart_xml.as_bytes().to_vec());
+    package.put(owner, &chart_xml);
     let rgba = [12, 34, 56, 255];
     let mut png = Vec::new();
     image::codecs::png::PngEncoder::new(&mut png)
         .write_image(&rgba, 1, 1, image::ExtendedColorType::Rgba8)
         .unwrap();
     package.parts.insert(media.into(), png);
-    let Content::Sheets(sheets) = &mut doc.content else {
-        panic!()
-    };
-    let mut chart: crate::model::Chart =
-        serde_json::from_value(serde_json::json!({"title":"集計", "kind":"棒", "range":"A1:B2"}))
-            .unwrap();
-    chart.source_part = Some(owner.into());
-    chart.source_xml = Some(chart_xml.into_bytes().into());
-    sheets[0].charts.push(chart);
-    doc.package = Some(package.into());
+    let doc = super::xlsx::read(package).unwrap();
     let pages = pages_for(
         &doc,
         &mut TextEngine::default(),
@@ -1299,6 +1305,40 @@ fn embedded_chart_header_drawing_uses_its_own_image_without_header_text() {
             .iter()
             .any(|draw| matches!(draw, Draw::Image { image, .. } if image.pixels == rgba))
     );
+    let removed = super::charts::edit_chart_print_picture(
+        &doc,
+        0,
+        (0, false),
+        (ChartPrintHeaderVariant::Ordinary, false, 0),
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    let inherited = super::charts::edit_chart_print_option(
+        &doc,
+        0,
+        (0, false),
+        ChartPrintOption::InheritSheetHeader,
+    )
+    .unwrap()
+    .unwrap();
+    for edited in [removed, inherited] {
+        let package = edited.package.as_deref().unwrap();
+        assert!(!package.parts.contains_key(drawing));
+        assert!(!package.parts.contains_key(media));
+        let pages = pages_for(
+            &edited,
+            &mut TextEngine::default(),
+            PrintScope::Chart { sheet: 0, chart: 0 },
+        )
+        .unwrap();
+        assert!(
+            !pages[0]
+                .draws
+                .iter()
+                .any(|draw| matches!(draw, Draw::Image { image, .. } if image.pixels == rgba))
+        );
+    }
 }
 
 #[test]
@@ -1400,24 +1440,23 @@ pub(super) fn add_relationship_with_type(
     Ok(id)
 }
 
+fn header_drawing_reference<'a>(root: &'a Element, name: &str) -> Option<&'a Element> {
+    let namespace = root.namespace_uri()?;
+    root.child_ns(name, namespace).or_else(|| {
+        root.child_ns("printSettings", namespace)?
+            .child_ns(name, namespace)
+    })
+}
+
 pub(crate) fn read(package: &Package, sheet: &str) -> HeaderImages {
     let Some(sheet_xml) = package.get(sheet).ok() else {
         return HeaderImages::default();
     };
-    let Some(namespace) = sheet_xml.namespace_uri() else {
-        return HeaderImages::default();
-    };
-    let settings = sheet_xml.child_ns("printSettings", namespace);
-    let reference = |name| {
-        sheet_xml
-            .child_ns(name, namespace)
-            .or_else(|| settings.and_then(|settings| settings.child_ns(name, namespace)))
-    };
     let mut images = HeaderImages::default();
-    if let Some(reference) = reference("legacyDrawingHF") {
+    if let Some(reference) = header_drawing_reference(&sheet_xml, "legacyDrawingHF") {
         read_vml(package, sheet, reference, &mut images.vml);
     }
-    if let Some(reference) = reference("drawingHF") {
+    if let Some(reference) = header_drawing_reference(&sheet_xml, "drawingHF") {
         read_drawing(package, sheet, reference, &mut images.drawing);
     }
     images

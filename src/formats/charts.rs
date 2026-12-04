@@ -1264,9 +1264,7 @@ fn edit_chart_print(
         .ok_or("グラフのパッケージがありません")?
         .clone();
     let mut xml = package.get(part)?;
-    let mut previous_header_ids = chart_header_drawing_id(&xml)
-        .into_iter()
-        .collect::<BTreeSet<_>>();
+    let mut previous_header_ids = chart_header_drawing_ids(&xml);
     if matches!(change, ChartPrintChange::InheritSheetFeed) && !remove_chart_print_feed(&mut xml) {
         return Ok(None);
     }
@@ -1283,10 +1281,7 @@ fn edit_chart_print(
         ChartPrintChange::Header | ChartPrintChange::HeaderPicture
     );
     let inherited_header_images = if carry_sheet_images
-        && xml
-            .child_ns("printSettings", C)
-            .and_then(|settings| settings.child_ns("headerFooter", C))
-            .is_none()
+        && !own_header
         && let Some(owner) = sheets[sheet_index].source_part.as_deref()
     {
         let source = package.get(owner)?;
@@ -1365,10 +1360,10 @@ fn edit_chart_print(
         | ChartPrintChange::Feed { .. }
         | ChartPrintChange::InheritSheetFeed => {}
         ChartPrintChange::InheritSheetHeader | ChartPrintChange::InheritSheetPageSetup => {
-            let fields = if matches!(change, ChartPrintChange::InheritSheetHeader) {
-                ["headerFooter", "legacyDrawingHF"]
+            let fields: &[&str] = if matches!(change, ChartPrintChange::InheritSheetHeader) {
+                &["headerFooter", "legacyDrawingHF", "drawingHF"]
             } else {
-                ["pageSetup", "pageMargins"]
+                &["pageSetup", "pageMargins"]
             };
             for name in fields {
                 settings.remove_ns(name, C);
@@ -8485,9 +8480,7 @@ fn copy_sheet_print_to_chart(
         .as_ref()
         .map_or(&sheet.print, |sheet| &sheet.print);
     let mut chart = package.get(chart_part)?;
-    let mut previous_header_ids = chart_header_drawing_id(&chart)
-        .into_iter()
-        .collect::<BTreeSet<_>>();
+    let mut previous_header_ids = chart_header_drawing_ids(&chart);
     ensure_chart_print_settings(&mut chart);
     let settings = chart.child_ns_mut("printSettings", C).unwrap();
     let mut header = super::xlsx::header_footer_element(settings, print);
@@ -8517,6 +8510,7 @@ fn copy_sheet_print_to_chart(
         "pageMargins",
         "pageSetup",
         "legacyDrawingHF",
+        "drawingHF",
     ] {
         settings.remove_ns(name, C);
     }
@@ -8550,12 +8544,17 @@ fn copy_sheet_print_to_chart(
     Ok(())
 }
 
-fn chart_header_drawing_id(chart: &Element) -> Option<String> {
-    chart
-        .child_ns("printSettings", C)?
-        .child_ns("legacyDrawingHF", C)?
-        .attr("r:id")
+fn chart_header_drawing_ids(chart: &Element) -> BTreeSet<String> {
+    ["legacyDrawingHF", "drawingHF"]
+        .into_iter()
+        .filter_map(|name| {
+            chart
+                .child_ns("printSettings", C)?
+                .child_ns(name, C)?
+                .attr("r:id")
+        })
         .map(str::to_owned)
+        .collect()
 }
 
 fn prune_chart_header_drawings(
@@ -8569,7 +8568,7 @@ fn prune_chart_header_drawings(
         part,
         &previous_ids.iter().map(String::as_str).collect(),
         chart,
-        &["vmlDrawing"],
+        &["vmlDrawing", "drawing"],
     )
 }
 
