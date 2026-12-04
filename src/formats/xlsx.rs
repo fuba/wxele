@@ -1836,7 +1836,7 @@ fn xls_conversion_ignores_only_implicit_worksheet_metadata() {
 }
 
 #[test]
-fn xlsx_without_styles_converts_to_xls_with_default_formatting() {
+fn xlsx_with_implicit_styles_and_calculation_defaults_converts_to_xls() {
     let mut workbook = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut workbook.content else {
         unreachable!()
@@ -1844,6 +1844,10 @@ fn xlsx_without_styles_converts_to_xls_with_default_formatting() {
     sheets[0].ensure_cell(1, 1).input = "標準書式".into();
     let mut package = write(&workbook).unwrap();
     package.parts.remove("xl/styles.xml").unwrap();
+    let book_part = "xl/workbook.xml";
+    let mut book = package.get(book_part).unwrap();
+    book.remove_ns("calcPr", NS);
+    package.put(book_part, &book);
     let sheet = "xl/worksheets/wxele-sheet1.xml";
     let mut worksheet = package.get(sheet).unwrap();
     worksheet
@@ -1866,13 +1870,19 @@ fn xlsx_without_styles_converts_to_xls_with_default_formatting() {
     }
     let path =
         std::env::temp_dir().join(format!("wxele-xls-implicit-styles-{}.xls", new_chart_id()));
-    super::save(&mut read(package).unwrap(), &path).unwrap();
+    super::save(&mut read(package.clone()).unwrap(), &path).unwrap();
     let reopened = super::open(&path);
     std::fs::remove_file(path).unwrap();
     let Content::Sheets(sheets) = reopened.unwrap().content else {
         unreachable!()
     };
     assert_eq!(sheets[0].cells["A1"].input, "標準書式");
+    book.push(book.new_child("calcPr").with("calcMode", "manual"));
+    package.put(book_part, &book);
+    let path = std::env::temp_dir().join(format!("wxele-xls-manual-calc-{}.xls", new_chart_id()));
+    let error = super::save(&mut read(package).unwrap(), &path).unwrap_err();
+    assert!(error.contains(book_part), "{error}");
+    assert!(!path.exists());
 }
 
 #[test]
@@ -11790,6 +11800,17 @@ pub(super) fn rebuild_for_xls_comparison(d: &Document, source: &Package) -> Resu
         }
     }
     rebuilt.put(rel_part, &new_rels);
+    // The XLSX writer adds a request to recalculate on open. Retain the
+    // original omission when the request is the only regenerated setting.
+    if workbook.child_ns("calcPr", NS).is_none()
+        && regenerated.child_ns("calcPr", NS).is_some_and(|calc| {
+            calc.attrs.len() == 1
+                && calc.attr("fullCalcOnLoad") == Some("1")
+                && calc.children.is_empty()
+        })
+    {
+        regenerated.remove_ns("calcPr", NS);
+    }
     if let Some(protection) = workbook.child_ns("workbookProtection", NS) {
         let settings = super::xls_protection::from_xlsx(&workbook)?;
         if let Some((prefix, _)) = protection.name.split_once(':') {
