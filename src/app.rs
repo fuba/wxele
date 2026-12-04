@@ -6357,6 +6357,28 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn shift_arrows_reverse_along_the_same_row_or_column_through_a_merge() {
+        use keyboard::{Key, Modifiers, key::Named};
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        sheets[0].merges.push("C2:D3".into());
+        for (start, forward, backward, expected) in [
+            ((3, 2), Named::ArrowRight, Named::ArrowLeft, (2, 2, 3, 4)),
+            ((1, 4), Named::ArrowDown, Named::ArrowUp, (1, 3, 3, 4)),
+        ] {
+            let _ = app.update(Message::GridSelect(start.0, start.1));
+            let _ = app.update(Message::Key(Key::Named(forward), Modifiers::SHIFT));
+            assert_eq!(app.selected_range(), expected);
+            let _ = app.update(Message::Key(Key::Named(backward), Modifiers::SHIFT));
+            assert_eq!((app.selected, app.end), (start, start));
+            let _ = app.update(Message::Key(Key::Named(forward), Modifiers::empty()));
+            assert_eq!((app.selected, app.end), ((2, 3), (2, 3)));
+        }
+    }
+
+    #[test]
     fn captured_grid_arrow_moves_only_in_quick_entry_mode() {
         let mut app = app();
         let arrow = || {
@@ -41750,9 +41772,9 @@ impl App {
                 let (page_rows, page_height) = self.grid_page.get();
                 let distance = if page { page_rows } else { 1 };
                 let next = if data_edge {
-                    self.grid_data_edge(start, step)
+                    self.grid_data_edge(start, step, extend)
                 } else {
-                    self.adjacent_grid_cell(start, step, distance)
+                    self.adjacent_grid_cell(start, step, distance, extend)
                 };
                 let Some(next) = next else {
                     return Task::none();
@@ -42281,7 +42303,7 @@ impl App {
                         iced::advanced::widget::operation::focusable::unfocus(),
                     );
                 }
-                if let Some(next) = self.adjacent_grid_cell(self.selected, direction, 1) {
+                if let Some(next) = self.adjacent_grid_cell(self.selected, direction, 1, false) {
                     self.reveal_grid_cell(next);
                     self.selected = next;
                 }
@@ -55849,6 +55871,7 @@ impl App {
         &self,
         (row, column): (u32, u32),
         (dy, dx): (i32, i32),
+        extend: bool,
     ) -> Option<(u32, u32)> {
         let Content::Sheets(sheets) = &self.doc().content else {
             return None;
@@ -55962,11 +55985,7 @@ impl App {
         } else {
             (row, target)
         };
-        Some(
-            sheet
-                .merged_area_at(row, column)
-                .map_or((row, column), |(top, left, _, _)| (top, left)),
-        )
+        Some(grid_navigation_destination(sheet, (row, column), extend))
     }
 
     fn adjacent_grid_cell(
@@ -55974,6 +55993,7 @@ impl App {
         (row, column): (u32, u32),
         (dy, dx): (i32, i32),
         distance: usize,
+        extend: bool,
     ) -> Option<(u32, u32)> {
         let Content::Sheets(sheets) = &self.doc().content else {
             return None;
@@ -55983,11 +56003,6 @@ impl App {
         let (top, left, bottom, right) = sheet
             .merged_area_at(row, column)
             .unwrap_or((row, column, row, column));
-        let anchor = |row, column| {
-            sheet
-                .merged_area_at(row, column)
-                .map_or((row, column), |(top, left, _, _)| (top, left))
-        };
         if dx != 0 {
             let visible = |&column: &u32| sheet.column_width(column) > 0.;
             let mut span = ui_runtime::grid_neighbor_span(left, right, columns, dx < 0)?;
@@ -55996,7 +56011,7 @@ impl App {
             } else {
                 span.find(visible)
             }?;
-            return Some(anchor(row, next));
+            return Some(grid_navigation_destination(sheet, (row, next), extend));
         }
         let backwards = dy < 0;
         let span = ui_runtime::grid_neighbor_span(top, bottom, rows, backwards)?;
@@ -56020,7 +56035,7 @@ impl App {
         } else {
             span.filter(visible).take(distance).last()
         }?;
-        Some(anchor(next, column))
+        Some(grid_navigation_destination(sheet, (next, column), extend))
     }
 
     fn reveal_grid_cell(&mut self, (row, column): (u32, u32)) {
@@ -58313,6 +58328,21 @@ fn phonetic_navigation_direction(
     } else {
         None
     }
+}
+
+fn grid_navigation_destination(
+    sheet: &Sheet,
+    cell @ (row, column): (u32, u32),
+    extend: bool,
+) -> (u32, u32) {
+    // The visible range expands to include merges. Its endpoint keeps the
+    // original row or column so reversing a step follows the same path.
+    if extend {
+        return cell;
+    }
+    sheet
+        .merged_area_at(row, column)
+        .map_or(cell, |(top, left, _, _)| (top, left))
 }
 
 fn is_phonetic_anchor(sheet: &Sheet, (row, col): (u32, u32)) -> bool {
