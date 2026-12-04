@@ -1710,6 +1710,67 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn ruby_formatting_and_navigation_skip_cells_covered_by_a_merge() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        let sheet = &mut sheets[0];
+        sheet.merges.push("A1:B1".into());
+        for (column, base, reading, size) in [
+            (1, "山", "やま", 3.),
+            (2, "海", "うみ", 7.),
+            (3, "川", "かわ", 4.),
+        ] {
+            let cell = sheet.ensure_cell(1, column);
+            cell.input = base.into();
+            cell.original_input = Some(base.into());
+            cell.phonetic_text = Some(reading.into());
+            cell.show_phonetic = column != 2;
+            cell.phonetic_font = Some(Style {
+                size,
+                ..cell.default_phonetic_font()
+            });
+        }
+        app.sync_cell();
+        let _ = app.update(Message::Select(1, 1));
+        let _ = app.update(Message::Extend(1, 2));
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        assert_eq!(
+            app.selected_phonetic_items(&sheets[0])
+                .map(|(pos, _)| pos)
+                .collect::<Vec<_>>(),
+            [(1, 1)]
+        );
+        assert_eq!(
+            app.sheet_phonetic_visibility(&sheets[0]),
+            (true, true, false)
+        );
+
+        let _ = app.update(Message::SheetPhoneticSizeDraft("5".into()));
+        let _ = app.update(Message::ApplySheetPhoneticSize);
+        let _ = app.update(Message::Select(1, 1));
+        let _ = app.update(Message::NavigateSheetPhonetic(true));
+        assert_eq!(app.selected, (1, 3));
+
+        let path =
+            std::env::temp_dir().join(format!("wxele-covered-phonetic-{}.xlsx", new_chart_id()));
+        formats::save(app.doc_mut(), &path).unwrap();
+        let reopened = formats::open(&path);
+        std::fs::remove_file(path).unwrap();
+        let Content::Sheets(sheets) = reopened.unwrap().content else {
+            unreachable!()
+        };
+        let cells = &sheets[0].cells;
+        assert_eq!(cells["A1"].phonetic_font.as_ref().unwrap().size, 5.);
+        assert_eq!(cells["B1"].phonetic_font.as_ref().unwrap().size, 7.);
+        assert_eq!(cells["B1"].phonetic_text.as_deref(), Some("うみ"));
+        assert_eq!(cells["C1"].phonetic_font.as_ref().unwrap().size, 4.);
+    }
+
+    #[test]
     fn phonetic_emphasis_formats_a_mixed_range_and_undoes_in_one_step() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -37156,7 +37217,8 @@ impl App {
             .chain(selected_anchors.into_iter().filter(move |_| small))
             .filter_map(move |position @ (row, col)| {
                 let cell = sheet.cell(row, col)?;
-                cell.has_current_phonetic().then_some((position, cell))
+                (cell.has_current_phonetic() && is_phonetic_anchor(sheet, position))
+                    .then_some((position, cell))
             });
         lookups.chain(
             Self::sheet_phonetic_cells(sheet)
@@ -37220,6 +37282,7 @@ impl App {
             .iter()
             .filter(|(_, cell)| cell.has_current_phonetic())
             .filter_map(|(address, cell)| Some((parse_address(address)?, cell)))
+            .filter(|&(position, _)| is_phonetic_anchor(sheet, position))
     }
 
     fn sheet_phonetic_visibility(&self, sheet: &Sheet) -> (bool, bool, bool) {
@@ -58231,21 +58294,28 @@ fn phonetic_navigation_direction(
     }
 }
 
+fn is_phonetic_anchor(sheet: &Sheet, (row, col): (u32, u32)) -> bool {
+    sheet
+        .merged_area_at(row, col)
+        .is_none_or(|(top, left, _, _)| (top, left) == (row, col))
+}
+
 fn visible_phonetic_position(
     sheet: &Sheet,
     (row, col): (u32, u32),
     filtered_rows: Option<&std::collections::BTreeSet<u32>>,
 ) -> Option<(u32, u32)> {
+    let merge = sheet.merged_area_at(row, col);
+    if merge.is_some_and(|(top, left, _, _)| (top, left) != (row, col)) {
+        return None;
+    }
     if sheet.row_height(row) > 0.
         && sheet.column_width(col) > 0.
         && filtered_rows.is_none_or(|rows| rows.contains(&row))
     {
         return Some((row, col));
     }
-    let (top, left, bottom, right) = sheet.merged_area_at(row, col)?;
-    if (top, left) != (row, col) {
-        return None;
-    }
+    let (top, left, bottom, right) = merge?;
     let row = if let Some(rows) = filtered_rows {
         rows.range(top..=bottom).next().copied()?
     } else {
