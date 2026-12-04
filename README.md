@@ -1024,7 +1024,7 @@ Windows で指定した用紙番号が受理されない場合は、寸法が一
 
 Linux・macOS では、`wxele --print-cups INPUT PRINTER --pages 1-3 --copies 2` で、レイアウト済みのページを指定した CUPS キューへ送信できます。用紙が混在する場合は用紙別に分け、部ごとにページ順を保ちます。`--copies` を省略するとシートに保存された印刷部数を使い、部数設定がないページは1部です。`--copies` を指定すると出力対象全体の部数を変更できます。表計算のシート・グラフ指定や、プレゼンテーションのショー指定も使えます。
 
-解像度を片方だけ指定し、通常の CUPS オプションから既定値を取得できない場合は、プリンター固有のオプション一覧で現在選ばれている解像度も参照します。
+解像度を片方だけ指定し、通常の CUPS オプションから既定値を取得できない場合は、プリンター固有のオプション一覧で現在選ばれている解像度も参照します。 一覧に印刷する縦横の解像度と一致する選択肢があれば、標準の解像度指定とあわせてドライバーにも渡します。
 
 API仕様参照: [GetDeviceCaps](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-getdevicecaps)、[ResetDCW](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-resetdcw)、[DEVMODEW](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/ns-wingdi-devmodew)。
 

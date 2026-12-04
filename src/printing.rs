@@ -564,17 +564,18 @@ fn spool_source(source: i16) -> Option<(&'static str, &'static str)> {
 }
 
 #[cfg(any(test, not(windows)))]
-fn spool_resolution(page: &Page, defaults: Option<[u32; 2]>) -> Option<String> {
+const PPD_RESOLUTION_OPTIONS: [&str; 4] =
+    ["Resolution", "SetResolution", "JCLResolution", "CNRes_PGP"];
+
+#[cfg(any(test, not(windows)))]
+fn spool_resolution(page: &Page, defaults: Option<[u32; 2]>) -> Option<[u32; 2]> {
     let requested = page_resolution(page);
-    let effective = match (requested, defaults) {
-        ([Some(x), None], Some([_, y])) => [Some(x), Some(y)],
-        ([None, Some(y)], Some([x, _])) => [Some(x), Some(y)],
-        _ => requested,
-    };
-    match effective {
-        [Some(x), Some(y)] if x != y => Some(format!("printer-resolution={x}x{y}dpi")),
-        [Some(dpi), _] | [None, Some(dpi)] => Some(format!("printer-resolution={dpi}dpi")),
-        _ => None,
+    match (requested, defaults) {
+        ([Some(x), Some(y)], _)
+        | ([Some(x), None], Some([_, y]))
+        | ([None, Some(y)], Some([x, _])) => Some([x, y]),
+        ([Some(dpi), None] | [None, Some(dpi)], None) => Some([dpi; 2]),
+        ([None, None], _) => None,
     }
 }
 
@@ -645,6 +646,13 @@ fn spool_batches_for(
         .into_iter()
         .find_map(|key| listed_spool_choices(listing, key).map(|choices| (key, choices)))
     });
+    let resolution_options = PPD_RESOLUTION_OPTIONS
+        .into_iter()
+        .filter_map(|key| {
+            let choices = listed_spool_choices(listed_options?, key)?;
+            Some((key, choices))
+        })
+        .collect::<Vec<_>>();
     for (index, page) in pages.iter().enumerate() {
         let source = source_indices.get(index).copied().unwrap_or(index) + 1;
         let mut options = vec![
@@ -705,8 +713,21 @@ fn spool_batches_for(
         }
         if page_is_draft(page) {
             options.push("print-quality=3".into());
-        } else {
-            options.extend(spool_resolution(page, default_dpi));
+        } else if let Some([x, y]) = spool_resolution(page, default_dpi) {
+            options.push(if x == y {
+                format!("printer-resolution={x}dpi")
+            } else {
+                format!("printer-resolution={x}x{y}dpi")
+            });
+            for (key, choices) in &resolution_options {
+                if let Some(choice) = choices
+                    .split_ascii_whitespace()
+                    .map(|choice| choice.trim_start_matches('*'))
+                    .find(|choice| parse_spool_resolution(choice) == Some([x, y]))
+                {
+                    options.push(format!("{key}={choice}"));
+                }
+            }
         }
         if crate::print_color::is_grayscale(page) {
             options.push("print-color-mode=monochrome".into());
@@ -806,18 +827,18 @@ fn spool_queue_settings(
 ) -> (Option<[u32; 2]>, Option<String>) {
     let needs_default_resolution = pages.iter().any(|page| {
         let [x, y] = page_resolution(page);
-        !page_is_draft(page) && x.is_some() != y.is_some()
+        x.is_some() != y.is_some()
     });
     let defaults = needs_default_resolution
         .then(|| query(false).and_then(|options| parse_spool_default_resolution(&options)))
         .flatten();
-    let listed = if needs_default_resolution && defaults.is_none()
-        || pages.iter().any(|page| {
-            page_duplex(page).is_some()
-                || requested_spool_source(page)
-                    .and_then(spool_source)
-                    .is_some()
-        }) {
+    let listed = if pages.iter().any(|page| {
+        page_duplex(page).is_some()
+            || page_resolution(page).iter().any(Option::is_some)
+            || requested_spool_source(page)
+                .and_then(spool_source)
+                .is_some()
+    }) {
         query(true)
     } else {
         None
@@ -835,7 +856,11 @@ fn parse_listed_spool_resolution(options: &str) -> Option<[u32; 2]> {
     options.lines().find_map(|line| {
         let (option, choices) = line.split_once(':')?;
         let key = option.split_once('/').map_or(option, |(key, _)| key).trim();
-        if !matches!(key, "Resolution" | "printer-resolution") {
+        if !PPD_RESOLUTION_OPTIONS
+            .into_iter()
+            .chain(["printer-resolution"])
+            .any(|option| key.eq_ignore_ascii_case(option))
+        {
             return None;
         }
         choices
@@ -1724,7 +1749,8 @@ mod tests {
         let (resolution, listing) = spool_queue_settings(&[&sheet], |list| {
             queries.push(list);
             Some(if list {
-                "Resolution/Resolution: *600x1200dpi\nInputSlot/Source: *Top Manual".into()
+                "Resolution/Resolution: *600x1200dpi 300x1200DPI\nInputSlot/Source: *Top Manual"
+                    .into()
             } else {
                 "copies=1".into()
             })
@@ -1737,7 +1763,32 @@ mod tests {
             [
                 "media=iso_a4_210x297mm",
                 "InputSlot=Manual",
-                "printer-resolution=300x1200dpi"
+                "printer-resolution=300x1200dpi",
+                "Resolution=300x1200DPI",
+            ]
+        );
+    }
+
+    #[test]
+    fn cups_sets_only_advertised_ppd_choices_matching_both_resolution_axes() {
+        let mut sheet = page(595.28, 841.89);
+        sheet
+            .draws
+            .push(Draw::PrintResolution([Some(600), Some(1200)]));
+        let (defaults, listing) = spool_queue_settings(&[&sheet], |list| {
+            assert!(list);
+            Some(
+                "Resolution/Quality: *300dpi 600dpi\nJCLResolution/Quality: *300dpi 600x1200dpi"
+                    .into(),
+            )
+        });
+        let (batches, _) = spool_batches_for(&[&sheet], &[], defaults, listing.as_deref()).unwrap();
+        assert_eq!(
+            batches[0].options,
+            [
+                "media=iso_a4_210x297mm",
+                "printer-resolution=600x1200dpi",
+                "JCLResolution=600x1200dpi",
             ]
         );
     }
@@ -1837,14 +1888,8 @@ mod tests {
                 .iter()
                 .any(|option| option == "printer-resolution=300x1200dpi")
         );
-        assert_eq!(
-            spool_resolution(selected[0], None).as_deref(),
-            Some("printer-resolution=300dpi")
-        );
-        assert_eq!(
-            spool_resolution(&pages[0], None).as_deref(),
-            Some("printer-resolution=600x1200dpi")
-        );
+        assert_eq!(spool_resolution(selected[0], None), Some([300, 300]));
+        assert_eq!(spool_resolution(&pages[0], None), Some([600, 1200]));
     }
 
     #[test]
