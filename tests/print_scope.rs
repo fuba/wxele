@@ -237,6 +237,24 @@ fn workbook_print_omits_empty_sheets_without_numbering_them() {
 }
 
 #[test]
+fn omitted_blank_worksheet_does_not_consume_the_last_print_page_slot() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let mut report = Sheet::new("帳票");
+    report.print.range = "A1:A2000".into();
+    report.print.fit_width = false;
+    report.print.row_breaks = (1..2000).collect();
+    *ss(&mut doc) = vec![report, Sheet::new("空白")];
+    let mut engine = TextEngine::default();
+    let pages = layout::pages_for(&doc, &mut engine, PrintScope::Workbook).unwrap();
+    assert_eq!(pages.len(), 2000);
+    assert!(pages.iter().all(|page| page.label == "帳票"));
+
+    ss(&mut doc)[1].print.header = "印刷対象".into();
+    let error = layout::pages_for(&doc, &mut engine, PrintScope::Workbook).unwrap_err();
+    assert!(error.contains("2000"));
+}
+
+#[test]
 fn workbook_print_only_counts_the_header_variant_that_will_be_printed() {
     let mut doc = Document::new(Kind::Spreadsheet);
     let even_only = |name| {

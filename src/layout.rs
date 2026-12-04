@@ -2772,6 +2772,9 @@ fn build_pages(
                         continue;
                     }
                 }
+                if out.len() > MAX_LAYOUT_PAGES {
+                    return Err(PAGE_LIMIT_ERROR.into());
+                }
                 if print.draft {
                     for page in &mut out[start..] {
                         page.draws.push(Draw::DraftPrintQuality);
@@ -10752,12 +10755,17 @@ fn sheet_area_pages(
                     )
                 }),
         );
+    // An inferred sheet can contribute a placeholder that workbook layout
+    // discards. Let it render one candidate even if the output budget is full.
+    let page_budget = MAX_LAYOUT_PAGES
+        .saturating_sub(out.len())
+        .max(usize::from(inferred));
     let (tiles, scale) = plan_sheet_print_tiles(
         (sheet, settings),
         (drawings, inferred),
         area,
         [content_width, content_height],
-        MAX_LAYOUT_PAGES.saturating_sub(out.len()),
+        page_budget,
     )?;
     let gridline_extent =
         (inferred && settings.grid && !settings.draft).then(|| drawings.gridline_extent());
