@@ -1629,9 +1629,15 @@ fn paragraph_blocks(
             settings.fixed_auto_spacing,
         );
         let breaks = ['\u{c}', '\u{e}'];
+        let split_trailing_mark =
+            settings.split_page_break_and_mark && paragraph.text.ends_with('\u{c}');
         let first_content_offset =
             paragraph.text.len() - paragraph.text.trim_start_matches(breaks).len();
-        let last_border_offset = paragraph.text.trim_end_matches(breaks).len();
+        let last_border_offset = if split_trailing_mark {
+            paragraph.text.len()
+        } else {
+            paragraph.text.trim_end_matches(breaks).len()
+        };
         let mut segments = paragraph.text.split(breaks).peekable();
         let mut index = 0;
         let mut source_offset = 0;
@@ -1656,10 +1662,11 @@ fn paragraph_blocks(
                 source_offset..source_offset + segment.len(),
             );
             let last = segments.peek().is_none();
+            let paragraph_mark = last && split_trailing_mark;
             let (mut draws, mut lines) = if segment.is_empty() {
                 (
                     vec![],
-                    if paragraph.text.is_empty() || !floating.is_empty() {
+                    if paragraph.text.is_empty() || paragraph_mark || !floating.is_empty() {
                         vec![ShapedLine {
                             width: 0.,
                             rtl: false,
@@ -1789,7 +1796,7 @@ fn paragraph_blocks(
                 }),
                 lines,
                 before: if index == 0 { before } else { 0. },
-                after: if !last || paragraph.text.ends_with(['\u{c}', '\u{e}']) {
+                after: if !last || (!paragraph_mark && paragraph.text.ends_with(breaks)) {
                     0.
                 } else {
                     after

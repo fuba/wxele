@@ -123,6 +123,7 @@ pub(crate) struct Headers {
     pub grid_in_table_cells: bool,
     pub keep_soft_break_ragged: bool,
     pub fixed_auto_spacing: bool,
+    pub split_page_break_and_mark: bool,
     pub print_hidden_text: bool,
     pub warnings: Vec<String>,
     pub page_borders: Option<PageBorders>,
@@ -402,6 +403,9 @@ impl Headers {
                 .is_some_and(on);
             result.fixed_auto_spacing = child(&settings, "compat")
                 .and_then(|compat| child(compat, "doNotUseHTMLParagraphAutoSpacing"))
+                .is_some_and(on);
+            result.split_page_break_and_mark = child(&settings, "compat")
+                .and_then(|compat| child(compat, "splitPgBreakAndParaMark"))
                 .is_some_and(on);
             result.no_column_balance = Self::unbalanced_columns(&settings);
             result.grid_in_table_cells = child(&settings, "compat")

@@ -3387,3 +3387,7 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 
 - リボンの高さ、ドラッグ中のスクロール、非表示行が多いシートの縦スクロールバーを含む版を、Apple Silicon と Intel 向けに `cargo check --release --locked --tests` で検査した。Windows／WSL の監視対象キャッシュは検査後に4,783,048,105バイトだった。
 - Intel 向けの Wasm は Windows 実行版に埋め込まれたものと一致した。Linux 実行版との差はソースパスの区切り文字で、外部インポート0件だった。macOS 上でのリンク、署名、実機起動、IME、印刷は未確認。証跡は `artifacts/macos-current-be78c944/`。
+
+## Word の段落末尾の手動改ページ
+
+- DOCX の互換設定 `splitPgBreakAndParaMark` が有効なとき、段落末尾の手動改ページに続く段落記号が次ページの先頭で1行分を使うようにした。その段落の後余白と下罫線も段落記号の位置に従う。互換設定の有無と、同じ段落に改ページ後の文字がある場合を、保存・再読込後のページ位置と照合する。[WordprocessingML の互換設定](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.splitpagebreakandparagraphmark)

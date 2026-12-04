@@ -2154,6 +2154,61 @@ fn padded_false_page_break_does_not_add_a_print_page() {
 }
 
 #[test]
+fn split_page_break_and_paragraph_mark_moves_only_a_trailing_mark() {
+    use crate::layout::{Draw, TextEngine, pages};
+    let mut engine = TextEngine::default();
+    for trailing in [false, true] {
+        let mut positions = Vec::new();
+        for option in [
+            "",
+            r#"<w:splitPgBreakAndParaMark w:val="false"/>"#,
+            "<w:splitPgBreakAndParaMark/>",
+        ] {
+            let next = if trailing {
+                "</w:r></w:p><w:p><w:r>"
+            } else {
+                ""
+            };
+            let mut package = write(&Document::new(Kind::Document)).unwrap();
+            package.parts.insert(
+                "word/document.xml".into(),
+                format!(
+                    r#"<w:document xmlns:w="{W}"><w:body><w:p><w:r><w:t>前</w:t><w:br w:type="page"/>{next}<w:t>後</w:t></w:r></w:p><w:sectPr/></w:body></w:document>"#,
+                ).into_bytes(),
+            );
+            package.parts.insert(
+                "word/settings.xml".into(),
+                format!(r#"<w:settings xmlns:w="{W}"><w:compat>{option}</w:compat></w:settings>"#)
+                    .into_bytes(),
+            );
+            let doc = read(package).unwrap();
+            let reopened = read(write(&doc).unwrap()).unwrap();
+            let position = |doc: &Document, engine: &mut TextEngine| {
+                let output = pages(doc, engine).unwrap();
+                assert_eq!(output.len(), 2);
+                output[1]
+                    .draws
+                    .iter()
+                    .find_map(|draw| match draw {
+                        Draw::Glyph(glyph) if glyph.unicode == "後" => Some(glyph.y),
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            let y = position(&doc, &mut engine);
+            assert_eq!(position(&reopened, &mut engine), y);
+            positions.push(y);
+        }
+        assert_eq!(positions[0], positions[1]);
+        if trailing {
+            assert!(positions[2] > positions[0] + 8., "{positions:?}");
+        } else {
+            assert_eq!(positions[2], positions[0]);
+        }
+    }
+}
+
+#[test]
 fn changing_paper_kind_at_identical_dimensions_saves_the_selected_code() {
     let mut doc = Document::new(Kind::Document);
     doc.set_text("本文");
