@@ -5939,8 +5939,29 @@ mod format_editor_tests {
                 unreachable!()
             };
             assert_eq!(app.sheet_view_rows(&sheets[0], None, 200.), [100, 900_000]);
+            let _ = app.overflow_index(&sheets[0]);
+            let ordered = app
+                .overflow_index
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .sparse_rows
+                .clone()
+                .unwrap();
+            assert_eq!(&*ordered, &[100, 900_000]);
+            assert_eq!(
+                indexed_scrollbar_position(&sheets[0], &ordered, 0, app.row_offset, 20.),
+                (0, 1, 0)
+            );
             let _ = app.update(Message::Scroll(1, 0));
             assert_eq!(app.row_offset, 899_999);
+            let Content::Sheets(sheets) = &app.doc().content else {
+                unreachable!()
+            };
+            assert_eq!(
+                indexed_scrollbar_position(&sheets[0], &ordered, 0, app.row_offset, 20.),
+                (1, 1, 0)
+            );
             let _ = app.update(Message::Scroll(-1, 0));
             assert_eq!(app.row_offset, 99);
         }
@@ -38690,6 +38711,15 @@ impl App {
             key,
             index: index.clone(),
             extent: sheet.extent(),
+            sparse_rows: sheet.has_sparse_visible_rows().then(|| {
+                let row_limit = self.doc().sheet_cell_limits().0;
+                sheet
+                    .heights
+                    .range(1..=row_limit)
+                    .map(|(&row, _)| row)
+                    .filter(|&row| sheet.row_height(row) > 0.)
+                    .collect()
+            }),
         });
         index
     }
@@ -57914,14 +57944,20 @@ impl App {
                     .borrow()
                     .as_ref()
                     .filter(|_| filtered_rows.is_some())
-                    .map(|cache| cache.ordered.clone());
+                    .map(|cache| cache.ordered.clone())
+                    .or_else(|| {
+                        self.overflow_index
+                            .borrow()
+                            .as_ref()
+                            .and_then(|cache| cache.sparse_rows.clone())
+                    });
                 let body_top = grid.body_top();
                 let vertical = widget::responsive(move |size| {
                     let (offset, maximum, row_order) = if let Some(rows) = &row_order {
                         let frozen = sheet.frozen_panes.map_or(0, |(rows, _)| rows);
                         let height = f64::from((size.height - body_top).max(0.)) * 0.75;
                         let (offset, maximum, first) =
-                            filtered_scrollbar_position(sheet, rows, frozen, row_offset, height);
+                            indexed_scrollbar_position(sheet, rows, frozen, row_offset, height);
                         (offset, maximum, Some((rows.clone(), first)))
                     } else {
                         (
@@ -59183,6 +59219,7 @@ struct SheetOverflowIndex {
     key: (usize, usize),
     index: std::rc::Rc<crate::cells::ViewportOverflowIndex>,
     extent: (u32, u32),
+    sparse_rows: Option<std::rc::Rc<[u32]>>,
 }
 
 struct SheetTabClicks<'a> {
@@ -60649,7 +60686,7 @@ fn filtered_terminal_row(
     Some(start)
 }
 
-fn filtered_scrollbar_position(
+fn indexed_scrollbar_position(
     sheet: &Sheet,
     rows: &[u32],
     frozen: u32,

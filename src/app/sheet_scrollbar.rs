@@ -439,10 +439,10 @@ fn filtered_scrollbar_drags_by_matching_row_position() {
     let mut sheet = Sheet::new("検索結果");
     sheet.default_row_height = 15.;
     let rows: std::rc::Rc<[u32]> = std::rc::Rc::from([1, 5, 100, 1000, 2000, 3000]);
-    let (offset, maximum, first) = filtered_scrollbar_position(&sheet, &rows, 1, 4, 45.);
+    let (offset, maximum, first) = indexed_scrollbar_position(&sheet, &rows, 1, 4, 45.);
     assert_eq!((offset, maximum, first), (0, 3, 1));
     assert_eq!(
-        filtered_scrollbar_position(&sheet, &rows, 1, 999, 45.),
+        indexed_scrollbar_position(&sheet, &rows, 1, 999, 45.),
         (2, 3, 1)
     );
     let bar = SheetScrollbar {
