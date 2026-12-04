@@ -14666,11 +14666,17 @@ fn xlsx_formula_text(formula: &str) -> std::borrow::Cow<'_, str> {
         lexer::{Lexer, LexerMode},
         token::TokenType,
     };
-    if !formula
-        .as_bytes()
-        .windows(3)
-        .any(|word| word.eq_ignore_ascii_case(b"JIS"))
-    {
+    const REPLACEMENTS: [(&str, &str); 3] = [
+        ("JIS", "DBCS"),
+        ("UNICODE", "_xlfn.UNICODE"),
+        ("UNICHAR", "_xlfn.UNICHAR"),
+    ];
+    if !REPLACEMENTS.iter().any(|(name, _)| {
+        formula
+            .as_bytes()
+            .windows(name.len())
+            .any(|word| word.eq_ignore_ascii_case(name.as_bytes()))
+    }) {
         return formula.into();
     }
     let (Ok(locale), Ok(language)) = (
@@ -14691,16 +14697,22 @@ fn xlsx_formula_text(formula: &str) -> std::borrow::Cow<'_, str> {
         match lexer.next_token() {
             TokenType::EOF => break,
             TokenType::Illegal(_) => return formula.into(),
-            TokenType::Ident(name)
-                if name.eq_ignore_ascii_case("JIS")
-                    && lexer.peek_token() == TokenType::LeftParenthesis =>
-            {
+            TokenType::Ident(name) => {
+                let Some(&(original, replacement)) = REPLACEMENTS
+                    .iter()
+                    .find(|(original, _)| name.eq_ignore_ascii_case(original))
+                else {
+                    continue;
+                };
+                if lexer.peek_token() != TokenType::LeftParenthesis {
+                    continue;
+                }
                 let end = offsets[lexer.get_position() as usize];
-                if let Some(start) = end.checked_sub(3)
-                    && formula.as_bytes()[start..end].eq_ignore_ascii_case(b"JIS")
+                if let Some(start) = end.checked_sub(original.len())
+                    && formula.as_bytes()[start..end].eq_ignore_ascii_case(original.as_bytes())
                 {
                     result.push_str(&formula[copied..start]);
-                    result.push_str("DBCS");
+                    result.push_str(replacement);
                     copied = end;
                 }
             }

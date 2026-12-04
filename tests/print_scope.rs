@@ -13,6 +13,7 @@ fn ss(d: &mut Document) -> &mut Vec<Sheet> {
 fn worksheet_unicode_functions_accept_ranges_and_arrays_after_xlsx_roundtrip() {
     let mut doc = Document::new(Kind::Spreadsheet);
     let sheet = &mut ss(&mut doc)[0];
+    sheet.widths.insert(2, 180.);
     sheet.ensure_cell(1, 1).input = "日本語".into();
     sheet.ensure_cell(2, 1).input = "😀絵文字".into();
     sheet.ensure_cell(3, 1).input = "=1/0".into();
@@ -23,6 +24,7 @@ fn worksheet_unicode_functions_accept_ranges_and_arrays_after_xlsx_roundtrip() {
         "=INDEX(UNICHAR({26085,128512}),1,2)",
         "=INDEX(UNICHAR({26085,55296}),1,2)",
         "=INDEX(UNICODE(A1:A4),4)",
+        "=UNICHAR(26085)&\"UNICODE(😀)\"&_xlfn.UNICHAR(128512)",
     ]
     .into_iter()
     .enumerate()
@@ -35,13 +37,46 @@ fn worksheet_unicode_functions_accept_ranges_and_arrays_after_xlsx_roundtrip() {
     ));
     wxele::formats::save(&mut doc, &path).unwrap();
     let reopened = wxele::formats::open(&path);
+    let package = wxele::formats::Package::read(&path).unwrap();
     std::fs::remove_file(path).unwrap();
+    let worksheet_part = package
+        .parts
+        .keys()
+        .find(|name| name.starts_with("xl/worksheets/") && name.ends_with(".xml"))
+        .unwrap();
+    let worksheet = package.get(worksheet_part).unwrap();
+    let formula = |address| {
+        worksheet
+            .child("sheetData")
+            .unwrap()
+            .elements()
+            .flat_map(|row| row.elements())
+            .find(|cell| cell.attr("r") == Some(address))
+            .unwrap()
+            .child("f")
+            .unwrap()
+            .text()
+    };
+    assert_eq!(formula("B1"), "INDEX(_xlfn.UNICODE(A1:A3),1)");
+    assert_eq!(formula("B4"), "INDEX(_xlfn.UNICHAR({26085,128512}),1,2)");
+    assert_eq!(
+        formula("B7"),
+        "_xlfn.UNICHAR(26085)&\"UNICODE(😀)\"&_xlfn.UNICHAR(128512)"
+    );
     for mut book in [doc, reopened.unwrap()] {
         book.recalculate();
         let sheet = &ss(&mut book)[0];
-        for (i, expected) in ["26085", "128512", "#DIV/0!", "😀", "#N/A", "#VALUE!"]
-            .into_iter()
-            .enumerate()
+        for (i, expected) in [
+            "26085",
+            "128512",
+            "#DIV/0!",
+            "😀",
+            "#N/A",
+            "#VALUE!",
+            "日UNICODE(😀)😀",
+        ]
+        .into_iter()
+        .enumerate()
         {
             assert_eq!(sheet.cell(i as u32 + 1, 2).unwrap().value, expected);
         }
@@ -55,7 +90,7 @@ fn worksheet_unicode_functions_accept_ranges_and_arrays_after_xlsx_roundtrip() {
             })
             .collect();
         assert!(text.contains("128512"), "{text}");
-        assert_eq!(text.matches('😀').count(), 2, "{text}");
+        assert_eq!(text.matches('😀').count(), 4, "{text}");
     }
 }
 fn book() -> Document {
