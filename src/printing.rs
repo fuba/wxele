@@ -646,6 +646,18 @@ fn spool_batches_for(
         .into_iter()
         .find_map(|key| listed_spool_choices(listing, key).map(|choices| (key, choices)))
     });
+    let gray_model = listed_options
+        .and_then(|listing| listed_spool_choices(listing, "ColorModel"))
+        .and_then(|choices| {
+            ["Gray", "DeviceGray", "FastGray"]
+                .into_iter()
+                .find_map(|expected| {
+                    choices
+                        .split_ascii_whitespace()
+                        .map(|choice| choice.trim_start_matches('*'))
+                        .find(|choice| choice.eq_ignore_ascii_case(expected))
+                })
+        });
     let resolution_options = PPD_RESOLUTION_OPTIONS
         .into_iter()
         .filter_map(|key| {
@@ -731,6 +743,10 @@ fn spool_batches_for(
         }
         if crate::print_color::is_grayscale(page) {
             options.push("print-color-mode=monochrome".into());
+            if let Some(choice) = gray_model {
+                // CUPS can prioritize the driver's ColorModel over the IPP mode.
+                options.push(format!("ColorModel={choice}"));
+            }
         }
         if let Some(previous) = batches.last_mut()
             && previous.options == options
@@ -834,6 +850,7 @@ fn spool_queue_settings(
         .flatten();
     let listed = if pages.iter().any(|page| {
         page_duplex(page).is_some()
+            || crate::print_color::is_grayscale(page)
             || page_resolution(page).iter().any(Option::is_some)
             || requested_spool_source(page)
                 .and_then(spool_source)
@@ -1766,6 +1783,37 @@ mod tests {
                 "printer-resolution=300x1200dpi",
                 "Resolution=300x1200DPI",
             ]
+        );
+    }
+
+    #[test]
+    fn cups_sets_advertised_monochrome_color_model_only_for_grayscale_pages() {
+        let color = page(595.28, 841.89);
+        let gray = Page {
+            draws: vec![Draw::Grayscale],
+            ..page(595.28, 841.89)
+        };
+        let pages = [&color, &gray];
+        let (_, listing) = spool_queue_settings(&pages, |list| {
+            assert!(list);
+            Some("ColorModel/Print Mode: *RGB FastGray DeviceGray Gray".into())
+        });
+        let (batches, _) = spool_batches_for(&pages, &[], None, listing.as_deref()).unwrap();
+        assert_eq!(batches[0].options, ["media=iso_a4_210x297mm"]);
+        assert_eq!(
+            batches[1].options,
+            [
+                "media=iso_a4_210x297mm",
+                "print-color-mode=monochrome",
+                "ColorModel=Gray",
+            ]
+        );
+
+        let (batches, _) =
+            spool_batches_for(&pages, &[], None, Some("ColorModel/Print Mode: *RGB CMYK")).unwrap();
+        assert_eq!(
+            batches[1].options,
+            ["media=iso_a4_210x297mm", "print-color-mode=monochrome",]
         );
     }
 

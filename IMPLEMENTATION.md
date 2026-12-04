@@ -3325,3 +3325,8 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 
 - 文書の解像度を printer-resolution で指定し、キューが通知する PPD の解像度のうち縦横とも一致する選択肢があれば、対応するドライバーオプションも指定する。縦横の片方が未指定の場合は、既存どおりキューの既定値で補う。[CUPS の解像度オプション処理](https://github.com/OpenPrinting/cups/blob/v2.4.11/cups/ppd-mark.c#L229-L250)
 - Linux x64 で、300 dpi を既定にした隔離 CUPS キューへ、600×1200 dpi を指定したページと解像度指定のないページを送信した。旧版 44094016 は1ページ目もドライバーが300 dpi を選んだ。新版は1ページ目が600×1200 dpi、2ページ目が既定の300 dpiとなり、両ジョブの受信 PDF は直接出力とバイト一致した。証跡は artifacts/cups-resolution-preset/。
+
+## CUPS のカラープリセットと白黒印刷
+
+- 白黒出力のページは print-color-mode でモノクロを指定し、キューが対応する ColorModel の選択肢を通知する場合は Gray、DeviceGray、FastGray の優先順で指定する。カラー指定のあるキューでも、白黒ページでは対応するドライバー設定を使う。[CUPS の色モード変換](https://github.com/OpenPrinting/cups/blob/v2.4.11/cups/ppd-cache.c#L246-L294)
+- Linux x64 の隔離 CUPS キューを RGB 既定に設定し、白黒とカラーを混在させた XLSX を送信した。旧版 8a4bc582 では白黒ページも RGB と解釈された。新版は白黒ページを Gray、カラーのページを RGB と解釈した。受信 PDF は直接出力とバイト一致し、別のキューで6形式の計10ページでも一致した。証跡は artifacts/cups-color-preset/。
