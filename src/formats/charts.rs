@@ -9740,26 +9740,6 @@ impl ChartSheetPartNames {
     }
 }
 
-pub fn write(
-    p: &mut Package,
-    root: &mut Element,
-    sheet: &Sheet,
-    xls_header_picture_groups: &[Vec<u8>],
-    sheets: &[Sheet],
-    part: &str,
-    sheet_index: usize,
-) -> Result<()> {
-    write_with_part_names(
-        p,
-        root,
-        (sheet, sheets),
-        part,
-        sheet_index,
-        None,
-        xls_header_picture_groups,
-    )
-}
-
 pub(super) fn write_with_part_names(
     p: &mut Package,
     root: &mut Element,

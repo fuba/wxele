@@ -13379,14 +13379,18 @@ fn write_with_print_definitions(
             &sheet.print.partial_column_breaks,
             1_048_576,
         );
-        super::charts::write(
+        let names = rebuild_source.and_then(|source| match sheet.charts.as_slice() {
+            [chart] => super::charts::ChartSheetPartNames::read(source, &part, chart),
+            _ => None,
+        });
+        super::charts::write_with_part_names(
             &mut p,
             &mut root,
-            sheet,
-            &d.xls_header_picture_groups,
-            sheets,
+            (sheet, sheets),
             &part,
             index,
+            names.as_ref(),
+            &d.xls_header_picture_groups,
         )?;
         super::xlsx_header_images::write(&mut p, &part, &mut root, sheet)?;
         write_legacy_notes(&mut p, &mut root, sheet, &part)?;

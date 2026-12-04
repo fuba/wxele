@@ -676,7 +676,9 @@ fn embedded_chart_print_feed_retains_independent_worksheet_inheritance() {
     let (mut returned, sheet, chart) =
         formats::move_chart_to_worksheet(&reopened, index, &sheets[1].name).unwrap();
     formats::save(&mut returned, &xlsx).unwrap();
-    let returned = formats::open(&xlsx).unwrap();
+    let mut returned = formats::open(&xlsx).unwrap();
+    save_xls_with_comparison_details(&mut returned, &xls);
+    let returned = formats::open(&xls).unwrap();
     let Content::Sheets(sheets) = &returned.content else {
         panic!()
     };
