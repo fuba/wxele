@@ -41273,9 +41273,19 @@ impl App {
                     return task;
                 }
                 self.commit();
-                match crate::dialogs::choose(false, self.doc().extension(), None) {
-                    Ok(Some(path)) => self.open_file(path),
-                    Ok(None) => {}
+                match crate::dialogs::open_documents(self.doc().extension()) {
+                    Ok(paths) => {
+                        let mut first_error = None;
+                        for path in paths {
+                            self.open_file(path.clone());
+                            if first_error.is_none() && self.tab_for_path(&path).is_none() {
+                                first_error = Some(self.status.clone());
+                            }
+                        }
+                        if let Some(error) = first_error {
+                            self.status = error;
+                        }
+                    }
                     Err(crate::dialogs::Unavailable) => {
                         self.browser = true;
                         self.refresh_browser()

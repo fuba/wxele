@@ -88,6 +88,8 @@
 
 ### 検証・実装の記録
 
+- macOS のアプリ内「開く」で複数の Office 文書を選択し、既存のタブとファイル読込処理を使って順に開く。Finder のイベント、ファイルを開くダイアログ、保存ダイアログでファイル URL からパスへの変換を共有した。Apple Silicon・Intel Mac と Windows x64 で、テストコードを含むリリース構成の型検査が通過した。macOS のダイアログ実機操作は未検証。Windows／WSL の監視対象キャッシュは4,870,112,491バイト。ログは `artifacts/macos-open-dialog-91e3c9a1/`。
+
 - `95c0b296` の macOS Apple Silicon・Intel ターゲットに対し、Windows 上で `cargo check --release --locked --offline --tests` が通過した。両方の Wasm はバイト一致し、外部インポート0件。6構成の依存監査も通過した。展開後の配布物を起動して6形式の PDF と表計算画面を出力する `scripts/verify-package-smoke.ps1` を追加し、Windows x64 で計10ページの出力と画面取得を確認した。macOS 実機のリンク・起動・印刷は未検証。Windows／WSL の監視対象キャッシュは4,876,463,130バイト。証跡は `artifacts/macos-current-95c0b296/`。
 
 - `485f78a5` の Windows x64 と Linux x64 のポータブル版を作成した。展開後に各925件・1,045件のファイルと、同梱フォント・ライセンス29件を照合した。Windows は Microsoft Print to PDF で6形式・計10ページを確認し、144 DPIで直接 PDF との描画端の差は最大3ピクセルだった。Linux は6形式を別名保存して再読込し、計10ページの PDF が保存前とバイト一致した。隔離 CUPS の8ジョブも直接 PDF とバイト一致した。6構成の依存監査は通過し、両版の Wasm 外部インポートは0件。Windows／WSL の監視対象キャッシュは4,544,130,405バイト。配布物と証跡は `artifacts/portable-windows-current-485f78a5/` と `artifacts/portable-linux-current-485f78a5/`。

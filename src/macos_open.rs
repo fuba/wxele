@@ -6,10 +6,7 @@ use objc2_foundation::{
     NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNotificationCenter, NSObject,
 };
 use std::{
-    ffi::CStr,
-    os::unix::ffi::OsStrExt,
     path::PathBuf,
-    ptr::NonNull,
     sync::{LazyLock, Mutex},
 };
 
@@ -29,18 +26,7 @@ pub(crate) fn incoming() -> impl Stream<Item = PathBuf> {
 fn file_paths(list: &NSAppleEventDescriptor) -> impl Iterator<Item = PathBuf> + '_ {
     (1..=list.numberOfItems()).filter_map(|index| {
         let url = list.descriptorAtIndex(index)?.fileURLValue()?;
-        let mut buffer = [0_u8; libc::PATH_MAX as usize];
-        let capacity = buffer.len();
-        let destination = NonNull::from(&mut buffer[0]).cast();
-        // Foundation writes at most capacity bytes, including the terminator.
-        if !unsafe { url.getFileSystemRepresentation_maxLength(destination, capacity) } {
-            return None;
-        }
-        let path = CStr::from_bytes_until_nul(&buffer).ok()?;
-        if path.to_bytes().is_empty() {
-            return None;
-        }
-        Some(std::ffi::OsStr::from_bytes(path.to_bytes()).into())
+        crate::dialogs::macos_file_path(&url)
     })
 }
 

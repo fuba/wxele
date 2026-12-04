@@ -3,6 +3,34 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, PartialEq, Eq)]
 pub struct Unavailable;
 
+#[cfg(not(target_os = "macos"))]
+pub fn open_documents(extension: &str) -> Result<Vec<PathBuf>, Unavailable> {
+    choose(false, extension, None).map(|path| path.into_iter().collect())
+}
+
+#[cfg(target_os = "macos")]
+pub fn open_documents(_extension: &str) -> Result<Vec<PathBuf>, Unavailable> {
+    use objc2::{MainThreadMarker, rc::autoreleasepool};
+    use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
+
+    let main_thread = MainThreadMarker::new().ok_or(Unavailable)?;
+    Ok(autoreleasepool(|_| {
+        let panel = NSOpenPanel::openPanel(main_thread);
+        panel.setAllowedContentTypes(&macos_file_types(OFFICE_EXTENSIONS));
+        panel.setCanChooseFiles(true);
+        panel.setCanChooseDirectories(false);
+        panel.setAllowsMultipleSelection(true);
+        if panel.runModal() != NSModalResponseOK {
+            return Vec::new();
+        }
+        panel
+            .URLs()
+            .iter()
+            .filter_map(|url| macos_file_path(&url))
+            .collect()
+    }))
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 pub fn choose(
     save: bool,
@@ -67,15 +95,45 @@ fn choose_native(save: bool, extension: &str, suggested: Option<&Path>) -> Optio
     Some(PathBuf::from(std::ffi::OsString::from_wide(&path[..end])))
 }
 #[cfg(target_os = "macos")]
-fn choose_native(save: bool, extension: &str, suggested: Option<&Path>) -> Option<PathBuf> {
-    use objc2::{MainThreadMarker, rc::autoreleasepool};
-    use objc2_app_kit::{NSModalResponseOK, NSOpenPanel, NSSavePanel};
-    use objc2_foundation::{NSArray, NSString, NSURL};
+const OFFICE_EXTENSIONS: &[&str] = &["xlsx", "xls", "docx", "doc", "pptx", "ppt"];
+
+#[cfg(target_os = "macos")]
+fn macos_file_types(
+    extensions: &[&str],
+) -> objc2::rc::Retained<objc2_foundation::NSArray<objc2_uniform_type_identifiers::UTType>> {
+    use objc2_foundation::{NSArray, NSString};
     use objc2_uniform_type_identifiers::UTType;
+    let types: Vec<_> = extensions
+        .iter()
+        .filter_map(|extension| UTType::typeWithFilenameExtension(&NSString::from_str(extension)))
+        .collect();
+    NSArray::from_retained_slice(&types)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn macos_file_path(url: &objc2_foundation::NSURL) -> Option<PathBuf> {
     use std::{
         ffi::{CStr, OsStr},
         os::unix::ffi::OsStrExt,
+        ptr::NonNull,
     };
+    let mut buffer = [0_u8; libc::PATH_MAX as usize];
+    let capacity = buffer.len();
+    let destination = NonNull::from(&mut buffer[0]).cast();
+    // Foundation writes at most capacity bytes, including the terminator.
+    if !unsafe { url.getFileSystemRepresentation_maxLength(destination, capacity) } {
+        return None;
+    }
+    let path = CStr::from_bytes_until_nul(&buffer).ok()?.to_bytes();
+    (!path.is_empty()).then(|| PathBuf::from(OsStr::from_bytes(path)))
+}
+
+#[cfg(target_os = "macos")]
+fn choose_native(save: bool, extension: &str, suggested: Option<&Path>) -> Option<PathBuf> {
+    use objc2::{MainThreadMarker, rc::autoreleasepool};
+    use objc2_app_kit::{NSModalResponseOK, NSOpenPanel, NSSavePanel};
+    use objc2_foundation::{NSString, NSURL};
+    use std::ffi::OsStr;
 
     let main_thread = MainThreadMarker::new()?;
     let extensions: &[&str] = if save && matches!(extension, "ppt" | "pptx") {
@@ -89,25 +147,17 @@ fn choose_native(save: bool, extension: &str, suggested: Option<&Path>) -> Optio
     } else if extension == "png" {
         &["png", "jpg", "jpeg"]
     } else {
-        &["xlsx", "xls", "docx", "doc", "pptx", "ppt"]
+        OFFICE_EXTENSIONS
     };
     autoreleasepool(|_| {
-        let types: Vec<_> = extensions
-            .iter()
-            .filter_map(|extension| {
-                UTType::typeWithFilenameExtension(&NSString::from_str(extension))
-            })
-            .collect();
-        let types = NSArray::from_retained_slice(&types);
+        let types = macos_file_types(extensions);
         let show = |panel: &NSSavePanel| {
             panel.setAllowedContentTypes(&types);
             if panel.runModal() != NSModalResponseOK {
                 return None;
             }
             let url = panel.URL()?;
-            // The URL and its filesystem bytes remain valid inside this pool.
-            let path = unsafe { CStr::from_ptr(url.fileSystemRepresentation().as_ptr()) };
-            Some(PathBuf::from(OsStr::from_bytes(path.to_bytes())))
+            macos_file_path(&url)
         };
         if save {
             let panel = NSSavePanel::savePanel(main_thread);
