@@ -771,6 +771,7 @@ struct CellContent {
     measured_width: f32,
     notes: Vec<CellNote>,
     page_break_before: bool,
+    keep_next_row: bool,
 }
 
 struct CellNote {
@@ -909,6 +910,7 @@ fn body_cell(
     let page_break_before = blocks
         .first()
         .is_some_and(|block| block.break_before == BreakBefore::Paragraph);
+    let keep_next_row = blocks.last().is_some_and(|block| block.rules.keep_next);
     for (index, mut block) in blocks.into_iter().enumerate() {
         if block.break_before != BreakBefore::None && !(index == 0 && page_break_before) {
             return Err("表セル内の改ページは現在のレイアウトでは未対応です".into());
@@ -1043,6 +1045,7 @@ fn body_cell(
         measured_width,
         notes,
         page_break_before,
+        keep_next_row,
     })
 }
 
@@ -1717,6 +1720,7 @@ fn table_blocks(
     for (ri, (row, content)) in table.rows.iter().zip(contents).enumerate() {
         let height = heights[ri];
         let page_break = content.iter().any(|cell| cell.page_break_before);
+        let keeps_next = content.iter().any(|cell| cell.keep_next_row) && ri + 1 < table.rows.len();
         if page_break && (ri < group_end || (repeating && ri > 0 && ri < header_rows)) {
             return Err(
                 "表の改ページは縦結合や繰り返し見出しを分断しない行の先頭に指定してください".into(),
@@ -2166,6 +2170,13 @@ fn table_blocks(
             if group_page_break {
                 result[first_block].break_before = BreakBefore::Paragraph;
             }
+            let follows_keep = first_block > 0 && result[first_block - 1].rules.keep_next;
+            if keeps_next || follows_keep {
+                for block in &mut result[first_block..] {
+                    block.rules.keep_next = true;
+                }
+                result.last_mut().unwrap().rules.keep_next = keeps_next;
+            }
         }
     }
     if count > 0 && count < result.len() {
@@ -2259,6 +2270,7 @@ pub(super) fn furniture_table(
                 measured_width,
                 notes: Vec::new(),
                 page_break_before: false,
+                keep_next_row: false,
             })
         },
     )?;

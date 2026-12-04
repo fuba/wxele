@@ -3133,6 +3133,39 @@ fn within_row_fixture(
 }
 
 #[test]
+fn table_row_keeps_with_the_following_row_after_save_and_reopen() {
+    let temp = Temp::new();
+    let mut doc = Document::new(Kind::Document);
+    doc.set_text("Intro\nEnd");
+    doc.print.custom_paper = Some([240., 140.]);
+    doc.print.margin = 20.;
+    formats::insert_word_table(&mut doc, 0, 2, 2).unwrap();
+    let Content::Text(paragraphs) = &mut doc.content else {
+        unreachable!()
+    };
+    for paragraph in paragraphs.iter_mut() {
+        paragraph.format.after = Some(0.);
+        paragraph.format.line = Some(ParagraphLineSpacing::Exact(20.));
+    }
+    paragraphs[0].text = "Intro\nA\nB".into();
+    paragraphs[1].text = "甲".into();
+    paragraphs[3].text = "乙".into();
+
+    for keep in [false, true] {
+        let Content::Text(paragraphs) = &mut doc.content else {
+            unreachable!()
+        };
+        paragraphs[1].format.pagination.keep_next = keep;
+        let path = temp.0.join(if keep { "keep.docx" } else { "split.docx" });
+        formats::save(&mut doc, &path).unwrap();
+        let saved = formats::open(&path).unwrap();
+        let pages = layout::pages(&saved, &mut TextEngine::default()).unwrap();
+        assert_eq!(glyph(&pages, "甲").0, usize::from(keep));
+        assert_eq!(glyph(&pages, "乙").0, 1);
+    }
+}
+
+#[test]
 fn table_style_cant_split_moves_a_row_and_direct_false_overrides_it() {
     let temp = Temp::new();
     for (direct, expected) in [(None, 1), (Some(false), 0)] {
