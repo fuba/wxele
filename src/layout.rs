@@ -2487,9 +2487,12 @@ fn build_pages(
                     return Err("非表示シートは再表示してから印刷してください".into());
                 }
             }
-            for (i, s) in sheets.iter().enumerate().filter(|(i, s)| {
+            let candidates = sheets.iter().enumerate().filter(|(i, s)| {
                 s.visibility.visible() && selected.is_none_or(|selected| selected.contains(i))
-            }) {
+            });
+            let omit_empty_sheets = candidates.clone().count() > 1;
+            let mut omitted_empty_sheet = false;
+            for (i, s) in candidates {
                 let start = out.len();
                 let mut areas;
                 let chart_only = s.chart_sheet_print.is_some()
@@ -2651,6 +2654,33 @@ fn build_pages(
                 let print = chart_print_override
                     .as_ref()
                     .map_or(&s.print, |settings| &settings.print);
+                if omit_empty_sheets
+                    && !chart_only
+                    && areas.is_empty()
+                    && print.header.is_empty()
+                    && print.footer.is_empty()
+                    && print
+                        .header_footer_variants
+                        .as_ref()
+                        .is_none_or(|variants| {
+                            (!variants.different_first
+                                || (variants.first_header.is_empty()
+                                    && variants.first_footer.is_empty()))
+                                && (!variants.different_odd_even
+                                    || (variants.even_header.is_empty()
+                                        && variants.even_footer.is_empty()))
+                        })
+                    && out.len() == start + 1
+                    && out[start]
+                        .draws
+                        .iter()
+                        .all(|draw| matches!(draw, Draw::Clip { .. } | Draw::EndClip))
+                {
+                    out.pop();
+                    page_scales.pop();
+                    omitted_empty_sheet = true;
+                    continue;
+                }
                 if print.draft {
                     for page in &mut out[start..] {
                         page.draws.push(Draw::DraftPrintQuality);
@@ -2680,6 +2710,9 @@ fn build_pages(
                 page_sheets.extend((start..out.len()).map(|page| (i, page - start + 1)));
             }
             if out.is_empty() {
+                if omitted_empty_sheet {
+                    return Err("選択したシートに印刷する内容がありません".into());
+                }
                 return Err("印刷範囲に表示されている行・列がありません".into());
             }
         }

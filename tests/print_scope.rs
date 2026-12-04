@@ -194,6 +194,49 @@ fn selection_fit_does_not_reserve_repeating_titles() {
 }
 
 #[test]
+fn workbook_print_omits_empty_sheets_without_numbering_them() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let mut data = Sheet::new("データ");
+    data.ensure_cell(1, 1).input = "東京".into();
+    data.print.header = "&P/&N".into();
+    let mut explicit = Sheet::new("明示範囲");
+    explicit.print.range = "A1:A1".into();
+    let mut header = Sheet::new("ヘッダー");
+    header.print.header_footer_variants = Some(HeaderFooterVariants {
+        different_first: true,
+        first_header: "&P/&N".into(),
+        ..Default::default()
+    });
+    *ss(&mut doc) = vec![
+        Sheet::new("空白先頭"),
+        data,
+        Sheet::new("空白中間"),
+        explicit,
+        header,
+        Sheet::new("空白末尾"),
+    ];
+    doc.recalculate();
+    let mut engine = TextEngine::default();
+    for pages in [
+        layout::pages_for(&doc, &mut engine, PrintScope::Workbook).unwrap(),
+        layout::print_pages_for(&doc, &mut engine, PrintScope::Sheets(&[0, 1, 2, 3, 4, 5]))
+            .unwrap(),
+    ] {
+        let labels: Vec<_> = pages.iter().map(|page| page.label.as_str()).collect();
+        assert_eq!(labels, ["データ", "明示範囲", "ヘッダー"]);
+        assert!(text(&pages[..1]).contains("1/3"));
+        assert_eq!(text(&pages[2..]), "3/3");
+    }
+    assert_eq!(
+        layout::pages_for(&doc, &mut engine, PrintScope::Sheet(0))
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(layout::pages_for(&doc, &mut engine, PrintScope::Sheets(&[0, 2])).is_err());
+}
+
+#[test]
 fn end_notes_do_not_add_a_blank_worksheet_page_when_they_are_the_only_output() {
     let mut doc = Document::new(Kind::Spreadsheet);
     let sheet = &mut ss(&mut doc)[0];
