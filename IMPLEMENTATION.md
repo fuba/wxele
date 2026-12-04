@@ -3330,3 +3330,9 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 
 - 白黒出力のページは print-color-mode でモノクロを指定し、キューが対応する ColorModel の選択肢を通知する場合は Gray、DeviceGray、FastGray の優先順で指定する。カラー指定のあるキューでも、白黒ページでは対応するドライバー設定を使う。[CUPS の色モード変換](https://github.com/OpenPrinting/cups/blob/v2.4.11/cups/ppd-cache.c#L246-L294)
 - Linux x64 の隔離 CUPS キューを RGB 既定に設定し、白黒とカラーを混在させた XLSX を送信した。旧版 8a4bc582 では白黒ページも RGB と解釈された。新版は白黒ページを Gray、カラーのページを RGB と解釈した。受信 PDF は直接出力とバイト一致し、別のキューで6形式の計10ページでも一致した。証跡は artifacts/cups-color-preset/。
+
+## Windows・Linux のポータブル版（699e14c1）
+
+- Windows x64 は ZIP 展開後の925ファイル、Linux x64 は tar.gz 展開後の1,045ファイルについて、目録と SHA-256 を照合した。両方で同梱フォント・ライセンス29ファイルを確認し、6ターゲットの依存監査も通過した。
+- Linux X11 で6形式すべてを開き、名前を付けて同じ形式に保存した。保存先は検証用ダイアログ応答で指定し、再読込後の印刷 PDF 計10ページは元ファイルの PDF とバイト一致した。展開したアプリから CUPS へ送った8ジョブの受信 PDF も直接出力と一致した。RGB が既定のキューでは白黒ページが Gray、カラーページが RGB と記録された。
+- Windows は展開したアプリの最小ウィンドウで日本語・中国語・韓国語・ベトナム語・絵文字を含む表計算画面を確認した。Microsoft Print to PDF で6形式の計10ページを出力し、直接出力に対する描画境界の差は144 dpi で最大3ピクセル、濃い画素では最大1ピクセルだった。Windows と Linux の直接出力は、同じ10ページの用紙寸法と抽出テキストが一致した。配布物と証跡は artifacts/portable-windows-current-699e14c1/ と artifacts/portable-linux-current-699e14c1/。
