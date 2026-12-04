@@ -642,6 +642,22 @@ fn imports_word_notes_with_an_empty_header_position_table() {
     );
     let reopened_notes = word_notes::read(&reopened).unwrap();
     assert_eq!(reopened_notes.references, original_notes.references);
+
+    let output =
+        std::env::temp_dir().join(format!("wxele-doc-comment-insert-{}.doc", new_chart_id()));
+    let mut inserted = crate::formats::open(&path).unwrap();
+    let mut expected = inserted.text();
+    let position = expected.find("text").unwrap();
+    expected.insert_str(position, "追加😀");
+    assert!(inserted.set_text_edit(&expected, Some(position..position)));
+    crate::formats::save(&mut inserted, &output).unwrap();
+    let reopened = crate::formats::open(&output).unwrap();
+    std::fs::remove_file(output).unwrap();
+    assert_eq!(reopened.text(), expected);
+    assert_eq!(
+        docx::write(&reopened).unwrap().parts["word/comments.xml"],
+        comments.bytes()
+    );
 }
 
 #[test]

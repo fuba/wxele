@@ -924,6 +924,50 @@ fn relocate_note_references(
     Ok(())
 }
 
+fn relocate_comment_references(
+    word: &mut [u8],
+    table: &mut Vec<u8>,
+    pair: usize,
+    main: &[u16],
+    next: &[u16],
+    edits: &[(Range<u32>, u32)],
+) -> Result<()> {
+    let offset = u32at(word, pair)? as usize;
+    let length = u32at(word, pair + 4)? as usize;
+    let mut references = table
+        .get(offset..)
+        .and_then(|tail| tail.get(..length))
+        .filter(|bytes| bytes.len() >= 38 && (bytes.len() - 4).is_multiple_of(34))
+        .ok_or(FALLBACK)?
+        .to_vec();
+    let count = (references.len() - 4) / 34;
+    let mut previous = None;
+    for index in 0..count {
+        let offset = index * 4;
+        let cp = u32at(&references, offset)?;
+        let mapped = remap_story_boundary(cp, edits)?;
+        if main.get(cp as usize) != Some(&0x05)
+            || next.get(mapped as usize) != Some(&0x05)
+            || previous.is_some_and(|last| last >= mapped)
+            // An insertion at the start of the first run or just after a
+            // reference could inherit that reference's special character formatting.
+            || edits.iter().any(|(removed, inserted)| {
+                *inserted != 0
+                    && ((cp == 0 && removed.start == 0) || removed.start == cp + 1)
+            })
+        {
+            return Err(FALLBACK.into());
+        }
+        references[offset..offset + 4].copy_from_slice(&mapped.to_le_bytes());
+        previous = Some(mapped);
+    }
+    // The last CP is ignored. Keep the parallel comment metadata intact.
+    let offset = u32::try_from(table.len()).map_err(|_| FALLBACK)?;
+    table.extend(references);
+    word[pair..pair + 4].copy_from_slice(&offset.to_le_bytes());
+    Ok(())
+}
+
 fn resize_main_story(
     word: &mut Vec<u8>,
     table: &mut Vec<u8>,
@@ -941,14 +985,11 @@ fn resize_main_story(
     if flags & 0x8100 != 0 {
         return Err(FALLBACK.into());
     }
-    // Appending after the final paragraph mark keeps point references at
-    // their original CPs. The comment text positions are story-relative.
+    // Comment text positions are story-relative. Point references in the
+    // main story can move without rewriting annotation bookmark ranges.
     let comments = if u32at(word, lw + 2 + 7 * 4)? != 0 {
         let unsupported =
             "コメント付きの旧 DOC では、この本文編集を保存できません。DOCX で保存してください。";
-        if appended.is_empty() {
-            return Err(unsupported.into());
-        }
         let comments =
             doc_comments::Comments::read(word, table, fib + 2, lw + 2, main_end as usize)
                 .ok()
@@ -1146,6 +1187,9 @@ fn resize_main_story(
     let count = u32::try_from(next.len()).map_err(|_| FALLBACK)?;
     if count != remap_story_boundary(main_end, &edits)? || count == 0 {
         return Err(FALLBACK.into());
+    }
+    if comments.is_some() && edits.iter().any(|(removed, _)| removed.start < main_end) {
+        relocate_comment_references(word, table, fib + 2 + 4 * 8, main, &next, &edits)?;
     }
     for (index, notes) in [(2, footnotes), (46, endnotes)] {
         if notes.is_some() {
@@ -4148,6 +4192,24 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
         let end = original.text().len();
         let change = doc.word_document_xml.is_some().then_some(end..end);
         expected.set_text_edit(&doc.text(), change);
+    } else if target.parts.contains_key("word/comments.xml")
+        && old.iter().zip(new).any(|(before, after)| {
+            before.text.encode_utf16().count() != after.text.encode_utf16().count()
+        })
+    {
+        // Apply each paragraph edit separately so that the expected markup
+        // moves its anchors without combining unrelated paragraphs into one edit.
+        let mut text = original.text();
+        let mut start = 0;
+        for (before, after) in old.iter().zip(new) {
+            if before.text != after.text {
+                text.replace_range(start..start + before.text.len(), &after.text);
+                if !expected.set_text_edit(&text, None) {
+                    return Err(FALLBACK.into());
+                }
+            }
+            start += after.text.len() + 1;
+        }
     }
     let interval = word_headers::default_tab_interval(doc)?;
     let tab_changed = word_headers::set_default_tab_interval(&mut expected, interval)?;

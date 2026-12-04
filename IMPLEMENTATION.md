@@ -3435,3 +3435,4 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 
 - 既存の段落を保ったまま末尾に段落を追加する場合に、一点参照のコメントを持つ旧 DOC へ保存する。コメントの参照位置と本文データを保持し、保存前に再読込したコメントを照合する。Apache POI の `footnote.doc` に日本語・絵文字を追記し、旧DOCで開き直した本文、コメント本文、脚注・文末脚注の参照位置を検証した。[コメントの参照表](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/9d82ca25-ff21-488c-bee2-dd654935c65a) [コメント本文](https://learn.microsoft.com/en-us/openspecs/office_file_formats/MS-DOC/486f5a89-fba5-412f-8ac6-1c551654ddcd)
 - Windows の実行版でも、同じ旧DOCに日本語・絵文字の段落を追加して保存し、再読込と印刷画像で確認した。ライブラリテストは1,801件通過、失敗0件、スキップ6件。証跡は `artifacts/doc-point-comment-append/`。
+- 一点コメントを持つ旧DOCの既存の段落でも、本文の文字数が変わる編集を保存できるようにした。本文と平行なコメント参照表の文字位置を更新し、コメントのデータと順序を保つ。コメント参照記号の特殊書式を引き継ぎ得る挿入は保存前に拒否する。実例 `footnote.doc` の既存段落内に日本語と絵文字を挿入し、DOCで再読込した本文とコメント本文を照合した。[コメントの参照表](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/9d82ca25-ff21-488c-bee2-dd654935c65a)
