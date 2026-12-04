@@ -6360,16 +6360,15 @@ fn prepare_sheet_drawings(
     let column_titles = print_title_ranges(&settings.repeat_columns, true).unwrap_or_default();
     let axis_bands = |body: Option<(u32, u32)>,
                       titles: &[(u32, u32)],
-                      position: fn(&Sheet, u32, u32) -> f64,
-                      size: fn(&Sheet, u32, u32) -> f32| {
+                      span_size: fn(&Sheet, u32, u32) -> f64| {
         body.map(|(first, last)| {
             // A later page can repeat titles outside its body rectangle.
             // Use the latest possible start to bound all title fragments.
             print_axis_spans(first, last, titles)
                 .map(|span| {
                     (
-                        position(sheet, 1, span.start),
-                        size(sheet, span.start, span.end),
+                        span_size(sheet, 1, span.start),
+                        span_size(sheet, span.start, span.end),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -6384,22 +6383,12 @@ fn prepare_sheet_drawings(
                 PrintRegion::Columns(b, d) => (None, Some((b, d))),
             };
             (
-                axis_bands(
-                    rows,
-                    &row_titles,
-                    Sheet::row_span_height_precise,
-                    Sheet::row_span_height,
-                ),
-                axis_bands(
-                    columns,
-                    &column_titles,
-                    Sheet::column_span_width_precise,
-                    Sheet::column_span_width,
-                ),
+                axis_bands(rows, &row_titles, Sheet::row_span_height_precise),
+                axis_bands(columns, &column_titles, Sheet::column_span_width_precise),
             )
         })
         .collect();
-    let overlaps = |bands: &Option<Vec<(f64, f32)>>, start: f64, length: f32, precise: bool| {
+    let overlaps = |bands: &Option<Vec<(f64, f64)>>, start: f64, length: f32, precise: bool| {
         bands.as_ref().is_none_or(|bands| {
             bands
                 .iter()
@@ -8487,14 +8476,22 @@ pub(crate) fn print_guide_pages_with_edits(
     Ok(pages)
 }
 
-fn print_band_overlaps((origin, span): (f64, f32), start: f64, length: f32, precise: bool) -> bool {
+fn print_band_overlaps((origin, span): (f64, f64), start: f64, length: f32, precise: bool) -> bool {
     let origin = if precise {
         origin
     } else {
         f64::from(origin as f32)
     };
     let offset = start - origin;
-    span > 0. && offset < f64::from(span) && offset + f64::from(length) > 0.
+    span > 0. && offset < span && offset + f64::from(length) > 0.
+}
+
+#[test]
+fn print_band_keeps_fractional_extent_after_a_large_span() {
+    let band = (48., 16_000_000.25);
+    let boundary = band.0 + band.1;
+    assert!(print_band_overlaps(band, boundary - 0.125, 0.125, true));
+    assert!(!print_band_overlaps(band, boundary, 0.125, true));
 }
 
 fn print_region_extent(
@@ -8504,7 +8501,7 @@ fn print_region_extent(
     region: PrintRegion,
 ) -> (u32, u32) {
     let occupied = &drawings.occupied;
-    let note_extent = |bands: &[(f64, f32)], note: &SheetNoteDrawing, axis: usize| {
+    let note_extent = |bands: &[(f64, f64)], note: &SheetNoteDrawing, axis: usize| {
         let across = 1 - axis;
         let bounds = note.box_bounds;
         let edge = bands
@@ -8518,7 +8515,7 @@ fn print_region_extent(
                     true,
                 )
                 .then(|| bounds[across] + bounds[across + 2]);
-                note.connector_spans(axis, start, start + f64::from(width))
+                note.connector_spans(axis, start, start + width)
                     .map(|span| span[1])
                     .chain(box_edge)
             })
@@ -8528,7 +8525,7 @@ fn print_region_extent(
         let (row, col) = sheet.drawing_extent_with_origin([0.; 4], Some(end));
         Some(if axis == 0 { row } else { col })
     };
-    let drawing_extent_in_bands = |bands: &[(f64, f32)], axis: usize| {
+    let drawing_extent_in_bands = |bands: &[(f64, f64)], axis: usize| {
         drawings
             .items
             .iter()
@@ -8562,7 +8559,7 @@ fn print_region_extent(
             })
             .max()
     };
-    let diagonal_extent_in_bands = |bands: &[(f64, f32)],
+    let diagonal_extent_in_bands = |bands: &[(f64, f64)],
                                     axis: usize,
                                     (first, last): (u32, u32)| {
         if drawings.diagonals.is_empty() {
@@ -8646,7 +8643,7 @@ fn print_region_extent(
             bands
                 .iter()
                 .skip(usize::from(!clipped_body.is_empty()))
-                .map(|&(origin, span)| (origin, origin + f64::from(span))),
+                .map(|&(origin, span)| (origin, origin + span)),
         );
         drawings
             .diagonals
@@ -8691,7 +8688,7 @@ fn print_region_extent(
                 .map(|span| {
                     (
                         sheet.row_span_height_precise(1, span.start),
-                        sheet.row_span_height(span.start, span.end),
+                        sheet.row_span_height_precise(span.start, span.end),
                     )
                 })
                 .collect();
@@ -8730,7 +8727,7 @@ fn print_region_extent(
                 .map(|span| {
                     (
                         sheet.column_span_width_precise(1, span.start),
-                        sheet.column_span_width(span.start, span.end),
+                        sheet.column_span_width_precise(span.start, span.end),
                     )
                 })
                 .collect();
