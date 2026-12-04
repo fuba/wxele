@@ -88,6 +88,8 @@
 
 ### 検証・実装の記録
 
+- `95c0b296` の macOS Apple Silicon・Intel ターゲットに対し、Windows 上で `cargo check --release --locked --offline --tests` が通過した。両方の Wasm はバイト一致し、外部インポート0件。6構成の依存監査も通過した。展開後の配布物を起動して6形式の PDF と表計算画面を出力する `scripts/verify-package-smoke.ps1` を追加し、Windows x64 で計10ページの出力と画面取得を確認した。macOS 実機のリンク・起動・印刷は未検証。Windows／WSL の監視対象キャッシュは4,876,463,130バイト。証跡は `artifacts/macos-current-95c0b296/`。
+
 - `485f78a5` の Windows x64 と Linux x64 のポータブル版を作成した。展開後に各925件・1,045件のファイルと、同梱フォント・ライセンス29件を照合した。Windows は Microsoft Print to PDF で6形式・計10ページを確認し、144 DPIで直接 PDF との描画端の差は最大3ピクセルだった。Linux は6形式を別名保存して再読込し、計10ページの PDF が保存前とバイト一致した。隔離 CUPS の8ジョブも直接 PDF とバイト一致した。6構成の依存監査は通過し、両版の Wasm 外部インポートは0件。Windows／WSL の監視対象キャッシュは4,544,130,405バイト。配布物と証跡は `artifacts/portable-windows-current-485f78a5/` と `artifacts/portable-linux-current-485f78a5/`。
 
 - 自動印刷範囲の末尾では、本文セルや繰り返し見出しで印刷内容が確定したページの図形判定を省く。見出し分を除いた印刷領域の境界で図形が完全に隠れる場合と一部見える場合を回帰テストに追加し、印刷ガイドとプレビューを照合した。Linux x64 の XLSX 6件では、見出しのみの末尾を保持するケースを含め、全19ページの PDF が修正前とバイト一致した。ライブラリテストは1,781件通過、3件スキップ。証跡は `artifacts/print-title-clip-20261204/` と `artifacts/print-repeat-only-tail-20261204/`。
