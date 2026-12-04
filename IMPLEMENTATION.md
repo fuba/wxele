@@ -3309,3 +3309,4 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 
 - CUPS の lpr は同じ名前のオプションが指定されていない場合、送信先の既定オプションをジョブに追加する。文書の給紙元は用紙名と別に InputSlot で指定し、固定の既定トレイが文書のトレイを上書きしないようにした。給紙元の選択肢に自動給紙（番号7）を追加した。根拠は [lpr のオプション処理](https://github.com/OpenPrinting/cups/blob/v2.4.11/berkeley/lpr.c#L208-L217) と [CUPS の PPD オプション処理](https://github.com/OpenPrinting/cups/blob/v2.4.11/cups/ppd-mark.c#L97-L152)。
 - Linux の libcups と検証用 PPD で、A4 の用紙を保持しながら自動給紙・手差しが選ばれることを確認した。旧方式の用紙と給紙元をまとめた指定では、別途指定された固定トレイが選ばれた。検証スクリプトは artifacts/cups-auto-paper-source/。
+- Linux x64 のリリースビルド（e013e830）から固定の上段トレイを既定にした隔離 CUPS キューへ、給紙指定が自動・下段の2ページを持つ XLSX を送信した。旧配布版（485f78a5）では両ジョブとも上段が記録され、修正版では1ページ目が Auto、2ページ目が Lower になった。両ジョブの PDF は対応する直接出力とバイト一致した。別のキューで6形式のサンプルを出力し、8ジョブ・計10ページの受信 PDF が直接出力と一致した。ジョブ属性・比較用 PDF は artifacts/cups-auto-paper-source/。
