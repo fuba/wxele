@@ -53,6 +53,40 @@ fn define(doc: &mut Document, name: &str, scope: Option<usize>, formula: &str) {
     )
     .unwrap();
 }
+
+#[test]
+fn edited_workbook_name_saves_extension_functions_and_recalculates() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let key = Key {
+        name: "名札".into(),
+        scope: None,
+    };
+    let entry = Entry {
+        key: key.clone(),
+        formula: Some(r#"=UNICHAR(26085)&"UNICODE(😀)""#.into()),
+        hidden: false,
+    };
+    assert!(defined_names::apply(&mut doc, None, entry.clone()).unwrap());
+    assert!(!defined_names::apply(&mut doc, Some(&key), entry).unwrap());
+    sheets_mut(&mut doc)[0].ensure_cell(1, 1).input = "=名札".into();
+    let temp = Temp::new();
+    let path = temp.0.join("named-unicode.xlsx");
+    formats::save(&mut doc, &path).unwrap();
+
+    let mut reopened = formats::open(&path).unwrap();
+    let name = defined_names::list(&reopened)
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.key == key)
+        .unwrap();
+    assert_eq!(
+        name.formula.as_deref(),
+        Some(r#"_xlfn.UNICHAR(26085)&"UNICODE(😀)""#)
+    );
+    reopened.recalculate();
+    assert_eq!(sheets(&reopened)[0].cells["A1"].value, "日UNICODE(😀)");
+}
+
 fn source(parent: &mut Element, child: &str, kind: &str, formula: &str) {
     let mut container = parent.new_child(child);
     let mut reference = container.new_child(kind);

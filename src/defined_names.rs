@@ -657,7 +657,7 @@ fn edit(doc: &mut Document, original: Option<&Key>, mut entry: Option<Entry>) ->
     if let Some(old) = old {
         next_entries.retain(|entry| !same(&entry.key, &old.key));
     }
-    if let Some(entry) = &entry {
+    if let Some(entry) = &mut entry {
         if !ironcalc_base::expressions::utils::is_valid_identifier(&entry.key.name)
             || entry.key.name.encode_utf16().count() > 255
             || entry.key.scope.is_some_and(|s| s >= sheet_names.len())
@@ -688,17 +688,17 @@ fn edit(doc: &mut Document, original: Option<&Key>, mut entry: Option<Entry>) ->
             );
             parser.set_workbook_aliases(&aliases);
             let body = formula.trim().strip_prefix('=').unwrap_or(formula.trim());
-            let ast = parser.parse(
-                body,
-                &CellReferenceRC {
-                    sheet: sheet_names[entry.key.scope.unwrap_or(0)].clone(),
-                    row: 1,
-                    column: 1,
-                },
-            );
+            let context = CellReferenceRC {
+                sheet: sheet_names[entry.key.scope.unwrap_or(0)].clone(),
+                row: 1,
+                column: 1,
+            };
+            let ast = parser.parse(body, &context);
             if !ironcalc_base::expressions::utils::is_absolute_name_expression(&ast) {
                 return Err("絶対参照の範囲、定数、または対応する計算式を指定してください".into());
             }
+            entry.formula =
+                Some(formats::xlsx::xlsx_formula_text(body, &mut parser, &context).into_owned());
         }
         if old.is_some_and(|old| {
             old.key.name == entry.key.name

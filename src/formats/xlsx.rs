@@ -14678,7 +14678,7 @@ fn cell_child(c: &mut Element, mut child: Element) {
     let pos=c.children.iter().position(|n|matches!(n,Node::Element(e)if order.iter().position(|v|*v==e.local()).is_some_and(|i|i>rank))).unwrap_or(c.children.len());
     c.children.insert(pos, Node::Element(child));
 }
-fn xlsx_formula_text<'a>(
+pub(crate) fn xlsx_formula_text<'a>(
     formula: &'a str,
     binding_parser: &mut ironcalc_base::expressions::parser::Parser<'_>,
     context: &ironcalc_base::expressions::types::CellReferenceRC,
