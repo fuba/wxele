@@ -162,8 +162,8 @@ rustup target add wasm32v1-none
 
 表計算と文書の「ホーム」では、フォントのコマンドと、表計算の揃え・折り返し・縮小表示のコマンドを Wasm が順序とラベル付きで返します。表計算の「配置」では、縦揃えと横揃えをコンパクトな2段で表示します。
 
-Windows / macOS / Linux 向けの条件付き実装と CI 設定を含みます。
-Windows x64 と Ubuntu x64（WSL2）でビルド、起動、印刷プレビュー、PDF 出力を確認しています。macOS は Apple Silicon（Arm64）と Intel（x64）のクロスコンパイル検査を通過しています。CI は両方の macOS ランナーでテスト、配布アーカイブの作成・検証、PDF 出力を実行する構成です。
+Windows x64 と Ubuntu x64（WSL2）でビルド、起動、印刷プレビュー、PDF 出力を確認しています。macOS は Apple Silicon（Arm64）と Intel（x64）の型検査を Windows 上で実施しています。macOS 実機でのリンク、起動、印刷は未確認です。
+リポジトリの GitHub Actions は現在無効です。検証はローカルで実施しています。
 Linux は X11 または Wayland とシステムフォントが必要です。GPU 描画を初期化できない場合は、ソフトウェア描画に切り替わります。
 
 表計算と文書の印刷レイアウトでは、`sans-serif`、`serif`、`monospace` を一般書体の指定として扱います。配布版では、それぞれ DejaVu Sans、Liberation Serif、Liberation Mono を使用します。Times New Roman など文書が名前で指定した書体は、インストール済みならその書体を使います。 指定書体がない場合は同梱の互換書体を使います。たとえば Times New Roman は Liberation Serif で代替します。出力先で使えるフォントによって、印刷時の字形に差が出る場合があります。
