@@ -2028,6 +2028,7 @@ fn write_xls_with_notes(doc: &mut Document, path: &Path) -> Result<()> {
             .any(|part| {
                 source.get(part).is_ok_and(|root| {
                     root.child_in_vocabulary("legacyDrawingHF").is_some()
+                        || root.child_in_vocabulary("drawingHF").is_some()
                         || root
                             .child_in_vocabulary("printSettings")
                             .is_some_and(|settings| {
@@ -2044,13 +2045,22 @@ fn write_xls_with_notes(doc: &mut Document, path: &Path) -> Result<()> {
         };
         let mut chart_images = BTreeMap::new();
         for sheet in sheets {
-            if let Some(part) = sheet.source_part.as_deref()
-                && let Some(images) =
+            if let Some(part) = sheet.source_part.as_deref() {
+                if let Some(print) = super::xlsx_header_images::convert_drawing_for_xls(
+                    &mut comparison,
+                    part,
+                    &sheet.print,
+                    &sheet.removed_header_images,
+                )? {
+                    sheet.print = print;
+                }
+                if let Some(images) =
                     super::xlsx_header_images::take_vml_for_xls(&mut comparison, part, false)?
-            {
-                for (slot, image) in images {
-                    if !sheet.removed_header_images.contains(&slot) {
-                        sheet.header_images.entry(slot).or_insert(image);
+                {
+                    for (slot, image) in images {
+                        if !sheet.removed_header_images.contains(&slot) {
+                            sheet.header_images.entry(slot).or_insert(image);
+                        }
                     }
                 }
             }
@@ -2063,10 +2073,11 @@ fn write_xls_with_notes(doc: &mut Document, path: &Path) -> Result<()> {
                 let converted_print = if !chart_images.contains_key(part)
                     && let Some(print) = &print
                 {
-                    super::xlsx_header_images::convert_chart_drawing_for_xls(
+                    super::xlsx_header_images::convert_drawing_for_xls(
                         &mut comparison,
                         part,
                         &print.print,
+                        &Default::default(),
                     )?
                 } else {
                     None

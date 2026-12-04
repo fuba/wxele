@@ -12334,6 +12334,14 @@ fn write_with_print_definitions(
             );
         }
         root.ensure_namespace("", NS);
+        const OFFICE_REL: &str =
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        if rebuild_source
+            .and_then(|source| source.get(&part).ok())
+            .is_some_and(|source| source.attr("xmlns:r") == Some(OFFICE_REL))
+        {
+            root.ensure_namespace("r", OFFICE_REL);
+        }
         write_imported_tab_color(&mut root, sheet);
         let outline_view_override = sheet.show_outline_symbols != outline_symbols_default(&root);
         if has_custom_view(sheet)

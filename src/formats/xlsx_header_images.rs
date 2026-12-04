@@ -680,26 +680,25 @@ fn vml_image_id(data: &Element) -> Option<&str> {
 }
 
 /// Convert ordinary-page DrawingML images whose complete drawing vocabulary is supported.
-pub(super) fn convert_chart_drawing_for_xls(
+pub(super) fn convert_drawing_for_xls(
     package: &mut Package,
     part: &str,
     print: &PrintSettings,
+    removed: &std::collections::BTreeSet<String>,
 ) -> crate::Result<Option<PrintSettings>> {
-    let mut chart = package.get(part)?;
-    let Some(reference) = chart
-        .child_in_vocabulary("printSettings")
-        .and_then(|settings| settings.child_in_vocabulary("drawingHF"))
-    else {
+    let mut root = package.get(part)?;
+    let chart = root.local() == "chartSpace";
+    let Some(reference) = header_drawing_reference(&root, "drawingHF") else {
         return Ok(None);
     };
-    let unsupported = "グラフの DrawingML ヘッダー画像の書式を保持するには XLSX で保存してください";
+    let unsupported = "DrawingML ヘッダー画像の書式を保持するには XLSX で保存してください";
     let id = reference.attr("r:id").ok_or(unsupported)?.to_owned();
     let drawing = target(package, part, &id, "drawing").ok_or(unsupported)?;
-    let root = package.get(&drawing)?;
+    let drawing_root = package.get(&drawing)?;
     let relationships = package.get(&relpath(&drawing))?;
     let mut picture_ids = std::collections::BTreeSet::new();
     let mut media_ids = std::collections::BTreeSet::new();
-    for anchor in root.elements() {
+    for anchor in drawing_root.elements() {
         let picture = anchor.child_ns("pic", XDR).ok_or(unsupported)?;
         let image_id = picture
             .child_ns("nvPicPr", XDR)
@@ -736,7 +735,7 @@ pub(super) fn convert_chart_drawing_for_xls(
                 .attr(slot)
                 .is_some_and(|value| drawing_slot_number(value).is_none())
         })
-        || !plain_header_image_drawing(&root)
+        || !plain_header_image_drawing(&drawing_root)
         || relationships.elements().count() != media_ids.len()
         || relationships.elements().any(|link| {
             !link.attr("Id").is_some_and(|id| media_ids.contains(id))
@@ -745,13 +744,21 @@ pub(super) fn convert_chart_drawing_for_xls(
     {
         return Err(unsupported.into());
     }
-    let converted = drawing_as_vml(package, part, reference, print, &Default::default())?;
-    let settings = chart
-        .child_in_vocabulary_mut("printSettings")
-        .ok_or(unsupported)?;
+    let converted = drawing_as_vml(package, part, reference, print, removed)?;
+    let settings = if chart {
+        root.child_in_vocabulary_mut("printSettings")
+            .ok_or(unsupported)?
+    } else {
+        &mut root
+    };
     let namespace = settings.namespace_uri().ok_or(unsupported)?.to_owned();
     settings.remove_ns("drawingHF", &namespace);
-    set_chart_header(settings, &converted.print);
+    if chart {
+        set_chart_header(settings, &converted.print);
+    } else {
+        let header = super::xlsx::header_footer_element(settings, &converted.print);
+        super::xlsx::replace_ordered(settings, header);
+    }
     let previous = write(package, part, settings, &converted)?;
     let previous_ids = [Some(id), previous];
     let ids = previous_ids.iter().flatten().map(String::as_str).collect();
@@ -759,10 +766,10 @@ pub(super) fn convert_chart_drawing_for_xls(
         package,
         part,
         &ids,
-        &chart,
+        &root,
         &["drawing", "vmlDrawing"],
     )?;
-    package.put(part, &chart);
+    package.put(part, &root);
     Ok(Some(converted.print))
 }
 
@@ -1420,6 +1427,78 @@ fn shared_vml_picture_survives_removing_one_header_slot() {
     assert_eq!(
         images.vml[0][2].as_ref().unwrap().image.pixels,
         remaining.image.pixels
+    );
+}
+
+#[test]
+fn worksheet_drawingml_footer_roundtrips_as_an_xls_picture() {
+    use crate::layout::{Draw, PrintScope, TextEngine, pages_for};
+    use crate::model::{Content, Document, Kind, new_chart_id};
+    use image::ImageEncoder;
+    const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let owner = "xl/worksheets/wxele-sheet1.xml";
+    let drawing = "xl/drawings/footer.xml";
+    let media = "xl/media/footer.png";
+    let mut original = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut original.content else {
+        panic!()
+    };
+    sheets[0].ensure_cell(1, 1).set_user_input("印刷".into());
+    original.recalculate();
+    let mut package = super::xlsx::write(&original).unwrap();
+    let drawing_id = add_relationship(&mut package, owner, drawing, "drawing").unwrap();
+    let image_id = add_relationship(&mut package, drawing, media, "image").unwrap();
+    let drawing_xml = format!(
+        r#"<xdr:wsDr xmlns:xdr="{XDR}" xmlns:a="{A}" xmlns:r="{R}"><xdr:oneCellAnchor><xdr:ext cx="381000" cy="190500"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="1"/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="{image_id}"/></xdr:blipFill></xdr:pic></xdr:oneCellAnchor></xdr:wsDr>"#
+    );
+    package
+        .parts
+        .insert(drawing.into(), drawing_xml.into_bytes());
+    let rgba = [31, 71, 141, 255];
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(&rgba, 1, 1, image::ExtendedColorType::Rgba8)
+        .unwrap();
+    package.parts.insert(media.into(), png);
+    let mut sheet = package.get(owner).unwrap();
+    sheet.ensure_namespace("r", R);
+    sheet.push(
+        sheet
+            .new_child("drawingHF")
+            .with("r:id", &drawing_id)
+            .with("rfo", "1"),
+    );
+    package.put(owner, &sheet);
+    let mut doc = super::xlsx::read(package).unwrap();
+    let path = std::env::temp_dir().join(format!("wxele-worksheet-footer-{}.xls", new_chart_id()));
+    crate::formats::save(&mut doc, &path).unwrap_or_else(|error| {
+        let mut source = doc.package.as_deref().unwrap().clone();
+        convert_drawing_for_xls(
+            &mut source,
+            owner,
+            &PrintSettings::default(),
+            &Default::default(),
+        )
+        .unwrap();
+        take_vml_for_xls(&mut source, owner, false).unwrap();
+        let mut model = super::xlsx::read(source.clone()).unwrap();
+        model.package = None;
+        let rebuilt = super::xlsx::rebuild_for_xls_comparison(&model, &source).unwrap();
+        panic!(
+            "{error}\nSource: {}\nRebuilt: {}",
+            String::from_utf8_lossy(&source.parts[owner]),
+            String::from_utf8_lossy(&rebuilt.parts[owner])
+        );
+    });
+    let reopened = crate::formats::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let pages = pages_for(&reopened, &mut TextEngine::default(), PrintScope::Sheet(0)).unwrap();
+    assert!(
+        pages[0]
+            .draws
+            .iter()
+            .any(|draw| matches!(draw, Draw::Image { image, w, h, y, .. }
+        if image.pixels == rgba && *w == 30. && *h == 15. && *y > pages[0].height / 2.))
     );
 }
 
