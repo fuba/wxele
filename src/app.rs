@@ -7391,6 +7391,27 @@ mod format_editor_tests {
             Some(Message::GridFinishSelection(Some((1, 1))))
         ));
         grid_y.set(bounds.y);
+        // A short drag across a real cell boundary still selects both cells.
+        let boundary = columns[0].1;
+        let before_boundary = Point::new(boundary + 1., 35.);
+        let after_boundary = Point::new(boundary - 1., 35.);
+        assert!(matches!(
+            send(click, mouse::Cursor::Available(before_boundary)),
+            Some(Message::GridSelect(1, 1))
+        ));
+        assert!(matches!(
+            send(
+                mouse::Event::CursorMoved {
+                    position: after_boundary,
+                },
+                mouse::Cursor::Available(after_boundary),
+            ),
+            Some(Message::Extend(1, 2))
+        ));
+        assert!(matches!(
+            send(release, mouse::Cursor::Available(after_boundary)),
+            Some(Message::GridFinishDrag(Some((1, 2))))
+        ));
         assert!(matches!(
             send(
                 mouse::Event::WheelScrolled {
@@ -61380,7 +61401,22 @@ impl canvas::Program<Message> for Grid<'_> {
         let click_origin = state
             .cell_click
             .filter(|click| {
-                state.dragging && cursor.position().is_some_and(|point| click.near(point))
+                state.dragging
+                    && cursor
+                        .position()
+                        .is_some_and(|position| click.near(position))
+                    && !point
+                        .and_then(|point| self.hit(point, bounds.width))
+                        .is_some_and(|cell| {
+                            cell != click.cell
+                                && self.hit(
+                                    Point::new(
+                                        click.position.x - bounds.x,
+                                        click.position.y - bounds.y,
+                                    ),
+                                    bounds.width,
+                                ) == Some(click.cell)
+                        })
             })
             .map(|click| click.cell);
         if matches!(event, E::Move) && click_origin.is_some() {
