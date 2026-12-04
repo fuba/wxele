@@ -8550,11 +8550,16 @@ fn print_region_extent(
             })
             .max()
     };
-    let diagonal_extent_in_bands = |bands: &[(f64, f32)], axis: usize, single_dimension: bool| {
+    let diagonal_extent_in_bands = |bands: &[(f64, f32)],
+                                    axis: usize,
+                                    (first, last): (u32, u32)| {
+        if drawings.diagonals.is_empty() {
+            return None;
+        }
         let across = 1 - axis;
-        // A single oversized body dimension is clipped on paper at a fixed scale.
+        // An oversized body dimension starts a page and is clipped at a fixed scale.
         // Repeated titles are measured separately and may reduce the available space further.
-        let body_limit = (single_dimension && !settings.fit_width)
+        let body_limit = (!settings.fit_width)
             .then(|| {
                 let (width, height) = settings.size();
                 let margins = page_margins(settings, width, height).ok()?;
@@ -8575,6 +8580,62 @@ fn print_region_extent(
             })
             .flatten()
             .filter(|&limit| limit > 0.);
+        let mut clipped_body = Vec::new();
+        if let Some(limit) = body_limit {
+            let distance = |from, to| {
+                if axis == 0 {
+                    sheet.column_span_width_precise(from, to)
+                } else {
+                    sheet.row_span_height_precise(from, to)
+                }
+            };
+            let span = distance(first, last + 1);
+            if span > limit {
+                let (default, overrides) = if axis == 0 {
+                    (
+                        f64::from((sheet.default_column_width * sheet.column_view_scale()).max(0.)),
+                        &sheet.widths,
+                    )
+                } else {
+                    (
+                        if sheet.default_rows_hidden {
+                            0.
+                        } else {
+                            f64::from(sheet.default_row_height.max(0.))
+                        },
+                        &sheet.heights,
+                    )
+                };
+                let all = (default > limit).then_some(first..=last);
+                let explicit = (default <= limit)
+                    .then(|| overrides.range(first..=last).map(|(&index, _)| index));
+                let indices = all
+                    .into_iter()
+                    .flatten()
+                    .chain(explicit.into_iter().flatten());
+                let mut next = first;
+                let mut visible_start = bands[0].0;
+                let body_end = visible_start + span;
+                for index in indices {
+                    let size = distance(index, index + 1);
+                    if size > limit {
+                        let start = visible_start + distance(next, index);
+                        clipped_body.push((visible_start, start + limit));
+                        visible_start = start + size;
+                        next = index + 1;
+                    }
+                }
+                if !clipped_body.is_empty() && visible_start < body_end {
+                    clipped_body.push((visible_start, body_end));
+                }
+            }
+        }
+        let visible_bands = clipped_body.iter().copied().chain(
+            bands
+                .iter()
+                .skip(usize::from(!clipped_body.is_empty()))
+                .map(|&(origin, span)| (origin, origin + f64::from(span))),
+        );
         drawings
             .diagonals
             .iter()
@@ -8582,18 +8643,11 @@ fn print_region_extent(
                 let segment = diagonal.segment.map(|point| [point[axis], point[across]]);
                 let low = segment[0][0].min(segment[1][0]);
                 let high = segment[0][0].max(segment[1][0]);
-                let edge = bands
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, &(origin, span))| {
-                        let mut span = f64::from(span);
-                        if index == 0
-                            && let Some(limit) = body_limit
-                        {
-                            span = span.min(limit);
-                        }
+                let edge = visible_bands
+                    .clone()
+                    .filter_map(|(origin, boundary)| {
                         let start = origin.max(low);
-                        let end = (origin + span).min(high);
+                        let end = boundary.min(high);
                         if start >= end {
                             return None;
                         }
@@ -8650,11 +8704,7 @@ fn print_region_extent(
                 last,
                 columns
                     .chain(drawing_columns)
-                    .chain(diagonal_extent_in_bands(
-                        &bands,
-                        1,
-                        sheet.print_row_count(first, last) == 1,
-                    ))
+                    .chain(diagonal_extent_in_bands(&bands, 1, (first, last)))
                     .chain(note_columns)
                     .max()
                     .unwrap_or(1),
@@ -8691,11 +8741,7 @@ fn print_region_extent(
                 .map(|note| note_extent(&bands, note, 0).unwrap_or(0).max(note.cell.0));
             (
                 rows.chain(drawing_rows)
-                    .chain(diagonal_extent_in_bands(
-                        &bands,
-                        0,
-                        sheet.print_column_count(first, last) == 1,
-                    ))
+                    .chain(diagonal_extent_in_bands(&bands, 0, (first, last)))
                     .chain(note_rows)
                     .max()
                     .unwrap_or(1),
@@ -8727,11 +8773,13 @@ fn whole_axis_print_extent_follows_the_visible_segment_of_a_merge_diagonal() {
     sheet.print.grid = false;
     sheet.print.custom_paper = Some([140., 160.]);
     sheet.print.margin = 10.;
-    for (range, region, height, width) in [
-        ("1:1", PrintRegion::Rows(1, 1), 35., 40.),
-        ("A:A", PrintRegion::Columns(1, 1), 35., 40.),
-        ("1:2", PrintRegion::Rows(1, 2), 409., 40.),
-        ("A:B", PrintRegion::Columns(1, 2), 35., 900.),
+    for (range, region, height, width, oversized_second) in [
+        ("1:1", PrintRegion::Rows(1, 1), 35., 40., false),
+        ("A:A", PrintRegion::Columns(1, 1), 35., 40., false),
+        ("1:2", PrintRegion::Rows(1, 2), 409., 40., false),
+        ("A:B", PrintRegion::Columns(1, 2), 35., 900., false),
+        ("1:2", PrintRegion::Rows(1, 2), 35., 40., true),
+        ("A:B", PrintRegion::Columns(1, 2), 35., 40., true),
     ] {
         let Content::Sheets(sheets) = &mut doc.content else {
             unreachable!()
@@ -8739,6 +8787,22 @@ fn whole_axis_print_extent_follows_the_visible_segment_of_a_merge_diagonal() {
         sheets[0].print.range = range.into();
         sheets[0].heights.insert(1, height);
         sheets[0].widths.insert(1, width);
+        sheets[0].hidden_rows.insert(2);
+        sheets[0].hidden_columns.insert(2);
+        if oversized_second {
+            match region {
+                PrintRegion::Rows(..) => {
+                    sheets[0].hidden_rows.remove(&2);
+                    sheets[0].heights.insert(2, 409.);
+                }
+                PrintRegion::Columns(..) => {
+                    sheets[0].hidden_columns.remove(&2);
+                    sheets[0].widths.insert(2, 900.);
+                }
+                _ => unreachable!(),
+            }
+        }
+        let expected = if oversized_second { 2 } else { 1 };
         let guides = print_guide_pages(
             &sheets[0],
             sheets,
@@ -8748,16 +8812,18 @@ fn whole_axis_print_extent_follows_the_visible_segment_of_a_merge_diagonal() {
             SheetObjectDisplay::All,
         )
         .unwrap();
-        assert_eq!(guides.len(), 1, "{range}: {guides:?}");
+        assert_eq!(guides.len(), expected, "{range}: {guides:?}");
         let mut engine = TextEngine::default();
         let preview = pages(&doc, &mut engine).unwrap();
-        assert_eq!(preview.len(), 1, "{range}");
-        let (_, _, rgba) = engine.raster(&preview[0], 2.);
-        assert!(
-            rgba.chunks_exact(4)
-                .any(|pixel| pixel[0] > 100 && pixel[1] < 80 && pixel[2] < 80),
-            "{range} must still print the diagonal"
-        );
+        assert_eq!(preview.len(), expected, "{range}");
+        for page in &preview {
+            let (_, _, rgba) = engine.raster(page, 2.);
+            assert!(
+                rgba.chunks_exact(4)
+                    .any(|pixel| pixel[0] > 100 && pixel[1] < 80 && pixel[2] < 80),
+                "{range} must still print the diagonal"
+            );
+        }
     }
 }
 
