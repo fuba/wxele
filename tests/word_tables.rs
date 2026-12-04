@@ -3192,6 +3192,26 @@ fn table_row_keeps_with_the_following_row_after_save_and_reopen() {
 }
 
 #[test]
+fn last_table_row_keeps_with_the_following_caption_unless_it_starts_a_new_page() {
+    let temp = Temp::new();
+    for (keep, page_break, expected_row) in [(false, false, 0), (true, false, 1), (true, true, 0)] {
+        let mut doc = within_row_fixture(&temp, 4, None, false);
+        doc.print.custom_paper = Some([240., 146.]);
+        let Content::Text(paragraphs) = &mut doc.content else {
+            unreachable!()
+        };
+        paragraphs[1].format.pagination.keep_next = keep;
+        paragraphs.last_mut().unwrap().page_break_before = page_break;
+        let path = temp.0.join(format!("caption-{keep}-{page_break}.docx"));
+        formats::save(&mut doc, &path).unwrap();
+        let saved = formats::open(&path).unwrap();
+        let pages = layout::pages(&saved, &mut TextEngine::default()).unwrap();
+        assert_eq!(glyph(&pages, "一").0, expected_row, "{keep} {page_break}");
+        assert_eq!(glyph(&pages, "Z").0, 1);
+    }
+}
+
+#[test]
 fn table_style_cant_split_moves_a_row_and_direct_false_overrides_it() {
     let temp = Temp::new();
     for (direct, expected) in [(None, 1), (Some(false), 0)] {

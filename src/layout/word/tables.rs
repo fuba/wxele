@@ -389,6 +389,7 @@ impl<'a> DocumentBlocks<'a> {
                     widths.narrowest,
                     Some(body),
                     header_rows,
+                    table.paragraphs.end < range.end,
                     geometry.clone(),
                     engine,
                     inside_left,
@@ -1545,6 +1546,7 @@ fn table_blocks(
     available: f32,
     body: Option<f32>,
     header_rows: usize,
+    following_in_section: bool,
     geometry: Option<(f32, Vec<f32>)>,
     engine: &mut TextEngine,
     inside_left: Option<bool>,
@@ -1725,7 +1727,7 @@ fn table_blocks(
     for (ri, (row, content)) in table.rows.iter().zip(contents).enumerate() {
         let height = heights[ri];
         let page_break = content.iter().any(|cell| cell.page_break_before);
-        let keeps_next = keep_after_row[ri] && ri + 1 < table.rows.len();
+        let keeps_next = keep_after_row[ri] && (ri + 1 < table.rows.len() || following_in_section);
         if page_break && (ri < group_end || (repeating && ri > 0 && ri < header_rows)) {
             return Err(
                 "表の改ページは縦結合や繰り返し見出しを分断しない行の先頭に指定してください".into(),
@@ -2246,6 +2248,7 @@ pub(super) fn furniture_table(
         width,
         None,
         0,
+        false,
         geometry,
         engine,
         inside_left,
