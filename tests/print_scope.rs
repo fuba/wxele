@@ -8,6 +8,56 @@ fn ss(d: &mut Document) -> &mut Vec<Sheet> {
     };
     s
 }
+
+#[test]
+fn worksheet_unicode_functions_accept_ranges_and_arrays_after_xlsx_roundtrip() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let sheet = &mut ss(&mut doc)[0];
+    sheet.ensure_cell(1, 1).input = "日本語".into();
+    sheet.ensure_cell(2, 1).input = "😀絵文字".into();
+    sheet.ensure_cell(3, 1).input = "=1/0".into();
+    for (index, formula) in [
+        "=INDEX(UNICODE(A1:A3),1)",
+        "=INDEX(UNICODE(A1:A3),2)",
+        "=INDEX(UNICODE(A1:A3),3)",
+        "=INDEX(UNICHAR({26085,128512}),1,2)",
+        "=INDEX(UNICHAR({26085,55296}),1,2)",
+        "=INDEX(UNICODE(A1:A4),4)",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sheet.ensure_cell(index as u32 + 1, 2).input = formula.into();
+    }
+    let path = std::env::temp_dir().join(format!(
+        "wxele-unicode-formulas-{}.xlsx",
+        std::process::id()
+    ));
+    wxele::formats::save(&mut doc, &path).unwrap();
+    let reopened = wxele::formats::open(&path);
+    std::fs::remove_file(path).unwrap();
+    for mut book in [doc, reopened.unwrap()] {
+        book.recalculate();
+        let sheet = &ss(&mut book)[0];
+        for (i, expected) in ["26085", "128512", "#DIV/0!", "😀", "#N/A", "#VALUE!"]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(sheet.cell(i as u32 + 1, 2).unwrap().value, expected);
+        }
+        let pages = layout::pages(&book, &mut TextEngine::default()).unwrap();
+        let text: String = pages
+            .iter()
+            .flat_map(|page| &page.draws)
+            .filter_map(|draw| match draw {
+                Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(text.contains("128512"), "{text}");
+        assert_eq!(text.matches('😀').count(), 2, "{text}");
+    }
+}
 fn book() -> Document {
     let mut d = Document::new(Kind::Spreadsheet);
     let s = ss(&mut d);

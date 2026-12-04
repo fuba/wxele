@@ -3349,3 +3349,8 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 - 縦結合されたセルでは keepNext を結合の先頭行ではなく末尾で適用する。DOCX の保存・再読込後、縦結合セルの指定は結合全体を次の行と同じページに移し、結合範囲の途中で終わる隣のセルの指定は範囲外の行に波及しないことを確認した。Linux x64 の表統合テストは71件通過。
 - 日本語の縦結合表を持つ DOCX を修正前のポータブル版（699e14c1）と Linux x64 の現行ビルド（528cc222）で PDF 出力した。旧版では縦結合と次の行が別ページだった。現行版では前置きが1ページ目、縦結合と次の行が2ページ目、後続本文が3ページ目になり、日本語の表の文字を保持した。keepNext を外した対照PDFは修正前後でバイト一致し、隔離 CUPS キューが受信した3ページも現行の直接出力とバイト一致した。証跡は artifacts/word-merged-keep-next-print/。
 - 表の最終行の keepNext を、同じセクションの直後の本文段落にも適用した。Linux x64 で保存・再読込の統合テスト72件が通過。日本語の表と直後の説明文を含む DOCX の PDF では、設定ありの場合に両方が2ページ目へ移り、設定なしと説明文に明示的な改ページがある場合は表が1ページ目に残った。証跡は artifacts/word-table-caption-keep/。
+
+## XLSX の Unicode 文字列関数を範囲・配列へ適用
+
+- UNICODE と UNICHAR を、セル範囲・配列の要素ごとに処理する既存の文字列関数の経路へ接続した。UNICODE は各文字列の先頭のコードポイントを取り出し、UNICHAR はコードポイントを文字に戻す。UNICHAR は単独のサロゲートを #N/A とし、ゼロと許容範囲外の値を #VALUE! とする。[Microsoft の UNICODE](https://support.microsoft.com/en-us/excel/functions/unicode-function)・[Microsoft の UNICHAR](https://support.microsoft.com/en-us/excel/functions/unichar-function)
+- 日本語、絵文字、空白セル、計算エラーを含む XLSX を保存・再読込し、INDEX で範囲や配列内の結果を参照できることと、絵文字とコードポイントの値が印刷レイアウトに出ることを確認した。Linux x64 の印刷範囲テスト23件が通過した。

@@ -1,8 +1,13 @@
 // CHAR, CODE, UNICHAR, CLEAN, ASC
 
+use super::common::broadcast_text;
 use crate::{
     calc_result::CalcResult,
-    expressions::{parser::Node, token::Error, types::CellReferenceIndex},
+    expressions::{
+        parser::{ArrayNode, Node},
+        token::Error,
+        types::CellReferenceIndex,
+    },
     model::Model,
 };
 
@@ -121,16 +126,27 @@ impl<'a> Model<'a> {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
         }
-        let n = match self.get_number(&args[0], cell) {
-            Ok(f) => f.floor() as u32,
-            Err(e) => return e,
+        let values = match self.text_arg(&args[0], cell) {
+            Ok(values) => values,
+            Err(error) => return error,
         };
-        match char::from_u32(n) {
-            Some(c) if n > 0 => CalcResult::String(c.to_string()),
-            _ => {
-                CalcResult::new_error(Error::VALUE, cell, "Invalid Unicode code point".to_string())
+        broadcast_text(cell, &[&values], |i, j| {
+            let value = match values.elem(i, j) {
+                ArrayNode::Number(value) => *value,
+                ArrayNode::String(value) => self.cast_number(value).ok_or(Error::VALUE)?,
+                ArrayNode::Boolean(value) => f64::from(u8::from(*value)),
+                ArrayNode::Empty => return Err(Error::VALUE),
+                ArrayNode::Error(error) => return Err(error.clone()),
+            };
+            let code = value.floor() as u32;
+            if (0xD800..=0xDFFF).contains(&code) {
+                return Err(Error::NA);
             }
-        }
+            let character = char::from_u32(code)
+                .filter(|&c| c != '\0')
+                .ok_or(Error::VALUE)?;
+            Ok(ArrayNode::String(character.to_string()))
+        })
     }
 
     /// CLEAN(text) — Removes all non-printable characters (code points 0-31) from text.
