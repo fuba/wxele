@@ -3,9 +3,14 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, PartialEq, Eq)]
 pub struct Unavailable;
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn open_documents(extension: &str) -> Result<Vec<PathBuf>, Unavailable> {
     choose(false, extension, None).map(|path| path.into_iter().collect())
+}
+
+#[cfg(target_os = "linux")]
+pub fn open_documents(extension: &str) -> Result<Vec<PathBuf>, Unavailable> {
+    choose_linux(false, extension, None, true)
 }
 
 #[cfg(windows)]
@@ -266,6 +271,21 @@ pub fn choose(
     extension: &str,
     suggested: Option<&Path>,
 ) -> Result<Option<PathBuf>, Unavailable> {
+    choose_linux(save, extension, suggested, false).map(|paths| paths.into_iter().next())
+}
+
+// Zenity returns absolute, canonical paths through GIO. Three consecutive
+// slashes cannot occur in one of those paths, even at the beginning.
+#[cfg(target_os = "linux")]
+const LINUX_PATH_SEPARATOR: &str = "///";
+
+#[cfg(target_os = "linux")]
+fn choose_linux(
+    save: bool,
+    extension: &str,
+    suggested: Option<&Path>,
+    multiple: bool,
+) -> Result<Vec<PathBuf>, Unavailable> {
     use std::{env, ffi::OsString, process::Command};
 
     if env::var_os("DISPLAY").is_none_or(|value| value.is_empty())
@@ -275,6 +295,11 @@ pub fn choose(
     }
     let mut dialog = Command::new("zenity");
     dialog.arg("--file-selection");
+    if multiple {
+        dialog
+            .arg("--multiple")
+            .arg(format!("--separator={LINUX_PATH_SEPARATOR}"));
+    }
     if save {
         let mut filename = OsString::from("--filename=");
         if let Some(suggested) = suggested {
@@ -292,21 +317,40 @@ pub fn choose(
             "--file-filter=Office | *.xlsx *.xls *.docx *.doc *.pptx *.ppt *.XLSX *.XLS *.DOCX *.DOC *.PPTX *.PPT"
         }).arg("--file-filter=すべてのファイル | *");
     }
-    linux_selection(dialog.output().map_err(|_| Unavailable)?)
+    linux_selection(dialog.output().map_err(|_| Unavailable)?, multiple)
 }
 
 #[cfg(target_os = "linux")]
-fn linux_selection(output: std::process::Output) -> Result<Option<PathBuf>, Unavailable> {
+fn linux_selection(
+    output: std::process::Output,
+    multiple: bool,
+) -> Result<Vec<PathBuf>, Unavailable> {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     match output.status.code() {
         Some(0) => {
-            let path = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
-            if path.is_empty() || path.contains(&0) {
+            let mut data = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
+            if data.is_empty() || data.contains(&0) {
                 return Err(Unavailable);
             }
-            Ok(Some(PathBuf::from(OsStr::from_bytes(path))))
+            if !multiple {
+                return Ok(vec![PathBuf::from(OsStr::from_bytes(data))]);
+            }
+            let separator = LINUX_PATH_SEPARATOR.as_bytes();
+            let mut paths = Vec::new();
+            loop {
+                let end = data
+                    .windows(separator.len())
+                    .position(|part| part == separator);
+                let path = &data[..end.unwrap_or(data.len())];
+                if !path.starts_with(b"/") {
+                    return Err(Unavailable);
+                }
+                paths.push(PathBuf::from(OsStr::from_bytes(path)));
+                let Some(end) = end else { return Ok(paths) };
+                data = &data[end + separator.len()..];
+            }
         }
-        Some(1) => Ok(None),
+        Some(1) => Ok(Vec::new()),
         _ => Err(Unavailable),
     }
 }
@@ -327,11 +371,22 @@ fn linux_file_picker_keeps_path_bytes_and_distinguishes_cancel_from_failure() {
         stderr: vec![],
     };
     let path = "/tmp/帳票 🦀 \n.xlsx ";
-    let selected = linux_selection(output(0, format!("{path}\n").as_bytes()))
-        .unwrap()
-        .unwrap();
-    assert_eq!(selected.as_os_str().as_bytes(), path.as_bytes());
-    assert_eq!(linux_selection(output(1, b"")), Ok(None));
-    assert!(linux_selection(output(255, b"")).is_err());
-    assert!(linux_selection(output(0, b"\n")).is_err());
+    let selected = linux_selection(output(0, format!("{path}\n").as_bytes()), false).unwrap();
+    assert_eq!(selected[0].as_os_str().as_bytes(), path.as_bytes());
+    let second = b"/tmp/second | \xff.doc";
+    let buffer = [
+        path.as_bytes(),
+        LINUX_PATH_SEPARATOR.as_bytes(),
+        second,
+        b"\n",
+    ]
+    .concat();
+    let selected = linux_selection(output(0, &buffer), true).unwrap();
+    assert_eq!(selected.len(), 2);
+    assert_eq!(selected[0].as_os_str().as_bytes(), path.as_bytes());
+    assert_eq!(selected[1].as_os_str().as_bytes(), second);
+    assert_eq!(linux_selection(output(1, b""), true), Ok(Vec::new()));
+    assert!(linux_selection(output(255, b""), false).is_err());
+    assert!(linux_selection(output(0, b"\n"), false).is_err());
+    assert!(linux_selection(output(0, b"/tmp/a.xlsx///(null)\n"), true).is_err());
 }

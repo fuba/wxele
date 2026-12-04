@@ -667,7 +667,7 @@ Linux では、展開した配布物のフォルダで `sh install-linux-desktop
 
 Windows では、展開した配布物のフォルダで PowerShell 7 から `./install-windows-open-with.ps1` を実行すると、現在のユーザーの「プログラムから開く」に Wxele を登録できます。既定アプリの設定は変更しません。解除するには `./install-windows-open-with.ps1 -Remove` を実行します。配布物を移動した場合は、移動先で登録をやり直してください。
 
-Windows と macOS のアプリ内「開く」では、複数の文書を一緒に選んでタブで開けます。macOS の `Wxele.app` は XLSX・XLS・DOCX・DOC・PPTX・PPT を Finder の「このアプリケーションで開く」に登録します。Finder からも複数の文書を開けます。Finder とファイルダイアログの動作は macOS 実機での確認が必要です。
+Windows・macOS・Zenity を利用できる Linux のアプリ内「開く」では、複数の文書を一緒に選んでタブで開けます。macOS の `Wxele.app` は XLSX・XLS・DOCX・DOC・PPTX・PPT を Finder の「このアプリケーションで開く」に登録します。Finder からも複数の文書を開けます。Finder とファイルダイアログの動作は macOS 実機での確認が必要です。
 
 `pwsh -NoProfile -File scripts/package.ps1 -Output dist/build-name` でリリースを生成します。Windows 版は ZIP、macOS・Linux 版は実行権限を保持する `tar.gz` です。 ターゲットを明示せずに作ったホスト向けビルドのキャッシュを再利用する場合は `-ReuseHostBuildCache` を指定します。この場合も Cargo が現在のソースを確認してから配布物を作ります。macOS は展開先の `Wxele.app` を Finder から開けます。ターミナルからの実行ファイルは `Wxele.app/Contents/MacOS/wxele` にあります。macOS 版の署名はアドホック署名で、Apple の公証は未実施です。Linux は展開先の `wxele` を実行します。サンプルは配布ディレクトリ内の examples へ直接生成します。出力先に同名のフォルダやアーカイブがある場合は日時と識別子を付けた別名を使います。生成失敗時の作業ディレクトリも既存配布物へ混ぜません。
 
