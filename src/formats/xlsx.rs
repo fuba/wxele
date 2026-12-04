@@ -1835,9 +1835,40 @@ fn xls_conversion_ignores_only_implicit_worksheet_metadata() {
     ));
 }
 
+#[test]
+fn xlsx_to_xls_accepts_indented_content_type_declarations() {
+    let mut workbook = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut workbook.content else {
+        unreachable!()
+    };
+    sheets[0].ensure_cell(1, 1).input = "印刷".into();
+    let mut package = write(&workbook).unwrap();
+    let manifest = package.parts.get_mut("[Content_Types].xml").unwrap();
+    let indented = std::str::from_utf8(manifest)
+        .unwrap()
+        .replace("><Default", ">\n  <Default")
+        .replace("><Override", ">\n  <Override")
+        .replace("></Types>", ">\n</Types>")
+        .into_bytes();
+    assert_ne!(*manifest, indented);
+    *manifest = indented;
+
+    let mut converted = read(package).unwrap();
+    let path = std::env::temp_dir().join(format!("wxele-xls-manifest-{}.xls", new_chart_id()));
+    super::save(&mut converted, &path).unwrap();
+    let reopened = super::open(&path);
+    std::fs::remove_file(&path).unwrap();
+    let Content::Sheets(sheets) = reopened.unwrap().content else {
+        unreachable!()
+    };
+    assert_eq!(sheets[0].cells["A1"].input, "印刷");
+}
+
 pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) -> Option<String> {
     fn same_part(name: &str, original: &[u8], candidate: &[u8]) -> bool {
         original == candidate
+            || name == "[Content_Types].xml"
+                && super::xml::same_content_types_markup(original, candidate)
             || name == "xl/styles.xml" && same_styles_with_defaults(original, candidate)
             || name == "xl/workbook.xml"
                 && super::xls_protection::same_workbook(original, candidate)

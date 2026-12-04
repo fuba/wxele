@@ -9,11 +9,35 @@ pub enum Node {
 }
 
 pub(super) fn same_markup(left: &[u8], right: &[u8]) -> bool {
-    compare_markup(left, right, false)
+    compare_markup(left, right, false, 0)
 }
 
 pub(super) fn same_markup_ignoring_redundant_bindings(left: &[u8], right: &[u8]) -> bool {
-    compare_markup(left, right, true)
+    compare_markup(left, right, true, 0)
+}
+
+pub(super) fn same_content_types_markup(left: &[u8], right: &[u8]) -> bool {
+    // OPC Types has element-only content. Indentation between its declarations
+    // is insignificant, while the declarations themselves remain fully checked.
+    compare_markup(left, right, false, 1)
+}
+
+#[test]
+fn content_type_comparison_ignores_only_manifest_indentation() {
+    let compact = br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>"#;
+    let indented = br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+    <Default Extension="xml" ContentType="application/xml"/>
+</Types>"#;
+    let altered = br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+    <Default Extension="xml" ContentType="text/xml"/>
+</Types>"#;
+    let text = br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+    <Default Extension="xml" ContentType="application/xml"> </Default>
+</Types>"#;
+    assert!(same_content_types_markup(compact, indented));
+    assert!(!same_content_types_markup(compact, altered));
+    assert!(!same_content_types_markup(compact, text));
+    assert!(!same_markup(compact, indented));
 }
 
 #[test]
@@ -28,7 +52,12 @@ fn markup_comparison_ignores_only_inherited_namespace_duplicates() {
     assert!(!same_markup_ignoring_redundant_bindings(inherited, extra));
 }
 
-fn compare_markup(left: &[u8], right: &[u8], ignore_redundant_bindings: bool) -> bool {
+fn compare_markup(
+    left: &[u8],
+    right: &[u8],
+    ignore_redundant_bindings: bool,
+    whitespace_depth: usize,
+) -> bool {
     use quick_xml::{Reader, events::BytesStart};
 
     type Bindings = BTreeMap<String, String>;
@@ -84,10 +113,13 @@ fn compare_markup(left: &[u8], right: &[u8], ignore_redundant_bindings: bool) ->
         Some(attrs)
     }
 
-    fn next_event<'a>(reader: &mut Reader<&'a [u8]>, depth: usize) -> quick_xml::Result<Event<'a>> {
+    fn next_event<'a>(
+        reader: &mut Reader<&'a [u8]>,
+        skip_indentation: bool,
+    ) -> quick_xml::Result<Event<'a>> {
         loop {
             let event = reader.read_event()?;
-            if depth != 0
+            if !skip_indentation
                 || !matches!(&event, Event::Text(text) if text.as_ref().bytes().all(|byte| {
                     matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
                 }))
@@ -105,7 +137,11 @@ fn compare_markup(left: &[u8], right: &[u8], ignore_redundant_bindings: bool) ->
     let mut left_bindings = Vec::new();
     let mut right_bindings = Vec::new();
     loop {
-        match (next_event(&mut left, depth), next_event(&mut right, depth)) {
+        let skip_indentation = depth <= whitespace_depth;
+        match (
+            next_event(&mut left, skip_indentation),
+            next_event(&mut right, skip_indentation),
+        ) {
             (Ok(Event::Eof), Ok(Event::Eof)) => return true,
             (Ok(Event::Start(a)), Ok(Event::Start(b)))
             | (Ok(Event::Empty(a)), Ok(Event::Empty(b))) => {
