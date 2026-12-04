@@ -1321,6 +1321,8 @@ mod tests {
             panic!()
         };
         let mut custom = Sheet::new("Custom");
+        sheets[0].print.range = "A1".into();
+        custom.print.range = "A1".into();
         custom.print.custom_paper = Some([595.4, 841.9]);
         custom.print.landscape = true;
         sheets.push(custom);

@@ -750,8 +750,10 @@ fn print_plan_preserves_explicit_stock_with_the_same_dimensions() {
         panic!()
     };
     sheets[0].print.paper = "Letter".into();
+    sheets[0].print.range = "A1".into();
     let mut small = Sheet::new("Small");
     small.print.paper = "Letter Small".into();
+    small.print.range = "A1".into();
     sheets.push(small);
     let pages = crate::layout::pages(&doc, &mut TextEngine::default()).unwrap();
     assert_eq!(

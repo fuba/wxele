@@ -14161,6 +14161,9 @@ fn editing_linked_printer_settings_keeps_the_other_sheets_printer_data() {
         unreachable!()
     };
     sheets.push(Sheet::new("変更しないシート"));
+    for sheet in sheets.iter_mut() {
+        sheet.print.range = "A1".into();
+    }
     sheets[0].print.paper_source = Some(2);
     sheets[0].print.duplex = Some(PrintDuplex::LongEdge);
     let mut package = write(&doc).unwrap();

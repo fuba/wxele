@@ -16737,6 +16737,7 @@ mod format_editor_tests {
         let mut app = app();
         app.settings_mut().copies = 2;
         let _ = app.update(Message::AddItem);
+        app.settings_mut().range = "A1".into();
         app.settings_mut().copies = 3;
         app.print_target = PrintTarget::Workbook;
         assert!(app.build_preview());
@@ -21752,7 +21753,9 @@ mod format_editor_tests {
     fn print_target_changes_are_transient_and_failed_preview_cannot_export_stale_pages() {
         let mut app = app();
         if let Content::Sheets(ss) = &mut app.doc_mut().content {
-            ss.push(Sheet::new("Second"));
+            let mut second = Sheet::new("Second");
+            second.ensure_cell(1, 1).input = "東京".into();
+            ss.push(second);
             ss[0].print.range = "A1:A1".into();
         }
         app.doc_mut().recalculate();
