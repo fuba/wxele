@@ -3430,3 +3430,8 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 
 - 055b96d8 時点の Windows x64 実行版で、既存の XLSX／XLS／DOCX／DOC／PPTX／PPT の検証ファイルのコピーを通常の保存処理で上書きし、再度開いた。印刷レイアウトの対象12ページは保存前後で全画素が一致した。
 - XLSX／XLS の A1、DOCX の本文末尾、PPTX／PPT の最初のスライドタイトルに日本語を含む文字列を入力し、保存後に同じ形式で開き直して確認した。旧 DOC はコメント付きの `footnote.doc` で本文を `Test text` から同じ長さの `Read back` に変更して保存し、再読込した本文と印刷描画を確認した。893 × 1263ピクセルの印刷画像で差分は本文の該当行の85～170列・89～103行に限られた。コメント付き旧 DOC で本文に追記して長さを変える操作は、保存時に制約を表示し、元のコピーを保持した。証跡は `artifacts/windows-roundtrip-055b96d8/`。
+
+## コメント付き旧 DOC の段落末尾への追記
+
+- 既存の段落を保ったまま末尾に段落を追加する場合に、一点参照のコメントを持つ旧 DOC へ保存する。コメントの参照位置と本文データを保持し、保存前に再読込したコメントを照合する。Apache POI の `footnote.doc` に日本語・絵文字を追記し、旧DOCで開き直した本文、コメント本文、脚注・文末脚注の参照位置を検証した。[コメントの参照表](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/9d82ca25-ff21-488c-bee2-dd654935c65a) [コメント本文](https://learn.microsoft.com/en-us/openspecs/office_file_formats/MS-DOC/486f5a89-fba5-412f-8ac6-1c551654ddcd)
+- Windows の実行版でも、同じ旧DOCに日本語・絵文字の段落を追加して保存し、再読込と印刷画像で確認した。ライブラリテストは1,801件通過、失敗0件、スキップ6件。証跡は `artifacts/doc-point-comment-append/`。

@@ -621,13 +621,27 @@ fn imports_word_notes_with_an_empty_header_position_table() {
     assert!(original.set_text_edit(&replaced, Some(start..start + "Test text".len())));
     crate::formats::save(&mut original, &output).unwrap();
     let reopened = crate::formats::open(&output).unwrap();
-    std::fs::remove_file(output).unwrap();
+    std::fs::remove_file(&output).unwrap();
     assert_eq!(reopened.text(), replaced);
     let reopened_package = docx::write(&reopened).unwrap();
     assert_eq!(
         reopened_package.parts["word/comments.xml"],
         comments.bytes()
     );
+    let mut appended = crate::formats::open(&path).unwrap();
+    let edit = format!("{}\n追記した本文😀", appended.text());
+    let end = appended.text().len();
+    assert!(appended.set_text_edit(&edit, Some(end..end)));
+    crate::formats::save(&mut appended, &output).unwrap();
+    let reopened = crate::formats::open(&output).unwrap();
+    std::fs::remove_file(output).unwrap();
+    assert_eq!(reopened.text(), edit);
+    assert_eq!(
+        docx::write(&reopened).unwrap().parts["word/comments.xml"],
+        comments.bytes()
+    );
+    let reopened_notes = word_notes::read(&reopened).unwrap();
+    assert_eq!(reopened_notes.references, original_notes.references);
 }
 
 #[test]

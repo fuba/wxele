@@ -20,6 +20,12 @@ struct Comment {
 }
 
 impl Comments {
+    pub(super) fn has_only_point_references(&self) -> bool {
+        self.entries
+            .iter()
+            .all(|entry| entry.point && entry.anchor.is_none())
+    }
+
     pub(super) fn read(
         word: &[u8],
         table: &[u8],

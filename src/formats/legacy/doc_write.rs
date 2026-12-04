@@ -827,12 +827,18 @@ fn relocated_paragraph_ends(
     Ok(ends)
 }
 
-fn prepare_resize_tables(word: &mut [u8], table: &mut [u8], fib: usize) -> Result<()> {
+fn prepare_resize_tables(
+    word: &mut [u8],
+    table: &mut [u8],
+    fib: usize,
+    has_comments: bool,
+) -> Result<()> {
     let fields = usize::from(u16at(word, fib)?);
     for index in 0..fields {
         let pair = fib + 2 + index * 8;
         // Pair 87 is the last-saved FILETIME, not a stream reference.
         if matches!(index, 0..=3 | 6 | 11..=13 | 15..=17 | 21..=23 | 27..=29 | 31..=33 | 46..=47 | 71 | 87)
+            || (has_comments && matches!(index, 4 | 5 | 19 | 36 | 112))
         {
             continue;
         }
@@ -852,7 +858,7 @@ fn prepare_resize_tables(word: &mut [u8], table: &mut [u8], fib: usize) -> Resul
         }
         // The last selection and the layout, numbering and proofing caches
         // refer to the previous body. Word can recreate them when needed.
-        if matches!(index, 8 | 30 | 55 | 63..=68 | 86 | 90) {
+        if matches!(index, 8 | 30 | 55 | 63..=68 | 86 | 90 | 93) {
             word[pair..pair + 8].fill(0);
         } else {
             return Err(FALLBACK.into());
@@ -935,14 +941,25 @@ fn resize_main_story(
     if flags & 0x8100 != 0 {
         return Err(FALLBACK.into());
     }
-    // The comment story and its anchors still use the original character positions.
-    if u32at(word, lw + 2 + 7 * 4)? != 0 {
-        return Err(
-            "コメント付きの旧 DOC では、文字数の変わる本文編集を保存できません。DOCX で保存してください。"
-                .into(),
-        );
-    }
-    prepare_resize_tables(word, table, fib)?;
+    // Appending after the final paragraph mark keeps point references at
+    // their original CPs. The comment text positions are story-relative.
+    let comments = if u32at(word, lw + 2 + 7 * 4)? != 0 {
+        let unsupported =
+            "コメント付きの旧 DOC では、この本文編集を保存できません。DOCX で保存してください。";
+        if appended.is_empty() {
+            return Err(unsupported.into());
+        }
+        let comments =
+            doc_comments::Comments::read(word, table, fib + 2, lw + 2, main_end as usize)
+                .ok()
+                .flatten()
+                .filter(doc_comments::Comments::has_only_point_references)
+                .ok_or(unsupported)?;
+        Some(comments)
+    } else {
+        None
+    };
+    prepare_resize_tables(word, table, fib, comments.is_some())?;
     for index in [9, 10] {
         if u32at(word, lw + 2 + index * 4)? != 0 {
             return Err(FALLBACK.into());
@@ -968,6 +985,7 @@ fn resize_main_story(
         header.as_ref().map_or(0, |header| header.end),
         footnotes.as_ref().map_or(0, |notes| notes.end as u32),
         endnotes.as_ref().map_or(0, |notes| notes.end as u32),
+        comments.as_ref().map_or(0, |comments| comments.end as u32),
     ]
     .into_iter()
     .max()
@@ -4539,6 +4557,12 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
             }
             if (ruby_changed || resized) && docx::body_ruby_markup(&saved)? != desired_ruby {
                 return Err(ruby_error.into());
+            }
+            if resized
+                && let Some(comments) = target.parts.get("word/comments.xml")
+                && docx::write(&saved)?.parts.get("word/comments.xml") != Some(comments)
+            {
+                return Err("旧 DOC に書き込んだコメントを再読込で確認できませんでした。".into());
             }
             if !matches!(&saved.content, Content::Text(paragraphs) if paragraphs == new)
                 || !page_edits(Some(&saved.print), &doc.print)?.is_empty()
