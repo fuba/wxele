@@ -796,7 +796,10 @@ pub(crate) fn chart_print_settings(sheet: &Sheet, chart: &Chart) -> Option<Chart
         print_size: super::xlsx::chart_print_size(&xml, C),
         actual_print_dimensions: super::xlsx::chart_actual_print_dimensions(&xml, C),
         feed_inheritance,
-        own_header: header.is_some(),
+        own_header: header.is_some()
+            || ["legacyDrawingHF", "drawingHF"]
+                .iter()
+                .any(|name| settings.child_ns(name, C).is_some()),
         source_part: chart.source_part.clone(),
         xls_header_pictures: chart.xls_header_pictures.clone(),
     })

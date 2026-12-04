@@ -1246,6 +1246,62 @@ fn shared_vml_picture_survives_removing_one_header_slot() {
 }
 
 #[test]
+fn embedded_chart_header_drawing_uses_its_own_image_without_header_text() {
+    use crate::layout::{Draw, PrintScope, TextEngine, pages_for};
+    use crate::model::{Content, Document, Kind};
+    use image::ImageEncoder;
+    const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+    let owner = "xl/charts/header-chart.xml";
+    let drawing = "xl/drawings/header-chart.xml";
+    let media = "xl/media/header-chart.png";
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let mut package = super::xlsx::write(&doc).unwrap();
+    let drawing_id = add_relationship(&mut package, owner, drawing, "drawing").unwrap();
+    let image_id = add_relationship(&mut package, drawing, media, "image").unwrap();
+    let drawing_xml = format!(
+        r#"<xdr:wsDr xmlns:xdr="{XDR}" xmlns:a="{A}" xmlns:r="{R}"><xdr:oneCellAnchor><xdr:ext cx="254000" cy="127000"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="7"/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="{image_id}"/></xdr:blipFill></xdr:pic></xdr:oneCellAnchor></xdr:wsDr>"#
+    );
+    let chart_xml = format!(
+        r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="{R}"><c:printSettings><c:drawingHF r:id="{drawing_id}" lho="7"/></c:printSettings></c:chartSpace>"#
+    );
+    package
+        .parts
+        .insert(drawing.into(), drawing_xml.into_bytes());
+    package
+        .parts
+        .insert(owner.into(), chart_xml.as_bytes().to_vec());
+    let rgba = [12, 34, 56, 255];
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(&rgba, 1, 1, image::ExtendedColorType::Rgba8)
+        .unwrap();
+    package.parts.insert(media.into(), png);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        panic!()
+    };
+    let mut chart: crate::model::Chart =
+        serde_json::from_value(serde_json::json!({"title":"集計", "kind":"棒", "range":"A1:B2"}))
+            .unwrap();
+    chart.source_part = Some(owner.into());
+    chart.source_xml = Some(chart_xml.into_bytes().into());
+    sheets[0].charts.push(chart);
+    doc.package = Some(package.into());
+    let pages = pages_for(
+        &doc,
+        &mut TextEngine::default(),
+        PrintScope::Chart { sheet: 0, chart: 0 },
+    )
+    .unwrap();
+    assert!(
+        pages[0]
+            .draws
+            .iter()
+            .any(|draw| matches!(draw, Draw::Image { image, .. } if image.pixels == rgba))
+    );
+}
+
+#[test]
 fn deleting_the_last_modern_header_picture_releases_only_unshared_drawings() {
     use crate::model::{Document, Kind};
 
@@ -1351,18 +1407,17 @@ pub(crate) fn read(package: &Package, sheet: &str) -> HeaderImages {
     let Some(namespace) = sheet_xml.namespace_uri() else {
         return HeaderImages::default();
     };
+    let settings = sheet_xml.child_ns("printSettings", namespace);
+    let reference = |name| {
+        sheet_xml
+            .child_ns(name, namespace)
+            .or_else(|| settings.and_then(|settings| settings.child_ns(name, namespace)))
+    };
     let mut images = HeaderImages::default();
-    if let Some(reference) = sheet_xml
-        .child_ns("legacyDrawingHF", namespace)
-        .or_else(|| {
-            sheet_xml
-                .child_ns("printSettings", namespace)?
-                .child_ns("legacyDrawingHF", namespace)
-        })
-    {
+    if let Some(reference) = reference("legacyDrawingHF") {
         read_vml(package, sheet, reference, &mut images.vml);
     }
-    if let Some(reference) = sheet_xml.child_ns("drawingHF", namespace) {
+    if let Some(reference) = reference("drawingHF") {
         read_drawing(package, sheet, reference, &mut images.drawing);
     }
     images
