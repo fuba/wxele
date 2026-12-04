@@ -926,6 +926,27 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn revealing_a_far_column_keeps_fractional_widths() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        let sheet = &mut sheets[0];
+        sheet.default_column_width = 1024.;
+        sheet.widths.extend([(16_000, 100.375), (16_001, 60.)]);
+        app.col_offset = 15_999;
+
+        // The two columns need 213.833 px. At this scroll offset subtracting
+        // their rounded absolute positions can underestimate that by 0.5 px.
+        app.grid_body_size.set(Some(iced::Size::new(214., 500.)));
+        app.reveal_grid_cell((1, 16_001));
+        assert_eq!(app.col_offset, 15_999);
+        app.grid_body_size.set(Some(iced::Size::new(213.5, 500.)));
+        app.reveal_grid_cell((1, 16_001));
+        assert_eq!(app.col_offset, 16_000);
+    }
+
+    #[test]
     fn revealing_cells_uses_the_measured_grid_body() {
         let mut app = app();
         app.preview_viewport = iced::Size::new(1200., 800.);
@@ -56082,7 +56103,9 @@ impl App {
             },
         );
         let height = body.height - frozen_height * (4. / 3.);
-        let width = body.width - sheet.column_x(frozen_columns + 1) * (4. / 3.);
+        let width = (f64::from(body.width)
+            - sheet.column_span_width_precise(1, frozen_columns + 1) * (4. / 3.))
+            as f32;
         let row_distance = if row > frozen_rows && row >= first.0 && height > 0. {
             let distance = filtered_rows.as_ref().map_or_else(
                 || sheet.row_span_height_precise(first.0, row),
@@ -56099,7 +56122,7 @@ impl App {
             0.
         };
         let column_distance = if column > frozen_columns && column >= first.1 && width > 0. {
-            f64::from((sheet.column_x(column) - sheet.column_x(first.1)) * 4. / 3.)
+            sheet.column_span_width_precise(first.1, column) * (4. / 3.)
         } else {
             0.
         };
@@ -56117,11 +56140,8 @@ impl App {
         } else {
             sheet.row_span_height_precise(row, last_row.saturating_add(1))
         };
-        let column_extent = if column == last_column {
-            sheet.column_width(column)
-        } else {
-            sheet.column_span_width(column, last_column.saturating_add(1))
-        };
+        let column_extent =
+            sheet.column_span_width_precise(column, last_column.saturating_add(1)) * (4. / 3.);
         let row_offset = ui_runtime::grid_reveal_axis(
             row,
             frozen_rows,
@@ -56136,7 +56156,7 @@ impl App {
             first.1,
             width,
             column_distance,
-            f64::from(column_extent * 4. / 3.),
+            column_extent,
         );
         let row_offset = row_offset.map(|offset| {
             if row_distance > 0. && row_distance < f64::from(height) {
@@ -56157,13 +56177,9 @@ impl App {
         });
         let column_offset = column_offset.map(|offset| {
             if column_distance > 0. && column_distance < f64::from(width) {
-                least_grid_scroll(
-                    first.1,
-                    column,
-                    width,
-                    f64::from(column_extent * 4. / 3.),
-                    |start| sheet.column_span_width_precise(start, column) * 4. / 3.,
-                )
+                least_grid_scroll(first.1, column, width, column_extent, |start| {
+                    sheet.column_span_width_precise(start, column) * 4. / 3.
+                })
             } else {
                 offset
             }
