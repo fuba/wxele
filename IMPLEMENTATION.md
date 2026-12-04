@@ -3337,3 +3337,7 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 - Linux X11 で6形式すべてを開き、名前を付けて同じ形式に保存した。保存先は検証用ダイアログ応答で指定し、再読込後の印刷 PDF 計10ページは元ファイルの PDF とバイト一致した。展開したアプリから CUPS へ送った8ジョブの受信 PDF も直接出力と一致した。RGB が既定のキューでは白黒ページが Gray、カラーページが RGB と記録された。
 - Windows は展開したアプリの最小ウィンドウで日本語・中国語・韓国語・ベトナム語・絵文字を含む表計算画面を確認した。Microsoft Print to PDF で6形式の計10ページを出力し、直接出力に対する描画境界の差は144 dpi で最大3ピクセル、濃い画素では最大1ピクセルだった。Windows と Linux の直接出力は、同じ10ページの用紙寸法と抽出テキストが一致した。配布物と証跡は artifacts/portable-windows-current-699e14c1/ と artifacts/portable-linux-current-699e14c1/。
 - 同じソースの macOS Apple Silicon・Intel 向け `cargo check --release --locked --offline --tests` が Windows 上で通過した。両ターゲットの Wasm は Windows x64 の配布バイナリ内のモジュールとバイト一致した。Linux x64 の配布版との差は診断用のソースパス区切り1バイト。Wasm の外部インポートは0件、エクスポートは193件。初回は5 GBの監視上限で終了して生成キャッシュを整理し、再試行後の合計は3,790,987,389バイト。証跡は artifacts/macos-current-699e14c1/。macOS 実機でのリンク・起動・IME・印刷は未検証。
+
+## 新規の XLS 独自用紙を画面から保存
+
+- Linux x64 の展開済みポータブル版（699e14c1）で、印刷設定の Pls がない A4 横の XLS ワークシートに、「レイアウト」の用紙寸法欄で幅180.5 mm・高さ240.2 mmを入力して保存した。再読込した Pls の DEVMODE で長さ2402・幅1805（0.1 mm 単位）を確認した。直接出力は1ページ目だけが240.2×180.5 mmの横向きで、残り2ページはA4 横だった。隔離CUPSキューで1ページ目の用紙要求 Custom.180.50x240.20mm を照合し、受信PDFは直接出力とバイト一致した。証跡は artifacts/xls-custom-paper-gui/。
