@@ -13,9 +13,15 @@ pub(super) struct SheetScrollbar<'a> {
 
 #[derive(Default)]
 pub(super) struct ScrollbarState {
-    grab: Option<f32>,
+    grab: Option<ThumbGrab>,
     track: Option<TrackHold>,
     wheel: ui_runtime::GridWheelState,
+}
+
+#[derive(Clone, Copy)]
+struct ThumbGrab {
+    anchor: f32,
+    maximum: u32,
 }
 
 struct TrackHold {
@@ -32,14 +38,18 @@ impl SheetScrollbar<'_> {
         }
     }
 
-    fn thumb(&self, bounds: Rectangle) -> (f32, f32, f32) {
+    fn thumb(&self, bounds: Rectangle, maximum: u32) -> (f32, f32, f32) {
         let length = match self.axis {
             Axis::Row => bounds.height,
             Axis::Column => bounds.width,
         };
         let (start, size) =
-            ui_runtime::sheet_scroll_thumb(self.offset, self.maximum, length, self.reversed);
+            ui_runtime::sheet_scroll_thumb(self.offset, maximum, length, self.reversed);
         (start, size, length - size)
+    }
+
+    fn displayed_thumb(&self, bounds: Rectangle, state: &ScrollbarState) -> (f32, f32, f32) {
+        self.thumb(bounds, state.grab.map_or(self.maximum, |grab| grab.maximum))
     }
 
     fn page_message(&self, direction: i32) -> Message {
@@ -62,12 +72,12 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
         let local = |point: Point| Point::new(point.x - bounds.x, point.y - bounds.y);
-        let seek = |coordinate: f32, grab: f32, travel: f32| {
+        let seek = |coordinate: f32, grab: ThumbGrab, travel: f32| {
             let offset = ui_runtime::sheet_scroll_seek(
                 coordinate,
-                grab,
+                grab.anchor,
                 travel,
-                self.maximum,
+                grab.maximum,
                 self.reversed,
             );
             if self.offset == offset || travel <= 0. {
@@ -79,7 +89,7 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
         };
         let track_direction = || {
             let point = cursor.position_in(bounds)?;
-            let (start, size, _) = self.thumb(bounds);
+            let (start, size, _) = self.thumb(bounds, self.maximum);
             Some(ui_runtime::sheet_scroll_track(
                 self.coordinate(point),
                 start,
@@ -91,12 +101,17 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let point = cursor.position_in(bounds)?;
                 let position = self.coordinate(point);
-                let (start, size, _) = self.thumb(bounds);
+                let (start, size, _) = self.thumb(bounds, self.maximum);
                 let direction =
                     ui_runtime::sheet_scroll_track(position, start, size, self.reversed);
                 if direction == 0 {
                     state.track = None;
-                    state.grab = Some(position - start);
+                    // Scrolling can grow the sheet's reachable range on the
+                    // next view. Keep the pressed thumb's scale until release.
+                    state.grab = Some(ThumbGrab {
+                        anchor: position - start,
+                        maximum: self.maximum,
+                    });
                     return Some(canvas::Action::request_redraw().and_capture());
                 }
                 state.grab = None;
@@ -131,9 +146,9 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
                 Some(canvas::Action::capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                let anchor = state.grab?;
-                let (_, _, travel) = self.thumb(bounds);
-                Some(seek(self.coordinate(local(*position)), anchor, travel))
+                let grab = state.grab?;
+                let (_, _, travel) = self.displayed_thumb(bounds, state);
+                Some(seek(self.coordinate(local(*position)), grab, travel))
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
             | canvas::Event::Keyboard(keyboard::Event::KeyPressed {
@@ -200,7 +215,7 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
             bounds.size(),
             Color::from_rgb8(239, 244, 242),
         );
-        let (start, size, _) = self.thumb(bounds);
+        let (start, size, _) = self.displayed_thumb(bounds, state);
         let (point, size) = match self.axis {
             Axis::Row => (Point::new(2., start), iced::Size::new(THICKNESS - 4., size)),
             Axis::Column => (Point::new(start, 2.), iced::Size::new(size, THICKNESS - 4.)),
@@ -223,7 +238,7 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
         if state.grab.is_some() {
             mouse::Interaction::Grabbing
         } else if let Some(point) = cursor.position_in(bounds) {
-            let (start, size, _) = self.thumb(bounds);
+            let (start, size, _) = self.displayed_thumb(bounds, state);
             if (start..=start + size).contains(&self.coordinate(point)) {
                 mouse::Interaction::Grab
             } else {
@@ -269,7 +284,7 @@ fn scrollbar_track_pages_without_grabbing_the_thumb() {
         assert_eq!(status, iced::event::Status::Captured);
         assert!(state.grab.is_none());
 
-        let (start, size, _) = bar.thumb(bounds);
+        let (start, size, _) = bar.displayed_thumb(bounds, &state);
         let coord = start + size / 2.;
         let point = match axis {
             Axis::Row => Point::new(5., coord),
@@ -287,6 +302,55 @@ fn scrollbar_track_pages_without_grabbing_the_thumb() {
         .0;
         assert!(message.is_none());
         assert!(state.grab.is_some());
+    }
+}
+
+#[test]
+fn scrollbar_grab_uses_the_original_scale_when_the_range_grows() {
+    let page = std::cell::Cell::new((17, 8));
+    let bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(200., 11.));
+    for reversed in [false, true] {
+        let mut bar = SheetScrollbar {
+            axis: Axis::Column,
+            offset: 25,
+            maximum: 100,
+            reversed,
+            page: &page,
+        };
+        let mut state = ScrollbarState::default();
+        let (start, _, travel) = bar.displayed_thumb(bounds, &state);
+        let pointer = Point::new(start + 10., 5.);
+        let cursor = mouse::Cursor::Available(pointer);
+        let press = canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let _ = canvas::Program::update(&bar, &mut state, &press, bounds, cursor);
+        assert!(state.grab.is_some());
+        let moved = Point::new(if reversed { 10. } else { travel + 10. }, 5.);
+        let motion = canvas::Event::Mouse(mouse::Event::CursorMoved { position: moved });
+        let cursor = mouse::Cursor::Available(moved);
+        let message = canvas::Program::update(&bar, &mut state, &motion, bounds, cursor)
+            .unwrap()
+            .into_inner()
+            .0;
+        assert!(matches!(
+            message,
+            Some(Message::ScrollSheetTo(Axis::Column, 100))
+        ));
+
+        bar.offset = 100;
+        bar.maximum = 127;
+        let start = bar.displayed_thumb(bounds, &state).0;
+        assert_eq!(start + 10., moved.x);
+        let message = canvas::Program::update(&bar, &mut state, &motion, bounds, cursor)
+            .unwrap()
+            .into_inner()
+            .0;
+        assert!(
+            message.is_none(),
+            "a stationary pointer must not scroll again"
+        );
+        let release = canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        let _ = canvas::Program::update(&bar, &mut state, &release, bounds, cursor);
+        assert_ne!(bar.displayed_thumb(bounds, &state).0, start);
     }
 }
 
