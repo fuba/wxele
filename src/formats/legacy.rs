@@ -2032,6 +2032,7 @@ fn write_xls_with_notes(doc: &mut Document, path: &Path) -> Result<()> {
                             .child_in_vocabulary("printSettings")
                             .is_some_and(|settings| {
                                 settings.child_in_vocabulary("legacyDrawingHF").is_some()
+                                    || settings.child_in_vocabulary("drawingHF").is_some()
                             })
                 })
             })
@@ -2053,9 +2054,22 @@ fn write_xls_with_notes(doc: &mut Document, path: &Path) -> Result<()> {
                     }
                 }
             }
-            for chart in &mut sheet.charts {
+            for index in 0..sheet.charts.len() {
+                let print = super::charts::chart_print_settings(sheet, &sheet.charts[index]);
+                let chart = &mut sheet.charts[index];
                 let Some(part) = chart.source_part.as_deref() else {
                     continue;
+                };
+                let converted_print = if !chart_images.contains_key(part)
+                    && let Some(print) = &print
+                {
+                    super::xlsx_header_images::convert_chart_drawing_for_xls(
+                        &mut comparison,
+                        part,
+                        &print.print,
+                    )?
+                } else {
+                    None
                 };
                 if !chart_images.contains_key(part)
                     && let Some(images) =
@@ -2073,6 +2087,10 @@ fn write_xls_with_notes(doc: &mut Document, path: &Path) -> Result<()> {
                             && let Some(namespace) = settings.namespace_uri().map(str::to_owned)
                         {
                             settings.remove_ns("legacyDrawingHF", &namespace);
+                            if let Some(print) = &converted_print {
+                                settings.remove_ns("drawingHF", &namespace);
+                                super::xlsx_header_images::set_chart_header(settings, print);
+                            }
                         }
                         *bytes = xml.bytes().into();
                     }

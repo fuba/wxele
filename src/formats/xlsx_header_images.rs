@@ -679,6 +679,182 @@ fn vml_image_id(data: &Element) -> Option<&str> {
     data.attr("o:relid").or_else(|| data.attr("r:id"))
 }
 
+/// Convert ordinary-page DrawingML images whose complete drawing vocabulary is supported.
+pub(super) fn convert_chart_drawing_for_xls(
+    package: &mut Package,
+    part: &str,
+    print: &PrintSettings,
+) -> crate::Result<Option<PrintSettings>> {
+    let mut chart = package.get(part)?;
+    let Some(reference) = chart
+        .child_in_vocabulary("printSettings")
+        .and_then(|settings| settings.child_in_vocabulary("drawingHF"))
+    else {
+        return Ok(None);
+    };
+    let unsupported = "グラフの DrawingML ヘッダー画像の書式を保持するには XLSX で保存してください";
+    let id = reference.attr("r:id").ok_or(unsupported)?.to_owned();
+    let drawing = target(package, part, &id, "drawing").ok_or(unsupported)?;
+    let root = package.get(&drawing)?;
+    let relationships = package.get(&relpath(&drawing))?;
+    let mut picture_ids = std::collections::BTreeSet::new();
+    let mut media_ids = std::collections::BTreeSet::new();
+    for anchor in root.elements() {
+        let picture = anchor.child_ns("pic", XDR).ok_or(unsupported)?;
+        let image_id = picture
+            .child_ns("nvPicPr", XDR)
+            .and_then(|p| p.child_ns("cNvPr", XDR))
+            .and_then(|p| p.attr("id"))
+            .and_then(drawing_slot_number)
+            .ok_or(unsupported)?;
+        let media_id = picture
+            .child_ns("blipFill", XDR)
+            .and_then(|p| p.child_ns("blip", A))
+            .and_then(|p| p.attr("r:embed"))
+            .ok_or(unsupported)?;
+        if !picture_ids.insert(image_id)
+            || resolve_target(&relationships, &drawing, media_id, "image").is_none()
+        {
+            return Err(unsupported.into());
+        }
+        media_ids.insert(media_id);
+    }
+    let slots = DRAWING_SLOTS[0];
+    let attrs = [
+        "r:id", slots[0], slots[1], slots[2], slots[3], slots[4], slots[5],
+    ];
+    let referenced_pictures = slots
+        .iter()
+        .filter_map(|slot| reference.attr(slot).and_then(drawing_slot_number))
+        .filter(|&id| id != 0)
+        .collect::<std::collections::BTreeSet<_>>();
+    if picture_ids.is_empty()
+        || picture_ids != referenced_pictures
+        || !plain_header_element(reference, &attrs, &[])
+        || slots.iter().any(|slot| {
+            reference
+                .attr(slot)
+                .is_some_and(|value| drawing_slot_number(value).is_none())
+        })
+        || !plain_header_image_drawing(&root)
+        || relationships.elements().count() != media_ids.len()
+        || relationships.elements().any(|link| {
+            !link.attr("Id").is_some_and(|id| media_ids.contains(id))
+                || !plain_header_element(link, &["Id", "Target", "Type", "TargetMode"], &[])
+        })
+    {
+        return Err(unsupported.into());
+    }
+    let converted = drawing_as_vml(package, part, reference, print, &Default::default())?;
+    let settings = chart
+        .child_in_vocabulary_mut("printSettings")
+        .ok_or(unsupported)?;
+    let namespace = settings.namespace_uri().ok_or(unsupported)?.to_owned();
+    settings.remove_ns("drawingHF", &namespace);
+    set_chart_header(settings, &converted.print);
+    let previous = write(package, part, settings, &converted)?;
+    let previous_ids = [Some(id), previous];
+    let ids = previous_ids.iter().flatten().map(String::as_str).collect();
+    super::charts::remove_unused_drawing_assets(
+        package,
+        part,
+        &ids,
+        &chart,
+        &["drawing", "vmlDrawing"],
+    )?;
+    package.put(part, &chart);
+    Ok(Some(converted.print))
+}
+
+pub(super) fn set_chart_header(settings: &mut Element, print: &PrintSettings) {
+    let mut header = super::xlsx::header_footer_element(settings, print);
+    header.remove_attribute("scaleWithDoc");
+    if let Some(old) = settings.child_in_vocabulary_mut("headerFooter") {
+        *old = header;
+    } else {
+        settings.children.insert(0, super::Node::Element(header));
+    }
+}
+
+fn plain_header_element(element: &Element, attrs: &[&str], children: &[(&str, &str)]) -> bool {
+    element.attrs.iter().all(|(key, _)| {
+        key == "xmlns"
+            || key.starts_with("xmlns:")
+            || attrs
+                .iter()
+                .any(|name| element.matches_attribute_name(key, name))
+    }) && element.children.iter().all(|node| match node {
+        super::Node::Text(text) => text.trim().is_empty(),
+        super::Node::Element(child) => children.iter().any(|&(namespace, name)| {
+            child.local() == name && child.namespace_uri() == Some(namespace)
+        }),
+        super::Node::Raw(_) => false,
+    })
+}
+
+fn plain_header_image_drawing(root: &Element) -> bool {
+    if root.local() != "wsDr" || root.namespace_uri() != Some(XDR) {
+        return false;
+    }
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        let (attrs, children): (&[&str], &[(&str, &str)]) =
+            match (node.namespace_uri(), node.local()) {
+                (Some(XDR), "wsDr") => (&[], &[(XDR, "oneCellAnchor")]),
+                (Some(XDR), "oneCellAnchor") => (
+                    &[],
+                    &[
+                        (XDR, "from"),
+                        (XDR, "ext"),
+                        (XDR, "pic"),
+                        (XDR, "clientData"),
+                    ],
+                ),
+                (Some(XDR), "from") => (
+                    &[],
+                    &[(XDR, "col"), (XDR, "colOff"), (XDR, "row"), (XDR, "rowOff")],
+                ),
+                (Some(XDR), "col" | "colOff" | "row" | "rowOff")
+                    if node.attrs.is_empty()
+                        && node.elements().next().is_none()
+                        && node.text().trim().parse::<i64>().is_ok() =>
+                {
+                    continue;
+                }
+                (Some(XDR), "pic") => (&[], &[(XDR, "nvPicPr"), (XDR, "blipFill"), (XDR, "spPr")]),
+                (Some(XDR), "nvPicPr") => (&[], &[(XDR, "cNvPr"), (XDR, "cNvPicPr")]),
+                (Some(XDR), "cNvPr") => (&["id", "name"], &[]),
+                (Some(XDR), "cNvPicPr" | "clientData") => (&[], &[]),
+                (Some(XDR), "ext") | (Some(A), "ext") => (&["cx", "cy"], &[]),
+                (Some(A), "off") => (&["x", "y"], &[]),
+                (Some(XDR), "blipFill") => (&[], &[(A, "blip"), (A, "srcRect"), (A, "stretch")]),
+                (Some(A), "blip") => (&["r:embed"], &[]),
+                (Some(A), "srcRect") => (&["l", "t", "r", "b"], &[]),
+                (Some(A), "fillRect")
+                    if ["l", "t", "r", "b"].iter().all(|name| {
+                        node.attr(name)
+                            .is_none_or(|value| value.parse::<i32>() == Ok(0))
+                    }) =>
+                {
+                    (&["l", "t", "r", "b"], &[])
+                }
+                (Some(A), "stretch") => (&[], &[(A, "fillRect")]),
+                (Some(XDR), "spPr") => (&[], &[(A, "xfrm"), (A, "prstGeom")]),
+                (Some(A), "xfrm") => (&["rot", "flipH", "flipV"], &[(A, "off"), (A, "ext")]),
+                (Some(A), "prstGeom") if node.attr("prst") == Some("rect") => {
+                    (&["prst"], &[(A, "avLst")])
+                }
+                (Some(A), "avLst") => (&[], &[]),
+                _ => return false,
+            };
+        if !plain_header_element(node, attrs, children) {
+            return false;
+        }
+        pending.extend(node.elements());
+    }
+    true
+}
+
 pub(super) fn take_vml_for_xls(
     package: &mut Package,
     sheet_part: &str,
@@ -1262,10 +1438,14 @@ fn embedded_chart_header_drawing_can_be_printed_and_removed_without_header_text(
     let Content::Sheets(sheets) = &mut doc.content else {
         panic!()
     };
+    for (row, col, value) in [(1, 1, "地域"), (1, 2, "件数"), (2, 1, "東京"), (2, 2, "3")] {
+        sheets[0].ensure_cell(row, col).set_user_input(value.into());
+    }
     sheets[0].charts.push(
-        serde_json::from_value(serde_json::json!({"title":"集計", "kind":"棒", "range":"A1:B2"}))
+        serde_json::from_value(serde_json::json!({"title":"集計", "kind":"棒", "range":"A1:B2", "legend_position":"Right"}))
             .unwrap(),
     );
+    doc.recalculate();
     let mut package = super::xlsx::write(&doc).unwrap();
     let drawing_id = add_relationship(&mut package, owner, drawing, "drawing").unwrap();
     let image_id = add_relationship(&mut package, drawing, media, "image").unwrap();
@@ -1301,6 +1481,25 @@ fn embedded_chart_header_drawing_can_be_printed_and_removed_without_header_text(
     .unwrap();
     assert!(
         pages[0]
+            .draws
+            .iter()
+            .any(|draw| matches!(draw, Draw::Image { image, .. } if image.pixels == rgba))
+    );
+    let xls = std::env::temp_dir().join(format!(
+        "wxele-chart-drawing-header-{}.xls",
+        crate::model::new_chart_id()
+    ));
+    crate::formats::save(&mut doc.clone(), &xls).unwrap();
+    let reopened = crate::formats::open(&xls).unwrap();
+    std::fs::remove_file(xls).unwrap();
+    let printed = pages_for(
+        &reopened,
+        &mut TextEngine::default(),
+        PrintScope::Chart { sheet: 0, chart: 0 },
+    )
+    .unwrap();
+    assert!(
+        printed[0]
             .draws
             .iter()
             .any(|draw| matches!(draw, Draw::Image { image, .. } if image.pixels == rgba))

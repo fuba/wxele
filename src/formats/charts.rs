@@ -1370,13 +1370,7 @@ fn edit_chart_print(
             }
         }
         ChartPrintChange::Header | ChartPrintChange::HeaderPicture => {
-            let mut element = super::xlsx::header_footer_element(settings, &header_sheet.print);
-            element.remove_attribute("scaleWithDoc");
-            if let Some(existing) = settings.child_ns_mut("headerFooter", C) {
-                *existing = element;
-            } else {
-                settings.children.insert(0, Node::Element(element));
-            }
+            super::xlsx_header_images::set_chart_header(settings, &header_sheet.print);
         }
         ChartPrintChange::Setup {
             attributes,
@@ -10151,7 +10145,9 @@ pub(super) fn write_with_part_names(
         let mut xml = if let Some(bytes) = &chart.source_xml {
             let mut xml = super::xml::parse(bytes)?;
             patch_chart_xml(&mut xml, sheet, sheets, chart, false)?;
-            set_chart_identity(&mut xml, &chart.id);
+            if link.is_none() {
+                set_chart_identity(&mut xml, &chart.id);
+            }
             xml
         } else {
             chart_xml(sheet, sheets, chart)?
