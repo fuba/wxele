@@ -692,7 +692,6 @@ fn annotation_bookmark_targets_text_without_splitting_an_emoji() {
     assert!(edited.set_text_edit(&format!("追記{text}"), Some(0..0)));
     crate::formats::save(&mut edited, &input).unwrap();
     let saved = crate::formats::open(&input).unwrap();
-    std::fs::remove_file(&input).unwrap();
     let saved = docx::write(&saved).unwrap();
     let expected = docx::write(&edited).unwrap();
     assert_eq!(
@@ -702,6 +701,27 @@ fn annotation_bookmark_targets_text_without_splitting_an_emoji() {
     assert_eq!(
         saved.parts.get("word/document.xml"),
         expected.parts.get("word/document.xml")
+    );
+
+    let replacement_range = "追記甲".len().."追記甲🦀乙".len();
+    assert!(edited.set_text_edit("追記甲範囲拡張\u{5}", Some(replacement_range)));
+    crate::formats::save(&mut edited, &input).unwrap();
+    let saved = crate::formats::open(&input).unwrap();
+    std::fs::remove_file(&input).unwrap();
+    let saved = docx::write(&saved).unwrap();
+    let root = saved.get("word/document.xml").unwrap();
+    let paragraph = root.child("body").unwrap().child("p").unwrap();
+    let selected: String = paragraph
+        .elements()
+        .skip_while(|node| node.local() != "commentRangeStart")
+        .skip(1)
+        .take_while(|node| node.local() != "commentRangeEnd")
+        .map(docx::paragraph_text)
+        .collect();
+    assert_eq!(selected, "範囲拡張");
+    assert_eq!(
+        saved.parts.get("word/comments.xml"),
+        package.parts.get("word/comments.xml")
     );
 }
 

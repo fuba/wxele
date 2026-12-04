@@ -211,29 +211,41 @@ fn remap_bookmarks(
     {
         return Err(FALLBACK.into());
     }
-    let remap = |data: &[u8]| -> Result<Vec<u8>> {
-        let mut relocated = data.to_vec();
-        let mut previous = 0;
-        for index in 0..=count {
-            let offset = index * 4;
-            let cp = u32at(data, offset)?;
-            if cp < previous
-                || (index < count && cp > story_end)
-                || (index == count
-                    && if annotations {
-                        cp <= story_end
+    let remap =
+        |data: &[u8]| -> Result<Vec<u8>> {
+            let mut relocated = data.to_vec();
+            let mut previous = 0;
+            for index in 0..=count {
+                let offset = index * 4;
+                let cp = u32at(data, offset)?;
+                if cp < previous
+                    || (index < count && cp > story_end)
+                    || (index == count
+                        && if annotations {
+                            cp <= story_end
+                        } else {
+                            cp != story_end + 1
+                        })
+                {
+                    return Err(FALLBACK.into());
+                }
+                // The editor places markers swallowed by a replacement after the
+                // inserted text, while markers at its start stay before it.
+                let position =
+                    if annotations {
+                        let index = edits.partition_point(|(removed, _)| removed.end <= cp);
+                        edits.get(index).map_or(cp, |(removed, _)| {
+                            if removed.start < cp { removed.end } else { cp }
+                        })
                     } else {
-                        cp != story_end + 1
-                    })
-            {
-                return Err(FALLBACK.into());
+                        cp
+                    };
+                let mapped = remap_story_boundary(position, edits)?;
+                relocated[offset..offset + 4].copy_from_slice(&mapped.to_le_bytes());
+                previous = cp;
             }
-            let mapped = remap_story_boundary(cp, edits)?;
-            relocated[offset..offset + 4].copy_from_slice(&mapped.to_le_bytes());
-            previous = cp;
-        }
-        Ok(relocated)
-    };
+            Ok(relocated)
+        };
     let next_starts = remap(starts)?;
     let next_ends = remap(ends)?;
     let mut seen = vec![false; count];
