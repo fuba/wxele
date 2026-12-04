@@ -926,6 +926,29 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn revealing_a_merge_skips_its_hidden_frozen_anchor() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        let sheet = &mut sheets[0];
+        sheet.frozen_panes = Some((2, 2));
+        sheet.hidden_rows.insert(2);
+        sheet.hidden_columns.insert(2);
+        sheet.merges.push("B2:D3".into());
+        app.grid_body_size.set(Some(iced::Size::new(500., 500.)));
+        app.row_offset = 2;
+        app.col_offset = 4;
+        app.select_cells((3, 5), (3, 5));
+        let _ = app.update(Message::Key(
+            keyboard::Key::Named(keyboard::key::Named::ArrowLeft),
+            keyboard::Modifiers::empty(),
+        ));
+        assert_eq!(app.selected, (2, 2));
+        assert_eq!((app.row_offset, app.col_offset), (2, 2));
+    }
+
+    #[test]
     fn revealing_a_far_column_keeps_fractional_widths() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -56067,20 +56090,17 @@ impl App {
         let (top, left, last_row, last_column) = sheet
             .merged_area_at(row, column)
             .unwrap_or((row, column, row, column));
-        let row = if sheet.row_height(top) > 0.
-            && filtered_rows
-                .as_ref()
-                .is_none_or(|rows| rows.contains(&top))
-        {
-            top
+        let row = if let Some(filtered) = &filtered_rows {
+            filtered.range(top..=last_row).next().copied()
         } else {
-            row
-        };
-        let column = if sheet.column_width(left) > 0. {
-            left
-        } else {
-            column
-        };
+            sheet
+                .visible_row_bounds(top, last_row)
+                .map(|(first, _)| first)
+        }
+        .unwrap_or(row);
+        let column = (left..=last_column)
+            .find(|&column| sheet.column_width(column) > 0.)
+            .unwrap_or(column);
         let (frozen_rows, frozen_columns) = sheet.frozen_panes.unwrap_or_default();
         let first = (
             self.row_offset.max(frozen_rows) + 1,
