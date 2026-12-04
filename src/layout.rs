@@ -15092,7 +15092,22 @@ fn selected_chart_page(
     );
     let fill_page = print_size == XlsChartPrintSize::FillPage;
     if fill_page {
-        [chart_width, chart_height] = [body_width, body_height];
+        if let Some(member) = member {
+            let [_, _, a, c] = grouped_chart_frame_bounds(member, [0., 0., 1., 0.]);
+            let [_, _, b, d] = grouped_chart_frame_bounds(member, [0., 0., 0., 1.]);
+            let determinant = a * d - b * c;
+            // Solve for the frame size before rotation/shear. Some angles
+            // cannot fill both axes, so keep the original ratio and fit it.
+            if determinant.is_finite() && determinant != 0. {
+                let w = (body_width * d - b * body_height) / determinant;
+                let h = (a * body_height - body_width * c) / determinant;
+                if w.is_finite() && h.is_finite() && w >= 1. && h >= 1. {
+                    [chart_width, chart_height] = [w, h];
+                }
+            }
+        } else {
+            [chart_width, chart_height] = [body_width, body_height];
+        }
     } else if print_size == XlsChartPrintSize::Actual
         && let Some(dimensions) = if sheet.chart_sheet_print.is_some() {
             crate::formats::charts::chart_actual_print_dimensions(chart)
@@ -15111,7 +15126,11 @@ fn selected_chart_page(
     );
     // A chart frame set to fill the page uses the whole body. Its shadow is
     // clipped by the same margins and must not shrink or shift the frame.
-    let placement = if fill_page { anchor } else { visual };
+    let placement = if fill_page {
+        member.map_or(anchor, |member| grouped_chart_frame_bounds(member, anchor))
+    } else {
+        visual
+    };
     let [visual_x, visual_y, visual_width, visual_height] = placement;
     let scale = if print_size == XlsChartPrintSize::Actual {
         1.
@@ -15148,18 +15167,23 @@ fn selected_chart_page(
         } else {
             scale
         };
-        let (_, surface) = grouped_chart_surface(
-            sheet,
-            sheets,
-            member,
-            [
-                0.,
-                0.,
-                (f64::from(chart_width) * render_scale) as f32,
-                (f64::from(chart_height) * render_scale) as f32,
-            ],
-            engine,
-        )?;
+        let render_anchor = [
+            0.,
+            0.,
+            (f64::from(chart_width) * render_scale) as f32,
+            (f64::from(chart_height) * render_scale) as f32,
+        ];
+        let (bounds, surface) =
+            grouped_chart_surface(sheet, sheets, member, render_anchor, engine)?;
+        let (x, y) = if fill_page {
+            let frame = grouped_chart_frame_bounds(member, render_anchor);
+            (
+                x + (bounds[0] - frame[0]) * surface_scale,
+                y + (bounds[1] - frame[1]) * surface_scale,
+            )
+        } else {
+            (x, y)
+        };
         page.draws.extend(
             surface
                 .draws
@@ -15189,6 +15213,65 @@ fn selected_chart_page(
     }
     page.draws.push(Draw::EndClip);
     Ok((page, settings))
+}
+
+#[test]
+fn grouped_chart_fill_uses_the_transformed_frame_inside_the_page_margins() {
+    let mut sheet = Sheet::new("回転グラフ");
+    sheet.print.paper = "Letter".into();
+    sheet.print.margin = 54.;
+    let mut chart: Chart = serde_json::from_value(serde_json::json!({
+        "title": "回転", "kind": "棒", "range": "A1:B2"
+    }))
+    .unwrap();
+    chart.source_xml = Some(br#"<chartSpace xmlns="http://schemas.openxmlformats.org/drawingml/2006/chart"><printSettings/><extLst><ext uri="urn:wxele:chart-sheet-print-size:1"><printSize xmlns="urn:wxele:chart-sheet-print-size:1" mode="fill"/></ext></extLst></chartSpace>"#.to_vec().into());
+    chart.chart_paint.fill = Some([210, 230, 245, 255]);
+    sheet.grouped_charts.push(GroupedSheetChart {
+        chart,
+        group_anchor: DrawingAnchor::Absolute {
+            x: 0.,
+            y: 0.,
+            width: 320.,
+            height: 160.,
+        },
+        relative: [0., 0., 1., 1.],
+        source_sheet: None,
+        series_sources: Vec::new(),
+        rotation: 90.,
+        flips: [false; 2],
+        shear: None,
+        order: 0,
+    });
+    let mut engine = TextEngine::default();
+    for (angle, expected) in [
+        (90., [54., 54., 504., 684.]),
+        (45., [54., 144., 504., 504.]),
+    ] {
+        sheet.grouped_charts[0].rotation = angle;
+        let (page, settings) =
+            selected_chart_page(&sheet, std::slice::from_ref(&sheet), 0, true, &mut engine)
+                .unwrap();
+        assert_eq!(settings.unwrap().print_size, XlsChartPrintSize::FillPage);
+        let Some(Draw::Clip { x, y, w, h }) = page.draws.first() else {
+            panic!()
+        };
+        for (actual, expected) in [*x, *y, *w, *h].into_iter().zip(expected) {
+            assert!(
+                (actual - expected).abs() < 0.02,
+                "{angle}°: {actual} != {expected}"
+            );
+        }
+        if angle == 90. {
+            let (width, _, pixels) = engine.raster(&page, 1.);
+            let pixel = |x, y| {
+                let offset = ((y * width + x) * 4) as usize;
+                &pixels[offset..offset + 4]
+            };
+            assert_ne!(pixel(56, 56), &[255; 4]);
+            assert_ne!(pixel(555, 735), &[255; 4]);
+            assert_eq!(pixel(53, 56), &[255; 4]);
+        }
+    }
 }
 
 #[test]
