@@ -57850,8 +57850,6 @@ impl App {
                 let grid = widget::responsive(move |size| {
                     let height = size.height - grid.body_top();
                     let rows = self.sheet_view_rows(sheet, filtered_rows.as_deref(), height);
-                    self.grid_page
-                        .set((rows.len().saturating_sub(1).max(1), height));
                     let grid = Grid {
                         rows,
                         ..grid.clone()
@@ -57867,10 +57865,12 @@ impl App {
                         .iter()
                         .filter(|&&(column, _, _)| column > frozen_columns)
                         .count();
-                    self.grid_scroll_page.set((
-                        rows.saturating_sub(1).max(1) as i32,
-                        columns.saturating_sub(1).max(1) as i32,
-                    ));
+                    // Frozen rows stay on screen when paging. Keep one
+                    // scrollable row of overlap for both paging controls.
+                    let page_rows = rows.saturating_sub(1).max(1);
+                    self.grid_page.set((page_rows, height));
+                    self.grid_scroll_page
+                        .set((page_rows as i32, columns.saturating_sub(1).max(1) as i32));
                     self.grid_frame_size.set(Some(size));
                     self.grid_body_size.set(Some(iced::Size::new(
                         (size.width - grid.heading_width()).max(0.),
