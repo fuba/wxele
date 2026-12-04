@@ -2261,7 +2261,12 @@ pub(super) fn write_embedded(
         return Ok(output);
     }
     let mut page_setup = Vec::new();
-    write_chart_page_setup(sheet, &mut page_setup)?;
+    let mut inherited_sheet = Sheet::new(&sheet.name);
+    inherited_sheet.print = sheet.print.clone();
+    inherited_sheet.print.paper_source = None;
+    inherited_sheet.print.duplex = None;
+    inherited_sheet.legacy_printer_paper = sheet.legacy_printer_paper.clone();
+    write_chart_page_setup(&inherited_sheet, &mut page_setup)?;
     for (index, chart) in sheet.charts.iter().enumerate() {
         let placement = chart.placement(sheet, index);
         let size = placement.bounds(sheet).map(|[_, _, w, h]| [w, h]);
@@ -2272,6 +2277,19 @@ pub(super) fn write_embedded(
         super::legacy::bof(0x0020, &mut records);
         super::xls_print::write_header_pictures(&chart.xls_header_pictures, &mut records)?;
         let print = super::charts::chart_print_settings(sheet, chart);
+        if let Some(settings) = &print
+            && ((!settings.feed_inheritance[0]
+                && settings.print.paper_source.is_none()
+                && sheet.print.paper_source.is_some())
+                || (!settings.feed_inheritance[1]
+                    && settings.print.duplex.is_none()
+                    && sheet.print.duplex.is_some()))
+        {
+            return Err(
+                "グラフだけでプリンター既定値を使う設定を保持するには、XLSX で保存してください"
+                    .into(),
+            );
+        }
         let chart_sheet = print.as_ref().map(|settings| {
             let mut chart_sheet = Sheet::new(&sheet.name);
             chart_sheet.print = settings.print.clone();

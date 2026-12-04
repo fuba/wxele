@@ -626,6 +626,22 @@ fn embedded_chart_print_feed_retains_independent_worksheet_inheritance() {
     chart.source_xml = Some(std::sync::Arc::new(xml.bytes()));
     let xls = source.with_file_name(format!("wxele-chart-feed-{}.xls", new_chart_id()));
     let xlsx = xls.with_extension("xlsx");
+    let mut inherited = doc.clone();
+    let Content::Sheets(sheets) = &mut inherited.content else {
+        panic!()
+    };
+    let chart = &mut sheets[1].charts[0];
+    xml.remove_ns("printSettings", C);
+    chart.source_xml = Some(std::sync::Arc::new(xml.bytes()));
+    formats::save(&mut inherited, &xls).unwrap();
+    let inherited = formats::open(&xls).unwrap();
+    let Content::Sheets(sheets) = &inherited.content else {
+        panic!()
+    };
+    let settings = formats::chart_print_settings(&sheets[1], &sheets[1].charts[0]).unwrap();
+    assert_eq!(settings.feed_inheritance, [true, true]);
+    assert_eq!(settings.print.paper_source, Some(2));
+    assert_eq!(settings.print.duplex, Some(PrintDuplex::LongEdge));
     for path in [&xls, &xlsx, &xls] {
         formats::save(&mut doc, path).unwrap();
         doc = formats::open(path).unwrap();
@@ -653,6 +669,22 @@ fn embedded_chart_print_feed_retains_independent_worksheet_inheritance() {
         .print;
     assert_eq!(print.paper_source, Some(4));
     assert_eq!(print.duplex, Some(PrintDuplex::LongEdge));
+    let index = sheets
+        .iter()
+        .position(|sheet| sheet.chart_sheet_print.is_some())
+        .unwrap();
+    let (mut returned, sheet, chart) =
+        formats::move_chart_to_worksheet(&reopened, index, &sheets[1].name).unwrap();
+    formats::save(&mut returned, &xlsx).unwrap();
+    let returned = formats::open(&xlsx).unwrap();
+    let Content::Sheets(sheets) = &returned.content else {
+        panic!()
+    };
+    let settings =
+        formats::chart_print_settings(&sheets[sheet], &sheets[sheet].charts[chart]).unwrap();
+    assert_eq!(settings.feed_inheritance, [false, false]);
+    assert_eq!(settings.print.paper_source, Some(4));
+    assert_eq!(settings.print.duplex, Some(PrintDuplex::LongEdge));
     for path in [source, xls, xlsx] {
         std::fs::remove_file(path).unwrap();
     }
