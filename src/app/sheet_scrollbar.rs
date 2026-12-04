@@ -3,11 +3,12 @@ use crate::sheet_edit::Axis;
 
 pub(super) const THICKNESS: f32 = 11.;
 
-pub(super) struct SheetScrollbar {
+pub(super) struct SheetScrollbar<'a> {
     pub axis: Axis,
     pub offset: u32,
     pub maximum: u32,
     pub reversed: bool,
+    pub page: &'a std::cell::Cell<(i32, i32)>,
 }
 
 #[derive(Default)]
@@ -16,7 +17,7 @@ pub(super) struct ScrollbarState {
     wheel: ui_runtime::GridWheelState,
 }
 
-impl SheetScrollbar {
+impl SheetScrollbar<'_> {
     fn coordinate(&self, point: Point) -> f32 {
         match self.axis {
             Axis::Row => point.y,
@@ -35,7 +36,7 @@ impl SheetScrollbar {
     }
 }
 
-impl canvas::Program<Message> for SheetScrollbar {
+impl canvas::Program<Message> for SheetScrollbar<'_> {
     type State = ScrollbarState;
 
     fn update(
@@ -65,14 +66,19 @@ impl canvas::Program<Message> for SheetScrollbar {
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let point = cursor.position_in(bounds)?;
                 let position = self.coordinate(point);
-                let (start, size, travel) = self.thumb(bounds);
-                let anchor = if (start..=start + size).contains(&position) {
-                    position - start
-                } else {
-                    size / 2.
+                let (start, size, _) = self.thumb(bounds);
+                let direction =
+                    ui_runtime::sheet_scroll_track(position, start, size, self.reversed);
+                if direction == 0 {
+                    state.grab = Some(position - start);
+                    return Some(canvas::Action::request_redraw().and_capture());
+                }
+                let (rows, columns) = self.page.get();
+                let message = match self.axis {
+                    Axis::Row => Message::Scroll(rows * direction, 0),
+                    Axis::Column => Message::Scroll(0, columns * direction),
                 };
-                state.grab = Some(anchor);
-                Some(seek(position, anchor, travel))
+                Some(canvas::Action::publish(message).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 let anchor = state.grab?;
@@ -172,5 +178,60 @@ impl canvas::Program<Message> for SheetScrollbar {
         } else {
             mouse::Interaction::default()
         }
+    }
+}
+
+#[test]
+fn scrollbar_track_pages_without_grabbing_the_thumb() {
+    let page = std::cell::Cell::new((17, 8));
+    let bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(200., 200.));
+    let press = canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    for (axis, reversed, point, expected) in [
+        (Axis::Row, false, Point::new(5., 190.), (17, 0)),
+        (Axis::Column, false, Point::new(190., 5.), (0, 8)),
+        (Axis::Column, true, Point::new(190., 5.), (0, -8)),
+        (Axis::Column, true, Point::new(5., 5.), (0, 8)),
+    ] {
+        let bar = SheetScrollbar {
+            axis,
+            offset: 25,
+            maximum: 100,
+            reversed,
+            page: &page,
+        };
+        let mut state = ScrollbarState::default();
+        let (message, _, status) = canvas::Program::update(
+            &bar,
+            &mut state,
+            &press,
+            bounds,
+            mouse::Cursor::Available(point),
+        )
+        .unwrap()
+        .into_inner();
+        assert!(
+            matches!(message, Some(Message::Scroll(rows, columns)) if (rows, columns) == expected)
+        );
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(state.grab.is_none());
+
+        let (start, size, _) = bar.thumb(bounds);
+        let coord = start + size / 2.;
+        let point = match axis {
+            Axis::Row => Point::new(5., coord),
+            Axis::Column => Point::new(coord, 5.),
+        };
+        let message = canvas::Program::update(
+            &bar,
+            &mut state,
+            &press,
+            bounds,
+            mouse::Cursor::Available(point),
+        )
+        .unwrap()
+        .into_inner()
+        .0;
+        assert!(message.is_none());
+        assert!(state.grab.is_some());
     }
 }

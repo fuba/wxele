@@ -34746,6 +34746,7 @@ pub struct App {
     ruby_preedit: bool,
     preview_viewport: iced::Size,
     grid_page: std::cell::Cell<(usize, f32)>,
+    grid_scroll_page: std::cell::Cell<(i32, i32)>,
     grid_body_size: std::cell::Cell<Option<iced::Size>>,
     grid_frame_size: std::cell::Cell<Option<iced::Size>>,
     preview_image_key: Option<(usize, f32)>,
@@ -35821,6 +35822,7 @@ impl App {
             ruby_preedit: false,
             preview_viewport: iced::Size::ZERO,
             grid_page: std::cell::Cell::new((20, 480.)),
+            grid_scroll_page: std::cell::Cell::new((20, 8)),
             grid_body_size: std::cell::Cell::new(None),
             grid_frame_size: std::cell::Cell::new(None),
             preview_image_key: None,
@@ -57660,6 +57662,7 @@ impl App {
                         offset,
                         maximum,
                         reversed,
+                        page: &self.grid_scroll_page,
                     })
                 };
                 use crate::sheet_edit::Axis;
@@ -57690,6 +57693,21 @@ impl App {
                         rows,
                         ..grid.clone()
                     };
+                    let (frozen_rows, frozen_columns) = sheet.frozen_panes.unwrap_or_default();
+                    let rows = grid
+                        .rows
+                        .iter()
+                        .filter(|&&row| row > frozen_rows && sheet.row_height(row) > 0.)
+                        .count();
+                    let columns = grid
+                        .columns(size.width)
+                        .iter()
+                        .filter(|&&(column, _, _)| column > frozen_columns)
+                        .count();
+                    self.grid_scroll_page.set((
+                        rows.saturating_sub(1).max(1) as i32,
+                        columns.saturating_sub(1).max(1) as i32,
+                    ));
                     self.grid_frame_size.set(Some(size));
                     self.grid_body_size.set(Some(iced::Size::new(
                         (size.width - grid.heading_width()).max(0.),

@@ -2639,6 +2639,18 @@ pub extern "C" fn sheet_scroll_thumb(offset: u32, maximum: u32, length: f32, rev
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sheet_scroll_track(position: f32, start: f32, size: f32, reversed: i32) -> i32 {
+    let direction = if position < start {
+        -1
+    } else if position > start + size {
+        1
+    } else {
+        0
+    };
+    if reversed != 0 { -direction } else { direction }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn sheet_scroll_seek(
     coordinate: f32,
     grab: f32,

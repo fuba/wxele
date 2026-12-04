@@ -208,6 +208,7 @@ struct UiRuntime {
     grid_break_hits_buffer: usize,
     grid_drag_edge: TypedFunc<(f32, f32, f32, i32), u64>,
     sheet_scroll_thumb: TypedFunc<(u32, u32, f32, i32), u64>,
+    sheet_scroll_track: TypedFunc<(f32, f32, f32, i32), i32>,
     sheet_scroll_seek: TypedFunc<(f32, f32, f32, u32, i32), u32>,
     shortcut: TypedFunc<(u32, u32), u32>,
     preview_page: TypedFunc<(u64, u64, i32), u64>,
@@ -495,6 +496,7 @@ impl UiRuntime {
                 .call(&mut store, ())? as usize,
             grid_drag_edge: instance.get_typed_func(&store, "grid_drag_edge")?,
             sheet_scroll_thumb: instance.get_typed_func(&store, "sheet_scroll_thumb")?,
+            sheet_scroll_track: instance.get_typed_func(&store, "sheet_scroll_track")?,
             sheet_scroll_seek: instance.get_typed_func(&store, "sheet_scroll_seek")?,
             shortcut: instance.get_typed_func(&store, "keyboard_shortcut")?,
             preview_page: instance.get_typed_func(&store, "preview_page")?,
@@ -1819,6 +1821,14 @@ pub(super) fn sheet_scroll_thumb(
         f32::from_bits(value as u32),
         f32::from_bits((value >> 32) as u32),
     )
+}
+
+pub(super) fn sheet_scroll_track(position: f32, start: f32, size: f32, reversed: bool) -> i32 {
+    UI.with_borrow_mut(|ui| {
+        ui.sheet_scroll_track
+            .call(&mut ui.store, (position, start, size, reversed.into()))
+            .expect("page the sheet scrollbar track in Wasm")
+    })
 }
 
 pub(super) fn sheet_scroll_seek(
