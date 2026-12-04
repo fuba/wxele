@@ -213,6 +213,7 @@ impl std::fmt::Display for PaperSourceChoice {
             Some(3) => "中段",
             Some(4) => "手差し",
             Some(5) => "封筒",
+            Some(7) => "自動給紙",
             Some(11) => "大容量",
             Some(id) => return write!(f, "トレイ {id}"),
         })
@@ -1959,9 +1960,18 @@ impl App {
     }
     fn print_feed_controls(settings: &PrintSettings, chart: bool) -> Element<'static, Message> {
         let source = PaperSourceChoice(settings.paper_source);
-        let mut sources = [None, Some(1), Some(2), Some(3), Some(4), Some(5), Some(11)]
-            .map(PaperSourceChoice)
-            .to_vec();
+        let mut sources = [
+            None,
+            Some(1),
+            Some(2),
+            Some(3),
+            Some(4),
+            Some(5),
+            Some(7),
+            Some(11),
+        ]
+        .map(PaperSourceChoice)
+        .to_vec();
         if !sources.contains(&source) {
             sources.push(source);
         }

@@ -557,6 +557,7 @@ fn spool_source(source: i16) -> Option<(&'static str, &'static str)> {
         3 => Some(("Middle", "middle")),
         4 => Some(("Manual", "manual")),
         5 => Some(("Envelope", "envelope")),
+        7 => Some(("Auto", "auto")),
         11 => Some(("LargeCapacity", "large-capacity")),
         _ => None,
     }
@@ -652,8 +653,9 @@ fn spool_batches_for(
                 })
             });
             if let Some(slot) = slot {
-                options[0].push(',');
-                options[0].push_str(slot);
+                // lpr supplies destination defaults by option name. Set InputSlot
+                // explicitly so a fixed default cannot override this request.
+                options.push(format!("InputSlot={slot}"));
             } else {
                 report.paper_source_fallbacks += 1;
                 report
@@ -1293,9 +1295,9 @@ mod tests {
         let media = &batches[2].options[0];
         assert!(media.starts_with("media=Custom."));
         assert_eq!(batches[0].pages, 0..2);
-        assert_eq!(batches[0].options, [format!("{media},Lower")]);
+        assert_eq!(batches[0].options, [media, "InputSlot=Lower"]);
         assert_eq!(batches[1].pages, 2..3);
-        assert_eq!(batches[1].options, [format!("{media},Upper")]);
+        assert_eq!(batches[1].options, [media, "InputSlot=Upper"]);
         assert_eq!(batches[2].pages, 3..5);
     }
 
@@ -1338,7 +1340,10 @@ mod tests {
             "Envelope",
             "LargeCapacity",
         ]) {
-            assert_eq!(batch.options, [format!("media=iso_a4_210x297mm,{slot}")]);
+            assert_eq!(
+                batch.options,
+                ["media=iso_a4_210x297mm".into(), format!("InputSlot={slot}")]
+            );
         }
         let (batches, report) = spool_batches_for(
             &pages.each_ref(),
@@ -1349,7 +1354,10 @@ mod tests {
         .unwrap();
         assert_eq!(report.paper_source_fallbacks, 6);
         assert_eq!(batches.len(), 3);
-        assert_eq!(batches[1].options, ["media=iso_a4_210x297mm,Top"]);
+        assert_eq!(
+            batches[1].options,
+            ["media=iso_a4_210x297mm", "InputSlot=Top"]
+        );
         assert_eq!(batches[2].pages, 4..9);
         assert_eq!(batches[2].options, ["media=iso_a4_210x297mm"]);
 
@@ -1364,6 +1372,42 @@ mod tests {
         assert_eq!(batches.len(), 1);
         assert_eq!(batches[0].pages, 0..9);
         assert_eq!(batches[0].options, ["media=iso_a4_210x297mm"]);
+    }
+
+    #[test]
+    fn cups_automatic_source_overrides_the_queues_fixed_tray() {
+        let default = page(595.28, 841.89);
+        let automatic = Page {
+            draws: vec![Draw::PrintPaperSource(7)],
+            ..page(595.28, 841.89)
+        };
+        let pages = [&default, &automatic, &default];
+        let (batches, report) = spool_batches_for(
+            &pages,
+            &[0, 3, 4],
+            None,
+            Some("InputSlot/Media Source: *Lower Auto Manual"),
+        )
+        .unwrap();
+        assert_eq!(report.paper_source_fallbacks, 0);
+        assert_eq!(batches.len(), 3);
+        assert_eq!(batches[0].options, ["media=iso_a4_210x297mm"]);
+        assert_eq!(
+            batches[1].options,
+            ["media=iso_a4_210x297mm", "InputSlot=Auto"]
+        );
+        assert_eq!(batches[2].options, batches[0].options);
+
+        let (batches, report) = spool_batches_for(
+            &pages,
+            &[0, 3, 4],
+            None,
+            Some("InputSlot/Media Source: *Lower Manual"),
+        )
+        .unwrap();
+        assert_eq!(report.first_paper_source_fallback, Some((4, 7)));
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].pages, 0..3);
     }
 
     #[test]
@@ -1637,7 +1681,8 @@ mod tests {
         assert_eq!(
             batches[0].options,
             [
-                "media=iso_a4_210x297mm,Manual",
+                "media=iso_a4_210x297mm",
+                "InputSlot=Manual",
                 "printer-resolution=300x1200dpi"
             ]
         );
