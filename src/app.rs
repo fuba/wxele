@@ -6376,6 +6376,13 @@ mod format_editor_tests {
             let _ = app.update(Message::Key(Key::Named(forward), Modifiers::empty()));
             assert_eq!((app.selected, app.end), ((2, 3), (2, 3)));
         }
+        let _ = app.update(Message::GridFinishDrag(Some((3, 4))));
+        assert_eq!((app.selected, app.end), ((2, 3), (2, 3)));
+        let _ = app.update(Message::GridSelect(3, 2));
+        let _ = app.update(Message::GridFinishDrag(Some((3, 4))));
+        assert_eq!(app.selected_range(), (2, 2, 3, 4));
+        let _ = app.update(Message::Key(Key::Named(Named::ArrowLeft), Modifiers::SHIFT));
+        assert_eq!((app.selected, app.end), ((3, 2), (3, 2)));
     }
 
     #[test]
@@ -6911,6 +6918,7 @@ mod format_editor_tests {
         assert_eq!(clipped.x + clipped.width, edit.x + edit.width);
         let covered = Point::new(columns[1].1 + 2., grid.body_top() + grid.height(1) + 2.);
         assert_eq!(merged_grid.hit(covered, 300.), Some((1, 1)));
+        assert_eq!(merged_grid.drag_cell_at(covered, viewport), Some((2, 2)));
         assert_eq!(merged_grid.heading_selection((1, 1, 1, 1)), (1, 1, 2, 2));
         let sparse_grid = Grid {
             rows: vec![1, 500_000],
@@ -37307,6 +37315,15 @@ impl App {
 
     fn extend_cell_selection(&mut self, end: (u32, u32)) {
         self.grid_context_menu = None;
+        let end = match &self.doc().content {
+            Content::Sheets(sheets)
+                if grid_navigation_destination(&sheets[self.sheet], end, false)
+                    == self.selected =>
+            {
+                self.selected
+            }
+            _ => end,
+        };
         if self.end != end {
             self.sheet_phonetic_font_drafts_dirty = [false; 3];
             self.end = end;
@@ -59822,6 +59839,10 @@ impl Grid<'_> {
         self.sheet.row_height(row) * 1.3333333
     }
     fn hit(&self, p: Point, viewport: f32) -> Option<(u32, u32)> {
+        self.hit_position(p, viewport)
+            .map(|cell| grid_navigation_destination(self.sheet, cell, false))
+    }
+    fn hit_position(&self, p: Point, viewport: f32) -> Option<(u32, u32)> {
         let left = self.body_left();
         if p.x < left || p.x >= left + viewport - self.heading_width() || p.y < self.body_top() {
             return None;
@@ -59843,14 +59864,10 @@ impl Grid<'_> {
             rtl,
             p.x,
         )?;
-        Some(
-            self.sheet
-                .merged_area_at(row, col)
-                .map_or((row, col), |(top, left, _, _)| (top, left)),
-        )
+        Some((row, col))
     }
     fn drag_cell_at(&self, point: Point, bounds: Rectangle) -> Option<(u32, u32)> {
-        if let Some(cell) = self.hit(point, bounds.width) {
+        if let Some(cell) = self.hit_position(point, bounds.width) {
             return Some(cell);
         }
         let left = self.body_left();
@@ -59861,7 +59878,7 @@ impl Grid<'_> {
         }
         let (x, width) = visible_grid_span(&self.columns(bounds.width), 1, u32::MAX)?;
         let (y, height) = visible_grid_span(&self.visible_rows(bounds.height), 1, u32::MAX)?;
-        self.hit(
+        self.hit_position(
             Point::new(
                 point.x.clamp(x, (x + width).next_down().max(x)),
                 point.y.clamp(y, (y + height).next_down().max(y)),
@@ -60057,9 +60074,10 @@ impl Grid<'_> {
         {
             return (None, scroll);
         }
-        let Some((row, column)) = self.drag_cell_at(Point::new(x, y), bounds) else {
+        let Some(cell) = self.drag_cell_at(Point::new(x, y), bounds) else {
             return (None, scroll);
         };
+        let (row, column) = grid_navigation_destination(self.sheet, cell, false);
         let (first_row, first_column, last_row, last_column) = source;
         use crate::sheet_edit::Axis;
         match ui_runtime::grid_fill_range((row, column), source) {
@@ -61609,6 +61627,8 @@ impl canvas::Program<Message> for Grid<'_> {
             }
             let cell = if state.dragging && matches!(event, E::Move | E::Release) {
                 self.drag_cell_at(point, bounds)
+            } else if matches!(event, E::Press) && state.shift_down {
+                self.hit_position(point, bounds.width)
             } else {
                 self.hit(point, bounds.width)
             };
