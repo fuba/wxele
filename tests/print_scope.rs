@@ -237,6 +237,56 @@ fn workbook_print_omits_empty_sheets_without_numbering_them() {
 }
 
 #[test]
+fn workbook_print_only_counts_the_header_variant_that_will_be_printed() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let even_only = |name| {
+        let mut sheet = Sheet::new(name);
+        sheet.print.header_footer_variants = Some(HeaderFooterVariants {
+            different_odd_even: true,
+            even_header: "&P/&N".into(),
+            ..Default::default()
+        });
+        sheet
+    };
+    let mut data = Sheet::new("集計");
+    data.print.range = "A1".into();
+    data.print.header = "&P/&N".into();
+    let first = data.clone();
+    let mut final_sheet = data;
+    final_sheet.name = "合計".into();
+    let mut odd_restart = even_only("奇数指定");
+    odd_restart.print.first_page_number = Some(7);
+    let mut first_variant = even_only("先頭は空白");
+    first_variant.print.first_page_number = Some(8);
+    first_variant
+        .print
+        .header_footer_variants
+        .as_mut()
+        .unwrap()
+        .different_first = true;
+    *ss(&mut doc) = vec![
+        even_only("奇数ページでは空白"),
+        first,
+        even_only("偶数ページのヘッダー"),
+        odd_restart,
+        first_variant,
+        final_sheet,
+    ];
+    let pages =
+        layout::print_pages_for(&doc, &mut TextEngine::default(), PrintScope::Workbook).unwrap();
+    assert_eq!(
+        pages
+            .iter()
+            .map(|page| page.label.as_str())
+            .collect::<Vec<_>>(),
+        ["集計", "偶数ページのヘッダー", "合計"]
+    );
+    for (page, value) in pages.iter().zip(["1/3", "2/3", "3/3"]) {
+        assert_eq!(text(std::slice::from_ref(page)), value);
+    }
+}
+
+#[test]
 fn end_notes_do_not_add_a_blank_worksheet_page_when_they_are_the_only_output() {
     let mut doc = Document::new(Kind::Spreadsheet);
     let sheet = &mut ss(&mut doc)[0];

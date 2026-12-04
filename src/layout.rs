@@ -2448,6 +2448,48 @@ pub(crate) fn pages_with_slide_selection(
     })
 }
 
+fn page_header_footer(
+    settings: &PrintSettings,
+    local_page: usize,
+    page_number: i64,
+) -> (
+    crate::formats::xlsx_header_images::Variant,
+    [(&str, crate::formats::xlsx_header_images::Variant); 2],
+) {
+    use crate::formats::xlsx_header_images::Variant::{self, Even, First, Ordinary};
+    let page_variant = match &settings.header_footer_variants {
+        Some(v) if v.different_first && local_page == 1 => First,
+        Some(v) if v.different_odd_even && page_number % 2 == 0 => Even,
+        _ => Ordinary,
+    };
+    let contents: [(&str, Variant); 2] = match (&settings.header_footer_variants, page_variant) {
+        (Some(v), First) => [(&v.first_header, First), (&v.first_footer, First)],
+        (Some(v), Even) => {
+            let (header, footer) = v.even_text(settings);
+            [
+                (
+                    header,
+                    if v.inherit_even_header {
+                        Ordinary
+                    } else {
+                        Even
+                    },
+                ),
+                (
+                    footer,
+                    if v.inherit_even_footer {
+                        Ordinary
+                    } else {
+                        Even
+                    },
+                ),
+            ]
+        }
+        _ => [(&settings.header, Ordinary), (&settings.footer, Ordinary)],
+    };
+    (page_variant, contents)
+}
+
 fn build_pages(
     doc: &Document,
     engine: &mut TextEngine,
@@ -2505,6 +2547,7 @@ fn build_pages(
             });
             let omit_empty_sheets = candidates.clone().count() > 1;
             let mut omitted_empty_sheet = false;
+            let mut next_page_number = 1_i64;
             for (i, s) in candidates {
                 let start = out.len();
                 let mut areas;
@@ -2667,37 +2710,30 @@ fn build_pages(
                 let print = chart_print_override
                     .as_ref()
                     .map_or(&s.print, |settings| &settings.print);
+                let first_page_number = print.first_page_number.map_or(next_page_number, i64::from);
                 if omit_empty_sheets
                     && !chart_only
                     && areas.is_empty()
-                    && print.header.is_empty()
-                    && print.footer.is_empty()
-                    && print
-                        .header_footer_variants
-                        .as_ref()
-                        .is_none_or(|variants| {
-                            (!variants.different_first
-                                || (variants.first_header.is_empty()
-                                    && variants.first_footer.is_empty()))
-                                && (!variants.different_odd_even
-                                    || (variants.even_header.is_empty()
-                                        && variants.even_footer.is_empty()))
-                        })
                     && out.len() == start + 1
                     && out[start]
                         .draws
                         .iter()
                         .all(|draw| matches!(draw, Draw::Clip { .. } | Draw::EndClip))
-                    && (print.draft
-                        || !header_images
+                {
+                    let (variant, contents) = page_header_footer(print, 1, first_page_number);
+                    let has_text = contents.iter().any(|(text, _)| !text.is_empty());
+                    let has_picture = !has_text
+                        && !print.draft
+                        && header_images
                             .entry(i)
                             .or_insert_with(|| worksheet_header_images(s))
-                            .has_standalone_picture(print))
-                {
-                    out.pop();
-                    page_scales.pop();
-                    omitted_empty_sheet = true;
-                    continue;
+                            .has_standalone_picture(variant);
+                    if !has_text && !has_picture {
+                        out.pop();
+                        page_scales.pop();
+                        omitted_empty_sheet = true;
+                        continue;
+                    }
                 }
                 if print.draft {
                     for page in &mut out[start..] {
@@ -2725,7 +2761,13 @@ fn build_pages(
                         page.draws.extend(print.duplex.map(Draw::PrintDuplex));
                     }
                 }
-                page_sheets.extend((start..out.len()).map(|page| (i, page - start + 1)));
+                let count = out.len() - start;
+                page_sheets.extend(
+                    (0..count).map(|offset| (i, offset + 1, first_page_number + offset as i64)),
+                );
+                if count > 0 {
+                    next_page_number = first_page_number + count as i64;
+                }
             }
             if out.is_empty() {
                 if omitted_empty_sheet {
@@ -3085,12 +3127,12 @@ fn build_pages(
     // Presentation paper settings belong to physical printing, not the slide canvas.
     let slide_settings = PrintSettings::default();
     for (page_index, p) in out.iter_mut().enumerate() {
-        let (sheet, local_page) = match &doc.content {
+        let (sheet, local_page, sheet_page_number) = match &doc.content {
             Content::Sheets(sheets) => {
-                let (index, local_page) = page_sheets[page_index];
-                (Some((index, &sheets[index])), local_page)
+                let (index, local_page, number) = page_sheets[page_index];
+                (Some((index, &sheets[index])), local_page, Some(number))
             }
-            _ => (None, page_index + 1),
+            _ => (None, page_index + 1, None),
         };
         let settings = match &doc.content {
             Content::Slides(_) => &slide_settings,
@@ -3100,7 +3142,9 @@ fn build_pages(
             ),
         };
         let m = page_margins(settings, p.width, p.height)?;
-        let page_number = if local_page == 1 {
+        let page_number = if let Some(number) = sheet_page_number {
+            number
+        } else if local_page == 1 {
             settings
                 .first_page_number
                 .map(i64::from)
@@ -3109,38 +3153,7 @@ fn build_pages(
             next_page_number
         };
         next_page_number = page_number + 1;
-        use crate::formats::xlsx_header_images::Variant::{self, Even, First, Ordinary};
-        let page_variant = match &settings.header_footer_variants {
-            Some(v) if v.different_first && local_page == 1 => First,
-            Some(v) if v.different_odd_even && page_number % 2 == 0 => Even,
-            _ => Ordinary,
-        };
-        let contents: [(&str, Variant); 2] = match (&settings.header_footer_variants, page_variant)
-        {
-            (Some(v), First) => [(&v.first_header, First), (&v.first_footer, First)],
-            (Some(v), Even) => {
-                let (header, footer) = v.even_text(settings);
-                [
-                    (
-                        header,
-                        if v.inherit_even_header {
-                            Ordinary
-                        } else {
-                            Even
-                        },
-                    ),
-                    (
-                        footer,
-                        if v.inherit_even_footer {
-                            Ordinary
-                        } else {
-                            Even
-                        },
-                    ),
-                ]
-            }
-            _ => [(&settings.header, Ordinary), (&settings.footer, Ordinary)],
-        };
+        let (page_variant, contents) = page_header_footer(settings, local_page, page_number);
         let fields = crate::header_footer::Fields {
             page: page_number,
             total: total_pages,
