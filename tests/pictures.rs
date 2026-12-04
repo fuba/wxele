@@ -171,6 +171,36 @@ fn xlsx_header_and_footer_pictures_survive_save_and_render_at_print_scale() {
         package.parts["xl/media/logo.png"]
     );
     let reopened = formats::open(&output).unwrap();
+    let mut pictures_only = reopened.clone();
+    let Content::Sheets(sheets) = &mut pictures_only.content else {
+        unreachable!()
+    };
+    sheets[0].print = PrintSettings::default();
+    let mut report = Sheet::new("集計");
+    report.print.range = "A1".into();
+    sheets.push(report);
+    let mut engine = TextEngine::default();
+    for pages in [
+        layout::pages(&pictures_only, &mut engine).unwrap(),
+        layout::print_pages_for(&pictures_only, &mut engine, layout::PrintScope::Workbook).unwrap(),
+    ] {
+        assert_eq!(pages.len(), 2);
+        assert!(
+            pages[0]
+                .draws
+                .iter()
+                .any(|draw| matches!(draw, Draw::Image { .. }))
+        );
+        assert_eq!(pages[1].label, "集計");
+    }
+    let Content::Sheets(sheets) = &mut pictures_only.content else {
+        unreachable!()
+    };
+    sheets[0].print.draft = true;
+    let draft =
+        layout::print_pages_for(&pictures_only, &mut engine, layout::PrintScope::Workbook).unwrap();
+    assert_eq!(draft.len(), 1);
+    assert_eq!(draft[0].label, "集計");
     let pages = layout::pages(&reopened, &mut TextEngine::default()).unwrap();
     assert_eq!(pages.len(), 3);
     for (index, page) in pages.into_iter().enumerate() {

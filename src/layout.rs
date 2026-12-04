@@ -2460,6 +2460,19 @@ fn build_pages(
     let mut out = vec![];
     let mut page_scales = vec![];
     let mut page_sheets = vec![];
+    let mut header_images = std::collections::BTreeMap::new();
+    let worksheet_header_images = |sheet: &Sheet| {
+        let mut images = doc
+            .package
+            .as_deref()
+            .zip(sheet.source_part.as_deref())
+            .map_or_else(Default::default, |(package, part)| {
+                crate::formats::xlsx_header_images::read(package, part)
+            });
+        images.apply_xls(&doc.xls_header_picture_groups, &sheet.xls_header_pictures);
+        images.apply_edits(sheet);
+        images
+    };
     let mut chart_print_override = None;
     let mut picture_cache = PictureCache::default();
     if scope != PrintScope::Workbook && !matches!(doc.content, Content::Sheets(_)) {
@@ -2675,6 +2688,11 @@ fn build_pages(
                         .draws
                         .iter()
                         .all(|draw| matches!(draw, Draw::Clip { .. } | Draw::EndClip))
+                    && (print.draft
+                        || !header_images
+                            .entry(i)
+                            .or_insert_with(|| worksheet_header_images(s))
+                            .has_standalone_picture(print))
                 {
                     out.pop();
                     page_scales.pop();
@@ -3063,7 +3081,6 @@ fn build_pages(
         .as_deref()
         .map(crate::header_footer::directory)
         .unwrap_or_default();
-    let mut header_images = std::collections::BTreeMap::new();
     let mut next_page_number = 1_i64;
     // Presentation paper settings belong to physical printing, not the slide canvas.
     let slide_settings = PrintSettings::default();
@@ -3154,16 +3171,7 @@ fn build_pages(
                             .apply_xls(&doc.xls_header_picture_groups, &chart.xls_header_pictures);
                         return images;
                     }
-                    let mut images = doc
-                        .package
-                        .as_deref()
-                        .zip(sheet.source_part.as_deref())
-                        .map_or_else(Default::default, |(package, part)| {
-                            crate::formats::xlsx_header_images::read(package, part)
-                        });
-                    images.apply_xls(&doc.xls_header_picture_groups, &sheet.xls_header_pictures);
-                    images.apply_edits(sheet);
-                    images
+                    worksheet_header_images(sheet)
                 });
                 images.section(page_variant, variant, index, value)
             } else {
