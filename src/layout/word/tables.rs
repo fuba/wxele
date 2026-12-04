@@ -934,7 +934,7 @@ fn body_cell(
         }
         y += gap;
         let paragraph_top = y;
-        let (wrap_gaps, wrap_bottom) = block.wrap_gaps(&block.lines);
+        let (wrap_gaps, wrap_bottom) = block.wrap_gaps(&block.lines, |_, line| line.height);
         let paragraph_height = block.height();
         let mut anchors = block.floating.into_iter().peekable();
         let mut references = block.notes.into_iter().peekable();

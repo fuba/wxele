@@ -41,6 +41,7 @@ struct Block {
     break_before: BreakBefore,
     rules: ParagraphPagination,
     exact: bool,
+    natural_first_line: bool,
 }
 
 #[derive(Clone)]
@@ -184,16 +185,21 @@ impl Block {
             break_before: BreakBefore::None,
             rules: ParagraphPagination::default(),
             exact: false,
+            natural_first_line: false,
         }
     }
 
     fn height(&self) -> f32 {
-        let (gaps, bottom) = self.wrap_gaps(&self.lines);
+        let (gaps, bottom) = self.wrap_gaps(&self.lines, |_, line| line.height);
         (self.lines.iter().map(|line| line.height).sum::<f32>() + gaps.iter().sum::<f32>())
             .max(bottom)
     }
 
-    fn wrap_gaps(&self, lines: &[ShapedLine]) -> (Vec<f32>, f32) {
+    fn wrap_gaps(
+        &self,
+        lines: &[ShapedLine],
+        line_height: impl Fn(usize, &ShapedLine) -> f32,
+    ) -> (Vec<f32>, f32) {
         let mut rows: Vec<_> = self
             .floating
             .iter()
@@ -215,16 +221,18 @@ impl Block {
         let mut top = 0.;
         let gaps = lines
             .iter()
-            .map(|line| {
+            .enumerate()
+            .map(|(index, line)| {
+                let height = line_height(index, line);
                 let before = top;
                 for &[start, end] in &rows {
-                    if start + EPSILON >= top + line.height {
+                    if start + EPSILON >= top + height {
                         break;
                     }
                     top = top.max(end);
                 }
                 let gap = top - before;
-                top += line.height;
+                top += height;
                 gap
             })
             .collect();
@@ -1833,6 +1841,13 @@ fn paragraph_blocks(
                 },
                 rules,
                 exact: matches!(paragraph.format.line, Some(ParagraphLineSpacing::Exact(_))),
+                natural_first_line: match paragraph.format.line {
+                    Some(ParagraphLineSpacing::Exact(_)) => settings.suppress_top_line_spacing,
+                    Some(ParagraphLineSpacing::AtLeast(_)) => {
+                        settings.suppress_top_line_spacing || settings.suppress_top_minimum_spacing
+                    }
+                    _ => false,
+                },
             });
             index += 1;
             source_offset += segment.len() + 1;
@@ -2611,16 +2626,35 @@ fn paginate(
                 })
                 .map(|kind| content.trailing_continuation(engine, output.column_width(), kind));
             let continuation_height = continuation.as_ref().map_or(0., |rule| rule.height);
-            let (wrap_gaps, wrap_bottom) = block.wrap_gaps(remaining);
+            let natural_first = block.natural_first_line
+                && output.column == 0
+                && !output.current.has_body
+                && output.column_top <= output.current.top + EPSILON
+                && remaining[0].ink_height > 0.;
+            let height_at = |index: usize, line: &ShapedLine| {
+                if natural_first && index == 0 {
+                    line.ink_height
+                } else {
+                    line.height
+                }
+            };
+            let (wrap_gaps, wrap_bottom) = block.wrap_gaps(remaining, height_at);
             let wrap_bottom = output.current.y + continuation_height + wrap_bottom;
             let gap_at = |index| wrap_gaps.get(index).copied().unwrap_or(0.);
+            let fragment_height = |count| {
+                remaining[..count]
+                    .iter()
+                    .enumerate()
+                    .map(|(index, line)| height_at(index, line) + gap_at(index))
+                    .sum::<f32>()
+            };
             let mut used = continuation_height;
             let mut count = 0;
             let mut notes_height = 0.;
             let mut column_lines: Option<Vec<&notes::NoteLine>> = None;
             let mut notes = shaped_notes.iter().peekable();
             for (index, line) in remaining.iter().enumerate() {
-                let height = line.height + gap_at(index);
+                let height = height_at(index, line) + gap_at(index);
                 let boundary = remaining
                     .get(index + 1)
                     .map(|next| source_offset + next.source_start);
@@ -2707,7 +2741,7 @@ fn paginate(
                     continue;
                 }
                 if output.column_top > output.current.top + EPSILON
-                    && continuation_height + remaining[0].height + gap_at(0)
+                    && continuation_height + fragment_height(1)
                         > output.bottom() - output.column_top + EPSILON
                 {
                     output.advance(block.repeat_header.as_deref(), engine, true)?;
@@ -2736,7 +2770,7 @@ fn paginate(
                     && !continued
                     && remaining.len() >= 2
                     && output.used()
-                    && remaining[..2].iter().map(|line| line.height).sum::<f32>()
+                    && height_at(0, &remaining[0]) + height_at(1, &remaining[1])
                         <= output.current.bottom - output.current.top + EPSILON
                 {
                     output.advance(block.repeat_header.as_deref(), engine, false)?;
@@ -2775,12 +2809,7 @@ fn paginate(
                     }
                     output.pending_footnotes.extend(lines);
                 }
-                let end = output.current.y
-                    + remaining[..count]
-                        .iter()
-                        .enumerate()
-                        .map(|(index, line)| line.height + gap_at(index))
-                        .sum::<f32>();
+                let end = output.current.y + fragment_height(count);
                 output.place_footnotes(end.max(output.flow_end));
             }
             let x = output.body_offset();
@@ -2880,14 +2909,19 @@ fn paginate(
                             page.y
                                 + remaining[..line_index]
                                     .iter()
-                                    .map(|line| line.height)
+                                    .enumerate()
+                                    .map(|(index, line)| height_at(index, line))
                                     .sum::<f32>(),
-                            remaining[line_index].height,
+                            height_at(line_index, &remaining[line_index]),
                         ]
                     } else {
                         [
                             page.y,
-                            remaining[..count].iter().map(|line| line.height).sum(),
+                            remaining[..count]
+                                .iter()
+                                .enumerate()
+                                .map(|(index, line)| height_at(index, line))
+                                .sum(),
                         ]
                     };
                     let y = headers::place_axis(
@@ -2921,11 +2955,7 @@ fn paginate(
                 }
             }
             if let Some((fill, indent)) = block.shading {
-                let height = remaining[..count]
-                    .iter()
-                    .enumerate()
-                    .map(|(index, line)| line.height + gap_at(index))
-                    .sum();
+                let height = fragment_height(count);
                 let width = output.column_width() - indent.left - indent.right;
                 if width > 0. {
                     tables::shade(
@@ -2944,11 +2974,7 @@ fn paginate(
                 shade_offset += height;
             }
             if let Some(borders) = &block.borders {
-                let height = remaining[..count]
-                    .iter()
-                    .enumerate()
-                    .map(|(index, line)| line.height + gap_at(index))
-                    .sum();
+                let height = fragment_height(count);
                 let width = output.column_width();
                 let y = output.current.y;
                 let start = output.current.page.draws.len();
@@ -2981,7 +3007,12 @@ fn paginate(
                     });
                 }
 
-                let shift = if block.exact {
+                let height = height_at(index, line);
+                let natural = natural_first && index == 0;
+                let clip = block.exact && !natural;
+                let shift = if natural {
+                    (height - line.height) / 2.
+                } else if clip {
                     (line.height - line.ink_height).min(0.) / 2.
                 } else {
                     0.
@@ -2996,13 +3027,13 @@ fn paginate(
                                 Draw::Glyph(glyph) => Some(glyph.y - line.top + shift),
                                 _ => None,
                             })
-                            .unwrap_or(line.height * 0.8);
+                            .unwrap_or(height * 0.8);
                         output.number_line(engine, output.current.y + baseline, true);
                     } else if block.line_count == LineCount::Table && !continued && index == 0 {
                         output.number_line(engine, 0., false);
                     }
                 }
-                if block.exact {
+                if clip {
                     output.current.page.draws.push(Draw::Clip {
                         x: if geometry.len() > 1 {
                             inline_start + x
@@ -3015,7 +3046,7 @@ fn paginate(
                         } else {
                             inline_page
                         },
-                        h: line.height,
+                        h: height,
                     });
                 }
                 output.current.page.draws.extend(
@@ -3023,10 +3054,10 @@ fn paginate(
                         transform_draw(draw, 1., x, output.current.y - line.top + shift)
                     }),
                 );
-                if block.exact {
+                if clip {
                     output.current.page.draws.push(Draw::EndClip);
                 }
-                output.current.y += line.height;
+                output.current.y += height;
             }
             output.current.has_body = true;
             output.current.y = output.current.y.max(wrap_bottom);

@@ -3396,3 +3396,7 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 ## Word の段落冒頭の手動改ページ
 
 - 段落冒頭に手動改ページがあり、その前に本文がない場合は、段落前の余白を改ページ後の本文の直前へ移す。DOCX の互換設定 `suppressSpBfAfterPgBrk` が有効なときはその余白を省く。50 pt の余白を指定した文書で、設定の有無、改ページ前に本文がある場合、保存・再読込後の文字位置を検証する。[WordprocessingML の互換設定](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.suppressspacingbeforeafterpagebreak)
+
+## Word のページ先頭の固定・最小行間
+
+- DOCX の `suppressTopSpacing` が有効な場合は、ページ先頭の本文行を文字の実測高で組み、固定行間と最小行間の余白を省く。`suppressSpacingAtTopOfPage` は最小行間だけに適用する。2ページの本文で両設定と行間の種類を切り替え、後続行の間隔と再読込後の位置を照合する。[WordprocessingML の固定・最小行間](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.suppresstopspacing) [最小行間のみの場合](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.suppressspacingattopofpage)

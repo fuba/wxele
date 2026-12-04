@@ -2259,6 +2259,67 @@ fn leading_page_break_postpones_before_spacing_unless_suppressed() {
 }
 
 #[test]
+fn top_line_spacing_compatibility_applies_on_each_page() {
+    use crate::layout::{Draw, TextEngine, pages};
+    let mut engine = TextEngine::default();
+    for rule in ["exact", "atLeast", "auto"] {
+        let mut positions = Vec::new();
+        for option in [
+            "",
+            "<w:suppressSpacingAtTopOfPage/>",
+            "<w:suppressTopSpacing/>",
+        ] {
+            let mut package = write(&Document::new(Kind::Document)).unwrap();
+            let line = if rule == "auto" { 480 } else { 960 };
+            package.parts.insert(
+                "word/document.xml".into(),
+                format!(
+                    r#"<w:document xmlns:w="{W}"><w:body><w:p><w:pPr><w:spacing w:line="{line}" w:lineRule="{rule}"/></w:pPr><w:r><w:t>東</w:t><w:br/><w:t>京</w:t><w:br/><w:t>都</w:t><w:br w:type="page"/><w:t>大</w:t><w:br/><w:t>阪</w:t><w:br/><w:t>市</w:t></w:r></w:p><w:sectPr/></w:body></w:document>"#,
+                ).into_bytes(),
+            );
+            package.parts.insert(
+                "word/settings.xml".into(),
+                format!(r#"<w:settings xmlns:w="{W}"><w:compat>{option}</w:compat></w:settings>"#)
+                    .into_bytes(),
+            );
+            let doc = read(package).unwrap();
+            let reopened = read(write(&doc).unwrap()).unwrap();
+            let rows = |doc: &Document, engine: &mut TextEngine| {
+                let output = pages(doc, engine).unwrap();
+                assert_eq!(output.len(), 2);
+                output
+                    .iter()
+                    .map(|page| {
+                        page.draws
+                            .iter()
+                            .filter_map(|draw| match draw {
+                                Draw::Glyph(glyph) => Some(glyph.y),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let y = rows(&doc, &mut engine);
+            assert_eq!(rows(&reopened, &mut engine), y);
+            positions.push(y);
+        }
+        for (option, enabled) in [(1, rule == "atLeast"), (2, rule != "auto")] {
+            for (base, changed) in positions[0].iter().zip(&positions[option]) {
+                assert_eq!(base.len(), 3);
+                assert_eq!(changed.len(), 3);
+                if enabled {
+                    assert!(base[0] - changed[0] > 8., "{rule}: {base:?} {changed:?}");
+                    assert!((changed[2] - changed[1] - 48.).abs() < 0.01);
+                } else {
+                    assert_eq!(changed, base);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn changing_paper_kind_at_identical_dimensions_saves_the_selected_code() {
     let mut doc = Document::new(Kind::Document);
     doc.set_text("本文");

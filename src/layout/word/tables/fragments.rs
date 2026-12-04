@@ -163,6 +163,7 @@ pub(super) fn split(
             break_before: BreakBefore::None,
             rules: ParagraphPagination::default(),
             exact: false,
+            natural_first_line: false,
         });
     }
     Ok(result)
