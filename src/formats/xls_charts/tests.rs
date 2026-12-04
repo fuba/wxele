@@ -605,6 +605,45 @@ fn xls_chart_sheet_tab_and_print_geometry_survive_format_conversion() {
 }
 
 #[test]
+fn embedded_chart_print_feed_retains_independent_worksheet_inheritance() {
+    let source = fixture(0x1017, true, false, 0);
+    let mut doc = formats::open(&source).unwrap();
+    let Content::Sheets(sheets) = &mut doc.content else {
+        panic!()
+    };
+    sheets[1].print.paper_source = Some(2);
+    sheets[1].print.duplex = Some(PrintDuplex::LongEdge);
+    let chart = &mut sheets[1].charts[0];
+    let mut xml = super::super::xml::parse(chart.source_xml.as_ref().unwrap()).unwrap();
+    super::super::charts::ensure_chart_print_settings(&mut xml);
+    super::super::charts::write_imported_chart_print_feed(
+        &mut xml,
+        &PrintSettings {
+            paper_source: Some(4),
+            ..PrintSettings::default()
+        },
+    );
+    chart.source_xml = Some(std::sync::Arc::new(xml.bytes()));
+    let xls = source.with_file_name(format!("wxele-chart-feed-{}.xls", new_chart_id()));
+    let xlsx = xls.with_extension("xlsx");
+    for path in [&xls, &xlsx, &xls] {
+        formats::save(&mut doc, path).unwrap();
+        doc = formats::open(path).unwrap();
+        let Content::Sheets(sheets) = &doc.content else {
+            panic!()
+        };
+        let sheet = &sheets[1];
+        let settings = formats::chart_print_settings(sheet, &sheet.charts[0]).unwrap();
+        assert_eq!(settings.feed_inheritance, [false, true]);
+        assert_eq!(settings.print.paper_source, Some(4));
+        assert_eq!(settings.print.duplex, Some(PrintDuplex::LongEdge));
+    }
+    for path in [source, xls, xlsx] {
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
 fn embedded_chart_print_size_roundtrips_through_xls_and_xlsx() {
     use crate::layout::{Draw, PrintScope, TextEngine, pages_for};
     let source = fixture(0x1017, true, false, 0);

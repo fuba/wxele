@@ -2275,6 +2275,14 @@ pub(super) fn write_embedded(
         let chart_sheet = print.as_ref().map(|settings| {
             let mut chart_sheet = Sheet::new(&sheet.name);
             chart_sheet.print = settings.print.clone();
+            // A missing field in the embedded printer record inherits from
+            // the worksheet. An effective value would turn it into an override.
+            if settings.feed_inheritance[0] {
+                chart_sheet.print.paper_source = None;
+            }
+            if settings.feed_inheritance[1] {
+                chart_sheet.print.duplex = None;
+            }
             if chart_sheet.print.automatic_paper {
                 chart_sheet.print.automatic_paper = sheet.print.automatic_paper;
                 chart_sheet.legacy_printer_paper = sheet.legacy_printer_paper.clone();
