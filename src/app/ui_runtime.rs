@@ -177,6 +177,7 @@ struct UiRuntime {
     grid_inline_alignment: TypedFunc<(u32, u32, i32), u32>,
     grid_pointer: TypedFunc<(i32, i32, i32), u32>,
     grid_cell_release: TypedFunc<(i32, i32), u32>,
+    grid_heading_geometry: TypedFunc<(u32, i32, i32, i32), u32>,
     grid_cell_drag_update: TypedFunc<(i32, i32), u32>,
     grid_cell_click_matches: TypedFunc<(f32, f32, u64, i32), i32>,
     grid_commit_navigation: TypedFunc<(u32, i32, i32, i32), u32>,
@@ -457,6 +458,7 @@ impl UiRuntime {
             grid_inline_alignment: instance.get_typed_func(&store, "grid_inline_alignment")?,
             grid_pointer: instance.get_typed_func(&store, "grid_pointer")?,
             grid_cell_release: instance.get_typed_func(&store, "grid_cell_release")?,
+            grid_heading_geometry: instance.get_typed_func(&store, "grid_heading_geometry")?,
             grid_cell_drag_update: instance.get_typed_func(&store, "grid_cell_drag_update")?,
             grid_cell_click_matches: instance.get_typed_func(&store, "grid_cell_click_matches")?,
             grid_commit_navigation: instance.get_typed_func(&store, "grid_commit_navigation")?,
@@ -1951,6 +1953,74 @@ pub(super) fn grid_resize_boundary(
         }
         (best != 0).then_some(best as u32)
     })
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct GridHeadingGeometry {
+    pub row_width: f32,
+    pub column_height: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+pub(super) fn grid_heading_geometry(
+    last_row: Option<u32>,
+    show_headings: bool,
+    row_outline: bool,
+    column_outline: bool,
+) -> GridHeadingGeometry {
+    let [row_width, column_height, width, height] = UI.with_borrow_mut(|ui| {
+        ui.grid_heading_geometry
+            .call(
+                &mut ui.store,
+                (
+                    last_row.unwrap_or_default(),
+                    show_headings.into(),
+                    row_outline.into(),
+                    column_outline.into(),
+                ),
+            )
+            .expect("measure sheet headings in Wasm")
+            .to_le_bytes()
+            .map(f32::from)
+    });
+    GridHeadingGeometry {
+        row_width,
+        column_height,
+        width,
+        height,
+    }
+}
+
+#[test]
+fn grid_heading_geometry_includes_outlines_and_wide_row_numbers() {
+    assert_eq!(
+        grid_heading_geometry(Some(999_999), true, true, false),
+        GridHeadingGeometry {
+            row_width: 44.,
+            column_height: 30.,
+            width: 60.,
+            height: 30.
+        }
+    );
+    assert_eq!(
+        grid_heading_geometry(Some(1_000_000), true, false, true),
+        GridHeadingGeometry {
+            row_width: 54.,
+            column_height: 30.,
+            width: 54.,
+            height: 44.
+        }
+    );
+    assert_eq!(
+        grid_heading_geometry(None, false, true, true),
+        GridHeadingGeometry {
+            row_width: 0.,
+            column_height: 0.,
+            width: 0.,
+            height: 0.
+        }
+    );
 }
 
 pub(super) fn grid_heading_region(

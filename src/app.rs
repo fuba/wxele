@@ -34335,32 +34335,13 @@ fn grid_height_stops_once_the_viewport_is_covered() {
     );
 }
 
-fn grid_row_heading_width(last_row: Option<u32>) -> f32 {
-    if last_row.is_some_and(|row| row >= 1_000_000) {
-        54.
-    } else {
-        44.
-    }
-}
-
-fn grid_heading_width(sheet: &Sheet, last_row: Option<u32>) -> f32 {
-    if !sheet.show_headings {
-        0.
-    } else if sheet.show_outline_symbols && !sheet.row_outline_levels.is_empty() {
-        grid_row_heading_width(last_row) + 16.
-    } else {
-        grid_row_heading_width(last_row)
-    }
-}
-
-fn grid_heading_height(sheet: &Sheet) -> f32 {
-    if !sheet.show_headings {
-        0.
-    } else if sheet.show_outline_symbols && !sheet.column_outline_levels.is_empty() {
-        44.
-    } else {
-        30.
-    }
+fn grid_heading_geometry(sheet: &Sheet, last_row: Option<u32>) -> ui_runtime::GridHeadingGeometry {
+    ui_runtime::grid_heading_geometry(
+        last_row,
+        sheet.show_headings,
+        sheet.show_outline_symbols && !sheet.row_outline_levels.is_empty(),
+        sheet.show_outline_symbols && !sheet.column_outline_levels.is_empty(),
+    )
 }
 
 fn terminal_grid_offset(
@@ -42117,11 +42098,12 @@ impl App {
                     && let Content::Sheets(sheets) = &self.doc().content
                 {
                     let sheet = &sheets[self.sheet];
-                    let height = (frame.height - grid_heading_height(sheet)).max(0.);
+                    let height = (frame.height - grid_heading_geometry(sheet, None).height).max(0.);
                     let filtered = self.filtered_sheet_rows(sheet);
                     let rows = self.sheet_view_rows(sheet, filtered.as_deref(), height);
-                    let width =
-                        (frame.width - grid_heading_width(sheet, rows.last().copied())).max(0.);
+                    let width = (frame.width
+                        - grid_heading_geometry(sheet, rows.last().copied()).width)
+                        .max(0.);
                     self.grid_body_size
                         .set(Some(iced::Size::new(width, height)));
                 }
@@ -59774,13 +59756,13 @@ impl Grid<'_> {
         }
     }
     fn heading_width(&self) -> f32 {
-        grid_heading_width(self.sheet, self.rows.last().copied())
+        self.heading_geometry().width
     }
-    fn row_heading_width(&self) -> f32 {
-        grid_row_heading_width(self.rows.last().copied())
+    fn heading_geometry(&self) -> ui_runtime::GridHeadingGeometry {
+        grid_heading_geometry(self.sheet, self.rows.last().copied())
     }
     fn body_top(&self) -> f32 {
-        grid_heading_height(self.sheet)
+        self.heading_geometry().height
     }
     fn drawing_rect(&self, bounds: [f32; 4], viewport: f32) -> Rectangle {
         self.drawing_visual_rect(bounds, bounds, viewport)
@@ -60092,14 +60074,15 @@ impl Grid<'_> {
     }
     fn heading_corner(&self, viewport: f32) -> Option<Rectangle> {
         self.sheet.show_headings.then(|| {
+            let heading = self.heading_geometry();
             let x = if self.sheet.right_to_left {
-                viewport - self.heading_width()
+                viewport - heading.width
             } else {
                 0.
             };
             Rectangle::new(
                 Point::new(x, 0.),
-                iced::Size::new(self.row_heading_width(), 30.),
+                iced::Size::new(heading.row_width, heading.column_height),
             )
         })
     }
@@ -61752,9 +61735,14 @@ impl canvas::Program<Message> for Grid<'_> {
         }
         drop(cached_engine);
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let body_left = self.body_left();
-        let body_top = self.body_top();
-        let body_width = bounds.width - self.heading_width();
+        let heading = self.heading_geometry();
+        let body_left = if self.sheet.right_to_left {
+            0.
+        } else {
+            heading.width
+        };
+        let body_top = heading.height;
+        let body_width = bounds.width - heading.width;
         let body_height = bounds.height - body_top;
         let body_right = body_left + body_width;
         let row_heading_x = if self.sheet.right_to_left {
@@ -61770,7 +61758,7 @@ impl canvas::Program<Message> for Grid<'_> {
         );
         frame.fill_rectangle(
             Point::new(row_heading_x, body_top),
-            iced::Size::new(self.heading_width(), body_height.max(0.)),
+            iced::Size::new(heading.width, body_height.max(0.)),
             Color::from_rgb8(244, 246, 245),
         );
         let cols = self.columns(bounds.width);
@@ -61847,9 +61835,10 @@ impl canvas::Program<Message> for Grid<'_> {
             let marker = canvas::Path::new(|path| {
                 let x = corner.x + corner.width / 2.;
                 let direction = if self.sheet.right_to_left { -1. } else { 1. };
-                path.move_to(Point::new(x + direction * 6., 9.));
-                path.line_to(Point::new(x + direction * 6., 21.));
-                path.line_to(Point::new(x - direction * 6., 21.));
+                let y = corner.height / 2.;
+                path.move_to(Point::new(x + direction * 6., y - 6.));
+                path.line_to(Point::new(x + direction * 6., y + 6.));
+                path.line_to(Point::new(x - direction * 6., y + 6.));
                 path.close();
             });
             frame.fill(&marker, ink);
@@ -61862,7 +61851,10 @@ impl canvas::Program<Message> for Grid<'_> {
             if width <= 0. {
                 continue;
             }
-            let header = Rectangle::new(Point::new(left, 0.), iced::Size::new(width, 30.));
+            let header = Rectangle::new(
+                Point::new(left, 0.),
+                iced::Size::new(width, heading.column_height),
+            );
             if selected {
                 let background = if whole_columns {
                     selected_ink
@@ -61880,13 +61872,13 @@ impl canvas::Program<Message> for Grid<'_> {
             }
             frame.fill_rectangle(
                 Point::new(right - width.min(1.), 0.),
-                iced::Size::new(width.min(1.), 30.),
+                iced::Size::new(width.min(1.), header.height),
                 header_border,
             );
             frame.with_clip(header, |frame| {
                 frame.fill_text(canvas::Text {
                     content: column_heading(*c, self.r1c1_headings),
-                    position: Point::new(x + w / 2., 15.),
+                    position: Point::new(x + w / 2., header.height / 2.),
                     align_x: iced::advanced::text::Alignment::Center,
                     align_y: iced::alignment::Vertical::Center,
                     size: 12.into(),
@@ -62181,7 +62173,7 @@ impl canvas::Program<Message> for Grid<'_> {
                 let selected = (heading_top..=heading_bottom).contains(r);
                 let heading = Rectangle::new(
                     Point::new(row_heading_x, *y),
-                    iced::Size::new(self.row_heading_width(), *h),
+                    iced::Size::new(heading.row_width, *h),
                 );
                 let visible_height = h.min((bounds.height - y).max(0.));
                 let visible_heading = Rectangle::new(
@@ -63075,7 +63067,10 @@ impl canvas::Program<Message> for Grid<'_> {
                             } else {
                                 x + width
                             };
-                            Rectangle::new(Point::new(edge - 1., 0.), iced::Size::new(2., 30.))
+                            Rectangle::new(
+                                Point::new(edge - 1., 0.),
+                                iced::Size::new(2., heading.column_height),
+                            )
                         })
                 }
             };

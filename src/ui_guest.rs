@@ -1611,6 +1611,23 @@ pub extern "C" fn grid_drag_heading(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn grid_heading_geometry(
+    last_row: u32,
+    show_headings: i32,
+    row_outline: i32,
+    column_outline: i32,
+) -> u32 {
+    if show_headings == 0 {
+        return 0;
+    }
+    let row_width = if last_row >= 1_000_000 { 54 } else { 44 };
+    let column_height = 30;
+    let width = row_width + if row_outline != 0 { 16 } else { 0 };
+    let height = column_height + if column_outline != 0 { 14 } else { 0 };
+    u32::from_le_bytes([row_width, column_height, width, height])
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn grid_heading_region(
     x: f32,
     y: f32,
