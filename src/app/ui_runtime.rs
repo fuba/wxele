@@ -43,7 +43,7 @@ struct UiRuntime {
     tab_icon: TypedFunc<i32, u64>,
     tab_viewport: TypedFunc<(u32, f32), u32>,
     tab_page: TypedFunc<(u32, f32, f32, i32), f32>,
-    command_page: TypedFunc<(f32, f32, f32, f32), f32>,
+    command_page: TypedFunc<(f32, f32, f32, f32, i32), f32>,
     tab_reveal: TypedFunc<(u32, u32, f32, f32), f32>,
     range_reveal: TypedFunc<(f32, f32, f32, f32), f32>,
     ribbon_strip: RibbonStrip,
@@ -2521,11 +2521,25 @@ pub(super) fn ribbon_tab_page(visible: u32, offset: f32, width: f32, forward: bo
     })
 }
 
-pub(super) fn ribbon_command_page(offset: f32, width: f32, content: f32, direction: f32) -> f32 {
+#[cfg(test)]
+fn ribbon_command_page(offset: f32, width: f32, content: f32, direction: f32) -> f32 {
+    ribbon_command_scroll(offset, width, content, direction, false)
+}
+
+pub(super) fn ribbon_command_scroll(
+    offset: f32,
+    width: f32,
+    content: f32,
+    delta: f32,
+    pixels: bool,
+) -> f32 {
     UI.with_borrow_mut(|ui| {
         ui.command_page
-            .call(&mut ui.store, (offset, width, content, direction))
-            .expect("page ribbon commands in Wasm")
+            .call(
+                &mut ui.store,
+                (offset, width, content, delta, pixels.into()),
+            )
+            .expect("scroll ribbon commands in Wasm")
     })
 }
 
@@ -2536,6 +2550,8 @@ fn bundled_ribbon_command_paging_keeps_overlap_and_clamps_edges() {
     assert_eq!(ribbon_command_page(10., 300., 900., -1.), 0.);
     assert_eq!(ribbon_command_page(0., 300., 200., 1.), 0.);
     assert_eq!(ribbon_command_page(10., 80., 900., 1.), 50.);
+    assert_eq!(ribbon_command_scroll(20., 300., 900., 60., true), 80.);
+    assert_eq!(ribbon_command_scroll(20., 300., 900., -60., true), 0.);
 }
 
 pub(super) fn ribbon_tab_reveal(visible: u32, name: &str, offset: f32, width: f32) -> f32 {

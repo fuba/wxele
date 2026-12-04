@@ -2849,6 +2849,13 @@ impl App {
                     .height(Length::Shrink)
                     .direction(direction);
                     use crate::ui_abi::{RIBBON_TAB_LIST, RIBBON_TAB_NEXT, RIBBON_TAB_PREVIOUS};
+                    let controls: Element<'_, Message> = if layout.vertical[0] == 0 {
+                        widget::mouse_area(controls)
+                            .on_scroll(Message::ScrollRibbonWheel)
+                            .into()
+                    } else {
+                        controls.into()
+                    };
                     let mut controls = Some(controls);
                     let children = layout.children.map(|child| match child {
                         RIBBON_TAB_PREVIOUS => ribbon_scroll_button(
@@ -17303,9 +17310,12 @@ impl iced::advanced::widget::Operation<Message> for RevealRibbonItem {
     }
 }
 
-pub(super) struct PageRibbonCommands(pub f32);
+pub(super) enum ScrollRibbonCommands {
+    Page(f32),
+    Wheel(mouse::ScrollDelta),
+}
 
-impl iced::advanced::widget::Operation<Message> for PageRibbonCommands {
+impl iced::advanced::widget::Operation<Message> for ScrollRibbonCommands {
     fn traverse(
         &mut self,
         operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<Message>),
@@ -17324,11 +17334,20 @@ impl iced::advanced::widget::Operation<Message> for PageRibbonCommands {
         if id != Some(&iced::advanced::widget::Id::new(RIBBON_COMMANDS_SCROLL)) {
             return;
         }
-        let offset = ui_runtime::ribbon_command_page(
+        let (delta, pixels) = match *self {
+            Self::Page(direction) => (direction, false),
+            // The child scrollable consumes horizontal trackpad gestures and
+            // Shift-wheel first. Translate only otherwise unused vertical motion.
+            Self::Wheel(mouse::ScrollDelta::Lines { x: 0., y }) => (-60. * y, true),
+            Self::Wheel(mouse::ScrollDelta::Pixels { x: 0., y }) => (-y, true),
+            Self::Wheel(_) => return,
+        };
+        let offset = ui_runtime::ribbon_command_scroll(
             translation.x,
             bounds.width,
             content_bounds.width,
-            self.0,
+            delta,
+            pixels,
         );
         if offset != translation.x {
             state.scroll_to(scrollable::AbsoluteOffset {

@@ -3017,10 +3017,16 @@ pub extern "C" fn ribbon_command_page(
     width: f32,
     content: f32,
     direction: f32,
+    pixels: i32,
 ) -> f32 {
     let overlap = f32::from(RIBBON_HEADER_BUTTON_HEIGHT).min(width / 2.);
     let end = (content - width).max(0.);
-    (offset + direction * (width - overlap)).clamp(0., end)
+    let delta = if pixels != 0 {
+        direction
+    } else {
+        direction * (width - overlap)
+    };
+    (offset + delta).clamp(0., end)
 }
 
 #[unsafe(no_mangle)]
