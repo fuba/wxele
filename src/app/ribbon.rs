@@ -17652,6 +17652,7 @@ fn hint<'a>(content: impl Into<Element<'a, Message>>, label: &'a str) -> Element
             .style(container::rounded_box),
         widget::tooltip::Position::Bottom,
     )
+    .delay(iced::time::Duration::from_millis(450))
     .into()
 }
 
