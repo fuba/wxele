@@ -88,6 +88,8 @@
 
 ### 検証・実装の記録
 
+- Linux 版と同じ実装の Windows x64 ポータブル版を作成した。ZIP を展開し、925ファイルのハッシュと配布フォント・ライセンス29ファイルを検証した。Microsoft Print to PDF で6形式の全10ページを照合し、144 DPI の描画境界の差は最大3ピクセルだった。Linux GUI で変換した3帳票の XLSX と XLS を Windows 版で開き、全8ページの寸法・本文・144 DPI の描画が一致した。Word GUI のルビ保存も確認した。アーカイブと証跡は `artifacts/portable-windows-current-a0fbc67/`。初回は容量監視で停止し、展開済みの Linux 配布物を保持したうえで再生成可能な Linux ビルド出力を整理して再試行した。完了後の Windows と WSL の監視対象キャッシュは合計3,358,776,580バイト。
+
 - 公開版 `a0fbc67` を Linux x64 のポータブルアーカイブにまとめた。展開後の1,045ファイルの一覧とハッシュを検証し、GUI の6形式の別名保存・再読込では全10ページの PDF が保存前とバイト一致した。CUPS の8ジョブは直接出力と一致し、XLSX から XLS に変換した3帳票も、全8ページで用紙寸法・本文・144 DPI の描画が一致した。アーカイブと証跡は `artifacts/portable-linux-current-a0fbc67/`。
 
 - 標準書式に罫線だけを加えた XLSX で、適用後のセル書式が等しい場合に XLS へ変換できるようにした。表示列の `hidden` 省略も明示的な偽と同じ扱いにする。Linux GUI で保留していた斜め罫線付き結合セルの2帳票を XLS に保存し、行指定・列指定ともに、変換前後の全6ページの寸法・本文・144 DPI の描画が一致した。未対応の罫線属性を持つ版は引き続き拒否する。証跡は `artifacts/legacy-xls-oversized-diagonal-20261204/` の `verify-diagonal-conversion.py` と対応する PDF。Linux ライブラリテストは1,766件通過、3件スキップ。
