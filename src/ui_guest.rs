@@ -2479,15 +2479,15 @@ fn grid_edge_scroll(position: f32, start: f32, end: f32, reversed: i32) -> i32 {
     if start >= end {
         return 0;
     }
-    // Start scrolling before the pointer leaves the window on a maximized sheet.
+    // Both edges are reachable without moving through a header or scrollbar.
     let margin = 6.0_f32.min((end - start) / 4.);
     let (direction, distance) = if position < start {
         (-1, start - position)
     } else if position >= end {
         (1, position - end)
-    } else if reversed != 0 && position < start + margin {
+    } else if position < start + margin {
         (-1, 0.)
-    } else if reversed == 0 && position >= end - margin {
+    } else if position >= end - margin {
         (1, 0.)
     } else {
         return 0;

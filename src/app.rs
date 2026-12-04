@@ -7675,7 +7675,8 @@ mod format_editor_tests {
             edge_scroll_progress: state.edge_scroll_progress,
             ..Default::default()
         };
-        let other_edge = mouse::Cursor::Available(Point::new(bounds.width + 3., outside.y));
+        let leading_edge = grid.body_left() + bounds.width - grid.heading_width();
+        let other_edge = mouse::Cursor::Available(Point::new(leading_edge - 2., outside.y));
         assert!(matches!(
             canvas::Program::update(&grid, &mut reversed, &timer, bounds, other_edge)
                 .and_then(|action| action.into_inner().0),

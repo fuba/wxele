@@ -5967,6 +5967,9 @@ mod tests {
         assert_eq!(remainder.remainder, [0., -8.]);
         assert_eq!(grid_drag_edge(95., 0., 100., false).1, 1);
         assert_eq!(grid_drag_edge(5., 0., 100., true).1, 1);
+        assert_eq!(grid_drag_edge(5., 0., 100., false), (5., -1));
+        assert_eq!(grid_drag_edge(95., 0., 100., true), (95., -1));
+        assert_eq!(grid_drag_edge(0.5, 0., 4., false).1, -1);
         assert_eq!(grid_drag_edge(90., 0., 100., false).1, 0);
         assert_eq!(grid_drag_edge(10., 0., 100., true).1, 0);
         assert_eq!(grid_drag_edge(2., 0., 4., false).1, 0);
