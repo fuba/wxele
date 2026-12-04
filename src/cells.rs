@@ -1267,6 +1267,54 @@ fn autofit_width_accounts_for_rich_text_at_each_orientation() {
 }
 
 #[test]
+fn short_fixed_rows_keep_the_parent_visible_across_vertical_alignments() {
+    let mut cell = Cell {
+        input: "山".into(),
+        original_input: Some("山".into()),
+        display: "山".into(),
+        phonetic_text: Some("やま".into()),
+        phonetic_runs: vec![PhoneticRun {
+            start: 0,
+            end: 1,
+            text: "やま".into(),
+        }],
+        show_phonetic: true,
+        style: Style {
+            size: 18.,
+            wrap: false,
+            ..Style::default()
+        },
+        ..Cell::default()
+    };
+    cell.phonetic_font = Some(Style {
+        size: 14.,
+        ..cell.default_phonetic_font()
+    });
+    let mut engine = TextEngine::default();
+    let mut parent_baseline = |align: &str, height| {
+        cell.style.vertical = align.into();
+        text_draws(&cell, &mut engine, [0., 0., 100., height], 1.)
+            .into_iter()
+            .find_map(|draw| match draw {
+                Draw::Glyph(glyph) if glyph.unicode == "山" => Some(glyph.y),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let bottom = parent_baseline("bottom", 22.);
+    assert!(bottom > 0. && bottom < 22.);
+    for alignment in ["top", "center", "distributed", "justify"] {
+        assert!(
+            (parent_baseline(alignment, 22.) - bottom).abs() < 0.001,
+            "{alignment}"
+        );
+    }
+    let top = parent_baseline("top", 70.);
+    let center = parent_baseline("center", 70.);
+    assert!(top < center && center < parent_baseline("bottom", 70.));
+}
+
+#[test]
 fn stacked_phonetics_stay_to_the_right_of_upright_base_text() {
     let mut cell = Cell {
         input: "山川".into(),
@@ -3869,18 +3917,24 @@ fn cell_text_draws_clipped(
                 }
                 engine.shape_cell_lines(&text, &style, shape_width, ch, align_value)
             });
-        let dy = y
-            + scale
-            + match style.vertical.as_str() {
+        let spare_height = ch - th;
+        let vertical_offset = if rendered_phonetic
+            && !style.wrap
+            && !text.contains(['\r', '\n'])
+            && spare_height < 0.
+        {
+            // Keep the parent line inside a short fixed row. The cell clip
+            // trims the reading above it when the two lines cannot both fit.
+            spare_height
+        } else {
+            match style.vertical.as_str() {
                 "top" => 0.,
-                "center" => ((ch - th) / 2.).max(0.),
-                "distributed" => ((ch - th) / 2.).max(0.),
+                "center" | "distributed" => (spare_height / 2.).max(0.),
                 "justify" => 0.,
-                // In a short fixed row, keep the bottom-aligned parent readable.
-                // The cell clip trims the reading above it if there is no room.
-                _ if rendered_phonetic && !style.wrap && !text.contains(['\r', '\n']) => ch - th,
-                _ => (ch - th).max(0.),
-            };
+                _ => spare_height.max(0.),
+            }
+        };
+        let dy = y + scale + vertical_offset;
         let origin = x + left + offset;
         if repeats && tw.is_finite() && tw > 0. {
             let copies = (cw / tw).floor().max(1.) as usize;
