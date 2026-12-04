@@ -14666,17 +14666,7 @@ fn xlsx_formula_text(formula: &str) -> std::borrow::Cow<'_, str> {
         lexer::{Lexer, LexerMode},
         token::TokenType,
     };
-    const REPLACEMENTS: [(&str, &str); 3] = [
-        ("JIS", "DBCS"),
-        ("UNICODE", "_xlfn.UNICODE"),
-        ("UNICHAR", "_xlfn.UNICHAR"),
-    ];
-    if !REPLACEMENTS.iter().any(|(name, _)| {
-        formula
-            .as_bytes()
-            .windows(name.len())
-            .any(|word| word.eq_ignore_ascii_case(name.as_bytes()))
-    }) {
+    if !formula.contains('(') {
         return formula.into();
     }
     let (Ok(locale), Ok(language)) = (
@@ -14698,18 +14688,15 @@ fn xlsx_formula_text(formula: &str) -> std::borrow::Cow<'_, str> {
             TokenType::EOF => break,
             TokenType::Illegal(_) => return formula.into(),
             TokenType::Ident(name) => {
-                let Some(&(original, replacement)) = REPLACEMENTS
-                    .iter()
-                    .find(|(original, _)| name.eq_ignore_ascii_case(original))
-                else {
+                let Some(replacement) = ironcalc_base::xlsx_function_name(&name) else {
                     continue;
                 };
                 if lexer.peek_token() != TokenType::LeftParenthesis {
                     continue;
                 }
                 let end = offsets[lexer.get_position() as usize];
-                if let Some(start) = end.checked_sub(original.len())
-                    && formula.as_bytes()[start..end].eq_ignore_ascii_case(original.as_bytes())
+                if let Some(start) = end.checked_sub(name.len())
+                    && formula.as_bytes()[start..end].eq_ignore_ascii_case(name.as_bytes())
                 {
                     result.push_str(&formula[copied..start]);
                     result.push_str(replacement);

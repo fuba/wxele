@@ -164,6 +164,12 @@ fn xls_phonetic_survives_shared_string_continuations_and_resave() {
         cell.original_input = Some(cell.input.clone());
         cell.phonetic_text = Some(reading.clone());
         cell.style.size = 18.;
+        if index == 1 {
+            cell.phonetic_font = Some(Style {
+                size: 9.,
+                ..cell.style.clone()
+            });
+        }
         put(&mut doc, &format!("B{row}"), &format!("=PHONETIC(A{row})"));
     }
     formats::save(&mut doc, &path).unwrap();
@@ -184,7 +190,9 @@ fn xls_phonetic_survives_shared_string_continuations_and_resave() {
         );
         let base = &cells[&format!("A{row}")];
         assert_eq!(base.style.size, 18.);
-        assert_eq!(base.phonetic_font.as_ref().unwrap().size, 9.);
+        // BIFF stores the default 2.52 pt size in twentieths of a point.
+        let expected_ruby_size = if index == 0 { 2.5 } else { 9. };
+        assert_eq!(base.phonetic_font.as_ref().unwrap().size, expected_ruby_size);
         assert_eq!(&cells[&format!("B{row}")].value, reading);
     }
     sm(&mut reopened).cells.get_mut("A1").unwrap().style.bold = true;

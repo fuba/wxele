@@ -2323,6 +2323,37 @@ impl Function {
     }
 }
 
+/// Returns the XLSX spelling when a worksheet function needs a different name.
+pub fn xlsx_function_name(name: &str) -> Option<&'static str> {
+    use std::{collections::HashMap, sync::OnceLock};
+
+    static NAMES: OnceLock<HashMap<String, String>> = OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        let language = get_default_language();
+        let mut names: HashMap<_, _> = Function::into_iter()
+            // These two functions also need binding-aware parameter serialization.
+            .filter(|function| !matches!(function, Function::Let | Function::Lambda))
+            .filter_map(|function| {
+                let serialized = function.to_xlsx_string();
+                serialized
+                    .starts_with("_xlfn.")
+                    .then(|| (function.to_localized_name(language), serialized))
+            })
+            .collect();
+        names.insert("JIS".into(), "DBCS".into());
+        names
+    });
+    names
+        .get(name)
+        .or_else(|| {
+            name.bytes()
+                .any(|c| c.is_ascii_lowercase())
+                .then(|| names.get(&name.to_ascii_uppercase()))
+                .flatten()
+        })
+        .map(String::as_str)
+}
+
 impl<'a> Model<'a> {
     pub(crate) fn evaluate_function(
         &mut self,

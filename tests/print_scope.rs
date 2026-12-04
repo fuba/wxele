@@ -17,6 +17,10 @@ fn worksheet_unicode_functions_accept_ranges_and_arrays_after_xlsx_roundtrip() {
     sheet.ensure_cell(1, 1).input = "日本語".into();
     sheet.ensure_cell(2, 1).input = "😀絵文字".into();
     sheet.ensure_cell(3, 1).input = "=1/0".into();
+    sheet.ensure_cell(1, 3).input = "1".into();
+    sheet.ensure_cell(2, 3).input = "2".into();
+    sheet.ensure_cell(1, 4).input = "日本".into();
+    sheet.ensure_cell(2, 4).input = "Tiếng Việt".into();
     for (index, formula) in [
         "=INDEX(UNICODE(A1:A3),1)",
         "=INDEX(UNICODE(A1:A3),2)",
@@ -25,6 +29,9 @@ fn worksheet_unicode_functions_accept_ranges_and_arrays_after_xlsx_roundtrip() {
         "=INDEX(UNICHAR({26085,55296}),1,2)",
         "=INDEX(UNICODE(A1:A4),4)",
         "=UNICHAR(26085)&\"UNICODE(😀)\"&_xlfn.UNICHAR(128512)",
+        "=textjoin(\"-\",TRUE,\"中文\",\"한국어\")",
+        "=IFNA(XLOOKUP(2,C1:C2,D1:D2),\"missing\")",
+        "=SUM(INDEX(SORT({3;1;2}),1),2)",
     ]
     .into_iter()
     .enumerate()
@@ -63,6 +70,15 @@ fn worksheet_unicode_functions_accept_ranges_and_arrays_after_xlsx_roundtrip() {
         formula("B7"),
         "_xlfn.UNICHAR(26085)&\"UNICODE(😀)\"&_xlfn.UNICHAR(128512)"
     );
+    assert_eq!(
+        formula("B8"),
+        "_xlfn.TEXTJOIN(\"-\",TRUE,\"中文\",\"한국어\")"
+    );
+    assert_eq!(
+        formula("B9"),
+        "_xlfn.IFNA(_xlfn.XLOOKUP(2,C1:C2,D1:D2),\"missing\")"
+    );
+    assert_eq!(formula("B10"), "SUM(INDEX(_xlfn._xlws.SORT({3;1;2}),1),2)");
     for mut book in [doc, reopened.unwrap()] {
         book.recalculate();
         let sheet = &ss(&mut book)[0];
@@ -74,6 +90,9 @@ fn worksheet_unicode_functions_accept_ranges_and_arrays_after_xlsx_roundtrip() {
             "#N/A",
             "#VALUE!",
             "日UNICODE(😀)😀",
+            "中文-한국어",
+            "Tiếng Việt",
+            "3",
         ]
         .into_iter()
         .enumerate()
