@@ -174,9 +174,14 @@ fn remap_bookmarks(
     fib: usize,
     story_end: u32,
     edits: &[(Range<u32>, u32)],
+    annotations: bool,
 ) -> Result<()> {
-    // FibRgFcLcb97 stores the names, starts and ends in parallel tables.
-    let pairs = [21, 22, 23].map(|index| fib + 2 + index * 8);
+    let indexes = if annotations {
+        [37, 42, 43]
+    } else {
+        [21, 22, 23]
+    };
+    let pairs = indexes.map(|index| fib + 2 + index * 8);
     let read = |pair| -> Result<&[u8]> {
         let length = u32at(word, pair + 4)? as usize;
         if length == 0 {
@@ -191,6 +196,9 @@ fn remap_bookmarks(
     let [names, starts, ends] = [read(pairs[0])?, read(pairs[1])?, read(pairs[2])?];
     if names.is_empty() && starts.is_empty() && ends.is_empty() {
         return Ok(());
+    }
+    if annotations {
+        doc_comments::annotation_bookmarks(names, starts, ends, story_end as usize)?;
     }
     if starts.len() < 12 || !(starts.len() - 4).is_multiple_of(8) {
         return Err(FALLBACK.into());
@@ -211,7 +219,12 @@ fn remap_bookmarks(
             let cp = u32at(data, offset)?;
             if cp < previous
                 || (index < count && cp > story_end)
-                || (index == count && cp != story_end + 1)
+                || (index == count
+                    && if annotations {
+                        cp <= story_end
+                    } else {
+                        cp != story_end + 1
+                    })
             {
                 return Err(FALLBACK.into());
             }
@@ -234,6 +247,10 @@ fn remap_bookmarks(
             return Err(FALLBACK.into());
         }
         *used = true;
+    }
+    if annotations {
+        let next_end = remap_story_boundary(story_end, edits)? as usize;
+        doc_comments::annotation_bookmarks(names, &next_starts, &next_ends, next_end)?;
     }
     for (pair, data) in [pairs[1], pairs[2]]
         .into_iter()
@@ -838,7 +855,7 @@ fn prepare_resize_tables(
         let pair = fib + 2 + index * 8;
         // Pair 87 is the last-saved FILETIME, not a stream reference.
         if matches!(index, 0..=3 | 6 | 11..=13 | 15..=17 | 21..=23 | 27..=29 | 31..=33 | 46..=47 | 71 | 87)
-            || (has_comments && matches!(index, 4 | 5 | 19 | 36 | 112))
+            || (has_comments && matches!(index, 4 | 5 | 19 | 36 | 37 | 42 | 43 | 112))
         {
             continue;
         }
@@ -994,7 +1011,7 @@ fn resize_main_story(
             doc_comments::Comments::read(word, table, fib + 2, lw + 2, main_end as usize)
                 .ok()
                 .flatten()
-                .filter(doc_comments::Comments::has_only_point_references)
+                .filter(doc_comments::Comments::has_complete_anchors)
                 .ok_or(unsupported)?;
         Some(comments)
     } else {
@@ -1233,7 +1250,10 @@ fn resize_main_story(
     }
     next.extend_from_slice(tail);
     let final_count = u32::try_from(next.len()).map_err(|_| FALLBACK)?;
-    remap_bookmarks(word, table, fib, story_end, &edits)?;
+    remap_bookmarks(word, table, fib, story_end, &edits, false)?;
+    if comments.is_some() {
+        remap_bookmarks(word, table, fib, main_end, &edits, true)?;
+    }
     let pair = fib + 2 + 6 * 8;
     let length = u32at(word, pair + 4)? as usize;
     if length != 0 {
@@ -1686,6 +1706,42 @@ fn merge_character_ranges(
         }
     }
     output
+}
+
+fn comment_positions(package: &Package) -> Result<Vec<(usize, usize, String, String)>> {
+    let root = package.get("word/document.xml")?;
+    let body = root.child("body").ok_or(FALLBACK)?;
+    let mut positions = Vec::new();
+    for (paragraph_index, paragraph) in body.elements().filter(|e| e.local() == "p").enumerate() {
+        let mut offset = 0;
+        for child in paragraph.elements() {
+            let mut record = |marker: &Element, offset| -> Result<()> {
+                positions.push((
+                    paragraph_index,
+                    offset,
+                    marker.local().into(),
+                    marker.attr("w:id").ok_or(FALLBACK)?.into(),
+                ));
+                Ok(())
+            };
+            match child.local() {
+                "commentRangeStart" | "commentRangeEnd" => record(child, offset)?,
+                "r" => {
+                    let mut run_offset = offset;
+                    for part in child.elements() {
+                        if part.local() == "commentReference" {
+                            record(part, run_offset)?;
+                        } else {
+                            run_offset += docx::paragraph_text(part).encode_utf16().count();
+                        }
+                    }
+                }
+                _ => {}
+            }
+            offset += docx::paragraph_text(child).encode_utf16().count();
+        }
+    }
+    Ok(positions)
 }
 
 fn same_legacy_projection(expected: &Package, target: &Package) -> Result<bool> {
@@ -4620,11 +4676,15 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
             if (ruby_changed || resized) && docx::body_ruby_markup(&saved)? != desired_ruby {
                 return Err(ruby_error.into());
             }
-            if resized
-                && let Some(comments) = target.parts.get("word/comments.xml")
-                && docx::write(&saved)?.parts.get("word/comments.xml") != Some(comments)
-            {
-                return Err("旧 DOC に書き込んだコメントを再読込で確認できませんでした。".into());
+            if resized && let Some(comments) = target.parts.get("word/comments.xml") {
+                let saved_package = docx::write(&saved)?;
+                if saved_package.parts.get("word/comments.xml") != Some(comments)
+                    || comment_positions(&saved_package)? != comment_positions(&target)?
+                {
+                    return Err(
+                        "旧 DOC に書き込んだコメントを再読込で確認できませんでした。".into(),
+                    );
+                }
             }
             if !matches!(&saved.content, Content::Text(paragraphs) if paragraphs == new)
                 || !page_edits(Some(&saved.print), &doc.print)?.is_empty()

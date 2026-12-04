@@ -20,10 +20,10 @@ struct Comment {
 }
 
 impl Comments {
-    pub(super) fn has_only_point_references(&self) -> bool {
+    pub(super) fn has_complete_anchors(&self) -> bool {
         self.entries
             .iter()
-            .all(|entry| entry.point && entry.anchor.is_none())
+            .all(|entry| entry.point == entry.anchor.is_none())
     }
 
     pub(super) fn read(
@@ -406,7 +406,7 @@ fn insert_range_marker(
     false
 }
 
-fn annotation_bookmarks(
+pub(super) fn annotation_bookmarks(
     tags: &[u8],
     starts: &[u8],
     ends: &[u8],
@@ -663,7 +663,8 @@ fn annotation_bookmark_targets_text_without_splitting_an_emoji() {
     let id = new_chart_id();
     let input = std::env::temp_dir().join(format!("wxele-range-comment-{id}.doc"));
     let output = input.with_extension("docx");
-    std::fs::write(&input, compound.into_inner().into_inner()).unwrap();
+    let bytes = compound.into_inner().into_inner();
+    std::fs::write(&input, &bytes).unwrap();
     let mut projected = crate::formats::open(&input).unwrap();
     assert_eq!(projected.text(), text);
     crate::formats::save(&mut projected, &output).unwrap();
@@ -685,6 +686,23 @@ fn annotation_bookmark_targets_text_without_splitting_an_emoji() {
     assert_eq!(markers[1].attr("w:id"), Some("0"));
     assert_eq!(markers[3].attr("w:id"), Some("0"));
     assert!(package.parts.contains_key("word/comments.xml"));
+
+    std::fs::write(&input, bytes).unwrap();
+    let mut edited = crate::formats::open(&input).unwrap();
+    assert!(edited.set_text_edit(&format!("追記{text}"), Some(0..0)));
+    crate::formats::save(&mut edited, &input).unwrap();
+    let saved = crate::formats::open(&input).unwrap();
+    std::fs::remove_file(&input).unwrap();
+    let saved = docx::write(&saved).unwrap();
+    let expected = docx::write(&edited).unwrap();
+    assert_eq!(
+        saved.parts.get("word/comments.xml"),
+        package.parts.get("word/comments.xml")
+    );
+    assert_eq!(
+        saved.parts.get("word/document.xml"),
+        expected.parts.get("word/document.xml")
+    );
 }
 
 #[test]
