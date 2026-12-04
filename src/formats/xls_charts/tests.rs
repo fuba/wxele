@@ -638,6 +638,21 @@ fn embedded_chart_print_feed_retains_independent_worksheet_inheritance() {
         assert_eq!(settings.print.paper_source, Some(4));
         assert_eq!(settings.print.duplex, Some(PrintDuplex::LongEdge));
     }
+    let mut dedicated = formats::move_chart_to_sheet(&doc, 1, (0, false)).unwrap();
+    formats::save(&mut dedicated, &xlsx).unwrap();
+    let mut dedicated = formats::open(&xlsx).unwrap();
+    save_xls_with_comparison_details(&mut dedicated, &xls);
+    let reopened = formats::open(&xls).unwrap();
+    let Content::Sheets(sheets) = &reopened.content else {
+        panic!()
+    };
+    let print = &sheets
+        .iter()
+        .find(|sheet| sheet.chart_sheet_print.is_some())
+        .unwrap()
+        .print;
+    assert_eq!(print.paper_source, Some(4));
+    assert_eq!(print.duplex, Some(PrintDuplex::LongEdge));
     for path in [source, xls, xlsx] {
         std::fs::remove_file(path).unwrap();
     }

@@ -11900,6 +11900,9 @@ pub(super) fn rebuild_for_xls_comparison(d: &Document, source: &Package) -> Resu
             let Some(part) = sheet.source_part.as_deref() else {
                 continue;
             };
+            if sheet.chart_sheet_print.is_some() {
+                align_chart_sheet_printer_link(source, &mut rebuilt, part);
+            }
             if let Some(note) = note_part(source, part)?
                 && note_part(&rebuilt, part)?.as_ref() == Some(&note)
                 && let (Ok(original), Ok(candidate)) = (source.get(&note), rebuilt.get(&note))
@@ -11916,6 +11919,81 @@ pub(super) fn rebuild_for_xls_comparison(d: &Document, source: &Package) -> Resu
         }
     }
     Ok(rebuilt)
+}
+
+fn align_chart_sheet_printer_link(source: &Package, rebuilt: &mut Package, part: &str) {
+    let rel_part = super::charts::relpath(part);
+    let (Ok(original), Ok(mut candidate), Ok(old_links), Ok(mut links)) = (
+        source.get(part),
+        rebuilt.get(part),
+        source.get(&rel_part),
+        rebuilt.get(&rel_part),
+    ) else {
+        return;
+    };
+    let (Some(old_setup), Some(new_setup)) = (
+        original.child_ns("pageSetup", NS),
+        candidate.child_ns_mut("pageSetup", NS),
+    ) else {
+        return;
+    };
+    let (Some(old_id), Some(new_id)) = (old_setup.attr("r:id"), new_setup.attr("r:id")) else {
+        return;
+    };
+    let (Some(old_target), Some(new_target)) = (
+        printer_settings_part(source, part, old_setup),
+        printer_settings_part(rebuilt, part, new_setup),
+    ) else {
+        return;
+    };
+    if old_target != new_target
+        || (old_id != new_id && links.elements().any(|link| link.attr("Id") == Some(old_id)))
+    {
+        return;
+    }
+    let Some(old_link) = old_links
+        .elements()
+        .find(|link| link.attr("Id") == Some(old_id))
+    else {
+        return;
+    };
+    let Some(new_link) = links
+        .elements_mut()
+        .find(|link| link.attr("Id") == Some(new_id))
+    else {
+        return;
+    };
+    if let Some(target) = old_link.attr("Target") {
+        new_link.set("Target", target);
+    }
+    // Moving a chart can write defaults explicitly. Match that spelling only
+    // when the regenerated setup already resolves to the same value.
+    let device = printer_mode(rebuilt, part, new_setup);
+    let (copies, [horizontal, vertical]) = page_setup_defaults(new_setup, device.as_ref());
+    let orientation = if default_print_landscape(new_setup, device.as_ref()) {
+        "landscape"
+    } else {
+        "portrait"
+    };
+    for (attribute, value) in [
+        ("orientation", orientation.to_string()),
+        ("blackAndWhite", "0".into()),
+        ("draft", "0".into()),
+        ("horizontalDpi", horizontal.unwrap_or(0).to_string()),
+        ("verticalDpi", vertical.unwrap_or(0).to_string()),
+        ("copies", copies.to_string()),
+        ("useFirstPageNumber", "0".into()),
+    ] {
+        if new_setup.attr(attribute).is_none() && old_setup.attr(attribute) == Some(value.as_str())
+        {
+            new_setup.set(attribute, &value);
+        }
+    }
+    // Compare the generated printer bytes and the remaining markup unchanged.
+    new_link.set("Id", old_id);
+    new_setup.set("r:id", old_id);
+    rebuilt.put(&rel_part, &links);
+    rebuilt.put(part, &candidate);
 }
 
 fn write_with_print_definitions(
