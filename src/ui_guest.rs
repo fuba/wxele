@@ -3166,8 +3166,10 @@ pub extern "C" fn ribbon_tab_actions(tab: i32, kind: i32, changed: i32, editor: 
 #[unsafe(no_mangle)]
 pub extern "C" fn ribbon_command_layout(tab: i32, document_kind: i32, grouped_chart: i32) -> u64 {
     let name = TABS.get(tab as usize).map(|&(name, _)| name);
+    // Home captions need a full line above the overlaid horizontal scrollbar.
+    let home_bottom_padding = 7;
     let height = match name {
-        Some("ホーム") => (ui_abi::HOME_GROUP_HEIGHT + 26) as u8,
+        Some("ホーム") => ui_abi::HOME_GROUP_HEIGHT as u8 + 27 + home_bottom_padding,
         Some("ページ レイアウト") if document_kind == 0 => 148,
         Some("グラフの書式" | "グラフの系列") => 164,
         Some("図形の書式") if grouped_chart != 0 => 164,
@@ -3177,7 +3179,13 @@ pub extern "C" fn ribbon_command_layout(tab: i32, document_kind: i32, grouped_ch
         | (ui_abi::RIBBON_TAB_LIST << 2)
         | (ui_abi::RIBBON_TAB_NEXT << 4);
     let (layout, vertical, vertical_thumb, right, bottom) = if name == Some("ホーム") {
-        (order | ui_abi::RIBBON_COMMAND_HOME, 0, 0, 0, 3)
+        (
+            order | ui_abi::RIBBON_COMMAND_HOME,
+            0,
+            0,
+            0,
+            home_bottom_padding,
+        )
     } else {
         (order, 7, 4, 7, 4)
     };

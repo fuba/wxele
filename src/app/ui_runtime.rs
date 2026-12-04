@@ -7287,11 +7287,11 @@ mod tests {
     fn bundled_guest_selects_command_layout_for_tab_and_document_kind() {
         let sheet = Kind::Spreadsheet;
         let home = ribbon_command_layout("ホーム", sheet, false);
-        assert_eq!((home.height, home.home), (128, true));
+        assert_eq!((home.height, home.home), (136, true));
         assert_eq!(home.children, [1, 2, 3]);
         assert_eq!(
             (home.horizontal, home.vertical, home.padding),
-            ([5, 3], [0, 0], [0, 3])
+            ([5, 3], [0, 0], [0, 7])
         );
         let page = ribbon_command_layout("ページ レイアウト", sheet, false);
         assert_eq!((page.height, page.home), (148, false));
