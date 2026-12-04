@@ -88,6 +88,8 @@
 
 ### 検証・実装の記録
 
+- Windows の「開く」で複数の Office 文書を選び、既存の読込処理でタブに開けるようにした。Explorer 形式の UTF-16 応答について、単一のフルパス、ディレクトリと複数ファイル名、空の応答をテストした。日本語、絵文字、空白を含む名前を使い、Windows x64 のライブラリテストは1,792件通過、6件スキップ。ダイアログを手で操作する確認は未実施。Windows／WSL の監視対象キャッシュは4,426,366,234バイト。ログは `artifacts/windows-multi-open-86b53c73/`。
+
 - macOS のアプリ内「開く」で複数の Office 文書を選択し、既存のタブとファイル読込処理を使って順に開く。Finder のイベント、ファイルを開くダイアログ、保存ダイアログでファイル URL からパスへの変換を共有した。Apple Silicon・Intel Mac と Windows x64 で、テストコードを含むリリース構成の型検査が通過した。macOS のダイアログ実機操作は未検証。Windows／WSL の監視対象キャッシュは4,870,112,491バイト。ログは `artifacts/macos-open-dialog-91e3c9a1/`。
 
 - `95c0b296` の macOS Apple Silicon・Intel ターゲットに対し、Windows 上で `cargo check --release --locked --offline --tests` が通過した。両方の Wasm はバイト一致し、外部インポート0件。6構成の依存監査も通過した。展開後の配布物を起動して6形式の PDF と表計算画面を出力する `scripts/verify-package-smoke.ps1` を追加し、Windows x64 で計10ページの出力と画面取得を確認した。macOS 実機のリンク・起動・印刷は未検証。Windows／WSL の監視対象キャッシュは4,876,463,130バイト。証跡は `artifacts/macos-current-95c0b296/`。

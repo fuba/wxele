@@ -3,9 +3,14 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, PartialEq, Eq)]
 pub struct Unavailable;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn open_documents(extension: &str) -> Result<Vec<PathBuf>, Unavailable> {
     choose(false, extension, None).map(|path| path.into_iter().collect())
+}
+
+#[cfg(windows)]
+pub fn open_documents(extension: &str) -> Result<Vec<PathBuf>, Unavailable> {
+    choose_windows(false, extension, None, true)
 }
 
 #[cfg(target_os = "macos")]
@@ -31,7 +36,7 @@ pub fn open_documents(_extension: &str) -> Result<Vec<PathBuf>, Unavailable> {
     }))
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 pub fn choose(
     save: bool,
     extension: &str,
@@ -41,8 +46,22 @@ pub fn choose(
 }
 
 #[cfg(windows)]
-fn choose_native(save: bool, extension: &str, suggested: Option<&Path>) -> Option<PathBuf> {
-    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+pub fn choose(
+    save: bool,
+    extension: &str,
+    suggested: Option<&Path>,
+) -> Result<Option<PathBuf>, Unavailable> {
+    choose_windows(save, extension, suggested, false).map(|paths| paths.into_iter().next())
+}
+
+#[cfg(windows)]
+fn choose_windows(
+    save: bool,
+    extension: &str,
+    suggested: Option<&Path>,
+    multiple: bool,
+) -> Result<Vec<PathBuf>, Unavailable> {
+    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Controls::Dialogs::*;
     let presentation_save = save && matches!(extension, "pptx" | "ppt");
     let filter: Vec<u16> = (if presentation_save {
@@ -82,17 +101,71 @@ fn choose_native(save: bool, extension: &str, suggested: Option<&Path>) -> Optio
             } else {
                 OFN_FILEMUSTEXIST
             };
+        if multiple {
+            dialog.Flags |= OFN_ALLOWMULTISELECT;
+        }
         let success = if save {
             GetSaveFileNameW(&mut dialog)
         } else {
             GetOpenFileNameW(&mut dialog)
         };
         if success == 0 {
-            return None;
+            return if CommDlgExtendedError() == 0 {
+                Ok(Vec::new())
+            } else {
+                Err(Unavailable)
+            };
         }
     }
-    let end = path.iter().position(|c| *c == 0).unwrap_or(path.len());
-    Some(PathBuf::from(std::ffi::OsString::from_wide(&path[..end])))
+    Ok(windows_selected_paths(&path, multiple))
+}
+
+#[cfg(windows)]
+fn windows_selected_paths(buffer: &[u16], multiple: bool) -> Vec<PathBuf> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    let mut fields = buffer
+        .split(|&code| code == 0)
+        .take_while(|part| !part.is_empty());
+    let Some(first) = fields.next() else {
+        return Vec::new();
+    };
+    let path = PathBuf::from(OsString::from_wide(first));
+    if multiple {
+        // Explorer returns a directory followed by the selected file names,
+        // or a single full path when just one item was selected.
+        let files: Vec<_> = fields
+            .map(|name| path.join(OsString::from_wide(name)))
+            .collect();
+        if !files.is_empty() {
+            return files;
+        }
+    }
+    vec![path]
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_file_dialog_decodes_full_paths_and_multiple_file_names() {
+    let single: Vec<_> = "C:\\会議\\見積 🦀.xlsx\0\0".encode_utf16().collect();
+    assert_eq!(
+        windows_selected_paths(&single, true),
+        [PathBuf::from("C:\\会議\\見積 🦀.xlsx")]
+    );
+    let names: Vec<_> = "C:\\会議\0見積 🦀.xlsx\0資料 2.docx\0\0ignored"
+        .encode_utf16()
+        .collect();
+    assert_eq!(
+        windows_selected_paths(&names, true),
+        [
+            Path::new("C:\\会議").join("見積 🦀.xlsx"),
+            Path::new("C:\\会議").join("資料 2.docx"),
+        ],
+    );
+    assert_eq!(
+        windows_selected_paths(&names, false),
+        [PathBuf::from("C:\\会議")]
+    );
+    assert!(windows_selected_paths(&[0, 0], true).is_empty());
 }
 #[cfg(target_os = "macos")]
 const OFFICE_EXTENSIONS: &[&str] = &["xlsx", "xls", "docx", "doc", "pptx", "ppt"];
