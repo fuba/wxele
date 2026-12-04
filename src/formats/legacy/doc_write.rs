@@ -4249,10 +4249,27 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
         return Err(FALLBACK.into());
     };
     let appended = new.len() > old.len() && new.starts_with(old);
+    let text_changed = old.len() != new.len()
+        || old
+            .iter()
+            .zip(new)
+            .any(|(before, after)| before.text != after.text);
     let mut target = docx::write(doc)?;
     if appended {
         remove_empty_appended_runs(&mut target, old.len())?;
     }
+    let edited_comments = target
+        .parts
+        .get("word/comments.xml")
+        .filter(|_| text_changed);
+    let target_comment_positions = edited_comments
+        .map(|_| comment_positions(&target))
+        .transpose()?;
+    let moved_comments = if let Some(positions) = &target_comment_positions {
+        comment_positions(&docx::write(&original)?)? != *positions
+    } else {
+        false
+    };
     let appended_target = appended.then(|| docx::read(target.clone())).transpose()?;
     let desired_document = appended_target.as_ref().unwrap_or(doc);
     let mut expected = original.clone();
@@ -4260,11 +4277,7 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
         let end = original.text().len();
         let change = doc.word_document_xml.is_some().then_some(end..end);
         expected.set_text_edit(&doc.text(), change);
-    } else if target.parts.contains_key("word/comments.xml")
-        && old.iter().zip(new).any(|(before, after)| {
-            before.text.encode_utf16().count() != after.text.encode_utf16().count()
-        })
-    {
+    } else if edited_comments.is_some() {
         // Apply each paragraph edit separately so that the expected markup
         // moves its anchors without combining unrelated paragraphs into one edit.
         let mut text = original.text();
@@ -4563,6 +4576,7 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
         };
         let data_len = data.len();
         let mut resized = appended
+            || moved_comments
             || old.iter().zip(new).any(|(old, new)| {
                 old.text.encode_utf16().count() != new.text.encode_utf16().count()
             });
@@ -4661,6 +4675,7 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
             }
         }
         if resized
+            || edited_comments.is_some()
             || ruby_changed
             || section_changed
             || binding_changed
@@ -4688,10 +4703,12 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
             if (ruby_changed || resized) && docx::body_ruby_markup(&saved)? != desired_ruby {
                 return Err(ruby_error.into());
             }
-            if resized && let Some(comments) = target.parts.get("word/comments.xml") {
+            if let Some((comments, positions)) =
+                edited_comments.zip(target_comment_positions.as_ref())
+            {
                 let saved_package = docx::write(&saved)?;
                 if saved_package.parts.get("word/comments.xml") != Some(comments)
-                    || comment_positions(&saved_package)? != comment_positions(&target)?
+                    || comment_positions(&saved_package)? != *positions
                 {
                     return Err(
                         "旧 DOC に書き込んだコメントを再読込で確認できませんでした。".into(),
