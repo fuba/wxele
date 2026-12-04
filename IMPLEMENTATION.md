@@ -3315,3 +3315,8 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 
 - 保存済みの PPD 用紙プリセットがあると、lpr が PageSize と PageRegion を補い、文書の media 指定が上書きされることがあった。両オプションを空値で指定し、CUPS に文書の media から用紙を解決させる。[CUPS の用紙選択処理](https://github.com/OpenPrinting/cups/blob/v2.4.11/cups/ppd-mark.c#L97-L130)
 - Linux x64 から Letter を既定に固定した隔離キューへ A4 の XLSX を送信した。旧版 e013e830 のジョブ属性を同じ PPD に適用すると Letter が選ばれ、修正版では A4 が選ばれた。受信 PDF は直接出力とバイト一致した。別の隔離キューで6形式・計10ページの直接出力との一致と、自動・下段の給紙指定も再確認した。証跡は artifacts/cups-paper-size-override/。
+
+## CUPS の両面プリセットと文書の印刷面
+
+- 文書の片面・長辺とじ・短辺とじを IPP の sides で送り、キューが対応する PPD の選択肢を通知する場合は、その値も指定する。キュー固有の両面オプション名と値の対応は [CUPS の PPD 変換](https://github.com/OpenPrinting/cups/blob/v2.4.11/cups/ppd-cache.c#L1628-L1655) に合わせた。両面指定がないページはキュー側の設定に従う。
+- Linux x64 の隔離 CUPS キューで、既定を長辺とじにして、片面と短辺とじを指定した2ページの XLSX を送信した。旧版 262240ae は両ページとも PPD で長辺とじと解釈された。修正版は文書指定どおり片面・短辺とじが選ばれ、受信した2件の PDF はページごとの直接出力とバイト一致した。証跡は artifacts/cups-duplex-preset/。

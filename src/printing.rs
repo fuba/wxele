@@ -611,6 +611,19 @@ fn spool_submission_error(indices: &[usize], submitted: usize, error: &str) -> S
 }
 
 #[cfg(any(test, not(windows)))]
+fn listed_spool_choices<'a>(listing: &'a str, key: &str) -> Option<&'a str> {
+    listing.lines().find_map(|line| {
+        let (option, choices) = line.split_once(':')?;
+        option
+            .split('/')
+            .next()?
+            .trim()
+            .eq_ignore_ascii_case(key)
+            .then_some(choices)
+    })
+}
+
+#[cfg(any(test, not(windows)))]
 fn spool_batches_for(
     pages: &[&Page],
     source_indices: &[usize],
@@ -619,19 +632,18 @@ fn spool_batches_for(
 ) -> Result<(Vec<SpoolBatch>, PrintReport)> {
     let mut batches: Vec<SpoolBatch> = Vec::new();
     let mut report = PrintReport::default();
-    let input_slots = listed_options.map(|listing| {
-        listing
-            .lines()
-            .find_map(|line| {
-                let (option, choices) = line.split_once(':')?;
-                option
-                    .split('/')
-                    .next()?
-                    .trim()
-                    .eq_ignore_ascii_case("InputSlot")
-                    .then_some(choices)
-            })
-            .unwrap_or_default()
+    let input_slots = listed_options
+        .map(|listing| listed_spool_choices(listing, "InputSlot").unwrap_or_default());
+    let duplex_option = listed_options.and_then(|listing| {
+        [
+            "Duplex",
+            "JCLDuplex",
+            "EFDuplex",
+            "EFDuplexing",
+            "KD03Duplex",
+        ]
+        .into_iter()
+        .find_map(|key| listed_spool_choices(listing, key).map(|choices| (key, choices)))
     });
     for (index, page) in pages.iter().enumerate() {
         let source = source_indices.get(index).copied().unwrap_or(index) + 1;
@@ -665,14 +677,31 @@ fn spool_batches_for(
         }
         if let Some(duplex) = page_duplex(page) {
             use crate::model::PrintDuplex;
-            options.push(
-                match duplex {
-                    PrintDuplex::SingleSided => "sides=one-sided",
-                    PrintDuplex::LongEdge => "sides=two-sided-long-edge",
-                    PrintDuplex::ShortEdge => "sides=two-sided-short-edge",
-                }
-                .into(),
-            );
+            let (ipp, ppd_choices): (&str, &[&str]) = match duplex {
+                PrintDuplex::SingleSided => ("one-sided", &["None", "False"]),
+                PrintDuplex::LongEdge => (
+                    "two-sided-long-edge",
+                    &["DuplexNoTumble", "LongEdge", "Top"],
+                ),
+                PrintDuplex::ShortEdge => (
+                    "two-sided-short-edge",
+                    &["DuplexTumble", "ShortEdge", "Bottom"],
+                ),
+            };
+            options.push(format!("sides={ipp}"));
+            // A saved PPD option takes precedence over sides in CUPS.
+            if let Some((key, choices)) = duplex_option
+                && let Some(choice) = choices
+                    .split_ascii_whitespace()
+                    .map(|choice| choice.trim_start_matches('*'))
+                    .find(|choice| {
+                        ppd_choices
+                            .iter()
+                            .any(|expected| choice.eq_ignore_ascii_case(expected))
+                    })
+            {
+                options.push(format!("{key}={choice}"));
+            }
         }
         if page_is_draft(page) {
             options.push("print-quality=3".into());
@@ -784,9 +813,10 @@ fn spool_queue_settings(
         .flatten();
     let listed = if needs_default_resolution && defaults.is_none()
         || pages.iter().any(|page| {
-            requested_spool_source(page)
-                .and_then(spool_source)
-                .is_some()
+            page_duplex(page).is_some()
+                || requested_spool_source(page)
+                    .and_then(spool_source)
+                    .is_some()
         }) {
         query(true)
     } else {
@@ -1455,6 +1485,22 @@ mod tests {
                 (4..5, Some("sides=two-sided-long-edge")),
             ]
         );
+        let (batches, _) = spool_batches_for(
+            &refs,
+            &[],
+            None,
+            spool_queue_settings(&refs, |list| {
+                assert!(list);
+                Some("JCLDuplex/Two-sided: *LongEdge False ShortEdge".into())
+            })
+            .1
+            .as_deref(),
+        )
+        .unwrap();
+        assert_eq!(batches[0].options.last().unwrap(), "JCLDuplex=ShortEdge");
+        assert_eq!(batches[1].options.len(), 1);
+        assert_eq!(batches[2].options.last().unwrap(), "JCLDuplex=False");
+        assert_eq!(batches[3].options.last().unwrap(), "JCLDuplex=LongEdge");
     }
 
     #[test]
