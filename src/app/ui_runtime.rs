@@ -7284,7 +7284,7 @@ mod tests {
     fn bundled_guest_selects_command_layout_for_tab_and_document_kind() {
         let sheet = Kind::Spreadsheet;
         let home = ribbon_command_layout("ホーム", sheet, false);
-        assert_eq!((home.height, home.home), (158, true));
+        assert_eq!((home.height, home.home), (128, true));
         assert_eq!(home.children, [1, 2, 3]);
         assert_eq!(
             (home.horizontal, home.vertical, home.padding),

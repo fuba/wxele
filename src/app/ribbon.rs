@@ -15913,7 +15913,7 @@ impl App {
                 .filter(|format| format.fill == Some(CellFillChoice::Solid))
                 .and_then(|format| format.fill_colors[1]);
             let colors = [fill_color, formatting.and_then(|format| format.font_color)];
-            let font_actions = row![].spacing(3).extend(
+            let mut font_actions = row![].spacing(3).align_y(iced::Alignment::Center).extend(
                 ui_runtime::ribbon_home_formats(kind, HomeFormatGroup::Font)
                     .map(|item| self.home_format_command(item, states, colors)),
             );
@@ -15972,17 +15972,15 @@ impl App {
             ]
             .spacing(3)
             .align_y(iced::Alignment::Center);
-            let mut font_controls = column![font_inputs.push(font_actions)];
             if kind == Kind::Spreadsheet {
-                let script_actions = row![].spacing(2).extend(
+                font_actions = font_actions.push(separator()).extend(
                     ui_runtime::ribbon_home_formats(kind, HomeFormatGroup::Script)
                         .map(|item| self.home_format_command(item, states, [None; 2])),
                 );
-                font_controls = font_controls.push(script_actions);
             }
             groups = groups
                 .push(separator())
-                .push(home_group("フォント", font_controls));
+                .push(home_group("フォント", column![font_inputs, font_actions]));
             Some(states)
         };
         if self.doc().kind() == Kind::Document {
