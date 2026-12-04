@@ -8550,8 +8550,31 @@ fn print_region_extent(
             })
             .max()
     };
-    let diagonal_extent_in_bands = |bands: &[(f64, f32)], axis: usize| {
+    let diagonal_extent_in_bands = |bands: &[(f64, f32)], axis: usize, single_dimension: bool| {
         let across = 1 - axis;
+        // A single oversized body dimension is clipped on paper at a fixed scale.
+        // Repeated titles are measured separately and may reduce the available space further.
+        let body_limit = (single_dimension && !settings.fit_width)
+            .then(|| {
+                let (width, height) = settings.size();
+                let margins = page_margins(settings, width, height).ok()?;
+                let paper = [
+                    width - margins.left - margins.right,
+                    height - margins.top - margins.bottom,
+                ];
+                let percent = settings.scale_percent().ok()?;
+                let scale = if percent == 0 {
+                    1.
+                } else {
+                    f32::from(percent) / 100.
+                };
+                Some(f64::from(
+                    (paper[axis] + crate::fit_scale::PAGE_FIT_TOLERANCE) / scale
+                        - crate::fit_scale::heading_size(settings)[axis],
+                ))
+            })
+            .flatten()
+            .filter(|&limit| limit > 0.);
         drawings
             .diagonals
             .iter()
@@ -8561,9 +8584,16 @@ fn print_region_extent(
                 let high = segment[0][0].max(segment[1][0]);
                 let edge = bands
                     .iter()
-                    .filter_map(|&(origin, span)| {
+                    .enumerate()
+                    .filter_map(|(index, &(origin, span))| {
+                        let mut span = f64::from(span);
+                        if index == 0
+                            && let Some(limit) = body_limit
+                        {
+                            span = span.min(limit);
+                        }
                         let start = origin.max(low);
-                        let end = (origin + f64::from(span)).min(high);
+                        let end = (origin + span).min(high);
                         if start >= end {
                             return None;
                         }
@@ -8620,7 +8650,11 @@ fn print_region_extent(
                 last,
                 columns
                     .chain(drawing_columns)
-                    .chain(diagonal_extent_in_bands(&bands, 1))
+                    .chain(diagonal_extent_in_bands(
+                        &bands,
+                        1,
+                        sheet.print_row_count(first, last) == 1,
+                    ))
                     .chain(note_columns)
                     .max()
                     .unwrap_or(1),
@@ -8657,7 +8691,11 @@ fn print_region_extent(
                 .map(|note| note_extent(&bands, note, 0).unwrap_or(0).max(note.cell.0));
             (
                 rows.chain(drawing_rows)
-                    .chain(diagonal_extent_in_bands(&bands, 0))
+                    .chain(diagonal_extent_in_bands(
+                        &bands,
+                        0,
+                        sheet.print_column_count(first, last) == 1,
+                    ))
                     .chain(note_rows)
                     .max()
                     .unwrap_or(1),
@@ -8689,14 +8727,18 @@ fn whole_axis_print_extent_follows_the_visible_segment_of_a_merge_diagonal() {
     sheet.print.grid = false;
     sheet.print.custom_paper = Some([140., 160.]);
     sheet.print.margin = 10.;
-    for (range, region) in [
-        ("1:1", PrintRegion::Rows(1, 1)),
-        ("A:A", PrintRegion::Columns(1, 1)),
+    for (range, region, height, width) in [
+        ("1:1", PrintRegion::Rows(1, 1), 35., 40.),
+        ("A:A", PrintRegion::Columns(1, 1), 35., 40.),
+        ("1:2", PrintRegion::Rows(1, 2), 409., 40.),
+        ("A:B", PrintRegion::Columns(1, 2), 35., 900.),
     ] {
         let Content::Sheets(sheets) = &mut doc.content else {
             unreachable!()
         };
         sheets[0].print.range = range.into();
+        sheets[0].heights.insert(1, height);
+        sheets[0].widths.insert(1, width);
         let guides = print_guide_pages(
             &sheets[0],
             sheets,
