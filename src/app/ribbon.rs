@@ -2477,7 +2477,9 @@ impl App {
                     .height(strip.height),
             );
             row(children.map(|child| match child {
-                RIBBON_TAB_LIST => list.take().expect("one ribbon tab list").into(),
+                RIBBON_TAB_LIST => widget::mouse_area(list.take().expect("one ribbon tab list"))
+                    .on_scroll(Message::ScrollRibbonTabWheel)
+                    .into(),
                 RIBBON_TAB_PREVIOUS | RIBBON_TAB_NEXT => {
                     let forward = child == RIBBON_TAB_NEXT;
                     let (icon, label) = if forward {
@@ -17315,6 +17317,15 @@ pub(super) enum ScrollRibbonCommands {
     Wheel(mouse::ScrollDelta),
 }
 
+fn ribbon_wheel_delta(delta: mouse::ScrollDelta) -> Option<f32> {
+    // The child scrollable handles horizontal gestures and Shift-wheel first.
+    match delta {
+        mouse::ScrollDelta::Lines { x: 0., y } => Some(-60. * y),
+        mouse::ScrollDelta::Pixels { x: 0., y } => Some(-y),
+        _ => None,
+    }
+}
+
 impl iced::advanced::widget::Operation<Message> for ScrollRibbonCommands {
     fn traverse(
         &mut self,
@@ -17336,11 +17347,12 @@ impl iced::advanced::widget::Operation<Message> for ScrollRibbonCommands {
         }
         let (delta, pixels) = match *self {
             Self::Page(direction) => (direction, false),
-            // The child scrollable consumes horizontal trackpad gestures and
-            // Shift-wheel first. Translate only otherwise unused vertical motion.
-            Self::Wheel(mouse::ScrollDelta::Lines { x: 0., y }) => (-60. * y, true),
-            Self::Wheel(mouse::ScrollDelta::Pixels { x: 0., y }) => (-y, true),
-            Self::Wheel(_) => return,
+            Self::Wheel(delta) => {
+                let Some(delta) = ribbon_wheel_delta(delta) else {
+                    return;
+                };
+                (delta, true)
+            }
         };
         let offset = ui_runtime::ribbon_command_scroll(
             translation.x,
@@ -17361,6 +17373,7 @@ impl iced::advanced::widget::Operation<Message> for ScrollRibbonCommands {
 pub(super) enum RibbonTabScroll {
     Page(bool),
     Reveal(&'static str),
+    Wheel(mouse::ScrollDelta),
 }
 
 pub(super) struct ScrollRibbonTabs {
@@ -17426,6 +17439,18 @@ impl iced::advanced::widget::Operation<Message> for ScrollRibbonTabs {
             }
             RibbonTabScroll::Reveal(name) => {
                 ui_runtime::ribbon_tab_reveal(self.visible, name, translation.x, bounds.width)
+            }
+            RibbonTabScroll::Wheel(delta) => {
+                let Some(delta) = ribbon_wheel_delta(delta) else {
+                    return;
+                };
+                ui_runtime::ribbon_command_scroll(
+                    translation.x,
+                    bounds.width,
+                    content_bounds.width,
+                    delta,
+                    true,
+                )
             }
         }
         .clamp(0., end);

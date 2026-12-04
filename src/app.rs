@@ -32962,6 +32962,7 @@ pub enum Message {
     ToggleWarnings,
     ScrollRibbon(f32),
     ScrollRibbonWheel(mouse::ScrollDelta),
+    ScrollRibbonTabWheel(mouse::ScrollDelta),
     ScrollRibbonTabs {
         visible: u32,
         forward: bool,
@@ -40768,6 +40769,7 @@ impl App {
                 | Message::ScrollSheetTo(..)
                 | Message::ScrollRibbon(_)
                 | Message::ScrollRibbonWheel(_)
+                | Message::ScrollRibbonTabWheel(_)
                 | Message::OpenGridContextMenu { .. }
                 | Message::CloseGridContextMenu
                 | Message::PreviewViewport(_)
@@ -40814,6 +40816,7 @@ impl App {
             Message::ToggleRibbon
                 | Message::ScrollRibbon(_)
                 | Message::ScrollRibbonWheel(_)
+                | Message::ScrollRibbonTabWheel(_)
                 | Message::ScrollRibbonTabs { .. }
                 | Message::ToggleWarnings
                 | Message::Preview
@@ -40967,6 +40970,13 @@ impl App {
             }
             Message::ScrollRibbonWheel(delta) => {
                 return iced::advanced::widget::operate(ribbon::ScrollRibbonCommands::Wheel(delta));
+            }
+            Message::ScrollRibbonTabWheel(delta) => {
+                self.reveal_active_ribbon_tab = false;
+                return iced::advanced::widget::operate(ribbon::ScrollRibbonTabs {
+                    visible: self.visible_ribbon_tabs(),
+                    action: ribbon::RibbonTabScroll::Wheel(delta),
+                });
             }
             Message::ScrollRibbonTabs { visible, forward } => {
                 self.reveal_active_ribbon_tab = false;
