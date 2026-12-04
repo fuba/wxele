@@ -2535,6 +2535,32 @@ fn vertical_merge_groups_move_whole_and_overlapping_spans_form_one_group() {
     );
 }
 #[test]
+fn keep_next_at_the_end_of_a_merged_cell_connects_the_next_row() {
+    let temp = Temp::new();
+    for (flagged, expected_page) in [("L", 1), ("R", 0)] {
+        let mut doc = vertical_fixture(&temp, true, false, false);
+        doc.print.custom_paper = Some([240., 165.]);
+        let Content::Text(paragraphs) = &mut doc.content else {
+            unreachable!()
+        };
+        paragraphs
+            .iter_mut()
+            .find(|paragraph| paragraph.text == flagged)
+            .unwrap()
+            .format
+            .pagination
+            .keep_next = true;
+        let path = temp.0.join(format!("keep-{flagged}.docx"));
+        formats::save(&mut doc, &path).unwrap();
+        let reopened = formats::open(&path).unwrap();
+        let pages = layout::pages(&reopened, &mut TextEngine::default()).unwrap();
+        assert_eq!(glyph(&pages, "L").0, expected_page);
+        assert_eq!(glyph(&pages, "S").0, expected_page);
+        assert_eq!(glyph(&pages, "E").0, 1);
+    }
+}
+
+#[test]
 fn merged_headers_repeat_as_one_group_and_crossing_the_header_boundary_is_rejected() {
     let temp = Temp::new();
     let mut doc = vertical_fixture(&temp, true, true, false);

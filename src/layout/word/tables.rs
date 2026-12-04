@@ -1572,7 +1572,8 @@ fn table_blocks(
     let mut heights = Vec::new();
     let mut contents = Vec::new();
     let mut required_heights = Vec::new();
-    for row in &table.rows {
+    let mut keep_after_row = vec![false; table.rows.len()];
+    for (ri, row) in table.rows.iter().enumerate() {
         let mut content = Vec::new();
         let mut required = Vec::new();
         let mut height = row.height;
@@ -1654,6 +1655,10 @@ fn table_blocks(
             if !row.exact && cell.row_span == 1 {
                 height = height.max(y + bottom + row.spacing);
             }
+            if laid_out.keep_next_row {
+                // A vertically merged cell ends at the bottom of its span.
+                keep_after_row[ri + cell.row_span - 1] = true;
+            }
             content.push(laid_out);
             required.push(natural_height);
         }
@@ -1720,7 +1725,7 @@ fn table_blocks(
     for (ri, (row, content)) in table.rows.iter().zip(contents).enumerate() {
         let height = heights[ri];
         let page_break = content.iter().any(|cell| cell.page_break_before);
-        let keeps_next = content.iter().any(|cell| cell.keep_next_row) && ri + 1 < table.rows.len();
+        let keeps_next = keep_after_row[ri] && ri + 1 < table.rows.len();
         if page_break && (ri < group_end || (repeating && ri > 0 && ri < header_rows)) {
             return Err(
                 "表の改ページは縦結合や繰り返し見出しを分断しない行の先頭に指定してください".into(),
