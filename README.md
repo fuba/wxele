@@ -669,6 +669,8 @@ Windows では、展開した配布物のフォルダで PowerShell 7 から `./
 
 Windows・macOS・Zenity を利用できる Linux のアプリ内「開く」では、複数の文書を一緒に選んでタブで開けます。macOS の `Wxele.app` は XLSX・XLS・DOCX・DOC・PPTX・PPT を Finder の「このアプリケーションで開く」に登録します。Finder からも複数の文書を開けます。Finder とファイルダイアログの動作は macOS 実機での確認が必要です。
 
+OS のファイルダイアログが使えない場合は、アプリ内のファイル一覧が開きます。文書名をクリックすると1件を開き、複数の文書にチェックを付けて「選択した文書を開く」を押すと、チェックした順にタブで開きます。
+
 `pwsh -NoProfile -File scripts/package.ps1 -Output dist/build-name` でリリースを生成します。Windows 版は ZIP、macOS・Linux 版は実行権限を保持する `tar.gz` です。 ターゲットを明示せずに作ったホスト向けビルドのキャッシュを再利用する場合は `-ReuseHostBuildCache` を指定します。この場合も Cargo が現在のソースを確認してから配布物を作ります。macOS は展開先の `Wxele.app` を Finder から開けます。ターミナルからの実行ファイルは `Wxele.app/Contents/MacOS/wxele` にあります。macOS 版の署名はアドホック署名で、Apple の公証は未実施です。Linux は展開先の `wxele` を実行します。サンプルは配布ディレクトリ内の examples へ直接生成します。出力先に同名のフォルダやアーカイブがある場合は日時と識別子を付けた別名を使います。生成失敗時の作業ディレクトリも既存配布物へ混ぜません。
 
 生成時に現在のOSの禁止依存監査を行い、dependency-audit.txt と、全同梱ファイルの相対パス・サイズ・SHA256、Cargo.lockのSHA256を package-manifest.json に記録します。アーカイブ作成前に一覧とハッシュを検証します。展開後は `pwsh -NoProfile -File scripts/verify-package.ps1 -Bundle <展開先>` で検証できます。未記載ファイル・欠落・変更・重複パス・相対パスの逸脱・リンクを拒否します。macOS 配布物の実行ファイル名・CPU アーキテクチャ・6形式の関連付けは Windows・Linux からも検証できます。Unix 上では、macOS・Linux 用の配布物の実行権限も確認します。署名の確認と起動テストは macOS 上で行います。

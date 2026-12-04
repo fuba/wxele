@@ -33141,6 +33141,8 @@ pub enum Message {
     Print,
     Browse,
     BrowsePath(String),
+    SelectBrowserFile(PathBuf, bool),
+    OpenBrowserSelection,
     Navigate(PathBuf),
     OpenFile(PathBuf),
     Select(u32, u32),
@@ -34925,6 +34927,7 @@ pub struct App {
     browser_directory: PathBuf,
     browser_path: String,
     browser_entries: Vec<(PathBuf, bool)>,
+    browser_selection: Vec<PathBuf>,
     pending_close: Option<String>,
     save_then_close: bool,
     capture_path: Option<PathBuf>,
@@ -36001,6 +36004,7 @@ impl App {
             browser_path: cwd.display().to_string(),
             browser_directory: cwd,
             browser_entries: vec![],
+            browser_selection: Vec::new(),
             pending_close: None,
             save_then_close: false,
             capture_path,
@@ -37051,6 +37055,19 @@ impl App {
                 .and_then(|path| std::fs::canonicalize(path).ok())
                 .is_some_and(|path| path == target)
         })
+    }
+
+    fn open_document_paths(&mut self, paths: Vec<PathBuf>) {
+        let mut first_error = None;
+        for path in paths {
+            self.open_file(path.clone());
+            if first_error.is_none() && self.tab_for_path(&path).is_none() {
+                first_error = Some(self.status.clone());
+            }
+        }
+        if let Some(error) = first_error {
+            self.status = error;
+        }
     }
 
     fn open_file(&mut self, path: PathBuf) {
@@ -40764,6 +40781,7 @@ impl App {
         }
     }
     fn refresh_browser(&mut self) {
+        self.browser_selection.clear();
         match std::fs::read_dir(&self.browser_directory) {
             Ok(entries) => {
                 self.browser_entries = entries
@@ -41274,18 +41292,7 @@ impl App {
                 }
                 self.commit();
                 match crate::dialogs::open_documents(self.doc().extension()) {
-                    Ok(paths) => {
-                        let mut first_error = None;
-                        for path in paths {
-                            self.open_file(path.clone());
-                            if first_error.is_none() && self.tab_for_path(&path).is_none() {
-                                first_error = Some(self.status.clone());
-                            }
-                        }
-                        if let Some(error) = first_error {
-                            self.status = error;
-                        }
-                    }
+                    Ok(paths) => self.open_document_paths(paths),
                     Err(crate::dialogs::Unavailable) => {
                         self.browser = true;
                         self.refresh_browser()
@@ -41477,6 +41484,24 @@ impl App {
                 self.refresh_browser()
             }
             Message::BrowsePath(s) => self.browser_path = s,
+            Message::SelectBrowserFile(path, selected) => {
+                if selected {
+                    if !self.browser_selection.contains(&path) {
+                        self.browser_selection.push(path);
+                    }
+                } else {
+                    self.browser_selection
+                        .retain(|candidate| *candidate != path);
+                }
+            }
+            Message::OpenBrowserSelection => {
+                if let Some(task) = self.rejected_cell_input() {
+                    return task;
+                }
+                self.commit();
+                let paths = std::mem::take(&mut self.browser_selection);
+                self.open_document_paths(paths);
+            }
             Message::Navigate(p) => {
                 self.browser_path = p.display().to_string();
                 self.browser_directory = p;
@@ -57232,20 +57257,36 @@ impl App {
                 if *is_dir { "▸" } else { "·" },
                 p.file_name().unwrap_or_default().to_string_lossy()
             );
-            entries = entries.push(
-                button(text(label).size(12).wrapping(text::Wrapping::None))
-                    .width(Length::Fill)
-                    .padding([3, 8])
-                    .on_press(if *is_dir {
-                        Message::Navigate(p.clone())
-                    } else {
-                        Message::OpenFile(p.clone())
-                    })
-                    .style(|_, status| ribbon::toolbar_button(status)),
-            );
+            let entry = button(text(label).size(12).wrapping(text::Wrapping::None))
+                .width(Length::Fill)
+                .padding([3, 8])
+                .on_press(if *is_dir {
+                    Message::Navigate(p.clone())
+                } else {
+                    Message::OpenFile(p.clone())
+                })
+                .style(|_, status| ribbon::toolbar_button(status));
+            if *is_dir {
+                entries = entries.push(entry);
+            } else {
+                entries = entries.push(
+                    row![
+                        widget::checkbox(self.browser_selection.contains(p))
+                            .size(14)
+                            .on_toggle(|selected| Message::SelectBrowserFile(p.clone(), selected)),
+                        entry,
+                    ]
+                    .padding([0, 8])
+                    .align_y(iced::Alignment::Center),
+                );
+            }
         }
         column![
-            ribbon::folder_bar(&self.browser_directory, &self.browser_path),
+            ribbon::folder_bar(
+                &self.browser_directory,
+                &self.browser_path,
+                self.browser_selection.len()
+            ),
             container(scrollable(entries).height(Length::Fill))
                 .width(Length::Fill)
                 .style(|_| container::Style::default().background(Color::WHITE)),

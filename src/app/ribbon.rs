@@ -17138,7 +17138,11 @@ fn cell_color_buttons<'a>(
     )
 }
 
-pub(super) fn folder_bar<'a>(directory: &std::path::Path, path: &'a str) -> Element<'a, Message> {
+pub(super) fn folder_bar<'a>(
+    directory: &std::path::Path,
+    path: &'a str,
+    selected: usize,
+) -> Element<'a, Message> {
     let parent = directory.parent().unwrap_or(directory).to_path_buf();
     let destination = if directory.to_string_lossy() == path {
         directory.to_path_buf()
@@ -17153,6 +17157,9 @@ pub(super) fn folder_bar<'a>(directory: &std::path::Path, path: &'a str) -> Elem
                 .on_submit(Message::Navigate(destination))
                 .size(12)
                 .padding([2, 5]),
+            button(text("選択した文書を開く").size(12))
+                .on_press_maybe((selected != 0).then_some(Message::OpenBrowserSelection))
+                .style(|_, status| toolbar_button(status)),
             compact(IconKind::Close, "閉じる", Message::Browse),
         ]
         .spacing(4)
