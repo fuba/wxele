@@ -7700,7 +7700,36 @@ mod format_editor_tests {
             ..Default::default()
         };
         let leading_edge = grid.body_left() + bounds.width - grid.heading_width();
-        let other_edge = mouse::Cursor::Available(Point::new(leading_edge - 2., outside.y));
+        let inside_edge = Point::new(leading_edge - 2., outside.y);
+        let other_edge = mouse::Cursor::Available(inside_edge);
+        let mut dwell = GridState {
+            dragging: true,
+            ..Default::default()
+        };
+        let into_edge = canvas::Event::Mouse(mouse::Event::CursorMoved {
+            position: inside_edge,
+        });
+        assert!(matches!(
+            canvas::Program::update(&grid, &mut dwell, &into_edge, bounds, other_edge)
+                .and_then(|action| action.into_inner().0),
+            Some(Message::Extend(1, 1))
+        ));
+        assert!(dwell.edge_scroll_progress.is_none());
+        let dwell_end = dwell.edge_scroll_at.unwrap();
+        assert!(matches!(
+            canvas::Program::update(
+                &grid,
+                &mut dwell,
+                &canvas::Event::Window(iced::window::Event::RedrawRequested(dwell_end)),
+                bounds,
+                other_edge,
+            )
+            .and_then(|action| action.into_inner().0),
+            Some(Message::GridExtendAtEdge {
+                scroll: (0, -1),
+                ..
+            })
+        ));
         assert!(matches!(
             canvas::Program::update(&grid, &mut reversed, &timer, bounds, other_edge)
                 .and_then(|action| action.into_inner().0),
@@ -60859,6 +60888,8 @@ fn visible_selection_edges(
 }
 
 impl GridState {
+    const EDGE_SCROLL_INTERVAL: iced::time::Duration = iced::time::Duration::from_millis(85);
+
     fn scroll_selection_at_edge(
         &mut self,
         message: Message,
@@ -60870,7 +60901,7 @@ impl GridState {
             return canvas::Action::request_redraw_at(deadline).and_capture();
         }
         let now = redraw.unwrap_or_else(iced::time::Instant::now);
-        self.edge_scroll_at = Some(now + iced::time::Duration::from_millis(85));
+        self.edge_scroll_at = Some(now + Self::EDGE_SCROLL_INTERVAL);
         if matches!(message, Message::GridExtendAtEdge { .. }) {
             self.wheel_drag_recheck = true;
         }
@@ -61611,6 +61642,28 @@ impl canvas::Program<Message> for Grid<'_> {
                 let (y, rows) = ui_runtime::grid_drag_edge(position.y, top, bottom, false);
                 let (x, columns) =
                     ui_runtime::grid_drag_edge(position.x, left, right, self.sheet.right_to_left);
+                let inside = position.x >= left
+                    && position.x < right
+                    && position.y >= top
+                    && position.y < bottom;
+                if redraw.is_none()
+                    && state.edge_scroll_progress.is_none()
+                    && inside
+                    && (rows != 0 || columns != 0)
+                    && let Some(cell) = self.drag_cell_at(Point::new(x, y), bounds)
+                {
+                    // A short drag into the edge strip should select the cell
+                    // before the viewport moves beneath the pointer.
+                    let deadline = *state.edge_scroll_at.get_or_insert_with(|| {
+                        iced::time::Instant::now() + GridState::EDGE_SCROLL_INTERVAL
+                    });
+                    let action = if state.last_drag_cell.replace(cell) == Some(cell) {
+                        canvas::Action::request_redraw_at(deadline)
+                    } else {
+                        canvas::Action::publish(Message::Extend(cell.0, cell.1))
+                    };
+                    return Some(action.and_capture());
+                }
                 let (rows, columns) = self.edge_drag_step(state, (rows, columns), redraw.is_some());
                 if (rows != 0 || columns != 0)
                     && let Some(cell) = self.drag_cell_at(Point::new(x, y), bounds)
