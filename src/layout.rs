@@ -8771,7 +8771,8 @@ fn whole_axis_print_extent_follows_the_visible_segment_of_a_merge_diagonal() {
     });
     sheet.print.fit_width = false;
     sheet.print.grid = false;
-    sheet.print.custom_paper = Some([140., 160.]);
+    // BIFF8 stores custom paper dimensions in tenths of a millimetre.
+    sheet.print.custom_paper = Some([494., 564.].map(|units| units * 72. / 254.));
     sheet.print.margin = 10.;
     for (range, region, height, width, oversized_second) in [
         ("1:1", PrintRegion::Rows(1, 1), 35., 40., false),
@@ -8813,16 +8814,25 @@ fn whole_axis_print_extent_follows_the_visible_segment_of_a_merge_diagonal() {
         )
         .unwrap();
         assert_eq!(guides.len(), expected, "{range}: {guides:?}");
-        let mut engine = TextEngine::default();
-        let preview = pages(&doc, &mut engine).unwrap();
-        assert_eq!(preview.len(), expected, "{range}");
-        for page in &preview {
-            let (_, _, rgba) = engine.raster(page, 2.);
-            assert!(
-                rgba.chunks_exact(4)
-                    .any(|pixel| pixel[0] > 100 && pixel[1] < 80 && pixel[2] < 80),
-                "{range} must still print the diagonal"
-            );
+        let workbook = std::env::temp_dir().join(format!(
+            "wxele-print-diagonal-{}.xls",
+            crate::model::new_chart_id()
+        ));
+        crate::formats::save(&mut doc.clone(), &workbook).unwrap();
+        let reopened = crate::formats::open(&workbook);
+        std::fs::remove_file(workbook).unwrap();
+        for (source, workbook) in [("model", &doc), ("XLS", &reopened.unwrap())] {
+            let mut engine = TextEngine::default();
+            let preview = pages(workbook, &mut engine).unwrap();
+            assert_eq!(preview.len(), expected, "{source} {range}");
+            for page in &preview {
+                let (_, _, rgba) = engine.raster(page, 2.);
+                assert!(
+                    rgba.chunks_exact(4)
+                        .any(|pixel| pixel[0] > 100 && pixel[1] < 80 && pixel[2] < 80),
+                    "{source} {range} must still print the diagonal"
+                );
+            }
         }
     }
 }
