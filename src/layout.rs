@@ -8814,14 +8814,23 @@ fn whole_axis_print_extent_follows_the_visible_segment_of_a_merge_diagonal() {
         )
         .unwrap();
         assert_eq!(guides.len(), expected, "{range}: {guides:?}");
-        let workbook = std::env::temp_dir().join(format!(
-            "wxele-print-diagonal-{}.xls",
+        let xlsx = std::env::temp_dir().join(format!(
+            "wxele-print-diagonal-{}.xlsx",
             crate::model::new_chart_id()
         ));
-        crate::formats::save(&mut doc.clone(), &workbook).unwrap();
-        let reopened = crate::formats::open(&workbook);
-        std::fs::remove_file(workbook).unwrap();
-        for (source, workbook) in [("model", &doc), ("XLS", &reopened.unwrap())] {
+        let xls = xlsx.with_extension("xls");
+        crate::formats::save(&mut doc.clone(), &xlsx).unwrap();
+        let source = crate::formats::open(&xlsx);
+        std::fs::remove_file(xlsx).unwrap();
+        let source = source.unwrap();
+        crate::formats::save(&mut source.clone(), &xls).unwrap();
+        let converted = crate::formats::open(&xls);
+        std::fs::remove_file(xls).unwrap();
+        for (source, workbook) in [
+            ("model", &doc),
+            ("XLSX", &source),
+            ("XLS", &converted.unwrap()),
+        ] {
             let mut engine = TextEngine::default();
             let preview = pages(workbook, &mut engine).unwrap();
             assert_eq!(preview.len(), expected, "{source} {range}");
