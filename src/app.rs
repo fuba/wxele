@@ -7278,7 +7278,9 @@ mod format_editor_tests {
             let _ =
                 canvas::Program::update(&grid, &mut click_then_drag, event, bounds, cell_cursor);
         }
-        let next_cell = Point::new(columns[1].1 + 1., 35.);
+        let (_, x, width) = columns[1];
+        let (_, y, height) = grid.visible_rows(bounds.height)[0];
+        let next_cell = Point::new(x + width / 2., y + height / 2.);
         let next_cursor = mouse::Cursor::Available(next_cell);
         assert!(matches!(
             canvas::Program::update(
@@ -7488,8 +7490,8 @@ mod format_editor_tests {
         grid_y.set(bounds.y);
         // A short drag across a real cell boundary still selects both cells.
         let boundary = columns[0].1;
-        let before_boundary = Point::new(boundary + 1., 35.);
-        let after_boundary = Point::new(boundary - 1., 35.);
+        let before_boundary = Point::new(boundary + 1., next_cell.y);
+        let after_boundary = Point::new(boundary - 1., next_cell.y);
         assert!(matches!(
             send(click, mouse::Cursor::Available(before_boundary)),
             Some(Message::GridSelect(1, 1))
@@ -7558,7 +7560,7 @@ mod format_editor_tests {
             send(click, first),
             Some(Message::GridSelect(1, 1))
         ));
-        let second = Point::new(columns[1].1 + 1., 35.);
+        let second = next_cell;
         assert!(matches!(
             send(
                 mouse::Event::ButtonReleased(mouse::Button::Left),
@@ -7587,7 +7589,8 @@ mod format_editor_tests {
             )
             .is_none()
         );
-        let first_cell = Point::new(254., 35.);
+        let (_, x, width) = columns[0];
+        let first_cell = Point::new(x + width / 2., next_cell.y);
         assert!(matches!(
             send(
                 mouse::Event::CursorMoved {
@@ -7605,7 +7608,7 @@ mod format_editor_tests {
             send(click, first),
             Some(Message::GridSelect(1, 1))
         ));
-        let outside = Point::new(-3., 35.);
+        let outside = Point::new(-3., next_cell.y);
         assert!(matches!(
             send(
                 mouse::Event::CursorMoved { position: outside },
@@ -7672,7 +7675,7 @@ mod format_editor_tests {
                 &mut state,
                 &redraw,
                 bounds,
-                mouse::Cursor::Available(Point::new(-100., 35.))
+                mouse::Cursor::Available(Point::new(-100., next_cell.y))
             )
             .and_then(|action| action.into_inner().0),
             Some(Message::GridExtendAtEdge { scroll: (0, 3), .. })
@@ -7826,7 +7829,7 @@ mod format_editor_tests {
             rows: vec![1, 2],
             ..last_column
         };
-        let first_heading = Point::new(254., 15.);
+        let first_heading = Point::new(first_cell.x, 15.);
         for (axis, start, finish) in [
             (crate::sheet_edit::Axis::Column, first_heading, second),
             (
