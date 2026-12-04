@@ -14,7 +14,14 @@ pub(super) struct SheetScrollbar<'a> {
 #[derive(Default)]
 pub(super) struct ScrollbarState {
     grab: Option<f32>,
+    track: Option<TrackHold>,
     wheel: ui_runtime::GridWheelState,
+}
+
+struct TrackHold {
+    direction: i32,
+    deadline: iced::time::Instant,
+    previous_offset: u32,
 }
 
 impl SheetScrollbar<'_> {
@@ -33,6 +40,14 @@ impl SheetScrollbar<'_> {
         let (start, size) =
             ui_runtime::sheet_scroll_thumb(self.offset, self.maximum, length, self.reversed);
         (start, size, length - size)
+    }
+
+    fn page_message(&self, direction: i32) -> Message {
+        let (rows, columns) = self.page.get();
+        match self.axis {
+            Axis::Row => Message::Scroll(rows * direction, 0),
+            Axis::Column => Message::Scroll(0, columns * direction),
+        }
     }
 }
 
@@ -62,6 +77,16 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
             }
             .and_capture()
         };
+        let track_direction = || {
+            let point = cursor.position_in(bounds)?;
+            let (start, size, _) = self.thumb(bounds);
+            Some(ui_runtime::sheet_scroll_track(
+                self.coordinate(point),
+                start,
+                size,
+                self.reversed,
+            ))
+        };
         match event {
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let point = cursor.position_in(bounds)?;
@@ -70,29 +95,58 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
                 let direction =
                     ui_runtime::sheet_scroll_track(position, start, size, self.reversed);
                 if direction == 0 {
+                    state.track = None;
                     state.grab = Some(position - start);
                     return Some(canvas::Action::request_redraw().and_capture());
                 }
-                let (rows, columns) = self.page.get();
-                let message = match self.axis {
-                    Axis::Row => Message::Scroll(rows * direction, 0),
-                    Axis::Column => Message::Scroll(0, columns * direction),
-                };
-                Some(canvas::Action::publish(message).and_capture())
+                state.grab = None;
+                state.track = Some(TrackHold {
+                    direction,
+                    deadline: iced::time::Instant::now() + iced::time::Duration::from_millis(350),
+                    previous_offset: self.offset,
+                });
+                Some(canvas::Action::publish(self.page_message(direction)).and_capture())
+            }
+            canvas::Event::Window(iced::window::Event::RedrawRequested(now)) => {
+                let track = state.track.as_mut()?;
+                if track_direction() != Some(track.direction) {
+                    state.track = None;
+                    return None;
+                }
+                if *now < track.deadline {
+                    return Some(canvas::Action::request_redraw_at(track.deadline));
+                }
+                if self.offset == track.previous_offset {
+                    state.track = None;
+                    return None;
+                }
+                track.previous_offset = self.offset;
+                track.deadline = *now + iced::time::Duration::from_millis(85);
+                Some(canvas::Action::publish(self.page_message(track.direction)))
+            }
+            canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) if state.track.is_some() => {
+                if state.track.as_ref().map(|track| track.direction) != track_direction() {
+                    state.track = None;
+                }
+                Some(canvas::Action::capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 let anchor = state.grab?;
                 let (_, _, travel) = self.thumb(bounds);
                 Some(seek(self.coordinate(local(*position)), anchor, travel))
             }
-            canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                state.grab.take()?;
-                Some(canvas::Action::request_redraw().and_capture())
+            canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+            | canvas::Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                ..
+            }) => {
+                let active = state.grab.take().is_some() | state.track.take().is_some();
+                active.then(|| canvas::Action::request_redraw().and_capture())
             }
             canvas::Event::Mouse(mouse::Event::WheelScrolled { delta })
                 if cursor.is_over(bounds) =>
             {
-                if state.grab.is_some() {
+                if state.grab.is_some() || state.track.is_some() {
                     return Some(canvas::Action::capture());
                 }
                 let orient = |x: f32, y: f32| match self.axis {
@@ -125,8 +179,8 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
             canvas::Event::Mouse(mouse::Event::CursorLeft)
             | canvas::Event::Window(iced::window::Event::Unfocused) => {
                 state.wheel = Default::default();
-                state.grab.take()?;
-                Some(canvas::Action::request_redraw())
+                let active = state.grab.take().is_some() | state.track.take().is_some();
+                active.then(canvas::Action::request_redraw)
             }
             _ => None,
         }
@@ -234,4 +288,64 @@ fn scrollbar_track_pages_without_grabbing_the_thumb() {
         assert!(message.is_none());
         assert!(state.grab.is_some());
     }
+}
+
+#[test]
+fn scrollbar_track_hold_repeats_toward_the_pointer_then_stops() {
+    let page = std::cell::Cell::new((17, 8));
+    let mut bar = SheetScrollbar {
+        axis: Axis::Row,
+        offset: 25,
+        maximum: 100,
+        reversed: false,
+        page: &page,
+    };
+    let bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(11., 200.));
+    let cursor = mouse::Cursor::Available(Point::new(5., 110.));
+    let press = canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let release = canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    let mut state = ScrollbarState::default();
+    let send = |bar: &SheetScrollbar<'_>, event, state: &mut ScrollbarState| {
+        let action = canvas::Program::update(bar, state, &event, bounds, cursor);
+        action.and_then(|action| action.into_inner().0)
+    };
+    assert!(matches!(
+        send(&bar, press.clone(), &mut state),
+        Some(Message::Scroll(17, 0))
+    ));
+    let deadline = state.track.as_ref().unwrap().deadline;
+    let redraw = |time| canvas::Event::Window(iced::window::Event::RedrawRequested(time));
+    bar.offset = 42;
+    assert!(
+        send(
+            &bar,
+            redraw(deadline - iced::time::Duration::from_millis(1)),
+            &mut state
+        )
+        .is_none()
+    );
+    assert!(matches!(
+        send(&bar, redraw(deadline), &mut state),
+        Some(Message::Scroll(17, 0))
+    ));
+    let next = state.track.as_ref().unwrap().deadline;
+    bar.offset = 59;
+    assert!(send(&bar, redraw(next), &mut state).is_none());
+    assert!(state.track.is_none());
+
+    bar.offset = 25;
+    send(&bar, press.clone(), &mut state);
+    let due = state.track.as_ref().unwrap().deadline;
+    assert!(send(&bar, redraw(due), &mut state).is_none());
+    assert!(
+        state.track.is_none(),
+        "stop if scrolling was rejected or reached the limit"
+    );
+
+    send(&bar, press, &mut state);
+    let due = state.track.as_ref().unwrap().deadline;
+    send(&bar, release, &mut state);
+    bar.offset = 42;
+    assert!(send(&bar, redraw(due), &mut state).is_none());
+    assert!(state.track.is_none());
 }
