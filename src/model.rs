@@ -950,7 +950,9 @@ impl Cell {
             start < end
                 && (annotated.is_empty() || annotated.get(first).is_some_and(|run| run.start < end))
         };
-        let mut smallest = parent;
+        // Only text with a reading contributes. A small cell-wide size
+        // should not shrink ruby if every annotated grapheme overrides it.
+        let mut smallest = f32::INFINITY;
         let mut previous_end = 0;
         for run in rich {
             let Some((start, end)) = utf16(run.range.start).zip(utf16(run.range.end)) else {
@@ -976,7 +978,11 @@ impl Cell {
         if includes_reading(previous_end, offset) {
             smallest = smallest.min(unformatted);
         }
-        smallest
+        if smallest.is_finite() {
+            smallest
+        } else {
+            unformatted
+        }
     }
 
     pub(crate) fn scaled_phonetic_size(&self, base_size: f32) -> f32 {

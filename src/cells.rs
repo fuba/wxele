@@ -5073,11 +5073,11 @@ fn cell_reading_keeps_its_cell_font_when_base_text_has_inline_formatting() {
         for (draws, size) in [
             (
                 viewport_sheet_draws(&sheet, &rows, &columns, &mut engine, 1., &BTreeMap::new()),
-                16. * 0.12,
+                2.25,
             ),
             (
                 sheet_draws(&sheet, &rows, &columns, &mut engine, 1., false),
-                crate::model::default_ruby_size(16.),
+                crate::model::default_ruby_size(24.),
             ),
         ] {
             let glyph = |text| {
@@ -5129,6 +5129,58 @@ fn phonetic_size_accounts_for_script_on_parent_text_between_inline_runs() {
     cell.phonetic_runs[0].text = "やまかわ".into();
     assert!((compact_phonetic_font(cell).unwrap().size - 16. * 0.65 * 0.12).abs() < 0.001);
     assert!((cell.default_phonetic_font().size - 16. * 0.65 * 0.14).abs() < 0.001);
+}
+
+#[test]
+fn phonetic_size_uses_the_formatted_parent_even_when_the_cell_default_is_smaller() {
+    let mut sheet = Sheet::new("Sheet");
+    let cell = sheet.ensure_cell(1, 1);
+    cell.input = "🍵山".into();
+    cell.original_input = Some(cell.input.clone());
+    cell.display = cell.input.clone();
+    cell.style.size = 8.;
+    cell.rich_text_runs = vec![CellTextRun {
+        range: "🍵".len()..cell.input.len(),
+        size: Some(24.),
+        ..Default::default()
+    }];
+    cell.phonetic_text = Some("やま".into());
+    cell.phonetic_runs = vec![PhoneticRun {
+        start: 2,
+        end: 3,
+        text: "やま".into(),
+    }];
+    cell.show_phonetic = true;
+    let rows = [(1, 0., 60.)];
+    let columns = [(1, 0., 100.)];
+    let mut engine = TextEngine::default();
+    let sizes = |draws: Vec<Draw>| {
+        let size = |text| {
+            draws
+                .iter()
+                .find_map(|draw| match draw {
+                    Draw::Glyph(glyph) if glyph.unicode == text => Some(glyph.size),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        (size("山"), size("や"))
+    };
+    assert_eq!(
+        sizes(sheet_draws(&sheet, &rows, &columns, &mut engine, 1., false)),
+        (24., 3.)
+    );
+    assert_eq!(
+        sizes(viewport_sheet_draws(
+            &sheet,
+            &rows,
+            &columns,
+            &mut engine,
+            1.,
+            &BTreeMap::new(),
+        )),
+        (24., 2.25)
+    );
 }
 
 #[test]
