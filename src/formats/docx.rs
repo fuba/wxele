@@ -2320,6 +2320,72 @@ fn top_line_spacing_compatibility_applies_on_each_page() {
 }
 
 #[test]
+fn suppress_bottom_spacing_fits_the_final_line_without_its_trailing_leading() {
+    use crate::layout::{Draw, TextEngine, pages};
+    let mut engine = TextEngine::default();
+    for separate in [false, true] {
+        let spacing = r#"<w:pPr><w:widowControl w:val="0"/><w:spacing w:before="0" w:after="0" w:line="960" w:lineRule="exact"/></w:pPr>"#;
+        let text = ["東", "京", "都", "大", "阪"];
+        let paragraphs = if separate {
+            text.iter()
+                .map(|value| format!("<w:p>{spacing}<w:r><w:t>{value}</w:t></w:r></w:p>"))
+                .collect::<String>()
+        } else {
+            let runs = text
+                .map(|value| format!("<w:t>{value}</w:t>"))
+                .join("<w:br/>");
+            format!("<w:p>{spacing}<w:r>{runs}</w:r></w:p>")
+        };
+        let mut first_page_positions = Vec::new();
+        for (enabled, expected) in [
+            (false, &["東京", "都大", "阪"][..]),
+            (true, &["東京都", "大阪"][..]),
+        ] {
+            let mut package = write(&Document::new(Kind::Document)).unwrap();
+            package.parts.insert(
+                "word/document.xml".into(),
+                format!(
+                    r#"<w:document xmlns:w="{W}"><w:body>{paragraphs}<w:sectPr><w:pgSz w:w="11906" w:h="4000"/><w:pgMar w:top="700" w:bottom="700" w:left="1440" w:right="1440"/></w:sectPr></w:body></w:document>"#,
+                ).into_bytes(),
+            );
+            package.parts.insert(
+                "word/settings.xml".into(),
+                format!(r#"<w:settings xmlns:w="{W}"><w:compat><w:suppressBottomSpacing w:val="{}"/></w:compat></w:settings>"#, u8::from(enabled))
+                    .into_bytes(),
+            );
+            let doc = read(package).unwrap();
+            let reopened = read(write(&doc).unwrap()).unwrap();
+            for doc in [doc, reopened] {
+                let output = pages(&doc, &mut engine).unwrap();
+                let glyphs: Vec<Vec<_>> = output
+                    .iter()
+                    .map(|page| {
+                        page.draws
+                            .iter()
+                            .filter_map(|draw| match draw {
+                                Draw::Glyph(glyph) => Some(glyph),
+                                _ => None,
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let lines: Vec<String> = glyphs
+                    .iter()
+                    .map(|page| page.iter().map(|glyph| glyph.unicode.as_str()).collect())
+                    .collect();
+                assert_eq!(lines, expected, "separate={separate}, enabled={enabled}");
+                let initial: Vec<_> = glyphs[0].iter().take(2).map(|glyph| glyph.y).collect();
+                if first_page_positions.is_empty() {
+                    first_page_positions = initial;
+                } else {
+                    assert_eq!(initial, first_page_positions);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn changing_paper_kind_at_identical_dimensions_saves_the_selected_code() {
     let mut doc = Document::new(Kind::Document);
     doc.set_text("本文");

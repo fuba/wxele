@@ -2542,6 +2542,7 @@ fn paginate(
         footnote_geometry,
     };
     let mut last_trailing_pages = [None; 2];
+    let mut page_filled_by_trimmed_line = false;
     for (i, mut block) in blocks.into_iter().enumerate() {
         let mut shaped_notes: std::collections::VecDeque<_> =
             engine.in_word_text_direction(furniture.vertical, |engine| {
@@ -2554,11 +2555,15 @@ fn paginate(
                     })
                     .collect::<Result<_>>()
             })?;
-        if matches!(
-            block.break_before,
-            BreakBefore::Explicit | BreakBefore::Column
-        ) || (block.break_before == BreakBefore::Paragraph
-            && (output.column > 0 || output.used()))
+        let continue_on_next_page = page_filled_by_trimmed_line
+            && (!block.lines.is_empty() || block.break_before != BreakBefore::None);
+        if continue_on_next_page
+            || matches!(
+                block.break_before,
+                BreakBefore::Explicit | BreakBefore::Column
+            )
+            || (block.break_before == BreakBefore::Paragraph
+                && (output.column > 0 || output.used()))
         {
             if block.break_before == BreakBefore::Column {
                 output.current.manual_column_break = true;
@@ -2566,8 +2571,9 @@ fn paginate(
             output.advance(
                 block.repeat_header.as_deref(),
                 engine,
-                block.break_before != BreakBefore::Column,
+                continue_on_next_page || block.break_before != BreakBefore::Column,
             )?;
+            page_filled_by_trimmed_line = false;
             if block.break_before == BreakBefore::Column {
                 output.current.manual_column_break = true;
             }
@@ -2640,7 +2646,15 @@ fn paginate(
             };
             let (wrap_gaps, wrap_bottom) = block.wrap_gaps(remaining, height_at);
             let wrap_bottom = output.current.y + continuation_height + wrap_bottom;
-            let gap_at = |index| wrap_gaps.get(index).copied().unwrap_or(0.);
+            let trimmed_line = std::cell::Cell::new(None::<(usize, f32, f32)>);
+            let height_at = |index, line: &ShapedLine| match trimmed_line.get() {
+                Some((last, height, _)) if index == last => height,
+                _ => height_at(index, line),
+            };
+            let gap_at = |index| match trimmed_line.get() {
+                Some((last, _, gap)) if index == last => gap,
+                _ => wrap_gaps.get(index).copied().unwrap_or(0.),
+            };
             let fragment_height = |count| {
                 remaining[..count]
                     .iter()
@@ -2712,14 +2726,38 @@ fn paginate(
                     }
                     notes_height += demand;
                 }
-                let body_end = output.current.y + used + height;
-                if body_end > output.bottom() + EPSILON
-                    || !output.notes_fit(
-                        body_end.max(output.flow_end),
-                        notes_height,
-                        column_lines.as_deref(),
-                    )
-                {
+                let fits = |height: f32| {
+                    let body_end = output.current.y + used + height;
+                    body_end <= output.bottom() + EPSILON
+                        && output.notes_fit(
+                            body_end.max(output.flow_end),
+                            notes_height,
+                            column_lines.as_deref(),
+                        )
+                };
+                if !fits(height) {
+                    let preferred = height_at(index, line);
+                    if furniture.definitions.suppress_bottom_line_spacing
+                        && block.exact
+                        && output.column + 1 == geometry.len()
+                        && line.ink_height > 0.
+                        && preferred > line.ink_height
+                    {
+                        // Keep the baseline and top leading. Only the space below the ink can go.
+                        let shorter = (preferred + line.ink_height) / 2.;
+                        let (gaps, _) = block.wrap_gaps(&remaining[..=index], |i, line| {
+                            if i == index {
+                                shorter
+                            } else {
+                                height_at(i, line)
+                            }
+                        });
+                        let gap = gaps.get(index).copied().unwrap_or(0.);
+                        if fits(shorter + gap) {
+                            trimmed_line.set(Some((index, shorter, gap)));
+                            count += 1;
+                        }
+                    }
                     break;
                 }
                 used += height;
@@ -2776,6 +2814,9 @@ fn paginate(
                     output.advance(block.repeat_header.as_deref(), engine, false)?;
                     continue;
                 }
+            }
+            if trimmed_line.get().is_some_and(|(last, _, _)| last >= count) {
+                trimmed_line.set(None);
             }
             let boundary = remaining
                 .get(count)
@@ -3063,8 +3104,10 @@ fn paginate(
             output.current.y = output.current.y.max(wrap_bottom);
             offset += count;
             continued = true;
+            page_filled_by_trimmed_line = trimmed_line.get().is_some();
             if offset < block.lines.len() {
                 output.advance(block.repeat_header.as_deref(), engine, false)?;
+                page_filled_by_trimmed_line = false;
             }
         }
         output.current.pending_after = block.after;
