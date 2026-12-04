@@ -654,6 +654,14 @@ fn embedded_chart_print_feed_retains_independent_worksheet_inheritance() {
         assert_eq!(settings.print.paper_source, Some(4));
         assert_eq!(settings.print.duplex, Some(PrintDuplex::LongEdge));
     }
+    let Content::Sheets(sheets) = &mut doc.content else {
+        panic!()
+    };
+    let mut other = sheets[1].charts[0].clone();
+    other.id = new_chart_id();
+    other.source_part = None;
+    other.z_order += 1;
+    sheets[1].charts.push(other);
     let mut dedicated = formats::move_chart_to_sheet(&doc, 1, (0, false)).unwrap();
     formats::save(&mut dedicated, &xlsx).unwrap();
     let mut dedicated = formats::open(&xlsx).unwrap();
@@ -682,6 +690,7 @@ fn embedded_chart_print_feed_retains_independent_worksheet_inheritance() {
     let Content::Sheets(sheets) = &returned.content else {
         panic!()
     };
+    assert_eq!(sheets[sheet].charts.len(), 2);
     let settings =
         formats::chart_print_settings(&sheets[sheet], &sheets[sheet].charts[chart]).unwrap();
     assert_eq!(settings.feed_inheritance, [false, false]);

@@ -12278,7 +12278,7 @@ fn write_with_print_definitions(
                 let mut root = Element::new("chartsheet").with("xmlns", NS);
                 write_imported_tab_color(&mut root, sheet);
                 let names = rebuild_source.and_then(|source| {
-                    super::charts::ChartSheetPartNames::read(source, &part, &sheet.charts[0])
+                    super::charts::ChartPartNames::read(source, &part, &sheet.charts)
                 });
                 super::charts::write_with_part_names(
                     &mut p,
@@ -13379,10 +13379,8 @@ fn write_with_print_definitions(
             &sheet.print.partial_column_breaks,
             1_048_576,
         );
-        let names = rebuild_source.and_then(|source| match sheet.charts.as_slice() {
-            [chart] => super::charts::ChartSheetPartNames::read(source, &part, chart),
-            _ => None,
-        });
+        let names = rebuild_source
+            .and_then(|source| super::charts::ChartPartNames::read(source, &part, &sheet.charts));
         super::charts::write_with_part_names(
             &mut p,
             &mut root,
