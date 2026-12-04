@@ -3404,3 +3404,8 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 ## Word のページ末尾の固定行間
 
 - DOCX の互換設定 `suppressBottomSpacing` が有効な場合、ページ末尾の固定行間から文字の下の余白を省くことで収まる本文行を、同じページに配置する。日本語5行の文書を使い、同じ段落内の改行と複数段落の両方で、ページ分割と先行行の文字位置を保存前後に照合する。[WordprocessingML の仕様](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.suppressbottomspacing?view=openxml-2.12.3)
+
+## セル選択時の端スクロール
+
+- d3fc8e90 の Linux x64 版を隔離した X11 ウィンドウで実際に操作した。A1 から画面下端の内側にある B25 へドラッグしてすぐ離すと、先頭行は1のまま選択範囲が A1:B25 になった。マウスを約0.5秒保持すると、先頭行は5、選択範囲は A1:B29 まで移った。検証用ウィンドウは1460 × 940で、終点はウィンドウ内の (170, 905)。画面記録は `artifacts/edge-drag-d3fc8e90/verified-comparison.png`。
+- 同じコミットの Windows x64 版も5 GBのビルドキャッシュ制限内でビルドし、表計算のリボンとグリッドの起動時描画を内蔵キャプチャで確認した。Windows のドラッグ入力は未検証。画面記録は `artifacts/edge-drag-d3fc8e90/windows-startup.png`。
