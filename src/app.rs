@@ -24888,6 +24888,19 @@ mod format_editor_tests {
         )
     }
 
+    #[test]
+    fn releasing_over_another_widget_cancels_sheet_tab_drag() {
+        let mut app = app();
+        for status in [iced::event::Status::Captured, iced::event::Status::Ignored] {
+            app.sheet_tab_drag.set(Some((0, Point::new(20., 30.))));
+            let event = iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+            let message = App::event_message(event, status).unwrap();
+            assert!(matches!(message, Message::EndSheetTabDrag));
+            let _ = app.update(message);
+            assert!(app.sheet_tab_drag.get().is_none());
+        }
+    }
+
     fn named_pivot_source_app() -> App {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -40834,13 +40847,12 @@ impl App {
                 _ => None,
             };
         }
-        if matches!(event, iced::Event::Mouse(mouse::Event::CursorLeft))
-            || (status == iced::event::Status::Ignored
-                && matches!(
-                    event,
-                    iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-                ))
-        {
+        if matches!(
+            event,
+            iced::Event::Mouse(
+                mouse::Event::CursorLeft | mouse::Event::ButtonReleased(mouse::Button::Left)
+            )
+        ) {
             return Some(Message::EndSheetTabDrag);
         }
         if let iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) = event {
