@@ -7722,12 +7722,48 @@ pub(crate) fn grid_selection_endpoint(
     if !(top..=bottom).contains(&active.0) || !(left..=right).contains(&active.1) {
         return None;
     }
+    if top < bottom && left < right && !sheet.merges.is_empty() {
+        // File formats store the expanded rectangle. Recover a single-axis
+        // endpoint when that is the only direction that reproduces it.
+        let mut aligned = [
+            (active.0, left),
+            (active.0, right),
+            (top, active.1),
+            (bottom, active.1),
+        ]
+        .into_iter()
+        .filter(|&end| end != active)
+        .filter(|&end| expand_grid_selection(sheet, grid_rect(active, end), limits) == area);
+        if let Some(end) = aligned.next()
+            && aligned.next().is_none()
+        {
+            return Some(end);
+        }
+    }
     opposite_selection_corner(active, area).or_else(|| {
         [(top, left), (top, right), (bottom, left), (bottom, right)]
             .into_iter()
             .filter(|&end| end != active)
             .find(|&end| expand_grid_selection(sheet, grid_rect(active, end), limits) == area)
     })
+}
+
+#[test]
+fn grid_selection_recovers_an_unambiguous_axis_through_a_merge() {
+    let mut sheet = Sheet::new("Sheet1");
+    sheet.merges.push("C6:D7".into());
+    for (active, area, end) in [
+        ((7, 2), (6, 2, 7, 4), (7, 4)),
+        ((5, 4), (5, 3, 7, 4), (7, 4)),
+        ((5, 2), (5, 2, 7, 4), (7, 4)),
+        // Both directions can cover the merge starting from its anchor.
+        ((6, 3), (6, 3, 7, 4), (7, 4)),
+    ] {
+        assert_eq!(
+            grid_selection_endpoint(&sheet, active, area, (65_536, 256)),
+            Some(end),
+        );
+    }
 }
 
 pub(crate) fn conditional_range_anchor(
