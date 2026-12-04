@@ -1006,6 +1006,10 @@ fn spool_job_command(
         // Older CUPS filters use these flags for the same layout decision.
         "fitplot=false",
         "fit-to-page=false",
+        // Let CUPS resolve the batch's media dimensions through the PPD.
+        // lpr would otherwise import a saved PageSize or PageRegion preset.
+        "PageSize=",
+        "PageRegion=",
         // Keep the orientation in the PDF even when a saved queue preset rotates jobs.
         "orientation-requested=3",
         "landscape=false",
@@ -1174,6 +1178,10 @@ mod tests {
                 "fitplot=false",
                 "-o",
                 "fit-to-page=false",
+                "-o",
+                "PageSize=",
+                "-o",
+                "PageRegion=",
                 "-o",
                 "orientation-requested=3",
                 "-o",
