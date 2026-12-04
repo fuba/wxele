@@ -10042,23 +10042,24 @@ fn last_occupied_print_tile(
     tiles.iter().rposition(|&(r, c, end_row, end_col)| {
         let repeated_rows = print_titles_for_page(&title_rows, r, last_row);
         let repeated_columns = print_titles_for_page(&title_columns, c, last_column);
-        if !drawings.items.is_empty() || !notes.is_empty() || !drawings.diagonals.is_empty() {
-            let rows = visible_bands(1, &repeated_rows.clone().collect::<Vec<_>>(), r..end_row);
-            let columns =
-                visible_bands(0, &repeated_columns.clone().collect::<Vec<_>>(), c..end_col);
-            if drawings_intersect(&rows, &columns) {
-                return true;
-            }
-        }
-        std::iter::once(r..end_row)
-            .chain(repeated_rows)
+        let cells_print = std::iter::once(r..end_row)
+            .chain(repeated_rows.clone())
             .any(|rows| {
                 std::iter::once(c..end_col)
                     .chain(repeated_columns.clone())
                     .any(|columns| {
                         intersects_area((rows.start, columns.start, rows.end, columns.end))
                     })
-            })
+            });
+        if cells_print {
+            return true;
+        }
+        if drawings.items.is_empty() && notes.is_empty() && drawings.diagonals.is_empty() {
+            return false;
+        }
+        let rows = visible_bands(1, &repeated_rows.collect::<Vec<_>>(), r..end_row);
+        let columns = visible_bands(0, &repeated_columns.collect::<Vec<_>>(), c..end_col);
+        drawings_intersect(&rows, &columns)
     })
 }
 
@@ -10253,6 +10254,55 @@ fn inferred_print_ignores_diagonal_beyond_the_visible_part_of_an_oversized_colum
     assert_eq!(tiles.len(), 3);
     assert!(tiles.contains(&(1, 2, 2, 3)));
     assert!(!tiles.contains(&(2, 2, 3, 3)));
+}
+
+#[test]
+fn repeated_title_space_is_reserved_when_trimming_clipped_drawings() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let sheet = &mut sheets[0];
+    sheet.heights.extend([(1, 30.), (2, 40.), (3, 300.)]);
+    sheet.print.custom_paper = Some([120., 120.]);
+    sheet.print.margin = 10.;
+    sheet.print.fit_width = false;
+    sheet.print.repeat_rows = "1:1".into();
+    sheet.ensure_cell(2, 1).set_user_input("First page".into());
+    let mut shape = Shape::new(
+        "Clipped shape",
+        "rect",
+        DrawingAnchor::Absolute {
+            x: 8.,
+            y: 150.,
+            width: 24.,
+            height: 12.,
+        },
+        0,
+    );
+    shape.text.clear();
+    sheet.shapes.push(shape);
+    let mut engine = TextEngine::default();
+    for (y, expected) in [(150., 1), (135., 2)] {
+        let Content::Sheets(sheets) = &mut doc.content else {
+            unreachable!()
+        };
+        let DrawingAnchor::Absolute { y: anchor_y, .. } = &mut sheets[0].shapes[0].anchor else {
+            unreachable!()
+        };
+        *anchor_y = y;
+        let guide = print_guide_pages(
+            &sheets[0],
+            sheets,
+            None,
+            &[],
+            false,
+            SheetObjectDisplay::All,
+        )
+        .unwrap();
+        let preview = pages(&doc, &mut engine).unwrap();
+        assert_eq!((guide.len(), preview.len()), (expected, expected));
+    }
 }
 
 #[test]
