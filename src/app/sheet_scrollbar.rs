@@ -17,6 +17,7 @@ pub(super) struct ScrollbarState {
     grab: Option<ThumbGrab>,
     track: Option<TrackHold>,
     wheel: ui_runtime::GridWheelState,
+    control_down: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -111,6 +112,13 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
             ))
         };
         match event {
+            canvas::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                if state.control_down != modifiers.control() {
+                    state.control_down = modifiers.control();
+                    state.wheel = Default::default();
+                }
+                None
+            }
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let point = cursor.position_in(bounds)?;
                 if self.maximum == 0 && self.row_order.is_some() {
@@ -180,6 +188,20 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
                 if state.grab.is_some() || state.track.is_some() {
                     return Some(canvas::Action::capture());
                 }
+                if state.control_down {
+                    let [_, steps] = ui_runtime::grid_wheel_axes(
+                        *delta,
+                        &mut state.wheel,
+                        ui_runtime::GridWheelMode::Zoom,
+                        self.reversed,
+                    );
+                    return Some(if steps == 0 {
+                        canvas::Action::capture()
+                    } else {
+                        canvas::Action::publish(Message::StepUiScale(steps.saturating_neg()))
+                            .and_capture()
+                    });
+                }
                 let orient = |x: f32, y: f32| match self.axis {
                     Axis::Row => (0., y),
                     Axis::Column if x.abs() > y.abs() => (x, 0.),
@@ -209,6 +231,9 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
             }
             canvas::Event::Mouse(mouse::Event::CursorLeft)
             | canvas::Event::Window(iced::window::Event::Unfocused) => {
+                if matches!(event, canvas::Event::Window(_)) {
+                    state.control_down = false;
+                }
                 state.wheel = Default::default();
                 let active = state.grab.take().is_some() | state.track.take().is_some();
                 active.then(canvas::Action::request_redraw)
@@ -263,6 +288,51 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
         } else {
             mouse::Interaction::default()
         }
+    }
+}
+
+#[test]
+fn scrollbar_control_wheel_zooms_on_both_axes_and_resets_on_focus_loss() {
+    let page = std::cell::Cell::new((10, 10));
+    let bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(100., 100.));
+    let cursor = mouse::Cursor::Available(Point::new(5., 5.));
+    for (axis, reversed) in [(Axis::Row, false), (Axis::Column, true)] {
+        let bar = SheetScrollbar {
+            axis,
+            offset: 25,
+            maximum: 100,
+            reversed,
+            page: &page,
+            row_order: None,
+        };
+        let mut state = ScrollbarState::default();
+        let mut send = |event| {
+            canvas::Program::update(&bar, &mut state, &event, bounds, cursor)
+                .and_then(|action| action.into_inner().0)
+        };
+        let wheel = |x, y| {
+            canvas::Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels { x, y },
+            })
+        };
+        send(canvas::Event::Keyboard(keyboard::Event::ModifiersChanged(
+            keyboard::Modifiers::CTRL,
+        )));
+        assert!(send(wheel(80., 0.)).is_none());
+        assert!(send(wheel(0., 20.)).is_none());
+        assert!(matches!(
+            send(wheel(0., 20.)),
+            Some(Message::StepUiScale(1))
+        ));
+        send(canvas::Event::Window(iced::window::Event::Unfocused));
+        let expected = match axis {
+            Axis::Row => (-3, 0),
+            Axis::Column => (0, -3),
+        };
+        assert!(matches!(
+            send(wheel(0., 30.)),
+            Some(Message::Scroll(rows, columns)) if (rows, columns) == expected
+        ));
     }
 }
 
