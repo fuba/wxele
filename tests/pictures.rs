@@ -197,6 +197,7 @@ fn xlsx_header_and_footer_pictures_survive_save_and_render_at_print_scale() {
         unreachable!()
     };
     sheets[0].print.draft = true;
+    sheets[0].print.header = "&L&G".into();
     let draft =
         layout::print_pages_for(&pictures_only, &mut engine, layout::PrintScope::Workbook).unwrap();
     assert_eq!(draft.len(), 1);

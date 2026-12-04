@@ -2503,6 +2503,20 @@ fn build_pages(
     let mut page_scales = vec![];
     let mut page_sheets = vec![];
     let mut header_images = std::collections::BTreeMap::new();
+    let header_theme = std::cell::OnceCell::new();
+    let header_theme =
+        || header_theme.get_or_init(|| crate::header_footer::Theme::new(doc.package.as_deref()));
+    let file = doc
+        .path
+        .as_ref()
+        .and_then(|path| path.file_name())
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_else(|| std::borrow::Cow::Borrowed(doc.title.as_str()));
+    let directory = doc
+        .path
+        .as_deref()
+        .map(crate::header_footer::directory)
+        .unwrap_or_default();
     let worksheet_header_images = |sheet: &Sheet| {
         let mut images = doc
             .package
@@ -2721,14 +2735,37 @@ fn build_pages(
                         .all(|draw| matches!(draw, Draw::Clip { .. } | Draw::EndClip))
                 {
                     let (variant, contents) = page_header_footer(print, 1, first_page_number);
-                    let has_text = contents.iter().any(|(text, _)| !text.is_empty());
-                    let has_picture = !has_text
-                        && !print.draft
-                        && header_images
-                            .entry(i)
-                            .or_insert_with(|| worksheet_header_images(s))
-                            .has_standalone_picture(variant);
-                    if !has_text && !has_picture {
+                    let fields = crate::header_footer::Fields {
+                        page: first_page_number,
+                        // Page count and date/time fields print text regardless of their final values.
+                        total: 1,
+                        date: "0",
+                        time: "0",
+                        sheet: &s.name,
+                        file: &file,
+                        directory: &directory,
+                    };
+                    let mut has_header = false;
+                    for (index, (value, text_variant)) in contents.into_iter().enumerate() {
+                        let has_text = !value.is_empty()
+                            && crate::header_footer::parse(value, &fields, header_theme())?
+                                .iter()
+                                .any(|runs| !runs.is_empty());
+                        let has_picture = !has_text
+                            && !print.draft
+                            && header_images
+                                .entry(i)
+                                .or_insert_with(|| worksheet_header_images(s))
+                                .section(variant, text_variant, index, value)
+                                .0
+                                .iter()
+                                .any(Option::is_some);
+                        if has_text || has_picture {
+                            has_header = true;
+                            break;
+                        }
+                    }
+                    if !has_header {
                         out.pop();
                         page_scales.pop();
                         omitted_empty_sheet = true;
@@ -3111,18 +3148,6 @@ fn build_pages(
         return Err(PAGE_LIMIT_ERROR.into());
     }
     let (print_date, print_time) = crate::header_footer::local_date_time()?;
-    let header_theme = crate::header_footer::Theme::new(doc.package.as_deref());
-    let file = doc
-        .path
-        .as_ref()
-        .and_then(|path| path.file_name())
-        .map(|name| name.to_string_lossy())
-        .unwrap_or_else(|| std::borrow::Cow::Borrowed(doc.title.as_str()));
-    let directory = doc
-        .path
-        .as_deref()
-        .map(crate::header_footer::directory)
-        .unwrap_or_default();
     let mut next_page_number = 1_i64;
     // Presentation paper settings belong to physical printing, not the slide canvas.
     let slide_settings = PrintSettings::default();
@@ -3194,7 +3219,7 @@ fn build_pages(
             let mut sections = crate::header_footer::parse_with_images(
                 value,
                 &fields,
-                &header_theme,
+                header_theme(),
                 Some(&images),
                 &mut inline,
                 settings.draft,

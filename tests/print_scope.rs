@@ -264,9 +264,15 @@ fn workbook_print_only_counts_the_header_variant_that_will_be_printed() {
         .as_mut()
         .unwrap()
         .different_first = true;
+    let mut formatting_only = Sheet::new("ヘッダー書式のみ");
+    formatting_only.print.header = "&L&B&14".into();
+    let mut missing_picture = Sheet::new("画像なし");
+    missing_picture.print.footer = "&C&G".into();
     *ss(&mut doc) = vec![
         even_only("奇数ページでは空白"),
+        formatting_only,
         first,
+        missing_picture,
         even_only("偶数ページのヘッダー"),
         odd_restart,
         first_variant,

@@ -35,10 +35,6 @@ pub(crate) struct HeaderImages {
 }
 
 impl HeaderImages {
-    pub(crate) fn has_standalone_picture(&self, variant: Variant) -> bool {
-        self.drawing[variant as usize].iter().any(Option::is_some)
-    }
-
     pub(crate) fn apply_xls(&mut self, groups: &[Vec<u8>], pictures: &[Vec<u8>]) {
         for (id, image) in super::xls_print::header_pictures::read(groups, pictures) {
             if let Some((variant, slot)) = image_slot(&id) {
