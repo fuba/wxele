@@ -3400,3 +3400,4 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 ## Word のページ先頭の固定・最小行間
 
 - DOCX の `suppressTopSpacing` が有効な場合は、ページ先頭の本文行を文字の実測高で組み、固定行間と最小行間の余白を省く。`suppressSpacingAtTopOfPage` は最小行間だけに適用する。2ページの本文で両設定と行間の種類を切り替え、後続行の間隔と再読込後の位置を照合する。[WordprocessingML の固定・最小行間](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.suppresstopspacing) [最小行間のみの場合](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.suppressspacingattopofpage)
+- Windows 版 c3d6197f で日本語入りの2ページDOCXを直接PDFとMicrosoft Print to PDFに出力した。固定行間48 ptの設定では両ページの先頭行が144 dpiで34ピクセル上がり、後続2行の間隔は維持された。最小行間だけを対象にする設定は固定行間のPDFを変えず、最小行間の直接PDFで先頭を調整した。段落前50 ptの余白を抑制すると次ページの本文が直接PDFで100ピクセル、仮想プリンターで99ピクセル上がった。証跡は `artifacts/word-page-start-c3d6197f/`。
