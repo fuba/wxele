@@ -800,6 +800,19 @@ fn plain_header_element(element: &Element, attrs: &[&str], children: &[(&str, &s
 }
 
 fn plain_header_image_drawing(root: &Element) -> bool {
+    const PICTURE_LOCKS: &[&str] = &[
+        "noGrp",
+        "noSelect",
+        "noRot",
+        "noChangeAspect",
+        "noMove",
+        "noResize",
+        "noEditPoints",
+        "noAdjustHandles",
+        "noChangeArrowheads",
+        "noChangeShapeType",
+        "noCrop",
+    ];
     if root.local() != "wsDr" || root.namespace_uri() != Some(XDR) {
         return false;
     }
@@ -862,11 +875,30 @@ fn plain_header_image_drawing(root: &Element) -> bool {
                 (Some(XDR), "pic") => (&[], &[(XDR, "nvPicPr"), (XDR, "blipFill"), (XDR, "spPr")]),
                 (Some(XDR), "nvPicPr") => (&[], &[(XDR, "cNvPr"), (XDR, "cNvPicPr")]),
                 (Some(XDR), "cNvPr") => (&["id", "name"], &[]),
-                (Some(XDR), "cNvPicPr" | "clientData") => (&[], &[]),
+                (Some(XDR), "cNvPicPr") => (&[], &[(A, "picLocks")]),
+                (Some(A), "picLocks")
+                    if PICTURE_LOCKS.iter().all(|name| {
+                        node.attr(name).is_none_or(|value| {
+                            matches!(value.trim(), "0" | "1" | "true" | "false")
+                        })
+                    }) =>
+                {
+                    (PICTURE_LOCKS, &[])
+                }
+                (Some(XDR), "clientData") => (&[], &[]),
                 (Some(XDR), "ext") | (Some(A), "ext") => (&["cx", "cy"], &[]),
                 (Some(XDR), "pos") | (Some(A), "off") => (&["x", "y"], &[]),
                 (Some(XDR), "blipFill") => (&[], &[(A, "blip"), (A, "srcRect"), (A, "stretch")]),
-                (Some(A), "blip") => (&["r:embed"], &[]),
+                (Some(A), "blip")
+                    if node.attr("cstate").is_none_or(|value| {
+                        matches!(
+                            value.trim(),
+                            "email" | "screen" | "print" | "hqprint" | "none"
+                        )
+                    }) =>
+                {
+                    (&["r:embed", "cstate"], &[])
+                }
                 (Some(A), "srcRect") => (&["l", "t", "r", "b"], &[]),
                 (Some(A), "fillRect")
                     if ["l", "t", "r", "b"].iter().all(|name| {
@@ -1525,7 +1557,7 @@ fn worksheet_drawingml_footer_roundtrips_as_an_xls_picture() {
         ),
     ] {
         let drawing_xml = format!(
-            r#"<xdr:wsDr xmlns:xdr="{XDR}" xmlns:a="{A}" xmlns:r="{R}"><xdr:{anchor}>{placement}<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="1"/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="{image_id}"/></xdr:blipFill>{properties}</xdr:pic><xdr:clientData/></xdr:{anchor}></xdr:wsDr>"#
+            r#"<xdr:wsDr xmlns:xdr="{XDR}" xmlns:a="{A}" xmlns:r="{R}"><xdr:{anchor}>{placement}<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="1"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1" noCrop="true"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="{image_id}" cstate="print"/></xdr:blipFill>{properties}</xdr:pic><xdr:clientData/></xdr:{anchor}></xdr:wsDr>"#
         );
         package
             .parts
