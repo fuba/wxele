@@ -148,6 +148,12 @@ impl Overrides {
         }
     }
 
+    pub(super) fn table_records(&self) -> Result<Vec<u8>> {
+        let mut records = Vec::new();
+        replace_options(&[], self, &mut records)?;
+        Ok(records)
+    }
+
     pub(super) fn append_table_placement(&mut self, placement: TablePlacement) {
         if let Some(alignment) = placement.alignment {
             self.values.push((0x548a, u32::from(alignment)));
@@ -1372,19 +1378,26 @@ fn append_pages(
     Ok(())
 }
 
+pub(super) struct InitialParagraphMark {
+    pub unit: u16,
+    pub in_table: bool,
+    pub row: Option<Vec<u8>>,
+}
+
 pub(super) fn append_initial_paragraph_table(
     word: &mut Vec<u8>,
     table: &mut Vec<u8>,
     pair: usize,
     text_offset: usize,
     paragraphs: &[Paragraph],
+    marks: &[InitialParagraphMark],
 ) -> Result<()> {
     const PARAGRAPHS_PER_PAGE: usize = 20;
     let mut entries = Vec::with_capacity(PARAGRAPHS_PER_PAGE);
     let mut positions = Vec::new();
     let mut pages = Vec::new();
     let mut start = text_offset;
-    for paragraph in paragraphs {
+    for (index, paragraph) in paragraphs.iter().enumerate() {
         let end = start + (paragraph.text.encode_utf16().count() + 1) * 2;
         let mut base = Paragraph {
             text: String::new(),
@@ -1395,9 +1408,13 @@ pub(super) fn append_initial_paragraph_table(
         set_options(&mut base, DEFAULT_OPTIONS);
         let changes = stage_options(&mut base, paragraph)?;
         let mut properties = Vec::new();
-        if !changes.is_empty() {
+        let mark = marks.get(index);
+        if !changes.is_empty() || mark.is_some_and(|mark| mark.in_table) {
             properties.extend([0, 0]); // Normal style index.
             replace_options(&[], &changes, &mut properties)?;
+            if mark.is_some_and(|mark| mark.in_table) {
+                properties.extend([0x16, 0x24, 1]);
+            }
         }
         entries.push(Entry {
             range: start..end,
@@ -1405,7 +1422,17 @@ pub(super) fn append_initial_paragraph_table(
             properties,
         });
         start = end;
-        if entries.len() == PARAGRAPHS_PER_PAGE {
+        if let Some(records) = mark.and_then(|mark| mark.row.as_ref()) {
+            let mut properties = vec![0, 0, 0x16, 0x24, 1, 0x17, 0x24, 1];
+            properties.extend_from_slice(records);
+            entries.push(Entry {
+                range: start..start + 2,
+                bx: [0; 13],
+                properties,
+            });
+            start += 2;
+        }
+        if entries.len() >= PARAGRAPHS_PER_PAGE {
             append_pages(word, &mut positions, &mut pages, &entries)?;
             entries.clear();
         }

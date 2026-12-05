@@ -2243,22 +2243,26 @@ fn table_cell_edit(
             continue;
         }
         borders[index] = Some(if let Some(border) = after {
-            let kind = DOC_PAGE_BORDER_STYLES
-                .iter()
-                .find(|(_, style)| *style == border.style)
-                .ok_or(FALLBACK)?
-                .0;
-            let width = (border.width * 8.).round();
-            if !(2.0..=255.).contains(&width) {
-                return Err(FALLBACK.into());
-            }
-            let [red, green, blue] = border.color;
-            [red, green, blue, 0, width as u8, kind, 0, 0]
+            legacy_cell_border(&border)?
         } else {
             [255; 8]
         });
     }
     Ok(TableCellEdit { layout, borders })
+}
+
+fn legacy_cell_border(border: &WordBorder) -> Result<[u8; 8]> {
+    let kind = DOC_PAGE_BORDER_STYLES
+        .iter()
+        .find(|(_, style)| *style == border.style)
+        .ok_or(FALLBACK)?
+        .0;
+    let width = (border.width * 8.).round();
+    if !(2.0..=255.).contains(&width) {
+        return Err(FALLBACK.into());
+    }
+    let [red, green, blue] = border.color;
+    Ok([red, green, blue, 0, width as u8, kind, 0, 0])
 }
 
 fn stage_table_properties(
@@ -2912,6 +2916,7 @@ fn initial_document_streams(
         },
         None,
         None,
+        &[],
     )
 }
 
@@ -2961,17 +2966,21 @@ fn initial_document_streams_with_runs(
     options: InitialWordOptions<'_>,
     runs: Option<&[(Range<usize>, ProjectedRun)]>,
     default_font: Option<&str>,
+    marks: &[doc_paragraph_grid::InitialParagraphMark],
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     const FIB_PAIRS: usize = 64 + 22 * 4;
     const TEXT_OFFSET: usize = 1024;
     let units: Vec<_> = paragraphs
         .iter()
-        .flat_map(|paragraph| {
+        .enumerate()
+        .flat_map(|(index, paragraph)| {
+            let mark = marks.get(index);
             paragraph
                 .text
                 .encode_utf16()
                 .map(|unit| if unit == 10 { 11 } else { unit })
-                .chain([13])
+                .chain([mark.map_or(13, |mark| mark.unit)])
+                .chain(mark.and_then(|mark| mark.row.as_ref()).map(|_| 7))
         })
         .collect();
     if units.is_empty() || units.len() > (LEGACY_STREAM_LIMIT as usize - TEXT_OFFSET) / 2 {
@@ -3073,6 +3082,7 @@ fn initial_document_streams_with_runs(
         FIB_PAIRS + 2 + 13 * 8,
         TEXT_OFFSET,
         paragraphs,
+        marks,
     )?;
     let word_size = word.len() as u32;
     word[64..68].copy_from_slice(&word_size.to_le_bytes());
@@ -3098,7 +3108,7 @@ fn initial_document_streams_with_runs(
     let mut start = TEXT_OFFSET;
     let mut byte = 0;
     let mut character_edits = Vec::new();
-    for paragraph in paragraphs {
+    for (index, paragraph) in paragraphs.iter().enumerate() {
         // Include the paragraph mark so an empty paragraph keeps its typing style.
         let end = start + (paragraph.text.encode_utf16().count() + 1) * 2;
         if let Some(runs) = runs.filter(|_| !paragraph.text.is_empty()) {
@@ -3142,7 +3152,7 @@ fn initial_document_streams_with_runs(
             }
             character_edits.push((start..end, properties));
         }
-        start = end;
+        start = end + usize::from(marks.get(index).is_some_and(|mark| mark.row.is_some())) * 2;
         byte += paragraph.text.len() + 1;
     }
     doc_character_grid::rewrite(
@@ -3306,6 +3316,211 @@ fn initial_paragraphs(paragraphs: &[Paragraph]) -> Vec<Paragraph> {
     paragraphs
 }
 
+fn generated_table_marks(
+    target: &mut Package,
+    paragraph_count: usize,
+) -> Result<Vec<doc_paragraph_grid::InitialParagraphMark>> {
+    use super::super::docx_tables::{self, read_border};
+    use doc_paragraph_grid::{InitialParagraphMark, Overrides, TablePlacement};
+    const PART: &str = "word/document.xml";
+    let mut root = target.get(PART)?;
+    let metadata = docx_tables::read(&root)?;
+    if metadata.tables.is_empty() {
+        return Ok(Vec::new());
+    }
+    if metadata.paragraphs != paragraph_count {
+        return Err(FALLBACK.into());
+    }
+    let mut marks: Vec<_> = (0..paragraph_count)
+        .map(|_| InitialParagraphMark {
+            unit: 13,
+            in_table: false,
+            row: None,
+        })
+        .collect();
+    let body = root.child_mut("body").ok_or(FALLBACK)?;
+    let table_nodes: Vec<_> = body.elements().filter(|e| e.local() == "tbl").collect();
+    if table_nodes.len() != metadata.tables.len() {
+        return Err(FALLBACK.into());
+    }
+    for (table, xml) in metadata.tables.iter().zip(table_nodes) {
+        if table.grid.is_empty() || table.grid.len() > 63 {
+            return Err(FALLBACK.into());
+        }
+        let props = xml.child("tblPr").ok_or(FALLBACK)?;
+        if props.elements().any(|e| {
+            !matches!(
+                e.local(),
+                "tblW" | "tblLayout" | "tblBorders" | "tblCellMar" | "jc" | "tblInd"
+            )
+        }) {
+            return Err(FALLBACK.into());
+        }
+        let mut placement = TablePlacement::default();
+        placement.alignment = Some(match table.align.as_str() {
+            "left" | "start" => 0,
+            "center" => 1,
+            "right" | "end" => 2,
+            _ => return Err(FALLBACK.into()),
+        });
+        placement.autofit = Some(table.autofit);
+        let indent = (table.indent * 20.).round();
+        if !(-31560.0..=31680.).contains(&indent) {
+            return Err(FALLBACK.into());
+        }
+        placement.indent = Some(indent as i16);
+        placement.width = Some(preferred_legacy_table_width(table.width, 30000)?);
+        let mut edges = vec![0_i16];
+        for width in &table.grid {
+            let width = (width * 20.).round();
+            if !(1.0..=31680.).contains(&width) {
+                return Err(FALLBACK.into());
+            }
+            let next = edges
+                .last()
+                .unwrap()
+                .checked_add(width as i16)
+                .filter(|&edge| edge <= 31680)
+                .ok_or(FALLBACK)?;
+            edges.push(next);
+        }
+        let outline = props.child("tblBorders");
+        let mut border_data = Vec::new();
+        if let Some(outline) = outline {
+            border_data.extend([0x13, 0xd6, 48]);
+            for side in ["top", "left", "bottom", "right", "insideH", "insideV"] {
+                if let Some(border) = outline.child(side) {
+                    let border = read_border(border);
+                    if border.width > 0. {
+                        border_data.extend(legacy_cell_border(&border)?);
+                    } else {
+                        border_data.extend([0; 8]);
+                    }
+                } else {
+                    border_data.extend([0; 8]);
+                }
+            }
+        }
+        for (row, row_xml) in table
+            .rows
+            .iter()
+            .zip(xml.elements().filter(|e| e.local() == "tr"))
+        {
+            if row.cells.len() != table.grid.len()
+                || row.grid_after != 0
+                || row_xml
+                    .elements()
+                    .any(|e| !matches!(e.local(), "trPr" | "tc"))
+                || row_xml.child("trPr").is_some_and(|p| {
+                    p.elements()
+                        .any(|e| !matches!(e.local(), "trHeight" | "cantSplit" | "tblHeader"))
+                })
+                || row_xml
+                    .elements()
+                    .filter(|e| e.local() == "tc")
+                    .any(|cell| cell.elements().any(|e| e.local() != "p"))
+            {
+                return Err(FALLBACK.into());
+            }
+            let mut row_layout = Overrides::table_row(
+                Some(if row.exact {
+                    -(row.height * 20.).round() as i16
+                } else {
+                    (row.height * 20.).round() as i16
+                }),
+                Some(row.header),
+                Some(row.cant_split),
+            );
+            row_layout.append_table_placement(placement);
+            let mut end = 0;
+            for (column, cell) in row.cells.iter().enumerate() {
+                if cell.column != column
+                    || cell.span != 1
+                    || cell.row_span != 1
+                    || cell.continuation
+                {
+                    return Err(FALLBACK.into());
+                }
+                end = cell.paragraphs.end;
+                for mark in marks.get_mut(cell.paragraphs.clone()).ok_or(FALLBACK)? {
+                    mark.in_table = true;
+                }
+                marks[end - 1].unit = 7;
+            }
+            let width_count = u16::try_from(edges.len() * 2 + 2).map_err(|_| FALLBACK)?;
+            let mut records = vec![8, 0xd6];
+            records.extend(width_count.to_le_bytes());
+            records.push(table.grid.len() as u8);
+            records.extend(edges.iter().flat_map(|edge| edge.to_le_bytes()));
+            records.extend_from_slice(&border_data);
+            records.extend(row_layout.table_records()?);
+            records.extend([0x35, 0xd6, 5, 0, table.grid.len() as u8, 1, 0, 0]);
+            for (index, side) in [0, 3, 2, 1].into_iter().enumerate() {
+                let twips = (row.cells[0].margins[side] * 20.).round();
+                if !(0.0..=31680.).contains(&twips) {
+                    return Err(FALLBACK.into());
+                }
+                let [low, high] = (twips as u16).to_le_bytes();
+                records.extend([0x34, 0xd6, 6, 0, 1, 1 << index, 3, low, high]);
+            }
+            marks[end - 1].row = Some(records);
+        }
+    }
+    let mut flattened = Vec::new();
+    let empty = docx::paragraph(&Paragraph {
+        text: String::new(),
+        style: Style::default(),
+        format: ParagraphFormat::default(),
+        page_break_before: false,
+    });
+    let default_mark = empty.child("pPr").and_then(|p| p.child("rPr")).unwrap();
+    let is_default_mark = |mark: &Element| {
+        mark.attrs
+            .iter()
+            .all(|(name, _)| name == "xmlns" || name.starts_with("xmlns:"))
+            && mark.elements().count() == default_mark.elements().count()
+            && mark
+                .elements()
+                .zip(default_mark.elements())
+                .all(|(actual, expected)| {
+                    actual.local() == expected.local()
+                        && actual.namespace_uri() == expected.namespace_uri()
+                        && actual.attr("w:val") == expected.attr("w:val")
+                        && actual.attrs.iter().all(|(name, _)| {
+                            name == "w:val" || name == "xmlns" || name.starts_with("xmlns:")
+                        })
+                        && actual.children.is_empty()
+                })
+    };
+    for node in std::mem::take(&mut body.children) {
+        if let Node::Element(element) = &node
+            && element.local() == "tbl"
+        {
+            let mut paragraphs = Vec::new();
+            docx::body_paragraphs(element, &mut paragraphs);
+            for mut paragraph in paragraphs.into_iter().cloned() {
+                if !docx::paragraph_text(&paragraph).is_empty()
+                    && let Some(properties) = paragraph.child_mut("pPr")
+                    && properties.child("rPr").is_some_and(is_default_mark)
+                {
+                    // Inserting text in a new cell can leave the empty cell's
+                    // default typing style on its paragraph mark.
+                    properties.remove_ns(
+                        "rPr",
+                        "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+                    );
+                }
+                flattened.push(Node::Element(paragraph));
+            }
+        } else {
+            flattened.push(node);
+        }
+    }
+    body.children = flattened;
+    target.put(PART, &root);
+    Ok(marks)
+}
+
 fn save_generated_document(doc: &mut Document, path: &Path) -> Result<()> {
     let Content::Text(paragraphs) = &doc.content else {
         return Err(FALLBACK.into());
@@ -3368,6 +3583,8 @@ fn save_generated_document(doc: &mut Document, path: &Path) -> Result<()> {
     let (_, gutter, rtl_gutter) = docx::section_gutter(doc, 0)?;
     let gutter = u16::try_from(gutter).map_err(|_| FALLBACK)?;
     let mut mixed_runs = None;
+    let mut table_marks = Vec::new();
+    let mut table_target = None;
     if doc.package.is_some() || doc.word_document_xml.is_some() || !doc.word_parts.is_empty() {
         // A plain paragraph model can also represent the visible text of a richer
         // DOCX. Only compare a patched source, so rebuilding the body cannot
@@ -3413,6 +3630,11 @@ fn save_generated_document(doc: &mut Document, path: &Path) -> Result<()> {
         }
         let plain = docx::write(&plain)?;
         let mut target = docx::write(doc)?;
+        let original_target = target.clone();
+        table_marks = generated_table_marks(&mut target, paragraphs.len())?;
+        if !table_marks.is_empty() {
+            table_target = Some(original_target);
+        }
         resolve_conversion_run_theme(&mut target, &plain)?;
         if !same_legacy_projection(&plain, &target)? {
             let plain = plain_run_projection(&plain)?.ok_or(FALLBACK)?;
@@ -3464,8 +3686,15 @@ fn save_generated_document(doc: &mut Document, path: &Path) -> Result<()> {
         },
         mixed_runs.as_deref(),
         default_font.as_deref(),
+        &table_marks,
     )?;
     let saved = read_doc_streams(&word, &table, &[])?;
+    if let Some(target) = &table_target {
+        let mut projected = docx::write(&saved)?;
+        if !stage_table_layouts(&mut projected, target)?.is_empty() {
+            return Err(FALLBACK.into());
+        }
+    }
     let Content::Text(reopened) = &saved.content else {
         return Err(FALLBACK.into());
     };
@@ -3525,6 +3754,40 @@ fn save_generated_document(doc: &mut Document, path: &Path) -> Result<()> {
     doc.word_document_xml = saved.word_document_xml;
     doc.print = saved.print;
     Ok(())
+}
+
+#[test]
+fn generated_doc_preserves_tables_and_unicode_cells() {
+    use crate::formats::docx_tables;
+
+    let output = std::env::temp_dir().join(format!("wxele-new-doc-table-{}.doc", new_chart_id()));
+    let mut doc = Document::new(Kind::Document);
+    doc.set_text("表の前\n表の後");
+    let first = docx_tables::insert(&mut doc, 0, 2, 2).unwrap();
+    let Content::Text(paragraphs) = &mut doc.content else {
+        panic!()
+    };
+    paragraphs[first].text = "東京😀".into();
+    paragraphs[first + 3].text = "Tiếng Việt".into();
+    let text = doc.text();
+    let result = crate::formats::save(&mut doc, &output);
+    result.unwrap();
+    let reopened = crate::formats::open(&output).unwrap();
+    std::fs::remove_file(output).unwrap();
+    assert_eq!(reopened.text(), text);
+    let root = reopened
+        .package
+        .as_ref()
+        .unwrap()
+        .get("word/document.xml")
+        .unwrap();
+    let tables = docx_tables::read(&root).unwrap();
+    let table = &tables.tables[0];
+    assert_eq!(table.rows.len(), 2);
+    assert_eq!(table.rows[0].cells.len(), 2);
+    assert_eq!(table.rows[1].cells[1].margins, [3.; 4]);
+    let pages = crate::layout::pages(&reopened, &mut crate::layout::TextEngine::default()).unwrap();
+    assert_eq!(pages.len(), 1);
 }
 
 #[test]
