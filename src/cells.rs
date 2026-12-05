@@ -681,6 +681,7 @@ fn fit_row_heights(
         }
     }
     let mut merged_heights = Vec::new();
+    let normal_spaces = normal_indent_spaces(sheet, engine);
     let options = CellPrintOptions::editing(sheet);
     for (addr, cell) in cells_with_pivot_captions(sheet) {
         let Some((r, c)) = parse_address(addr) else {
@@ -734,6 +735,7 @@ fn fit_row_heights(
                 engine,
                 (width - inset).max(0.),
                 sheet.date_system,
+                normal_spaces,
             )
         } else {
             0.
@@ -1096,7 +1098,12 @@ fn measured_cell_width(
         return Err("セルの文字サイズが自動調整の範囲外です".into());
     }
     let w = if has_text {
-        required_width(&cell, engine, sheet.date_system)
+        let normal_spaces = if cell.style.indent != 0 || cell.relative_indent != 0 {
+            normal_indent_spaces(sheet, engine)
+        } else {
+            None
+        };
+        required_width(&cell, engine, sheet.date_system, normal_spaces)
             + size.map_or(0., |size| icons::inset(size, 1.))
     } else {
         size.map_or(0., icons::minimum_width)
@@ -1112,7 +1119,12 @@ fn merge_areas(sheet: &Sheet) -> crate::Result<Vec<PrintArea>> {
         .collect()
 }
 
-fn required_width(cell: &Cell, engine: &mut TextEngine, system: DateSystem) -> f32 {
+fn required_width(
+    cell: &Cell,
+    engine: &mut TextEngine,
+    system: DateSystem,
+    normal_spaces: Option<f32>,
+) -> f32 {
     let mut style = cell.style.clone();
     style.wrap = false;
     let align = horizontal(cell);
@@ -1148,7 +1160,7 @@ fn required_width(cell: &Cell, engine: &mut TextEngine, system: DateSystem) -> f
     };
     let indent = if matches!(align, "left" | "right" | "distributed") {
         let sides = if align == "distributed" { 2. } else { 1. };
-        indent_width(cell, &style, engine) * sides
+        indent_width(cell, &style, engine, normal_spaces) * sides
     } else {
         0.
     };
@@ -1257,8 +1269,8 @@ fn autofit_width_accounts_for_rich_text_at_each_orientation() {
         cell.style.text_rotation = rotation;
         let mut plain = cell.clone();
         plain.rich_text_runs.clear();
-        let rich_width = required_width(&cell, &mut engine, DateSystem::default());
-        let plain_width = required_width(&plain, &mut engine, DateSystem::default());
+        let rich_width = required_width(&cell, &mut engine, DateSystem::default(), None);
+        let plain_width = required_width(&plain, &mut engine, DateSystem::default(), None);
         assert!(
             rich_width > plain_width + 10.,
             "{rotation}: {rich_width}, {plain_width}"
@@ -1337,7 +1349,7 @@ fn stacked_phonetics_stay_to_the_right_of_upright_base_text() {
         ..Cell::default()
     };
     let mut engine = TextEngine::default();
-    let width = required_width(&cell, &mut engine, DateSystem::default());
+    let width = required_width(&cell, &mut engine, DateSystem::default(), None);
     let draws = text_draws(&cell, &mut engine, [0., 0., 80., 80.], 1.);
     let glyph = |text: &str| {
         draws
@@ -1430,7 +1442,7 @@ fn stacked_phonetics_stay_to_the_right_of_upright_base_text() {
 
     cell.style.shrink_to_fit = false;
     cell.show_phonetic = false;
-    assert!(width > required_width(&cell, &mut engine, DateSystem::default()));
+    assert!(width > required_width(&cell, &mut engine, DateSystem::default(), None));
     let mut sheet = Sheet::new("縦書き");
     sheet.cells.insert("A1".into(), cell);
     autofit_columns(&mut sheet, 1, 1, &mut engine).unwrap();
@@ -1761,7 +1773,7 @@ fn merged_phonetics_grow_the_visible_column_without_expanding_zero_width() {
         ..Style::default()
     });
     let mut engine = TextEngine::default();
-    let required = required_width(cell, &mut engine, DateSystem::default());
+    let required = required_width(cell, &mut engine, DateSystem::default(), None);
     grow_automatic_column_widths(&mut sheet, &mut engine).unwrap();
     assert_eq!(sheet.column_width(1), 0.);
     assert_eq!(sheet.column_width(2), -30.);
@@ -1788,9 +1800,9 @@ fn rotated_phonetics_contribute_to_autofit_width() {
         ..Cell::default()
     };
     let mut engine = TextEngine::default();
-    let annotated = required_width(&cell, &mut engine, DateSystem::default());
+    let annotated = required_width(&cell, &mut engine, DateSystem::default(), None);
     cell.show_phonetic = false;
-    assert!(annotated > required_width(&cell, &mut engine, DateSystem::default()));
+    assert!(annotated > required_width(&cell, &mut engine, DateSystem::default(), None));
     let mut sheet = Sheet::new("Sheet1");
     sheet.cells.insert("A1".into(), cell);
     autofit_columns(&mut sheet, 1, 1, &mut engine).unwrap();
@@ -1864,7 +1876,7 @@ fn rotated_phonetics_align_against_the_formatted_base_width() {
     let mut horizontal = cell.clone();
     horizontal.style.text_rotation = 0;
     horizontal.show_phonetic = false;
-    let base_width = required_width(&horizontal, &mut engine, DateSystem::default()) - 4.;
+    let base_width = required_width(&horizontal, &mut engine, DateSystem::default(), None) - 4.;
     horizontal.show_phonetic = true;
     let (expected, _, _) = engine
         .shape_cell_phonetic(
@@ -2515,7 +2527,7 @@ fn narrow_print_band_does_not_drop_a_repeated_phonetic_cell() {
         &mut engine,
         rect,
         rect,
-        (1., DateSystem::default()),
+        (1., DateSystem::default(), None),
         false,
         false,
     );
@@ -2533,7 +2545,7 @@ fn narrow_print_band_does_not_drop_a_repeated_phonetic_cell() {
         &mut engine,
         rect,
         clip,
-        (1., DateSystem::default()),
+        (1., DateSystem::default(), None),
         true,
         false,
     );
@@ -2567,7 +2579,7 @@ fn right_to_left_fill_places_unused_space_at_the_visual_left() {
             engine,
             rect,
             rect,
-            (1., DateSystem::default()),
+            (1., DateSystem::default(), None),
             false,
             rtl,
         )
@@ -2654,7 +2666,7 @@ fn invalid_phonetic_spans_do_not_change_how_plain_repetitions_are_clipped() {
             engine,
             rect,
             clip,
-            (1., DateSystem::default()),
+            (1., DateSystem::default(), None),
             whole_repeats,
             false,
         )
@@ -2936,13 +2948,28 @@ fn metrics(
     )
 }
 
-fn indent_width(cell: &Cell, scaled_style: &Style, engine: &mut TextEngine) -> f32 {
+fn normal_indent_spaces(sheet: &Sheet, engine: &mut TextEngine) -> Option<f32> {
+    let style = sheet.normal_font.as_deref()?;
+    if !(0.1..=1000.).contains(&style.size) {
+        return None;
+    }
+    let width = metrics(engine, "   ", style, 10_000., None).2;
+    (width.is_finite() && width > 0.).then_some(width)
+}
+
+fn indent_width(
+    cell: &Cell,
+    scaled_style: &Style,
+    engine: &mut TextEngine,
+    normal_spaces: Option<f32>,
+) -> f32 {
     let spaces = (3 * i64::from(scaled_style.indent) + i64::from(cell.relative_indent))
         .clamp(0, 3 * i64::from(u8::MAX));
     if spaces == 0 {
         0.
     } else {
-        metrics(engine, "   ", scaled_style, 10_000., None).2 * (spaces as f32 / 3.)
+        normal_spaces.unwrap_or_else(|| metrics(engine, "   ", scaled_style, 10_000., None).2)
+            * (spaces as f32 / 3.)
     }
 }
 
@@ -3516,7 +3543,7 @@ pub fn text_draws(cell: &Cell, engine: &mut TextEngine, rect: [f32; 4], scale: f
         engine,
         rect,
         rect,
-        (scale, DateSystem::default()),
+        (scale, DateSystem::default(), None),
         false,
         false,
     )
@@ -3526,7 +3553,7 @@ fn text_draws_clipped(
     engine: &mut TextEngine,
     rect: [f32; 4],
     clip: [f32; 4],
-    (scale, system): (f32, DateSystem),
+    (scale, system, normal_spaces): (f32, DateSystem, Option<f32>),
     whole_repeats: bool,
     repeat_from_right: bool,
 ) -> Vec<Draw> {
@@ -3535,7 +3562,7 @@ fn text_draws_clipped(
         engine,
         rect,
         clip,
-        (scale, system),
+        (scale, system, normal_spaces),
         (whole_repeats, repeat_from_right),
         rect,
     )
@@ -3546,7 +3573,7 @@ fn text_and_accounting_underline(
     engine: &mut TextEngine,
     rect: [f32; 4],
     clip: [f32; 4],
-    scale_and_system: (f32, DateSystem),
+    scale_and_system: (f32, DateSystem, Option<f32>),
     repeats: (bool, bool),
     cell_bounds: [f32; 4],
 ) -> Vec<Draw> {
@@ -3624,7 +3651,7 @@ fn cell_text_draws_clipped(
     engine: &mut TextEngine,
     rect: [f32; 4],
     clip: [f32; 4],
-    (scale, system): (f32, DateSystem),
+    (scale, system, normal_spaces): (f32, DateSystem, Option<f32>),
     (whole_repeats, repeat_from_right): (bool, bool),
 ) -> Vec<Draw> {
     let [x, y, w, h] = rect;
@@ -3648,7 +3675,7 @@ fn cell_text_draws_clipped(
     let mut left = 2. * scale;
     let mut right = 2. * scale;
     if matches!(align, "left" | "right" | "distributed") {
-        let indent = indent_width(cell, &style, engine);
+        let indent = indent_width(cell, &style, engine, normal_spaces);
         if matches!(align, "right" | "distributed") {
             right += indent;
         }
@@ -4139,10 +4166,16 @@ fn cell_text_draws_clipped(
     out
 }
 pub fn required_height(cell: &Cell, engine: &mut TextEngine, width: f32) -> f32 {
-    required_height_in(cell, engine, width, DateSystem::default())
+    required_height_in(cell, engine, width, DateSystem::default(), None)
 }
 
-fn required_height_in(cell: &Cell, engine: &mut TextEngine, width: f32, system: DateSystem) -> f32 {
+fn required_height_in(
+    cell: &Cell,
+    engine: &mut TextEngine,
+    width: f32,
+    system: DateSystem,
+    normal_spaces: Option<f32>,
+) -> f32 {
     if !cell.style.size.is_finite() || !width.is_finite() || width <= 0. {
         return 0.;
     }
@@ -4154,7 +4187,7 @@ fn required_height_in(cell: &Cell, engine: &mut TextEngine, width: f32, system: 
     let align = horizontal(cell);
     let indent = if matches!(align, "left" | "right" | "distributed") {
         let sides = if align == "distributed" { 2. } else { 1. };
-        indent_width(cell, &style, engine) * sides
+        indent_width(cell, &style, engine, normal_spaces) * sides
     } else {
         0.
     };
@@ -4821,7 +4854,7 @@ fn overflow_rects(
     merges: &[(u32, u32, u32, u32)],
     engine: &mut TextEngine,
     rect: [f32; 4],
-    scale: f32,
+    (scale, normal_spaces): (f32, Option<f32>),
 ) -> ([f32; 4], [f32; 4], Option<(f32, f32)>) {
     let align = horizontal(cell);
     if cell.display.is_empty()
@@ -4857,7 +4890,7 @@ fn overflow_rects(
     let (sin, cos) = crate::layout::rotation_trig(angle);
     let width = width * cos.abs() + height * sin.abs();
     let indent = if align != "center" {
-        indent_width(cell, &style, engine)
+        indent_width(cell, &style, engine, normal_spaces)
     } else {
         0.
     };
@@ -5070,7 +5103,7 @@ fn sideways_cell_overflow_reserves_room_for_phonetics() {
             &[],
             engine,
             [0., 0., 30., 44.],
-            1.,
+            (1., None),
         )
         .2
     };
@@ -5556,12 +5589,13 @@ impl CellPrintOptions {
             return Vec::new();
         }
         let cell = self.display_cell(cell);
+        let normal_spaces = normal_indent_spaces(sheet, engine).map(|width| width * scale);
         let mut draws = text_draws_clipped(
             &cell,
             engine,
             rect,
             rect,
-            (scale, sheet.date_system),
+            (scale, sheet.date_system, normal_spaces),
             self.whole_repeats,
             sheet.right_to_left,
         );
@@ -5883,6 +5917,7 @@ fn sheet_draws_with_options(
     options: CellPrintOptions,
     overflow_sources: Option<&BTreeMap<u32, [Option<u32>; 2]>>,
 ) -> Vec<Draw> {
+    let normal_spaces = normal_indent_spaces(sheet, engine).map(|width| width * scale);
     let mut merges = Vec::new();
     let (mut fills, mut texts, mut diagonals) = (vec![], vec![], vec![]);
     let black_text = |mut draws: Vec<Draw>| {
@@ -5975,7 +6010,7 @@ fn sheet_draws_with_options(
                     &merges,
                     engine,
                     [x, y, width, h],
-                    scale,
+                    (scale, normal_spaces),
                 );
                 if let Some((left, right)) = ink {
                     let (_, first_x, first_width) = columns[0];
@@ -5990,7 +6025,7 @@ fn sheet_draws_with_options(
                             engine,
                             rect,
                             [start, y, end - start, h],
-                            (scale, sheet.date_system),
+                            (scale, sheet.date_system, normal_spaces),
                             (false, sheet.right_to_left),
                         )));
                         for &(_, cx, cw) in columns {
@@ -6065,7 +6100,7 @@ fn sheet_draws_with_options(
                         engine,
                         [left, y, width, h],
                         [clip_left, y, clip_right - clip_left, h],
-                        (scale, sheet.date_system),
+                        (scale, sheet.date_system, normal_spaces),
                         options.whole_repeats && first < last,
                         sheet.right_to_left,
                     );
@@ -6523,14 +6558,22 @@ fn sheet_draws_with_options(
                     } else {
                         [origin_x, origin_y, width * scale, height * scale]
                     };
-                    let (mut text_rect, text_clip, text_span) = if draws_text
-                        && merged.is_none()
-                        && icon.is_none()
-                    {
-                        overflow_rects(sheet, owner, r, ci, columns, &merges, engine, rect, scale)
-                    } else {
-                        (rect, [clip_x, y, clip_w, clip_h], None)
-                    };
+                    let (mut text_rect, text_clip, text_span) =
+                        if draws_text && merged.is_none() && icon.is_none() {
+                            overflow_rects(
+                                sheet,
+                                owner,
+                                r,
+                                ci,
+                                columns,
+                                &merges,
+                                engine,
+                                rect,
+                                (scale, normal_spaces),
+                            )
+                        } else {
+                            (rect, [clip_x, y, clip_w, clip_h], None)
+                        };
                     if let Some((left, right)) = text_span {
                         for &(_, cx, cw) in columns {
                             for edge in [cx, cx + cw] {
@@ -6563,7 +6606,7 @@ fn sheet_draws_with_options(
                             engine,
                             text_rect,
                             text_clip,
-                            (scale, sheet.date_system),
+                            (scale, sheet.date_system, normal_spaces),
                             (false, sheet.right_to_left),
                             rect,
                         )));
@@ -6627,4 +6670,51 @@ fn sheet_draws_with_options(
         }
     }
     out
+}
+
+#[test]
+fn workbook_normal_font_controls_cell_indent_on_screen_and_in_print() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    doc.workbook_normal_font = Some(Style {
+        size: 24.,
+        ..Style::default()
+    });
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    for (row, value, size) in [(1, "X", 10.), (2, "Y", 20.)] {
+        let cell = sheets[0].ensure_cell(row, 1);
+        cell.input = value.into();
+        cell.style.size = size;
+        cell.style.indent = 2;
+        cell.style.horizontal = "left".into();
+    }
+    doc.recalculate();
+
+    let mut engine = TextEngine::default();
+    let Content::Sheets(sheets) = &doc.content else {
+        unreachable!()
+    };
+    let sheet = &sheets[0];
+    let glyph_positions = |draws: &[Draw]| {
+        ["X", "Y"].map(|letter| {
+            draws
+                .iter()
+                .find_map(|draw| match draw {
+                    Draw::Glyph(glyph) if glyph.unicode == letter => Some(glyph.x),
+                    _ => None,
+                })
+                .unwrap()
+        })
+    };
+    let rows = [(1, 0., 50.), (2, 50., 50.)];
+    let columns = [(1, 0., 90.)];
+    let draws = sheet_draws(sheet, &rows, &columns, &mut engine, 1., false);
+    let [x, y] = glyph_positions(&draws);
+    let expected = 2. + 2. * normal_indent_spaces(sheet, &mut engine).unwrap();
+    assert!((x - expected).abs() < 0.01 && (y - expected).abs() < 0.01);
+
+    let page = &crate::layout::pages(&doc, &mut engine).unwrap()[0];
+    let [x, y] = glyph_positions(&page.draws);
+    assert!((x - y).abs() < 0.01);
 }

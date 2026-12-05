@@ -1300,6 +1300,8 @@ impl Cell {
 pub struct Sheet {
     #[serde(default)]
     pub date_system: crate::date_format::DateSystem,
+    #[serde(skip)]
+    pub(crate) normal_font: Option<std::sync::Arc<Style>>,
     #[serde(default)]
     pub right_to_left: bool,
     #[serde(default = "default_true")]
@@ -1671,6 +1673,7 @@ impl Sheet {
     pub fn new(name: &str) -> Self {
         Self {
             date_system: Default::default(),
+            normal_font: None,
             right_to_left: false,
             show_gridlines: true,
             show_auto_page_breaks: true,
@@ -7272,8 +7275,12 @@ impl Document {
         };
         // Input validation shares the calculator but must not change document
         // caches, warnings, or volatile cell results before an edit is accepted.
+        let normal_font = input
+            .is_none()
+            .then(|| std::sync::Arc::new(self.workbook_normal_font.clone().unwrap_or_default()));
         for sheet in sheets.iter_mut().filter(|_| input.is_none()) {
             sheet.date_system = self.date_system;
+            sheet.normal_font.clone_from(&normal_font);
             sheet.filtered_print_rows.clear();
             if !sheet.pivot_missing_cells.is_empty() {
                 sheet.pivot_missing_cells = Default::default();
