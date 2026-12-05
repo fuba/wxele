@@ -186,6 +186,23 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn grid_context_menu_shifts_when_its_padding_would_cause_scrolling() {
+        let viewport = iced::Size::new(480., 400.);
+        let menu = iced::Size::new(176., 314.);
+        for (anchor, top) in [(89., 86.), (311., 0.)] {
+            assert_eq!(
+                grid_context_position(
+                    Some(Point::new(42., anchor)),
+                    || unreachable!(),
+                    viewport,
+                    menu,
+                ),
+                (Point::new(42., top), menu)
+            );
+        }
+    }
+
+    #[test]
     fn long_grid_context_menu_uses_both_sides_when_the_grid_is_short() {
         let viewport = iced::Size::new(960., 230.);
         assert_eq!(

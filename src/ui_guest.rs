@@ -2055,6 +2055,7 @@ pub extern "C" fn grid_context_vertical_bounds(
     menu_height: f32,
 ) -> u64 {
     let viewport_height = viewport_height.max(0.);
+    let fits_viewport = menu_height <= viewport_height;
     let menu_height = menu_height.clamp(0., viewport_height);
     let available_below = viewport_height - anchor_bottom.clamp(0., viewport_height);
     let available_above = anchor_top.clamp(0., viewport_height);
@@ -2064,6 +2065,16 @@ pub extern "C" fn grid_context_vertical_bounds(
         (anchor_bottom, menu_height)
     } else if menu_height <= available_above {
         (anchor_top - menu_height, menu_height)
+    } else if fits_viewport
+        && menu_height - available_above.max(available_below)
+            <= 2. * f32::from(GRID_CONTEXT_PADDING)
+    {
+        // Slide the menu by its padding before clipping any command.
+        if available_above >= available_below {
+            (0., menu_height)
+        } else {
+            (viewport_height - menu_height, menu_height)
+        }
     } else if available_above >= available_below && available_above >= minimum {
         (0., available_above)
     } else if available_below >= minimum {
