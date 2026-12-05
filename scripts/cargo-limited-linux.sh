@@ -150,6 +150,7 @@ prepare_target_capacity() {
 }
 build_pid=
 target_monitor_pid=
+build_started=false
 monitor_local_target() {
     local capacity=$1 bytes
     while kill -0 "$build_pid" 2>/dev/null; do
@@ -187,6 +188,7 @@ finish() {
     set +e
     stop_build
     stop_target_monitor
+    if ! "$build_started"; then exit "$status"; fi
     if ! measure_targets; then exit 1; fi
     if (( own_bytes > limit )); then
         printf '%s\n' 'The 5000000000 byte combined target budget was exceeded; cleaning managed output.' >&2
@@ -202,16 +204,17 @@ trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 measure_targets
-if (( own_bytes > limit )); then clean_target; measure_targets; fi
 if (( limit <= 0 )); then
     printf '%s\n' 'Other reserved output has used the entire 5 GB budget.' >&2
     exit 75
 fi
+if (( own_bytes > limit )); then clean_target; measure_targets; fi
 prepare_target_capacity
 if (( limit <= 0 )); then exit 75; fi
 printf 'Managed target budget: %s bytes; other target: %s; extra caches: %s; reserved: %s.\n' "$limit" "$other_bytes" "$cache_bytes" "$reserved"
 setsid cargo "${args[@]}" &
 build_pid=$!
+build_started=true
 monitor_local_target "$limit" &
 target_monitor_pid=$!
 next_check=$((SECONDS + 5))

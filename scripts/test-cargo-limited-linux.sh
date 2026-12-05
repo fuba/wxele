@@ -171,9 +171,12 @@ WXELE_CARGO_RESERVED_BYTES=4998000000 WXELE_CARGO_OTHER_TARGET="$test_root/other
     WXELE_FAKE_LATE="$test_root/late_scan" run_case 75 "${runner[@]}" check
 [[ -f "$WXELE_FAKE_DU_MARKER.started" && ! -e "$test_root/late_scan" && ! -e "$project/target/probe" ]]
 ln -- "$test_root/other/probe" "$test_root/other/hardlink"
+truncate -s 100000 "$project/target/dependency"
+before=$(wc -l <"$WXELE_FAKE_LOG")
 WXELE_CARGO_RESERVED_BYTES=4998000000 WXELE_CARGO_OTHER_TARGET="$test_root/other" \
     run_case 75 "${runner[@]}" check
 [[ "$test_root/other/probe" -ef "$test_root/other/hardlink" ]]
+[[ -f "$project/target/dependency" && "$(wc -l <"$WXELE_FAKE_LOG")" == "$before" ]]
 rm -- "$test_root/other/hardlink"
 WXELE_CARGO_OTHER_TARGET="$test_root/other/target" run_case 0 "${runner[@]}" check
 [[ ! -e "$test_root/other/target" ]]
