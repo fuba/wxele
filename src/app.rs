@@ -58997,6 +58997,7 @@ impl App {
                 };
                 let scrollbar = move |axis, offset, maximum, reversed, row_order| {
                     canvas(sheet_scrollbar::SheetScrollbar {
+                        sheet_identity: (&self.tabs[self.active].id, &sheet.name),
                         axis,
                         offset,
                         maximum,

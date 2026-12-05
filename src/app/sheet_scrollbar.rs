@@ -4,6 +4,7 @@ use crate::sheet_edit::Axis;
 pub(super) const THICKNESS: f32 = 11.;
 
 pub(super) struct SheetScrollbar<'a> {
+    pub sheet_identity: (&'a str, &'a str),
     pub axis: Axis,
     pub offset: u32,
     pub maximum: u32,
@@ -14,6 +15,7 @@ pub(super) struct SheetScrollbar<'a> {
 
 #[derive(Default)]
 pub(super) struct ScrollbarState {
+    sheet_identity: Option<(String, String)>,
     grab: Option<ThumbGrab>,
     track: Option<TrackHold>,
     wheel: ui_runtime::GridWheelState,
@@ -76,6 +78,18 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
+        let (workbook, sheet) = self.sheet_identity;
+        if state
+            .sheet_identity
+            .as_ref()
+            .is_none_or(|(id, name)| id != workbook || name != sheet)
+        {
+            *state = ScrollbarState {
+                sheet_identity: Some((workbook.to_owned(), sheet.to_owned())),
+                zoom_down: state.zoom_down,
+                ..ScrollbarState::default()
+            };
+        }
         let local = |point: Point| Point::new(point.x - bounds.x, point.y - bounds.y);
         let seek = |coordinate: f32, grab: ThumbGrab, travel: f32| {
             let offset = ui_runtime::sheet_scroll_seek(
@@ -284,6 +298,7 @@ fn scrollbar_control_wheel_zooms_on_both_axes_and_resets_on_focus_loss() {
     let cursor = mouse::Cursor::Available(Point::new(5., 5.));
     for (axis, reversed) in [(Axis::Row, false), (Axis::Column, true)] {
         let bar = SheetScrollbar {
+            sheet_identity: ("book", "sheet"),
             axis,
             offset: 25,
             maximum: 100,
@@ -342,6 +357,7 @@ fn scrollbar_track_pages_without_grabbing_the_thumb() {
         (Axis::Column, true, Point::new(5., 5.), (0, 8)),
     ] {
         let bar = SheetScrollbar {
+            sheet_identity: ("book", "sheet"),
             axis,
             offset: 25,
             maximum: 100,
@@ -392,6 +408,7 @@ fn scrollbar_grab_uses_the_original_scale_when_the_range_grows() {
     let bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(200., 11.));
     for reversed in [false, true] {
         let mut bar = SheetScrollbar {
+            sheet_identity: ("book", "sheet"),
             axis: Axis::Column,
             offset: 25,
             maximum: 100,
@@ -433,6 +450,18 @@ fn scrollbar_grab_uses_the_original_scale_when_the_range_grows() {
         let release = canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
         let _ = canvas::Program::update(&bar, &mut state, &release, bounds, cursor);
         assert_ne!(bar.displayed_thumb(bounds, &state).0, start);
+        let pointer = Point::new(bar.displayed_thumb(bounds, &state).0 + 4., 5.);
+        let _ = canvas::Program::update(
+            &bar,
+            &mut state,
+            &press,
+            bounds,
+            mouse::Cursor::Available(pointer),
+        );
+        assert!(state.grab.is_some());
+        bar.sheet_identity = ("book", "other sheet");
+        assert!(canvas::Program::update(&bar, &mut state, &motion, bounds, cursor).is_none());
+        assert!(state.grab.is_none());
     }
 }
 
@@ -449,6 +478,7 @@ fn filtered_scrollbar_drags_by_matching_row_position() {
         (2, 3, 1)
     );
     let bar = SheetScrollbar {
+        sheet_identity: ("book", "sheet"),
         axis: Axis::Row,
         offset,
         maximum,
@@ -484,6 +514,7 @@ fn filtered_scrollbar_drags_by_matching_row_position() {
 fn scrollbar_track_hold_repeats_toward_the_pointer_then_stops() {
     let page = std::cell::Cell::new((17, 8));
     let mut bar = SheetScrollbar {
+        sheet_identity: ("book", "sheet"),
         axis: Axis::Row,
         offset: 25,
         maximum: 100,
@@ -533,10 +564,21 @@ fn scrollbar_track_hold_repeats_toward_the_pointer_then_stops() {
         "stop if scrolling was rejected or reached the limit"
     );
 
-    send(&bar, press, &mut state);
+    send(&bar, press.clone(), &mut state);
     let due = state.track.as_ref().unwrap().deadline;
     send(&bar, release, &mut state);
     bar.offset = 42;
+    assert!(send(&bar, redraw(due), &mut state).is_none());
+    assert!(state.track.is_none());
+
+    bar.offset = 25;
+    assert!(matches!(
+        send(&bar, press, &mut state),
+        Some(Message::Scroll(17, 0))
+    ));
+    let due = state.track.as_ref().unwrap().deadline;
+    bar.offset = 42;
+    bar.sheet_identity = ("other book", "sheet");
     assert!(send(&bar, redraw(due), &mut state).is_none());
     assert!(state.track.is_none());
 }
