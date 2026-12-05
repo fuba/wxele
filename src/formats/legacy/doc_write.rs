@@ -314,7 +314,7 @@ fn update_paragraphs<'a>(
     fib: usize,
     main: &[u16],
     updated: &mut [u16],
-    has_notes: bool,
+    (has_notes, table_rows): (bool, &[DocTableRow]),
     mut paragraphs: impl Iterator<Item = (&'a Paragraph, &'a Paragraph)>,
 ) -> Result<()> {
     let sections = doc_sections(word, table, fib + 2, main, &mut Vec::new())?;
@@ -333,10 +333,21 @@ fn update_paragraphs<'a>(
             .iter()
             .enumerate()
             .filter_map(|(index, &unit)| {
+                let cp = range.start + index;
+                let unit = if unit == 7 && !table_rows.is_empty() {
+                    let row = table_rows.partition_point(|row| row.end < cp);
+                    match table_rows.get(row) {
+                        Some(row) if row.end == cp => return None,
+                        Some(row) if row.marks.binary_search(&cp).is_ok() => 13,
+                        _ => unit,
+                    }
+                } else {
+                    unit
+                };
                 fields
                     .visible(unit.into())
                     .filter(|_| !has_notes || unit != 0x02)
-                    .map(|protected| (range.start + index, unit, protected))
+                    .map(|protected| (cp, unit, protected))
             })
             .peekable();
         loop {
@@ -385,6 +396,33 @@ fn compressed_text_byte(unit: u16) -> Option<u8> {
         .iter()
         .position(|&mapped| mapped == unit)
         .map(|index| 0x80 + index as u8)
+}
+
+#[test]
+fn doc_cell_text_edits_leave_binary_table_marks_untouched() {
+    let text = "甲\u{7}乙\u{7}\u{7}後";
+    let raw: Vec<_> = format!("{text}\r").encode_utf16().collect();
+    let base = doc_paragraphs(&raw, true).unwrap();
+    let (word, table) = initial_document_streams(&base, &PrintSettings::default()).unwrap();
+    let (_, _, fib, _) = doc_fib(&word).unwrap();
+    let row = doc_table_row(&raw, 4, &[0, 1200, 2400], |_| false).unwrap();
+    let old = doc_paragraphs(&"甲\r乙\r後\r".encode_utf16().collect::<Vec<_>>(), true).unwrap();
+    let new = doc_paragraphs(&"甲\r丙\r先\r".encode_utf16().collect::<Vec<_>>(), true).unwrap();
+    let mut updated = raw.clone();
+    update_paragraphs(
+        &word,
+        &table,
+        fib,
+        &raw,
+        &mut updated,
+        (false, &[row]),
+        old.iter().zip(&new),
+    )
+    .unwrap();
+    assert_eq!(
+        String::from_utf16(&updated).unwrap(),
+        "甲\u{7}丙\u{7}\u{7}先\r"
+    );
 }
 
 #[test]
@@ -722,6 +760,7 @@ fn main_units(word: &[u8], pieces: &[Piece], main_end: usize) -> Vec<u16> {
 fn update_text(
     word: &mut [u8],
     table: &[u8],
+    data: &[u8],
     old: &[Paragraph],
     new: &[Paragraph],
     has_notes: bool,
@@ -737,13 +776,23 @@ fn update_text(
         return Err(FALLBACK.into());
     }
     let mut updated = main.clone();
+    let mut table_rows = Vec::new();
+    if main.contains(&7) {
+        read_doc_streams_with_table_rows(word, table, data, Some(&mut table_rows))?;
+    }
+    if table_rows
+        .iter()
+        .any(|row| row.horizontal_merges.values().any(|&value| value != 0))
+    {
+        return Err(FALLBACK.into());
+    }
     update_paragraphs(
         word,
         table,
         fib,
         &main,
         &mut updated,
-        has_notes,
+        (has_notes, &table_rows),
         old.iter().zip(new),
     )?;
     for piece in pieces
@@ -4313,6 +4362,10 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
         .map_or_else(Vec::new, docx::page_sections);
     let desired_prints = docx::section_prints(&desired_sections, &doc.print);
     let previous_root = word_document(&original)?;
+    let has_tables = previous_root
+        .as_ref()
+        .and_then(|root| root.child("body"))
+        .is_some_and(|body| body.elements().any(|element| element.local() == "tbl"));
     let previous_sections = previous_root
         .as_ref()
         .map_or_else(Vec::new, docx::page_sections);
@@ -4555,6 +4608,9 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
     let section_changed = !sections.is_empty();
     let mut character_changed = !character_edits.is_empty();
     let paragraph_options_changed = !paragraph_options.is_empty();
+    if has_tables && (character_changed || paragraph_options_changed) {
+        return Err(FALLBACK.into());
+    }
     let word_changed =
         old != new || section_changed || character_changed || paragraph_options_changed;
     let settings_changed = tab_changed || binding_changed;
@@ -4591,9 +4647,16 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
         let had_character_runs = u32at(&word, fib + 6 + 12 * 8)? != 0;
         if old != new {
             if resized {
+                if has_tables {
+                    return Err(FALLBACK.into());
+                }
                 resize_main_story(&mut word, &mut table, old, new)?;
-            } else if let Err(in_place_error) = update_text(&mut word, &table, old, new, has_notes)
+            } else if let Err(in_place_error) =
+                update_text(&mut word, &table, &data, old, new, has_notes)
             {
+                if has_tables {
+                    return Err(in_place_error);
+                }
                 // The same number of UTF-16 units can still require a new text
                 // stream, for example when a compressed piece gains Japanese.
                 word = compound_stream(&mut file, "/WordDocument")?;
@@ -4683,6 +4746,7 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
             }
         }
         if resized
+            || has_tables && text_changed
             || edited_comments.is_some()
             || ruby_changed
             || section_changed
@@ -4729,6 +4793,8 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
                     .any(|(old, new)| !matches!(page_edits(Some(old), new), Ok(edits) if edits.is_empty()))
                 || section_print(&saved, new.len())? != desired
                 || word_headers::binding_layout(&saved)? != binding
+                || (has_tables && text_changed
+                    && !same_legacy_projection(&docx::write(&saved)?, &target)?)
                 || ((character_changed || relocated_characters)
                     && normalized_characters(&docx::write(&saved)?)?
                         != normalized_characters(&target)?)

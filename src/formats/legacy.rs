@@ -2471,6 +2471,15 @@ pub fn read_doc(path: &Path) -> Result<Document> {
 }
 
 fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> {
+    read_doc_streams_with_table_rows(word, table, data, None)
+}
+
+fn read_doc_streams_with_table_rows(
+    word: &[u8],
+    table: &[u8],
+    data: &[u8],
+    recovered_rows: Option<&mut Vec<DocTableRow>>,
+) -> Result<Document> {
     use super::word_notes::NoteKind;
     let (_, cslw_pos, lcb_pos, main_end) = doc_fib(word)?;
     let headers = DocHeaderStories::read(word, table, lcb_pos + 2, cslw_pos + 2, main_end)?;
@@ -2903,6 +2912,9 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
         }
     }
     d.warnings.extend(warnings);
+    if let Some(rows) = recovered_rows {
+        *rows = table_rows;
+    }
     d.warnings.push("旧 DOC は本文とフィールドの保存済み表示結果を取り込みます。ヘッダーとフッターのページ番号・総ページ数・セクション内のページ数は更新します。画像・本文の一部の詳細書式・その他のフィールドの再計算は未対応です。DOC への保存は、元の段落と UTF-16 長を保つ本文置換、文字グリッド・段落の改ページ設定・対応するページ設定の編集を扱います。保存できない編集は DOCX に保存してください。".into());
     Ok(d)
 }
