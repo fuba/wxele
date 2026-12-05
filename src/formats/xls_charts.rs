@@ -519,7 +519,14 @@ const PIE_LABEL_POSITIONS: [(u8, &str); 4] =
 fn supports_data_labels(kind: &str) -> bool {
     matches!(
         kind,
-        "pieChart" | "doughnutChart" | "barChart" | "lineChart" | "scatterChart" | "bubbleChart"
+        "pieChart"
+            | "doughnutChart"
+            | "barChart"
+            | "lineChart"
+            | "scatterChart"
+            | "bubbleChart"
+            | "areaChart"
+            | "radarChart"
     )
 }
 
@@ -540,6 +547,7 @@ fn label_positions(kind: &str) -> &'static [(u8, &'static str)] {
             (7, "l"),
             (8, "r"),
         ],
+        "areaChart" | "radarChart" => &[(0, "bestFit")],
         _ => &PIE_LABEL_POSITIONS,
     }
 }
@@ -691,7 +699,12 @@ impl PieLabelFrame {
     }
 }
 
-fn append_pie_label_options(labels: &mut Element, flags: u16) {
+const LEGACY_LABEL_FLAG: u16 = 0x80;
+
+fn append_pie_label_options(labels: &mut Element, mut flags: u16, kind: &str) {
+    if kind == "areaChart" && flags & (LEGACY_LABEL_FLAG | 0x10) == LEGACY_LABEL_FLAG | 0x10 {
+        flags = (flags & !0x10) | 0x40;
+    }
     for (name, mask) in PIE_LABEL_OPTIONS {
         // The combined category-and-percentage bit enables both fields.
         let enabled = flags & mask != 0 || mask & 0x12 != 0 && flags & 0x04 != 0;
@@ -5062,6 +5075,7 @@ impl BinaryChart {
         let mut label_font = None;
         let mut label_color = None;
         let mut label_deleted = false;
+        let mut label_text_flags = None;
         let mut label_frame = None;
         let mut label_frame_depth = None;
         let mut label_has_text = false;
@@ -5272,7 +5286,7 @@ impl BinaryChart {
                 }
                 0x100c if series_format_depth.is_some_and(|(owner, _)| owner + 1 == depth) => {
                     if let Some(index) = active {
-                        let flags = Some(word(data, 0)? & 0x77);
+                        let flags = Some((word(data, 0)? & 0x77) | LEGACY_LABEL_FLAG);
                         let (_, point) = series_format_depth.unwrap();
                         let series = &mut chart.series[index];
                         if point == 0xffff {
@@ -5351,7 +5365,17 @@ impl BinaryChart {
                     label_position = Some((depth, None, default_position));
                     title_checksum = None;
                     label_font = None;
-                    label_deleted = word(data, 24).is_ok_and(|flags| flags & 0x40 != 0);
+                    let text_flags = word(data, 24).unwrap_or_default();
+                    label_deleted = text_flags & 0x40 != 0;
+                    label_text_flags = (text_flags & 0x10 != 0)
+                        .then(|| {
+                            ((text_flags & 0x0004) >> 2)
+                                | ((text_flags & 0x0200) >> 7)
+                                | ((text_flags & 0x0400) >> 9)
+                                | ((text_flags & 0x0800) >> 6)
+                                | ((text_flags & 0x1000) >> 8)
+                        })
+                        .filter(|flags| *flags != 0);
                     data_label_dlp = word(data, 28).ok().and_then(|flags| match flags & 0xf {
                         code @ 0..=8 => Some(code as u8),
                         9 => Some(0),
@@ -5404,13 +5428,26 @@ impl BinaryChart {
                         } else {
                             None
                         };
+                        let text_flags = label_text_flags.map(|flags| {
+                            if chart.kind == "areaChart" || chart.radar_filled {
+                                if flags & 0x10 != 0 {
+                                    (flags & !0x10) | 0x40
+                                } else {
+                                    flags
+                                }
+                            } else {
+                                flags
+                            }
+                        });
                         if point == 0xffff {
+                            series.pie_label_flags = text_flags.or(series.pie_label_flags);
                             series.pie_label_style = style;
                             series.pie_label_frame = label_frame;
                             series.pie_label_position = data_label_dlp;
                             data_label_target = Some((index, point));
                         } else if point < series.counts[0] && point <= 31_999 {
                             let label = series.point_formats.entry(point).or_default();
+                            label.pie_label_flags = text_flags.or(label.pie_label_flags);
                             label.pie_label_hidden = label_deleted;
                             label.pie_label_style = style;
                             label.pie_label_frame = label_frame;
@@ -6236,7 +6273,7 @@ impl BinaryChart {
                         append_pie_label_text_style(&mut label, point.pie_label_style.as_ref());
                         append_pie_label_position(&mut label, point.pie_label_position, style.kind);
                         if let Some(flags) = point.pie_label_flags {
-                            append_pie_label_options(&mut label, flags);
+                            append_pie_label_options(&mut label, flags, style.kind);
                         }
                         if let Some(separator) = &point.pie_label_separator {
                             label.push(root.value_child("separator", separator));
@@ -6250,7 +6287,7 @@ impl BinaryChart {
                 append_pie_label_text_style(&mut labels, series.pie_label_style.as_ref());
                 append_pie_label_position(&mut labels, series.pie_label_position, style.kind);
                 if let Some(flags) = series.pie_label_flags {
-                    append_pie_label_options(&mut labels, flags);
+                    append_pie_label_options(&mut labels, flags, style.kind);
                 }
                 if let Some(separator) = &series.pie_label_separator {
                     labels.push(root.value_child("separator", separator));

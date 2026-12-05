@@ -30,6 +30,9 @@ fn native_xls_cartesian_charts_keep_data_labels_in_print() {
         (0x1018, 0, "lineChart", "t", Some([0, -1])),
         (0x101b, 0, "scatterChart", "r", Some([1, 0])),
         (0x101b, 1, "bubbleChart", "l", Some([-1, 0])),
+        (0x101a, 0, "areaChart", "bestFit", None),
+        (0x103e, 1, "radarChart", "bestFit", None),
+        (0x1040, 1, "radarChart", "bestFit", None),
     ] {
         let source = fixture(record_id, false, false, option);
         let modern = source.with_extension("labels.xlsx");
@@ -61,6 +64,9 @@ fn native_xls_cartesian_charts_keep_data_labels_in_print() {
         if matches!(group_name, "scatterChart" | "bubbleChart") {
             labels.push(group.new_child("showCatName").with("val", "1"));
         }
+        if matches!(group_name, "areaChart" | "radarChart") {
+            labels.push(group.new_child("showSerName").with("val", "1"));
+        }
         if group_name == "bubbleChart" {
             labels.push(group.new_child("showBubbleSize").with("val", "1"));
         }
@@ -91,6 +97,10 @@ fn native_xls_cartesian_charts_keep_data_labels_in_print() {
             matches!(group_name, "scatterChart" | "bubbleChart")
         );
         assert_eq!(label.bubble_size, group_name == "bubbleChart");
+        assert_eq!(
+            label.series_name,
+            matches!(group_name, "areaChart" | "radarChart")
+        );
         let pages = crate::layout::pages_for(
             &reopened,
             &mut crate::layout::TextEngine::default(),
@@ -2594,7 +2604,11 @@ fn chart_fixture(
     option: u16,
     combination_axis: Option<u16>,
 ) -> std::path::PathBuf {
-    let point_count = if kind == 0x103e && option == 1 { 3 } else { 2 };
+    let point_count = if matches!(kind, 0x103e | 0x1040) && option == 1 {
+        3
+    } else {
+        2
+    };
     let path = std::env::temp_dir().join(format!("wxele-xls-chart-{}.xls", new_chart_id()));
     let mut doc = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut doc.content else {
