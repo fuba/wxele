@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][string]$Executable,
     [Parameter(Mandatory)][string[]]$InputFiles,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [string]$Locale
+    [string]$Locale,
+    [ValidateRange(0., 100.)][double]$TolerancePt = 1.
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,6 +22,9 @@ foreach ($file in $InputFiles) {
 }
 if ($fixtures.Count -ne $expected.Count) { throw 'Supply one fixture for each of XLSX, XLS, DOCX, DOC, PPTX and PPT.' }
 
+$pdfInfo = (Get-Command pdfinfo -CommandType Application).Source
+$culture = [Globalization.CultureInfo]::InvariantCulture
+. (Join-Path $PSScriptRoot 'pdf-page-sizes.ps1')
 $directory = New-Item -ItemType Directory -Path $OutputDirectory
 $localeArguments = @(if ($Locale) { '--locale'; $Locale })
 function Invoke-Wxele([string[]]$Arguments) {
@@ -65,15 +69,17 @@ $results = foreach ($extension in $expected) {
             throw "Unexpected printer page order for $format."
         }
     }
-    foreach ($path in $export, $spooled) {
-        $stream = [IO.File]::OpenRead($path)
-        try {
-            $header = [byte[]]::new(5)
-            if ($stream.Read($header) -ne 5 -or [Text.Encoding]::ASCII.GetString($header) -cne '%PDF-') {
-                throw "Invalid PDF output: $path"
-            }
-        } finally {
-            $stream.Dispose()
+    $exportPages = @(Get-PageSizes $export)
+    $spooledPages = @(Get-PageSizes $spooled)
+    if ($exportPages.Count -ne $pages -or $spooledPages.Count -ne $pages) {
+        throw "PDF page counts for $format differ from the expected $pages pages (export: $($exportPages.Count), printer: $($spooledPages.Count))."
+    }
+    for ($index = 0; $index -lt $pages; $index++) {
+        $exportPage = $exportPages[$index]
+        $spooledPage = $spooledPages[$index]
+        if ([Math]::Abs($exportPage.WidthPt - $spooledPage.WidthPt) -gt $TolerancePt -or
+            [Math]::Abs($exportPage.HeightPt - $spooledPage.HeightPt) -gt $TolerancePt) {
+            throw "PDF page $($index + 1) for $format differs in size by more than $TolerancePt pt."
         }
     }
     [ordered]@{
@@ -82,6 +88,8 @@ $results = foreach ($extension in $expected) {
         export = $export
         printer_pdf = $spooled
         pages = $pages
+        export_page_sizes = $exportPages
+        printer_page_sizes = $spooledPages
         printer_pages = $audit
     }
 }

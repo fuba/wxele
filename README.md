@@ -1016,7 +1016,7 @@ wxele.exe --verify-printer-pdf "実寸印刷と用紙混在.xlsx" "C:\Temp\print
 
 `--verify-printer-pdf` にも `--sheet`、`--include-sheet`、`--selection`、`--chart`、`--grouped-chart`、`--pages`、`--locale` を指定できます。 `--copies 2` を付けると、選択したページをページ順に2部出力します。省略時は1部です。
 
-6形式をまとめて検証するには、PowerShell 7 で `scripts/verify-windows-print-formats.ps1` を実行します。`-Executable` に Windows 版の実行ファイル、`-InputFiles` に各形式1件ずつの入力ファイル、`-OutputDirectory` に新しい出力先を指定します。直接出力と仮想プリンターのページ数を比較し、プリンターへ送ったページ順と出力先を `verification.json` に記録します。
+6形式をまとめて検証するには、PowerShell 7 で `scripts/verify-windows-print-formats.ps1` を実行します。`-Executable` に Windows 版の実行ファイル、`-InputFiles` に各形式1件ずつの入力ファイル、`-OutputDirectory` に新しい出力先を指定します。検証には Poppler の `pdfinfo` が必要です。直接出力と仮想プリンターの PDF を読み、ページ数と向き込みのページ寸法を比較します。寸法の許容差は既定で 1 pt で、`-TolerancePt` で変更できます。両方の寸法、プリンターへ送ったページ順、出力先を `verification.json` に記録します。
 
 Windows で指定した用紙番号が受理されない場合は、寸法が一致する別の用紙番号を試します。標準番号で印刷できない場合は、同じ寸法を独自用紙としてドライバーに指定します。横送り用紙などでは候補の既定方向に合わせてドライバー指定を調整し、文書の用紙寸法と縦横を送信前に照合します。独自用紙を指定した場合は、ドライバーの1画素分と0.1 mmを足した値を寸法差の上限にします。
 

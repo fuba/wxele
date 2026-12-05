@@ -3440,3 +3440,5 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 ## Windows の6形式の印刷（218d150d）
 
 - Windows x64 のリリース版で、リポジトリ内の XLSX／XLS／DOCX／DOC／PPTX／PPT の各1ファイルを、日本語ロケールで直接 PDF に出力し、Microsoft Print to PDF にも送信した。出力は順に1、2、1、1、2、2ページ。直接出力のページ数とプリンター送信記録が一致し、送信順と両経路の PDF ヘッダーを確認した。証跡は `artifacts/windows-print-218d150d/verification.json` と同じフォルダーの PDF。
+
+- PDF 本体を読み込む検証も追加した。6形式の両経路で計9ページずつ取得し、対応するページの寸法差は最大 0.07 pt だった。許容差を 0 pt にすると XLSX の1ページ目で検証が停止することを確認した。証跡は `artifacts/windows-print-page-sizes-218d150d/verification.json`。
