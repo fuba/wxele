@@ -71,11 +71,12 @@ const DEFAULT_OPTIONS: Values = [
 pub(super) struct Overrides {
     values: Vec<(u16, u32)>,
     tabs: Vec<u8>,
+    table_cells: Vec<u8>,
 }
 
 impl Overrides {
     pub(super) fn is_empty(&self) -> bool {
-        self.values.is_empty() && self.tabs.is_empty()
+        self.values.is_empty() && self.tabs.is_empty() && self.table_cells.is_empty()
     }
 
     pub(super) fn table_row(
@@ -96,6 +97,40 @@ impl Overrides {
         Self {
             values,
             tabs: Vec::new(),
+            table_cells: Vec::new(),
+        }
+    }
+
+    pub(super) fn append_cell_layout(&mut self, index: u8, layout: TableCellLayout) {
+        let end = index + 1;
+        let mut record = |opcode: u16, data: &[u8]| {
+            self.table_cells.extend(opcode.to_le_bytes());
+            self.table_cells.extend_from_slice(data);
+        };
+        if let Some(direction) = layout.direction {
+            let [low, high] = direction.to_le_bytes();
+            record(0x7629, &[index, end, low, high]);
+        }
+        if let Some(vertical) = layout.vertical {
+            record(0xd62c, &[3, index, end, vertical]);
+        }
+        if let Some(fit) = layout.fit_text {
+            record(0xf636, &[index, end, u8::from(fit)]);
+        }
+        if let Some(no_wrap) = layout.no_wrap {
+            record(0xd639, &[3, index, end, u8::from(no_wrap)]);
+        }
+        if let Some(CellShading::Rgb(shading)) = layout.shading {
+            let mut data = [0; 13];
+            data[..3].copy_from_slice(&[12, index, end]);
+            data[3..].copy_from_slice(&shading);
+            record(0xd62d, &data);
+        }
+        for (side, width) in layout.margins.into_iter().enumerate() {
+            if let Some(width) = width {
+                let [low, high] = width.to_le_bytes();
+                record(0xd632, &[6, index, end, 1 << side, 3, low, high]);
+            }
         }
     }
 }
@@ -115,7 +150,7 @@ pub(super) struct PieceOptions {
     cell_layouts: BTreeMap<usize, TableCellLayout>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct TableCellLayout {
     pub direction: Option<u16>,
     pub vertical: Option<u8>,
@@ -126,7 +161,7 @@ pub(super) struct TableCellLayout {
     pub shading: Option<CellShading>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum CellShading {
     Indexed(u16),
     Rgb([u8; 10]),
@@ -455,6 +490,7 @@ pub(super) fn stage_options(before: &mut Paragraph, edited: &Paragraph) -> Resul
     Ok(Overrides {
         values: changes,
         tabs: tab_records(&before.format.tabs, &edited.format.tabs)?,
+        table_cells: Vec::new(),
     })
 }
 
@@ -1023,7 +1059,16 @@ pub(super) fn conflicting_piece_options(
     } else {
         changes.tabs.clone()
     };
-    Ok(Overrides { values, tabs })
+    let table_cells = if existing.cell_layouts.is_empty() {
+        Vec::new()
+    } else {
+        changes.table_cells.clone()
+    };
+    Ok(Overrides {
+        values,
+        tabs,
+        table_cells,
+    })
 }
 
 pub(super) fn updated_piece_group(
@@ -1077,6 +1122,7 @@ fn replace_options(properties: &[u8], changes: &Overrides, output: &mut Vec<u8>)
         output.extend_from_slice(&value.to_le_bytes()[..width]);
     }
     output.extend_from_slice(&changes.tabs);
+    output.extend_from_slice(&changes.table_cells);
     Ok(())
 }
 

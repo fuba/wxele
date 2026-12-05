@@ -1989,12 +1989,23 @@ fn comment_positions(package: &Package) -> Result<Vec<(usize, usize, String, Str
     Ok(positions)
 }
 
-fn stage_table_row_layouts(
-    expected: &mut Package,
-    target: &Package,
-) -> Result<Vec<(usize, doc_paragraph_grid::Overrides)>> {
+struct TablePropertyEdit {
+    index: usize,
+    row: doc_paragraph_grid::Overrides,
+    cells: Vec<(usize, doc_paragraph_grid::TableCellLayout)>,
+}
+
+fn stage_table_layouts(expected: &mut Package, target: &Package) -> Result<Vec<TablePropertyEdit>> {
     const PART: &str = "word/document.xml";
     const PROPERTIES: [&str; 3] = ["cantSplit", "trHeight", "tblHeader"];
+    const CELL_PROPERTIES: [&str; 6] = [
+        "vAlign",
+        "textDirection",
+        "tcFitText",
+        "noWrap",
+        "shd",
+        "tcMar",
+    ];
     let mut root = expected.get(PART)?;
     let desired = target.get(PART)?;
     let old = super::super::docx_tables::read(&root)?;
@@ -2024,8 +2035,22 @@ fn stage_table_row_layouts(
             (before.header != after.header).then_some(after.header),
             (before.cant_split != after.cant_split).then_some(after.cant_split),
         );
-        if !overrides.is_empty() {
-            changes.push((index, overrides));
+        if before.cells.len() != after.cells.len() {
+            return Err(FALLBACK.into());
+        }
+        let mut cells = Vec::new();
+        for (column, (before, after)) in before.cells.iter().zip(&after.cells).enumerate() {
+            let layout = table_cell_layout_edit(before, after)?;
+            if layout != doc_paragraph_grid::TableCellLayout::default() {
+                cells.push((column, layout));
+            }
+        }
+        if !overrides.is_empty() || !cells.is_empty() {
+            changes.push(TablePropertyEdit {
+                index,
+                row: overrides,
+                cells,
+            });
         }
     }
     let body = root.child_mut("body").ok_or(FALLBACK)?;
@@ -2039,52 +2064,129 @@ fn stage_table_row_layouts(
         .filter(|e| e.local() == "tbl")
         .flat_map(|table| table.elements_mut().filter(|e| e.local() == "tr"));
     for (row, desired) in staged_rows.zip(target_rows) {
-        let elements: Vec<_> = desired
-            .child("trPr")
-            .into_iter()
-            .flat_map(Element::elements)
-            .filter(|p| PROPERTIES.contains(&p.local()))
-            .cloned()
-            .collect();
-        let existing = row
-            .child("trPr")
-            .into_iter()
-            .flat_map(Element::elements)
-            .filter(|p| PROPERTIES.contains(&p.local()))
-            .map(Element::bytes);
-        if existing.eq(elements.iter().map(Element::bytes)) {
-            continue;
+        let cells = row.elements_mut().filter(|e| e.local() == "tc");
+        let desired_cells = desired.elements().filter(|e| e.local() == "tc");
+        for (cell, desired) in cells.zip(desired_cells) {
+            stage_table_properties(
+                cell,
+                desired,
+                "tcPr",
+                "p",
+                &CELL_PROPERTIES,
+                docx::order_cell_properties,
+            );
         }
-        if row.child("trPr").is_none() && !elements.is_empty() {
-            let index = row
-                .children
-                .iter()
-                .position(|node| matches!(node, Node::Element(e) if e.local() == "tc"))
-                .unwrap_or(row.children.len());
-            row.children
-                .insert(index, Node::Element(row.new_child("trPr")));
-        }
-        if let Some(props) = row.child_mut("trPr") {
-            for name in PROPERTIES {
-                props.remove_ns(
-                    name,
-                    "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
-                );
-            }
-            for p in elements {
-                props.push(p);
-            }
-            docx::order_row_properties(props);
-            if props.children.is_empty() && desired.child("trPr").is_none() {
-                row.remove_ns(
-                    "trPr",
-                    "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
-                );
-            }
-        }
+        stage_table_properties(
+            row,
+            desired,
+            "trPr",
+            "tc",
+            &PROPERTIES,
+            docx::order_row_properties,
+        );
     }
     expected.put(PART, &root);
     Ok(changes)
+}
+
+fn table_cell_layout_edit(
+    before: &super::super::docx_tables::Cell,
+    after: &super::super::docx_tables::Cell,
+) -> Result<doc_paragraph_grid::TableCellLayout> {
+    use super::super::docx_tables::CellTextDirection;
+    use doc_paragraph_grid::{CellShading, TableCellLayout};
+    let mut layout = TableCellLayout::default();
+    if before.text_direction != after.text_direction {
+        layout.direction = Some(match after.text_direction {
+            CellTextDirection::Horizontal => 0,
+            CellTextDirection::Clockwise => 1,
+            CellTextDirection::Counterclockwise => 3,
+            CellTextDirection::Vertical => 5,
+            CellTextDirection::Other => return Err(FALLBACK.into()),
+        });
+    }
+    if before.vertical != after.vertical {
+        layout.vertical = Some(match after.vertical.as_str() {
+            "top" => 0,
+            "center" => 1,
+            "bottom" => 2,
+            _ => return Err(FALLBACK.into()),
+        });
+    }
+    layout.fit_text = (before.fit_text != after.fit_text).then_some(after.fit_text);
+    layout.no_wrap = (before.no_wrap != after.no_wrap).then_some(after.no_wrap);
+    for (index, original) in [0, 3, 2, 1].into_iter().enumerate() {
+        if before.margins[original] != after.margins[original] {
+            let width = (after.margins[original] * 20.).round();
+            if !(0.0..=31680.).contains(&width) {
+                return Err(FALLBACK.into());
+            }
+            layout.margins[index] = Some(width as u16);
+        }
+    }
+    if before.fill.map(|fill| (fill.background, fill.pattern))
+        != after.fill.map(|fill| (fill.background, fill.pattern))
+    {
+        let mut bytes = [0xff; 10];
+        if let Some(fill) = after.fill {
+            if fill.pattern.is_some() {
+                return Err(FALLBACK.into());
+            }
+            let color = fill.background.ok_or(FALLBACK)?;
+            bytes[4..7].copy_from_slice(&color);
+            bytes[7..].fill(0);
+        }
+        layout.shading = Some(CellShading::Rgb(bytes));
+    }
+    Ok(layout)
+}
+
+fn stage_table_properties(
+    row: &mut Element,
+    desired: &Element,
+    property_element: &str,
+    first_child: &str,
+    names: &[&str],
+    order: fn(&mut Element),
+) {
+    const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let elements: Vec<_> = desired
+        .child(property_element)
+        .into_iter()
+        .flat_map(Element::elements)
+        .filter(|p| names.contains(&p.local()))
+        .cloned()
+        .collect();
+    let existing = row
+        .child(property_element)
+        .into_iter()
+        .flat_map(Element::elements)
+        .filter(|p| names.contains(&p.local()))
+        .map(Element::bytes);
+    if existing.eq(elements.iter().map(Element::bytes)) {
+        return;
+    }
+    if row.child(property_element).is_none() && !elements.is_empty() {
+        let index = row
+            .children
+            .iter()
+            .position(|node| matches!(node, Node::Element(e) if e.local() == first_child))
+            .unwrap_or(row.children.len());
+        row.children
+            .insert(index, Node::Element(row.new_child(property_element)));
+    }
+    if let Some(props) = row.child_mut(property_element) {
+        for name in names {
+            props.remove_ns(name, W);
+        }
+        for p in elements {
+            props.push(p);
+        }
+        order(props);
+        if props.children.is_empty() && desired.child(property_element).is_none() {
+            row.remove_ns(property_element, W);
+        }
+    }
 }
 
 fn same_legacy_projection(expected: &Package, target: &Package) -> Result<bool> {
@@ -2367,7 +2469,7 @@ fn paragraph_option_file_positions(
     table: &[u8],
     (data, has_tables): (&[u8], bool),
     edits: &BTreeMap<usize, doc_paragraph_grid::Overrides>,
-    row_edits: &[(usize, doc_paragraph_grid::Overrides)],
+    row_edits: &[TablePropertyEdit],
 ) -> Result<ParagraphFileEdits> {
     let (_, _, fib, end) = doc_fib(word)?;
     let end = end as usize;
@@ -2430,14 +2532,26 @@ fn paragraph_option_file_positions(
     if positions.len() != edits.len() {
         return Err(FALLBACK.into());
     }
-    for (row, changes) in row_edits {
-        let cp = table_rows.get(*row).ok_or(FALLBACK)?.end;
+    for edit in row_edits {
+        let row = table_rows.get(edit.index).ok_or(FALLBACK)?;
+        let cp = row.end;
         let piece = pieces
             .get(pieces.partition_point(|piece| piece.text.end <= cp))
             .filter(|piece| piece.text.contains(&cp))
             .ok_or(FALLBACK)?;
+        let mut changes = edit.row.clone();
+        let mut columns = Vec::new();
+        let mut column = 0;
+        while column < row.marks.len() {
+            columns.push(column);
+            column = row.horizontal_end(column);
+        }
+        for &(column, layout) in &edit.cells {
+            let raw = *columns.get(column).ok_or(FALLBACK)?;
+            changes.append_cell_layout(u8::try_from(raw).map_err(|_| FALLBACK)?, layout);
+        }
         positions.push((piece_offset(piece, cp), changes.clone()));
-        marks.push((cp, changes.clone()));
+        marks.push((cp, changes));
     }
     positions.sort_unstable_by_key(|&(fc, _)| fc);
     marks.sort_unstable_by_key(|&(cp, _)| cp);
@@ -4904,7 +5018,7 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
     let mut character_edits = Vec::new();
     let mut baseline = docx::write(&expected)?;
     let row_edits = if has_tables {
-        stage_table_row_layouts(&mut baseline, &target)?
+        stage_table_layouts(&mut baseline, &target)?
     } else {
         Vec::new()
     };
@@ -4933,7 +5047,7 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
     }
     let mut expected_projection = docx::write(&expected)?;
     if has_tables {
-        stage_table_row_layouts(&mut expected_projection, &target)?;
+        stage_table_layouts(&mut expected_projection, &target)?;
     }
     if appended {
         remove_empty_appended_runs(&mut expected_projection, old.len())?;
@@ -5146,7 +5260,7 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
             let table_layout_matches = if has_tables && (text_changed || paragraph_options_changed)
             {
                 let mut projected = docx::write(&saved)?;
-                stage_table_row_layouts(&mut projected, &target)?.is_empty()
+                stage_table_layouts(&mut projected, &target)?.is_empty()
                     && same_legacy_projection(&projected, &target)?
             } else {
                 true
