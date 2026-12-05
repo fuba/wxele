@@ -1167,13 +1167,11 @@ fn required_width(
     {
         (width, height)
     } else if !matches!(style.text_rotation, 0 | 255)
-        && align != "fill"
         && let Some((_, height, width)) =
             shape_rotated_phonetic(engine, cell, &style, 1_000_000., text_alignment(align))
     {
         (width, height)
     } else if style.text_rotation == 0
-        && (align != "fill" || !cell.style.wrap)
         && cell.show_phonetic
         && let Some((width, height)) = natural_horizontal_phonetic_size(cell, engine, &style)
     {
@@ -2526,7 +2524,13 @@ fn nonrepeating_fill_keeps_phonetic_readings() {
             "fill with rotation {rotation} and wrap {wrap} dropped the reading"
         );
         let height = required_height(&cell, &mut engine, rect[2]);
+        let width = required_width(&cell, &mut engine, DateSystem::default(), None);
         cell.show_phonetic = false;
+        let plain_width = required_width(&cell, &mut engine, DateSystem::default(), None);
+        assert!(
+            width > plain_width,
+            "fill with rotation {rotation} and wrap {wrap}: {width} vs {plain_width}"
+        );
         if rotation == 0 {
             assert!(height > required_height(&cell, &mut engine, rect[2]));
         }
