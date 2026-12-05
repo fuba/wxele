@@ -755,9 +755,8 @@ impl TextEngine {
         if cell.phonetic_font.is_none() {
             for span in &mut spans {
                 if let Some(ruby) = &mut span.ruby {
-                    ruby.size = Some(
-                        reading_size.min(crate::model::default_cell_phonetic_size(span.style.size)),
-                    );
+                    ruby.size =
+                        Some(reading_size.min(crate::model::default_ruby_size(span.style.size)));
                 }
             }
         }

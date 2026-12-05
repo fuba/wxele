@@ -5140,7 +5140,7 @@ fn cell_reading_keeps_its_cell_font_when_base_text_has_inline_formatting() {
             ),
             (
                 sheet_draws(&sheet, &rows, &columns, &mut engine, 1., false),
-                crate::model::default_cell_phonetic_size(24.),
+                crate::model::default_ruby_size(24.),
             ),
         ] {
             let glyph = |text| {

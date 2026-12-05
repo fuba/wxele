@@ -2827,7 +2827,7 @@ fn reflowed_ruby_keeps_defaults_from_its_original_base_run() {
     assert_eq!(spans[0].style.size, 16.);
     let ruby = spans[0].ruby.as_ref().unwrap();
     assert_eq!(ruby.reading, "こう");
-    assert_eq!(ruby.size, Some(3.));
+    assert_eq!(ruby.size, Some(7.5));
     let reading_style = ruby.style.as_ref().unwrap();
     assert_eq!(reading_style.color, [12, 34, 56]);
     assert_eq!(reading_style.underline, "none");

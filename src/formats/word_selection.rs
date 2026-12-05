@@ -1760,7 +1760,7 @@ mod tests {
         };
         let spans = super::super::word_runs::read(&doc, paragraphs).unwrap();
         assert_eq!(spans[0][1].ruby.as_ref().unwrap().reading, "とうきょう");
-        assert_eq!(spans[0][1].ruby.as_ref().unwrap().size, Some(3.));
+        assert_eq!(spans[0][1].ruby.as_ref().unwrap().size, Some(7.5));
         assert_eq!((spans[0][1].style.size, spans[0][2].style.size), (24., 16.));
         assert!(!spans[0][1].style.bold && spans[0][2].style.bold);
         assert!(edit_ruby(&mut doc, selection, Some("おおさか"), Some("大阪")).unwrap());
@@ -1771,7 +1771,7 @@ mod tests {
         };
         let spans = super::super::word_runs::read(&doc, paragraphs).unwrap();
         assert_eq!(spans[0][1].ruby.as_ref().unwrap().reading, "おおさか");
-        assert_eq!(spans[0][1].ruby.as_ref().unwrap().size, Some(3.));
+        assert_eq!(spans[0][1].ruby.as_ref().unwrap().size, Some(7.5));
         assert_eq!((spans[0][1].style.size, spans[0][2].style.size), (24., 16.));
         assert!(!spans[0][1].style.bold && spans[0][2].style.bold);
         assert!(edit_ruby_reading(&mut doc, "前".len().."前大阪".len(), None).unwrap());

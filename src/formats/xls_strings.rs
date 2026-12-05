@@ -1055,7 +1055,7 @@ fn print_keeps_phonetic_font_and_alignment_after_xls_and_xlsx_saves() {
         let reading = glyphs("や").next().unwrap();
         assert_eq!(base.color, base_color);
         assert_eq!(reading.color, default_reading_color);
-        assert!((reading.size - crate::model::default_cell_phonetic_size(12.)).abs() < 0.03);
+        assert!((reading.size - crate::model::default_ruby_size(12.)).abs() < 0.03);
         assert!(reading.y < base.y);
         let left_offset = readings[0].x - bases[0].x;
         let center_offset = readings[1].x - bases[1].x;
