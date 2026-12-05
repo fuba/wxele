@@ -34,13 +34,16 @@ fn native_xls_cartesian_charts_keep_data_labels_in_print() {
         (0x103e, 1, "radarChart", "bestFit", None),
         (0x1040, 1, "radarChart", "bestFit", None),
     ] {
-        let source = fixture(record_id, false, false, option);
+        let source = fixture(record_id, group_name == "barChart", false, option);
         let modern = source.with_extension("labels.xlsx");
         let output = source.with_extension("labels.xls");
         let mut doc = formats::open(&source).unwrap();
         let Content::Sheets(sheets) = &mut doc.content else {
             panic!()
         };
+        if group_name == "barChart" {
+            sheets[0].ensure_cell(2, 2).style.number_format = "0.00\"箱\"".into();
+        }
         let chart = &mut sheets[1].charts[0];
         let mut xml = super::super::xml::parse(chart.source_xml.as_ref().unwrap()).unwrap();
         let group = xml
@@ -51,6 +54,23 @@ fn native_xls_cartesian_charts_keep_data_labels_in_print() {
             .child_mut(group_name)
             .unwrap();
         let mut labels = group.new_child("dLbls");
+        if group_name == "barChart" {
+            let mut point = group.new_child("dLbl");
+            point.push(group.new_child("idx").with("val", "1"));
+            point.push(
+                group
+                    .new_child("numFmt")
+                    .with("formatCode", "General")
+                    .with("sourceLinked", "1"),
+            );
+            labels.push(point);
+            labels.push(
+                group
+                    .new_child("numFmt")
+                    .with("formatCode", "0.0\"個\"")
+                    .with("sourceLinked", "0"),
+            );
+        }
         append_pie_label_text_style(
             &mut labels,
             Some(&Style {
@@ -126,6 +146,12 @@ fn native_xls_cartesian_charts_keep_data_labels_in_print() {
             "{group_name}: {printed}"
         );
         if group_name == "barChart" {
+            assert_eq!(label.number_format.as_deref(), Some("0.0\"個\""));
+            assert!(!label.number_format_source_linked);
+            assert!(
+                printed.contains("10.0個") && printed.contains("20.00箱"),
+                "{printed}"
+            );
             assert!(!sheets[1].charts[0].series_legend);
             assert!(pages[0].draws.iter().any(|draw| {
                 let crate::layout::Draw::Path {

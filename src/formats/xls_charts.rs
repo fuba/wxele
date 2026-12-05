@@ -345,7 +345,19 @@ fn write_source(
     sheets: &[Sheet],
     compiler: &mut super::xls_formula::Compiler,
 ) -> Result<()> {
-    let mut data = vec![kind, 1, 0, 0, 0, 0];
+    write_chart_reference(out, kind, formula, sheets, compiler, (true, 0))
+}
+
+fn write_chart_reference(
+    out: &mut Vec<u8>,
+    kind: u8,
+    formula: Option<&str>,
+    sheets: &[Sheet],
+    compiler: &mut super::xls_formula::Compiler,
+    (source_linked, format): (bool, u16),
+) -> Result<()> {
+    let mut data = vec![kind, 1];
+    data.extend(words(&[u16::from(!source_linked), format]));
     let tokens = if let Some(formula) = formula {
         let (name, area) = super::charts::qualified_chart_area(formula)
             .ok_or("XLS グラフにはシート名付きのセル範囲が必要です")?;
@@ -459,7 +471,7 @@ fn pie_label_flags(labels: &Element, mut flags: u16, kind: &str) -> Result<u16> 
                 && matches!(kind, "pieChart" | "doughnutChart")
                 && matches!(option.local(), "showLeaderLines" | "leaderLines")
             || option.local() == "dLblPos" && pie_label_position(labels, kind)?.is_some()
-            || matches!(option.local(), "separator" | "txPr" | "spPr")
+            || matches!(option.local(), "separator" | "txPr" | "spPr" | "numFmt")
                 && option.namespace_uri() == Some(C)
             || matches!(
                 (labels.local(), option.local()),
@@ -473,6 +485,42 @@ fn pie_label_flags(labels: &Element, mut flags: u16, kind: &str) -> Result<u16> 
         }
     }
     Ok(flags)
+}
+
+#[derive(Clone)]
+struct ChartLabelNumberFormat {
+    code: String,
+    source_linked: bool,
+}
+
+impl ChartLabelNumberFormat {
+    fn read_xml(labels: &Element) -> Result<Option<Self>> {
+        let Some(format) = labels.child_ns("numFmt", C) else {
+            return Ok(None);
+        };
+        let code = format
+            .attr("formatCode")
+            .ok_or("データラベルの数値書式がありません")?;
+        Ok(Some(Self {
+            code: crate::header_footer::decode_xml_text(code),
+            source_linked: matches!(
+                format.attr("sourceLinked").map(str::trim),
+                Some("1" | "true")
+            ),
+        }))
+    }
+
+    fn append_xml(&self, label: &mut Element) {
+        label.push(
+            label
+                .new_child("numFmt")
+                .with(
+                    "formatCode",
+                    &super::xlsx::encode_xstring_attribute(&self.code),
+                )
+                .with("sourceLinked", if self.source_linked { "1" } else { "0" }),
+        );
+    }
 }
 
 fn plain_pie_label_text(tx: &Element) -> Result<String> {
@@ -739,6 +787,7 @@ struct Series {
     pie_label_style: Option<Style>,
     pie_label_frame: Option<PieLabelFrame>,
     pie_label_show_key: Option<bool>,
+    pie_label_number_format: Option<ChartLabelNumberFormat>,
     automatic_categories: bool,
     points: [BTreeMap<u32, String>; 3],
 }
@@ -937,6 +986,7 @@ struct PointFormat {
     pie_label_style: Option<Style>,
     pie_label_frame: Option<PieLabelFrame>,
     pie_label_show_key: Option<bool>,
+    pie_label_number_format: Option<ChartLabelNumberFormat>,
 }
 
 fn write_area_fill(
@@ -2753,6 +2803,7 @@ impl BinaryChart {
                 series.pie_label_style.as_ref(),
                 series.pie_label_frame,
                 series.pie_label_show_key,
+                series.pie_label_number_format.as_ref(),
             ))
             .chain(series.point_formats.iter().map(|(&index, point)| {
                 (
@@ -2767,6 +2818,7 @@ impl BinaryChart {
                     point.pie_label_style.as_ref(),
                     point.pie_label_frame,
                     point.pie_label_show_key,
+                    point.pie_label_number_format.as_ref(),
                 )
             }));
             for (
@@ -2781,6 +2833,7 @@ impl BinaryChart {
                 style,
                 frame,
                 show_key,
+                number_format,
             ) in labels
             {
                 let moved = manual.iter().any(Option::is_some);
@@ -2793,6 +2846,7 @@ impl BinaryChart {
                     && style.is_none()
                     && frame.is_none()
                     && show_key.is_none()
+                    && number_format.is_none()
                 {
                     continue;
                 }
@@ -2834,7 +2888,20 @@ impl BinaryChart {
                 if let Some(style) = style {
                     record(0x1026, &words(&[fonts.chart_font(style)?]), out);
                 }
-                write_source(out, 0, reference, sheets, compiler)?;
+                let format = number_format.or(series.pie_label_number_format.as_ref());
+                let (source_linked, format_id) = if let Some(format) = format {
+                    (format.source_linked, fonts.number_format(&format.code)?)
+                } else {
+                    (true, 0)
+                };
+                write_chart_reference(
+                    out,
+                    0,
+                    reference,
+                    sheets,
+                    compiler,
+                    (source_linked, format_id),
+                )?;
                 if let Some(custom_text) = custom_text.filter(|_| reference.is_none()) {
                     write_series_text(out, custom_text)?;
                 }
@@ -4563,6 +4630,9 @@ fn chart_group_for_write(
                     if let Some(key) = labels.child_ns("showLegendKey", C) {
                         series.pie_label_show_key = Some(super::charts::chart_boolean_enabled(key));
                     }
+                    if let Some(format) = ChartLabelNumberFormat::read_xml(labels)? {
+                        series.pie_label_number_format = Some(format);
+                    }
                 }
             }
             if pie {
@@ -4686,6 +4756,7 @@ fn chart_group_for_write(
                                 pie_label_style: None,
                                 pie_label_frame: None,
                                 pie_label_show_key: None,
+                                pie_label_number_format: None,
                             },
                         )
                         .is_some()
@@ -4734,6 +4805,9 @@ fn chart_group_for_write(
                         }
                         if let Some(key) = label.child_ns("showLegendKey", C) {
                             point.pie_label_show_key = Some(super::charts::chart_boolean_enabled(key));
+                        }
+                        if let Some(format) = ChartLabelNumberFormat::read_xml(label)? {
+                            point.pie_label_number_format = Some(format);
                         }
                         if let Some(tx) = label.child_ns("tx", C) {
                             if let Some(link) = tx.child_ns("strRef", C).filter(|_| tx.elements().count() == 1) {
@@ -5095,6 +5169,7 @@ impl BinaryChart {
         let mut label_deleted = false;
         let mut label_text_flags = None;
         let mut label_show_key = false;
+        let mut label_number_format = None;
         let mut label_frame = None;
         let mut label_frame_depth = None;
         let mut label_has_text = false;
@@ -5380,6 +5455,7 @@ impl BinaryChart {
                     last_text.clear();
                     label_has_text = false;
                     label_reference = None;
+                    label_number_format = None;
                     let default_position = word(data, 28).is_ok_and(|flags| flags & 0xf == 0xa);
                     label_position = Some((depth, None, default_position));
                     title_checksum = None;
@@ -5408,12 +5484,27 @@ impl BinaryChart {
                 0x1026 if label_position.is_some_and(|(owner, _, _)| owner + 1 == depth) => {
                     label_font = resolve_font(word(data, 0)?);
                 }
-                0x1051 if active.is_none() && data.starts_with(&[0, 2]) => {
-                    let len = usize::from(word(data, 6)?);
-                    label_reference = Some(
-                        data.get(8..8 + len)
-                            .ok_or("XLS グラフのタイトル参照が切れています")?,
-                    );
+                0x1051
+                    if active.is_none()
+                        && data.first() == Some(&0)
+                        && label_position.is_some_and(|(owner, _, _)| owner + 1 == depth) =>
+                {
+                    let source_linked = word(data, 2)? & 1 == 0;
+                    let format = word(data, 4)?;
+                    let code = fonts
+                        .differential_number_format(format)
+                        .unwrap_or_else(|| "General".into());
+                    label_number_format = Some(ChartLabelNumberFormat {
+                        code,
+                        source_linked,
+                    });
+                    if data.get(1) == Some(&2) {
+                        let len = usize::from(word(data, 6)?);
+                        label_reference = Some(
+                            data.get(8..8 + len)
+                                .ok_or("XLS グラフの文字列の参照先が切れています")?,
+                        );
+                    }
                 }
                 0x100d => {
                     let count = usize::from(*data.get(2).ok_or("XLS グラフの文字数がありません")?);
@@ -5464,6 +5555,7 @@ impl BinaryChart {
                             series.pie_label_style = style;
                             series.pie_label_frame = label_frame;
                             series.pie_label_show_key = Some(label_show_key);
+                            series.pie_label_number_format = label_number_format.take();
                             series.pie_label_position = data_label_dlp;
                             data_label_target = Some((index, point));
                         } else if point < series.counts[0] && point <= 31_999 {
@@ -5472,6 +5564,7 @@ impl BinaryChart {
                             label.pie_label_hidden = label_deleted;
                             label.pie_label_style = style;
                             label.pie_label_frame = label_frame;
+                            label.pie_label_number_format = label_number_format.take();
                             label.pie_label_show_key = (Some(label_show_key)
                                 != series.pie_label_show_key
                                 || label_show_key)
@@ -6206,7 +6299,8 @@ impl BinaryChart {
                             && point.pie_label_manual_position.iter().all(Option::is_none)
                             && point.pie_label_style.is_none()
                             && point.pie_label_frame.is_none()
-                            && point.pie_label_show_key.is_none())
+                            && point.pie_label_show_key.is_none()
+                            && point.pie_label_number_format.is_none())
                     {
                         ser.push(shape);
                     }
@@ -6282,6 +6376,7 @@ impl BinaryChart {
                         || point.pie_label_style.is_some()
                         || point.pie_label_frame.is_some()
                         || point.pie_label_show_key.is_some()
+                        || point.pie_label_number_format.is_some()
                     {
                         let mut label = root.new_child("dLbl");
                         label.push(root.new_child("idx").with("val", &index.to_string()));
@@ -6294,6 +6389,9 @@ impl BinaryChart {
                             point.pie_label_text.as_deref(),
                             point.pie_label_reference.as_deref(),
                         );
+                        if let Some(format) = &point.pie_label_number_format {
+                            format.append_xml(&mut label);
+                        }
                         if let Some(frame) = point.pie_label_frame {
                             frame.append_xml(&mut label);
                         }
@@ -6313,6 +6411,9 @@ impl BinaryChart {
                         }
                         labels.push(label);
                     }
+                }
+                if let Some(format) = &series.pie_label_number_format {
+                    format.append_xml(&mut labels);
                 }
                 if let Some(frame) = series.pie_label_frame {
                     frame.append_xml(&mut labels);
