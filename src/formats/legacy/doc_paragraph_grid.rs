@@ -77,6 +77,27 @@ impl Overrides {
     pub(super) fn is_empty(&self) -> bool {
         self.values.is_empty() && self.tabs.is_empty()
     }
+
+    pub(super) fn table_row(
+        height: Option<i16>,
+        header: Option<bool>,
+        cant_split: Option<bool>,
+    ) -> Self {
+        let mut values = Vec::new();
+        if let Some(height) = height {
+            values.push((0x9407, u32::from(height as u16)));
+        }
+        if let Some(header) = header {
+            values.push((0x3404, u32::from(header)));
+        }
+        if let Some(cant_split) = cant_split {
+            values.push((0x3466, u32::from(cant_split)));
+        }
+        Self {
+            values,
+            tabs: Vec::new(),
+        }
+    }
 }
 #[derive(Default)]
 pub(super) struct PieceOptions {
@@ -984,12 +1005,17 @@ pub(super) fn conflicting_piece_options(
         .iter()
         .copied()
         .filter(|&(opcode, desired)| {
-            let i = if opcode == BIDI {
-                DIRECTION
-            } else {
-                OPTIONS.iter().position(|&option| option == opcode).unwrap()
+            let current = match opcode {
+                0x9407 => existing
+                    .row_layout
+                    .height
+                    .map(|height| u32::from(height as u16)),
+                0x3404 => existing.row_layout.header.map(u32::from),
+                0x3466 => existing.row_layout.cant_split.map(u32::from),
+                BIDI => existing.values[DIRECTION],
+                _ => existing.values[OPTIONS.iter().position(|&option| option == opcode).unwrap()],
             };
-            existing.values[i].is_some_and(|current| current != desired)
+            current.is_some_and(|value| value != desired)
         })
         .collect();
     let tabs = if existing.tabs.is_empty() {
@@ -1045,7 +1071,7 @@ fn replace_options(properties: &[u8], changes: &Overrides, output: &mut Vec<u8>)
         let width = match opcode {
             LINE => 4,
             BEFORE | AFTER | BEFORE_LINES | AFTER_LINES | LEFT | RIGHT | FIRST | LEFT_CHARS
-            | RIGHT_CHARS | FIRST_CHARS => 2,
+            | RIGHT_CHARS | FIRST_CHARS | 0x9407 => 2,
             _ => 1,
         };
         output.extend_from_slice(&value.to_le_bytes()[..width]);
