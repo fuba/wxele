@@ -9548,24 +9548,28 @@ fn sheet_note_pages(
             Some(alignment),
             &ParagraphFormat::default(),
         );
+        let paints = |line: &ShapedLine| {
+            draws[line.range.clone()].iter().any(|draw| match draw {
+                Draw::Glyph(glyph) => !glyph.unicode.trim().is_empty(),
+                Draw::Line { x, y, x2, y2, .. } => x != x2 || y != y2,
+                Draw::Rect { w, h, .. } => *w > 0. && *h > 0.,
+                Draw::Path { fill, stroke, .. } => fill.is_some() || stroke.is_some(),
+                _ => false,
+            })
+        };
         // End-of-sheet notes are laid out as separate entries. Trailing empty
         // lines add no printed content and can otherwise create an empty page.
-        while lines.last().is_some_and(|line| {
-            line.source_start >= offset
-                && !line.range.clone().any(|index| {
-                    matches!(&draws[index], Draw::Glyph(glyph) if !glyph.unicode.trim().is_empty())
-                })
-        }) {
+        while lines
+            .last()
+            .is_some_and(|line| line.source_start >= offset && !paints(line))
+        {
             lines.pop();
         }
         // Keep the cell address with the start of its note when both fit on a
         // fresh page. A long note may still continue on later pages.
-        let first_body_line = lines.iter().position(|line| {
-            line.source_start >= offset
-                && line.range.clone().any(|index| {
-                    matches!(&draws[index], Draw::Glyph(glyph) if !glyph.unicode.trim().is_empty())
-                })
-        });
+        let first_body_line = lines
+            .iter()
+            .position(|line| line.source_start >= offset && paints(line));
         let opening_lines = first_body_line.map_or_else(
             || lines.partition_point(|line| line.source_start < offset),
             |index| index + 1,
@@ -9587,13 +9591,14 @@ fn sheet_note_pages(
         // they fit together on a fresh page, including wrapped author names.
         let author_opening = note.author_end.and_then(|end| {
             let body_start = lines.partition_point(|line| line.source_start < offset + end);
-            let first_text = lines.iter().position(|line| {
-                line.source_start >= offset + end
-                    && line.range.clone().any(|index| {
-                        matches!(&draws[index], Draw::Glyph(glyph) if !glyph.unicode.trim().is_empty())
-                    })
-            })?;
-            let height = lines.iter().take(first_text + 1).map(fitted_height).sum::<f32>();
+            let first_text = lines
+                .iter()
+                .position(|line| line.source_start >= offset + end && paints(line))?;
+            let height = lines
+                .iter()
+                .take(first_text + 1)
+                .map(fitted_height)
+                .sum::<f32>();
             if height <= body_height {
                 return Some((height, 0..0));
             }
@@ -31183,6 +31188,36 @@ fn printed_note_address_stays_with_its_first_line() {
                 .all(|x| x > 70.)
         );
     }
+}
+
+#[test]
+fn printed_sheet_note_keeps_underlined_whitespace_on_its_last_line() {
+    let sheet = Sheet::new("注釈");
+    let mut note = crate::formats::xlsx::PrintNoteText::default();
+    note.push("本文\n", Style::default(), 0.);
+    let ink = [168, 29, 91];
+    note.push(
+        "　　",
+        Style {
+            underline: "single".into(),
+            color: ink,
+            ..Style::default()
+        },
+        0.,
+    );
+    let mut pages = Vec::new();
+    sheet_note_pages(
+        &sheet,
+        [((1, 1), note)].into(),
+        false,
+        &mut TextEngine::default(),
+        &mut pages,
+    )
+    .unwrap();
+    assert_eq!(pages.len(), 1);
+    assert!(pages[0].draws.iter().any(|draw| matches!(draw,
+        Draw::Line { x, x2, color, .. } if x != x2 && *color == ink
+    )));
 }
 
 #[cfg(test)]
