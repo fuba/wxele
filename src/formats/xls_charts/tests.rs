@@ -47,11 +47,13 @@ fn native_xls_keeps_pie_category_and_percentage_labels_in_print() {
     point.push(pie.new_child("dLblPos").with("val", "ctr"));
     point.push(pie.new_child("showVal").with("val", "1"));
     point.push(pie.new_child("showPercent").with("val", "0"));
+    point.push(pie.value_child("separator", "\n｜"));
     labels.push(point);
     labels.push(pie.new_child("dLblPos").with("val", "outEnd"));
     for name in ["showCatName", "showPercent"] {
         labels.push(labels.new_child(name).with("val", "1"));
     }
+    labels.push(pie.value_child("separator", " ・ "));
     let index = pie
         .children
         .iter()
@@ -74,6 +76,8 @@ fn native_xls_keeps_pie_category_and_percentage_labels_in_print() {
     let first = &chart.pie.labels.points[&0];
     assert!(first.category && first.value && !first.percent);
     assert_eq!(first.position, PieLabelPosition::Center);
+    assert_eq!(first.separator.as_deref(), Some("\n｜"));
+    assert_eq!(chart.pie.labels.default.separator.as_deref(), Some(" ・ "));
     assert_eq!(chart.pie.labels.default.position, PieLabelPosition::Outside);
     assert!(!chart.pie.labels.points.contains_key(&1));
     let pages = crate::layout::pages_for(

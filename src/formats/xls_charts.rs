@@ -442,6 +442,7 @@ fn pie_label_flags(labels: &Element, mut flags: u16) -> Result<u16> {
             "showLegendKey" | "showBubbleSize" | "showLeaderLines"
         ) && !enabled
             || option.local() == "dLblPos" && pie_label_position(labels)?.is_some()
+            || option.local() == "separator" && option.namespace_uri() == Some(C)
             || matches!(
                 (labels.local(), option.local()),
                 ("dLbls", "dLbl") | ("dLbl", "idx" | "delete")
@@ -477,6 +478,14 @@ fn append_pie_label_position(labels: &mut Element, position: Option<u8>) {
     }
 }
 
+fn default_pie_label_separator(flags: u16) -> &'static str {
+    if flags & 0x14 != 0 && flags & 6 != 0 && flags & 1 == 0 {
+        "\n"
+    } else {
+        ", "
+    }
+}
+
 fn append_pie_label_options(labels: &mut Element, flags: u16) {
     for (name, mask) in PIE_LABEL_OPTIONS {
         // The combined category-and-percentage bit enables both fields.
@@ -507,6 +516,7 @@ struct Series {
     point_formats: BTreeMap<u16, PointFormat>,
     pie_label_flags: Option<u16>,
     pie_label_position: Option<u8>,
+    pie_label_separator: Option<String>,
     automatic_categories: bool,
     points: [BTreeMap<u32, String>; 3],
 }
@@ -698,6 +708,7 @@ struct PointFormat {
     pie_label_flags: Option<u16>,
     pie_label_hidden: bool,
     pie_label_position: Option<u8>,
+    pie_label_separator: Option<String>,
 }
 
 fn write_area_fill(
@@ -2493,6 +2504,7 @@ impl BinaryChart {
                 false,
                 series.pie_label_position,
                 series.pie_label_flags,
+                series.pie_label_separator.as_deref(),
             ))
             .chain(series.point_formats.iter().map(|(&index, point)| {
                 (
@@ -2500,10 +2512,11 @@ impl BinaryChart {
                     point.pie_label_hidden,
                     point.pie_label_position,
                     point.pie_label_flags.or(series.pie_label_flags),
+                    point.pie_label_separator.as_deref(),
                 )
             }));
-            for (point, hidden, position, flags) in labels {
-                if !hidden && position.is_none() {
+            for (point, hidden, position, flags, separator) in labels {
+                if !hidden && position.is_none() && separator.is_none() {
                     continue;
                 }
                 let flags = flags.unwrap_or_default();
@@ -2528,15 +2541,19 @@ impl BinaryChart {
                     | (u16::from(category) << 1)
                     | (u16::from(value) << 2)
                     | (u16::from(percent) << 3);
-                let separator = if category && percent && !value {
-                    "
-"
-                } else {
-                    ", "
-                };
+                let separator = separator
+                    .or(series.pie_label_separator.as_deref())
+                    .unwrap_or_else(|| default_pie_label_separator(flags));
+                let separator: Vec<_> = separator.encode_utf16().collect();
+                // A BIFF8 record can hold 8,224 payload bytes.
+                if separator.len() > 4103 {
+                    return Err("XLS データラベルの区切り文字が長すぎます".into());
+                }
                 let mut contents = words(&[0x086b, 0, 0, 0, 0, 0, options, separator.len() as u16]);
-                contents.push(0);
-                contents.extend_from_slice(separator.as_bytes());
+                if !separator.is_empty() {
+                    contents.push(1);
+                    contents.extend(separator.into_iter().flat_map(u16::to_le_bytes));
+                }
                 record(0x086b, &contents, out);
                 record(0x1034, &[], out);
             }
@@ -4155,6 +4172,9 @@ fn chart_group_for_write(
                     )?);
                     series.pie_label_position =
                         pie_label_position(labels)?.or(series.pie_label_position);
+                    if let Some(separator) = labels.child_ns("separator", C) {
+                        series.pie_label_separator = Some(separator.text());
+                    }
                 }
                 series.explosion = pie_explosion(node)?;
                 if !can_explode && series.explosion.is_some() {
@@ -4269,6 +4289,7 @@ fn chart_group_for_write(
                                 pie_label_flags: None,
                                 pie_label_hidden: false,
                                 pie_label_position: None,
+                                pie_label_separator: None,
                             },
                         )
                         .is_some()
@@ -4296,6 +4317,9 @@ fn chart_group_for_write(
                         point.pie_label_flags = Some(pie_label_flags(label, inherited)?);
                         point.pie_label_position =
                             pie_label_position(label)?.or(point.pie_label_position);
+                        if let Some(separator) = label.child_ns("separator", C) {
+                            point.pie_label_separator = Some(separator.text());
+                        }
                         if let Some(visibility) = label.child_ns("delete", C) {
                             point.pie_label_hidden =
                                 super::charts::chart_boolean_enabled(visibility);
@@ -4964,15 +4988,32 @@ impl BinaryChart {
                         | ((options & 2) << 3)
                         | ((options & 4) >> 2)
                         | ((options & 8) >> 2);
+                    let count = usize::from(word(data, 14)?);
+                    let separator = if count == 0 {
+                        String::new()
+                    } else {
+                        unicode(
+                            data.get(16..).ok_or("XLS データラベルが切れています")?,
+                            count,
+                        )?
+                    };
                     let series = &mut chart.series[index];
-                    if point == 0xffff {
-                        series.pie_label_flags = Some(flags);
+                    let inherited = if point == 0xffff {
+                        default_pie_label_separator(flags)
                     } else {
                         series
-                            .point_formats
-                            .entry(point)
-                            .or_default()
-                            .pie_label_flags = Some(flags);
+                            .pie_label_separator
+                            .as_deref()
+                            .unwrap_or_else(|| default_pie_label_separator(flags))
+                    };
+                    let separator = (separator != inherited).then_some(separator);
+                    if point == 0xffff {
+                        series.pie_label_separator = separator;
+                        series.pie_label_flags = Some(flags);
+                    } else {
+                        let label = series.point_formats.entry(point).or_default();
+                        label.pie_label_flags = Some(flags);
+                        label.pie_label_separator = separator;
                     }
                 }
                 0x1027 if word(data, 0)? == 1 => {
@@ -5606,7 +5647,8 @@ impl BinaryChart {
                     if shape.elements().count() > 1
                         || (point.pie_label_flags.is_none()
                             && !point.pie_label_hidden
-                            && point.pie_label_position.is_none())
+                            && point.pie_label_position.is_none()
+                            && point.pie_label_separator.is_none())
                     {
                         ser.push(shape);
                     }
@@ -5675,6 +5717,7 @@ impl BinaryChart {
                     if point.pie_label_flags.is_some()
                         || point.pie_label_hidden
                         || point.pie_label_position.is_some()
+                        || point.pie_label_separator.is_some()
                     {
                         let mut label = root.new_child("dLbl");
                         label.push(root.new_child("idx").with("val", &index.to_string()));
@@ -5685,12 +5728,18 @@ impl BinaryChart {
                         if let Some(flags) = point.pie_label_flags {
                             append_pie_label_options(&mut label, flags);
                         }
+                        if let Some(separator) = &point.pie_label_separator {
+                            label.push(root.value_child("separator", separator));
+                        }
                         labels.push(label);
                     }
                 }
                 append_pie_label_position(&mut labels, series.pie_label_position);
                 if let Some(flags) = series.pie_label_flags {
                     append_pie_label_options(&mut labels, flags);
+                }
+                if let Some(separator) = &series.pie_label_separator {
+                    labels.push(root.value_child("separator", separator));
                 }
                 if labels.elements().next().is_some() {
                     ser.push(labels);
