@@ -1097,7 +1097,10 @@ impl Parser<'_> {
         let (style, script, properties, group) = current.unwrap_or((&default, 0, None, &run_group));
         let baseline_shift = super::word_runs::run_baseline_shift(properties);
         if !self.print_hidden_text
-            && matches!(e.local(), "t" | "tab" | "br" | "cr" | "ruby")
+            && matches!(
+                e.local(),
+                "t" | "tab" | "br" | "cr" | "ruby" | "noBreakHyphen" | "softHyphen"
+            )
             && properties.and_then(|p| child(p, "vanish")).is_some_and(on)
         {
             group.set(None);
@@ -1376,10 +1379,11 @@ impl Parser<'_> {
                 }
                 return Ok(());
             }
-            "t" | "tab" | "br" | "cr" => {
+            "t" | "tab" | "br" | "cr" | "noBreakHyphen" | "softHyphen" => {
                 let text = match e.local() {
                     "tab" => "\t".into(),
                     "br" | "cr" => "\n".into(),
+                    "noBreakHyphen" | "softHyphen" => docx::paragraph_text(e),
                     _ => e.text(),
                 };
                 let fonts = properties.and_then(|p| child(p, "rFonts"));

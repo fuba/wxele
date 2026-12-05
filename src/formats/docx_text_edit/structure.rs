@@ -8,7 +8,7 @@ fn plain(e: &Element) -> bool {
             ("p", "pPr") => c.child_ns("pPrChange", W).is_none(),
             ("p", "r") => plain(c),
             ("r", "rPr") => c.child_ns("rPrChange", W).is_none(),
-            ("r", "t" | "tab") => true,
+            ("r", "t" | "tab" | "noBreakHyphen" | "softHyphen") => true,
             ("r", "ruby") | ("ruby", "rt" | "rubyBase") | ("rt" | "rubyBase", "r") => plain(c),
             ("ruby", "rubyPr") => true,
             _ => false,

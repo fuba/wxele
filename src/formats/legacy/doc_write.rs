@@ -1858,7 +1858,7 @@ fn plain_run_projection(package: &Package) -> Result<Option<Package>> {
                     if part.namespace_uri() == Some(W) && match part.local() {
                         "t" => part.attrs.iter().all(|(key, value)| key == "xml:space" && value == "preserve")
                             && part.children.iter().all(|node| matches!(node, Node::Text(_))),
-                        "br" | "tab" => part.attrs.is_empty() && part.children.is_empty(),
+                        "br" | "tab" | "noBreakHyphen" | "softHyphen" => part.attrs.is_empty() && part.children.is_empty(),
                         "rPr" => part.attrs.is_empty() && part.children.iter().all(|node| matches!(node, Node::Element(property)
                             if property.namespace_uri() == Some(W)
                                 && property.children.is_empty()

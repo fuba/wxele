@@ -33,7 +33,7 @@ pub(super) fn first_run(e: &Element) -> Option<&Element> {
                 match c.local() {
                     "p" | "pPr" | "rPr" => return false,
                     "t" => return !c.text().is_empty(),
-                    "tab" | "br" | "cr" => return true,
+                    "tab" | "br" | "cr" | "noBreakHyphen" | "softHyphen" => return true,
                     _ => {}
                 }
             }

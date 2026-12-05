@@ -1270,7 +1270,17 @@ fn edit_formats(
                 match child {
                     Node::Element(c)
                         if c.namespace_uri() == Some(W)
-                            && matches!(c.local(), "rPr" | "t" | "tab" | "br" | "cr" | "ruby") => {}
+                            && matches!(
+                                c.local(),
+                                "rPr"
+                                    | "t"
+                                    | "tab"
+                                    | "br"
+                                    | "cr"
+                                    | "ruby"
+                                    | "noBreakHyphen"
+                                    | "softHyphen"
+                            ) => {}
                     Node::Text(t) if t.trim().is_empty() => {}
                     _ => {
                         return Err("画像・フィールド等を含む文字区間の部分書式は未対応です".into());

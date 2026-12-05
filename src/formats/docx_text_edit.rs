@@ -815,6 +815,28 @@ fn visit_replacement_tokens(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn editing_word_hyphens_preserves_standard_elements() {
+        use super::*;
+        let xml = format!(
+            r#"<w:p xmlns:w="{W}"><w:r><w:t>北</w:t><w:noBreakHyphen/><w:t>京</w:t><w:softHyphen/><w:t>語</w:t></w:r></w:p>"#
+        );
+        let mut paragraph = crate::formats::xml::parse(xml.as_bytes()).unwrap();
+        let old = super::super::docx::paragraph_text(&paragraph);
+        assert_eq!(old, "北\u{2011}京\u{ad}語");
+        let new = "北\u{2011}京\u{ad}語\u{2011}文";
+        assert!(patch(&mut paragraph, &old, new));
+        assert_eq!(super::super::docx::paragraph_text(&paragraph), new);
+        let run = paragraph.child_ns("r", W).unwrap();
+        assert_eq!(
+            run.elements()
+                .filter(|e| e.local() == "noBreakHyphen")
+                .count(),
+            2
+        );
+        assert!(run.child_ns("softHyphen", W).is_some());
+    }
+
+    #[test]
     fn editing_before_an_imported_comment_keeps_its_reference_at_the_marker() {
         use super::*;
         let xml = format!(

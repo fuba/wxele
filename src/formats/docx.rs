@@ -2505,6 +2505,8 @@ pub(super) fn text_control(e: &Element) -> Option<char> {
     match e.local() {
         "commentReference" if e.attr("wxeleComment:legacy") == Some("1") => Some('\u{5}'),
         "tab" => Some('\t'),
+        "noBreakHyphen" => Some('\u{2011}'),
+        "softHyphen" => Some('\u{ad}'),
         "br" if e.attr("w:type") == Some("page") => Some('\u{c}'),
         "br" if e.attr("w:type") == Some("column") => Some('\u{e}'),
         "br" | "cr" => Some('\n'),
@@ -3944,7 +3946,10 @@ pub(super) fn text_nodes(parent: &Element, text: &str, breaks: &[Element]) -> Ve
         .iter()
         .filter(|node| node.local() == "commentReference" && text_control(node) == Some('\u{5}'));
     for (index, ch) in text.char_indices() {
-        if !matches!(ch, '\n' | '\t' | '\u{5}' | '\u{c}' | '\u{e}') {
+        if !matches!(
+            ch,
+            '\n' | '\t' | '\u{5}' | '\u{c}' | '\u{e}' | '\u{2011}' | '\u{ad}'
+        ) {
             continue;
         }
         if index > start {
@@ -3956,6 +3961,10 @@ pub(super) fn text_nodes(parent: &Element, text: &str, breaks: &[Element]) -> Ve
         }
         let control = if ch == '\t' {
             parent.new_child("tab")
+        } else if ch == '\u{2011}' {
+            parent.new_child("noBreakHyphen")
+        } else if ch == '\u{ad}' {
+            parent.new_child("softHyphen")
         } else if ch == '\u{5}' {
             comments.next().cloned().unwrap_or_else(|| {
                 Element::new("wxeleComment:reference")
