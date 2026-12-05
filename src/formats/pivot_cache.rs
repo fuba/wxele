@@ -259,14 +259,152 @@ fn grand_total_count(pivot: &Element, axis: &str, start: u32, end: u32) -> u32 {
     }
 }
 
-fn builtin_pivot_style(name: &str) -> Option<&'static Element> {
+fn builtin_pivot_styles() -> &'static Element {
     static PRESETS: std::sync::OnceLock<Element> = std::sync::OnceLock::new();
-    PRESETS
-        .get_or_init(|| {
-            super::xml::parse(include_bytes!("pivot_cache/builtin_styles.xml"))
-                .expect("bundled pivot styles must be valid XML")
+    PRESETS.get_or_init(|| {
+        super::xml::parse(include_bytes!("pivot_cache/builtin_styles.xml"))
+            .expect("bundled pivot styles must be valid XML")
+    })
+}
+
+fn custom_pivot_styles(styles: &Element) -> impl Iterator<Item = &Element> {
+    styles
+        .child("tableStyles")
+        .into_iter()
+        .flat_map(Element::elements)
+        .filter(|node| {
+            node.local() == "tableStyle"
+                && !matches!(node.attr("pivot").map(str::trim), Some("0" | "false"))
+                && node.elements().next().is_some()
         })
-        .child(name)
+}
+
+fn pivot_style_name(xml: &Element) -> Option<&str> {
+    xml.child("pivotTableStyleInfo")
+        .and_then(|info| info.attr("name"))
+        .or_else(|| xml.attr("pivotTableStyle"))
+        .filter(|name| !name.is_empty())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PivotStyleChoice {
+    None,
+    Named(String),
+}
+
+impl std::fmt::Display for PivotStyleChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::None => f.write_str("書式なし"),
+            Self::Named(name) => f.write_str(name),
+        }
+    }
+}
+
+pub(crate) fn style_choices(
+    doc: &Document,
+    table: &PivotTableInfo,
+) -> Result<(Vec<PivotStyleChoice>, PivotStyleChoice)> {
+    let package = doc
+        .package
+        .as_deref()
+        .ok_or("XLSX のピボットテーブルを選択してください")?;
+    let table = cache_xml(package, &doc.pivot_record_edits, &table.part)?;
+    let mut names = BTreeSet::new();
+    for preset in builtin_pivot_styles().elements() {
+        names.insert(preset.local().to_owned());
+    }
+    if let Ok(styles) = cache_xml(package, &doc.pivot_record_edits, "xl/styles.xml") {
+        names.extend(
+            custom_pivot_styles(&styles)
+                .filter_map(|node| node.attr("name"))
+                .map(str::to_owned),
+        );
+    }
+    let mut names = names.into_iter().collect::<Vec<_>>();
+    names.sort_by(|a, b| {
+        let order = |name: &str| {
+            ["PivotStyleLight", "PivotStyleMedium", "PivotStyleDark"]
+                .into_iter()
+                .enumerate()
+                .find_map(|(rank, prefix)| {
+                    Some((rank, name.strip_prefix(prefix)?.parse::<u32>().ok()?))
+                })
+                .unwrap_or((3, 0))
+        };
+        order(a).cmp(&order(b)).then_with(|| a.cmp(b))
+    });
+    let selected = pivot_style_name(&table).map_or(PivotStyleChoice::None, |name| {
+        PivotStyleChoice::Named(name.to_owned())
+    });
+    let options = std::iter::once(PivotStyleChoice::None)
+        .chain(names.into_iter().map(PivotStyleChoice::Named))
+        .collect();
+    Ok((options, selected))
+}
+
+pub(crate) fn edit_style(
+    doc: &Document,
+    sheet: usize,
+    cursor: (u32, u32),
+    expected_part: &str,
+    choice: PivotStyleChoice,
+) -> Result<Option<(String, String)>> {
+    let (Some(package), Content::Sheets(sheets)) = (doc.package.as_deref(), &doc.content) else {
+        return Err("XLSX のピボットテーブルを選択してください".into());
+    };
+    let sheet_part = sheets
+        .get(sheet)
+        .and_then(|sheet| sheet.source_part.as_deref())
+        .ok_or("シートの参照がありません")?;
+    let table = table_at(package, sheet_part, &doc.pivot_record_edits, cursor)?;
+    if table.part != expected_part {
+        return Ok(None);
+    }
+    let mut xml = cache_xml(package, &doc.pivot_record_edits, &table.part)?;
+    let name = match &choice {
+        PivotStyleChoice::None => None,
+        PivotStyleChoice::Named(name) => Some(name.as_str()),
+    };
+    if name == pivot_style_name(&xml) {
+        return Ok(None);
+    }
+    if let Some(name) = name
+        && builtin_pivot_styles().child(name).is_none()
+        && !cache_xml(package, &doc.pivot_record_edits, "xl/styles.xml").is_ok_and(|styles| {
+            custom_pivot_styles(&styles).any(|style| style.attr("name") == Some(name))
+        })
+    {
+        return Err("指定されたピボット書式がありません".into());
+    }
+    let ns = xml
+        .namespace_uri()
+        .ok_or("ピボットテーブルの名前空間がありません")?
+        .to_owned();
+    xml.remove_attribute("pivotTableStyle");
+    if let Some(info) = xml.child_mut("pivotTableStyleInfo") {
+        if let Some(name) = name {
+            info.set("name", name);
+        } else {
+            info.remove_attribute("name");
+        }
+    } else if let Some(name) = name {
+        let info = xml
+            .new_child("pivotTableStyleInfo")
+            .with("name", name)
+            .with("showRowHeaders", "1")
+            .with("showColHeaders", "1")
+            .with("showLastColumn", "1");
+        let index = xml.children.iter().position(|node| matches!(node,
+            super::xml::Node::Element(element) if element.namespace_uri() == Some(&ns)
+                && matches!(element.local(), "filters" | "rowHierarchiesUsage" | "colHierarchiesUsage" | "extLst")))
+            .unwrap_or(xml.children.len());
+        xml.children.insert(index, super::xml::Node::Element(info));
+    }
+    Ok(Some((
+        table.part,
+        String::from_utf8(xml.bytes()).expect("XML is UTF-8"),
+    )))
 }
 
 pub(crate) fn display_styles(
@@ -277,7 +415,6 @@ pub(crate) fn display_styles(
     let Ok(styles) = package.get("xl/styles.xml") else {
         return BTreeMap::new();
     };
-    let definitions = styles.child("tableStyles");
     let colors = super::colors::WorkbookColors::read(package, Some(&styles));
     let read_formats = |formats: Option<&Element>| -> Vec<_> {
         formats
@@ -299,26 +436,15 @@ pub(crate) fn display_styles(
                 continue;
             };
             let info = pivot.child("pivotTableStyleInfo");
-            let Some(name) = info
-                .and_then(|info| info.attr("name"))
-                .or_else(|| pivot.attr("pivotTableStyle"))
-            else {
+            let Some(name) = pivot_style_name(&pivot) else {
                 continue;
             };
-            let custom = definitions
-                .into_iter()
-                .flat_map(Element::elements)
-                .find(|node| {
-                    node.local() == "tableStyle"
-                        && node.attr("name") == Some(name)
-                        && !matches!(node.attr("pivot").map(str::trim), Some("0" | "false"))
-                        && node.elements().next().is_some()
-                });
+            let custom = custom_pivot_styles(&styles).find(|node| node.attr("name") == Some(name));
             let preset_formats;
             let (definition, formats) = if let Some(custom) = custom {
                 (custom, &custom_formats)
             } else {
-                let Some(preset) = builtin_pivot_style(name) else {
+                let Some(preset) = builtin_pivot_styles().child(name) else {
                     continue;
                 };
                 let Some(definition) = preset

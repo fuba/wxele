@@ -14662,6 +14662,29 @@ impl App {
                                             &spec.label,
                                         )
                                     }
+                                    DataControl::PivotStyle => {
+                                        let spec = ui_runtime::data_field(item);
+                                        if enabled
+                                            && let Ok((choices, current)) =
+                                                formats::pivot_cache::style_choices(
+                                                    self.doc(),
+                                                    table,
+                                                )
+                                        {
+                                            let part = table.part.clone();
+                                            hint(
+                                                pick_list(choices, Some(current), move |choice| {
+                                                    Message::ApplyPivotStyle(part.clone(), choice)
+                                                })
+                                                .text_size(spec.text_size)
+                                                .padding(spec.padding)
+                                                .width(spec.width),
+                                                &spec.label,
+                                            )
+                                        } else {
+                                            text(&spec.label).size(spec.text_size).into()
+                                        }
+                                    }
                                     DataControl::PivotPrintTitles
                                     | DataControl::PivotPrintItems => {
                                         let spec = ui_runtime::data_button(item);

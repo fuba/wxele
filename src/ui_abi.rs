@@ -1065,10 +1065,11 @@ pub enum DataControl {
     PreviewPivot,
     PivotItemPageBreak,
     PivotPrintItems,
+    PivotStyle,
 }
 
 impl DataControl {
-    pub const ALL: [Self; 57] = [
+    pub const ALL: [Self; 58] = [
         Self::Ascending,
         Self::Descending,
         Self::KeyColumn,
@@ -1126,6 +1127,7 @@ impl DataControl {
         Self::PreviewPivot,
         Self::PivotItemPageBreak,
         Self::PivotPrintItems,
+        Self::PivotStyle,
     ];
 }
 

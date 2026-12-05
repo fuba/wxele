@@ -6459,7 +6459,8 @@ mod tests {
                 (PivotPrintTitles as u8, true),
                 (PivotPrintItems as u8, true),
                 (PivotItemPageBreak as u8, true),
-                (PreviewPivot as u8, true)
+                (PreviewPivot as u8, true),
+                (PivotStyle as u8, true),
             ]
         );
         assert_eq!(
@@ -6470,7 +6471,8 @@ mod tests {
                 (PivotPrintTitles as u8, true),
                 (PivotPrintItems as u8, true),
                 (PivotItemPageBreak as u8, true),
-                (PreviewPivot as u8, true)
+                (PreviewPivot as u8, true),
+                (PivotStyle as u8, true),
             ]
         );
         for (section, field, label) in [

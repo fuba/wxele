@@ -25599,6 +25599,35 @@ mod format_editor_tests {
         }
     }
 
+    #[test]
+    fn pivot_style_picker_applies_undoes_and_preserves_style_on_save() {
+        use formats::pivot_cache::{PivotStyleChoice, style_choices};
+        let mut app = named_pivot_source_app();
+        let table = app.sheet_pivot_tables().unwrap().remove(0);
+        let (options, previous) = style_choices(app.doc(), &table).unwrap();
+        assert_eq!(options.len(), 85);
+        let choice = PivotStyleChoice::Named("PivotStyleDark9".into());
+        let action = Message::ApplyPivotStyle(table.part.clone(), choice.clone());
+        let _ = app.update(action);
+        assert_eq!(style_choices(app.doc(), &table).unwrap().1, choice);
+        let _ = app.update(Message::Undo);
+        assert_eq!(style_choices(app.doc(), &table).unwrap().1, previous);
+        let _ = app.update(Message::Redo);
+        let path = std::env::temp_dir().join(format!("wxele-pivot-style-{}.xlsx", new_chart_id()));
+        formats::save(app.doc_mut(), &path).unwrap();
+        let saved = formats::open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(style_choices(&saved, &table).unwrap().1, choice);
+        let _ = app.update(Message::ApplyPivotStyle(
+            table.part.clone(),
+            PivotStyleChoice::None,
+        ));
+        assert_eq!(
+            style_choices(app.doc(), &table).unwrap().1,
+            PivotStyleChoice::None
+        );
+    }
+
     fn named_pivot_source_app() -> App {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -34843,6 +34872,7 @@ pub enum Message {
     ApplyPivotName,
     TogglePivotPrintTitles,
     TogglePivotPrintItems,
+    ApplyPivotStyle(String, formats::pivot_cache::PivotStyleChoice),
     TogglePivotItemPageBreak,
     PreviewPivotTable,
     ApplyPivotCaption(formats::pivot_cache::CaptionKind, bool),
@@ -54988,6 +55018,32 @@ impl App {
                         self.persist();
                     }
                     Ok(_) => self.pivot_name_draft = None,
+                    Err(error) => self.status = error,
+                }
+            }
+            Message::ApplyPivotStyle(part, choice) => {
+                if self.doc().read_only {
+                    return Task::none();
+                }
+                if let Some(task) = self.rejected_cell_input() {
+                    return task;
+                }
+                match formats::pivot_cache::edit_style(
+                    self.doc(),
+                    self.sheet,
+                    self.selected,
+                    &part,
+                    choice,
+                ) {
+                    Ok(Some((part, xml))) => {
+                        self.checkpoint(false);
+                        self.doc_mut().pivot_record_edits.insert(part, xml);
+                        self.recalculate_with_sheet_dimensions();
+                        self.clear_output_pagination();
+                        self.status = "ピボット書式を変更しました".into();
+                        self.persist();
+                    }
+                    Ok(None) => {}
                     Err(error) => self.status = error,
                 }
             }
