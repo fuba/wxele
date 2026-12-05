@@ -6744,6 +6744,28 @@ fn trailing_paragraph_is_printed_when_last_table_slot_is_merged() {
     tree.push(table);
     package.put(part, &slide);
     let mut doc = read(package).unwrap();
+    let mut wrapped = doc.clone();
+    let Content::Slides(slides) = &mut wrapped.content else {
+        unreachable!()
+    };
+    slides[0].body.push('\n');
+    slides[0].body.push_str(&"続".repeat(52));
+    let wrapped = read(write(&wrapped).unwrap()).unwrap();
+    let pages = layout::pages(&wrapped, &mut TextEngine::default()).unwrap();
+    let line_positions: Vec<_> = pages[0]
+        .draws
+        .iter()
+        .filter_map(|draw| match draw {
+            Draw::Glyph(glyph) if glyph.unicode == "続" => Some(glyph.y),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(line_positions.len(), 52);
+    assert!(line_positions.windows(2).any(|pair| pair[0] < pair[1]));
+    assert!(
+        line_positions.iter().all(|&y| y < 100.),
+        "{line_positions:?}"
+    );
     let Content::Slides(slides) = &mut doc.content else {
         unreachable!()
     };
@@ -8680,7 +8702,7 @@ fn edit_slide_text(
         && (count <= title_count || append_to_last_text_body(old, &lines[count..]) != Some(true))
     {
         let table_safe_bounds = (count > 0)
-            .then(|| appended_body_bounds(old, size, lines.len() - count))
+            .then(|| appended_body_bounds(old, size, &lines[count..]))
             .flatten();
         let mut properties = Vec::new();
         old.all("cNvPr", &mut properties);
@@ -8730,7 +8752,7 @@ fn edit_slide_text(
 fn appended_body_bounds(
     root: &Element,
     size: crate::slides::SlideSize,
-    paragraph_count: usize,
+    paragraphs: &[String],
 ) -> Option<[u32; 2]> {
     let [x, y, width, height] =
         crate::slides::default_text_bounds(f64::from(size.width), f64::from(size.height), false)
@@ -8776,7 +8798,25 @@ fn appended_body_bounds(
         return None;
     }
     occupied.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let minimum_height = paragraph_count as f32 * 28. + 4.;
+    let mut engine = crate::layout::TextEngine::default();
+    let style = Style {
+        size: 20.,
+        wrap: true,
+        text_language: Some("ja-JP".into()),
+        ..Style::default()
+    };
+    // The generated text box uses the default DrawingML insets.
+    let line_width = (width - 14.4).max(1.);
+    let minimum_height = 7.2
+        + paragraphs
+            .iter()
+            .map(|paragraph| {
+                engine
+                    .shape(paragraph, &style, 0., 0., line_width, f32::MAX)
+                    .1
+                    .max(style.size * 1.45)
+            })
+            .sum::<f32>();
     let locate = |mut top: f32| {
         for &(blocked_top, blocked_bottom) in &occupied {
             let bottom = blocked_top - 8.;
