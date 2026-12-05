@@ -3361,8 +3361,8 @@ fn draw_slide_text(
     let default_format = ParagraphFormat::default();
     let mut top = y;
     let mut content = Vec::new();
-    let vertical_box = text_box.filter(|b| b.east_asian_vertical);
-    if let Some(b) = vertical_box {
+    let vertical_box = text_box.and_then(|b| b.vertical_text.map(|direction| (b, direction)));
+    if let Some((b, direction)) = vertical_box {
         let mut shape = Shape::new(
             "",
             "rect",
@@ -3374,7 +3374,14 @@ fn draw_slide_text(
             },
             0,
         );
-        shape.text_east_asian_vertical = true;
+        match direction {
+            crate::formats::pptx::SlideVerticalText::EastAsian => {
+                shape.text_east_asian_vertical = true;
+            }
+            crate::formats::pptx::SlideVerticalText::Stacked { right_to_left } => {
+                shape.text_word_art_rtl = Some(right_to_left);
+            }
+        }
         shape.vertical_alignment = match b.vertical_anchor {
             0.5 => "center",
             1. => "bottom",
@@ -3606,7 +3613,7 @@ fn draw_slide_text(
         }
     }
     let offset = text_box
-        .filter(|b| !b.east_asian_vertical)
+        .filter(|b| b.vertical_text.is_none())
         .map_or(0., |b| b.vertical_anchor * (height - (top - y)).max(0.));
     let content = content.into_iter().map(|draw| {
         if offset == 0. {

@@ -3933,12 +3933,33 @@ pub(crate) struct SlideTextBox {
     pub center: [f32; 2],
     pub group: TextGroupTransform,
     pub wrap: bool,
-    pub east_asian_vertical: bool,
+    pub vertical_text: Option<SlideVerticalText>,
     pub clip_horizontal: bool,
     pub clip_vertical: bool,
     pub vertical_anchor: f32,
     pub center_text_block: bool,
     pub paragraphs: Vec<SlideParagraphLayout>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum SlideVerticalText {
+    EastAsian,
+    Stacked { right_to_left: bool },
+}
+
+impl SlideVerticalText {
+    fn from_xml(direction: Option<&str>) -> Option<Self> {
+        match direction {
+            Some("eaVert") => Some(Self::EastAsian),
+            Some("wordArtVert") => Some(Self::Stacked {
+                right_to_left: false,
+            }),
+            Some("wordArtVertRtl") => Some(Self::Stacked {
+                right_to_left: true,
+            }),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -6592,13 +6613,19 @@ fn line_dash(dash: Option<&Element>, width: f32) -> Option<Vec<f32>> {
 }
 
 #[test]
-fn slide_table_prints_east_asian_vertical_cells_after_reopening() {
+fn slide_table_prints_vertical_cells_after_reopening() {
     use crate::layout::{self, Draw, PrintScope, TextEngine};
 
     let part = "ppt/slides/wxele-slide1.xml";
-    let mut package = write(&Document::new(Kind::Presentation)).unwrap();
-    let mut slide = package.get(part).unwrap();
-    let table = super::xml::parse(format!(r#"
+    for direction in ["eaVert", "wordArtVert", "wordArtVertRtl"] {
+        let (first, next, column) = if direction == "eaVert" {
+            ("東", "京", "都")
+        } else {
+            ("A", "1", "B")
+        };
+        let mut package = write(&Document::new(Kind::Presentation)).unwrap();
+        let mut slide = package.get(part).unwrap();
+        let table = super::xml::parse(format!(r#"
         <p:graphicFrame xmlns:p="{P}" xmlns:a="{A}">
           <p:nvGraphicFramePr><p:cNvPr id="42" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>
           <p:xfrm><a:off x="1270000" y="1270000"/><a:ext cx="2540000" cy="1270000"/></p:xfrm>
@@ -6606,43 +6633,45 @@ fn slide_table_prints_east_asian_vertical_cells_after_reopening() {
             <a:tblGrid><a:gridCol w="1270000"/><a:gridCol w="1270000"/></a:tblGrid>
             <a:tr h="1270000">
               <a:tc><a:txBody><a:bodyPr/><a:lstStyle/>
-                <a:p><a:r><a:rPr lang="ja-JP" sz="1800"/><a:t>東京</a:t></a:r></a:p>
-                <a:p><a:r><a:rPr lang="ja-JP" sz="1800"/><a:t>都</a:t></a:r></a:p>
-              </a:txBody><a:tcPr vert="eaVert"/></a:tc>
+                <a:p><a:r><a:rPr lang="ja-JP" sz="1800"/><a:t>{first}{next}</a:t></a:r></a:p>
+                <a:p><a:r><a:rPr lang="ja-JP" sz="1800"/><a:t>{column}</a:t></a:r></a:p>
+              </a:txBody><a:tcPr vert="{direction}"/></a:tc>
               <a:tc><a:txBody><a:bodyPr vert="eaVert"/><a:lstStyle/>
                 <a:p><a:r><a:rPr lang="ja-JP" sz="1800"/><a:t>大阪</a:t></a:r></a:p>
               </a:txBody><a:tcPr vert="horz"/></a:tc>
             </a:tr>
           </a:tbl></a:graphicData></a:graphic>
         </p:graphicFrame>"#).as_bytes()).unwrap();
-    slide
-        .child_mut("cSld")
-        .unwrap()
-        .child_mut("spTree")
-        .unwrap()
-        .push(table);
-    package.put(part, &slide);
-    let doc = read(package).unwrap();
-    let reopened = read(write(&doc).unwrap()).unwrap();
-    for doc in [doc, reopened] {
-        let pages = layout::print_pages_for(&doc, &mut TextEngine::default(), PrintScope::Workbook)
-            .unwrap();
-        let glyph = |text| {
-            pages[0]
-                .draws
-                .iter()
-                .find_map(|draw| match draw {
-                    Draw::Glyph(glyph) if glyph.unicode == text => Some(glyph),
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("missing printed glyph {text}"))
-        };
-        assert!(glyph("東").y < glyph("京").y);
-        assert!(glyph("東").x > glyph("都").x);
-        assert_eq!(glyph("東").rotation, 0.);
-        assert_eq!(glyph("京").rotation, 0.);
-        assert!(glyph("大").x < glyph("阪").x);
-        assert!((glyph("大").y - glyph("阪").y).abs() < 0.01);
+        slide
+            .child_mut("cSld")
+            .unwrap()
+            .child_mut("spTree")
+            .unwrap()
+            .push(table);
+        package.put(part, &slide);
+        let doc = read(package).unwrap();
+        let reopened = read(write(&doc).unwrap()).unwrap();
+        for doc in [doc, reopened] {
+            let pages =
+                layout::print_pages_for(&doc, &mut TextEngine::default(), PrintScope::Workbook)
+                    .unwrap();
+            let glyph = |text| {
+                pages[0]
+                    .draws
+                    .iter()
+                    .find_map(|draw| match draw {
+                        Draw::Glyph(glyph) if glyph.unicode == text => Some(glyph),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing printed glyph {text}"))
+            };
+            assert!(glyph(first).y < glyph(next).y);
+            assert_eq!(glyph(first).x > glyph(column).x, direction != "wordArtVert");
+            assert_eq!(glyph(first).rotation, 0.);
+            assert_eq!(glyph(next).rotation, 0.);
+            assert!(glyph("大").x < glyph("阪").x);
+            assert!((glyph("大").y - glyph("阪").y).abs() < 0.01);
+        }
     }
 }
 
@@ -7417,7 +7446,7 @@ fn slide_text_boxes(
                         rotation,
                         center,
                         group,
-                        east_asian_vertical: direction == Some("eaVert"),
+                        vertical_text: SlideVerticalText::from_xml(direction),
                         wrap: body_properties.and_then(|p| p.attr("wrap")) != Some("none"),
                         clip_horizontal: true,
                         clip_vertical: true,
@@ -7487,7 +7516,8 @@ fn slide_text_boxes(
         let text_flow_angle = match direction {
             Some("vert") => 90.,
             Some("vert270") => 270.,
-            None | Some("horz" | "eaVert") => 0.,
+            None | Some("horz") => 0.,
+            _ if SlideVerticalText::from_xml(direction).is_some() => 0.,
             _ => return None,
         };
         let upright = matches!(body_attr("upright"), Some("1" | "true"));
@@ -7588,7 +7618,7 @@ fn slide_text_boxes(
             center,
             group,
             wrap: body_attr("wrap") != Some("none"),
-            east_asian_vertical: body_attr("vert") == Some("eaVert"),
+            vertical_text: SlideVerticalText::from_xml(direction),
             clip_horizontal: body_attr("horzOverflow") == Some("clip"),
             clip_vertical: matches!(body_attr("vertOverflow"), Some("clip" | "ellipsis")),
             vertical_anchor,
