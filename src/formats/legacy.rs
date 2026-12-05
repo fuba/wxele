@@ -1394,6 +1394,13 @@ fn project_doc_table(
                     };
                     if column == index {
                         cell.push(content);
+                    } else if !docx::paragraph_text(&content).is_empty() {
+                        let target = cell
+                            .elements_mut()
+                            .filter(|element| element.local() == "p")
+                            .last()
+                            .ok_or("DOC の横結合の開始セルに段落がありません")?;
+                        append_hidden_doc_cell_paragraph(target, content);
                     }
                 }
             }
@@ -1405,6 +1412,40 @@ fn project_doc_table(
         active_merges = next_merges;
     }
     Ok(table)
+}
+
+fn append_hidden_doc_cell_paragraph(target: &mut Element, paragraph: Element) {
+    fn hide(element: &mut Element) {
+        const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        if element.namespace_uri() == Some(W) && element.local() == "r" {
+            if element.child_ns("rPr", W).is_none() {
+                element
+                    .children
+                    .insert(0, Node::Element(element.new_child("rPr")));
+            }
+            let properties = element.child_ns_mut("rPr", W).unwrap();
+            docx::set_value_property(properties, "vanish", "1");
+            docx::order_run_properties(properties);
+        } else {
+            for child in element.elements_mut() {
+                hide(child);
+            }
+        }
+    }
+
+    let mut separator = target.new_child("r");
+    separator.push(separator.new_child("br"));
+    hide(&mut separator);
+    target.push(separator);
+    for mut node in paragraph.children {
+        if let Node::Element(element) = &mut node {
+            if element.local() == "pPr" {
+                continue;
+            }
+            hide(element);
+        }
+        target.children.push(node);
+    }
 }
 
 #[test]
@@ -1591,6 +1632,12 @@ fn doc_table_horizontal_and_vertical_merges_share_the_full_cell_width() {
     assert_eq!(rows[1].cells[1].column, 2);
     package.put("word/document.xml", &root);
     let reopened = docx::read(package).unwrap();
+    let reopened = docx::read(docx::write(&reopened).unwrap()).unwrap();
+    let Content::Text(paragraphs) = &reopened.content else {
+        panic!()
+    };
+    assert_eq!(paragraphs[0].text, "A\nB");
+    assert_eq!(paragraphs[2].text, "D\nE");
     let pages = crate::layout::pages(&reopened, &mut crate::layout::TextEngine::default()).unwrap();
     let drawn: String = pages[0]
         .draws
