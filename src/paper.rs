@@ -165,12 +165,34 @@ pub(crate) fn input_points(value: &str) -> Option<f32> {
     input_measure(value, "mm")
 }
 
+pub(crate) fn input_size(value: &str) -> Option<[f32; 2]> {
+    let (separator, mark) =
+        value
+            .match_indices(['×', 'x', 'X', 'ｘ', 'Ｘ'])
+            .find(|(index, mark)| {
+                value[index + mark.len()..].trim_start().starts_with(|c| {
+                matches!(c, '0'..='9' | '０'..='９' | '.' | '．' | '+' | '＋' | '-' | '－' | '−')
+            })
+            })?;
+    let (width, width_unit) = input_measure_parts(&value[..separator])?;
+    let (height, height_unit) = input_measure_parts(&value[separator + mark.len()..])?;
+    Some([
+        points_in_unit(width, width_unit.or(height_unit).unwrap_or("mm"))?,
+        points_in_unit(height, height_unit.or(width_unit).unwrap_or("mm"))?,
+    ])
+}
+
 /// A unitless page margin is in points.
 pub(crate) fn margin_input_points(value: &str) -> Option<f32> {
     input_measure(value, "pt")
 }
 
 fn input_measure(value: &str, default_unit: &str) -> Option<f32> {
+    let (number, unit) = input_measure_parts(value)?;
+    points_in_unit(number, unit.unwrap_or(default_unit))
+}
+
+fn input_measure_parts(value: &str) -> Option<(f64, Option<&'static str>)> {
     use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
     // Normalize unit spellings at the UI boundary without relaxing OOXML parsing.
@@ -188,18 +210,21 @@ fn input_measure(value: &str, default_unit: &str) -> Option<f32> {
     let (number, suffix) = value.split_at(unit_start);
     let suffix: String = suffix.nfkc().flat_map(char::to_lowercase).collect();
     let unit = match suffix.as_str() {
-        "" => default_unit,
-        "ミリ" | "ミリメートル" | "毫米" | "公釐" | "公厘" | "밀리미터" | "milimét" => {
-            "mm"
+        "" => None,
+        "mm" | "ミリ" | "ミリメートル" | "毫米" | "公釐" | "公厘" | "밀리미터" | "milimét" => {
+            Some("mm")
         }
-        "センチ" | "センチメートル" | "厘米" | "釐米" | "公分" | "센티미터" | "xentimét" => {
-            "cm"
+        "cm" | "センチ" | "センチメートル" | "厘米" | "釐米" | "公分" | "센티미터" | "xentimét" => {
+            Some("cm")
         }
-        "インチ" | "英寸" | "英吋" | "인치" | "inch" | "′′" | "\"" => "in",
-        "ポイント" | "磅" | "포인트" => "pt",
-        unit => unit,
+        "in" | "インチ" | "英寸" | "英吋" | "인치" | "inch" | "′′" | "\"" => {
+            Some("in")
+        }
+        "pt" | "ポイント" | "磅" | "포인트" => Some("pt"),
+        "pc" | "pi" => Some("pc"),
+        _ => return None,
     };
-    points_in_unit(crate::output_number::decimal_as(number)?, unit)
+    Some((crate::output_number::decimal_as(number)?, unit))
 }
 
 fn measure_parts<'a>(value: &'a str, units: Option<&'a str>) -> Option<(&'a str, &'a str)> {
@@ -267,4 +292,24 @@ fn print_dimension_input_accepts_ime_numbers_and_explicit_units() {
     assert_eq!(margin_input_points("１２．３４５６７㎜"), precise_margin);
     assert_eq!(measure("12.34567mm", None), precise_margin);
     assert_eq!(margin_input_points("0 mm"), Some(0.));
+}
+
+#[test]
+fn paper_dimensions_accept_a_pair_with_shared_or_individual_units() {
+    let a4 = Some([
+        input_points("210mm").unwrap(),
+        input_points("297mm").unwrap(),
+    ]);
+    for value in [
+        "210 × 297 mm",
+        "２１０Ｘ２９７ミリ",
+        "21xentimét x 297mm",
+        "210x297",
+    ] {
+        assert_eq!(input_size(value), a4, "{value}");
+    }
+    assert_eq!(input_size("8.5×11インチ"), Some([612., 792.]));
+    assert_eq!(input_size("8.5 in × 11"), Some([612., 792.]));
+    assert!(input_size("8.5×11×12").is_none());
+    assert!(input_size("210×").is_none());
 }

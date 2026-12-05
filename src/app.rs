@@ -17357,6 +17357,19 @@ mod format_editor_tests {
         std::fs::remove_file(path).unwrap();
     }
     #[test]
+    fn pasted_paper_size_applies_both_axes_as_one_edit() {
+        let mut app = app();
+        let original = app.settings().size();
+        let _ = app.update(Message::PaperWidthDraft("８．５ × １１インチ".into()));
+        assert_eq!(app.settings().size(), original);
+        let _ = app.update(Message::ApplyPaperDimensions);
+        assert_eq!(app.settings().size(), (612., 792.));
+        assert_eq!(app.tabs[0].undo.len(), 1);
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.settings().size(), original);
+    }
+
+    #[test]
     fn paper_dimension_drafts_validate_apply_together_and_undo() {
         let mut app = app();
         let original = serde_json::to_string(app.doc()).unwrap();
@@ -46486,16 +46499,21 @@ impl App {
                 {
                     return Task::none();
                 }
-                let size = [
-                    crate::paper::input_points(&self.paper_width),
-                    crate::paper::input_points(&self.paper_height),
-                ];
+                let paired = crate::paper::input_size(&self.paper_width);
+                let size = paired.map_or_else(
+                    || [
+                        crate::paper::input_points(&self.paper_width),
+                        crate::paper::input_points(&self.paper_height),
+                    ],
+                    |size| size.map(Some),
+                );
                 let [Some(w), Some(h)] = size else {
-                    self.status = "幅・高さを入力してください（例: 210 mm、8.5 in）".into();
+                    self.status = "幅・高さを入力してください。幅欄に 210 × 297 mm とまとめて入力することもできます。".into();
                     return Task::none();
                 };
                 let mut size = [w, h];
-                if let Some(original) = settings
+                if paired.is_none()
+                    && let Some(original) = settings
                     .custom_paper
                     .or_else(|| crate::paper::dimensions(&settings.paper))
                 {
