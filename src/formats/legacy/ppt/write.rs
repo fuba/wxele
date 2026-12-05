@@ -293,6 +293,20 @@ struct TextEdit {
     old_suffix: usize,
     new_suffix: usize,
     old_len: usize,
+    unchanged_paragraphs: Vec<(std::ops::Range<usize>, usize)>,
+}
+
+fn unique_paragraph_offsets(text: &[u16]) -> HashMap<&[u16], Option<usize>> {
+    let mut unique = HashMap::new();
+    let mut offset = 0;
+    for paragraph in text.split_inclusive(|&unit| unit == 13) {
+        unique
+            .entry(paragraph)
+            .and_modify(|position| *position = None)
+            .or_insert(Some(offset));
+        offset += paragraph.len();
+    }
+    unique
 }
 
 impl TextEdit {
@@ -314,11 +328,40 @@ impl TextEdit {
         if suffix > 0 && low_surrogate(&old[old.len() - suffix]) {
             suffix -= 1;
         }
+        let old_suffix = old.len() - suffix;
+        let new_suffix = new.len() - suffix;
+        let mut unchanged_paragraphs = Vec::new();
+        if old[prefix..old_suffix].contains(&13) && new[prefix..new_suffix].contains(&13) {
+            let new_paragraphs = unique_paragraph_offsets(new);
+            for (paragraph, old_start) in unique_paragraph_offsets(old) {
+                let (Some(old_start), Some(new_start)) =
+                    (old_start, new_paragraphs.get(paragraph).copied().flatten())
+                else {
+                    continue;
+                };
+                let old_end = old_start + paragraph.len();
+                if old_start >= prefix
+                    && old_end <= old_suffix
+                    && new_start >= prefix
+                    && new_start + paragraph.len() <= new_suffix
+                {
+                    unchanged_paragraphs.push((old_start..old_end, new_start));
+                }
+            }
+            unchanged_paragraphs.sort_unstable_by_key(|(old, _)| old.start);
+            if unchanged_paragraphs
+                .windows(2)
+                .any(|pair| pair[0].1 + pair[0].0.len() > pair[1].1)
+            {
+                unchanged_paragraphs.clear();
+            }
+        }
         Self {
             prefix,
-            old_suffix: old.len() - suffix,
-            new_suffix: new.len() - suffix,
+            old_suffix,
+            new_suffix,
             old_len: old.len(),
+            unchanged_paragraphs,
         }
     }
 
@@ -333,7 +376,13 @@ impl TextEdit {
                 self.new_suffix + (end - self.old_suffix),
             ))
         } else {
-            None
+            let index = self
+                .unchanged_paragraphs
+                .partition_point(|(old, _)| old.end <= start);
+            self.unchanged_paragraphs
+                .get(index)
+                .filter(|(old, _)| start >= old.start && end <= old.end)
+                .map(|(old, new)| (new + (start - old.start), new + (end - old.start)))
         }
     }
 }
@@ -1831,6 +1880,34 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&pdf_path);
         result.unwrap();
+    }
+
+    #[test]
+    fn keeps_link_on_unchanged_paragraph_between_length_changing_edits() {
+        let replacement = Replacement::new("前の段落\n日本🦀\n後の段落").unwrap();
+        let original = Replacement::new("a\n日本🦀\nb").unwrap();
+        let mut records = Vec::new();
+        append(&mut records, TEXT_CHARS, 0, &original.bytes).unwrap();
+        for (kind, options, data) in [
+            (0x0ff2, 0xf, vec![]),
+            (
+                0x0fdf,
+                0,
+                [2u32, 6].into_iter().flat_map(u32::to_le_bytes).collect(),
+            ),
+        ] {
+            append(&mut records, kind, options, &data).unwrap();
+        }
+
+        let mut rewritten = Vec::new();
+        rewrite_body(&records, &replacement.bytes, &mut rewritten).unwrap();
+        let mut tail = rewritten.as_slice();
+        assert_eq!(Record::take(&mut tail).unwrap().data, replacement.bytes);
+        assert_eq!(Record::take(&mut tail).unwrap().kind, 0x0ff2);
+        let anchor = Record::take(&mut tail).unwrap();
+        assert_eq!(anchor.kind, 0x0fdf);
+        assert_eq!(u32at(anchor.data, 0).unwrap(), 5);
+        assert_eq!(u32at(anchor.data, 4).unwrap(), 9);
     }
 
     #[test]

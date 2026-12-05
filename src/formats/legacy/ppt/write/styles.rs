@@ -182,7 +182,11 @@ pub(super) fn rebase(mut bytes: &[u8], edit: &TextEdit, new_text: &[u16]) -> Opt
         } else if start >= edit.new_suffix {
             edit.old_suffix + (start - edit.new_suffix)
         } else {
-            edit.prefix
+            edit.unchanged_paragraphs
+                .binary_search_by_key(&start, |(_, new)| *new)
+                .map_or(edit.prefix, |index| {
+                    edit.unchanged_paragraphs[index].0.start
+                })
         };
         push_run(&mut new_paragraphs, end, properties_at(&paragraphs, source));
         start = end;
@@ -214,8 +218,18 @@ fn copy_runs<'a>(
 fn rebase_characters<'a>(characters: &[Run<'a>], edit: &TextEdit) -> Vec<Run<'a>> {
     let mut output = Vec::new();
     copy_runs(&mut output, characters, 0, edit.prefix, 0);
-    if edit.new_suffix > edit.prefix {
-        let inherited = properties_at(characters, edit.prefix.saturating_sub(1));
+    let (mut inherited_at, mut new_end) = (edit.prefix.saturating_sub(1), edit.prefix);
+    for (old, new) in &edit.unchanged_paragraphs {
+        if *new > new_end {
+            let inherited = properties_at(characters, inherited_at);
+            push_run(&mut output, *new, inherited);
+        }
+        copy_runs(&mut output, characters, old.start, old.end, *new);
+        inherited_at = old.end;
+        new_end = *new + old.len();
+    }
+    if edit.new_suffix > new_end {
+        let inherited = properties_at(characters, inherited_at);
         push_run(&mut output, edit.new_suffix, inherited);
     }
     copy_runs(
@@ -365,6 +379,38 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn preserves_style_of_unique_unchanged_paragraph_between_edits() {
+        let old: Vec<_> = "a\r日本🦀\rb".encode_utf16().collect();
+        let new: Vec<_> = "前の段落\r日本🦀\r後の段落".encode_utf16().collect();
+        let left = [0, 0, 0, 8, 0, 0, 0, 0];
+        let right = [0, 0, 0, 8, 0, 0, 2, 0];
+        let plain = [0; 4];
+        let bold = [1, 0, 0, 0, 1, 0];
+        let mut source = Vec::new();
+        for (count, properties) in [
+            (2, left.as_slice()),
+            (5, right.as_slice()),
+            (2, left.as_slice()),
+            (2, plain.as_slice()),
+            (5, bold.as_slice()),
+            (2, plain.as_slice()),
+        ] {
+            write_run(&mut source, count, properties).unwrap();
+        }
+
+        let edit = TextEdit::between(&old, &new);
+        assert_eq!(edit.unchanged_range(2, 6), Some((5, 9)));
+        let rewritten = rebase(&source, &edit, &new).unwrap();
+        let mut bytes = rewritten.as_slice();
+        let paragraphs = read_runs(&mut bytes, new.len() + 1, paragraph_properties).unwrap();
+        let characters = read_runs(&mut bytes, new.len() + 1, character_properties).unwrap();
+        assert_eq!(properties_at(&paragraphs, 5), right);
+        assert_eq!(properties_at(&characters, 5), bold);
+        assert_eq!(properties_at(&characters, 8), bold);
+        assert_eq!(properties_at(&characters, 10), plain);
     }
 
     #[test]
