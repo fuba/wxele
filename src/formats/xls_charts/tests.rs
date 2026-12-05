@@ -148,12 +148,53 @@ fn native_xls_keeps_pie_category_and_percentage_labels_in_print() {
     )
     .unwrap();
     reopened.recalculate();
+    let manual = [
+        Some(ChartTitleCoordinate {
+            edge: true,
+            millionths: 227_125,
+        }),
+        Some(ChartTitleCoordinate {
+            edge: true,
+            millionths: 296_875,
+        }),
+    ];
+    let Content::Sheets(sheets) = &mut reopened.content else {
+        panic!()
+    };
+    super::super::charts::edit_pie_label_position(&mut sheets[1].charts[0], 0, 0, manual, Some(2))
+        .unwrap();
+    let print_position = |doc: &Document| {
+        let pages = crate::layout::pages_for(
+            doc,
+            &mut crate::layout::TextEngine::default(),
+            crate::layout::PrintScope::Chart { sheet: 1, chart: 0 },
+        )
+        .unwrap();
+        pages[0]
+            .draws
+            .iter()
+            .find_map(|draw| match draw {
+                crate::layout::Draw::Glyph(glyph) if glyph.unicode == "最" => {
+                    Some([glyph.x, glyph.y])
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let before = print_position(&reopened);
     save_xls_with_comparison_details(&mut reopened, &linked);
+    let archived = formats::open(&linked).unwrap();
+    let after = print_position(&archived);
+    assert!(
+        (before[0] - after[0]).abs() < 0.1 && (before[1] - after[1]).abs() < 0.1,
+        "before: {before:?}, after: {after:?}"
+    );
     let mut reopened = formats::open(&linked).unwrap();
     let Content::Sheets(sheets) = &mut reopened.content else {
         panic!()
     };
     let label = &sheets[1].charts[0].pie.labels.points[&0];
+    assert_eq!(label.manual_position, manual);
     assert_eq!(
         super::super::charts::qualified_chart_area(label.custom_text_reference.as_deref().unwrap()),
         Some((sheets[0].name.clone(), (1, 4, 1, 4)))

@@ -11760,7 +11760,7 @@ fn chart_text_position(node: &Element) -> [Option<ChartTitleCoordinate>; 2] {
         .map_or([None; 2], manual_chart_text_position)
 }
 
-fn manual_chart_text_position(node: &Element) -> [Option<ChartTitleCoordinate>; 2] {
+pub(super) fn manual_chart_text_position(node: &Element) -> [Option<ChartTitleCoordinate>; 2] {
     let Some(layout) = node.child_ns("manualLayout", C) else {
         return [None; 2];
     };
