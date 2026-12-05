@@ -1,0 +1,5 @@
+Pivot table style definitions
+From Apache POI, Copyright 2003-2026 The Apache Software Foundation.
+This product includes data distributed by The Apache Software Foundation (https://www.apache.org/).
+Source: https://github.com/apache/poi/blob/338882ac8898df5c13a7d15f533204c5dd8607d6/poi-ooxml/src/main/resources/org/apache/poi/xssf/usermodel/presetTableStyles.xml
+The definitions are also specified in ECMA-376, Part 1, Annex G.

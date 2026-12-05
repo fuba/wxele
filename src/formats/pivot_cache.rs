@@ -259,6 +259,16 @@ fn grand_total_count(pivot: &Element, axis: &str, start: u32, end: u32) -> u32 {
     }
 }
 
+fn builtin_pivot_style(name: &str) -> Option<&'static Element> {
+    static PRESETS: std::sync::OnceLock<Element> = std::sync::OnceLock::new();
+    PRESETS
+        .get_or_init(|| {
+            super::xml::parse(include_bytes!("pivot_cache/builtin_styles.xml"))
+                .expect("bundled pivot styles must be valid XML")
+        })
+        .child(name)
+}
+
 pub(crate) fn display_styles(
     package: &Package,
     edits: &BTreeMap<String, String>,
@@ -267,18 +277,17 @@ pub(crate) fn display_styles(
     let Ok(styles) = package.get("xl/styles.xml") else {
         return BTreeMap::new();
     };
-    let Some(definitions) = styles.child("tableStyles") else {
-        return BTreeMap::new();
-    };
-    let Some(formats) = styles.child("dxfs") else {
-        return BTreeMap::new();
-    };
+    let definitions = styles.child("tableStyles");
     let colors = super::colors::WorkbookColors::read(package, Some(&styles));
-    let formats: Vec<_> = formats
-        .elements()
-        .filter(|node| node.local() == "dxf")
-        .map(|node| PivotStyleFormat::read(node, &colors))
-        .collect();
+    let read_formats = |formats: Option<&Element>| -> Vec<_> {
+        formats
+            .into_iter()
+            .flat_map(Element::elements)
+            .filter(|node| node.local() == "dxf")
+            .map(|node| PivotStyleFormat::read(node, &colors))
+            .collect()
+    };
+    let custom_formats = read_formats(styles.child("dxfs"));
     let mut output = BTreeMap::new();
     let mut remaining = 1_000_000u64;
     for (index, sheet) in sheets.iter().enumerate() {
@@ -296,12 +305,30 @@ pub(crate) fn display_styles(
             else {
                 continue;
             };
-            let Some(definition) = definitions.elements().find(|node| {
-                node.local() == "tableStyle"
-                    && node.attr("name") == Some(name)
-                    && !matches!(node.attr("pivot").map(str::trim), Some("0" | "false"))
-            }) else {
-                continue;
+            let custom = definitions
+                .into_iter()
+                .flat_map(Element::elements)
+                .find(|node| {
+                    node.local() == "tableStyle"
+                        && node.attr("name") == Some(name)
+                        && !matches!(node.attr("pivot").map(str::trim), Some("0" | "false"))
+                        && node.elements().next().is_some()
+                });
+            let preset_formats;
+            let (definition, formats) = if let Some(custom) = custom {
+                (custom, &custom_formats)
+            } else {
+                let Some(preset) = builtin_pivot_style(name) else {
+                    continue;
+                };
+                let Some(definition) = preset
+                    .child("tableStyles")
+                    .and_then(|parent| parent.child("tableStyle"))
+                else {
+                    continue;
+                };
+                preset_formats = read_formats(preset.child("dxfs"));
+                (definition, &preset_formats)
             };
             let elements: BTreeMap<_, _> = definition
                 .elements()
@@ -4517,6 +4544,60 @@ mod tests {
             group_styles(&table, "colFields", "colItems", 4, 6).unwrap(),
             BTreeMap::from([(5, PivotGroupStyle::Subtotal(0))])
         );
+    }
+
+    #[test]
+    fn builtin_pivot_style_uses_the_workbook_theme_without_custom_styles() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("research/compatibility-fixtures/apache-poi/ExcelPivotTableSample.xlsx");
+        let mut doc = crate::formats::open(&path).unwrap();
+        let package = std::sync::Arc::make_mut(doc.package.as_mut().unwrap());
+        let mut styles = package.get("xl/styles.xml").unwrap();
+        styles.remove("dxfs");
+        styles.remove("tableStyles");
+        package.put("xl/styles.xml", &styles);
+        let Content::Sheets(sheets) = &doc.content else {
+            panic!()
+        };
+        let rendered = display_styles(package, &BTreeMap::new(), sheets);
+        let fill = rendered[&1]["B4"].fill.unwrap();
+        assert_eq!(rendered[&1]["B4"].bold, Some(true));
+        let theme_part = super::super::colors::theme_part(package);
+        let mut theme = package.get(&theme_part).unwrap();
+        let accent = theme
+            .child_mut("themeElements")
+            .unwrap()
+            .child_mut("clrScheme")
+            .unwrap()
+            .child_mut("accent1")
+            .unwrap();
+        accent.child_mut("srgbClr").unwrap().set("val", "FF0000");
+        package.put(&theme_part, &theme);
+        let new_fill = display_styles(package, &BTreeMap::new(), sheets)[&1]["B4"]
+            .fill
+            .unwrap();
+        assert_ne!(new_fill, fill);
+        assert_eq!(new_fill[0], 255);
+
+        let mut reopened = crate::formats::xlsx::read(package.clone()).unwrap();
+        reopened.recalculate();
+        let Content::Sheets(sheets) = &reopened.content else {
+            panic!()
+        };
+        assert_eq!(
+            sheets[1].display_cell(4, 2).unwrap().style.fill,
+            Some(new_fill)
+        );
+        assert_ne!(sheets[1].cell(4, 2).unwrap().style.fill, Some(new_fill));
+        let printed = crate::layout::print_pages_for(
+            &reopened,
+            &mut crate::layout::TextEngine::default(),
+            crate::layout::PrintScope::Sheet(1),
+        )
+        .unwrap();
+        assert!(printed.iter().flat_map(|page| &page.draws).any(
+            |draw| matches!(draw, crate::layout::Draw::Rect { color, .. } if *color == new_fill)
+        ));
     }
 
     #[test]

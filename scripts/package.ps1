@@ -136,6 +136,9 @@ try {
     }
     $notices = Join-Path $bundle 'third-party-licenses'
     New-Item -ItemType Directory -Path $notices -Force | Out-Null
+    $pivotNotices = Join-Path $notices 'pivot-style-data'
+    New-Item -ItemType Directory -Path $pivotNotices -Force | Out-Null
+    Copy-Item -LiteralPath 'src/formats/pivot_cache/LICENSE-builtin-styles','src/formats/pivot_cache/NOTICE-builtin-styles' -Destination $pivotNotices
     foreach ($package in $metadata.packages) {
         if ($package.name -eq 'wxele') { continue }
         $folder = Split-Path -Parent $package.manifest_path
