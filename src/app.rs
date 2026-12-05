@@ -2807,6 +2807,46 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn pagination_controls_clear_applied_output_pages_after_a_successful_edit() {
+        let mut app = app();
+        let select_first_page = |app: &mut App| {
+            assert!(app.build_preview(), "{}", app.status);
+            let _ = app.update(Message::PrintPagesDraft("1".into()));
+            let _ = app.update(Message::ApplyPrintPages);
+            assert_eq!(app.preview_page_selection, [0]);
+        };
+        for messages in [
+            vec![
+                Message::RepeatRows("1:1".into()),
+                Message::ApplyRepeatTitles(false),
+            ],
+            vec![
+                Message::RowBreaks("2".into()),
+                Message::ApplyWholeBreaks(false),
+            ],
+            vec![Message::ResetManualPageBreaks],
+            vec![Message::PageOrder(true)],
+            vec![Message::PrintHeadings(true)],
+        ] {
+            select_first_page(&mut app);
+            for message in messages {
+                let _ = app.update(message);
+            }
+            assert!(app.print_pages_draft.is_empty());
+            assert!(app.preview_page_selection.is_empty());
+            assert!(app.pages.is_empty());
+        }
+        select_first_page(&mut app);
+        let _ = app.update(Message::RepeatRows("invalid".into()));
+        let _ = app.update(Message::ApplyRepeatTitles(false));
+        assert!(app.preview);
+        assert_eq!(app.print_pages_draft, "1");
+        assert_eq!(app.preview_page_selection, [0]);
+        let _ = app.update(Message::CenterHorizontal(true));
+        assert_eq!(app.print_pages_draft, "1");
+    }
+
+    #[test]
     fn reset_manual_breaks_is_one_undoable_change_to_the_active_sheet() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -48004,7 +48044,7 @@ impl App {
                 }
                 self.checkpoint(false);
                 self.settings_mut().headings = v;
-                self.clear_preview_pages();
+                self.clear_output_pagination();
                 self.persist();
             }
             Message::R1C1Headings(value) => {
@@ -48276,7 +48316,7 @@ impl App {
                 settings.repeat_rows = rows;
                 settings.repeat_columns = columns;
                 self.repeat_title_draft_dirty = [false; 2];
-                self.clear_preview_pages();
+                self.clear_output_pagination();
                 self.status = "未対応の繰り返し見出しを解除しました".into();
                 self.persist();
             }
@@ -48361,7 +48401,7 @@ impl App {
                     } else {
                         settings.repeat_rows = value.clone();
                     }
-                    self.clear_preview_pages();
+                    self.clear_output_pagination();
                     self.status = "繰り返し見出しを適用しました".into();
                     self.persist();
                 }
@@ -48446,7 +48486,7 @@ impl App {
                             let settings = self.settings_mut();
                             settings.partial_row_breaks = rows;
                             settings.partial_column_breaks = cols;
-                            self.clear_preview_pages();
+                            self.clear_output_pagination();
                             self.status = "部分改ページを適用しました".into();
                             self.persist();
                         }
@@ -48473,7 +48513,7 @@ impl App {
                 self.break_input.clear();
                 self.column_break_input.clear();
                 self.partial_break_input.clear();
-                self.clear_preview_pages();
+                self.clear_output_pagination();
                 self.status = "手動改ページをすべて解除しました".into();
                 self.persist();
             }
@@ -48560,7 +48600,7 @@ impl App {
                     } else {
                         self.settings_mut().row_breaks = positions;
                     }
-                    self.clear_preview_pages();
+                    self.clear_output_pagination();
                     self.status = "改ページを適用しました".into();
                     self.persist();
                 }
@@ -48585,7 +48625,11 @@ impl App {
                     Message::CenterVertical(_) => self.settings_mut().center_vertical = v,
                     _ => self.settings_mut().over_then_down = v,
                 }
-                self.clear_preview_pages();
+                if matches!(message, Message::PageOrder(_)) {
+                    self.clear_output_pagination();
+                } else {
+                    self.clear_preview_pages();
+                }
                 self.persist();
             }
             Message::FirstPageNumber(s) => {
