@@ -2003,9 +2003,9 @@ struct TableCellEdit {
 
 fn stage_table_layouts(expected: &mut Package, target: &Package) -> Result<Vec<TablePropertyEdit>> {
     const PART: &str = "word/document.xml";
-    const TABLE_PROPERTIES: [&str; 3] = ["jc", "tblLayout", "tblInd"];
+    const TABLE_PROPERTIES: [&str; 4] = ["jc", "tblLayout", "tblInd", "tblW"];
     const PROPERTIES: [&str; 3] = ["cantSplit", "trHeight", "tblHeader"];
-    const CELL_PROPERTIES: [&str; 7] = [
+    const CELL_PROPERTIES: [&str; 8] = [
         "vAlign",
         "textDirection",
         "tcFitText",
@@ -2013,6 +2013,7 @@ fn stage_table_layouts(expected: &mut Package, target: &Package) -> Result<Vec<T
         "shd",
         "tcMar",
         "tcBorders",
+        "tcW",
     ];
     let mut root = expected.get(PART)?;
     let desired = target.get(PART)?;
@@ -2147,7 +2148,34 @@ fn table_placement_edit(
         placement.indent = Some(twips as i16);
     }
     placement.autofit = (before.autofit != after.autofit).then_some(after.autofit);
+    if before.width != after.width {
+        placement.width = Some(preferred_legacy_table_width(after.width, 30000)?);
+    }
     Ok(placement)
+}
+
+fn preferred_legacy_table_width(
+    width: Option<(f32, bool)>,
+    max_percent: u16,
+) -> Result<doc_paragraph_grid::TableWidth> {
+    use doc_paragraph_grid::TableWidth;
+    match width {
+        None => Ok(TableWidth::Auto),
+        Some((ratio, true)) => {
+            let units = (ratio * 5000.).round();
+            if !(1.0..=f32::from(max_percent)).contains(&units) {
+                return Err(FALLBACK.into());
+            }
+            Ok(TableWidth::Percent(units as u16))
+        }
+        Some((points, false)) => {
+            let twips = (points * 20.).round();
+            if !(1.0..=31680.).contains(&twips) {
+                return Err(FALLBACK.into());
+            }
+            Ok(TableWidth::Twips(twips as u16))
+        }
+    }
 }
 
 fn table_cell_edit(
@@ -2176,6 +2204,9 @@ fn table_cell_edit(
     }
     layout.fit_text = (before.fit_text != after.fit_text).then_some(after.fit_text);
     layout.no_wrap = (before.no_wrap != after.no_wrap).then_some(after.no_wrap);
+    if before.preferred_width != after.preferred_width {
+        layout.width = Some(preferred_legacy_table_width(after.preferred_width, 5000)?);
+    }
     for (index, original) in [0, 3, 2, 1].into_iter().enumerate() {
         if before.margins[original] != after.margins[original] {
             let width = (after.margins[original] * 20.).round();

@@ -120,6 +120,10 @@ impl Overrides {
         if let Some(no_wrap) = layout.no_wrap {
             record(0xd639, &[3, index, end, u8::from(no_wrap)]);
         }
+        if let Some(width) = layout.width {
+            let [kind, low, high] = width.binary();
+            record(0xd635, &[5, index, end, kind, low, high]);
+        }
         if let Some(CellShading::Rgb(shading)) = layout.shading {
             let mut data = [0; 13];
             data[..3].copy_from_slice(&[12, index, end]);
@@ -155,6 +159,10 @@ impl Overrides {
         if let Some(autofit) = placement.autofit {
             self.values.push((0x3615, u32::from(autofit)));
         }
+        if let Some(width) = placement.width {
+            self.table_cells.extend([0x14, 0xf6]);
+            self.table_cells.extend(width.binary());
+        }
     }
 }
 #[derive(Default)]
@@ -182,6 +190,36 @@ pub(super) struct TableCellLayout {
     fixed_width: Option<bool>,
     pub margins: [Option<u16>; 4],
     pub shading: Option<CellShading>,
+    pub width: Option<TableWidth>,
+    pub definition_width: Option<TableWidth>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum TableWidth {
+    Auto,
+    Percent(u16),
+    Twips(u16),
+}
+
+impl TableWidth {
+    fn read(kind: u8, width: u16, max_percent: u16) -> Option<Self> {
+        match (kind, width) {
+            (0 | 1, _) => Some(Self::Auto),
+            (2, 1..=30000) if width <= max_percent => Some(Self::Percent(width)),
+            (3, 1..=31680) => Some(Self::Twips(width)),
+            _ => None,
+        }
+    }
+
+    fn binary(self) -> [u8; 3] {
+        let (kind, width) = match self {
+            Self::Auto => (1, 0),
+            Self::Percent(width) => (2, width),
+            Self::Twips(width) => (3, width),
+        };
+        let [low, high] = width.to_le_bytes();
+        [kind, low, high]
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -202,6 +240,8 @@ impl TableCellLayout {
         self.no_wrap = piece.no_wrap.or(self.no_wrap);
         self.fixed_width = piece.fixed_width.or(self.fixed_width);
         self.shading = piece.shading.or(self.shading);
+        self.width = piece.width.or(self.width);
+        self.definition_width = piece.definition_width.or(self.definition_width);
         for (current, incoming) in self.margins.iter_mut().zip(piece.margins) {
             *current = incoming.or(*current);
         }
@@ -225,6 +265,7 @@ pub(super) struct TablePlacement {
     alignment_90: Option<u16>,
     pub indent: Option<i16>,
     pub autofit: Option<bool>,
+    pub width: Option<TableWidth>,
 }
 
 impl TablePlacement {
@@ -238,6 +279,7 @@ impl TablePlacement {
             alignment_90: piece.alignment_90.or(self.alignment_90),
             indent: piece.indent.or(self.indent),
             autofit: piece.autofit.or(self.autofit),
+            width: piece.width.or(self.width),
         }
     }
 }
@@ -758,6 +800,10 @@ fn resolve_options(
                 }
             }
             0x3615 => options.row_layout.placement.autofit = Some(record[2] == 1),
+            0xf614 => {
+                options.row_layout.placement.width =
+                    TableWidth::read(record[2], u16at(record, 3)?, 30000);
+            }
             0xf661 if record[2] == 3 => {
                 options.row_layout.placement.indent = Some(u16at(record, 3)? as i16);
             }
@@ -808,6 +854,13 @@ fn resolve_options(
                                     no_wrap: Some(flags & 0x2000 != 0),
                                     margins: [None; 4],
                                     shading: None,
+                                    width: None,
+                                    definition_width: TableWidth::read(
+                                        ((flags >> 9) & 7) as u8,
+                                        u16::from_le_bytes([cell[2], cell[3]]),
+                                        5000,
+                                    )
+                                    .filter(|width| *width != TableWidth::Auto),
                                 },
                             )
                         })
@@ -816,6 +869,15 @@ fn resolve_options(
             }
             0xd605 if record.len() == 27 => options.row_borders = Some(record[3..].to_vec()),
             0xd613 if record.len() == 51 => options.row_borders = Some(record[3..].to_vec()),
+            0xd635 if record.len() == 8 => {
+                if let Some(width) = TableWidth::read(record[5], u16at(record, 6)?, 5000) {
+                    for column in usize::from(record[3])..usize::from(record[4]).min(63) {
+                        let layout = options.cell_layouts.entry(column).or_default();
+                        layout.width = Some(width);
+                        layout.fixed_width = Some(matches!(width, TableWidth::Twips(_)));
+                    }
+                }
+            }
             0xd609 => {
                 for (column, pair) in record[3..].chunks_exact(2).take(63).enumerate() {
                     options.cell_layouts.entry(column).or_default().shading =
@@ -1126,6 +1188,7 @@ pub(super) fn conflicting_piece_options(
     let table_cells = if existing.cell_layouts.is_empty()
         && existing.border_changes.is_empty()
         && existing.row_layout.placement.indent.is_none()
+        && existing.row_layout.placement.width.is_none()
     {
         Vec::new()
     } else {

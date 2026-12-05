@@ -1414,6 +1414,19 @@ fn doc_cell_shading(parent: &Element, shading: doc_paragraph_grid::CellShading) 
         .with("w:fill", &background)
 }
 
+fn doc_table_width(parent: &Element, tag: &str, width: doc_paragraph_grid::TableWidth) -> Element {
+    use doc_paragraph_grid::TableWidth;
+    let (kind, width) = match width {
+        TableWidth::Auto => ("auto", 0),
+        TableWidth::Percent(width) => ("pct", width),
+        TableWidth::Twips(width) => ("dxa", width),
+    };
+    parent
+        .new_child(tag)
+        .with("w:type", kind)
+        .with("w:w", &width.to_string())
+}
+
 fn project_doc_table(
     body: &Element,
     rows: &[&DocTableRow],
@@ -1423,6 +1436,9 @@ fn project_doc_table(
     let mut table = body.new_child("tbl");
     let mut properties = body.new_child("tblPr");
     let placement = rows[0].layout.placement;
+    if let Some(width) = placement.width {
+        properties.push(doc_table_width(body, "tblW", width));
+    }
     if let Some(alignment) = placement.justification() {
         properties.push(
             body.new_child("jc")
@@ -1513,11 +1529,20 @@ fn project_doc_table(
             let width = i32::from(row.edges[end]) - i32::from(row.edges[index]);
             let mut cell = body.new_child("tc");
             let mut properties = body.new_child("tcPr");
-            properties.push(
+            let preferred = row.cell_layouts.get(&index).and_then(|layout| {
+                layout.width.or_else(|| {
+                    (end == index + 1)
+                        .then_some(layout.definition_width)
+                        .flatten()
+                })
+            });
+            properties.push(if let Some(preferred) = preferred {
+                doc_table_width(body, "tcW", preferred)
+            } else {
                 body.new_child("tcW")
                     .with("w:type", "dxa")
-                    .with("w:w", &width.to_string()),
-            );
+                    .with("w:w", &width.to_string())
+            });
             let region = (positions[index], positions[end]);
             let span = region.1 - region.0;
             if span > 1 {
