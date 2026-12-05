@@ -808,6 +808,25 @@ fn equivalent_cell_graphemes(a: &str, b: &str) -> bool {
     a == b || a.nfc().eq(b.nfc())
 }
 
+fn cell_rich_text_slice(
+    runs: &[CellTextRun],
+    span: std::ops::Range<usize>,
+) -> impl Iterator<Item = CellTextRun> {
+    let first = runs.partition_point(|run| run.range.end <= span.start);
+    runs[first..]
+        .iter()
+        .take_while(move |run| run.range.start < span.end)
+        .filter_map(move |run| {
+            let start = run.range.start.max(span.start);
+            let end = run.range.end.min(span.end);
+            (start < end).then(|| {
+                let mut styled = run.clone();
+                styled.range = (start - span.start)..(end - span.start);
+                styled
+            })
+        })
+}
+
 fn remap_cell_rich_text(old: &str, new: &str, runs: &[CellTextRun]) -> Vec<CellTextRun> {
     use unicode_segmentation::UnicodeSegmentation;
 
@@ -984,6 +1003,59 @@ fn cell_normalization_preserves_phonetic_and_rich_text_ranges() {
     assert_eq!(
         (cell.phonetic_runs[1].start, cell.phonetic_runs[1].end),
         (8, 9)
+    );
+}
+
+#[test]
+fn replacing_multiple_matches_preserves_unchanged_readings_and_styles_inside_each_match() {
+    let original = "東京駅👩‍💻東京駅";
+    let mut cell = Cell {
+        input: original.into(),
+        original_input: Some(original.into()),
+        phonetic_text: Some("とうきょうえきとうきょうえき".into()),
+        show_phonetic: true,
+        ..Cell::default()
+    };
+    for (offset, _) in original.match_indices("東京駅") {
+        let unit = original[..offset].encode_utf16().count();
+        cell.phonetic_runs.extend([
+            PhoneticRun {
+                start: unit,
+                end: unit + 2,
+                text: "とうきょう".into(),
+            },
+            PhoneticRun {
+                start: unit + 2,
+                end: unit + 3,
+                text: "えき".into(),
+            },
+        ]);
+        cell.rich_text_runs.push(CellTextRun {
+            range: offset..offset + "東京駅".len(),
+            bold: Some(true),
+            ..Default::default()
+        });
+    }
+
+    let replacement = "東京空港";
+    let search = crate::text_search::Search::new("東京駅", true);
+    let (input, ranges) = search.replace_with_ranges(original, replacement).unwrap();
+    cell.set_replaced_input(input, &ranges, replacement);
+    assert_eq!(cell.input, "東京空港👩‍💻東京空港");
+    assert!(cell.has_current_phonetic());
+    assert_eq!(cell.phonetic_text.as_deref(), Some("とうきょうとうきょう"));
+    assert_eq!(
+        cell.phonetic_runs
+            .iter()
+            .map(|run| (run.start, run.end))
+            .collect::<Vec<_>>(),
+        [(0, 2), (9, 11)]
+    );
+    assert_eq!(cell.rich_text_runs.len(), 2);
+    assert!(
+        cell.rich_text_runs
+            .iter()
+            .all(|run| { &cell.input[run.range.clone()] == "東京" && run.bold == Some(true) })
     );
 }
 
@@ -1256,21 +1328,12 @@ impl Cell {
         {
             let end = edit.start - quote;
             let unchanged_units = base[old_byte..end].encode_utf16().count();
-            for run in &self.rich_text_runs[self
-                .rich_text_runs
-                .partition_point(|run| run.range.end <= old_byte)..]
-            {
-                if run.range.start >= end {
-                    break;
-                }
-                let start = run.range.start.max(old_byte);
-                let stop = run.range.end.min(end);
-                if start < stop {
-                    let mut run = run.clone();
-                    run.range = new_byte + (start - old_byte)..new_byte + (stop - old_byte);
-                    rich.push(run);
-                }
-            }
+            rich.extend(
+                cell_rich_text_slice(&self.rich_text_runs, old_byte..end).map(|mut run| {
+                    run.range = new_byte + run.range.start..new_byte + run.range.end;
+                    run
+                }),
+            );
             for run in &readings[readings.partition_point(|run| run.start < old_unit)..] {
                 if run.end > old_unit + unchanged_units {
                     break;
@@ -1281,10 +1344,48 @@ impl Cell {
                     text: run.text.clone(),
                 });
             }
-            new_byte += end - old_byte + replacement.len();
+            new_byte += end - old_byte;
+            old_unit += unchanged_units;
+            new_unit += unchanged_units;
+            let replaced = &self.input[edit.clone()];
+            let replaced_units = replaced.encode_utf16().count();
+            if !replaced.is_empty() && !replacement.is_empty() {
+                let replaced_styles: Vec<_> =
+                    cell_rich_text_slice(&self.rich_text_runs, end..edit.end - quote).collect();
+                rich.extend(
+                    remap_cell_rich_text(replaced, replacement, &replaced_styles)
+                        .into_iter()
+                        .map(|mut run| {
+                            run.range = new_byte + run.range.start..new_byte + run.range.end;
+                            run
+                        }),
+                );
+
+                let start = readings.partition_point(|run| run.start < old_unit);
+                let end = start
+                    + readings[start..].partition_point(|run| run.end <= old_unit + replaced_units);
+                let replaced_readings: Vec<_> = readings[start..end]
+                    .iter()
+                    .map(|run| PhoneticRun {
+                        start: run.start - old_unit,
+                        end: run.end - old_unit,
+                        text: run.text.clone(),
+                    })
+                    .collect();
+                phonetics.extend(
+                    remap_phonetic_runs(replaced, replacement, &replaced_readings)
+                        .into_iter()
+                        .map(|mut run| {
+                            run.start += new_unit;
+                            run.end += new_unit;
+                            run
+                        }),
+                );
+            }
+            new_byte += replacement.len();
             old_byte = edit.end - quote;
-            new_unit += unchanged_units + replacement_units;
-            old_unit += unchanged_units + self.input[edit].encode_utf16().count();
+            new_unit += replacement_units;
+            old_unit += replaced_units;
         }
         if !phonetics.is_empty() {
             let mut boundaries = vec![0];
