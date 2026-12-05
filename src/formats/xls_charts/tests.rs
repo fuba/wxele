@@ -64,6 +64,15 @@ fn native_xls_keeps_pie_category_and_percentage_labels_in_print() {
     point.push(pie.new_child("showPercent").with("val", "0"));
     point.push(pie.value_child("separator", "\n｜"));
     labels.push(point);
+    PieLabelFrame {
+        fill: Some([248, 228, 194]),
+        line: Some(AxisLine::Custom(LineFormat {
+            color: [72, 86, 124],
+            style: 0,
+            weight: 1,
+        })),
+    }
+    .append_xml(&mut labels);
     append_pie_label_text_style(&mut labels, Some(&series_style));
     labels.push(pie.new_child("dLblPos").with("val", "outEnd"));
     for name in ["showCatName", "showPercent"] {
@@ -127,6 +136,11 @@ fn native_xls_keeps_pie_category_and_percentage_labels_in_print() {
     assert_eq!(chart.pie.labels.default.separator.as_deref(), Some(" ・ "));
     assert_eq!(chart.pie.labels.default.position, PieLabelPosition::Outside);
     assert!(chart.pie.labels.default.leader_lines);
+    assert_eq!(chart.pie.labels.default.fill, Some([248, 228, 194, 255]));
+    assert_eq!(
+        chart.pie.labels.default.outline.as_ref().unwrap().color,
+        Some([72, 86, 124, 255])
+    );
     assert_eq!(
         chart.pie.labels.leader_style.color,
         Some([179, 75, 39, 255])
@@ -144,6 +158,10 @@ fn native_xls_keeps_pie_category_and_percentage_labels_in_print() {
     assert!(pages[0].draws.iter().any(|draw| matches!(
         draw, crate::layout::Draw::Path { stroke: Some(stroke), .. }
             if stroke.color == [179, 75, 39, 255] && !stroke.dash.is_empty()
+    )));
+    assert!(pages[0].draws.iter().any(|draw| matches!(
+        draw, crate::layout::Draw::Path { fill: Some([248, 228, 194, 255]), stroke: Some(stroke), .. }
+            if stroke.color == [72, 86, 124, 255]
     )));
     let hidden = source.with_extension("hidden.xls");
     let mut reopened = reopened;
