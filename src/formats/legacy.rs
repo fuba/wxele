@@ -1163,6 +1163,13 @@ fn doc_settings(
     if dop[0] & 1 != 0 {
         settings.push(settings.new_child("evenAndOddHeaders"));
     }
+    // Dop2000 extends Dop97 with Copts. Its second word holds
+    // fAllowSpaceOfSameStyleInTable at bit 21.
+    if dop.len() >= 544 && u32at(dop, 512)? & (1 << 21) != 0 {
+        let mut compat = settings.new_child("compat");
+        compat.push(compat.new_child("allowSpaceOfSameStyleInTable"));
+        settings.push(compat);
+    }
     if has_footnotes || has_endnotes {
         let pair_count = usize::from(u16at(word, fib_pairs - 2)?);
         let extension = fib_pairs + pair_count * 8;
@@ -1222,6 +1229,34 @@ fn doc_settings(
         }
     }
     Ok((!settings.children.is_empty()).then_some(settings))
+}
+
+#[test]
+fn doc_settings_read_same_style_spacing_from_dop2000() {
+    let fib_pairs = 2;
+    let dop_pair = fib_pairs + 31 * 8;
+    let mut word = vec![0; dop_pair + 8];
+    let mut dop = vec![0; 544];
+    dop[514] = 0x20;
+
+    for (length, expected) in [(500_u32, false), (544, true)] {
+        word[dop_pair + 4..dop_pair + 8].copy_from_slice(&length.to_le_bytes());
+        let settings = doc_settings(&word, &dop, fib_pairs, false, false).unwrap();
+        assert_eq!(
+            settings
+                .as_ref()
+                .and_then(|settings| settings.child("compat"))
+                .and_then(|compat| compat.child("allowSpaceOfSameStyleInTable"))
+                .is_some(),
+            expected
+        );
+    }
+    dop[514] = 0x40;
+    assert!(
+        doc_settings(&word, &dop, fib_pairs, false, false)
+            .unwrap()
+            .is_none()
+    );
 }
 
 fn doc_footnote_number_format(code: u16) -> Option<&'static str> {
