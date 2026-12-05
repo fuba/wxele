@@ -7818,6 +7818,16 @@ mod format_editor_tests {
             Some(Message::GridSelect(1, 1))
         ));
         let release = canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        let mut repeated_press = GridState::default();
+        for _ in 0..2 {
+            let _ =
+                canvas::Program::update(&grid, &mut repeated_press, &press, bounds, cell_cursor);
+        }
+        assert!(matches!(
+            canvas::Program::update(&grid, &mut repeated_press, &release, bounds, cell_cursor)
+                .and_then(|action| action.into_inner().0),
+            Some(Message::GridFinishSelection(Some((1, 1))))
+        ));
         assert!(matches!(
             canvas::Program::update(&grid, &mut double_click, &release, bounds, cell_cursor)
                 .and_then(|action| action.into_inner().0),
@@ -62900,7 +62910,8 @@ impl canvas::Program<Message> for Grid<'_> {
             Hit::Drawing(_) => GridTarget::Drawing,
             Hit::Cell(..) => GridTarget::Cell,
         };
-        let (action, dragging) = ui_runtime::grid_pointer(event, target, state.dragging);
+        let was_dragging = state.dragging;
+        let (action, dragging) = ui_runtime::grid_pointer(event, target, was_dragging);
         state.dragging = dragging;
         let message = match (action, hit) {
             (A::ToggleOutline, Hit::Outline(axis, index)) => {
@@ -62929,9 +62940,10 @@ impl canvas::Program<Message> for Grid<'_> {
                     time: Instant::now(),
                     edit_on_release: false,
                 };
-                click.edit_on_release = state
-                    .cell_click
-                    .is_some_and(|last| !last.edit_on_release && click.follows(last));
+                click.edit_on_release = !was_dragging
+                    && state
+                        .cell_click
+                        .is_some_and(|last| !last.edit_on_release && click.follows(last));
                 state.cell_click = Some(click);
                 state.last_drag_cell = Some(cell);
                 Some(Message::GridSelect(row, col))
