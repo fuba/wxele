@@ -3442,3 +3442,7 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 - Windows x64 のリリース版で、リポジトリ内の XLSX／XLS／DOCX／DOC／PPTX／PPT の各1ファイルを、日本語ロケールで直接 PDF に出力し、Microsoft Print to PDF にも送信した。出力は順に1、2、1、1、2、2ページ。直接出力のページ数とプリンター送信記録が一致し、送信順と両経路の PDF ヘッダーを確認した。証跡は `artifacts/windows-print-218d150d/verification.json` と同じフォルダーの PDF。
 
 - PDF 本体を読み込む検証も追加した。6形式の両経路で計9ページずつ取得し、対応するページの寸法差は最大 0.07 pt だった。許容差を 0 pt にすると XLSX の1ページ目で検証が停止することを確認した。証跡は `artifacts/windows-print-page-sizes-218d150d/verification.json`。
+
+## Word の文末脚注の区切り線の位置
+
+- 最初の区切り線と区切り文字列を本文と同じ余白基準で配置する。DOCX の複数ページのテストで初回と続きの区切り線の座標を照合した。Windows x64 の旧 DOC の確認用ファイル `footnote.doc` を144 dpiで比較すると、文末脚注の線は左端0から本文の位置113ピクセルへ移動し、差分は線のある1行に収まった。証跡は `artifacts/word-endnote-separator-20261205/after.png` と `artifacts/windows-print-page-sizes-218d150d/doc-export-1.png`。Windows ライブラリテストは1,805件通過、6件スキップ。

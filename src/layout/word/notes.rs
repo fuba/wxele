@@ -274,6 +274,7 @@ impl PreparedNotes {
     pub fn trailing_separator(
         &self,
         engine: &mut TextEngine,
+        left: f32,
         width: f32,
         kind: NoteKind,
     ) -> Option<Block> {
@@ -286,7 +287,12 @@ impl PreparedNotes {
         if separator.height == 0. {
             return None;
         }
-        let mut block = Block::fixed_line(separator.draws, separator.height);
+        let draws = separator
+            .draws
+            .into_iter()
+            .map(|draw| transform_draw(draw, 1., left, 0.))
+            .collect();
+        let mut block = Block::fixed_line(draws, separator.height);
         block.rules.keep_next = true;
         Some(block)
     }
@@ -851,7 +857,7 @@ mod tests {
             .unwrap()
             .replace("w:footnote", "w:endnote")
             .replace("</w:endnotes>", r#"
-                <w:endnote w:type="separator" w:id="-1"><w:p><w:r><w:t>Endnotes begin</w:t></w:r></w:p></w:endnote>
+                <w:endnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/><w:t>Endnotes begin</w:t></w:r></w:p></w:endnote>
                 <w:endnote w:type="continuationSeparator" w:id="0">
                     <w:p><w:r><w:continuationSeparator/><w:t>Endnotes continued</w:t></w:r></w:p></w:endnote>
                 </w:endnotes>"#);
@@ -865,6 +871,13 @@ mod tests {
         package.parts.insert(path.into(), relations.into_bytes());
         let pages = crate::layout::pages(&doc, &mut TextEngine::default()).unwrap();
         assert!(pages.len() > 2);
+        for page in &pages {
+            let x = page.draws.iter().find_map(|draw| match draw {
+                Draw::Line { x, .. } => Some(*x),
+                _ => None,
+            });
+            assert_eq!(x, Some(18.));
+        }
         assert!(
             glyphs(&pages[0])
                 .replace(' ', "")

@@ -462,7 +462,10 @@ impl<'a> DocumentBlocks<'a> {
                 widths.variable,
                 (self.settings, false, &[], false),
             )?;
-            if let Some(separator) = self.notes.trailing_separator(engine, widths.initial, kind) {
+            if let Some(separator) =
+                self.notes
+                    .trailing_separator(engine, left, widths.initial, kind)
+            {
                 result.push(separator);
             } else if let Some(first) = notes.first_mut() {
                 first.before += 6.;
