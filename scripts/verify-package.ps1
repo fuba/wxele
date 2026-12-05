@@ -57,7 +57,20 @@ if ($actual.Count -ne $expected.Count -or @($actual | Where-Object { -not $expec
 if ($ReleaseFontDirectory) {
     $fontRoot = if ($manifest.platform -like 'macos-*') { 'Wxele.app/Contents/Resources/fonts' } else { 'fonts' }
     $source = @(Get-ChildItem -LiteralPath $ReleaseFontDirectory -File)
-    if (!$source.Count) { throw 'Release font directory is empty' }
+    $releaseFiles = @(
+        foreach ($family in 'Carlito','LiberationSans','LiberationSerif','LiberationMono') {
+            foreach ($face in 'Regular','Bold','Italic','BoldItalic') { "$family-$face.ttf" }
+        }
+        foreach ($family in 'NotoSansCJK','NotoSerifCJK') {
+            foreach ($face in 'Regular','Bold') { "$family-$face.ttc" }
+        }
+        'DejaVuSans.ttf','DejaVuSans-Bold.ttf','NotoColorEmoji.ttf'
+        foreach ($family in 'Carlito','DejaVuSans','Liberation','NotoColorEmoji','NotoSansCJK','NotoSerifCJK') {
+            "LICENSE-$family.txt"
+        }
+    )
+    $missing = @($releaseFiles | Where-Object { $_ -cnotin $source.Name })
+    if ($missing.Count) { throw "Incomplete release font directory. Missing fonts or licenses: $($missing -join ', ')" }
     foreach ($font in $source) {
         $relative = "$fontRoot/$($font.Name)"
         if (!$expected.Contains($relative)) { throw "Missing release font or license: $relative" }

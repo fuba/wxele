@@ -663,6 +663,8 @@ Linux では、展開した配布物のフォルダで `sh install-linux-desktop
 
 配布物を作るときは、`scripts/fetch-release-fonts.ps1 -Output <フォント用フォルダ>` で Noto Sans CJK、Noto Serif CJK、Noto Color Emoji、DejaVu Sans、Carlito、Liberation Sans・Serif・Mono の固定版とライセンスを取得し、SHA-256 を照合します。その出力フォルダを `-FontDirectory` に指定すると配布物に同梱できます。指定フォントが見つからない場合は、Calibri を Carlito、Arial を Liberation Sans、Times New Roman を Liberation Serif、Courier New を Liberation Mono で代替します。この代替は文字表示・印刷と XLSX の列幅計算に使います。
 
+`scripts/verify-package.ps1 -Bundle <展開先> -ReleaseFontDirectory <フォント用フォルダ>` で、配布用フォントとライセンス29ファイルが揃い、展開した配布物に同じ内容が入っていることを確認できます。
+
 游ゴシック（Yu Gothic）が見つからない場合は Noto Sans CJK JP を使います。游明朝、ＭＳ 明朝、宋体、細明體、MingLiU_HKSCS、Batang が見つからない場合は、対応する地域向けの Noto Serif CJK を使います。代替書体では文字幅や字形が変わることがあります。
 
 Windows では、展開した配布物のフォルダで PowerShell 7 から `./install-windows-open-with.ps1` を実行すると、現在のユーザーの「プログラムから開く」に Wxele を登録できます。既定アプリの設定は変更しません。解除するには `./install-windows-open-with.ps1 -Remove` を実行します。配布物を移動した場合は、移動先で登録をやり直してください。
