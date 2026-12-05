@@ -1231,14 +1231,17 @@ pub(super) fn autofit_geometry(
                 let gap = if index > cell.paragraphs.start {
                     let previous = &paragraphs[index - 1];
                     let previous_after = spacing_after(previous);
-                    (before.max(previous_after)
-                        - contextual_spacing_discount(
+                    let discount = if settings.allow_same_style_spacing_in_tables {
+                        0.
+                    } else {
+                        contextual_spacing_discount(
                             &previous.format,
                             &paragraph.format,
                             previous_after,
                             before,
-                        ))
-                    .max(0.)
+                        )
+                    };
+                    (before.max(previous_after) - discount).max(0.)
                 } else {
                     before
                 };
@@ -1363,6 +1366,53 @@ pub(super) fn intrinsic_widths(
         }
     }
     Ok([minimum + padding, full + padding])
+}
+
+#[test]
+fn docx_compatibility_preserves_same_style_spacing_only_inside_tables() {
+    use crate::formats::docx;
+
+    let base = docx::write(&Document::new(crate::model::Kind::Document)).unwrap();
+    let gap = |setting: &str| {
+        let mut package = base.clone();
+        package.parts.insert(
+            "word/document.xml".into(),
+            br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+                <w:p><w:pPr><w:spacing w:after="200"/><w:contextualSpacing/></w:pPr><w:r><w:t>A</w:t></w:r></w:p>
+                <w:p><w:pPr><w:spacing w:before="240"/></w:pPr><w:r><w:t>B</w:t></w:r></w:p>
+                <w:tbl><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc>
+                    <w:p><w:pPr><w:spacing w:after="200"/><w:contextualSpacing/></w:pPr><w:r><w:t>C</w:t></w:r></w:p>
+                    <w:p><w:pPr><w:spacing w:before="240"/></w:pPr><w:r><w:t>D</w:t></w:r></w:p>
+                </w:tc></w:tr></w:tbl>
+                </w:body></w:document>"#.to_vec(),
+        );
+        package.parts.insert(
+            "word/settings.xml".into(),
+            format!(
+                r#"<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:compat>{setting}</w:compat></w:settings>"#
+            )
+            .into_bytes(),
+        );
+        let document = docx::read(package).unwrap();
+        let pages = crate::layout::pages(&document, &mut TextEngine::default()).unwrap();
+        let y = |letter| {
+            pages[0]
+                .draws
+                .iter()
+                .find_map(|draw| match draw {
+                    Draw::Glyph(glyph) if glyph.unicode == letter => Some(glyph.y),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        [y("B") - y("A"), y("D") - y("C")]
+    };
+    let default = gap("");
+    let off = gap(r#"<w:allowSpaceOfSameStyleInTable w:val="0"/>"#);
+    let on = gap("<w:allowSpaceOfSameStyleInTable/>");
+    assert_eq!(off, default);
+    assert_eq!(on[0], default[0]);
+    assert!((on[1] - default[1] - 10.).abs() < 0.01);
 }
 
 #[test]

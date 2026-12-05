@@ -123,6 +123,7 @@ pub(crate) struct Headers {
     pub grid_in_table_cells: bool,
     pub keep_soft_break_ragged: bool,
     pub fixed_auto_spacing: bool,
+    pub allow_same_style_spacing_in_tables: bool,
     pub split_page_break_and_mark: bool,
     pub suppress_spacing_after_page_break: bool,
     pub suppress_top_line_spacing: bool,
@@ -407,6 +408,9 @@ impl Headers {
                 .is_some_and(on);
             result.fixed_auto_spacing = child(&settings, "compat")
                 .and_then(|compat| child(compat, "doNotUseHTMLParagraphAutoSpacing"))
+                .is_some_and(on);
+            result.allow_same_style_spacing_in_tables = child(&settings, "compat")
+                .and_then(|compat| child(compat, "allowSpaceOfSameStyleInTable"))
                 .is_some_and(on);
             result.split_page_break_and_mark = child(&settings, "compat")
                 .and_then(|compat| child(compat, "splitPgBreakAndParaMark"))

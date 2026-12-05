@@ -1747,7 +1747,10 @@ fn paragraph_blocks(
             } else {
                 0.
             };
-            let spacing_discount = if index == 0 && paragraph_index > 0 {
+            let spacing_discount = if index == 0
+                && paragraph_index > 0
+                && !(in_table && settings.allow_same_style_spacing_in_tables)
+            {
                 contextual_spacing_discount(
                     &paragraphs[paragraph_index - 1].format,
                     &paragraph.format,

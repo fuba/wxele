@@ -1705,9 +1705,13 @@ fn render_paragraphs(
         let before = paragraph
             .format
             .before_points(paragraph.style.size, definitions.fixed_auto_spacing);
-        let discount = previous.map_or(0., |previous| {
-            contextual_spacing_discount(previous, &paragraph.format, after, before)
-        });
+        let discount = if in_table && definitions.allow_same_style_spacing_in_tables {
+            0.
+        } else {
+            previous.map_or(0., |previous| {
+                contextual_spacing_discount(previous, &paragraph.format, after, before)
+            })
+        };
         let gap = (after.max(before) - discount).max(0.);
         y += gap;
         let mut anchors = spans
