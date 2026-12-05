@@ -783,6 +783,15 @@ fn fixed_percentage(element: &Element, attribute: &str) -> Option<u32> {
         .then(|| (value * 100_000.).round() as u32)
 }
 
+pub(super) fn can_flatten_blip_effect(element: &Element) -> bool {
+    match element.local() {
+        "grayscl" => true,
+        "biLevel" => fixed_percentage(element, "thresh").is_some(),
+        "lum" => read_luminance(element).is_some(),
+        _ => read_alpha_effect(element).is_some(),
+    }
+}
+
 fn read_alpha_multipliers(blip: &Element) -> impl Iterator<Item = u32> + '_ {
     blip.elements()
         .filter(|element| is_alpha_multiplier(element))

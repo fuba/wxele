@@ -897,7 +897,39 @@ fn plain_header_image_drawing(root: &Element) -> bool {
                         )
                     }) =>
                 {
-                    (&["r:embed", "cstate"], &[])
+                    (
+                        &["r:embed", "cstate"],
+                        &[
+                            (A, "grayscl"),
+                            (A, "biLevel"),
+                            (A, "lum"),
+                            (A, "alphaModFix"),
+                            (A, "alphaBiLevel"),
+                            (A, "alphaInv"),
+                            (A, "alphaCeiling"),
+                            (A, "alphaFloor"),
+                            (A, "alphaRepl"),
+                        ],
+                    )
+                }
+                (Some(A), "grayscl" | "alphaInv" | "alphaCeiling" | "alphaFloor")
+                    if super::pictures::can_flatten_blip_effect(node) =>
+                {
+                    (&[], &[])
+                }
+                (Some(A), "biLevel" | "alphaBiLevel")
+                    if super::pictures::can_flatten_blip_effect(node) =>
+                {
+                    (&["thresh"], &[])
+                }
+                (Some(A), "lum") if super::pictures::can_flatten_blip_effect(node) => {
+                    (&["bright", "contrast"], &[])
+                }
+                (Some(A), "alphaModFix") if super::pictures::can_flatten_blip_effect(node) => {
+                    (&["amt"], &[])
+                }
+                (Some(A), "alphaRepl") if super::pictures::can_flatten_blip_effect(node) => {
+                    (&["a"], &[])
                 }
                 (Some(A), "srcRect") => (&["l", "t", "r", "b"], &[]),
                 (Some(A), "fillRect")
@@ -1539,30 +1571,36 @@ fn worksheet_drawingml_footer_roundtrips_as_an_xls_picture() {
     let path = std::env::temp_dir().join(format!("wxele-worksheet-footer-{}.xls", new_chart_id()));
     let extent = r#"<xdr:ext cx="381000" cy="190500"/>"#;
     let marker = "<xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff>";
-    for (anchor, placement, properties) in [
+    for (anchor, placement, properties, effects) in [
         (
             "oneCellAnchor",
             format!("<xdr:from>{marker}</xdr:from>{extent}"),
             "",
+            "<a:grayscl/>",
         ),
         (
             "absoluteAnchor",
             format!(r#"<xdr:pos x="12700" y="25400"/>{extent}"#),
             "",
+            r#"<a:biLevel thresh="70000"/><a:alphaModFix amt="50000"/>"#,
         ),
         (
             "twoCellAnchor",
             format!("<xdr:from>{marker}</xdr:from><xdr:to>{marker}</xdr:to>"),
             r#"<xdr:spPr><a:xfrm><a:ext cx="381000" cy="190500"/></a:xfrm></xdr:spPr>"#,
+            r#"<a:lum bright="25000" contrast="10000"/>"#,
         ),
     ] {
         let drawing_xml = format!(
-            r#"<xdr:wsDr xmlns:xdr="{XDR}" xmlns:a="{A}" xmlns:r="{R}"><xdr:{anchor}>{placement}<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="1"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1" noCrop="true"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="{image_id}" cstate="print"/></xdr:blipFill>{properties}</xdr:pic><xdr:clientData/></xdr:{anchor}></xdr:wsDr>"#
+            r#"<xdr:wsDr xmlns:xdr="{XDR}" xmlns:a="{A}" xmlns:r="{R}"><xdr:{anchor}>{placement}<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="1"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1" noCrop="true"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="{image_id}" cstate="print">{effects}</a:blip></xdr:blipFill>{properties}</xdr:pic><xdr:clientData/></xdr:{anchor}></xdr:wsDr>"#
         );
         package
             .parts
             .insert(drawing.into(), drawing_xml.into_bytes());
         let mut doc = super::xlsx::read(package.clone()).unwrap();
+        let images = read(&package, owner);
+        let pixels = &images.drawing[0][5].as_ref().unwrap().image.pixels;
+        assert_ne!(*pixels, rgba, "{anchor}");
         crate::formats::save(&mut doc, &path).unwrap_or_else(|error| panic!("{anchor}: {error}"));
         let reopened = crate::formats::open(&path).unwrap();
         let pages = pages_for(&reopened, &mut TextEngine::default(), PrintScope::Sheet(0)).unwrap();
@@ -1571,7 +1609,7 @@ fn worksheet_drawingml_footer_roundtrips_as_an_xls_picture() {
                 .draws
                 .iter()
                 .any(|draw| matches!(draw, Draw::Image { image, w, h, y, .. }
-            if image.pixels == rgba && *w == 30. && *h == 15. && *y > pages[0].height / 2.)),
+            if &image.pixels == pixels && *w == 30. && *h == 15. && *y > pages[0].height / 2.)),
             "{anchor}"
         );
     }
