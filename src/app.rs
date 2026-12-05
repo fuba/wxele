@@ -3823,6 +3823,12 @@ mod format_editor_tests {
         app.end = (4, 5);
         let _ = app.update(Message::TogglePartialBreakAtSelection(false));
         assert_eq!(app.partial_break_input, "B3:F3");
+        app.selected = (4, 5);
+        app.end = (4, 8);
+        let _ = app.update(Message::TogglePartialBreakAtSelection(false));
+        assert_eq!(app.partial_break_input, "B3:H3");
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.partial_break_input, "B3:F3");
     }
 
     #[test]
@@ -48977,7 +48983,21 @@ impl App {
                             });
                         }
                     } else {
-                        spans.push(span);
+                        let mut combined = span;
+                        if toggle_xlsx_selection {
+                            spans.retain(|stored| {
+                                if stored.position != span.position
+                                    || stored.last < span.first
+                                    || stored.first > span.last
+                                {
+                                    return true;
+                                }
+                                combined.first = combined.first.min(stored.first);
+                                combined.last = combined.last.max(stored.last);
+                                false
+                            });
+                        }
+                        spans.push(combined);
                     }
                     candidate = print_breaks::display_partial(&rows, &columns);
                     &candidate
