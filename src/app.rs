@@ -25452,10 +25452,14 @@ mod format_editor_tests {
             .len()
         };
         assert_eq!(page_count(app.doc()), 1);
+        let _ = app.update(Message::PrintPagesDraft("1".into()));
         let _ = app.update(Message::TogglePivotItemPageBreak);
         assert_eq!(page_count(app.doc()), 2, "{}", app.status);
+        assert!(app.print_pages_draft.is_empty());
+        let _ = app.update(Message::PrintPagesDraft("2".into()));
         let _ = app.update(Message::Undo);
         assert_eq!(page_count(app.doc()), 1);
+        assert!(app.print_pages_draft.is_empty());
         let _ = app.update(Message::Redo);
         assert_eq!(page_count(app.doc()), 2);
         let _ = app.update(Message::TogglePivotPrintItems);
@@ -26706,8 +26710,10 @@ mod format_editor_tests {
         assert_eq!(totals(app.doc()), (Some(20.), Some(10.)));
         let _ = app.update(Message::Redo);
         assert_eq!(totals(app.doc()), (Some(20.), Some(10.5)));
+        let _ = app.update(Message::PrintPagesDraft("1".into()));
         let _ = app.update(Message::RefreshAllPivotTables);
         assert_eq!(totals(app.doc()), (Some(21.), Some(10.5)));
+        assert!(app.print_pages_draft.is_empty());
         assert_eq!(std::fs::read(&path).unwrap(), original);
         let _ = app.update(Message::Save);
         assert!(!app.doc().dirty);
@@ -43186,6 +43192,7 @@ impl App {
                     tab.doc.package = s.package;
                     tab.doc.xls_defined_names = s.xls_defined_names;
                     tab.doc.pivot_refresh_on_load = s.pivot_refresh_on_load;
+                    let pivot_changed = tab.doc.pivot_record_edits != s.pivot_record_edits;
                     tab.doc.pivot_record_edits = s.pivot_record_edits;
                     tab.doc.word_document_xml = s.word_document_xml;
                     tab.doc.word_parts = s.word_parts;
@@ -43318,7 +43325,11 @@ impl App {
                             self.selected_picture = None;
                         }
                     }
-                    self.clear_preview_pages();
+                    if pivot_changed {
+                        self.clear_output_pagination();
+                    } else {
+                        self.clear_preview_pages();
+                    }
                     self.persist();
                 }
             }
@@ -54615,7 +54626,7 @@ impl App {
                     Ok((part, xml, enabled)) => {
                         self.checkpoint(false);
                         self.doc_mut().pivot_record_edits.insert(part, xml);
-                        self.clear_preview_pages();
+                        self.clear_output_pagination();
                         self.persist();
                         self.status = match (items, enabled) {
                             (true, true) => "親項目名を続きのページにも印刷します",
@@ -54641,7 +54652,7 @@ impl App {
                     Ok((part, xml, enabled)) => {
                         self.checkpoint(false);
                         self.doc_mut().pivot_record_edits.insert(part, xml);
-                        self.clear_preview_pages();
+                        self.clear_output_pagination();
                         self.persist();
                         self.status = if enabled {
                             "最上位の行項目ごとに改ページします"
@@ -54670,7 +54681,7 @@ impl App {
                         self.checkpoint(false);
                         self.doc_mut().pivot_record_edits.insert(part, xml);
                         self.recalculate_with_sheet_dimensions();
-                        self.preview = false;
+                        self.clear_output_pagination();
                         self.pivot_caption_drafts[kind.index()] = None;
                         self.status = "ピボットの表示文字列を変更しました".into();
                         self.persist();
@@ -54799,7 +54810,7 @@ impl App {
                         self.pivot_number_format_draft = None;
                         self.checkpoint(false);
                         plan.apply(self.doc_mut());
-                        self.preview = false;
+                        self.clear_output_pagination();
                         self.sync_cell();
                         self.status = "ピボットテーブルとキャッシュを再集計しました".into();
                         self.persist();
@@ -54878,7 +54889,7 @@ impl App {
                         plan.apply(self.doc_mut());
                         self.pivot_source_range_draft = None;
                         self.tabs[self.active].pivot_page_draft = None;
-                        self.preview = false;
+                        self.clear_output_pagination();
                         self.sync_cell();
                         self.status = "ピボットの元データ範囲を変更して再集計しました".into();
                         self.persist();
