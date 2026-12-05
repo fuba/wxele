@@ -8000,6 +8000,14 @@ mod format_editor_tests {
             send(release, first),
             Some(Message::GridDoubleClick(1, 1))
         ));
+        assert!(matches!(
+            send(click, first),
+            Some(Message::GridSelect(1, 1))
+        ));
+        assert!(matches!(
+            send(release, first),
+            Some(Message::GridFinishSelection(Some((1, 1))))
+        ));
         let above_grid = Point::new(bounds.x + 10., bounds.y - 1.);
         let _ = send(
             mouse::Event::CursorMoved {
@@ -8007,6 +8015,14 @@ mod format_editor_tests {
             },
             mouse::Cursor::Available(above_grid),
         );
+        assert!(matches!(
+            send(click, first),
+            Some(Message::GridSelect(1, 1))
+        ));
+        assert!(matches!(
+            send(release, first),
+            Some(Message::GridFinishSelection(Some((1, 1))))
+        ));
         let trackpad = mouse::Event::WheelScrolled {
             delta: mouse::ScrollDelta::Pixels { x: -6., y: -6. },
         };
@@ -61734,6 +61750,11 @@ impl canvas::Program<Message> for Grid<'_> {
         ) && point.is_none()
         {
             state.wheel_remainder = Default::default();
+            if !state.dragging && state.dimension_resize.is_none() && state.fill_drag.is_none() {
+                state.cell_click = None;
+                state.fill_click = None;
+                state.dimension_boundary_click = None;
+            }
         }
         if matches!(
             event,
