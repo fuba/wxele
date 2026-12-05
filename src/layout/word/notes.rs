@@ -168,9 +168,6 @@ fn separator(
     if let Some(story) = story {
         let mut after: f32 = 0.;
         for (paragraph, spans, mark) in &story.paragraphs {
-            if paragraph.text.is_empty() && mark.is_none() {
-                continue;
-            }
             height += after.max(paragraph.format.before_points(paragraph.style.size, false));
             if let Some(long) = mark {
                 let indent = paragraph.format.indent.points(paragraph.style.size);
@@ -191,7 +188,9 @@ fn separator(
                     );
                 }
             }
-            if !paragraph.text.is_empty() {
+            if paragraph.text.is_empty() && mark.is_none() {
+                height += paragraph.format.line_height(paragraph.style.size);
+            } else if !paragraph.text.is_empty() {
                 let (content, lines) = shape_segment(
                     engine,
                     &paragraph.text,
@@ -647,6 +646,27 @@ pub(super) fn prepare(
 mod tests {
     use super::*;
     use crate::formats::docx;
+
+    #[test]
+    fn separator_retains_explicit_blank_lines() {
+        let blank = Paragraph {
+            format: Default::default(),
+            page_break_before: false,
+            text: String::new(),
+            style: Default::default(),
+        };
+        let line_height = blank.format.line_height(blank.style.size);
+        let story = SeparatorStory {
+            paragraphs: vec![
+                (blank.clone(), Vec::new(), None),
+                (blank, Vec::new(), Some(false)),
+            ],
+        };
+        let result = separator(&mut TextEngine::default(), Some(&story), 200., false).unwrap();
+        assert!((result.height - line_height - SEPARATOR_HEIGHT).abs() < 0.01);
+        assert!(matches!(result.draws.as_slice(), [Draw::Line { y, .. }]
+            if (*y - line_height - 3.).abs() < 0.01));
+    }
 
     fn fixture(body: &str, note: &str) -> Document {
         let mut package = docx::write(&Document::new(crate::model::Kind::Document)).unwrap();
