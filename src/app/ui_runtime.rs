@@ -658,7 +658,7 @@ pub(super) fn preview_toolbar(kind: Kind, locations: usize) -> PreviewToolbar {
 }
 
 pub(super) fn preview_label(kind: Kind, label: PreviewLabel) -> &'static str {
-    static LABELS: OnceLock<[[String; 8]; 3]> = OnceLock::new();
+    static LABELS: OnceLock<[[String; PreviewLabel::COUNT]; 3]> = OnceLock::new();
     &LABELS.get_or_init(|| {
         UI.with_borrow_mut(|ui| {
             std::array::from_fn(|kind| {
@@ -5667,6 +5667,10 @@ mod tests {
         assert_eq!(
             preview_label(Kind::Spreadsheet, PreviewLabel::Location),
             "シートへ移動"
+        );
+        assert_eq!(
+            preview_label(Kind::Spreadsheet, PreviewLabel::OutputPages),
+            "出力ページ"
         );
         assert_eq!(
             preview_zoom_options(),

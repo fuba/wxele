@@ -2768,24 +2768,33 @@ impl App {
                                 && (!self.print_pages_draft.is_empty()
                                     || !self.preview_page_selection.is_empty()))
                     {
-                        actions = actions
-                            .push(hint(
+                        let kind = self.doc().kind();
+                        let label = ui_runtime::preview_label(
+                            kind,
+                            crate::ui_abi::PreviewLabel::OutputPages,
+                        );
+                        let output_pages = column![
+                            hint(
                                 print_input(PrintField::OutputPages, &self.print_pages_draft)
                                     .on_input(Message::PrintPagesDraft)
                                     .on_submit(Message::ApplyPrintPages),
                                 "出力ページを指定して Enter。例 2,4:。空欄で全ページ。",
-                            ))
-                            .push(hint(
-                                command_toggle(
-                                    IconKind::Erase,
-                                    "解除",
-                                    (!self.print_pages_draft.is_empty()
-                                        || !self.preview_page_selection.is_empty())
-                                    .then_some(Message::ClearPrintPages),
-                                    false,
-                                ),
-                                "ページ指定を解除して全ページに戻します",
-                            ));
+                            ),
+                            text(label).size(ui_runtime::preview_toolbar(kind, 0).counter_size),
+                        ]
+                        .spacing(2)
+                        .align_x(iced::Alignment::Center);
+                        actions = actions.push(output_pages).push(hint(
+                            command_toggle(
+                                IconKind::Erase,
+                                "解除",
+                                (!self.print_pages_draft.is_empty()
+                                    || !self.preview_page_selection.is_empty())
+                                .then_some(Message::ClearPrintPages),
+                                false,
+                            ),
+                            "ページ指定を解除して全ページに戻します",
+                        ));
                     }
                     actions.into()
                 }

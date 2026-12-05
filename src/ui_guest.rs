@@ -1257,6 +1257,7 @@ pub extern "C" fn preview_label(kind: i32, label: u32) -> u64 {
         id if id == EmptyPreview as u32 => "プレビューがありません",
         id if id == FitPage as u32 => "全体表示",
         id if id == FitWidth as u32 => "幅に合わせる",
+        id if id == OutputPages as u32 => "出力ページ",
         _ => "",
     })
 }
