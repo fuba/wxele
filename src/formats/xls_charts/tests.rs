@@ -24,6 +24,92 @@ fn save_xls_with_comparison_details(doc: &mut Document, path: &std::path::Path) 
 }
 
 #[test]
+fn native_xls_roundtrips_independent_axis_label_fonts_and_colors() {
+    let source = fixture(0x1017, true, false, 0);
+    let output = source.with_extension("axis-labels.xls");
+    let mut doc = formats::open(&source).unwrap();
+    let Content::Sheets(sheets) = &mut doc.content else {
+        panic!()
+    };
+    let chart = &mut sheets[1].charts[0];
+    let mut xml = super::super::xml::parse(chart.source_xml.as_ref().unwrap()).unwrap();
+    let plot = xml
+        .child_mut("chart")
+        .unwrap()
+        .child_mut("plotArea")
+        .unwrap();
+    let styles = [
+        Style {
+            font: "游明朝".into(),
+            size: 14.5,
+            bold: true,
+            color: [150, 35, 50],
+            ..Default::default()
+        },
+        Style {
+            font: "Carlito".into(),
+            size: 11.25,
+            italic: true,
+            color: [25, 70, 160],
+            ..Default::default()
+        },
+    ];
+    for (name, style) in ["catAx", "valAx"].into_iter().zip(&styles) {
+        let axis = plot.child_mut(name).unwrap();
+        let mut properties = axis.new_child("txPr");
+        super::super::charts::write_chart_text_properties(
+            &mut properties,
+            style,
+            LegendTextEdits::all(),
+        );
+        let index = axis
+            .children
+            .iter()
+            .position(|node| matches!(node, Node::Element(element) if element.local() == "crossAx"))
+            .unwrap();
+        axis.children.insert(index, Node::Element(properties));
+    }
+    chart.source_xml = Some(xml.bytes().into());
+    let modern = output.with_extension("xlsx");
+    doc.recalculate();
+    formats::save(&mut doc, &modern).unwrap();
+    let mut doc = formats::open(&modern).unwrap();
+    save_xls_with_comparison_details(&mut doc, &output);
+    let reopened = formats::open(&output).unwrap();
+    let Content::Sheets(sheets) = &reopened.content else {
+        panic!()
+    };
+    let chart = &sheets[1].charts[0];
+    for (actual, expected) in [
+        chart.category_labels.label_style.as_ref().unwrap(),
+        chart.axis_display.label_style.as_ref().unwrap(),
+    ]
+    .into_iter()
+    .zip(styles)
+    {
+        assert_eq!(actual.font, expected.font);
+        assert_eq!(actual.size_hundredths, (expected.size * 100.) as u32);
+        assert_eq!(actual.color, expected.color);
+        assert_eq!(actual.bold, expected.bold);
+        assert_eq!(actual.italic, expected.italic);
+    }
+    let pages = crate::layout::pages_for(
+        &reopened,
+        &mut crate::layout::TextEngine::default(),
+        crate::layout::PrintScope::Chart { sheet: 1, chart: 0 },
+    )
+    .unwrap();
+    for color in [[150, 35, 50], [25, 70, 160]] {
+        assert!(pages[0].draws.iter().any(|draw| matches!(
+            draw, crate::layout::Draw::Glyph(glyph) if glyph.color == color
+        )));
+    }
+    std::fs::remove_file(modern).unwrap();
+    std::fs::remove_file(source).unwrap();
+    std::fs::remove_file(output).unwrap();
+}
+
+#[test]
 fn xls_saves_charts_with_implicit_right_legend_and_schema_booleans() {
     let source = fixture(0x1017, true, false, 0);
     for (position, overlay, varying_colors, expected_colors) in [

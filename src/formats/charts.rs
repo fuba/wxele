@@ -11686,7 +11686,7 @@ fn axis_label_rotation_combines_writing_direction_and_angle() {
     }
 }
 
-fn read_axis_label_style(
+pub(super) fn read_axis_label_style(
     chart: &Element,
     axis: &Element,
     theme: Option<&Element>,

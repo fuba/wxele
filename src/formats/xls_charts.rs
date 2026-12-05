@@ -818,6 +818,8 @@ struct BinaryChart {
     category_auto_date: bool,
     date_axis: Option<BinaryDateAxis>,
     axis_ticks: [Option<[u8; 3]>; 2],
+    axis_label_fonts: [Option<Style>; 2],
+    axis_label_colors: [Option<[u8; 3]>; 2],
     axis_formats: [Option<String>; 2],
     axis_lines: [[Option<AxisLine>; 3]; 2],
     value_axes: [Option<ValueAxis>; 2],
@@ -2016,13 +2018,23 @@ impl BinaryChart {
             if let Some(code) = &self.axis_formats[usize::from(axis)] {
                 record(0x104e, &words(&[fonts.number_format(code)?]), out);
             }
-            if let Some(settings) = self.axis_ticks[usize::from(axis)] {
+            let index = usize::from(axis);
+            let color = self.axis_label_colors[index];
+            if let Some(settings) = self.axis_ticks[index].or(color.map(|_| [0, 0, 3])) {
                 let mut tick = [0; 30];
                 tick[..3].copy_from_slice(&settings);
                 tick[3] = 1;
                 tick[24] = 0x23;
                 tick[26] = 0x4d;
+                if let Some(color) = color {
+                    tick[4..7].copy_from_slice(&color);
+                    tick[24] &= !1;
+                    tick[26..28].copy_from_slice(&fonts.color_index(color)?.to_le_bytes());
+                }
                 record(0x101e, &tick, out);
+            }
+            if let Some(style) = &self.axis_label_fonts[index] {
+                record(0x1026, &words(&[fonts.chart_font(style)?]), out);
             }
             for (slot, line) in self.axis_lines[usize::from(axis)].into_iter().enumerate() {
                 let Some(line) = line else { continue };
@@ -3035,16 +3047,16 @@ fn chart_for_write(
         .filter(|(_, node)| node.local().ends_with("Chart"))
         .collect();
     match groups.as_slice() {
-        [(_, group)] => chart_group_for_write(chart, sheet, body, plot, group, chart_size),
+        [(_, group)] => chart_group_for_write(chart, sheet, &xml, plot, group, chart_size),
         [] => Err("グラフの種類がありません".into()),
-        _ => combination_for_write(chart, sheet, body, plot, &groups, chart_size),
+        _ => combination_for_write(chart, sheet, &xml, plot, &groups, chart_size),
     }
 }
 
 fn combination_for_write(
     chart: &Chart,
     sheet: &Sheet,
-    body: &Element,
+    root: &Element,
     plot: &Element,
     groups: &[(usize, &Element)],
     chart_size: Option<[f32; 2]>,
@@ -3190,7 +3202,7 @@ fn combination_for_write(
             }
             &model
         };
-        let mut binary = chart_group_for_write(model, sheet, body, &axis_plot, group, chart_size)?;
+        let mut binary = chart_group_for_write(model, sheet, root, &axis_plot, group, chart_size)?;
         if binary.transpose {
             return Err(unsupported.into());
         }
@@ -3260,11 +3272,12 @@ fn combination_for_write(
 fn chart_group_for_write(
     chart: &Chart,
     sheet: &Sheet,
-    body: &Element,
+    root: &Element,
     plot: &Element,
     group: &Element,
     chart_size: Option<[f32; 2]>,
 ) -> Result<BinaryChart> {
+    let body = root.child("chart").ok_or("グラフがありません")?;
     let default_axis_title_style = PieLabelTextStyle::from_style(Style {
         size: 10.,
         ..Default::default()
@@ -3305,7 +3318,6 @@ fn chart_group_for_write(
                             }
                         })
                     })
-                    || axis.child_ns("txPr", C).is_some()
                     || axis.child("title").is_some_and(|title| {
                         let tx = title.child("tx");
                         tx.is_none_or(|tx| {
@@ -3485,6 +3497,16 @@ fn chart_group_for_write(
     if plot.child_ns("valAx", C).is_some() {
         unsupported_edits.axis_number_format = false;
     }
+    let label_style = |axis: &Element| {
+        let Some(properties) = axis.child_ns("txPr", C) else {
+            return Ok(None);
+        };
+        let style = super::charts::read_axis_label_style(root, axis, None, &BTreeMap::new())
+            .filter(|style| simple_title_properties(properties, style))
+            .ok_or("このグラフ軸の文字書式を保持するには XLSX で保存してください")?;
+        Ok::<_, String>(Some(style.style()))
+    };
+    let mut axis_label_fonts = [category_axis.map(label_style).transpose()?.flatten(), None];
     let mut axis_ticks = [category_axis.and_then(axis_tick_settings), None];
     let explicit_format = |axis: &Element| {
         if super::charts::axis_format_linked(Some(axis)) {
@@ -3534,6 +3556,7 @@ fn chart_group_for_write(
         baseline.gridlines = chart.category_labels.gridlines;
         baseline.gridline_styles = chart.category_labels.gridline_styles.clone();
         baseline.axis_line = chart.category_labels.axis_line.clone();
+        baseline.label_style = chart.category_labels.label_style.clone();
         baseline.date_axis = chart.category_labels.date_axis;
         baseline.date_bounds = chart.category_labels.date_bounds.clone();
         baseline.date_intervals = chart.category_labels.date_intervals.clone();
@@ -3561,6 +3584,7 @@ fn chart_group_for_write(
         baseline.minor_gridlines = chart.axis_display.minor_gridlines;
         baseline.gridline_styles = chart.axis_display.gridline_styles.clone();
         baseline.axis_line = chart.axis_display.axis_line.clone();
+        baseline.label_style = chart.axis_display.label_style.clone();
         if baseline == chart.axis_display {
             unsupported_edits.axis_display = false;
         }
@@ -3744,6 +3768,7 @@ fn chart_group_for_write(
             return Err("複数の数値軸を保持するには XLSX で保存してください".into());
         }
         axis_ticks[index] = axis_tick_settings(axis);
+        axis_label_fonts[index] = label_style(axis)?;
         axis_formats[index] = explicit_format(axis);
         axis_lines[index] = axis_lines_for_write(axis)?;
     }
@@ -4096,6 +4121,10 @@ fn chart_group_for_write(
         category_between,
         category_crossing,
         axis_ticks,
+        axis_label_colors: axis_label_fonts
+            .each_ref()
+            .map(|style| style.as_ref().map(|s| s.color)),
+        axis_label_fonts,
         axis_formats,
         axis_lines,
         category_reversed: category_axis
@@ -4302,6 +4331,13 @@ impl BinaryChart {
     ) -> Result<Self> {
         let mut chart = Self::default();
         let local_fonts = chart_local_fonts(records, fonts)?;
+        let resolve_font = |index| {
+            if usize::from(index) <= fonts.chart_font_count() {
+                fonts.chart_font(index)
+            } else {
+                local_fonts.chart_font(index - fonts.chart_font_count() as u16)
+            }
+        };
         let mut depth = 0_usize;
         let mut axis: Option<usize> = None;
         let mut axis_depth = 0;
@@ -4554,12 +4590,7 @@ impl BinaryChart {
                     });
                 }
                 0x1026 if label_position.is_some_and(|(owner, _, _)| owner + 1 == depth) => {
-                    let index = word(data, 0)?;
-                    label_font = if usize::from(index) <= fonts.chart_font_count() {
-                        fonts.chart_font(index)
-                    } else {
-                        local_fonts.chart_font(index - fonts.chart_font_count() as u16)
-                    };
+                    label_font = resolve_font(word(data, 0)?);
                 }
                 0x1051 if active.is_none() && data.starts_with(&[0, 2]) => {
                     let len = usize::from(word(data, 6)?);
@@ -4795,8 +4826,18 @@ impl BinaryChart {
                 }
                 0x101e if depth == axis_depth + 1 => {
                     let axes = chart.axes_for_parent(axis_parent);
-                    if let Some(slot) = axis.and_then(|index| axes.axis_ticks.get_mut(index)) {
-                        *slot = data.first_chunk::<3>().copied();
+                    if let Some(index) = axis.filter(|&index| index < axes.axis_ticks.len()) {
+                        axes.axis_ticks[index] = data.first_chunk::<3>().copied();
+                        axes.axis_label_colors[index] = data.get(4..7).and_then(|rgb| {
+                            (word(data, 24).ok()? & 1 == 0).then(|| rgb.try_into().unwrap())
+                        });
+                    }
+                }
+                0x1026 if depth == axis_depth + 1 => {
+                    let axes = chart.axes_for_parent(axis_parent);
+                    if let Some(slot) = axis.and_then(|index| axes.axis_label_fonts.get_mut(index))
+                    {
+                        *slot = resolve_font(word(data, 0)?);
                     }
                 }
                 0x104e if depth == axis_depth + 1 => {
@@ -5525,6 +5566,28 @@ impl BinaryChart {
                 axis.push(root.new_child("tickLblPos").with("val", "none"));
             }
             if let Some(properties) = axis_line.and_then(|line| line.properties(&axis)) {
+                axis.push(properties);
+            }
+            let font = self.axis_label_fonts[id - 1].as_ref();
+            let color = self.axis_label_colors[id - 1];
+            if font.is_some() || color.is_some() {
+                let mut style = font.cloned().unwrap_or_default();
+                if let Some(color) = color {
+                    style.color = color;
+                }
+                let mut properties = root.new_child("txPr");
+                super::charts::write_chart_text_properties(
+                    &mut properties,
+                    &style,
+                    LegendTextEdits {
+                        color: color.is_some(),
+                        ..if font.is_some() {
+                            LegendTextEdits::all()
+                        } else {
+                            LegendTextEdits::default()
+                        }
+                    },
+                );
                 axis.push(properties);
             }
             axis.push(
