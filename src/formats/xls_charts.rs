@@ -431,11 +431,12 @@ fn write_cache_point(
     Ok(())
 }
 
-const PIE_LABEL_OPTIONS: [(&str, u16); 4] = [
+const PIE_LABEL_OPTIONS: [(&str, u16); 5] = [
     ("showVal", 0x01),
     ("showCatName", 0x10),
     ("showSerName", 0x40),
     ("showPercent", 0x02),
+    ("showBubbleSize", 0x20),
 ];
 
 fn pie_label_flags(labels: &Element, mut flags: u16, kind: &str) -> Result<u16> {
@@ -445,14 +446,14 @@ fn pie_label_flags(labels: &Element, mut flags: u16, kind: &str) -> Result<u16> 
             .iter()
             .find(|(name, _)| option.local() == *name)
         {
+            if enabled && *mask == 0x20 && kind != "bubbleChart" {
+                return Err("バブルサイズを指定したデータラベルは XLSX で保存してください".into());
+            }
             if enabled && *mask == 2 && !matches!(kind, "pieChart" | "doughnutChart") {
                 return Err("割合を指定したデータラベルは XLSX で保存してください".into());
             }
             flags = (flags & !mask) | if enabled { *mask } else { 0 };
-        } else if !(matches!(
-            option.local(),
-            "showLegendKey" | "showBubbleSize" | "showLeaderLines"
-        ) && !enabled
+        } else if !(matches!(option.local(), "showLegendKey" | "showLeaderLines") && !enabled
             || labels.local() == "dLbls"
                 && matches!(kind, "pieChart" | "doughnutChart")
                 && matches!(option.local(), "showLeaderLines" | "leaderLines")
@@ -518,7 +519,7 @@ const PIE_LABEL_POSITIONS: [(u8, &str); 4] =
 fn supports_data_labels(kind: &str) -> bool {
     matches!(
         kind,
-        "pieChart" | "doughnutChart" | "barChart" | "lineChart"
+        "pieChart" | "doughnutChart" | "barChart" | "lineChart" | "scatterChart" | "bubbleChart"
     )
 }
 
@@ -531,7 +532,7 @@ fn label_positions(kind: &str) -> &'static [(u8, &'static str)] {
             (3, "ctr"),
             (4, "inBase"),
         ],
-        "lineChart" => &[
+        "lineChart" | "scatterChart" | "bubbleChart" => &[
             (0, "bestFit"),
             (3, "ctr"),
             (5, "t"),
@@ -560,7 +561,7 @@ fn pie_label_position(labels: &Element, kind: &str) -> Result<Option<u8>> {
 
 fn append_pie_label_position(labels: &mut Element, position: Option<u8>, kind: &str) {
     let position = match (kind, position) {
-        ("lineChart", Some(0)) => Some(8),
+        ("lineChart" | "scatterChart" | "bubbleChart", Some(0)) => Some(8),
         (_, position) => position,
     };
     if let Some((_, name)) = position.and_then(|code| {
@@ -2780,12 +2781,14 @@ impl BinaryChart {
                 let category = flags & 0x14 != 0;
                 let percent = flags & 6 != 0;
                 let name = flags & 0x40 != 0;
+                let bubble_size = flags & 0x20 != 0;
                 let mut text = [0; 32];
                 text[..4].copy_from_slice(&[2, 2, 1, 0]);
                 text[24] = 0x91 | (u8::from(hidden) << 6) | (u8::from(value && !percent) << 2);
-                text[25] = (u8::from(percent && category && !value && !name) << 1)
+                text[25] = (u8::from(percent && category && !value && !name && !bubble_size) << 1)
                     | (u8::from(percent) << 2)
-                    | (u8::from(category && !value && (!percent || !name)) << 4);
+                    | (u8::from(bubble_size && !percent && !value && !category) << 3)
+                    | (u8::from(category && !value && (!percent || (!name && !bubble_size))) << 4);
                 if custom_text.is_some() || reference.is_some() {
                     text[24] &= !0x10; // The label text was edited by the user.
                 }
@@ -2818,7 +2821,8 @@ impl BinaryChart {
                 let options = u16::from(name)
                     | (u16::from(category) << 1)
                     | (u16::from(value) << 2)
-                    | (u16::from(percent) << 3);
+                    | (u16::from(percent) << 3)
+                    | (u16::from(bubble_size) << 4);
                 let separator = separator
                     .or(series.pie_label_separator.as_deref())
                     .unwrap_or_else(|| default_pie_label_separator(flags));
@@ -5268,7 +5272,7 @@ impl BinaryChart {
                 }
                 0x100c if series_format_depth.is_some_and(|(owner, _)| owner + 1 == depth) => {
                     if let Some(index) = active {
-                        let flags = Some(word(data, 0)? & 0x57);
+                        let flags = Some(word(data, 0)? & 0x77);
                         let (_, point) = series_format_depth.unwrap();
                         let series = &mut chart.series[index];
                         if point == 0xffff {
@@ -5429,7 +5433,8 @@ impl BinaryChart {
                     let flags = ((options & 1) << 6)
                         | ((options & 2) << 3)
                         | ((options & 4) >> 2)
-                        | ((options & 8) >> 2);
+                        | ((options & 8) >> 2)
+                        | ((options & 0x10) << 1);
                     let count = usize::from(word(data, 14)?);
                     let separator = if count == 0 {
                         String::new()

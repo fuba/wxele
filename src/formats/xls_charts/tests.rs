@@ -24,11 +24,14 @@ fn save_xls_with_comparison_details(doc: &mut Document, path: &std::path::Path) 
 }
 
 #[test]
-fn native_xls_bar_and_line_charts_keep_data_labels_in_print() {
-    for (record_id, group_name, position) in
-        [(0x1017, "barChart", "inBase"), (0x1018, "lineChart", "t")]
-    {
-        let source = fixture(record_id, false, false, 0);
+fn native_xls_cartesian_charts_keep_data_labels_in_print() {
+    for (record_id, option, group_name, position, direction) in [
+        (0x1017, 0, "barChart", "inBase", None),
+        (0x1018, 0, "lineChart", "t", Some([0, -1])),
+        (0x101b, 0, "scatterChart", "r", Some([1, 0])),
+        (0x101b, 1, "bubbleChart", "l", Some([-1, 0])),
+    ] {
+        let source = fixture(record_id, false, false, option);
         let modern = source.with_extension("labels.xlsx");
         let output = source.with_extension("labels.xls");
         let mut doc = formats::open(&source).unwrap();
@@ -55,6 +58,12 @@ fn native_xls_bar_and_line_charts_keep_data_labels_in_print() {
         );
         labels.push(group.new_child("dLblPos").with("val", position));
         labels.push(group.new_child("showVal").with("val", "1"));
+        if matches!(group_name, "scatterChart" | "bubbleChart") {
+            labels.push(group.new_child("showCatName").with("val", "1"));
+        }
+        if group_name == "bubbleChart" {
+            labels.push(group.new_child("showBubbleSize").with("val", "1"));
+        }
         let index = group
             .children
             .iter()
@@ -76,10 +85,12 @@ fn native_xls_bar_and_line_charts_keep_data_labels_in_print() {
             .default;
         assert!(label.value);
         assert_eq!(label.bar_inside_base, group_name == "barChart");
+        assert_eq!(label.line_position, direction);
         assert_eq!(
-            label.line_position,
-            (group_name == "lineChart").then_some([0, -1])
+            label.category,
+            matches!(group_name, "scatterChart" | "bubbleChart")
         );
+        assert_eq!(label.bubble_size, group_name == "bubbleChart");
         let pages = crate::layout::pages_for(
             &reopened,
             &mut crate::layout::TextEngine::default(),
@@ -100,6 +111,12 @@ fn native_xls_bar_and_line_charts_keep_data_labels_in_print() {
             printed.contains("10") && printed.contains("20"),
             "{group_name}: {printed}"
         );
+        if group_name == "bubbleChart" {
+            assert!(
+                printed.contains("30") && printed.contains("60"),
+                "{printed}"
+            );
+        }
         for path in [source, modern, output] {
             std::fs::remove_file(path).unwrap();
         }
