@@ -24677,6 +24677,20 @@ fn calendar_ticks_keep_the_original_day_where_possible() {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn fixed_date_interval(interval: Option<&(String, String)>) -> Option<(f64, &str)> {
+    let (amount, unit) = interval?;
+    let amount = amount.trim().parse::<f64>().ok()?;
+    let unit = unit.trim();
+    let months = match unit {
+        "days" => return (amount.is_finite() && amount > 0.).then_some((amount, unit)),
+        "months" => amount,
+        "years" => amount * 12.,
+        _ => return None,
+    };
+    (months >= 1. && months <= f64::from(u32::MAX) && months.fract() == 0.)
+        .then_some((amount, unit))
+}
+
 fn draw_date_ticks(
     page: &mut Page,
     labels: &CategoryLabels,
@@ -24699,19 +24713,10 @@ fn draw_date_ticks(
     } else {
         [plot[0], plot[2]]
     };
-    let [fixed_major, fixed_minor] = labels.date_intervals.each_ref().map(|interval| {
-        let (amount, unit) = interval.as_ref()?;
-        let amount = amount.trim().parse::<f64>().ok()?;
-        let unit = unit.trim();
-        let months = match unit {
-            "days" => return (amount.is_finite() && amount > 0.).then_some((amount, unit)),
-            "months" => amount,
-            "years" => amount * 12.,
-            _ => return None,
-        };
-        (months >= 1. && months <= f64::from(u32::MAX) && months.fract() == 0.)
-            .then_some((amount, unit))
-    });
+    let [fixed_major, fixed_minor] = labels
+        .date_intervals
+        .each_ref()
+        .map(|interval| fixed_date_interval(interval.as_ref()));
     let mut major = fixed_major.map_or_else(Vec::new, |(amount, unit)| {
         date_tick_values_in(tick_bounds, amount, unit, system)
     });
@@ -25846,9 +25851,20 @@ fn horizontal_label_width(
     let mut widest = default;
     let date_labels = dates.map(|(dates, system)| {
         let format = dates.label_format(&chart.category_labels);
+        let ticks = fixed_date_interval(chart.category_labels.date_intervals[0].as_ref())
+            .map_or_else(Vec::new, |(amount, unit)| {
+                let [mut first, last] = dates.bounds;
+                if system == DateSystem::Excel1904 {
+                    first = first.max(0.);
+                }
+                date_tick_values_in([first, last], amount, unit, system)
+            });
         dates
             .bounds
+            .into_iter()
+            .chain(ticks)
             .map(|date| crate::number_format::numeric_in(&date.to_string(), format, system))
+            .collect::<Vec<_>>()
     });
     let labels = date_labels.iter().flatten().map(String::as_str).chain(
         values
@@ -25899,6 +25915,34 @@ fn horizontal_date_axis_reserves_room_for_formatted_bounds() {
         Some((&dates, DateSystem::Excel1900)),
     );
     assert!(measured > baseline && measured <= 81.);
+}
+
+#[test]
+fn horizontal_date_axis_measures_month_names_between_its_endpoints() {
+    let mut chart = Chart::new("", "横棒", "A1:B2");
+    chart.category_labels.date_number_format = Some("mmmm".into());
+    chart.category_labels.label_style = Some(PieLabelTextStyle {
+        size_hundredths: 2400,
+        ..Default::default()
+    });
+    let system = DateSystem::Excel1900;
+    let dates = ChartDatePositions {
+        system,
+        bounds: ["2024-07-01", "2024-10-01"]
+            .map(|date| crate::date_format::iso_cell(date).unwrap().0),
+        bar_interval: None,
+        points: Default::default(),
+        source_format: None,
+    };
+    let mut engine = TextEngine::default();
+    let width = |chart: &Chart, engine: &mut TextEngine| {
+        horizontal_label_width(chart, engine, &[], 350., Some((&dates, system)))
+    };
+    let endpoints = width(&chart, &mut engine);
+    chart.category_labels.date_intervals[0] = Some(("1".into(), "months".into()));
+    let monthly = width(&chart, &mut engine);
+    assert!(monthly > endpoints, "{monthly} vs {endpoints}");
+    assert!(monthly <= 350. * 0.45);
 }
 
 #[allow(clippy::too_many_arguments)]
