@@ -787,6 +787,8 @@ struct BinaryChart {
     hole: u16,
     angle: u16,
     legend: bool,
+    legend_side: Option<LegendPosition>,
+    legend_layout: LegendLayout12,
     legend_origin: [Option<u16>; 2],
     legend_size_points: Option<[u16; 2]>,
     legend_fill: Option<[u8; 3]>,
@@ -817,6 +819,98 @@ struct BinaryChart {
     axis_formats: [Option<String>; 2],
     axis_lines: [[Option<AxisLine>; 3]; 2],
     value_axes: [Option<ValueAxis>; 2],
+}
+
+#[derive(Default)]
+struct LegendLayout12 {
+    legacy_size: [u32; 2],
+    legacy_position: Option<[u16; 2]>,
+    position_flags: u16,
+    auto_size: Option<bool>,
+    extended: Option<(u32, LegendPosition)>,
+}
+
+impl LegendLayout12 {
+    fn read_position(&mut self, data: &[u8]) {
+        if data.len() != 60 || word(data, 0) != Ok(CHART_LABEL_LAYOUT) || data[18..26] != [0; 8] {
+            return;
+        }
+        let checksum = u32::from_le_bytes(data[12..16].try_into().unwrap());
+        let flags = u16::from_le_bytes(data[16..18].try_into().unwrap());
+        let side = match (flags >> 1) & 15 {
+            0 => LegendPosition::Bottom,
+            1 => LegendPosition::TopRight,
+            2 => LegendPosition::Top,
+            3 => LegendPosition::Right,
+            4 => LegendPosition::Left,
+            _ => return,
+        };
+        self.extended = Some((checksum, side));
+    }
+
+    fn side(&self, chart_size: Option<[f32; 2]>, chart_sheet: bool) -> Option<LegendPosition> {
+        // MS-XLS CrtLayout12 uses the legacy legend size in display pixels.
+        let (stored, side) = self.extended?;
+        let [x, y] = self.legacy_position?;
+        let chart_size = chart_size?;
+        let auto_size = self.auto_size?;
+        let [width, height] = [0, 1].map(|axis| {
+            let points = f64::from(chart_size[axis]) - if chart_sheet { 8. } else { 0. };
+            (f64::from(self.legacy_size[axis]) * (points.max(0.) / 3000.)).round() as u32
+        });
+        let checksum = (x as i16 as i32 as u32)
+            ^ (y as i16 as i32 as u32)
+            ^ width
+            ^ height
+            ^ u32::from(self.position_flags & 4 != 0)
+            ^ u32::from(self.position_flags & 8 != 0)
+            ^ u32::from(auto_size);
+        (checksum == stored).then_some(side)
+    }
+}
+
+#[test]
+fn validated_legacy_legend_placement_reaches_the_chart_xml() {
+    let size = Some([300., 150.]);
+    for (code, side) in [
+        (0, LegendPosition::Bottom),
+        (1, LegendPosition::TopRight),
+        (2, LegendPosition::Top),
+        (3, LegendPosition::Right),
+        (4, LegendPosition::Left),
+    ] {
+        let mut chart = BinaryChart {
+            kind: "barChart",
+            legend: true,
+            legend_layout: LegendLayout12 {
+                legacy_size: [800, 600],
+                legacy_position: Some([500, 600]),
+                position_flags: 0x1c,
+                auto_size: Some(true),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut extension = [0; 60];
+        extension[..2].copy_from_slice(&CHART_LABEL_LAYOUT.to_le_bytes());
+        extension[12..16].copy_from_slice(&(500_u32 ^ 600 ^ 80 ^ 30 ^ 1).to_le_bytes());
+        extension[16] = code << 1;
+        chart.legend_layout.read_position(&extension);
+        chart.legend_side = chart.legend_layout.side(size, false);
+        assert_eq!(chart.legend_side, Some(side));
+        let xml = chart.xml(size, DateSystem::Excel1900).unwrap();
+        assert_eq!(
+            xml.child("chart")
+                .unwrap()
+                .child("legend")
+                .unwrap()
+                .child("legendPos")
+                .unwrap()
+                .attr("val"),
+            Some(side.xml())
+        );
+        assert_eq!(chart.legend_layout.side(Some([600., 150.]), false), None);
+    }
 }
 
 struct BinaryGroupStyle {
@@ -2021,10 +2115,21 @@ impl BinaryChart {
         } else {
             self.write_group(out, &self.group_style(), 0, 0)?;
         }
+        let legend_future_records = self.legend
+            && self
+                .legend_side
+                .is_some_and(|side| side != LegendPosition::Right);
         if self.legend {
             let [manual_x, manual_y] = self.legend_origin;
             let (x, y) = (manual_x.unwrap_or(3400), manual_y.unwrap_or(1400));
-            let mut legend: Vec<u8> = [u32::from(x), u32::from(y), 450, 1000]
+            // The legacy rectangle dimensions are ignored by readers. Keep
+            // their checksum contribution independent of the display DPI.
+            let [dx, dy] = if legend_future_records {
+                [0, 0]
+            } else {
+                [450, 1000]
+            };
+            let mut legend: Vec<u8> = [u32::from(x), u32::from(y), dx, dy]
                 .into_iter()
                 .flat_map(u32::to_le_bytes)
                 .collect();
@@ -2032,7 +2137,13 @@ impl BinaryChart {
                 | u8::from(manual_x.is_none() && manual_y.is_none())
                 | (u8::from(manual_x.is_none()) << 2)
                 | (u8::from(manual_y.is_none()) << 3)
-                | (u8::from(self.legend_size_points.is_none()) << 4);
+                | (u8::from(
+                    self.legend_size_points.is_none()
+                        && !matches!(
+                            self.legend_side,
+                            Some(LegendPosition::Top | LegendPosition::Bottom)
+                        ),
+                ) << 4);
             legend.extend([3, 1, flags, 0]);
             record(0x1015, &legend, out);
             record(0x1033, &[], out);
@@ -2047,7 +2158,8 @@ impl BinaryChart {
                 &words(&[5, mode, x, 0, y, 0, width, 0, height, 0]),
                 out,
             );
-            if self.legend_fill.is_some()
+            if legend_future_records
+                || self.legend_fill.is_some()
                 || self.legend_no_fill
                 || self.legend_line.is_some()
                 || self.legend_no_line
@@ -2070,6 +2182,32 @@ impl BinaryChart {
                 ]));
                 record(0x100a, &fill, out);
                 record(0x1034, &[], out);
+            }
+            if legend_future_records {
+                if !axis_future_records {
+                    write_chart_future_header(out);
+                }
+                let side = match self.legend_side {
+                    Some(LegendPosition::Bottom) => 0,
+                    Some(LegendPosition::TopRight) => 1,
+                    Some(LegendPosition::Top) => 2,
+                    Some(LegendPosition::Left) => 4,
+                    _ => unreachable!(),
+                };
+                let checksum = u32::from(x)
+                    ^ u32::from(y)
+                    ^ u32::from(flags & 4 != 0)
+                    ^ u32::from(flags & 8 != 0)
+                    ^ u32::from(mode == 2);
+                let mut layout = [0; 60];
+                layout[..2].copy_from_slice(&CHART_LABEL_LAYOUT.to_le_bytes());
+                layout[12..16].copy_from_slice(&checksum.to_le_bytes());
+                layout[16] = side << 1;
+                record(0x0852, &words(&[0x0852, 0, 5, 0, 0, 0]), out);
+                record(0x0852, &words(&[0x0852, 0, 9, 1, 0, 0]), out);
+                record(CHART_LABEL_LAYOUT, &layout, out);
+                record(0x0853, &words(&[0x0853, 0, 9, 0, 0, 0]), out);
+                record(0x0853, &words(&[0x0853, 0, 5, 0, 0, 0]), out);
             }
             record(0x1034, &[], out);
         }
@@ -2104,7 +2242,7 @@ impl BinaryChart {
                 sheets,
                 compiler,
                 fonts,
-                (1, axis_future_records),
+                (1, axis_future_records || legend_future_records),
             )?;
             for (index, group) in self
                 .groups
@@ -2157,14 +2295,14 @@ impl BinaryChart {
             record(0x1027, &words(&[1, 0, 0]), out);
             title_future_records = self.title_position.iter().any(Option::is_some);
             if title_future_records {
-                if !axis_future_records {
+                if !axis_future_records && !legend_future_records {
                     write_chart_future_header(out);
                 }
                 write_title_layout(out, self.title_position, [x, y], None);
             }
             record(0x1034, &[], out);
         }
-        if axis_future_records || title_future_records {
+        if axis_future_records || title_future_records || legend_future_records {
             record(0x0853, &words(&[0x0853, 0, 0x000d, 0, 0, 0]), out);
         }
         record(0x1034, &[], out);
@@ -3096,6 +3234,20 @@ fn chart_group_for_write(
     let legend_line =
         line.and_then(|line| line_format_for_write(line, chart.edits.legend_paint[2], None));
     let empty_line = line.is_some_and(line_has_no_paint);
+    let legend_side = legend.and_then(|legend| {
+        match legend
+            .child("legendPos")
+            .and_then(|position| position.attr("val"))
+            .map(str::trim)
+        {
+            None | Some("r") => Some(LegendPosition::Right),
+            Some("b") => Some(LegendPosition::Bottom),
+            Some("tr") => Some(LegendPosition::TopRight),
+            Some("t") => Some(LegendPosition::Top),
+            Some("l") => Some(LegendPosition::Left),
+            _ => None,
+        }
+    });
     let legend_layout = legend
         .and_then(|legend| legend.child("layout"))
         .filter(|layout| layout.elements().next().is_some());
@@ -3354,10 +3506,7 @@ fn chart_group_for_write(
             .is_some_and(|overlay| !overlay_is_disabled(overlay))
     };
     if legend.is_some_and(|legend| {
-        legend
-            .child("legendPos")
-            .and_then(|position| position.attr("val"))
-            .is_some_and(|position| position.trim() != "r")
+        legend_side.is_none()
             || legend
                 .elements()
                 .any(|node| !matches!(node.local(), "legendPos" | "layout" | "overlay" | "spPr"))
@@ -3786,6 +3935,8 @@ fn chart_group_for_write(
             BarLayout::default()
         },
         legend: legend.is_some(),
+        legend_side,
+        legend_layout: LegendLayout12::default(),
         legend_origin: legend_geometry
             .map(|(origin, _)| origin)
             .unwrap_or_default(),
@@ -4371,6 +4522,9 @@ impl BinaryChart {
                     }
                 }
                 CHART_LABEL_LAYOUT => {
+                    if legend_position.is_some_and(|(owner, _)| owner + 1 == depth) {
+                        chart.legend_layout.read_position(data);
+                    }
                     if let Some((owner, ..)) = label_position
                         && owner + 1 == depth
                         && let Some((axis, checksum)) = title_checksum
@@ -4457,6 +4611,13 @@ impl BinaryChart {
                         .ok()
                         .filter(|flags| flags & 0x20 == 0)
                         .map(|flags| (depth, flags));
+                    if let Some((_, flags)) = legend_position {
+                        chart.legend_layout.legacy_size = [
+                            u32::from_le_bytes(data[8..12].try_into().unwrap()),
+                            u32::from_le_bytes(data[12..16].try_into().unwrap()),
+                        ];
+                        chart.legend_layout.position_flags = flags;
+                    }
                 }
                 0x104f => {
                     if let Some((owner, position, _)) = &mut label_position
@@ -4471,6 +4632,7 @@ impl BinaryChart {
                         && let (Ok(5), Ok(mode @ (1 | 2)), Ok(x), Ok(y)) =
                             (word(data, 0), word(data, 2), word(data, 4), word(data, 8))
                     {
+                        chart.legend_layout.legacy_position = Some([x, y]);
                         chart.legend_origin = [
                             (flags & 0x05 == 0 && x < 4000).then_some(x),
                             (flags & 0x09 == 0 && y < 4000).then_some(y),
@@ -4490,6 +4652,7 @@ impl BinaryChart {
                 }
                 0x1032 if legend_position.is_some_and(|(owner, _)| owner + 1 == depth) => {
                     legend_frame = (word(data, 0).ok() == Some(0)).then_some(depth);
+                    chart.legend_layout.auto_size = word(data, 2).ok().map(|flags| flags & 1 != 0);
                 }
                 0x1007 if legend_frame.is_some_and(|owner| owner + 1 == depth) => {
                     chart.legend_no_line = word(data, 4).ok() == Some(5)
@@ -5398,7 +5561,10 @@ impl BinaryChart {
         chart.push(plot);
         if self.legend {
             let mut legend = root.new_child("legend");
-            legend.push(root.new_child("legendPos").with("val", "r"));
+            legend.push(root.new_child("legendPos").with(
+                "val",
+                self.legend_side.unwrap_or(LegendPosition::Right).xml(),
+            ));
             let [x, y] = self.legend_origin;
             {
                 let mut layout = root.new_child("layout");
@@ -5678,6 +5844,7 @@ pub(super) fn read(
                 continue;
             };
             let chart_size = anchor.bounds(&sheets[index]).map(|[_, _, w, h]| [w, h]);
+            chart.legend_side = chart.legend_layout.side(chart_size, kind == 2);
             chart.resolve_automatic_date_axis(&sheets[index], sheets, system);
             let mut xml = match chart.xml(chart_size, system) {
                 Ok(xml) => xml,

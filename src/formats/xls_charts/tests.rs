@@ -440,7 +440,12 @@ fn external_chart_workbooks_reopen_after_native_xls_save() {
                     .iter()
                     .map(|node| super::super::charts::qualified_chart_area(&node.text()).unwrap())
                     .collect::<Vec<_>>();
-                sources.push((sheet.name.clone(), chart.kind.clone(), formulas));
+                sources.push((
+                    sheet.name.clone(),
+                    chart.kind.clone(),
+                    formulas,
+                    chart.series_legend.then(|| chart.legend_side()),
+                ));
             }
         }
         sources
