@@ -91,6 +91,30 @@ pub(super) struct PieceOptions {
     vertical_merges: BTreeMap<usize, u8>,
     horizontal_merges: BTreeMap<usize, u8>,
     row_layout: TableRowLayout,
+    cell_layouts: BTreeMap<usize, TableCellLayout>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct TableCellLayout {
+    pub direction: Option<u16>,
+    pub vertical: Option<u8>,
+    pub fit_text: Option<bool>,
+    pub no_wrap: Option<bool>,
+    fixed_width: Option<bool>,
+}
+
+impl TableCellLayout {
+    pub(super) fn prevent_wrap(self) -> bool {
+        self.no_wrap == Some(true) && self.fixed_width != Some(true)
+    }
+
+    fn apply(&mut self, piece: Self) {
+        self.direction = piece.direction.or(self.direction);
+        self.vertical = piece.vertical.or(self.vertical);
+        self.fit_text = piece.fit_text.or(self.fit_text);
+        self.no_wrap = piece.no_wrap.or(self.no_wrap);
+        self.fixed_width = piece.fixed_width.or(self.fixed_width);
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -625,10 +649,72 @@ fn resolve_options(
                         .enumerate()
                         .map(|(column, cell)| (column, cell[0] & 3))
                         .collect();
+                    options.cell_layouts = record[cells..]
+                        .chunks_exact(20)
+                        .take(columns)
+                        .enumerate()
+                        .map(|(column, cell)| {
+                            let flags = u16::from_le_bytes([cell[0], cell[1]]);
+                            (
+                                column,
+                                TableCellLayout {
+                                    direction: Some((flags >> 2) & 7),
+                                    vertical: Some(((flags >> 7) & 3) as u8),
+                                    fixed_width: Some((flags >> 9) & 7 == 3),
+                                    fit_text: Some(flags & 0x1000 != 0),
+                                    no_wrap: Some(flags & 0x2000 != 0),
+                                },
+                            )
+                        })
+                        .collect();
                 }
             }
             0xd605 if record.len() == 27 => options.row_borders = Some(record[3..].to_vec()),
             0xd613 if record.len() == 51 => options.row_borders = Some(record[3..].to_vec()),
+            0x7629 | 0xd62c | 0xf636 | 0xd639 => {
+                let (first, end, layout) = match (opcode, &record[2..]) {
+                    (0x7629, [first, end, low, high]) => (
+                        *first,
+                        *end,
+                        TableCellLayout {
+                            direction: Some(u16::from_le_bytes([*low, *high])),
+                            ..Default::default()
+                        },
+                    ),
+                    (0xd62c, [3, first, end, vertical]) => (
+                        *first,
+                        *end,
+                        TableCellLayout {
+                            vertical: Some(*vertical),
+                            ..Default::default()
+                        },
+                    ),
+                    (0xf636, [first, end, fit]) => (
+                        *first,
+                        *end,
+                        TableCellLayout {
+                            fit_text: Some(*fit == 1),
+                            ..Default::default()
+                        },
+                    ),
+                    (0xd639, [3, first, end, nowrap]) => (
+                        *first,
+                        *end,
+                        TableCellLayout {
+                            no_wrap: Some(*nowrap == 1),
+                            ..Default::default()
+                        },
+                    ),
+                    _ => return Ok(()),
+                };
+                for column in usize::from(first)..usize::from(end).min(63) {
+                    options
+                        .cell_layouts
+                        .entry(column)
+                        .or_default()
+                        .apply(layout);
+                }
+            }
             0xd62b if record.len() == 5 && matches!(record[4], 0 | 1 | 3) => {
                 options
                     .vertical_merges
@@ -785,6 +871,7 @@ fn doc_row_mark_resolves_direct_and_piece_flags() {
             vertical_merges: BTreeMap::new(),
             horizontal_merges: BTreeMap::new(),
             row_layout: TableRowLayout::default(),
+            cell_layouts: BTreeMap::new(),
         }],
         normal: EffectiveStyle::default(),
         styles: Vec::new(),
@@ -1341,6 +1428,7 @@ struct EffectiveParagraph {
     vertical_merges: BTreeMap<usize, u8>,
     horizontal_merges: BTreeMap<usize, u8>,
     row_layout: TableRowLayout,
+    cell_layouts: BTreeMap<usize, TableCellLayout>,
 }
 
 struct ExportStyle {
@@ -1580,6 +1668,25 @@ impl ParagraphProperties {
             .apply(piece.row_layout)
     }
 
+    pub(super) fn table_cell_layouts(
+        properties: Option<&Self>,
+        fc: usize,
+        piece: &PieceOptions,
+    ) -> BTreeMap<usize, TableCellLayout> {
+        let mut layouts = if piece.table_edges.is_none() {
+            properties
+                .and_then(|properties| properties.at(fc))
+                .map(|entry| entry.cell_layouts.clone())
+                .unwrap_or_default()
+        } else {
+            BTreeMap::new()
+        };
+        for (&column, &layout) in &piece.cell_layouts {
+            layouts.entry(column).or_default().apply(layout);
+        }
+        layouts
+    }
+
     fn style_at(&self, fc: usize) -> &EffectiveStyle {
         self.at(fc).map_or(&self.normal, |entry| &entry.style)
     }
@@ -1693,6 +1800,7 @@ impl ParagraphProperties {
                 let vertical_merges = std::mem::take(&mut overrides.vertical_merges);
                 let horizontal_merges = std::mem::take(&mut overrides.horizontal_merges);
                 let row_layout = overrides.row_layout;
+                let cell_layouts = std::mem::take(&mut overrides.cell_layouts);
                 style.apply(overrides);
                 if index != 0
                     || style.values != normal.values
@@ -1705,6 +1813,7 @@ impl ParagraphProperties {
                     || !vertical_merges.is_empty()
                     || !horizontal_merges.is_empty()
                     || row_layout != TableRowLayout::default()
+                    || !cell_layouts.is_empty()
                 {
                     nondefault.push(EffectiveParagraph {
                         range: entry.range,
@@ -1719,6 +1828,7 @@ impl ParagraphProperties {
                         vertical_merges,
                         horizontal_merges,
                         row_layout,
+                        cell_layouts,
                     });
                 }
             }

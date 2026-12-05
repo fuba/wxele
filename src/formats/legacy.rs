@@ -1122,6 +1122,7 @@ struct DocTableRow {
     vertical_merges: BTreeMap<usize, u8>,
     horizontal_merges: BTreeMap<usize, u8>,
     layout: doc_paragraph_grid::TableRowLayout,
+    cell_layouts: BTreeMap<usize, doc_paragraph_grid::TableCellLayout>,
 }
 
 fn doc_table_row(
@@ -1169,6 +1170,7 @@ fn doc_table_row(
         vertical_merges: BTreeMap::new(),
         horizontal_merges: BTreeMap::new(),
         layout: doc_paragraph_grid::TableRowLayout::default(),
+        cell_layouts: BTreeMap::new(),
     })
 }
 
@@ -1402,6 +1404,30 @@ fn project_doc_table(
             }
             if let Some(Some(borders)) = row.cell_borders.get(index) {
                 properties.push(borders.clone());
+            }
+            if let Some(layout) = row.cell_layouts.get(&index) {
+                if layout.prevent_wrap() {
+                    properties.push(body.new_child("noWrap"));
+                }
+                if layout.fit_text == Some(true) {
+                    properties.push(body.new_child("tcFitText"));
+                }
+                if let Some(direction) = match layout.direction {
+                    Some(1) => Some("tbLrV"),
+                    Some(3) => Some("btLr"),
+                    Some(5) => Some("tbRl"),
+                    _ => None,
+                } {
+                    properties.push(body.new_child("textDirection").with("w:val", direction));
+                }
+                if let Some(alignment) = match layout.vertical {
+                    Some(1) => Some("center"),
+                    Some(2) => Some("bottom"),
+                    _ => None,
+                } {
+                    properties.push(body.new_child("vAlign").with("w:val", alignment));
+                }
+                docx::order_cell_properties(&mut properties);
             }
             cell.push(properties);
             for column in index..end {
@@ -1734,6 +1760,56 @@ fn doc_table_row_pagination_preserves_height_split_flags_and_repeated_headers() 
             .collect();
         assert!(drawn.contains('H') && drawn.contains(letter), "{drawn}");
     }
+}
+
+#[test]
+fn doc_table_cell_text_layout_reaches_printed_glyphs() {
+    use doc_paragraph_grid::{ParagraphProperties, piece_options};
+
+    let raw: Vec<_> = "A\u{7}B\u{7}C\u{7}\u{7}Z\r".encode_utf16().collect();
+    let mut row = doc_table_row(&raw, 6, &[0, 1440, 2880, 4320], |_| false).unwrap();
+    let records = [
+        7, 0x94, 0x60, 0xf6, // exact height 123.2 points
+        0x2c, 0xd6, 3, 0, 1, 2, // A bottom
+        0x29, 0x76, 1, 2, 1, 0, // B clockwise
+        0x39, 0xd6, 3, 2, 3, 1, // C no wrap
+        0x36, 0xf6, 2, 3, 1, // C fit text
+    ];
+    let piece = piece_options(1, &[&records], &[]).unwrap();
+    row.layout = ParagraphProperties::table_row_layout(None, 0, &piece);
+    row.cell_layouts = ParagraphProperties::table_cell_layouts(None, 0, &piece);
+    let normalized: Vec<_> = raw
+        .into_iter()
+        .map(|unit| if unit == 7 { 13 } else { unit })
+        .collect();
+    let mut doc = Document::new(Kind::Document);
+    doc.content = Content::Text(doc_paragraphs(&normalized, true).unwrap());
+    let mut package = docx::write(&doc).unwrap();
+    let mut root = package.get("word/document.xml").unwrap();
+    project_doc_table_rows(root.child_mut("body").unwrap(), &[(0, &row)]).unwrap();
+    let tables = super::docx_tables::read(&root).unwrap();
+    let cells = &tables.tables[0].rows[0].cells;
+    assert_eq!(cells[0].vertical, "bottom");
+    assert_eq!(
+        cells[1].text_direction,
+        super::docx_tables::CellTextDirection::Clockwise
+    );
+    assert!(cells[2].fit_text && cells[2].no_wrap);
+    package.put("word/document.xml", &root);
+    let reopened = docx::read(package).unwrap();
+    let pages = crate::layout::pages(&reopened, &mut crate::layout::TextEngine::default()).unwrap();
+    let glyph = |label| {
+        pages[0]
+            .draws
+            .iter()
+            .find_map(|draw| match draw {
+                crate::layout::Draw::Glyph(glyph) if glyph.unicode == label => Some(glyph),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert_eq!(glyph("B").rotation, 90.);
+    assert!(glyph("A").y > glyph("C").y + 60.);
 }
 
 fn doc_dop_range(
@@ -2439,6 +2515,11 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
                 );
                 row.layout =
                     ParagraphProperties::table_row_layout(paragraph_properties.as_ref(), fc, piece);
+                row.cell_layouts = ParagraphProperties::table_cell_layouts(
+                    paragraph_properties.as_ref(),
+                    fc,
+                    piece,
+                );
                 table_rows.push(row);
             }
         }
