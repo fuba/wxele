@@ -7162,6 +7162,25 @@ mod format_editor_tests {
             ));
             assert!(drag.edge_scroll_at.is_none());
         }
+        let (_, column_x, column_width) = visible_columns[1];
+        let (_, row_y, row_height) = visible_rows[1];
+        let fill_source = (12, 8, 12, 8);
+        assert_eq!(
+            frozen_grid.fill_target(
+                frozen_bounds,
+                Point::new(column_x + column_width / 2., corner.y),
+                fill_source,
+            ),
+            (Some((1, 8, 11, 8)), (0, 0))
+        );
+        assert_eq!(
+            frozen_grid.fill_target(
+                frozen_bounds,
+                Point::new(corner.x, row_y + row_height / 2.),
+                fill_source,
+            ),
+            (Some((12, 1, 12, 7)), (0, 0))
+        );
         let large_row_grid = Grid {
             rows: vec![1_000_000],
             ..grid.clone()
@@ -60692,6 +60711,25 @@ impl Grid<'_> {
         step
     }
 
+    fn scroll_past_frozen_cells(
+        &self,
+        body: Rectangle,
+        point: Point,
+        (row, column): (u32, u32),
+        (mut rows, mut columns): (i32, i32),
+    ) -> (i32, i32) {
+        // Dragging onto a visible frozen cell shouldn't move the scrolling pane.
+        if let Some((frozen_rows, frozen_columns)) = self.sheet.frozen_panes {
+            if row <= frozen_rows && (body.y..body.y + body.height).contains(&point.y) {
+                rows = rows.max(0);
+            }
+            if column <= frozen_columns && (body.x..body.x + body.width).contains(&point.x) {
+                columns = columns.max(0);
+            }
+        }
+        (rows, columns)
+    }
+
     fn fill_target(
         &self,
         bounds: Rectangle,
@@ -60711,10 +60749,10 @@ impl Grid<'_> {
             self.sheet.right_to_left,
         );
         let (y, rows) = ui_runtime::grid_drag_edge(point.y, body.y, body.y + body.height, false);
-        let scroll = (rows, columns);
         let Some(cell) = self.drag_cell_at(Point::new(x, y), bounds) else {
-            return (None, scroll);
+            return (None, (rows, columns));
         };
+        let (rows, columns) = self.scroll_past_frozen_cells(body, point, cell, (rows, columns));
         let (row, column) = grid_navigation_destination(self.sheet, cell, false);
         let (first_row, first_column, last_row, last_column) = source;
         use crate::sheet_edit::Axis;
@@ -60725,7 +60763,7 @@ impl Grid<'_> {
             Some((Axis::Column, first, last)) => {
                 (Some((first_row, first, last_row, last)), (0, columns))
             }
-            None => (None, scroll),
+            None => (None, (rows, columns)),
         }
     }
     fn heading_corner(&self, viewport: f32) -> Option<Rectangle> {
@@ -62175,26 +62213,20 @@ impl canvas::Program<Message> for Grid<'_> {
             let top = self.body_top();
             let bottom = bounds.height;
             if left < right && top < bottom {
-                let (y, mut rows) = ui_runtime::grid_drag_edge(position.y, top, bottom, false);
-                let (x, mut columns) =
+                let (y, rows) = ui_runtime::grid_drag_edge(position.y, top, bottom, false);
+                let (x, columns) =
                     ui_runtime::grid_drag_edge(position.x, left, right, self.sheet.right_to_left);
                 let edge_cell = (rows != 0 || columns != 0)
                     .then(|| self.drag_cell_at(Point::new(x, y), bounds))
                     .flatten();
-                // Frozen cells are already visible even when the scrolling pane is far away.
-                if let (Some((frozen_rows, frozen_columns)), Some((row, column))) =
-                    (self.sheet.frozen_panes, edge_cell)
-                {
-                    if rows < 0 && row <= frozen_rows && (top..bottom).contains(&position.y) {
-                        rows = 0;
-                    }
-                    if columns < 0
-                        && column <= frozen_columns
-                        && (left..right).contains(&position.x)
-                    {
-                        columns = 0;
-                    }
-                }
+                let (rows, columns) = edge_cell.map_or((rows, columns), |cell| {
+                    self.scroll_past_frozen_cells(
+                        self.grid_body(bounds),
+                        position,
+                        cell,
+                        (rows, columns),
+                    )
+                });
                 let inside = position.x >= left
                     && position.x < right
                     && position.y >= top
