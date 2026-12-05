@@ -3405,6 +3405,7 @@ fn chart_group_for_write(
     }
     unsupported_edits.grouping = false;
     unsupported_edits.legend_layout = None;
+    unsupported_edits.legend_relative_offsets = None;
     unsupported_edits.legend_position = false;
     unsupported_edits.legend = false;
     if matches!(group.local(), "pieChart" | "doughnutChart") {

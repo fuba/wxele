@@ -10699,6 +10699,7 @@ fn legend_changed(edits: &ChartEdits) -> bool {
         || edits.legend
         || edits.legend_position
         || edits.legend_layout.is_some()
+        || edits.legend_relative_offsets.is_some()
         || edits.legend_paint.contains(&true)
         || edits.legend_shadow
         || edits.legend_line_dash
@@ -12609,10 +12610,10 @@ fn deleted_legend_indices(xml: &Element) -> BTreeSet<u32> {
 }
 
 pub(crate) fn legend_manual_layout(chart: &Chart) -> Option<[Option<(bool, f32)>; 4]> {
-    if let Some(values) = chart.edits.legend_layout {
-        return Some(std::array::from_fn(|index| {
-            values[index].map(|value| (index < 2, value as f32 / 1_000_000.))
-        }));
+    if let Some(values) = legend_layout_edit(chart) {
+        return Some(
+            values.map(|value| value.map(|(edge, value)| (edge, value as f32 / 1_000_000.))),
+        );
     }
     if chart.edits.legend_position {
         return None;
@@ -12622,6 +12623,23 @@ pub(crate) fn legend_manual_layout(chart: &Chart) -> Option<[Option<(bool, f32)>
         .child_ns("layout", C)?
         .child_ns("manualLayout", C)?;
     read_manual_chart_layout(layout)
+}
+
+fn legend_layout_edit(chart: &Chart) -> Option<[Option<(bool, i64)>; 4]> {
+    let offsets = chart.edits.legend_relative_offsets.unwrap_or_default();
+    let absolute = chart.edits.legend_layout.unwrap_or_default();
+    (chart.edits.legend_layout.is_some() || chart.edits.legend_relative_offsets.is_some()).then(
+        || {
+            std::array::from_fn(|axis| {
+                offsets
+                    .get(axis)
+                    .copied()
+                    .flatten()
+                    .map(|value| (false, i64::from(value)))
+                    .or_else(|| absolute[axis].map(|value| (axis < 2, i64::from(value))))
+            })
+        },
+    )
 }
 
 pub(crate) type ChartLayoutCoordinates = [Option<(bool, f32)>; 4];
@@ -13099,6 +13117,7 @@ fn update_legend(xml: &mut Element, chart: &Chart, full: bool) -> Result<()> {
     if full || chart.edits.legend_position {
         if chart.edits.legend_position
             && chart.edits.legend_layout.is_none()
+            && chart.edits.legend_relative_offsets.is_none()
             && let Some(layout) = legend.child_ns_mut("layout", C)
         {
             layout.remove_ns("manualLayout", C);
@@ -13115,13 +13134,20 @@ fn update_legend(xml: &mut Element, chart: &Chart, full: bool) -> Result<()> {
             );
         }
     }
-    if let Some([x, y, w, h]) = chart.edits.legend_layout {
-        if [x, y, w, h].iter().all(Option::is_none)
-            || w == Some(0)
-            || h == Some(0)
-            || u64::from(x.unwrap_or(0)) + u64::from(w.unwrap_or(0)) > 1_000_000
-            || u64::from(y.unwrap_or(0)) + u64::from(h.unwrap_or(0)) > 1_000_000
-        {
+    if let Some(coordinates) = legend_layout_edit(chart) {
+        let [x, y, w, h] = coordinates;
+        let valid_extent = |position: Option<(bool, i64)>, size: Option<(bool, i64)>| {
+            let length = size.map_or(0, |(_, length)| length);
+            size.is_none_or(|_| length > 0 && length <= 1_000_000)
+                && position.is_none_or(|(edge, offset)| {
+                    if edge {
+                        offset >= 0 && offset + length <= 1_000_000
+                    } else {
+                        (-1_000_000..=1_000_000).contains(&offset)
+                    }
+                })
+        };
+        if coordinates.iter().all(Option::is_none) || !valid_extent(x, w) || !valid_extent(y, h) {
             return Err("凡例の配置がグラフの範囲外です".into());
         }
         if legend.child_ns("layout", C).is_none() {
@@ -13141,20 +13167,20 @@ fn update_legend(xml: &mut Element, chart: &Chart, full: bool) -> Result<()> {
         let fields = [
             "xMode", "yMode", "wMode", "hMode", "x", "y", "w", "h", "extLst",
         ];
-        for (index, value) in [x, y, w, h].into_iter().enumerate() {
+        for (index, value) in coordinates.into_iter().enumerate() {
             let mode = fields[index];
             let name = fields[index + 4];
-            if let Some(value) = value {
+            if let Some((edge, value)) = value {
                 set_axis_value(
                     manual,
                     mode,
-                    if index < 2 { "edge" } else { "factor" },
+                    if edge { "edge" } else { "factor" },
                     &fields[index + 1..],
                 );
                 set_axis_value(
                     manual,
                     name,
-                    &(f64::from(value) / 1_000_000.).to_string(),
+                    &(value as f64 / 1_000_000.).to_string(),
                     &fields[index + 5..],
                 );
             } else {

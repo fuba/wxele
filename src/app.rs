@@ -2323,6 +2323,16 @@ mod format_editor_tests {
                 [None, None, Some((false, 0.39875)), None],
             ),
             (
+                LegendPosition::Left,
+                "相対 -8, 相対 2.25, 25.0123, 自動",
+                [
+                    Some((false, -0.08)),
+                    Some((false, 0.0225)),
+                    Some((false, 0.250123)),
+                    None,
+                ],
+            ),
+            (
                 LegendPosition::Bottom,
                 "自動, 自動, 自動, 23.75",
                 [None, None, None, Some((false, 0.2375))],
@@ -2392,6 +2402,24 @@ mod format_editor_tests {
             Some((false, 0.25)),
         ]);
         assert_eq!(read(), expected);
+        let _ = app.update(Message::LegendLayoutDraft("相対 -8, 25, 25, 自動".into()));
+        let _ = app.update(Message::ApplyLegendLayout);
+        assert_eq!(app.legend_layout_draft, "相対 -8, 25, 25, 自動");
+        formats::save(app.doc_mut(), &path).unwrap();
+        assert_eq!(
+            read(),
+            Some([
+                Some((false, -0.08)),
+                Some((true, 0.25)),
+                Some((false, 0.25)),
+                None
+            ])
+        );
+        let _ = app.update(Message::AutoLegendLayout);
+        formats::save(app.doc_mut(), &path).unwrap();
+        assert_eq!(read(), None);
+        let _ = app.update(Message::LegendLayoutDraft("62.5, 25, 25, 25".into()));
+        let _ = app.update(Message::ApplyLegendLayout);
         let _ = app.update(Message::AutoLegendLayout);
         formats::save(app.doc_mut(), &path).unwrap();
         assert_eq!(read(), None);
@@ -51557,6 +51585,7 @@ impl App {
                             chart.edits.legend_position |= position != chart.legend_position;
                             if position != chart.legend_position {
                                 chart.edits.legend_layout = None;
+                                chart.edits.legend_relative_offsets = None;
                             }
                             chart.edits.legend_overlay |= overlay != chart.legend_overlay;
                             chart.legend_position = position;

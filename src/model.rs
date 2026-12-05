@@ -2793,6 +2793,8 @@ pub struct ChartEdits {
     pub legend_position: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legend_layout: Option<[Option<u32>; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legend_relative_offsets: Option<[Option<i32>; 2]>,
     #[serde(default)]
     pub plot_layout: Option<ChartPlotLayoutEdit>,
     #[serde(default)]

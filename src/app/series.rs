@@ -904,25 +904,32 @@ fn parse_layout_percentages(input: &str) -> Option<[u32; 4]> {
         .then_some([x, y, w, h])
 }
 
-fn parse_legend_percentages(input: &str) -> Option<[Option<u32>; 4]> {
+fn parse_legend_percentages(input: &str) -> Option<[Option<(bool, i32)>; 4]> {
     let fields = input
         .split([',', '、', '，'])
-        .map(|field| match field.trim() {
+        .enumerate()
+        .map(|(axis, field)| match field.trim() {
             "自動" => Some(None),
             value => {
+                let offset = value.strip_prefix("相対").filter(|_| axis < 2);
+                let edge = axis < 2 && offset.is_none();
+                let minimum = if offset.is_some() { -100. } else { 0. };
+                let value = offset.unwrap_or(value).trim();
                 let value = value.parse::<f64>().ok()?;
-                (0. ..=100.)
+                (minimum..=100.)
                     .contains(&value)
-                    .then_some(Some((value * 10_000.).round() as u32))
+                    .then_some(Some((edge, (value * 10_000.).round() as i32)))
             }
         });
-    let values: [Option<u32>; 4] = fields.collect::<Option<Vec<_>>>()?.try_into().ok()?;
+    let values: [Option<(bool, i32)>; 4] = fields.collect::<Option<Vec<_>>>()?.try_into().ok()?;
     let [x, y, w, h] = values;
-    (w != Some(0)
-        && h != Some(0)
-        && x.unwrap_or(0) + w.unwrap_or(0) <= 1_000_000
-        && y.unwrap_or(0) + h.unwrap_or(0) <= 1_000_000)
-        .then_some(values)
+    let valid_extent = |position: Option<(bool, i32)>, size: Option<(bool, i32)>| {
+        size != Some((false, 0))
+            && position.is_none_or(|(edge, offset)| {
+                !edge || offset + size.map_or(0, |(_, size)| size) <= 1_000_000
+            })
+    };
+    (valid_extent(x, w) && valid_extent(y, h)).then_some(values)
 }
 
 impl App {
@@ -1650,21 +1657,29 @@ impl App {
                 let values = formats::legend_manual_layout(chart)?;
                 if values
                     .iter()
-                    .enumerate()
-                    .any(|(axis, value)| value.is_some_and(|(edge, _)| edge != (axis < 2)))
+                    .skip(2)
+                    .any(|value| value.is_some_and(|(edge, _)| edge))
                 {
                     return None;
                 }
                 Some(
                     values
-                        .map(|value| {
+                        .into_iter()
+                        .enumerate()
+                        .map(|(axis, value)| {
                             value.map_or_else(
                                 || "自動".into(),
-                                |(_, value)| {
-                                    ((f64::from(value) * 1_000_000.).round() / 10_000.).to_string()
+                                |(edge, value)| {
+                                    let value = (f64::from(value) * 1_000_000.).round() / 10_000.;
+                                    if axis < 2 && !edge {
+                                        format!("相対 {value}")
+                                    } else {
+                                        value.to_string()
+                                    }
                                 },
                             )
                         })
+                        .collect::<Vec<_>>()
                         .join(", "),
                 )
             })
@@ -1691,14 +1706,14 @@ impl App {
         } else {
             let Some(values) = parse_legend_percentages(&self.legend_layout_draft) else {
                 self.status =
-                    "凡例の左・上・幅・高さを、グラフ内に収まる百分率か「自動」で指定してください"
+                    "凡例の左・上・幅・高さを百分率か「自動」で指定してください。左・上には「相対 -8」のようなずれも指定できます"
                         .into();
                 return;
             };
             automatic = values.iter().all(Option::is_none);
             let next = (!automatic).then(|| {
                 std::array::from_fn(|axis| {
-                    values[axis].map(|value| (axis < 2, value as f32 / 1_000_000.))
+                    values[axis].map(|(edge, value)| (edge, value as f32 / 1_000_000.))
                 })
             });
             if old == next {
@@ -1709,7 +1724,16 @@ impl App {
         self.checkpoint(false);
         if let Some(chart) = self.chart_frame_mut(selection) {
             let edits = &mut chart.edits;
-            edits.legend_layout = layout;
+            edits.legend_layout = layout.map(|values| {
+                std::array::from_fn(|axis| {
+                    values[axis]
+                        .and_then(|(edge, value)| (edge || axis >= 2).then_some(value as u32))
+                })
+            });
+            let offsets = layout.map_or([None; 2], |values| {
+                [0, 1].map(|axis| values[axis].and_then(|(edge, value)| (!edge).then_some(value)))
+            });
+            edits.legend_relative_offsets = offsets.iter().any(Option::is_some).then_some(offsets);
             edits.legend_position |= automatic;
         }
         self.sync_legend_layout();

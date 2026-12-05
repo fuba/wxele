@@ -16320,12 +16320,15 @@ fn legend_controls<'a>(chart: &Chart, layout: &'a str, editable: bool) -> Elemen
             .padding(3)
             .width(130),
             row![
-                text_input("左, 上, 幅, 高さ (% / 自動)", layout)
-                    .on_input_maybe(editable.then_some(Message::LegendLayoutDraft))
-                    .on_submit_maybe(editable.then_some(Message::ApplyLegendLayout))
-                    .size(10)
-                    .padding(3)
-                    .width(122),
+                hint(
+                    text_input("左, 上, 幅, 高さ (% / 自動)", layout)
+                        .on_input_maybe(editable.then_some(Message::LegendLayoutDraft))
+                        .on_submit_maybe(editable.then_some(Message::ApplyLegendLayout))
+                        .size(10)
+                        .padding(3)
+                        .width(122),
+                    "左・上に「相対 -8」と入力すると、自動位置から -8% ずらします。",
+                ),
                 command_toggle(
                     IconKind::Save,
                     "適用",
