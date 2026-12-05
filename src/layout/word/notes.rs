@@ -470,28 +470,29 @@ pub(super) fn prepare(
         let mut cursor = 0;
         let mut added = 0;
         let mut insertions = Vec::new();
-        let append =
-            |paragraph: &mut Paragraph, spans: &mut Vec<Span>, from, to| {
-                let start = paragraph.text.len();
-                paragraph.text.push_str(&text[from..to]);
-                if from == to {
-                    return;
-                }
-                if previous.is_empty() {
-                    spans.push(marker_span(
-                        start..paragraph.text.len(),
-                        paragraph.style.clone(),
-                    ));
-                } else {
-                    spans.extend(word_runs::slice(&previous, from..to).into_iter().map(
-                        |mut span| {
+        let append = |paragraph: &mut Paragraph, spans: &mut Vec<Span>, from, to| {
+            let start = paragraph.text.len();
+            paragraph.text.push_str(&text[from..to]);
+            if from == to {
+                return;
+            }
+            if previous.is_empty() {
+                spans.push(marker_span(
+                    start..paragraph.text.len(),
+                    paragraph.style.clone(),
+                ));
+            } else {
+                spans.extend(
+                    super::super::word_text::slice_with_ruby(&previous, &text, from..to)
+                        .into_iter()
+                        .map(|mut span| {
                             span.range.start += start;
                             span.range.end += start;
                             span
-                        },
-                    ));
-                }
-            };
+                        }),
+                );
+            }
+        };
         for (offset, label, note, preceding) in notes {
             append(paragraph, &mut spans[index], cursor, *offset);
             cursor = *offset;
@@ -1012,6 +1013,35 @@ mod tests {
         );
         assert!(pages[0].draws.iter().any(|draw| matches!(draw, Draw::Glyph(glyph)
             if glyph.unicode == "A" && glyph.color == [0xA0, 0, 0x30] && (glyph.size - 17.).abs() < 0.1)));
+    }
+
+    #[test]
+    fn preserves_ruby_when_printing_a_note_reference_between_parent_characters() {
+        let mut doc = fixture(
+            r#"<w:p><w:r><w:ruby><w:rt><w:r><w:t>はるなつあき</w:t></w:r></w:rt>
+            <w:rubyBase><w:r><w:t>春</w:t><w:footnoteReference w:id="7"/><w:t>夏</w:t>
+            <w:endnoteReference w:id="7"/><w:t>秋</w:t></w:r></w:rubyBase></w:ruby></w:r></w:p>"#,
+            r#"<w:p><w:r><w:footnoteRef/><w:t>Footnote</w:t></w:r></w:p>"#,
+        );
+        let package = Arc::make_mut(doc.package.as_mut().unwrap());
+        package.parts.insert("word/endnotes.xml".into(), br#"<w:endnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+            <w:endnote w:id="7"><w:p><w:r><w:endnoteRef/><w:t>Endnote</w:t></w:r></w:p></w:endnote></w:endnotes>"#.to_vec());
+        let mut rels = package.get("word/_rels/document.xml.rels").unwrap();
+        rels.push(
+            rels.new_child("Relationship")
+                .with("Id", "rId2")
+                .with(
+                    "Type",
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes",
+                )
+                .with("Target", "endnotes.xml"),
+        );
+        package.put("word/_rels/document.xml.rels", &rels);
+        let pages = crate::layout::pages(&doc, &mut TextEngine::default()).unwrap();
+        let printed: String = pages.iter().map(glyphs).collect();
+        for expected in ["春1夏i秋", "はるなつあき", "1Footnote", "iEndnote"] {
+            assert!(printed.contains(expected), "missing {expected}: {printed}");
+        }
     }
 
     #[test]
