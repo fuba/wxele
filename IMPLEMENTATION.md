@@ -3455,3 +3455,7 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 ## 右から左のシートの繰り返し列とフォント
 
 - `rtl-columns.xlsx` の標準スタイルは Noto Sans CJK JP 11 pt。Windows x64 の同一実行ファイルでこのフォントを同梱した場合と、実行ファイルのみの場合を比較した。同梱時の直接 PDF は、以前に同じフォントを使って生成した Windows・Linux 両方の PDF とバイト単位で一致した。実行ファイルのみの場合は列幅換算と用紙に収める倍率が変わり、繰り返し列と本文の境界に差が出た。証跡は `artifacts/rtl-print-font-check-20261205/verification.json`。
+
+## 日本語フォント付き Windows x64 配布版（d35e8cfa）
+
+- 日本語・中国語・韓国語・絵文字のフォントおよびライセンスを含む ZIP をローカルで作成した。展開後に925ファイルの目録・SHA-256を検査し、GUI の起動と6形式の直接 PDF および Microsoft Print to PDF を検証した。6形式の標準用紙サンプルは両経路で計9ページずつ一致した。独自用紙の右から左への XLSX は配布版の直接 PDF がフォント付きの既存検証結果とバイト一致した。Windows x64 の依存監査も通過。ZIP と証跡は `artifacts/windows-portable-d35e8cfa/`。
