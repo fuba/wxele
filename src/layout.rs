@@ -5802,18 +5802,42 @@ struct PrintDiagonal {
 
 impl PrintDiagonal {
     fn intersects(&self, [left, top, right, bottom]: [f64; 4]) -> bool {
-        crate::chart_scale::clip_horizontal_segment(
-            self.segment,
-            [left - self.pad, right + self.pad],
-        )
-        .and_then(|segment| {
-            crate::chart_scale::clip_horizontal_segment(
-                segment.map(|[x, y]| [y, x]),
-                [top - self.pad, bottom + self.pad],
-            )
-        })
-        .is_some()
+        let [[x1, y1], [x2, y2]] = self.segment;
+        let (dx, dy) = (x2 - x1, y2 - y1);
+        let length = dx.hypot(dy);
+        if length <= 0. || left >= right || top >= bottom {
+            return false;
+        }
+        let (ux, uy) = (dx / length, dy / length);
+        let (ax, ay) = (ux.abs(), uy.abs());
+        let (half_w, half_h) = ((right - left) / 2., (bottom - top) / 2.);
+        let (cx, cy) = (left - x1 + half_w - dx / 2., top - y1 + half_h - dy / 2.);
+        let half_length = length / 2.;
+
+        // A butt-ended stroke has different limits along and across the line.
+        // Test both of those axes as well as the horizontal and vertical axes.
+        let overlaps = |distance: f64, reach: f64| {
+            let tolerance = reach * f64::EPSILON * 8.;
+            reach - distance.abs() > tolerance
+        };
+        overlaps(cx, half_w + half_length * ax + self.pad * ay)
+            && overlaps(cy, half_h + half_length * ay + self.pad * ax)
+            && overlaps(cx * ux + cy * uy, half_length + half_w * ax + half_h * ay)
+            && overlaps(cy * ux - cx * uy, self.pad + half_w * ay + half_h * ax)
     }
+}
+
+#[test]
+fn diagonal_print_tiles_exclude_corners_the_stroke_cannot_reach() {
+    let diagonal = PrintDiagonal {
+        area: (1, 1, 2, 2),
+        segment: [[0., 0.], [10., 10.]],
+        pad: 0.25,
+    };
+    assert!(!diagonal.intersects([2., 0., 3., 1.55]));
+    assert!(diagonal.intersects([2., 0., 3., 1.75]));
+    assert!(!diagonal.intersects([-0.2, -0.2, 0., 0.]));
+    assert!(diagonal.intersects([9.8, 9.8, 10., 10.]));
 }
 
 struct PrintShape {
