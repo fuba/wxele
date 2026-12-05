@@ -216,10 +216,16 @@ impl LineNumbers {
     }
 }
 pub(crate) struct PageBorders {
-    pub edges: [Option<(super::docx_tables::Border, f32)>; 4],
+    pub edges: [Option<PageBorder>; 4],
     pub from_page: bool,
     pub front: bool,
     pub display: BorderDisplay,
+}
+
+pub(crate) struct PageBorder {
+    pub line: super::docx_tables::Border,
+    pub space: f32,
+    pub shadow: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BorderDisplay {
@@ -287,7 +293,11 @@ impl PageBorders {
                 .attr("w:space")
                 .and_then(|space| space.parse::<u32>().ok())
                 .unwrap_or(0) as f32;
-            Some((border, space))
+            Some(PageBorder {
+                line: border,
+                space,
+                shadow: matches!(element.attr("w:shadow"), Some("1" | "true" | "on")),
+            })
         });
         Ok(Self {
             edges,

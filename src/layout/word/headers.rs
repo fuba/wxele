@@ -271,7 +271,7 @@ impl Furniture<'_> {
         };
         let direction = if borders.from_page { 1. } else { -1. };
         let [top, right, bottom, left] = std::array::from_fn(|i| {
-            let space = borders.edges[i].as_ref().map_or(0., |(_, space)| *space);
+            let space = borders.edges[i].as_ref().map_or(0., |edge| edge.space);
             let inward = if matches!(i, 0 | 3) {
                 direction
             } else {
@@ -289,9 +289,22 @@ impl Furniture<'_> {
             (right, bottom, left, bottom),
             (left, bottom, left, top),
         ];
+        for (index, (x, y, x2, y2)) in lines.into_iter().enumerate().skip(1).take(2) {
+            if let Some(edge) = borders.edges[index].as_ref().filter(|edge| edge.shadow) {
+                let offset = edge.line.width;
+                super::tables::rule(
+                    draws,
+                    &edge.line,
+                    x + offset,
+                    y + offset,
+                    x2 + offset,
+                    y2 + offset,
+                );
+            }
+        }
         for (edge, (x, y, x2, y2)) in borders.edges.iter().zip(lines) {
-            if let Some((border, _)) = edge {
-                super::tables::rule(draws, border, x, y, x2, y2);
+            if let Some(edge) = edge {
+                super::tables::rule(draws, &edge.line, x, y, x2, y2);
             }
         }
     }
@@ -308,6 +321,56 @@ impl Furniture<'_> {
         }
         Ok(body)
     }
+}
+
+#[test]
+fn word_page_border_stops_at_the_adjacent_edge_and_draws_its_shadow() {
+    let mut doc = Document::new(Kind::Document);
+    doc.set_text("ページ罫線");
+    let mut package = crate::formats::docx::write(&doc).unwrap();
+    let mut root = package.get("word/document.xml").unwrap();
+    let section = root.child_mut("body").unwrap().child_mut("sectPr").unwrap();
+    let mut borders = section.new_child("pgBorders").with("w:offsetFrom", "page");
+    for name in ["top", "right"] {
+        borders.push(
+            borders
+                .new_child(name)
+                .with("w:val", "single")
+                .with("w:sz", "8")
+                .with("w:space", "24")
+                .with("w:color", "AA5500")
+                .with("w:shadow", "1"),
+        );
+    }
+    section.push(borders);
+    package.put("word/document.xml", &root);
+    let doc = crate::formats::docx::read(package).unwrap();
+    let pages = crate::layout::pages(&doc, &mut TextEngine::default()).unwrap();
+    let page = &pages[0];
+    let lines: Vec<_> = page
+        .draws
+        .iter()
+        .filter_map(|draw| match draw {
+            Draw::Line {
+                x,
+                y,
+                x2,
+                y2,
+                color: [170, 85, 0],
+                ..
+            } => Some([*x, *y, *x2, *y2]),
+            _ => None,
+        })
+        .collect();
+    let right = page.width - 24.;
+    assert_eq!(
+        lines,
+        [
+            [right + 1., 25., right + 1., page.height + 1.],
+            [0., 24., right, 24.],
+            [right, 24., right, page.height],
+        ]
+    );
 }
 
 #[test]
