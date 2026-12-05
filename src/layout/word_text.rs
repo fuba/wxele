@@ -12,6 +12,26 @@ fn word_family<'a>(fonts: &'a FontSystem, name: &'a str) -> Family<'a> {
     }
 }
 
+fn discretionary_hyphen<'a>(
+    fonts: &FontSystem,
+    text: &str,
+    glyphs: &'a [cosmic_text::LayoutGlyph],
+    end: usize,
+) -> Option<(usize, &'a cosmic_text::LayoutGlyph, u16, f32)> {
+    let start = text.get(..end)?.strip_suffix('\u{ad}')?.len();
+    let source = glyphs
+        .iter()
+        .filter(|glyph| glyph.start <= start)
+        .max_by_key(|glyph| glyph.start)?;
+    fonts.db().with_face_data(source.font_id, |data, index| {
+        let face = ttf_parser::Face::parse(data, index).ok()?;
+        let id = face.glyph_index('-')?;
+        let advance = f32::from(face.glyph_hor_advance(id)?) * source.font_size
+            / f32::from(face.units_per_em());
+        Some((start, source, id.0, advance))
+    })?
+}
+
 pub(super) fn iteration_mark(c: char) -> bool {
     matches!(c, '々' | '〱'..='〵' | '〻')
 }
@@ -1558,6 +1578,7 @@ impl TextEngine {
             || break_latin_words
             || inline_objects
             || has_groups
+            || (style.wrap && has_discretionary_hyphens)
             || join_iteration_marks;
         let first_indent = tabs.as_ref().map_or(0., |tabs| tabs.first_indent);
         let wrap_mode = word_wrap_mode(format);
@@ -1772,6 +1793,10 @@ impl TextEngine {
                 }
                 let rtl = shaped.rtl;
                 let mut line_leaders = std::collections::BTreeMap::new();
+                let break_advance = |glyphs: &[cosmic_text::LayoutGlyph], end| {
+                    discretionary_hyphen(&self.fonts, line.text(), glyphs, end)
+                        .map(|(_, _, _, advance)| advance)
+                };
                 custom_layouts.extend(
                     layout_wrapped_line(
                         shaped,
@@ -1789,6 +1814,8 @@ impl TextEngine {
                             word_decimal: tabs.as_ref().is_some_and(|tabs| tabs.word_decimal),
                         }),
                         &mut line_leaders,
+                        (style.wrap && has_discretionary_hyphens)
+                            .then_some(&break_advance as &crate::header_footer::BreakAdvance<'_>),
                     )
                     .into_iter()
                     .map(|layout| (index, rtl, layout)),
@@ -1885,23 +1912,8 @@ impl TextEngine {
                 .filter(|(_, (next, _))| has_discretionary_hyphens && next.line_i == run.line_i)
                 .and_then(|(_, (next, _))| next.glyphs.iter().map(|glyph| glyph.start).min())
                 .and_then(|end| {
-                    let start = run.text.get(..end)?.strip_suffix('\u{ad}')?.len();
-                    let source = run
-                        .glyphs
-                        .iter()
-                        .filter(|glyph| glyph.start <= start)
-                        .max_by_key(|glyph| glyph.start)?;
-                    let (id, advance) =
-                        self.fonts
-                            .db()
-                            .with_face_data(source.font_id, |data, index| {
-                                let face = ttf_parser::Face::parse(data, index).ok()?;
-                                let id = face.glyph_index('-')?;
-                                let advance = f32::from(face.glyph_hor_advance(id)?)
-                                    * source.font_size
-                                    / f32::from(face.units_per_em());
-                                Some((id.0, advance))
-                            })??;
+                    let (start, source, id, advance) =
+                        discretionary_hyphen(&self.fonts, run.text, run.glyphs, end)?;
                     let mut glyphs = run.glyphs.to_vec();
                     let mut hyphen = source.clone();
                     glyphs.retain(|glyph| glyph.start != start || glyph.end != end);

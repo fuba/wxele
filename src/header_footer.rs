@@ -1122,6 +1122,8 @@ fn word_decimal_tabs_follow_the_selected_separator() {
     }
 }
 
+pub(crate) type BreakAdvance<'a> = dyn Fn(&[cosmic_text::LayoutGlyph], usize) -> Option<f32> + 'a;
+
 pub(crate) fn layout_wrapped_line(
     mut shaped: cosmic_text::ShapeLine,
     width: f32,
@@ -1130,6 +1132,7 @@ pub(crate) fn layout_wrapped_line(
     text: &str,
     tabs: Option<TabStops<'_>>,
     placed_tabs: &mut std::collections::BTreeMap<usize, (TabAlignment, Option<TabLeader>)>,
+    break_advance: Option<&BreakAdvance<'_>>,
 ) -> Vec<cosmic_text::LayoutLine> {
     if let Some(tabs) = tabs.filter(|tabs| tabs.relax_kinsoku || tabs.break_latin_words) {
         crate::layout::add_word_break_opportunities(
@@ -1175,12 +1178,55 @@ pub(crate) fn layout_wrapped_line(
         });
         // An auto-fit cell's width is measured with these same tab advances,
         // then reconstructed from column edges and margins in points.
-        let mut lines = layout(
-            &shaped,
-            width - indent + if first_tab.is_some() { 0.001 } else { 0. },
-        );
+        let available = width - indent + if first_tab.is_some() { 0.001 } else { 0. };
+        let mut lines = layout(&shaped, available);
         let start =
             |line: &cosmic_text::LayoutLine| line.glyphs.iter().map(|glyph| glyph.start).min();
+        let overflow = |line: &cosmic_text::LayoutLine, next: &cosmic_text::LayoutLine| {
+            let advance = break_advance?(&line.glyphs, start(next)?)?;
+            (line.w + advance > available + 0.001).then_some(advance)
+        };
+        let first_overflow = break_advance.and_then(|_| {
+            lines
+                .windows(2)
+                .position(|pair| overflow(&pair[0], &pair[1]).is_some())
+        });
+        let mut retried = false;
+        if first_overflow == Some(0) {
+            let mut limit = available;
+            while lines
+                .get(1)
+                .and_then(|next| overflow(&lines[0], next))
+                .is_some()
+            {
+                // Reject the current break and keep the nearest earlier candidate.
+                let reduced = lines[0].w.min(limit) - 0.001;
+                if reduced < 1. {
+                    break;
+                }
+                let retry = layout(&shaped, reduced);
+                if retry
+                    .get(1)
+                    .and_then(start)
+                    .is_none_or(|next| Some(next) >= lines.get(1).and_then(start))
+                {
+                    break;
+                }
+                limit = reduced;
+                lines = retry;
+                retried = true;
+            }
+            if retried {
+                let shift = match align {
+                    cosmic_text::Align::Right => available - limit,
+                    cosmic_text::Align::Center => (available - limit) / 2.,
+                    _ => 0.,
+                };
+                for glyph in &mut lines[0].glyphs {
+                    glyph.x += shift;
+                }
+            }
+        }
         // Lines before the first remaining tab are already correct at the normal width.
         let consumed = if let Some(tab) = first_tab.filter(|_| indent == 0.) {
             lines
@@ -1192,9 +1238,14 @@ pub(crate) fn layout_wrapped_line(
         } else {
             1
         };
+        let consumed = match first_overflow.map(|index| index.max(1)) {
+            Some(index) if indent != 0. || first_tab.is_some() => consumed.min(index),
+            Some(index) => index,
+            None => consumed,
+        };
         let boundary = lines.get(consumed).and_then(start);
         let Some(boundary) = boundary.filter(|boundary| {
-            (indent != 0. || first_tab.is_some())
+            (indent != 0. || first_tab.is_some() || first_overflow.is_some())
                 && previous.is_none_or(|previous| *boundary > previous)
         }) else {
             output.extend(lines);
@@ -1517,6 +1568,7 @@ fn render_with_wrap(
                     line.text(),
                     tabs,
                     &mut leaders,
+                    None,
                 )
                 .into_iter()
                 .map(|layout| (line_i, rtl, layout)),
