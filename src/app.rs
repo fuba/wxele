@@ -8544,12 +8544,17 @@ mod format_editor_tests {
                 expected
             );
             drag.edge_scroll_at = Some(deadline);
+            drag.edge_scroll_progress = Some(GridEdgeScrollProgress {
+                origin: (Some(1), 0),
+                step: (1, 0),
+            });
             assert!(
                 canvas::Program::update(&drag_grid, &mut drag, &cancel, bounds, cursor).is_some()
             );
             assert!(drag.dimension_drag.is_none());
             assert!(!drag.dragging);
             assert!(drag.edge_scroll_at.is_none());
+            assert!(drag.edge_scroll_progress.is_none());
             assert!(
                 canvas::Program::update(
                     &drag_grid,
@@ -62116,6 +62121,7 @@ impl canvas::Program<Message> for Grid<'_> {
             state.dragging = false;
             state.wheel_drag_recheck = false;
             state.edge_scroll_at = None;
+            state.edge_scroll_progress = None;
             state.last_drag_cell = None;
             state.cell_click = None;
             return Some(canvas::Action::request_redraw().and_capture());
