@@ -423,6 +423,63 @@ fn xls_preserves_standard_and_extended_logarithmic_scales() {
 }
 
 #[test]
+fn xls_roundtrip_keeps_signed_legend_offsets_and_anchor_modes() {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("research/compatibility-fixtures/apache-poi/WithChart.xls");
+    let mut document = formats::open(&source).unwrap();
+    let Content::Sheets(sheets) = &mut document.content else {
+        panic!()
+    };
+    let chart = &mut sheets[1].charts[0];
+    let mut xml = super::super::xml::parse(chart.source_xml.as_ref().unwrap()).unwrap();
+    let legend = xml.child_mut("chart").unwrap().child_mut("legend").unwrap();
+    legend.remove("layout");
+    let mut layout = legend.new_child("layout");
+    let mut manual = layout.new_child("manualLayout");
+    for (name, value) in [
+        ("x", "-0.08"),
+        ("yMode", "edge"),
+        ("y", "0.21"),
+        ("wMode", "factor"),
+        ("w", "0.24"),
+    ] {
+        manual.push(manual.new_child(name).with("val", value));
+    }
+    layout.push(manual);
+    legend.push(layout);
+    chart.source_xml = Some(xml.bytes().into());
+    let expected = Some([
+        Some((false, -0.08)),
+        Some((true, 0.21)),
+        Some((false, 0.24)),
+        None,
+    ]);
+    assert_eq!(formats::legend_manual_layout(chart), expected);
+    let output = std::env::temp_dir().join(format!("wxele-legend-offset-{}.xls", new_chart_id()));
+    formats::save(&mut document, &output).unwrap();
+    let mut reopened = formats::open(&output).unwrap();
+    std::fs::remove_file(&output).unwrap();
+    let Content::Sheets(sheets) = &reopened.content else {
+        panic!()
+    };
+    assert_eq!(
+        formats::legend_manual_layout(&sheets[1].charts[0]),
+        expected
+    );
+    let xlsx = output.with_extension("xlsx");
+    formats::save(&mut reopened, &xlsx).unwrap();
+    let converted = formats::open(&xlsx).unwrap();
+    std::fs::remove_file(&xlsx).unwrap();
+    let Content::Sheets(sheets) = &converted.content else {
+        panic!()
+    };
+    assert_eq!(
+        formats::legend_manual_layout(&sheets[1].charts[0]),
+        expected
+    );
+}
+
+#[test]
 fn external_chart_workbooks_reopen_after_native_xls_save() {
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("research/compatibility-fixtures/apache-poi");
