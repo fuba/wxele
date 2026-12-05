@@ -4713,17 +4713,22 @@ fn conditional_edge(
             .unwrap_or_default();
     }
     let mut result = DifferentialBorder::default();
+    // Pivot and table formatting can contribute unranked border patches.
+    // A matched conditional formatting rule takes precedence over them.
+    let precedes = |candidate: Option<u32>, current: Option<u32>| {
+        candidate.is_some_and(|priority| current.is_none_or(|current| priority < current))
+    };
     for addr in [address(row, column), address(owner.0, owner.1)] {
         if let Some(borders) = sheet.conditional_borders.get(&addr) {
             let side = borders.sides()[side];
             if side.style.is_some()
-                && (result.style.is_none() || side.style_priority < result.style_priority)
+                && (result.style.is_none() || precedes(side.style_priority, result.style_priority))
             {
                 result.style = side.style.clone();
                 result.style_priority = side.style_priority;
             }
             if side.color.is_some()
-                && (result.color.is_none() || side.color_priority < result.color_priority)
+                && (result.color.is_none() || precedes(side.color_priority, result.color_priority))
             {
                 result.color = side.color;
                 result.color_priority = side.color_priority;
@@ -6851,4 +6856,50 @@ fn short_fixed_row_clips_wrapped_ruby_without_hiding_first_base_line() {
     let short = baseline(&cell, &mut engine, 20.);
     let tall = baseline(&cell, &mut engine, 80.);
     assert!((short - tall).abs() < 0.01, "{short} vs {tall}");
+}
+
+#[test]
+fn printed_merged_edge_prioritizes_a_conditional_rule_over_unranked_formatting() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let sheet = &mut sheets[0];
+    sheet.print.range = "A1:A2".into();
+    sheet.merges.push("A1:A2".into());
+    let color = [165, 25, 40];
+    for (address, style, edge_color, priority) in [
+        ("A1", "thick", [30, 55, 180], None),
+        ("A2", "dashed", color, Some(2)),
+    ] {
+        std::sync::Arc::make_mut(&mut sheet.conditional_borders).insert(
+            address.into(),
+            DifferentialBorders {
+                left: DifferentialBorder {
+                    style: Some(style.into()),
+                    color: Some(edge_color),
+                    style_priority: priority,
+                    color_priority: priority,
+                },
+                ..Default::default()
+            },
+        );
+    }
+
+    let pages = crate::layout::pages(&doc, &mut TextEngine::default()).unwrap();
+    assert_eq!(pages.len(), 1);
+    let strokes: Vec<_> = pages[0]
+        .draws
+        .iter()
+        .filter_map(|draw| match draw {
+            Draw::Path {
+                stroke: Some(stroke),
+                ..
+            } => Some(stroke),
+            _ => None,
+        })
+        .collect();
+    assert!(strokes.iter().any(|stroke| {
+        stroke.color == [color[0], color[1], color[2], 255] && stroke.dash == [2., 1.5]
+    }));
 }
