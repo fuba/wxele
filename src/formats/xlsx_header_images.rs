@@ -909,6 +909,9 @@ fn plain_header_image_drawing(root: &Element) -> bool {
                             (A, "alphaCeiling"),
                             (A, "alphaFloor"),
                             (A, "alphaRepl"),
+                            (A, "clrRepl"),
+                            (A, "duotone"),
+                            (A, "clrChange"),
                         ],
                     )
                 }
@@ -931,6 +934,25 @@ fn plain_header_image_drawing(root: &Element) -> bool {
                 (Some(A), "alphaRepl") if super::pictures::can_flatten_blip_effect(node) => {
                     (&["a"], &[])
                 }
+                (Some(A), "clrRepl" | "clrFrom" | "clrTo") if node.elements().count() == 1 => {
+                    (&[], &[(A, "srgbClr")])
+                }
+                (Some(A), "duotone") if node.elements().count() == 2 => (&[], &[(A, "srgbClr")]),
+                (Some(A), "clrChange")
+                    if node.elements().count() == 2
+                        && node
+                            .attr("useA")
+                            .is_none_or(|value| matches!(value, "0" | "1" | "true" | "false")) =>
+                {
+                    (&["useA"], &[(A, "clrFrom"), (A, "clrTo")])
+                }
+                (Some(A), "srgbClr")
+                    if node.attr("val").is_some_and(|value| {
+                        value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    }) =>
+                {
+                    (&["val"], &[])
+                }
                 (Some(A), "srcRect") => (&["l", "t", "r", "b"], &[]),
                 (Some(A), "fillRect")
                     if ["l", "t", "r", "b"].iter().all(|name| {
@@ -950,7 +972,7 @@ fn plain_header_image_drawing(root: &Element) -> bool {
                 _ => return false,
             };
         if !plain_header_element(node, attrs, children)
-            || node.local() != "wsDr"
+            || !matches!(node.local(), "wsDr" | "duotone")
                 && children.iter().any(|&(namespace, name)| {
                     node.elements()
                         .filter(|child| {
@@ -1576,19 +1598,19 @@ fn worksheet_drawingml_footer_roundtrips_as_an_xls_picture() {
             "oneCellAnchor",
             format!("<xdr:from>{marker}</xdr:from>{extent}"),
             "",
-            "<a:grayscl/>",
+            r#"<a:grayscl/><a:clrRepl><a:srgbClr val="179ABC"/></a:clrRepl>"#,
         ),
         (
             "absoluteAnchor",
             format!(r#"<xdr:pos x="12700" y="25400"/>{extent}"#),
             "",
-            r#"<a:biLevel thresh="70000"/><a:alphaModFix amt="50000"/>"#,
+            r#"<a:biLevel thresh="70000"/><a:duotone><a:srgbClr val="19282D"/><a:srgbClr val="F0EAD0"/></a:duotone><a:alphaModFix amt="50000"/>"#,
         ),
         (
             "twoCellAnchor",
             format!("<xdr:from>{marker}</xdr:from><xdr:to>{marker}</xdr:to>"),
             r#"<xdr:spPr><a:xfrm><a:ext cx="381000" cy="190500"/></a:xfrm></xdr:spPr>"#,
-            r#"<a:lum bright="25000" contrast="10000"/>"#,
+            r#"<a:clrChange useA="0"><a:clrFrom><a:srgbClr val="1F478D"/></a:clrFrom><a:clrTo><a:srgbClr val="FFE100"/></a:clrTo></a:clrChange>"#,
         ),
     ] {
         let drawing_xml = format!(
