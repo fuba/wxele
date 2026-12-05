@@ -81,7 +81,32 @@ fn native_xls_keeps_pie_category_and_percentage_labels_in_print() {
     assert!(pages[0].draws.iter().any(|draw| matches!(
         draw, crate::layout::Draw::Glyph(glyph) if glyph.unicode.contains('%')
     )));
-    for path in [source, modern, output] {
+    let hidden = source.with_extension("hidden.xls");
+    let mut reopened = reopened;
+    let Content::Sheets(sheets) = &mut reopened.content else {
+        panic!()
+    };
+    let chart = &mut sheets[1].charts[0];
+    super::super::charts::edit_pie_label_visibility(chart, 0, 1, true, Some(2)).unwrap();
+    save_xls_with_comparison_details(&mut reopened, &hidden);
+    let reopened = formats::open(&hidden).unwrap();
+    let Content::Sheets(sheets) = &reopened.content else {
+        panic!()
+    };
+    let chart = &sheets[1].charts[0];
+    assert!(!chart.pie.labels.points[&0].hidden);
+    assert!(chart.pie.labels.points[&1].hidden);
+    assert!(chart.pie.labels.points[&1].percent);
+    let pages = crate::layout::pages_for(
+        &reopened,
+        &mut crate::layout::TextEngine::default(),
+        crate::layout::PrintScope::Chart { sheet: 1, chart: 0 },
+    )
+    .unwrap();
+    assert!(!pages[0].draws.iter().any(|draw| matches!(
+        draw, crate::layout::Draw::Glyph(glyph) if glyph.unicode.contains('%')
+    )));
+    for path in [source, modern, output, hidden] {
         std::fs::remove_file(path).unwrap();
     }
 }
