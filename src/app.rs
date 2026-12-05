@@ -7322,6 +7322,14 @@ mod format_editor_tests {
             bounds,
             cell_cursor,
         );
+        let tiny_wheel = canvas::Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Pixels { x: 0., y: 4. },
+        });
+        assert!(
+            canvas::Program::update(&grid, &mut double_click, &tiny_wheel, bounds, cell_cursor)
+                .and_then(|action| action.into_inner().0)
+                .is_none()
+        );
         assert!(matches!(
             canvas::Program::update(&grid, &mut double_click, &press, bounds, cell_cursor)
                 .and_then(|action| action.into_inner().0),
@@ -7333,6 +7341,17 @@ mod format_editor_tests {
                 .and_then(|action| action.into_inner().0),
             Some(Message::GridDoubleClick(1, 1))
         ));
+        let _ = canvas::Program::update(&grid, &mut double_click, &press, bounds, cell_cursor);
+        let _ = canvas::Program::update(&grid, &mut double_click, &release, bounds, cell_cursor);
+        let scroll = canvas::Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Pixels { x: 0., y: 6. },
+        });
+        assert!(matches!(
+            canvas::Program::update(&grid, &mut double_click, &scroll, bounds, cell_cursor)
+                .and_then(|action| action.into_inner().0),
+            Some(Message::Scroll(-1, 0))
+        ));
+        assert!(double_click.cell_click.is_none());
         let mut click_then_drag = GridState::default();
         for event in [&press, &release, &press] {
             let _ =
@@ -7604,7 +7623,7 @@ mod format_editor_tests {
         ));
         assert!(matches!(
             send(release, first),
-            Some(Message::GridFinishSelection(Some((1, 1))))
+            Some(Message::GridDoubleClick(1, 1))
         ));
         assert!(send(mouse::Event::CursorLeft, mouse::Cursor::Unavailable).is_none());
         assert!(
@@ -61727,12 +61746,12 @@ impl canvas::Program<Message> for Grid<'_> {
                     mode,
                     self.sheet.right_to_left,
                 );
-                state.cell_click = None;
-                state.fill_click = None;
-                state.dimension_boundary_click = None;
                 if rows == 0 && columns == 0 {
                     return Some(canvas::Action::capture());
                 }
+                state.cell_click = None;
+                state.fill_click = None;
+                state.dimension_boundary_click = None;
                 let message = if state.control_down {
                     Message::StepUiScale(rows.saturating_neg())
                 } else {
