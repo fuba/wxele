@@ -3650,6 +3650,40 @@ fn is_generated_doc(bytes: &[u8]) -> Result<bool> {
         == generated_doc_marker(&word, &table, &data))
 }
 
+fn matches_generated_doc_without_marker(bytes: &[u8], doc: &Document, path: &Path) -> Result<bool> {
+    let mut source =
+        cfb::CompoundFile::open(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    if source.walk().any(|entry| {
+        !matches!(
+            entry.path().to_str(),
+            Some("/" | "/WordDocument" | "/0Table" | "/Data")
+        )
+    }) {
+        return Ok(false);
+    }
+    let Ok((_, rebuilt)) = generated_table_edit_document(doc).and_then(|mut doc| {
+        doc.path = Some(path.to_path_buf());
+        build_generated_document(&doc)
+    }) else {
+        return Ok(false);
+    };
+    let mut regenerated =
+        cfb::CompoundFile::open(Cursor::new(rebuilt)).map_err(|error| error.to_string())?;
+    for name in ["/WordDocument", "/0Table", "/Data"] {
+        match (source.is_stream(name), regenerated.is_stream(name)) {
+            (false, false) => (),
+            (true, true)
+                if compound_stream(&mut source, name)?
+                    == compound_stream(&mut regenerated, name)? =>
+            {
+                ()
+            }
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
 fn generated_table_shape(doc: &Document) -> Result<Vec<Vec<Vec<(usize, usize, usize, bool)>>>> {
     let Some(root) = word_document(doc)? else {
         return Ok(Vec::new());
@@ -3836,7 +3870,7 @@ fn normalize_generated_doc_projection(package: &mut Package) -> Result<()> {
     Ok(())
 }
 
-fn save_generated_document(doc: &mut Document, path: &Path) -> Result<()> {
+fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
     let Content::Text(paragraphs) = &doc.content else {
         return Err(FALLBACK.into());
     };
@@ -4111,6 +4145,11 @@ fn save_generated_document(doc: &mut Document, path: &Path) -> Result<()> {
         .and_then(|mut stream| stream.write_all(&generated_doc_marker(&word, &table, &data)))
         .map_err(|error| error.to_string())?;
     file.flush().map_err(|error| error.to_string())?;
+    Ok((saved, file.into_inner().into_inner()))
+}
+
+fn save_generated_document(doc: &mut Document, path: &Path) -> Result<()> {
+    let (saved, bytes) = build_generated_document(doc)?;
     if let Some(source) = doc.path.as_deref().filter(|source| {
         source
             .extension()
@@ -4119,7 +4158,7 @@ fn save_generated_document(doc: &mut Document, path: &Path) -> Result<()> {
     {
         return Err("保存中に元の DOC ファイルが変更されました。".into());
     }
-    atomic_write(path, &file.into_inner().into_inner())?;
+    atomic_write(path, &bytes)?;
     doc.content = saved.content;
     doc.package = saved.package;
     doc.word_parts = saved.word_parts;
@@ -4216,6 +4255,28 @@ fn generated_doc_saves_structural_table_edits_after_reopening() {
         (2, 2)
     );
     assert!(reopened.text().contains("保持😀"));
+}
+
+#[test]
+fn generated_doc_without_marker_can_save_a_new_table_row() {
+    let path = std::env::temp_dir().join(format!("wxele-doc-unmarked-{}.doc", new_chart_id()));
+    let mut doc = Document::new(Kind::Document);
+    doc.set_text("表");
+    let first = crate::formats::insert_word_table(&mut doc, 0, 2, 2).unwrap();
+    crate::formats::save(&mut doc, &path).unwrap();
+    {
+        let mut file = cfb::open_rw(&path).unwrap();
+        file.remove_stream(GENERATED_DOC_MARKER).unwrap();
+        file.flush().unwrap();
+    }
+    let mut doc = crate::formats::open(&path).unwrap();
+    crate::formats::edit_word_table_row(&mut doc, first, WordTableRowEdit::Below).unwrap();
+    let result = crate::formats::save(&mut doc, &path);
+    let written = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    result.unwrap();
+    assert!(is_generated_doc(&written).unwrap());
+    assert_eq!(generated_table_shape(&doc).unwrap()[0].len(), 3);
 }
 
 #[test]
@@ -5643,7 +5704,9 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
     let mut original = read_doc(source)?;
     let mut bytes = std::fs::read(source).map_err(|error| error.to_string())?;
     let generated = is_generated_doc(&bytes)?;
-    if generated && generated_table_shape(&original)? != generated_table_shape(doc)? {
+    if generated_table_shape(&original)? != generated_table_shape(doc)?
+        && (generated || matches_generated_doc_without_marker(&bytes, &original, source)?)
+    {
         let mut rebuilt = generated_table_edit_document(doc)?;
         save_generated_document(&mut rebuilt, path)?;
         *doc = rebuilt;
