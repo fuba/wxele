@@ -26710,10 +26710,28 @@ mod format_editor_tests {
         assert_eq!(totals(app.doc()), (Some(20.), Some(10.)));
         let _ = app.update(Message::Redo);
         assert_eq!(totals(app.doc()), (Some(20.), Some(10.5)));
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        sheets[0].widths.extend([(4, 8.), (5, 8.)]);
+        sheets[0].automatic_column_widths.insert(5, 8.);
+        let widths = |doc: &Document| {
+            let Content::Sheets(sheets) = &doc.content else {
+                unreachable!()
+            };
+            [sheets[0].column_width(4), sheets[0].column_width(5)]
+        };
         let _ = app.update(Message::PrintPagesDraft("1".into()));
         let _ = app.update(Message::RefreshAllPivotTables);
         assert_eq!(totals(app.doc()), (Some(21.), Some(10.5)));
+        let refreshed_widths = widths(app.doc());
+        assert_eq!(refreshed_widths[0], 8.);
+        assert!(refreshed_widths[1] > 8.);
         assert!(app.print_pages_draft.is_empty());
+        let _ = app.update(Message::Undo);
+        assert_eq!(widths(app.doc()), [8., 8.]);
+        let _ = app.update(Message::Redo);
+        assert_eq!(widths(app.doc()), refreshed_widths);
         assert_eq!(std::fs::read(&path).unwrap(), original);
         let _ = app.update(Message::Save);
         assert!(!app.doc().dirty);
@@ -37540,6 +37558,7 @@ impl App {
                         Ok(plan) if plan.has_changes() => {
                             self.checkpoint(false);
                             plan.apply(self.doc_mut());
+                            self.refresh_automatic_sheet_dimensions();
                             Some("ピボットを自動再集計しました".to_owned())
                         }
                         Ok(_) => None,
@@ -54810,7 +54829,8 @@ impl App {
                         self.pivot_number_format_draft = None;
                         self.checkpoint(false);
                         plan.apply(self.doc_mut());
-                        self.clear_output_pagination();
+                        self.print_pages_draft.clear();
+                        self.refresh_automatic_sheet_dimensions();
                         self.sync_cell();
                         self.status = "ピボットテーブルとキャッシュを再集計しました".into();
                         self.persist();
@@ -54889,7 +54909,8 @@ impl App {
                         plan.apply(self.doc_mut());
                         self.pivot_source_range_draft = None;
                         self.tabs[self.active].pivot_page_draft = None;
-                        self.clear_output_pagination();
+                        self.print_pages_draft.clear();
+                        self.refresh_automatic_sheet_dimensions();
                         self.sync_cell();
                         self.status = "ピボットの元データ範囲を変更して再集計しました".into();
                         self.persist();
