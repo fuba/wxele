@@ -2003,6 +2003,7 @@ struct TableCellEdit {
 
 fn stage_table_layouts(expected: &mut Package, target: &Package) -> Result<Vec<TablePropertyEdit>> {
     const PART: &str = "word/document.xml";
+    const TABLE_PROPERTIES: [&str; 3] = ["jc", "tblLayout", "tblInd"];
     const PROPERTIES: [&str; 3] = ["cantSplit", "trHeight", "tblHeader"];
     const CELL_PROPERTIES: [&str; 7] = [
         "vAlign",
@@ -2018,6 +2019,17 @@ fn stage_table_layouts(expected: &mut Package, target: &Package) -> Result<Vec<T
     let old = super::super::docx_tables::read(&root)?;
     let new = super::super::docx_tables::read(&desired)?;
     let mut changes = Vec::new();
+    if old.tables.len() != new.tables.len() {
+        return Err(FALLBACK.into());
+    }
+    let mut placements = Vec::new();
+    for (old, new) in old.tables.iter().zip(&new.tables) {
+        if old.rows.len() != new.rows.len() {
+            return Err(FALLBACK.into());
+        }
+        let placement = table_placement_edit(old, new)?;
+        placements.extend(std::iter::repeat_n(placement, old.rows.len()));
+    }
     let old_rows = old.tables.iter().flat_map(|table| &table.rows);
     let new_rows = new.tables.iter().flat_map(|table| &table.rows);
     if old_rows.clone().count() != new_rows.clone().count() {
@@ -2037,11 +2049,12 @@ fn stage_table_layouts(expected: &mut Package, target: &Package) -> Result<Vec<T
         } else {
             None
         };
-        let overrides = doc_paragraph_grid::Overrides::table_row(
+        let mut overrides = doc_paragraph_grid::Overrides::table_row(
             height,
             (before.header != after.header).then_some(after.header),
             (before.cant_split != after.cant_split).then_some(after.cant_split),
         );
+        overrides.append_table_placement(placements[index]);
         if before.cells.len() != after.cells.len() {
             return Err(FALLBACK.into());
         }
@@ -2062,6 +2075,20 @@ fn stage_table_layouts(expected: &mut Package, target: &Package) -> Result<Vec<T
     }
     let body = root.child_mut("body").ok_or(FALLBACK)?;
     let desired_body = desired.child("body").ok_or(FALLBACK)?;
+    for (table, desired) in body
+        .elements_mut()
+        .filter(|e| e.local() == "tbl")
+        .zip(desired_body.elements().filter(|e| e.local() == "tbl"))
+    {
+        stage_table_properties(
+            table,
+            desired,
+            "tblPr",
+            "tblGrid",
+            &TABLE_PROPERTIES,
+            docx::order_table_properties,
+        );
+    }
     let target_rows = desired_body
         .elements()
         .filter(|e| e.local() == "tbl")
@@ -2094,6 +2121,33 @@ fn stage_table_layouts(expected: &mut Package, target: &Package) -> Result<Vec<T
     }
     expected.put(PART, &root);
     Ok(changes)
+}
+
+fn table_placement_edit(
+    before: &super::super::docx_tables::Table,
+    after: &super::super::docx_tables::Table,
+) -> Result<doc_paragraph_grid::TablePlacement> {
+    let alignment = |value: &str| match value {
+        "left" | "start" => Some(0),
+        "center" => Some(1),
+        "right" | "end" => Some(2),
+        _ => None,
+    };
+    let mut placement = doc_paragraph_grid::TablePlacement::default();
+    if alignment(&before.align) != alignment(&after.align) {
+        placement.alignment = Some(alignment(&after.align).ok_or(FALLBACK)?);
+    }
+    if before.indent != after.indent {
+        let twips = (after.indent * 20.).round();
+        if !(-31560.0..=31680.).contains(&twips)
+            || twips + after.grid.iter().sum::<f32>() * 20. > 31680.
+        {
+            return Err(FALLBACK.into());
+        }
+        placement.indent = Some(twips as i16);
+    }
+    placement.autofit = (before.autofit != after.autofit).then_some(after.autofit);
+    Ok(placement)
 }
 
 fn table_cell_edit(

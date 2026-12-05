@@ -143,6 +143,19 @@ impl Overrides {
             }
         }
     }
+
+    pub(super) fn append_table_placement(&mut self, placement: TablePlacement) {
+        if let Some(alignment) = placement.alignment {
+            self.values.push((0x548a, u32::from(alignment)));
+        }
+        if let Some(indent) = placement.indent {
+            let [low, high] = indent.to_le_bytes();
+            self.table_cells.extend([0x61, 0xf6, 3, low, high]);
+        }
+        if let Some(autofit) = placement.autofit {
+            self.values.push((0x3615, u32::from(autofit)));
+        }
+    }
 }
 #[derive(Default)]
 pub(super) struct PieceOptions {
@@ -203,6 +216,30 @@ pub(super) struct TableRowLayout {
     cant_split_90: Option<bool>,
     pub margins: [Option<u16>; 4],
     pub spacing: Option<u16>,
+    pub placement: TablePlacement,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct TablePlacement {
+    pub alignment: Option<u16>,
+    alignment_90: Option<u16>,
+    pub indent: Option<i16>,
+    pub autofit: Option<bool>,
+}
+
+impl TablePlacement {
+    pub(super) fn justification(self) -> Option<u16> {
+        self.alignment.or(self.alignment_90)
+    }
+
+    fn apply(self, piece: Self) -> Self {
+        Self {
+            alignment: piece.alignment.or(self.alignment),
+            alignment_90: piece.alignment_90.or(self.alignment_90),
+            indent: piece.indent.or(self.indent),
+            autofit: piece.autofit.or(self.autofit),
+        }
+    }
 }
 
 impl TableRowLayout {
@@ -218,6 +255,7 @@ impl TableRowLayout {
             cant_split_90: piece.cant_split_90.or(self.cant_split_90),
             margins: std::array::from_fn(|index| piece.margins[index].or(self.margins[index])),
             spacing: piece.spacing.or(self.spacing),
+            placement: self.placement.apply(piece.placement),
         }
     }
 }
@@ -709,6 +747,20 @@ fn resolve_options(
             0x3404 => options.row_layout.header = Some(record[2] == 1),
             0x3403 => options.row_layout.cant_split_90 = Some(record[2] == 1),
             0x3466 => options.row_layout.cant_split = Some(record[2] == 1),
+            0x5400 | 0x548a => {
+                let alignment = u16at(record, 2)?;
+                if alignment <= 2 {
+                    if opcode == 0x548a {
+                        options.row_layout.placement.alignment = Some(alignment);
+                    } else {
+                        options.row_layout.placement.alignment_90 = Some(alignment);
+                    }
+                }
+            }
+            0x3615 => options.row_layout.placement.autofit = Some(record[2] == 1),
+            0xf661 if record[2] == 3 => {
+                options.row_layout.placement.indent = Some(u16at(record, 3)? as i16);
+            }
             0xd608 => {
                 let columns = usize::from(*record.get(4).ok_or(INVALID)?);
                 if (1..=63).contains(&columns) && record.len() >= 5 + (columns + 1) * 2 {
@@ -1058,6 +1110,8 @@ pub(super) fn conflicting_piece_options(
                     .map(|height| u32::from(height as u16)),
                 0x3404 => existing.row_layout.header.map(u32::from),
                 0x3466 => existing.row_layout.cant_split.map(u32::from),
+                0x548a => existing.row_layout.placement.alignment.map(u32::from),
+                0x3615 => existing.row_layout.placement.autofit.map(u32::from),
                 BIDI => existing.values[DIRECTION],
                 _ => existing.values[OPTIONS.iter().position(|&option| option == opcode).unwrap()],
             };
@@ -1069,7 +1123,10 @@ pub(super) fn conflicting_piece_options(
     } else {
         changes.tabs.clone()
     };
-    let table_cells = if existing.cell_layouts.is_empty() && existing.border_changes.is_empty() {
+    let table_cells = if existing.cell_layouts.is_empty()
+        && existing.border_changes.is_empty()
+        && existing.row_layout.placement.indent.is_none()
+    {
         Vec::new()
     } else {
         changes.table_cells.clone()
@@ -1126,7 +1183,7 @@ fn replace_options(properties: &[u8], changes: &Overrides, output: &mut Vec<u8>)
         let width = match opcode {
             LINE => 4,
             BEFORE | AFTER | BEFORE_LINES | AFTER_LINES | LEFT | RIGHT | FIRST | LEFT_CHARS
-            | RIGHT_CHARS | FIRST_CHARS | 0x9407 => 2,
+            | RIGHT_CHARS | FIRST_CHARS | 0x9407 | 0x548a => 2,
             _ => 1,
         };
         output.extend_from_slice(&value.to_le_bytes()[..width]);

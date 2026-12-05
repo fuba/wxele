@@ -1422,14 +1422,30 @@ fn project_doc_table(
 ) -> Result<Element> {
     let mut table = body.new_child("tbl");
     let mut properties = body.new_child("tblPr");
-    properties.push(body.new_child("tblLayout").with("w:type", "fixed"));
-    if edges[0] != 0 {
+    let placement = rows[0].layout.placement;
+    if let Some(alignment) = placement.justification() {
+        properties.push(
+            body.new_child("jc")
+                .with("w:val", ["left", "center", "right"][usize::from(alignment)]),
+        );
+    }
+    properties.push(body.new_child("tblLayout").with(
+        "w:type",
+        if placement.autofit == Some(true) {
+            "autofit"
+        } else {
+            "fixed"
+        },
+    ));
+    let indent = placement.indent.unwrap_or(edges[0]);
+    if indent != 0 {
         properties.push(
             body.new_child("tblInd")
                 .with("w:type", "dxa")
-                .with("w:w", &edges[0].to_string()),
+                .with("w:w", &indent.to_string()),
         );
     }
+    docx::order_table_properties(&mut properties);
     table.push(properties);
     let mut grid = body.new_child("tblGrid");
     for pair in edges.windows(2) {
