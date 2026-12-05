@@ -791,6 +791,7 @@ struct BinaryChart {
     legend_layout: LegendLayout12,
     legend_origin: [Option<u16>; 2],
     legend_size_points: Option<[u16; 2]>,
+    legend_size_factors: [Option<f64>; 2],
     legend_fill: Option<[u8; 3]>,
     legend_no_fill: bool,
     legend_line: Option<LineFormat>,
@@ -827,12 +828,12 @@ struct LegendLayout12 {
     legacy_position: Option<[u16; 2]>,
     position_flags: u16,
     auto_size: Option<bool>,
-    extended: Option<(u32, LegendPosition)>,
+    extended: Option<(u32, LegendPosition, [Option<f64>; 2])>,
 }
 
 impl LegendLayout12 {
     fn read_position(&mut self, data: &[u8]) {
-        if data.len() != 60 || word(data, 0) != Ok(CHART_LABEL_LAYOUT) || data[18..26] != [0; 8] {
+        if data.len() != 60 || word(data, 0) != Ok(CHART_LABEL_LAYOUT) || data[18..22] != [0; 4] {
             return;
         }
         let checksum = u32::from_le_bytes(data[12..16].try_into().unwrap());
@@ -845,12 +846,33 @@ impl LegendLayout12 {
             4 => LegendPosition::Left,
             _ => return,
         };
-        self.extended = Some((checksum, side));
+        let mut factors = [None; 2];
+        for (axis, factor) in factors.iter_mut().enumerate() {
+            match word(data, 22 + axis * 2) {
+                Ok(0) => {}
+                Ok(1) => {
+                    let offset = 42 + axis * 8;
+                    let fraction = f64::from_le_bytes(data[offset..offset + 8].try_into().unwrap());
+                    if !(fraction > 0. && fraction <= 1.) {
+                        return;
+                    }
+                    *factor = Some(fraction);
+                }
+                _ => return,
+            }
+        }
+        if factors.iter().flatten().count() <= 1 {
+            self.extended = Some((checksum, side, factors));
+        }
     }
 
-    fn side(&self, chart_size: Option<[f32; 2]>, chart_sheet: bool) -> Option<LegendPosition> {
+    fn validated(
+        &self,
+        chart_size: Option<[f32; 2]>,
+        chart_sheet: bool,
+    ) -> Option<(LegendPosition, [Option<f64>; 2])> {
         // MS-XLS CrtLayout12 uses the legacy legend size in display pixels.
-        let (stored, side) = self.extended?;
+        let (stored, side, factors) = self.extended?;
         let [x, y] = self.legacy_position?;
         let chart_size = chart_size?;
         let auto_size = self.auto_size?;
@@ -865,7 +887,7 @@ impl LegendLayout12 {
             ^ u32::from(self.position_flags & 4 != 0)
             ^ u32::from(self.position_flags & 8 != 0)
             ^ u32::from(auto_size);
-        (checksum == stored).then_some(side)
+        (checksum == stored).then_some((side, factors))
     }
 }
 
@@ -896,8 +918,10 @@ fn validated_legacy_legend_placement_reaches_the_chart_xml() {
         extension[12..16].copy_from_slice(&(500_u32 ^ 600 ^ 80 ^ 30 ^ 1).to_le_bytes());
         extension[16] = code << 1;
         chart.legend_layout.read_position(&extension);
-        chart.legend_side = chart.legend_layout.side(size, false);
-        assert_eq!(chart.legend_side, Some(side));
+        let (actual, factors) = chart.legend_layout.validated(size, false).unwrap();
+        assert_eq!(actual, side);
+        assert_eq!(factors, [None; 2]);
+        chart.legend_side = Some(actual);
         let xml = chart.xml(size, DateSystem::Excel1900).unwrap();
         assert_eq!(
             xml.child("chart")
@@ -909,7 +933,10 @@ fn validated_legacy_legend_placement_reaches_the_chart_xml() {
                 .attr("val"),
             Some(side.xml())
         );
-        assert_eq!(chart.legend_layout.side(Some([600., 150.]), false), None);
+        assert_eq!(
+            chart.legend_layout.validated(Some([600., 150.]), false),
+            None
+        );
     }
 }
 
@@ -2116,9 +2143,10 @@ impl BinaryChart {
             self.write_group(out, &self.group_style(), 0, 0)?;
         }
         let legend_future_records = self.legend
-            && self
+            && (self
                 .legend_side
-                .is_some_and(|side| side != LegendPosition::Right);
+                .is_some_and(|side| side != LegendPosition::Right)
+                || self.legend_size_factors.iter().any(Option::is_some));
         if self.legend {
             let [manual_x, manual_y] = self.legend_origin;
             let (x, y) = (manual_x.unwrap_or(3400), manual_y.unwrap_or(1400));
@@ -2192,7 +2220,7 @@ impl BinaryChart {
                     Some(LegendPosition::TopRight) => 1,
                     Some(LegendPosition::Top) => 2,
                     Some(LegendPosition::Left) => 4,
-                    _ => unreachable!(),
+                    _ => 3,
                 };
                 let checksum = u32::from(x)
                     ^ u32::from(y)
@@ -2203,6 +2231,13 @@ impl BinaryChart {
                 layout[..2].copy_from_slice(&CHART_LABEL_LAYOUT.to_le_bytes());
                 layout[12..16].copy_from_slice(&checksum.to_le_bytes());
                 layout[16] = side << 1;
+                for (axis, value) in self.legend_size_factors.into_iter().enumerate() {
+                    if let Some(value) = value {
+                        layout[22 + axis * 2] = 1;
+                        let offset = 42 + axis * 8;
+                        layout[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+                    }
+                }
                 record(0x0852, &words(&[0x0852, 0, 5, 0, 0, 0]), out);
                 record(0x0852, &words(&[0x0852, 0, 9, 1, 0, 0]), out);
                 record(CHART_LABEL_LAYOUT, &layout, out);
@@ -2554,7 +2589,12 @@ pub(super) fn write_chart_sheet(
     Ok((records, saved, tab_color_offset))
 }
 
-type LegendGeometry = ([Option<u16>; 2], Option<[u16; 2]>);
+#[derive(Clone, Copy, Default)]
+struct LegendGeometry {
+    origin: [Option<u16>; 2],
+    size_points: Option<[u16; 2]>,
+    size_factors: [Option<f64>; 2],
+}
 
 pub(super) struct SavedLegend {
     layout: Option<[Option<u32>; 4]>,
@@ -2598,7 +2638,7 @@ fn saved_legend_edit(
     let [x, y] = binary
         .legend_origin
         .map(|value| value.map(|value| u32::from(value) * 250));
-    let [w, h] = binary
+    let sizes = binary
         .legend_size_points
         .zip(chart_size)
         .map_or([None; 2], |(points, size)| {
@@ -2606,6 +2646,11 @@ fn saved_legend_edit(
                 Some((f64::from(points[axis]) * 1_000_000. / f64::from(size[axis])).round() as u32)
             })
         });
+    let [w, h] = [0, 1].map(|axis| {
+        binary.legend_size_factors[axis]
+            .map(|fraction| (fraction * 1_000_000.).round() as u32)
+            .or(sizes[axis])
+    });
     Some([x, y, w, h])
 }
 
@@ -2632,8 +2677,22 @@ fn manual_legend_geometry(
     };
     let origin = [position("x", "xMode")?, position("y", "yMode")?];
     let position_elements = 2 * origin.iter().flatten().count();
+    let factor = |axis, mode| {
+        if manual.child(mode)?.attr("val")? != "factor" {
+            return None;
+        }
+        let value = manual.child(axis)?.attr("val")?.parse::<f64>().ok()?;
+        (value > 0. && value <= 1.).then_some(value)
+    };
+    let mut size_factors = [None; 2];
     let size = match manual.elements().count().checked_sub(position_elements)? {
         0 if position_elements > 0 => None,
+        2 => {
+            let axis = usize::from(manual.child("w").is_none());
+            let (name, mode) = [("w", "wMode"), ("h", "hMode")][axis];
+            size_factors[axis] = Some(factor(name, mode)?);
+            None
+        }
         4 => {
             let [width, height] = chart_size?;
             let dimension = |axis, mode, extent, origin| {
@@ -2660,7 +2719,11 @@ fn manual_legend_geometry(
         }
         _ => return None,
     };
-    Some((origin, size))
+    Some(LegendGeometry {
+        origin,
+        size_points: size,
+        size_factors,
+    })
 }
 
 fn opaque_rgb(fill: &Element) -> Option<[u8; 3]> {
@@ -3937,10 +4000,9 @@ fn chart_group_for_write(
         legend: legend.is_some(),
         legend_side,
         legend_layout: LegendLayout12::default(),
-        legend_origin: legend_geometry
-            .map(|(origin, _)| origin)
-            .unwrap_or_default(),
-        legend_size_points: legend_geometry.and_then(|(_, size)| size),
+        legend_origin: legend_geometry.unwrap_or_default().origin,
+        legend_size_points: legend_geometry.unwrap_or_default().size_points,
+        legend_size_factors: legend_geometry.unwrap_or_default().size_factors,
         legend_fill,
         legend_no_fill: empty_fill || (fill.is_none() && chart.edits.legend_paint[0]),
         legend_line,
@@ -5577,18 +5639,23 @@ impl BinaryChart {
                             .with("val", &(f64::from(position) / 4000.).to_string()),
                     );
                 }
-                if let Some(([width, height], [chart_width, chart_height])) =
-                    self.legend_size_points.zip(chart_size)
-                    && chart_width.is_finite()
-                    && chart_width > 0.
-                    && chart_height.is_finite()
-                    && chart_height > 0.
+                let fractions = if self.legend_size_factors != [None; 2] {
+                    self.legend_size_factors
+                } else if let Some((points, dimensions)) = self.legend_size_points.zip(chart_size)
+                    && dimensions
+                        .into_iter()
+                        .all(|extent| extent.is_finite() && extent > 0.)
                 {
-                    for (axis, mode, points, extent) in [
-                        ("w", "wMode", width, chart_width),
-                        ("h", "hMode", height, chart_height),
-                    ] {
-                        let fraction = (f64::from(points) / f64::from(extent)).min(1.);
+                    [0, 1].map(|axis| {
+                        Some((f64::from(points[axis]) / f64::from(dimensions[axis])).min(1.))
+                    })
+                } else {
+                    [None; 2]
+                };
+                for ((axis, mode), fraction) in
+                    [("w", "wMode"), ("h", "hMode")].into_iter().zip(fractions)
+                {
+                    if let Some(fraction) = fraction {
                         manual.push(root.new_child(mode).with("val", "factor"));
                         manual.push(root.new_child(axis).with("val", &fraction.to_string()));
                     }
@@ -5844,7 +5911,10 @@ pub(super) fn read(
                 continue;
             };
             let chart_size = anchor.bounds(&sheets[index]).map(|[_, _, w, h]| [w, h]);
-            chart.legend_side = chart.legend_layout.side(chart_size, kind == 2);
+            if let Some((side, factors)) = chart.legend_layout.validated(chart_size, kind == 2) {
+                chart.legend_side = Some(side);
+                chart.legend_size_factors = factors;
+            }
             chart.resolve_automatic_date_axis(&sheets[index], sheets, system);
             let mut xml = match chart.xml(chart_size, system) {
                 Ok(xml) => xml,

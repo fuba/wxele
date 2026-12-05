@@ -1695,11 +1695,6 @@ impl App {
                         .into();
                 return;
             };
-            if self.is_legacy_xls() && values[2].is_some() != values[3].is_some() {
-                self.status =
-                    "XLS では凡例の幅と高さを両方指定するか、両方を「自動」にしてください".into();
-                return;
-            }
             automatic = values.iter().all(Option::is_none);
             let next = (!automatic).then(|| {
                 std::array::from_fn(|axis| {

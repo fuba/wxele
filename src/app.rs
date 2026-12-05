@@ -2306,6 +2306,36 @@ mod format_editor_tests {
         let _ = reopened.update(Message::ChartSelect(0));
         assert_eq!(reopened.legend_paint_drafts[1], "なし");
         assert_eq!(reopened.legend_paint_drafts[0], "なし");
+        for (position, input, expected) in [
+            (
+                LegendPosition::Right,
+                "自動, 自動, 39.875, 自動",
+                [None, None, Some((false, 0.39875)), None],
+            ),
+            (
+                LegendPosition::Bottom,
+                "自動, 自動, 自動, 23.75",
+                [None, None, None, Some((false, 0.2375))],
+            ),
+        ] {
+            let _ = reopened.update(Message::ChartLegendPosition(position));
+            let _ = reopened.update(Message::LegendLayoutDraft(input.into()));
+            let _ = reopened.update(Message::ApplyLegendLayout);
+            let _ = reopened.update(Message::Save);
+            assert!(
+                reopened.status.starts_with("保存しました"),
+                "{}",
+                reopened.status
+            );
+            assert_eq!(reopened.legend_layout_draft, input);
+            let from_disk = formats::open(&path).unwrap();
+            let Content::Sheets(sheets) = &from_disk.content else {
+                panic!()
+            };
+            let chart = &sheets[0].charts[0];
+            assert_eq!(chart.legend_side(), position);
+            assert_eq!(formats::legend_manual_layout(chart), Some(expected));
+        }
         std::fs::remove_file(path).unwrap();
     }
 
