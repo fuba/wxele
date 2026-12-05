@@ -2087,6 +2087,14 @@ mod format_editor_tests {
             state
         };
         assert_eq!(ribbon(&app), (true, false, [false, true], true));
+        let _ = app.update(Message::SheetShowActivePhonetics(false));
+        assert_eq!(visible(&app), vec![false, false, false]);
+        let _ = app.update(Message::SheetShowActivePhonetics(true));
+        assert_eq!(visible(&app), vec![true, false, false]);
+        let _ = app.update(Message::Undo);
+        assert_eq!(visible(&app), vec![false, false, false]);
+        let _ = app.update(Message::Undo);
+        assert_eq!(visible(&app), vec![true, false, false]);
         let point = Point::new(60., 35.);
         let _ = app.update(Message::OpenGridContextMenu {
             cell: (2, 1),
@@ -34060,6 +34068,7 @@ pub enum Message {
     SheetShowOutlineSymbols(bool),
     SheetShowZeros(bool),
     SheetShowPhonetics(bool),
+    SheetShowActivePhonetics(bool),
     SheetPhoneticAlignment(PhoneticAlignment),
     SheetPhoneticType(PhoneticType),
     SheetPhoneticSizeDraft(String),
@@ -56066,7 +56075,7 @@ impl App {
                 self.clear_output_pagination();
                 self.persist();
             }
-            Message::SheetShowPhonetics(value) => {
+            Message::SheetShowPhonetics(value) | Message::SheetShowActivePhonetics(value) => {
                 if self.doc().read_only {
                     return Task::none();
                 }
@@ -56078,12 +56087,21 @@ impl App {
                     return Task::none();
                 };
                 let index = self.sheet;
-                let positions: Vec<_> = self
-                    .selected_phonetic_items(&sheets[index])
-                    .filter_map(|(position, cell)| {
-                        (cell.show_phonetic != value).then_some(position)
-                    })
-                    .collect();
+                let sheet = &sheets[index];
+                let positions: Vec<_> = if matches!(message, Message::SheetShowActivePhonetics(_)) {
+                    sheet
+                        .cell(self.selected.0, self.selected.1)
+                        .filter(|cell| cell.has_current_phonetic() && cell.show_phonetic != value)
+                        .map(|_| self.selected)
+                        .into_iter()
+                        .collect()
+                } else {
+                    self.selected_phonetic_items(sheet)
+                        .filter_map(|(position, cell)| {
+                            (cell.show_phonetic != value).then_some(position)
+                        })
+                        .collect()
+                };
                 if positions.is_empty() {
                     return Task::none();
                 }
@@ -58841,7 +58859,7 @@ impl App {
                             .height(u32::from(height))
                             .padding([u16::from(vertical), u16::from(toggle_side)])
                             .style(|_, status| ribbon::toolbar_button(status))
-                            .on_press(Message::SheetShowPhonetics(!cell.show_phonetic))
+                            .on_press(Message::SheetShowActivePhonetics(!cell.show_phonetic))
                     });
                     Some(
                         row![reading_button, visibility_button]
