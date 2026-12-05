@@ -11015,6 +11015,13 @@ pub(crate) fn is_sheet_element(element: &Element, local: &str) -> bool {
     element.local() == local && element.namespace_uri() == Some(NS)
 }
 
+fn canonical_cell_address_spelling(reference: &str) -> bool {
+    let digits = reference.trim_start_matches(|letter: char| letter.is_ascii_uppercase());
+    digits.len() != reference.len()
+        && matches!(digits.as_bytes().first(), Some(b'1'..=b'9'))
+        && digits.bytes().all(|digit| digit.is_ascii_digit())
+}
+
 fn resolve_implicit_addresses(root: &mut Element) -> Result<bool> {
     let Some(data) = root.child_ns_mut("sheetData", NS) else {
         return Ok(false);
@@ -11038,7 +11045,11 @@ fn resolve_implicit_addresses(root: &mut Element) -> Result<bool> {
             let inferred = row
                 .elements()
                 .filter(|e| is_sheet_element(e, "c"))
-                .find_map(|cell| cell.attr("r").and_then(parse_address).map(|(row, _)| row))
+                .find_map(|cell| {
+                    cell.attr("r")
+                        .and_then(|reference| parse_address(reference.trim()))
+                        .map(|(row, _)| row)
+                })
                 .unwrap_or_else(|| previous_row.saturating_add(1));
             if !(1..=1_048_576).contains(&inferred) {
                 return Err("省略された行番号がシートの範囲を超えています".into());
@@ -11050,31 +11061,108 @@ fn resolve_implicit_addresses(root: &mut Element) -> Result<bool> {
         if let Some(number) = row_number {
             previous_row = number;
         }
-        if !row
-            .elements()
-            .any(|e| is_sheet_element(e, "c") && e.attr("r").is_none())
-        {
+        if !row.elements().any(|e| {
+            is_sheet_element(e, "c") && !e.attr("r").is_some_and(canonical_cell_address_spelling)
+        }) {
             continue;
         }
         let mut previous_column = Some(0u32);
+        let mut seen = std::collections::HashSet::new();
         for cell in row.elements_mut().filter(|e| is_sheet_element(e, "c")) {
-            if let Some(reference) = cell.attr("r") {
-                previous_column = parse_address(reference).map(|(_, col)| col);
-                continue;
-            }
-            let column = previous_column.and_then(|col| col.checked_add(1));
-            let Some((row_number, column)) = row_number
-                .filter(|row| (1..=1_048_576).contains(row))
-                .zip(column.filter(|col| *col <= 16_384))
-            else {
-                return Err("省略されたセル番地をシート内で特定できません".into());
+            let (r, column) = if let Some(reference) = cell.attr("r") {
+                let Some((r, column)) = parse_address(reference.trim()) else {
+                    previous_column = None;
+                    continue;
+                };
+                (r, column)
+            } else {
+                let column = previous_column.and_then(|col| col.checked_add(1));
+                row_number
+                    .filter(|row| (1..=1_048_576).contains(row))
+                    .zip(column.filter(|col| *col <= 16_384))
+                    .ok_or("省略されたセル番地をシート内で特定できません")?
             };
-            cell.set("r", &address(row_number, column));
+            if !seen.insert((r, column)) {
+                return Err(format!("セル番地 {} が重複しています", address(r, column)));
+            }
+            if !cell.attr("r").is_some_and(canonical_cell_address_spelling) {
+                cell.set("r", &address(r, column));
+                changed = true;
+            }
             previous_column = Some(column);
-            changed = true;
         }
     }
     Ok(changed)
+}
+
+#[test]
+fn noncanonical_cell_addresses_use_the_same_keys_for_reading_and_saving() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let sheet = &mut sheets[0];
+    sheet.ensure_cell(1, 1).input = "日本語".into();
+    sheet.ensure_cell(1, 2).input = "40".into();
+    sheet.ensure_cell(1, 3).input = "=B1+2".into();
+    let mut package = write(&doc).unwrap();
+    let part = "xl/worksheets/wxele-sheet1.xml";
+    let mut root = package.get(part).unwrap();
+    root.set("xmlns:extra", "urn:wxele-test");
+    let row = root
+        .child_ns_mut("sheetData", NS)
+        .unwrap()
+        .child_ns_mut("row", NS)
+        .unwrap();
+    for cell in row.elements_mut().filter(|e| is_sheet_element(e, "c")) {
+        match cell.attr("r") {
+            Some("A1") => {
+                cell.set("r", "  $a$0001  ");
+                cell.set("extra:stamp", "retain");
+            }
+            Some("B1") => cell.remove_attribute("r"),
+            _ => {}
+        }
+    }
+
+    let mut duplicate = root.clone();
+    let row = duplicate
+        .child_ns_mut("sheetData", NS)
+        .unwrap()
+        .child_ns_mut("row", NS)
+        .unwrap();
+    row.push(row.new_child("c").with("r", "A1"));
+    assert!(resolve_implicit_addresses(&mut duplicate).is_err());
+
+    package.put(part, &root);
+    let mut reopened = read(package).unwrap();
+    reopened.recalculate();
+    let Content::Sheets(sheets) = &mut reopened.content else {
+        unreachable!()
+    };
+    assert_eq!(sheets[0].cell(1, 1).unwrap().display, "日本語");
+    assert_eq!(sheets[0].cell(1, 3).unwrap().display, "42");
+    sheets[0]
+        .ensure_cell(1, 1)
+        .set_user_input("編集済み".into());
+    reopened.recalculate();
+    let saved = write(&reopened).unwrap();
+    let root = saved.get(part).unwrap();
+    let first = root
+        .child_ns("sheetData", NS)
+        .unwrap()
+        .child_ns("row", NS)
+        .unwrap()
+        .child_ns("c", NS)
+        .unwrap();
+    assert_eq!(first.attr("r"), Some("A1"));
+    assert_eq!(first.attr("extra:stamp"), Some("retain"));
+    let reopened = read(saved).unwrap();
+    let Content::Sheets(sheets) = &reopened.content else {
+        unreachable!()
+    };
+    assert_eq!(sheets[0].cell(1, 1).unwrap().input, "編集済み");
+    assert_eq!(sheets[0].cells.len(), 3);
 }
 
 #[test]
