@@ -58908,8 +58908,6 @@ impl App {
                                 .line_height(text::LineHeight::Absolute(20.into()))
                                 .padding([5, 6])
                                 .width(126),
-                            text("ƒx").size(14).color(Color::from_rgb8(76, 85, 98)),
-                            formula_input,
                             widget::tooltip(
                                 button(text("×").size(16))
                                     .width(30)
@@ -58930,6 +58928,8 @@ impl App {
                                 .padding([5, 8])
                                 .style(|_, status| ribbon::toolbar_button(status))
                                 .on_press_maybe(pending_input.then_some(Message::ApplyCellDraft)),
+                            text("ƒx").size(14).color(Color::from_rgb8(76, 85, 98)),
+                            formula_input,
                             ruby_preview,
                             note_preview,
                         ]
