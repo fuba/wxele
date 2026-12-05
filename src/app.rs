@@ -7016,6 +7016,10 @@ mod format_editor_tests {
         let short_handle = short_grid.fill_handle(fill_bounds).unwrap();
         assert_eq!(short_handle.y, short_grid.body_top());
         assert!(short_grid.fill_handle_hit(fill_bounds, short_handle.center()));
+        assert_eq!(
+            short_grid.fill_target(fill_bounds, short_handle.center(), (1, 1, 1, 1)),
+            (None, (0, 0))
+        );
         assert!(!short_grid.fill_handle_hit(
             fill_bounds,
             Point::new(short_handle.center().x, short_handle.y - 0.5)
@@ -7027,6 +7031,10 @@ mod format_editor_tests {
         assert!(short_grid.fill_handle(too_short).is_none());
         let near_handle = Point::new(handle.x + handle.width + 1., handle.center().y);
         assert!(!handle.contains(near_handle));
+        assert_eq!(
+            fill_grid.fill_target(fill_bounds, near_handle, (1, 1, 1, 1)),
+            (None, (0, 0))
+        );
         assert!(!fill_grid.fill_handle_hit(fill_bounds, Point::new(handle.x - 3., near_handle.y)));
         let _ = canvas::Program::update(
             &fill_grid,
@@ -60306,21 +60314,20 @@ impl Grid<'_> {
         point: Point,
         source: PrintArea,
     ) -> (Option<PrintArea>, (i32, i32)) {
-        let left = self.body_left();
-        let right = left + bounds.width - self.heading_width();
-        let top = self.body_top();
-        let (x, columns) =
-            ui_runtime::grid_drag_edge(point.x, left, right, self.sheet.right_to_left);
-        let (y, rows) = ui_runtime::grid_drag_edge(point.y, top, bounds.height, false);
-        let scroll = (rows, columns);
-        if left >= right
-            || top >= bounds.height
-            || self
-                .fill_handle(bounds)
-                .is_some_and(|handle| handle.contains(point))
-        {
-            return (None, scroll);
+        let body = self.grid_body(bounds);
+        // A click and small movements over its hit target must stay a click,
+        // even when the handle itself is inside the edge-scroll zone.
+        if body.width <= 0. || body.height <= 0. || self.fill_handle_hit(bounds, point) {
+            return (None, (0, 0));
         }
+        let (x, columns) = ui_runtime::grid_drag_edge(
+            point.x,
+            body.x,
+            body.x + body.width,
+            self.sheet.right_to_left,
+        );
+        let (y, rows) = ui_runtime::grid_drag_edge(point.y, body.y, body.y + body.height, false);
+        let scroll = (rows, columns);
         let Some(cell) = self.drag_cell_at(Point::new(x, y), bounds) else {
             return (None, scroll);
         };
