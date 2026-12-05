@@ -836,6 +836,7 @@ struct BinaryChart {
     hole: u16,
     angle: u16,
     legend: bool,
+    legend_text: Option<Style>,
     legend_side: Option<LegendPosition>,
     legend_layout: LegendLayout12,
     legend_origin: [Option<u16>; 2],
@@ -2277,6 +2278,19 @@ impl BinaryChart {
                 &words(&[5, mode, x, 0, y, 0, width, 0, height, 0]),
                 out,
             );
+            if let Some(style) = &self.legend_text {
+                let mut text = [0; 32];
+                text[..4].copy_from_slice(&[2, 2, 1, 0]);
+                text[4..7].copy_from_slice(&style.color);
+                text[24] = 0x80;
+                text[26..28].copy_from_slice(&fonts.color_index(style.color)?.to_le_bytes());
+                record(0x1025, &text, out);
+                record(0x1033, &[], out);
+                record(0x104f, &words(&[2, 2, 0, 0, 0, 0, 0, 0, 0, 0]), out);
+                record(0x1026, &words(&[fonts.chart_font(style)?]), out);
+                write_source(out, 0, None, sheets, compiler)?;
+                record(0x1034, &[], out);
+            }
             if legend_future_records
                 || self.legend_fill.is_some()
                 || self.legend_no_fill
@@ -3081,7 +3095,7 @@ fn chart_for_write(
         );
     }
     let mut xml = editable_chart_xml(chart, sheet, sheets)?;
-    if super::charts::axis_label_format_changed(&chart.edits) {
+    if super::charts::axis_label_format_changed(&chart.edits) || chart.edits.legend_text.any() {
         // New DrawingML runs and fills need resolved namespaces for BIFF validation.
         xml = super::xml::parse(&xml.bytes())?;
     }
@@ -3418,6 +3432,24 @@ fn chart_group_for_write(
         return Err("グラフの軸・描画領域の設定を保持するには XLSX で保存してください".into());
     }
     let legend = body.child("legend");
+    let legend_text = legend
+        .and_then(|node| node.child_ns("txPr", C))
+        .map(|properties| {
+            let kind = if group.local() == "pieChart" || group.local() == "doughnutChart" {
+                "円"
+            } else {
+                chart.kind.as_str()
+            };
+            super::charts::read_legend_text(None, root, kind, &BTreeMap::new())
+                .filter(|style| {
+                    simple_title_properties(
+                        properties,
+                        &PieLabelTextStyle::from_style(style.clone()),
+                    )
+                })
+                .ok_or("この凡例の文字書式を保持するには XLSX で保存してください")
+        })
+        .transpose()?;
     let legend_paint = legend.and_then(|legend| legend.child("spPr"));
     let fill = legend_paint.and_then(|paint| paint.child("solidFill"));
     let empty_fill = legend_paint
@@ -3449,6 +3481,9 @@ fn chart_group_for_write(
         legend_layout.and_then(|layout| manual_legend_geometry(layout, chart_size));
     let mut unsupported_edits = chart.edits.clone();
     unsupported_edits.title_position = false;
+    if legend_text.is_some() {
+        unsupported_edits.legend_text = LegendTextEdits::default();
+    }
     unsupported_edits.axis_titles = [false; 2];
     unsupported_edits.axis_title_positions = [false; 2];
     let default_title_style = PieLabelTextStyle::from_style(Style {
@@ -3721,9 +3756,12 @@ fn chart_group_for_write(
     };
     if legend.is_some_and(|legend| {
         legend_side.is_none()
-            || legend
-                .elements()
-                .any(|node| !matches!(node.local(), "legendPos" | "layout" | "overlay" | "spPr"))
+            || legend.elements().any(|node| {
+                !matches!(
+                    node.local(),
+                    "legendPos" | "layout" | "overlay" | "spPr" | "txPr"
+                )
+            })
             || legend_paint.is_some_and(|paint| {
                 paint.elements().count()
                     != usize::from(legend_fill.is_some())
@@ -4151,6 +4189,7 @@ fn chart_group_for_write(
             BarLayout::default()
         },
         legend: legend.is_some(),
+        legend_text,
         legend_side,
         legend_layout: LegendLayout12::default(),
         legend_origin: legend_geometry.unwrap_or_default().origin,
@@ -4483,6 +4522,22 @@ impl BinaryChart {
                         legend_frame = None;
                     }
                     if label_position.is_some_and(|(owner, _, _)| owner == depth) {
+                        if legend_position.is_some_and(|(owner, _)| owner + 1 == depth)
+                            && (label_font.is_some() || label_color.is_some())
+                        {
+                            let mut style = label_font.take().unwrap_or_else(|| Style {
+                                size: if matches!(chart.kind, "pieChart" | "doughnutChart") {
+                                    9.
+                                } else {
+                                    8.
+                                },
+                                ..Default::default()
+                            });
+                            if let Some(color) = label_color {
+                                style.color = color;
+                            }
+                            chart.legend_text = Some(style);
+                        }
                         label_position = None;
                         title_checksum = None;
                     }
@@ -5902,6 +5957,15 @@ impl BinaryChart {
                     paint.push(outline);
                 }
                 legend.push(paint);
+            }
+            if let Some(style) = &self.legend_text {
+                let mut properties = root.new_child("txPr");
+                super::charts::write_chart_text_properties(
+                    &mut properties,
+                    style,
+                    LegendTextEdits::all(),
+                );
+                legend.push(properties);
             }
             chart.push(legend);
         }

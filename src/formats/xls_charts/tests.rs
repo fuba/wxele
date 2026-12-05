@@ -24,7 +24,7 @@ fn save_xls_with_comparison_details(doc: &mut Document, path: &std::path::Path) 
 }
 
 #[test]
-fn native_xls_roundtrips_independent_axis_label_styles_and_angles() {
+fn native_xls_roundtrips_chart_axis_and_legend_text_styles() {
     let source = fixture(0x1017, true, false, 0);
     let output = source.with_extension("axis-labels.xls");
     let mut doc = formats::open(&source).unwrap();
@@ -70,6 +70,16 @@ fn native_xls_roundtrips_independent_axis_label_styles_and_angles() {
             .unwrap();
         axis.children.insert(index, Node::Element(properties));
     }
+    let body = xml.child_mut("chart").unwrap();
+    let mut legend = body.new_child("legend");
+    legend.push(legend.new_child("legendPos").with("val", "r"));
+    let index = body
+        .children
+        .iter()
+        .position(|node| matches!(node, Node::Element(element) if element.local() == "plotVisOnly"))
+        .unwrap();
+    body.children.insert(index, Node::Element(legend));
+    chart.series_legend = true;
     chart.source_xml = Some(xml.bytes().into());
     let modern = output.with_extension("xlsx");
     doc.recalculate();
@@ -95,6 +105,15 @@ fn native_xls_roundtrips_independent_axis_label_styles_and_angles() {
     let mut styles = styles;
     styles[0].size = 15.75;
     styles[1] = value.style();
+    chart.legend_text = Some(Style {
+        font: "Noto Sans".into(),
+        size: 13.5,
+        bold: true,
+        italic: true,
+        color: [110, 35, 180],
+        ..Default::default()
+    });
+    chart.edits.legend_text = LegendTextEdits::all();
     save_xls_with_comparison_details(&mut doc, &output);
     let reopened = formats::open(&output).unwrap();
     let Content::Sheets(sheets) = &reopened.content else {
@@ -116,6 +135,12 @@ fn native_xls_roundtrips_independent_axis_label_styles_and_angles() {
     }
     assert_eq!(chart.category_labels.label_rotation, -45 * 60_000);
     assert_eq!(chart.axis_display.label_rotation, 35 * 60_000);
+    let legend = chart.legend_text.as_ref().unwrap();
+    assert_eq!(
+        (legend.font.as_str(), legend.size, legend.color),
+        ("Noto Sans", 13.5, [110, 35, 180])
+    );
+    assert!(legend.bold && legend.italic);
     let pages = crate::layout::pages_for(
         &reopened,
         &mut crate::layout::TextEngine::default(),
@@ -127,6 +152,9 @@ fn native_xls_roundtrips_independent_axis_label_styles_and_angles() {
             draw, crate::layout::Draw::Glyph(glyph) if glyph.color == color && glyph.rotation == degrees
         )));
     }
+    assert!(pages[0].draws.iter().any(|draw| matches!(
+        draw, crate::layout::Draw::Glyph(glyph) if glyph.color == [110, 35, 180]
+    )));
     std::fs::remove_file(modern).unwrap();
     std::fs::remove_file(source).unwrap();
     std::fs::remove_file(output).unwrap();

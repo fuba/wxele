@@ -11983,7 +11983,7 @@ fn chart_theme_font_uses_the_language_specific_face() {
     );
 }
 
-fn read_legend_text(
+pub(super) fn read_legend_text(
     theme: Option<&Element>,
     xml: &Element,
     kind: &str,

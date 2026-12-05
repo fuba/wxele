@@ -23859,14 +23859,14 @@ fn draw_legend_with_trendlines(
     let bubble_circle = (chart.kind == "バブル")
         .then(|| crate::shapes::geometry(&ShapeGeometry::Preset("ellipse".into())).ok())
         .flatten();
-    let label_offset = legend_label_offset(chart);
     let radar_marker = radar_default_marker(chart.radar_style);
     let horizontal = matches!(
         chart.legend_side(),
         LegendPosition::Top | LegendPosition::Bottom | LegendPosition::Auto
     );
-    let (entries, used_height, cell, inset) =
+    let (entries, used_height, cell, inset, gap) =
         legend_entries(chart, engine, items, w, h, horizontal);
+    let label_offset = legend_label_offset(chart, gap);
     let shown = entries.len();
     let start = if !horizontal && chart.legend_side() != LegendPosition::TopRight {
         y + (h - used_height).max(0.) / 2.
@@ -23934,7 +23934,7 @@ fn draw_legend_with_trendlines(
                         &Draw::Line {
                             x: xx,
                             y: center_y,
-                            x2: xx + 16.,
+                            x2: xx + (label_offset - 3.).min(16.),
                             y2: center_y,
                             width: 1.5,
                             color: [20, 130, 120],
@@ -23988,7 +23988,7 @@ fn draw_legend_with_trendlines(
         let inset = if overflow { 0. } else { label_offset };
         let label_x = xx + inset;
         let label_width = (cell - inset - 2.).max(1.);
-        let label_height = height - 3.;
+        let label_height = height - gap;
         let language = engine.chart_text_languages.legend.clone();
         let draws = engine.with_text_language(language, |engine| {
             if !overflow {
@@ -24037,22 +24037,29 @@ fn legend_entries(
     width: f32,
     height: f32,
     horizontal: bool,
-) -> (Vec<(f32, f32, f32)>, f32, f32, f32) {
+) -> (Vec<(f32, f32, f32)>, f32, f32, f32, f32) {
     let mut style = chart.legend_style();
     style.wrap = true;
     let line = legend_line_height(chart);
     let mut available = (height - if horizontal { 6. } else { 12. }).max(line);
     let mut line = line;
     // A short manually sized legend can still fit all of its single-line entries.
-    let compact_line = style.size * 1.45 + 3.;
+    let text_line = style.size * 1.45;
     let count = items.len() as f32;
-    let compact = !horizontal && count * line > available && count * compact_line <= height - 4.;
-    if compact {
-        line = compact_line;
-        available = height - 4.;
-    }
+    let compact_height = height - 4.;
+    let compact = !horizontal && count * line > available && count * text_line <= compact_height;
+    let gap = if compact {
+        let gap = (compact_height / count - text_line).clamp(0., 3.);
+        line = text_line + gap;
+        available = compact_height;
+        gap
+    } else {
+        3.
+    };
     let inset = if horizontal {
         12.
+    } else if gap < 3. {
+        1.
     } else if compact {
         2.
     } else {
@@ -24069,14 +24076,14 @@ fn legend_entries(
             items.len().div_ceil(rows).max(1)
         });
     let cell = inner_width / columns as f32;
-    let label_width = (cell - legend_label_offset(chart) - 2.).max(1.);
+    let label_width = (cell - legend_label_offset(chart, gap) - 2.).max(1.);
     let language = engine.chart_text_languages.legend.clone();
     let mut measure = |label: &str| {
         let (_, measured) = engine.with_text_language(language.clone(), |engine| {
             engine.shape(label, &style, 0., 0., label_width, available)
         });
         // A single oversized label can occupy the frame, but cannot expand it.
-        (measured + 3.).max(line).min(available)
+        (measured + gap).max(line).min(available)
     };
     let mut entries = Vec::new();
     let mut used: f32 = 0.;
@@ -24119,7 +24126,7 @@ fn legend_entries(
         used = *first_height + line;
         entries.push((0., used - line, line));
     }
-    (entries, used, cell, inset)
+    (entries, used, cell, inset, gap)
 }
 // Bound width measurement work even when a pie chart contains thousands of points.
 fn legend_item_width(
@@ -24133,12 +24140,12 @@ fn legend_item_width(
     engine.with_text_language(engine.chart_text_languages.legend.clone(), |engine| {
         items.iter().take(512).fold(100_f32, |widest, (name, _)| {
             let (_, _, measured) = engine.shape_metrics(name, &style, 0., 0., width.max(1.), 0.);
-            widest.max(measured + legend_label_offset(chart) + 12.)
+            widest.max(measured + legend_label_offset(chart, 3.) + 12.)
         })
     })
 }
-fn legend_label_offset(chart: &Chart) -> f32 {
-    if matches!(chart.kind.as_str(), "折れ線" | "散布図")
+fn legend_label_offset(chart: &Chart, gap: f32) -> f32 {
+    let offset = if matches!(chart.kind.as_str(), "折れ線" | "散布図")
         || chart.kind == "レーダー" && chart.radar_style != RadarStyle::Filled
         || chart
             .shared_axis_series
@@ -24148,7 +24155,8 @@ fn legend_label_offset(chart: &Chart) -> f32 {
         20.
     } else {
         12.
-    }
+    };
+    if gap < 3. { offset - 3. } else { offset }
 }
 fn legend_line_height(chart: &Chart) -> f32 {
     (chart.legend_style().size * 1.4 + 4.).max(18.)
