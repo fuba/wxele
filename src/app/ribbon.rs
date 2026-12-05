@@ -11194,7 +11194,13 @@ impl App {
                             if column { "列の前" } else { "行の前" },
                             (editable && span.is_some())
                                 .then_some(Message::TogglePartialBreakAtSelection(column)),
-                            span.is_some_and(|span| spans.contains(&span)),
+                            span.is_some_and(|span| {
+                                spans.iter().any(|&stored| {
+                                    stored == span
+                                        || (!self.is_legacy_xls()
+                                            && print_breaks::contains_span(stored, span))
+                                })
+                            }),
                         ),
                         if column {
                             "選択範囲の先頭列の直前を、選択した行の間だけ区切ります。同じ範囲でもう一度押すと解除します。"

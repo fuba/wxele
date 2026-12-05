@@ -3806,6 +3806,26 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn xlsx_selection_toggles_only_its_span_inside_a_merged_print_break() {
+        let mut app = app();
+        let _ = app.update(Message::PartialBreakDraft("B3:C3, D3:F3".into()));
+        let _ = app.update(Message::ApplyPartialBreaks);
+        assert_eq!(app.partial_break_input, "B3:F3");
+        app.selected = (4, 3);
+        app.end = (4, 5);
+        let _ = app.update(Message::TogglePartialBreakAtSelection(false));
+        assert_eq!(app.partial_break_input, "行 B3:B3, 行 F3:F3");
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.partial_break_input, "B3:F3");
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.partial_break_input, "行 B3:B3, 行 F3:F3");
+        app.selected = (4, 3);
+        app.end = (4, 5);
+        let _ = app.update(Message::TogglePartialBreakAtSelection(false));
+        assert_eq!(app.partial_break_input, "B3:F3");
+    }
+
+    #[test]
     fn selecting_repeat_titles_updates_only_the_chosen_axis_and_its_guide() {
         let mut app = app();
         app.selected = (6, 4);
@@ -48834,6 +48854,9 @@ impl App {
                     return Task::none();
                 }
                 let settings = self.settings();
+                let toggle_xlsx_selection =
+                    matches!(message, Message::TogglePartialBreakAtSelection(_))
+                        && !self.is_legacy_xls();
                 let edit = match message {
                     Message::TogglePartialBreakAtSelection(column) => {
                         let Some(span) = self.partial_break_at_selection(column) else {
@@ -48867,14 +48890,30 @@ impl App {
                         settings.partial_column_breaks.clone(),
                     );
                     let spans = if column { &mut columns } else { &mut rows };
-                    let existing = spans.iter().position(|existing| *existing == span);
+                    let existing = spans.iter().position(|&existing| {
+                        existing == span
+                            || (toggle_xlsx_selection
+                                && print_breaks::contains_span(existing, span))
+                    });
                     if let Some(target) = target {
                         let Some(index) = existing else {
                             return Task::none();
                         };
                         spans[index].position = target;
                     } else if let Some(index) = existing {
-                        spans.remove(index);
+                        let stored = spans.remove(index);
+                        if stored.first < span.first {
+                            spans.push(PartialPageBreak {
+                                last: span.first - 1,
+                                ..stored
+                            });
+                        }
+                        if span.last < stored.last {
+                            spans.push(PartialPageBreak {
+                                first: span.last + 1,
+                                ..stored
+                            });
+                        }
                     } else {
                         spans.push(span);
                     }

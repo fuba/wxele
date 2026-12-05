@@ -782,6 +782,12 @@ pub(super) fn display_partial(rows: &[PartialPageBreak], columns: &[PartialPageB
         .join(", ")
 }
 
+pub(super) fn contains_span(stored: PartialPageBreak, selected: PartialPageBreak) -> bool {
+    stored.position == selected.position
+        && stored.first <= selected.first
+        && stored.last >= selected.last
+}
+
 pub(super) fn parse(
     input: &str,
     settings: &PrintSettings,
