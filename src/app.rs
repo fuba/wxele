@@ -2280,7 +2280,7 @@ mod format_editor_tests {
         app.path = path.to_string_lossy().into_owned();
         let _ = app.update(Message::Save);
         assert!(app.status.starts_with("保存しました"), "{}", app.status);
-        assert_eq!(app.legend_layout_draft, "12.35, 自動, 25, 20");
+        assert_eq!(app.legend_layout_draft, "12.35, 自動, 25.0123, 20.0123");
         let _ = app.update(Message::LegendLayoutDraft("12, 60,".into()));
         let _ = app.update(Message::Save);
         assert!(app.status.starts_with("保存しました"), "{}", app.status);
@@ -2307,6 +2307,11 @@ mod format_editor_tests {
         assert_eq!(reopened.legend_paint_drafts[1], "なし");
         assert_eq!(reopened.legend_paint_drafts[0], "なし");
         for (position, input, expected) in [
+            (
+                LegendPosition::Right,
+                "自動, 自動, 25.0123, 20.0123",
+                [None, None, Some((false, 0.250123)), Some((false, 0.200123))],
+            ),
             (
                 LegendPosition::Right,
                 "自動, 自動, 39.875, 自動",

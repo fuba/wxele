@@ -1587,7 +1587,7 @@ fn native_xls_save_reopens_chart_and_note_on_same_sheet() {
     };
     assert_eq!(
         sheets[1].charts[0].edits.legend_layout,
-        Some([123_500, 632_000, 250_000, 200_000].map(Some))
+        Some([123_500, 632_000, 250_123, 200_123].map(Some))
     );
     assert_eq!(
         sheets[1].charts[0]
@@ -1602,12 +1602,6 @@ fn native_xls_save_reopens_chart_and_note_on_same_sheet() {
     let Content::Sheets(sheets) = &mut edited.content else {
         panic!()
     };
-    let actual_bounds = sheets[1].charts[0]
-        .anchor
-        .as_ref()
-        .unwrap()
-        .bounds(&sheets[1])
-        .unwrap();
     let chart = &mut sheets[1].charts[0];
     assert_eq!(chart.legend_fill, Some([17, 93, 141, 255]));
     let line = chart.legend_line.as_ref().unwrap();
@@ -1616,8 +1610,8 @@ fn native_xls_save_reopens_chart_and_note_on_same_sheet() {
     assert_eq!(line.outline.preset_dash.as_deref(), Some("dot"));
     let [x, y, width, height] = formats::legend_manual_layout(chart).unwrap();
     assert_eq!([x, y], [Some((true, 0.1235)), Some((true, 0.632))]);
-    assert!((width.unwrap().1 * actual_bounds[2] - 128.).abs() < 0.01);
-    assert!((height.unwrap().1 * actual_bounds[3] - 60.).abs() < 0.01);
+    assert_eq!(width, Some((false, 0.250123)));
+    assert_eq!(height, Some((false, 0.200123)));
     chart.edits.legend_position = true;
     formats::save(&mut edited, &output).unwrap();
     let edited = formats::open(&output).unwrap();

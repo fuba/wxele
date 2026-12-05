@@ -861,9 +861,7 @@ impl LegendLayout12 {
                 _ => return,
             }
         }
-        if factors.iter().flatten().count() <= 1 {
-            self.extended = Some((checksum, side, factors));
-        }
+        self.extended = Some((checksum, side, factors));
     }
 
     fn validated(
@@ -2694,28 +2692,33 @@ fn manual_legend_geometry(
             None
         }
         4 => {
-            let [width, height] = chart_size?;
-            let dimension = |axis, mode, extent, origin| {
-                if manual.child(mode)?.attr("val")? != "factor" {
-                    return None;
+            let fractions = [factor("w", "wMode")?, factor("h", "hMode")?];
+            let mut fallback = None;
+            let mut exact = false;
+            if let Some(size) = chart_size {
+                let points = [0, 1].map(|axis| fractions[axis] * f64::from(size[axis]));
+                let rounded = [0, 1].map(|axis| {
+                    let space =
+                        f64::from(size[axis]) * (1. - f64::from(origin[axis].unwrap_or(0)) / 4000.);
+                    points[axis].round().min((space + 1e-9).floor())
+                });
+                if rounded
+                    .iter()
+                    .all(|value| (1. ..=f64::from(i16::MAX)).contains(value))
+                {
+                    fallback = Some(rounded.map(|value| value as u16));
+                    exact = (0..2).all(|axis| {
+                        (fractions[axis] - rounded[axis] / f64::from(size[axis])).abs()
+                            < 0.000_000_1
+                    });
                 }
-                let fraction = manual.child(axis)?.attr("val")?.parse::<f64>().ok()?;
-                let points = fraction * f64::from(extent);
-                let rounded = if quantize_edit {
-                    let available = f64::from(extent) * (1. - f64::from(origin) / 4000.);
-                    points.round().min((available + 1e-9).floor())
-                } else {
-                    points.round()
-                };
-                ((0. ..=1.).contains(&fraction)
-                    && (1. ..=f64::from(i16::MAX)).contains(&rounded)
-                    && (quantize_edit || (points - rounded).abs() < 0.001))
-                    .then_some(rounded as u16)
-            };
-            Some([
-                dimension("w", "wMode", width, origin[0].unwrap_or(0))?,
-                dimension("h", "hMode", height, origin[1].unwrap_or(0))?,
-            ])
+            }
+            // Keep integer point dimensions as a fallback, while recording
+            // the exact proportions for readers supporting CrtLayout12.
+            if !exact {
+                size_factors = fractions.map(Some);
+            }
+            fallback
         }
         _ => return None,
     };
