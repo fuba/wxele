@@ -7114,6 +7114,28 @@ mod format_editor_tests {
             ),
             Some((12, 8))
         );
+        let frozen_bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(450., 200.));
+        let corner = Point::new(
+            frozen_bounds.width - frozen_grid.heading_width() - 2.,
+            frozen_grid.body_top() + 2.,
+        );
+        let mut frozen_drag = GridState {
+            dragging: true,
+            last_drag_cell: Some((12, 8)),
+            ..Default::default()
+        };
+        assert!(matches!(
+            canvas::Program::update(
+                &frozen_grid,
+                &mut frozen_drag,
+                &canvas::Event::Mouse(mouse::Event::CursorMoved { position: corner }),
+                frozen_bounds,
+                mouse::Cursor::Available(corner),
+            )
+            .and_then(|action| action.into_inner().0),
+            Some(Message::Extend(1, 1))
+        ));
+        assert!(frozen_drag.edge_scroll_at.is_none());
         let large_row_grid = Grid {
             rows: vec![1_000_000],
             ..grid.clone()
@@ -62113,9 +62135,26 @@ impl canvas::Program<Message> for Grid<'_> {
             let top = self.body_top();
             let bottom = bounds.height;
             if left < right && top < bottom {
-                let (y, rows) = ui_runtime::grid_drag_edge(position.y, top, bottom, false);
-                let (x, columns) =
+                let (y, mut rows) = ui_runtime::grid_drag_edge(position.y, top, bottom, false);
+                let (x, mut columns) =
                     ui_runtime::grid_drag_edge(position.x, left, right, self.sheet.right_to_left);
+                let edge_cell = (rows != 0 || columns != 0)
+                    .then(|| self.drag_cell_at(Point::new(x, y), bounds))
+                    .flatten();
+                // Frozen cells are already visible even when the scrolling pane is far away.
+                if let (Some((frozen_rows, frozen_columns)), Some((row, column))) =
+                    (self.sheet.frozen_panes, edge_cell)
+                {
+                    if rows < 0 && row <= frozen_rows && (top..bottom).contains(&position.y) {
+                        rows = 0;
+                    }
+                    if columns < 0
+                        && column <= frozen_columns
+                        && (left..right).contains(&position.x)
+                    {
+                        columns = 0;
+                    }
+                }
                 let inside = position.x >= left
                     && position.x < right
                     && position.y >= top
@@ -62124,7 +62163,7 @@ impl canvas::Program<Message> for Grid<'_> {
                     && state.edge_scroll_progress.is_none()
                     && inside
                     && (rows != 0 || columns != 0)
-                    && let Some(cell) = self.drag_cell_at(Point::new(x, y), bounds)
+                    && let Some(cell) = edge_cell
                 {
                     // A short drag into the edge strip should select the cell
                     // before the viewport moves beneath the pointer.
@@ -62138,7 +62177,7 @@ impl canvas::Program<Message> for Grid<'_> {
                 }
                 let (rows, columns) = self.edge_drag_step(state, (rows, columns), redraw.is_some());
                 if (rows != 0 || columns != 0)
-                    && let Some(cell) = self.drag_cell_at(Point::new(x, y), bounds)
+                    && let Some(cell) = edge_cell
                 {
                     state.cell_click = None;
                     if redraw.is_none() && state.edge_scroll_at.is_some() {
