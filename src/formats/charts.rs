@@ -11624,7 +11624,7 @@ fn update_axis_label_format(xml: &mut Element, chart: &Chart, full: bool) -> Res
     Ok(())
 }
 
-fn write_axis_label_rotation(tx: &mut Element, rotation: i32) {
+pub(super) fn write_axis_label_rotation(tx: &mut Element, rotation: i32) {
     let prefix = tx.ensure_namespace("a", A);
     let body_name = format!("{prefix}:bodyPr");
     let binding = format!("xmlns:{prefix}");

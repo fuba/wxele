@@ -24,7 +24,7 @@ fn save_xls_with_comparison_details(doc: &mut Document, path: &std::path::Path) 
 }
 
 #[test]
-fn native_xls_roundtrips_independent_axis_label_fonts_and_colors() {
+fn native_xls_roundtrips_independent_axis_label_styles_and_angles() {
     let source = fixture(0x1017, true, false, 0);
     let output = source.with_extension("axis-labels.xls");
     let mut doc = formats::open(&source).unwrap();
@@ -54,7 +54,7 @@ fn native_xls_roundtrips_independent_axis_label_fonts_and_colors() {
             ..Default::default()
         },
     ];
-    for (name, style) in ["catAx", "valAx"].into_iter().zip(&styles) {
+    for ((name, style), degrees) in ["catAx", "valAx"].into_iter().zip(&styles).zip([-45, 30]) {
         let axis = plot.child_mut(name).unwrap();
         let mut properties = axis.new_child("txPr");
         super::super::charts::write_chart_text_properties(
@@ -62,6 +62,7 @@ fn native_xls_roundtrips_independent_axis_label_fonts_and_colors() {
             style,
             LegendTextEdits::all(),
         );
+        super::super::charts::write_axis_label_rotation(&mut properties, degrees * 60_000);
         let index = axis
             .children
             .iter()
@@ -74,6 +75,12 @@ fn native_xls_roundtrips_independent_axis_label_fonts_and_colors() {
     doc.recalculate();
     formats::save(&mut doc, &modern).unwrap();
     let mut doc = formats::open(&modern).unwrap();
+    let Content::Sheets(sheets) = &mut doc.content else {
+        panic!()
+    };
+    let chart = &mut sheets[1].charts[0];
+    chart.axis_display.label_rotation = 35 * 60_000;
+    chart.edits.axis_label_rotation[1] = true;
     save_xls_with_comparison_details(&mut doc, &output);
     let reopened = formats::open(&output).unwrap();
     let Content::Sheets(sheets) = &reopened.content else {
@@ -93,15 +100,17 @@ fn native_xls_roundtrips_independent_axis_label_fonts_and_colors() {
         assert_eq!(actual.bold, expected.bold);
         assert_eq!(actual.italic, expected.italic);
     }
+    assert_eq!(chart.category_labels.label_rotation, -45 * 60_000);
+    assert_eq!(chart.axis_display.label_rotation, 35 * 60_000);
     let pages = crate::layout::pages_for(
         &reopened,
         &mut crate::layout::TextEngine::default(),
         crate::layout::PrintScope::Chart { sheet: 1, chart: 0 },
     )
     .unwrap();
-    for color in [[150, 35, 50], [25, 70, 160]] {
+    for (color, degrees) in [([150, 35, 50], -45.), ([25, 70, 160], 35.)] {
         assert!(pages[0].draws.iter().any(|draw| matches!(
-            draw, crate::layout::Draw::Glyph(glyph) if glyph.color == color
+            draw, crate::layout::Draw::Glyph(glyph) if glyph.color == color && glyph.rotation == degrees
         )));
     }
     std::fs::remove_file(modern).unwrap();

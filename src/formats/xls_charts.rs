@@ -242,6 +242,10 @@ fn append_title_layout(title: &mut Element, position: [Option<ChartTitleCoordina
 }
 
 fn simple_title_properties(node: &Element, style: &PieLabelTextStyle) -> bool {
+    simple_text_properties(node, style, false)
+}
+
+fn simple_text_properties(node: &Element, style: &PieLabelTextStyle, axis: bool) -> bool {
     let (attributes, children): (&[&str], &[&str]) = match node.local() {
         "txPr" => (&[], &["bodyPr", "lstStyle", "p"]),
         "p" => (&[], &["pPr", "endParaRPr"]),
@@ -250,6 +254,7 @@ fn simple_title_properties(node: &Element, style: &PieLabelTextStyle) -> bool {
         "solidFill" => (&[], &["srgbClr"]),
         "srgbClr" => (&["val"], &[]),
         "latin" | "ea" | "cs" if node.attr("typeface") == Some(&style.font) => (&["typeface"], &[]),
+        "bodyPr" if axis => (&["rot", "vert"], &[]),
         "bodyPr" | "lstStyle" => (&[], &[]),
         _ => return false,
     };
@@ -258,8 +263,52 @@ fn simple_title_properties(node: &Element, style: &PieLabelTextStyle) -> bool {
     }) && node.elements().all(|child| {
         child.namespace_uri() == Some(A)
             && children.contains(&child.local())
-            && simple_title_properties(child, style)
+            && simple_text_properties(child, style, axis)
     })
+}
+
+fn tick_rotation(data: &[u8]) -> Option<i16> {
+    let flags = word(data, 24).ok()?;
+    if flags & 0x20 != 0 {
+        return None;
+    }
+    // BIFF angles count counterclockwise first, while DrawingML uses clockwise.
+    match (flags >> 2) & 7 {
+        0 => match word(data, 28).ok()? {
+            angle @ 0..=90 => Some(-(angle as i16)),
+            angle @ 91..=180 => Some(angle as i16 - 90),
+            _ => None,
+        },
+        2 => Some(-90),
+        3 => Some(90),
+        _ => None,
+    }
+}
+
+fn axis_rotation_for_write(properties: Option<&Element>) -> Result<Option<i16>> {
+    let Some(body) = properties.and_then(|tx| tx.child_ns("bodyPr", A)) else {
+        return Ok(None);
+    };
+    let unsupported = "グラフ軸のこの文字方向・角度を保持するには XLSX で保存してください";
+    let direction = match body.attr("vert").map(str::trim) {
+        None | Some("horz") => 0,
+        Some("vert") => 90,
+        Some("vert270") => -90,
+        _ => return Err(unsupported.into()),
+    };
+    let rotation = match body.attr("rot") {
+        Some(value) => value.trim().parse::<i32>().map_err(|_| unsupported)?,
+        None if direction == 0 => return Ok(None),
+        None => 0,
+    };
+    if !(-5_400_000..=5_400_000).contains(&rotation) || rotation % 60_000 != 0 {
+        return Err(unsupported.into());
+    }
+    let degrees = direction + rotation / 60_000;
+    if !(-90..=90).contains(&degrees) {
+        return Err(unsupported.into());
+    }
+    Ok(Some(degrees as i16))
 }
 
 fn literal_chart_title(text: &str) -> Result<Element> {
@@ -820,6 +869,7 @@ struct BinaryChart {
     axis_ticks: [Option<[u8; 3]>; 2],
     axis_label_fonts: [Option<Style>; 2],
     axis_label_colors: [Option<[u8; 3]>; 2],
+    axis_label_rotations: [Option<i16>; 2],
     axis_formats: [Option<String>; 2],
     axis_lines: [[Option<AxisLine>; 3]; 2],
     value_axes: [Option<ValueAxis>; 2],
@@ -2020,7 +2070,10 @@ impl BinaryChart {
             }
             let index = usize::from(axis);
             let color = self.axis_label_colors[index];
-            if let Some(settings) = self.axis_ticks[index].or(color.map(|_| [0, 0, 3])) {
+            let rotation = self.axis_label_rotations[index];
+            if let Some(settings) = self.axis_ticks[index]
+                .or_else(|| (color.is_some() || rotation.is_some()).then_some([0, 0, 3]))
+            {
                 let mut tick = [0; 30];
                 tick[..3].copy_from_slice(&settings);
                 tick[3] = 1;
@@ -2030,6 +2083,11 @@ impl BinaryChart {
                     tick[4..7].copy_from_slice(&color);
                     tick[24] &= !1;
                     tick[26..28].copy_from_slice(&fonts.color_index(color)?.to_le_bytes());
+                }
+                if let Some(degrees) = rotation {
+                    let angle = if degrees > 0 { degrees + 90 } else { -degrees };
+                    tick[24] &= !0x20;
+                    tick[28..30].copy_from_slice(&(angle as u16).to_le_bytes());
                 }
                 record(0x101e, &tick, out);
             }
@@ -3489,9 +3547,11 @@ fn chart_group_for_write(
     };
     if category_axis.is_some() || matches!(group.local(), "scatterChart" | "bubbleChart") {
         unsupported_edits.scatter_x_line = [false; 3];
+        unsupported_edits.axis_label_rotation[0] = false;
     }
     if plot.child_ns("valAx", C).is_some() {
         unsupported_edits.scatter_y_line = [false; 3];
+        unsupported_edits.axis_label_rotation[1] = false;
         unsupported_edits.crossing = false;
     }
     if plot.child_ns("valAx", C).is_some() {
@@ -3502,11 +3562,13 @@ fn chart_group_for_write(
             return Ok(None);
         };
         let style = super::charts::read_axis_label_style(root, axis, None, &BTreeMap::new())
-            .filter(|style| simple_title_properties(properties, style))
+            .filter(|style| simple_text_properties(properties, style, true))
             .ok_or("このグラフ軸の文字書式を保持するには XLSX で保存してください")?;
         Ok::<_, String>(Some(style.style()))
     };
     let mut axis_label_fonts = [category_axis.map(label_style).transpose()?.flatten(), None];
+    let rotation = |axis: &Element| axis_rotation_for_write(axis.child_ns("txPr", C));
+    let mut axis_label_rotations = [category_axis.map(rotation).transpose()?.flatten(), None];
     let mut axis_ticks = [category_axis.and_then(axis_tick_settings), None];
     let explicit_format = |axis: &Element| {
         if super::charts::axis_format_linked(Some(axis)) {
@@ -3769,6 +3831,7 @@ fn chart_group_for_write(
         }
         axis_ticks[index] = axis_tick_settings(axis);
         axis_label_fonts[index] = label_style(axis)?;
+        axis_label_rotations[index] = rotation(axis)?;
         axis_formats[index] = explicit_format(axis);
         axis_lines[index] = axis_lines_for_write(axis)?;
     }
@@ -4125,6 +4188,7 @@ fn chart_group_for_write(
             .each_ref()
             .map(|style| style.as_ref().map(|s| s.color)),
         axis_label_fonts,
+        axis_label_rotations,
         axis_formats,
         axis_lines,
         category_reversed: category_axis
@@ -4828,6 +4892,7 @@ impl BinaryChart {
                     let axes = chart.axes_for_parent(axis_parent);
                     if let Some(index) = axis.filter(|&index| index < axes.axis_ticks.len()) {
                         axes.axis_ticks[index] = data.first_chunk::<3>().copied();
+                        axes.axis_label_rotations[index] = tick_rotation(data);
                         axes.axis_label_colors[index] = data.get(4..7).and_then(|rgb| {
                             (word(data, 24).ok()? & 1 == 0).then(|| rgb.try_into().unwrap())
                         });
@@ -5570,7 +5635,8 @@ impl BinaryChart {
             }
             let font = self.axis_label_fonts[id - 1].as_ref();
             let color = self.axis_label_colors[id - 1];
-            if font.is_some() || color.is_some() {
+            let rotation = self.axis_label_rotations[id - 1];
+            if font.is_some() || color.is_some() || rotation.is_some() {
                 let mut style = font.cloned().unwrap_or_default();
                 if let Some(color) = color {
                     style.color = color;
@@ -5588,6 +5654,12 @@ impl BinaryChart {
                         }
                     },
                 );
+                if let Some(degrees) = rotation {
+                    super::charts::write_axis_label_rotation(
+                        &mut properties,
+                        i32::from(degrees) * 60_000,
+                    );
+                }
                 axis.push(properties);
             }
             axis.push(
