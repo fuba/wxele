@@ -44,11 +44,27 @@ fn native_xls_keeps_pie_category_and_percentage_labels_in_print() {
     let mut labels = pie.new_child("dLbls");
     let mut point = pie.new_child("dLbl");
     point.push(pie.new_child("idx").with("val", "0"));
+    let point_style = Style {
+        font: "Noto Sans".into(),
+        color: [120, 18, 92],
+        size: 13.25,
+        bold: true,
+        ..Default::default()
+    };
+    let series_style = Style {
+        font: "Carlito".into(),
+        color: [18, 90, 120],
+        size: 10.5,
+        italic: true,
+        ..Default::default()
+    };
+    append_pie_label_text_style(&mut point, Some(&point_style));
     point.push(pie.new_child("dLblPos").with("val", "ctr"));
     point.push(pie.new_child("showVal").with("val", "1"));
     point.push(pie.new_child("showPercent").with("val", "0"));
     point.push(pie.value_child("separator", "\n｜"));
     labels.push(point);
+    append_pie_label_text_style(&mut labels, Some(&series_style));
     labels.push(pie.new_child("dLblPos").with("val", "outEnd"));
     for name in ["showCatName", "showPercent"] {
         labels.push(labels.new_child(name).with("val", "1"));
@@ -75,6 +91,26 @@ fn native_xls_keeps_pie_category_and_percentage_labels_in_print() {
     assert!(chart.pie.labels.default.category && chart.pie.labels.default.percent);
     let first = &chart.pie.labels.points[&0];
     assert!(first.category && first.value && !first.percent);
+    let actual = first.text_style.as_ref().unwrap();
+    assert_eq!(
+        (
+            actual.font.as_str(),
+            actual.color,
+            actual.size_hundredths,
+            actual.bold
+        ),
+        ("Noto Sans", [120, 18, 92], 1325, true)
+    );
+    let actual = chart.pie.labels.default.text_style.as_ref().unwrap();
+    assert_eq!(
+        (
+            actual.font.as_str(),
+            actual.color,
+            actual.size_hundredths,
+            actual.italic
+        ),
+        ("Carlito", [18, 90, 120], 1050, true)
+    );
     assert_eq!(first.position, PieLabelPosition::Center);
     assert_eq!(first.separator.as_deref(), Some("\n｜"));
     assert_eq!(chart.pie.labels.default.separator.as_deref(), Some(" ・ "));
@@ -87,7 +123,7 @@ fn native_xls_keeps_pie_category_and_percentage_labels_in_print() {
     )
     .unwrap();
     assert!(pages[0].draws.iter().any(|draw| matches!(
-        draw, crate::layout::Draw::Glyph(glyph) if glyph.unicode.contains('%')
+        draw, crate::layout::Draw::Glyph(glyph) if glyph.unicode.contains('%') && glyph.color == [18, 90, 120]
     )));
     let hidden = source.with_extension("hidden.xls");
     let mut reopened = reopened;

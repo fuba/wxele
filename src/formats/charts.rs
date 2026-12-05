@@ -11548,7 +11548,7 @@ fn chart_text_runs(body: &Element) -> impl Iterator<Item = &Element> {
     .flatten()
 }
 
-fn apply_chart_text_style(
+pub(super) fn apply_chart_text_style(
     body: &Element,
     style: &mut Style,
     theme: Option<&Element>,
