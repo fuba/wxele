@@ -171,28 +171,32 @@ pub(crate) fn margin_input_points(value: &str) -> Option<f32> {
 }
 
 fn input_measure(value: &str, default_unit: &str) -> Option<f32> {
-    use unicode_normalization::UnicodeNormalization;
+    use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
     // Normalize unit spellings at the UI boundary without relaxing OOXML parsing.
     let value = value.trim();
     let unit_start = value
         .trim_end_matches(|c: char| {
-            c.is_ascii_alphabetic()
+            c.is_alphabetic()
+                || is_combining_mark(c)
                 || matches!(
                     c,
-                    'Ａ'..='Ｚ' | 'ａ'..='ｚ' | 'ァ'..='ヿ' | 'ｦ'..='ﾟ'
-                        | '㎜' | '㎝' | '㌅' | '㍉' | '㌢' | '″' | '"' | '＂'
+                    'ｦ'..='ﾟ' | '㎜' | '㎝' | '㌅' | '㍉' | '㌢' | '′' | '″' | '"' | '＂'
                 )
         })
         .len();
     let (number, suffix) = value.split_at(unit_start);
-    let suffix: String = suffix.nfkc().map(|c| c.to_ascii_lowercase()).collect();
+    let suffix: String = suffix.nfkc().flat_map(char::to_lowercase).collect();
     let unit = match suffix.as_str() {
         "" => default_unit,
-        "ミリ" | "ミリメートル" => "mm",
-        "センチ" | "センチメートル" => "cm",
-        "インチ" | "′′" | "\"" => "in",
-        "ポイント" => "pt",
+        "ミリ" | "ミリメートル" | "毫米" | "公釐" | "公厘" | "밀리미터" | "milimét" => {
+            "mm"
+        }
+        "センチ" | "センチメートル" | "厘米" | "釐米" | "公分" | "센티미터" | "xentimét" => {
+            "cm"
+        }
+        "インチ" | "英寸" | "英吋" | "인치" | "inch" | "′′" | "\"" => "in",
+        "ポイント" | "磅" | "포인트" => "pt",
         unit => unit,
     };
     points_in_unit(crate::output_number::decimal_as(number)?, unit)
@@ -234,6 +238,21 @@ fn print_dimension_input_accepts_ime_numbers_and_explicit_units() {
     assert_eq!(input_points("２１センチメートル"), input_points("21cm"));
     assert_eq!(input_points("210㍉"), input_points("210mm"));
     assert_eq!(input_points("21㌢"), input_points("21cm"));
+    for value in [
+        "210毫米",
+        "210公釐",
+        "210밀리미터",
+        "210 milimét",
+        "210 MILIME\u{301}T",
+    ] {
+        assert_eq!(input_points(value), input_points("210mm"), "{value}");
+    }
+    for value in ["21厘米", "21公分", "21센티미터", "21 xentimét"] {
+        assert_eq!(input_points(value), input_points("21cm"), "{value}");
+    }
+    for value in ["8.5英寸", "8.5英吋", "8.5인치", "8.5 inch", "8.5′′"] {
+        assert_eq!(input_points(value), Some(612.), "{value}");
+    }
     assert_eq!(input_points("51 PC"), Some(612.));
     assert_eq!(input_points("210 kg"), None);
     assert_eq!(input_points("210㎜mm"), None);
@@ -241,6 +260,8 @@ fn print_dimension_input_accepts_ime_numbers_and_explicit_units() {
     assert_eq!(measure("210ミリメートル", None), None);
     assert_eq!(margin_input_points("３６"), Some(36.));
     assert_eq!(margin_input_points("３６ポイント"), Some(36.));
+    assert_eq!(margin_input_points("36磅"), Some(36.));
+    assert_eq!(margin_input_points("36포인트"), Some(36.));
     assert_eq!(margin_input_points("０．５ ｉｎ"), Some(36.));
     let precise_margin = Some((12.34567_f64 * 72. / 25.4) as f32);
     assert_eq!(margin_input_points("１２．３４５６７㎜"), precise_margin);

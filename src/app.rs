@@ -17366,10 +17366,11 @@ mod format_editor_tests {
         let _ = app.update(Message::PaperHeightDraft("NaN".into()));
         let _ = app.update(Message::ApplyPaperDimensions);
         assert_eq!(serde_json::to_string(app.doc()).unwrap(), original);
-        let _ = app.update(Message::PaperHeightDraft("24.025センチ".into()));
+        let _ = app.update(Message::PaperHeightDraft("24.025센티미터".into()));
         let _ = app.update(Message::ApplyPaperDimensions);
         let size = app.settings().custom_paper.unwrap();
         assert!((size[0] - 180.5 * 72. / 25.4).abs() < 0.001);
+        assert!((size[1] - 240.25 * 72. / 25.4).abs() < 0.001);
         let _ = app.update(Message::ApplyPaperDimensions);
         let _ = app.update(Message::Undo);
         assert!(app.settings().custom_paper.is_none());
