@@ -382,12 +382,17 @@ function Prepare-TargetCapacity {
     $cleanupBytes = [Math]::Min(3700000000L, [long]($limitBytes * 0.74))
     $bytes = Get-TargetBytes
     if ($limitBytes -eq 0) { throw 'Other reserved build output has used the entire 5 GB budget.' }
-    if ($PreferCachedBuild -and $Arguments[0] -eq 'build' -and $bytes -le $limitBytes) {
+    $hostRelease = $Arguments[0] -eq 'build' -and $Arguments -contains '--release' -and
+        !($Arguments -match '^--target(?:=|$)') -and (Test-ImplicitHostTarget -Arguments $Arguments)
+    if ($hostRelease -and ($limitBytes -lt 3700000000L -or $bytes -ge $cleanupBytes)) {
+        # A cold host release can need the remaining capacity even when idle
+        # cross-target caches have not crossed the general cleanup threshold.
+        Clear-UnusedCrossTargets
+        $bytes = Get-TargetBytes
+    }
+    if ($PreferCachedBuild -and $hostRelease -and $bytes -le $limitBytes) {
         $hostBinary = if ($IsWindows) { 'wxele.exe' } else { 'wxele' }
-        $hostRelease = $Arguments -contains '--release' -and (Test-ImplicitHostTarget -Arguments $Arguments) -and
-            !($Arguments -match '^--target(?:=|$)')
-        if ($hostRelease -and (Test-Path -LiteralPath (Join-Path $target "release/$hostBinary") -PathType Leaf)) {
-            if ($bytes -ge $cleanupBytes) { Clear-UnusedCrossTargets }
+        if (Test-Path -LiteralPath (Join-Path $target "release/$hostBinary") -PathType Leaf) {
             return
         }
     }
@@ -396,8 +401,8 @@ function Prepare-TargetCapacity {
         $profile = $scope.Profile
         $cleanTargets = $scope.Targets
         $explicitTargets = @($cleanTargets | Where-Object { $_ -cne '--target' })
-        if (($explicitTargets.Count -and !($explicitTargets -cnotmatch '^[a-z0-9_]+(-[a-z0-9_]+)+$')) -or
-            (!$explicitTargets.Count -and (Test-ImplicitHostTarget -Arguments $Arguments))) {
+        if (!$hostRelease -and (($explicitTargets.Count -and !($explicitTargets -cnotmatch '^[a-z0-9_]+(-[a-z0-9_]+)+$')) -or
+            (!$explicitTargets.Count -and (Test-ImplicitHostTarget -Arguments $Arguments)))) {
             Clear-UnusedCrossTargets -Keep $explicitTargets
             $bytes = Get-TargetBytes
             if ($bytes -lt $cleanupBytes) { return }

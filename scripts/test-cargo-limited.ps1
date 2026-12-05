@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 if ($WithWsl -and -not $IsWindows) { throw '-WithWsl requires Windows with WSL.' }
 if ($WslDistribution -and -not $WithWsl) { throw '-WslDistribution requires -WithWsl.' }
-$wslArguments = if ($WslDistribution) { @('--distribution', $WslDistribution, '--exec') } else { @('--exec') }
+$wslArguments = @(if ($WslDistribution) { '--distribution'; $WslDistribution }; '--exec')
 
 $scratchPath = Join-Path ([IO.Path]::GetTempPath()) ('wxele-budget-' + [guid]::NewGuid())
 $scratch = New-Item -ItemType Directory -Path $scratchPath
@@ -269,6 +269,18 @@ edition = "2024"
     if ($output -match 'Cleaning wxele release artifacts' -or
         (Get-Item -LiteralPath $executable).LastWriteTimeUtc -ne $built) {
         throw "Warm package build discarded the release executable: $output"
+    }
+    # A cross-target cache below the usual cleanup threshold can still
+    # prevent the next full host release from fitting alongside WSL.
+    $idle = $targetDir.CreateSubdirectory($idleTriple)
+    [IO.File]::WriteAllBytes((Join-Path $idle.FullName 'cache-probe'), [byte[]]::new(800000))
+    $targetBytes = (Get-ChildItem -LiteralPath $targetDir.FullName -Recurse -Force -File |
+        Measure-Object -Property Length -Sum).Sum
+    $start.Environment['WXELE_CARGO_RESERVED_BYTES'] = [string][long](5000000000 - 2 * $targetBytes)
+    $output = Invoke-PackageBuild
+    if ((Test-Path -LiteralPath $idle.FullName) -or !(Test-Path -LiteralPath $probe) -or
+        (Get-Item -LiteralPath $executable).LastWriteTimeUtc -ne $built) {
+        throw "Constrained host release did not reclaim only the idle cross-target output: $output"
     }
     Write-Host 'PowerShell build-budget checks passed.'
 } finally {
