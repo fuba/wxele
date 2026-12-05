@@ -286,6 +286,14 @@ impl ClusterFallback {
         self.refresh(fonts);
         let normalized = cluster.nfc().collect::<String>();
         let primary = Self::query(fonts, &style.font, style);
+        // A ready-made glyph does not need standalone combining marks. For
+        // other spellings the shaper still needs coverage of their components.
+        if cluster == normalized
+            && cluster.chars().count() == 1
+            && primary.is_some_and(|id| self.covers(fonts, id, cluster))
+        {
+            return None;
+        }
         let key = (primary, style.bold, style.italic, normalized.clone());
         if let Some(value) = self.choices.get(&key) {
             return value.clone();
@@ -512,38 +520,41 @@ mod tests {
 
         let mut engine = TextEngine::with_locale("ja-JP".into());
         let style = Style {
-            font: "Noto Sans CJK JP".into(),
+            font: "Carlito".into(),
             ..Style::default()
         };
-        let composed = "ệ";
-        let partially_composed = "ê\u{0323}";
-        let mut fallback = ClusterFallback::default();
-        assert_eq!(fallback.family(&engine.fonts, composed, &style), None);
-        assert_eq!(
-            fallback
-                .family(&engine.fonts, partially_composed, &style)
-                .as_deref(),
-            Some("DejaVu Sans")
-        );
-        let (draws, _) = engine.shape(partially_composed, &style, 0., 0., 120., 18.);
-        let glyphs: Vec<_> = draws
-            .into_iter()
-            .filter_map(|draw| match draw {
-                Draw::Glyph(glyph) => Some(glyph),
-                _ => None,
-            })
-            .collect();
-        assert!(!glyphs.is_empty());
-        assert_eq!(
-            glyphs
-                .iter()
-                .map(|glyph| glyph.unicode.as_str())
-                .collect::<String>(),
-            partially_composed
-        );
-        for glyph in glyphs {
-            let face = engine.fonts.db().face(glyph.font).unwrap();
-            assert!(face.families.iter().any(|(name, _)| name == "DejaVu Sans"));
+        for spelling in [
+            "Tiếng Việt",
+            "Tiê\u{0301}ng Viê\u{0323}t",
+            "Tie\u{0302}\u{0301}ng Vie\u{0323}\u{0302}t",
+        ] {
+            let (draws, _) = engine.shape(spelling, &style, 0., 0., 120., 18.);
+            let glyphs: Vec<_> = draws
+                .into_iter()
+                .filter_map(|draw| match draw {
+                    Draw::Glyph(glyph) => Some(glyph),
+                    _ => None,
+                })
+                .collect();
+            assert!(!glyphs.is_empty());
+            assert_eq!(
+                glyphs
+                    .iter()
+                    .map(|glyph| glyph.unicode.as_str())
+                    .collect::<String>(),
+                spelling
+            );
+            if spelling == "Tiếng Việt" {
+                for glyph in glyphs {
+                    let face = engine.fonts.db().face(glyph.font).unwrap();
+                    assert!(
+                        face.families.iter().any(|(name, _)| name == "Carlito"),
+                        "{} uses {:?}",
+                        glyph.unicode,
+                        face.families,
+                    );
+                }
+            }
         }
     }
 

@@ -3466,3 +3466,8 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 - 残るサンプルの描画を144 dpiで比較した。差分は XLSX が3,989画素、XLS が1ページ目1,271画素・2ページ目0画素、旧 DOC が2,439画素。差分画像と計測値は `artifacts/linux-print-d35e8cfa/comparison.json` と同じフォルダーに保存した。Linux 版は WSLg で多言語の表計算を開いて起動画面も確認。ビルド完了後の Windows／Linux の対象キャッシュは約4.44 GB。
 
 - 上記の3形式の差を調べると、Windows の PDF は Calibri と Times New Roman、Linux の PDF は主に代替の Carlito と Liberation Serif を埋め込み、Linux の XLSX ではベトナム語の「ế」「ệ」に DejaVu Sans も使用していた。検証時だけ Linux に同じ Windows フォントを用意すると、XLSX・XLS・DOC の全4ページが144 dpiで画素一致し、DOC は PDF のバイトも一致した。Windows フォントは配布物に含めていない。証跡は `artifacts/print-matching-fonts-20261205/matched-comparison.json`。
+
+## ベトナム語の完成文字のフォント選択
+
+- フォントに完成文字がある場合、単独の結合記号が不足していてもその文字を同じフォントで描画する。リリース同梱フォントを使う Linux テストで、完成文字の「Tiếng Việt」は Carlito で描画され、部分合成・分解して入力した文字列も抽出時に元の綴りを保持することを確認した。Linux の通常テストは1,795件通過、3件スキップ。同梱フォントを使う対象テスト1件も別途通過。
+- 「売上集計.xlsx」の Linux 印刷 PDF で、ベトナム語のラテン文字と「ế」「ệ」が同じ埋め込みフォントに入ることを確認した。144 dpiの修正前後の画素差はベトナム語の行に収まった。証跡は `artifacts/vietnamese-precomposed-20261205/comparison.json`。
