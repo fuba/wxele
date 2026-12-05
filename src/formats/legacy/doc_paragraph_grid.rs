@@ -1401,6 +1401,7 @@ pub(super) fn append_initial_paragraph_table(
     text_offset: usize,
     paragraphs: &[Paragraph],
     marks: &[InitialParagraphMark],
+    data: &mut Vec<u8>,
 ) -> Result<()> {
     const PARAGRAPHS_PER_PAGE: usize = 20;
     let mut entries = Vec::with_capacity(PARAGRAPHS_PER_PAGE);
@@ -1443,11 +1444,15 @@ pub(super) fn append_initial_paragraph_table(
         if let Some(records) = mark.and_then(|mark| mark.row.as_ref()) {
             let mut properties = vec![0, 0, 0x16, 0x24, 1, 0x17, 0x24, 1];
             properties.extend_from_slice(records);
-            entries.push(Entry {
+            let mut entry = Entry {
                 range: start..start + 2,
                 bx: [0; 13],
                 properties,
-            });
+            };
+            if pack(std::slice::from_ref(&entry)).is_none() {
+                entry.properties = external_properties(&entry.properties[2..], data)?;
+            }
+            entries.push(entry);
             start += 2;
         }
         if entries.len() >= PARAGRAPHS_PER_PAGE {

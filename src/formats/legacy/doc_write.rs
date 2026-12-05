@@ -2061,7 +2061,7 @@ fn stage_table_layouts(expected: &mut Package, target: &Package) -> Result<Vec<T
         }
         let mut cells = Vec::new();
         for (column, (before, after)) in before.cells.iter().zip(&after.cells).enumerate() {
-            let edit = table_cell_edit(before, after)?;
+            let edit = table_cell_edit(Some(before), before.margins, after)?;
             if edit != TableCellEdit::default() {
                 cells.push((column, edit));
             }
@@ -2179,13 +2179,16 @@ fn preferred_legacy_table_width(
 }
 
 fn table_cell_edit(
-    before: &super::super::docx_tables::Cell,
+    before: Option<&super::super::docx_tables::Cell>,
+    before_margins: [f32; 4],
     after: &super::super::docx_tables::Cell,
 ) -> Result<TableCellEdit> {
     use super::super::docx_tables::CellTextDirection;
     use doc_paragraph_grid::{CellShading, TableCellLayout};
     let mut layout = TableCellLayout::default();
-    if before.text_direction != after.text_direction {
+    if before.map_or(CellTextDirection::Horizontal, |cell| cell.text_direction)
+        != after.text_direction
+    {
         layout.direction = Some(match after.text_direction {
             CellTextDirection::Horizontal => 0,
             CellTextDirection::Clockwise => 1,
@@ -2194,7 +2197,7 @@ fn table_cell_edit(
             CellTextDirection::Other => return Err(FALLBACK.into()),
         });
     }
-    if before.vertical != after.vertical {
+    if before.map_or("top", |cell| cell.vertical.as_str()) != after.vertical {
         layout.vertical = Some(match after.vertical.as_str() {
             "top" => 0,
             "center" => 1,
@@ -2202,13 +2205,15 @@ fn table_cell_edit(
             _ => return Err(FALLBACK.into()),
         });
     }
-    layout.fit_text = (before.fit_text != after.fit_text).then_some(after.fit_text);
-    layout.no_wrap = (before.no_wrap != after.no_wrap).then_some(after.no_wrap);
-    if before.preferred_width != after.preferred_width {
+    layout.fit_text =
+        (before.is_some_and(|cell| cell.fit_text) != after.fit_text).then_some(after.fit_text);
+    layout.no_wrap =
+        (before.is_some_and(|cell| cell.no_wrap) != after.no_wrap).then_some(after.no_wrap);
+    if before.and_then(|cell| cell.preferred_width) != after.preferred_width {
         layout.width = Some(preferred_legacy_table_width(after.preferred_width, 5000)?);
     }
     for (index, original) in [0, 3, 2, 1].into_iter().enumerate() {
-        if before.margins[original] != after.margins[original] {
+        if before_margins[original] != after.margins[original] {
             let width = (after.margins[original] * 20.).round();
             if !(0.0..=31680.).contains(&width) {
                 return Err(FALLBACK.into());
@@ -2216,7 +2221,9 @@ fn table_cell_edit(
             layout.margins[index] = Some(width as u16);
         }
     }
-    if before.fill.map(|fill| (fill.background, fill.pattern))
+    if before
+        .and_then(|cell| cell.fill)
+        .map(|fill| (fill.background, fill.pattern))
         != after.fill.map(|fill| (fill.background, fill.pattern))
     {
         let mut bytes = [0xff; 10];
@@ -2231,19 +2238,30 @@ fn table_cell_edit(
         layout.shading = Some(CellShading::Rgb(bytes));
     }
     let mut borders = [None; 6];
-    let contour = |cell: &super::super::docx_tables::Cell| {
-        [0, 3, 2, 1]
-            .map(|side| cell.borders[side].clone())
-            .into_iter()
-            .chain(cell.diagonals.clone())
-            .map(|border| border.filter(|border| border.width > 0.))
+    let contour = |cell: Option<&super::super::docx_tables::Cell>| {
+        std::array::from_fn::<_, 6, _>(|index| {
+            let cell = cell?;
+            if index < 4 {
+                cell.borders[[0, 3, 2, 1][index]].clone()
+            } else {
+                cell.diagonals[index - 4].clone()
+            }
+        })
     };
-    for (index, (before, after)) in contour(before).zip(contour(after)).enumerate() {
-        if before == after {
+    for (index, (original, after)) in contour(before)
+        .into_iter()
+        .zip(contour(Some(after)))
+        .enumerate()
+    {
+        let original = original.filter(|border| border.width > 0.);
+        let visible = after.as_ref().filter(|border| border.width > 0.);
+        if original.as_ref() == visible
+            && !(before.is_none() && after.is_some() && visible.is_none())
+        {
             continue;
         }
-        borders[index] = Some(if let Some(border) = after {
-            legacy_cell_border(&border)?
+        borders[index] = Some(if let Some(border) = visible {
+            legacy_cell_border(border)?
         } else {
             [255; 8]
         });
@@ -2917,6 +2935,7 @@ fn initial_document_streams(
         None,
         None,
         &[],
+        &mut Vec::new(),
     )
 }
 
@@ -2967,6 +2986,7 @@ fn initial_document_streams_with_runs(
     runs: Option<&[(Range<usize>, ProjectedRun)]>,
     default_font: Option<&str>,
     marks: &[doc_paragraph_grid::InitialParagraphMark],
+    data: &mut Vec<u8>,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     const FIB_PAIRS: usize = 64 + 22 * 4;
     const TEXT_OFFSET: usize = 1024;
@@ -3087,6 +3107,7 @@ fn initial_document_streams_with_runs(
         TEXT_OFFSET,
         paragraphs,
         marks,
+        data,
     )?;
     let word_size = word.len() as u32;
     word[64..68].copy_from_slice(&word_size.to_le_bytes());
@@ -3328,9 +3349,7 @@ fn generated_table_marks(
     paragraph_count: usize,
 ) -> Result<Vec<doc_paragraph_grid::InitialParagraphMark>> {
     use super::super::docx_tables::{self, read_border};
-    use doc_paragraph_grid::{
-        InitialParagraphMark, Overrides, TableCellLayout, TablePlacement, TableWidth,
-    };
+    use doc_paragraph_grid::{InitialParagraphMark, Overrides, TablePlacement};
     const PART: &str = "word/document.xml";
     let mut root = target.get(PART)?;
     let metadata = docx_tables::read(&root)?;
@@ -3431,8 +3450,21 @@ fn generated_table_marks(
                         cell.elements()
                             .any(|e| e.local() != "p" && e.local() != "tcPr")
                             || cell.child("tcPr").is_some_and(|p| {
-                                p.elements()
-                                    .any(|e| !matches!(e.local(), "gridSpan" | "vMerge" | "tcW"))
+                                p.elements().any(|e| {
+                                    !matches!(
+                                        e.local(),
+                                        "gridSpan"
+                                            | "vMerge"
+                                            | "tcW"
+                                            | "vAlign"
+                                            | "textDirection"
+                                            | "noWrap"
+                                            | "tcFitText"
+                                            | "tcMar"
+                                            | "tcBorders"
+                                            | "shd"
+                                    )
+                                })
                             })
                     })
             {
@@ -3450,7 +3482,11 @@ fn generated_table_marks(
             row_layout.append_table_placement(placement);
             let mut end = 0;
             let mut column = 0;
-            for cell in &row.cells {
+            for (cell, xml_cell) in row
+                .cells
+                .iter()
+                .zip(row_xml.elements().filter(|e| e.local() == "tc"))
+            {
                 if cell.column != column || cell.span == 0 || column + cell.span > table.grid.len()
                 {
                     return Err(FALLBACK.into());
@@ -3463,11 +3499,14 @@ fn generated_table_marks(
                     None
                 };
                 row_layout.append_cell_merges(column as u8, (column + cell.span) as u8, vertical);
-                let width = preferred_legacy_table_width(cell.preferred_width, 5000)?;
-                if width != TableWidth::Auto {
-                    let mut layout = TableCellLayout::default();
-                    layout.width = Some(width);
-                    row_layout.append_cell_layout(column as u8, layout);
+                let changes = table_cell_edit(None, row.cells[0].margins, cell)?;
+                row_layout.append_cell_layout(column as u8, changes.layout);
+                if xml_cell
+                    .child("tcPr")
+                    .and_then(|p| p.child("tcBorders"))
+                    .is_some()
+                {
+                    row_layout.append_cell_borders(column as u8, changes.borders);
                 }
                 end = cell.paragraphs.end;
                 for mark in marks.get_mut(cell.paragraphs.clone()).ok_or(FALLBACK)? {
@@ -3702,6 +3741,7 @@ fn save_generated_document(doc: &mut Document, path: &Path) -> Result<()> {
         default_font = Some(family);
     }
     let expected = initial_paragraphs(paragraphs);
+    let mut data = Vec::new();
     let (word, table) = initial_document_streams_with_runs(
         &expected,
         &geometry,
@@ -3720,8 +3760,9 @@ fn save_generated_document(doc: &mut Document, path: &Path) -> Result<()> {
         mixed_runs.as_deref(),
         default_font.as_deref(),
         &table_marks,
+        &mut data,
     )?;
-    let saved = read_doc_streams(&word, &table, &[])?;
+    let saved = read_doc_streams(&word, &table, &data)?;
     if let Some(target) = &table_target {
         let mut projected = docx::write(&saved)?;
         let target_document = target.get("word/document.xml")?;
@@ -3809,6 +3850,11 @@ fn save_generated_document(doc: &mut Document, path: &Path) -> Result<()> {
             .and_then(|mut stream| stream.write_all(bytes))
             .map_err(|error| error.to_string())?;
     }
+    if !data.is_empty() {
+        file.create_stream("/Data")
+            .and_then(|mut stream| stream.write_all(&data))
+            .map_err(|error| error.to_string())?;
+    }
     file.flush().map_err(|error| error.to_string())?;
     atomic_write(path, &file.into_inner().into_inner())?;
     doc.content = saved.content;
@@ -3851,6 +3897,64 @@ fn generated_doc_preserves_tables_and_unicode_cells() {
     assert_eq!(table.rows[1].cells[1].margins, [3.; 4]);
     let pages = crate::layout::pages(&reopened, &mut crate::layout::TextEngine::default()).unwrap();
     assert_eq!(pages.len(), 1);
+}
+
+#[test]
+fn generated_doc_writes_wide_styled_table_rows_to_the_data_stream() {
+    use super::super::docx_tables::{self, CellBorderTarget, CellTextDirection, TableLayoutEdit};
+
+    let output =
+        std::env::temp_dir().join(format!("wxele-new-doc-styled-table-{}.doc", new_chart_id()));
+    let mut doc = Document::new(Kind::Document);
+    doc.set_text("表の前\n表の後");
+    let first = docx_tables::insert(&mut doc, 0, 1, 16).unwrap();
+    for index in first..first + 16 {
+        for edit in [
+            TableLayoutEdit::CellFill(Some([40, 70, 110])),
+            TableLayoutEdit::CellOutline("double"),
+            TableLayoutEdit::CellTextDirection(CellTextDirection::Vertical),
+            TableLayoutEdit::CellVertical("center"),
+        ] {
+            assert!(
+                docx_tables::edit_layout(&mut doc, index, edit, CellBorderTarget::All).unwrap()
+            );
+        }
+    }
+    assert!(
+        docx_tables::edit_layout(
+            &mut doc,
+            first + 15,
+            TableLayoutEdit::CellMargins(120),
+            CellBorderTarget::All
+        )
+        .unwrap()
+    );
+    let Content::Text(paragraphs) = &mut doc.content else {
+        panic!()
+    };
+    paragraphs[first + 15].text = "日本語".into();
+    let text = doc.text();
+    crate::formats::save(&mut doc, &output).unwrap();
+    let mut binary = cfb::open(&output).unwrap();
+    assert!(compound_stream(&mut binary, "/Data").unwrap().len() > 512);
+    drop(binary);
+    let reopened = crate::formats::open(&output).unwrap();
+    std::fs::remove_file(output).unwrap();
+    assert_eq!(reopened.text(), text);
+    let root = reopened
+        .package
+        .as_ref()
+        .unwrap()
+        .get("word/document.xml")
+        .unwrap();
+    let tables = docx_tables::read(&root).unwrap();
+    let cells = &tables.tables[0].rows[0].cells;
+    assert_eq!(cells[15].fill.unwrap().background, Some([40, 70, 110]));
+    assert_eq!(cells[15].text_direction, CellTextDirection::Vertical);
+    assert_eq!(cells[15].vertical, "center");
+    assert_eq!(cells[15].borders[0].as_ref().unwrap().style, "double");
+    assert_eq!(cells[0].margins, [3.; 4]);
+    assert_eq!(cells[15].margins, [6.; 4]);
 }
 
 #[test]
