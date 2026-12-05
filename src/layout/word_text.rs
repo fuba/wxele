@@ -1479,6 +1479,7 @@ impl TextEngine {
         let text = virtual_text.as_deref().unwrap_or(text);
         let spans = virtual_spans.as_deref().unwrap_or(spans);
         let source_prefix = usize::from(implicit);
+        let has_discretionary_hyphens = text.contains('\u{ad}');
         let line_height = format.line_height(style.size);
         let relax_kinsoku = style.wrap
             && format.kinsoku == Some(false)
@@ -1562,6 +1563,7 @@ impl TextEngine {
         let wrap_mode = word_wrap_mode(format);
         if spans.is_empty()
             && !custom_tabs
+            && !has_discretionary_hyphens
             && wrap_mode == Wrap::WordOrGlyph
             && matches!(distribution, LineDistribution::Natural)
         {
@@ -1877,6 +1879,69 @@ impl TextEngine {
                 });
             if let Some(glyphs) = &visible_glyphs {
                 run.glyphs = glyphs;
+            }
+            let discretionary = runs
+                .peek()
+                .filter(|(_, (next, _))| has_discretionary_hyphens && next.line_i == run.line_i)
+                .and_then(|(_, (next, _))| next.glyphs.iter().map(|glyph| glyph.start).min())
+                .and_then(|end| {
+                    let start = run.text.get(..end)?.strip_suffix('\u{ad}')?.len();
+                    let source = run
+                        .glyphs
+                        .iter()
+                        .filter(|glyph| glyph.start <= start)
+                        .max_by_key(|glyph| glyph.start)?;
+                    let (id, advance) =
+                        self.fonts
+                            .db()
+                            .with_face_data(source.font_id, |data, index| {
+                                let face = ttf_parser::Face::parse(data, index).ok()?;
+                                let id = face.glyph_index('-')?;
+                                let advance = f32::from(face.glyph_hor_advance(id)?)
+                                    * source.font_size
+                                    / f32::from(face.units_per_em());
+                                Some((id.0, advance))
+                            })??;
+                    let mut glyphs = run.glyphs.to_vec();
+                    let mut hyphen = source.clone();
+                    glyphs.retain(|glyph| glyph.start != start || glyph.end != end);
+                    let rtl = source.level.is_rtl();
+                    hyphen.x = if rtl {
+                        source.x - advance
+                    } else {
+                        source.x + source.w
+                    };
+                    hyphen.start = start;
+                    hyphen.end = end;
+                    hyphen.glyph_id = id;
+                    hyphen.w = advance;
+                    hyphen.x_offset = 0.;
+                    hyphen.y_offset = 0.;
+                    let shift = match align {
+                        Some(cosmic_text::Align::Center) => {
+                            if rtl {
+                                advance / 2.
+                            } else {
+                                -advance / 2.
+                            }
+                        }
+                        Some(cosmic_text::Align::Right) if !rtl => -advance,
+                        Some(cosmic_text::Align::Left) if rtl => advance,
+                        _ => 0.,
+                    };
+                    if rtl {
+                        glyphs.insert(0, hyphen);
+                    } else {
+                        glyphs.push(hyphen);
+                    }
+                    for glyph in &mut glyphs {
+                        glyph.x += shift;
+                    }
+                    Some((glyphs, advance))
+                });
+            if let Some((glyphs, advance)) = &discretionary {
+                run.glyphs = glyphs;
+                run.line_w += advance;
             }
             let indent = if index == 0 { first_indent } else { 0. };
             let indent_shift = if format.word_right_to_left {
