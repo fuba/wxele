@@ -343,7 +343,11 @@ pub(super) fn prepare(
                                 &mut [],
                             );
                         }
-                        (paragraph, spans)
+                        if pictures.inline.is_empty() {
+                            (paragraph, spans)
+                        } else {
+                            paragraph_with_pictures(&paragraph, &spans, &pictures.inline)
+                        }
                     })
                     .collect();
                 Ok(SeparatorStory { mark, paragraphs })
@@ -1344,8 +1348,19 @@ mod tests {
             &note,
         );
         let package = Arc::make_mut(doc.package.as_mut().unwrap());
-        let footnote = package.parts.remove("word/footnotes.xml").unwrap();
-        package.parts.insert("word/notes/foot.xml".into(), footnote);
+        let footnote =
+            String::from_utf8(package.parts.remove("word/footnotes.xml").unwrap()).unwrap();
+        let separator = format!(
+            r#"<w:footnote w:id="-1" w:type="separator"><w:p><w:r><w:ruby>
+            <w:rt><w:r><w:t>とうきょう</w:t></w:r></w:rt>
+            <w:rubyBase><w:r><w:t>東</w:t></w:r>{}<w:r><w:t>京</w:t></w:r></w:rubyBase>
+            </w:ruby></w:r></w:p></w:footnote></w:footnotes>"#,
+            picture(76200),
+        );
+        package.parts.insert(
+            "word/notes/foot.xml".into(),
+            footnote.replace("</w:footnotes>", &separator).into_bytes(),
+        );
         package.parts.insert("word/endnotes.xml".into(), format!(r#"<w:endnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
             <w:endnote w:id="8"><w:p><w:r><w:endnoteRef/><w:t>End illustration</w:t></w:r>{}</w:p></w:endnote>
             </w:endnotes>"#, picture(152400)).into_bytes());
@@ -1388,15 +1403,20 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(images.len(), 2);
+        assert_eq!(images.len(), 3);
         assert!(
-            (images[0].1 - 12.).abs() < 0.01 && (images[1].1 - 8.).abs() < 0.01,
+            (images[0].1 - 12.).abs() < 0.01
+                && (images[1].1 - 6.).abs() < 0.01
+                && (images[2].1 - 8.).abs() < 0.01,
             "{images:?}"
         );
         assert!(images[0].0 < images[1].0);
+        assert!(images[1].0 < images[2].0);
         let text = glyphs(page);
         assert!(
-            text.contains("End illustration") && text.contains("Foot illustration"),
+            text.contains("End illustration")
+                && text.contains("Foot illustration")
+                && text.contains("とうきょう"),
             "{text}"
         );
     }

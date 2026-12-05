@@ -1462,7 +1462,7 @@ fn paragraph_with_pictures(
     spans: &[crate::formats::word_runs::Span],
     pictures: &crate::formats::docx_headers::BodyInlinePictures,
 ) -> (Paragraph, Vec<crate::formats::word_runs::Span>) {
-    use crate::formats::word_runs::{Span, slice};
+    use crate::formats::word_runs::Span;
     let mut expanded = paragraph.clone();
     expanded.text.clear();
     let mut expanded_spans = Vec::new();
@@ -1489,11 +1489,15 @@ fn paragraph_with_pictures(
         if spans.is_empty() {
             expanded_spans.push(plain(offset..expanded.text.len(), None, false));
         } else {
-            expanded_spans.extend(slice(spans, from..to).into_iter().map(|mut span| {
-                span.range.start += offset;
-                span.range.end += offset;
-                span
-            }));
+            expanded_spans.extend(
+                super::word_text::slice_with_ruby(spans, &paragraph.text, from..to)
+                    .into_iter()
+                    .map(|mut span| {
+                        span.range.start += offset;
+                        span.range.end += offset;
+                        span
+                    }),
+            );
         }
     };
     let mut cursor = 0;
