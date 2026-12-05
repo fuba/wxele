@@ -351,7 +351,8 @@ fn text_properties(mut bytes: &[u8]) -> Result<(TextProperties, bool)> {
                 let id = u16at(property, 0)?;
                 if id == 0x0088 {
                     result.flow = match u32at(property, 2)? {
-                        1 | 3 | 5 => 1,
+                        // PowerPoint 97–2003 also treats the legacy HorzA value as TtoBA.
+                        1 | 3 | 4 | 5 => 1,
                         2 => 2,
                         _ => 0,
                     };
@@ -534,7 +535,7 @@ fn slide_text_flow_is_read_from_the_containing_shape() {
     for (kind, flow, word) in [
         (0u32, 2, "東京"),
         (4, 1, "本文"),
-        (4, 1, "重複"),
+        (4, 4, "重複"),
         (4, 0, "横書"),
     ] {
         let mut textbox = record(TEXT_HEADER, 0, &kind.to_le_bytes());
@@ -556,7 +557,7 @@ fn slide_text_flow_is_read_from_the_containing_shape() {
             &[0x87, 0],
             &(if kind == 0 { 1u32 } else { 2 }).to_le_bytes(),
             &[0x85, 0],
-            &(if flow == 1 { 2u32 } else { 0 }).to_le_bytes(),
+            &(if matches!(flow, 1 | 4) { 2u32 } else { 0 }).to_le_bytes(),
         ]
         .concat();
         let mut shape = record(0xf00b, 0x83, &properties);
@@ -695,6 +696,12 @@ fn slide_text_flow_is_read_from_the_containing_shape() {
         );
     }
     let exported = crate::formats::pptx::read(package).unwrap();
+    for document in [&doc, &exported] {
+        let pages = crate::layout::pages(document, &mut engine).unwrap();
+        assert!(pages[0].draws.iter().any(|draw| matches!(
+            draw, crate::layout::Draw::Glyph(glyph) if glyph.unicode == "重" && glyph.rotation == 90.
+        )));
+    }
     let positions = |document: &Document, engine: &mut crate::layout::TextEngine| {
         let pages = crate::layout::pages(document, engine).unwrap();
         [("東", 330.), ("本", 90.), ("横", 0.)].map(|(text, angle)| {
