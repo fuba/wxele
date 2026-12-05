@@ -1859,7 +1859,8 @@ fn rotated_phonetics_align_against_the_formatted_base_width() {
         Draw::Glyph(glyph) if glyph.unicode == "と" => Some(glyph.size),
         _ => None,
     });
-    assert_eq!(reading_size, Some(crate::model::default_ruby_size(12.)));
+    // Five kana fit across two 12 pt parent glyphs.
+    assert!((reading_size.unwrap() - 24. / 5.).abs() < 0.001);
     let mut horizontal = cell.clone();
     horizontal.style.text_rotation = 0;
     horizontal.show_phonetic = false;
@@ -5135,11 +5136,11 @@ fn cell_reading_keeps_its_cell_font_when_base_text_has_inline_formatting() {
         for (draws, size) in [
             (
                 viewport_sheet_draws(&sheet, &rows, &columns, &mut engine, 1., &BTreeMap::new()),
-                2.25,
+                7.,
             ),
             (
                 sheet_draws(&sheet, &rows, &columns, &mut engine, 1., false),
-                crate::model::default_ruby_size(24.),
+                crate::model::default_cell_phonetic_size(24.),
             ),
         ] {
             let glyph = |text| {
@@ -5185,12 +5186,12 @@ fn phonetic_size_accounts_for_script_on_parent_text_between_inline_runs() {
         text: "かわ".into(),
     }];
     cell.show_phonetic = true;
-    assert!((compact_phonetic_font(cell).unwrap().size - 16. * 0.12).abs() < 0.001);
+    assert!((compact_phonetic_font(cell).unwrap().size - 16. * 0.38).abs() < 0.001);
     cell.phonetic_text = Some("やまかわ".into());
     cell.phonetic_runs[0].start = 2;
     cell.phonetic_runs[0].text = "やまかわ".into();
-    assert!((compact_phonetic_font(cell).unwrap().size - 16. * 0.65 * 0.12).abs() < 0.001);
-    assert!((cell.default_phonetic_font().size - 16. * 0.65 * 0.14).abs() < 0.001);
+    assert!((compact_phonetic_font(cell).unwrap().size - 16. * 0.65 * 0.38).abs() < 0.001);
+    assert!((cell.default_phonetic_font().size - 16. * 0.65 * 0.42).abs() < 0.001);
 }
 
 #[test]
@@ -5230,7 +5231,7 @@ fn phonetic_size_uses_the_formatted_parent_even_when_the_cell_default_is_smaller
     };
     assert_eq!(
         sizes(sheet_draws(&sheet, &rows, &columns, &mut engine, 1., false)),
-        (24., 3.)
+        (24., 7.5)
     );
     assert_eq!(
         sizes(viewport_sheet_draws(
@@ -5241,7 +5242,7 @@ fn phonetic_size_uses_the_formatted_parent_even_when_the_cell_default_is_smaller
             1.,
             &BTreeMap::new(),
         )),
-        (24., 2.25)
+        (24., 7.)
     );
 }
 
@@ -5283,7 +5284,7 @@ fn viewport_limits_large_readings_without_changing_printed_size() {
             &BTreeMap::new(),
         ))
         .unwrap()
-            - 2.25)
+            - 7.)
             .abs()
             < 0.001
     );
@@ -5305,7 +5306,7 @@ fn viewport_limits_large_readings_without_changing_printed_size() {
         &BTreeMap::new(),
     ))
     .unwrap();
-    assert!((viewport_size - 2.25).abs() < 0.001);
+    assert!((viewport_size - 7.).abs() < 0.001);
     assert_eq!(
         reading_size(sheet_draws(&sheet, &rows, &columns, &mut engine, 1., false)),
         Some(default_size)
@@ -5313,16 +5314,16 @@ fn viewport_limits_large_readings_without_changing_printed_size() {
 
     let cell = sheet.ensure_cell(1, 1);
     cell.style.size = 32.;
-    assert_eq!(compact_phonetic_font(cell).unwrap().size, 2.25);
+    assert_eq!(compact_phonetic_font(cell).unwrap().size, 7.);
 
     for script in [CellTextScript::Superscript, CellTextScript::Subscript] {
         let cell = sheet.ensure_cell(1, 1);
         cell.style.size = 16.;
         cell.style.cell_script = script;
         let parent_size = 16. * 0.65;
-        assert!((cell.default_phonetic_font().size - parent_size * 0.14).abs() < 0.001);
+        assert!((cell.default_phonetic_font().size - parent_size * 0.42).abs() < 0.001);
         let printed = reading_size(sheet_draws(&sheet, &rows, &columns, &mut engine, 1., false));
-        assert!((printed.unwrap() - parent_size * 0.14).abs() < 0.001);
+        assert!((printed.unwrap() - parent_size * 0.42).abs() < 0.001);
         let shown = reading_size(viewport_sheet_draws(
             &sheet,
             &rows,
@@ -5331,7 +5332,7 @@ fn viewport_limits_large_readings_without_changing_printed_size() {
             1.,
             &BTreeMap::new(),
         ));
-        assert!((shown.unwrap() - parent_size * 0.12).abs() < 0.001);
+        assert!((shown.unwrap() - parent_size * 0.38).abs() < 0.001);
     }
 }
 
@@ -5449,7 +5450,7 @@ pub(crate) fn compact_phonetic_font(cell: &Cell) -> Option<Style> {
     if !cell.shows_current_phonetic() {
         return None;
     }
-    let max_size = (cell.phonetic_parent_size() * 0.12).min(2.25);
+    let max_size = (cell.phonetic_parent_size() * 0.38).min(7.);
     (max_size > 0. && cell.scaled_phonetic_size(cell.style.size) > max_size).then(|| Style {
         size: max_size,
         ..cell

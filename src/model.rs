@@ -6,6 +6,10 @@ pub(crate) fn default_ruby_size(base_points: f32) -> f32 {
     (base_points * 0.14).min(3.)
 }
 
+pub(crate) fn default_cell_phonetic_size(base_points: f32) -> f32 {
+    (base_points * 0.42).min(7.5)
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum CellReadingOrder {
@@ -901,7 +905,7 @@ impl Cell {
 
     pub(crate) fn default_phonetic_font(&self) -> Style {
         Style {
-            size: default_ruby_size(self.phonetic_parent_size()),
+            size: default_cell_phonetic_size(self.phonetic_parent_size()),
             cell_script: CellTextScript::Baseline,
             underline: "none".into(),
             strike: false,
@@ -987,13 +991,13 @@ impl Cell {
 
     pub(crate) fn scaled_phonetic_size(&self, base_size: f32) -> f32 {
         let size = self.phonetic_font.as_ref().map_or_else(
-            || default_ruby_size(self.phonetic_parent_size()),
+            || default_cell_phonetic_size(self.phonetic_parent_size()),
             |font| font.size,
         ) * (base_size / self.style.size);
         if size.is_finite() && size > 0. {
             size
         } else {
-            default_ruby_size(base_size)
+            default_cell_phonetic_size(base_size)
         }
     }
 

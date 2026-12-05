@@ -1916,7 +1916,7 @@ mod format_editor_tests {
                 font.size
             })
         };
-        let default_sizes = [2.24, 3., 3.];
+        let default_sizes = [6.72, 7.5, 7.5];
         assert_eq!(reading_fonts(&app), default_sizes);
         assert!(app.sheet_phonetic_size.is_empty());
         let _ = app.update(Message::Undo);

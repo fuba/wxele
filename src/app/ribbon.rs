@@ -179,11 +179,11 @@ fn ruby_preview_retains_partial_parent_formatting_after_supplementary_characters
     });
     let parent = sheet_ruby_preview_parent(&cell, 4, 5).unwrap();
     let sample = sheet_ruby_sample(&cell, &cell.style, parent, "はし");
-    assert_eq!(sample.default_phonetic_font().size, 3.);
-    assert!(cell.default_phonetic_font().size < 1.);
+    assert_eq!(sample.default_phonetic_font().size, 7.5);
+    assert!(cell.default_phonetic_font().size < 3.);
     assert_eq!(
         crate::cells::compact_phonetic_font(&sample).unwrap().size,
-        2.25
+        7.
     );
 
     cell.original_input = None;
