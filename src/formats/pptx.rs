@@ -6749,6 +6749,19 @@ fn trailing_paragraph_is_printed_when_last_table_slot_is_merged() {
             printed.contains('表') && printed.contains('追') && !printed.contains('隠'),
             "{printed}"
         );
+        let added = pages[0]
+            .draws
+            .iter()
+            .find_map(|draw| match draw {
+                Draw::Glyph(glyph) if glyph.unicode == "追" => Some(glyph),
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            added.y > 200.,
+            "new paragraph overlaps the table: {}",
+            added.y
+        );
     }
 }
 
@@ -8652,6 +8665,7 @@ fn edit_slide_text(
     if lines.len() > count
         && (count <= title_count || append_to_last_text_body(old, &lines[count..]) != Some(true))
     {
+        let table_safe_top = (count > 0).then(|| appended_body_top(old, size)).flatten();
         let mut properties = Vec::new();
         old.all("cNvPr", &mut properties);
         let id = properties
@@ -8675,10 +8689,66 @@ fn edit_slide_text(
                 push_shape(tree, id, &s.body, false, size);
             }
         } else {
-            push_shape(tree, id, &lines[count..].join("\n"), false, size);
+            let mut added = shape(id, &lines[count..].join("\n"), false, size);
+            added.resolve_created_namespaces();
+            if let Some(top) = table_safe_top
+                && let Some(transform) = added
+                    .child_ns_mut("spPr", P)
+                    .and_then(|properties| properties.child_ns_mut("xfrm", A))
+            {
+                transform
+                    .child_ns_mut("off", A)
+                    .unwrap()
+                    .set("y", &top.to_string());
+                transform
+                    .child_ns_mut("ext", A)
+                    .unwrap()
+                    .set("cy", &(size.height - top).to_string());
+            }
+            tree.push(added);
         }
     }
     Ok(lines)
+}
+
+fn appended_body_top(root: &Element, size: crate::slides::SlideSize) -> Option<u32> {
+    let [x, y, width, height] =
+        crate::slides::default_text_bounds(f64::from(size.width), f64::from(size.height), false)
+            .map(|value| (value / 12_700.) as f32);
+    let bottom = slide_shapes(root)
+        .into_iter()
+        .filter(|(frame, _)| !frame_hidden(frame))
+        .filter_map(|(frame, group)| {
+            let (cells, _) = slide_table_cells(frame)?;
+            let group = group.graphic_frame(frame)?;
+            let transform = group.group_affine.unwrap_or_else(|| group.affine());
+            let mut bounds = [
+                f32::INFINITY,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::NEG_INFINITY,
+            ];
+            for cell in cells {
+                let [x, y, width, height] = cell.slot;
+                for point in [
+                    [x, y],
+                    [x + width, y],
+                    [x, y + height],
+                    [x + width, y + height],
+                ] {
+                    let [x, y] = transform.map(point);
+                    bounds[0] = bounds[0].min(x);
+                    bounds[1] = bounds[1].min(y);
+                    bounds[2] = bounds[2].max(x);
+                    bounds[3] = bounds[3].max(y);
+                }
+            }
+            let [left, top, right, bottom] = bounds;
+            (right > x && left < x + width && bottom > y && top < y + height).then_some(bottom)
+        })
+        .reduce(f32::max)?;
+    let top = ((bottom + 8.) * 12_700.).ceil() as u32;
+    (size.height.saturating_sub(top) >= 32 * 12_700).then_some(top)
 }
 
 fn remove_deleted_slides_from_shows(
