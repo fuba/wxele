@@ -2539,6 +2539,53 @@ fn nonrepeating_fill_keeps_phonetic_readings() {
 }
 
 #[test]
+fn wrap_at_exact_line_width_keeps_phonetic_parents_at_fractional_scale() {
+    let mut engine = TextEngine::default();
+    let cell = Cell {
+        input: "東京".into(),
+        original_input: Some("東京".into()),
+        display: "東京".into(),
+        phonetic_text: Some("とうきょう".into()),
+        phonetic_runs: vec![PhoneticRun {
+            start: 0,
+            end: 2,
+            text: "とうきょう".into(),
+        }],
+        show_phonetic: true,
+        style: Style {
+            size: 16.,
+            wrap: true,
+            horizontal: "fill".into(),
+            ..Style::default()
+        },
+        ..Cell::default()
+    };
+    let scale = 4. / 3.;
+    let style = Style {
+        size: cell.style.size * scale,
+        ..cell.style.clone()
+    };
+    let width = phonetic_base_width(&mut engine, &cell, &style, 1000.) + 4. * scale;
+    let parents = |engine: &mut TextEngine, width| {
+        text_draws(&cell, engine, [0., 0., width, 110.], scale)
+            .into_iter()
+            .filter_map(|draw| match draw {
+                Draw::Glyph(glyph) if matches!(glyph.unicode.as_str(), "東" | "京") => {
+                    Some(glyph.y)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let fit = parents(&mut engine, width);
+    let wrapped = parents(&mut engine, width - 1.);
+    assert_eq!(fit.len(), 2);
+    assert_eq!(wrapped.len(), 2);
+    assert_eq!(fit[0], fit[1], "{fit:?}");
+    assert_ne!(wrapped[0], wrapped[1], "{wrapped:?}");
+}
+
+#[test]
 fn narrow_print_band_does_not_drop_a_repeated_phonetic_cell() {
     let cell = Cell {
         input: "山".into(),
@@ -3758,7 +3805,9 @@ fn cell_text_draws_clipped(
             left += indent;
         }
     }
-    let cw = (w - left - right).max(0.);
+    // At fractional zoom, subtracting each inset separately can round an
+    // exact-fit line below its required width and force an extra wrap.
+    let cw = (w - (left + right)).max(0.);
     let ch = (h - 2. * scale).max(0.);
     if cw <= 0. || ch <= 0. {
         return vec![];
