@@ -1129,10 +1129,14 @@ pub(super) fn autofit_geometry(
                 let text = &paragraph.text[range.clone()];
                 let full_paragraph = range.start == 0 && range.end == paragraph.text.len();
                 let sliced;
-                let spans = if range.start == 0 && range.end == paragraph.text.len() {
+                let spans = if full_paragraph {
                     spans
                 } else {
-                    sliced = crate::formats::word_runs::slice(spans, range.clone());
+                    sliced = crate::layout::word_text::slice_with_ruby(
+                        spans,
+                        &paragraph.text,
+                        range.clone(),
+                    );
                     &sliced
                 };
                 let (_, lines) = shape_segment(
@@ -1312,7 +1316,12 @@ pub(super) fn intrinsic_widths(
             .collect();
         let mut start = 0;
         let mut ends: Vec<_> = unicode_linebreak::linebreaks(text)
-            .filter_map(|(end, _)| boundaries.binary_search(&end).ok().map(|_| end))
+            .filter_map(|(end, kind)| {
+                boundaries
+                    .binary_search(&end)
+                    .ok()
+                    .map(|_| (end, kind == unicode_linebreak::BreakOpportunity::Mandatory))
+            })
             .collect();
         let relax_kinsoku = format.kinsoku == Some(false);
         let break_latin_words = format.word_wrap == Some(false);
@@ -1328,20 +1337,20 @@ pub(super) fn intrinsic_widths(
                         break_latin_words,
                     )
                 }) {
-                    ends.push(offset);
+                    ends.push((offset, false));
                 }
                 previous = Some(current);
             }
-            ends.sort_unstable();
-            ends.dedup();
+            ends.sort_unstable_by_key(|&(end, mandatory)| (end, !mandatory));
+            ends.dedup_by_key(|(end, _)| *end);
         }
         let mut unbreakable = unbreakable.into_iter().peekable();
         let mut ruby_end = 0;
-        for end in ends {
+        for (end, mandatory) in ends {
             while unbreakable.peek().is_some_and(|range| range.end <= end) {
                 ruby_end = unbreakable.next().unwrap().end;
             }
-            if unbreakable.peek().is_some_and(|range| range.start < end) {
+            if !mandatory && unbreakable.peek().is_some_and(|range| range.start < end) {
                 continue;
             }
             let segment = text[start..end].trim_end();
@@ -1354,6 +1363,27 @@ pub(super) fn intrinsic_widths(
         }
     }
     Ok([minimum + padding, full + padding])
+}
+
+#[test]
+fn intrinsic_minimum_measures_ruby_on_both_sides_of_a_manual_line_break() {
+    let text = "東京\n大阪";
+    let mut measured = Vec::new();
+    let widths = intrinsic_widths(
+        text,
+        &ParagraphFormat::default(),
+        false,
+        0.,
+        std::iter::once(0..text.len()),
+        |range| {
+            let fragment = &text[range];
+            measured.push(fragment);
+            Ok(fragment.chars().count() as f32)
+        },
+    )
+    .unwrap();
+    assert_eq!(measured, [text, "東京", "大阪"]);
+    assert_eq!(widths, [2., 5.]);
 }
 
 #[test]

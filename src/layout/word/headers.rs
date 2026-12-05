@@ -1127,7 +1127,7 @@ fn measure_paragraph(
                 let spans = if full {
                     rich.as_slice()
                 } else {
-                    sliced = crate::formats::word_runs::slice(rich, range.clone());
+                    sliced = super::super::word_text::slice_with_ruby(rich, &text, range.clone());
                     &sliced
                 };
                 let (_, _, width, lines) = engine.shape_rich_lines(
