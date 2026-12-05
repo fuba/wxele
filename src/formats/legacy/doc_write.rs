@@ -2980,6 +2980,10 @@ fn initial_document_streams_with_runs(
                 .encode_utf16()
                 .map(|unit| if unit == 10 { 11 } else { unit })
                 .chain([mark.map_or(13, |mark| mark.unit)])
+                .chain(std::iter::repeat_n(
+                    7,
+                    mark.map_or(0, |mark| mark.covered_cells),
+                ))
                 .chain(mark.and_then(|mark| mark.row.as_ref()).map(|_| 7))
         })
         .collect();
@@ -3152,7 +3156,10 @@ fn initial_document_streams_with_runs(
             }
             character_edits.push((start..end, properties));
         }
-        start = end + usize::from(marks.get(index).is_some_and(|mark| mark.row.is_some())) * 2;
+        start = end
+            + marks.get(index).map_or(0, |mark| {
+                (mark.covered_cells + usize::from(mark.row.is_some())) * 2
+            });
         byte += paragraph.text.len() + 1;
     }
     doc_character_grid::rewrite(
@@ -3321,7 +3328,9 @@ fn generated_table_marks(
     paragraph_count: usize,
 ) -> Result<Vec<doc_paragraph_grid::InitialParagraphMark>> {
     use super::super::docx_tables::{self, read_border};
-    use doc_paragraph_grid::{InitialParagraphMark, Overrides, TablePlacement};
+    use doc_paragraph_grid::{
+        InitialParagraphMark, Overrides, TableCellLayout, TablePlacement, TableWidth,
+    };
     const PART: &str = "word/document.xml";
     let mut root = target.get(PART)?;
     let metadata = docx_tables::read(&root)?;
@@ -3335,6 +3344,7 @@ fn generated_table_marks(
         .map(|_| InitialParagraphMark {
             unit: 13,
             in_table: false,
+            covered_cells: 0,
             row: None,
         })
         .collect();
@@ -3406,8 +3416,7 @@ fn generated_table_marks(
             .iter()
             .zip(xml.elements().filter(|e| e.local() == "tr"))
         {
-            if row.cells.len() != table.grid.len()
-                || row.grid_after != 0
+            if row.grid_after != 0
                 || row_xml
                     .elements()
                     .any(|e| !matches!(e.local(), "trPr" | "tc"))
@@ -3418,7 +3427,14 @@ fn generated_table_marks(
                 || row_xml
                     .elements()
                     .filter(|e| e.local() == "tc")
-                    .any(|cell| cell.elements().any(|e| e.local() != "p"))
+                    .any(|cell| {
+                        cell.elements()
+                            .any(|e| e.local() != "p" && e.local() != "tcPr")
+                            || cell.child("tcPr").is_some_and(|p| {
+                                p.elements()
+                                    .any(|e| !matches!(e.local(), "gridSpan" | "vMerge" | "tcW"))
+                            })
+                    })
             {
                 return Err(FALLBACK.into());
             }
@@ -3433,19 +3449,36 @@ fn generated_table_marks(
             );
             row_layout.append_table_placement(placement);
             let mut end = 0;
-            for (column, cell) in row.cells.iter().enumerate() {
-                if cell.column != column
-                    || cell.span != 1
-                    || cell.row_span != 1
-                    || cell.continuation
+            let mut column = 0;
+            for cell in &row.cells {
+                if cell.column != column || cell.span == 0 || column + cell.span > table.grid.len()
                 {
                     return Err(FALLBACK.into());
+                }
+                let vertical = if cell.continuation {
+                    Some(1)
+                } else if cell.row_span > 1 {
+                    Some(3)
+                } else {
+                    None
+                };
+                row_layout.append_cell_merges(column as u8, (column + cell.span) as u8, vertical);
+                let width = preferred_legacy_table_width(cell.preferred_width, 5000)?;
+                if width != TableWidth::Auto {
+                    let mut layout = TableCellLayout::default();
+                    layout.width = Some(width);
+                    row_layout.append_cell_layout(column as u8, layout);
                 }
                 end = cell.paragraphs.end;
                 for mark in marks.get_mut(cell.paragraphs.clone()).ok_or(FALLBACK)? {
                     mark.in_table = true;
                 }
                 marks[end - 1].unit = 7;
+                marks[end - 1].covered_cells = cell.span - 1;
+                column += cell.span;
+            }
+            if column != table.grid.len() {
+                return Err(FALLBACK.into());
             }
             let width_count = u16::try_from(edges.len() * 2 + 2).map_err(|_| FALLBACK)?;
             let mut records = vec![8, 0xd6];
@@ -3453,8 +3486,8 @@ fn generated_table_marks(
             records.push(table.grid.len() as u8);
             records.extend(edges.iter().flat_map(|edge| edge.to_le_bytes()));
             records.extend_from_slice(&border_data);
-            records.extend(row_layout.table_records()?);
             records.extend([0x35, 0xd6, 5, 0, table.grid.len() as u8, 1, 0, 0]);
+            records.extend(row_layout.table_records()?);
             for (index, side) in [0, 3, 2, 1].into_iter().enumerate() {
                 let twips = (row.cells[0].margins[side] * 20.).round();
                 if !(0.0..=31680.).contains(&twips) {
@@ -3691,6 +3724,36 @@ fn save_generated_document(doc: &mut Document, path: &Path) -> Result<()> {
     let saved = read_doc_streams(&word, &table, &[])?;
     if let Some(target) = &table_target {
         let mut projected = docx::write(&saved)?;
+        let target_document = target.get("word/document.xml")?;
+        let projected_document = projected.get("word/document.xml")?;
+        let requested = super::super::docx_tables::read(&target_document)?;
+        let recovered = super::super::docx_tables::read(&projected_document)?;
+        if requested.tables.len() != recovered.tables.len()
+            || requested
+                .tables
+                .iter()
+                .zip(&recovered.tables)
+                .any(|(before, after)| {
+                    before.grid != after.grid
+                        || before.rows.len() != after.rows.len()
+                        || before.rows.iter().zip(&after.rows).any(|(before, after)| {
+                            before.cells.len() != after.cells.len()
+                                || before
+                                    .cells
+                                    .iter()
+                                    .zip(&after.cells)
+                                    .any(|(before, after)| {
+                                        before.column != after.column
+                                            || before.span != after.span
+                                            || before.row_span != after.row_span
+                                            || before.continuation != after.continuation
+                                            || before.paragraphs != after.paragraphs
+                                    })
+                        })
+                })
+        {
+            return Err(FALLBACK.into());
+        }
         if !stage_table_layouts(&mut projected, target)?.is_empty() {
             return Err(FALLBACK.into());
         }
@@ -3788,6 +3851,76 @@ fn generated_doc_preserves_tables_and_unicode_cells() {
     assert_eq!(table.rows[1].cells[1].margins, [3.; 4]);
     let pages = crate::layout::pages(&reopened, &mut crate::layout::TextEngine::default()).unwrap();
     assert_eq!(pages.len(), 1);
+}
+
+#[test]
+fn generated_doc_preserves_combined_horizontal_and_vertical_table_merges() {
+    use crate::formats::docx_tables;
+
+    let output =
+        std::env::temp_dir().join(format!("wxele-new-doc-merged-table-{}.doc", new_chart_id()));
+    let mut doc = Document::new(Kind::Document);
+    doc.set_text("表の前\n表の後");
+    docx_tables::insert(&mut doc, 0, 2, 3).unwrap();
+    let mut package = docx::write(&doc).unwrap();
+    let mut root = package.get("word/document.xml").unwrap();
+    let table = root.child_mut("body").unwrap().child_mut("tbl").unwrap();
+    for (index, row) in table
+        .elements_mut()
+        .filter(|e| e.local() == "tr")
+        .enumerate()
+    {
+        let first_two: Vec<_> = row
+            .children
+            .iter()
+            .enumerate()
+            .filter_map(|(index, node)| {
+                matches!(node, Node::Element(cell) if cell.local() == "tc").then_some(index)
+            })
+            .take(2)
+            .collect();
+        row.children.remove(first_two[1]);
+        let Node::Element(cell) = &mut row.children[first_two[0]] else {
+            panic!()
+        };
+        let mut properties = cell.new_child("tcPr");
+        properties.push(cell.new_child("gridSpan").with("w:val", "2"));
+        properties.push(
+            cell.new_child("vMerge")
+                .with("w:val", if index == 0 { "restart" } else { "continue" }),
+        );
+        cell.children.insert(0, Node::Element(properties));
+    }
+    package.put("word/document.xml", &root);
+    let mut doc = docx::read(package).unwrap();
+    let Content::Text(paragraphs) = &mut doc.content else {
+        panic!()
+    };
+    paragraphs[1].text = "結合😀".into();
+    paragraphs[4].text = "四".into();
+    let expected = doc.text();
+    crate::formats::save(&mut doc, &output).unwrap();
+    let reopened = crate::formats::open(&output).unwrap();
+    std::fs::remove_file(output).unwrap();
+    assert_eq!(reopened.text(), expected);
+    let root = reopened
+        .package
+        .as_ref()
+        .unwrap()
+        .get("word/document.xml")
+        .unwrap();
+    let tables = docx_tables::read(&root).unwrap();
+    let table = &tables.tables[0];
+    assert_eq!(table.grid.len(), 3);
+    assert_eq!(table.rows[0].cells[0].span, 2);
+    assert_eq!(table.rows[0].cells[0].row_span, 2);
+    assert!(table.rows[1].cells[0].continuation);
+    assert_eq!(
+        crate::layout::pages(&reopened, &mut crate::layout::TextEngine::default())
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]

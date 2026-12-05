@@ -154,6 +154,15 @@ impl Overrides {
         Ok(records)
     }
 
+    pub(super) fn append_cell_merges(&mut self, start: u8, end: u8, vertical: Option<u8>) {
+        if end > start + 1 {
+            self.table_cells.extend([0x24, 0x56, start, end]);
+        }
+        if let Some(vertical) = vertical {
+            self.table_cells.extend([0x2b, 0xd6, 2, start, vertical]);
+        }
+    }
+
     pub(super) fn append_table_placement(&mut self, placement: TablePlacement) {
         if let Some(alignment) = placement.alignment {
             self.values.push((0x548a, u32::from(alignment)));
@@ -1381,6 +1390,7 @@ fn append_pages(
 pub(super) struct InitialParagraphMark {
     pub unit: u16,
     pub in_table: bool,
+    pub covered_cells: usize,
     pub row: Option<Vec<u8>>,
 }
 
@@ -1422,6 +1432,14 @@ pub(super) fn append_initial_paragraph_table(
             properties,
         });
         start = end;
+        for _ in 0..mark.map_or(0, |mark| mark.covered_cells) {
+            entries.push(Entry {
+                range: start..start + 2,
+                bx: [0; 13],
+                properties: vec![0, 0, 0x16, 0x24, 1],
+            });
+            start += 2;
+        }
         if let Some(records) = mark.and_then(|mark| mark.row.as_ref()) {
             let mut properties = vec![0, 0, 0x16, 0x24, 1, 0x17, 0x24, 1];
             properties.extend_from_slice(records);
