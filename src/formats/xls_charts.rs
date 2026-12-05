@@ -450,6 +450,8 @@ fn pie_label_flags(labels: &Element, mut flags: u16) -> Result<u16> {
             option.local(),
             "showLegendKey" | "showBubbleSize" | "showLeaderLines"
         ) && !enabled
+            || labels.local() == "dLbls"
+                && matches!(option.local(), "showLeaderLines" | "leaderLines")
             || option.local() == "dLblPos" && pie_label_position(labels)?.is_some()
             || matches!(option.local(), "separator" | "txPr") && option.namespace_uri() == Some(C)
             || matches!(
@@ -1019,6 +1021,8 @@ struct BinaryChart {
     grouping: &'static str,
     hole: u16,
     angle: u16,
+    pie_leader_lines: bool,
+    pie_leader_line_style: Option<AxisLine>,
     legend: bool,
     legend_text: Option<Style>,
     legend_side: Option<LegendPosition>,
@@ -2161,7 +2165,10 @@ impl BinaryChart {
             ),
             "lineChart" => (0x1018, words(&[stacked])),
             "areaChart" => (0x101a, words(&[stacked])),
-            "pieChart" | "doughnutChart" => (0x1019, words(&[self.angle, self.hole, 0])),
+            "pieChart" | "doughnutChart" => (
+                0x1019,
+                words(&[self.angle, self.hole, u16::from(self.pie_leader_lines) << 1]),
+            ),
             "scatterChart" => (0x101b, words(&[100, 1, 0])),
             "bubbleChart" => {
                 let (scale, by_area, show_negative) =
@@ -2543,6 +2550,14 @@ impl BinaryChart {
                 record(0x0853, &words(&[0x0853, 0, 5, 0, 0, 0]), out);
             }
             record(0x1034, &[], out);
+        }
+        if let Some(style) = self.pie_leader_line_style {
+            record(0x101c, &words(&[3]), out);
+            match style {
+                AxisLine::Custom(line) => line.write(out, fonts)?,
+                AxisLine::Hidden => record(0x1007, &words(&[0, 0, 5, 0xffff, 8, 0x4d]), out),
+                AxisLine::Automatic => record(0x1007, &words(&[0, 0, 0, 0, 9, 0x4d]), out),
+            }
         }
         record(0x1034, &[], out);
         for (index, group) in self
@@ -3290,6 +3305,46 @@ fn axis_line_for_write(line: &Element) -> Option<AxisLine> {
     }
 }
 
+fn pie_leader_settings(group: &Element) -> Result<(bool, Option<AxisLine>)> {
+    if !matches!(group.local(), "pieChart" | "doughnutChart") {
+        return Ok((false, None));
+    }
+    let unsupported = "この引き出し線の設定を保持するには XLSX で保存してください";
+    let group_labels = group.child_ns("dLbls", C);
+    let mut enabled = None;
+    let mut style = None;
+    for series in group.elements().filter(|node| node.local() == "ser") {
+        let labels = series.child_ns("dLbls", C);
+        let visibility = labels
+            .and_then(|node| node.child_ns("showLeaderLines", C))
+            .or_else(|| group_labels.and_then(|node| node.child_ns("showLeaderLines", C)))
+            .is_some_and(super::charts::chart_boolean_enabled);
+        if enabled
+            .replace(visibility)
+            .is_some_and(|other| other != visibility)
+        {
+            return Err(unsupported.into());
+        }
+        if let Some(leader) = labels
+            .and_then(|node| node.child_ns("leaderLines", C))
+            .or_else(|| group_labels.and_then(|node| node.child_ns("leaderLines", C)))
+            && leader.elements().next().is_some()
+        {
+            if group.local() != "pieChart" {
+                return Err(unsupported.into());
+            }
+            let line = leader
+                .child_ns("spPr", C)
+                .filter(|paint| leader.elements().count() == 1 && paint.elements().count() == 1)
+                .and_then(|paint| paint.child_ns("ln", A))
+                .and_then(axis_line_for_write)
+                .ok_or(unsupported)?;
+            style = Some(line);
+        }
+    }
+    Ok((enabled.unwrap_or_default(), style))
+}
+
 pub(crate) fn edit_chart_references(
     sheets: &mut [Sheet],
     mut rewrite: impl FnMut(&mut Element, &str) -> Result<()>,
@@ -3406,6 +3461,7 @@ fn chart_for_write(
     if super::charts::axis_label_format_changed(&chart.edits)
         || chart.edits.legend_text.any()
         || chart.edits.pie_label_fields != 0
+        || chart.edits.pie_leader_fields != 0
         || !chart.edits.pie_ring_label_fields.is_empty()
         || !chart.edits.pie_custom_labels.is_empty()
         || !chart.edits.pie_ring_custom_labels.is_empty()
@@ -3835,6 +3891,9 @@ fn chart_group_for_write(
         unsupported_edits.pie_label_fields = 0;
         unsupported_edits.pie_ring_label_fields.clear();
         unsupported_edits.pie_label_visibility.clear();
+        if group.local() == "pieChart" {
+            unsupported_edits.pie_leader_fields = 0;
+        }
         unsupported_edits.pie_label_positions.clear();
         unsupported_edits.pie_custom_labels.clear();
         unsupported_edits.pie_ring_custom_labels.clear();
@@ -4205,6 +4264,7 @@ fn chart_group_for_write(
         axis_formats[1] =
             (!chart.axis_display.source_linked).then(|| chart.axis_display.number_format.clone());
     }
+    let (pie_leader_lines, pie_leader_line_style) = pie_leader_settings(group)?;
     let series_count = group
         .elements()
         .filter(|node| node.local() == "ser")
@@ -4647,6 +4707,8 @@ fn chart_group_for_write(
             _ => "standard",
         },
         transpose: option("barDir") == Some("bar"),
+        pie_leader_lines,
+        pie_leader_line_style,
         angle: option("firstSliceAng")
             .and_then(|text| text.parse().ok())
             .unwrap_or(0),
@@ -4851,6 +4913,7 @@ impl BinaryChart {
         let mut axis: Option<usize> = None;
         let mut axis_depth = 0;
         let mut axis_line_record = None;
+        let mut pie_leader_record = false;
         let mut active = None;
         let mut series_depth = 0;
         let mut series_format_depth = None;
@@ -4872,9 +4935,22 @@ impl BinaryChart {
         let mut legend_frame = None;
         for &(id, data) in records {
             let previous_axis_line = axis_line_record.take();
+            let previous_pie_leader = std::mem::take(&mut pie_leader_record);
             match id {
                 0x1021 if depth == axis_depth + 1 && axis.is_some() => {
                     axis_line_record = word(data, 0).ok().filter(|id| *id <= 2);
+                }
+                0x101c if chart.kind == "pieChart" && word(data, 0).ok() == Some(3) => {
+                    pie_leader_record = true;
+                }
+                0x1007 if previous_pie_leader => {
+                    chart.pie_leader_line_style = if word(data, 4).ok() == Some(5)
+                        && word(data, 8).is_ok_and(|flags| flags & 1 == 0)
+                    {
+                        Some(AxisLine::Hidden)
+                    } else {
+                        LineFormat::read(data).map(AxisLine::Custom)
+                    };
                 }
                 0x1007 if previous_axis_line.is_some() => {
                     let axes = chart.axes_for_parent(axis_parent);
@@ -5372,6 +5448,7 @@ impl BinaryChart {
                 0x1019 => {
                     chart.angle = word(data, 0)?;
                     chart.hole = word(data, 2)?;
+                    chart.pie_leader_lines = word(data, 4).is_ok_and(|flags| flags & 2 != 0);
                     if chart.angle > 360 || chart.hole > 90 || (chart.hole > 0 && chart.hole < 10) {
                         return Err("XLS 円グラフの角度・穴の大きさが不正です".into());
                     }
@@ -5994,6 +6071,16 @@ impl BinaryChart {
                 }
                 if let Some(separator) = &series.pie_label_separator {
                     labels.push(root.value_child("separator", separator));
+                }
+                if self.pie_leader_lines {
+                    labels.push(root.new_child("showLeaderLines").with("val", "1"));
+                }
+                if let Some(style) = self.pie_leader_line_style {
+                    let mut leaders = root.new_child("leaderLines");
+                    if let Some(paint) = style.properties(&leaders) {
+                        leaders.push(paint);
+                    }
+                    labels.push(leaders);
                 }
                 if labels.elements().next().is_some() {
                     ser.push(labels);

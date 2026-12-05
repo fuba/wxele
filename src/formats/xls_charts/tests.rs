@@ -70,6 +70,17 @@ fn native_xls_keeps_pie_category_and_percentage_labels_in_print() {
         labels.push(labels.new_child(name).with("val", "1"));
     }
     labels.push(pie.value_child("separator", " ・ "));
+    labels.push(pie.new_child("showLeaderLines").with("val", "1"));
+    let mut leaders = pie.new_child("leaderLines");
+    let paint = AxisLine::Custom(LineFormat {
+        color: [179, 75, 39],
+        style: 1,
+        weight: 1,
+    })
+    .properties(&leaders)
+    .unwrap();
+    leaders.push(paint);
+    labels.push(leaders);
     let index = pie
         .children
         .iter()
@@ -115,6 +126,11 @@ fn native_xls_keeps_pie_category_and_percentage_labels_in_print() {
     assert_eq!(first.separator.as_deref(), Some("\n｜"));
     assert_eq!(chart.pie.labels.default.separator.as_deref(), Some(" ・ "));
     assert_eq!(chart.pie.labels.default.position, PieLabelPosition::Outside);
+    assert!(chart.pie.labels.default.leader_lines);
+    assert_eq!(
+        chart.pie.labels.leader_style.color,
+        Some([179, 75, 39, 255])
+    );
     assert!(!chart.pie.labels.points.contains_key(&1));
     let pages = crate::layout::pages_for(
         &reopened,
@@ -124,6 +140,10 @@ fn native_xls_keeps_pie_category_and_percentage_labels_in_print() {
     .unwrap();
     assert!(pages[0].draws.iter().any(|draw| matches!(
         draw, crate::layout::Draw::Glyph(glyph) if glyph.unicode.contains('%') && glyph.color == [18, 90, 120]
+    )));
+    assert!(pages[0].draws.iter().any(|draw| matches!(
+        draw, crate::layout::Draw::Path { stroke: Some(stroke), .. }
+            if stroke.color == [179, 75, 39, 255] && !stroke.dash.is_empty()
     )));
     let hidden = source.with_extension("hidden.xls");
     let mut reopened = reopened;
