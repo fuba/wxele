@@ -452,6 +452,7 @@ pub const RIBBON_COMMAND_HEIGHT: u8 = 60;
 pub const RIBBON_FIELD_TEXT_SIZE: u8 = 15;
 pub const RIBBON_FIELD_PADDING: [u8; 2] = [6, 8];
 pub const GRID_CONTEXT_KEEP: u32 = 1;
+pub const GRID_CONTEXT_MENU_WIDTH: f32 = 176.;
 pub const GRID_HEADING_DRAG_UPDATE: u32 = 1;
 pub const GRID_HEADING_DRAG_SCROLL: u32 = 2;
 pub const GRID_HEADING_DRAG_TRACK: u32 = 4;

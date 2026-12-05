@@ -58298,7 +58298,10 @@ impl App {
                                 )
                             },
                             size,
-                            iced::Size::new(320., expanded_height),
+                            iced::Size::new(
+                                crate::ui_abi::GRID_CONTEXT_MENU_WIDTH,
+                                expanded_height,
+                            ),
                         );
                         let overflow = menu_size.height < expanded_height;
                         let menu = column![].extend(commands.iter().copied().enumerate().map(
