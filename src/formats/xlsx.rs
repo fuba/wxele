@@ -418,6 +418,56 @@ fn xlsx_column_autofit_and_phonetic_visibility_survive_spaced_flags() {
         properties.set("fontId", &font_id);
     }
     package.put(&part, &root);
+    let mut missing_font_package = package.clone();
+    let mut missing_font_root = root;
+    for (row, id) in missing_font_root
+        .child_mut("sheetData")
+        .unwrap()
+        .elements_mut()
+        .zip([None, Some("99999")])
+    {
+        let properties = row
+            .child_mut("c")
+            .unwrap()
+            .child_mut("is")
+            .unwrap()
+            .child_mut("phoneticPr")
+            .unwrap();
+        if let Some(id) = id {
+            properties.set("fontId", id);
+        } else {
+            properties.remove_attribute("fontId");
+        }
+    }
+    missing_font_package.put(&part, &missing_font_root);
+    let mut missing_font_book = read(missing_font_package).unwrap();
+    let Content::Sheets(sheets) = &mut missing_font_book.content else {
+        unreachable!()
+    };
+    let explicit_font = Style::default();
+    let mut expected_font_sizes = Vec::new();
+    for row in 1..=2 {
+        let cell = sheets[0].ensure_cell(row, 1);
+        assert!(cell.phonetic_font.is_none());
+        if row == 1 {
+            cell.phonetic_font = Some(explicit_font.clone());
+        }
+        expected_font_sizes.push(cell.scaled_phonetic_size(cell.style.size));
+        cell.phonetic_edited = true;
+    }
+    let repaired = read(write(&missing_font_book).unwrap()).unwrap();
+    let Content::Sheets(sheets) = &repaired.content else {
+        unreachable!()
+    };
+    for (row, size) in (1..=2).zip(expected_font_sizes) {
+        let font = sheets[0]
+            .cell(row, 1)
+            .unwrap()
+            .phonetic_font
+            .as_ref()
+            .unwrap();
+        assert_eq!(font.size, size);
+    }
     let mut first = read(package).unwrap();
     let Content::Sheets(sheets) = &mut first.content else {
         unreachable!()
@@ -12675,16 +12725,16 @@ fn write_with_print_definitions(
                         if let Some(kind) = cell.phonetic_type {
                             properties.set("type", kind.xml());
                         }
-                        if let Some(style) = &cell.phonetic_font {
-                            let mut font = properties
-                                .attr("fontId")
-                                .and_then(|value| value.trim().parse().ok())
-                                .and_then(|id| style_item(&styles, "fonts", id))
-                                .unwrap_or_else(|| {
-                                    let mut font = Element::new("font");
-                                    font.push(Element::new("name").with("val", &style.font));
-                                    font
-                                });
+                        let source_font = properties
+                            .attr("fontId")
+                            .and_then(|value| value.trim().parse().ok())
+                            .and_then(|id| style_item(&styles, "fonts", id));
+                        if source_font.is_none() {
+                            let id = append_phonetic_font(&mut styles, cell);
+                            properties.set("fontId", &id.to_string());
+                        } else if let (Some(style), Some(mut font)) =
+                            (&cell.phonetic_font, source_font)
+                        {
                             let original_size = font
                                 .child("sz")
                                 .and_then(|size| size.attr("val"))
@@ -12768,36 +12818,7 @@ fn write_with_print_definitions(
                         }
                         is.push(properties);
                     } else {
-                        let default_font;
-                        let style = if let Some(style) = &cell.phonetic_font {
-                            style
-                        } else {
-                            default_font = cell.default_phonetic_font();
-                            &default_font
-                        };
-                        let mut font = Element::new("font");
-                        font.push(Element::new("name").with("val", &style.font));
-                        if let Some(charset) = super::xls_fonts::font_charset(
-                            style.text_language.as_deref(),
-                            style.font_charset,
-                        ) {
-                            font.push(font.new_child("charset").with("val", &charset.to_string()));
-                        }
-                        font.push(Element::new("sz").with("val", &style.size.to_string()));
-                        font.push(rgb_element("color", style.color));
-                        for (name, enabled) in [
-                            ("b", style.bold),
-                            ("i", style.italic),
-                            ("strike", style.strike),
-                        ] {
-                            if enabled {
-                                font.push(Element::new(name));
-                            }
-                        }
-                        if style.underline != "none" {
-                            font.push(Element::new("u").with("val", &style.underline));
-                        }
-                        let font_id = append_item(&mut styles, "fonts", font);
+                        let font_id = append_phonetic_font(&mut styles, cell);
                         let mut properties =
                             Element::new("phoneticPr").with("fontId", &font_id.to_string());
                         if let Some(kind) = cell.phonetic_type {
@@ -14866,6 +14887,38 @@ fn formula_cache(c: &mut Element, cell: &Cell) {
     };
     cell_child(c, Element::value("v", &value));
 }
+fn append_phonetic_font(styles: &mut Element, cell: &Cell) -> usize {
+    let default_font;
+    let style = if let Some(style) = &cell.phonetic_font {
+        style
+    } else {
+        default_font = cell.default_phonetic_font();
+        &default_font
+    };
+    let mut font = Element::new("font");
+    font.push(Element::new("name").with("val", &style.font));
+    if let Some(charset) =
+        super::xls_fonts::font_charset(style.text_language.as_deref(), style.font_charset)
+    {
+        font.push(font.new_child("charset").with("val", &charset.to_string()));
+    }
+    font.push(Element::new("sz").with("val", &style.size.to_string()));
+    font.push(rgb_element("color", style.color));
+    for (name, enabled) in [
+        ("b", style.bold),
+        ("i", style.italic),
+        ("strike", style.strike),
+    ] {
+        if enabled {
+            font.push(Element::new(name));
+        }
+    }
+    if style.underline != "none" {
+        font.push(Element::new("u").with("val", &style.underline));
+    }
+    append_item(styles, "fonts", font)
+}
+
 fn style_item(root: &Element, group: &str, index: usize) -> Option<Element> {
     root.child(group)
         .and_then(|g| g.elements().nth(index))
