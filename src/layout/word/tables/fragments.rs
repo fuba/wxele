@@ -156,6 +156,7 @@ pub(super) fn split(
                 top: 0.,
                 height,
                 ink_height: height,
+                reading_height: 0.,
             }],
             before: 0.,
             after: 0.,

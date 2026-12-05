@@ -410,6 +410,7 @@ pub(crate) struct ShapedLine {
     pub(crate) top: f32,
     pub(crate) height: f32,
     ink_height: f32,
+    reading_height: f32,
 }
 pub(crate) fn cell_direction_mark(order: CellReadingOrder) -> Option<char> {
     match order {
@@ -592,18 +593,18 @@ impl TextEngine {
         align: Option<cosmic_text::Align>,
         height_for_distribution: Option<f32>,
     ) -> Option<(Vec<Draw>, f32, f32)> {
-        self.shape_cell_phonetic_with_line_count(cell, style, width, align, height_for_distribution)
+        self.shape_cell_phonetic_with_top_clip(cell, style, width, align, height_for_distribution)
             .map(|(draws, height, width, _)| (draws, height, width))
     }
 
-    pub(crate) fn shape_cell_phonetic_with_line_count(
+    pub(crate) fn shape_cell_phonetic_with_top_clip(
         &mut self,
         cell: &Cell,
         style: &Style,
         width: f32,
         align: Option<cosmic_text::Align>,
         height_for_distribution: Option<f32>,
-    ) -> Option<(Vec<Draw>, f32, f32, usize)> {
+    ) -> Option<(Vec<Draw>, f32, f32, f32)> {
         use crate::formats::word_runs::{Ruby, RubyAlignment, Span};
         use unicode_segmentation::UnicodeSegmentation;
         let reading = cell.phonetic_text.as_deref()?;
@@ -786,7 +787,16 @@ impl TextEngine {
         let height = height_for_distribution.map_or(measured, |height| {
             distribute_cell_lines(&mut draws, &mut lines, measured, height, style).0
         });
-        Some((draws, height, measured_width, lines.len()))
+        let top_clip = height_for_distribution.map_or(0., |available| {
+            if lines.len() == 1 {
+                (height - available).max(0.)
+            } else {
+                lines.first().map_or(0., |first| {
+                    (first.top + first.height - available).clamp(0., first.reading_height)
+                })
+            }
+        });
+        Some((draws, height, measured_width, top_clip))
     }
     pub fn shape(
         &mut self,
@@ -1245,6 +1255,7 @@ impl TextEngine {
                 top: run.line_top,
                 height: run.line_height,
                 ink_height: layout.max_ascent + layout.max_descent,
+                reading_height: 0.,
             });
         }
         (out, max_y, max_width, lines)
@@ -4236,6 +4247,7 @@ fn speaker_notes_pages(
                     top: 0.,
                     height: format.line_height(style.size),
                     ink_height: 0.,
+                    reading_height: 0.,
                 });
             }
             let first = &mut segment_lines[0];

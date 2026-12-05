@@ -179,6 +179,7 @@ impl Block {
                 top: 0.,
                 height,
                 ink_height: height,
+                reading_height: 0.,
             }],
             before: 0.,
             after: 0.,
@@ -1703,6 +1704,7 @@ fn paragraph_blocks(
                             top: 0.,
                             height: lh,
                             ink_height: 0.,
+                            reading_height: 0.,
                         }]
                     } else {
                         vec![]

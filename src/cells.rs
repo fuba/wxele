@@ -3970,7 +3970,7 @@ fn cell_text_draws_clipped(
         };
         let phonetic = if style.text_rotation == 0 && show_phonetic && text == cell.display {
             let ruby_width = if repeats { tw.max(1.) } else { shape_width };
-            engine.shape_cell_phonetic_with_line_count(
+            engine.shape_cell_phonetic_with_top_clip(
                 cell,
                 &style,
                 ruby_width,
@@ -3981,9 +3981,7 @@ fn cell_text_draws_clipped(
             None
         };
         let rendered_phonetic = phonetic.is_some();
-        let single_phonetic_line = phonetic
-            .as_ref()
-            .is_some_and(|(_, _, _, line_count)| *line_count == 1);
+        let top_clip = phonetic.as_ref().map_or(0., |(_, _, _, clip)| *clip);
         let (draws, th) = phonetic
             .map(|(draws, height, _, _)| (draws, height))
             .unwrap_or_else(|| {
@@ -4001,10 +3999,9 @@ fn cell_text_draws_clipped(
                 engine.shape_cell_lines(&text, &style, shape_width, ch, align_value)
             });
         let spare_height = ch - th;
-        let vertical_offset = if single_phonetic_line && spare_height < 0. {
-            // Keep the parent line inside a short fixed row. The cell clip
-            // trims the reading above it when the two lines cannot both fit.
-            spare_height
+        let vertical_offset = if top_clip > 0. {
+            // Clip the reading above the first line so its parent stays visible.
+            -top_clip
         } else {
             match style.vertical.as_str() {
                 "top" => 0.,
@@ -6804,4 +6801,54 @@ fn loaded_conditional_wrap_grows_only_automatic_visible_rows() {
     refresh_automatic_row_heights(&mut sheets[0], &mut TextEngine::default()).unwrap();
     assert!(sheets[0].row_height(5) > default + 10.);
     assert_eq!(sheets[0].row_height(3), 19.);
+}
+
+#[test]
+fn short_fixed_row_clips_wrapped_ruby_without_hiding_first_base_line() {
+    let mut cell = Cell {
+        input: "山\n川".into(),
+        display: "山\n川".into(),
+        original_input: Some("山\n川".into()),
+        show_phonetic: true,
+        phonetic_text: Some("やま".into()),
+        phonetic_runs: vec![PhoneticRun {
+            start: 0,
+            end: 1,
+            text: "やま".into(),
+        }],
+        phonetic_font: Some(Style {
+            size: 18.,
+            ..Style::default()
+        }),
+        style: Style {
+            vertical: "top".into(),
+            wrap: true,
+            ..Style::default()
+        },
+        ..Cell::default()
+    };
+    let mut engine = TextEngine::default();
+    let baseline = |cell: &Cell, engine: &mut TextEngine, height| {
+        let draws = text_draws(cell, engine, [0., 0., 100., height], 1.);
+        assert!(matches!(draws.first(), Some(Draw::Clip { h, .. }) if *h == height));
+        draws
+            .iter()
+            .find_map(|draw| match draw {
+                Draw::Glyph(glyph) if glyph.unicode == "山" => Some(glyph.y),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let short = baseline(&cell, &mut engine, 20.);
+    let tall = baseline(&cell, &mut engine, 80.);
+    assert!((0. ..20.).contains(&short), "{short}");
+    assert!(tall > short + 3., "{short} vs {tall}");
+
+    cell.phonetic_runs[0].start = 2;
+    cell.phonetic_runs[0].end = 3;
+    cell.phonetic_runs[0].text = "かわ".into();
+    cell.phonetic_text = Some("かわ".into());
+    let short = baseline(&cell, &mut engine, 20.);
+    let tall = baseline(&cell, &mut engine, 80.);
+    assert!((short - tall).abs() < 0.01, "{short} vs {tall}");
 }

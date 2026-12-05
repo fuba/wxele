@@ -2575,6 +2575,7 @@ impl TextEngine {
                 top: run.line_top,
                 height: run.line_height,
                 ink_height: layout.max_ascent + layout.max_descent + reading_height,
+                reading_height,
             });
         }
         (draws, height, measured_width, lines)
