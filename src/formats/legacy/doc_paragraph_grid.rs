@@ -84,6 +84,7 @@ pub(super) struct PieceOptions {
     tabs: Vec<TabChange>,
     in_table: Option<bool>,
     row_mark: Option<bool>,
+    table_edges: Option<Vec<i16>>,
 }
 const DIRECTION: usize = OPTIONS.len();
 const OUTLINE_INDEX: usize = DIRECTION - 1;
@@ -553,6 +554,16 @@ fn resolve_options(
         match opcode {
             IN_TABLE => options.in_table = Some(record[2] != 0),
             ROW_MARK => options.row_mark = Some(record[2] != 0),
+            0xd608 => {
+                let columns = usize::from(*record.get(4).ok_or(INVALID)?);
+                if (1..=63).contains(&columns) && record.len() >= 5 + (columns + 1) * 2 {
+                    options.table_edges = Some(
+                        (0..=columns)
+                            .map(|index| u16at(record, 5 + index * 2).map(|edge| edge as i16))
+                            .collect::<Result<Vec<_>>>()?,
+                    );
+                }
+            }
             HUGE_PAPX | TABLE_PROPS => {
                 *budget = budget.checked_sub(1).ok_or(INVALID)?;
                 resolve_options(prc(data, record)?, data, budget, options)?;
@@ -677,6 +688,7 @@ fn doc_row_mark_resolves_direct_and_piece_flags() {
             style_index: 0,
             in_table: Some(true),
             row_mark: Some(true),
+            table_edges: None,
         }],
         normal: EffectiveStyle::default(),
         styles: Vec::new(),
@@ -1226,6 +1238,7 @@ struct EffectiveParagraph {
     style_index: usize,
     in_table: Option<bool>,
     row_mark: Option<bool>,
+    table_edges: Option<Vec<i16>>,
 }
 
 struct ExportStyle {
@@ -1400,6 +1413,30 @@ impl ParagraphProperties {
         in_table != Some(false) && row_mark == Some(true)
     }
 
+    pub(super) fn table_edges<'a>(
+        properties: Option<&'a Self>,
+        fc: usize,
+        piece: &'a PieceOptions,
+    ) -> Option<&'a [i16]> {
+        piece.table_edges.as_deref().or_else(|| {
+            properties
+                .and_then(|properties| properties.at(fc))?
+                .table_edges
+                .as_deref()
+        })
+    }
+
+    pub(super) fn is_in_table(properties: Option<&Self>, fc: usize, piece: &PieceOptions) -> bool {
+        piece
+            .in_table
+            .or_else(|| {
+                properties
+                    .and_then(|properties| properties.at(fc))?
+                    .in_table
+            })
+            .unwrap_or_default()
+    }
+
     pub(super) fn read(word: &[u8], bytes: &[u8], data: &[u8], fib_pairs: usize) -> Result<Self> {
         let styles = paragraph_styles(word, bytes, fib_pairs)?;
         let mut cache = BTreeMap::new();
@@ -1461,13 +1498,16 @@ impl ParagraphProperties {
                     &mut remaining_references,
                     &mut overrides,
                 )?;
+                let mut overrides = overrides;
                 let (in_table, row_mark) = (overrides.in_table, overrides.row_mark);
+                let table_edges = overrides.table_edges.take();
                 style.apply(overrides);
                 if index != 0
                     || style.values != normal.values
                     || style.tabs != normal.tabs
                     || in_table.is_some()
                     || row_mark.is_some()
+                    || table_edges.is_some()
                 {
                     nondefault.push(EffectiveParagraph {
                         range: entry.range,
@@ -1475,6 +1515,7 @@ impl ParagraphProperties {
                         style_index: index,
                         in_table,
                         row_mark,
+                        table_edges,
                     });
                 }
             }

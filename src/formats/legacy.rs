@@ -1111,6 +1111,141 @@ fn doc_paragraphs(units: &[u16], final_section: bool) -> Result<Vec<Paragraph>> 
         .collect())
 }
 
+struct DocTableRow {
+    start: usize,
+    marks: Vec<usize>,
+    end: usize,
+    widths: Vec<i32>,
+}
+
+fn doc_table_row(main: &[u16], end: usize, edges: &[i16]) -> Option<DocTableRow> {
+    let widths: Vec<_> = edges
+        .windows(2)
+        .map(|edges| i32::from(edges[1]) - i32::from(edges[0]))
+        .collect();
+    if widths.is_empty() || widths.iter().any(|&width| width <= 0) {
+        return None;
+    }
+    let mut marks = Vec::with_capacity(widths.len());
+    let mut cursor = end;
+    for _ in &widths {
+        // The row terminator follows the final cell terminator directly.
+        cursor = cursor.checked_sub(1)?;
+        if main[cursor] != 7 {
+            return None;
+        }
+        marks.push(cursor);
+        cursor = main[..cursor]
+            .iter()
+            .rposition(|&unit| matches!(unit, 7 | 13))
+            .map_or(0, |mark| mark + 1);
+    }
+    marks.reverse();
+    Some(DocTableRow {
+        start: cursor,
+        marks,
+        end,
+        widths,
+    })
+}
+
+fn project_doc_table_rows(body: &mut Element, rows: &[(usize, &DocTableRow)]) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut children = std::mem::take(&mut body.children).into_iter().peekable();
+    let mut paragraph = 0;
+    for (first, row) in rows {
+        while paragraph < *first {
+            let node = children.next().ok_or("DOC の表の位置が不正です")?;
+            paragraph += usize::from(matches!(&node, Node::Element(e) if e.local() == "p"));
+            body.children.push(node);
+        }
+        let mut tr = body.new_child("tr");
+        for &width in &row.widths {
+            let mut cell = body.new_child("tc");
+            let mut properties = body.new_child("tcPr");
+            properties.push(
+                body.new_child("tcW")
+                    .with("w:type", "dxa")
+                    .with("w:w", &width.to_string()),
+            );
+            cell.push(properties);
+            let Some(Node::Element(content)) = children.next() else {
+                return Err("DOC の表のセルがありません".into());
+            };
+            cell.push(content);
+            tr.push(cell);
+        }
+        children.next().ok_or("DOC の表の行末がありません")?;
+        let continued = body.children.last_mut().and_then(|node| match node {
+            Node::Element(table) if table.local() == "tbl" => Some(table),
+            _ => None,
+        });
+        if let Some(table) = continued {
+            table.push(tr);
+        } else {
+            let mut table = body.new_child("tbl");
+            let mut properties = body.new_child("tblPr");
+            properties.push(body.new_child("tblLayout").with("w:type", "fixed"));
+            table.push(properties);
+            let mut grid = body.new_child("tblGrid");
+            for width in &row.widths {
+                grid.push(body.new_child("gridCol").with("w:w", &width.to_string()));
+            }
+            table.push(grid);
+            table.push(tr);
+            body.push(table);
+        }
+        paragraph += row.widths.len() + 1;
+    }
+    body.children.extend(children);
+    Ok(())
+}
+
+#[test]
+fn doc_table_rows_keep_cell_text_and_widths_in_the_word_layout() {
+    let raw: Vec<_> = "前\r東京\u{7}大阪\u{7}\u{7}後\r".encode_utf16().collect();
+    let row = doc_table_row(&raw, 8, &[0, 960, 2400]).unwrap();
+    assert_eq!(row.marks, [4, 7]);
+    let mut normalized = raw;
+    for &mark in row.marks.iter().chain(std::iter::once(&row.end)) {
+        normalized[mark] = 13;
+    }
+    let mut doc = Document::new(Kind::Document);
+    doc.content = Content::Text(doc_paragraphs(&normalized, true).unwrap());
+    let mut package = docx::write(&doc).unwrap();
+    let mut root = package.get("word/document.xml").unwrap();
+    let body = root.child_mut("body").unwrap();
+    project_doc_table_rows(body, &[(1, &row)]).unwrap();
+    let table = body.child("tbl").unwrap();
+    let widths: Vec<_> = table
+        .child("tblGrid")
+        .unwrap()
+        .elements()
+        .map(|column| column.attr("w:w").unwrap())
+        .collect();
+    assert_eq!(widths, ["960", "1440"]);
+    package.put("word/document.xml", &root);
+    let reopened = docx::read(package).unwrap();
+    let Content::Text(paragraphs) = &reopened.content else {
+        panic!()
+    };
+    assert_eq!(
+        paragraphs
+            .iter()
+            .map(|p| p.text.as_str())
+            .collect::<Vec<_>>(),
+        ["前", "東京", "大阪", "後"]
+    );
+    assert_eq!(
+        crate::layout::pages(&reopened, &mut crate::layout::TextEngine::default())
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
 fn doc_dop_range(
     word: &[u8],
     table_len: usize,
@@ -1781,17 +1916,34 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
         let &(start, fc, stride, prm) = piece_positions.get(index.checked_sub(1)?)?;
         Some((fc + (cp - start) * stride, piece_options.get(&prm)?))
     };
-    if main.iter().enumerate().any(|(cp, &unit)| {
-        unit == 7
-            && locate_paragraph_options(cp).is_some_and(|(fc, piece)| {
-                doc_paragraph_grid::ParagraphProperties::is_table_row_mark(
-                    paragraph_properties.as_ref(),
-                    fc,
-                    Some(piece),
-                )
-            })
-    }) {
-        warnings.push("旧 DOC の表は本文の文字とタブとして読み込みました。行とセルの構造や罫線は再現されません。".into());
+    use doc_paragraph_grid::ParagraphProperties;
+    let mut table_rows = Vec::new();
+    let mut table_mark_count = 0;
+    for (cp, _) in main.iter().enumerate().filter(|(_, unit)| **unit == 7) {
+        let Some((fc, piece)) = locate_paragraph_options(cp) else {
+            continue;
+        };
+        if ParagraphProperties::is_table_row_mark(paragraph_properties.as_ref(), fc, Some(piece)) {
+            table_mark_count += 1;
+            if let Some(row) =
+                ParagraphProperties::table_edges(paragraph_properties.as_ref(), fc, piece)
+                    .and_then(|edges| doc_table_row(main, cp, edges))
+                    .filter(|row| {
+                        !row.start.checked_sub(1).is_some_and(|before| {
+                            main[before] == 13
+                                && locate_paragraph_options(before).is_some_and(|(fc, piece)| {
+                                    ParagraphProperties::is_in_table(
+                                        paragraph_properties.as_ref(),
+                                        fc,
+                                        piece,
+                                    )
+                                })
+                        })
+                    })
+            {
+                table_rows.push(row);
+            }
+        }
     }
     if piece_options_warning {
         warnings.push("本文の断片に付随する一部の段落設定を読み込めませんでした。".into());
@@ -1811,6 +1963,55 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
             );
         };
     let mut sections = doc_sections(word, table, lcb_pos + 2, main, &mut warnings)?;
+    if table_rows.len() != table_mark_count
+        || main.contains(&0x13)
+        || comments.is_some()
+        || note_markers.iter().any(Option::is_some)
+        || table_rows
+            .windows(2)
+            .any(|rows| rows[0].end >= rows[1].start)
+        || table_rows.iter().any(|row| {
+            sections
+                .iter()
+                .take(sections.len().saturating_sub(1))
+                .any(|(range, _)| row.start < range.end && range.end <= row.end + 1)
+        })
+        || main.iter().filter(|&&unit| unit == 7).count()
+            != table_rows
+                .iter()
+                .map(|row| row.marks.len() + 1)
+                .sum::<usize>()
+    {
+        table_rows.clear();
+    }
+    if table_mark_count > 0 && table_rows.is_empty() {
+        warnings.push("旧 DOC の表は本文の文字とタブとして読み込みました。行とセルの構造や罫線は再現されません。".into());
+    }
+    let mut projected_rows = Vec::new();
+    let normalized = (!table_rows.is_empty()).then(|| {
+        let mut normalized = main.to_vec();
+        let mut paragraph = 0;
+        let mut previous_end = 0;
+        for row in &table_rows {
+            paragraph += main[previous_end..row.start]
+                .iter()
+                .filter(|&&unit| unit == 13)
+                .count();
+            let preceding_sections = sections
+                .iter()
+                .take(sections.len().saturating_sub(1))
+                .take_while(|(range, _)| range.end <= row.start)
+                .count();
+            projected_rows.push((paragraph + preceding_sections, row));
+            for &mark in row.marks.iter().chain(std::iter::once(&row.end)) {
+                normalized[mark] = 13;
+            }
+            paragraph += row.marks.len() + 1;
+            previous_end = row.end + 1;
+        }
+        normalized
+    });
+    let main = normalized.as_deref().unwrap_or(main);
     let settings = doc_settings(
         word,
         table,
@@ -1824,10 +2025,11 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
             return Err("doc のヘッダーに対応するセクションがありません".into());
         }
         let mut paragraphs = doc_paragraphs(main, true)?;
-        apply_paragraph_properties(&units, &mut paragraphs, 0..main.len(), true);
+        apply_paragraph_properties(main, &mut paragraphs, 0..main.len(), true);
         let count = paragraphs.len();
         d.content = Content::Text(paragraphs);
-        if settings.is_some()
+        if !projected_rows.is_empty()
+            || settings.is_some()
             || !character_runs.is_empty()
             || fonts.has_defaults()
             || paragraph_properties
@@ -1848,6 +2050,7 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
             if let Some(properties) = paragraph_properties.as_ref().filter(|p| p.has_styles()) {
                 properties.project_styles(&mut package, body, &d, &fonts)?;
             }
+            project_doc_table_rows(body, &projected_rows)?;
             package.put("word/document.xml", &root);
             if let Some(settings) = &settings {
                 add_doc_settings(&mut package, settings)?;
@@ -1860,12 +2063,7 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
         for (i, (range, _)) in sections.iter().enumerate() {
             let final_section = i + 1 == sections.len();
             let mut section_paragraphs = doc_paragraphs(&main[range.clone()], final_section)?;
-            apply_paragraph_properties(
-                &units,
-                &mut section_paragraphs,
-                range.clone(),
-                final_section,
-            );
+            apply_paragraph_properties(main, &mut section_paragraphs, range.clone(), final_section);
             paragraphs.extend(section_paragraphs);
             ends.push(paragraphs.len());
         }
@@ -1911,6 +2109,7 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
             .ok_or("doc の末尾セクションがありません")?;
         body.remove_ns("sectPr", W);
         body.push(final_properties);
+        project_doc_table_rows(body, &projected_rows)?;
         package.put("word/document.xml", &root);
         if let Some(settings) = &settings {
             add_doc_settings(&mut package, settings)?;
