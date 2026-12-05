@@ -7136,6 +7136,32 @@ mod format_editor_tests {
             Some(Message::Extend(1, 1))
         ));
         assert!(frozen_drag.edge_scroll_at.is_none());
+        for (axis, start_index, point) in [
+            (
+                Axis::Row,
+                12,
+                Point::new(frozen_bounds.width - 2., corner.y),
+            ),
+            (Axis::Column, 8, Point::new(corner.x, 2.)),
+        ] {
+            let mut drag = GridState {
+                dimension_drag: Some((axis, Some(start_index))),
+                ..Default::default()
+            };
+            assert!(matches!(
+                canvas::Program::update(
+                    &frozen_grid,
+                    &mut drag,
+                    &canvas::Event::Mouse(mouse::Event::CursorMoved { position: point }),
+                    frozen_bounds,
+                    mouse::Cursor::Available(point),
+                )
+                .and_then(|action| action.into_inner().0),
+                Some(Message::GridDragDimension { axis: actual, index: 1, scroll: (0, 0) })
+                    if actual == axis
+            ));
+            assert!(drag.edge_scroll_at.is_none());
+        }
         let large_row_grid = Grid {
             rows: vec![1_000_000],
             ..grid.clone()
@@ -61764,22 +61790,36 @@ impl canvas::Program<Message> for Grid<'_> {
                             )
                         }
                     };
+                    let heading = ui_runtime::grid_drag_heading(&headings, coordinate, true);
+                    let frozen = self
+                        .sheet
+                        .frozen_panes
+                        .map_or(0, |(rows, columns)| match axis {
+                            Axis::Row => rows,
+                            Axis::Column => columns,
+                        });
+                    let over_frozen_heading = (leading..trailing).contains(&coordinate)
+                        && heading.is_some_and(|index| index <= frozen);
                     let step = if wheel_drag_recheck || release {
                         0
                     } else {
-                        ui_runtime::grid_drag_edge(
+                        let step = ui_runtime::grid_drag_edge(
                             coordinate,
                             leading,
                             trailing,
                             matches!(axis, Axis::Column) && self.sheet.right_to_left,
                         )
-                        .1
+                        .1;
+                        if over_frozen_heading {
+                            step.max(0)
+                        } else {
+                            step
+                        }
                     };
                     let scroll = match axis {
                         Axis::Row => (step, 0),
                         Axis::Column => (0, step),
                     };
-                    let heading = ui_runtime::grid_drag_heading(&headings, coordinate, true);
                     let waiting = (redraw.is_none()
                         && state.edge_scroll_progress.is_none()
                         && step != 0
