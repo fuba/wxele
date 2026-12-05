@@ -21954,7 +21954,10 @@ fn align_chart_categories(values: &mut [Vec<(String, f64, u32)>]) -> usize {
     let mut categories = std::collections::BTreeMap::new();
     for series in values.iter() {
         for (label, _, index) in series {
-            categories.entry(*index).or_insert(label.clone());
+            let category = categories.entry(*index).or_insert_with(String::new);
+            if category.is_empty() {
+                category.clone_from(label);
+            }
         }
     }
     for series in values {
@@ -21967,6 +21970,30 @@ fn align_chart_categories(values: &mut [Vec<(String, f64, u32)>]) -> usize {
         }));
     }
     categories.len()
+}
+
+#[test]
+fn aligned_chart_categories_keep_available_labels_without_moving_points() {
+    let mut series = [
+        vec![(String::new(), 10., 0), ("先頭".into(), 30., 2)],
+        vec![("補足".into(), 12., 0), ("追加".into(), 20., 1)],
+        vec![("別名".into(), 32., 2)],
+    ];
+    assert_eq!(align_chart_categories(&mut series), 3);
+    for points in &series {
+        assert_eq!(
+            points
+                .iter()
+                .map(|point| (point.0.as_str(), point.2))
+                .collect::<Vec<_>>(),
+            [("補足", 0), ("追加", 1), ("先頭", 2)]
+        );
+    }
+    assert_eq!(series[0][0].1, 10.);
+    assert!(series[0][1].1.is_nan());
+    assert_eq!(series[0][2].1, 30.);
+    assert!(series[1][2].1.is_nan());
+    assert_eq!(series[2][2].1, 32.);
 }
 
 #[test]
