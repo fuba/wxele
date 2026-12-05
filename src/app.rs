@@ -1261,6 +1261,16 @@ mod format_editor_tests {
             sheet_phonetic_font_family(&over_limit, false),
             Some(over_limit.as_str())
         );
+        for legacy in [false, true] {
+            assert_eq!(
+                sheet_phonetic_font_family("游ゴシック\u{fffe}", legacy),
+                None
+            );
+            assert_eq!(
+                sheet_phonetic_font_family("游\u{2028}ゴシック", legacy),
+                None
+            );
+        }
     }
 
     #[test]
@@ -1753,7 +1763,9 @@ mod format_editor_tests {
         app.doc_mut().recalculate();
         app.end = (2, 1);
         app.sync_cell();
+        let _ = app.update(Message::PrintPagesDraft("1".into()));
         let _ = app.update(Message::SheetShowPhonetics(true));
+        assert!(app.print_pages_draft.is_empty());
         let heights = |app: &App| match &app.doc().content {
             Content::Sheets(sheets) => [sheets[0].row_height(1), sheets[0].row_height(2)],
             _ => panic!(),
@@ -1761,7 +1773,11 @@ mod format_editor_tests {
         let shown = heights(&app);
         assert!(shown[0] > default);
         assert_eq!(shown[1], 10.);
+        let _ = app.update(Message::PrintPagesDraft("1".into()));
+        let _ = app.update(Message::SheetShowPhonetics(true));
+        assert_eq!(app.print_pages_draft, "1");
         let _ = app.update(Message::SheetShowPhonetics(false));
+        assert!(app.print_pages_draft.is_empty());
         assert!(heights(&app)[0] < shown[0]);
         assert_eq!(heights(&app)[1], 10.);
         let _ = app.update(Message::Undo);
@@ -37825,7 +37841,7 @@ impl App {
         }
         self.refresh_automatic_column_widths(Some(index));
         self.refresh_automatic_row_heights(Some(index));
-        self.preview = false;
+        self.clear_output_pagination();
         self.persist();
     }
 
@@ -55483,7 +55499,7 @@ impl App {
                 }
                 self.refresh_automatic_column_widths(Some(index));
                 self.refresh_automatic_row_heights(Some(index));
-                self.preview = false;
+                self.clear_output_pagination();
                 self.persist();
             }
             Message::SheetPhoneticSizeDraft(value) => {
@@ -55682,7 +55698,7 @@ impl App {
                 }
                 self.refresh_automatic_column_widths(Some(index));
                 self.refresh_automatic_row_heights(Some(index));
-                self.preview = false;
+                self.clear_output_pagination();
                 self.persist();
             }
             Message::SheetShowPhonetics(value) => {
@@ -55720,7 +55736,7 @@ impl App {
                 }
                 self.refresh_automatic_column_widths(Some(index));
                 self.refresh_automatic_row_heights(Some(index));
-                self.preview = false;
+                self.clear_output_pagination();
                 self.persist();
             }
             Message::SheetShowGridlines(value)
@@ -58981,9 +58997,7 @@ fn sheet_phonetic_font_size(input: &str, legacy: bool) -> Option<f32> {
 fn sheet_phonetic_font_family(input: &str, legacy: bool) -> Option<&str> {
     let family = input.trim();
     let limit = if legacy { 31 } else { 255 };
-    (!family.is_empty()
-        && !family.chars().any(char::is_control)
-        && family.encode_utf16().count() <= limit)
+    (formats::word_selection::valid_ruby_text(family) && family.encode_utf16().count() <= limit)
         .then_some(family)
 }
 
