@@ -1086,29 +1086,66 @@ fn matches_saved_slide(saved: &Slide, requested: &Slide, old: &Slide) -> bool {
     }
     let title_transition = old.title.is_empty() != requested.title.is_empty();
     let body_transition = old.body.is_empty() != requested.body.is_empty();
-    let title_anchor = |slide: &Slide| slide.legacy_text_bounds.first().copied().flatten();
-    fn body_anchors(slide: &Slide) -> &[Option<[i32; 4]>] {
-        slide.legacy_text_bounds.get(1..).unwrap_or_default()
-    }
-    if (!title_transition && title_anchor(saved) != title_anchor(requested))
-        || (!body_transition && body_anchors(saved) != body_anchors(requested))
-    {
+    if !title_transition && !body_transition {
         return false;
     }
+
+    fn unchanged_parts_match<T: PartialEq>(
+        saved: &[T],
+        requested: &[T],
+        default: T,
+        title_transition: bool,
+        body_transition: bool,
+    ) -> bool {
+        let title_matches = title_transition
+            || saved.first().unwrap_or(&default) == requested.first().unwrap_or(&default);
+        let body_matches = body_transition
+            || (1..saved.len().max(requested.len()))
+                .all(|i| saved.get(i).unwrap_or(&default) == requested.get(i).unwrap_or(&default));
+        title_matches && body_matches
+    }
+
     let mut expected = requested.clone();
-    // The reader reports anchors only for boxes that contain text.
-    if title_transition || body_transition {
-        expected
-            .legacy_text_bounds
-            .clone_from(&saved.legacy_text_bounds);
+    // An empty text box does not contribute its geometry or styles to the
+    // logical slide. On an empty/nonempty transition, compare only the
+    // unaffected section and accept the metadata read from the existing box.
+    macro_rules! reconcile {
+        ($field:ident, $default:expr) => {
+            if !unchanged_parts_match(
+                &saved.$field,
+                &requested.$field,
+                $default,
+                title_transition,
+                body_transition,
+            ) {
+                return false;
+            }
+            expected.$field.clone_from(&saved.$field);
+        };
+    }
+    reconcile!(legacy_text_bounds, None);
+    reconcile!(legacy_text_rotations, 0);
+    reconcile!(legacy_text_insets, [None; 4]);
+    reconcile!(legacy_text_alignment, 0);
+    reconcile!(legacy_text_no_wrap, false);
+    reconcile!(legacy_text_font_scales, 1_000_000);
+    if title_transition {
+        expected.legacy_text_flow[0] = saved.legacy_text_flow[0];
     }
     if body_transition {
+        expected.legacy_text_flow[1] = saved.legacy_text_flow[1];
         expected
             .legacy_body_box_starts
             .clone_from(&saved.legacy_body_box_starts);
         expected
             .legacy_body_line_flows
             .clone_from(&saved.legacy_body_line_flows);
+        expected
+            .legacy_outline_levels
+            .clone_from(&saved.legacy_outline_levels);
+        expected
+            .legacy_outline_bullets
+            .clone_from(&saved.legacy_outline_bullets);
     }
     &expected == saved
 }
@@ -1837,6 +1874,95 @@ mod tests {
         for kinds in [[0, 1, 7, 4], [0, 4, 4, 4]] {
             let empty = make_empty_fields(kinds).unwrap();
             assert!(TextChanges::for_slide(&parse_text(&empty).unwrap(), &old, &new).is_err());
+        }
+    }
+
+    #[test]
+    fn existing_styled_empty_title_survives_becoming_visible_and_empty_again() {
+        fn style_title(mut input: &[u8]) -> Result<Vec<u8>> {
+            let mut output = Vec::new();
+            while !input.is_empty() {
+                let record = Record::take(&mut input)?;
+                if record.kind == 0xf004 {
+                    let mut children = record.data;
+                    let mut title = false;
+                    while !children.is_empty() {
+                        let child = Record::take(&mut children)?;
+                        if child.kind == CLIENT_TEXTBOX {
+                            let header = Record::at(child.data, 0, TEXT_HEADER)?;
+                            title = u32at(header.data, 0)? == 0;
+                        }
+                    }
+                    if title {
+                        let mut props = record.data.to_vec();
+                        let options: Vec<u8> = [(4u16, 18u32 << 16), (0x87, 2), (0x88, 2)]
+                            .into_iter()
+                            .flat_map(|(id, value)| {
+                                id.to_le_bytes().into_iter().chain(value.to_le_bytes())
+                            })
+                            .collect();
+                        append(&mut props, 0xf121, 0x33, &options)?;
+                        append(&mut output, record.kind, record.options, &props)?;
+                        continue;
+                    }
+                }
+                if record.container() {
+                    append(
+                        &mut output,
+                        record.kind,
+                        record.options,
+                        &style_title(record.data)?,
+                    )?;
+                } else {
+                    append(&mut output, record.kind, record.options, record.data)?;
+                }
+            }
+            Ok(output)
+        }
+
+        let mut doc = Document::new(crate::model::Kind::Presentation);
+        let Content::Slides(slides) = &mut doc.content else {
+            unreachable!()
+        };
+        slides[0].title.clear();
+        slides[0].set_body("既存の本文".into());
+        let (mut bytes, mut user, _) = new_streams(&doc).unwrap();
+        let source = parse(&bytes, &user).unwrap();
+        let mut entries = BTreeMap::new();
+        append_object(
+            &mut bytes,
+            &mut entries,
+            source.slide_objects[0],
+            SLIDE,
+            style_title,
+        )
+        .unwrap();
+        let previous = u32at(&user, 16).unwrap() as usize;
+        let edit = Record::at(&bytes, previous, USER_EDIT)
+            .unwrap()
+            .data
+            .try_into()
+            .unwrap();
+        append_edit(&mut bytes, &mut user, &entries, edit).unwrap();
+
+        for title in ["題名 🦀", ""] {
+            let source = parse(&bytes, &user).unwrap();
+            let mut requested = source.document.clone();
+            let Content::Slides(new_slides) = &mut requested.content else {
+                unreachable!()
+            };
+            new_slides[0].title = title.into();
+            let (changed, saved) =
+                update_streams(&mut bytes, &mut user, source, &requested).unwrap();
+            assert!(changed);
+            let slide = &super::slides(&saved)[0];
+            assert_eq!(slide.title, title);
+            assert_eq!(slide.body, "既存の本文");
+            if !title.is_empty() {
+                assert_eq!(slide.legacy_text_rotations[0], 18 << 16);
+                assert_eq!(slide.legacy_text_alignment[0], 2);
+                assert_eq!(slide.legacy_text_flow[0], 2);
+            }
         }
     }
 
