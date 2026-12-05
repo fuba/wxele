@@ -7726,6 +7726,32 @@ mod format_editor_tests {
             Some(Message::Extend(2, _))
         ));
         assert_eq!(waiting.edge_scroll_at, Some(deadline));
+        let mut interrupted = GridState {
+            dragging: true,
+            last_drag_cell: Some((2, 1)),
+            edge_scroll_at: Some(deadline),
+            edge_scroll_progress: Some(GridEdgeScrollProgress {
+                origin: (Some(1), 0),
+                step: (0, 1),
+            }),
+            wheel_drag_recheck: true,
+            ..Default::default()
+        };
+        assert!(matches!(
+            canvas::Program::update(
+                &grid,
+                &mut interrupted,
+                &canvas::Event::Mouse(mouse::Event::CursorLeft),
+                bounds,
+                mouse::Cursor::Unavailable,
+            )
+            .and_then(|action| action.into_inner().0),
+            Some(Message::GridFinishDrag(None))
+        ));
+        assert!(!interrupted.dragging && !interrupted.wheel_drag_recheck);
+        assert!(interrupted.edge_scroll_at.is_none());
+        assert!(interrupted.edge_scroll_progress.is_none());
+        assert!(interrupted.last_drag_cell.is_none());
         state.dragging = true;
         state.edge_scroll_at = Some(deadline);
         let redraw = canvas::Event::Window(iced::window::Event::RedrawRequested(deadline));
@@ -61642,7 +61668,9 @@ impl canvas::Program<Message> for Grid<'_> {
             canvas::Event::Mouse(mouse::Event::CursorLeft)
             | canvas::Event::Window(iced::window::Event::Unfocused) => {
                 state.edge_scroll_at = None;
-                state.dragging = false;
+                state.edge_scroll_progress = None;
+                let was_dragging = std::mem::take(&mut state.dragging);
+                state.last_drag_cell = None;
                 state.wheel_drag_recheck = false;
                 state.cell_click = None;
                 state.fill_click = None;
@@ -61650,7 +61678,11 @@ impl canvas::Program<Message> for Grid<'_> {
                 let had_hover = std::mem::take(&mut state.corner_hovered)
                     | state.hovered_boundary.take().is_some()
                     | state.hovered_heading.take().is_some();
-                return had_hover.then(canvas::Action::request_redraw);
+                return if was_dragging {
+                    Some(canvas::Action::publish(Message::GridFinishDrag(None)))
+                } else {
+                    had_hover.then(canvas::Action::request_redraw)
+                };
             }
             _ => {}
         }
