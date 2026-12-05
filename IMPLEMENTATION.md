@@ -3459,3 +3459,8 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 ## 日本語フォント付き Windows x64 配布版（d35e8cfa）
 
 - 日本語・中国語・韓国語・絵文字のフォントおよびライセンスを含む ZIP をローカルで作成した。展開後に925ファイルの目録・SHA-256を検査し、GUI の起動と6形式の直接 PDF および Microsoft Print to PDF を検証した。6形式の標準用紙サンプルは両経路で計9ページずつ一致した。独自用紙の右から左への XLSX は配布版の直接 PDF がフォント付きの既存検証結果とバイト一致した。Windows x64 の依存監査も通過。ZIP と証跡は `artifacts/windows-portable-d35e8cfa/`。
+
+## Linux x64 と Windows x64 の印刷比較（d35e8cfa）
+
+- Linux x64 は WSL2 で現行ソースをビルドし、同じ同梱フォントを使って Windows x64 配布版と比較した。両方で6形式の直接 PDF が計9ページになり、全ページの用紙寸法が一致した。DOCX・PPTX・PPT と、別途比較した右から左への繰り返し列付き XLSX は PDF がバイト一致した。
+- 残るサンプルの描画を144 dpiで比較した。差分は XLSX が3,989画素、XLS が1ページ目1,271画素・2ページ目0画素、旧 DOC が2,439画素。差分画像と計測値は `artifacts/linux-print-d35e8cfa/comparison.json` と同じフォルダーに保存した。Linux 版は WSLg で多言語の表計算を開いて起動画面も確認。ビルド完了後の Windows／Linux の対象キャッシュは約4.44 GB。
