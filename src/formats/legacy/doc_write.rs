@@ -308,6 +308,33 @@ fn doc_story_boundary_remap_preserves_order_and_rejects_deleted_anchors() {
     assert_eq!(remap_story_boundary(10, &edits).unwrap(), 12);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TableMark {
+    Cell,
+    Row,
+}
+
+fn table_mark_at(rows: &[DocTableRow], cp: usize) -> Option<TableMark> {
+    let row = rows.get(rows.partition_point(|row| row.end < cp))?;
+    if row.end == cp {
+        Some(TableMark::Row)
+    } else {
+        row.marks.binary_search(&cp).ok().map(|_| TableMark::Cell)
+    }
+}
+
+fn editable_table_rows(word: &[u8], table: &[u8], data: &[u8]) -> Result<Vec<DocTableRow>> {
+    let mut rows = Vec::new();
+    read_doc_streams_with_table_rows(word, table, data, Some(&mut rows))?;
+    if rows
+        .iter()
+        .any(|row| row.horizontal_merges.values().any(|&value| value != 0))
+    {
+        return Err(FALLBACK.into());
+    }
+    Ok(rows)
+}
+
 fn update_paragraphs<'a>(
     word: &[u8],
     table: &[u8],
@@ -334,12 +361,11 @@ fn update_paragraphs<'a>(
             .enumerate()
             .filter_map(|(index, &unit)| {
                 let cp = range.start + index;
-                let unit = if unit == 7 && !table_rows.is_empty() {
-                    let row = table_rows.partition_point(|row| row.end < cp);
-                    match table_rows.get(row) {
-                        Some(row) if row.end == cp => return None,
-                        Some(row) if row.marks.binary_search(&cp).is_ok() => 13,
-                        _ => unit,
+                let unit = if unit == 7 {
+                    match table_mark_at(table_rows, cp) {
+                        Some(TableMark::Row) => return None,
+                        Some(TableMark::Cell) => 13,
+                        None => unit,
                     }
                 } else {
                     unit
@@ -776,16 +802,11 @@ fn update_text(
         return Err(FALLBACK.into());
     }
     let mut updated = main.clone();
-    let mut table_rows = Vec::new();
-    if main.contains(&7) {
-        read_doc_streams_with_table_rows(word, table, data, Some(&mut table_rows))?;
-    }
-    if table_rows
-        .iter()
-        .any(|row| row.horizontal_merges.values().any(|&value| value != 0))
-    {
-        return Err(FALLBACK.into());
-    }
+    let table_rows = if main.contains(&7) {
+        editable_table_rows(word, table, data)?
+    } else {
+        Vec::new()
+    };
     update_paragraphs(
         word,
         table,
@@ -885,6 +906,7 @@ fn relocated_paragraph_ends(
     pieces: &[Piece],
     new_start: usize,
     edits: &[(Range<u32>, u32)],
+    table_rows: &[DocTableRow],
 ) -> Result<Vec<(usize, usize)>> {
     let mut ends = Vec::new();
     let mut fields = DocFields::default();
@@ -893,10 +915,11 @@ fn relocated_paragraph_ends(
         let Some(protected) = fields.visible(unit.into()) else {
             continue;
         };
-        if unit == 7 {
+        let table_mark = unit == 7 && table_mark_at(table_rows, cp).is_some();
+        if unit == 7 && !table_mark {
             return Err(FALLBACK.into());
         }
-        if unit != 13 && (unit != 12 || cp >= main_end) {
+        if !table_mark && unit != 13 && (unit != 12 || cp >= main_end) {
             continue;
         }
         if protected {
@@ -915,6 +938,20 @@ fn relocated_paragraph_ends(
         return Err(FALLBACK.into());
     }
     Ok(ends)
+}
+
+#[test]
+fn doc_cell_resize_relocates_papx_for_cell_and_row_marks() {
+    let story: Vec<_> = "A\u{7}B\u{7}\u{7}Z\r".encode_utf16().collect();
+    let row = doc_table_row(&story, 4, &[0, 1200, 2400], |_| false).unwrap();
+    let pieces = [Piece {
+        text: 0..story.len(),
+        bytes: 100..100 + story.len(),
+        compressed: true,
+    }];
+    let ends =
+        relocated_paragraph_ends(&story, story.len(), &pieces, 200, &[(2..3, 3)], &[row]).unwrap();
+    assert_eq!(ends, [(102, 204), (104, 212), (105, 214), (107, 218)]);
 }
 
 fn prepare_resize_tables(
@@ -1061,6 +1098,7 @@ fn relocate_comment_references(
 fn resize_main_story(
     word: &mut Vec<u8>,
     table: &mut Vec<u8>,
+    (data, has_tables): (&[u8], bool),
     old: &[Paragraph],
     new: &[Paragraph],
 ) -> Result<()> {
@@ -1075,6 +1113,15 @@ fn resize_main_story(
     if flags & 0x8100 != 0 {
         return Err(FALLBACK.into());
     }
+    let table_rows = if has_tables {
+        let rows = editable_table_rows(word, table, data)?;
+        if rows.is_empty() || !appended.is_empty() {
+            return Err(FALLBACK.into());
+        }
+        rows
+    } else {
+        Vec::new()
+    };
     // Comment text positions are story-relative. Point references in the
     // main story can move without rewriting annotation bookmark ranges.
     let comments = if u32at(word, lw + 2 + 7 * 4)? != 0 {
@@ -1166,6 +1213,9 @@ fn resize_main_story(
     let mut edits = Vec::new();
     let mut fields = DocFields::default();
     let mut visible = main.iter().enumerate().filter_map(|(cp, &unit)| {
+        if unit == 7 && table_mark_at(&table_rows, cp) == Some(TableMark::Row) {
+            return None;
+        }
         fields
             .visible(unit.into())
             .filter(|_| !has_notes || unit != 0x02)
@@ -1177,7 +1227,9 @@ fn resize_main_story(
         positions.clear();
         let (end, mark, protected) = loop {
             let entry = visible.next().ok_or(FALLBACK)?;
-            if matches!(entry.1, 12 | 13) {
+            if matches!(entry.1, 12 | 13)
+                || entry.1 == 7 && table_mark_at(&table_rows, entry.0) == Some(TableMark::Cell)
+            {
                 break entry;
             }
             positions.push(entry);
@@ -1245,9 +1297,14 @@ fn resize_main_story(
         }
         raw_start = end + 1;
     }
-    if raw_start != main.len() || visible.next().is_some() {
+    if visible.next().is_some()
+        || main[raw_start..].iter().enumerate().any(|(offset, &unit)| {
+            unit != 7 || table_mark_at(&table_rows, raw_start + offset) != Some(TableMark::Row)
+        })
+    {
         return Err(FALLBACK.into());
     }
+    next.extend_from_slice(&main[raw_start..]);
     fields.finish()?;
     let mut appended_marks = Vec::new();
     if !appended.is_empty() {
@@ -1362,6 +1419,7 @@ fn resize_main_story(
             &original_pieces,
             offset,
             &edits,
+            &table_rows,
         )?;
         if !appended_marks.is_empty() {
             let (index, &(old_end, _)) = ends
@@ -4647,20 +4705,15 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
         let had_character_runs = u32at(&word, fib + 6 + 12 * 8)? != 0;
         if old != new {
             if resized {
-                if has_tables {
-                    return Err(FALLBACK.into());
-                }
-                resize_main_story(&mut word, &mut table, old, new)?;
+                resize_main_story(&mut word, &mut table, (&data, has_tables), old, new)?;
             } else if let Err(in_place_error) =
                 update_text(&mut word, &table, &data, old, new, has_notes)
             {
-                if has_tables {
-                    return Err(in_place_error);
-                }
                 // The same number of UTF-16 units can still require a new text
                 // stream, for example when a compressed piece gains Japanese.
                 word = compound_stream(&mut file, "/WordDocument")?;
-                resize_main_story(&mut word, &mut table, old, new).map_err(|_| in_place_error)?;
+                resize_main_story(&mut word, &mut table, (&data, has_tables), old, new)
+                    .map_err(|_| in_place_error)?;
                 resized = true;
             }
         }
