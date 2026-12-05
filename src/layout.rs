@@ -788,13 +788,20 @@ impl TextEngine {
             distribute_cell_lines(&mut draws, &mut lines, measured, height, style).0
         });
         let top_clip = height_for_distribution.map_or(0., |available| {
-            if lines.len() == 1 {
-                (height - available).max(0.)
-            } else {
-                lines.first().map_or(0., |first| {
-                    (first.top + first.height - available).clamp(0., first.reading_height)
-                })
-            }
+            lines.first().map_or(0., |first| {
+                let overflow = (first.top + first.height - available).max(0.);
+                if lines.len() > 1 {
+                    return overflow.min(first.reading_height);
+                }
+                if style.vertical == "bottom" {
+                    return overflow;
+                }
+                // Keep the earlier baseline placement for ordinary short rows. In very
+                // short rows, leave part of the parent line inside the cell's top edge.
+                let parent_ink = (first.ink_height - first.reading_height).max(0.);
+                let maximum = (first.height - parent_ink / 2.).max(first.reading_height);
+                overflow.min(maximum)
+            })
         });
         Some((draws, height, measured_width, top_clip))
     }

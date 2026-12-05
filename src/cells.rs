@@ -2927,6 +2927,43 @@ fn cell_phonetic_does_not_split_graphemes() {
     );
 }
 
+#[test]
+fn very_short_single_line_cell_limits_the_upward_shift_of_the_parent() {
+    let cell = Cell {
+        input: "山".into(),
+        original_input: Some("山".into()),
+        display: "山".into(),
+        phonetic_text: Some("やま".into()),
+        phonetic_runs: vec![PhoneticRun {
+            start: 0,
+            end: 1,
+            text: "やま".into(),
+        }],
+        show_phonetic: true,
+        style: Style {
+            vertical: "top".into(),
+            size: 28.,
+            ..Style::default()
+        },
+        ..Cell::default()
+    };
+    let mut engine = TextEngine::default();
+    let parent_baseline = |cell: &Cell, engine: &mut TextEngine, height| {
+        text_draws(cell, engine, [0., 0., 120., height], 1.)
+            .iter()
+            .find_map(|draw| match draw {
+                Draw::Glyph(glyph) if glyph.unicode == "山" => Some(glyph.y),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let roomy = parent_baseline(&cell, &mut engine, 100.);
+    let short = parent_baseline(&cell, &mut engine, 12.);
+    let shortest = parent_baseline(&cell, &mut engine, 8.);
+    assert!(roomy > short);
+    assert!((short - shortest).abs() < 0.01);
+}
+
 pub fn horizontal(cell: &Cell) -> &str {
     match cell.style.horizontal.as_str() {
         "general" => match cell.value_type {
