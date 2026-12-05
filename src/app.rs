@@ -6230,6 +6230,43 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn scrolling_keeps_cell_input_pending_until_explicit_confirmation() {
+        use crate::sheet_edit::Axis;
+        let mut app = app();
+        let _ = app.update(Message::CellInput("東京".into()));
+        app.commit();
+        let _ = app.update(Message::GridEditVisibleCell(1, 1));
+        let _ = app.update(Message::CellInput("東京・大阪".into()));
+        let history = app.tabs[0].undo.len();
+
+        let _ = app.update(Message::Scroll(-1, 0));
+        assert!(app.grid_inline_edit);
+        let _ = app.update(Message::Scroll(30, 0));
+        assert!(!app.grid_inline_edit);
+        assert!(app.row_offset > 0);
+        let _ = app.update(Message::ScrollSheetTo(Axis::Column, 10));
+        assert!(app.col_offset > 0);
+        assert_eq!(app.selected, (1, 1));
+        assert_eq!(app.cell_input, "東京・大阪");
+        assert_eq!(app.tabs[0].undo.len(), history);
+        let Content::Sheets(sheets) = &app.doc().content else {
+            panic!()
+        };
+        assert_eq!(sheets[0].cell(1, 1).unwrap().input, "東京");
+
+        let _ = app.update(Message::CancelCellDraft);
+        assert_eq!(app.cell_input, "東京");
+        let _ = app.update(Message::CellInput("京都".into()));
+        let _ = app.update(Message::ScrollSheetTo(Axis::Row, 10));
+        let _ = app.update(Message::Commit);
+        let Content::Sheets(sheets) = &app.doc().content else {
+            panic!()
+        };
+        assert_eq!(sheets[0].cell(1, 1).unwrap().input, "京都");
+        assert_eq!(app.tabs[0].undo.len(), history + 1);
+    }
+
+    #[test]
     fn sparse_row_scrolling_moves_from_the_first_displayed_row() {
         for hidden in [false, true] {
             let mut app = app();
@@ -6584,9 +6621,11 @@ mod format_editor_tests {
                 &cache.as_ref().unwrap().ordered
             ));
         }
-        // Commit pending text through the same handler used by a thumb drag.
+        // A thumb drag leaves the filter and pending edit intact until confirmation.
         app.cell_input = "大阪".into();
         let _ = app.update(Message::ScrollSheetTo(crate::sheet_edit::Axis::Row, 0));
+        assert!(std::rc::Rc::ptr_eq(&original, &rows(&app)));
+        let _ = app.update(Message::Commit);
         assert!(rows(&app).is_empty());
         assert!(
             app.filtered_rows_cache
@@ -18178,7 +18217,6 @@ mod format_editor_tests {
             Message::SheetPhoneticOccurrenceDraft("1".into()),
             Message::ApplySheetPhonetic,
             Message::RemoveSheetPhonetic,
-            Message::Scroll(5, 2),
             Message::SlideSelect(1),
             Message::Close(0),
             Message::Switch(1),
@@ -18197,6 +18235,11 @@ mod format_editor_tests {
             assert_eq!(app.cell_input, "=IW1");
             assert_eq!(app.tabs[0].undo.len(), history);
         }
+        let _ = app.update(Message::Scroll(5, 2));
+        assert_ne!((app.row_offset, app.col_offset), offsets);
+        assert_eq!(app.selected_range(), (1, 1, 1, 1));
+        assert_eq!(app.cell_input, "=IW1");
+        assert_eq!(app.tabs[0].undo.len(), history);
         assert!(!app.build_preview_for(true));
         assert!(!app.preview);
         assert!(app.pages.is_empty());
@@ -42733,11 +42776,7 @@ impl App {
             }
             Message::Scroll(dr, dc) => {
                 self.grid_context_menu = None;
-                if let Some(task) = self.rejected_cell_input() {
-                    return task;
-                }
-                self.commit();
-                self.grid_inline_edit = false;
+                let origin = (self.row_offset, self.col_offset);
                 let (row_limit, column_limit) = self.doc().sheet_cell_limits();
                 let (frozen_rows, frozen_columns) = match &self.doc().content {
                     Content::Sheets(sheets) => sheets
@@ -42833,20 +42872,18 @@ impl App {
                     self.cap_terminal_sheet_scroll(dr > 0, dc > 0);
                 }
                 self.remember_sheet_view_origin();
+                return self.keep_scrolled_cell_draft(origin);
             }
             Message::ScrollSheetTo(axis, offset) => {
                 self.grid_context_menu = None;
-                if let Some(task) = self.rejected_cell_input() {
-                    return task;
-                }
-                self.commit();
-                self.grid_inline_edit = false;
+                let origin = (self.row_offset, self.col_offset);
                 self.scroll_sheet_to(axis, offset);
                 self.cap_terminal_sheet_scroll(
                     axis == crate::sheet_edit::Axis::Row,
                     axis == crate::sheet_edit::Axis::Column,
                 );
                 self.remember_sheet_view_origin();
+                return self.keep_scrolled_cell_draft(origin);
             }
             Message::CellInput(s) => {
                 if !self.doc().read_only {
@@ -57286,6 +57323,34 @@ impl App {
         if let Some(column) = column {
             self.col_offset = column;
         }
+    }
+
+    fn keep_scrolled_cell_draft(&mut self, origin: (u32, u32)) -> Task<Message> {
+        if self.grid_inline_edit {
+            if origin == (self.row_offset, self.col_offset) {
+                return Task::none();
+            }
+            // The cell editor can leave the viewport. Continue the same edit in the formula bar.
+            self.grid_inline_edit = false;
+            return widget::operation::focus("cell-input")
+                .chain(widget::operation::move_cursor_to_end("cell-input"));
+        }
+        if let Content::Sheets(sheets) = &self.doc().content
+            && let Some(sheet) = sheets.get(self.sheet)
+            && sheet
+                .cell(self.selected.0, self.selected.1)
+                .map_or("", |cell| cell.input.as_str())
+                != self.cell_input
+        {
+            return widget::operation::is_focused("cell-input").then(|focused| {
+                if focused {
+                    Task::none()
+                } else {
+                    widget::operation::focus("cell-input")
+                }
+            });
+        }
+        Task::none()
     }
 
     fn scroll_sheet_to(&mut self, axis: crate::sheet_edit::Axis, offset: u32) {
