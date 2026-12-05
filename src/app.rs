@@ -1357,6 +1357,72 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn formula_ruby_preview_tracks_inline_draft_without_committing() {
+        let mut app = app();
+        let _ = app.update(Message::CellInput("東京・大阪".into()));
+        let _ = app.update(Message::ApplyCellDraft);
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        let cell = sheets[0].ensure_cell(1, 1);
+        cell.original_input = Some(cell.input.clone());
+        cell.phonetic_text = Some("とうきょうおおさか".into());
+        cell.phonetic_runs = vec![
+            PhoneticRun {
+                start: 0,
+                end: 2,
+                text: "とうきょう".into(),
+            },
+            PhoneticRun {
+                start: 3,
+                end: 5,
+                text: "おおさか".into(),
+            },
+        ];
+        cell.rich_text_runs.push(CellTextRun {
+            range: "東京・".len()..cell.input.len(),
+            bold: Some(true),
+            ..Default::default()
+        });
+        cell.show_phonetic = true;
+        app.sync_cell();
+        let _ = app.update(Message::GridEditVisibleCell(1, 1));
+        let _ = app.update(Message::CellInput("新横浜・大阪".into()));
+        assert!(app.grid_inline_edit);
+        let history = app.tabs[0].undo.len();
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        let cell = sheets[0].cell(1, 1).unwrap();
+        let draft = app.formula_ruby_cell(cell).unwrap();
+        assert_eq!(draft.phonetic_text.as_deref(), Some("おおさか"));
+        assert_eq!(draft.rich_text_runs[0].range.start, "新横浜・".len());
+        assert_eq!(draft.rich_text_runs[0].bold, Some(true));
+        assert_eq!(cell.phonetic_text.as_deref(), Some("とうきょうおおさか"));
+        assert_eq!(app.tabs[0].undo.len(), history);
+
+        let _ = app.update(Message::CellInput("=1+2".into()));
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        assert!(
+            app.formula_ruby_cell(sheets[0].cell(1, 1).unwrap())
+                .is_none()
+        );
+        let _ = app.update(Message::CellInput("新横浜・大阪".into()));
+        let _ = app.update(Message::OpenSheetPhonetics);
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        assert_eq!(
+            sheets[0].cell(1, 1).unwrap().phonetic_text.as_deref(),
+            Some("おおさか")
+        );
+        assert!(!app.grid_inline_edit);
+        assert_eq!(app.tabs[0].undo.len(), history + 1);
+    }
+
+    #[test]
     fn sheet_replace_removes_obsolete_phonetics_and_undo_restores_them() {
         let mut app = app();
         let _ = app.update(Message::CellInput("東京".into()));
@@ -37576,6 +37642,25 @@ impl App {
         )
     }
 
+    fn formula_ruby_cell<'a>(&self, cell: &'a Cell) -> Option<std::borrow::Cow<'a, Cell>> {
+        use std::borrow::Cow;
+
+        let mut shown = Cow::Borrowed(cell);
+        if !cell.has_user_input(&self.cell_input) && !self.doc().read_only {
+            if self.cell_input.is_empty() {
+                return None;
+            }
+            let draft = shown.to_mut();
+            draft.set_user_input(self.cell_input.clone());
+            if !draft.input.starts_with('\'') && Cell::needs_text_prefix(&draft.input) {
+                return None;
+            }
+        } else if cell.value_type != 2 || cell.input.starts_with('=') {
+            return None;
+        }
+        Some(shown)
+    }
+
     fn cancel_cell_draft(&mut self) -> bool {
         if !self.cell_clipboard_available() || self.ruby_preedit {
             return false;
@@ -55277,13 +55362,17 @@ impl App {
                 self.show_print_break_guides = !self.show_print_break_guides
             }
             Message::OpenSheetPhonetics => {
-                if self.doc().kind() != Kind::Spreadsheet || self.on_chart_sheet() {
+                if self.doc().kind() != Kind::Spreadsheet
+                    || self.on_chart_sheet()
+                    || self.ruby_preedit
+                {
                     return Task::none();
                 }
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
                 }
                 self.commit();
+                self.grid_inline_edit = false;
                 if let Content::Sheets(sheets) = &self.doc().content
                     && let Some((row, col, _, _)) =
                         sheets[self.sheet].merged_area_at(self.selected.0, self.selected.1)
@@ -58434,8 +58523,8 @@ impl App {
                 let text_cell = active_row_visible
                     .then(|| sheet.cell(self.selected.0, self.selected.1))
                     .flatten()
-                    .filter(|cell| cell.value_type == 2 && !cell.input.starts_with('='));
-                let ruby_preview = text_cell.and_then(|cell| {
+                    .and_then(|cell| self.formula_ruby_cell(cell));
+                let ruby_preview = text_cell.as_deref().and_then(|cell| {
                     use crate::ui_abi::{
                         FORMULA_RUBY_ADD, FORMULA_RUBY_HIDDEN, FORMULA_RUBY_VISIBLE,
                     };
@@ -58463,7 +58552,7 @@ impl App {
                     let (caption, help) = if mode == FORMULA_RUBY_ADD {
                         (
                             ui_runtime::formula_ruby_label(mode, false),
-                            std::borrow::Cow::Owned(ui_runtime::formula_ruby_label(mode, true)),
+                            ui_runtime::formula_ruby_label(mode, true),
                         )
                     } else if matches!(mode, FORMULA_RUBY_VISIBLE | FORMULA_RUBY_HIDDEN)
                         && let Some(reading) = reading
@@ -58475,10 +58564,7 @@ impl App {
                             label.push('…');
                         }
                         let prefix = ui_runtime::formula_ruby_label(mode, false);
-                        (
-                            format!("{prefix}  {label}"),
-                            std::borrow::Cow::Borrowed(reading),
-                        )
+                        (format!("{prefix}  {label}"), reading.to_owned())
                     } else {
                         return None;
                     };
