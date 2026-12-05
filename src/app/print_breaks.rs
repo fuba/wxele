@@ -858,23 +858,21 @@ pub(super) fn parse(
         {
             return Err("同じ位置の改ページが重なっています".into());
         }
-        if legacy {
-            let mut joined: Vec<PartialPageBreak> = Vec::with_capacity(breaks.len());
-            for span in breaks.drain(..) {
-                if let Some(previous) = joined.last_mut()
-                    && previous.position == span.position
-                    && span.first <= previous.last + 1
-                {
-                    previous.last = previous.last.max(span.last);
-                } else {
-                    joined.push(span);
-                }
+        let mut joined: Vec<PartialPageBreak> = Vec::with_capacity(breaks.len());
+        for span in breaks.drain(..) {
+            if let Some(previous) = joined.last_mut()
+                && previous.position == span.position
+                && span.first == previous.last + 1
+            {
+                previous.last = span.last;
+            } else {
+                joined.push(span);
             }
-            if joined.iter().any(|span| span.first == span.last) {
-                return Err("XLS の部分改ページには2行または2列以上が必要です".into());
-            }
-            *breaks = joined;
         }
+        if legacy && joined.iter().any(|span| span.first == span.last) {
+            return Err("XLS の部分改ページには2行または2列以上が必要です".into());
+        }
+        *breaks = joined;
         for (index, span) in breaks.iter().enumerate() {
             if span.first == 1
                 && span.last == full_span
@@ -1007,4 +1005,19 @@ fn legacy_break_editor_combines_adjacent_single_cell_segments() {
         }]
     );
     assert!(parse("行 B20:B20", &settings, true).is_err());
+}
+
+#[test]
+fn xlsx_break_editor_normalizes_adjacent_spans_before_saving() {
+    let settings = PrintSettings::default();
+    assert_eq!(
+        parse("C20:F20, A20:B20, H20:I20", &settings, false)
+            .map(|(rows, cols)| display_partial(&rows, &cols))
+            .unwrap(),
+        "A20:F20, H20:I20"
+    );
+    for input in ["A20:B20, C20:XFD20", "D1:D3, D4:D1048576"] {
+        assert!(parse(input, &settings, false).is_err());
+    }
+    assert!(parse("A20:B20, B20:C20", &settings, false).is_err());
 }
