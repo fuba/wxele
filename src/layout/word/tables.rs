@@ -498,6 +498,28 @@ pub(super) fn rule(draws: &mut Vec<Draw>, border: &Border, x: f32, y: f32, x2: f
     if length == 0. {
         return;
     }
+    if border.style == "dashDotStroked" {
+        let unit = border.width.max(length / 2048.);
+        let point = |along: f32, across: f32| {
+            [
+                x + (dx * along - dy * across) / length,
+                y + (dy * along + dx * across) / length,
+            ]
+        };
+        let mut at = 0.;
+        while at < length {
+            let [a, b] = point(at, 0.);
+            let [c, d] = point((at + 4. * unit).min(length), 0.);
+            line(a, b, c, d);
+            if at + 6. * unit <= length {
+                let [a, b] = point(at + 5. * unit, -border.width);
+                let [c, d] = point(at + 6. * unit, border.width);
+                line(a, b, c, d);
+            }
+            at += 8. * unit;
+        }
+        return;
+    }
     if matches!(border.style.as_str(), "wave" | "doubleWave") {
         let offsets: &[f32] = if border.style == "doubleWave" {
             &[-1.5, 1.5]
@@ -573,7 +595,7 @@ pub(super) fn rule(draws: &mut Vec<Draw>, border: &Border, x: f32, y: f32, x2: f
     }
     let offsets: &[f32] = match border.style.as_str() {
         "double" => &[-1., 1.],
-        "triple" if !diagonal => &[-2., 0., 2.],
+        "triple" => &[-2., 0., 2.],
         _ => &[],
     };
     if !offsets.is_empty() {
@@ -620,6 +642,43 @@ pub(super) fn rule(draws: &mut Vec<Draw>, border: &Border, x: f32, y: f32, x2: f
         }
         at = end;
     }
+}
+
+#[test]
+fn word_border_draws_stroked_dots_and_three_diagonal_rules() {
+    let mut draws = Vec::new();
+    let mut border = Border {
+        width: 1.,
+        color: [24, 64, 128],
+        style: "dashDotStroked".into(),
+    };
+    rule(&mut draws, &border, 0., 0., 16., 0.);
+    assert_eq!(draws.len(), 4);
+    assert!(matches!(
+        draws[1],
+        Draw::Line {
+            x: 5.,
+            y: -1.,
+            x2: 6.,
+            y2: 1.,
+            ..
+        }
+    ));
+
+    draws.clear();
+    border.style = "triple".into();
+    rule(&mut draws, &border, 0., 0., 16., 16.);
+    assert_eq!(draws.len(), 3);
+    assert!(matches!(
+        draws[1],
+        Draw::Line {
+            x: 0.,
+            y: 0.,
+            x2: 16.,
+            y2: 16.,
+            ..
+        }
+    ));
 }
 
 pub(super) fn border_dash(style: &str) -> &'static [f32] {
