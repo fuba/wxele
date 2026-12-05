@@ -172,16 +172,25 @@ impl TextChanges {
             .filter(|(_, (_, value))| !value.is_empty())
             .collect();
         if bodies.is_empty() {
-            let mut empty = fields;
+            let mut empty = fields.clone();
             let field = empty
                 .next()
                 .ok_or("旧 ppt に編集対象の文字欄がありません。PPTX で保存してください")?;
-            if empty.next().is_some() {
-                return Err(
-                    "旧 ppt の空欄が複数あり、入力先を特定できません。PPTX で保存してください"
-                        .into(),
-                );
-            }
+            let field = if empty.next().is_none() {
+                field
+            } else {
+                // TextTypeEnum distinguishes slide body placeholders from
+                // freeform text and notes, even when all fields are empty.
+                let mut placeholders =
+                    fields.filter(|(_, (kind, _))| matches!(*kind, 1 | 5 | 7 | 8));
+                match (placeholders.next(), placeholders.next()) {
+                    (Some(placeholder), None) => placeholder,
+                    _ => return Err(
+                        "旧 ppt の空欄が複数あり、入力先を特定できません。PPTX で保存してください"
+                            .into(),
+                    ),
+                }
+            };
             bodies.push(field);
         }
         for (index, value) in body_replacements(&bodies, old, new)? {
@@ -1785,6 +1794,50 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&pdf_path);
         result.unwrap();
+    }
+
+    #[test]
+    fn empty_slide_body_uses_the_unique_body_placeholder() {
+        let doc = Document::new(crate::model::Kind::Presentation);
+        let mut old = slides(&doc)[0].clone();
+        old.title.clear();
+        old.set_body(String::new());
+        let mut new = old.clone();
+        new.set_body("本文 🦀".into());
+
+        let parse_text = |mut records: &[u8]| -> Result<TextBodies> {
+            let mut text = TextBodies::default();
+            while !records.is_empty() {
+                text.add(Record::take(&mut records)?)?;
+            }
+            Ok(text)
+        };
+        let make_empty_fields = |kinds: [u32; 4]| -> Result<Vec<u8>> {
+            let mut records = Vec::new();
+            for kind in kinds {
+                append(&mut records, TEXT_HEADER, 0, &kind.to_le_bytes())?;
+            }
+            Ok(records)
+        };
+
+        let empty = make_empty_fields([0, 4, 5, 4]).unwrap();
+        let mut changes = TextChanges::for_slide(&parse_text(&empty).unwrap(), &old, &new).unwrap();
+        let rewritten = rewrite_text(&empty, &mut changes).unwrap();
+        changes.validate().unwrap();
+        assert_eq!(
+            parse_text(&rewritten).unwrap().bodies,
+            [
+                (0, String::new()),
+                (4, String::new()),
+                (5, new.body.clone()),
+                (4, String::new())
+            ],
+        );
+
+        for kinds in [[0, 1, 7, 4], [0, 4, 4, 4]] {
+            let empty = make_empty_fields(kinds).unwrap();
+            assert!(TextChanges::for_slide(&parse_text(&empty).unwrap(), &old, &new).is_err());
+        }
     }
 
     #[test]
