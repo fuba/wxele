@@ -2748,6 +2748,40 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn changing_sheet_or_cell_scope_clears_only_its_output_page_numbers() {
+        let mut app = app();
+        let _ = app.update(Message::AddItem);
+        let select_output_page = |app: &mut App| {
+            assert!(app.build_preview(), "{}", app.status);
+            let _ = app.update(Message::PrintPagesDraft("1".into()));
+            let _ = app.update(Message::ApplyPrintPages);
+            assert_eq!(app.preview_page_selection, [0]);
+        };
+        let _ = app.update(Message::PrintTarget(PrintTarget::CurrentSheet));
+        select_output_page(&mut app);
+        let _ = app.update(Message::SlideSelect(0));
+        assert!(app.print_pages_draft.is_empty());
+        assert!(app.preview_page_selection.is_empty());
+
+        let _ = app.update(Message::PrintTarget(PrintTarget::Workbook));
+        select_output_page(&mut app);
+        let _ = app.update(Message::SlideSelect(1));
+        assert_eq!(app.print_pages_draft, "1");
+
+        let _ = app.update(Message::PrintTarget(PrintTarget::Selection));
+        select_output_page(&mut app);
+        let _ = app.update(Message::Select(1, 1));
+        assert_eq!(app.print_pages_draft, "1");
+        app.extend_cell_selection((3, 2));
+        assert!(app.print_pages_draft.is_empty());
+        assert!(app.preview_page_selection.is_empty());
+        select_output_page(&mut app);
+        let _ = app.update(Message::Select(2, 1));
+        assert!(app.print_pages_draft.is_empty());
+        assert!(app.preview_page_selection.is_empty());
+    }
+
+    #[test]
     fn chosen_print_sheets_follow_visibility_and_deletion() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -36629,6 +36663,16 @@ impl App {
     }
 
     fn sync_cell(&mut self) {
+        if self.print_target == PrintTarget::Selection
+            && let Content::Sheets(sheets) = &self.doc().content
+            && let Some(sheet) = sheets.get(self.sheet)
+        {
+            let previous = sheet.active_cell.unwrap_or((1, 1));
+            let previous_end = sheet.selection_end.unwrap_or(previous);
+            if grid_rect(previous, previous_end) != grid_rect(self.selected, self.end) {
+                self.clear_output_pagination();
+            }
+        }
         self.show_sheet_note = false;
         self.sheet_tab_menu = false;
         self.sheet_tab_drag.set(None);
@@ -37672,6 +37716,9 @@ impl App {
             _ => end,
         };
         if self.end != end {
+            if self.print_target == PrintTarget::Selection {
+                self.clear_output_pagination();
+            }
             self.sheet_phonetic_font_drafts_dirty = [false; 3];
             self.end = end;
             if let Content::Sheets(sheets) = &mut self.tabs[self.active].doc.content
@@ -42798,7 +42845,16 @@ impl App {
                     if i < s.len() && s[i].visibility.visible() {
                         self.commit();
                         if self.sheet != i {
-                            self.clear_preview_pages();
+                            if matches!(
+                                self.print_target,
+                                PrintTarget::CurrentSheet
+                                    | PrintTarget::Selection
+                                    | PrintTarget::SelectedChart
+                            ) {
+                                self.clear_output_pagination();
+                            } else {
+                                self.clear_preview_pages();
+                            }
                         }
                         self.sheet = i;
                         self.conditional_selected = None;
