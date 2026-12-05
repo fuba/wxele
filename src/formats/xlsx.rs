@@ -11023,7 +11023,17 @@ fn resolve_implicit_addresses(root: &mut Element) -> Result<bool> {
     let mut previous_row = 0u32;
     for row in data.elements_mut().filter(|e| is_sheet_element(e, "row")) {
         let row_number = if let Some(number) = row.attr("r") {
-            number.parse().ok()
+            let spelling = number.trim();
+            let parsed = spelling.parse::<u32>().ok();
+            // Keep a single spelling for XML unsigned row indices so every
+            // import and update path uses the same key.
+            if (spelling != number || spelling.starts_with(['+', '0']))
+                && let Some(value) = parsed.filter(|value| (1..=1_048_576).contains(value))
+            {
+                row.set("r", &value.to_string());
+                changed = true;
+            }
+            parsed
         } else {
             let inferred = row
                 .elements()
@@ -11065,6 +11075,73 @@ fn resolve_implicit_addresses(root: &mut Element) -> Result<bool> {
         }
     }
     Ok(changed)
+}
+
+#[test]
+fn noncanonical_xlsx_row_numbers_preserve_hidden_print_titles() {
+    use crate::layout::{Draw, TextEngine, pages};
+
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let sheet = &mut sheets[0];
+    sheet.ensure_cell(1, 1).input = "Hidden title".into();
+    sheet.ensure_cell(2, 1).input = "Visible title".into();
+    sheet.ensure_cell(3, 1).input = "Body".into();
+    sheet.hidden_rows.insert(1);
+    sheet.heights.insert(2, 38.);
+    sheet.print.repeat_rows = "1:2".into();
+    sheet.print.range = "A3:A3".into();
+    let mut package = write(&doc).unwrap();
+    let part = "xl/worksheets/wxele-sheet1.xml";
+    let mut root = package.get(part).unwrap();
+    let data = root.child_ns_mut("sheetData", NS).unwrap();
+    for row in data.elements_mut().filter(|e| is_sheet_element(e, "row")) {
+        match row.attr("r") {
+            Some("1") => row.set("r", "  +0001  "),
+            Some("2") => {
+                row.set("r", "0002");
+                row.child_ns_mut("c", NS).unwrap().remove_attribute("r");
+            }
+            _ => {}
+        }
+    }
+    package.put(part, &root);
+    let mut reopened = read(package).unwrap();
+    reopened.recalculate();
+
+    let Content::Sheets(sheets) = &reopened.content else {
+        unreachable!()
+    };
+    assert!(sheets[0].row_hidden(1));
+    assert_eq!(sheets[0].row_height(2), 38.);
+    assert_eq!(sheets[0].cell(2, 1).unwrap().input, "Visible title");
+    let printed = pages(&reopened, &mut TextEngine::default()).unwrap();
+    assert_eq!(printed.len(), 1);
+    let text: String = printed[0]
+        .draws
+        .iter()
+        .filter_map(|draw| match draw {
+            Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        text.contains("Visible title") && text.contains("Body"),
+        "{text:?}"
+    );
+    assert!(!text.contains("Hidden"), "{text:?}");
+
+    let saved = write(&reopened).unwrap().get(part).unwrap();
+    let numbers: Vec<_> = saved
+        .child_ns("sheetData", NS)
+        .unwrap()
+        .elements()
+        .filter(|e| is_sheet_element(e, "row"))
+        .map(|row| row.attr("r").unwrap())
+        .collect();
+    assert_eq!(numbers, ["1", "2", "3"]);
 }
 
 /// Materialize the entire shared group before any member can be edited or deleted.
