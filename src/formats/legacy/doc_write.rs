@@ -3763,27 +3763,13 @@ fn generated_table_edit_document(doc: &Document) -> Result<Document> {
         return Err(FALLBACK.into());
     }
     source.parts.remove("word/styles.xml");
-    let settings =
-        super::super::docx_theme::related_part(&source, "settings", "word/settings.xml")?;
-    let default_settings = settings.filter(|path| {
-        source.get(path).ok().is_some_and(|settings| {
-            settings.elements().all(|child| {
-                child.local() == "defaultTabStop" && child.attr("w:val") == Some("720")
-            })
-        })
-    });
-    if let Some(path) = &default_settings {
-        source.parts.remove(path);
-    }
-    let settings_name = default_settings.map(|path| format!("/{path}"));
     for (path, key) in [
         ("word/_rels/document.xml.rels", "Target"),
         ("[Content_Types].xml", "PartName"),
     ] {
         let mut markup = source.get(path)?;
         markup.children.retain(|node| {
-            !matches!(node, Node::Element(element) if element.attr(key).is_some_and(|name|
-                name == "/word/styles.xml" || settings_name.as_deref() == Some(name)))
+            !matches!(node, Node::Element(element) if element.attr(key) == Some("/word/styles.xml"))
         });
         source.put(path, &markup);
     }
@@ -3809,6 +3795,43 @@ fn generated_table_edit_document(doc: &Document) -> Result<Document> {
 fn normalize_generated_doc_projection(package: &mut Package) -> Result<()> {
     const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
     const PART: &str = "word/document.xml";
+    const RELS: &str = "word/_rels/document.xml.rels";
+    const TYPES: &str = "[Content_Types].xml";
+    const SETTINGS_REL: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings";
+    // The binary round trip verifies these settings separately. Allow the
+    // reader and writer to use different part names and omit default values.
+    if let Some(path) =
+        super::super::docx_theme::related_part(package, "settings", "word/settings.xml")?
+    {
+        let settings = package.get(&path)?;
+        let supported = settings.namespace_uri() == Some(W)
+            && settings.local() == "settings"
+            && settings.attrs.iter().all(|(name, _)| name.starts_with("xmlns:"))
+            && settings.children.iter().all(|node| matches!(node, Node::Element(child)
+                if child.namespace_uri() == Some(W) && child.children.is_empty()
+                    && match child.local() {
+                        "defaultTabStop" => child.attrs.len() == 1
+                            && child.attr("w:val").and_then(|value| value.parse::<u16>().ok()).is_some_and(|value| value > 0),
+                        "mirrorMargins" | "gutterAtTop" => child.attrs.is_empty(),
+                        _ => false,
+                    }));
+        if supported {
+            package.parts.remove(&path);
+            let mut rels = package.get(RELS)?;
+            rels.children.retain(|node| !matches!(node, Node::Element(rel)
+                if rel.attr("Type") == Some(SETTINGS_REL)
+                    && rel.attr("Target").and_then(|target| super::super::resolve_part(PART, target).ok()).as_ref() == Some(&path)));
+            package.put(RELS, &rels);
+            let mut types = package.get(TYPES)?;
+            let name = format!("/{path}");
+            types.children.retain(|node| {
+                !matches!(node, Node::Element(part)
+                if part.attr("PartName") == Some(&name))
+            });
+            package.put(TYPES, &types);
+        }
+    }
     let mut root = package.get(PART)?;
     let body = root.child_ns_mut("body", W).ok_or(FALLBACK)?;
     for paragraph in body
@@ -3857,11 +3880,7 @@ fn normalize_generated_doc_projection(package: &mut Package) -> Result<()> {
         }
     }
     package.put(PART, &root);
-    for path in [
-        "[Content_Types].xml",
-        "_rels/.rels",
-        "word/_rels/document.xml.rels",
-    ] {
+    for path in [TYPES, "_rels/.rels", RELS] {
         if package.parts.contains_key(path) {
             let markup = package.get(path)?;
             package.put(path, &markup);
@@ -4212,6 +4231,9 @@ fn generated_doc_saves_structural_table_edits_after_reopening() {
     let mut doc = Document::new(Kind::Document);
     doc.set_text("表の前\n表の後");
     let first = insert_word_table(&mut doc, 0, 2, 2).unwrap();
+    word_headers::set_default_tab_interval(&mut doc, 27.5).unwrap();
+    word_headers::set_binding_layout(&mut doc, word_headers::BindingLayout::Facing).unwrap();
+    docx::write_section_gutter(&mut doc, 0, 240).unwrap();
     let Content::Text(paragraphs) = &mut doc.content else {
         panic!()
     };
@@ -4233,6 +4255,12 @@ fn generated_doc_saves_structural_table_edits_after_reopening() {
     assert_eq!((table.rows.len(), table.grid.len()), (3, 3));
     assert_eq!(table.rows[1].cells[1].margins, [3.; 4]);
     assert!(table.rows[1].outer_borders[0].is_some());
+    assert_eq!(word_headers::default_tab_interval(&reopened).unwrap(), 27.5);
+    assert_eq!(
+        word_headers::binding_layout(&reopened).unwrap(),
+        word_headers::BindingLayout::Facing,
+    );
+    assert_eq!(docx::section_gutter(&reopened, 0).unwrap().1, 240);
     assert!(reopened.text().contains("保持😀"));
     let last_row = table.rows[2].cells[0].paragraphs.start;
     edit_word_table_row(&mut reopened, last_row, WordTableRowEdit::Delete).unwrap();
