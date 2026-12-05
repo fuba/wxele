@@ -88,6 +88,7 @@ pub(super) struct PieceOptions {
     row_borders: Option<Vec<u8>>,
     cell_borders: Vec<[[u8; 4]; 4]>,
     border_changes: Vec<CellBorderChange>,
+    vertical_merges: BTreeMap<usize, u8>,
 }
 
 pub(super) struct CellBorderChange {
@@ -583,10 +584,21 @@ fn resolve_options(
                         })
                         .collect();
                     options.border_changes.clear();
+                    options.vertical_merges = record[cells..]
+                        .chunks_exact(20)
+                        .take(columns)
+                        .enumerate()
+                        .map(|(column, cell)| (column, (cell[0] >> 5) & 3))
+                        .collect();
                 }
             }
             0xd605 if record.len() == 27 => options.row_borders = Some(record[3..].to_vec()),
             0xd613 if record.len() == 51 => options.row_borders = Some(record[3..].to_vec()),
+            0xd62b if record.len() == 5 && matches!(record[4], 0 | 1 | 3) => {
+                options
+                    .vertical_merges
+                    .insert(usize::from(record[3]), record[4]);
+            }
             0xd620 | 0xd62f if record.len() == if opcode == 0xd620 { 10 } else { 14 } => {
                 options.border_changes.push(CellBorderChange {
                     first: usize::from(record[3]),
@@ -723,6 +735,7 @@ fn doc_row_mark_resolves_direct_and_piece_flags() {
             row_borders: None,
             cell_borders: Vec::new(),
             border_changes: Vec::new(),
+            vertical_merges: BTreeMap::new(),
         }],
         normal: EffectiveStyle::default(),
         styles: Vec::new(),
@@ -1276,6 +1289,7 @@ struct EffectiveParagraph {
     row_borders: Option<Vec<u8>>,
     cell_borders: Vec<[[u8; 4]; 4]>,
     border_changes: Vec<CellBorderChange>,
+    vertical_merges: BTreeMap<usize, u8>,
 }
 
 struct ExportStyle {
@@ -1459,6 +1473,28 @@ impl ParagraphProperties {
         (row, cells, direct_changes.chain(&piece.border_changes))
     }
 
+    pub(super) fn table_vertical_merges(
+        properties: Option<&Self>,
+        fc: usize,
+        piece: &PieceOptions,
+    ) -> BTreeMap<usize, u8> {
+        let mut merges = if piece.table_edges.is_none() {
+            properties
+                .and_then(|properties| properties.at(fc))
+                .map(|entry| entry.vertical_merges.clone())
+                .unwrap_or_default()
+        } else {
+            BTreeMap::new()
+        };
+        merges.extend(
+            piece
+                .vertical_merges
+                .iter()
+                .map(|(&column, &merge)| (column, merge)),
+        );
+        merges
+    }
+
     fn style_at(&self, fc: usize) -> &EffectiveStyle {
         self.at(fc).map_or(&self.normal, |entry| &entry.style)
     }
@@ -1569,6 +1605,7 @@ impl ParagraphProperties {
                 let row_borders = overrides.row_borders.take();
                 let cell_borders = std::mem::take(&mut overrides.cell_borders);
                 let border_changes = std::mem::take(&mut overrides.border_changes);
+                let vertical_merges = std::mem::take(&mut overrides.vertical_merges);
                 style.apply(overrides);
                 if index != 0
                     || style.values != normal.values
@@ -1578,6 +1615,7 @@ impl ParagraphProperties {
                     || table_edges.is_some()
                     || row_borders.is_some()
                     || !border_changes.is_empty()
+                    || !vertical_merges.is_empty()
                 {
                     nondefault.push(EffectiveParagraph {
                         range: entry.range,
@@ -1589,6 +1627,7 @@ impl ParagraphProperties {
                         row_borders,
                         cell_borders,
                         border_changes,
+                        vertical_merges,
                     });
                 }
             }

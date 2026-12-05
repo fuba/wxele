@@ -1119,6 +1119,7 @@ struct DocTableRow {
     edges: Vec<i16>,
     row_borders: Option<Element>,
     cell_borders: Vec<Option<Element>>,
+    vertical_merges: BTreeMap<usize, u8>,
 }
 
 fn doc_table_row(
@@ -1163,6 +1164,7 @@ fn doc_table_row(
         edges: edges.to_vec(),
         row_borders: None,
         cell_borders: Vec::new(),
+        vertical_merges: BTreeMap::new(),
     })
 }
 
@@ -1321,7 +1323,9 @@ fn project_doc_table(
         grid.push(body.new_child("gridCol").with("w:w", &width.to_string()));
     }
     table.push(grid);
+    let mut active_merges = std::collections::BTreeSet::new();
     for row in rows {
+        let mut next_merges = std::collections::BTreeSet::new();
         let mut tr = body.new_child("tr");
         if let Some(borders) = &row.row_borders {
             let mut exceptions = body.new_child("tblPrEx");
@@ -1363,6 +1367,16 @@ fn project_doc_table(
             if span > 1 {
                 properties.push(body.new_child("gridSpan").with("w:val", &span.to_string()));
             }
+            let region = (columns[0], columns[1]);
+            let merge = match row.vertical_merges.get(&index) {
+                Some(3) => Some("restart"),
+                Some(1) if active_merges.contains(&region) => Some("continue"),
+                _ => None,
+            };
+            if let Some(merge) = merge {
+                properties.push(body.new_child("vMerge").with("w:val", merge));
+                next_merges.insert(region);
+            }
             if let Some(Some(borders)) = row.cell_borders.get(index) {
                 properties.push(borders.clone());
             }
@@ -1379,6 +1393,7 @@ fn project_doc_table(
         }
         children.next().ok_or("DOC の表の行末がありません")?;
         table.push(tr);
+        active_merges = next_merges;
     }
     Ok(table)
 }
@@ -1479,6 +1494,57 @@ fn doc_table_rows_keep_cell_text_and_widths_in_the_word_layout() {
             crate::layout::Draw::Line { color, .. } if *color == expected
         )));
     }
+}
+
+#[test]
+fn doc_table_vertical_merge_preserves_covered_text_without_printing_it() {
+    use doc_paragraph_grid::{ParagraphProperties, piece_options};
+
+    let raw: Vec<_> = "A\u{7}B\u{7}\u{7}C\u{7}D\u{7}\u{7}E\r"
+        .encode_utf16()
+        .collect();
+    let mut origin = doc_table_row(&raw, 4, &[0, 1200, 2400], |_| false).unwrap();
+    let mut continuation = doc_table_row(&raw, 9, &[0, 1200, 2400], |_| false).unwrap();
+    let mut definition = [0; 51];
+    definition[..11].copy_from_slice(&[8, 0xd6, 48, 0, 2, 0, 0, 0xb0, 4, 0x60, 9]);
+    definition[11] = 0x60;
+    let origin_piece = piece_options(1, &[&definition], &[]).unwrap();
+    origin.vertical_merges = ParagraphProperties::table_vertical_merges(None, 0, &origin_piece);
+    let override_piece = piece_options(1, &[&[0x2b, 0xd6, 2, 0, 1]], &[]).unwrap();
+    continuation.vertical_merges =
+        ParagraphProperties::table_vertical_merges(None, 0, &override_piece);
+
+    let normalized: Vec<_> = raw
+        .into_iter()
+        .map(|unit| if unit == 7 { 13 } else { unit })
+        .collect();
+    let mut doc = Document::new(Kind::Document);
+    doc.content = Content::Text(doc_paragraphs(&normalized, true).unwrap());
+    let mut package = docx::write(&doc).unwrap();
+    let mut root = package.get("word/document.xml").unwrap();
+    let body = root.child_mut("body").unwrap();
+    project_doc_table_rows(body, &[(0, &origin), (3, &continuation)]).unwrap();
+    let tables = super::docx_tables::read(&root).unwrap();
+    assert!(tables.tables[0].rows[1].cells[0].continuation);
+    package.put("word/document.xml", &root);
+    let reopened = docx::read(package).unwrap();
+    let Content::Text(paragraphs) = &reopened.content else {
+        panic!()
+    };
+    assert_eq!(paragraphs[2].text, "C");
+    let pages = crate::layout::pages(&reopened, &mut crate::layout::TextEngine::default()).unwrap();
+    let drawn: String = pages[0]
+        .draws
+        .iter()
+        .filter_map(|draw| match draw {
+            crate::layout::Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+            _ => None,
+        })
+        .collect();
+    for letter in ['A', 'B', 'D', 'E'] {
+        assert!(drawn.contains(letter), "{drawn}");
+    }
+    assert!(!drawn.contains('C'), "{drawn}");
 }
 
 fn doc_dop_range(
@@ -2172,6 +2238,11 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
                 let (row_borders, cell_borders, border_changes) =
                     ParagraphProperties::table_borders(paragraph_properties.as_ref(), fc, piece);
                 row.apply_borders(row_borders, cell_borders, border_changes, &mut warnings)?;
+                row.vertical_merges = ParagraphProperties::table_vertical_merges(
+                    paragraph_properties.as_ref(),
+                    fc,
+                    piece,
+                );
                 table_rows.push(row);
             }
         }
