@@ -1120,6 +1120,7 @@ struct DocTableRow {
     row_borders: Option<Element>,
     cell_borders: Vec<Option<Element>>,
     vertical_merges: BTreeMap<usize, u8>,
+    horizontal_merges: BTreeMap<usize, u8>,
 }
 
 fn doc_table_row(
@@ -1165,6 +1166,7 @@ fn doc_table_row(
         row_borders: None,
         cell_borders: Vec::new(),
         vertical_merges: BTreeMap::new(),
+        horizontal_merges: BTreeMap::new(),
     })
 }
 
@@ -1348,14 +1350,16 @@ fn project_doc_table(
             }
             tr.push(properties);
         }
-        for (index, ((pair, columns), &count)) in row
-            .edges
-            .windows(2)
-            .zip(positions.windows(2))
-            .zip(&row.cell_paragraphs)
-            .enumerate()
-        {
-            let width = i32::from(pair[1]) - i32::from(pair[0]);
+        let mut index = 0;
+        while index < row.cell_paragraphs.len() {
+            let mut end = index + 1;
+            if matches!(row.horizontal_merges.get(&index), Some(2 | 3)) {
+                while end < row.cell_paragraphs.len() && row.horizontal_merges.get(&end) == Some(&1)
+                {
+                    end += 1;
+                }
+            }
+            let width = i32::from(row.edges[end]) - i32::from(row.edges[index]);
             let mut cell = body.new_child("tc");
             let mut properties = body.new_child("tcPr");
             properties.push(
@@ -1363,11 +1367,11 @@ fn project_doc_table(
                     .with("w:type", "dxa")
                     .with("w:w", &width.to_string()),
             );
-            let span = columns[1] - columns[0];
+            let region = (positions[index], positions[end]);
+            let span = region.1 - region.0;
             if span > 1 {
                 properties.push(body.new_child("gridSpan").with("w:val", &span.to_string()));
             }
-            let region = (columns[0], columns[1]);
             let merge = match row.vertical_merges.get(&index) {
                 Some(3) => Some("restart"),
                 Some(1) if active_merges.contains(&region) => Some("continue"),
@@ -1381,15 +1385,20 @@ fn project_doc_table(
                 properties.push(borders.clone());
             }
             cell.push(properties);
-            for _ in 0..count {
-                let Some(Node::Element(content)) = children.next().filter(
-                    |node| matches!(node, Node::Element(element) if element.local() == "p"),
-                ) else {
-                    return Err("DOC の表のセルの段落がありません".into());
-                };
-                cell.push(content);
+            for column in index..end {
+                for _ in 0..row.cell_paragraphs[column] {
+                    let Some(Node::Element(content)) = children.next().filter(
+                        |node| matches!(node, Node::Element(element) if element.local() == "p"),
+                    ) else {
+                        return Err("DOC の表のセルの段落がありません".into());
+                    };
+                    if column == index {
+                        cell.push(content);
+                    }
+                }
             }
             tr.push(cell);
+            index = end;
         }
         children.next().ok_or("DOC の表の行末がありません")?;
         table.push(tr);
@@ -1545,6 +1554,55 @@ fn doc_table_vertical_merge_preserves_covered_text_without_printing_it() {
         assert!(drawn.contains(letter), "{drawn}");
     }
     assert!(!drawn.contains('C'), "{drawn}");
+}
+
+#[test]
+fn doc_table_horizontal_and_vertical_merges_share_the_full_cell_width() {
+    use doc_paragraph_grid::{ParagraphProperties, piece_options};
+
+    let raw: Vec<_> = "A\u{7}B\u{7}C\u{7}\u{7}D\u{7}E\u{7}F\u{7}\u{7}G\r"
+        .encode_utf16()
+        .collect();
+    let edges = [0, 800, 1600, 2400];
+    let mut top = doc_table_row(&raw, 6, &edges, |_| false).unwrap();
+    let mut lower = doc_table_row(&raw, 13, &edges, |_| false).unwrap();
+    // A merge of all three cells, followed by a split of the last one.
+    let definitions = [0x24, 0x56, 0, 3, 0x25, 0x56, 2, 3];
+    let piece = piece_options(1, &[&definitions], &[]).unwrap();
+    top.horizontal_merges = ParagraphProperties::table_horizontal_merges(None, 0, &piece);
+    lower.horizontal_merges = top.horizontal_merges.clone();
+    top.vertical_merges.insert(0, 3);
+    lower.vertical_merges.insert(0, 1);
+
+    let normalized: Vec<_> = raw
+        .into_iter()
+        .map(|unit| if unit == 7 { 13 } else { unit })
+        .collect();
+    let mut doc = Document::new(Kind::Document);
+    doc.content = Content::Text(doc_paragraphs(&normalized, true).unwrap());
+    let mut package = docx::write(&doc).unwrap();
+    let mut root = package.get("word/document.xml").unwrap();
+    project_doc_table_rows(root.child_mut("body").unwrap(), &[(0, &top), (4, &lower)]).unwrap();
+    let tables = super::docx_tables::read(&root).unwrap();
+    let rows = &tables.tables[0].rows;
+    assert_eq!(rows[0].cells[0].span, 2);
+    assert_eq!(rows[0].cells[0].row_span, 2);
+    assert!(rows[1].cells[0].continuation);
+    assert_eq!(rows[1].cells[1].column, 2);
+    package.put("word/document.xml", &root);
+    let reopened = docx::read(package).unwrap();
+    let pages = crate::layout::pages(&reopened, &mut crate::layout::TextEngine::default()).unwrap();
+    let drawn: String = pages[0]
+        .draws
+        .iter()
+        .filter_map(|draw| match draw {
+            crate::layout::Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut drawn: Vec<_> = drawn.chars().collect();
+    drawn.sort_unstable();
+    assert_eq!(drawn, ['A', 'C', 'F', 'G']);
 }
 
 fn doc_dop_range(
@@ -2239,6 +2297,11 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
                     ParagraphProperties::table_borders(paragraph_properties.as_ref(), fc, piece);
                 row.apply_borders(row_borders, cell_borders, border_changes, &mut warnings)?;
                 row.vertical_merges = ParagraphProperties::table_vertical_merges(
+                    paragraph_properties.as_ref(),
+                    fc,
+                    piece,
+                );
+                row.horizontal_merges = ParagraphProperties::table_horizontal_merges(
                     paragraph_properties.as_ref(),
                     fc,
                     piece,

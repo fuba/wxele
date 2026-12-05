@@ -89,6 +89,7 @@ pub(super) struct PieceOptions {
     cell_borders: Vec<[[u8; 4]; 4]>,
     border_changes: Vec<CellBorderChange>,
     vertical_merges: BTreeMap<usize, u8>,
+    horizontal_merges: BTreeMap<usize, u8>,
 }
 
 pub(super) struct CellBorderChange {
@@ -590,6 +591,12 @@ fn resolve_options(
                         .enumerate()
                         .map(|(column, cell)| (column, (cell[0] >> 5) & 3))
                         .collect();
+                    options.horizontal_merges = record[cells..]
+                        .chunks_exact(20)
+                        .take(columns)
+                        .enumerate()
+                        .map(|(column, cell)| (column, cell[0] & 3))
+                        .collect();
                 }
             }
             0xd605 if record.len() == 27 => options.row_borders = Some(record[3..].to_vec()),
@@ -598,6 +605,18 @@ fn resolve_options(
                 options
                     .vertical_merges
                     .insert(usize::from(record[3]), record[4]);
+            }
+            0x5624 | 0x5625 => {
+                for column in usize::from(record[2])..usize::from(record[3]).min(63) {
+                    let merge = if opcode == 0x5625 {
+                        0
+                    } else if column == usize::from(record[2]) {
+                        2
+                    } else {
+                        1
+                    };
+                    options.horizontal_merges.insert(column, merge);
+                }
             }
             0xd620 | 0xd62f if record.len() == if opcode == 0xd620 { 10 } else { 14 } => {
                 options.border_changes.push(CellBorderChange {
@@ -736,6 +755,7 @@ fn doc_row_mark_resolves_direct_and_piece_flags() {
             cell_borders: Vec::new(),
             border_changes: Vec::new(),
             vertical_merges: BTreeMap::new(),
+            horizontal_merges: BTreeMap::new(),
         }],
         normal: EffectiveStyle::default(),
         styles: Vec::new(),
@@ -1290,6 +1310,7 @@ struct EffectiveParagraph {
     cell_borders: Vec<[[u8; 4]; 4]>,
     border_changes: Vec<CellBorderChange>,
     vertical_merges: BTreeMap<usize, u8>,
+    horizontal_merges: BTreeMap<usize, u8>,
 }
 
 struct ExportStyle {
@@ -1495,6 +1516,28 @@ impl ParagraphProperties {
         merges
     }
 
+    pub(super) fn table_horizontal_merges(
+        properties: Option<&Self>,
+        fc: usize,
+        piece: &PieceOptions,
+    ) -> BTreeMap<usize, u8> {
+        let mut merges = if piece.table_edges.is_none() {
+            properties
+                .and_then(|properties| properties.at(fc))
+                .map(|entry| entry.horizontal_merges.clone())
+                .unwrap_or_default()
+        } else {
+            BTreeMap::new()
+        };
+        merges.extend(
+            piece
+                .horizontal_merges
+                .iter()
+                .map(|(&column, &merge)| (column, merge)),
+        );
+        merges
+    }
+
     fn style_at(&self, fc: usize) -> &EffectiveStyle {
         self.at(fc).map_or(&self.normal, |entry| &entry.style)
     }
@@ -1606,6 +1649,7 @@ impl ParagraphProperties {
                 let cell_borders = std::mem::take(&mut overrides.cell_borders);
                 let border_changes = std::mem::take(&mut overrides.border_changes);
                 let vertical_merges = std::mem::take(&mut overrides.vertical_merges);
+                let horizontal_merges = std::mem::take(&mut overrides.horizontal_merges);
                 style.apply(overrides);
                 if index != 0
                     || style.values != normal.values
@@ -1616,6 +1660,7 @@ impl ParagraphProperties {
                     || row_borders.is_some()
                     || !border_changes.is_empty()
                     || !vertical_merges.is_empty()
+                    || !horizontal_merges.is_empty()
                 {
                     nondefault.push(EffectiveParagraph {
                         range: entry.range,
@@ -1628,6 +1673,7 @@ impl ParagraphProperties {
                         cell_borders,
                         border_changes,
                         vertical_merges,
+                        horizontal_merges,
                     });
                 }
             }
