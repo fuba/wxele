@@ -60,6 +60,9 @@ fn native_xls_cartesian_charts_keep_data_labels_in_print() {
             }),
         );
         labels.push(group.new_child("dLblPos").with("val", position));
+        if group_name == "barChart" {
+            labels.push(group.new_child("showLegendKey").with("val", "1"));
+        }
         labels.push(group.new_child("showVal").with("val", "1"));
         if matches!(group_name, "scatterChart" | "bubbleChart") {
             labels.push(group.new_child("showCatName").with("val", "1"));
@@ -90,6 +93,7 @@ fn native_xls_cartesian_charts_keep_data_labels_in_print() {
             .unwrap()
             .default;
         assert!(label.value);
+        assert_eq!(label.legend_key, group_name == "barChart");
         assert_eq!(label.bar_inside_base, group_name == "barChart");
         assert_eq!(label.line_position, direction);
         assert_eq!(
@@ -121,6 +125,23 @@ fn native_xls_cartesian_charts_keep_data_labels_in_print() {
             printed.contains("10") && printed.contains("20"),
             "{group_name}: {printed}"
         );
+        if group_name == "barChart" {
+            assert!(!sheets[1].charts[0].series_legend);
+            assert!(pages[0].draws.iter().any(|draw| {
+                let crate::layout::Draw::Path {
+                    commands,
+                    fill: Some(_),
+                    ..
+                } = draw
+                else {
+                    return false;
+                };
+                matches!(commands.as_slice(),
+                    [PathCommand::Move([left, top]), PathCommand::Line([right, _]),
+                     PathCommand::Line([_, bottom]), PathCommand::Line(_), PathCommand::Close]
+                    if (right - left - 6.5).abs() < 0.05 && (bottom - top - 6.5).abs() < 0.05)
+            }));
+        }
         if group_name == "bubbleChart" {
             assert!(
                 printed.contains("30") && printed.contains("60"),
