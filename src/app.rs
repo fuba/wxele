@@ -16668,19 +16668,30 @@ mod format_editor_tests {
     #[test]
     fn preview_rebuilds_from_new_paper_orientation_and_margins() {
         let mut app = app();
+        let select_first_page = |app: &mut App| {
+            let _ = app.update(Message::PrintPagesDraft("1".into()));
+            let _ = app.update(Message::ApplyPrintPages);
+            assert_eq!(app.preview_page_selection, [0]);
+        };
         assert!(app.build_preview_for(false), "{}", app.status);
+        select_first_page(&mut app);
         let original_width = app.pages[0].width;
         let _ = app.update(Message::Paper("bad".into()));
         assert!(app.preview);
         assert_eq!(app.pages[0].width, original_width);
+        assert_eq!(app.print_pages_draft, "1");
         let _ = app.update(Message::Paper("A5".into()));
         assert!(app.pages.is_empty());
+        assert!(app.print_pages_draft.is_empty());
         assert!(app.build_preview_for(false), "{}", app.status);
+        select_first_page(&mut app);
         let portrait = [app.pages[0].width, app.pages[0].height];
         assert!(portrait[0] < original_width);
         let _ = app.update(Message::Landscape(true));
         assert!(app.pages.is_empty());
+        assert!(app.print_pages_draft.is_empty());
         assert!(app.build_preview_for(false), "{}", app.status);
+        select_first_page(&mut app);
         assert_eq!(
             [app.pages[0].width, app.pages[0].height],
             [portrait[1], portrait[0]]
@@ -16699,8 +16710,14 @@ mod format_editor_tests {
         let _ = app.update(Message::MarginSideDraft(0, "54".into()));
         let _ = app.update(Message::ApplyMarginSide(0));
         assert!(app.pages.is_empty());
+        assert!(app.print_pages_draft.is_empty());
         assert!(app.build_preview_for(false), "{}", app.status);
         assert!((first_glyph_x(&app) - x - 18.).abs() < 0.01);
+        select_first_page(&mut app);
+        let _ = app.update(Message::Scale("50".into()));
+        assert_eq!(app.print_pages_draft, "1");
+        let _ = app.update(Message::ApplyScale);
+        assert!(app.print_pages_draft.is_empty());
     }
 
     #[test]
@@ -40753,7 +40770,7 @@ impl App {
         self.preview_page_draft.clear();
     }
 
-    fn clear_slide_output_preview(&mut self) {
+    fn clear_output_pagination(&mut self) {
         self.print_pages_draft.clear();
         self.clear_preview_pages();
     }
@@ -42752,7 +42769,7 @@ impl App {
                 {
                     if self.slide != i {
                         if self.slide_print_target == SlidePrintTarget::Current {
-                            self.clear_slide_output_preview();
+                            self.clear_output_pagination();
                         } else {
                             self.clear_preview_pages();
                         }
@@ -42815,7 +42832,7 @@ impl App {
                             source_part: None,
                         });
                         self.slide = s.len() - 1;
-                        self.clear_slide_output_preview();
+                        self.clear_output_pagination();
                     }
                     _ => {}
                 }
@@ -42899,7 +42916,7 @@ impl App {
                         ss.remove(index);
                     }
                     self.slide = 0;
-                    self.clear_slide_output_preview();
+                    self.clear_output_pagination();
                     self.sync_slide();
                     self.persist();
                 }
@@ -43043,7 +43060,7 @@ impl App {
                     self.word_ruby.clear();
                     self.word_ruby_base.clear();
                     if self.doc().kind() == Kind::Presentation {
-                        self.clear_slide_output_preview();
+                        self.clear_output_pagination();
                     }
                     self.sync_slide();
                     if s.restore_sheet_selection || s.restore_sheet_tab_view {
@@ -45594,7 +45611,7 @@ impl App {
                 self.settings_mut().automatic_paper = automatic;
                 self.settings_mut().custom_paper = dimensions;
                 self.sync_paper();
-                self.clear_preview_pages();
+                self.clear_output_pagination();
                 self.persist()
             }
             Message::SlideWidthDraft(s) => self.slide_width = s,
@@ -45800,7 +45817,7 @@ impl App {
                 self.settings_mut().custom_paper = custom;
                 self.settings_mut().automatic_paper = false;
                 self.sync_paper();
-                self.clear_preview_pages();
+                self.clear_output_pagination();
                 self.persist();
             }
             Message::Landscape(v) => {
@@ -45825,7 +45842,7 @@ impl App {
                 }
                 self.checkpoint(false);
                 self.settings_mut().landscape = v;
-                self.clear_preview_pages();
+                self.clear_output_pagination();
                 self.persist()
             }
             Message::Fit(v) => {
@@ -45834,7 +45851,7 @@ impl App {
                 }
                 self.checkpoint(false);
                 self.settings_mut().fit_width = v;
-                self.clear_preview_pages();
+                self.clear_output_pagination();
                 self.persist()
             }
             Message::FitWideDraft(v) => self.fit_wide = v,
@@ -45872,7 +45889,7 @@ impl App {
                 self.settings_mut().fit_width = true;
                 self.settings_mut().fit_pages = Some(limits);
                 self.sync_fit();
-                self.clear_preview_pages();
+                self.clear_output_pagination();
                 self.persist();
             }
             Message::Grid(v) => {
@@ -48103,7 +48120,7 @@ impl App {
                     margins.bottom = points;
                 }
                 self.margin_drafts = Default::default();
-                self.clear_preview_pages();
+                self.clear_output_pagination();
                 self.persist();
             }
             Message::MarginSideDraft(side, value) => {
@@ -48168,7 +48185,11 @@ impl App {
                     }
                     self.checkpoint(!presentation);
                     self.settings_mut().margins = Some(m);
-                    self.clear_preview_pages();
+                    if side < 4 {
+                        self.clear_output_pagination();
+                    } else {
+                        self.clear_preview_pages();
+                    }
                     self.persist();
                 } else {
                     self.status = if self.is_legacy_xls() && side >= 4 {
@@ -48206,7 +48227,7 @@ impl App {
                     self.settings_mut().scale = scale;
                     self.settings_mut().fit_width = false;
                     self.sync_fit();
-                    self.clear_preview_pages();
+                    self.clear_output_pagination();
                     self.persist()
                 } else {
                     self.status = "倍率は10〜400の整数、または自動（0）を指定してください".into();
@@ -48740,7 +48761,7 @@ impl App {
                     let settings = self.settings_mut();
                     settings.range = value.clone();
                     settings.unsupported_legacy_print_range = None;
-                    self.clear_preview_pages();
+                    self.clear_output_pagination();
                     self.status = "印刷範囲を適用しました".into();
                     self.persist();
                 }
@@ -55508,7 +55529,7 @@ impl App {
                 if self.doc().kind() == Kind::Presentation && self.include_hidden_slides != include
                 {
                     self.include_hidden_slides = include;
-                    self.clear_slide_output_preview();
+                    self.clear_output_pagination();
                 }
             }
             Message::SlidePrintFrame(frame) => {
@@ -55529,7 +55550,7 @@ impl App {
                 {
                     self.checkpoint(false);
                     self.doc_mut().print.slide_print_hidden = hidden;
-                    self.clear_slide_output_preview();
+                    self.clear_output_pagination();
                     self.persist();
                 }
             }
@@ -55587,20 +55608,20 @@ impl App {
                 }
                 self.checkpoint(false);
                 self.doc_mut().print.slide_handout = handout;
-                self.clear_slide_output_preview();
+                self.clear_output_pagination();
                 self.persist();
             }
             Message::SlidePrintTarget(target) => {
                 if self.slide_print_target != target {
                     self.slide_print_target = target;
-                    self.clear_slide_output_preview();
+                    self.clear_output_pagination();
                 }
             }
             Message::SlidePrintRange(range) => {
                 if self.slide_print_range != range {
                     self.slide_print_range = range;
                     if self.slide_print_target == SlidePrintTarget::Range {
-                        self.clear_slide_output_preview();
+                        self.clear_output_pagination();
                     }
                 }
             }
@@ -55608,7 +55629,7 @@ impl App {
                 if self.slide_print_show != name {
                     self.slide_print_show = name;
                     if self.slide_print_target == SlidePrintTarget::SavedShow {
-                        self.clear_slide_output_preview();
+                        self.clear_output_pagination();
                     }
                 }
             }
@@ -55641,7 +55662,7 @@ impl App {
                 if let Content::Slides(slides) = &mut self.doc_mut().content {
                     slides[index].hidden = hidden;
                 }
-                self.clear_slide_output_preview();
+                self.clear_output_pagination();
                 self.persist();
                 self.status = if hidden {
                     "スライドを非表示にしました"
@@ -55678,7 +55699,7 @@ impl App {
                     slides.swap(from, to);
                 }
                 self.slide = to;
-                self.clear_slide_output_preview();
+                self.clear_output_pagination();
                 self.persist();
                 self.status = format!("スライドを {} 番目に移動しました", to + 1);
             }
