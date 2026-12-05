@@ -292,6 +292,55 @@ pub enum PivotStyleChoice {
     Named(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PivotStyleFlag {
+    RowHeaders,
+    ColumnHeaders,
+    RowStripes,
+    ColumnStripes,
+}
+
+impl PivotStyleFlag {
+    fn attribute(self) -> &'static str {
+        match self {
+            Self::RowHeaders => "showRowHeaders",
+            Self::ColumnHeaders => "showColHeaders",
+            Self::RowStripes => "showRowStripes",
+            Self::ColumnStripes => "showColStripes",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum PivotStyleEdit {
+    Name(PivotStyleChoice),
+    Flag(PivotStyleFlag, bool),
+}
+
+pub(crate) fn style_flags(doc: &Document, table: &PivotTableInfo) -> Result<[bool; 4]> {
+    let package = doc
+        .package
+        .as_deref()
+        .ok_or("XLSX のピボットテーブルを選択してください")?;
+    let xml = cache_xml(package, &doc.pivot_record_edits, &table.part)?;
+    Ok([
+        PivotStyleFlag::RowHeaders,
+        PivotStyleFlag::ColumnHeaders,
+        PivotStyleFlag::RowStripes,
+        PivotStyleFlag::ColumnStripes,
+    ]
+    .map(|flag| pivot_style_flag(&xml, flag)))
+}
+
+fn pivot_style_flag(xml: &Element, flag: PivotStyleFlag) -> bool {
+    matches!(
+        xml.child("pivotTableStyleInfo")
+            .and_then(|info| info.attr(flag.attribute()))
+            .map(str::trim),
+        Some("1" | "true")
+    )
+}
+
 impl std::fmt::Display for PivotStyleChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -348,7 +397,7 @@ pub(crate) fn edit_style(
     sheet: usize,
     cursor: (u32, u32),
     expected_part: &str,
-    choice: PivotStyleChoice,
+    edit: PivotStyleEdit,
 ) -> Result<Option<(String, String)>> {
     let (Some(package), Content::Sheets(sheets)) = (doc.package.as_deref(), &doc.content) else {
         return Err("XLSX のピボットテーブルを選択してください".into());
@@ -362,17 +411,23 @@ pub(crate) fn edit_style(
         return Ok(None);
     }
     let mut xml = cache_xml(package, &doc.pivot_record_edits, &table.part)?;
-    let name = match &choice {
-        PivotStyleChoice::None => None,
-        PivotStyleChoice::Named(name) => Some(name.as_str()),
+    let name = match &edit {
+        PivotStyleEdit::Name(PivotStyleChoice::None) => None,
+        PivotStyleEdit::Name(PivotStyleChoice::Named(name)) => Some(name.as_str()),
+        PivotStyleEdit::Flag(flag, enabled) => {
+            if pivot_style_flag(&xml, *flag) == *enabled || pivot_style_name(&xml).is_none() {
+                return Ok(None);
+            }
+            pivot_style_name(&xml)
+        }
     };
-    if name == pivot_style_name(&xml) {
+    if matches!(edit, PivotStyleEdit::Name(_)) && name == pivot_style_name(&xml) {
         return Ok(None);
     }
-    if let Some(name) = name
+    if let PivotStyleEdit::Name(PivotStyleChoice::Named(name)) = &edit
         && builtin_pivot_styles().child(name).is_none()
         && !cache_xml(package, &doc.pivot_record_edits, "xl/styles.xml").is_ok_and(|styles| {
-            custom_pivot_styles(&styles).any(|style| style.attr("name") == Some(name))
+            custom_pivot_styles(&styles).any(|style| style.attr("name") == Some(name.as_str()))
         })
     {
         return Err("指定されたピボット書式がありません".into());
@@ -381,20 +436,33 @@ pub(crate) fn edit_style(
         .namespace_uri()
         .ok_or("ピボットテーブルの名前空間がありません")?
         .to_owned();
-    xml.remove_attribute("pivotTableStyle");
+    let name = name.map(str::to_owned);
+    if matches!(edit, PivotStyleEdit::Name(_)) {
+        xml.remove_attribute("pivotTableStyle");
+    }
     if let Some(info) = xml.child_mut("pivotTableStyleInfo") {
-        if let Some(name) = name {
-            info.set("name", name);
-        } else {
-            info.remove_attribute("name");
+        match edit {
+            PivotStyleEdit::Name(_) => match name {
+                Some(name) => info.set("name", &name),
+                None => info.remove_attribute("name"),
+            },
+            PivotStyleEdit::Flag(flag, enabled) => {
+                info.set(flag.attribute(), if enabled { "1" } else { "0" })
+            }
         }
-    } else if let Some(name) = name {
-        let info = xml
-            .new_child("pivotTableStyleInfo")
-            .with("name", name)
-            .with("showRowHeaders", "1")
-            .with("showColHeaders", "1")
-            .with("showLastColumn", "1");
+    } else {
+        let mut info = xml.new_child("pivotTableStyleInfo");
+        if matches!(edit, PivotStyleEdit::Name(_)) {
+            info.set("showRowHeaders", "1");
+            info.set("showColHeaders", "1");
+            info.set("showLastColumn", "1");
+        }
+        if let Some(name) = &name {
+            info.set("name", name);
+        }
+        if let PivotStyleEdit::Flag(flag, enabled) = edit {
+            info.set(flag.attribute(), if enabled { "1" } else { "0" });
+        }
         let index = xml.children.iter().position(|node| matches!(node,
             super::xml::Node::Element(element) if element.namespace_uri() == Some(&ns)
                 && matches!(element.local(), "filters" | "rowHierarchiesUsage" | "colHierarchiesUsage" | "extLst")))

@@ -25601,26 +25601,44 @@ mod format_editor_tests {
 
     #[test]
     fn pivot_style_picker_applies_undoes_and_preserves_style_on_save() {
-        use formats::pivot_cache::{PivotStyleChoice, style_choices};
+        use formats::pivot_cache::{
+            PivotStyleChoice, PivotStyleEdit, PivotStyleFlag, style_choices, style_flags,
+        };
         let mut app = named_pivot_source_app();
         let table = app.sheet_pivot_tables().unwrap().remove(0);
         let (options, previous) = style_choices(app.doc(), &table).unwrap();
         assert_eq!(options.len(), 85);
         let choice = PivotStyleChoice::Named("PivotStyleDark9".into());
-        let action = Message::ApplyPivotStyle(table.part.clone(), choice.clone());
+        let action =
+            Message::ApplyPivotStyle(table.part.clone(), PivotStyleEdit::Name(choice.clone()));
         let _ = app.update(action);
         assert_eq!(style_choices(app.doc(), &table).unwrap().1, choice);
         let _ = app.update(Message::Undo);
         assert_eq!(style_choices(app.doc(), &table).unwrap().1, previous);
         let _ = app.update(Message::Redo);
+        let previous_flags = style_flags(app.doc(), &table).unwrap();
+        let _ = app.update(Message::ApplyPivotStyle(
+            table.part.clone(),
+            PivotStyleEdit::Flag(PivotStyleFlag::RowStripes, true),
+        ));
+        assert_eq!(
+            style_flags(app.doc(), &table).unwrap(),
+            [
+                previous_flags[0],
+                previous_flags[1],
+                true,
+                previous_flags[3]
+            ]
+        );
         let path = std::env::temp_dir().join(format!("wxele-pivot-style-{}.xlsx", new_chart_id()));
         formats::save(app.doc_mut(), &path).unwrap();
         let saved = formats::open(&path).unwrap();
         std::fs::remove_file(path).unwrap();
         assert_eq!(style_choices(&saved, &table).unwrap().1, choice);
+        assert!(style_flags(&saved, &table).unwrap()[2]);
         let _ = app.update(Message::ApplyPivotStyle(
             table.part.clone(),
-            PivotStyleChoice::None,
+            PivotStyleEdit::Name(PivotStyleChoice::None),
         ));
         assert_eq!(
             style_choices(app.doc(), &table).unwrap().1,
@@ -34872,7 +34890,7 @@ pub enum Message {
     ApplyPivotName,
     TogglePivotPrintTitles,
     TogglePivotPrintItems,
-    ApplyPivotStyle(String, formats::pivot_cache::PivotStyleChoice),
+    ApplyPivotStyle(String, formats::pivot_cache::PivotStyleEdit),
     TogglePivotItemPageBreak,
     PreviewPivotTable,
     ApplyPivotCaption(formats::pivot_cache::CaptionKind, bool),

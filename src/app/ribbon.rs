@@ -14663,6 +14663,9 @@ impl App {
                                         )
                                     }
                                     DataControl::PivotStyle => {
+                                        use formats::pivot_cache::{
+                                            PivotStyleChoice, PivotStyleEdit, PivotStyleFlag,
+                                        };
                                         let spec = ui_runtime::data_field(item);
                                         if enabled
                                             && let Ok((choices, current)) =
@@ -14672,15 +14675,76 @@ impl App {
                                                 )
                                         {
                                             let part = table.part.clone();
-                                            hint(
-                                                pick_list(choices, Some(current), move |choice| {
-                                                    Message::ApplyPivotStyle(part.clone(), choice)
-                                                })
-                                                .text_size(spec.text_size)
-                                                .padding(spec.padding)
-                                                .width(spec.width),
-                                                &spec.label,
+                                            let options = ui_runtime::data_controls(
+                                                self.doc().read_only,
+                                                current != PivotStyleChoice::None,
+                                                DataSection::PivotStyleOptions,
+                                            );
+                                            let flags = formats::pivot_cache::style_flags(
+                                                self.doc(),
+                                                table,
                                             )
+                                            .unwrap_or_default();
+                                            let options =
+                                                row![]
+                                                    .spacing(7)
+                                                    .extend(options.map(|(control, editable)| {
+                                                    let flag = match control {
+                                                        DataControl::PivotStyleRowHeaders => {
+                                                            PivotStyleFlag::RowHeaders
+                                                        }
+                                                        DataControl::PivotStyleColumnHeaders => {
+                                                            PivotStyleFlag::ColumnHeaders
+                                                        }
+                                                        DataControl::PivotStyleRowStripes => {
+                                                            PivotStyleFlag::RowStripes
+                                                        }
+                                                        DataControl::PivotStyleColumnStripes => {
+                                                            PivotStyleFlag::ColumnStripes
+                                                        }
+                                                        _ => unreachable!(
+                                                            "unrecognized pivot style option"
+                                                        ),
+                                                    };
+                                                    let part = table.part.clone();
+                                                    let field = ui_runtime::data_field(control);
+                                                    checkbox(flags[flag as usize])
+                                                        .label(&field.label)
+                                                        .text_size(field.text_size)
+                                                        .size(13)
+                                                        .on_toggle_maybe(editable.then_some(
+                                                            move |value| {
+                                                                Message::ApplyPivotStyle(
+                                                                    part.clone(),
+                                                                    PivotStyleEdit::Flag(
+                                                                        flag, value,
+                                                                    ),
+                                                                )
+                                                            },
+                                                        ))
+                                                        .into()
+                                                }));
+                                            column![
+                                                hint(
+                                                    pick_list(
+                                                        choices,
+                                                        Some(current),
+                                                        move |choice| {
+                                                            Message::ApplyPivotStyle(
+                                                                part.clone(),
+                                                                PivotStyleEdit::Name(choice),
+                                                            )
+                                                        }
+                                                    )
+                                                    .text_size(spec.text_size)
+                                                    .padding(spec.padding)
+                                                    .width(spec.width),
+                                                    &spec.label,
+                                                ),
+                                                options
+                                            ]
+                                            .spacing(3)
+                                            .into()
                                         } else {
                                             text(&spec.label).size(spec.text_size).into()
                                         }

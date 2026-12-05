@@ -1066,10 +1066,14 @@ pub enum DataControl {
     PivotItemPageBreak,
     PivotPrintItems,
     PivotStyle,
+    PivotStyleRowHeaders,
+    PivotStyleColumnHeaders,
+    PivotStyleRowStripes,
+    PivotStyleColumnStripes,
 }
 
 impl DataControl {
-    pub const ALL: [Self; 58] = [
+    pub const ALL: [Self; 62] = [
         Self::Ascending,
         Self::Descending,
         Self::KeyColumn,
@@ -1128,6 +1132,10 @@ impl DataControl {
         Self::PivotItemPageBreak,
         Self::PivotPrintItems,
         Self::PivotStyle,
+        Self::PivotStyleRowHeaders,
+        Self::PivotStyleColumnHeaders,
+        Self::PivotStyleRowStripes,
+        Self::PivotStyleColumnStripes,
     ];
 }
 
@@ -1146,6 +1154,7 @@ pub enum DataSection {
     PivotMissingCaption,
     PivotValues,
     Table,
+    PivotStyleOptions,
 }
 
 pub const DATA_SHEET_CAN_MOVE_LEFT: u8 = 1;

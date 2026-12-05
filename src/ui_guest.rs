@@ -5002,6 +5002,18 @@ pub extern "C" fn data_controls(read_only: i32, active: i32, section: i32) -> u6
             0,
         ]);
     }
+    if section == DataSection::PivotStyleOptions as i32 {
+        return u64::from_le_bytes([
+            control(PivotStyleRowHeaders, read_only == 0 && active != 0),
+            control(PivotStyleColumnHeaders, read_only == 0 && active != 0),
+            control(PivotStyleRowStripes, read_only == 0 && active != 0),
+            control(PivotStyleColumnStripes, read_only == 0 && active != 0),
+            0,
+            0,
+            0,
+            0,
+        ]);
+    }
     if section == DataSection::PivotErrorCaption as i32
         || section == DataSection::PivotMissingCaption as i32
     {
@@ -5278,6 +5290,10 @@ pub extern "C" fn data_button(index: u32, part: u32) -> u64 {
             Some(CacheUnschedule) => ("予約解除", &CANCEL, [38, 29, 17, 8, 1, 2, 0, 0]),
             Some(PivotName) => ("ピボット名", &[], [140, 0, 0, 11, 3, 0, 0, 0]),
             Some(PivotStyle) => ("ピボット書式", &[], [155, 0, 0, 11, 3, 0, 0, 0]),
+            Some(PivotStyleRowHeaders) => ("行見出し", &[], [75, 0, 0, 11, 3, 0, 0, 0]),
+            Some(PivotStyleColumnHeaders) => ("列見出し", &[], [75, 0, 0, 11, 3, 0, 0, 0]),
+            Some(PivotStyleRowStripes) => ("行の縞", &[], [75, 0, 0, 11, 3, 0, 0, 0]),
+            Some(PivotStyleColumnStripes) => ("列の縞", &[], [75, 0, 0, 11, 3, 0, 0, 0]),
             Some(ApplyPivotName | ApplyPivotCaption) => ("適用", &APPLY, compact),
             Some(PivotErrorCaption) => ("空欄で非表示", &[], [125, 0, 0, 11, 3, 0, 0, 0]),
             Some(PivotMissingCaption) => ("空白セルの表示文字列", &[], [125, 0, 0, 11, 3, 0, 0, 0]),
