@@ -2637,7 +2637,8 @@ fn paginate(
                 .filter(|kind| {
                     last_trailing_pages[kind.index()].is_some_and(|previous| previous != page)
                 })
-                .map(|kind| content.trailing_continuation(engine, output.column_width(), kind));
+                .map(|kind| content.trailing_continuation(engine, output.column_width(), kind))
+                .transpose()?;
             let continuation_height = continuation.as_ref().map_or(0., |rule| rule.height);
             let natural_first = block.natural_first_line
                 && output.column == 0

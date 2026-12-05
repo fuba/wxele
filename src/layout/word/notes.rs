@@ -135,7 +135,7 @@ fn separator(
     story: Option<&SeparatorStory>,
     width: f32,
     continuation: bool,
-) -> Separator {
+) -> Result<Separator> {
     let mut height = 0.;
     let mut draws = Vec::new();
     if let Some(long) = story.map_or(Some(continuation), |story| story.mark) {
@@ -150,24 +150,34 @@ fn separator(
         });
     }
     if let Some(story) = story {
+        let mut after: f32 = 0.;
         for (paragraph, spans) in &story.paragraphs {
             if !paragraph.text.is_empty() {
-                let (line, measured, _, _) = engine.shape_word_lines(
+                let (content, lines) = shape_segment(
+                    engine,
                     &paragraph.text,
-                    &paragraph.style,
                     spans,
+                    paragraph,
                     0.,
-                    height,
                     width,
-                    None,
-                    &paragraph.format,
+                    true,
+                    (36., None, None, false, false),
+                )?;
+                height += after.max(paragraph.format.before_points(paragraph.style.size, false));
+                draws.extend(
+                    content
+                        .into_iter()
+                        .map(|draw| transform_draw(draw, 1., 0., height)),
                 );
-                height += measured;
-                draws.extend(line);
+                height += lines.last().map_or(0., |line| line.top + line.height);
+                after = paragraph
+                    .format
+                    .after_points(paragraph.style.size, 0., false);
             }
         }
+        height += after;
     }
-    Separator { height, draws }
+    Ok(Separator { height, draws })
 }
 
 impl Footnote {
@@ -176,11 +186,17 @@ impl Footnote {
             return Ok(Vec::new());
         }
         let mut output = Vec::new();
-        let first = Arc::new(separator(engine, self.separators[0].as_ref(), width, false));
-        let continuation = Arc::new(separator(engine, self.separators[1].as_ref(), width, true));
+        let first = Arc::new(separator(
+            engine,
+            self.separators[0].as_ref(),
+            width,
+            false,
+        )?);
+        let continuation = Arc::new(separator(engine, self.separators[1].as_ref(), width, true)?);
         let notice = self.separators[2]
             .as_ref()
-            .map(|story| Arc::new(separator(engine, Some(story), width, false)));
+            .map(|story| separator(engine, Some(story), width, false).map(Arc::new))
+            .transpose()?;
         let mut previous_after: f32 = 0.;
         for (paragraph, spans) in self.paragraphs.iter() {
             let before =
@@ -269,7 +285,7 @@ impl PreparedNotes {
         engine: &mut TextEngine,
         width: f32,
         kind: NoteKind,
-    ) -> Separator {
+    ) -> Result<Separator> {
         separator(
             engine,
             self.separators[kind.index()][1].as_ref(),
@@ -284,15 +300,15 @@ impl PreparedNotes {
         left: f32,
         width: f32,
         kind: NoteKind,
-    ) -> Option<Block> {
+    ) -> Result<Option<Block>> {
         let separator = separator(
             engine,
             self.separators[kind.index()][0].as_ref(),
             width,
             false,
-        );
+        )?;
         if separator.height == 0. {
-            return None;
+            return Ok(None);
         }
         let draws = separator
             .draws
@@ -301,7 +317,7 @@ impl PreparedNotes {
             .collect();
         let mut block = Block::fixed_line(draws, separator.height);
         block.rules.keep_next = true;
-        Some(block)
+        Ok(Some(block))
     }
 }
 
@@ -844,9 +860,14 @@ mod tests {
         let package = Arc::make_mut(doc.package.as_mut().unwrap());
         let original = String::from_utf8(package.parts["word/footnotes.xml"].clone()).unwrap();
         package.parts.insert("word/footnotes.xml".into(), original.replace("</w:footnotes>",
-            r#"<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:t>Boundary</w:t></w:r></w:p></w:footnote>
+            r#"<w:footnote w:type="separator" w:id="-1"><w:p><w:pPr><w:jc w:val="center"/></w:pPr>
+                <w:r><w:t>Boundary</w:t></w:r></w:p></w:footnote>
                </w:footnotes>"#).into_bytes());
         assert_eq!(render(&doc), ("Anchor1LastBoundary1Note".into(), None));
+        let pages = crate::layout::pages(&doc, &mut TextEngine::default()).unwrap();
+        assert!(pages[0].draws.iter().any(|draw| matches!(
+            draw, Draw::Glyph(glyph) if glyph.unicode == "B" && glyph.x > pages[0].width * 0.3
+        )));
         let package = Arc::make_mut(doc.package.as_mut().unwrap());
         let original = String::from_utf8(package.parts["word/footnotes.xml"].clone()).unwrap();
         package.parts.insert(

@@ -275,7 +275,7 @@ impl<'a> DocumentBlocks<'a> {
         engine: &mut TextEngine,
         width: f32,
         kind: NoteKind,
-    ) -> notes::Separator {
+    ) -> Result<notes::Separator> {
         self.notes.trailing_continuation(engine, width, kind)
     }
 
@@ -464,7 +464,7 @@ impl<'a> DocumentBlocks<'a> {
             )?;
             if let Some(separator) =
                 self.notes
-                    .trailing_separator(engine, left, widths.initial, kind)
+                    .trailing_separator(engine, left, widths.initial, kind)?
             {
                 result.push(separator);
             } else if let Some(first) = notes.first_mut() {
