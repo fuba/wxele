@@ -23502,8 +23502,23 @@ fn legend_frame_in_chart(
         }
         None => return automatic,
     };
+    let side = chart.legend_side();
+    // With an explicit size but no explicit position, preserve the
+    // alignment of the automatic frame as the size changes.
+    if x.is_none()
+        && let Some((false, width)) = w
+        && matches!(side, LegendPosition::Right | LegendPosition::TopRight)
+    {
+        default[0] = body[0] + (body[2] - width * chart_area[2]).max(0.);
+    }
+    if y.is_none()
+        && let Some((false, height)) = h
+        && matches!(side, LegendPosition::Bottom | LegendPosition::Auto)
+    {
+        default[1] = body[1] + (body[3] - height * chart_area[3]).max(0.);
+    }
     if let Some([_, _, width, height]) = manual_chart_frame([x, y, w, h], default, chart_area) {
-        match chart.legend_side() {
+        match side {
             side @ (LegendPosition::Top | LegendPosition::Bottom | LegendPosition::Auto)
                 if h.is_none() && (w.is_some() || x.is_some()) =>
             {
@@ -31405,6 +31420,17 @@ mod glyph_image_tests {
         ));
         let (_, frame) = legend_frame_in_chart(&chart, &mut engine, &items, small, small);
         assert_eq!(frame, Some([35., 35., 35., 24.]));
+        chart.legend_overlay = false;
+        chart.edits.legend_layout = Some([None, None, Some(250_000), Some(250_000)]);
+        for (side, frame) in [
+            (LegendPosition::Right, [310., 50., 100., 60.]),
+            (LegendPosition::TopRight, [310., 50., 100., 60.]),
+            (LegendPosition::Bottom, [10., 200., 100., 60.]),
+        ] {
+            chart.legend_position = side;
+            let (_, actual) = legend_frame_in_chart(&chart, &mut engine, &items, body, chart_area);
+            assert_eq!(actual, Some(frame));
+        }
     }
 
     #[test]
