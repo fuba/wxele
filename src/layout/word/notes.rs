@@ -8,11 +8,16 @@ use std::sync::Arc;
 const SEPARATOR_HEIGHT: f32 = 6.;
 const NOTE_SIZE: f32 = 9.;
 
+struct SeparatorStory {
+    mark: Option<bool>,
+    paragraphs: Vec<(Paragraph, Vec<Span>)>,
+}
+
 #[derive(Clone)]
 pub(super) struct Footnote {
     paragraphs: Arc<[(Paragraph, Vec<Span>)]>,
     beneath_text: bool,
-    separators: Arc<[Option<word_notes::NoteStory>; 3]>,
+    separators: Arc<[Option<SeparatorStory>; 3]>,
     pub restart: Option<PageRestart>,
 }
 
@@ -127,15 +132,13 @@ pub(super) fn fit_columns(
 
 fn separator(
     engine: &mut TextEngine,
-    story: Option<&word_notes::NoteStory>,
+    story: Option<&SeparatorStory>,
     width: f32,
     continuation: bool,
 ) -> Separator {
     let mut height = 0.;
     let mut draws = Vec::new();
-    if let Some(long) = story.map_or(Some(continuation), |story| {
-        word_notes::separator_mark(&story.markup)
-    }) {
+    if let Some(long) = story.map_or(Some(continuation), |story| story.mark) {
         height = SEPARATOR_HEIGHT;
         draws.push(Draw::Line {
             x: 0.,
@@ -147,14 +150,18 @@ fn separator(
         });
     }
     if let Some(story) = story {
-        let style = Style {
-            size: NOTE_SIZE,
-            ..Style::default()
-        };
-        for text in &story.paragraphs {
-            if !text.is_empty() {
-                let (line, measured, _) =
-                    engine.shape_metrics(text, &style, 0., height, width, f32::MAX);
+        for (paragraph, spans) in &story.paragraphs {
+            if !paragraph.text.is_empty() {
+                let (line, measured, _, _) = engine.shape_word_lines(
+                    &paragraph.text,
+                    &paragraph.style,
+                    spans,
+                    0.,
+                    height,
+                    width,
+                    None,
+                    &paragraph.format,
+                );
                 height += measured;
                 draws.extend(line);
             }
@@ -253,7 +260,7 @@ fn marker_span(range: std::ops::Range<usize>, style: Style) -> Span {
 pub(super) struct PreparedNotes {
     pub footnotes: Vec<Vec<(usize, Footnote)>>,
     pub trailing: std::collections::BTreeMap<usize, [TrailingNoteBody; 2]>,
-    separators: [Arc<[Option<word_notes::NoteStory>; 3]>; 2],
+    separators: [Arc<[Option<SeparatorStory>; 3]>; 2],
 }
 
 impl PreparedNotes {
@@ -320,7 +327,42 @@ pub(super) fn prepare(
     let mut by_paragraph = vec![Vec::new(); paragraphs_len];
     let mut trailing = std::collections::BTreeMap::<usize, [TrailingNoteBody; 2]>::new();
     let styles = word_runs::NoteStyles::read(doc)?;
-    let separators = source.separators.map(Arc::new);
+    let prepare_separator = |story: Option<word_notes::NoteStory>| -> Result<_> {
+        story
+            .map(|story| {
+                let mark = word_notes::separator_mark(&story.markup);
+                let paragraphs = styles
+                    .paragraphs(&story, "")?
+                    .into_iter()
+                    .map(|(mut paragraph, mut spans, mut pictures)| {
+                        if !print_hidden_text {
+                            tables::omit_hidden_text(
+                                &mut paragraph,
+                                &mut spans,
+                                Some(&mut pictures),
+                                &mut [],
+                            );
+                        }
+                        (paragraph, spans)
+                    })
+                    .collect();
+                Ok(SeparatorStory { mark, paragraphs })
+            })
+            .transpose()
+    };
+    let prepare_separators =
+        |[first, continuation, notice]: [Option<word_notes::NoteStory>; 3]| -> Result<_> {
+            Ok(Arc::new([
+                prepare_separator(first)?,
+                prepare_separator(continuation)?,
+                prepare_separator(notice)?,
+            ]))
+        };
+    let [footnote_stories, endnote_stories] = source.separators;
+    let separators = [
+        prepare_separators(footnote_stories)?,
+        prepare_separators(endnote_stories)?,
+    ];
     let settings = [
         word_notes::settings(doc, NoteKind::Footnote)?,
         word_notes::settings(doc, NoteKind::Endnote)?,
@@ -801,6 +843,23 @@ mod tests {
             r#"<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:t>Boundary</w:t></w:r></w:p></w:footnote>
                </w:footnotes>"#).into_bytes());
         assert_eq!(render(&doc), ("Anchor1LastBoundary1Note".into(), None));
+        let package = Arc::make_mut(doc.package.as_mut().unwrap());
+        let original = String::from_utf8(package.parts["word/footnotes.xml"].clone()).unwrap();
+        package.parts.insert(
+            "word/footnotes.xml".into(),
+            original
+                .replace(
+                    "<w:t>Boundary</w:t>",
+                    r#"<w:ruby><w:rt><w:r><w:rPr><w:color w:val="224466"/></w:rPr><w:t>やま</w:t></w:r></w:rt>
+                    <w:rubyBase><w:r><w:t>山</w:t></w:r></w:rubyBase></w:ruby>"#,
+                )
+                .into_bytes(),
+        );
+        assert_eq!(render(&doc), ("Anchor1Last山やま1Note".into(), None));
+        let pages = crate::layout::pages(&doc, &mut TextEngine::default()).unwrap();
+        assert!(pages[0].draws.iter().any(|draw| matches!(
+            draw, Draw::Glyph(glyph) if glyph.unicode == "や" && glyph.color == [0x22, 0x44, 0x66]
+        )));
     }
 
     #[test]
