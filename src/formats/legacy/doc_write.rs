@@ -1887,7 +1887,9 @@ fn character_ranges(package: &Package) -> Result<Vec<(Range<usize>, ProjectedRun
     let body = root.child_ns("body", W).ok_or(FALLBACK)?;
     let mut offset = 0;
     let mut ranges = Vec::new();
-    for paragraph in body.elements().filter(|p| p.local() == "p") {
+    let mut paragraphs = Vec::new();
+    docx::body_paragraphs(body, &mut paragraphs);
+    for paragraph in paragraphs {
         for run in paragraph.elements().filter(|r| r.local() == "r") {
             let end = offset + docx::paragraph_text(run).len();
             if offset < end {
@@ -1913,6 +1915,25 @@ fn character_ranges(package: &Package) -> Result<Vec<(Range<usize>, ProjectedRun
 
 fn normalized_characters(package: &Package) -> Result<Vec<(Range<usize>, ProjectedRun)>> {
     Ok(merge_character_ranges(character_ranges(package)?))
+}
+
+#[test]
+fn doc_character_ranges_follow_table_cells_in_body_order() {
+    let mut package = docx::write(&Document::new(Kind::Document)).unwrap();
+    package.parts.insert(
+        "word/document.xml".into(),
+        br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+        <w:p><w:r><w:t>Start</w:t></w:r></w:p>
+        <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+        <w:p><w:r><w:t>End</w:t></w:r></w:p>
+        </w:body></w:document>"#.to_vec(),
+    );
+    let ranges: Vec<_> = character_ranges(&package)
+        .unwrap()
+        .into_iter()
+        .map(|(range, _)| range)
+        .collect();
+    assert_eq!(ranges, [0..5, 6..10, 11..14]);
 }
 
 fn merge_character_ranges(
@@ -3799,6 +3820,7 @@ struct CharacterFileEdits {
 fn character_file_ranges(
     word: &[u8],
     table: &[u8],
+    (data, has_tables): (&[u8], bool),
     doc: &Document,
     edits: &[(Range<usize>, doc_character_grid::RunProperties)],
     has_notes: bool,
@@ -3807,6 +3829,12 @@ fn character_file_ranges(
     let end = end as usize;
     let pieces = pieces(word, table, fib, end)?;
     let main = main_units(word, &pieces, end);
+    let table_rows = if has_tables {
+        editable_table_rows(word, table, data)?
+    } else {
+        Vec::new()
+    };
+    let covered = CoveredTableText::read(&main, &table_rows);
     let sections = doc_sections(word, table, fib + 2, &main, &mut Vec::new())?;
     let ranges: Vec<_> = if sections.is_empty() {
         std::iter::once(0..end).collect()
@@ -3840,8 +3868,18 @@ fn character_file_ranges(
     for (index, range) in ranges.iter().enumerate() {
         let mut fields = DocFields::default();
         for cp in range.clone() {
-            if fields.visible(main[cp].into()).is_none() || (has_notes && main[cp] == 0x02) {
+            let mark = (main[cp] == 7)
+                .then(|| table_mark_at(&table_rows, cp))
+                .flatten();
+            if covered.contains(cp)
+                || mark == Some(TableMark::Row)
+                || fields.visible(main[cp].into()).is_none()
+                || (has_notes && main[cp] == 0x02)
+            {
                 continue;
+            }
+            if let Some(suffix) = covered.suffixes.get(&cp) {
+                visible += suffix.encode_utf16().count();
             }
             while positions
                 .get(edit)
@@ -3852,7 +3890,7 @@ fn character_file_ranges(
             if let Some((span, properties)) = positions.get(edit)
                 && span.contains(&visible)
             {
-                if main[cp] == 13 {
+                if main[cp] == 13 || mark == Some(TableMark::Cell) {
                     return Err(FALLBACK.into());
                 }
                 while pieces[piece].text.end <= cp {
@@ -4763,7 +4801,7 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
     let section_changed = !sections.is_empty();
     let mut character_changed = !character_edits.is_empty();
     let paragraph_options_changed = !paragraph_options.is_empty();
-    if has_tables && (character_changed || paragraph_options_changed) {
+    if has_tables && paragraph_options_changed {
         return Err(FALLBACK.into());
     }
     let word_changed =
@@ -4856,7 +4894,8 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
                     Ok((edit.range, edit.properties))
                 })
                 .collect::<Result<CharacterRanges>>()?;
-            let edits = character_file_ranges(&word, &table, doc, &edits, has_notes)?;
+            let edits =
+                character_file_ranges(&word, &table, (&data, has_tables), doc, &edits, has_notes)?;
             doc_character_grid::rewrite(
                 &mut word,
                 &mut table,
