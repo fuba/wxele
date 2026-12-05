@@ -580,7 +580,7 @@ const DOC_PAGE_BORDER_STYLES: &[(u8, &str)] = &[
     (27, "inset"),
 ];
 
-fn doc_page_border(
+fn doc_border(
     borders: &mut Element,
     edge: &str,
     operand: &[u8],
@@ -610,7 +610,7 @@ fn doc_page_border(
                 format!("{red:02X}{green:02X}{blue:02X}")
             },
         ),
-        _ => return Err("doc のページ罫線データが不正です".into()),
+        _ => return Err("doc の罫線データが不正です".into()),
     };
     borders.remove_ns(
         edge,
@@ -625,7 +625,7 @@ fn doc_page_border(
         .find(|(code, _)| *code == kind_code)
     else {
         warnings.push(format!(
-            "旧 doc のページ罫線の種類 0x{kind:02X} は取り込み未対応です。"
+            "旧 doc の罫線の種類 0x{kind:02X} は取り込み未対応です。"
         ));
         return Ok(());
     };
@@ -771,7 +771,7 @@ fn doc_section_properties(
                     } else {
                         opcode - 0xD234
                     };
-                    doc_page_border(
+                    doc_border(
                         &mut borders,
                         ["top", "left", "bottom", "right"][usize::from(index)],
                         operand,
@@ -1117,6 +1117,8 @@ struct DocTableRow {
     cell_paragraphs: Vec<usize>,
     end: usize,
     edges: Vec<i16>,
+    row_borders: Option<Element>,
+    cell_borders: Vec<Option<Element>>,
 }
 
 fn doc_table_row(
@@ -1159,7 +1161,65 @@ fn doc_table_row(
         cell_paragraphs,
         end,
         edges: edges.to_vec(),
+        row_borders: None,
+        cell_borders: Vec::new(),
     })
+}
+
+fn doc_table_borders<'a>(
+    edges: impl IntoIterator<Item = (&'static str, &'a [u8])>,
+    tag: &str,
+    warnings: &mut Vec<String>,
+) -> Result<Option<Element>> {
+    let mut borders = Element::new(&format!("w:{tag}")).with(
+        "xmlns:w",
+        "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+    );
+    for (name, bytes) in edges {
+        match bytes {
+            [255, 255, 255, 255] => {}
+            [_, _, _, _] => doc_border(&mut borders, name, bytes, warnings)?,
+            [red, green, blue, automatic, width, kind, flags, reserved] => {
+                doc_border(
+                    &mut borders,
+                    name,
+                    &[
+                        8, *red, *green, *blue, *automatic, *width, *kind, *flags, *reserved,
+                    ],
+                    warnings,
+                )?;
+            }
+            _ => return Err("doc の表罫線データが不正です".into()),
+        }
+    }
+    Ok((!borders.children.is_empty()).then_some(borders))
+}
+
+impl DocTableRow {
+    fn apply_borders(
+        &mut self,
+        row: Option<&[u8]>,
+        cells: &[[[u8; 4]; 4]],
+        warnings: &mut Vec<String>,
+    ) -> Result<()> {
+        const SIDES: [&str; 4] = ["top", "left", "bottom", "right"];
+        if let Some(row) = row {
+            let edges = SIDES.into_iter().chain(["insideH", "insideV"]);
+            self.row_borders = doc_table_borders(
+                edges.zip(row.chunks_exact(row.len() / 6)),
+                "tblBorders",
+                warnings,
+            )?;
+        }
+        for cell in cells {
+            self.cell_borders.push(doc_table_borders(
+                SIDES.into_iter().zip(cell.iter().map(<[u8; 4]>::as_slice)),
+                "tcBorders",
+                warnings,
+            )?);
+        }
+        Ok(())
+    }
 }
 
 fn project_doc_table_rows(body: &mut Element, rows: &[(usize, &DocTableRow)]) -> Result<()> {
@@ -1228,6 +1288,11 @@ fn project_doc_table(
     table.push(grid);
     for row in rows {
         let mut tr = body.new_child("tr");
+        if let Some(borders) = &row.row_borders {
+            let mut exceptions = body.new_child("tblPrEx");
+            exceptions.push(borders.clone());
+            tr.push(exceptions);
+        }
         let positions: Vec<_> = row
             .edges
             .iter()
@@ -1244,11 +1309,12 @@ fn project_doc_table(
             }
             tr.push(properties);
         }
-        for ((pair, columns), &count) in row
+        for (index, ((pair, columns), &count)) in row
             .edges
             .windows(2)
             .zip(positions.windows(2))
             .zip(&row.cell_paragraphs)
+            .enumerate()
         {
             let width = i32::from(pair[1]) - i32::from(pair[0]);
             let mut cell = body.new_child("tc");
@@ -1261,6 +1327,9 @@ fn project_doc_table(
             let span = columns[1] - columns[0];
             if span > 1 {
                 properties.push(body.new_child("gridSpan").with("w:val", &span.to_string()));
+            }
+            if let Some(Some(borders)) = row.cell_borders.get(index) {
+                properties.push(borders.clone());
             }
             cell.push(properties);
             for _ in 0..count {
@@ -1287,7 +1356,15 @@ fn doc_table_rows_keep_cell_text_and_widths_in_the_word_layout() {
     let row = doc_table_row(&raw, 14, &[0, 960, 2400], |cp| matches!(cp, 4 | 10)).unwrap();
     assert_eq!(row.marks, [7, 13]);
     assert_eq!(row.cell_paragraphs, [2, 2]);
-    let next = doc_table_row(&raw, 19, &[240, 1200, 2160], |_| false).unwrap();
+    let mut next = doc_table_row(&raw, 19, &[240, 1200, 2160], |_| false).unwrap();
+    let mut row_borders = [0; 48];
+    row_borders[16..24].copy_from_slice(&[10, 20, 30, 0, 16, 1, 0, 0]);
+    next.apply_borders(
+        Some(&row_borders),
+        &[[[0; 4], [8, 1, 6, 0], [255; 4], [0; 4]]],
+        &mut Vec::new(),
+    )
+    .unwrap();
     let mut normalized = raw;
     for row in [&row, &next] {
         for &mark in row.marks.iter().chain(std::iter::once(&row.end)) {
@@ -1316,6 +1393,20 @@ fn doc_table_rows_keep_cell_text_and_widths_in_the_word_layout() {
     assert_eq!(second.grid_after, 1);
     assert_eq!(second.cells[0].paragraphs, 5..6);
     assert_eq!(second.cells[1].paragraphs, 6..7);
+    assert!(
+        second.cells[0]
+            .borders
+            .iter()
+            .flatten()
+            .any(|border| border.color == [255, 0, 0])
+    );
+    assert!(
+        second
+            .outer_borders
+            .iter()
+            .flatten()
+            .any(|border| border.color == [10, 20, 30])
+    );
     package.put("word/document.xml", &root);
     let reopened = docx::read(package).unwrap();
     let Content::Text(paragraphs) = &reopened.content else {
@@ -1328,12 +1419,14 @@ fn doc_table_rows_keep_cell_text_and_widths_in_the_word_layout() {
             .collect::<Vec<_>>(),
         ["前", "東京", "京都", "大阪", "神戸", "A", "B", "後"]
     );
-    assert_eq!(
-        crate::layout::pages(&reopened, &mut crate::layout::TextEngine::default())
-            .unwrap()
-            .len(),
-        1
-    );
+    let pages = crate::layout::pages(&reopened, &mut crate::layout::TextEngine::default()).unwrap();
+    assert_eq!(pages.len(), 1);
+    for expected in [[255, 0, 0], [10, 20, 30]] {
+        assert!(pages[0].draws.iter().any(|draw| matches!(
+            draw,
+            crate::layout::Draw::Line { color, .. } if *color == expected
+        )));
+    }
 }
 
 fn doc_dop_range(
@@ -2020,10 +2113,13 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
         };
         if ParagraphProperties::is_table_row_mark(paragraph_properties.as_ref(), fc, Some(piece)) {
             table_mark_count += 1;
-            if let Some(row) =
+            if let Some(mut row) =
                 ParagraphProperties::table_edges(paragraph_properties.as_ref(), fc, piece)
                     .and_then(|edges| doc_table_row(main, cp, edges, in_table))
             {
+                let (row_borders, cell_borders) =
+                    ParagraphProperties::table_borders(paragraph_properties.as_ref(), fc, piece);
+                row.apply_borders(row_borders, cell_borders, &mut warnings)?;
                 table_rows.push(row);
             }
         }

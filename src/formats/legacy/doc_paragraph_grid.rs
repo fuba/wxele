@@ -85,6 +85,8 @@ pub(super) struct PieceOptions {
     in_table: Option<bool>,
     row_mark: Option<bool>,
     table_edges: Option<Vec<i16>>,
+    row_borders: Option<Vec<u8>>,
+    cell_borders: Vec<[[u8; 4]; 4]>,
 }
 const DIRECTION: usize = OPTIONS.len();
 const OUTLINE_INDEX: usize = DIRECTION - 1;
@@ -557,13 +559,25 @@ fn resolve_options(
             0xd608 => {
                 let columns = usize::from(*record.get(4).ok_or(INVALID)?);
                 if (1..=63).contains(&columns) && record.len() >= 5 + (columns + 1) * 2 {
+                    let cells = 5 + (columns + 1) * 2;
                     options.table_edges = Some(
                         (0..=columns)
                             .map(|index| u16at(record, 5 + index * 2).map(|edge| edge as i16))
                             .collect::<Result<Vec<_>>>()?,
                     );
+                    options.cell_borders = record[cells..]
+                        .chunks_exact(20)
+                        .take(columns)
+                        .map(|cell| {
+                            std::array::from_fn(|edge| {
+                                cell[4 + edge * 4..8 + edge * 4].try_into().unwrap()
+                            })
+                        })
+                        .collect();
                 }
             }
+            0xd605 if record.len() == 27 => options.row_borders = Some(record[3..].to_vec()),
+            0xd613 if record.len() == 51 => options.row_borders = Some(record[3..].to_vec()),
             HUGE_PAPX | TABLE_PROPS => {
                 *budget = budget.checked_sub(1).ok_or(INVALID)?;
                 resolve_options(prc(data, record)?, data, budget, options)?;
@@ -689,6 +703,8 @@ fn doc_row_mark_resolves_direct_and_piece_flags() {
             in_table: Some(true),
             row_mark: Some(true),
             table_edges: None,
+            row_borders: None,
+            cell_borders: Vec::new(),
         }],
         normal: EffectiveStyle::default(),
         styles: Vec::new(),
@@ -1239,6 +1255,8 @@ struct EffectiveParagraph {
     in_table: Option<bool>,
     row_mark: Option<bool>,
     table_edges: Option<Vec<i16>>,
+    row_borders: Option<Vec<u8>>,
+    cell_borders: Vec<[[u8; 4]; 4]>,
 }
 
 struct ExportStyle {
@@ -1394,6 +1412,26 @@ impl ParagraphProperties {
             .filter(|entry| entry.range.contains(&fc))
     }
 
+    pub(super) fn table_borders<'a>(
+        properties: Option<&'a Self>,
+        fc: usize,
+        piece: &'a PieceOptions,
+    ) -> (Option<&'a [u8]>, &'a [[[u8; 4]; 4]]) {
+        let direct = properties.and_then(|properties| properties.at(fc));
+        let row = piece
+            .row_borders
+            .as_deref()
+            .or_else(|| direct?.row_borders.as_deref());
+        let cells = if piece.table_edges.is_some() {
+            piece.cell_borders.as_slice()
+        } else {
+            direct
+                .map(|entry| entry.cell_borders.as_slice())
+                .unwrap_or_default()
+        };
+        (row, cells)
+    }
+
     fn style_at(&self, fc: usize) -> &EffectiveStyle {
         self.at(fc).map_or(&self.normal, |entry| &entry.style)
     }
@@ -1501,6 +1539,8 @@ impl ParagraphProperties {
                 let mut overrides = overrides;
                 let (in_table, row_mark) = (overrides.in_table, overrides.row_mark);
                 let table_edges = overrides.table_edges.take();
+                let row_borders = overrides.row_borders.take();
+                let cell_borders = std::mem::take(&mut overrides.cell_borders);
                 style.apply(overrides);
                 if index != 0
                     || style.values != normal.values
@@ -1508,6 +1548,7 @@ impl ParagraphProperties {
                     || in_table.is_some()
                     || row_mark.is_some()
                     || table_edges.is_some()
+                    || row_borders.is_some()
                 {
                     nondefault.push(EffectiveParagraph {
                         range: entry.range,
@@ -1516,6 +1557,8 @@ impl ParagraphProperties {
                         in_table,
                         row_mark,
                         table_edges,
+                        row_borders,
+                        cell_borders,
                     });
                 }
             }
