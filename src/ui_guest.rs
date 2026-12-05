@@ -3218,8 +3218,17 @@ pub extern "C" fn ribbon_command_layout(tab: i32, document_kind: i32, grouped_ch
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ribbon_regions(preview: i32, collapsed: i32, kind: i32) -> u32 {
+pub extern "C" fn ribbon_regions(
+    preview: i32,
+    collapsed: i32,
+    kind: i32,
+    width: f32,
+    multiple_documents: i32,
+) -> u32 {
     use ui_abi::*;
+    // Additional document and slide pickers reduce the space left for tabs.
+    let split_width =
+        1040. + if kind == 2 { 150. } else { 0. } + if multiple_documents != 0 { 112. } else { 0. };
     let flags = if preview != 0 {
         RIBBON_HEADER_WRAP
             | if kind == 0 {
@@ -3227,6 +3236,8 @@ pub extern "C" fn ribbon_regions(preview: i32, collapsed: i32, kind: i32) -> u32
             } else {
                 0
             }
+    } else if width > 0. && width < split_width {
+        RIBBON_HEADER_SPLIT_TABS
     } else {
         0
     };

@@ -49,7 +49,7 @@ struct UiRuntime {
     ribbon_strip: RibbonStrip,
     collapsed: TypedFunc<(i32, i32), i32>,
     command_layout: TypedFunc<(i32, i32, i32), u64>,
-    ribbon_regions: TypedFunc<(i32, i32, i32), u32>,
+    ribbon_regions: TypedFunc<(i32, i32, i32, f32, i32), u32>,
     header: TypedFunc<(i32, i32, i32, i32), u64>,
     header_text: TypedFunc<(i32, i32), u64>,
     header_metrics: TypedFunc<i32, u64>,
@@ -5220,12 +5220,24 @@ pub(super) fn ribbon_tab_actions(name: &str, kind: Kind, changed: bool, editor: 
     })
 }
 
-pub(super) fn ribbon_regions(preview: bool, collapsed: bool, kind: Kind) -> (u8, [u8; 3]) {
+pub(super) fn ribbon_regions(
+    preview: bool,
+    collapsed: bool,
+    kind: Kind,
+    width: f32,
+    multiple_documents: bool,
+) -> (u8, [u8; 3]) {
     let [flags, first, second, third] = UI.with_borrow_mut(|ui| {
         ui.ribbon_regions
             .call(
                 &mut ui.store,
-                (preview.into(), collapsed.into(), document_kind_code(kind)),
+                (
+                    preview.into(),
+                    collapsed.into(),
+                    document_kind_code(kind),
+                    width,
+                    multiple_documents.into(),
+                ),
             )
             .expect("read ribbon regions in Wasm")
             .to_le_bytes()
@@ -7212,14 +7224,32 @@ mod tests {
             RIBBON_REGION_DIVIDER,
         ];
         let compact = [RIBBON_REGION_HEADER, RIBBON_REGION_DIVIDER, 0];
-        assert_eq!(ribbon_regions(false, false, Kind::Spreadsheet), (0, editor));
-        assert_eq!(ribbon_regions(false, true, Kind::Spreadsheet), (0, compact));
         assert_eq!(
-            ribbon_regions(true, false, Kind::Spreadsheet),
+            ribbon_regions(false, false, Kind::Spreadsheet, 1100., true),
+            (RIBBON_HEADER_SPLIT_TABS, editor)
+        );
+        assert_eq!(
+            ribbon_regions(false, false, Kind::Presentation, 1100., false),
+            (RIBBON_HEADER_SPLIT_TABS, editor)
+        );
+        assert_eq!(
+            ribbon_regions(false, false, Kind::Spreadsheet, 1100., false),
+            (0, editor)
+        );
+        assert_eq!(
+            ribbon_regions(false, false, Kind::Spreadsheet, 1200., false),
+            (0, editor)
+        );
+        assert_eq!(
+            ribbon_regions(false, true, Kind::Spreadsheet, 960., false),
+            (RIBBON_HEADER_SPLIT_TABS, compact)
+        );
+        assert_eq!(
+            ribbon_regions(true, false, Kind::Spreadsheet, 960., false),
             (RIBBON_HEADER_WRAP | RIBBON_HEADER_SHEET_SCOPE, compact)
         );
         assert_eq!(
-            ribbon_regions(true, true, Kind::Document),
+            ribbon_regions(true, true, Kind::Document, 640., false),
             (RIBBON_HEADER_WRAP, compact)
         );
     }

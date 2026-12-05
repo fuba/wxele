@@ -41427,7 +41427,9 @@ impl App {
         if let iced::Event::Window(event) = event {
             return match event {
                 iced::window::Event::CloseRequested => Some(Message::Exit),
-                iced::window::Event::Resized(size) => Some(Message::PreviewViewport(size)),
+                iced::window::Event::Opened { size, .. } | iced::window::Event::Resized(size) => {
+                    Some(Message::PreviewViewport(size))
+                }
                 iced::window::Event::FileDropped(path) => Some(Message::OpenFile(path)),
                 iced::window::Event::Unfocused => Some(Message::WindowUnfocused),
                 _ => None,

@@ -2400,13 +2400,20 @@ impl App {
 
     pub(super) fn ribbon_view(&self, pane: crate::ui_abi::WorkspacePane) -> Element<'_, Message> {
         use crate::ui_abi::{
-            HeaderItem, RIBBON_HEADER_SHEET_SCOPE, RIBBON_HEADER_WRAP, RIBBON_REGION_COMMANDS,
-            RIBBON_REGION_DIVIDER, RIBBON_REGION_HEADER, WorkspacePane,
+            HeaderItem, RIBBON_HEADER_SHEET_SCOPE, RIBBON_HEADER_SPLIT_TABS, RIBBON_HEADER_WRAP,
+            RIBBON_REGION_COMMANDS, RIBBON_REGION_DIVIDER, RIBBON_REGION_HEADER, WorkspacePane,
         };
         let preview = pane == WorkspacePane::PrintPreview;
         let kind = self.doc().kind();
-        let (header_flags, regions) =
-            ui_runtime::ribbon_regions(preview, self.ribbon_collapsed, kind);
+        let multiple_documents = self.tabs.len() > 1;
+        let (header_flags, regions) = ui_runtime::ribbon_regions(
+            preview,
+            self.ribbon_collapsed,
+            kind,
+            self.preview_viewport.width,
+            multiple_documents,
+        );
+        let split_tabs = header_flags & RIBBON_HEADER_SPLIT_TABS != 0;
         let chart_sheet = self.on_chart_sheet();
         let accent = match kind {
             Kind::Spreadsheet => Color::from_rgb8(24, 104, 69),
@@ -2535,11 +2542,14 @@ impl App {
             preview,
             slides.is_some(),
             self.ribbon_collapsed,
-            self.tabs.len() > 1,
+            multiple_documents,
             self.doc().read_only,
             navigation_number,
             navigation_count,
         ) {
+            if split_tabs && matches!(item, HeaderItem::Tabs | HeaderItem::Divider) {
+                continue;
+            }
             let control: Element<'_, Message> = match item {
                 HeaderItem::Open => header_command(item, Some(Message::Open)),
                 HeaderItem::Save => header_command(item, enabled.then_some(Message::Save)),
@@ -2815,7 +2825,16 @@ impl App {
             }
             header = header.push(scope);
         }
-        let header: Element<'_, Message> = if header_flags & RIBBON_HEADER_WRAP != 0 {
+        let header: Element<'_, Message> = if split_tabs {
+            column![
+                header.wrap().vertical_spacing(4),
+                container(widget::responsive(tab_strip))
+                    .height(strip.height)
+                    .width(Length::Fill),
+            ]
+            .width(Length::Fill)
+            .into()
+        } else if header_flags & RIBBON_HEADER_WRAP != 0 {
             header.wrap().vertical_spacing(4).into()
         } else {
             header.into()
