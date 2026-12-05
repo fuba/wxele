@@ -6632,13 +6632,13 @@ fn slide_table_prints_vertical_cells_after_reopening() {
           <a:graphic><a:graphicData uri="{A}/table"><a:tbl><a:tblPr/>
             <a:tblGrid><a:gridCol w="1270000"/><a:gridCol w="1270000"/></a:tblGrid>
             <a:tr h="1270000">
+              <a:tc><a:txBody><a:bodyPr vert="eaVert"/><a:lstStyle/>
+                <a:p><a:r><a:rPr lang="ja-JP" sz="1800"/><a:t>大阪</a:t></a:r></a:p>
+              </a:txBody><a:tcPr vert="horz"/></a:tc>
               <a:tc><a:txBody><a:bodyPr/><a:lstStyle/>
                 <a:p><a:r><a:rPr lang="ja-JP" sz="1800"/><a:t>{first}{next}</a:t></a:r></a:p>
                 <a:p><a:r><a:rPr lang="ja-JP" sz="1800"/><a:t>{column}</a:t></a:r></a:p>
               </a:txBody><a:tcPr vert="{direction}"/></a:tc>
-              <a:tc><a:txBody><a:bodyPr vert="eaVert"/><a:lstStyle/>
-                <a:p><a:r><a:rPr lang="ja-JP" sz="1800"/><a:t>大阪</a:t></a:r></a:p>
-              </a:txBody><a:tcPr vert="horz"/></a:tc>
             </a:tr>
           </a:tbl></a:graphicData></a:graphic>
         </p:graphicFrame>"#).as_bytes()).unwrap();
@@ -6651,7 +6651,25 @@ fn slide_table_prints_vertical_cells_after_reopening() {
         package.put(part, &slide);
         let doc = read(package).unwrap();
         let reopened = read(write(&doc).unwrap()).unwrap();
-        for doc in [doc, reopened] {
+        let mut edited = reopened.clone();
+        let Content::Slides(slides) = &mut edited.content else {
+            unreachable!()
+        };
+        slides[0].body.push_str("\n追");
+        let edited = read(write(&edited).unwrap()).unwrap();
+        let mut trimmed = edited.clone();
+        let Content::Slides(slides) = &mut trimmed.content else {
+            unreachable!()
+        };
+        let body = &mut slides[0].body;
+        body.truncate(body.strip_suffix("\n追").unwrap().len());
+        let trimmed = read(write(&trimmed).unwrap()).unwrap();
+        for (doc, has_added_paragraph) in [
+            (doc, false),
+            (reopened, false),
+            (edited, true),
+            (trimmed, false),
+        ] {
             let pages =
                 layout::print_pages_for(&doc, &mut TextEngine::default(), PrintScope::Workbook)
                     .unwrap();
@@ -6671,6 +6689,16 @@ fn slide_table_prints_vertical_cells_after_reopening() {
             assert_eq!(glyph(next).rotation, 0.);
             assert!(glyph("大").x < glyph("阪").x);
             assert!((glyph("大").y - glyph("阪").y).abs() < 0.01);
+            if has_added_paragraph {
+                assert_eq!(glyph(column).x > glyph("追").x, direction != "wordArtVert");
+            } else {
+                assert!(
+                    !pages[0]
+                        .draws
+                        .iter()
+                        .any(|draw| matches!(draw, Draw::Glyph(glyph) if glyph.unicode == "追"))
+                );
+            }
         }
     }
 }
@@ -8306,13 +8334,17 @@ fn typing_in_blank_paragraph_uses_the_last_formatted_run() {
     assert!(properties.child_ns("hlinkClick", A).is_none());
 }
 
+fn editable_slide_text_body(element: &Element) -> bool {
+    element.local() == "txBody" && matches!(element.namespace_uri(), Some(P | A))
+}
+
 fn append_to_last_text_body(root: &mut Element, lines: &[String]) -> Option<bool> {
     for index in (0..root.children.len()).rev() {
         let Node::Element(child) = &mut root.children[index] else {
             continue;
         };
         if child.local() == "p" && child.namespace_uri() == Some(A) {
-            if root.local() != "txBody" || root.namespace_uri() != Some(P) {
+            if !editable_slide_text_body(root) {
                 return Some(false);
             }
             let Node::Element(previous) = &root.children[index] else {
@@ -8460,7 +8492,7 @@ fn patch_slide(e: &mut Element, lines: &[String], index: &mut usize) -> Result<(
 }
 
 fn remove_trailing_paragraphs(e: &mut Element, keep: usize, index: &mut usize) -> Result<()> {
-    let text_body = e.local() == "txBody" && e.namespace_uri() == Some(P);
+    let text_body = editable_slide_text_body(e);
     let shape = e.local() == "sp" && e.namespace_uri() == Some(P);
     let mut kept_in_body = false;
     for node in std::mem::take(&mut e.children) {
