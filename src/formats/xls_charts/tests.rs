@@ -42,6 +42,11 @@ fn native_xls_keeps_pie_category_and_percentage_labels_in_print() {
         .child_mut("pieChart")
         .unwrap();
     let mut labels = pie.new_child("dLbls");
+    let mut point = pie.new_child("dLbl");
+    point.push(pie.new_child("idx").with("val", "0"));
+    point.push(pie.new_child("showVal").with("val", "1"));
+    point.push(pie.new_child("showPercent").with("val", "0"));
+    labels.push(point);
     for name in ["showCatName", "showPercent"] {
         labels.push(labels.new_child(name).with("val", "1"));
     }
@@ -64,6 +69,9 @@ fn native_xls_keeps_pie_category_and_percentage_labels_in_print() {
     };
     let chart = &sheets[1].charts[0];
     assert!(chart.pie.labels.default.category && chart.pie.labels.default.percent);
+    let first = &chart.pie.labels.points[&0];
+    assert!(first.category && first.value && !first.percent);
+    assert!(!chart.pie.labels.points.contains_key(&1));
     let pages = crate::layout::pages_for(
         &reopened,
         &mut crate::layout::TextEngine::default(),

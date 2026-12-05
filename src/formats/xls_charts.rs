@@ -441,12 +441,28 @@ fn pie_label_flags(labels: &Element, mut flags: u16) -> Result<u16> {
             option.local(),
             "showLegendKey" | "showBubbleSize" | "showLeaderLines"
         ) && !enabled
-            || option.local() == "dLblPos" && option.attr("val") == Some("bestFit"))
+            || option.local() == "dLblPos" && option.attr("val") == Some("bestFit")
+            || matches!(
+                (labels.local(), option.local()),
+                ("dLbls", "dLbl") | ("dLbl", "idx")
+            ))
         {
             return Err("このデータラベルの設定を保持するには XLSX で保存してください".into());
         }
     }
     Ok(flags)
+}
+
+fn append_pie_label_options(labels: &mut Element, flags: u16) {
+    for (name, mask) in PIE_LABEL_OPTIONS {
+        // The combined category-and-percentage bit enables both fields.
+        let enabled = flags & mask != 0 || mask & 0x12 != 0 && flags & 0x04 != 0;
+        labels.push(
+            labels
+                .new_child(name)
+                .with("val", if enabled { "1" } else { "0" }),
+        );
+    }
 }
 
 #[derive(Default)]
@@ -635,6 +651,9 @@ impl Series {
             if let Some(marker) = &style.marker {
                 write_marker_format(out, fonts, marker)?;
             }
+            if let Some(flags) = style.pie_label_flags {
+                record(0x100c, &flags.to_le_bytes(), out);
+            }
             record(0x1034, &[], out);
         }
         record(0x1045, &self.group.unwrap_or_default().to_le_bytes(), out);
@@ -651,6 +670,7 @@ struct PointFormat {
     no_line: bool,
     explosion: Option<u16>,
     marker: Option<ChartMarker>,
+    pie_label_flags: Option<u16>,
 }
 
 fn write_area_fill(
@@ -4044,11 +4064,9 @@ fn chart_group_for_write(
                 ));
             }
             let mut series = Series::from_xml(node, numeric_x, kind == "bubbleChart")?;
+            let label_layers = [group.child_ns("dLbls", C), node.child_ns("dLbls", C)];
             if pie {
-                for labels in [group.child_ns("dLbls", C), node.child_ns("dLbls", C)]
-                    .into_iter()
-                    .flatten()
-                {
+                for labels in label_layers.into_iter().flatten() {
                     series.pie_label_flags = Some(pie_label_flags(
                         labels,
                         series.pie_label_flags.unwrap_or_default(),
@@ -4164,11 +4182,32 @@ fn chart_group_for_write(
                                 no_line,
                                 explosion,
                                 marker: point_marker,
+                                pie_label_flags: None,
                             },
                         )
                         .is_some()
                     {
                         return Err("XLS グラフの項目番号が重複しています".into());
+                    }
+                }
+            }
+            if pie {
+                for layer in label_layers.into_iter().flatten() {
+                    let mut seen = std::collections::BTreeSet::new();
+                    for label in layer.elements().filter(|node| node.local() == "dLbl") {
+                        let index = label
+                            .child_ns("idx", C)
+                            .and_then(|node| node.attr("val"))
+                            .and_then(|value| value.parse::<u16>().ok())
+                            .filter(|index| *index < series.counts[0] && *index <= 31_999)
+                            .filter(|index| seen.insert(*index))
+                            .ok_or("XLS データラベルの項目番号が不正または重複しています")?;
+                        let point = series.point_formats.entry(index).or_default();
+                        let inherited = point
+                            .pie_label_flags
+                            .or(series.pie_label_flags)
+                            .unwrap_or_default();
+                        point.pie_label_flags = Some(pie_label_flags(label, inherited)?);
                     }
                 }
             }
@@ -4691,12 +4730,20 @@ impl BinaryChart {
                         }
                     }
                 }
-                0x100c
-                    if series_format_depth
-                        .is_some_and(|(owner, point)| owner + 1 == depth && point == 0xffff) =>
-                {
+                0x100c if series_format_depth.is_some_and(|(owner, _)| owner + 1 == depth) => {
                     if let Some(index) = active {
-                        chart.series[index].pie_label_flags = Some(word(data, 0)? & 0x57);
+                        let flags = Some(word(data, 0)? & 0x57);
+                        let (_, point) = series_format_depth.unwrap();
+                        let series = &mut chart.series[index];
+                        if point == 0xffff {
+                            series.pie_label_flags = flags;
+                        } else {
+                            series
+                                .point_formats
+                                .entry(point)
+                                .or_default()
+                                .pie_label_flags = flags;
+                        }
                     }
                 }
                 0x100b if series_format_depth.is_some_and(|(owner, _)| owner + 1 == depth) => {
@@ -5414,7 +5461,9 @@ impl BinaryChart {
                     if let Some(marker) = point.marker.as_ref().filter(|_| point_markers) {
                         super::charts::write_marker(&mut shape, marker);
                     }
-                    ser.push(shape);
+                    if shape.elements().count() > 1 || point.pie_label_flags.is_none() {
+                        ser.push(shape);
+                    }
                 }
             }
             if let Some(line) = series.line
@@ -5474,19 +5523,22 @@ impl BinaryChart {
                 }
                 ser.children.insert(paint_position, Node::Element(paint));
             }
-            if matches!(style.kind, "pieChart" | "doughnutChart")
-                && let Some(flags) = series.pie_label_flags
-            {
+            if pie {
                 let mut labels = root.new_child("dLbls");
-                for (name, mask) in PIE_LABEL_OPTIONS {
-                    // The legacy combined category-and-percent bit also enables both fields.
-                    let enabled = flags & mask != 0 || mask & 0x12 != 0 && flags & 0x04 != 0;
-                    labels.push(
-                        root.new_child(name)
-                            .with("val", if enabled { "1" } else { "0" }),
-                    );
+                for (&index, point) in &series.point_formats {
+                    if let Some(flags) = point.pie_label_flags {
+                        let mut label = root.new_child("dLbl");
+                        label.push(root.new_child("idx").with("val", &index.to_string()));
+                        append_pie_label_options(&mut label, flags);
+                        labels.push(label);
+                    }
                 }
-                ser.push(labels);
+                if let Some(flags) = series.pie_label_flags {
+                    append_pie_label_options(&mut labels, flags);
+                }
+                if labels.elements().next().is_some() {
+                    ser.push(labels);
+                }
             }
             for (part, cache_index, formula_index, numeric) in [
                 (
