@@ -23795,11 +23795,6 @@ fn draw_legend_with_trendlines(
         entries.iter().zip(items).enumerate()
     {
         let overflow = i + 1 == shown && items.len() > shown;
-        let name = if overflow {
-            format!("+{} {}", items.len() - i, if pie { "項目" } else { "系列" })
-        } else {
-            label.clone()
-        };
         let xx = x + inset + offset_x;
         let yy = start + offset_y;
         let line = line.min(height);
@@ -23908,26 +23903,45 @@ fn draw_legend_with_trendlines(
                 page.draws.push(swatch);
             }
         }
-        page.draws.push(Draw::Clip {
-            x: xx + label_offset,
-            y: yy,
-            w: (cell - label_offset - 2.).max(1.),
-            h: height - 3.,
-        });
+        let inset = if overflow { 0. } else { label_offset };
+        let label_x = xx + inset;
+        let label_width = (cell - inset - 2.).max(1.);
+        let label_height = height - 3.;
         let language = engine.chart_text_languages.legend.clone();
-        page.draws
-            .extend(engine.with_text_language(language, |engine| {
-                engine
-                    .shape(
-                        &name,
-                        &style,
-                        xx + label_offset,
-                        yy,
-                        (cell - label_offset - 2.).max(1.),
-                        height - 3.,
-                    )
-                    .0
-            }));
+        let draws = engine.with_text_language(language, |engine| {
+            if !overflow {
+                return engine
+                    .shape(label, &style, label_x, yy, label_width, label_height)
+                    .0;
+            }
+            let single_line = Style {
+                wrap: false,
+                ..style.clone()
+            };
+            let count = format!("+{}", items.len() - i);
+            let full = format!("{count} {}", if pie { "項目" } else { "系列" });
+            for caption in [&full, &count] {
+                let (draws, _, width) = engine.shape_metrics(
+                    caption,
+                    &single_line,
+                    label_x,
+                    yy,
+                    label_width,
+                    label_height,
+                );
+                if width <= label_width {
+                    return draws;
+                }
+            }
+            Vec::new()
+        });
+        page.draws.push(Draw::Clip {
+            x: label_x,
+            y: yy,
+            w: label_width,
+            h: label_height,
+        });
+        page.draws.extend(draws);
         page.draws.push(Draw::EndClip);
     }
     page.draws.push(Draw::EndClip);
@@ -31917,6 +31931,30 @@ mod glyph_image_tests {
             assert!(labels.starts_with("最初"), "{labels}");
             assert!(labels.ends_with("+2 系列"), "{labels}");
         }
+        let mut compact = Page {
+            width: 35.,
+            height: 82.,
+            label: String::new(),
+            draws: vec![],
+        };
+        draw_legend(
+            &mut compact,
+            &chart,
+            &mut engine,
+            [0., 0., 35., 82.],
+            &items,
+            &[],
+            None,
+        );
+        let labels: String = compact
+            .draws
+            .iter()
+            .filter_map(|draw| match draw {
+                Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(labels.ends_with("+2"), "{labels}");
     }
     #[test]
     fn short_vertical_legend_shows_both_series_names() {
