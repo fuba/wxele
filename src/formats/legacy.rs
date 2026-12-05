@@ -1114,11 +1114,17 @@ fn doc_paragraphs(units: &[u16], final_section: bool) -> Result<Vec<Paragraph>> 
 struct DocTableRow {
     start: usize,
     marks: Vec<usize>,
+    cell_paragraphs: Vec<usize>,
     end: usize,
     widths: Vec<i32>,
 }
 
-fn doc_table_row(main: &[u16], end: usize, edges: &[i16]) -> Option<DocTableRow> {
+fn doc_table_row(
+    main: &[u16],
+    end: usize,
+    edges: &[i16],
+    in_table: impl Fn(usize) -> bool,
+) -> Option<DocTableRow> {
     let widths: Vec<_> = edges
         .windows(2)
         .map(|edges| i32::from(edges[1]) - i32::from(edges[0]))
@@ -1127,6 +1133,7 @@ fn doc_table_row(main: &[u16], end: usize, edges: &[i16]) -> Option<DocTableRow>
         return None;
     }
     let mut marks = Vec::with_capacity(widths.len());
+    let mut cell_paragraphs = Vec::with_capacity(widths.len());
     let mut cursor = end;
     for _ in &widths {
         // The row terminator follows the final cell terminator directly.
@@ -1135,15 +1142,24 @@ fn doc_table_row(main: &[u16], end: usize, edges: &[i16]) -> Option<DocTableRow>
             return None;
         }
         marks.push(cursor);
-        cursor = main[..cursor]
-            .iter()
-            .rposition(|&unit| matches!(unit, 7 | 13))
-            .map_or(0, |mark| mark + 1);
+        let mut paragraphs = 1;
+        while let Some(previous) = cursor.checked_sub(1) {
+            match main[previous] {
+                7 => break,
+                13 if !in_table(previous) => break,
+                13 => paragraphs += 1,
+                _ => {}
+            }
+            cursor = previous;
+        }
+        cell_paragraphs.push(paragraphs);
     }
     marks.reverse();
+    cell_paragraphs.reverse();
     Some(DocTableRow {
         start: cursor,
         marks,
+        cell_paragraphs,
         end,
         widths,
     })
@@ -1162,7 +1178,7 @@ fn project_doc_table_rows(body: &mut Element, rows: &[(usize, &DocTableRow)]) ->
             body.children.push(node);
         }
         let mut tr = body.new_child("tr");
-        for &width in &row.widths {
+        for (&width, &count) in row.widths.iter().zip(&row.cell_paragraphs) {
             let mut cell = body.new_child("tc");
             let mut properties = body.new_child("tcPr");
             properties.push(
@@ -1171,10 +1187,14 @@ fn project_doc_table_rows(body: &mut Element, rows: &[(usize, &DocTableRow)]) ->
                     .with("w:w", &width.to_string()),
             );
             cell.push(properties);
-            let Some(Node::Element(content)) = children.next() else {
-                return Err("DOC の表のセルがありません".into());
-            };
-            cell.push(content);
+            for _ in 0..count {
+                let Some(Node::Element(content)) = children.next().filter(
+                    |node| matches!(node, Node::Element(element) if element.local() == "p"),
+                ) else {
+                    return Err("DOC の表のセルの段落がありません".into());
+                };
+                cell.push(content);
+            }
             tr.push(cell);
         }
         children.next().ok_or("DOC の表の行末がありません")?;
@@ -1197,7 +1217,7 @@ fn project_doc_table_rows(body: &mut Element, rows: &[(usize, &DocTableRow)]) ->
             table.push(tr);
             body.push(table);
         }
-        paragraph += row.widths.len() + 1;
+        paragraph += row.cell_paragraphs.iter().sum::<usize>() + 1;
     }
     body.children.extend(children);
     Ok(())
@@ -1205,9 +1225,12 @@ fn project_doc_table_rows(body: &mut Element, rows: &[(usize, &DocTableRow)]) ->
 
 #[test]
 fn doc_table_rows_keep_cell_text_and_widths_in_the_word_layout() {
-    let raw: Vec<_> = "前\r東京\u{7}大阪\u{7}\u{7}後\r".encode_utf16().collect();
-    let row = doc_table_row(&raw, 8, &[0, 960, 2400]).unwrap();
-    assert_eq!(row.marks, [4, 7]);
+    let raw: Vec<_> = "前\r東京\r京都\u{7}大阪\r神戸\u{7}\u{7}後\r"
+        .encode_utf16()
+        .collect();
+    let row = doc_table_row(&raw, 14, &[0, 960, 2400], |cp| matches!(cp, 4 | 10)).unwrap();
+    assert_eq!(row.marks, [7, 13]);
+    assert_eq!(row.cell_paragraphs, [2, 2]);
     let mut normalized = raw;
     for &mark in row.marks.iter().chain(std::iter::once(&row.end)) {
         normalized[mark] = 13;
@@ -1226,6 +1249,10 @@ fn doc_table_rows_keep_cell_text_and_widths_in_the_word_layout() {
         .map(|column| column.attr("w:w").unwrap())
         .collect();
     assert_eq!(widths, ["960", "1440"]);
+    let tables = super::docx_tables::read(&root).unwrap();
+    let cells = &tables.tables[0].rows[0].cells;
+    assert_eq!(cells[0].paragraphs, 1..3);
+    assert_eq!(cells[1].paragraphs, 3..5);
     package.put("word/document.xml", &root);
     let reopened = docx::read(package).unwrap();
     let Content::Text(paragraphs) = &reopened.content else {
@@ -1236,7 +1263,7 @@ fn doc_table_rows_keep_cell_text_and_widths_in_the_word_layout() {
             .iter()
             .map(|p| p.text.as_str())
             .collect::<Vec<_>>(),
-        ["前", "東京", "大阪", "後"]
+        ["前", "東京", "京都", "大阪", "神戸", "後"]
     );
     assert_eq!(
         crate::layout::pages(&reopened, &mut crate::layout::TextEngine::default())
@@ -1917,6 +1944,11 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
         Some((fc + (cp - start) * stride, piece_options.get(&prm)?))
     };
     use doc_paragraph_grid::ParagraphProperties;
+    let in_table = |cp| {
+        locate_paragraph_options(cp).is_some_and(|(fc, piece)| {
+            ParagraphProperties::is_in_table(paragraph_properties.as_ref(), fc, piece)
+        })
+    };
     let mut table_rows = Vec::new();
     let mut table_mark_count = 0;
     for (cp, _) in main.iter().enumerate().filter(|(_, unit)| **unit == 7) {
@@ -1927,19 +1959,7 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
             table_mark_count += 1;
             if let Some(row) =
                 ParagraphProperties::table_edges(paragraph_properties.as_ref(), fc, piece)
-                    .and_then(|edges| doc_table_row(main, cp, edges))
-                    .filter(|row| {
-                        !row.start.checked_sub(1).is_some_and(|before| {
-                            main[before] == 13
-                                && locate_paragraph_options(before).is_some_and(|(fc, piece)| {
-                                    ParagraphProperties::is_in_table(
-                                        paragraph_properties.as_ref(),
-                                        fc,
-                                        piece,
-                                    )
-                                })
-                        })
-                    })
+                    .and_then(|edges| doc_table_row(main, cp, edges, in_table))
             {
                 table_rows.push(row);
             }
@@ -2006,7 +2026,7 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
             for &mark in row.marks.iter().chain(std::iter::once(&row.end)) {
                 normalized[mark] = 13;
             }
-            paragraph += row.marks.len() + 1;
+            paragraph += row.cell_paragraphs.iter().sum::<usize>() + 1;
             previous_end = row.end + 1;
         }
         normalized
