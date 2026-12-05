@@ -7973,6 +7973,21 @@ mod format_editor_tests {
             send(release, first),
             Some(Message::GridDoubleClick(1, 1))
         ));
+        let above_grid = Point::new(bounds.x + 10., bounds.y - 1.);
+        let _ = send(
+            mouse::Event::CursorMoved {
+                position: above_grid,
+            },
+            mouse::Cursor::Available(above_grid),
+        );
+        let trackpad = mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Pixels { x: -6., y: -6. },
+        };
+        assert!(send(trackpad, first).is_none());
+        assert!(matches!(
+            send(trackpad, first),
+            Some(Message::Scroll(1, -1))
+        ));
         assert!(send(mouse::Event::CursorLeft, mouse::Cursor::Unavailable).is_none());
         assert!(
             send(
@@ -61667,6 +61682,13 @@ impl canvas::Program<Message> for Grid<'_> {
             state.dimension_boundary_click = None;
         }
         let mut point = cursor.position_in(bounds);
+        if matches!(
+            event,
+            canvas::Event::Mouse(mouse::Event::CursorMoved { .. })
+        ) && point.is_none()
+        {
+            state.wheel_remainder = Default::default();
+        }
         if matches!(
             event,
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right))
