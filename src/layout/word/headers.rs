@@ -1382,6 +1382,57 @@ fn header_table_autofit_reserves_width_for_side_ruby() {
 }
 
 #[test]
+fn header_draws_a_discretionary_hyphen_only_at_a_wrap() {
+    let style = Style {
+        size: 12.,
+        wrap: true,
+        ..Default::default()
+    };
+    let paragraph = Paragraph {
+        spans: vec![Span {
+            value: Value::Text("Start counter\u{ad}productive".into()),
+            style: style.clone(),
+            script: 0,
+            baseline_shift: 0.,
+            horizontal_in_vertical: None,
+            decorations: None,
+        }],
+        format: Default::default(),
+        style,
+    };
+    let mut engine = TextEngine::default();
+    let mut hyphen_advance = |width| {
+        render_paragraphs(
+            std::slice::from_ref(&paragraph),
+            &mut engine,
+            width,
+            PageNumbers {
+                page: 1,
+                total: 1,
+                section: 1,
+            },
+            &Headers {
+                tab_interval: 36.,
+                ..Default::default()
+            },
+            None,
+            (false, false),
+            (&[], 0.),
+        )
+        .unwrap()
+        .draws
+        .iter()
+        .find_map(|draw| match draw {
+            Draw::Glyph(glyph) if glyph.unicode == "\u{ad}" => Some(glyph.advance),
+            _ => None,
+        })
+        .unwrap_or(0.)
+    };
+    assert_eq!(hyphen_advance(300.), 0.);
+    assert!((70..110).any(|width| hyphen_advance(width as f32) > 0.));
+}
+
+#[test]
 fn header_table_ruby_keeps_spacing_when_manual_break_is_justified() {
     use crate::formats::word_runs::{Ruby, RubyAlignment};
     let style = Style {
@@ -1707,6 +1758,7 @@ fn render_paragraphs(
             );
         let distributed = paragraph.format.alignment == ParagraphAlignment::Distributed;
         let (draws, height, measured_width, lines) = if distributed
+            || spans.text.iter().any(|run| run.text.contains('\u{ad}'))
             || !spans.rubies.is_empty()
             || !spans.horizontal_in_vertical.is_empty()
             || !spans.decorations.is_empty()
