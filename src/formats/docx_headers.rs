@@ -1126,7 +1126,10 @@ impl Parser<'_> {
                     };
                     let value = if base.is_empty()
                         || reading.is_empty()
-                        || base.chars().chain(reading.chars()).any(char::is_control)
+                        || base
+                            .chars()
+                            .any(|ch| ch.is_control() && !matches!(ch, '\r' | '\n'))
+                        || reading.chars().any(char::is_control)
                     {
                         Value::Text(base)
                     } else {
@@ -1471,6 +1474,76 @@ mod tests {
             })
             .collect();
         assert_eq!(runs, [("A", "Arial"), ("京…", "游明朝"), ("🦀", "Unicode")]);
+    }
+
+    #[test]
+    fn docx_tables_print_both_halves_of_ruby_across_manual_line_breaks() {
+        let table = |first, second, reading, vertical| {
+            let direction = if vertical {
+                r#"<w:textDirection w:val="tbRl"/>"#
+            } else {
+                ""
+            };
+            format!(
+                r#"<w:tbl><w:tblPr><w:tblLayout w:type="autofit"/></w:tblPr>
+                <w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:tc>
+                <w:tcPr>{direction}</w:tcPr><w:p><w:r><w:ruby>
+                <w:rubyPr><w:hps w:val="12"/><w:hpsBaseText w:val="32"/></w:rubyPr>
+                <w:rt><w:r><w:t>{reading}</w:t></w:r></w:rt>
+                <w:rubyBase><w:r><w:t>{first}</w:t><w:br/><w:t>{second}</w:t></w:r></w:rubyBase>
+                </w:ruby></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+            )
+        };
+        let mut package = docx::write(&Document::new(Kind::Document)).unwrap();
+        let mut rels = super::super::word_headers::relationships(&package).unwrap();
+        let mut references = String::new();
+        for (kind, tag, content) in [
+            ("header", "hdr", table("春", "夏", "はるなつ", false)),
+            ("footer", "ftr", table("秋", "冬", "あきふゆ", false)),
+        ] {
+            let part = format!("word/{kind}1.xml");
+            let id = super::super::word_headers::add_relation(&mut rels, kind, &part);
+            references.push_str(&format!(
+                r#"<w:{kind}Reference w:type="default" r:id="{id}"/>"#
+            ));
+            package.parts.insert(
+                part,
+                format!(r#"<w:{tag} xmlns:w="{W}">{content}</w:{tag}>"#).into_bytes(),
+            );
+        }
+        package.put("word/_rels/document.xml.rels", &rels);
+        let body = table("東", "京", "とうきょう", true);
+        package.parts.insert(
+            "word/document.xml".into(),
+            format!(
+                r#"<w:document xmlns:w="{W}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>{body}<w:sectPr>{references}</w:sectPr></w:body></w:document>"#,
+            )
+            .into_bytes(),
+        );
+        let doc = docx::read(package).unwrap();
+        let pages = layout::print_pages_for(
+            &doc,
+            &mut layout::TextEngine::default(),
+            layout::PrintScope::Workbook,
+        )
+        .unwrap();
+        assert_eq!(pages.len(), 1);
+        let glyph = |text| {
+            pages[0]
+                .draws
+                .iter()
+                .find_map(|draw| match draw {
+                    layout::Draw::Glyph(glyph) if glyph.unicode == text => Some(glyph),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing printed glyph {text}"))
+        };
+        for (base, reading) in [("春", "は"), ("夏", "な"), ("秋", "あ"), ("冬", "ふ")] {
+            assert!(glyph(reading).y < glyph(base).y);
+        }
+        assert!(glyph("東").x > glyph("京").x);
+        assert!(glyph("と").x > glyph("東").x);
+        assert!(glyph("き").x > glyph("京").x);
     }
 
     #[test]
