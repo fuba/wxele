@@ -308,7 +308,13 @@ fn read_stories(
     Ok(())
 }
 
-pub(crate) fn separator_mark(element: &Element) -> Option<bool> {
+pub(crate) fn separator_paragraph_marks(story: &Element) -> Vec<Option<bool>> {
+    let mut paragraphs = Vec::new();
+    super::docx::body_paragraphs(story, &mut paragraphs);
+    paragraphs.into_iter().map(separator_mark).collect()
+}
+
+fn separator_mark(element: &Element) -> Option<bool> {
     if element.namespace_uri() == Some(W) {
         match element.local() {
             "separator" => return Some(false),

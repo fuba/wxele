@@ -9,8 +9,7 @@ const SEPARATOR_HEIGHT: f32 = 6.;
 const NOTE_SIZE: f32 = 9.;
 
 struct SeparatorStory {
-    mark: Option<bool>,
-    paragraphs: Vec<(Paragraph, Vec<Span>)>,
+    paragraphs: Vec<(Paragraph, Vec<Span>, Option<bool>)>,
 }
 
 #[derive(Clone)]
@@ -136,22 +135,62 @@ fn separator(
     width: f32,
     continuation: bool,
 ) -> Result<Separator> {
+    if !width.is_finite() || width <= 0. {
+        return Err("脚注の区切りを配置する幅がありません".into());
+    }
     let mut height = 0.;
     let mut draws = Vec::new();
-    if let Some(long) = story.map_or(Some(continuation), |story| story.mark) {
-        height = SEPARATOR_HEIGHT;
-        draws.push(Draw::Line {
-            x: 0.,
-            y: 3.,
-            x2: if long { width } else { width.min(72.) },
-            y2: 3.,
-            width: 0.5,
-            color: [0, 0, 0],
-        });
-    }
+    let draw_rule =
+        |draws: &mut Vec<Draw>, height: &mut f32, left: f32, right: f32, long, alignment| {
+            let length = if long {
+                right - left
+            } else {
+                (right - left).min(72.)
+            };
+            let spare = right - left - length;
+            let x = left
+                + match alignment {
+                    ParagraphAlignment::Center => spare / 2.,
+                    ParagraphAlignment::Right => spare,
+                    _ => 0.,
+                };
+            let y = *height + 3.;
+            draws.push(Draw::Line {
+                x,
+                y,
+                x2: x + length,
+                y2: y,
+                width: 0.5,
+                color: [0, 0, 0],
+            });
+            *height += SEPARATOR_HEIGHT;
+        };
     if let Some(story) = story {
         let mut after: f32 = 0.;
-        for (paragraph, spans) in &story.paragraphs {
+        for (paragraph, spans, mark) in &story.paragraphs {
+            if paragraph.text.is_empty() && mark.is_none() {
+                continue;
+            }
+            height += after.max(paragraph.format.before_points(paragraph.style.size, false));
+            if let Some(long) = mark {
+                let indent = paragraph.format.indent.points(paragraph.style.size);
+                let rtl = paragraph.format.word_right_to_left;
+                let left = (indent.left + if rtl { 0. } else { indent.first_line })
+                    .max(0.)
+                    .min(width);
+                let right = (width - indent.right - if rtl { indent.first_line } else { 0. })
+                    .clamp(left, width);
+                if right > left {
+                    draw_rule(
+                        &mut draws,
+                        &mut height,
+                        left,
+                        right,
+                        *long,
+                        paragraph.format.alignment,
+                    );
+                }
+            }
             if !paragraph.text.is_empty() {
                 let (content, lines) = shape_segment(
                     engine,
@@ -163,19 +202,27 @@ fn separator(
                     true,
                     (36., None, None, false, false),
                 )?;
-                height += after.max(paragraph.format.before_points(paragraph.style.size, false));
                 draws.extend(
                     content
                         .into_iter()
                         .map(|draw| transform_draw(draw, 1., 0., height)),
                 );
                 height += lines.last().map_or(0., |line| line.top + line.height);
-                after = paragraph
-                    .format
-                    .after_points(paragraph.style.size, 0., false);
             }
+            after = paragraph
+                .format
+                .after_points(paragraph.style.size, 0., false);
         }
         height += after;
+    } else {
+        draw_rule(
+            &mut draws,
+            &mut height,
+            0.,
+            width,
+            continuation,
+            ParagraphAlignment::Left,
+        );
     }
     Ok(Separator { height, draws })
 }
@@ -346,11 +393,12 @@ pub(super) fn prepare(
     let prepare_separator = |story: Option<word_notes::NoteStory>| -> Result<_> {
         story
             .map(|story| {
-                let mark = word_notes::separator_mark(&story.markup);
+                let marks = word_notes::separator_paragraph_marks(&story.markup);
                 let paragraphs = styles
                     .paragraphs(&story, "")?
                     .into_iter()
-                    .map(|(mut paragraph, mut spans, mut pictures)| {
+                    .zip(marks)
+                    .map(|((mut paragraph, mut spans, mut pictures), mark)| {
                         if !print_hidden_text {
                             tables::omit_hidden_text(
                                 &mut paragraph,
@@ -359,14 +407,15 @@ pub(super) fn prepare(
                                 &mut [],
                             );
                         }
-                        if pictures.inline.is_empty() {
+                        let (paragraph, spans) = if pictures.inline.is_empty() {
                             (paragraph, spans)
                         } else {
                             paragraph_with_pictures(&paragraph, &spans, &pictures.inline)
-                        }
+                        };
+                        (paragraph, spans, mark)
                     })
                     .collect();
-                Ok(SeparatorStory { mark, paragraphs })
+                Ok(SeparatorStory { paragraphs })
             })
             .transpose()
     };
@@ -901,7 +950,8 @@ mod tests {
             <w:pos w:val="sectEnd"/></w:footnotePr></w:settings>"#.to_vec());
         let original = String::from_utf8(package.parts["word/footnotes.xml"].clone()).unwrap();
         package.parts.insert("word/footnotes.xml".into(), original.replace("</w:footnotes>",
-            r#"<w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p>
+            r#"<w:footnote w:type="continuationSeparator" w:id="0"><w:p>
+            <w:pPr><w:ind w:left="400" w:right="200"/></w:pPr><w:r><w:continuationSeparator/></w:r></w:p>
             <w:p><w:r><w:t>Continued</w:t></w:r></w:p></w:footnote></w:footnotes>"#).into_bytes());
         let pages = crate::layout::pages(&doc, &mut TextEngine::default()).unwrap();
         assert!(pages.len() > 2);
@@ -919,7 +969,7 @@ mod tests {
                 page.draws
                     .iter()
                     .any(|draw| matches!(draw, Draw::Line {x, x2, width, ..}
-                    if *width == 0.5 && (*x2 - *x - 214.).abs() < 0.1))
+                    if *width == 0.5 && (*x - 38.).abs() < 0.1 && (*x2 - *x - 184.).abs() < 0.1))
             );
         }
         assert!(
