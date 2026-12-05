@@ -1394,7 +1394,7 @@ mod format_editor_tests {
             unreachable!()
         };
         let cell = sheets[0].cell(1, 1).unwrap();
-        let draft = app.formula_ruby_cell(cell).unwrap();
+        let draft = app.formula_ruby_cell(&sheets[0]).unwrap();
         assert_eq!(draft.phonetic_text.as_deref(), Some("おおさか"));
         assert_eq!(draft.rich_text_runs[0].range.start, "新横浜・".len());
         assert_eq!(draft.rich_text_runs[0].bold, Some(true));
@@ -1405,10 +1405,7 @@ mod format_editor_tests {
         let Content::Sheets(sheets) = &app.doc().content else {
             unreachable!()
         };
-        assert!(
-            app.formula_ruby_cell(sheets[0].cell(1, 1).unwrap())
-                .is_none()
-        );
+        assert!(app.formula_ruby_cell(&sheets[0]).is_none());
         let _ = app.update(Message::CellInput("新横浜・大阪".into()));
         let _ = app.update(Message::OpenSheetPhonetics);
         let Content::Sheets(sheets) = &app.doc().content else {
@@ -1419,6 +1416,56 @@ mod format_editor_tests {
             Some("おおさか")
         );
         assert!(!app.grid_inline_edit);
+        assert_eq!(app.tabs[0].undo.len(), history + 1);
+    }
+
+    #[test]
+    fn formula_bar_offers_ruby_for_new_text_before_cell_commit() {
+        let mut app = app();
+        app.select_cells((30, 8), (30, 8));
+        let history = app.tabs[0].undo.len();
+        for input in ["", "123", "=1+2"] {
+            let _ = app.update(Message::CellInput(input.into()));
+            let Content::Sheets(sheets) = &app.doc().content else {
+                unreachable!()
+            };
+            assert!(app.formula_ruby_cell(&sheets[0]).is_none(), "{input}");
+        }
+        for input in ["'123", "東京😀"] {
+            let _ = app.update(Message::CellInput(input.into()));
+            let Content::Sheets(sheets) = &app.doc().content else {
+                unreachable!()
+            };
+            let draft = app.formula_ruby_cell(&sheets[0]).unwrap();
+            assert_eq!(draft.input, input);
+            assert!(!draft.has_current_phonetic());
+        }
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        sheets[0].column_styles.insert(
+            8,
+            Style {
+                number_format: "@".into(),
+                ..Default::default()
+            },
+        );
+        let _ = app.update(Message::CellInput("123".into()));
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        assert_eq!(app.formula_ruby_cell(&sheets[0]).unwrap().input, "'123");
+        let _ = app.update(Message::CellInput("東京😀".into()));
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        assert!(sheets[0].cell(30, 8).is_none());
+        assert_eq!(app.tabs[0].undo.len(), history);
+        let _ = app.update(Message::OpenSheetPhonetics);
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        assert_eq!(sheets[0].cell(30, 8).unwrap().input, "東京😀");
         assert_eq!(app.tabs[0].undo.len(), history + 1);
     }
 
@@ -37826,23 +37873,26 @@ impl App {
         )
     }
 
-    fn formula_ruby_cell<'a>(&self, cell: &'a Cell) -> Option<std::borrow::Cow<'a, Cell>> {
+    fn formula_ruby_cell<'a>(&self, sheet: &'a Sheet) -> Option<std::borrow::Cow<'a, Cell>> {
         use std::borrow::Cow;
 
-        let mut shown = Cow::Borrowed(cell);
-        if !cell.has_user_input(&self.cell_input) && !self.doc().read_only {
+        let (row, col) = self.selected;
+        let cell = sheet.cell(row, col);
+        if !self.doc().read_only && cell.is_none_or(|cell| !cell.has_user_input(&self.cell_input)) {
             if self.cell_input.is_empty() {
                 return None;
             }
+            let mut shown =
+                cell.map_or_else(|| Cow::Owned(sheet.blank_cell(row, col)), Cow::Borrowed);
             let draft = shown.to_mut();
             draft.set_user_input(self.cell_input.clone());
             if !draft.input.starts_with('\'') && Cell::needs_text_prefix(&draft.input) {
                 return None;
             }
-        } else if cell.value_type != 2 || cell.input.starts_with('=') {
-            return None;
+            return Some(shown);
         }
-        Some(shown)
+        cell.filter(|cell| cell.value_type == 2 && !cell.input.starts_with('='))
+            .map(Cow::Borrowed)
     }
 
     fn cancel_cell_draft(&mut self) -> bool {
@@ -58796,9 +58846,8 @@ impl App {
                 };
                 let inline = self.grid_inline_edit && editable;
                 let text_cell = active_row_visible
-                    .then(|| sheet.cell(self.selected.0, self.selected.1))
-                    .flatten()
-                    .and_then(|cell| self.formula_ruby_cell(cell));
+                    .then(|| self.formula_ruby_cell(sheet))
+                    .flatten();
                 let ruby_preview = text_cell.as_deref().and_then(|cell| {
                     use crate::ui_abi::{
                         FORMULA_RUBY_ADD, FORMULA_RUBY_HIDDEN, FORMULA_RUBY_VISIBLE,
