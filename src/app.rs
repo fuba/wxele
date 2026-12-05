@@ -3205,6 +3205,7 @@ mod format_editor_tests {
             }
             let mut grid = Grid {
                 fill_source: None,
+                workbook_id: None,
                 document_language: None,
                 filtered_selection_rows: None,
                 sheet: &sheets[0],
@@ -3505,6 +3506,7 @@ mod format_editor_tests {
             };
             let grid = Grid {
                 fill_source: None,
+                workbook_id: None,
                 document_language: None,
                 filtered_selection_rows: None,
                 sheet: &sheets[0],
@@ -3977,6 +3979,7 @@ mod format_editor_tests {
             };
             let grid = Grid {
                 fill_source: None,
+                workbook_id: None,
                 document_language: None,
                 filtered_selection_rows: None,
                 sheet: &sheets[0],
@@ -7311,6 +7314,7 @@ mod format_editor_tests {
         };
         let grid = Grid {
             fill_source: None,
+            workbook_id: None,
             document_language: None,
             filtered_selection_rows: None,
             resize_enabled: true,
@@ -7818,6 +7822,38 @@ mod format_editor_tests {
             Some(Message::GridSelect(1, 1))
         ));
         let release = canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        let first_book = Grid {
+            workbook_id: Some("first"),
+            ..grid.clone()
+        };
+        let next_book = Grid {
+            workbook_id: Some("second"),
+            ..grid.clone()
+        };
+        let mut switched = GridState::default();
+        for event in [&press, &release] {
+            let _ = canvas::Program::update(&first_book, &mut switched, event, bounds, cell_cursor);
+        }
+        let _ = canvas::Program::update(&next_book, &mut switched, &press, bounds, cell_cursor);
+        assert!(matches!(
+            canvas::Program::update(&next_book, &mut switched, &release, bounds, cell_cursor)
+                .and_then(|action| action.into_inner().0),
+            Some(Message::GridFinishSelection(Some((1, 1))))
+        ));
+        let _ = canvas::Program::update(&next_book, &mut switched, &press, bounds, cell_cursor);
+        assert!(switched.dragging);
+        let mut next_sheet = grid.sheet.clone();
+        next_sheet.name = "別シート".into();
+        let next_sheet_grid = Grid {
+            sheet: &next_sheet,
+            ..next_book
+        };
+        assert!(
+            canvas::Program::update(&next_sheet_grid, &mut switched, &release, bounds, cell_cursor)
+                .and_then(|action| action.into_inner().0)
+                .is_none()
+        );
+        assert!(!switched.dragging);
         let mut repeated_press = GridState::default();
         for _ in 0..2 {
             let _ =
@@ -8866,6 +8902,7 @@ mod format_editor_tests {
         };
         let grid = Grid {
             fill_source: None,
+            workbook_id: None,
             document_language: None,
             filtered_selection_rows: None,
             resize_enabled: true,
@@ -8973,6 +9010,7 @@ mod format_editor_tests {
         sheet.column_outline_levels.extend([(1, 1), (2, 1)]);
         let grid = Grid {
             fill_source: None,
+            workbook_id: None,
             document_language: None,
             filtered_selection_rows: None,
             resize_enabled: true,
@@ -9068,6 +9106,7 @@ mod format_editor_tests {
         });
         let grid = Grid {
             fill_source: None,
+            workbook_id: None,
             document_language: None,
             filtered_selection_rows: None,
             resize_enabled: true,
@@ -9117,6 +9156,7 @@ mod format_editor_tests {
         sheet.shapes.clear();
         let grid = Grid {
             fill_source: None,
+            workbook_id: None,
             document_language: None,
             filtered_selection_rows: None,
             resize_enabled: true,
@@ -9285,6 +9325,7 @@ mod format_editor_tests {
         });
         let grid = Grid {
             fill_source: None,
+            workbook_id: None,
             document_language: None,
             filtered_selection_rows: None,
             sheet: &pictures,
@@ -58810,6 +58851,7 @@ impl App {
                 });
                 let grid = Grid {
                     sheet,
+                    workbook_id: Some(&self.tabs[self.active].id),
                     document_language,
                     fill_source: (editable
                         && !self.grid_inline_edit
@@ -60420,6 +60462,7 @@ impl canvas::Program<Message> for SheetTabClicks<'_> {
 #[derive(Clone)]
 struct Grid<'a> {
     sheet: &'a Sheet,
+    workbook_id: Option<&'a str>,
     document_language: Option<String>,
     fill_source: Option<PrintArea>,
     clipboard_outline: Option<PrintArea>,
@@ -60455,6 +60498,7 @@ enum GridDrawing {
 }
 #[derive(Default)]
 struct GridState {
+    sheet_identity: Option<(String, String)>,
     cell_image: std::cell::RefCell<Option<(u64, image::Handle)>>,
     rendered_shapes: std::cell::RefCell<Vec<(GridDrawing, Rectangle, image::Handle)>>,
     wheel_remainder: ui_runtime::GridWheelState,
@@ -61928,6 +61972,19 @@ impl canvas::Program<Message> for Grid<'_> {
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
         use crate::ui_abi::{GridPointerAction as A, GridPointerEvent as E, GridTarget};
+        if let Some(workbook) = self.workbook_id
+            && state.sheet_identity.as_ref().is_none_or(|(id, name)| {
+                id != workbook || name != &self.sheet.name
+            })
+        {
+            *state = GridState {
+                sheet_identity: Some((workbook.to_owned(), self.sheet.name.clone())),
+                shift_down: state.shift_down,
+                control_down: state.control_down,
+                fill_copy_only: state.fill_copy_only,
+                ..GridState::default()
+            };
+        }
         // Iced passes the latest cursor to every event in a batch. A move
         // carries its own position, which applies to the presses and releases
         // before the next move in that batch.
