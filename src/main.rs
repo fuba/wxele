@@ -214,8 +214,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let physical =
             args[1] == "--export-print" || verify_printer || print_cups || render_print_layout;
-        if let Err(error) = formats::refresh_scheduled_pivots_for_output(&mut doc) {
-            eprintln!("ピボットの自動再集計を中止しました: {error}");
+        if let Err(error) = formats::refresh_scheduled_pivots_for_output(&mut doc, &mut engine) {
+            eprintln!("{error}");
         }
         let pages = if ignore_print_area {
             if saved_show || show_name.is_some() || include_hidden_slides {

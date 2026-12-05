@@ -701,11 +701,28 @@ pub fn open(path: &Path) -> Result<Document> {
 
 /// Applies the same refresh-on-open policy as the editor before generating output.
 /// The caller can still use the saved values if planning a refresh fails.
-pub fn refresh_scheduled_pivots_for_output(doc: &mut Document) -> Result<()> {
+pub fn refresh_scheduled_pivots_for_output(
+    doc: &mut Document,
+    engine: &mut crate::layout::TextEngine,
+) -> Result<()> {
     if doc.kind() == Kind::Spreadsheet && doc.package.is_some() && !doc.read_only {
-        let plan = pivot_cache::prepare_refresh_scheduled(doc)?;
+        let plan = pivot_cache::prepare_refresh_scheduled(doc)
+            .map_err(|error| format!("ピボットの自動再集計を中止しました: {error}"))?;
         if plan.has_changes() {
             plan.apply(doc);
+            if let Content::Sheets(sheets) = &mut doc.content {
+                engine
+                    .with_document_language(doc.package.as_deref(), |engine| {
+                        for sheet in sheets {
+                            crate::cells::grow_automatic_column_widths(sheet, engine)?;
+                            crate::cells::refresh_automatic_row_heights(sheet, engine)?;
+                        }
+                        Ok(())
+                    })
+                    .map_err(|error: String| {
+                        format!("再集計後のセル寸法を調整できません: {error}")
+                    })?;
+            }
         }
     }
     Ok(())

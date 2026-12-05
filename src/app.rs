@@ -26686,9 +26686,19 @@ mod format_editor_tests {
         assert_eq!(totals(app.doc()), (Some(20.), Some(10.5)));
         let mut output = formats::open(&path).unwrap();
         assert_eq!(totals(&output), (Some(20.), Some(10.)));
-        formats::refresh_scheduled_pivots_for_output(&mut output).unwrap();
-        assert_eq!(totals(&output), totals(app.doc()));
+        let Content::Sheets(sheets) = &mut output.content else {
+            unreachable!()
+        };
+        sheets[1].widths.extend([(7, 8.), (8, 8.)]);
+        sheets[1].automatic_column_widths.insert(8, 8.);
         let mut engine = TextEngine::default();
+        formats::refresh_scheduled_pivots_for_output(&mut output, &mut engine).unwrap();
+        assert_eq!(totals(&output), totals(app.doc()));
+        let Content::Sheets(sheets) = &output.content else {
+            unreachable!()
+        };
+        assert_eq!(sheets[1].stored_column_width(7), 8.);
+        assert!(sheets[1].stored_column_width(8) > 8.);
         let pages =
             layout::print_pages_for(&output, &mut engine, layout::PrintScope::Sheet(1)).unwrap();
         let printed_text: String = pages
