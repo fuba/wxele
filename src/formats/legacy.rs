@@ -1167,7 +1167,7 @@ fn doc_table_row(
 }
 
 fn doc_table_borders<'a>(
-    edges: impl IntoIterator<Item = (&'static str, &'a [u8])>,
+    edges: impl IntoIterator<Item = (&'static str, &'a [u8], bool)>,
     tag: &str,
     warnings: &mut Vec<String>,
 ) -> Result<Option<Element>> {
@@ -1175,8 +1175,16 @@ fn doc_table_borders<'a>(
         "xmlns:w",
         "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
     );
-    for (name, bytes) in edges {
+    for (name, bytes, explicit) in edges {
         match bytes {
+            [255, 255, 255, 255]
+            | [255, 255, 255, 255, 255, 255, 255, 255]
+            | [_, 0, _, _]
+            | [_, _, _, _, _, 0, _, _]
+                if explicit =>
+            {
+                borders.push(borders.new_child(name).with("w:val", "nil"));
+            }
             [255, 255, 255, 255] => {}
             [_, _, _, _] => doc_border(&mut borders, name, bytes, warnings)?,
             [red, green, blue, automatic, width, kind, flags, reserved] => {
@@ -1196,24 +1204,51 @@ fn doc_table_borders<'a>(
 }
 
 impl DocTableRow {
-    fn apply_borders(
+    fn apply_borders<'a>(
         &mut self,
         row: Option<&[u8]>,
-        cells: &[[[u8; 4]; 4]],
+        cells: &'a [[[u8; 4]; 4]],
+        changes: impl IntoIterator<Item = &'a doc_paragraph_grid::CellBorderChange>,
         warnings: &mut Vec<String>,
     ) -> Result<()> {
         const SIDES: [&str; 4] = ["top", "left", "bottom", "right"];
+        const CELL_EDGES: [&str; 6] = ["top", "left", "bottom", "right", "tl2br", "tr2bl"];
         if let Some(row) = row {
             let edges = SIDES.into_iter().chain(["insideH", "insideV"]);
             self.row_borders = doc_table_borders(
-                edges.zip(row.chunks_exact(row.len() / 6)),
+                edges
+                    .zip(row.chunks_exact(row.len() / 6))
+                    .map(|(name, bytes)| (name, bytes, false)),
                 "tblBorders",
                 warnings,
             )?;
         }
-        for cell in cells {
+        let mut selected = vec![[None; 6]; self.cell_paragraphs.len()];
+        for (target, cell) in selected.iter_mut().zip(cells) {
+            for (target, border) in target.iter_mut().zip(cell) {
+                *target = Some((border.as_slice(), false));
+            }
+        }
+        for change in changes {
+            let end = change.end.min(selected.len());
+            if let Some(cells) = selected.get_mut(change.first..end) {
+                for cell in cells {
+                    for (index, target) in cell.iter_mut().enumerate() {
+                        if change.edges & (1 << index) != 0 {
+                            *target = Some((change.border.as_slice(), true));
+                        }
+                    }
+                }
+            }
+        }
+        for cell in selected {
             self.cell_borders.push(doc_table_borders(
-                SIDES.into_iter().zip(cell.iter().map(<[u8; 4]>::as_slice)),
+                CELL_EDGES
+                    .into_iter()
+                    .zip(cell)
+                    .filter_map(|(name, border)| {
+                        border.map(|(bytes, explicit)| (name, bytes, explicit))
+                    }),
                 "tcBorders",
                 warnings,
             )?);
@@ -1359,9 +1394,17 @@ fn doc_table_rows_keep_cell_text_and_widths_in_the_word_layout() {
     let mut next = doc_table_row(&raw, 19, &[240, 1200, 2160], |_| false).unwrap();
     let mut row_borders = [0; 48];
     row_borders[16..24].copy_from_slice(&[10, 20, 30, 0, 16, 1, 0, 0]);
+    let border_records = [
+        0x20, 0xd6, 7, 0, 2, 0x01, 8, 1, 5, 0, // magenta top across both cells
+        0x2f, 0xd6, 11, 0, 1, 0x01, 255, 255, 255, 255, 255, 255, 255, 255, // clear first top
+        0x2f, 0xd6, 11, 1, 2, 0x10, 40, 80, 120, 0, 8, 1, 0, 0, // second diagonal
+    ];
+    let piece = doc_paragraph_grid::piece_options(1, &[&border_records], &[]).unwrap();
+    let (_, _, changes) = doc_paragraph_grid::ParagraphProperties::table_borders(None, 0, &piece);
     next.apply_borders(
         Some(&row_borders),
         &[[[0; 4], [8, 1, 6, 0], [255; 4], [0; 4]]],
+        changes,
         &mut Vec::new(),
     )
     .unwrap();
@@ -1393,6 +1436,15 @@ fn doc_table_rows_keep_cell_text_and_widths_in_the_word_layout() {
     assert_eq!(second.grid_after, 1);
     assert_eq!(second.cells[0].paragraphs, 5..6);
     assert_eq!(second.cells[1].paragraphs, 6..7);
+    assert_eq!(second.cells[0].borders[0].as_ref().unwrap().width, 0.);
+    assert_eq!(
+        second.cells[1].borders[0].as_ref().unwrap().color,
+        [255, 0, 255]
+    );
+    assert_eq!(
+        second.cells[1].diagonals[0].as_ref().unwrap().color,
+        [40, 80, 120]
+    );
     assert!(
         second.cells[0]
             .borders
@@ -1421,7 +1473,7 @@ fn doc_table_rows_keep_cell_text_and_widths_in_the_word_layout() {
     );
     let pages = crate::layout::pages(&reopened, &mut crate::layout::TextEngine::default()).unwrap();
     assert_eq!(pages.len(), 1);
-    for expected in [[255, 0, 0], [10, 20, 30]] {
+    for expected in [[255, 0, 0], [10, 20, 30], [40, 80, 120]] {
         assert!(pages[0].draws.iter().any(|draw| matches!(
             draw,
             crate::layout::Draw::Line { color, .. } if *color == expected
@@ -2117,9 +2169,9 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
                 ParagraphProperties::table_edges(paragraph_properties.as_ref(), fc, piece)
                     .and_then(|edges| doc_table_row(main, cp, edges, in_table))
             {
-                let (row_borders, cell_borders) =
+                let (row_borders, cell_borders, border_changes) =
                     ParagraphProperties::table_borders(paragraph_properties.as_ref(), fc, piece);
-                row.apply_borders(row_borders, cell_borders, &mut warnings)?;
+                row.apply_borders(row_borders, cell_borders, border_changes, &mut warnings)?;
                 table_rows.push(row);
             }
         }

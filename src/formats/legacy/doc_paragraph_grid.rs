@@ -87,6 +87,14 @@ pub(super) struct PieceOptions {
     table_edges: Option<Vec<i16>>,
     row_borders: Option<Vec<u8>>,
     cell_borders: Vec<[[u8; 4]; 4]>,
+    border_changes: Vec<CellBorderChange>,
+}
+
+pub(super) struct CellBorderChange {
+    pub first: usize,
+    pub end: usize,
+    pub edges: u8,
+    pub border: Vec<u8>,
 }
 const DIRECTION: usize = OPTIONS.len();
 const OUTLINE_INDEX: usize = DIRECTION - 1;
@@ -574,10 +582,19 @@ fn resolve_options(
                             })
                         })
                         .collect();
+                    options.border_changes.clear();
                 }
             }
             0xd605 if record.len() == 27 => options.row_borders = Some(record[3..].to_vec()),
             0xd613 if record.len() == 51 => options.row_borders = Some(record[3..].to_vec()),
+            0xd620 | 0xd62f if record.len() == if opcode == 0xd620 { 10 } else { 14 } => {
+                options.border_changes.push(CellBorderChange {
+                    first: usize::from(record[3]),
+                    end: usize::from(record[4]),
+                    edges: record[5],
+                    border: record[6..].to_vec(),
+                });
+            }
             HUGE_PAPX | TABLE_PROPS => {
                 *budget = budget.checked_sub(1).ok_or(INVALID)?;
                 resolve_options(prc(data, record)?, data, budget, options)?;
@@ -705,6 +722,7 @@ fn doc_row_mark_resolves_direct_and_piece_flags() {
             table_edges: None,
             row_borders: None,
             cell_borders: Vec::new(),
+            border_changes: Vec::new(),
         }],
         normal: EffectiveStyle::default(),
         styles: Vec::new(),
@@ -1257,6 +1275,7 @@ struct EffectiveParagraph {
     table_edges: Option<Vec<i16>>,
     row_borders: Option<Vec<u8>>,
     cell_borders: Vec<[[u8; 4]; 4]>,
+    border_changes: Vec<CellBorderChange>,
 }
 
 struct ExportStyle {
@@ -1416,7 +1435,11 @@ impl ParagraphProperties {
         properties: Option<&'a Self>,
         fc: usize,
         piece: &'a PieceOptions,
-    ) -> (Option<&'a [u8]>, &'a [[[u8; 4]; 4]]) {
+    ) -> (
+        Option<&'a [u8]>,
+        &'a [[[u8; 4]; 4]],
+        impl Iterator<Item = &'a CellBorderChange>,
+    ) {
         let direct = properties.and_then(|properties| properties.at(fc));
         let row = piece
             .row_borders
@@ -1429,7 +1452,11 @@ impl ParagraphProperties {
                 .map(|entry| entry.cell_borders.as_slice())
                 .unwrap_or_default()
         };
-        (row, cells)
+        let direct_changes = direct
+            .filter(|_| piece.table_edges.is_none())
+            .into_iter()
+            .flat_map(|entry| &entry.border_changes);
+        (row, cells, direct_changes.chain(&piece.border_changes))
     }
 
     fn style_at(&self, fc: usize) -> &EffectiveStyle {
@@ -1541,6 +1568,7 @@ impl ParagraphProperties {
                 let table_edges = overrides.table_edges.take();
                 let row_borders = overrides.row_borders.take();
                 let cell_borders = std::mem::take(&mut overrides.cell_borders);
+                let border_changes = std::mem::take(&mut overrides.border_changes);
                 style.apply(overrides);
                 if index != 0
                     || style.values != normal.values
@@ -1549,6 +1577,7 @@ impl ParagraphProperties {
                     || row_mark.is_some()
                     || table_edges.is_some()
                     || row_borders.is_some()
+                    || !border_changes.is_empty()
                 {
                     nondefault.push(EffectiveParagraph {
                         range: entry.range,
@@ -1559,6 +1588,7 @@ impl ParagraphProperties {
                         table_edges,
                         row_borders,
                         cell_borders,
+                        border_changes,
                     });
                 }
             }
