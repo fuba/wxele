@@ -803,19 +803,88 @@ impl PhoneticAlignment {
     }
 }
 
-fn remap_phonetic_runs(old: &str, new: &str, runs: &[PhoneticRun]) -> Vec<PhoneticRun> {
+fn equivalent_cell_graphemes(a: &str, b: &str) -> bool {
     use unicode_normalization::UnicodeNormalization;
+    a == b || a.nfc().eq(b.nfc())
+}
+
+fn remap_cell_rich_text(old: &str, new: &str, runs: &[CellTextRun]) -> Vec<CellTextRun> {
     use unicode_segmentation::UnicodeSegmentation;
 
     if runs.is_empty() {
         return Vec::new();
     }
-    let equivalent = |a: &str, b: &str| a == b || a.nfc().eq(b.nfc());
+    let old_clusters: Vec<_> = old.grapheme_indices(true).collect();
+    let new_clusters: Vec<_> = new.grapheme_indices(true).collect();
+    let prefix = old_clusters
+        .iter()
+        .zip(&new_clusters)
+        .take_while(|((_, a), (_, b))| equivalent_cell_graphemes(a, b))
+        .count();
+    let suffix = old_clusters[prefix..]
+        .iter()
+        .rev()
+        .zip(new_clusters[prefix..].iter().rev())
+        .take_while(|((_, a), (_, b))| equivalent_cell_graphemes(a, b))
+        .count();
+    let mut result: Vec<CellTextRun> = Vec::new();
+    for run in runs {
+        let first_result = result.len();
+        for (from, to) in [
+            (&old_clusters[..prefix], &new_clusters[..prefix]),
+            (
+                &old_clusters[old_clusters.len() - suffix..],
+                &new_clusters[new_clusters.len() - suffix..],
+            ),
+        ] {
+            let first =
+                from.partition_point(|&(start, cluster)| start + cluster.len() <= run.range.start);
+            for (&(old_start, old_cluster), &(new_start, new_cluster)) in
+                from[first..].iter().zip(&to[first..])
+            {
+                if old_start >= run.range.end {
+                    break;
+                }
+                let old_end = old_start + old_cluster.len();
+                let range = if old_cluster == new_cluster {
+                    new_start + (run.range.start.max(old_start) - old_start)
+                        ..new_start + (run.range.end.min(old_end) - old_start)
+                } else if run.range.start <= old_start && old_end <= run.range.end {
+                    new_start..new_start + new_cluster.len()
+                } else {
+                    // A partial cluster has no equivalent byte range after normalization.
+                    continue;
+                };
+                if range.is_empty() {
+                    continue;
+                }
+                if result.len() > first_result
+                    && let Some(previous) = result.last_mut()
+                    && previous.range.end == range.start
+                {
+                    previous.range.end = range.end;
+                } else {
+                    let mut retained = run.clone();
+                    retained.range = range;
+                    result.push(retained);
+                }
+            }
+        }
+    }
+    result
+}
+
+fn remap_phonetic_runs(old: &str, new: &str, runs: &[PhoneticRun]) -> Vec<PhoneticRun> {
+    use unicode_segmentation::UnicodeSegmentation;
+
+    if runs.is_empty() {
+        return Vec::new();
+    }
     let mut prefix = BTreeMap::from([(0, 0)]);
     let (mut old_bytes, mut new_bytes) = (0, 0);
     let (mut old_offset, mut new_offset) = (0, 0);
     for (a, b) in old.graphemes(true).zip(new.graphemes(true)) {
-        if !equivalent(a, b) {
+        if !equivalent_cell_graphemes(a, b) {
             break;
         }
         old_bytes += a.len();
@@ -835,7 +904,7 @@ fn remap_phonetic_runs(old: &str, new: &str, runs: &[PhoneticRun]) -> Vec<Phonet
         .rev()
         .zip(new_tail.graphemes(true).rev())
     {
-        if !equivalent(a, b) {
+        if !equivalent_cell_graphemes(a, b) {
             break;
         }
         old_offset -= a.encode_utf16().count();
@@ -860,7 +929,7 @@ fn remap_phonetic_runs(old: &str, new: &str, runs: &[PhoneticRun]) -> Vec<Phonet
 }
 
 #[test]
-fn cell_normalization_preserves_phonetic_ranges() {
+fn cell_normalization_preserves_phonetic_and_rich_text_ranges() {
     let original = "👩‍💻か\u{3099}中川";
     let mut cell = Cell {
         input: original.into(),
@@ -883,10 +952,28 @@ fn cell_normalization_preserves_phonetic_ranges() {
                 text: "かわ".into(),
             },
         ],
+        rich_text_runs: vec![
+            CellTextRun {
+                range: original.find('か').unwrap()..original.find('川').unwrap(),
+                bold: Some(true),
+                ..Default::default()
+            },
+            CellTextRun {
+                range: original.find('川').unwrap()..original.len(),
+                italic: Some(true),
+                ..Default::default()
+            },
+        ],
         show_phonetic: true,
         ..Cell::default()
     };
-    cell.set_user_input("👩‍💻が日本川".into());
+    let edited = "👩‍💻が日本川";
+    cell.set_user_input(edited.into());
+    assert_eq!(cell.rich_text_runs.len(), 2);
+    assert_eq!(&edited[cell.rich_text_runs[0].range.clone()], "が");
+    assert_eq!(cell.rich_text_runs[0].bold, Some(true));
+    assert_eq!(&edited[cell.rich_text_runs[1].range.clone()], "川");
+    assert_eq!(cell.rich_text_runs[1].italic, Some(true));
     assert!(cell.has_current_phonetic());
     assert!(cell.show_phonetic);
     assert_eq!(cell.phonetic_text.as_deref(), Some("がかわ"));
@@ -1115,7 +1202,6 @@ impl Cell {
             return;
         }
         if self.phonetic_text.is_some() || !self.rich_text_runs.is_empty() {
-            use unicode_segmentation::UnicodeSegmentation;
             let old = self.input.strip_prefix('\'').unwrap_or(&self.input);
             let new = input.strip_prefix('\'').unwrap_or(&input);
             let mut remapped = Vec::new();
@@ -1123,34 +1209,7 @@ impl Cell {
             if self.original_input.as_deref() == Some(self.input.as_str())
                 && (input.starts_with('\'') || !Self::needs_text_prefix(&input))
             {
-                let prefix = old
-                    .graphemes(true)
-                    .zip(new.graphemes(true))
-                    .take_while(|(a, b)| a == b)
-                    .map(|(same, _)| same.len())
-                    .sum::<usize>();
-                let suffix = old[prefix..]
-                    .graphemes(true)
-                    .rev()
-                    .zip(new[prefix..].graphemes(true).rev())
-                    .take_while(|(a, b)| a == b)
-                    .map(|(same, _)| same.len())
-                    .sum::<usize>();
-                let old_end = old.len() - suffix;
-                let new_end = new.len() - suffix;
-                for run in &self.rich_text_runs {
-                    if run.range.start < prefix {
-                        let mut retained = run.clone();
-                        retained.range.end = run.range.end.min(prefix);
-                        remapped.push(retained);
-                    }
-                    if run.range.end > old_end {
-                        let mut retained = run.clone();
-                        retained.range = new_end + (run.range.start.max(old_end) - old_end)
-                            ..new_end + (run.range.end - old_end);
-                        remapped.push(retained);
-                    }
-                }
+                remapped = remap_cell_rich_text(old, new, &self.rich_text_runs);
                 if let Some(reading) = &self.phonetic_text {
                     readings = remap_phonetic_runs(old, new, self.phonetic_runs_for(old, reading));
                 }
