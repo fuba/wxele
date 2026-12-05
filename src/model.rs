@@ -900,16 +900,31 @@ impl Cell {
     }
 
     pub(crate) fn default_phonetic_font(&self) -> Style {
-        Style {
-            size: default_ruby_size(self.phonetic_parent_size()),
+        let (size, first_parent_run) = self.phonetic_parent_format();
+        let mut style = Style {
+            size: default_ruby_size(size),
             cell_script: CellTextScript::Baseline,
             underline: "none".into(),
             strike: false,
             ..self.style.clone()
+        };
+        if let Some(run) = first_parent_run {
+            if let Some(font) = &run.font {
+                style.font.clone_from(font);
+            }
+            if run.text_language.is_some() || run.font_charset.is_some() {
+                style.text_language.clone_from(&run.text_language);
+                style.font_charset = run.font_charset;
+            }
         }
+        style
     }
 
     pub(crate) fn phonetic_parent_size(&self) -> f32 {
+        self.phonetic_parent_format().0
+    }
+
+    fn phonetic_parent_format(&self) -> (f32, Option<&CellTextRun>) {
         let parent = self.style.size;
         let script_size = |mut size, script: CellTextScript| {
             let mut baseline_shift = 0.;
@@ -923,12 +938,13 @@ impl Cell {
         let unformatted = script_size(parent, self.style.cell_script);
         let base = self.input.strip_prefix('\'').unwrap_or(&self.input);
         let Some(rich) = self.current_rich_text(base) else {
-            return unformatted;
+            return (unformatted, None);
         };
         let Some(reading) = self.phonetic_text.as_deref() else {
-            return unformatted;
+            return (unformatted, None);
         };
         let annotated = self.phonetic_runs_for(base, reading);
+        let first_parent = annotated.first().map_or(0, |run| run.start);
         let mut offset = 0;
         let mut boundaries: Vec<_> = base
             .char_indices()
@@ -954,12 +970,16 @@ impl Cell {
         // should not shrink ruby if every annotated grapheme overrides it.
         let mut smallest = f32::INFINITY;
         let mut previous_end = 0;
+        let mut first_parent_run = None;
         for run in rich {
             let Some((start, end)) = utf16(run.range.start).zip(utf16(run.range.end)) else {
                 continue;
             };
             if start < previous_end || start >= end {
                 continue;
+            }
+            if (start..end).contains(&first_parent) {
+                first_parent_run = Some(run);
             }
             if includes_reading(previous_end, start) {
                 smallest = smallest.min(unformatted);
@@ -978,11 +998,12 @@ impl Cell {
         if includes_reading(previous_end, offset) {
             smallest = smallest.min(unformatted);
         }
-        if smallest.is_finite() {
+        let size = if smallest.is_finite() {
             smallest
         } else {
             unformatted
-        }
+        };
+        (size, first_parent_run)
     }
 
     pub(crate) fn scaled_phonetic_size(&self, base_size: f32) -> f32 {

@@ -5167,15 +5167,22 @@ fn phonetic_size_accounts_for_script_on_parent_text_between_inline_runs() {
     cell.original_input = Some(cell.input.clone());
     cell.style.size = 16.;
     cell.style.cell_script = CellTextScript::Superscript;
+    cell.style.font = "Noto Sans CJK TC".into();
+    cell.style.text_language = Some("zh-TW".into());
+    cell.style.font_charset = Some(136);
     cell.rich_text_runs = vec![
         CellTextRun {
             range: 0.."😀".len(),
             size: Some(8.),
+            font: Some("Unannotated font".into()),
             ..Default::default()
         },
         CellTextRun {
             range: "😀山".len().."😀山川".len(),
             script: Some(CellTextScript::Baseline),
+            font: Some("Noto Sans CJK JP".into()),
+            text_language: Some("ja-JP".into()),
+            font_charset: Some(128),
             ..Default::default()
         },
     ];
@@ -5186,12 +5193,20 @@ fn phonetic_size_accounts_for_script_on_parent_text_between_inline_runs() {
         text: "かわ".into(),
     }];
     cell.show_phonetic = true;
-    assert!((compact_phonetic_font(cell).unwrap().size - 16. * 0.38).abs() < 0.001);
+    let compact = compact_phonetic_font(cell).unwrap();
+    assert!((compact.size - 16. * 0.38).abs() < 0.001);
+    assert_eq!(compact.font, "Noto Sans CJK JP");
+    assert_eq!(compact.text_language.as_deref(), Some("ja-JP"));
+    assert_eq!(compact.font_charset, Some(128));
     cell.phonetic_text = Some("やまかわ".into());
     cell.phonetic_runs[0].start = 2;
     cell.phonetic_runs[0].text = "やまかわ".into();
     assert!((compact_phonetic_font(cell).unwrap().size - 16. * 0.65 * 0.38).abs() < 0.001);
-    assert!((cell.default_phonetic_font().size - 16. * 0.65 * 0.42).abs() < 0.001);
+    let default_font = cell.default_phonetic_font();
+    assert!((default_font.size - 16. * 0.65 * 0.42).abs() < 0.001);
+    assert_eq!(default_font.font, "Noto Sans CJK TC");
+    assert_eq!(default_font.text_language.as_deref(), Some("zh-TW"));
+    assert_eq!(default_font.font_charset, Some(136));
 }
 
 #[test]
