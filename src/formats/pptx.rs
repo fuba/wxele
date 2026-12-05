@@ -6704,6 +6704,55 @@ fn slide_table_prints_vertical_cells_after_reopening() {
 }
 
 #[test]
+fn trailing_paragraph_is_printed_when_last_table_slot_is_merged() {
+    use crate::layout::{self, Draw, TextEngine};
+
+    let part = "ppt/slides/wxele-slide1.xml";
+    let mut package = write(&Document::new(Kind::Presentation)).unwrap();
+    let mut slide = package.get(part).unwrap();
+    let table = super::xml::parse(format!(r#"
+        <p:graphicFrame xmlns:p="{P}" xmlns:a="{A}">
+          <p:nvGraphicFramePr><p:cNvPr id="42" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>
+          <p:xfrm><a:off x="1270000" y="1270000"/><a:ext cx="2540000" cy="1270000"/></p:xfrm>
+          <a:graphic><a:graphicData uri="{A}/table"><a:tbl><a:tblPr/>
+            <a:tblGrid><a:gridCol w="1270000"/><a:gridCol w="1270000"/></a:tblGrid>
+            <a:tr h="1270000">
+              <a:tc gridSpan="2"><a:txBody><a:bodyPr/><a:p><a:r><a:t>表</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc>
+              <a:tc hMerge="1"><a:txBody><a:bodyPr/><a:p><a:r><a:t>隠</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc>
+            </a:tr>
+          </a:tbl></a:graphicData></a:graphic>
+        </p:graphicFrame>"#).as_bytes()).unwrap();
+    slide
+        .child_mut("cSld")
+        .unwrap()
+        .child_mut("spTree")
+        .unwrap()
+        .push(table);
+    package.put(part, &slide);
+    let mut doc = read(package).unwrap();
+    let Content::Slides(slides) = &mut doc.content else {
+        unreachable!()
+    };
+    slides[0].body.push_str("\n追");
+    let reopened = read(write(&doc).unwrap()).unwrap();
+    for doc in [doc, reopened] {
+        let pages = layout::pages(&doc, &mut TextEngine::default()).unwrap();
+        let printed: String = pages[0]
+            .draws
+            .iter()
+            .filter_map(|draw| match draw {
+                Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            printed.contains('表') && printed.contains('追') && !printed.contains('隠'),
+            "{printed}"
+        );
+    }
+}
+
+#[test]
 fn slide_group_affine_preserves_drawings_and_table_text() {
     use crate::layout::{self, Draw, TextEngine};
     use image::ImageEncoder;
@@ -7818,7 +7867,7 @@ fn hidden_table_paragraphs(root: &Element) -> Vec<usize> {
             *index += count;
             return;
         }
-        let hidden = hidden || (slide_table(element).is_some() && frame_hidden(element));
+        let hidden = hidden || unprinted_table_node(element);
         for child in element.elements() {
             visit(child, hidden, index, out);
         }
@@ -7826,6 +7875,15 @@ fn hidden_table_paragraphs(root: &Element) -> Vec<usize> {
     let mut out = Vec::new();
     visit(root, false, &mut 0, &mut out);
     out
+}
+
+fn unprinted_table_node(element: &Element) -> bool {
+    (slide_table(element).is_some() && frame_hidden(element))
+        || (element.namespace_uri() == Some(A)
+            && element.local() == "tc"
+            && ["hMerge", "vMerge"]
+                .iter()
+                .any(|name| matches!(element.attr(name), Some("1" | "true"))))
 }
 
 pub(crate) fn slide_text(doc: &Document, slide: &Slide, themes: &mut SlideThemeCache) -> SlideText {
@@ -8339,6 +8397,14 @@ fn editable_slide_text_body(element: &Element) -> bool {
 }
 
 fn append_to_last_text_body(root: &mut Element, lines: &[String]) -> Option<bool> {
+    if unprinted_table_node(root) {
+        let mut paragraphs = Vec::new();
+        root.all("p", &mut paragraphs);
+        return paragraphs
+            .into_iter()
+            .any(is_text_paragraph)
+            .then_some(false);
+    }
     for index in (0..root.children.len()).rev() {
         let Node::Element(child) = &mut root.children[index] else {
             continue;
