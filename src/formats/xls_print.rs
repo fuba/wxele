@@ -195,6 +195,13 @@ fn setup_copies(value: u16, sheet: &str, warnings: &mut Vec<String>) -> u16 {
     1
 }
 
+fn setup_is_landscape(flags: u16) -> bool {
+    // With fNoOrient set, BIFF8 uses portrait and ignores fPortrait.
+    const PORTRAIT: u16 = 0x0002;
+    const NO_ORIENTATION: u16 = 0x0040;
+    flags & (PORTRAIT | NO_ORIENTATION) == 0
+}
+
 fn margin(
     b: &[u8],
     at: usize,
@@ -302,7 +309,7 @@ pub(super) fn embedded_chart_page_setup(
                         print.custom_paper = None;
                         print.automatic_paper = false;
                     }
-                    print.landscape = flags & (64 | 2) == 0;
+                    print.landscape = setup_is_landscape(flags);
                     print.copies = setup_copies(word(data, 32)?, &sheet.name, warnings);
                     print.print_dpi = [word(data, 12)?, word(data, 14)?]
                         .map(|dpi| (dpi != 0).then_some(u32::from(dpi)));
@@ -1081,7 +1088,7 @@ pub(super) fn read(b: &[u8], sheets: &mut [Sheet]) -> Result<WorkbookPrintMetada
                         p.copies = setup_copies(word(data, 32)?, &sheet.name, &mut warnings);
                         p.print_dpi = [word(data, 12)?, word(data, 14)?]
                             .map(|dpi| (dpi != 0).then_some(u32::from(dpi)));
-                        p.landscape = flags & (64 | 2) == 0;
+                        p.landscape = setup_is_landscape(flags);
                     }
                     let first = word(data, 4)? as i16;
                     p.first_page_number = (flags & 128 != 0).then_some(i32::from(first));
@@ -2735,6 +2742,53 @@ mod tests {
         out.extend((b.len() as u16).to_le_bytes());
         out.extend(b);
     }
+
+    #[test]
+    fn xls_no_orientation_flag_uses_portrait_even_with_linked_landscape_printer() {
+        let device = PrintSettings {
+            paper: "Letter".into(),
+            landscape: true,
+            copies: 5,
+            ..Default::default()
+        };
+        let printer = encode_printer(&portable_printer_mode(&device).unwrap());
+        for (flags, landscape) in [(0x0040u16, false), (0x0002, false), (0x0000, true)] {
+            let mut setup = [0; 34];
+            setup[..2].copy_from_slice(&9u16.to_le_bytes());
+            setup[2..4].copy_from_slice(&100u16.to_le_bytes());
+            setup[10..12].copy_from_slice(&flags.to_le_bytes());
+            setup[32..34].copy_from_slice(&3u16.to_le_bytes());
+
+            let sheet = Sheet::new("S");
+            let chart = embedded_chart_page_setup(
+                &[(PLS, &printer[4..]), (0x00a1, &setup)],
+                &sheet,
+                &mut Vec::new(),
+            )
+            .unwrap()
+            .setup
+            .unwrap();
+            let mut book = Vec::new();
+            rec(&mut book, 0x0809, &[0, 6, 5, 0]);
+            let pointer = book.len() + 4;
+            rec(&mut book, 0x0085, &[0, 0, 0, 0, 0, 0, 1, 0, b'S']);
+            rec(&mut book, 0x000a, &[]);
+            let offset = book.len() as u32;
+            book[pointer..pointer + 4].copy_from_slice(&offset.to_le_bytes());
+            rec(&mut book, 0x0809, &[0, 6, 16, 0]);
+            book.extend_from_slice(&printer);
+            rec(&mut book, 0x00a1, &setup);
+            rec(&mut book, 0x000a, &[]);
+            let mut sheets = [sheet];
+            read(&book, &mut sheets).unwrap();
+            for settings in [&sheets[0].print, &chart] {
+                assert_eq!(settings.landscape, landscape);
+                assert_eq!(settings.paper, "A4");
+                assert_eq!(settings.copies, 3);
+            }
+        }
+    }
+
     #[test]
     fn invalid_setup_copies_do_not_schedule_a_large_print_job() {
         for (stored, expected) in [(0u16, 1), (32_767, 32_767), (32_768, 1), (65_535, 1)] {
