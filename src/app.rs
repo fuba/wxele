@@ -18383,11 +18383,19 @@ mod format_editor_tests {
         let _ = app.update(Message::CellAddressDraft("B2".into()));
         let single = app.update(Message::GoToCellAddress);
         assert_eq!(app.selected_range(), (2, 2, 2, 2));
+        assert!(app.grid_quick_entry);
+        let _ = app.update(Message::GridQuickArrow(
+            keyboard::Key::Named(keyboard::key::Named::ArrowDown),
+            keyboard::Modifiers::empty(),
+            Some(true),
+        ));
+        assert_eq!(app.selected_range(), (3, 2, 3, 2));
         let _ = app.update(Message::CellAddressDraft("$A$1:A2".into()));
         let range = app.update(Message::GoToCellAddress);
         assert_eq!(single.units(), 2);
         assert_eq!(range.units(), 1);
         assert_eq!(app.selected_range(), (1, 1, 2, 1));
+        assert!(!app.grid_quick_entry);
         assert_eq!(app.cell_address, "A1:A2");
         let _ = app.update(Message::SetDimensionHidden(Axis::Row, false));
         let _ = app.update(Message::SetDimensionHidden(Axis::Column, false));
@@ -42932,6 +42940,7 @@ impl App {
                 self.cap_terminal_sheet_scroll(true, true);
                 self.select_cells((r, c), (end_row, end_col));
                 if self.selected == self.end {
+                    self.grid_quick_entry = true;
                     return self.focus_cell_input();
                 }
                 return iced::advanced::widget::operate(
