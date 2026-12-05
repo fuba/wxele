@@ -2267,12 +2267,30 @@ fn reconstruct_paragraph_boundaries(
 fn paragraph_option_file_positions(
     word: &[u8],
     table: &[u8],
+    (data, has_tables): (&[u8], bool),
     edits: &BTreeMap<usize, doc_paragraph_grid::Overrides>,
 ) -> Result<ParagraphFileEdits> {
     let (_, _, fib, end) = doc_fib(word)?;
     let end = end as usize;
     let pieces = pieces(word, table, fib, end)?;
     let main = main_units(word, &pieces, end);
+    let table_rows = if has_tables {
+        editable_table_rows(word, table, data)?
+    } else {
+        Vec::new()
+    };
+    let covered = CoveredTableText::read(&main, &table_rows);
+    let mut projected = main.clone();
+    for row in &table_rows {
+        for &mark in &row.marks {
+            if !covered.contains(mark) {
+                projected[mark] = 13;
+            }
+        }
+    }
+    for range in &covered.ranges {
+        projected[range.clone()].fill(u16::from(b' '));
+    }
     let sections = doc_sections(word, table, fib + 2, &main, &mut Vec::new())?;
     let ranges: Vec<_> = if sections.is_empty() {
         std::iter::once(0..end).collect()
@@ -2284,8 +2302,19 @@ fn paragraph_option_file_positions(
     let mut paragraph = 0;
     for (index, range) in ranges.iter().enumerate() {
         let last = index + 1 == ranges.len();
-        let count = doc_paragraphs(&main[range.clone()], last)?.len();
-        for cp in doc_paragraph_grid::paragraph_marks(&main, range.clone(), last).take(count) {
+        let mut range = range.clone();
+        if last {
+            while range.end > range.start {
+                let cp = range.end - 1;
+                if covered.contains(cp) || table_mark_at(&table_rows, cp) == Some(TableMark::Row) {
+                    range.end -= 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        let count = doc_paragraphs(&projected[range.clone()], last)?.len();
+        for cp in doc_paragraph_grid::paragraph_marks(&projected, range, last).take(count) {
             if let Some(changes) = edits.get(&paragraph) {
                 let index = pieces.partition_point(|piece| piece.text.end <= cp);
                 let piece = pieces
@@ -4801,9 +4830,6 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
     let section_changed = !sections.is_empty();
     let mut character_changed = !character_edits.is_empty();
     let paragraph_options_changed = !paragraph_options.is_empty();
-    if has_tables && paragraph_options_changed {
-        return Err(FALLBACK.into());
-    }
     let word_changed =
         old != new || section_changed || character_changed || paragraph_options_changed;
     let settings_changed = tab_changed || binding_changed;
@@ -4906,7 +4932,12 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
             update_character_piece_options(&mut word, &mut table, fib, &edits.edits)?;
         }
         if paragraph_options_changed {
-            let edits = paragraph_option_file_positions(&word, &table, &paragraph_options)?;
+            let edits = paragraph_option_file_positions(
+                &word,
+                &table,
+                (&data, has_tables),
+                &paragraph_options,
+            )?;
             doc_paragraph_grid::rewrite(
                 &mut word,
                 &mut table,
@@ -4982,7 +5013,7 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
                     .any(|(old, new)| !matches!(page_edits(Some(old), new), Ok(edits) if edits.is_empty()))
                 || section_print(&saved, new.len())? != desired
                 || word_headers::binding_layout(&saved)? != binding
-                || (has_tables && text_changed
+                || (has_tables && (text_changed || paragraph_options_changed)
                     && !same_legacy_projection(&docx::write(&saved)?, &target)?)
                 || ((character_changed || relocated_characters)
                     && normalized_characters(&docx::write(&saved)?)?
