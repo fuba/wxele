@@ -102,6 +102,13 @@ pub(super) struct TableCellLayout {
     pub no_wrap: Option<bool>,
     fixed_width: Option<bool>,
     pub margins: [Option<u16>; 4],
+    pub shading: Option<CellShading>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CellShading {
+    Indexed(u16),
+    Rgb([u8; 10]),
 }
 
 impl TableCellLayout {
@@ -115,6 +122,7 @@ impl TableCellLayout {
         self.fit_text = piece.fit_text.or(self.fit_text);
         self.no_wrap = piece.no_wrap.or(self.no_wrap);
         self.fixed_width = piece.fixed_width.or(self.fixed_width);
+        self.shading = piece.shading.or(self.shading);
         for (current, incoming) in self.margins.iter_mut().zip(piece.margins) {
             *current = incoming.or(*current);
         }
@@ -680,6 +688,7 @@ fn resolve_options(
                                     fit_text: Some(flags & 0x1000 != 0),
                                     no_wrap: Some(flags & 0x2000 != 0),
                                     margins: [None; 4],
+                                    shading: None,
                                 },
                             )
                         })
@@ -688,6 +697,38 @@ fn resolve_options(
             }
             0xd605 if record.len() == 27 => options.row_borders = Some(record[3..].to_vec()),
             0xd613 if record.len() == 51 => options.row_borders = Some(record[3..].to_vec()),
+            0xd609 => {
+                for (column, pair) in record[3..].chunks_exact(2).take(63).enumerate() {
+                    options.cell_layouts.entry(column).or_default().shading =
+                        Some(CellShading::Indexed(u16::from_le_bytes([pair[0], pair[1]])));
+                }
+            }
+            0xd612 | 0xd616 | 0xd60c | 0xd670..=0xd672 => {
+                let start = match opcode {
+                    0xd616 | 0xd671 => 22,
+                    0xd60c | 0xd672 => 44,
+                    _ => 0,
+                };
+                for (offset, shade) in record[3..]
+                    .chunks_exact(10)
+                    .take(22.min(63 - start))
+                    .enumerate()
+                {
+                    options
+                        .cell_layouts
+                        .entry(start + offset)
+                        .or_default()
+                        .shading = Some(CellShading::Rgb(shade.try_into().unwrap()));
+                }
+            }
+            0xd62d | 0xd62e if record.len() == 15 => {
+                let shade = CellShading::Rgb(record[5..].try_into().unwrap());
+                let step = if opcode == 0xd62e { 2 } else { 1 };
+                for column in (usize::from(record[3])..usize::from(record[4]).min(63)).step_by(step)
+                {
+                    options.cell_layouts.entry(column).or_default().shading = Some(shade);
+                }
+            }
             0xd632..=0xd634 => {
                 if let [6, first, end, edges, unit, low, high] = &record[2..] {
                     let width = u16::from_le_bytes([*low, *high]);

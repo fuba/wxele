@@ -580,22 +580,23 @@ const DOC_PAGE_BORDER_STYLES: &[(u8, &str)] = &[
     (27, "inset"),
 ];
 
+const DOC_INDEXED_COLORS: [&str; 17] = [
+    "auto", "000000", "0000FF", "00FFFF", "00FF00", "FF00FF", "FF0000", "FFFF00", "FFFFFF",
+    "000080", "008080", "008000", "800080", "800080", "808000", "808080", "C0C0C0",
+];
+
 fn doc_border(
     borders: &mut Element,
     edge: &str,
     operand: &[u8],
     warnings: &mut Vec<String>,
 ) -> Result<()> {
-    const COLORS: [&str; 17] = [
-        "auto", "000000", "0000FF", "00FFFF", "00FF00", "FF00FF", "FF0000", "FFFF00", "FFFFFF",
-        "000080", "008080", "008000", "800080", "800080", "808000", "808080", "C0C0C0",
-    ];
     let (width, kind, flags, color) = match operand {
         [width, kind, color, flags] => (
             *width,
             *kind,
             *flags,
-            COLORS
+            DOC_INDEXED_COLORS
                 .get(usize::from(*color))
                 .unwrap_or(&"auto")
                 .to_string(),
@@ -1321,6 +1322,88 @@ fn doc_cell_margins(parent: &Element, name: &str, widths: [Option<u16>; 4]) -> O
     (!margins.children.is_empty()).then_some(margins)
 }
 
+fn doc_cell_shading(parent: &Element, shading: doc_paragraph_grid::CellShading) -> Element {
+    use doc_paragraph_grid::CellShading;
+    const PATTERNS: [&str; 26] = [
+        "clear",
+        "solid",
+        "pct5",
+        "pct10",
+        "pct20",
+        "pct25",
+        "pct30",
+        "pct40",
+        "pct50",
+        "pct60",
+        "pct70",
+        "pct75",
+        "pct80",
+        "pct90",
+        "horzStripe",
+        "vertStripe",
+        "reverseDiagStripe",
+        "diagStripe",
+        "horzCross",
+        "diagCross",
+        "thinHorzStripe",
+        "thinVertStripe",
+        "thinReverseDiagStripe",
+        "thinDiagStripe",
+        "thinHorzCross",
+        "thinDiagCross",
+    ];
+    let indexed = |index: u16| {
+        DOC_INDEXED_COLORS
+            .get(usize::from(index))
+            .unwrap_or(&"auto")
+            .to_string()
+    };
+    let rgb = |color: &[u8]| {
+        if color[3] == 0xff {
+            "auto".into()
+        } else {
+            format!("{:02X}{:02X}{:02X}", color[0], color[1], color[2])
+        }
+    };
+    let (pattern, foreground, background) = match shading {
+        CellShading::Indexed(value) => (
+            if value == u16::MAX {
+                u16::MAX
+            } else {
+                value >> 10
+            },
+            indexed(value & 31),
+            indexed((value >> 5) & 31),
+        ),
+        CellShading::Rgb(bytes) => (
+            u16::from_le_bytes([bytes[8], bytes[9]]),
+            rgb(&bytes[..4]),
+            rgb(&bytes[4..8]),
+        ),
+    };
+    let kind = match pattern {
+        0..=25 => PATTERNS[usize::from(pattern)],
+        0x25 => "pct12",
+        0x26 => "pct15",
+        0x2b => "pct35",
+        0x2c => "pct37",
+        0x2e => "pct45",
+        0x31 => "pct55",
+        0x33 => "pct62",
+        0x34 => "pct65",
+        0x39 => "pct85",
+        0x3a => "pct87",
+        0x3c => "pct95",
+        0xffff => "nil",
+        _ => "clear",
+    };
+    parent
+        .new_child("shd")
+        .with("w:val", kind)
+        .with("w:color", &foreground)
+        .with("w:fill", &background)
+}
+
 fn project_doc_table(
     body: &Element,
     rows: &[&DocTableRow],
@@ -1433,6 +1516,9 @@ fn project_doc_table(
                 properties.push(borders.clone());
             }
             if let Some(layout) = row.cell_layouts.get(&index) {
+                if let Some(shading) = layout.shading {
+                    properties.push(doc_cell_shading(body, shading));
+                }
                 if layout.prevent_wrap() {
                     properties.push(body.new_child("noWrap"));
                 }
@@ -1808,6 +1894,8 @@ fn doc_table_cell_text_layout_reaches_printed_glyphs() {
         0x32, 0xd6, 6, 2, 3, 2, 3, 104, 1, // 18 pt left padding in C
         0x32, 0xd6, 6, 2, 3, 1, 0, 0, 0, // no top padding in C
         0x33, 0xd6, 6, 0, 1, 15, 0x13, 40, 0, // 2 pt between cells
+        0x09, 0xd6, 2, 0x40, 0, // A blue background (indexed color 2)
+        0x2d, 0xd6, 12, 2, 3, 10, 20, 30, 0, 210, 220, 230, 0, 5, 0, // C 25% fill
     ];
     let piece = piece_options(1, &[&records], &[]).unwrap();
     row.layout = ParagraphProperties::table_row_layout(None, 0, &piece);
@@ -1832,6 +1920,14 @@ fn doc_table_cell_text_layout_reaches_printed_glyphs() {
     assert_eq!(tables.tables[0].rows[0].spacing, 2.);
     assert_eq!(cells[0].margins, [4.; 4]);
     assert_eq!(cells[2].margins, [0., 4., 4., 18.]);
+    assert_eq!(
+        cells[0].fill.as_ref().unwrap().background,
+        Some([0, 0, 255])
+    );
+    assert_eq!(
+        cells[2].fill.as_ref().unwrap().background,
+        Some([210, 220, 230])
+    );
     package.put("word/document.xml", &root);
     let reopened = docx::read(package).unwrap();
     let pages = crate::layout::pages(&reopened, &mut crate::layout::TextEngine::default()).unwrap();
@@ -1847,6 +1943,20 @@ fn doc_table_cell_text_layout_reaches_printed_glyphs() {
     };
     assert_eq!(glyph("B").rotation, 90.);
     assert!(glyph("A").y > glyph("C").y + 60.);
+    assert!(pages[0].draws.iter().any(|draw| matches!(
+        draw,
+        crate::layout::Draw::Rect {
+            color: [0, 0, 255],
+            ..
+        }
+    )));
+    assert!(pages[0].draws.iter().any(|draw| matches!(
+        draw,
+        crate::layout::Draw::Path {
+            fill: Some([10, 20, 30, 255]),
+            ..
+        }
+    )));
 }
 
 fn doc_dop_range(
