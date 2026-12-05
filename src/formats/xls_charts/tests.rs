@@ -24,6 +24,61 @@ fn save_xls_with_comparison_details(doc: &mut Document, path: &std::path::Path) 
 }
 
 #[test]
+fn native_xls_keeps_pie_category_and_percentage_labels_in_print() {
+    let source = fixture(0x1019, false, false, 0);
+    let output = source.with_extension("labels.xls");
+    let modern = output.with_extension("xlsx");
+    let mut doc = formats::open(&source).unwrap();
+    let Content::Sheets(sheets) = &mut doc.content else {
+        panic!()
+    };
+    let chart = &mut sheets[1].charts[0];
+    let mut xml = super::super::xml::parse(chart.source_xml.as_ref().unwrap()).unwrap();
+    let pie = xml
+        .child_mut("chart")
+        .unwrap()
+        .child_mut("plotArea")
+        .unwrap()
+        .child_mut("pieChart")
+        .unwrap();
+    let mut labels = pie.new_child("dLbls");
+    for name in ["showCatName", "showPercent"] {
+        labels.push(labels.new_child(name).with("val", "1"));
+    }
+    let index = pie
+        .children
+        .iter()
+        .position(
+            |node| matches!(node, Node::Element(element) if element.local() == "firstSliceAng"),
+        )
+        .unwrap();
+    pie.children.insert(index, Node::Element(labels));
+    chart.source_xml = Some(xml.bytes().into());
+    doc.recalculate();
+    formats::save(&mut doc, &modern).unwrap();
+    let mut doc = formats::open(&modern).unwrap();
+    save_xls_with_comparison_details(&mut doc, &output);
+    let reopened = formats::open(&output).unwrap();
+    let Content::Sheets(sheets) = &reopened.content else {
+        panic!()
+    };
+    let chart = &sheets[1].charts[0];
+    assert!(chart.pie.labels.default.category && chart.pie.labels.default.percent);
+    let pages = crate::layout::pages_for(
+        &reopened,
+        &mut crate::layout::TextEngine::default(),
+        crate::layout::PrintScope::Chart { sheet: 1, chart: 0 },
+    )
+    .unwrap();
+    assert!(pages[0].draws.iter().any(|draw| matches!(
+        draw, crate::layout::Draw::Glyph(glyph) if glyph.unicode.contains('%')
+    )));
+    for path in [source, modern, output] {
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
 fn native_xls_roundtrips_chart_axis_and_legend_text_styles() {
     let source = fixture(0x1017, true, false, 0);
     let output = source.with_extension("axis-labels.xls");

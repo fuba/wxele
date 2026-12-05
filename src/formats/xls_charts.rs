@@ -422,6 +422,33 @@ fn write_cache_point(
     Ok(())
 }
 
+const PIE_LABEL_OPTIONS: [(&str, u16); 4] = [
+    ("showVal", 0x01),
+    ("showCatName", 0x10),
+    ("showSerName", 0x40),
+    ("showPercent", 0x02),
+];
+
+fn pie_label_flags(labels: &Element, mut flags: u16) -> Result<u16> {
+    for option in labels.elements() {
+        let enabled = super::charts::chart_boolean_enabled(option);
+        if let Some((_, mask)) = PIE_LABEL_OPTIONS
+            .iter()
+            .find(|(name, _)| option.local() == *name)
+        {
+            flags = (flags & !mask) | if enabled { *mask } else { 0 };
+        } else if !(matches!(
+            option.local(),
+            "showLegendKey" | "showBubbleSize" | "showLeaderLines"
+        ) && !enabled
+            || option.local() == "dLblPos" && option.attr("val") == Some("bestFit"))
+        {
+            return Err("このデータラベルの設定を保持するには XLSX で保存してください".into());
+        }
+    }
+    Ok(flags)
+}
+
 #[derive(Default)]
 struct Series {
     group: Option<u16>,
@@ -438,6 +465,7 @@ struct Series {
     marker: Option<ChartMarker>,
     explosion: Option<u16>,
     point_formats: BTreeMap<u16, PointFormat>,
+    pie_label_flags: Option<u16>,
     automatic_categories: bool,
     points: [BTreeMap<u32, String>; 3],
 }
@@ -559,6 +587,7 @@ impl Series {
             || self.smooth.is_some()
             || self.marker.is_some()
             || self.explosion.is_some()
+            || self.pie_label_flags.is_some()
         {
             record(0x1006, &words(&[0xffff, index, index, 0]), out);
             record(0x1033, &[], out);
@@ -581,6 +610,9 @@ impl Series {
             }
             if let Some(marker) = &self.marker {
                 write_marker_format(out, fonts, marker)?;
+            }
+            if let Some(flags) = self.pie_label_flags {
+                record(0x100c, &flags.to_le_bytes(), out);
             }
             record(0x1034, &[], out);
         }
@@ -3518,6 +3550,8 @@ fn chart_group_for_write(
     unsupported_edits.legend_position = false;
     unsupported_edits.legend = false;
     if matches!(group.local(), "pieChart" | "doughnutChart") {
+        unsupported_edits.pie_label_fields = 0;
+        unsupported_edits.pie_ring_label_fields.clear();
         unsupported_edits.pie_geometry = false;
         unsupported_edits.pie_explosion = false;
         unsupported_edits.pie_point_explosions.clear();
@@ -4001,7 +4035,7 @@ fn chart_group_for_write(
                     || child.local() == "smooth" && smooth.is_some()
                     || child.local() == "marker" && marker.is_some()
                     || kind == "barChart" && matches!(child.local(), "invertIfNegative" | "extLst")
-                    || pie && child.local() == "explosion"
+                    || pie && matches!(child.local(), "explosion" | "dLbls")
                     || point_formats && child.local() == "dPt")
             }) {
                 return Err(format!(
@@ -4011,6 +4045,15 @@ fn chart_group_for_write(
             }
             let mut series = Series::from_xml(node, numeric_x, kind == "bubbleChart")?;
             if pie {
+                for labels in [group.child_ns("dLbls", C), node.child_ns("dLbls", C)]
+                    .into_iter()
+                    .flatten()
+                {
+                    series.pie_label_flags = Some(pie_label_flags(
+                        labels,
+                        series.pie_label_flags.unwrap_or_default(),
+                    )?);
+                }
                 series.explosion = pie_explosion(node)?;
                 if !can_explode && series.explosion.is_some() {
                     return Err("XLS のドーナツグラフで切り離せるのは最外周のリングだけです".into());
@@ -4646,6 +4689,14 @@ impl BinaryChart {
                             format.fill = Some(color);
                             format.no_fill = false;
                         }
+                    }
+                }
+                0x100c
+                    if series_format_depth
+                        .is_some_and(|(owner, point)| owner + 1 == depth && point == 0xffff) =>
+                {
+                    if let Some(index) = active {
+                        chart.series[index].pie_label_flags = Some(word(data, 0)? & 0x57);
                     }
                 }
                 0x100b if series_format_depth.is_some_and(|(owner, _)| owner + 1 == depth) => {
@@ -5422,6 +5473,20 @@ impl BinaryChart {
                     paint.push(line.xml());
                 }
                 ser.children.insert(paint_position, Node::Element(paint));
+            }
+            if matches!(style.kind, "pieChart" | "doughnutChart")
+                && let Some(flags) = series.pie_label_flags
+            {
+                let mut labels = root.new_child("dLbls");
+                for (name, mask) in PIE_LABEL_OPTIONS {
+                    // The legacy combined category-and-percent bit also enables both fields.
+                    let enabled = flags & mask != 0 || mask & 0x12 != 0 && flags & 0x04 != 0;
+                    labels.push(
+                        root.new_child(name)
+                            .with("val", if enabled { "1" } else { "0" }),
+                    );
+                }
+                ser.push(labels);
             }
             for (part, cache_index, formula_index, numeric) in [
                 (
