@@ -3301,6 +3301,11 @@ mod format_editor_tests {
                 } else {
                     mouse::Cursor::Unavailable
                 };
+                state.edge_scroll_at = Some(iced::time::Instant::now());
+                state.edge_scroll_progress = Some(GridEdgeScrollProgress {
+                    origin: (Some(1), 0),
+                    step: (1, 0),
+                });
                 let action =
                     canvas::Program::update(&grid, &mut state, &interruption, bounds, cursor)
                         .unwrap();
@@ -3311,6 +3316,8 @@ mod format_editor_tests {
                     assert!(message.is_none());
                 }
                 assert!(state.break_drag.is_none());
+                assert!(state.edge_scroll_at.is_none());
+                assert!(state.edge_scroll_progress.is_none());
                 assert!(
                     canvas::Program::update(
                         &grid,
@@ -61877,6 +61884,8 @@ impl canvas::Program<Message> for Grid<'_> {
             state.break_drag = None;
             state.wheel_drag_recheck = false;
             state.edge_scroll_at = None;
+            state.edge_scroll_progress = None;
+            state.last_drag_cell = None;
             return Some(canvas::Action::publish(message).and_capture());
         }
         if let Some(resize) = state.dimension_resize {
