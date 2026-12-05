@@ -26680,6 +26680,22 @@ mod format_editor_tests {
             )
         };
         assert_eq!(totals(app.doc()), (Some(20.), Some(10.5)));
+        let mut output = formats::open(&path).unwrap();
+        assert_eq!(totals(&output), (Some(20.), Some(10.)));
+        formats::refresh_scheduled_pivots_for_output(&mut output).unwrap();
+        assert_eq!(totals(&output), totals(app.doc()));
+        let mut engine = TextEngine::default();
+        let pages =
+            layout::print_pages_for(&output, &mut engine, layout::PrintScope::Sheet(1)).unwrap();
+        let printed_text: String = pages
+            .iter()
+            .flat_map(|page| &page.draws)
+            .filter_map(|draw| match draw {
+                layout::Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(printed_text.contains("10.5"), "{printed_text}");
         assert!(app.doc().dirty && app.status.contains("自動再集計"));
         assert_eq!(app.tabs[app.active].undo.len(), 1);
         assert_eq!(std::fs::read(&path).unwrap(), original);

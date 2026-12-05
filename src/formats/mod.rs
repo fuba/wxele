@@ -698,6 +698,19 @@ pub fn open(path: &Path) -> Result<Document> {
     }
     Ok(doc)
 }
+
+/// Applies the same refresh-on-open policy as the editor before generating output.
+/// The caller can still use the saved values if planning a refresh fails.
+pub fn refresh_scheduled_pivots_for_output(doc: &mut Document) -> Result<()> {
+    if doc.kind() == Kind::Spreadsheet && doc.package.is_some() && !doc.read_only {
+        let plan = pivot_cache::prepare_refresh_scheduled(doc)?;
+        if plan.has_changes() {
+            plan.apply(doc);
+        }
+    }
+    Ok(())
+}
+
 pub fn save(doc: &mut Document, path: &Path) -> Result<()> {
     save_with_replacement(doc, path, true)
 }
