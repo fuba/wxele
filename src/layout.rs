@@ -25295,7 +25295,11 @@ fn date_label_indices(
     spacing: f32,
     budget: usize,
 ) -> impl Iterator<Item = usize> + '_ {
-    let minimum_gap = f64::from(spacing / extent) * (bounds[1] - bounds[0]);
+    let minimum_gap = f64::from(spacing) / f64::from(extent) * (bounds[1] - bounds[0]);
+    let separated = move |earlier: f64, later: f64| {
+        let threshold = earlier + minimum_gap;
+        later >= threshold || date_ticks_coincide(later, threshold)
+    };
     let last = ticks.len().saturating_sub(1);
     let mut remaining = budget;
     let mut previous = None;
@@ -25304,8 +25308,7 @@ fn date_label_indices(
             return None;
         }
         if let Some(previous) = previous
-            && (date - previous < minimum_gap
-                || (index != last && ticks[last] - date < minimum_gap))
+            && (!separated(previous, date) || (index != last && !separated(date, ticks[last])))
         {
             return None;
         }
@@ -25361,6 +25364,12 @@ fn date_labels_reserve_room_for_endpoints_on_uneven_calendar_intervals() {
     let ticks = [0., 30., 31., 60., 90.];
     let selected: Vec<_> = date_label_indices(&ticks, [0., 90.], 180., 50., 4).collect();
     assert_eq!(selected, [0, 1, 3, 4]);
+
+    let ticks = [45_000., 45_030., 45_060., 45_090.];
+    let selected: Vec<_> = date_label_indices(&ticks, [45_000., 45_090.], 180., 60., 4).collect();
+    assert_eq!(selected, [0, 1, 2, 3]);
+    let selected: Vec<_> = date_label_indices(&ticks, [45_000., 45_090.], 180., 60.01, 4).collect();
+    assert_eq!(selected, [0, 3]);
 }
 
 fn axis_label_fit_size(
