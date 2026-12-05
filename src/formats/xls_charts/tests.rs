@@ -24,6 +24,89 @@ fn save_xls_with_comparison_details(doc: &mut Document, path: &std::path::Path) 
 }
 
 #[test]
+fn native_xls_bar_and_line_charts_keep_data_labels_in_print() {
+    for (record_id, group_name, position) in
+        [(0x1017, "barChart", "inBase"), (0x1018, "lineChart", "t")]
+    {
+        let source = fixture(record_id, false, false, 0);
+        let modern = source.with_extension("labels.xlsx");
+        let output = source.with_extension("labels.xls");
+        let mut doc = formats::open(&source).unwrap();
+        let Content::Sheets(sheets) = &mut doc.content else {
+            panic!()
+        };
+        let chart = &mut sheets[1].charts[0];
+        let mut xml = super::super::xml::parse(chart.source_xml.as_ref().unwrap()).unwrap();
+        let group = xml
+            .child_mut("chart")
+            .unwrap()
+            .child_mut("plotArea")
+            .unwrap()
+            .child_mut(group_name)
+            .unwrap();
+        let mut labels = group.new_child("dLbls");
+        append_pie_label_text_style(
+            &mut labels,
+            Some(&Style {
+                color: [141, 39, 112],
+                size: 10.,
+                ..Default::default()
+            }),
+        );
+        labels.push(group.new_child("dLblPos").with("val", position));
+        labels.push(group.new_child("showVal").with("val", "1"));
+        let index = group
+            .children
+            .iter()
+            .rposition(|node| matches!(node, Node::Element(element) if element.local() == "ser"))
+            .unwrap();
+        group.children.insert(index + 1, Node::Element(labels));
+        chart.source_xml = Some(xml.bytes().into());
+        formats::save(&mut doc, &modern).unwrap();
+        let mut doc = formats::open(&modern).unwrap();
+        save_xls_with_comparison_details(&mut doc, &output);
+        let reopened = formats::open(&output).unwrap();
+        let Content::Sheets(sheets) = &reopened.content else {
+            panic!()
+        };
+        let label = &sheets[1].charts[0].series[0]
+            .data_labels
+            .as_ref()
+            .unwrap()
+            .default;
+        assert!(label.value);
+        assert_eq!(label.bar_inside_base, group_name == "barChart");
+        assert_eq!(
+            label.line_position,
+            (group_name == "lineChart").then_some([0, -1])
+        );
+        let pages = crate::layout::pages_for(
+            &reopened,
+            &mut crate::layout::TextEngine::default(),
+            crate::layout::PrintScope::Chart { sheet: 1, chart: 0 },
+        )
+        .unwrap();
+        let printed: String = pages[0]
+            .draws
+            .iter()
+            .filter_map(|draw| match draw {
+                crate::layout::Draw::Glyph(glyph) if glyph.color == [141, 39, 112] => {
+                    Some(glyph.unicode.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            printed.contains("10") && printed.contains("20"),
+            "{group_name}: {printed}"
+        );
+        for path in [source, modern, output] {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+}
+
+#[test]
 fn native_xls_keeps_pie_category_and_percentage_labels_in_print() {
     let source = fixture(0x1019, false, false, 0);
     let output = source.with_extension("labels.xls");

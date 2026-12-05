@@ -438,21 +438,25 @@ const PIE_LABEL_OPTIONS: [(&str, u16); 4] = [
     ("showPercent", 0x02),
 ];
 
-fn pie_label_flags(labels: &Element, mut flags: u16) -> Result<u16> {
+fn pie_label_flags(labels: &Element, mut flags: u16, kind: &str) -> Result<u16> {
     for option in labels.elements() {
         let enabled = super::charts::chart_boolean_enabled(option);
         if let Some((_, mask)) = PIE_LABEL_OPTIONS
             .iter()
             .find(|(name, _)| option.local() == *name)
         {
+            if enabled && *mask == 2 && !matches!(kind, "pieChart" | "doughnutChart") {
+                return Err("割合を指定したデータラベルは XLSX で保存してください".into());
+            }
             flags = (flags & !mask) | if enabled { *mask } else { 0 };
         } else if !(matches!(
             option.local(),
             "showLegendKey" | "showBubbleSize" | "showLeaderLines"
         ) && !enabled
             || labels.local() == "dLbls"
+                && matches!(kind, "pieChart" | "doughnutChart")
                 && matches!(option.local(), "showLeaderLines" | "leaderLines")
-            || option.local() == "dLblPos" && pie_label_position(labels)?.is_some()
+            || option.local() == "dLblPos" && pie_label_position(labels, kind)?.is_some()
             || matches!(option.local(), "separator" | "txPr" | "spPr")
                 && option.namespace_uri() == Some(C)
             || matches!(
@@ -511,11 +515,39 @@ fn plain_pie_label_text(tx: &Element) -> Result<String> {
 const PIE_LABEL_POSITIONS: [(u8, &str); 4] =
     [(0, "bestFit"), (1, "outEnd"), (2, "inEnd"), (3, "ctr")];
 
-fn pie_label_position(labels: &Element) -> Result<Option<u8>> {
+fn supports_data_labels(kind: &str) -> bool {
+    matches!(
+        kind,
+        "pieChart" | "doughnutChart" | "barChart" | "lineChart"
+    )
+}
+
+fn label_positions(kind: &str) -> &'static [(u8, &'static str)] {
+    match kind {
+        "barChart" => &[
+            (0, "bestFit"),
+            (1, "outEnd"),
+            (2, "inEnd"),
+            (3, "ctr"),
+            (4, "inBase"),
+        ],
+        "lineChart" => &[
+            (0, "bestFit"),
+            (3, "ctr"),
+            (5, "t"),
+            (6, "b"),
+            (7, "l"),
+            (8, "r"),
+        ],
+        _ => &PIE_LABEL_POSITIONS,
+    }
+}
+
+fn pie_label_position(labels: &Element, kind: &str) -> Result<Option<u8>> {
     labels
         .child_ns("dLblPos", C)
         .map(|node| {
-            PIE_LABEL_POSITIONS
+            label_positions(kind)
                 .iter()
                 .find(|(_, name)| node.attr("val") == Some(name))
                 .map(|(code, _)| *code)
@@ -526,8 +558,16 @@ fn pie_label_position(labels: &Element) -> Result<Option<u8>> {
         .transpose()
 }
 
-fn append_pie_label_position(labels: &mut Element, position: Option<u8>) {
-    if let Some((_, name)) = position.and_then(|code| PIE_LABEL_POSITIONS.get(usize::from(code))) {
+fn append_pie_label_position(labels: &mut Element, position: Option<u8>, kind: &str) {
+    let position = match (kind, position) {
+        ("lineChart", Some(0)) => Some(8),
+        (_, position) => position,
+    };
+    if let Some((_, name)) = position.and_then(|code| {
+        label_positions(kind)
+            .iter()
+            .find(|(value, _)| *value == code)
+    }) {
         labels.push(labels.new_child("dLblPos").with("val", name));
     }
 }
@@ -4463,7 +4503,8 @@ fn chart_group_for_write(
                     || child.local() == "smooth" && smooth.is_some()
                     || child.local() == "marker" && marker.is_some()
                     || kind == "barChart" && matches!(child.local(), "invertIfNegative" | "extLst")
-                    || pie && matches!(child.local(), "explosion" | "dLbls")
+                    || pie && child.local() == "explosion"
+                    || supports_data_labels(kind) && child.local() == "dLbls"
                     || point_formats && child.local() == "dPt")
             }) {
                 return Err(format!(
@@ -4473,14 +4514,15 @@ fn chart_group_for_write(
             }
             let mut series = Series::from_xml(node, numeric_x, kind == "bubbleChart")?;
             let label_layers = [group.child_ns("dLbls", C), node.child_ns("dLbls", C)];
-            if pie {
+            if supports_data_labels(kind) {
                 for labels in label_layers.into_iter().flatten() {
                     series.pie_label_flags = Some(pie_label_flags(
                         labels,
                         series.pie_label_flags.unwrap_or_default(),
+                        kind,
                     )?);
                     series.pie_label_position =
-                        pie_label_position(labels)?.or(series.pie_label_position);
+                        pie_label_position(labels, kind)?.or(series.pie_label_position);
                     if let Some(separator) = labels.child_ns("separator", C) {
                         series.pie_label_separator = Some(separator.text());
                     }
@@ -4491,6 +4533,8 @@ fn chart_group_for_write(
                         series.pie_label_frame = Some(frame);
                     }
                 }
+            }
+            if pie {
                 series.explosion = pie_explosion(node)?;
                 if !can_explode && series.explosion.is_some() {
                     return Err("XLS のドーナツグラフで切り離せるのは最外周のリングだけです".into());
@@ -4618,7 +4662,7 @@ fn chart_group_for_write(
                     }
                 }
             }
-            if pie {
+            if supports_data_labels(kind) {
                 for layer in label_layers.into_iter().flatten() {
                     let mut seen = std::collections::BTreeSet::new();
                     for label in layer.elements().filter(|node| node.local() == "dLbl") {
@@ -4634,9 +4678,9 @@ fn chart_group_for_write(
                             .pie_label_flags
                             .or(series.pie_label_flags)
                             .unwrap_or_default();
-                        point.pie_label_flags = Some(pie_label_flags(label, inherited)?);
+                        point.pie_label_flags = Some(pie_label_flags(label, inherited, kind)?);
                         point.pie_label_position =
-                            pie_label_position(label)?.or(point.pie_label_position);
+                            pie_label_position(label, kind)?.or(point.pie_label_position);
                         if let Some(separator) = label.child_ns("separator", C) {
                             point.pie_label_separator = Some(separator.text());
                         }
@@ -5305,7 +5349,7 @@ impl BinaryChart {
                     label_font = None;
                     label_deleted = word(data, 24).is_ok_and(|flags| flags & 0x40 != 0);
                     data_label_dlp = word(data, 28).ok().and_then(|flags| match flags & 0xf {
-                        code @ 0..=3 => Some(code as u8),
+                        code @ 0..=8 => Some(code as u8),
                         9 => Some(0),
                         _ => None,
                     });
@@ -5336,7 +5380,7 @@ impl BinaryChart {
                 0x1027
                     if word(data, 0)? == 4
                         && label_position.is_some_and(|(owner, _, _)| owner + 1 == depth)
-                        && matches!(chart.kind, "pieChart" | "doughnutChart") =>
+                        && supports_data_labels(chart.kind) =>
                 {
                     let index = usize::from(word(data, 2)?);
                     let point = word(data, 4)?;
@@ -5622,7 +5666,7 @@ impl BinaryChart {
                     }
                 }
                 0x1032
-                    if matches!(chart.kind, "pieChart" | "doughnutChart")
+                    if supports_data_labels(chart.kind)
                         && label_position.is_some_and(|(owner, _, _)| owner + 1 == depth)
                         && !legend_position.is_some_and(|(owner, _)| owner + 1 == depth) =>
                 {
@@ -6157,7 +6201,7 @@ impl BinaryChart {
                 }
                 ser.children.insert(paint_position, Node::Element(paint));
             }
-            if pie {
+            if supports_data_labels(style.kind) {
                 let mut labels = root.new_child("dLbls");
                 for (&index, point) in &series.point_formats {
                     if point.pie_label_flags.is_some()
@@ -6185,7 +6229,7 @@ impl BinaryChart {
                             frame.append_xml(&mut label);
                         }
                         append_pie_label_text_style(&mut label, point.pie_label_style.as_ref());
-                        append_pie_label_position(&mut label, point.pie_label_position);
+                        append_pie_label_position(&mut label, point.pie_label_position, style.kind);
                         if let Some(flags) = point.pie_label_flags {
                             append_pie_label_options(&mut label, flags);
                         }
@@ -6199,7 +6243,7 @@ impl BinaryChart {
                     frame.append_xml(&mut labels);
                 }
                 append_pie_label_text_style(&mut labels, series.pie_label_style.as_ref());
-                append_pie_label_position(&mut labels, series.pie_label_position);
+                append_pie_label_position(&mut labels, series.pie_label_position, style.kind);
                 if let Some(flags) = series.pie_label_flags {
                     append_pie_label_options(&mut labels, flags);
                 }
