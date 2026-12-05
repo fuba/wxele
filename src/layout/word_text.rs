@@ -2087,41 +2087,69 @@ impl TextEngine {
             {
                 let offset = range.start;
                 let reading = &ruby.reading[range.clone()];
-                let spans: Vec<_> = ruby
-                    .reading_styles
-                    .iter()
-                    .filter_map(|source| {
-                        let start = source.range.start.max(offset);
-                        let end = source.range.end.min(offset + reading.len());
-                        (start < end).then(|| {
-                            let mut size = source.size.unwrap_or(style.size);
-                            let mut baseline_shift = source.baseline_shift;
-                            crate::formats::word_runs::apply_script(
-                                &mut size,
-                                &mut baseline_shift,
-                                source.script,
-                            );
-                            Span {
-                                range: start - offset..end - offset,
-                                style: Style {
-                                    size,
-                                    wrap: false,
-                                    ..source.style.clone()
-                                },
-                                double_strike: source.double_strike,
-                                underline_color: source.underline_color,
-                                baseline_shift,
-                                highlight: source.highlight,
-                                hidden: false,
-                                ignore_character_grid: false,
-                                horizontal_in_vertical: None,
-                                image: None,
-                                anchor: false,
-                                ruby: None,
-                            }
-                        })
+                let fallback = [Span {
+                    range: 0..reading.len(),
+                    style: style.clone(),
+                    double_strike: false,
+                    underline_color: None,
+                    baseline_shift: 0.,
+                    highlight: None,
+                    hidden: false,
+                    ignore_character_grid: false,
+                    horizontal_in_vertical: None,
+                    image: None,
+                    anchor: false,
+                    ruby: None,
+                }];
+                let formatted = ruby.reading_styles.iter().filter_map(|source| {
+                    let start = source.range.start.max(offset);
+                    let end = source.range.end.min(offset + reading.len());
+                    (start < end).then(|| {
+                        let mut size = source.size.unwrap_or(style.size);
+                        let mut baseline_shift = source.baseline_shift;
+                        crate::formats::word_runs::apply_script(
+                            &mut size,
+                            &mut baseline_shift,
+                            source.script,
+                        );
+                        Span {
+                            range: start - offset..end - offset,
+                            style: Style {
+                                size,
+                                wrap: false,
+                                ..source.style.clone()
+                            },
+                            double_strike: source.double_strike,
+                            underline_color: source.underline_color,
+                            baseline_shift,
+                            highlight: source.highlight,
+                            hidden: false,
+                            ignore_character_grid: false,
+                            horizontal_in_vertical: None,
+                            image: None,
+                            anchor: false,
+                            ruby: None,
+                        }
                     })
-                    .collect();
+                });
+                let mut spans = Vec::new();
+                let mut cursor = 0;
+                for span in formatted {
+                    if cursor < span.range.start {
+                        spans.push(Span {
+                            range: cursor..span.range.start,
+                            ..fallback[0].clone()
+                        });
+                    }
+                    cursor = span.range.end;
+                    spans.push(span);
+                }
+                if !spans.is_empty() && cursor < reading.len() {
+                    spans.push(Span {
+                        range: cursor..reading.len(),
+                        ..fallback[0].clone()
+                    });
+                }
                 let (reading_draws, shaped_height, reading_width) = if spans.is_empty() {
                     self.shape_metrics_aligned(
                         reading,
@@ -2226,20 +2254,6 @@ impl TextEngine {
                         } else {
                             0.
                         };
-                        let fallback = [Span {
-                            range: 0..reading.len(),
-                            style: style.clone(),
-                            double_strike: false,
-                            underline_color: None,
-                            baseline_shift: 0.,
-                            highlight: None,
-                            hidden: false,
-                            ignore_character_grid: false,
-                            horizontal_in_vertical: None,
-                            image: None,
-                            anchor: false,
-                            ruby: None,
-                        }];
                         let (distributed, _, _, _) = self.shape_rich_lines(
                             reading,
                             style,
@@ -2582,49 +2596,65 @@ fn ruby_reading_style(ruby: &crate::formats::word_runs::Ruby, base: &Style) -> S
 }
 
 pub(super) fn reflow_spans(spans: &[Span], text: &str, boundary: usize) -> Vec<Span> {
-    let mut remainder = crate::formats::word_runs::slice(spans, boundary..text.len());
-    let Some((original, ruby)) = spans.iter().rev().find_map(|span| {
-        let ruby = span.ruby.as_ref()?;
-        let start = span.range.start;
-        (start < boundary && boundary < start + ruby.base_bytes).then_some((span, ruby))
-    }) else {
-        return remainder;
-    };
-    let start = original.range.start;
-    let end = start + ruby.base_bytes;
-    let (Some(base), Some(span)) = (text.get(start..end), remainder.first_mut()) else {
-        return remainder;
-    };
-    if span.range.start == 0 {
+    slice_with_ruby(spans, text, boundary..text.len())
+}
+
+pub(super) fn slice_with_ruby(
+    spans: &[Span],
+    text: &str,
+    range: std::ops::Range<usize>,
+) -> Vec<Span> {
+    let mut sliced = crate::formats::word_runs::slice(spans, range.clone());
+    for original in spans {
+        let Some(ruby) = &original.ruby else { continue };
+        let start = original.range.start;
+        let end = start + ruby.base_bytes;
+        let from = start.max(range.start);
+        let to = end.min(range.end);
+        if from >= to || (from == start && to == end) {
+            continue;
+        }
+        let anchor = from - range.start;
+        let index = sliced.partition_point(|span| span.range.start < anchor);
+        let (Some(base), Some(span)) = (text.get(start..end), sliced.get_mut(index)) else {
+            continue;
+        };
+        if span.range.start != anchor {
+            continue;
+        }
         let breaks = ruby
             .reflow_breaks
             .clone()
             .unwrap_or_else(|| ruby_breaks(base, &ruby.reading).into());
-        let boundary = boundary - start;
-        let range = ruby_reading_range(&breaks, boundary..base.len());
-        let reading = &ruby.reading[range.clone()];
+        let parent = from - start..to - start;
+        let reading_range = ruby_reading_range(&breaks, parent.clone());
+        let reading = &ruby.reading[reading_range.clone()];
         if !reading.is_empty() {
             span.ruby = Some(crate::formats::word_runs::Ruby {
                 reflow_breaks: Some(
-                    breaks[breaks.partition_point(|&(base, _)| base < boundary)..]
+                    breaks
                         .iter()
-                        .map(|&(base, reading)| (base - boundary, reading - range.start))
+                        .filter(|&&(base, _)| parent.contains(&base))
+                        .map(|&(base, reading)| {
+                            (base - parent.start, reading - reading_range.start)
+                        })
+                        .chain([(parent.len(), reading.len())])
                         .collect(),
                 ),
-                reading_styles: {
-                    let offset = range.start;
-                    ruby.reading_styles
-                        .iter()
-                        .filter(|&style| style.range.end > offset)
-                        .map(|style| crate::formats::word_runs::RubyReadingStyle {
-                            range: style.range.start.saturating_sub(offset)
-                                ..style.range.end - offset,
+                reading_styles: ruby
+                    .reading_styles
+                    .iter()
+                    .filter_map(|style| {
+                        let from = style.range.start.max(reading_range.start);
+                        let to = style.range.end.min(reading_range.end);
+                        (from < to).then(|| crate::formats::word_runs::RubyReadingStyle {
+                            range: from - reading_range.start..to - reading_range.start,
                             ..style.clone()
                         })
-                        .collect()
-                },
+                    })
+                    .collect(),
                 reading: reading.into(),
-                base_bytes: base.len() - boundary,
+                base_bytes: parent.len(),
                 // The continuation can begin in a differently formatted
                 // base run. Resolve defaults against the original anchor.
                 size: Some(
@@ -2636,14 +2666,15 @@ pub(super) fn reflow_spans(spans: &[Span], text: &str, boundary: usize) -> Vec<S
             });
         }
     }
-    remainder
+    sliced
 }
 
 fn ruby_breaks(base: &str, reading: &str) -> Vec<(usize, usize)> {
     let base: Vec<_> = base
         .grapheme_indices(true)
         .filter(|(_, cluster)| {
-            !matches!(*cluster, "\u{200e}" | "\u{200f}") && !cluster.contains(['\r', '\n'])
+            !matches!(*cluster, "\u{200e}" | "\u{200f}")
+                && !cluster.contains(['\r', '\n', '\u{c}', '\u{e}'])
         })
         .map(|(offset, _)| offset)
         .chain([base.len()])
@@ -2730,6 +2761,51 @@ fn wrapped_ruby_fragments_keep_complete_reading_graphemes() {
     assert_eq!(style.range, 0.."こう".len());
     assert_eq!(style.style.color, [12, 34, 56]);
     assert_eq!(style.size, Some(7.));
+
+    let mut engine = TextEngine::default();
+    for separator in ['\u{c}', '\u{e}'] {
+        let text = format!("学{separator}校");
+        let mut span = spans[0].clone();
+        span.range.end = text.len();
+        span.ruby.as_mut().unwrap().base_bytes = text.len();
+        let second = "学".len() + separator.len_utf8();
+        for (bounds, expected) in [
+            (0.."学".len(), "か\u{3099}っ"),
+            (second..text.len(), "こう"),
+        ] {
+            let fragments = slice_with_ruby(std::slice::from_ref(&span), &text, bounds.clone());
+            let ruby = fragments[0].ruby.as_ref().unwrap();
+            assert_eq!(ruby.reading, expected);
+            assert_eq!(ruby.base_bytes, bounds.len());
+            assert_eq!(
+                ruby.reflow_breaks.as_deref().unwrap().last(),
+                Some(&(bounds.len(), expected.len()))
+            );
+            let reading_style = &ruby.reading_styles[0];
+            assert_eq!(reading_style.range.end, expected.len());
+            let format = ParagraphFormat::default();
+            let (draws, _, _, _) = engine.in_word_text_direction(true, |engine| {
+                engine.shape_word_lines(
+                    &text[bounds],
+                    &span.style,
+                    &fragments,
+                    0.,
+                    0.,
+                    90.,
+                    None,
+                    &format,
+                )
+            });
+            let drawn: String = draws
+                .iter()
+                .filter_map(|draw| match draw {
+                    Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert!(drawn.contains(expected), "{drawn}");
+        }
+    }
 }
 
 #[test]

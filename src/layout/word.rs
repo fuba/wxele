@@ -1679,8 +1679,9 @@ fn paragraph_blocks(
                 })
                 .map(|(position, image)| (position - source_offset, image.clone()))
                 .collect();
-            let segment_spans = crate::formats::word_runs::slice(
+            let segment_spans = super::word_text::slice_with_ruby(
                 spans,
+                &paragraph.text,
                 source_offset..source_offset + segment.len(),
             );
             let last = segments.peek().is_none();
