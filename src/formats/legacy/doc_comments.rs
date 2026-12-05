@@ -297,7 +297,7 @@ fn attach_range(
             return None;
         }
         let text = String::from_utf16(raw).ok()?;
-        (position_text(paragraphs[index]) == text.replace('\u{b}', "\n"))
+        (position_text(paragraphs[index]) == super::doc_visible_text(&text))
             .then_some((index, position))
     };
     let Some((first, from)) = boundary(anchor.start) else {

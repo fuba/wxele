@@ -59,12 +59,12 @@ fn pieces(word: &[u8], table: &[u8], fib: usize, main_end: usize) -> Result<Vec<
     Ok(pieces)
 }
 
+fn visible_unit(raw: u16) -> u16 {
+    char::from_u32(u32::from(raw)).map_or(raw, |ch| doc_visible_character(ch) as u16)
+}
+
 fn replacement_unit(raw: u16, old: u16, new: u16, protected: bool) -> Result<u16> {
-    let shown = match raw {
-        0x07 => 0x09,
-        0x0b => 0x0a,
-        _ => raw,
-    };
+    let shown = visible_unit(raw);
     if shown != old || ((protected || raw < 32 || new < 32) && shown != new) {
         return Err(FALLBACK.into());
     }
@@ -392,6 +392,18 @@ fn doc_edit_span_keeps_surrogate_pairs_intact() {
     assert_eq!(paragraph_edit_span("甲😀末", "甲😁末"), (1..3, 1..3));
     assert_eq!(paragraph_edit_span("😀末", "😀増😀末"), (2..2, 2..5));
     assert_eq!(paragraph_edit_span("同じ😀", "同じ😀"), (4..4, 4..4));
+}
+
+#[test]
+fn legacy_doc_hyphens_keep_visible_text_and_original_codes() {
+    let text = "A\u{1e}B\u{1f}C\u{13} EQ \\o(\\s\\up 10(かわ),川)\u{14}川\u{15}\r";
+    let paragraphs = doc_paragraphs(&text.encode_utf16().collect::<Vec<_>>(), true).unwrap();
+    assert_eq!(paragraphs[0].text, "A\u{2011}B\u{ad}C川");
+    let fields = doc_ruby_fields(text);
+    assert_eq!(fields.len(), 1);
+    assert_eq!(&paragraphs[0].text[fields[0].0.clone()], "川");
+    assert_eq!(replacement_unit(0x1e, 0x2011, 0x2011, false).unwrap(), 0x1e);
+    assert_eq!(replacement_unit(0x1f, 0xad, 0xad, false).unwrap(), 0x1f);
 }
 
 #[test]
@@ -1124,11 +1136,7 @@ fn resize_main_story(
         if protected
             || positions
                 .iter()
-                .map(|&(cp, unit, _)| match shown_unit(cp, unit) {
-                    7 => 9,
-                    11 => 10,
-                    shown => shown,
-                })
+                .map(|&(cp, unit, _)| visible_unit(shown_unit(cp, unit)))
                 .ne(old.text.encode_utf16())
         {
             return Err(FALLBACK.into());

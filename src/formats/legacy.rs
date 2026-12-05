@@ -280,6 +280,20 @@ struct EqRuby<'a> {
     overlay_region: &'a str,
 }
 
+fn doc_visible_character(ch: char) -> char {
+    match ch {
+        '\u{7}' => '\t',
+        '\u{b}' => '\n',
+        '\u{1e}' => '\u{2011}',
+        '\u{1f}' => '\u{ad}',
+        _ => ch,
+    }
+}
+
+fn doc_visible_text(text: &str) -> String {
+    text.chars().map(doc_visible_character).collect()
+}
+
 fn doc_ruby_fields(text: &str) -> Vec<(std::ops::Range<usize>, EqRuby<'_>)> {
     let mut fields = DocFields::default();
     let mut visible = 0;
@@ -305,7 +319,7 @@ fn doc_ruby_fields(text: &str) -> Vec<(std::ops::Range<usize>, EqRuby<'_>)> {
             _ => {}
         }
         if fields.visible(ch.into()).is_some() {
-            visible += ch.len_utf8();
+            visible += doc_visible_character(ch).len_utf8();
         }
     }
     rubies
@@ -1085,7 +1099,7 @@ fn doc_paragraphs(units: &[u16], final_section: bool) -> Result<Vec<Paragraph>> 
     Ok(text
         .split('\r')
         .map(|paragraph| Paragraph {
-            text: paragraph.replace('\u{b}', "\n").replace('\u{7}', "\t"),
+            text: doc_visible_text(paragraph),
             format: ParagraphFormat {
                 after: Some(0.),
                 line: Some(ParagraphLineSpacing::Multiple(1.)),
@@ -1269,7 +1283,7 @@ fn header_field_paragraph(part: &Element, text: &str) -> Option<Element> {
             return;
         }
         let mut run = parent.new_child("r");
-        let text = text.replace('\u{b}', "\n").replace('\u{7}', "\t");
+        let text = doc_visible_text(text);
         run.children.extend(docx::text_nodes(&run, &text, &[]));
         parent.push(run);
     }

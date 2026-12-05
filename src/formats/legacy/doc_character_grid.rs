@@ -1124,7 +1124,7 @@ pub(super) fn apply(
                 let properties = properties.unwrap_or_default();
                 for span in fonts.text_spans(&text, properties.fonts, properties.font_hint) {
                     let generated = docx::paragraph(&Paragraph {
-                        text: span.replace('\u{b}', "\n").replace('\u{7}', "\t"),
+                        text: super::doc_visible_text(span),
                         format: ParagraphFormat::default(),
                         style: Style::default(),
                         page_break_before: false,
