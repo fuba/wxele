@@ -36,16 +36,16 @@ fn axis_tick_settings(axis: &Element) -> Option<[u8; 3]> {
     configured.then_some(settings)
 }
 
-fn title_cell_reference(
+fn chart_cell_reference(
     references: &ChartReferences,
     tokens: &[u8],
     sheet: &str,
 ) -> Result<String> {
     let formula = references.formula(tokens, sheet)?;
     let (_, (top, left, bottom, right)) = super::charts::qualified_chart_area(&formula)
-        .ok_or("XLS グラフのタイトル参照先を読み込めません")?;
+        .ok_or("XLS グラフの文字列の参照先を読み込めません")?;
     if (top, left) != (bottom, right) {
-        return Err("XLS グラフのタイトル参照に複数セルがあります".into());
+        return Err("XLS グラフの文字列が複数セルを参照しています".into());
     }
     Ok(formula)
 }
@@ -749,6 +749,7 @@ struct PointFormat {
     pie_label_position: Option<u8>,
     pie_label_separator: Option<String>,
     pie_label_text: Option<String>,
+    pie_label_reference: Option<String>,
 }
 
 fn write_area_fill(
@@ -2546,6 +2547,7 @@ impl BinaryChart {
                 series.pie_label_flags,
                 series.pie_label_separator.as_deref(),
                 None,
+                None,
             ))
             .chain(series.point_formats.iter().map(|(&index, point)| {
                 (
@@ -2555,10 +2557,16 @@ impl BinaryChart {
                     point.pie_label_flags.or(series.pie_label_flags),
                     point.pie_label_separator.as_deref(),
                     point.pie_label_text.as_deref(),
+                    point.pie_label_reference.as_deref(),
                 )
             }));
-            for (point, hidden, position, flags, separator, custom_text) in labels {
-                if !hidden && position.is_none() && separator.is_none() && custom_text.is_none() {
+            for (point, hidden, position, flags, separator, custom_text, reference) in labels {
+                if !hidden
+                    && position.is_none()
+                    && separator.is_none()
+                    && custom_text.is_none()
+                    && reference.is_none()
+                {
                     continue;
                 }
                 let flags = flags.unwrap_or_default();
@@ -2572,7 +2580,7 @@ impl BinaryChart {
                 text[25] = (u8::from(percent && category && !value && !name) << 1)
                     | (u8::from(percent) << 2)
                     | (u8::from(category && !value && (!percent || !name)) << 4);
-                if custom_text.is_some() {
+                if custom_text.is_some() || reference.is_some() {
                     text[24] &= !0x10; // The label text was edited by the user.
                 }
                 text[26] = 0x4d;
@@ -2580,8 +2588,8 @@ impl BinaryChart {
                 record(0x1025, &text, out);
                 record(0x1033, &[], out);
                 record(0x104f, &words(&[2, 2, 0, 0, 0, 0, 0, 0, 0, 0]), out);
-                write_source(out, 0, None, sheets, compiler)?;
-                if let Some(custom_text) = custom_text {
+                write_source(out, 0, reference, sheets, compiler)?;
+                if let Some(custom_text) = custom_text.filter(|_| reference.is_none()) {
                     write_series_text(out, custom_text)?;
                 }
                 record(0x1027, &words(&[4, series_index as u16, point]), out);
@@ -4345,6 +4353,7 @@ fn chart_group_for_write(
                                 pie_label_position: None,
                                 pie_label_separator: None,
                                 pie_label_text: None,
+                                pie_label_reference: None,
                             },
                         )
                         .is_some()
@@ -4376,7 +4385,17 @@ fn chart_group_for_write(
                             point.pie_label_separator = Some(separator.text());
                         }
                         if let Some(tx) = label.child_ns("tx", C) {
-                            point.pie_label_text = Some(plain_pie_label_text(tx)?);
+                            if let Some(link) = tx.child_ns("strRef", C).filter(|_| tx.elements().count() == 1) {
+                                let formula = link.child_ns("f", C).map(Element::text)
+                                    .filter(|formula| super::charts::qualified_chart_area(formula)
+                                        .is_some_and(|(_, (top, left, bottom, right))| (top, left) == (bottom, right)))
+                                    .ok_or("XLS グラフのデータラベルはシート名付きの1セルを参照してください")?;
+                                point.pie_label_reference = Some(formula);
+                                point.pie_label_text = None;
+                            } else {
+                                point.pie_label_text = Some(plain_pie_label_text(tx)?);
+                                point.pie_label_reference = None;
+                            }
                         }
                         if let Some(visibility) = label.child_ns("delete", C) {
                             point.pie_label_hidden =
@@ -5035,9 +5054,11 @@ impl BinaryChart {
                             let label = series.point_formats.entry(point).or_default();
                             label.pie_label_hidden = label_deleted;
                             label.pie_label_position = data_label_dlp;
-                            if label_has_text && label_reference.is_none() {
-                                label.pie_label_text = Some(last_text.clone());
-                            }
+                            label.pie_label_reference = label_reference
+                                .take()
+                                .map(|tokens| chart_cell_reference(references, tokens, sheet))
+                                .transpose()?;
+                            label.pie_label_text = label_has_text.then(|| last_text.clone());
                             data_label_target = Some((index, point));
                         }
                     }
@@ -5112,7 +5133,7 @@ impl BinaryChart {
                     }
                     if let Some(tokens) = label_reference.take() {
                         chart.title_reference =
-                            Some(title_cell_reference(references, tokens, sheet)?);
+                            Some(chart_cell_reference(references, tokens, sheet)?);
                     }
                 }
                 0x1027 if matches!(word(data, 0)?, 2 | 3) => {
@@ -5129,7 +5150,7 @@ impl BinaryChart {
                         }
                         if let Some(tokens) = label_reference.take() {
                             axes.axis_title_references[index] =
-                                Some(title_cell_reference(references, tokens, sheet)?);
+                                Some(chart_cell_reference(references, tokens, sheet)?);
                         }
                         if label_font.is_some() || label_color.is_some() {
                             let mut font = label_font.take().unwrap_or_else(|| Style {
@@ -5713,7 +5734,8 @@ impl BinaryChart {
                             && !point.pie_label_hidden
                             && point.pie_label_position.is_none()
                             && point.pie_label_separator.is_none()
-                            && point.pie_label_text.is_none())
+                            && point.pie_label_text.is_none()
+                            && point.pie_label_reference.is_none())
                     {
                         ser.push(shape);
                     }
@@ -5784,6 +5806,7 @@ impl BinaryChart {
                         || point.pie_label_position.is_some()
                         || point.pie_label_separator.is_some()
                         || point.pie_label_text.is_some()
+                        || point.pie_label_reference.is_some()
                     {
                         let mut label = root.new_child("dLbl");
                         label.push(root.new_child("idx").with("val", &index.to_string()));
@@ -5793,7 +5816,7 @@ impl BinaryChart {
                         super::charts::write_pie_point_text(
                             &mut label,
                             point.pie_label_text.as_deref(),
-                            None,
+                            point.pie_label_reference.as_deref(),
                         );
                         append_pie_label_position(&mut label, point.pie_label_position);
                         if let Some(flags) = point.pie_label_flags {

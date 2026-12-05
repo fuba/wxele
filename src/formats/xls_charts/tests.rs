@@ -129,7 +129,55 @@ fn native_xls_keeps_pie_category_and_percentage_labels_in_print() {
         })
         .collect();
     assert!(printed.contains("特記"), "{printed}");
-    for path in [source, modern, output, hidden] {
+    let linked = source.with_extension("linked.xls");
+    let mut reopened = reopened;
+    let Content::Sheets(sheets) = &mut reopened.content else {
+        panic!()
+    };
+    sheets[0]
+        .ensure_cell(1, 4)
+        .set_user_input("最初の文言".into());
+    let reference = format!("'{}'!$D$1", sheets[0].name);
+    super::super::charts::edit_pie_custom_label(
+        &mut sheets[1].charts[0],
+        0,
+        0,
+        None,
+        Some(reference),
+        Some(2),
+    )
+    .unwrap();
+    reopened.recalculate();
+    save_xls_with_comparison_details(&mut reopened, &linked);
+    let mut reopened = formats::open(&linked).unwrap();
+    let Content::Sheets(sheets) = &mut reopened.content else {
+        panic!()
+    };
+    let label = &sheets[1].charts[0].pie.labels.points[&0];
+    assert_eq!(
+        super::super::charts::qualified_chart_area(label.custom_text_reference.as_deref().unwrap()),
+        Some((sheets[0].name.clone(), (1, 4, 1, 4)))
+    );
+    sheets[0]
+        .ensure_cell(1, 4)
+        .set_user_input("更新後の文言".into());
+    reopened.recalculate();
+    let pages = crate::layout::pages_for(
+        &reopened,
+        &mut crate::layout::TextEngine::default(),
+        crate::layout::PrintScope::Chart { sheet: 1, chart: 0 },
+    )
+    .unwrap();
+    let printed: String = pages[0]
+        .draws
+        .iter()
+        .filter_map(|draw| match draw {
+            crate::layout::Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(printed.contains("更新後"), "{printed}");
+    for path in [source, modern, output, hidden, linked] {
         std::fs::remove_file(path).unwrap();
     }
 }
