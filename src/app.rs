@@ -2737,6 +2737,12 @@ mod format_editor_tests {
         assert_eq!(locations.len(), 1);
         assert_eq!(locations[0].index, 1);
         assert_eq!(locations[0].title, "末尾");
+        let _ = app.update(Message::TogglePrintSheet("中間".into()));
+        assert_eq!(app.pages.len(), 3);
+        assert_eq!(app.preview_page_label(), Some("末尾"));
+        assert_eq!(app.page_index, 2);
+        assert!(app.print_pages_draft.is_empty());
+        assert!(app.preview_page_selection.is_empty());
         assert_eq!(serde_json::to_vec(app.doc()).unwrap(), before);
         assert!(app.tabs[0].undo.is_empty());
     }
@@ -3744,9 +3750,15 @@ mod format_editor_tests {
             })
             .collect();
         assert!(text.contains("追加の印刷ページ"));
+        let _ = app.update(Message::PrintPagesDraft("2".into()));
+        let _ = app.update(Message::ApplyPrintPages);
+        let _ = app.update(Message::IgnorePrintArea(true));
+        assert_eq!(app.preview_page_selection, [1]);
         let _ = app.update(Message::IgnorePrintArea(false));
         assert_eq!(guides(&app).pages, saved.pages);
         assert_eq!(app.pages.len(), 1);
+        assert!(app.print_pages_draft.is_empty());
+        assert!(app.preview_page_selection.is_empty());
         assert_eq!(app.settings().range, "A1");
         assert!(!app.doc().dirty);
     }
@@ -16912,12 +16924,16 @@ mod format_editor_tests {
         assert!(app.print_sheet_names.contains(&name));
         let page_count = app.pages.len();
         assert!(page_count > 0);
+        let _ = app.update(Message::PrintPagesDraft("1".into()));
+        let _ = app.update(Message::ApplyPrintPages);
 
         let _ = app.update(Message::TogglePrintSheet(name.clone()));
         assert!(app.print_sheet_names.contains(&name));
         assert!(app.status.contains("出力するシート"));
         assert!(app.preview);
         assert_eq!(app.pages.len(), page_count);
+        assert_eq!(app.print_pages_draft, "1");
+        assert_eq!(app.preview_page_selection, [0]);
 
         let _ = app.update(Message::PrintTarget(PrintTarget::SelectedChart));
         assert_eq!(app.print_target, PrintTarget::ChosenSheets);
@@ -40705,7 +40721,11 @@ impl App {
         self.build_preview_with_anchor(physical, page_index, None, false)
     }
 
-    fn rebuild_sheet_preview(&mut self) -> bool {
+    fn refresh_sheet_print_scope(&mut self) -> bool {
+        let previous_range = std::mem::take(&mut self.print_pages_draft);
+        if !self.preview {
+            return true;
+        }
         let anchor = self.preview_page_label().map(|label| {
             let ordinal = self.pages[..self.page_index]
                 .iter()
@@ -40713,7 +40733,11 @@ impl App {
                 .count();
             (label.to_owned(), ordinal)
         });
-        self.build_preview_with_anchor(true, self.page_index, anchor, true)
+        let rebuilt = self.build_preview_with_anchor(true, self.page_index, anchor, true);
+        if !rebuilt {
+            self.print_pages_draft = previous_range;
+        }
+        rebuilt
     }
 
     fn clear_preview_pages(&mut self) {
@@ -45369,7 +45393,7 @@ impl App {
             }
             Message::IgnorePrintArea(value) => {
                 let previous = std::mem::replace(&mut self.ignore_print_area, value);
-                if self.preview && !self.rebuild_sheet_preview() {
+                if value != previous && !self.refresh_sheet_print_scope() {
                     self.ignore_print_area = previous;
                 }
             }
@@ -45378,9 +45402,8 @@ impl App {
                 if !removed {
                     self.print_sheet_names.insert(name.clone());
                 }
-                if self.preview
-                    && self.print_target == PrintTarget::ChosenSheets
-                    && !self.rebuild_sheet_preview()
+                if self.print_target == PrintTarget::ChosenSheets
+                    && !self.refresh_sheet_print_scope()
                 {
                     if removed {
                         self.print_sheet_names.insert(name);
