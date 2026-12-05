@@ -6592,6 +6592,61 @@ fn line_dash(dash: Option<&Element>, width: f32) -> Option<Vec<f32>> {
 }
 
 #[test]
+fn slide_table_prints_east_asian_vertical_cells_after_reopening() {
+    use crate::layout::{self, Draw, PrintScope, TextEngine};
+
+    let part = "ppt/slides/wxele-slide1.xml";
+    let mut package = write(&Document::new(Kind::Presentation)).unwrap();
+    let mut slide = package.get(part).unwrap();
+    let table = super::xml::parse(format!(r#"
+        <p:graphicFrame xmlns:p="{P}" xmlns:a="{A}">
+          <p:nvGraphicFramePr><p:cNvPr id="42" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>
+          <p:xfrm><a:off x="1270000" y="1270000"/><a:ext cx="2540000" cy="1270000"/></p:xfrm>
+          <a:graphic><a:graphicData uri="{A}/table"><a:tbl><a:tblPr/>
+            <a:tblGrid><a:gridCol w="1270000"/><a:gridCol w="1270000"/></a:tblGrid>
+            <a:tr h="1270000">
+              <a:tc><a:txBody><a:bodyPr/><a:lstStyle/>
+                <a:p><a:r><a:rPr lang="ja-JP" sz="1800"/><a:t>東京</a:t></a:r></a:p>
+                <a:p><a:r><a:rPr lang="ja-JP" sz="1800"/><a:t>都</a:t></a:r></a:p>
+              </a:txBody><a:tcPr vert="eaVert"/></a:tc>
+              <a:tc><a:txBody><a:bodyPr vert="eaVert"/><a:lstStyle/>
+                <a:p><a:r><a:rPr lang="ja-JP" sz="1800"/><a:t>大阪</a:t></a:r></a:p>
+              </a:txBody><a:tcPr vert="horz"/></a:tc>
+            </a:tr>
+          </a:tbl></a:graphicData></a:graphic>
+        </p:graphicFrame>"#).as_bytes()).unwrap();
+    slide
+        .child_mut("cSld")
+        .unwrap()
+        .child_mut("spTree")
+        .unwrap()
+        .push(table);
+    package.put(part, &slide);
+    let doc = read(package).unwrap();
+    let reopened = read(write(&doc).unwrap()).unwrap();
+    for doc in [doc, reopened] {
+        let pages = layout::print_pages_for(&doc, &mut TextEngine::default(), PrintScope::Workbook)
+            .unwrap();
+        let glyph = |text| {
+            pages[0]
+                .draws
+                .iter()
+                .find_map(|draw| match draw {
+                    Draw::Glyph(glyph) if glyph.unicode == text => Some(glyph),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing printed glyph {text}"))
+        };
+        assert!(glyph("東").y < glyph("京").y);
+        assert!(glyph("東").x > glyph("都").x);
+        assert_eq!(glyph("東").rotation, 0.);
+        assert_eq!(glyph("京").rotation, 0.);
+        assert!(glyph("大").x < glyph("阪").x);
+        assert!((glyph("大").y - glyph("阪").y).abs() < 0.01);
+    }
+}
+
+#[test]
 fn slide_group_affine_preserves_drawings_and_table_text() {
     use crate::layout::{self, Draw, TextEngine};
     use image::ImageEncoder;
@@ -7315,6 +7370,10 @@ fn slide_text_boxes(
                         continue;
                     }
                     let properties = cell.node.child_ns("tcPr", A);
+                    let body_properties = body.child_ns("bodyPr", A);
+                    let direction = properties
+                        .and_then(|p| p.attr("vert"))
+                        .or_else(|| body_properties.and_then(|p| p.attr("vert")));
                     let inset = |key, default| {
                         properties
                             .and_then(|p| p.attr(key))
@@ -7327,20 +7386,19 @@ fn slide_text_boxes(
                     let top = inset("marT", 3.6);
                     let bottom = inset("marB", 3.6);
                     let center = [x + w / 2., y + h / 2.];
-                    let (rotation, [x, y, w, h], [left, top, right, bottom]) =
-                        match properties.and_then(|p| p.attr("vert")) {
-                            Some("vert") => (
-                                90.,
-                                [center[0] - h / 2., center[1] - w / 2., h, w],
-                                [top, right, bottom, left],
-                            ),
-                            Some("vert270") => (
-                                270.,
-                                [center[0] - h / 2., center[1] - w / 2., h, w],
-                                [bottom, left, top, right],
-                            ),
-                            _ => (0., [x, y, w, h], [left, top, right, bottom]),
-                        };
+                    let (rotation, [x, y, w, h], [left, top, right, bottom]) = match direction {
+                        Some("vert") => (
+                            90.,
+                            [center[0] - h / 2., center[1] - w / 2., h, w],
+                            [top, right, bottom, left],
+                        ),
+                        Some("vert270") => (
+                            270.,
+                            [center[0] - h / 2., center[1] - w / 2., h, w],
+                            [bottom, left, top, right],
+                        ),
+                        _ => (0., [x, y, w, h], [left, top, right, bottom]),
+                    };
                     let vertical_anchor = match properties.and_then(|p| p.attr("anchor")) {
                         Some("ctr") => 0.5,
                         Some("b") => 1.,
@@ -7359,9 +7417,8 @@ fn slide_text_boxes(
                         rotation,
                         center,
                         group,
-                        east_asian_vertical: false,
-                        wrap: body.child_ns("bodyPr", A).and_then(|p| p.attr("wrap"))
-                            != Some("none"),
+                        east_asian_vertical: direction == Some("eaVert"),
+                        wrap: body_properties.and_then(|p| p.attr("wrap")) != Some("none"),
                         clip_horizontal: true,
                         clip_vertical: true,
                         vertical_anchor,
