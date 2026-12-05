@@ -296,31 +296,51 @@ pub(super) fn rebase_special(
     if !bytes.is_empty() {
         return None;
     }
-    let mut prefix = Vec::new();
-    let mut changed = Vec::new();
-    let mut suffix = Vec::new();
-    copy_runs(&mut prefix, &runs, 0, edit.prefix, 0);
-    if stable_positions {
-        copy_runs(&mut changed, &runs, edit.prefix, edit.old_suffix, 0);
-    } else if edit.new_suffix > edit.prefix {
-        let inherited = properties_at(&runs, edit.prefix.saturating_sub(1));
-        push_run(&mut changed, edit.new_suffix - edit.prefix, inherited);
-    }
-    copy_runs(&mut suffix, &runs, edit.old_suffix, edit.old_len + 1, 0);
+    let rebased = if stable_positions {
+        runs
+    } else {
+        rebase_characters(&runs, edit)
+    };
     let mut output = Vec::new();
-    write_runs(&mut output, &prefix)?;
-    let mut previous = 0;
-    for run in changed {
-        // Keep the proofing languages, but discard stale proofing results,
-        // direction detection and smart tags on the changed text.
-        write_run(
-            &mut output,
-            run.end - previous,
-            &language_properties(run.properties)?,
-        )?;
-        previous = run.end;
+    let mut write_span = |mut start, end, preserve| -> Option<()> {
+        if start >= end {
+            return Some(());
+        }
+        let first = rebased.partition_point(|run| run.end <= start);
+        for run in &rebased[first..] {
+            let stop = run.end.min(end);
+            if preserve {
+                write_run(&mut output, stop - start, run.properties)?;
+            } else {
+                // The changed text keeps its language, while spelling,
+                // direction detection and smart tags must be recomputed.
+                write_run(
+                    &mut output,
+                    stop - start,
+                    &language_properties(run.properties)?,
+                )?;
+            }
+            start = stop;
+            if start == end {
+                break;
+            }
+        }
+        Some(())
+    };
+    let new_total = edit.new_suffix + (edit.old_len + 1 - edit.old_suffix);
+    let mut current = 0;
+    let unchanged = std::iter::once(0..edit.prefix)
+        .chain(
+            edit.unchanged_paragraphs
+                .iter()
+                .map(|(old, new)| *new..*new + old.len()),
+        )
+        .chain(std::iter::once(edit.new_suffix..new_total));
+    for span in unchanged {
+        write_span(current, span.start, false)?;
+        write_span(span.start, span.end, true)?;
+        current = span.end;
     }
-    write_runs(&mut output, &suffix)?;
     Some(output)
 }
 
@@ -379,6 +399,31 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn preserves_language_and_direction_metadata_of_an_unchanged_paragraph() {
+        let plain = [0; 4];
+        let japanese = [0x43, 0, 0, 0, 1, 0, 0x11, 4, 1, 0];
+        let mut source = Vec::new();
+        write_run(&mut source, 2, &plain).unwrap();
+        write_run(&mut source, 5, &japanese).unwrap();
+        write_run(&mut source, 2, &plain).unwrap();
+        let old: Vec<_> = "a\r日本🦀\rb".encode_utf16().collect();
+        for (value, stable, start) in [
+            ("c\r日本🦀\rd", true, 2),
+            ("前の段落\r日本🦀\r後の段落", false, 5),
+        ] {
+            let new: Vec<_> = value.encode_utf16().collect();
+            let edit = TextEdit::between(&old, &new);
+            let rewritten = rebase_special(&source, &edit, stable).unwrap();
+            let mut bytes = rewritten.as_slice();
+            let runs = read_runs(&mut bytes, new.len() + 1, special_properties).unwrap();
+            assert_eq!(properties_at(&runs, start), japanese);
+            assert_eq!(properties_at(&runs, start + 4), japanese);
+            assert_eq!(properties_at(&runs, start + 5), plain);
+            assert!(bytes.is_empty());
+        }
     }
 
     #[test]

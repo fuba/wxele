@@ -385,10 +385,22 @@ impl TextEdit {
                 .map(|(old, new)| (new + (start - old.start), new + (end - old.start)))
         }
     }
+
+    fn rebase_range_record(&self, data: &[u8]) -> Result<Option<Vec<u8>>> {
+        let start = u32at(data, 0)? as usize;
+        let end = u32at(data, 4)? as usize;
+        Ok(self.unchanged_range(start, end).map(|(start, end)| {
+            let mut data = data.to_vec();
+            data[..4].copy_from_slice(&(start as u32).to_le_bytes());
+            data[4..8].copy_from_slice(&(end as u32).to_le_bytes());
+            data
+        }))
+    }
 }
 
 fn rewrite_body(mut records: &[u8], replacement: &[u8], output: &mut Vec<u8>) -> Result<()> {
     const TEXT_RULER: u16 = 0x0fa6;
+    const TEXT_BOOKMARK: u16 = 0x0fa7;
     const TEXT_SPECIAL_INFO: u16 = 0x0faa;
     const INTERACTIVE_INFO: u16 = 0x0ff2;
     const TEXT_INTERACTIVE_RANGE: u16 = 0x0fdf;
@@ -442,17 +454,16 @@ fn rewrite_body(mut records: &[u8], replacement: &[u8], output: &mut Vec<u8>) ->
             if let Some(data) = styles::rebase(record.data, &edit, &edited) {
                 append(output, record.kind, record.options, &data)?;
             }
+        } else if record.kind == TEXT_BOOKMARK && record.data.len() == 12 {
+            if let Some(data) = edit.rebase_range_record(record.data)? {
+                append(output, record.kind, record.options, &data)?;
+            }
         } else if record.kind == INTERACTIVE_INFO
             && let Some(anchor) = metadata.next_if(|anchor| {
                 anchor.kind == TEXT_INTERACTIVE_RANGE && anchor.options >> 4 == record.options >> 4
             })
         {
-            let start = u32at(anchor.data, 0)? as usize;
-            let end = u32at(anchor.data, 4)? as usize;
-            if let Some((start, end)) = edit.unchanged_range(start, end) {
-                let mut data = anchor.data.to_vec();
-                data[..4].copy_from_slice(&(start as u32).to_le_bytes());
-                data[4..8].copy_from_slice(&(end as u32).to_le_bytes());
+            if let Some(data) = edit.rebase_range_record(anchor.data)? {
                 append(output, record.kind, record.options, record.data)?;
                 append(output, anchor.kind, anchor.options, &data)?;
             }
@@ -1880,6 +1891,29 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&pdf_path);
         result.unwrap();
+    }
+
+    #[test]
+    fn keeps_bookmark_identifier_and_shifts_range_after_a_text_edit() {
+        let original = Replacement::new("前\n日本🦀").unwrap();
+        let replacement = Replacement::new("改訂した前\n日本🦀").unwrap();
+        let mut records = Vec::new();
+        append(&mut records, TEXT_CHARS, 0, &original.bytes).unwrap();
+        let bookmark: Vec<_> = [2u32, 6, 42]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        append(&mut records, 0x0fa7, 0, &bookmark).unwrap();
+
+        let mut rewritten = Vec::new();
+        rewrite_body(&records, &replacement.bytes, &mut rewritten).unwrap();
+        let mut tail = rewritten.as_slice();
+        assert_eq!(Record::take(&mut tail).unwrap().data, replacement.bytes);
+        let anchor = Record::take(&mut tail).unwrap();
+        assert_eq!(anchor.kind, 0x0fa7);
+        assert_eq!(u32at(anchor.data, 0).unwrap(), 6);
+        assert_eq!(u32at(anchor.data, 4).unwrap(), 10);
+        assert_eq!(u32at(anchor.data, 8).unwrap(), 42);
     }
 
     #[test]
