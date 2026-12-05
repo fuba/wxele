@@ -2241,12 +2241,16 @@ pub extern "C" fn grid_fill_handle(
     right: f32,
     height: f32,
 ) -> u64 {
-    if !(left..=right).contains(&edge_x) || edge_y > height {
+    let size = ui_abi::GRID_FILL_HANDLE_SIZE;
+    if right - left < size
+        || height < size
+        || !(left..=right).contains(&edge_x)
+        || !(0. ..=height).contains(&edge_y)
+    {
         return u64::MAX;
     }
-    let size = ui_abi::GRID_FILL_HANDLE_SIZE;
-    let x = (edge_x - size / 2.).clamp(left, (right - size).max(left));
-    let y = (edge_y - size / 2.).min(height - size);
+    let x = (edge_x - size / 2.).clamp(left, right - size);
+    let y = (edge_y - size / 2.).clamp(0., height - size);
     u64::from(x.to_bits()) | (u64::from(y.to_bits()) << 32)
 }
 

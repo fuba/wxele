@@ -7007,6 +7007,24 @@ mod format_editor_tests {
         );
         let mut fill_state = GridState::default();
         let handle = fill_grid.fill_handle(fill_bounds).unwrap();
+        let mut short_sheet = sheets[0].clone();
+        short_sheet.heights.insert(1, 1.);
+        let short_grid = Grid {
+            sheet: &short_sheet,
+            ..fill_grid.clone()
+        };
+        let short_handle = short_grid.fill_handle(fill_bounds).unwrap();
+        assert_eq!(short_handle.y, short_grid.body_top());
+        assert!(short_grid.fill_handle_hit(fill_bounds, short_handle.center()));
+        assert!(!short_grid.fill_handle_hit(
+            fill_bounds,
+            Point::new(short_handle.center().x, short_handle.y - 0.5)
+        ));
+        let too_short = Rectangle {
+            height: short_grid.body_top() + 4.,
+            ..fill_bounds
+        };
+        assert!(short_grid.fill_handle(too_short).is_none());
         let near_handle = Point::new(handle.x + handle.width + 1., handle.center().y);
         assert!(!handle.contains(near_handle));
         assert!(!fill_grid.fill_handle_hit(fill_bounds, Point::new(handle.x - 3., near_handle.y)));
@@ -60230,9 +60248,13 @@ impl Grid<'_> {
             x + width
         };
         let edge_y = y + height;
-        let left = self.body_left();
-        let right = left + bounds.width - self.heading_width();
-        ui_runtime::grid_fill_handle([edge_x, edge_y], [left, right, bounds.height])
+        let body = self.grid_body(bounds);
+        let mut handle = ui_runtime::grid_fill_handle(
+            [edge_x, edge_y - body.y],
+            [body.x, body.x + body.width, body.height],
+        )?;
+        handle.y += body.y;
+        Some(handle)
     }
 
     fn fill_handle_hit(&self, bounds: Rectangle, point: Point) -> bool {
@@ -60240,14 +60262,11 @@ impl Grid<'_> {
             return false;
         };
         // Extend toward the selected cell so nearby cells remain easy to click.
+        let body = self.grid_body(bounds);
         ui_runtime::grid_fill_handle_hit(
             point,
             handle,
-            [
-                self.body_left(),
-                self.body_top(),
-                bounds.width - self.heading_width(),
-            ],
+            [body.x, body.y, body.x + body.width],
             self.sheet.right_to_left,
         )
     }
