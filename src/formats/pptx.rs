@@ -6722,12 +6722,26 @@ fn trailing_paragraph_is_printed_when_last_table_slot_is_merged() {
             </a:tr>
           </a:tbl></a:graphicData></a:graphic>
         </p:graphicFrame>"#).as_bytes()).unwrap();
-    slide
+    let mut lower_table = table.clone();
+    lower_table
+        .child_ns_mut("nvGraphicFramePr", P)
+        .unwrap()
+        .child_ns_mut("cNvPr", P)
+        .unwrap()
+        .set("id", "43");
+    lower_table
+        .child_ns_mut("xfrm", P)
+        .unwrap()
+        .child_ns_mut("off", A)
+        .unwrap()
+        .set("y", "3302000");
+    let tree = slide
         .child_mut("cSld")
         .unwrap()
         .child_mut("spTree")
-        .unwrap()
-        .push(table);
+        .unwrap();
+    tree.push(lower_table);
+    tree.push(table);
     package.put(part, &slide);
     let mut doc = read(package).unwrap();
     let Content::Slides(slides) = &mut doc.content else {
@@ -6758,8 +6772,8 @@ fn trailing_paragraph_is_printed_when_last_table_slot_is_merged() {
             })
             .unwrap();
         assert!(
-            added.y > 200.,
-            "new paragraph overlaps the table: {}",
+            (200. ..260.).contains(&added.y),
+            "new paragraph does not fit between the tables: {}",
             added.y
         );
     }
@@ -8665,7 +8679,9 @@ fn edit_slide_text(
     if lines.len() > count
         && (count <= title_count || append_to_last_text_body(old, &lines[count..]) != Some(true))
     {
-        let table_safe_top = (count > 0).then(|| appended_body_top(old, size)).flatten();
+        let table_safe_bounds = (count > 0)
+            .then(|| appended_body_bounds(old, size, lines.len() - count))
+            .flatten();
         let mut properties = Vec::new();
         old.all("cNvPr", &mut properties);
         let id = properties
@@ -8691,7 +8707,7 @@ fn edit_slide_text(
         } else {
             let mut added = shape(id, &lines[count..].join("\n"), false, size);
             added.resolve_created_namespaces();
-            if let Some(top) = table_safe_top
+            if let Some([top, height]) = table_safe_bounds
                 && let Some(transform) = added
                     .child_ns_mut("spPr", P)
                     .and_then(|properties| properties.child_ns_mut("xfrm", A))
@@ -8703,7 +8719,7 @@ fn edit_slide_text(
                 transform
                     .child_ns_mut("ext", A)
                     .unwrap()
-                    .set("cy", &(size.height - top).to_string());
+                    .set("cy", &height.to_string());
             }
             tree.push(added);
         }
@@ -8711,11 +8727,16 @@ fn edit_slide_text(
     Ok(lines)
 }
 
-fn appended_body_top(root: &Element, size: crate::slides::SlideSize) -> Option<u32> {
+fn appended_body_bounds(
+    root: &Element,
+    size: crate::slides::SlideSize,
+    paragraph_count: usize,
+) -> Option<[u32; 2]> {
     let [x, y, width, height] =
         crate::slides::default_text_bounds(f64::from(size.width), f64::from(size.height), false)
             .map(|value| (value / 12_700.) as f32);
-    let bottom = slide_shapes(root)
+    let slide_bottom = size.height as f32 / 12_700.;
+    let mut occupied: Vec<_> = slide_shapes(root)
         .into_iter()
         .filter(|(frame, _)| !frame_hidden(frame))
         .filter_map(|(frame, group)| {
@@ -8744,11 +8765,32 @@ fn appended_body_top(root: &Element, size: crate::slides::SlideSize) -> Option<u
                 }
             }
             let [left, top, right, bottom] = bounds;
-            (right > x && left < x + width && bottom > y && top < y + height).then_some(bottom)
+            (right > x && left < x + width && bottom > 0. && top < slide_bottom)
+                .then_some((top, bottom))
         })
-        .reduce(f32::max)?;
-    let top = ((bottom + 8.) * 12_700.).ceil() as u32;
-    (size.height.saturating_sub(top) >= 32 * 12_700).then_some(top)
+        .collect();
+    if !occupied
+        .iter()
+        .any(|&(top, bottom)| bottom > y && top < y + height)
+    {
+        return None;
+    }
+    occupied.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let minimum_height = paragraph_count as f32 * 28. + 4.;
+    let locate = |mut top: f32| {
+        for &(blocked_top, blocked_bottom) in &occupied {
+            let bottom = blocked_top - 8.;
+            if bottom - top >= minimum_height {
+                return Some((top, bottom));
+            }
+            top = top.max(blocked_bottom + 8.);
+        }
+        (slide_bottom - top >= minimum_height).then_some((top, slide_bottom))
+    };
+    let (top, bottom) = locate(y).or_else(|| locate(8.))?;
+    let top = (top * 12_700.).ceil() as u32;
+    let bottom = (bottom * 12_700.).floor() as u32;
+    Some([top, bottom - top])
 }
 
 fn remove_deleted_slides_from_shows(
