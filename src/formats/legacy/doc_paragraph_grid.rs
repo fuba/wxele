@@ -101,6 +101,7 @@ pub(super) struct TableCellLayout {
     pub fit_text: Option<bool>,
     pub no_wrap: Option<bool>,
     fixed_width: Option<bool>,
+    pub margins: [Option<u16>; 4],
 }
 
 impl TableCellLayout {
@@ -114,6 +115,9 @@ impl TableCellLayout {
         self.fit_text = piece.fit_text.or(self.fit_text);
         self.no_wrap = piece.no_wrap.or(self.no_wrap);
         self.fixed_width = piece.fixed_width.or(self.fixed_width);
+        for (current, incoming) in self.margins.iter_mut().zip(piece.margins) {
+            *current = incoming.or(*current);
+        }
     }
 }
 
@@ -123,6 +127,8 @@ pub(super) struct TableRowLayout {
     pub header: Option<bool>,
     cant_split: Option<bool>,
     cant_split_90: Option<bool>,
+    pub margins: [Option<u16>; 4],
+    pub spacing: Option<u16>,
 }
 
 impl TableRowLayout {
@@ -136,6 +142,8 @@ impl TableRowLayout {
             header: piece.header.or(self.header),
             cant_split: piece.cant_split.or(self.cant_split),
             cant_split_90: piece.cant_split_90.or(self.cant_split_90),
+            margins: std::array::from_fn(|index| piece.margins[index].or(self.margins[index])),
+            spacing: piece.spacing.or(self.spacing),
         }
     }
 }
@@ -604,6 +612,14 @@ fn prc<'a>(data: &'a [u8], record: &[u8]) -> Result<&'a [u8]> {
         .ok_or(INVALID.into())
 }
 
+fn set_cell_margins(margins: &mut [Option<u16>; 4], sides: u8, width: u16) {
+    for (index, margin) in margins.iter_mut().enumerate() {
+        if sides & (1 << index) != 0 {
+            *margin = Some(width);
+        }
+    }
+}
+
 fn resolve_options(
     properties: &[u8],
     data: &[u8],
@@ -663,6 +679,7 @@ fn resolve_options(
                                     fixed_width: Some((flags >> 9) & 7 == 3),
                                     fit_text: Some(flags & 0x1000 != 0),
                                     no_wrap: Some(flags & 0x2000 != 0),
+                                    margins: [None; 4],
                                 },
                             )
                         })
@@ -671,6 +688,33 @@ fn resolve_options(
             }
             0xd605 if record.len() == 27 => options.row_borders = Some(record[3..].to_vec()),
             0xd613 if record.len() == 51 => options.row_borders = Some(record[3..].to_vec()),
+            0xd632..=0xd634 => {
+                if let [6, first, end, edges, unit, low, high] = &record[2..] {
+                    let width = u16::from_le_bytes([*low, *high]);
+                    match (opcode, *first, *end, *edges, *unit) {
+                        (0xd633, 0, 1, 15, 0 | 3 | 0x13) if width <= 15840 => {
+                            options.row_layout.spacing = Some(if *unit == 0 { 0 } else { width });
+                        }
+                        (0xd634, 0, 1, _, 0 | 3) if width <= 31680 => {
+                            set_cell_margins(
+                                &mut options.row_layout.margins,
+                                *edges,
+                                if *unit == 0 { 0 } else { width },
+                            );
+                        }
+                        (0xd632, _, _, _, 0 | 3) if width <= 31680 => {
+                            for column in usize::from(*first)..usize::from(*end).min(63) {
+                                set_cell_margins(
+                                    &mut options.cell_layouts.entry(column).or_default().margins,
+                                    *edges,
+                                    if *unit == 0 { 0 } else { width },
+                                );
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
             0x7629 | 0xd62c | 0xf636 | 0xd639 => {
                 let (first, end, layout) = match (opcode, &record[2..]) {
                     (0x7629, [first, end, low, high]) => (

@@ -1306,6 +1306,21 @@ fn project_doc_table_rows(body: &mut Element, rows: &[(usize, &DocTableRow)]) ->
     Ok(())
 }
 
+fn doc_cell_margins(parent: &Element, name: &str, widths: [Option<u16>; 4]) -> Option<Element> {
+    let mut margins = parent.new_child(name);
+    for (side, width) in ["top", "left", "bottom", "right"].into_iter().zip(widths) {
+        if let Some(width) = width {
+            margins.push(
+                parent
+                    .new_child(side)
+                    .with("w:type", "dxa")
+                    .with("w:w", &width.to_string()),
+            );
+        }
+    }
+    (!margins.children.is_empty()).then_some(margins)
+}
+
 fn project_doc_table(
     body: &Element,
     rows: &[&DocTableRow],
@@ -1334,9 +1349,21 @@ fn project_doc_table(
     for row in rows {
         let mut next_merges = std::collections::BTreeSet::new();
         let mut tr = body.new_child("tr");
+        let mut exceptions = body.new_child("tblPrEx");
+        if let Some(spacing) = row.layout.spacing {
+            exceptions.push(
+                body.new_child("tblCellSpacing")
+                    .with("w:type", "dxa")
+                    .with("w:w", &spacing.to_string()),
+            );
+        }
         if let Some(borders) = &row.row_borders {
-            let mut exceptions = body.new_child("tblPrEx");
             exceptions.push(borders.clone());
+        }
+        if let Some(margins) = doc_cell_margins(body, "tblCellMar", row.layout.margins) {
+            exceptions.push(margins);
+        }
+        if !exceptions.children.is_empty() {
             tr.push(exceptions);
         }
         let positions: Vec<_> = row
@@ -1408,6 +1435,9 @@ fn project_doc_table(
             if let Some(layout) = row.cell_layouts.get(&index) {
                 if layout.prevent_wrap() {
                     properties.push(body.new_child("noWrap"));
+                }
+                if let Some(margins) = doc_cell_margins(body, "tcMar", layout.margins) {
+                    properties.push(margins);
                 }
                 if layout.fit_text == Some(true) {
                     properties.push(body.new_child("tcFitText"));
@@ -1774,6 +1804,10 @@ fn doc_table_cell_text_layout_reaches_printed_glyphs() {
         0x29, 0x76, 1, 2, 1, 0, // B clockwise
         0x39, 0xd6, 3, 2, 3, 1, // C no wrap
         0x36, 0xf6, 2, 3, 1, // C fit text
+        0x34, 0xd6, 6, 0, 1, 15, 3, 80, 0, // 4 pt row padding
+        0x32, 0xd6, 6, 2, 3, 2, 3, 104, 1, // 18 pt left padding in C
+        0x32, 0xd6, 6, 2, 3, 1, 0, 0, 0, // no top padding in C
+        0x33, 0xd6, 6, 0, 1, 15, 0x13, 40, 0, // 2 pt between cells
     ];
     let piece = piece_options(1, &[&records], &[]).unwrap();
     row.layout = ParagraphProperties::table_row_layout(None, 0, &piece);
@@ -1795,6 +1829,9 @@ fn doc_table_cell_text_layout_reaches_printed_glyphs() {
         super::docx_tables::CellTextDirection::Clockwise
     );
     assert!(cells[2].fit_text && cells[2].no_wrap);
+    assert_eq!(tables.tables[0].rows[0].spacing, 2.);
+    assert_eq!(cells[0].margins, [4.; 4]);
+    assert_eq!(cells[2].margins, [0., 4., 4., 18.]);
     package.put("word/document.xml", &root);
     let reopened = docx::read(package).unwrap();
     let pages = crate::layout::pages(&reopened, &mut crate::layout::TextEngine::default()).unwrap();
