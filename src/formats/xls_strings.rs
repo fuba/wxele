@@ -1011,6 +1011,8 @@ fn print_keeps_phonetic_font_and_alignment_after_xls_and_xlsx_saves() {
         range: "🦀".len().."🦀山".len(),
         color: Some(base_color),
         size: Some(12.),
+        font: Some("Noto Sans CJK JP".into()),
+        font_charset: Some(128),
         ..Default::default()
     });
     cell.rich_text_edited = true;
@@ -1021,18 +1023,32 @@ fn print_keeps_phonetic_font_and_alignment_after_xls_and_xlsx_saves() {
         text: "やま".into(),
     });
     cell.show_phonetic = true;
-    cell.phonetic_type = Some(PhoneticType::NoConversion);
     cell.phonetic_edited = true;
     let path = std::env::temp_dir().join(format!("wxele-printed-ruby-{}.xls", std::process::id()));
     let mut xlsx = super::xlsx::read(super::xlsx::write(&book).unwrap()).unwrap();
     let modern = xlsx.clone();
+    super::legacy::write_xls(&mut book.clone(), &path).unwrap();
+    let direct_xls = super::open(&path).unwrap();
     super::legacy::write_xls(&mut xlsx, &path).unwrap();
     let reopened = super::open(&path);
     std::fs::remove_file(path).unwrap();
     let xls = reopened.unwrap();
     let converted = super::xlsx::read(super::xlsx::write(&xls).unwrap()).unwrap();
+    for saved in [&modern, &direct_xls, &xls, &converted] {
+        let Content::Sheets(sheets) = &saved.content else {
+            unreachable!()
+        };
+        let font = sheets[0]
+            .cell(3, 1)
+            .unwrap()
+            .phonetic_font
+            .as_ref()
+            .unwrap();
+        assert_eq!(font.font, "Noto Sans CJK JP");
+        assert_eq!(font.text_language.as_deref(), Some("ja-JP"));
+    }
     let mut engine = TextEngine::default();
-    for mut saved in [book, modern, xls, converted] {
+    for mut saved in [book, modern, direct_xls, xls, converted] {
         saved.recalculate();
         let pages = layout::pages(&saved, &mut engine).unwrap();
         assert_eq!(pages.len(), 1);

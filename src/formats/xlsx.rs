@@ -12767,10 +12767,7 @@ fn write_with_print_definitions(
                             properties.set("alignment", alignment.xml());
                         }
                         is.push(properties);
-                    } else if cell.phonetic_font.is_some()
-                        || cell.phonetic_alignment.is_some()
-                        || cell.phonetic_type.is_some()
-                    {
+                    } else {
                         let default_font;
                         let style = if let Some(style) = &cell.phonetic_font {
                             style
