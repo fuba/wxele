@@ -5,6 +5,8 @@ const INVALID: &str = "doc の段落書式が不正です";
 const GRID: u16 = 0x2447;
 const HUGE_PAPX: u16 = 0x6646;
 const TABLE_PROPS: u16 = 0x646b;
+const IN_TABLE: u16 = 0x2416;
+const ROW_MARK: u16 = 0x2417;
 const MAX_PRC: usize = 0x3fa2;
 const ALIGN: u16 = 0x2403;
 const LOGICAL_ALIGN: u16 = 0x2461;
@@ -80,6 +82,8 @@ impl Overrides {
 pub(super) struct PieceOptions {
     values: [Option<u32>; OPTIONS.len() + 1],
     tabs: Vec<TabChange>,
+    in_table: Option<bool>,
+    row_mark: Option<bool>,
 }
 const DIRECTION: usize = OPTIONS.len();
 const OUTLINE_INDEX: usize = DIRECTION - 1;
@@ -547,6 +551,8 @@ fn resolve_options(
 ) -> Result<()> {
     records(properties, |opcode, record| {
         match opcode {
+            IN_TABLE => options.in_table = Some(record[2] != 0),
+            ROW_MARK => options.row_mark = Some(record[2] != 0),
             HUGE_PAPX | TABLE_PROPS => {
                 *budget = budget.checked_sub(1).ok_or(INVALID)?;
                 resolve_options(prc(data, record)?, data, budget, options)?;
@@ -632,6 +638,10 @@ pub(super) fn piece_options(prm: u16, groups: &[&[u8]], data: &[u8]) -> Result<P
                 values.values[7] = (value <= 9).then_some(value | LOGICAL);
             } else if opcode == OUTLINE {
                 values.values[OUTLINE_INDEX] = (value <= 9).then_some(value);
+            } else if opcode == IN_TABLE {
+                values.in_table = Some(value != 0);
+            } else if opcode == ROW_MARK {
+                values.row_mark = Some(value != 0);
             } else {
                 let index = OPTIONS.iter().position(|&option| option == opcode).unwrap();
                 values.values[index] = Some(u32::from(value != 0));
@@ -648,12 +658,38 @@ fn simple_paragraph_opcode(prm: u16) -> Option<u16> {
         0x08 => 0x2406,
         0x09 => 0x2407,
         0x0e => 0x240c,
+        0x18 => IN_TABLE,
+        0x19 => ROW_MARK,
         0x33 => 0x2431,
         0x35 => KINSOKU,
         0x36 => WORD_WRAP,
         0x78 => OUTLINE,
         _ => return None,
     })
+}
+
+#[test]
+fn doc_row_mark_resolves_direct_and_piece_flags() {
+    let properties = ParagraphProperties {
+        paragraphs: vec![EffectiveParagraph {
+            range: 20..30,
+            style: EffectiveStyle::default(),
+            style_index: 0,
+            in_table: Some(true),
+            row_mark: Some(true),
+        }],
+        normal: EffectiveStyle::default(),
+        styles: Vec::new(),
+    };
+    let is_row = |fc, piece| ParagraphProperties::is_table_row_mark(Some(&properties), fc, piece);
+    assert!(is_row(20, None));
+    assert!(!is_row(30, None));
+
+    let clear_row = piece_options(0x19 << 1, &[], &[]).unwrap();
+    assert!(!is_row(20, Some(&clear_row)));
+    let group = [0x16, 0x24, 1, 0x17, 0x24, 1];
+    let set_row = piece_options(1, &[&group], &[]).unwrap();
+    assert!(is_row(30, Some(&set_row)));
 }
 
 pub(super) fn conflicting_piece_options(
@@ -1188,6 +1224,8 @@ struct EffectiveParagraph {
     range: Range<usize>,
     style: EffectiveStyle,
     style_index: usize,
+    in_table: Option<bool>,
+    row_mark: Option<bool>,
 }
 
 struct ExportStyle {
@@ -1347,6 +1385,21 @@ impl ParagraphProperties {
         self.at(fc).map_or(&self.normal, |entry| &entry.style)
     }
 
+    pub(super) fn is_table_row_mark(
+        properties: Option<&Self>,
+        fc: usize,
+        piece: Option<&PieceOptions>,
+    ) -> bool {
+        let direct = properties.and_then(|properties| properties.at(fc));
+        let in_table = piece
+            .and_then(|piece| piece.in_table)
+            .or_else(|| direct.and_then(|entry| entry.in_table));
+        let row_mark = piece
+            .and_then(|piece| piece.row_mark)
+            .or_else(|| direct.and_then(|entry| entry.row_mark));
+        in_table != Some(false) && row_mark == Some(true)
+    }
+
     pub(super) fn read(word: &[u8], bytes: &[u8], data: &[u8], fib_pairs: usize) -> Result<Self> {
         let styles = paragraph_styles(word, bytes, fib_pairs)?;
         let mut cache = BTreeMap::new();
@@ -1408,12 +1461,20 @@ impl ParagraphProperties {
                     &mut remaining_references,
                     &mut overrides,
                 )?;
+                let (in_table, row_mark) = (overrides.in_table, overrides.row_mark);
                 style.apply(overrides);
-                if index != 0 || style.values != normal.values || style.tabs != normal.tabs {
+                if index != 0
+                    || style.values != normal.values
+                    || style.tabs != normal.tabs
+                    || in_table.is_some()
+                    || row_mark.is_some()
+                {
                     nondefault.push(EffectiveParagraph {
                         range: entry.range,
                         style,
                         style_index: index,
+                        in_table,
+                        row_mark,
                     });
                 }
             }

@@ -1776,6 +1776,23 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
     let main = units
         .get(..main_end as usize)
         .ok_or("doc の本文が切れています")?;
+    let locate_paragraph_options = |cp| {
+        let index = piece_positions.partition_point(|&(start, _, _, _)| start <= cp);
+        let &(start, fc, stride, prm) = piece_positions.get(index.checked_sub(1)?)?;
+        Some((fc + (cp - start) * stride, piece_options.get(&prm)?))
+    };
+    if main.iter().enumerate().any(|(cp, &unit)| {
+        unit == 7
+            && locate_paragraph_options(cp).is_some_and(|(fc, piece)| {
+                doc_paragraph_grid::ParagraphProperties::is_table_row_mark(
+                    paragraph_properties.as_ref(),
+                    fc,
+                    Some(piece),
+                )
+            })
+    }) {
+        warnings.push("旧 DOC の表は本文の文字とタブとして読み込みました。行とセルの構造や罫線は再現されません。".into());
+    }
     if piece_options_warning {
         warnings.push("本文の断片に付随する一部の段落設定を読み込めませんでした。".into());
     }
@@ -1790,11 +1807,7 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
                 range,
                 final_section,
                 paragraphs,
-                |cp| {
-                    let index = piece_positions.partition_point(|&(start, _, _, _)| start <= cp);
-                    let &(start, fc, stride, prm) = piece_positions.get(index.checked_sub(1)?)?;
-                    Some((fc + (cp - start) * stride, piece_options.get(&prm)?))
-                },
+                locate_paragraph_options,
             );
         };
     let mut sections = doc_sections(word, table, lcb_pos + 2, main, &mut warnings)?;
