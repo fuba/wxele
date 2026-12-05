@@ -1587,7 +1587,7 @@ fn native_xls_save_reopens_chart_and_note_on_same_sheet() {
     };
     assert_eq!(
         sheets[1].charts[0].edits.legend_layout,
-        Some([123_500, 632_000, 250_123, 200_123].map(Some))
+        Some([123_456, 632_123, 250_123, 200_123].map(Some))
     );
     assert_eq!(
         sheets[1].charts[0]
@@ -1609,7 +1609,7 @@ fn native_xls_save_reopens_chart_and_note_on_same_sheet() {
     assert_eq!(line.outline.width_emu, Some(19050));
     assert_eq!(line.outline.preset_dash.as_deref(), Some("dot"));
     let [x, y, width, height] = formats::legend_manual_layout(chart).unwrap();
-    assert_eq!([x, y], [Some((true, 0.1235)), Some((true, 0.632))]);
+    assert_eq!([x, y], [Some((true, 0.123456)), Some((true, 0.632123))]);
     assert_eq!(width, Some((false, 0.250123)));
     assert_eq!(height, Some((false, 0.200123)));
     chart.edits.legend_position = true;
