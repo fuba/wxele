@@ -133,6 +133,16 @@ impl Overrides {
             }
         }
     }
+
+    pub(super) fn append_cell_borders(&mut self, index: u8, borders: [Option<[u8; 8]>; 6]) {
+        for (side, border) in borders.into_iter().enumerate() {
+            if let Some(border) = border {
+                self.table_cells
+                    .extend([0x2f, 0xd6, 11, index, index + 1, 1 << side]);
+                self.table_cells.extend(border);
+            }
+        }
+    }
 }
 #[derive(Default)]
 pub(super) struct PieceOptions {
@@ -1059,7 +1069,7 @@ pub(super) fn conflicting_piece_options(
     } else {
         changes.tabs.clone()
     };
-    let table_cells = if existing.cell_layouts.is_empty() {
+    let table_cells = if existing.cell_layouts.is_empty() && existing.border_changes.is_empty() {
         Vec::new()
     } else {
         changes.table_cells.clone()

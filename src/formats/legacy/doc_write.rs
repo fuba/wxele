@@ -1992,19 +1992,26 @@ fn comment_positions(package: &Package) -> Result<Vec<(usize, usize, String, Str
 struct TablePropertyEdit {
     index: usize,
     row: doc_paragraph_grid::Overrides,
-    cells: Vec<(usize, doc_paragraph_grid::TableCellLayout)>,
+    cells: Vec<(usize, TableCellEdit)>,
+}
+
+#[derive(Default, PartialEq)]
+struct TableCellEdit {
+    layout: doc_paragraph_grid::TableCellLayout,
+    borders: [Option<[u8; 8]>; 6],
 }
 
 fn stage_table_layouts(expected: &mut Package, target: &Package) -> Result<Vec<TablePropertyEdit>> {
     const PART: &str = "word/document.xml";
     const PROPERTIES: [&str; 3] = ["cantSplit", "trHeight", "tblHeader"];
-    const CELL_PROPERTIES: [&str; 6] = [
+    const CELL_PROPERTIES: [&str; 7] = [
         "vAlign",
         "textDirection",
         "tcFitText",
         "noWrap",
         "shd",
         "tcMar",
+        "tcBorders",
     ];
     let mut root = expected.get(PART)?;
     let desired = target.get(PART)?;
@@ -2040,9 +2047,9 @@ fn stage_table_layouts(expected: &mut Package, target: &Package) -> Result<Vec<T
         }
         let mut cells = Vec::new();
         for (column, (before, after)) in before.cells.iter().zip(&after.cells).enumerate() {
-            let layout = table_cell_layout_edit(before, after)?;
-            if layout != doc_paragraph_grid::TableCellLayout::default() {
-                cells.push((column, layout));
+            let edit = table_cell_edit(before, after)?;
+            if edit != TableCellEdit::default() {
+                cells.push((column, edit));
             }
         }
         if !overrides.is_empty() || !cells.is_empty() {
@@ -2089,10 +2096,10 @@ fn stage_table_layouts(expected: &mut Package, target: &Package) -> Result<Vec<T
     Ok(changes)
 }
 
-fn table_cell_layout_edit(
+fn table_cell_edit(
     before: &super::super::docx_tables::Cell,
     after: &super::super::docx_tables::Cell,
-) -> Result<doc_paragraph_grid::TableCellLayout> {
+) -> Result<TableCellEdit> {
     use super::super::docx_tables::CellTextDirection;
     use doc_paragraph_grid::{CellShading, TableCellLayout};
     let mut layout = TableCellLayout::default();
@@ -2138,7 +2145,35 @@ fn table_cell_layout_edit(
         }
         layout.shading = Some(CellShading::Rgb(bytes));
     }
-    Ok(layout)
+    let mut borders = [None; 6];
+    let contour = |cell: &super::super::docx_tables::Cell| {
+        [0, 3, 2, 1]
+            .map(|side| cell.borders[side].clone())
+            .into_iter()
+            .chain(cell.diagonals.clone())
+            .map(|border| border.filter(|border| border.width > 0.))
+    };
+    for (index, (before, after)) in contour(before).zip(contour(after)).enumerate() {
+        if before == after {
+            continue;
+        }
+        borders[index] = Some(if let Some(border) = after {
+            let kind = DOC_PAGE_BORDER_STYLES
+                .iter()
+                .find(|(_, style)| *style == border.style)
+                .ok_or(FALLBACK)?
+                .0;
+            let width = (border.width * 8.).round();
+            if !(2.0..=255.).contains(&width) {
+                return Err(FALLBACK.into());
+            }
+            let [red, green, blue] = border.color;
+            [red, green, blue, 0, width as u8, kind, 0, 0]
+        } else {
+            [255; 8]
+        });
+    }
+    Ok(TableCellEdit { layout, borders })
 }
 
 fn stage_table_properties(
@@ -2546,9 +2581,10 @@ fn paragraph_option_file_positions(
             columns.push(column);
             column = row.horizontal_end(column);
         }
-        for &(column, layout) in &edit.cells {
-            let raw = *columns.get(column).ok_or(FALLBACK)?;
-            changes.append_cell_layout(u8::try_from(raw).map_err(|_| FALLBACK)?, layout);
+        for (column, cell) in &edit.cells {
+            let raw = u8::try_from(*columns.get(*column).ok_or(FALLBACK)?).map_err(|_| FALLBACK)?;
+            changes.append_cell_layout(raw, cell.layout);
+            changes.append_cell_borders(raw, cell.borders);
         }
         positions.push((piece_offset(piece, cp), changes.clone()));
         marks.push((cp, changes));
