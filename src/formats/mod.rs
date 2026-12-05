@@ -694,7 +694,7 @@ pub fn open(path: &Path) -> Result<Document> {
     doc.recalculate();
     if let Content::Sheets(sheets) = &mut doc.content {
         xlsx::refresh_dynamic_print_titles(sheets, doc.package.as_deref())?;
-        crate::cells::fit_visible_phonetics(sheets, doc.package.as_deref())?;
+        crate::cells::fit_loaded_cell_layout(sheets, doc.package.as_deref())?;
     }
     Ok(doc)
 }

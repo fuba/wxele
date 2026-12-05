@@ -5691,7 +5691,7 @@ impl Sheet {
             })
     }
 
-    pub(crate) fn phonetic_height_row(&self, row: u32, col: u32) -> Option<u32> {
+    pub(crate) fn first_autofit_row_for_cell(&self, row: u32, col: u32) -> Option<u32> {
         let (bottom, width) = match self.merged_area_at(row, col) {
             Some((top, left, bottom, right)) if (row, col) == (top, left) => (
                 bottom,
@@ -5713,7 +5713,7 @@ impl Sheet {
     }
 
     pub(crate) fn track_phonetic_row_height(&mut self, row: u32, col: u32) {
-        if let Some(row) = self.phonetic_height_row(row, col)
+        if let Some(row) = self.first_autofit_row_for_cell(row, col)
             && !self.heights.contains_key(&row)
         {
             self.heights.insert(row, self.default_row_height);

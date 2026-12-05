@@ -44614,7 +44614,7 @@ impl App {
                     let Content::Sheets(sheets) = &mut doc.content else {
                         unreachable!()
                     };
-                    crate::cells::fit_visible_phonetics(
+                    crate::cells::fit_loaded_cell_layout(
                         std::slice::from_mut(&mut sheets[index]),
                         doc.package.as_deref(),
                     )

@@ -587,18 +587,47 @@ pub(crate) fn refresh_automatic_row_heights(
     sheet: &mut Sheet,
     engine: &mut TextEngine,
 ) -> crate::Result<()> {
-    if sheet.automatic_row_heights.is_empty() {
+    let mut rows = conditional_alignment_autofit_rows(sheet);
+    rows.extend(
+        sheet
+            .automatic_row_heights
+            .iter()
+            .filter_map(|(&row, height)| (sheet.heights.get(&row) == Some(height)).then_some(row)),
+    );
+    if rows.is_empty() {
         return Ok(());
     }
-    let rows: Vec<_> = sheet
-        .automatic_row_heights
-        .iter()
-        .filter_map(|(&row, height)| (sheet.heights.get(&row) == Some(height)).then_some(row))
-        .collect();
     fit_row_heights(sheet, engine, rows, false, true)
 }
 
-pub(crate) fn fit_visible_phonetics(
+fn conditional_alignment_autofit_rows(sheet: &Sheet) -> BTreeSet<u32> {
+    sheet
+        .conditional_cells
+        .iter()
+        .filter_map(|(addr, cell)| {
+            let (row, col) = parse_address(addr)?;
+            let base = sheet.cell_with_defaults(row, col)?;
+            let style = &cell.style;
+            let original = &base.style;
+            let changes_height = style.wrap != original.wrap
+                || style.text_rotation != original.text_rotation
+                || style.shrink_to_fit != original.shrink_to_fit
+                || (style.wrap || style.text_rotation != 0)
+                    && (style.horizontal != original.horizontal
+                        || style.indent != original.indent
+                        || style.reading_order != original.reading_order
+                        || cell.relative_indent != 0);
+            if !changes_height || cell.display.is_empty() {
+                return None;
+            }
+            sheet.first_autofit_row_for_cell(row, col).filter(|row| {
+                sheet.default_row_height_custom != Some(true) || sheet.heights.contains_key(row)
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn fit_loaded_cell_layout(
     sheets: &mut [Sheet],
     package: Option<&crate::formats::Package>,
 ) -> crate::Result<()> {
@@ -617,13 +646,15 @@ pub(crate) fn fit_visible_phonetics(
                 visible_phonetics(cell) && can_grow_column(cell)
             })?;
         }
-        let rows: BTreeSet<_> = sheet
-            .cells
-            .iter()
-            .filter(|(_, cell)| visible_phonetics(cell))
-            .filter_map(|(address, _)| parse_address(address))
-            .filter_map(|(row, col)| sheet.phonetic_height_row(row, col))
-            .collect();
+        let mut rows = conditional_alignment_autofit_rows(sheet);
+        rows.extend(
+            sheet
+                .cells
+                .iter()
+                .filter(|(_, cell)| visible_phonetics(cell))
+                .filter_map(|(address, _)| parse_address(address))
+                .filter_map(|(row, col)| sheet.first_autofit_row_for_cell(row, col)),
+        );
         if !rows.is_empty() {
             fit_row_heights(
                 sheet,
@@ -798,6 +829,9 @@ fn fit_row_heights(
     }
     for r in rows {
         let height = heights.get(&r).copied().unwrap_or(minimum);
+        if grow_only && height <= sheet.row_height(r) {
+            continue;
+        }
         sheet.heights.insert(r, height);
         sheet.automatic_row_heights.insert(r, height);
     }
@@ -1581,7 +1615,7 @@ fn imported_phonetics_can_grow_a_later_row_in_a_vertical_merge() {
         text: "やま".into(),
     });
     cell.style.text_rotation = 255;
-    fit_visible_phonetics(std::slice::from_mut(&mut sheet), None).unwrap();
+    fit_loaded_cell_layout(std::slice::from_mut(&mut sheet), None).unwrap();
     assert_eq!(sheet.row_height(1), 409.5);
     assert_eq!(sheet.row_height(2), 0.);
     assert_eq!(sheet.row_height(3), 409.5);
@@ -6717,4 +6751,57 @@ fn workbook_normal_font_controls_cell_indent_on_screen_and_in_print() {
     let page = &crate::layout::pages(&doc, &mut engine).unwrap()[0];
     let [x, y] = glyph_positions(&page.draws);
     assert!((x - y).abs() < 0.01);
+}
+
+#[test]
+fn loaded_conditional_wrap_grows_only_automatic_visible_rows() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let sheet = &mut sheets[0];
+    let default = sheet.default_row_height;
+    sheet.default_row_height_custom = Some(false);
+    sheet.widths.insert(1, 58.);
+    sheet.heights.extend([(2, 18.), (3, 19.)]);
+    sheet.automatic_row_heights.insert(2, 18.);
+    sheet.hidden_rows.insert(4);
+    for row in 1..=5 {
+        sheet.ensure_cell(row, 1).input = "Wrapped text uses several lines".into();
+        sheet.ensure_cell(row, 2).input = if row == 5 { "0" } else { "1" }.into();
+    }
+    sheet.ensure_cell(6, 1).input = "Short".into();
+    sheet.ensure_cell(6, 2).input = "1".into();
+    sheet.conditional_rules.push(ConditionalRule {
+        range: "A1:A6".into(),
+        kind: "expression".into(),
+        formulas: vec!["$B1=1".into()],
+        format: DifferentialStyle {
+            wrap: Some(true),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let path = std::env::temp_dir().join(format!("wxele-cond-wrap-{}.xlsx", new_chart_id()));
+    crate::formats::save(&mut doc, &path).unwrap();
+    let mut opened = crate::formats::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let Content::Sheets(sheets) = &mut opened.content else {
+        unreachable!()
+    };
+    let sheet = &mut sheets[0];
+    assert!(sheet.row_height(1) > default + 10.);
+    assert!(sheet.row_height(2) > 28.);
+    assert_eq!(sheet.row_height(3), 19.);
+    assert_eq!(sheet.row_height(4), 0.);
+    assert!(!sheet.heights.contains_key(&5));
+    assert!(!sheet.heights.contains_key(&6));
+    sheet.ensure_cell(5, 2).input = "1".into();
+    opened.recalculate();
+    let Content::Sheets(sheets) = &mut opened.content else {
+        unreachable!()
+    };
+    refresh_automatic_row_heights(&mut sheets[0], &mut TextEngine::default()).unwrap();
+    assert!(sheets[0].row_height(5) > default + 10.);
+    assert_eq!(sheets[0].row_height(3), 19.);
 }
