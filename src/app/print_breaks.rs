@@ -37,21 +37,31 @@ pub(super) fn draw_grid_line(
 }
 
 pub(super) fn normalize_reference_input(value: &str) -> std::borrow::Cow<'_, str> {
-    if value.is_ascii() {
-        return value.into();
+    let value: std::borrow::Cow<'_, str> = if value.is_ascii() {
+        value.into()
+    } else {
+        value
+            .chars()
+            .map(|character| match character {
+                '０'..='９' | 'Ａ'..='Ｚ' | 'ａ'..='ｚ' | '：' | '＄' | '，' => {
+                    char::from_u32(character as u32 - 0xfee0).unwrap()
+                }
+                '、' => ',',
+                '　' => ' ',
+                _ => character,
+            })
+            .collect::<String>()
+            .into()
+    };
+    if value.contains(':') && value.split(':').any(|part| part.trim() != part) {
+        return value
+            .split(':')
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join(":")
+            .into();
     }
     value
-        .chars()
-        .map(|character| match character {
-            '０'..='９' | 'Ａ'..='Ｚ' | 'ａ'..='ｚ' | '：' | '＄' | '，' => {
-                char::from_u32(character as u32 - 0xfee0).unwrap()
-            }
-            '、' => ',',
-            '　' => ' ',
-            _ => character,
-        })
-        .collect::<String>()
-        .into()
 }
 
 pub(super) fn title_regions(settings: &PrintSettings) -> impl Iterator<Item = PrintRegion> {

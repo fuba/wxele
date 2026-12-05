@@ -4919,7 +4919,7 @@ mod format_editor_tests {
     fn print_range_draft_validation_and_selection_share_one_history_path() {
         let mut app = app();
         let _ = app.update(Message::PrintRange(
-            "　Ａ１：Ｂ２、Ｈ：Ｊ，２２：２５　".into(),
+            "　Ａ１　：　Ｂ２、Ｈ ： Ｊ，２２：２５　".into(),
         ));
         assert!(app.settings().range.is_empty());
         let _ = app.update(Message::ApplyPrintRange);
