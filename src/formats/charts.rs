@@ -10674,7 +10674,7 @@ fn doughnut_series(
     Ok(series)
 }
 
-fn axis_label_format_changed(edits: &ChartEdits) -> bool {
+pub(super) fn axis_label_format_changed(edits: &ChartEdits) -> bool {
     edits.axis_label_rotation.contains(&true)
         || edits.axis_label_size.contains(&true)
         || edits.axis_label_text.into_iter().any(LegendTextEdits::any)
@@ -11710,6 +11710,9 @@ pub(super) fn read_axis_label_style(
         apply_chart_text_style(body, &mut style, theme, colors);
     }
     style.text_language = local.and_then(chart_paragraph_language).map(str::to_owned);
+    if style.east_asian_font.as_deref() == Some(style.font.as_str()) {
+        style.east_asian_font = None;
+    }
     Some(PieLabelTextStyle::from_style(style))
 }
 

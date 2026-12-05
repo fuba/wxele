@@ -3081,6 +3081,10 @@ fn chart_for_write(
         );
     }
     let mut xml = editable_chart_xml(chart, sheet, sheets)?;
+    if super::charts::axis_label_format_changed(&chart.edits) {
+        // New DrawingML runs and fills need resolved namespaces for BIFF validation.
+        xml = super::xml::parse(&xml.bytes())?;
+    }
     if xml.child_ns("printSettings", C).is_some_and(|settings| {
         settings.child_ns("legacyDrawingHF", C).is_some()
             || settings.child_ns("drawingHF", C).is_some()
@@ -3548,10 +3552,14 @@ fn chart_group_for_write(
     if category_axis.is_some() || matches!(group.local(), "scatterChart" | "bubbleChart") {
         unsupported_edits.scatter_x_line = [false; 3];
         unsupported_edits.axis_label_rotation[0] = false;
+        unsupported_edits.axis_label_size[0] = false;
+        unsupported_edits.axis_label_text[0] = LegendTextEdits::default();
     }
     if plot.child_ns("valAx", C).is_some() {
         unsupported_edits.scatter_y_line = [false; 3];
         unsupported_edits.axis_label_rotation[1] = false;
+        unsupported_edits.axis_label_size[1] = false;
+        unsupported_edits.axis_label_text[1] = LegendTextEdits::default();
         unsupported_edits.crossing = false;
     }
     if plot.child_ns("valAx", C).is_some() {

@@ -81,6 +81,20 @@ fn native_xls_roundtrips_independent_axis_label_styles_and_angles() {
     let chart = &mut sheets[1].charts[0];
     chart.axis_display.label_rotation = 35 * 60_000;
     chart.edits.axis_label_rotation[1] = true;
+    let category = chart.category_labels.label_style.as_mut().unwrap();
+    category.size_hundredths = 1575;
+    chart.edits.axis_label_size[0] = true;
+    let value = chart.axis_display.label_style.as_mut().unwrap();
+    assert!(value.east_asian_font.is_none());
+    value.font = "Noto Sans".into();
+    value.size_hundredths = 1275;
+    value.color = [30, 125, 90];
+    value.bold = true;
+    value.italic = false;
+    chart.edits.axis_label_text[1] = LegendTextEdits::all();
+    let mut styles = styles;
+    styles[0].size = 15.75;
+    styles[1] = value.style();
     save_xls_with_comparison_details(&mut doc, &output);
     let reopened = formats::open(&output).unwrap();
     let Content::Sheets(sheets) = &reopened.content else {
@@ -108,7 +122,7 @@ fn native_xls_roundtrips_independent_axis_label_styles_and_angles() {
         crate::layout::PrintScope::Chart { sheet: 1, chart: 0 },
     )
     .unwrap();
-    for (color, degrees) in [([150, 35, 50], -45.), ([25, 70, 160], 35.)] {
+    for (color, degrees) in [([150, 35, 50], -45.), ([30, 125, 90], 35.)] {
         assert!(pages[0].draws.iter().any(|draw| matches!(
             draw, crate::layout::Draw::Glyph(glyph) if glyph.color == color && glyph.rotation == degrees
         )));
