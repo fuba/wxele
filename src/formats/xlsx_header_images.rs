@@ -807,7 +807,14 @@ fn plain_header_image_drawing(root: &Element) -> bool {
     while let Some(node) = pending.pop() {
         let (attrs, children): (&[&str], &[(&str, &str)]) =
             match (node.namespace_uri(), node.local()) {
-                (Some(XDR), "wsDr") => (&[], &[(XDR, "oneCellAnchor")]),
+                (Some(XDR), "wsDr") => (
+                    &[],
+                    &[
+                        (XDR, "oneCellAnchor"),
+                        (XDR, "absoluteAnchor"),
+                        (XDR, "twoCellAnchor"),
+                    ],
+                ),
                 (Some(XDR), "oneCellAnchor") => (
                     &[],
                     &[
@@ -817,7 +824,31 @@ fn plain_header_image_drawing(root: &Element) -> bool {
                         (XDR, "clientData"),
                     ],
                 ),
-                (Some(XDR), "from") => (
+                (Some(XDR), "absoluteAnchor") => (
+                    &[],
+                    &[
+                        (XDR, "pos"),
+                        (XDR, "ext"),
+                        (XDR, "pic"),
+                        (XDR, "clientData"),
+                    ],
+                ),
+                (Some(XDR), "twoCellAnchor")
+                    if node.attr("editAs").is_none_or(|value| {
+                        matches!(value, "twoCell" | "oneCell" | "absolute")
+                    }) =>
+                {
+                    (
+                        &["editAs"],
+                        &[
+                            (XDR, "from"),
+                            (XDR, "to"),
+                            (XDR, "pic"),
+                            (XDR, "clientData"),
+                        ],
+                    )
+                }
+                (Some(XDR), "from" | "to") => (
                     &[],
                     &[(XDR, "col"), (XDR, "colOff"), (XDR, "row"), (XDR, "rowOff")],
                 ),
@@ -833,7 +864,7 @@ fn plain_header_image_drawing(root: &Element) -> bool {
                 (Some(XDR), "cNvPr") => (&["id", "name"], &[]),
                 (Some(XDR), "cNvPicPr" | "clientData") => (&[], &[]),
                 (Some(XDR), "ext") | (Some(A), "ext") => (&["cx", "cy"], &[]),
-                (Some(A), "off") => (&["x", "y"], &[]),
+                (Some(XDR), "pos") | (Some(A), "off") => (&["x", "y"], &[]),
                 (Some(XDR), "blipFill") => (&[], &[(A, "blip"), (A, "srcRect"), (A, "stretch")]),
                 (Some(A), "blip") => (&["r:embed"], &[]),
                 (Some(A), "srcRect") => (&["l", "t", "r", "b"], &[]),
@@ -854,7 +885,17 @@ fn plain_header_image_drawing(root: &Element) -> bool {
                 (Some(A), "avLst") => (&[], &[]),
                 _ => return false,
             };
-        if !plain_header_element(node, attrs, children) {
+        if !plain_header_element(node, attrs, children)
+            || node.local() != "wsDr"
+                && children.iter().any(|&(namespace, name)| {
+                    node.elements()
+                        .filter(|child| {
+                            child.local() == name && child.namespace_uri() == Some(namespace)
+                        })
+                        .nth(1)
+                        .is_some()
+                })
+        {
             return false;
         }
         pending.extend(node.elements());
@@ -1448,12 +1489,6 @@ fn worksheet_drawingml_footer_roundtrips_as_an_xls_picture() {
     let mut package = super::xlsx::write(&original).unwrap();
     let drawing_id = add_relationship(&mut package, owner, drawing, "drawing").unwrap();
     let image_id = add_relationship(&mut package, drawing, media, "image").unwrap();
-    let drawing_xml = format!(
-        r#"<xdr:wsDr xmlns:xdr="{XDR}" xmlns:a="{A}" xmlns:r="{R}"><xdr:oneCellAnchor><xdr:ext cx="381000" cy="190500"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="1"/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="{image_id}"/></xdr:blipFill></xdr:pic></xdr:oneCellAnchor></xdr:wsDr>"#
-    );
-    package
-        .parts
-        .insert(drawing.into(), drawing_xml.into_bytes());
     let rgba = [31, 71, 141, 255];
     let mut png = Vec::new();
     image::codecs::png::PngEncoder::new(&mut png)
@@ -1469,37 +1504,46 @@ fn worksheet_drawingml_footer_roundtrips_as_an_xls_picture() {
             .with("rfo", "1"),
     );
     package.put(owner, &sheet);
-    let mut doc = super::xlsx::read(package).unwrap();
     let path = std::env::temp_dir().join(format!("wxele-worksheet-footer-{}.xls", new_chart_id()));
-    crate::formats::save(&mut doc, &path).unwrap_or_else(|error| {
-        let mut source = doc.package.as_deref().unwrap().clone();
-        convert_drawing_for_xls(
-            &mut source,
-            owner,
-            &PrintSettings::default(),
-            &Default::default(),
-        )
-        .unwrap();
-        take_vml_for_xls(&mut source, owner, false).unwrap();
-        let mut model = super::xlsx::read(source.clone()).unwrap();
-        model.package = None;
-        let rebuilt = super::xlsx::rebuild_for_xls_comparison(&model, &source).unwrap();
-        panic!(
-            "{error}\nSource: {}\nRebuilt: {}",
-            String::from_utf8_lossy(&source.parts[owner]),
-            String::from_utf8_lossy(&rebuilt.parts[owner])
+    let extent = r#"<xdr:ext cx="381000" cy="190500"/>"#;
+    let marker = "<xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff>";
+    for (anchor, placement, properties) in [
+        (
+            "oneCellAnchor",
+            format!("<xdr:from>{marker}</xdr:from>{extent}"),
+            "",
+        ),
+        (
+            "absoluteAnchor",
+            format!(r#"<xdr:pos x="12700" y="25400"/>{extent}"#),
+            "",
+        ),
+        (
+            "twoCellAnchor",
+            format!("<xdr:from>{marker}</xdr:from><xdr:to>{marker}</xdr:to>"),
+            r#"<xdr:spPr><a:xfrm><a:ext cx="381000" cy="190500"/></a:xfrm></xdr:spPr>"#,
+        ),
+    ] {
+        let drawing_xml = format!(
+            r#"<xdr:wsDr xmlns:xdr="{XDR}" xmlns:a="{A}" xmlns:r="{R}"><xdr:{anchor}>{placement}<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="1"/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="{image_id}"/></xdr:blipFill>{properties}</xdr:pic><xdr:clientData/></xdr:{anchor}></xdr:wsDr>"#
         );
-    });
-    let reopened = crate::formats::open(&path).unwrap();
+        package
+            .parts
+            .insert(drawing.into(), drawing_xml.into_bytes());
+        let mut doc = super::xlsx::read(package.clone()).unwrap();
+        crate::formats::save(&mut doc, &path).unwrap_or_else(|error| panic!("{anchor}: {error}"));
+        let reopened = crate::formats::open(&path).unwrap();
+        let pages = pages_for(&reopened, &mut TextEngine::default(), PrintScope::Sheet(0)).unwrap();
+        assert!(
+            pages[0]
+                .draws
+                .iter()
+                .any(|draw| matches!(draw, Draw::Image { image, w, h, y, .. }
+            if image.pixels == rgba && *w == 30. && *h == 15. && *y > pages[0].height / 2.)),
+            "{anchor}"
+        );
+    }
     std::fs::remove_file(path).unwrap();
-    let pages = pages_for(&reopened, &mut TextEngine::default(), PrintScope::Sheet(0)).unwrap();
-    assert!(
-        pages[0]
-            .draws
-            .iter()
-            .any(|draw| matches!(draw, Draw::Image { image, w, h, y, .. }
-        if image.pixels == rgba && *w == 30. && *h == 15. && *y > pages[0].height / 2.))
-    );
 }
 
 #[test]
