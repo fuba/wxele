@@ -1121,6 +1121,7 @@ struct DocTableRow {
     cell_borders: Vec<Option<Element>>,
     vertical_merges: BTreeMap<usize, u8>,
     horizontal_merges: BTreeMap<usize, u8>,
+    layout: doc_paragraph_grid::TableRowLayout,
 }
 
 fn doc_table_row(
@@ -1167,6 +1168,7 @@ fn doc_table_row(
         cell_borders: Vec::new(),
         vertical_merges: BTreeMap::new(),
         horizontal_merges: BTreeMap::new(),
+        layout: doc_paragraph_grid::TableRowLayout::default(),
     })
 }
 
@@ -1326,6 +1328,7 @@ fn project_doc_table(
     }
     table.push(grid);
     let mut active_merges = std::collections::BTreeSet::new();
+    let mut header_prefix = true;
     for row in rows {
         let mut next_merges = std::collections::BTreeSet::new();
         let mut tr = body.new_child("tr");
@@ -1341,13 +1344,29 @@ fn project_doc_table(
             .collect();
         let before = positions[0];
         let after = edges.len() - 1 - positions[positions.len() - 1];
+        let mut properties = body.new_child("trPr");
         if before != 0 || after != 0 {
-            let mut properties = body.new_child("trPr");
             for (name, count) in [("gridBefore", before), ("gridAfter", after)] {
                 if count != 0 {
                     properties.push(body.new_child(name).with("w:val", &count.to_string()));
                 }
             }
+        }
+        if row.layout.prevent_split() {
+            properties.push(body.new_child("cantSplit"));
+        }
+        if let Some(height) = row.layout.height.filter(|&height| height != 0) {
+            properties.push(
+                body.new_child("trHeight")
+                    .with("w:val", &height.unsigned_abs().to_string())
+                    .with("w:hRule", if height < 0 { "exact" } else { "atLeast" }),
+            );
+        }
+        header_prefix &= row.layout.header == Some(true);
+        if header_prefix {
+            properties.push(body.new_child("tblHeader"));
+        }
+        if !properties.children.is_empty() {
             tr.push(properties);
         }
         let mut index = 0;
@@ -1650,6 +1669,71 @@ fn doc_table_horizontal_and_vertical_merges_share_the_full_cell_width() {
     let mut drawn: Vec<_> = drawn.chars().collect();
     drawn.sort_unstable();
     assert_eq!(drawn, ['A', 'C', 'F', 'G']);
+}
+
+#[test]
+fn doc_table_row_pagination_preserves_height_split_flags_and_repeated_headers() {
+    use doc_paragraph_grid::{ParagraphProperties, piece_options};
+
+    let raw: Vec<_> = "H\u{7}\u{7}A\u{7}\u{7}B\u{7}\u{7}C\u{7}\u{7}Z\r"
+        .encode_utf16()
+        .collect();
+    let mut rows: Vec<_> = [2, 5, 8, 11]
+        .into_iter()
+        .map(|end| doc_table_row(&raw, end, &[0, 2400], |_| false).unwrap())
+        .collect();
+    let header = [4, 0x34, 1, 7, 0x94, 0x70, 0xfe]; // exact 20 points
+    let first_body = [3, 0x34, 1, 0x66, 0x34, 0, 7, 0x94, 0x4c, 4]; // min 55 points
+    let remaining = [4, 0x34, 1, 0x66, 0x34, 1, 7, 0x94, 0xb4, 0xfb]; // exact 55 points
+    for (row, records) in
+        rows.iter_mut()
+            .zip([header.as_slice(), &first_body, &remaining, &remaining])
+    {
+        let piece = piece_options(1, &[records], &[]).unwrap();
+        row.layout = ParagraphProperties::table_row_layout(None, 0, &piece);
+    }
+    let normalized: Vec<_> = raw
+        .into_iter()
+        .map(|unit| if unit == 7 { 13 } else { unit })
+        .collect();
+    let mut doc = Document::new(Kind::Document);
+    doc.content = Content::Text(doc_paragraphs(&normalized, true).unwrap());
+    let mut package = docx::write(&doc).unwrap();
+    let mut root = package.get("word/document.xml").unwrap();
+    let body = root.child_mut("body").unwrap();
+    let projected: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| (index * 2, row))
+        .collect();
+    project_doc_table_rows(body, &projected).unwrap();
+    let section = body.child_mut("sectPr").unwrap();
+    section.child_mut("pgSz").unwrap().set("w:h", "2720");
+    let margins = section.child_mut("pgMar").unwrap();
+    margins.set("w:top", "360");
+    margins.set("w:bottom", "360");
+    let tables = super::docx_tables::read(&root).unwrap();
+    let rows = &tables.tables[0].rows;
+    assert!(rows[0].header && rows[0].exact);
+    assert_eq!(rows[0].height, 20.);
+    assert!(!rows[1].header && !rows[1].exact && !rows[1].cant_split);
+    assert!(rows[2].exact && rows[2].cant_split && !rows[2].header);
+    assert_eq!(rows[1].height, 55.);
+    package.put("word/document.xml", &root);
+    let reopened = docx::read(package).unwrap();
+    let pages = crate::layout::pages(&reopened, &mut crate::layout::TextEngine::default()).unwrap();
+    assert_eq!(pages.len(), 3);
+    for (page, letter) in pages.iter().zip(['A', 'B', 'C']) {
+        let drawn: String = page
+            .draws
+            .iter()
+            .filter_map(|draw| match draw {
+                crate::layout::Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(drawn.contains('H') && drawn.contains(letter), "{drawn}");
+    }
 }
 
 fn doc_dop_range(
@@ -2353,6 +2437,8 @@ fn read_doc_streams(word: &[u8], table: &[u8], data: &[u8]) -> Result<Document> 
                     fc,
                     piece,
                 );
+                row.layout =
+                    ParagraphProperties::table_row_layout(paragraph_properties.as_ref(), fc, piece);
                 table_rows.push(row);
             }
         }

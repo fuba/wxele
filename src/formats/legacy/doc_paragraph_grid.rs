@@ -90,6 +90,30 @@ pub(super) struct PieceOptions {
     border_changes: Vec<CellBorderChange>,
     vertical_merges: BTreeMap<usize, u8>,
     horizontal_merges: BTreeMap<usize, u8>,
+    row_layout: TableRowLayout,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct TableRowLayout {
+    pub height: Option<i16>,
+    pub header: Option<bool>,
+    cant_split: Option<bool>,
+    cant_split_90: Option<bool>,
+}
+
+impl TableRowLayout {
+    pub(super) fn prevent_split(self) -> bool {
+        self.cant_split.or(self.cant_split_90).unwrap_or_default()
+    }
+
+    fn apply(self, piece: Self) -> Self {
+        Self {
+            height: piece.height.or(self.height),
+            header: piece.header.or(self.header),
+            cant_split: piece.cant_split.or(self.cant_split),
+            cant_split_90: piece.cant_split_90.or(self.cant_split_90),
+        }
+    }
 }
 
 pub(super) struct CellBorderChange {
@@ -566,6 +590,10 @@ fn resolve_options(
         match opcode {
             IN_TABLE => options.in_table = Some(record[2] != 0),
             ROW_MARK => options.row_mark = Some(record[2] != 0),
+            0x9407 => options.row_layout.height = Some(u16at(record, 2)? as i16),
+            0x3404 => options.row_layout.header = Some(record[2] == 1),
+            0x3403 => options.row_layout.cant_split_90 = Some(record[2] == 1),
+            0x3466 => options.row_layout.cant_split = Some(record[2] == 1),
             0xd608 => {
                 let columns = usize::from(*record.get(4).ok_or(INVALID)?);
                 if (1..=63).contains(&columns) && record.len() >= 5 + (columns + 1) * 2 {
@@ -756,6 +784,7 @@ fn doc_row_mark_resolves_direct_and_piece_flags() {
             border_changes: Vec::new(),
             vertical_merges: BTreeMap::new(),
             horizontal_merges: BTreeMap::new(),
+            row_layout: TableRowLayout::default(),
         }],
         normal: EffectiveStyle::default(),
         styles: Vec::new(),
@@ -1311,6 +1340,7 @@ struct EffectiveParagraph {
     border_changes: Vec<CellBorderChange>,
     vertical_merges: BTreeMap<usize, u8>,
     horizontal_merges: BTreeMap<usize, u8>,
+    row_layout: TableRowLayout,
 }
 
 struct ExportStyle {
@@ -1538,6 +1568,18 @@ impl ParagraphProperties {
         merges
     }
 
+    pub(super) fn table_row_layout(
+        properties: Option<&Self>,
+        fc: usize,
+        piece: &PieceOptions,
+    ) -> TableRowLayout {
+        properties
+            .and_then(|properties| properties.at(fc))
+            .map(|entry| entry.row_layout)
+            .unwrap_or_default()
+            .apply(piece.row_layout)
+    }
+
     fn style_at(&self, fc: usize) -> &EffectiveStyle {
         self.at(fc).map_or(&self.normal, |entry| &entry.style)
     }
@@ -1650,6 +1692,7 @@ impl ParagraphProperties {
                 let border_changes = std::mem::take(&mut overrides.border_changes);
                 let vertical_merges = std::mem::take(&mut overrides.vertical_merges);
                 let horizontal_merges = std::mem::take(&mut overrides.horizontal_merges);
+                let row_layout = overrides.row_layout;
                 style.apply(overrides);
                 if index != 0
                     || style.values != normal.values
@@ -1661,6 +1704,7 @@ impl ParagraphProperties {
                     || !border_changes.is_empty()
                     || !vertical_merges.is_empty()
                     || !horizontal_merges.is_empty()
+                    || row_layout != TableRowLayout::default()
                 {
                     nondefault.push(EffectiveParagraph {
                         range: entry.range,
@@ -1674,6 +1718,7 @@ impl ParagraphProperties {
                         border_changes,
                         vertical_merges,
                         horizontal_merges,
+                        row_layout,
                     });
                 }
             }
