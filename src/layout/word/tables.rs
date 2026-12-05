@@ -498,7 +498,15 @@ pub(super) fn rule(draws: &mut Vec<Draw>, border: &Border, x: f32, y: f32, x2: f
     if length == 0. {
         return;
     }
-    if border.style == "dashDotStroked" {
+    let diagonal = dx != 0. && dy != 0.;
+    let style = border.style.as_str();
+    // Word uses a single line for most diagonal cell border styles.
+    let style = if diagonal && style != "double" && border_dash(style).is_empty() {
+        "single"
+    } else {
+        style
+    };
+    if style == "dashDotStroked" {
         let unit = border.width.max(length / 2048.);
         let point = |along: f32, across: f32| {
             [
@@ -520,8 +528,8 @@ pub(super) fn rule(draws: &mut Vec<Draw>, border: &Border, x: f32, y: f32, x2: f
         }
         return;
     }
-    if matches!(border.style.as_str(), "wave" | "doubleWave") {
-        let offsets: &[f32] = if border.style == "doubleWave" {
+    if matches!(style, "wave" | "doubleWave") {
+        let offsets: &[f32] = if style == "doubleWave" {
             &[-1.5, 1.5]
         } else {
             &[0.]
@@ -560,8 +568,7 @@ pub(super) fn rule(draws: &mut Vec<Draw>, border: &Border, x: f32, y: f32, x2: f
         }
         return;
     }
-    let diagonal = dx != 0. && dy != 0.;
-    let composite = match border.style.as_str() {
+    let composite = match style {
         "thinThickSmallGap" => Some((1., &[1., 2.][..])),
         "thickThinSmallGap" => Some((1., &[2., 1.][..])),
         "thinThickThinSmallGap" => Some((1., &[1., 2., 1.][..])),
@@ -593,7 +600,7 @@ pub(super) fn rule(draws: &mut Vec<Draw>, border: &Border, x: f32, y: f32, x2: f
         }
         return;
     }
-    let offsets: &[f32] = match border.style.as_str() {
+    let offsets: &[f32] = match style {
         "double" => &[-1., 1.],
         "triple" => &[-2., 0., 2.],
         _ => &[],
@@ -606,7 +613,7 @@ pub(super) fn rule(draws: &mut Vec<Draw>, border: &Border, x: f32, y: f32, x2: f
         }
         return;
     }
-    let pattern = border_dash(&border.style);
+    let pattern = border_dash(style);
     if pattern.is_empty() {
         line(x, y, x2, y2);
         return;
@@ -645,7 +652,7 @@ pub(super) fn rule(draws: &mut Vec<Draw>, border: &Border, x: f32, y: f32, x2: f
 }
 
 #[test]
-fn word_border_draws_stroked_dots_and_three_diagonal_rules() {
+fn word_border_uses_supported_styles_on_cell_diagonals() {
     let mut draws = Vec::new();
     let mut border = Border {
         width: 1.,
@@ -665,20 +672,42 @@ fn word_border_draws_stroked_dots_and_three_diagonal_rules() {
         }
     ));
 
+    for style in ["triple", "wave", "dashDotStroked", "thinThickSmallGap"] {
+        draws.clear();
+        border.style = style.into();
+        rule(&mut draws, &border, 0., 0., 16., 16.);
+        assert!(
+            matches!(
+                draws.as_slice(),
+                [Draw::Line {
+                    x: 0.,
+                    y: 0.,
+                    x2: 16.,
+                    y2: 16.,
+                    ..
+                }]
+            ),
+            "{style}"
+        );
+    }
+
     draws.clear();
-    border.style = "triple".into();
-    rule(&mut draws, &border, 0., 0., 16., 16.);
-    assert_eq!(draws.len(), 3);
-    assert!(matches!(
-        draws[1],
-        Draw::Line {
-            x: 0.,
-            y: 0.,
-            x2: 16.,
-            y2: 16.,
-            ..
-        }
-    ));
+    border.style = "double".into();
+    rule(&mut draws, &border, 16., 0., 0., 16.);
+    assert_eq!(draws.len(), 2);
+
+    for style in ["dotted", "dashed", "dashSmallGap", "dotDash", "dotDotDash"] {
+        draws.clear();
+        border.style = style.into();
+        rule(&mut draws, &border, 16., 0., 0., 16.);
+        assert!(
+            matches!(
+                draws.as_slice(),
+                [Draw::Path { stroke: Some(stroke), .. }] if !stroke.dash.is_empty()
+            ),
+            "{style}"
+        );
+    }
 }
 
 pub(super) fn border_dash(style: &str) -> &'static [f32] {
