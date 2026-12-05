@@ -2810,19 +2810,26 @@ mod format_editor_tests {
     }
 
     #[test]
-    fn xlsx_partial_break_ribbon_roundtrips_single_cell_segments() {
+    fn xlsx_partial_break_ribbon_roundtrips_normalized_segments() {
         let mut app = app();
         let path = std::env::temp_dir().join(format!("wxele-xlsx-partial-{}.xlsx", new_chart_id()));
-        let draft = "行 AA20:AA20, 列 C70000:C70000";
+        let draft = "D20:F20, B20:C20, 行 AA20:AA20, C8:C10, C4:C7, 列 C70000:C70000";
+        let normalized = "B20:F20, 行 AA20:AA20, C4:C10, 列 C70000:C70000";
         let _ = app.update(Message::PartialBreakDraft(draft.into()));
         let _ = app.update(Message::ApplyPartialBreaks);
-        assert_eq!(print_breaks::display(app.settings()), draft);
+        assert_eq!(app.partial_break_input, normalized);
+        assert_eq!(print_breaks::display(app.settings()), normalized);
+        let history = app.tabs[0].undo.len();
+        let _ = app.update(Message::PartialBreakDraft("A20:B20, C20:XFD20".into()));
+        let _ = app.update(Message::ApplyPartialBreaks);
+        assert_eq!(app.tabs[0].undo.len(), history);
+        assert_eq!(print_breaks::display(app.settings()), normalized);
         formats::save(app.doc_mut(), &path).unwrap();
         let reopened = formats::open(&path).unwrap();
         let Content::Sheets(sheets) = &reopened.content else {
             panic!()
         };
-        assert_eq!(print_breaks::display(&sheets[0].print), draft);
+        assert_eq!(print_breaks::display(&sheets[0].print), normalized);
         let _ = app.update(Message::Undo);
         assert!(app.settings().partial_row_breaks.is_empty());
         assert!(app.settings().partial_column_breaks.is_empty());
