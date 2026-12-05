@@ -3464,3 +3464,5 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 
 - Linux x64 は WSL2 で現行ソースをビルドし、同じ同梱フォントを使って Windows x64 配布版と比較した。両方で6形式の直接 PDF が計9ページになり、全ページの用紙寸法が一致した。DOCX・PPTX・PPT と、別途比較した右から左への繰り返し列付き XLSX は PDF がバイト一致した。
 - 残るサンプルの描画を144 dpiで比較した。差分は XLSX が3,989画素、XLS が1ページ目1,271画素・2ページ目0画素、旧 DOC が2,439画素。差分画像と計測値は `artifacts/linux-print-d35e8cfa/comparison.json` と同じフォルダーに保存した。Linux 版は WSLg で多言語の表計算を開いて起動画面も確認。ビルド完了後の Windows／Linux の対象キャッシュは約4.44 GB。
+
+- 上記の3形式の差を調べると、Windows の PDF は Calibri と Times New Roman、Linux の PDF は主に代替の Carlito と Liberation Serif を埋め込み、Linux の XLSX ではベトナム語の「ế」「ệ」に DejaVu Sans も使用していた。検証時だけ Linux に同じ Windows フォントを用意すると、XLSX・XLS・DOC の全4ページが144 dpiで画素一致し、DOC は PDF のバイトも一致した。Windows フォントは配布物に含めていない。証跡は `artifacts/print-matching-fonts-20261205/matched-comparison.json`。
