@@ -1017,6 +1017,45 @@ pub(super) fn read_border_edge(edge: &Element, colors: &WorkbookColors) -> Diffe
 
 pub(super) fn read_format(dxf: &Element, colors: &WorkbookColors) -> DifferentialStyle {
     let mut s = DifferentialStyle::default();
+    if let Some(alignment) = dxf.child("alignment") {
+        let attr = |name| alignment.attr(name).map(str::trim);
+        let boolean = |name| match attr(name) {
+            Some("1" | "true") => Some(true),
+            Some("0" | "false") => Some(false),
+            _ => None,
+        };
+        s.horizontal = attr("horizontal")
+            .filter(|v| {
+                matches!(
+                    *v,
+                    "general"
+                        | "left"
+                        | "center"
+                        | "right"
+                        | "fill"
+                        | "justify"
+                        | "centerContinuous"
+                        | "distributed"
+                )
+            })
+            .map(str::to_owned);
+        s.vertical = attr("vertical")
+            .filter(|v| matches!(*v, "top" | "center" | "bottom" | "justify" | "distributed"))
+            .map(str::to_owned);
+        s.wrap = boolean("wrapText");
+        s.shrink_to_fit = boolean("shrinkToFit");
+        s.justify_last_line = boolean("justifyLastLine");
+        s.indent = attr("indent").and_then(|v| v.parse().ok());
+        s.text_rotation = attr("textRotation")
+            .and_then(|v| v.parse().ok())
+            .filter(|v| matches!(*v, 0..=180 | 255));
+        s.reading_order = match attr("readingOrder") {
+            Some("0") => Some(CellReadingOrder::Context),
+            Some("1") => Some(CellReadingOrder::LeftToRight),
+            Some("2") => Some(CellReadingOrder::RightToLeft),
+            _ => None,
+        };
+    }
     if let Some(font) = dxf.child("font") {
         let flag = |key| {
             font.child(key)
@@ -1140,8 +1179,21 @@ pub fn read(
                     show_value: !matches!(e.attr("showValue"), Some("0" | "false")),
                 })
             });
-            if dxf.is_some_and(|e| e.child("alignment").is_some()) {
-                warnings.push("条件付き書式: 差分の文字配置は保持しますが描画は未対応です".into());
+            if let Some(alignment) = dxf.and_then(|e| e.child("alignment"))
+                && alignment.attrs.iter().any(|(name, _)| match name.as_str() {
+                    "horizontal" => format.horizontal.is_none(),
+                    "vertical" => format.vertical.is_none(),
+                    "wrapText" => format.wrap.is_none(),
+                    "shrinkToFit" => format.shrink_to_fit.is_none(),
+                    "justifyLastLine" => format.justify_last_line.is_none(),
+                    "indent" => format.indent.is_none(),
+                    "textRotation" => format.text_rotation.is_none(),
+                    "readingOrder" => format.reading_order.is_none(),
+                    _ => !name.starts_with("xmlns:") && name != "xmlns",
+                })
+            {
+                warnings
+                    .push("条件付き書式: 未対応の文字配置の設定は元のファイルに保持します".into());
             }
             if dxf
                 .and_then(|e| e.child("border"))
@@ -1465,6 +1517,36 @@ fn write_format(rule: &ConditionalRule, has_source: bool) -> Result<Element> {
         if !border.children.is_empty() || !border.attrs.is_empty() {
             dxf.push(border);
         }
+    }
+    let mut alignment = dxf
+        .child("alignment")
+        .cloned()
+        .unwrap_or_else(|| dxf.new_child("alignment"));
+    macro_rules! alignment_attribute {
+        ($name:literal, $field:ident, $encode:expr) => {
+            if old.is_none_or(|original| original.$field != s.$field) {
+                match s.$field.as_ref() {
+                    Some(value) => alignment.set($name, &($encode)(value)),
+                    None if old.is_some() => alignment.remove_attribute($name),
+                    None => {}
+                }
+            }
+        };
+    }
+    let flag = |value: &bool| u8::from(*value).to_string();
+    alignment_attribute!("horizontal", horizontal, Clone::clone);
+    alignment_attribute!("vertical", vertical, Clone::clone);
+    alignment_attribute!("wrapText", wrap, flag);
+    alignment_attribute!("shrinkToFit", shrink_to_fit, flag);
+    alignment_attribute!("justifyLastLine", justify_last_line, flag);
+    alignment_attribute!("indent", indent, ToString::to_string);
+    alignment_attribute!("textRotation", text_rotation, ToString::to_string);
+    alignment_attribute!("readingOrder", reading_order, |value: &CellReadingOrder| {
+        (*value as u8).to_string()
+    });
+    dxf.remove("alignment");
+    if !alignment.attrs.is_empty() || !alignment.children.is_empty() {
+        dxf.push(alignment);
     }
     // Differential style children have a fixed order in SpreadsheetML.
     let order = [
@@ -1791,4 +1873,62 @@ pub fn write(
         pos += 1;
     }
     Ok(())
+}
+
+#[test]
+fn conditional_alignment_is_printed_and_preserved_when_the_rule_changes() {
+    use crate::layout::{Draw, TextEngine, pages};
+
+    let styles = xml::parse(
+        br#"<styleSheet><dxfs><dxf><alignment horizontal="right" wrapText="false"
+            relativeIndent="0"/></dxf></dxfs></styleSheet>"#,
+    )
+    .unwrap();
+    let worksheet = xml::parse(
+        br#"<worksheet><conditionalFormatting sqref="A1">
+            <cfRule type="expression" dxfId="0" priority="1"><formula>A1="X"</formula></cfRule>
+        </conditionalFormatting></worksheet>"#,
+    )
+    .unwrap();
+    let colors = WorkbookColors::read(&Default::default(), Some(&styles));
+    let (rules, warnings) = read(&worksheet, Some(&styles), &colors);
+    assert_eq!(warnings.len(), 1);
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let cell = sheets[0].ensure_cell(1, 1);
+    cell.input = "X".into();
+    cell.style.horizontal = "left".into();
+    cell.style.wrap = true;
+    sheets[0].conditional_rules = rules;
+    let mut engine = TextEngine::default();
+    let glyph_x = |doc: &Document, engine: &mut TextEngine, letter: &str| {
+        pages(doc, engine).unwrap()[0]
+            .draws
+            .iter()
+            .find_map(|draw| match draw {
+                Draw::Glyph(glyph) if glyph.unicode == letter => Some(glyph.x),
+                _ => None,
+            })
+            .unwrap()
+    };
+    doc.recalculate();
+    let aligned = glyph_x(&doc, &mut engine, "X");
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let formatted = &sheets[0].conditional_cells["A1"].style;
+    assert_eq!(formatted.horizontal, "right");
+    assert!(!formatted.wrap);
+    let rule = &mut sheets[0].conditional_rules[0];
+    rule.format.color = Some([255, 0, 0]);
+    let changed = write_format(rule, true).unwrap();
+    let alignment = changed.child("alignment").unwrap();
+    assert_eq!(alignment.attr("relativeIndent"), Some("0"));
+    assert_eq!(alignment.attr("wrapText"), Some("false"));
+    assert_eq!(read_format(&changed, &colors), rule.format);
+    sheets[0].ensure_cell(1, 1).input = "Y".into();
+    doc.recalculate();
+    assert!(aligned > glyph_x(&doc, &mut engine, "Y") + 10.);
 }

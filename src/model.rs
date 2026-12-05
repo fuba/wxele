@@ -328,6 +328,22 @@ pub struct DifferentialStyle {
     #[serde(default)]
     pub gradient_fill: Option<CellGradient>,
     pub number_format: Option<String>,
+    #[serde(default)]
+    pub horizontal: Option<String>,
+    #[serde(default)]
+    pub vertical: Option<String>,
+    #[serde(default)]
+    pub wrap: Option<bool>,
+    #[serde(default)]
+    pub shrink_to_fit: Option<bool>,
+    #[serde(default)]
+    pub justify_last_line: Option<bool>,
+    #[serde(default)]
+    pub indent: Option<u8>,
+    #[serde(default)]
+    pub text_rotation: Option<u16>,
+    #[serde(default)]
+    pub reading_order: Option<CellReadingOrder>,
 }
 impl DifferentialStyle {
     pub(crate) fn has_fill(&self) -> bool {

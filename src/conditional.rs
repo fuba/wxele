@@ -189,8 +189,31 @@ fn merge_with_priority(
         target.gradient_fill.clone_from(&source.gradient_fill);
     }
     field!(number_format);
+    field!(horizontal);
+    field!(vertical);
+    field!(wrap);
+    field!(shrink_to_fit);
+    field!(justify_last_line);
+    field!(indent);
+    field!(text_rotation);
+    field!(reading_order);
 }
 fn apply(style: &mut Style, patch: &DifferentialStyle) {
+    macro_rules! alignment {
+        ($field:ident) => {
+            if let Some(value) = &patch.$field {
+                style.$field.clone_from(value);
+            }
+        };
+    }
+    alignment!(horizontal);
+    alignment!(vertical);
+    alignment!(wrap);
+    alignment!(shrink_to_fit);
+    alignment!(justify_last_line);
+    alignment!(indent);
+    alignment!(text_rotation);
+    alignment!(reading_order);
     for (base, change) in [
         &mut style.borders.left,
         &mut style.borders.right,
