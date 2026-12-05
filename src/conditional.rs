@@ -195,6 +195,7 @@ fn merge_with_priority(
     field!(shrink_to_fit);
     field!(justify_last_line);
     field!(indent);
+    field!(relative_indent);
     field!(text_rotation);
     field!(reading_order);
 }
@@ -799,6 +800,7 @@ pub(crate) fn evaluate_with_pivot_styles(
                 conditional_borders.insert(addr.clone(), patch.borders.clone());
             }
             apply(&mut cell.style, &patch);
+            cell.relative_indent = patch.relative_indent.unwrap_or(0);
             // The conditional cell is a display copy. A differential font
             // property applies to the whole cell, including rich text runs.
             for run in &mut cell.rich_text_runs {

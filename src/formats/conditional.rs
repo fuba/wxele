@@ -1046,6 +1046,7 @@ pub(super) fn read_format(dxf: &Element, colors: &WorkbookColors) -> Differentia
         s.shrink_to_fit = boolean("shrinkToFit");
         s.justify_last_line = boolean("justifyLastLine");
         s.indent = attr("indent").and_then(|v| v.parse().ok());
+        s.relative_indent = attr("relativeIndent").and_then(|v| v.parse().ok());
         s.text_rotation = attr("textRotation")
             .and_then(|v| v.parse().ok())
             .filter(|v| matches!(*v, 0..=180 | 255));
@@ -1187,6 +1188,7 @@ pub fn read(
                     "shrinkToFit" => format.shrink_to_fit.is_none(),
                     "justifyLastLine" => format.justify_last_line.is_none(),
                     "indent" => format.indent.is_none(),
+                    "relativeIndent" => format.relative_indent.is_none(),
                     "textRotation" => format.text_rotation.is_none(),
                     "readingOrder" => format.reading_order.is_none(),
                     _ => !name.starts_with("xmlns:") && name != "xmlns",
@@ -1540,6 +1542,7 @@ fn write_format(rule: &ConditionalRule, has_source: bool) -> Result<Element> {
     alignment_attribute!("shrinkToFit", shrink_to_fit, flag);
     alignment_attribute!("justifyLastLine", justify_last_line, flag);
     alignment_attribute!("indent", indent, ToString::to_string);
+    alignment_attribute!("relativeIndent", relative_indent, ToString::to_string);
     alignment_attribute!("textRotation", text_rotation, ToString::to_string);
     alignment_attribute!("readingOrder", reading_order, |value: &CellReadingOrder| {
         (*value as u8).to_string()
@@ -1881,7 +1884,7 @@ fn conditional_alignment_is_printed_and_preserved_when_the_rule_changes() {
 
     let styles = xml::parse(
         br#"<styleSheet><dxfs><dxf><alignment horizontal="right" wrapText="false"
-            relativeIndent="0"/></dxf></dxfs></styleSheet>"#,
+            indent="1" relativeIndent="-2" vendor="keep"/></dxf></dxfs></styleSheet>"#,
     )
     .unwrap();
     let worksheet = xml::parse(
@@ -1921,13 +1924,23 @@ fn conditional_alignment_is_printed_and_preserved_when_the_rule_changes() {
     let formatted = &sheets[0].conditional_cells["A1"].style;
     assert_eq!(formatted.horizontal, "right");
     assert!(!formatted.wrap);
+    assert_eq!(formatted.indent, 1);
+    assert_eq!(sheets[0].conditional_cells["A1"].relative_indent, -2);
     let rule = &mut sheets[0].conditional_rules[0];
     rule.format.color = Some([255, 0, 0]);
+    rule.format.relative_indent = Some(4);
     let changed = write_format(rule, true).unwrap();
     let alignment = changed.child("alignment").unwrap();
-    assert_eq!(alignment.attr("relativeIndent"), Some("0"));
+    assert_eq!(alignment.attr("relativeIndent"), Some("4"));
+    assert_eq!(alignment.attr("vendor"), Some("keep"));
     assert_eq!(alignment.attr("wrapText"), Some("false"));
     assert_eq!(read_format(&changed, &colors), rule.format);
+    doc.recalculate();
+    let further_from_right = glyph_x(&doc, &mut engine, "X");
+    assert!(aligned > further_from_right + 5.);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
     sheets[0].ensure_cell(1, 1).input = "Y".into();
     doc.recalculate();
     assert!(aligned > glyph_x(&doc, &mut engine, "Y") + 10.);

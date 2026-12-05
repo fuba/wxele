@@ -341,6 +341,8 @@ pub struct DifferentialStyle {
     #[serde(default)]
     pub indent: Option<u8>,
     #[serde(default)]
+    pub relative_indent: Option<i32>,
+    #[serde(default)]
     pub text_rotation: Option<u16>,
     #[serde(default)]
     pub reading_order: Option<CellReadingOrder>,
@@ -521,6 +523,9 @@ impl Default for ConditionalRule {
 pub struct Cell {
     #[serde(skip)]
     pub display_color: Option<[u8; 3]>,
+    /// Resolved conditional formatting adjustment, in spaces.
+    #[serde(skip)]
+    pub relative_indent: i32,
     pub input: String,
     pub display: String,
     #[serde(default)]
@@ -564,6 +569,7 @@ impl Default for Cell {
     fn default() -> Self {
         Self {
             display_color: None,
+            relative_indent: 0,
             input: String::new(),
             display: String::new(),
             value: String::new(),

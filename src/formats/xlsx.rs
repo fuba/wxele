@@ -3627,6 +3627,7 @@ pub fn read(mut p: Package) -> Result<Document> {
                             addr.into(),
                             Cell {
                                 display_color: None,
+                                relative_indent: 0,
                                 value_type: match c.attr("t") {
                                     Some("s" | "inlineStr" | "str") => 2,
                                     Some("b") => 4,

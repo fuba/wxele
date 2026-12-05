@@ -1148,7 +1148,7 @@ fn required_width(cell: &Cell, engine: &mut TextEngine, system: DateSystem) -> f
     };
     let indent = if matches!(align, "left" | "right" | "distributed") {
         let sides = if align == "distributed" { 2. } else { 1. };
-        metrics(engine, "   ", &style, 10_000., None).2 * style.indent as f32 * sides
+        indent_width(cell, &style, engine) * sides
     } else {
         0.
     };
@@ -2936,6 +2936,16 @@ fn metrics(
     )
 }
 
+fn indent_width(cell: &Cell, scaled_style: &Style, engine: &mut TextEngine) -> f32 {
+    let spaces = (3 * i64::from(scaled_style.indent) + i64::from(cell.relative_indent))
+        .clamp(0, 3 * i64::from(u8::MAX));
+    if spaces == 0 {
+        0.
+    } else {
+        metrics(engine, "   ", scaled_style, 10_000., None).2 * (spaces as f32 / 3.)
+    }
+}
+
 struct AccountingPart {
     glyphs: Vec<Draw>,
     width: f32,
@@ -3637,14 +3647,13 @@ fn cell_text_draws_clipped(
     let align_value = text_alignment(align);
     let mut left = 2. * scale;
     let mut right = 2. * scale;
-    if style.indent > 0 {
-        let spaces = metrics(engine, "   ", &style, 10000., None).2;
-        let indent = spaces * style.indent as f32;
+    if matches!(align, "left" | "right" | "distributed") {
+        let indent = indent_width(cell, &style, engine);
         if matches!(align, "right" | "distributed") {
-            right += indent
+            right += indent;
         }
         if matches!(align, "left" | "distributed") {
-            left += indent
+            left += indent;
         }
     }
     let cw = (w - left - right).max(0.);
@@ -4145,7 +4154,7 @@ fn required_height_in(cell: &Cell, engine: &mut TextEngine, width: f32, system: 
     let align = horizontal(cell);
     let indent = if matches!(align, "left" | "right" | "distributed") {
         let sides = if align == "distributed" { 2. } else { 1. };
-        metrics(engine, "   ", &style, 10000., None).2 * style.indent as f32 * sides
+        indent_width(cell, &style, engine) * sides
     } else {
         0.
     };
@@ -4847,8 +4856,8 @@ fn overflow_rects(
     };
     let (sin, cos) = crate::layout::rotation_trig(angle);
     let width = width * cos.abs() + height * sin.abs();
-    let indent = if cell.style.indent > 0 && align != "center" {
-        metrics(engine, "   ", &style, 10000., None).2 * cell.style.indent as f32
+    let indent = if align != "center" {
+        indent_width(cell, &style, engine)
     } else {
         0.
     };
