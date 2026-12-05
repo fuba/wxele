@@ -3413,23 +3413,6 @@ fn generated_table_marks(
                 .ok_or(FALLBACK)?;
             edges.push(next);
         }
-        let outline = props.child("tblBorders");
-        let mut border_data = Vec::new();
-        if let Some(outline) = outline {
-            border_data.extend([0x13, 0xd6, 48]);
-            for side in ["top", "left", "bottom", "right", "insideH", "insideV"] {
-                if let Some(border) = outline.child(side) {
-                    let border = read_border(border);
-                    if border.width > 0. {
-                        border_data.extend(legacy_cell_border(&border)?);
-                    } else {
-                        border_data.extend([0; 8]);
-                    }
-                } else {
-                    border_data.extend([0; 8]);
-                }
-            }
-        }
         for (row, row_xml) in table
             .rows
             .iter()
@@ -3438,7 +3421,12 @@ fn generated_table_marks(
             if row.grid_after != 0
                 || row_xml
                     .elements()
-                    .any(|e| !matches!(e.local(), "trPr" | "tc"))
+                    .any(|e| !matches!(e.local(), "tblPrEx" | "trPr" | "tc"))
+                || row_xml.child("tblPrEx").is_some_and(|properties| {
+                    properties
+                        .elements()
+                        .any(|e| !matches!(e.local(), "tblBorders" | "tblCellMar"))
+                })
                 || row_xml.child("trPr").is_some_and(|p| {
                     p.elements()
                         .any(|e| !matches!(e.local(), "trHeight" | "cantSplit" | "tblHeader"))
@@ -3470,6 +3458,23 @@ fn generated_table_marks(
             {
                 return Err(FALLBACK.into());
             }
+            let exceptions = row_xml.child("tblPrEx");
+            let mut margins = row.cells[0].margins;
+            if let Some(padding) = exceptions.and_then(|e| e.child("tblCellMar")) {
+                let sides = ["top", "right", "bottom", "left"];
+                if padding.elements().count() != sides.len() {
+                    return Err(FALLBACK.into());
+                }
+                for (margin, side) in margins.iter_mut().zip(sides) {
+                    let width = padding
+                        .child(side)
+                        .filter(|e| e.attr("w:type") == Some("dxa"))
+                        .and_then(|e| e.attr("w:w")?.parse::<u16>().ok())
+                        .filter(|&width| width <= 31680)
+                        .ok_or(FALLBACK)?;
+                    *margin = f32::from(width) / 20.;
+                }
+            }
             let mut row_layout = Overrides::table_row(
                 Some(if row.exact {
                     -(row.height * 20.).round() as i16
@@ -3499,7 +3504,7 @@ fn generated_table_marks(
                     None
                 };
                 row_layout.append_cell_merges(column as u8, (column + cell.span) as u8, vertical);
-                let changes = table_cell_edit(None, row.cells[0].margins, cell)?;
+                let changes = table_cell_edit(None, margins, cell)?;
                 row_layout.append_cell_layout(column as u8, changes.layout);
                 if xml_cell
                     .child("tcPr")
@@ -3524,11 +3529,24 @@ fn generated_table_marks(
             records.extend(width_count.to_le_bytes());
             records.push(table.grid.len() as u8);
             records.extend(edges.iter().flat_map(|edge| edge.to_le_bytes()));
-            records.extend_from_slice(&border_data);
+            if let Some(outline) = exceptions
+                .and_then(|e| e.child("tblBorders"))
+                .or_else(|| props.child("tblBorders"))
+            {
+                records.extend([0x13, 0xd6, 48]);
+                for side in ["top", "left", "bottom", "right", "insideH", "insideV"] {
+                    let border = outline.child(side).map(read_border);
+                    if let Some(border) = border.filter(|border| border.width > 0.) {
+                        records.extend(legacy_cell_border(&border)?);
+                    } else {
+                        records.extend([0; 8]);
+                    }
+                }
+            }
             records.extend([0x35, 0xd6, 5, 0, table.grid.len() as u8, 1, 0, 0]);
             records.extend(row_layout.table_records()?);
             for (index, side) in [0, 3, 2, 1].into_iter().enumerate() {
-                let twips = (row.cells[0].margins[side] * 20.).round();
+                let twips = (margins[side] * 20.).round();
                 if !(0.0..=31680.).contains(&twips) {
                     return Err(FALLBACK.into());
                 }
@@ -3591,6 +3609,231 @@ fn generated_table_marks(
     body.children = flattened;
     target.put(PART, &root);
     Ok(marks)
+}
+
+const GENERATED_DOC_MARKER: &str = "/WxeleGenerated";
+
+fn generated_doc_marker(word: &[u8], table: &[u8], data: &[u8]) -> Vec<u8> {
+    use md4::{Digest, Md4};
+
+    let mut digest = Md4::new();
+    for stream in [word, table, data] {
+        digest.update((stream.len() as u64).to_le_bytes());
+        digest.update(stream);
+    }
+    let mut record = b"Wxele DOC 1\0".to_vec();
+    record.extend_from_slice(&digest.finalize());
+    record
+}
+
+fn is_generated_doc(bytes: &[u8]) -> Result<bool> {
+    let mut file =
+        cfb::CompoundFile::open(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    if !file.is_stream(GENERATED_DOC_MARKER)
+        || file.walk().any(|entry| {
+            !matches!(
+                entry.path().to_str(),
+                Some("/" | "/WordDocument" | "/0Table" | "/Data" | GENERATED_DOC_MARKER)
+            )
+        })
+    {
+        return Ok(false);
+    }
+    let word = compound_stream(&mut file, "/WordDocument")?;
+    let table = compound_stream(&mut file, "/0Table")?;
+    let data = if file.is_stream("/Data") {
+        compound_stream(&mut file, "/Data")?
+    } else {
+        Vec::new()
+    };
+    Ok(compound_stream(&mut file, GENERATED_DOC_MARKER)?
+        == generated_doc_marker(&word, &table, &data))
+}
+
+fn generated_table_shape(doc: &Document) -> Result<Vec<Vec<Vec<(usize, usize, usize, bool)>>>> {
+    let Some(root) = word_document(doc)? else {
+        return Ok(Vec::new());
+    };
+    let tables = super::super::docx_tables::read(&root)?;
+    Ok(tables
+        .tables
+        .into_iter()
+        .map(|table| {
+            table
+                .rows
+                .into_iter()
+                .map(|row| {
+                    row.cells
+                        .into_iter()
+                        .map(|cell| (cell.column, cell.span, cell.row_span, cell.continuation))
+                        .collect()
+                })
+                .collect()
+        })
+        .collect())
+}
+
+fn generated_table_edit_document(doc: &Document) -> Result<Document> {
+    const PART: &str = "word/document.xml";
+    const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let mut source = docx::write(doc)?;
+    let mut root = source.get(PART)?;
+    let normal = doc_paragraph_grid::ParagraphProperties::style_id(0);
+    fn remove_normal(element: &mut Element, normal: &str) {
+        if element.local() == "pPr"
+            && element
+                .child_ns("pStyle", W)
+                .and_then(|style| style.attr("w:val"))
+                == Some(normal)
+        {
+            element.remove_ns("pStyle", W);
+        }
+        for child in element.elements_mut() {
+            remove_normal(child, normal);
+        }
+        if element
+            .child_ns("pPr", W)
+            .is_some_and(|p| p.children.is_empty() && p.attrs.is_empty())
+        {
+            element.remove_ns("pPr", W);
+        }
+    }
+    remove_normal(&mut root, &normal);
+    source.put(PART, &root);
+
+    let styles = source.get("word/styles.xml")?;
+    let default_paragraph = Paragraph {
+        text: String::new(),
+        style: Style::default(),
+        format: ParagraphFormat::default(),
+        page_break_before: false,
+    };
+    let projected_normal = initial_paragraphs(std::slice::from_ref(&default_paragraph));
+    let normal_properties =
+        docx::projected_paragraph_properties(&projected_normal[0], &default_paragraph, None);
+    let default_properties = |element: &Element| {
+        element
+            .elements()
+            .map(Element::bytes)
+            .eq(normal_properties.elements().map(Element::bytes))
+    };
+    if styles.elements().any(|style| {
+        style.local() != "style"
+            || style.attr("w:styleId") != Some(&normal)
+            || style.elements().any(|child| match child.local() {
+                "name" => child.attr("w:val") != Some("Normal"),
+                "pPr" => !default_properties(child),
+                _ => true,
+            })
+    }) {
+        return Err(FALLBACK.into());
+    }
+    source.parts.remove("word/styles.xml");
+    let settings =
+        super::super::docx_theme::related_part(&source, "settings", "word/settings.xml")?;
+    let default_settings = settings.filter(|path| {
+        source.get(path).ok().is_some_and(|settings| {
+            settings.elements().all(|child| {
+                child.local() == "defaultTabStop" && child.attr("w:val") == Some("720")
+            })
+        })
+    });
+    if let Some(path) = &default_settings {
+        source.parts.remove(path);
+    }
+    let settings_name = default_settings.map(|path| format!("/{path}"));
+    for (path, key) in [
+        ("word/_rels/document.xml.rels", "Target"),
+        ("[Content_Types].xml", "PartName"),
+    ] {
+        let mut markup = source.get(path)?;
+        markup.children.retain(|node| {
+            !matches!(node, Node::Element(element) if element.attr(key).is_some_and(|name|
+                name == "/word/styles.xml" || settings_name.as_deref() == Some(name)))
+        });
+        source.put(path, &markup);
+    }
+    let converted = docx::read(source)?;
+    if converted.text() != doc.text() || converted.print != doc.print {
+        return Err(FALLBACK.into());
+    }
+    let mut rebuilt = doc.clone();
+    let Content::Text(paragraphs) = &mut rebuilt.content else {
+        return Err(FALLBACK.into());
+    };
+    for paragraph in paragraphs {
+        if paragraph.format.paragraph_style_id.as_deref() == Some(&normal) {
+            paragraph.format.paragraph_style_id = None;
+        }
+    }
+    rebuilt.package = converted.package;
+    rebuilt.word_document_xml = converted.word_document_xml;
+    rebuilt.word_parts = converted.word_parts;
+    Ok(rebuilt)
+}
+
+fn normalize_generated_doc_projection(package: &mut Package) -> Result<()> {
+    const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    const PART: &str = "word/document.xml";
+    let mut root = package.get(PART)?;
+    let body = root.child_ns_mut("body", W).ok_or(FALLBACK)?;
+    for paragraph in body
+        .elements_mut()
+        .filter(|e| e.namespace_uri() == Some(W) && e.local() == "p")
+    {
+        paragraph
+            .attrs
+            .retain(|(name, value)| name != "xmlns:w" || value != W);
+        if docx::paragraph_text(paragraph).is_empty()
+            && let Some(properties) = paragraph.child_ns_mut("pPr", W)
+            && properties.child_ns("rPr", W).is_some_and(|mark| {
+                mark.attrs.is_empty()
+                    && mark.children.len() == 2
+                    && ["color", "sz"]
+                        .into_iter()
+                        .zip(["192332", "22"])
+                        .all(|(name, value)| {
+                            mark.child_ns(name, W).is_some_and(|e| {
+                                e.attrs.len() == 1
+                                    && e.attr("w:val") == Some(value)
+                                    && e.children.is_empty()
+                            })
+                        })
+            })
+        {
+            properties.remove_ns("rPr", W);
+        }
+    }
+    if let Some(section) = body.child_ns_mut("sectPr", W) {
+        section
+            .attrs
+            .retain(|(name, value)| name != "xmlns:w" || value != W);
+        if section.child_ns("type", W).is_some_and(|kind| {
+            kind.attrs.len() == 1
+                && kind.attr("w:val") == Some("nextPage")
+                && kind.children.is_empty()
+        }) {
+            section.remove_ns("type", W);
+        }
+        if let Some(margins) = section.child_ns_mut("pgMar", W) {
+            if margins.attr("w:gutter") == Some("0") {
+                margins.remove_attribute("w:gutter");
+            }
+            margins.attrs.sort();
+        }
+    }
+    package.put(PART, &root);
+    for path in [
+        "[Content_Types].xml",
+        "_rels/.rels",
+        "word/_rels/document.xml.rels",
+    ] {
+        if package.parts.contains_key(path) {
+            let markup = package.get(path)?;
+            package.put(path, &markup);
+        }
+    }
+    Ok(())
 }
 
 fn save_generated_document(doc: &mut Document, path: &Path) -> Result<()> {
@@ -3700,7 +3943,7 @@ fn save_generated_document(doc: &mut Document, path: &Path) -> Result<()> {
         if borders.is_some() {
             replace_page_borders(&mut plain, 0, borders.as_ref())?;
         }
-        let plain = docx::write(&plain)?;
+        let mut plain = docx::write(&plain)?;
         let mut target = docx::write(doc)?;
         let original_target = target.clone();
         table_marks = generated_table_marks(&mut target, paragraphs.len())?;
@@ -3708,6 +3951,15 @@ fn save_generated_document(doc: &mut Document, path: &Path) -> Result<()> {
             table_target = Some(original_target);
         }
         resolve_conversion_run_theme(&mut target, &plain)?;
+        if doc
+            .path
+            .as_deref()
+            .and_then(Path::extension)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("doc"))
+        {
+            normalize_generated_doc_projection(&mut plain)?;
+            normalize_generated_doc_projection(&mut target)?;
+        }
         if !same_legacy_projection(&plain, &target)? {
             let plain = plain_run_projection(&plain)?.ok_or(FALLBACK)?;
             let projection = plain_run_projection(&target)?.ok_or(FALLBACK)?;
@@ -3855,7 +4107,18 @@ fn save_generated_document(doc: &mut Document, path: &Path) -> Result<()> {
             .and_then(|mut stream| stream.write_all(&data))
             .map_err(|error| error.to_string())?;
     }
+    file.create_stream(GENERATED_DOC_MARKER)
+        .and_then(|mut stream| stream.write_all(&generated_doc_marker(&word, &table, &data)))
+        .map_err(|error| error.to_string())?;
     file.flush().map_err(|error| error.to_string())?;
+    if let Some(source) = doc.path.as_deref().filter(|source| {
+        source
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("doc"))
+    }) && stamp(source) != doc.source_stamp
+    {
+        return Err("保存中に元の DOC ファイルが変更されました。".into());
+    }
     atomic_write(path, &file.into_inner().into_inner())?;
     doc.content = saved.content;
     doc.package = saved.package;
@@ -3897,6 +4160,62 @@ fn generated_doc_preserves_tables_and_unicode_cells() {
     assert_eq!(table.rows[1].cells[1].margins, [3.; 4]);
     let pages = crate::layout::pages(&reopened, &mut crate::layout::TextEngine::default()).unwrap();
     assert_eq!(pages.len(), 1);
+}
+
+#[test]
+fn generated_doc_saves_structural_table_edits_after_reopening() {
+    use crate::formats::{
+        docx_tables, edit_word_table_column, edit_word_table_row, insert_word_table,
+    };
+
+    let path =
+        std::env::temp_dir().join(format!("wxele-doc-table-structure-{}.doc", new_chart_id()));
+    let mut doc = Document::new(Kind::Document);
+    doc.set_text("表の前\n表の後");
+    let first = insert_word_table(&mut doc, 0, 2, 2).unwrap();
+    let Content::Text(paragraphs) = &mut doc.content else {
+        panic!()
+    };
+    paragraphs[first].text = "保持😀".into();
+    crate::formats::save(&mut doc, &path).unwrap();
+    let mut reopened = crate::formats::open(&path).unwrap();
+    edit_word_table_row(&mut reopened, first, WordTableRowEdit::Below).unwrap();
+    edit_word_table_column(&mut reopened, first, WordTableColumnEdit::Right).unwrap();
+    crate::formats::save(&mut reopened, &path).unwrap();
+    let mut reopened = crate::formats::open(&path).unwrap();
+    let root = reopened
+        .package
+        .as_ref()
+        .unwrap()
+        .get("word/document.xml")
+        .unwrap();
+    let tables = docx_tables::read(&root).unwrap();
+    let table = &tables.tables[0];
+    assert_eq!((table.rows.len(), table.grid.len()), (3, 3));
+    assert_eq!(table.rows[1].cells[1].margins, [3.; 4]);
+    assert!(table.rows[1].outer_borders[0].is_some());
+    assert!(reopened.text().contains("保持😀"));
+    let last_row = table.rows[2].cells[0].paragraphs.start;
+    edit_word_table_row(&mut reopened, last_row, WordTableRowEdit::Delete).unwrap();
+    let root = word_document(&reopened).unwrap().unwrap();
+    let tables = docx_tables::read(&root).unwrap();
+    let last_column = tables.tables[0].rows[0].cells[2].paragraphs.start;
+    edit_word_table_column(&mut reopened, last_column, WordTableColumnEdit::Delete).unwrap();
+    crate::formats::save(&mut reopened, &path).unwrap();
+    let reopened = crate::formats::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let root = reopened
+        .package
+        .as_ref()
+        .unwrap()
+        .get("word/document.xml")
+        .unwrap();
+    let tables = docx_tables::read(&root).unwrap();
+    assert_eq!(
+        (tables.tables[0].rows.len(), tables.tables[0].grid.len()),
+        (2, 2)
+    );
+    assert!(reopened.text().contains("保持😀"));
 }
 
 #[test]
@@ -5322,6 +5641,14 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
         );
     }
     let mut original = read_doc(source)?;
+    let mut bytes = std::fs::read(source).map_err(|error| error.to_string())?;
+    let generated = is_generated_doc(&bytes)?;
+    if generated && generated_table_shape(&original)? != generated_table_shape(doc)? {
+        let mut rebuilt = generated_table_edit_document(doc)?;
+        save_generated_document(&mut rebuilt, path)?;
+        *doc = rebuilt;
+        return Ok(());
+    }
     use crate::formats::word_notes;
     let has_notes = !word_notes::read(&original)?.references.is_empty();
     let notes_error = "脚注の参照位置を保持できない変更は DOCX 形式で保存してください。";
@@ -5333,7 +5660,6 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
     };
     let ruby_changed = body_ruby_changed || !header_edits.is_empty();
     let ruby_error = "このルビの編集内容を保持するには DOCX 形式で保存してください";
-    let mut bytes = std::fs::read(source).map_err(|error| error.to_string())?;
     if ruby_changed {
         let readings = if body_ruby_changed {
             let readings = docx::body_ruby_readings(doc)?;
@@ -5927,6 +6253,13 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
                         ));
                     }
                     stream.write_all(&data[data_len..])
+                })
+                .map_err(|error| error.to_string())?;
+        }
+        if generated {
+            file.open_stream(GENERATED_DOC_MARKER)
+                .and_then(|mut stream| {
+                    stream.write_all(&generated_doc_marker(&word, &table, &data))
                 })
                 .map_err(|error| error.to_string())?;
         }
