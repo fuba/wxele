@@ -23483,7 +23483,7 @@ fn legend_frame_in_chart(
     };
     let mut default = match automatic.1 {
         Some(default) => default,
-        None if w.is_some() && h.is_some() => {
+        None if w.is_some() || h.is_some() => {
             let Some([_, _, width, height]) = manual_chart_frame([x, y, w, h], body, chart_area)
             else {
                 return automatic;
@@ -23545,6 +23545,9 @@ fn legend_frame_in_chart(
     else {
         return automatic;
     };
+    if width < 16. || height < legend_line_height(chart) {
+        return automatic;
+    }
     let (right, bottom) = (left + width, top + height);
     let [bx, by, bw, bh] = body;
     if chart.legend_overlay || right <= bx || left >= bx + bw || bottom <= by || top >= by + bh {
@@ -31420,6 +31423,28 @@ mod glyph_image_tests {
         ));
         let (_, frame) = legend_frame_in_chart(&chart, &mut engine, &items, small, small);
         assert_eq!(frame, Some([35., 35., 35., 24.]));
+        for (side, size, frame) in [
+            (
+                LegendPosition::Right,
+                [None, None, Some(350_000), None],
+                Some([75., 20., 35., 60.]),
+            ),
+            (
+                LegendPosition::Bottom,
+                [None, None, None, Some(400_000)],
+                Some([10., 56., 100., 24.]),
+            ),
+            (
+                LegendPosition::Right,
+                [None, None, Some(100_000), None],
+                None,
+            ),
+        ] {
+            chart.legend_position = side;
+            chart.edits.legend_layout = Some(size);
+            let (_, actual) = legend_frame_in_chart(&chart, &mut engine, &items, small, small);
+            assert_eq!(actual, frame);
+        }
         chart.legend_overlay = false;
         chart.edits.legend_layout = Some([None, None, Some(250_000), Some(250_000)]);
         for (side, frame) in [
