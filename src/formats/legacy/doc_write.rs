@@ -326,13 +326,53 @@ fn table_mark_at(rows: &[DocTableRow], cp: usize) -> Option<TableMark> {
 fn editable_table_rows(word: &[u8], table: &[u8], data: &[u8]) -> Result<Vec<DocTableRow>> {
     let mut rows = Vec::new();
     read_doc_streams_with_table_rows(word, table, data, Some(&mut rows))?;
-    if rows
-        .iter()
-        .any(|row| row.horizontal_merges.values().any(|&value| value != 0))
-    {
-        return Err(FALLBACK.into());
-    }
     Ok(rows)
+}
+
+#[derive(Default)]
+struct CoveredTableText {
+    ranges: Vec<Range<usize>>,
+    suffixes: BTreeMap<usize, String>,
+}
+
+impl CoveredTableText {
+    fn read(main: &[u16], rows: &[DocTableRow]) -> Self {
+        let mut covered = Self::default();
+        for row in rows {
+            let mut column = 0;
+            while column < row.marks.len() {
+                let end = row.horizontal_end(column);
+                if end > column + 1 {
+                    let mark = row.marks[column];
+                    let range = mark + 1..row.marks[end - 1] + 1;
+                    let mut suffix = String::new();
+                    for paragraph in main[range.clone()].split(|unit| matches!(unit, 7 | 13)) {
+                        let text = doc_visible_text(&String::from_utf16_lossy(paragraph));
+                        if !text.is_empty() {
+                            suffix.push('\n');
+                            suffix.push_str(&text);
+                        }
+                    }
+                    covered.ranges.push(range);
+                    covered.suffixes.insert(mark, suffix);
+                }
+                column = end;
+            }
+        }
+        covered
+    }
+
+    fn contains(&self, cp: usize) -> bool {
+        self.ranges
+            .get(self.ranges.partition_point(|range| range.end <= cp))
+            .is_some_and(|range| range.contains(&cp))
+    }
+
+    fn visible_text<'a>(&self, mark: usize, text: &'a str) -> Result<&'a str> {
+        self.suffixes.get(&mark).map_or(Ok(text), |suffix| {
+            text.strip_suffix(suffix).ok_or_else(|| FALLBACK.into())
+        })
+    }
 }
 
 fn update_paragraphs<'a>(
@@ -344,6 +384,7 @@ fn update_paragraphs<'a>(
     (has_notes, table_rows): (bool, &[DocTableRow]),
     mut paragraphs: impl Iterator<Item = (&'a Paragraph, &'a Paragraph)>,
 ) -> Result<()> {
+    let covered = CoveredTableText::read(main, table_rows);
     let sections = doc_sections(word, table, fib + 2, main, &mut Vec::new())?;
     let mut ranges = sections
         .into_iter()
@@ -353,6 +394,7 @@ fn update_paragraphs<'a>(
         ranges.push(0..main.len());
     }
     let mut sections = ranges.into_iter().peekable();
+    let mut positions = Vec::new();
     while let Some(range) = sections.next() {
         let final_section = sections.peek().is_none();
         let mut fields = DocFields::default();
@@ -361,6 +403,9 @@ fn update_paragraphs<'a>(
             .enumerate()
             .filter_map(|(index, &unit)| {
                 let cp = range.start + index;
+                if covered.contains(cp) {
+                    return None;
+                }
                 let unit = if unit == 7 {
                     match table_mark_at(table_rows, cp) {
                         Some(TableMark::Row) => return None,
@@ -378,7 +423,17 @@ fn update_paragraphs<'a>(
             .peekable();
         loop {
             let (old, new) = paragraphs.next().ok_or(FALLBACK)?;
-            let (old, new) = (old.text.as_str(), new.text.as_str());
+            positions.clear();
+            let mut mark = usize::MAX;
+            for (index, raw, protected) in visible.by_ref() {
+                if raw == 13 {
+                    mark = index;
+                    break;
+                }
+                positions.push((index, raw, protected));
+            }
+            let old = covered.visible_text(mark, &old.text)?;
+            let new = covered.visible_text(mark, &new.text)?;
             let changed = old != new;
             let mut units = old.encode_utf16().zip(new.encode_utf16());
             if changed {
@@ -387,12 +442,7 @@ fn update_paragraphs<'a>(
                     return Err(FALLBACK.into());
                 }
             }
-            let mut paragraph_mark = false;
-            for (index, raw, protected) in visible.by_ref() {
-                if raw == 13 {
-                    paragraph_mark = true;
-                    break;
-                }
+            for &(index, raw, protected) in &positions {
                 if changed {
                     let (before, after) = units.next().ok_or(FALLBACK)?;
                     updated[index] = replacement_unit(raw, before, after, protected)?;
@@ -402,7 +452,7 @@ fn update_paragraphs<'a>(
                 return Err(FALLBACK.into());
             }
             // The last visible paragraph mark in the main story is a terminator.
-            if !paragraph_mark || (final_section && visible.peek().is_none()) {
+            if mark == usize::MAX || (final_section && visible.peek().is_none()) {
                 break;
             }
         }
@@ -448,6 +498,50 @@ fn doc_cell_text_edits_leave_binary_table_marks_untouched() {
     assert_eq!(
         String::from_utf16(&updated).unwrap(),
         "甲\u{7}丙\u{7}\u{7}先\r"
+    );
+}
+
+#[test]
+fn doc_merged_cell_text_edits_exclude_covered_content() {
+    let raw: Vec<_> = "甲\u{7}裏\r隠\u{7}\u{7}後\r".encode_utf16().collect();
+    let (word, table) = initial_document_streams(
+        &doc_paragraphs(&raw, true).unwrap(),
+        &PrintSettings::default(),
+    )
+    .unwrap();
+    let (_, _, fib, _) = doc_fib(&word).unwrap();
+    let mut row = doc_table_row(&raw, 6, &[0, 1200, 2400], |cp| cp == 3).unwrap();
+    row.horizontal_merges.extend([(0, 2), (1, 1)]);
+    let old = doc_paragraphs(&"甲\n裏\n隠\r後\r".encode_utf16().collect::<Vec<_>>(), true).unwrap();
+    let new = doc_paragraphs(&"乙\n裏\n隠\r先\r".encode_utf16().collect::<Vec<_>>(), true).unwrap();
+    let mut updated = raw.clone();
+    update_paragraphs(
+        &word,
+        &table,
+        fib,
+        &raw,
+        &mut updated,
+        (false, std::slice::from_ref(&row)),
+        old.iter().zip(&new),
+    )
+    .unwrap();
+    assert_eq!(
+        String::from_utf16(&updated).unwrap(),
+        "乙\u{7}裏\r隠\u{7}\u{7}先\r"
+    );
+    let mut changed_covered = new;
+    changed_covered[0].text = "乙\n表\n隠".into();
+    assert!(
+        update_paragraphs(
+            &word,
+            &table,
+            fib,
+            &raw,
+            &mut updated,
+            (false, &[row]),
+            old.iter().zip(&changed_covered)
+        )
+        .is_err()
     );
 }
 
@@ -1182,6 +1276,7 @@ fn resize_main_story(
     let original_pieces = pieces(word, table, fib, final_cp as usize)?;
     let original = main_units(word, &original_pieces, final_cp as usize);
     let (main, tail) = original.split_at(main_end as usize);
+    let covered = CoveredTableText::read(main, &table_rows);
     let mut shown_notes = Vec::new();
     if has_notes && main.contains(&0x28) {
         use doc_character_grid::{FontTable, RunProperties, Runs};
@@ -1213,6 +1308,9 @@ fn resize_main_story(
     let mut edits = Vec::new();
     let mut fields = DocFields::default();
     let mut visible = main.iter().enumerate().filter_map(|(cp, &unit)| {
+        if covered.contains(cp) {
+            return None;
+        }
         if unit == 7 && table_mark_at(&table_rows, cp) == Some(TableMark::Row) {
             return None;
         }
@@ -1234,18 +1332,20 @@ fn resize_main_story(
             }
             positions.push(entry);
         };
+        let old = covered.visible_text(end, &old.text)?;
+        let new = covered.visible_text(end, &new.text)?;
         if protected
             || positions
                 .iter()
                 .map(|&(cp, unit, _)| visible_unit(shown_unit(cp, unit)))
-                .ne(old.text.encode_utf16())
+                .ne(old.encode_utf16())
         {
             return Err(FALLBACK.into());
         }
-        if old.text == new.text {
+        if old == new {
             next.extend_from_slice(&main[raw_start..=end]);
         } else {
-            let (removed, inserted) = paragraph_edit_span(&old.text, &new.text);
+            let (removed, inserted) = paragraph_edit_span(old, new);
             let mut from = positions.get(removed.start).map_or(end, |&(cp, _, _)| cp);
             let to = if removed.is_empty() {
                 // A visible field result has no editable insertion point before it.
@@ -1279,12 +1379,7 @@ fn resize_main_story(
                 from + changed.len()
             };
             next.extend_from_slice(&main[raw_start..from]);
-            for unit in new
-                .text
-                .encode_utf16()
-                .skip(inserted.start)
-                .take(inserted.len())
-            {
+            for unit in new.encode_utf16().skip(inserted.start).take(inserted.len()) {
                 next.push(match unit {
                     10 => 11,
                     9 | 32.. => unit,
@@ -1299,7 +1394,9 @@ fn resize_main_story(
     }
     if visible.next().is_some()
         || main[raw_start..].iter().enumerate().any(|(offset, &unit)| {
-            unit != 7 || table_mark_at(&table_rows, raw_start + offset) != Some(TableMark::Row)
+            let cp = raw_start + offset;
+            !covered.contains(cp)
+                && (unit != 7 || table_mark_at(&table_rows, cp) != Some(TableMark::Row))
         })
     {
         return Err(FALLBACK.into());
@@ -4369,6 +4466,11 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
             .iter()
             .zip(new)
             .any(|(before, after)| before.text != after.text);
+    let previous_root = word_document(&original)?;
+    let has_tables = previous_root
+        .as_ref()
+        .and_then(|root| root.child("body"))
+        .is_some_and(|body| body.elements().any(|element| element.local() == "tbl"));
     let mut target = docx::write(doc)?;
     if appended {
         remove_empty_appended_runs(&mut target, old.len())?;
@@ -4392,7 +4494,7 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
         let end = original.text().len();
         let change = doc.word_document_xml.is_some().then_some(end..end);
         expected.set_text_edit(&doc.text(), change);
-    } else if edited_comments.is_some() {
+    } else if edited_comments.is_some() || has_tables && text_changed {
         // Apply each paragraph edit separately so that the expected markup
         // moves its anchors without combining unrelated paragraphs into one edit.
         let mut text = original.text();
@@ -4419,11 +4521,6 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
         .as_ref()
         .map_or_else(Vec::new, docx::page_sections);
     let desired_prints = docx::section_prints(&desired_sections, &doc.print);
-    let previous_root = word_document(&original)?;
-    let has_tables = previous_root
-        .as_ref()
-        .and_then(|root| root.child("body"))
-        .is_some_and(|body| body.elements().any(|element| element.local() == "tbl"));
     let previous_sections = previous_root
         .as_ref()
         .map_or_else(Vec::new, docx::page_sections);

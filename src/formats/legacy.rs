@@ -1213,6 +1213,16 @@ fn doc_table_borders<'a>(
 }
 
 impl DocTableRow {
+    fn horizontal_end(&self, start: usize) -> usize {
+        let mut end = start + 1;
+        if matches!(self.horizontal_merges.get(&start), Some(2 | 3)) {
+            while end < self.cell_paragraphs.len() && self.horizontal_merges.get(&end) == Some(&1) {
+                end += 1;
+            }
+        }
+        end
+    }
+
     fn apply_borders<'a>(
         &mut self,
         row: Option<&[u8]>,
@@ -1483,13 +1493,7 @@ fn project_doc_table(
         }
         let mut index = 0;
         while index < row.cell_paragraphs.len() {
-            let mut end = index + 1;
-            if matches!(row.horizontal_merges.get(&index), Some(2 | 3)) {
-                while end < row.cell_paragraphs.len() && row.horizontal_merges.get(&end) == Some(&1)
-                {
-                    end += 1;
-                }
-            }
+            let end = row.horizontal_end(index);
             let width = i32::from(row.edges[end]) - i32::from(row.edges[index]);
             let mut cell = body.new_child("tc");
             let mut properties = body.new_child("tcPr");
