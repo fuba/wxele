@@ -8828,6 +8828,15 @@ mod format_editor_tests {
             .and_then(|action| action.into_inner().0),
             Some(Message::StepUiScale(1))
         ));
+        let _ = canvas::Program::update(
+            &drag_grid,
+            &mut state,
+            &canvas::Event::Keyboard(keyboard::Event::ModifiersChanged(
+                keyboard::Modifiers::COMMAND,
+            )),
+            bounds,
+            mouse::Cursor::Available(second),
+        );
         assert!(matches!(
             canvas::Program::update(
                 &drag_grid,
@@ -8850,7 +8859,7 @@ mod format_editor_tests {
             let mut drag = GridState {
                 dragging,
                 dimension_drag,
-                control_down: true,
+                zoom_down: true,
                 ..Default::default()
             };
             let wheel = canvas::Event::Mouse(mouse::Event::WheelScrolled {
@@ -60515,7 +60524,7 @@ struct GridState {
     hovered_heading: Option<(crate::sheet_edit::Axis, u32)>,
     hovered_boundary: Option<(crate::sheet_edit::Axis, u32)>,
     shift_down: bool,
-    control_down: bool,
+    zoom_down: bool,
     dimension_boundary_click: Option<(crate::sheet_edit::Axis, u32, iced::advanced::mouse::Click)>,
     dimension_resize: Option<DimensionResize>,
     cell_click: Option<GridCellClick>,
@@ -61980,7 +61989,7 @@ impl canvas::Program<Message> for Grid<'_> {
             *state = GridState {
                 sheet_identity: Some((workbook.to_owned(), self.sheet.name.clone())),
                 shift_down: state.shift_down,
-                control_down: state.control_down,
+                zoom_down: state.zoom_down,
                 fill_copy_only: state.fill_copy_only,
                 ..GridState::default()
             };
@@ -62020,11 +62029,10 @@ impl canvas::Program<Message> for Grid<'_> {
         };
         match event {
             canvas::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
-                if state.shift_down != modifiers.shift()
-                    || state.control_down != modifiers.control()
-                {
+                let zoom_down = modifiers.control() || modifiers.command();
+                if state.shift_down != modifiers.shift() || state.zoom_down != zoom_down {
                     state.shift_down = modifiers.shift();
-                    state.control_down = modifiers.control();
+                    state.zoom_down = zoom_down;
                     state.wheel_remainder = Default::default();
                 }
                 state.fill_copy_only = modifiers.command();
@@ -62032,7 +62040,7 @@ impl canvas::Program<Message> for Grid<'_> {
             }
             canvas::Event::Window(iced::window::Event::Unfocused) => {
                 state.shift_down = false;
-                state.control_down = false;
+                state.zoom_down = false;
                 state.wheel_remainder = Default::default();
                 state.fill_copy_only = false;
             }
@@ -62674,10 +62682,10 @@ impl canvas::Program<Message> for Grid<'_> {
             {
                 let selecting =
                     state.dragging || state.dimension_drag.is_some() || state.fill_drag.is_some();
-                if state.control_down && selecting {
+                if state.zoom_down && selecting {
                     return Some(canvas::Action::capture());
                 }
-                let mode = if state.control_down {
+                let mode = if state.zoom_down {
                     ui_runtime::GridWheelMode::Zoom
                 } else if state.shift_down {
                     ui_runtime::GridWheelMode::Horizontal
@@ -62696,7 +62704,7 @@ impl canvas::Program<Message> for Grid<'_> {
                 state.cell_click = None;
                 state.fill_click = None;
                 state.dimension_boundary_click = None;
-                let message = if state.control_down {
+                let message = if state.zoom_down {
                     Message::StepUiScale(rows.saturating_neg())
                 } else {
                     state.wheel_drag_recheck = selecting;

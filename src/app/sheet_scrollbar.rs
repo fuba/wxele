@@ -17,7 +17,7 @@ pub(super) struct ScrollbarState {
     grab: Option<ThumbGrab>,
     track: Option<TrackHold>,
     wheel: ui_runtime::GridWheelState,
-    control_down: bool,
+    zoom_down: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -113,8 +113,9 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
         };
         match event {
             canvas::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
-                if state.control_down != modifiers.control() {
-                    state.control_down = modifiers.control();
+                let zoom_down = modifiers.control() || modifiers.command();
+                if state.zoom_down != zoom_down {
+                    state.zoom_down = zoom_down;
                     state.wheel = Default::default();
                 }
                 None
@@ -188,7 +189,7 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
                 if state.grab.is_some() || state.track.is_some() {
                     return Some(canvas::Action::capture());
                 }
-                if state.control_down {
+                if state.zoom_down {
                     let [_, steps] = ui_runtime::grid_wheel_axes(
                         *delta,
                         &mut state.wheel,
@@ -217,7 +218,7 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
             canvas::Event::Mouse(mouse::Event::CursorLeft)
             | canvas::Event::Window(iced::window::Event::Unfocused) => {
                 if matches!(event, canvas::Event::Window(_)) {
-                    state.control_down = false;
+                    state.zoom_down = false;
                 }
                 state.wheel = Default::default();
                 let active = state.grab.take().is_some() | state.track.take().is_some();
@@ -300,15 +301,17 @@ fn scrollbar_control_wheel_zooms_on_both_axes_and_resets_on_focus_loss() {
                 delta: mouse::ScrollDelta::Pixels { x, y },
             })
         };
-        send(canvas::Event::Keyboard(keyboard::Event::ModifiersChanged(
-            keyboard::Modifiers::CTRL,
-        )));
-        assert!(send(wheel(80., 0.)).is_none());
-        assert!(send(wheel(0., 20.)).is_none());
-        assert!(matches!(
-            send(wheel(0., 20.)),
-            Some(Message::StepUiScale(1))
-        ));
+        for modifier in [keyboard::Modifiers::CTRL, keyboard::Modifiers::COMMAND] {
+            send(canvas::Event::Keyboard(keyboard::Event::ModifiersChanged(
+                modifier,
+            )));
+            assert!(send(wheel(80., 0.)).is_none());
+            assert!(send(wheel(0., 20.)).is_none());
+            assert!(matches!(
+                send(wheel(0., 20.)),
+                Some(Message::StepUiScale(1))
+            ));
+        }
         send(canvas::Event::Window(iced::window::Event::Unfocused));
         let expected = match axis {
             Axis::Row => (-3, 0),
