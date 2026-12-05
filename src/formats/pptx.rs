@@ -2181,10 +2181,14 @@ fn blank_slide(slide: &Slide, size: crate::slides::SlideSize) -> Element {
                 properties.set(name, &value.to_string());
             }
         }
-        match alignment(index) {
-            1 => properties.set("anchor", "ctr"),
-            2 => properties.set("anchor", "b"),
+        let anchor = alignment(index);
+        match anchor {
+            1 | 4 => properties.set("anchor", "ctr"),
+            2 | 5 => properties.set("anchor", "b"),
             _ => {}
+        }
+        if (3..=5).contains(&anchor) {
+            properties.set("anchorCtr", "1");
         }
         if no_wrap(index) {
             properties.set("wrap", "none");

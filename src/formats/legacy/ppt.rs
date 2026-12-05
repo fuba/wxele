@@ -364,8 +364,7 @@ fn text_properties(mut bytes: &[u8]) -> Result<(TextProperties, bool)> {
                     result.no_wrap = u32at(property, 2)? == 2;
                 } else if id == 0x87 {
                     result.alignment = match u32at(property, 2)? {
-                        1 => 1,
-                        2 => 2,
+                        value @ 1..=5 => value as u8,
                         _ => 0,
                     };
                 }
@@ -555,7 +554,14 @@ fn slide_text_flow_is_read_from_the_containing_shape() {
             &[0x84, 0],
             &0i32.to_le_bytes(),
             &[0x87, 0],
-            &(if kind == 0 { 1u32 } else { 2 }).to_le_bytes(),
+            &(if kind == 0 {
+                1u32
+            } else if flow == 0 {
+                5
+            } else {
+                2
+            })
+            .to_le_bytes(),
             &[0x85, 0],
             &(if matches!(flow, 1 | 4) { 2u32 } else { 0 }).to_le_bytes(),
         ]
@@ -581,7 +587,7 @@ fn slide_text_flow_is_read_from_the_containing_shape() {
     .unwrap();
     assert_eq!(slide.legacy_text_flow, [2, 0]);
     assert_eq!(slide.legacy_text_rotations, [60 << 16, 0, 0, 0]);
-    assert_eq!(slide.legacy_text_alignment, [1, 2, 2, 2]);
+    assert_eq!(slide.legacy_text_alignment, [1, 2, 2, 5]);
     assert_eq!(slide.legacy_text_no_wrap, [false, true, true, false]);
     assert_eq!(
         slide.legacy_text_insets,
@@ -683,6 +689,7 @@ fn slide_text_flow_is_read_from_the_containing_shape() {
             body.attr("anchor"),
             Some(if width == "1970088" { "ctr" } else { "b" })
         );
+        assert_eq!(body.attr("anchorCtr"), (x == "4764088").then_some("1"));
         assert_eq!(
             ["lIns", "tIns", "rIns", "bIns"].map(|name| body.attr(name)),
             [Some("127000"), Some("25400"), Some("63500"), Some("0")]
@@ -720,6 +727,11 @@ fn slide_text_flow_is_read_from_the_containing_shape() {
         })
     };
     let original = positions(&doc, &mut engine);
+    assert!(
+        original[2][0] > 420.,
+        "bottom-centered text: {:?}",
+        original[2]
+    );
     let converted = positions(&exported, &mut engine);
     for (before, after) in original.into_iter().zip(converted) {
         assert!((before[0] - after[0]).abs() < 0.01 && (before[1] - after[1]).abs() < 0.01);
