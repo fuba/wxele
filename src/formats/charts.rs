@@ -15158,7 +15158,11 @@ fn write_ring_custom_label(group: &mut Element, ring: usize, index: u32, label: 
     }
 }
 
-fn write_pie_point_text(point: &mut Element, text: Option<&str>, reference: Option<&str>) {
+pub(super) fn write_pie_point_text(
+    point: &mut Element,
+    text: Option<&str>,
+    reference: Option<&str>,
+) {
     if text.is_none() && reference.is_none() {
         point.remove("tx");
         return;

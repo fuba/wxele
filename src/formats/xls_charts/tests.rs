@@ -96,6 +96,8 @@ fn native_xls_keeps_pie_category_and_percentage_labels_in_print() {
     };
     let chart = &mut sheets[1].charts[0];
     super::super::charts::edit_pie_label_visibility(chart, 0, 1, true, Some(2)).unwrap();
+    super::super::charts::edit_pie_custom_label(chart, 0, 0, Some("特記🦀\n日本語"), None, Some(2))
+        .unwrap();
     save_xls_with_comparison_details(&mut reopened, &hidden);
     let reopened = formats::open(&hidden).unwrap();
     let Content::Sheets(sheets) = &reopened.content else {
@@ -103,6 +105,10 @@ fn native_xls_keeps_pie_category_and_percentage_labels_in_print() {
     };
     let chart = &sheets[1].charts[0];
     assert!(!chart.pie.labels.points[&0].hidden);
+    assert_eq!(
+        chart.pie.labels.points[&0].custom_text.as_deref(),
+        Some("特記🦀\n日本語")
+    );
     assert!(chart.pie.labels.points[&1].hidden);
     assert!(chart.pie.labels.points[&1].percent);
     let pages = crate::layout::pages_for(
@@ -114,6 +120,15 @@ fn native_xls_keeps_pie_category_and_percentage_labels_in_print() {
     assert!(!pages[0].draws.iter().any(|draw| matches!(
         draw, crate::layout::Draw::Glyph(glyph) if glyph.unicode.contains('%')
     )));
+    let printed: String = pages[0]
+        .draws
+        .iter()
+        .filter_map(|draw| match draw {
+            crate::layout::Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(printed.contains("特記"), "{printed}");
     for path in [source, modern, output, hidden] {
         std::fs::remove_file(path).unwrap();
     }

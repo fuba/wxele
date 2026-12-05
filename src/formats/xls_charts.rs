@@ -445,13 +445,52 @@ fn pie_label_flags(labels: &Element, mut flags: u16) -> Result<u16> {
             || option.local() == "separator" && option.namespace_uri() == Some(C)
             || matches!(
                 (labels.local(), option.local()),
-                ("dLbls", "dLbl") | ("dLbl", "idx" | "delete")
+                ("dLbls", "dLbl") | ("dLbl", "idx" | "delete" | "tx")
             ))
         {
             return Err("このデータラベルの設定を保持するには XLSX で保存してください".into());
         }
     }
     Ok(flags)
+}
+
+fn plain_pie_label_text(tx: &Element) -> Result<String> {
+    let unsupported =
+        "このデータラベルの個別テキスト書式や参照を保持するには XLSX で保存してください";
+    let rich = tx
+        .child_ns("rich", C)
+        .filter(|_| tx.elements().count() == 1)
+        .ok_or(unsupported)?;
+    let mut paragraphs = Vec::new();
+    for node in rich.elements() {
+        if node.namespace_uri() != Some(A) {
+            return Err(unsupported.into());
+        }
+        match node.local() {
+            "bodyPr" | "lstStyle" if node.elements().next().is_none() => {}
+            "p" => {
+                let mut text = String::new();
+                for run in node.elements() {
+                    let Some(value) = run
+                        .child_ns("t", A)
+                        .filter(|value| value.elements().next().is_none())
+                    else {
+                        return Err(unsupported.into());
+                    };
+                    if run.local() != "r"
+                        || run.namespace_uri() != Some(A)
+                        || run.elements().count() != 1
+                    {
+                        return Err(unsupported.into());
+                    }
+                    text.push_str(&value.text());
+                }
+                paragraphs.push(text);
+            }
+            _ => return Err(unsupported.into()),
+        }
+    }
+    Ok(paragraphs.join("\n"))
 }
 
 const PIE_LABEL_POSITIONS: [(u8, &str); 4] =
@@ -709,6 +748,7 @@ struct PointFormat {
     pie_label_hidden: bool,
     pie_label_position: Option<u8>,
     pie_label_separator: Option<String>,
+    pie_label_text: Option<String>,
 }
 
 fn write_area_fill(
@@ -2505,6 +2545,7 @@ impl BinaryChart {
                 series.pie_label_position,
                 series.pie_label_flags,
                 series.pie_label_separator.as_deref(),
+                None,
             ))
             .chain(series.point_formats.iter().map(|(&index, point)| {
                 (
@@ -2513,10 +2554,11 @@ impl BinaryChart {
                     point.pie_label_position,
                     point.pie_label_flags.or(series.pie_label_flags),
                     point.pie_label_separator.as_deref(),
+                    point.pie_label_text.as_deref(),
                 )
             }));
-            for (point, hidden, position, flags, separator) in labels {
-                if !hidden && position.is_none() && separator.is_none() {
+            for (point, hidden, position, flags, separator, custom_text) in labels {
+                if !hidden && position.is_none() && separator.is_none() && custom_text.is_none() {
                     continue;
                 }
                 let flags = flags.unwrap_or_default();
@@ -2530,12 +2572,18 @@ impl BinaryChart {
                 text[25] = (u8::from(percent && category && !value && !name) << 1)
                     | (u8::from(percent) << 2)
                     | (u8::from(category && !value && (!percent || !name)) << 4);
+                if custom_text.is_some() {
+                    text[24] &= !0x10; // The label text was edited by the user.
+                }
                 text[26] = 0x4d;
                 text[28] = position.or(series.pie_label_position).unwrap_or_default();
                 record(0x1025, &text, out);
                 record(0x1033, &[], out);
                 record(0x104f, &words(&[2, 2, 0, 0, 0, 0, 0, 0, 0, 0]), out);
                 write_source(out, 0, None, sheets, compiler)?;
+                if let Some(custom_text) = custom_text {
+                    write_series_text(out, custom_text)?;
+                }
                 record(0x1027, &words(&[4, series_index as u16, point]), out);
                 let options = u16::from(name)
                     | (u16::from(category) << 1)
@@ -3245,7 +3293,11 @@ fn chart_for_write(
         );
     }
     let mut xml = editable_chart_xml(chart, sheet, sheets)?;
-    if super::charts::axis_label_format_changed(&chart.edits) || chart.edits.legend_text.any() {
+    if super::charts::axis_label_format_changed(&chart.edits)
+        || chart.edits.legend_text.any()
+        || !chart.edits.pie_custom_labels.is_empty()
+        || !chart.edits.pie_ring_custom_labels.is_empty()
+    {
         // New DrawingML runs and fills need resolved namespaces for BIFF validation.
         xml = super::xml::parse(&xml.bytes())?;
     }
@@ -3671,6 +3723,8 @@ fn chart_group_for_write(
         unsupported_edits.pie_label_fields = 0;
         unsupported_edits.pie_ring_label_fields.clear();
         unsupported_edits.pie_label_visibility.clear();
+        unsupported_edits.pie_custom_labels.clear();
+        unsupported_edits.pie_ring_custom_labels.clear();
         unsupported_edits.pie_geometry = false;
         unsupported_edits.pie_explosion = false;
         unsupported_edits.pie_point_explosions.clear();
@@ -4290,6 +4344,7 @@ fn chart_group_for_write(
                                 pie_label_hidden: false,
                                 pie_label_position: None,
                                 pie_label_separator: None,
+                                pie_label_text: None,
                             },
                         )
                         .is_some()
@@ -4319,6 +4374,9 @@ fn chart_group_for_write(
                             pie_label_position(label)?.or(point.pie_label_position);
                         if let Some(separator) = label.child_ns("separator", C) {
                             point.pie_label_separator = Some(separator.text());
+                        }
+                        if let Some(tx) = label.child_ns("tx", C) {
+                            point.pie_label_text = Some(plain_pie_label_text(tx)?);
                         }
                         if let Some(visibility) = label.child_ns("delete", C) {
                             point.pie_label_hidden =
@@ -4662,6 +4720,7 @@ impl BinaryChart {
         let mut label_font = None;
         let mut label_color = None;
         let mut label_deleted = false;
+        let mut label_has_text = false;
         let mut data_label_dlp = None;
         let mut data_label_target = None;
         let mut group = None;
@@ -4925,6 +4984,7 @@ impl BinaryChart {
                 }
                 0x1025 if active.is_none() => {
                     last_text.clear();
+                    label_has_text = false;
                     label_reference = None;
                     let default_position = word(data, 28).is_ok_and(|flags| flags & 0xf == 0xa);
                     label_position = Some((depth, None, default_position));
@@ -4957,6 +5017,7 @@ impl BinaryChart {
                         chart.series[index].name = text;
                     } else {
                         last_text = text;
+                        label_has_text = true;
                     }
                 }
                 0x1027
@@ -4974,6 +5035,9 @@ impl BinaryChart {
                             let label = series.point_formats.entry(point).or_default();
                             label.pie_label_hidden = label_deleted;
                             label.pie_label_position = data_label_dlp;
+                            if label_has_text && label_reference.is_none() {
+                                label.pie_label_text = Some(last_text.clone());
+                            }
                             data_label_target = Some((index, point));
                         }
                     }
@@ -5648,7 +5712,8 @@ impl BinaryChart {
                         || (point.pie_label_flags.is_none()
                             && !point.pie_label_hidden
                             && point.pie_label_position.is_none()
-                            && point.pie_label_separator.is_none())
+                            && point.pie_label_separator.is_none()
+                            && point.pie_label_text.is_none())
                     {
                         ser.push(shape);
                     }
@@ -5718,12 +5783,18 @@ impl BinaryChart {
                         || point.pie_label_hidden
                         || point.pie_label_position.is_some()
                         || point.pie_label_separator.is_some()
+                        || point.pie_label_text.is_some()
                     {
                         let mut label = root.new_child("dLbl");
                         label.push(root.new_child("idx").with("val", &index.to_string()));
                         if point.pie_label_hidden {
                             label.push(root.new_child("delete").with("val", "1"));
                         }
+                        super::charts::write_pie_point_text(
+                            &mut label,
+                            point.pie_label_text.as_deref(),
+                            None,
+                        );
                         append_pie_label_position(&mut label, point.pie_label_position);
                         if let Some(flags) = point.pie_label_flags {
                             append_pie_label_options(&mut label, flags);
