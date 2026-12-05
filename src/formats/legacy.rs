@@ -1116,7 +1116,7 @@ struct DocTableRow {
     marks: Vec<usize>,
     cell_paragraphs: Vec<usize>,
     end: usize,
-    widths: Vec<i32>,
+    edges: Vec<i16>,
 }
 
 fn doc_table_row(
@@ -1125,17 +1125,14 @@ fn doc_table_row(
     edges: &[i16],
     in_table: impl Fn(usize) -> bool,
 ) -> Option<DocTableRow> {
-    let widths: Vec<_> = edges
-        .windows(2)
-        .map(|edges| i32::from(edges[1]) - i32::from(edges[0]))
-        .collect();
-    if widths.is_empty() || widths.iter().any(|&width| width <= 0) {
+    if edges.len() < 2 || edges.windows(2).any(|pair| pair[0] >= pair[1]) {
         return None;
     }
-    let mut marks = Vec::with_capacity(widths.len());
-    let mut cell_paragraphs = Vec::with_capacity(widths.len());
+    let columns = edges.len() - 1;
+    let mut marks = Vec::with_capacity(columns);
+    let mut cell_paragraphs = Vec::with_capacity(columns);
     let mut cursor = end;
-    for _ in &widths {
+    for _ in 0..columns {
         // The row terminator follows the final cell terminator directly.
         cursor = cursor.checked_sub(1)?;
         if main[cursor] != 7 {
@@ -1161,7 +1158,7 @@ fn doc_table_row(
         marks,
         cell_paragraphs,
         end,
-        widths,
+        edges: edges.to_vec(),
     })
 }
 
@@ -1171,14 +1168,89 @@ fn project_doc_table_rows(body: &mut Element, rows: &[(usize, &DocTableRow)]) ->
     }
     let mut children = std::mem::take(&mut body.children).into_iter().peekable();
     let mut paragraph = 0;
-    for (first, row) in rows {
-        while paragraph < *first {
+    for group in rows.chunk_by(|(_, left), (_, right)| left.end + 1 == right.start) {
+        let first = group[0].0;
+        while paragraph < first {
             let node = children.next().ok_or("DOC の表の位置が不正です")?;
             paragraph += usize::from(matches!(&node, Node::Element(e) if e.local() == "p"));
             body.children.push(node);
         }
+        let mut edges: Vec<_> = group
+            .iter()
+            .flat_map(|(_, row)| row.edges.iter().copied())
+            .collect();
+        edges.sort_unstable();
+        edges.dedup();
+        if edges.len() > 1025 {
+            for (_, row) in group {
+                body.push(project_doc_table(
+                    body,
+                    std::slice::from_ref(row),
+                    &row.edges,
+                    &mut children,
+                )?);
+            }
+        } else {
+            let table_rows: Vec<_> = group.iter().map(|(_, row)| *row).collect();
+            body.push(project_doc_table(body, &table_rows, &edges, &mut children)?);
+        }
+        paragraph += group
+            .iter()
+            .map(|(_, row)| row.cell_paragraphs.iter().sum::<usize>() + 1)
+            .sum::<usize>();
+    }
+    body.children.extend(children);
+    Ok(())
+}
+
+fn project_doc_table(
+    body: &Element,
+    rows: &[&DocTableRow],
+    edges: &[i16],
+    children: &mut impl Iterator<Item = Node>,
+) -> Result<Element> {
+    let mut table = body.new_child("tbl");
+    let mut properties = body.new_child("tblPr");
+    properties.push(body.new_child("tblLayout").with("w:type", "fixed"));
+    if edges[0] != 0 {
+        properties.push(
+            body.new_child("tblInd")
+                .with("w:type", "dxa")
+                .with("w:w", &edges[0].to_string()),
+        );
+    }
+    table.push(properties);
+    let mut grid = body.new_child("tblGrid");
+    for pair in edges.windows(2) {
+        let width = i32::from(pair[1]) - i32::from(pair[0]);
+        grid.push(body.new_child("gridCol").with("w:w", &width.to_string()));
+    }
+    table.push(grid);
+    for row in rows {
         let mut tr = body.new_child("tr");
-        for (&width, &count) in row.widths.iter().zip(&row.cell_paragraphs) {
+        let positions: Vec<_> = row
+            .edges
+            .iter()
+            .map(|edge| edges.binary_search(edge).unwrap())
+            .collect();
+        let before = positions[0];
+        let after = edges.len() - 1 - positions[positions.len() - 1];
+        if before != 0 || after != 0 {
+            let mut properties = body.new_child("trPr");
+            for (name, count) in [("gridBefore", before), ("gridAfter", after)] {
+                if count != 0 {
+                    properties.push(body.new_child(name).with("w:val", &count.to_string()));
+                }
+            }
+            tr.push(properties);
+        }
+        for ((pair, columns), &count) in row
+            .edges
+            .windows(2)
+            .zip(positions.windows(2))
+            .zip(&row.cell_paragraphs)
+        {
+            let width = i32::from(pair[1]) - i32::from(pair[0]);
             let mut cell = body.new_child("tc");
             let mut properties = body.new_child("tcPr");
             properties.push(
@@ -1186,6 +1258,10 @@ fn project_doc_table_rows(body: &mut Element, rows: &[(usize, &DocTableRow)]) ->
                     .with("w:type", "dxa")
                     .with("w:w", &width.to_string()),
             );
+            let span = columns[1] - columns[0];
+            if span > 1 {
+                properties.push(body.new_child("gridSpan").with("w:val", &span.to_string()));
+            }
             cell.push(properties);
             for _ in 0..count {
                 let Some(Node::Element(content)) = children.next().filter(
@@ -1198,49 +1274,32 @@ fn project_doc_table_rows(body: &mut Element, rows: &[(usize, &DocTableRow)]) ->
             tr.push(cell);
         }
         children.next().ok_or("DOC の表の行末がありません")?;
-        let continued = body.children.last_mut().and_then(|node| match node {
-            Node::Element(table) if table.local() == "tbl" => Some(table),
-            _ => None,
-        });
-        if let Some(table) = continued {
-            table.push(tr);
-        } else {
-            let mut table = body.new_child("tbl");
-            let mut properties = body.new_child("tblPr");
-            properties.push(body.new_child("tblLayout").with("w:type", "fixed"));
-            table.push(properties);
-            let mut grid = body.new_child("tblGrid");
-            for width in &row.widths {
-                grid.push(body.new_child("gridCol").with("w:w", &width.to_string()));
-            }
-            table.push(grid);
-            table.push(tr);
-            body.push(table);
-        }
-        paragraph += row.cell_paragraphs.iter().sum::<usize>() + 1;
+        table.push(tr);
     }
-    body.children.extend(children);
-    Ok(())
+    Ok(table)
 }
 
 #[test]
 fn doc_table_rows_keep_cell_text_and_widths_in_the_word_layout() {
-    let raw: Vec<_> = "前\r東京\r京都\u{7}大阪\r神戸\u{7}\u{7}後\r"
+    let raw: Vec<_> = "前\r東京\r京都\u{7}大阪\r神戸\u{7}\u{7}A\u{7}B\u{7}\u{7}後\r"
         .encode_utf16()
         .collect();
     let row = doc_table_row(&raw, 14, &[0, 960, 2400], |cp| matches!(cp, 4 | 10)).unwrap();
     assert_eq!(row.marks, [7, 13]);
     assert_eq!(row.cell_paragraphs, [2, 2]);
+    let next = doc_table_row(&raw, 19, &[240, 1200, 2160], |_| false).unwrap();
     let mut normalized = raw;
-    for &mark in row.marks.iter().chain(std::iter::once(&row.end)) {
-        normalized[mark] = 13;
+    for row in [&row, &next] {
+        for &mark in row.marks.iter().chain(std::iter::once(&row.end)) {
+            normalized[mark] = 13;
+        }
     }
     let mut doc = Document::new(Kind::Document);
     doc.content = Content::Text(doc_paragraphs(&normalized, true).unwrap());
     let mut package = docx::write(&doc).unwrap();
     let mut root = package.get("word/document.xml").unwrap();
     let body = root.child_mut("body").unwrap();
-    project_doc_table_rows(body, &[(1, &row)]).unwrap();
+    project_doc_table_rows(body, &[(1, &row), (6, &next)]).unwrap();
     let table = body.child("tbl").unwrap();
     let widths: Vec<_> = table
         .child("tblGrid")
@@ -1248,11 +1307,15 @@ fn doc_table_rows_keep_cell_text_and_widths_in_the_word_layout() {
         .elements()
         .map(|column| column.attr("w:w").unwrap())
         .collect();
-    assert_eq!(widths, ["960", "1440"]);
+    assert_eq!(widths, ["240", "720", "240", "960", "240"]);
     let tables = super::docx_tables::read(&root).unwrap();
     let cells = &tables.tables[0].rows[0].cells;
     assert_eq!(cells[0].paragraphs, 1..3);
     assert_eq!(cells[1].paragraphs, 3..5);
+    let second = &tables.tables[0].rows[1];
+    assert_eq!(second.grid_after, 1);
+    assert_eq!(second.cells[0].paragraphs, 5..6);
+    assert_eq!(second.cells[1].paragraphs, 6..7);
     package.put("word/document.xml", &root);
     let reopened = docx::read(package).unwrap();
     let Content::Text(paragraphs) = &reopened.content else {
@@ -1263,7 +1326,7 @@ fn doc_table_rows_keep_cell_text_and_widths_in_the_word_layout() {
             .iter()
             .map(|p| p.text.as_str())
             .collect::<Vec<_>>(),
-        ["前", "東京", "京都", "大阪", "神戸", "後"]
+        ["前", "東京", "京都", "大阪", "神戸", "A", "B", "後"]
     );
     assert_eq!(
         crate::layout::pages(&reopened, &mut crate::layout::TextEngine::default())
