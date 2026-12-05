@@ -598,7 +598,7 @@ pub(crate) fn refresh_automatic_row_heights(
     fit_row_heights(sheet, engine, rows, false, true)
 }
 
-pub(crate) fn fit_imported_phonetics(
+pub(crate) fn fit_visible_phonetics(
     sheets: &mut [Sheet],
     package: Option<&crate::formats::Package>,
 ) -> crate::Result<()> {
@@ -1569,7 +1569,7 @@ fn imported_phonetics_can_grow_a_later_row_in_a_vertical_merge() {
         text: "やま".into(),
     });
     cell.style.text_rotation = 255;
-    fit_imported_phonetics(std::slice::from_mut(&mut sheet), None).unwrap();
+    fit_visible_phonetics(std::slice::from_mut(&mut sheet), None).unwrap();
     assert_eq!(sheet.row_height(1), 409.5);
     assert_eq!(sheet.row_height(2), 0.);
     assert_eq!(sheet.row_height(3), 409.5);

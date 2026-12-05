@@ -1787,6 +1787,34 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn revealing_rows_or_columns_fits_ruby_that_was_enabled_while_hidden() {
+        use crate::sheet_edit::Axis;
+
+        for axis in [Axis::Row, Axis::Column] {
+            let mut app = app();
+            let _ = app.update(Message::CellInput("東京".into()));
+            let _ = app.update(Message::SheetPhoneticDraft("とうきょう".into()));
+            let _ = app.update(Message::ApplySheetPhonetic);
+            let _ = app.update(Message::SheetShowPhonetics(false));
+            let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+                unreachable!()
+            };
+            let sheet = &mut sheets[0];
+            sheet.heights.remove(&1);
+            sheet.automatic_row_heights.remove(&1);
+            let default = sheet.default_row_height;
+            let _ = app.update(Message::SetDimensionHidden(axis, true));
+            let _ = app.update(Message::SheetShowPhonetics(true));
+            let _ = app.update(Message::SetDimensionHidden(axis, false));
+            let Content::Sheets(sheets) = &app.doc().content else {
+                unreachable!()
+            };
+            assert!(sheets[0].row_height(1) > default, "{axis:?}");
+            assert!(sheets[0].cell(1, 1).unwrap().show_phonetic);
+        }
+    }
+
+    #[test]
     fn ruby_formatting_and_navigation_skip_cells_covered_by_a_merge() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -44579,12 +44607,29 @@ impl App {
                 } else {
                     self.refresh_automatic_row_heights(Some(index));
                 }
-                self.preview = false;
+                let fit_error = if !hidden {
+                    let doc = self.doc_mut();
+                    let Content::Sheets(sheets) = &mut doc.content else {
+                        unreachable!()
+                    };
+                    crate::cells::fit_visible_phonetics(
+                        std::slice::from_mut(&mut sheets[index]),
+                        doc.package.as_deref(),
+                    )
+                    .err()
+                } else {
+                    None
+                };
+                self.clear_output_pagination();
                 self.status = format!(
                     "{}を{}にしました",
                     if rows { "行" } else { "列" },
                     if hidden { "非表示" } else { "表示" }
                 );
+                if let Some(error) = fit_error {
+                    self.status =
+                        format!("{}。ふりがなの行高を調整できません: {error}", self.status);
+                }
                 self.persist();
             }
             Message::EditRows(delete) | Message::EditColumns(delete) => {
