@@ -8746,20 +8746,31 @@ fn slide_print_honors_inherited_and_explicit_character_spacing() {
     slides[0].title = "日本日".into();
     let package = write(&doc).unwrap();
     let part = "ppt/slides/wxele-slide1.xml";
-    let glyph_distance = |direct: Option<&str>| {
+    let glyph_distance = |vertical: bool, direct: Option<&str>| {
         let mut package = package.clone();
         let mut root = package.get(part).unwrap();
-        let title = root
+        let shape = root
             .child_ns_mut("cSld", P)
             .unwrap()
             .child_ns_mut("spTree", P)
             .unwrap()
             .child_ns_mut("sp", P)
-            .unwrap()
-            .child_ns_mut("txBody", P)
-            .unwrap()
-            .child_ns_mut("p", A)
             .unwrap();
+        if vertical {
+            shape
+                .child_ns_mut("spPr", P)
+                .unwrap()
+                .child_ns_mut("xfrm", A)
+                .unwrap()
+                .child_ns_mut("ext", A)
+                .unwrap()
+                .set("cy", "3600000");
+        }
+        let body = shape.child_ns_mut("txBody", P).unwrap();
+        if vertical {
+            body.child_ns_mut("bodyPr", A).unwrap().set("vert", "eaVert");
+        }
+        let title = body.child_ns_mut("p", A).unwrap();
         let mut defaults = title.new_child("pPr");
         defaults.push(defaults.new_child("defRPr").with("spc", "250"));
         title.remove_ns("pPr", A);
@@ -8773,21 +8784,36 @@ fn slide_print_honors_inherited_and_explicit_character_spacing() {
                 .set("spc", value);
         }
         package.put(part, &root);
-        let doc = read(package).unwrap();
-        let pages = crate::layout::pages(&doc, &mut crate::layout::TextEngine::default()).unwrap();
-        let positions: Vec<_> = pages[0]
-            .draws
-            .iter()
-            .filter_map(|draw| match draw {
-                crate::layout::Draw::Glyph(glyph) if glyph.unicode == "日" => Some(glyph.x),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(positions.len(), 2);
-        positions[1] - positions[0]
+        let mut doc = read(package).unwrap();
+        let measure = |doc: &Document| {
+            let pages = crate::layout::pages(doc, &mut crate::layout::TextEngine::default()).unwrap();
+            let positions: Vec<_> = pages[0]
+                .draws
+                .iter()
+                .filter_map(|draw| match draw {
+                    crate::layout::Draw::Glyph(glyph) if glyph.unicode == "日" => {
+                        Some(if vertical { glyph.y } else { glyph.x })
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(positions.len(), 2);
+            positions[1] - positions[0]
+        };
+        let before = measure(&doc);
+        let Content::Slides(slides) = &mut doc.content else {
+            unreachable!()
+        };
+        slides[0].set_body("変更した本文".into());
+        let reopened = read(write(&doc).unwrap()).unwrap();
+        assert_eq!(measure(&reopened), before);
+        before
     };
-    assert!(glyph_distance(None) > glyph_distance(Some("0")) + 2.);
-    assert!(glyph_distance(Some("-200")) < glyph_distance(Some("0")) - 2.);
+    for vertical in [false, true] {
+        let normal = glyph_distance(vertical, Some("0"));
+        assert!(glyph_distance(vertical, None) > normal + 2.);
+        assert!(glyph_distance(vertical, Some("-200")) < normal - 2.);
+    }
 }
 
 fn plain_run(line: &str) -> Element {
