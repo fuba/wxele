@@ -1356,6 +1356,14 @@ pub(super) fn phonetic_alignment_from_flags(flags: u16) -> PhoneticAlignment {
     }
 }
 
+impl crate::model::LegacyPhoneticDefaults {
+    pub(crate) fn apply_to_new_reading(&self, cell: &mut Cell) {
+        cell.phonetic_font.clone_from(&self.font);
+        cell.phonetic_type = Some(phonetic_type_from_flags(self.flags));
+        cell.phonetic_alignment = Some(phonetic_alignment_from_flags(self.flags));
+    }
+}
+
 pub(super) fn phonetic_font_index(extension: &[u8]) -> Option<u16> {
     word(extension, 4)
 }

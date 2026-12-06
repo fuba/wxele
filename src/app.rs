@@ -1809,6 +1809,41 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn a_new_xls_reading_uses_the_saved_sheet_defaults() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        sheets[0].legacy_phonetic_defaults = Some(LegacyPhoneticDefaults {
+            font: Some(Style {
+                size: 6.,
+                color: [255, 0, 0],
+                ..Style::default()
+            }),
+            flags: 6,
+        });
+        let path = std::env::temp_dir().join(format!("wxele-legacy-new-ruby-{}.xls", new_chart_id()));
+        formats::save(app.doc_mut(), &path).unwrap();
+        app.tabs[0].doc = formats::open(&path).unwrap();
+        app.sync();
+        let _ = app.update(Message::CellInput("東京".into()));
+        let _ = app.update(Message::SheetPhoneticDraft("トウキョウ".into()));
+        let _ = app.update(Message::ApplySheetPhonetic);
+        formats::save(app.doc_mut(), &path).unwrap();
+        let reopened = formats::open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let Content::Sheets(sheets) = &reopened.content else {
+            unreachable!()
+        };
+        let cell = sheets[0].cell(1, 1).unwrap();
+        let font = cell.phonetic_font.as_ref().unwrap();
+        assert_eq!((font.size, font.color), (6., [255, 0, 0]));
+        assert_eq!(cell.phonetic_type, Some(PhoneticType::Hiragana));
+        assert_eq!(cell.phonetic_alignment, Some(PhoneticAlignment::Left));
+        assert_eq!(cell.phonetic_text.as_deref(), Some("トウキョウ"));
+    }
+
+    #[test]
     fn sheet_phonetic_edit_updates_formula_and_saved_reading() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -56710,7 +56745,9 @@ impl App {
                 }
                 self.checkpoint_sheet_selection();
                 if let Content::Sheets(sheets) = &mut self.doc_mut().content {
-                    let cell = sheets[index].ensure_cell(row, col);
+                    let sheet = &mut sheets[index];
+                    let defaults = sheet.legacy_phonetic_defaults.clone();
+                    let cell = sheet.ensure_cell(row, col);
                     let had_reading = cell.has_current_phonetic();
                     cell.original_input = Some(cell.input.clone());
                     cell.xls_phonetic_extension = None;
@@ -56721,13 +56758,16 @@ impl App {
                             Some(runs.iter().map(|run| run.text.as_str()).collect());
                         cell.phonetic_runs = runs;
                         if !had_reading {
+                            if let Some(defaults) = defaults {
+                                defaults.apply_to_new_reading(cell);
+                            }
                             cell.show_phonetic = true;
                             cell.phonetic_visibility = Some(true);
                         }
                     }
                     cell.phonetic_edited = true;
                     if cell.show_phonetic {
-                        sheets[index].track_phonetic_row_height(row, col);
+                        sheet.track_phonetic_row_height(row, col);
                     }
                 }
                 self.doc_mut().recalculate();

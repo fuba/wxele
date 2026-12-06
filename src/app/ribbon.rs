@@ -1305,6 +1305,11 @@ impl App {
                         range,
                         &self.sheet_phonetic_draft,
                     );
+                    if cell_with_reading.is_none()
+                        && let Some(defaults) = &sheet.legacy_phonetic_defaults
+                    {
+                        defaults.apply_to_new_reading(&mut sample);
+                    }
                     if cell_with_reading.is_some()
                         && self
                             .sheet_phonetic_font_drafts_dirty
