@@ -2932,7 +2932,9 @@ fn prepare_refresh_with_edit(
                 .ok_or(UNSUPPORTED)?;
                 if !update.new_labels.is_empty() {
                     expansion_base.2 = first_data_row - 1 + kept_rows.len() as u32;
-                    if kept_rows.len() as u32 == update.total_rows {
+                    if kept_rows.len() as u32 == update.total_rows
+                        && (area.2 + 1).saturating_sub(first_data_row) > update.total_rows
+                    {
                         let old_detail = area.2 - update.total_rows;
                         detail_template = Some(
                             (area.1..=area.3)
@@ -6631,17 +6633,22 @@ fn update_records(
                 .as_ref()
                 .is_some_and(|axis| axis.first_data_row == 2)
     });
-    let supports_empty_output = fields.rows.len() == 1
-        && (matrix.is_none() || supports_empty_matrix)
+    let simple_row_output = fields.rows.len() == 1
         && fields.vertical.is_none()
         && hierarchy.is_none()
-        && fields.first_data_col == 1
-        && fields.value_filters.is_empty()
-        && fields.row_items.is_some_and(|(rows, _)| {
-            rows.elements()
-                .last()
-                .is_some_and(|item| item.attr("t") == Some("grand"))
-        });
+        && fields.first_data_col == 1;
+    let has_grand_total = fields.row_items.is_some_and(|(rows, _)| {
+        rows.elements()
+            .last()
+            .is_some_and(|item| item.attr("t") == Some("grand"))
+    });
+    let simple_value_filter =
+        simple_row_output && matrix.is_none() && fields.value_filters.len() == 1;
+    let supports_empty_value_output = simple_value_filter && has_grand_total;
+    let supports_empty_output = simple_row_output
+        && has_grand_total
+        && (matrix.is_none() || supports_empty_matrix)
+        && fields.value_filters.is_empty();
     let mut filter_contracts = false;
     let mut expanding = !added_rows.is_empty();
     let mut replacement_keys = BTreeSet::new();
@@ -6772,17 +6779,11 @@ fn update_records(
                     matrix.retain_rows(&groups, &value_fields);
                 }
             } else {
-                if fields.value_filters.len() != 1
-                    || fields.rows.len() != 1
-                    || fields.vertical.is_some()
-                    || fields.first_data_col != 1
-                    || matrix.is_some()
-                    || hierarchy.is_some()
+                if !simple_value_filter
                     || shrinking
                     || expanding
                     || filter_membership_changed
-                    || old.is_empty()
-                    || new.is_empty()
+                    || ((old.is_empty() || new.is_empty()) && !supports_empty_value_output)
                 {
                     return None;
                 }
@@ -6815,7 +6816,7 @@ fn update_records(
             }
         }
     }
-    if groups.is_empty() && !supports_empty_output {
+    if groups.is_empty() && !supports_empty_output && !supports_empty_value_output {
         return None;
     }
     let display = OutputValues {

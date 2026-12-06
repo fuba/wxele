@@ -10926,6 +10926,42 @@ mod tests {
         assert_eq!(sheets[0].cell(4, 5).unwrap().number(), Some(11.));
         assert_eq!(sheets[0].cell(5, 5).unwrap().number(), Some(11.));
         assert!(prepare_refresh(&reopened, 0, (4, 4)).unwrap().parts.is_empty());
+        let Content::Sheets(sheets) = &mut reopened.content else {
+            panic!()
+        };
+        sheets[0].ensure_cell(3, 2).input = "8".into();
+        reopened.recalculate();
+        prepare_refresh(&reopened, 0, (4, 4))
+            .unwrap()
+            .apply(&mut reopened);
+        reopened.recalculate();
+        let mut empty =
+            crate::formats::xlsx::read(crate::formats::xlsx::write(&reopened).unwrap()).unwrap();
+        empty.recalculate();
+        let Content::Sheets(sheets) = &mut empty.content else {
+            panic!()
+        };
+        assert_eq!(sheets[0].cell(4, 4).unwrap().display, "総計");
+        assert_eq!(sheets[0].cell(4, 5).unwrap().number(), Some(0.));
+        assert!(sheets[0].cell(5, 5).is_none_or(|cell| cell.input.is_empty()));
+        assert!(prepare_refresh(&empty, 0, (4, 4)).unwrap().parts.is_empty());
+        let Content::Sheets(sheets) = &mut empty.content else {
+            panic!()
+        };
+        sheets[0].ensure_cell(2, 2).input = "14".into();
+        empty.recalculate();
+        prepare_refresh(&empty, 0, (4, 4)).unwrap().apply(&mut empty);
+        empty.recalculate();
+        let mut restored =
+            crate::formats::xlsx::read(crate::formats::xlsx::write(&empty).unwrap()).unwrap();
+        restored.recalculate();
+        let Content::Sheets(sheets) = &restored.content else {
+            panic!()
+        };
+        assert_eq!(sheets[0].cell(4, 4).unwrap().display, "日本語");
+        assert_eq!(sheets[0].cell(4, 5).unwrap().number(), Some(14.));
+        assert_eq!(sheets[0].cell(5, 5).unwrap().number(), Some(14.));
+        assert!(prepare_refresh(&restored, 0, (4, 4)).unwrap().parts.is_empty());
         for (use_rank, manual) in [(false, false), (true, false), (true, true)] {
             let mut combined = crosses.clone();
             let package = std::sync::Arc::make_mut(combined.package.as_mut().unwrap());
