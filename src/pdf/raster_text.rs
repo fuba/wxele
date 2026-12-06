@@ -66,7 +66,7 @@ impl Fonts {
             .into_iter()
             .flat_map(|(width, indices)| {
                 indices
-                    .chunks(255)
+                    .chunks(254)
                     .map(|part| (width, part.to_vec()))
                     .collect::<Vec<_>>()
             })
@@ -76,6 +76,18 @@ impl Fonts {
             lookup: vec![(0, 0); glyphs.len()],
         };
         let mut shared_procs = HashMap::new();
+        // Poppler estimates Type 3 text size from the width of `m`, or
+        // from the first nonzero advance when `m` is missing. Reserve an
+        // unused glyph with its expected width so wide emoji and narrow
+        // combining marks do not distort reading-order geometry.
+        let metric_width = 600.;
+        let metric_proc = (!groups.is_empty()).then(|| {
+            let id = alloc(counter);
+            let mut content = Content::new();
+            content.start_color_glyph(metric_width);
+            pdf.stream(id, &content.finish());
+            id
+        });
         for (width, indices) in groups {
             let chunk = indices.iter().map(|i| &glyphs[*i]).collect::<Vec<_>>();
             let id = alloc(counter);
@@ -135,18 +147,28 @@ impl Fonts {
                     .bbox(Rect::new(bounds[0], bounds[1], bounds[2], bounds[3]))
                     .matrix([0.001, 0., 0., 0.001, 0., 0.])
                     .first_char(1)
-                    .last_char(chunk.len() as u8)
-                    .widths(std::iter::repeat_n(f32::from_bits(width), chunk.len()))
+                    .last_char((chunk.len() + 1) as u8)
+                    .widths(
+                        std::iter::repeat_n(f32::from_bits(width), chunk.len())
+                            .chain([metric_width]),
+                    )
                     .font_descriptor(descriptor)
                     .to_unicode(cmap);
-                font.encoding_custom()
-                    .differences()
-                    .consecutive(1, names.iter().map(|n| Name(n)));
+                {
+                    let mut encoding = font.encoding_custom();
+                    let mut differences = encoding.differences();
+                    differences.consecutive(1, names.iter().map(|n| Name(n)).chain([Name(b"m")]));
+                    if chunk.len() + 1 < usize::from(b'm') {
+                        // Shadow the default encoding's second `m` name.
+                        differences.consecutive(b'm', [Name(b".notdef")]);
+                    }
+                }
                 {
                     let mut procedures = font.char_procs();
                     for (name, id) in names.iter().zip(procs) {
                         procedures.pair(Name(name), id);
                     }
+                    procedures.pair(Name(b"m"), metric_proc.unwrap());
                 }
                 let mut resources = font.resources();
                 let mut objects = resources.x_objects();
