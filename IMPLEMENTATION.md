@@ -3633,3 +3633,8 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 - Windows と Linux の x64 配布アーカイブを `dist/desktop-ee0abbe0/` に作成した。両版の JavaScript・Node.js・非 Rust の文書処理エンジンの依存監査を行い、ZIP の 925 件と tar.gz の 1,045 件を目録と照合した。
 - 両版の配布物から起動し、6 形式を合計 7 ページの PDF に出力した。Windows のセル書式リボンは `windows-cell-format.png` に記録した。Linux の配布物を使い、ウィンドウ縮小後も選択セル Q28 が右下に残ることを確認した。証跡は `artifacts/grid-window-selection-20261207/package/`。
 - Linux 版を作成した後、Windows のビルド前に Linux の Wxele 用 release 出力 326.6 MiB を整理した。完了時の Windows と WSL の Cargo レジストリと target は計 4,574,686,068 バイト。GitHub Actions は無効。
+
+## 表計算の操作改善を含む macOS のコンパイル検査（3cb89928）
+
+- Windows 上で Apple Silicon と Intel Mac 向けの `cargo check --release --tests --locked --offline` が通過した。macOS 向けの Wasm UI は Windows の配布版とバイト単位で一致し、Linux の配布版との差は診断用ソースパスの区切りだけだった。外部インポートは 0 件。Windows・macOS・Linux の x64／Arm64 計 6 構成で依存監査が通過した。
+- 5 GB のキャッシュ上限を適用し、終了時の Windows と WSL の Cargo レジストリ・target の合計は 3,617,851,853 バイトだった。macOS のリンク・署名・実機での起動・IME・印刷の検証は残っている。証跡は `artifacts/macos-desktop-ee0abbe0/`。
