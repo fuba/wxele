@@ -2457,9 +2457,13 @@ mod tests {
         slide.body = "A字B\n太字".into();
         slide.legacy_text_emphasis[0].regular.push(3..7);
         slide.legacy_text_emphasis[0].italic.push(3..7);
+        slide.legacy_text_emphasis[0].font_sizes.push((3..7, 4200));
         slide.legacy_text_underlines[1].push(1..4);
         slide.legacy_text_emphasis[1].bold.extend([1..4, 6..12]);
         slide.legacy_text_emphasis[1].italic.push(1..4);
+        slide.legacy_text_emphasis[1]
+            .font_sizes
+            .extend([(1..4, 1500), (6..12, 2400)]);
         let modern = crate::formats::pptx::write(&document).unwrap();
         let loaded = crate::formats::pptx::read(modern.clone()).unwrap();
         let detached = prepare_modern_export(&loaded).unwrap();
@@ -2515,6 +2519,16 @@ mod tests {
                 &original.legacy_text_emphasis,
                 &original.legacy_text_underlines
             )
+        );
+        let mut fractional = detached;
+        let Content::Slides(slides) = &mut fractional.content else {
+            unreachable!()
+        };
+        slides[0].legacy_text_emphasis[0].font_sizes[0].1 = 4250;
+        assert!(
+            new_streams(&fractional)
+                .unwrap_err()
+                .contains("整数ポイント")
         );
     }
 }

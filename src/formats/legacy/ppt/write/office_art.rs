@@ -126,7 +126,7 @@ fn text_shape(
             }
         }
     }
-    append_character_runs(&mut style, text, emphasis, size, bold, count);
+    append_character_runs(&mut style, text, emphasis, size, bold, count)?;
     append(&mut contents, STYLE_TEXT_PROP, 0, &style)?;
     append(&mut properties, CLIENT_TEXTBOX, 0xf, &contents)?;
     Ok((TEXT_BOX, properties))
@@ -139,11 +139,11 @@ fn append_character_runs(
     size: u16,
     default_bold: bool,
     total: u32,
-) {
-    let append_run = |output: &mut Vec<u8>, count: u32, flags: u16| {
+) -> Result<()> {
+    let append_run = |output: &mut Vec<u8>, count: u32, (flags, size): (u16, u16)| {
         let mask = flags | u16::from(default_bold);
         output.extend(count.to_le_bytes());
-        output.extend((0x0002_0000u32 | u32::from(mask)).to_le_bytes());
+        output.extend((super::styles::FONT_SIZE_MASK | u32::from(mask)).to_le_bytes());
         if mask != 0 {
             output.extend(flags.to_le_bytes());
         }
@@ -151,10 +151,17 @@ fn append_character_runs(
     };
     let Some((underlines, emphasis)) = emphasis.filter(|(u, e)| !u.is_empty() || !e.is_empty())
     else {
-        append_run(output, total, u16::from(default_bold));
-        return;
+        append_run(output, total, (u16::from(default_bold), size));
+        return Ok(());
     };
-    let mut previous = 0;
+    let sizes = &emphasis.font_sizes;
+    if sizes
+        .iter()
+        .any(|(_, size)| size % 100 != 0 || !(100..=400_000).contains(size))
+    {
+        return Err("旧 PPT では整数ポイントの文字サイズだけを保存できます".into());
+    }
+    let mut previous = (u16::from(default_bold), size);
     let mut count = 0;
     for (index, ch) in text.char_indices() {
         let contains = |ranges: &[Range<usize>]| {
@@ -166,14 +173,20 @@ fn append_character_runs(
         let flags = u16::from(bold)
             | (u16::from(contains(&emphasis.italic)) << 1)
             | (u16::from(contains(underlines)) << 2);
-        if flags != previous && count != 0 {
+        let run_size = sizes
+            .get(sizes.partition_point(|(range, _)| range.end <= index))
+            .filter(|(range, _)| range.contains(&index))
+            .map_or(size, |(_, size)| (size / 100) as u16);
+        let style = (flags, run_size);
+        if style != previous && count != 0 {
             append_run(output, count, previous);
             count = 0;
         }
-        previous = flags;
+        previous = style;
         count += ch.len_utf16() as u32;
     }
     append_run(output, count + 1, previous);
+    Ok(())
 }
 
 pub(super) const NOTES_SIZE: [i16; 2] = [4896, 6336];

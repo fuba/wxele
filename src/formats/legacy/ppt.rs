@@ -219,7 +219,8 @@ impl TextBodies {
                         self.paragraph_formats.insert(index, paragraphs);
                     }
                     if let Some(ranges) = write::outline_emphasis(record.data, text)
-                        && ranges.iter().any(|ranges| !ranges.is_empty())
+                        && (!ranges.sizes.is_empty()
+                            || ranges.flags.iter().any(|ranges| !ranges.is_empty()))
                     {
                         self.emphasis.insert(index, ranges);
                     }
@@ -230,37 +231,26 @@ impl TextBodies {
         Ok(())
     }
 
-    fn resolved_emphasis(
+    fn resolve_character_property<T: Copy + PartialEq>(
         &self,
         index: usize,
         text: &str,
-        master: Option<&[write::MasterTextStyle; 5]>,
-        property: usize,
-        enabled: bool,
-    ) -> Vec<std::ops::Range<usize>> {
-        let mut direct = self
-            .emphasis
-            .get(&index)
-            .into_iter()
-            .flat_map(|ranges| &ranges[property])
-            .peekable();
-        let mut result: Vec<std::ops::Range<usize>> = Vec::new();
-        if direct.peek().is_none()
-            && !master.is_some_and(|styles| {
-                styles
-                    .iter()
-                    .any(|style| style.emphasis[property] == Some(enabled))
-            })
-        {
+        direct: &[(std::ops::Range<usize>, T)],
+        inherited: [Option<T>; 5],
+        selected: impl Fn(T) -> bool,
+    ) -> Vec<(std::ops::Range<usize>, T)> {
+        let mut result: Vec<(std::ops::Range<usize>, T)> = Vec::new();
+        if direct.is_empty() && !inherited.into_iter().flatten().any(&selected) {
             return result;
         }
+        let mut direct = direct.iter().peekable();
         let paragraphs = self.paragraph_formats.get(&index);
         let mut offset = 0;
         for (line, value) in text.split_inclusive('\n').enumerate() {
             let level = paragraphs
                 .and_then(|paragraphs| paragraphs.get(line))
                 .map_or(0, |(level, _)| usize::from(*level));
-            let inherited = master.and_then(|styles| styles[level].emphasis[property]);
+            let inherited = inherited[level];
             for (byte, ch) in value.char_indices() {
                 let start = offset + byte;
                 while direct.peek().is_some_and(|(range, _)| range.end <= start) {
@@ -271,12 +261,15 @@ impl TextBodies {
                     .filter(|(range, _)| range.contains(&start))
                     .map(|(_, value)| *value)
                     .or(inherited);
-                if value == Some(enabled) {
+                if let Some(style) = value.filter(|value| selected(*value)) {
                     let end = start + ch.len_utf8();
-                    if let Some(last) = result.last_mut().filter(|last| last.end == start) {
+                    if let Some((last, _)) = result
+                        .last_mut()
+                        .filter(|(last, prior)| last.end == start && *prior == style)
+                    {
                         last.end = end;
                     } else {
-                        result.push(start..end);
+                        result.push((start..end, style));
                     }
                 }
             }
@@ -450,10 +443,11 @@ fn test_record(kind: u16, options: u16, data: &[u8]) -> Vec<u8> {
 #[test]
 fn legacy_placeholder_underlines_respect_indent_and_explicit_off() {
     let mut master = 2u16.to_le_bytes().to_vec();
-    for flags in [5u16, 2] {
+    for (flags, size) in [(5u16, 24u16), (2, 18)] {
         master.extend(0u32.to_le_bytes());
-        master.extend(7u32.to_le_bytes());
+        master.extend((0x0002_0000u32 | 7).to_le_bytes());
         master.extend(flags.to_le_bytes());
+        master.extend(size.to_le_bytes());
     }
     let master = write::master_text_styles(&master, false).unwrap();
     let text = "前😀後\n本文";
@@ -493,6 +487,10 @@ fn legacy_placeholder_underlines_respect_indent_and_explicit_off() {
     assert_eq!(slide.legacy_text_underlines[1], [0..3, 7..11]);
     assert_eq!(slide.legacy_text_emphasis[1].bold, [0..11]);
     assert_eq!(slide.legacy_text_emphasis[1].italic, [11..17]);
+    assert_eq!(
+        slide.legacy_text_emphasis[1].font_sizes,
+        [(0..11, 2400), (11..17, 1800)]
+    );
 }
 
 #[test]
@@ -1076,8 +1074,20 @@ fn slide(
         let inherited = placeholder
             .then(|| master_styles.get(&(master_id, *text_type)))
             .flatten();
-        let resolve =
-            |property, enabled| text.resolved_emphasis(index, value, inherited, property, enabled);
+        let direct = text.emphasis.get(&index);
+        let master = inherited.copied().unwrap_or_default();
+        let resolve = |property: usize, enabled| {
+            text.resolve_character_property(
+                index,
+                value,
+                direct.map_or(&[], |ranges| ranges.flags[property].as_slice()),
+                master.map(|style| style.emphasis[property]),
+                |setting| setting == enabled,
+            )
+            .into_iter()
+            .map(|(range, _)| range)
+            .collect()
+        };
         let underlines = resolve(write::UNDERLINE, true);
         let is_title = matches!(text_type, 0 | 6) && title.is_empty();
         let emphasis = LegacySlideEmphasis {
@@ -1092,6 +1102,13 @@ fn slide(
                 Vec::new()
             },
             italic: resolve(write::ITALIC, true),
+            font_sizes: text.resolve_character_property(
+                index,
+                value,
+                direct.map_or(&[], |ranges| ranges.sizes.as_slice()),
+                master.map(|style| style.size),
+                |size| size != if is_title { 3200 } else { 2000 },
+            ),
         };
         if is_title {
             title = value.clone();
@@ -1124,6 +1141,11 @@ fn slide(
                         .map(|range| body_offset + range.start..body_offset + range.end),
                 );
             }
+            body_emphasis.font_sizes.extend(
+                emphasis.font_sizes.into_iter().map(|(range, size)| {
+                    (body_offset + range.start..body_offset + range.end, size)
+                }),
+            );
             body_offset += value.len() + 1;
             let paragraphs = text.paragraph_formats.get(&index);
             for (line, _) in value.split('\n').enumerate() {

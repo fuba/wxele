@@ -6913,16 +6913,25 @@ pub struct LegacySlideEmphasis {
     pub bold: Vec<std::ops::Range<usize>>,
     pub regular: Vec<std::ops::Range<usize>>,
     pub italic: Vec<std::ops::Range<usize>>,
+    /// Explicit run sizes in hundredths of a point.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub font_sizes: Vec<(std::ops::Range<usize>, u32)>,
 }
 
 impl LegacySlideEmphasis {
     pub(crate) fn is_empty(&self) -> bool {
-        self.bold.is_empty() && self.regular.is_empty() && self.italic.is_empty()
+        self.bold.is_empty()
+            && self.regular.is_empty()
+            && self.italic.is_empty()
+            && self.font_sizes.is_empty()
     }
 
     fn rebase(&mut self, old: &str, new: &str) {
         for ranges in [&mut self.bold, &mut self.regular, &mut self.italic] {
             rebase_slide_text_ranges(old, new, ranges);
+        }
+        if !self.font_sizes.is_empty() && old != new {
+            self.font_sizes = rebase_slide_text_runs(old, new, &self.font_sizes);
         }
     }
 }
@@ -7032,6 +7041,19 @@ fn rebase_slide_text_ranges(old: &str, new: &str, ranges: &mut Vec<std::ops::Ran
     if ranges.is_empty() || old == new {
         return;
     }
+    let runs: Vec<_> = ranges.drain(..).map(|range| (range, ())).collect();
+    ranges.extend(
+        rebase_slide_text_runs(old, new, &runs)
+            .into_iter()
+            .map(|(range, _)| range),
+    );
+}
+
+fn rebase_slide_text_runs<T: Copy + PartialEq>(
+    old: &str,
+    new: &str,
+    runs: &[(std::ops::Range<usize>, T)],
+) -> Vec<(std::ops::Range<usize>, T)> {
     let prefix: usize = old
         .chars()
         .zip(new.chars())
@@ -7047,26 +7069,41 @@ fn rebase_slide_text_ranges(old: &str, new: &str, ranges: &mut Vec<std::ops::Ran
         .sum();
     let old_end = old.len() - suffix;
     let new_end = new.len() - suffix;
-    let inherit = ranges
+    let inherit = runs
         .iter()
-        .any(|range| range.contains(&prefix.saturating_sub(1)));
-    let mut updated: Vec<_> = ranges
+        .find(|(range, _)| range.contains(&prefix.saturating_sub(1)));
+    let mut updated: Vec<_> = runs
         .iter()
-        .filter(|range| range.start < prefix)
-        .map(|range| range.start..range.end.min(prefix))
+        .filter(|(range, _)| range.start < prefix)
+        .map(|(range, value)| (range.start..range.end.min(prefix), *value))
         .collect();
-    if inherit && prefix < new_end {
-        updated.push(prefix..new_end);
+    if let Some((_, value)) = inherit
+        && prefix < new_end
+    {
+        updated.push((prefix..new_end, *value));
     }
     updated.extend(
-        ranges
-            .iter()
-            .filter(|range| range.end > old_end)
-            .map(|range| {
-                new_end + (range.start.max(old_end) - old_end)..new_end + (range.end - old_end)
+        runs.iter()
+            .filter(|(range, _)| range.end > old_end)
+            .map(|(range, value)| {
+                (
+                    new_end + (range.start.max(old_end) - old_end)..new_end + (range.end - old_end),
+                    *value,
+                )
             }),
     );
-    *ranges = updated;
+    let mut combined: Vec<(std::ops::Range<usize>, T)> = Vec::new();
+    for (range, value) in updated {
+        if let Some((previous, _)) = combined
+            .last_mut()
+            .filter(|(prev, prior)| prev.end == range.start && *prior == value)
+        {
+            previous.end = range.end;
+        } else {
+            combined.push((range, value));
+        }
+    }
+    combined
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Content {

@@ -113,6 +113,20 @@ fn bullet_properties(bytes: &[u8]) -> BulletProperties {
 pub(in crate::formats::legacy::ppt) struct MasterTextStyle {
     pub bullets: BulletProperties,
     pub emphasis: [Option<bool>; 3],
+    pub size: Option<u32>,
+}
+
+pub(super) const FONT_SIZE_MASK: u32 = 1 << 17;
+
+fn font_size(bytes: &[u8]) -> Option<u32> {
+    let mask = u32at(bytes, 0).ok()?;
+    if mask & FONT_SIZE_MASK == 0 {
+        return None;
+    }
+    let offset =
+        4 + 2 * usize::from(mask & 0x3eb7 != 0) + 2 * (mask & 0x00e1_0000).count_ones() as usize;
+    let size = u16at(bytes, offset).ok()?;
+    (1..=4000).contains(&size).then_some(u32::from(size) * 100)
 }
 
 fn emphasis_properties(bytes: &[u8]) -> [Option<bool>; 3] {
@@ -153,6 +167,7 @@ pub(in crate::formats::legacy::ppt) fn master_text_styles(
         *levels.get_mut(usize::from(level))? = MasterTextStyle {
             bullets: bullet_properties(pf),
             emphasis: emphasis_properties(cf),
+            size: font_size(cf),
         };
         bytes = tail;
     }
@@ -185,7 +200,27 @@ pub(in crate::formats::legacy::ppt) fn outline_paragraphs(
     )
 }
 
-pub(in crate::formats::legacy::ppt) type EmphasisRanges = [Vec<(std::ops::Range<usize>, bool)>; 3];
+#[derive(Default)]
+pub(in crate::formats::legacy::ppt) struct EmphasisRanges {
+    pub flags: [Vec<(std::ops::Range<usize>, bool)>; 3],
+    pub sizes: Vec<(std::ops::Range<usize>, u32)>,
+}
+
+fn push_text_range<T: PartialEq>(
+    ranges: &mut Vec<(std::ops::Range<usize>, T)>,
+    start: usize,
+    end: usize,
+    value: T,
+) {
+    if let Some((last, _)) = ranges
+        .last_mut()
+        .filter(|(last, style)| last.end == start && *style == value)
+    {
+        last.end = end;
+    } else {
+        ranges.push((start..end, value));
+    }
+}
 
 pub(in crate::formats::legacy::ppt) fn outline_emphasis(
     bytes: &[u8],
@@ -216,17 +251,17 @@ pub(in crate::formats::legacy::ppt) fn outline_emphasis(
         if cp > run.end {
             return None;
         }
-        for (ranges, property) in ranges.iter_mut().zip(emphasis_properties(run.properties)) {
+        let end = start + ch.len_utf8();
+        for (ranges, property) in ranges
+            .flags
+            .iter_mut()
+            .zip(emphasis_properties(run.properties))
+        {
             let Some(enabled) = property else { continue };
-            let end = start + ch.len_utf8();
-            if let Some((last, _)) = ranges
-                .last_mut()
-                .filter(|(last, style)| last.end == start && *style == enabled)
-            {
-                last.end = end;
-            } else {
-                ranges.push((start..end, enabled));
-            }
+            push_text_range(ranges, start, end, enabled);
+        }
+        if let Some(size) = font_size(run.properties) {
+            push_text_range(&mut ranges.sizes, start, end, size);
         }
     }
     Some(ranges)

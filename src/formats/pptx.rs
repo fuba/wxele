@@ -1874,6 +1874,22 @@ fn apply_legacy_emphasis(
                 })
                 .collect::<Vec<_>>()
         });
+        let sizes = &emphasis.font_sizes;
+        let first_size = sizes.partition_point(|(range, _)| range.end <= start);
+        let sizes: Vec<_> = sizes[first_size..]
+            .iter()
+            .take_while(|(range, _)| range.start < end)
+            .filter_map(|(range, size)| {
+                let from = range.start.max(start) - start;
+                let to = range.end.min(end) - start;
+                if from < to && line.is_char_boundary(from) && line.is_char_boundary(to) {
+                    boundaries.extend([from, to]);
+                    Some((from..to, *size))
+                } else {
+                    None
+                }
+            })
+            .collect();
         if boundaries.len() == 2 {
             continue;
         }
@@ -1890,6 +1906,10 @@ fn apply_legacy_emphasis(
                 if ranges.get(first).is_some_and(|range| range.contains(&from)) {
                     properties.set(name, value);
                 }
+            }
+            let size = sizes.partition_point(|(range, _)| range.end <= from);
+            if let Some((_, value)) = sizes.get(size).filter(|(range, _)| range.contains(&from)) {
+                properties.set("sz", &value.to_string());
             }
             run.child_mut("t").unwrap().children = vec![Node::Text(line[from..to].into())];
             paragraph.push(run);
@@ -2284,21 +2304,29 @@ fn blank_slide(slide: &Slide, size: crate::slides::SlideSize, generated_legacy: 
         }
         let scale = font_scale(index);
         if scale != 1_000_000 {
-            let size = if index == 0 { 3200 } else { 2000 };
-            let size = ((u64::from(scale) * size + 500_000) / 1_000_000).clamp(100, 400_000);
+            let default_size = if index == 0 { 3200 } else { 2000 };
+            let scaled =
+                |size: u64| ((u64::from(scale) * size + 500_000) / 1_000_000).clamp(100, 400_000);
             for paragraph in shape
                 .child_mut("txBody")
                 .unwrap()
                 .elements_mut()
                 .filter(|node| node.local() == "p")
             {
-                paragraph
-                    .child_mut("r")
-                    .unwrap()
-                    .child_mut("rPr")
-                    .unwrap()
-                    .set("sz", &size.to_string());
-                paragraph.push(Element::new("a:endParaRPr").with("sz", &size.to_string()));
+                for properties in paragraph
+                    .elements_mut()
+                    .filter(|node| node.local() == "r")
+                    .filter_map(|run| run.child_mut("rPr"))
+                {
+                    let size = properties
+                        .attr("sz")
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(default_size);
+                    properties.set("sz", &scaled(size).to_string());
+                }
+                paragraph.push(
+                    Element::new("a:endParaRPr").with("sz", &scaled(default_size).to_string()),
+                );
             }
         }
     };
@@ -2886,6 +2914,22 @@ fn direct_slide_emphasis(
                 }
                 if matches!(properties.attr("i"), Some("1" | "true")) {
                     append(&mut emphasis.italic);
+                }
+                if let Some(size) = properties
+                    .attr("sz")
+                    .and_then(|value| value.parse::<u32>().ok())
+                    && (100..=400_000).contains(&size)
+                    && size != if title { 3200 } else { 2000 }
+                {
+                    if let Some((range, _)) = emphasis
+                        .font_sizes
+                        .last_mut()
+                        .filter(|(range, value)| range.end == offset && *value == size)
+                    {
+                        range.end = end;
+                    } else {
+                        emphasis.font_sizes.push((offset..end, size));
+                    }
                 }
             }
             offset = end;
