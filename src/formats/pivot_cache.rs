@@ -10834,7 +10834,13 @@ mod tests {
                 };
                 sheets[0].ensure_cell(if top { 3 } else { 2 }, 2).input = next.to_string();
                 tied.recalculate();
-                assert!(prepare_refresh(&tied, 0, (4, 4)).is_err());
+                let tied_plan = prepare_refresh(&tied, 0, (4, 4)).unwrap();
+                tied_plan.apply(&mut tied);
+                tied.recalculate();
+                let Content::Sheets(sheets) = &tied.content else {
+                    panic!()
+                };
+                assert_eq!(sheets[0].cell(6, 5).unwrap().number(), Some(2. * next));
                 alternative
                     .pivot_record_edits
                     .extend(alternative_plan.parts);
@@ -10877,6 +10883,49 @@ mod tests {
         sheets[0].ensure_cell(3, 2).input = "11".into();
         crosses.recalculate();
         assert!(prepare_refresh(&crosses, 0, (4, 4)).is_err());
+        let package = std::sync::Arc::make_mut(crosses.package.as_mut().unwrap());
+        let mut crossing_table = table.clone();
+        let mut items = Element::new("rowItems").with("count", "2");
+        let mut visible = Element::new("i");
+        visible.push(Element::new("x").with("v", "1"));
+        items.push(visible);
+        items.push(Element::new("i").with("t", "grand"));
+        crossing_table.push(items);
+        package.put(pivot_path, &crossing_table);
+        let mut expanded = crosses.clone();
+        prepare_refresh(&expanded, 0, (4, 4))
+            .unwrap()
+            .apply(&mut expanded);
+        expanded.recalculate();
+        let saved = crate::formats::xlsx::write(&expanded).unwrap();
+        let mut reopened = crate::formats::xlsx::read(saved).unwrap();
+        reopened.recalculate();
+        let Content::Sheets(sheets) = &reopened.content else {
+            panic!()
+        };
+        assert_eq!(sheets[0].cell(4, 5).unwrap().number(), Some(13.));
+        assert_eq!(sheets[0].cell(5, 4).unwrap().display, "非表示*の分類");
+        assert_eq!(sheets[0].cell(5, 5).unwrap().number(), Some(11.));
+        assert_eq!(sheets[0].cell(6, 5).unwrap().number(), Some(24.));
+        assert!(prepare_refresh(&reopened, 0, (4, 4)).unwrap().parts.is_empty());
+        let mut swapped = crosses.clone();
+        let Content::Sheets(sheets) = &mut swapped.content else {
+            panic!()
+        };
+        sheets[0].ensure_cell(2, 2).input = "9".into();
+        swapped.recalculate();
+        prepare_refresh(&swapped, 0, (4, 4)).unwrap().apply(&mut swapped);
+        swapped.recalculate();
+        let saved = crate::formats::xlsx::write(&swapped).unwrap();
+        let mut reopened = crate::formats::xlsx::read(saved).unwrap();
+        reopened.recalculate();
+        let Content::Sheets(sheets) = &reopened.content else {
+            panic!()
+        };
+        assert_eq!(sheets[0].cell(4, 4).unwrap().display, "非表示*の分類");
+        assert_eq!(sheets[0].cell(4, 5).unwrap().number(), Some(11.));
+        assert_eq!(sheets[0].cell(5, 5).unwrap().number(), Some(11.));
+        assert!(prepare_refresh(&reopened, 0, (4, 4)).unwrap().parts.is_empty());
         for (use_rank, manual) in [(false, false), (true, false), (true, true)] {
             let mut combined = crosses.clone();
             let package = std::sync::Arc::make_mut(combined.package.as_mut().unwrap());

@@ -691,9 +691,13 @@ impl Accumulator {
     }
 
     fn merge(&mut self, group: &Self) {
-        for side in 0..2 {
+        self.merge_selected(group, [true; 2]);
+    }
+
+    fn merge_selected(&mut self, group: &Self, included: [bool; 2]) {
+        for (side, include) in included.into_iter().enumerate() {
             let group_count = group.count[side];
-            if group_count == 0 {
+            if !include || group_count == 0 {
                 continue;
             }
             if self.aggregates[side] == Aggregate::Product {
@@ -4369,6 +4373,15 @@ impl ValueFilter {
         groups: &BTreeMap<K, Vec<Accumulator>>,
         metric: usize,
     ) -> Option<(BTreeSet<K>, Option<f64>)> {
+        let ([old, new], boundary) = self.memberships(groups, metric)?;
+        (old == new).then_some((new, boundary))
+    }
+
+    fn memberships<K: Clone + Ord>(
+        &self,
+        groups: &BTreeMap<K, Vec<Accumulator>>,
+        metric: usize,
+    ) -> Option<([BTreeSet<K>; 2], Option<f64>)> {
         let [old_boundary, new_boundary] = if let ValueRule::Rank { limit, top } = self.rule {
             let boundary = |side| {
                 let values = groups
@@ -4381,15 +4394,14 @@ impl ValueFilter {
         } else {
             [None, None]
         };
-        let mut selected = BTreeSet::new();
+        let mut selected = [BTreeSet::new(), BTreeSet::new()];
         for (key, summaries) in groups {
             let [old, new] = summaries[metric].result();
-            let included = self.rule.includes(old, old_boundary)?;
-            if included != self.rule.includes(new, new_boundary)? {
-                return None;
+            if self.rule.includes(old, old_boundary)? {
+                selected[0].insert(key.clone());
             }
-            if included {
-                selected.insert(key.clone());
+            if self.rule.includes(new, new_boundary)? {
+                selected[1].insert(key.clone());
             }
         }
         Some((
@@ -6722,7 +6734,7 @@ fn update_records(
     if filter_contracts {
         retained_keys = next_buckets;
     }
-    let lost_categories = filter_contracts
+    let mut lost_categories = filter_contracts
         || shrinking && !stable_matrix_axes && !removed_keys.is_subset(&retained_keys);
     if lost_categories
         && (hierarchy.is_some()
@@ -6745,6 +6757,7 @@ fn update_records(
         records.set("count", &row_count.to_string());
         update.changed = true;
     }
+    let mut value_selection = None;
     for filter in &fields.value_filters {
         // Output headings may order the measures differently from dataFields.
         let measure = &fields.values[filter.measure];
@@ -6752,10 +6765,32 @@ fn update_records(
             .iter()
             .position(|field| std::ptr::eq(*field, measure))?;
         let boundary = if filter.field == fields.rows[0] {
-            let (selected, boundary) = filter.selection(&groups, index)?;
-            groups.retain(|key, _| selected.contains(key));
-            if let Some(matrix) = &mut matrix {
-                matrix.retain_rows(&groups, &value_fields);
+            let ([old, new], boundary) = filter.memberships(&groups, index)?;
+            if old == new {
+                groups.retain(|key, _| new.contains(key));
+                if let Some(matrix) = &mut matrix {
+                    matrix.retain_rows(&groups, &value_fields);
+                }
+            } else {
+                if fields.value_filters.len() != 1
+                    || fields.rows.len() != 1
+                    || fields.vertical.is_some()
+                    || fields.first_data_col != 1
+                    || matrix.is_some()
+                    || hierarchy.is_some()
+                    || shrinking
+                    || expanding
+                    || filter_membership_changed
+                    || old.is_empty()
+                    || new.is_empty()
+                {
+                    return None;
+                }
+                replacement_keys.extend(new.difference(&old).cloned());
+                retained_keys = new.iter().cloned().map(|key| (key, None)).collect();
+                groups.retain(|key, _| old.contains(key) || new.contains(key));
+                value_selection = Some([old, new]);
+                lost_categories = true;
             }
             boundary
         } else {
@@ -6769,8 +6804,15 @@ fn update_records(
         }
     }
     if !fields.value_filters.is_empty() {
-        for summaries in groups.values() {
-            merge_summaries(&mut totals, summaries);
+        for (key, summaries) in &groups {
+            if let Some([old, new]) = &value_selection {
+                let included = [old.contains(key), new.contains(key)];
+                for (total, summary) in totals.iter_mut().zip(summaries) {
+                    total.merge_selected(summary, included);
+                }
+            } else {
+                merge_summaries(&mut totals, summaries);
+            }
         }
     }
     if groups.is_empty() && !supports_empty_output {
@@ -6854,7 +6896,9 @@ fn update_records(
                     Some(expected),
                     destination.date_system,
                 )?];
-                if !seen.insert(key.clone()) {
+                if value_selection.as_ref().is_some_and(|[old, _]| !old.contains(&key))
+                    || !seen.insert(key.clone())
+                {
                     return None;
                 }
                 (groups.get(&key)?, retained_keys.contains(&(key, None)))
