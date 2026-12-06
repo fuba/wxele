@@ -2,9 +2,13 @@ use super::{
     CLIENT_TEXTBOX, DRAWING, Replacement, Result, STYLE_TEXT_PROP, TEXT_CHARS, TEXT_HEADER, append,
 };
 use crate::model::{LegacySlideEmphasis, Slide};
-use std::ops::Range;
+use std::{collections::BTreeMap, ops::Range};
 
-type TextEmphasis<'a> = (&'a [Range<usize>], &'a LegacySlideEmphasis);
+type TextEmphasis<'a> = (
+    &'a [Range<usize>],
+    &'a LegacySlideEmphasis,
+    &'a BTreeMap<&'a str, u16>,
+);
 
 const DRAWING_GROUP: u16 = 1035;
 const SP_CONTAINER: u16 = 0xf004;
@@ -28,7 +32,11 @@ fn text_box(
     )
 }
 
-pub(super) fn title_box(bounds: [i16; 4], slide: &Slide) -> Result<(u16, Vec<u8>)> {
+pub(super) fn title_box(
+    bounds: [i16; 4],
+    slide: &Slide,
+    fonts: &BTreeMap<&str, u16>,
+) -> Result<(u16, Vec<u8>)> {
     text_shape(
         bounds,
         0,
@@ -38,11 +46,16 @@ pub(super) fn title_box(bounds: [i16; 4], slide: &Slide) -> Result<(u16, Vec<u8>
         Some((
             &slide.legacy_text_underlines[0],
             &slide.legacy_text_emphasis[0],
+            fonts,
         )),
     )
 }
 
-pub(super) fn body_box(bounds: [i16; 4], slide: &Slide) -> Result<(u16, Vec<u8>)> {
+pub(super) fn body_box(
+    bounds: [i16; 4],
+    slide: &Slide,
+    fonts: &BTreeMap<&str, u16>,
+) -> Result<(u16, Vec<u8>)> {
     text_shape(
         bounds,
         1,
@@ -52,6 +65,7 @@ pub(super) fn body_box(bounds: [i16; 4], slide: &Slide) -> Result<(u16, Vec<u8>)
         Some((
             &slide.legacy_text_underlines[1],
             &slide.legacy_text_emphasis[1],
+            fonts,
         )),
     )
 }
@@ -138,6 +152,7 @@ struct CharacterStyle {
     size: u16,
     color: Option<[u8; 3]>,
     baseline: i16,
+    typefaces: [Option<u16>; 2],
 }
 
 fn append_character_runs(
@@ -155,9 +170,17 @@ fn append_character_runs(
                           size,
                           color,
                           baseline,
+                          typefaces,
                       }| {
+        use super::styles::{EAST_ASIAN_TYPEFACE_MASK, TYPEFACE_MASK};
         let mask = flags | u16::from(default_bold);
+        let font_mask = typefaces
+            .into_iter()
+            .zip([TYPEFACE_MASK, EAST_ASIAN_TYPEFACE_MASK])
+            .filter_map(|(face, mask)| face.map(|_| mask))
+            .fold(0, |flags, mask| flags | mask);
         let properties = super::styles::FONT_SIZE_MASK
+            | font_mask
             | u32::from(mask)
             | if color.is_some() {
                 super::styles::FONT_COLOR_MASK
@@ -174,6 +197,9 @@ fn append_character_runs(
         if mask != 0 {
             output.extend(flags.to_le_bytes());
         }
+        for font in typefaces.into_iter().flatten() {
+            output.extend(font.to_le_bytes());
+        }
         output.extend(size.to_le_bytes());
         if let Some([r, g, b]) = color {
             output.extend([r, g, b, 0xfe]);
@@ -187,8 +213,10 @@ fn append_character_runs(
         size,
         color: None,
         baseline: 0,
+        typefaces: [None; 2],
     };
-    let Some((underlines, emphasis)) = emphasis.filter(|(u, e)| !u.is_empty() || !e.is_empty())
+    let Some((underlines, emphasis, fonts)) =
+        emphasis.filter(|(u, e, _)| !u.is_empty() || !e.is_empty())
     else {
         append_run(output, total, default);
         return Ok(());
@@ -239,6 +267,12 @@ fn append_character_runs(
             size: run_size,
             color,
             baseline,
+            typefaces: emphasis.typefaces.each_ref().map(|faces| {
+                faces
+                    .get(faces.partition_point(|(range, _)| range.end <= index))
+                    .filter(|(range, _)| range.contains(&index))
+                    .and_then(|(_, name)| fonts.get(name.as_str()).copied())
+            }),
         };
         if style != previous && count != 0 {
             append_run(output, count, previous);

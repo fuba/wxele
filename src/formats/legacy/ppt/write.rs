@@ -11,7 +11,6 @@ pub(super) use styles::{
 const DOCUMENT_STREAM: &str = "/PowerPoint Document";
 const USER_STREAM: &str = "/Current User";
 const STREAM_LIMIT: u64 = 128 * 1024 * 1024;
-const DOCUMENT_TEXT_INFO: u16 = 1010;
 pub(super) const STYLE_TEXT_PROP: u16 = 0x0fa1;
 
 fn read_stream(file: &mut cfb::CompoundFile<Cursor<Vec<u8>>>, name: &str) -> Result<Vec<u8>> {
@@ -1490,6 +1489,54 @@ fn set_vertical_handout_order(
     }
 }
 
+fn font_indices(input: &[Slide]) -> Result<BTreeMap<&str, u16>> {
+    let mut names: std::collections::BTreeSet<_> = input
+        .iter()
+        .flat_map(|slide| &slide.legacy_text_emphasis)
+        .flat_map(|style| &style.typefaces)
+        .flatten()
+        .map(|(_, name)| name.as_str())
+        .collect();
+    if names.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    names.remove("Arial");
+    if names.len() > 128 {
+        return Err("旧 PPT の書体数の上限を超えています。PPTX で保存してください".into());
+    }
+    if names.iter().any(|name| {
+        name.is_empty() || name.chars().any(char::is_control) || name.encode_utf16().count() > 31
+    }) {
+        return Err("旧 PPT に保存できない書体名があります。PPTX で保存してください".into());
+    }
+    let mut fonts = BTreeMap::from([("Arial", 0)]);
+    fonts.extend(
+        names
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| (name, (index + 1) as u16)),
+    );
+    Ok(fonts)
+}
+
+fn append_fonts(output: &mut Vec<u8>, fonts: &BTreeMap<&str, u16>) -> Result<()> {
+    if fonts.is_empty() {
+        return Ok(());
+    }
+    let mut entries: Vec<_> = fonts.iter().map(|(&name, &id)| (id, name)).collect();
+    entries.sort_unstable();
+    let mut collection = Vec::new();
+    for (id, name) in entries {
+        let mut font = [0; 68];
+        for (target, unit) in font[..64].chunks_exact_mut(2).zip(name.encode_utf16()) {
+            target.copy_from_slice(&unit.to_le_bytes());
+        }
+        font[64] = 1; // DEFAULT_CHARSET follows the selected typeface.
+        append(&mut collection, FONT_ENTITY, id << 4, &font)?;
+    }
+    append(output, FONT_COLLECTION, 0xf, &collection)
+}
+
 fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
     use office_art::{Drawing, NOTES_SIZE, master_placeholders, notes_placeholders, title_box};
     const MASTER_ID: u32 = 0x8000_0000;
@@ -1515,6 +1562,7 @@ fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
     };
     let title_bounds = bounds(true);
     let body_bounds = bounds(false);
+    let fonts = font_indices(input)?;
     let mut shapes = vec![master_placeholders(
         title_bounds,
         body_bounds,
@@ -1522,13 +1570,6 @@ fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
         height,
     )?];
     for slide in input {
-        if slide
-            .legacy_text_emphasis
-            .iter()
-            .any(|style| style.typefaces.iter().any(|faces| !faces.is_empty()))
-        {
-            return Err("書体を指定したスライドは PPTX で保存してください".into());
-        }
         if slide.inherited_background.is_some()
             || slide.legacy_gradient.is_some()
             || !slide.legacy_shapes.is_empty()
@@ -1547,8 +1588,8 @@ fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
             return Err(unsupported.into());
         }
         shapes.push(vec![
-            title_box(title_bounds, slide)?,
-            office_art::body_box(body_bounds, slide)?,
+            title_box(title_bounds, slide, &fonts)?,
+            office_art::body_box(body_bounds, slide, &fonts)?,
         ]);
     }
     let notes_start = shapes.len();
@@ -1581,6 +1622,7 @@ fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
     atom[DOCUMENT_RIGHT_TO_LEFT] = u8::from(doc.slide_right_to_left);
     append(&mut document, DOCUMENT_ATOM, 1, &atom)?;
     let mut text_defaults = Vec::new();
+    append_fonts(&mut text_defaults, &fonts)?;
     append(&mut text_defaults, 0x0fa9, 0, &0u32.to_le_bytes())?;
     // Tx_TYPE_OTHER with no paragraph-level overrides.
     append(&mut text_defaults, 0x0fa3, 4 << 4, &0u16.to_le_bytes())?;
@@ -2465,6 +2507,8 @@ mod tests {
         slide.legacy_text_emphasis[0].regular.push(3..7);
         slide.legacy_text_emphasis[0].italic.push(3..7);
         slide.legacy_text_emphasis[0].font_sizes.push((3..7, 4200));
+        slide.legacy_text_emphasis[0].typefaces[0].push((0..10, "Liberation Serif".into()));
+        slide.legacy_text_emphasis[0].typefaces[1].push((0..10, "Ｎｏｔｏ 明朝".into()));
         slide.legacy_text_emphasis[0]
             .baseline_shifts
             .push((3..7, 30_000));
@@ -2474,6 +2518,8 @@ mod tests {
         slide.legacy_text_underlines[1].push(1..4);
         slide.legacy_text_emphasis[1].bold.extend([1..4, 6..12]);
         slide.legacy_text_emphasis[1].italic.push(1..4);
+        slide.legacy_text_emphasis[1].typefaces[0].push((1..4, "Arial".into()));
+        slide.legacy_text_emphasis[1].typefaces[1].push((1..4, "Noto Sans CJK JP".into()));
         slide.legacy_text_emphasis[1]
             .baseline_shifts
             .push((1..4, -25_000));

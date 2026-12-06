@@ -120,6 +120,8 @@ pub(in crate::formats::legacy::ppt) struct MasterTextStyle {
 }
 
 pub(super) const FONT_SIZE_MASK: u32 = 1 << 17;
+pub(super) const TYPEFACE_MASK: u32 = 1 << 16;
+pub(super) const EAST_ASIAN_TYPEFACE_MASK: u32 = 1 << 21;
 pub(super) const FONT_COLOR_MASK: u32 = 1 << 18;
 pub(super) const BASELINE_MASK: u32 = 1 << 19;
 
@@ -130,14 +132,15 @@ fn font_size_offset(mask: u32) -> usize {
 fn typefaces(bytes: &[u8]) -> [Option<u16>; 2] {
     let mask = u32at(bytes, 0).unwrap_or_default();
     let mut offset = 4 + 2 * usize::from(mask & 0x3eb7 != 0);
-    let [generic, east_asian, ansi] = [1 << 16, 1 << 21, 1 << 22].map(|bit| {
-        if mask & bit == 0 {
-            return None;
-        }
-        let index = u16at(bytes, offset).ok();
-        offset += 2;
-        index.filter(|index| *index <= 0x0fff)
-    });
+    let [generic, east_asian, ansi] =
+        [TYPEFACE_MASK, EAST_ASIAN_TYPEFACE_MASK, 1 << 22].map(|bit| {
+            if mask & bit == 0 {
+                return None;
+            }
+            let index = u16at(bytes, offset).ok();
+            offset += 2;
+            index.filter(|index| *index <= 0x0fff)
+        });
     [ansi.or(generic), east_asian]
 }
 

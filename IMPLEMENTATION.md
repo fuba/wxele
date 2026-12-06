@@ -88,6 +88,8 @@
 
 ### 検証・実装の記録
 
+- Wxele の標準レイアウトの PPTX から旧 PPT へ保存する際、ファイル内のフォント一覧と文字範囲の欧文用・東アジア文字用の参照を書き出す。書体名の長さと書体数が旧形式の上限を超える場合は保存エラーを返す。Linux x64 の画面で `Type 表😀紙` を含むファイルを PPTX → PPT → PPTX と変換して、Liberation Serif と Noto Serif CJK JP がそれぞれ残ることを確認した。印刷の2ページは96 dpiで各 RGB 成分の差が最大1（8ビット）。ライブラリテスト1,866件と統合テスト10件が通過。証跡は `artifacts/modern-to-native-ppt-typefaces/` と `artifacts/native-ppt-typefaces-roundtrip/`。
+
 - 旧 PPT のフォント一覧から欧文用と東アジア文字用の書体を読み、印刷と PPTX 変換に引き継ぐ。マスターの日本語書体と文字範囲ごとの欧文書体をテストした。Linux x64 の画面で外部サンプルを変換すると Arial の指定が残り、印刷前後の2ページは96 dpiで画素差がなかった。新規の旧 PPT への保存では書体指定がある場合に PPTX を案内する。ライブラリテスト1,866件と統合テスト10件が通過。証跡は `artifacts/external-ppt-conversion-typefaces/`。
 
 - 旧 PPT の上付き・下付き文字の位置指定を、直接指定とマスターからの継承の両方について印刷と PPTX 変換に反映する。Wxele の標準レイアウトの PPTX から旧 PPT に変換する場合は、形式が持つ整数パーセントの位置を保持する。Linux x64 の画面で往復変換し、絵文字の上付き30%と漢字の下付き25%が残ることを確認した。印刷の2ページは96 dpiで各 RGB 成分の差が最大1（8ビット）。ライブラリテスト1,866件と統合テスト10件が通過。証跡は `artifacts/modern-to-native-ppt-baseline/` と `artifacts/native-ppt-baseline-roundtrip/`。
