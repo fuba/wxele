@@ -25510,6 +25510,59 @@ fn fitted_category_label_draws(
     axis_label_draws(engine, label, &style, bounds, align, rotation)
 }
 
+fn east_asian_axis_label_draws(
+    engine: &mut TextEngine,
+    label: &str,
+    style: &Style,
+    [x, y, w, h]: [f32; 4],
+    align: cosmic_text::Align,
+    center_vertically: bool,
+) -> Vec<Draw> {
+    if w <= 0. || h <= 0. || label.is_empty() {
+        return Vec::new();
+    }
+    let mut shape = Shape::new(
+        "",
+        "rect",
+        DrawingAnchor::Absolute {
+            x: 0.,
+            y: 0.,
+            width: w,
+            height: h,
+        },
+        0,
+    );
+    shape.text_east_asian_vertical = true;
+    shape.alignment = "left".into();
+    shape.text[0].text = label.into();
+    shape.text[0].style = style.clone();
+    shape.text[0].style.wrap = false;
+    // With a zero layout width, the right edge of the columns is at x = 0.
+    let Ok(layout) = shape_vertical_text_layout(&shape, engine, 0., h, 1.) else {
+        return Vec::new();
+    };
+    let scale = (w / layout.width.max(1.))
+        .min(h / layout.height.max(1.))
+        .min(1.);
+    let width = layout.width * scale;
+    let offset = match align {
+        cosmic_text::Align::Right => w,
+        cosmic_text::Align::Center => (w + width) / 2.,
+        _ => width,
+    };
+    let top = if center_vertically {
+        y + (h - layout.height * scale).max(0.) / 2.
+    } else {
+        y
+    };
+    layout
+        .paragraphs
+        .into_iter()
+        .flat_map(|(draws, _, _)| draws)
+        .map(|draw| transform_draw(draw, scale, x + offset, top))
+        .collect()
+}
+
 fn axis_label_draws(
     engine: &mut TextEngine,
     label: &str,
@@ -25519,44 +25572,7 @@ fn axis_label_draws(
     rotation: i32,
 ) -> Vec<Draw> {
     if rotation == EAST_ASIAN_AXIS_LABEL_ROTATION {
-        if w <= 0. || h <= 0. || label.is_empty() {
-            return Vec::new();
-        }
-        let mut shape = Shape::new(
-            "",
-            "rect",
-            DrawingAnchor::Absolute {
-                x: 0.,
-                y: 0.,
-                width: w,
-                height: h,
-            },
-            0,
-        );
-        shape.text_east_asian_vertical = true;
-        shape.alignment = "left".into();
-        shape.text[0].text = label.into();
-        shape.text[0].style = style.clone();
-        shape.text[0].style.wrap = false;
-        // With a zero layout width, the right edge of the columns is at x = 0.
-        let Ok(layout) = shape_vertical_text_layout(&shape, engine, 0., h, 1.) else {
-            return Vec::new();
-        };
-        let scale = (w / layout.width.max(1.))
-            .min(h / layout.height.max(1.))
-            .min(1.);
-        let width = layout.width * scale;
-        let offset = match align {
-            cosmic_text::Align::Right => w,
-            cosmic_text::Align::Center => (w + width) / 2.,
-            _ => width,
-        };
-        return layout
-            .paragraphs
-            .into_iter()
-            .flat_map(|(draws, _, _)| draws)
-            .map(|draw| transform_draw(draw, scale, x + offset, y))
-            .collect();
+        return east_asian_axis_label_draws(engine, label, style, [x, y, w, h], align, false);
     }
     if rotation == STACKED_AXIS_LABEL_ROTATION {
         if w <= 0. || h <= 0. {
@@ -26416,14 +26432,14 @@ fn draw_horizontal_bars(
             } else {
                 cosmic_text::Align::Right
             };
-            draws.extend(fitted_category_label_draws(
-                engine,
-                label,
-                &label_style,
-                [label_x, label_top, labels, height],
-                category_label_alignment(&chart.category_labels, align),
-                chart.category_labels.label_rotation,
-            ));
+            let bounds = [label_x, label_top, labels, height];
+            let align = category_label_alignment(&chart.category_labels, align);
+            let label_draws = if rotation == EAST_ASIAN_AXIS_LABEL_ROTATION {
+                east_asian_axis_label_draws(engine, label, &label_style, bounds, align, true)
+            } else {
+                fitted_category_label_draws(engine, label, &label_style, bounds, align, rotation)
+            };
+            draws.extend(label_draws);
             draws.push(Draw::EndClip);
         };
     if draw_axes && let Some(dates) = date_positions {
@@ -26512,10 +26528,17 @@ fn draw_horizontal_bars(
             },
         );
     }
+    let label_gap = 4. * label_scale;
+    // Allow longer labels to shrink when the slot has room for three full-size glyphs.
+    let minimum_label_height = if rotation == EAST_ASIAN_AXIS_LABEL_ROTATION {
+        label_height.min(label_style.size * 1.15 * 3.)
+    } else {
+        label_height
+    };
     let stride = chart.category_labels.interval.map_or_else(
         || {
             (values.len() as f32
-                / ((bottom - top) / (label_height + 4. * label_scale))
+                / ((bottom - top) / (minimum_label_height + label_gap))
                     .floor()
                     .max(1.))
             .ceil()
@@ -26523,6 +26546,11 @@ fn draw_horizontal_bars(
         },
         |interval| interval.get() as usize,
     );
+    let label_height = if rotation == EAST_ASIAN_AXIS_LABEL_ROTATION {
+        label_height.min((step * stride as f32 - label_gap).max(1.))
+    } else {
+        label_height
+    };
     for (i, (label, value, source_index)) in values.iter().enumerate() {
         // OOXML's default category orientation puts the first item at the bottom.
         let center = if let Some(dates) = date_positions {
@@ -28004,6 +28032,40 @@ fn long_formatted_numeric_ticks_fit_the_label_box() {
         labels,
         [0., 4., 7.].map(|value| chart_tick_label(value, format))
     );
+}
+
+#[test]
+fn vertical_horizontal_bar_labels_fit_each_category_slot() {
+    let mut document = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut document.content else {
+        unreachable!()
+    };
+    let labels = ["東ー京", "中文", "한국어", "Tiếng Việt", "Unicode 🦀"];
+    for (row, label) in (1..=5).zip(labels) {
+        sheets[0].ensure_cell(row, 1).input = label.into();
+        sheets[0].ensure_cell(row, 2).input = row.to_string();
+    }
+    document.recalculate();
+    let Content::Sheets(sheets) = &document.content else {
+        unreachable!()
+    };
+    let mut chart = Chart::new("項目の比較", "横棒", "A1:B5");
+    chart.category_labels.label_rotation = EAST_ASIAN_AXIS_LABEL_ROTATION;
+    chart.category_labels.label_style = Some(PieLabelTextStyle {
+        size_hundredths: 1400,
+        ..Default::default()
+    });
+    let mut engine = TextEngine::default();
+    for (interval, expected_stride) in [(None, 1), (std::num::NonZeroU32::new(2), 2)] {
+        chart.category_labels.interval = interval;
+        let page = chart_surface_in_workbook(&sheets[0], sheets, &chart, &mut engine, 520., 420.);
+        for (index, character) in ["東", "中", "한", "T", "U"].into_iter().enumerate() {
+            let rendered = page.draws.iter().any(|draw| {
+                matches!(draw, Draw::Glyph(glyph) if glyph.unicode == character)
+            });
+            assert_eq!(rendered, index % expected_stride == 0, "{character}");
+        }
+    }
 }
 
 #[test]
