@@ -320,18 +320,24 @@ fn append(
 
 fn append_with_theme(
     runs: &mut Vec<Run>,
-    text: &str,
-    style: &Style,
-    script: i8,
-    effects: [bool; 2],
+    run: &Run,
     theme_font: Option<&ThemeFont>,
+    section_language: Option<&'static str>,
 ) {
     use crate::formats::pptx::{EAST_ASIAN_SCRIPTS, east_asian_script, infer_east_asian_script};
+    let Run {
+        text,
+        style,
+        script,
+        shadow,
+        outline,
+    } = run;
+    let effects = [*shadow, *outline];
     let Some(theme_font) = theme_font else {
-        append(runs, text, style, script, effects);
+        append(runs, text, style, *script, effects);
         return;
     };
-    let language = infer_east_asian_script(text);
+    let language = infer_east_asian_script(text).or(section_language);
     let mut start = 0;
     let mut current = style.font.as_str();
     let mut piece = style.clone();
@@ -354,14 +360,14 @@ fn append_with_theme(
                 .unwrap_or(&style.font);
             if font != current {
                 piece.font = current.into();
-                append(runs, &text[start..at], &piece, script, effects);
+                append(runs, &text[start..at], &piece, *script, effects);
                 start = at;
                 current = font;
             }
         }
     }
     piece.font = current.into();
-    append(runs, &text[start..], &piece, script, effects);
+    append(runs, &text[start..], &piece, *script, effects);
 }
 
 fn vietnamese_cluster(cluster: &str) -> bool {
@@ -454,7 +460,7 @@ pub(crate) fn parse_with_images(
     if value.len() > 65536 {
         return Err("ヘッダー/フッターが64KiBを超えます".into());
     }
-    let mut result: [Vec<Run>; 3] = Default::default();
+    let mut sections: [Vec<(Run, Option<&ThemeFont>)>; 3] = Default::default();
     let mut styles = [base_style(), base_style(), base_style()];
     let mut theme_fonts = [None; 3];
     let mut scripts = [0i8; 3];
@@ -476,14 +482,16 @@ pub(crate) fn parse_with_images(
                 .match_indices('&')
                 .find(|(offset, _)| is_field(&value[i + offset + 1..]))
                 .map_or(value.len(), |(offset, _)| i + offset);
-            append_with_theme(
-                &mut result[align],
-                &value[start..i],
-                &styles[align],
-                scripts[align],
-                [shadows[align], outlines[align]],
+            sections[align].push((
+                Run {
+                    text: value[start..i].into(),
+                    style: styles[align].clone(),
+                    script: scripts[align],
+                    shadow: shadows[align],
+                    outline: outlines[align],
+                },
                 theme_fonts[align],
-            );
+            ));
             continue;
         }
         let code = value[i..].chars().next().unwrap().to_ascii_uppercase();
@@ -552,14 +560,17 @@ pub(crate) fn parse_with_images(
             'G' if omit_graphics => {}
             'G' => {
                 if let Some(image) = images.and_then(|images| images[align].as_ref()) {
-                    inline[align].insert(result[align].len(), image.clone());
-                    result[align].push(Run {
-                        text: "\u{fffc}".into(),
-                        style: style.clone(),
-                        script: *script,
-                        shadow: false,
-                        outline: false,
-                    });
+                    inline[align].insert(sections[align].len(), image.clone());
+                    sections[align].push((
+                        Run {
+                            text: "\u{fffc}".into(),
+                            style: style.clone(),
+                            script: *script,
+                            shadow: false,
+                            outline: false,
+                        },
+                        None,
+                    ));
                 }
             }
             'K' => {
@@ -641,17 +652,35 @@ pub(crate) fn parse_with_images(
             _ => {}
         }
         if let Some(text) = literal {
-            append_with_theme(
-                &mut result[align],
-                &text,
-                &styles[align],
-                scripts[align],
-                [shadows[align], outlines[align]],
+            sections[align].push((
+                Run {
+                    text,
+                    style: styles[align].clone(),
+                    script: scripts[align],
+                    shadow: shadows[align],
+                    outline: outlines[align],
+                },
                 theme_fonts[align],
-            );
+            ));
         }
     }
-    Ok(result)
+    Ok(std::array::from_fn(|align| {
+        let section = std::mem::take(&mut sections[align]);
+        let section_language = section
+            .iter()
+            .find_map(|(run, _)| crate::formats::pptx::infer_east_asian_script(&run.text));
+        let images = std::mem::take(&mut inline[align]);
+        let mut runs = Vec::new();
+        for (index, (run, theme_font)) in section.into_iter().enumerate() {
+            if let Some(image) = images.get(&index) {
+                inline[align].insert(runs.len(), image.clone());
+                runs.push(run);
+            } else {
+                append_with_theme(&mut runs, &run, theme_font, section_language);
+            }
+        }
+        runs
+    }))
 }
 
 fn signed_page_offset(text: &str) -> Option<(i128, usize)> {
@@ -2565,6 +2594,13 @@ fn print_header_resolves_theme_fonts_without_overriding_explicit_fonts() {
     let sections = parse("&\"+\"𛀁ｶ", &fields, &theme).unwrap();
     assert_eq!(sections[1][0].text, "𛀁ｶ");
     assert_eq!(sections[1][0].style.font, "Major Japanese");
+    let sections = parse("&L&\"+\"日本&B語かな&R&\"-\"&A", &fields, &theme).unwrap();
+    assert_eq!(sections[0][0].text, "日本");
+    assert_eq!(sections[0][0].style.font, "Major Japanese");
+    assert_eq!(sections[0][1].text, "語かな");
+    assert_eq!(sections[0][1].style.font, "Major Japanese");
+    assert!(sections[0][1].style.bold);
+    assert_eq!(sections[2][0].style.font, "Minor Chinese");
     let sections = parse("&\"+\"「漢字々」&東京かな。", &fields, &theme).unwrap();
     let runs = &sections[1];
     assert_eq!(runs[0].text, "「漢字々」");

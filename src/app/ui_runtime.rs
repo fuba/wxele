@@ -7778,6 +7778,9 @@ mod tests {
                     | PrintField::MarginBottom
                     | PrintField::MarginHeader
                     | PrintField::MarginFooter
+                    | PrintField::HeaderFont
+                    | PrintField::HeaderSize
+                    | PrintField::HeaderColor
             );
             if uses_ribbon_size {
                 assert_eq!(
