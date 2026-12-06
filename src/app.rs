@@ -19025,6 +19025,25 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn escape_restores_the_name_box_without_changing_the_selection() {
+        let mut app = app();
+        let _ = app.update(Message::GridSelect(2, 2));
+        let _ = app.update(Message::Extend(4, 3));
+        let _ = app.update(Message::CellAddressDraft("XFD1048576:".into()));
+        let _ = app.update(Message::GoToCellAddress);
+        assert!(app.status.contains("セル番地"));
+
+        let _ = app.update(Message::Key(
+            keyboard::Key::Named(keyboard::key::Named::Escape),
+            keyboard::Modifiers::empty(),
+        ));
+        assert_eq!(app.cell_address, "B2:C4");
+        assert_eq!(app.selected_range(), (2, 2, 4, 3));
+        assert!(app.status.is_empty());
+        assert!(app.tabs[0].undo.is_empty());
+    }
+
+    #[test]
     fn name_box_selects_whole_rows_and_columns() {
         let mut app = app();
         app.doc_mut().path = Some(PathBuf::from("limits.xls"));
@@ -39108,12 +39127,16 @@ impl App {
     }
 
     fn refresh_cell_address(&mut self) {
-        self.cell_address = if self.selected == self.end {
+        self.cell_address = self.selection_address();
+    }
+
+    fn selection_address(&self) -> String {
+        if self.selected == self.end {
             address(self.selected.0, self.selected.1)
         } else {
             PrintRegion::from_selection(self.selected_range(), self.doc().sheet_cell_limits())
                 .reference(false)
-        };
+        }
     }
 
     fn extend_cell_selection(&mut self, end: (u32, u32)) {
@@ -57844,6 +57867,14 @@ impl App {
                         }
                         if self.cancel_cell_draft() {
                             return Task::none();
+                        }
+                        if self.cell_clipboard_available() {
+                            let address = self.selection_address();
+                            if self.cell_address != address {
+                                self.cell_address = address;
+                                self.status.clear();
+                                return Task::none();
+                            }
                         }
                         if !self.preview
                             && !self.browser
