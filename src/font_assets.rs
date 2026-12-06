@@ -23,20 +23,18 @@ pub(crate) fn families() -> &'static [String] {
 
 pub(crate) fn canonical_family(name: &str) -> Option<&'static str> {
     let families = families();
-    families
-        .binary_search_by(|family| family.as_str().cmp(name))
-        .ok()
-        .map(|index| &families[index])
-        .or_else(|| {
-            families
-                .iter()
-                .find(|family| family.eq_ignore_ascii_case(name))
-        })
-        .or_else(|| {
-            let fallback = compatible_family(name)?;
-            families.iter().find(|family| family.as_str() == fallback)
-        })
-        .map(String::as_str)
+    resolve_named_family(name, |candidate| {
+        families
+            .binary_search_by(|family| family.as_str().cmp(candidate))
+            .ok()
+            .map(|index| &families[index])
+            .or_else(|| {
+                families
+                    .iter()
+                    .find(|family| family.eq_ignore_ascii_case(candidate))
+            })
+            .map(String::as_str)
+    })
 }
 
 pub(crate) fn text_family(name: &str) -> cosmic_text::Family<'_> {
@@ -101,9 +99,17 @@ pub(crate) fn editor_font(style: &crate::model::Style) -> iced::Font {
     }
 }
 
+fn resolve_named_family<T>(name: &str, mut find: impl FnMut(&str) -> Option<T>) -> Option<T> {
+    let name = name.trim();
+    // Windows uses @ on the vertical name of a face. The font's family metadata
+    // can list only the unprefixed name.
+    let unprefixed = name.strip_prefix('@');
+    find(name)
+        .or_else(|| unprefixed.and_then(&mut find))
+        .or_else(|| compatible_family(unprefixed.unwrap_or(name)).and_then(find))
+}
+
 fn compatible_family(name: &str) -> Option<&'static str> {
-    // Legacy vertical fonts may carry the Windows @ family prefix.
-    let name = name.strip_prefix('@').unwrap_or(name);
     Some(match name.to_ascii_lowercase().as_str() {
         "calibri" => "Carlito",
         "arial" => "Liberation Sans",
@@ -133,21 +139,21 @@ pub(crate) fn query_named_face(
     query: cosmic_text::fontdb::Query<'_>,
 ) -> Option<cosmic_text::fontdb::ID> {
     use cosmic_text::fontdb::{Family, Query};
-    let find = |name| {
+    let find = |name: &str| {
         db.query(&Query {
             families: &[Family::Name(name)],
             ..query
         })
     };
-    find(name)
-        .or_else(|| {
+    resolve_named_family(name, |candidate| {
+        find(candidate).or_else(|| {
             let family = db
                 .faces()
                 .flat_map(|face| &face.families)
-                .find(|(family, _)| family.eq_ignore_ascii_case(name))?;
+                .find(|(family, _)| family.eq_ignore_ascii_case(candidate))?;
             find(&family.0)
         })
-        .or_else(|| compatible_family(name).and_then(find))
+    })
 }
 
 /// Fonts supplied with the portable application, in addition to OS fonts.
@@ -253,6 +259,31 @@ fn font_paths(directory: &Path) -> Vec<PathBuf> {
         .collect();
     paths.sort_unstable();
     paths
+}
+
+#[test]
+fn windows_vertical_names_resolve_before_portable_substitution() {
+    let find = |name: &str| match name {
+        "MS Gothic" => Some("installed"),
+        "Noto Sans CJK JP" => Some("portable"),
+        _ => None,
+    };
+    assert_eq!(resolve_named_family("@MS Gothic", find), Some("installed"));
+    assert_eq!(resolve_named_family("@MS PGothic", find), Some("portable"));
+    assert_eq!(
+        resolve_named_family("@MS Gothic", |name| {
+            if name == "@MS Gothic" {
+                Some("vertical face")
+            } else {
+                find(name)
+            }
+        }),
+        Some("vertical face")
+    );
+    assert_eq!(
+        resolve_named_family("@Example CJK", |name| (name == "Example CJK").then_some(1)),
+        Some(1)
+    );
 }
 
 #[test]
