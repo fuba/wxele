@@ -380,10 +380,10 @@ impl Headers {
     pub fn active(&self) -> bool {
         self.header.iter().chain(&self.footer).any(Option::is_some)
     }
-    pub fn variant(&self, page: usize) -> usize {
-        if page == 0 && self.first {
+    pub fn variant(&self, section_page: usize, page_number: u64) -> usize {
+        if section_page == 0 && self.first {
             1
-        } else if page % 2 == 1 && self.even {
+        } else if page_number.is_multiple_of(2) && self.even {
             2
         } else {
             0

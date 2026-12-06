@@ -504,7 +504,7 @@ fn legacy_doc_reads_only_main_story_and_joins_unicode_across_pieces() {
             properties.extend([0x28, 0x32, 1, 0x1A, 0x30, 3, 0x13, 0x30, 1]);
             properties.extend([0x2A, 0x32, 1]);
             properties.extend([0x0E, 0x30, 2, 0x11, 0x30, 1, 0x1C, 0x50, 1, 0]);
-            properties.extend([0x44, 0x70, 10, 0, 0, 0]);
+            properties.extend([0x44, 0x70, 11, 0, 0, 0]);
             for (opcode, value) in [(0x5015_u16, 1_u16), (0x501B, 4), (0x9016, 200)] {
                 properties.extend(opcode.to_le_bytes());
                 properties.extend(value.to_le_bytes());
@@ -683,13 +683,9 @@ fn legacy_doc_reads_only_main_story_and_joins_unicode_across_pieces() {
         )));
         assert_eq!((pages[0].width, pages[0].height), (500., 700.));
         assert_eq!((pages[2].width, pages[2].height), (750., 550.));
-        for (page, code) in pages.iter().zip([2, 2, 777, 777]) {
-            assert!(
-                page.draws
-                    .iter()
-                    .any(|draw| matches!(draw, Draw::PrintPaper(actual) if *actual == code))
-            );
-        }
+        assert!(pages.iter().all(|page| {
+            !page.draws.iter().any(|draw| matches!(draw, Draw::PrintPaper(_)))
+        }));
         let text = |page: &layout::Page| {
             page.draws
                 .iter()
@@ -712,7 +708,7 @@ fn legacy_doc_reads_only_main_story_and_joins_unicode_across_pieces() {
         };
         assert!(footer_baseline("き") < footer_baseline("基"));
         assert!(text(&pages[2]).contains("FIRST-HDRFIRST-FTR"));
-        assert!(text(&pages[3]).contains("EVEN-HDRSECOND-EVENxi/4/2固定表示"));
+        assert!(text(&pages[3]).contains("EVEN-HDRSECOND-EVENxii/4/2固定表示"));
         let x = |page: &layout::Page, value: &str| {
             page.draws
                 .iter()
@@ -1418,8 +1414,8 @@ fn legacy_doc_reads_only_main_story_and_joins_unicode_across_pieces() {
     let numbered_path = temp.0.join("section-number.doc");
     let mut numbered = formats::open(&path).unwrap();
     for (start, format, expected_footer) in [
-        (Some("40000"), "decimal", "SECOND-EVEN40001/4/2"),
-        (None, "decimalFullWidth", "SECOND-EVEN４/4/2"),
+        (Some("40000"), "decimal", None),
+        (None, "decimalFullWidth", Some("SECOND-EVEN４/4/2")),
     ] {
         let mut root = numbered
             .package
@@ -1467,7 +1463,11 @@ fn legacy_doc_reads_only_main_story_and_joins_unicode_across_pieces() {
                 _ => None,
             })
             .collect();
-        assert!(glyphs.contains(expected_footer), "{glyphs}");
+        if let Some(expected_footer) = expected_footer {
+            assert!(glyphs.contains(expected_footer), "{glyphs}");
+        } else {
+            assert!(!glyphs.contains("SECOND-EVEN"), "{glyphs}");
+        }
     }
     assert_eq!(read_stream(&numbered_path, "/0Table"), clx);
 

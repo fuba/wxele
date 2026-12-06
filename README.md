@@ -1129,7 +1129,7 @@ PDFの文字対応はグリフIDだけで固定せず、元の文字列と実際
 
 ### Wordのページヘッダー／フッター
 
-DOCXの末尾セクションから参照された通常・先頭・偶数ページのヘッダー／フッターを、プレビュー・PDF・ネイティブ印刷へ描画します。先頭ページ別は `titlePg`、奇偶別は設定パーツの `evenAndOddHeaders` で切り替えます。奇偶は表示上のページ番号の開始値によらず、セクションの物理ページ順で判断します。有効な先頭／偶数の参照がない場合は空欄にし、通常用を代用しません。[HeaderReferenceの仕様](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.headerreference)、[EvenAndOddHeadersの仕様](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.evenandoddheaders)
+DOCXの末尾セクションから参照された通常・先頭・偶数ページのヘッダー／フッターを、プレビュー・PDF・ネイティブ印刷へ描画します。先頭ページ別は `titlePg`、奇偶別は設定パーツの `evenAndOddHeaders` で切り替えます。奇偶は Word と同じく、セクションで設定した開始番号を反映したページ番号で判断します。有効な先頭／偶数の参照がない場合は空欄にし、通常用を代用しません。[HeaderReferenceの仕様](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.headerreference)、[Word の実装仕様](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/e9535962-4cf3-4279-9367-637241e4b195)
 
 段落の左／中央／右揃え、前後の間隔、左右のインデント、改行・基本文字書式・テーマ書式を扱います。本文を組む前に高さを測り、ヘッダー／フッターが余白を超える場合は本文領域を狭めます。総ページ数が変わった場合は再レイアウトします。繰り返し見出し行のある表も同じ本文領域へ配置します。
 

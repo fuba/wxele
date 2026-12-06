@@ -62,12 +62,12 @@ impl Furniture<'_> {
     pub fn page(&self, index: usize, engine: &mut TextEngine) -> Result<Decoration> {
         let margins = self.physical_margins_at(index);
         let physical = self.page_offset + index;
-        let variant = self.definitions.variant(index);
         let numbers = PageNumbers {
             page: self.number_start + index as u64,
             total: self.total,
             section: self.section_pages,
         };
+        let variant = self.definitions.variant(index, numbers.page);
         let available = self.width - margins.left - margins.right;
         let inside_left = self
             .definitions

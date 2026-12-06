@@ -1403,20 +1403,25 @@ fn inline_body_picture_reserves_space_and_keeps_effects_after_save() {
 #[test]
 fn page_variants_fields_and_rich_formatting_survive_body_edits_and_save() {
     let temp = Temp::new();
-    let mut doc = fixture(&temp, "<a:titlePg/>", "<a:evenAndOddHeaders/>", &three());
+    let mut doc = fixture(
+        &temp,
+        r#"<a:titlePg/><a:pgNumType a:start="2"/>"#,
+        "<a:evenAndOddHeaders/>",
+        &three(),
+    );
     let mut engine = TextEngine::default();
     let original = doc.package.as_ref().unwrap().parts.clone();
     for pass in 0..3 {
         let pages = layout::pages(&doc, &mut engine).unwrap();
         assert_eq!(pages.len(), 3);
-        for (index, variant) in [1, 2, 0].iter().enumerate() {
+        for (index, variant) in [1, 0, 2].iter().enumerate() {
             let text = texts(&pages[index]);
             assert!(
-                text.contains(&format!("H{variant} Tiếng Việt {} / 3", index + 1)),
+                text.contains(&format!("H{variant} Tiếng Việt {} / 3", index + 2)),
                 "{text:?}"
             );
             assert!(
-                text.contains(&format!("F{variant} Tiếng Việt {} / 3", index + 1)),
+                text.contains(&format!("F{variant} Tiếng Việt {} / 3", index + 2)),
                 "{text:?}"
             );
             assert!(text.contains(&format!("BODY{}", index + 1)));
@@ -2500,7 +2505,7 @@ fn next_page_sections_switch_geometry_and_inherit_headers() {
     let mut package = original.package.as_deref().unwrap().clone();
     let body = format!(
         r#"<w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>
-        <w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="header0"/><w:footerReference w:type="default" r:id="footer0"/><w:pgSz w:w="5200" w:h="4400"/><w:pgMar w:left="600" w:right="600" w:top="600" w:bottom="600" w:header="200" w:footer="200"/></w:sectPr></w:pPr><w:r><w:t>FIRSTBODY</w:t></w:r></w:p>
+        <w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="header0"/><w:footerReference w:type="default" r:id="footer0"/><w:headerReference w:type="even" r:id="header2"/><w:footerReference w:type="even" r:id="footer2"/><w:pgSz w:w="5200" w:h="4400"/><w:pgMar w:left="600" w:right="600" w:top="600" w:bottom="600" w:header="200" w:footer="200"/></w:sectPr></w:pPr><w:r><w:t>FIRSTBODY</w:t></w:r></w:p>
         <w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="header1"/><w:type w:val="nextPage"/><w:pgSz w:w="6000" w:h="5000"/><w:pgMar w:left="800" w:right="800" w:top="800" w:bottom="800" w:header="200" w:footer="200"/><w:pgNumType w:start="7"/></w:sectPr></w:pPr><w:r><w:t>SECONDBODY</w:t></w:r></w:p>
         <w:p><w:r><w:t>THIRDBODY</w:t></w:r></w:p>
         <w:sectPr><w:pgSz w:w="6600" w:h="5200"/><w:pgMar w:left="1000" w:right="1000" w:top="1000" w:bottom="1000" w:header="200" w:footer="200"/></w:sectPr>
@@ -2521,7 +2526,7 @@ fn next_page_sections_switch_geometry_and_inherit_headers() {
             (
                 330.,
                 260.,
-                "H1",
+                "H2",
                 8,
                 if pass == 0 { "THIRDBODY" } else { "EDITEDBODY" },
             ),
@@ -2532,8 +2537,9 @@ fn next_page_sections_switch_geometry_and_inherit_headers() {
                 text.contains(&format!("{header} Tiếng Việt {number} / 3")),
                 "{text}"
             );
+            let footer = if number == 8 { "F2" } else { "F0" };
             assert!(
-                text.contains(&format!("F0 Tiếng Việt {number} / 3")),
+                text.contains(&format!("{footer} Tiếng Việt {number} / 3")),
                 "{text}"
             );
             assert!(text.contains(body), "{text}");
@@ -4545,7 +4551,7 @@ fn inline_header_picture_keeps_extent_and_text_order_through_save_and_pdf() {
 }
 
 #[test]
-fn disabled_and_missing_variants_follow_physical_pages_not_display_numbers() {
+fn disabled_and_missing_variants_respect_first_page_and_number_parity() {
     let temp = Temp::new();
     let mut doc = fixture(
         &temp,
@@ -4576,8 +4582,8 @@ fn disabled_and_missing_variants_follow_physical_pages_not_display_numbers() {
     let pages = layout::pages(&doc, &mut engine).unwrap();
     assert!(!texts(&pages[0]).contains("H0"));
     assert!(!texts(&pages[0]).contains("H1"));
-    assert!(texts(&pages[1]).contains("H2 Tiếng Việt V / 3"));
-    assert!(texts(&pages[2]).contains("H0 Tiếng Việt VI / 3"));
+    assert!(texts(&pages[1]).contains("H0 Tiếng Việt V / 3"));
+    assert!(texts(&pages[2]).contains("H2 Tiếng Việt VI / 3"));
 }
 
 #[test]
