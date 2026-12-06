@@ -182,9 +182,10 @@ pub fn read(p: Package) -> Result<Document> {
             print.and_then(|node| node.attr("hiddenSlides")),
             Some("1" | "true")
         );
-        if let Some(fit) = print.and_then(|node| node.attr("scaleToFitPaper")) {
-            d.print.slide_print_fit = matches!(fit, "1" | "true");
-        }
+        d.print.slide_print_fit = matches!(
+            print.and_then(|node| node.attr("scaleToFitPaper")),
+            Some("1" | "true")
+        );
         d.print.slide_print_color = read_print_color(print.and_then(|node| node.attr("clrMode")));
         if settings.is_none_or(|settings| settings.attr("nativeHandout") == Some("1"))
             && let Some(handout) = print

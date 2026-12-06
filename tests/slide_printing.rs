@@ -3935,8 +3935,8 @@ fn native_pptx_print_layout_round_trips_and_keeps_other_properties() {
     doc.print.slide_print_fit = true;
     doc.print.slide_print_color = SlidePrintColor::BlackWhite;
     formats::save(&mut doc, &path).unwrap();
-    let package = Package::read(&path).unwrap();
-    let properties = package.get(part).unwrap();
+    let mut package = Package::read(&path).unwrap();
+    let mut properties = package.get(part).unwrap();
     assert_eq!(
         properties.child("prnPr").unwrap().attr("hiddenSlides"),
         Some("0")
@@ -3950,6 +3950,17 @@ fn native_pptx_print_layout_round_trips_and_keeps_other_properties() {
         properties.child("prnPr").unwrap().attr("scaleToFitPaper"),
         Some("1")
     );
+    // External editors can reset the native option by omitting its attribute.
+    properties
+        .child_mut("prnPr")
+        .unwrap()
+        .remove_attribute("scaleToFitPaper");
+    package.put(part, &properties);
+    package.write(&path).unwrap();
+    let reset = formats::open(&path).unwrap();
+    assert!(!reset.print.slide_print_fit);
+    assert_eq!(reset.print.margin, 31.);
+    assert_eq!(reset.print.slide_print_color, SlidePrintColor::BlackWhite);
     std::fs::remove_file(path).unwrap();
 }
 
