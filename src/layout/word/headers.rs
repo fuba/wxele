@@ -462,6 +462,16 @@ pub(super) fn place_axis(
 pub(super) fn number(value: u64, format: &str) -> Option<String> {
     match format {
         "Arabic" | "arabic" | "decimal" | "decimalHalfWidth" => Some(value.to_string()),
+        "ideographDigital" => Some(
+            value
+                .to_string()
+                .bytes()
+                .map(|digit| {
+                    ['〇', '一', '二', '三', '四', '五', '六', '七', '八', '九']
+                        [usize::from(digit - b'0')]
+                })
+                .collect(),
+        ),
         "japaneseCounting" | "japaneseLegal" => japanese_number(value, format == "japaneseLegal"),
         "aiueo" | "Aiueo" => {
             sequence_number(value, "ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜｦﾝ")
@@ -602,6 +612,8 @@ fn formats_japanese_and_circled_note_numbers() {
         (1057, "japaneseCounting", "千五十七"),
         (12, "japaneseLegal", "壱拾弐"),
         (1205, "japaneseLegal", "壱阡弐百伍"),
+        (0, "ideographDigital", "〇"),
+        (1057, "ideographDigital", "一〇五七"),
         (0, "decimalEnclosedCircle", "⓪"),
         (20, "decimalEnclosedCircle", "⑳"),
         (21, "decimalEnclosedCircle", "㉑"),

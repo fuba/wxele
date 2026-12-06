@@ -1478,9 +1478,12 @@ pub enum PageNumberFormat {
     JapaneseLegal,
     AiueoFullWidth,
     IrohaFullWidth,
+    IdeographDigital,
+    Ganada,
+    Chosung,
 }
 impl PageNumberFormat {
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 13] = [
         Self::Decimal,
         Self::FullWidth,
         Self::UpperRoman,
@@ -1491,8 +1494,11 @@ impl PageNumberFormat {
         Self::JapaneseLegal,
         Self::AiueoFullWidth,
         Self::IrohaFullWidth,
+        Self::IdeographDigital,
+        Self::Ganada,
+        Self::Chosung,
     ];
-    fn xml(self) -> &'static str {
+    pub(super) fn xml(self) -> &'static str {
         match self {
             Self::Decimal => "decimal",
             Self::FullWidth => "decimalFullWidth",
@@ -1504,6 +1510,9 @@ impl PageNumberFormat {
             Self::JapaneseLegal => "japaneseLegal",
             Self::AiueoFullWidth => "aiueoFullWidth",
             Self::IrohaFullWidth => "irohaFullWidth",
+            Self::IdeographDigital => "ideographDigital",
+            Self::Ganada => "ganada",
+            Self::Chosung => "chosung",
         }
     }
 }
@@ -1520,6 +1529,9 @@ impl std::fmt::Display for PageNumberFormat {
             Self::JapaneseLegal => "壱、弐、参",
             Self::AiueoFullWidth => "ア、イ、ウ",
             Self::IrohaFullWidth => "イ、ロ、ハ",
+            Self::IdeographDigital => "一、二、一〇",
+            Self::Ganada => "가, 나, 다",
+            Self::Chosung => "ㄱ, ㄴ, ㄷ",
         })
     }
 }

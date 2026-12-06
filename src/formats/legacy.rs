@@ -869,25 +869,17 @@ fn doc_section_properties(
                 }
                 0x501B => line_numbers.set("w:start", &u16at(operand, 0)?.to_string()),
                 0x300E => {
-                    let format = match operand[0] {
-                        0 => "decimal",
-                        1 => "upperRoman",
-                        2 => "lowerRoman",
-                        3 => "upperLetter",
-                        4 => "lowerLetter",
-                        0x0B => "japaneseCounting",
-                        0x0E => "decimalFullWidth",
-                        0x10 => "japaneseLegal",
-                        0x14 => "aiueoFullWidth",
-                        0x15 => "irohaFullWidth",
-                        code => {
+                    let code = operand[0];
+                    let format = docx::PageNumberFormat::ALL
+                        .into_iter()
+                        .find(|&format| doc_write::doc_page_number_format_code(format) == code)
+                        .unwrap_or_else(|| {
                             warnings.push(format!(
                                 "旧 doc のページ番号書式 0x{code:02X} は十進数で表示します。"
                             ));
-                            "decimal"
-                        }
-                    };
-                    page_numbers.set("w:fmt", format);
+                            docx::PageNumberFormat::Decimal
+                        });
+                    page_numbers.set("w:fmt", format.xml());
                 }
                 0x3011 => page_restart = operand[0] != 0,
                 0x501C => page_start_97 = u32::from(u16at(operand, 0)?),

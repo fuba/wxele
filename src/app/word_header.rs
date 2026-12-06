@@ -674,6 +674,9 @@ mod tests {
             (JapaneseLegal, "壱拾七"),
             (AiueoFullWidth, "チ"),
             (IrohaFullWidth, "レ"),
+            (IdeographDigital, "一七"),
+            (Ganada, "다"),
+            (Chosung, "ㄷ"),
         ] {
             let _ = app.update(Message::SectionPageNumberFormat(format));
             assert_eq!(

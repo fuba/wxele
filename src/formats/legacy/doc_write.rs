@@ -2961,7 +2961,7 @@ fn doc_page_alignment_code(alignment: PageAlignment) -> u8 {
     }
 }
 
-fn doc_page_number_format_code(format: docx::PageNumberFormat) -> u8 {
+pub(super) fn doc_page_number_format_code(format: docx::PageNumberFormat) -> u8 {
     use docx::PageNumberFormat::*;
     match format {
         Decimal => 0,
@@ -2969,11 +2969,14 @@ fn doc_page_number_format_code(format: docx::PageNumberFormat) -> u8 {
         LowerRoman => 2,
         UpperLetter => 3,
         LowerLetter => 4,
+        IdeographDigital => 0x0A,
         JapaneseCounting => 0x0B,
         FullWidth => 0x0E,
         JapaneseLegal => 0x10,
         AiueoFullWidth => 0x14,
         IrohaFullWidth => 0x15,
+        Ganada => 0x18,
+        Chosung => 0x19,
     }
 }
 
@@ -4531,7 +4534,7 @@ fn initial_doc_streams_reopen_with_utf16_text_and_landscape_page_geometry() {
 }
 
 #[test]
-fn japanese_page_number_formats_survive_doc_conversion_and_editing() {
+fn east_asian_page_number_formats_survive_doc_conversion_and_editing() {
     use docx::PageNumberFormat::*;
 
     let dir = std::env::temp_dir().join(format!("wxele-doc-page-number-{}", new_chart_id()));
@@ -4554,6 +4557,9 @@ fn japanese_page_number_formats_survive_doc_conversion_and_editing() {
         JapaneseLegal,
         AiueoFullWidth,
         IrohaFullWidth,
+        IdeographDigital,
+        Ganada,
+        Chosung,
         JapaneseCounting,
     ] {
         docx::set_section_page_number_format(&mut document, 0, format).unwrap();
