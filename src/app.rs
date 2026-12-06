@@ -733,6 +733,13 @@ mod format_editor_tests {
         assert_eq!(app.sheet_phonetic_base, "東京");
         assert_eq!(app.sheet_phonetic_occurrence, "２");
         assert_eq!(app.sheet_phonetic_draft, "とうきょう");
+        let _ = app.update(Message::SheetPhoneticDraft("トウキョウ".into()));
+        let _ = app.update(Message::SheetPhoneticOccurrenceDraft("2".into()));
+        assert_eq!(app.sheet_phonetic_draft, "トウキョウ");
+        let _ = app.update(Message::SheetPhoneticOccurrenceDraft("1".into()));
+        assert!(app.sheet_phonetic_draft.is_empty());
+        let _ = app.update(Message::SheetPhoneticOccurrenceDraft("２".into()));
+        assert_eq!(app.sheet_phonetic_draft, "とうきょう");
         let _ = app.update(Message::SheetPhoneticBaseDraft(String::new()));
         let _ = app.update(Message::SheetPhoneticOccurrenceDraft(String::new()));
         assert!(app.sheet_phonetic_draft.is_empty());
@@ -38762,6 +38769,15 @@ impl App {
         self.sheet_phonetic_draft = reading.unwrap_or_default();
     }
 
+    fn sheet_phonetic_draft_range(&self) -> Option<(usize, usize)> {
+        let Content::Sheets(sheets) = &self.doc().content else {
+            return None;
+        };
+        let cell = sheets.get(self.sheet)?.cell(self.selected.0, self.selected.1)?;
+        let base = cell.input.strip_prefix('\'').unwrap_or(&cell.input);
+        sheet_phonetic_range(base, &self.sheet_phonetic_base, &self.sheet_phonetic_occurrence)
+    }
+
     fn select_initial_partial_phonetic(&mut self) {
         if !self.sheet_phonetic_base.is_empty()
             || !self.sheet_phonetic_occurrence.is_empty()
@@ -56594,13 +56610,16 @@ impl App {
                 self.commit();
                 match message {
                     Message::SheetPhoneticDraft(_) => self.sheet_phonetic_draft.clone_from(value),
-                    Message::SheetPhoneticBaseDraft(_) => {
-                        self.sheet_phonetic_base.clone_from(value);
-                        self.sync_sheet_phonetic_reading();
-                    }
-                    Message::SheetPhoneticOccurrenceDraft(_) => {
-                        self.sheet_phonetic_occurrence.clone_from(value);
-                        self.sync_sheet_phonetic_reading();
+                    Message::SheetPhoneticBaseDraft(_) | Message::SheetPhoneticOccurrenceDraft(_) => {
+                        let previous = self.sheet_phonetic_draft_range();
+                        if matches!(message, Message::SheetPhoneticBaseDraft(_)) {
+                            self.sheet_phonetic_base.clone_from(value);
+                        } else {
+                            self.sheet_phonetic_occurrence.clone_from(value);
+                        }
+                        if self.sheet_phonetic_draft_range() != previous {
+                            self.sync_sheet_phonetic_reading();
+                        }
                     }
                     _ => unreachable!(),
                 }
