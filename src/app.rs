@@ -1230,6 +1230,31 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn changing_ui_scale_reveals_a_visible_selection_using_the_new_grid_bounds() {
+        let mut app = app();
+        app.selected = (3, 3);
+        app.end = app.selected;
+        app.grid_active_visible.set(true);
+        let _ = app.update(Message::UiScale(UiScale::Large));
+        assert!(app.grid_reveal_after_scale);
+        assert_eq!((app.row_offset, app.col_offset), (0, 0));
+
+        app.grid_body_size.set(Some(iced::Size::new(60., 25.)));
+        let _ = app.update(Message::RevealGridAfterScale(UiScale::Standard));
+        assert!(app.grid_reveal_after_scale);
+        let _ = app.update(Message::RevealGridAfterScale(UiScale::Large));
+        assert!(!app.grid_reveal_after_scale);
+        assert_eq!((app.row_offset, app.col_offset), (2, 2));
+        assert_eq!(app.selected, (3, 3));
+
+        app.selected = (50, 50);
+        app.grid_active_visible.set(false);
+        let _ = app.update(Message::UiScale(UiScale::Standard));
+        let _ = app.update(Message::RevealGridAfterScale(UiScale::Standard));
+        assert_eq!((app.row_offset, app.col_offset), (2, 2));
+    }
+
+    #[test]
     fn revealing_filtered_rows_only_reserves_visible_frozen_rows() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -35053,6 +35078,7 @@ pub enum Message {
     ToggleRibbon,
     UiScale(UiScale),
     StepUiScale(i32),
+    RevealGridAfterScale(UiScale),
     RevealActiveRibbonTab,
     ToggleWarnings,
     ScrollRibbon(f32),
@@ -37030,6 +37056,8 @@ pub struct App {
     grid_scroll_page: std::cell::Cell<(i32, i32)>,
     grid_body_size: std::cell::Cell<Option<iced::Size>>,
     grid_frame_size: std::cell::Cell<Option<iced::Size>>,
+    grid_active_visible: std::cell::Cell<bool>,
+    grid_reveal_after_scale: bool,
     preview_image_key: Option<(usize, f32)>,
     preview_image: Option<image::Handle>,
     previous_preview_image: Option<((usize, f32), image::Handle)>,
@@ -38116,6 +38144,8 @@ impl App {
             grid_scroll_page: std::cell::Cell::new((20, 8)),
             grid_body_size: std::cell::Cell::new(None),
             grid_frame_size: std::cell::Cell::new(None),
+            grid_active_visible: std::cell::Cell::new(false),
+            grid_reveal_after_scale: false,
             preview_image_key: None,
             preview_image: None,
             previous_preview_image: None,
@@ -38207,6 +38237,8 @@ impl App {
         self.formula_edit_origin = None;
         self.grid_body_size.set(None);
         self.grid_frame_size.set(None);
+        self.grid_active_visible.set(false);
+        self.grid_reveal_after_scale = false;
         self.word_table_panel_cache.get_mut().take();
         self.document_picker_open = false;
         self.save_then_close = false;
@@ -43227,6 +43259,7 @@ impl App {
                 | Message::OpenGridContextMenu { .. }
                 | Message::CloseGridContextMenu
                 | Message::PreviewViewport(_)
+                | Message::RevealGridAfterScale(_)
                 | Message::LeaveGridQuickEntry
                 | Message::Noop
         ) {
@@ -43377,7 +43410,14 @@ impl App {
                 }
             }
             Message::UiScale(scale) => {
-                self.reveal_active_ribbon_tab |= self.ui_scale != scale;
+                if self.ui_scale != scale {
+                    self.reveal_active_ribbon_tab = true;
+                    self.grid_reveal_after_scale |= !self.preview
+                        && !self.browser
+                        && !self.on_chart_sheet()
+                        && self.doc().kind() == Kind::Spreadsheet
+                        && self.grid_active_visible.get();
+                }
                 self.ui_scale = scale;
                 self.grid_context_menu = None;
                 if !cfg!(test)
@@ -43392,6 +43432,11 @@ impl App {
                 let scale = self.ui_scale.step(steps);
                 if scale != self.ui_scale {
                     return self.update(Message::UiScale(scale));
+                }
+            }
+            Message::RevealGridAfterScale(scale) => {
+                if scale == self.ui_scale && std::mem::take(&mut self.grid_reveal_after_scale) {
+                    self.reveal_grid_cell(self.selected);
                 }
             }
             Message::RevealActiveRibbonTab => {
@@ -60860,8 +60905,8 @@ impl App {
                         .iter()
                         .filter(|&&row| row > frozen_rows && sheet.row_height(row) > 0.)
                         .count();
-                    let columns = grid
-                        .columns(size.width)
+                    let visible_columns = grid.columns(size.width);
+                    let columns = visible_columns
                         .iter()
                         .filter(|&&(column, _, _)| column > frozen_columns)
                         .count();
@@ -60876,6 +60921,14 @@ impl App {
                         (size.width - grid.heading_width()).max(0.),
                         height.max(0.),
                     )));
+                    self.grid_active_visible.set(
+                        grid.visible_rows(size.height)
+                            .iter()
+                            .any(|&(row, _, _)| row == self.selected.0)
+                            && visible_columns
+                                .iter()
+                                .any(|&(column, _, _)| column == self.selected.1),
+                    );
                     let canvas = canvas(grid.clone())
                         .width(Length::Fill)
                         .height(Length::Fill);
@@ -61051,6 +61104,10 @@ impl App {
                     }
                     layers.into()
                 });
+                let scale = self.ui_scale;
+                let grid = widget::sensor(grid)
+                    .key(scale)
+                    .on_show(move |_| Message::RevealGridAfterScale(scale));
                 let (grid, scroll_track) = if sheet.right_to_left {
                     (row![vertical, grid], row![corner, horizontal])
                 } else {
