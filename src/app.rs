@@ -997,6 +997,20 @@ mod format_editor_tests {
             let _ = app.update(Message::CancelCellDraft);
             assert_eq!((app.sheet, app.selected), (0, (1, 4)));
             assert_eq!(app.cell_input, result.input);
+            let _ = app.update(Message::CellInput("=SUM('売上 O''Brien'!".into()));
+            assert_eq!(app.sheet, 1);
+            let _ = app.update(Message::GridSelectSheet(0));
+            assert_eq!(app.sheet, 1);
+            let _ = app.update(Message::GridSelect(3, 2));
+            let _ = app.update(Message::GridFinishSelection(Some((3, 2))));
+            assert_eq!(app.cell_input, "=SUM('売上 O''Brien'!B3");
+            let _ = app.update(Message::CellInput("=SUM('売上 O''Brien'!B3)".into()));
+            let _ = app.update(Message::ApplyCellDraft);
+            assert_eq!((app.sheet, app.selected), (0, (1, 4)));
+            let Content::Sheets(sheets) = &app.doc().content else {
+                unreachable!()
+            };
+            assert_eq!(sheets[0].cell(1, 4).unwrap().number(), Some(3.));
             std::fs::remove_file(path).unwrap();
         }
     }
@@ -36057,7 +36071,7 @@ fn formula_wants_reference(input: &str) -> bool {
     if !input.starts_with('=')
         || !input
             .trim_end()
-            .ends_with(['=', '+', '-', '*', '/', '^', '&', '<', '>', ',', ';', '(', ':'])
+            .ends_with(['=', '+', '-', '*', '/', '^', '&', '<', '>', ',', ';', '(', ':', '!'])
     {
         return false;
     }
@@ -43770,6 +43784,15 @@ impl App {
                     self.formula_reference = None;
                     self.grid_quick_entry = false;
                     self.cell_input = s;
+                    if !self.preview
+                        && !self.browser
+                        && !self.ruby_preedit
+                        && let Some(sheet) = self.typed_formula_sheet(&self.cell_input)
+                        && sheet != self.sheet
+                    {
+                        self.show_formula_sheet(sheet);
+                        return self.focus_formula_reference();
+                    }
                 }
             }
             Message::CellAddressDraft(s) => self.cell_address = s,
@@ -44140,20 +44163,13 @@ impl App {
                 let picking = valid && self.can_begin_formula_reference();
                 if valid && (self.formula_edit_origin.is_some() || picking) {
                     if i != self.sheet {
-                        if picking && self.formula_reference_prefix().trim_end().ends_with(':') {
-                            self.status = "範囲の終点は始点と同じシートで選んでください。".into();
+                        if picking
+                            && self.formula_reference_prefix().trim_end().ends_with([':', '!'])
+                        {
+                            self.status = "指定済みのシートで参照先を選んでください。".into();
                             return self.focus_formula_reference();
                         }
-                        let origin = self.formula_origin();
-                        let draft = std::mem::take(&mut self.cell_input);
-                        let reference = self.formula_reference.take().map(|mut reference| {
-                            reference.dragging = false;
-                            reference
-                        });
-                        self.show_workbook_sheet(i);
-                        self.cell_input = draft;
-                        self.formula_edit_origin = Some(origin);
-                        self.formula_reference = reference;
+                        self.show_formula_sheet(i);
                     }
                     return self.focus_formula_reference();
                 }
@@ -58571,17 +58587,62 @@ impl App {
 
     fn can_begin_formula_reference(&self) -> bool {
         let origin = self.formula_origin();
+        let prefix = self.formula_reference_prefix();
         !self.doc().read_only
             && !self.browser
             && !self.preview
             && !self.ruby_preedit
-            && formula_wants_reference(self.formula_reference_prefix())
+            && formula_wants_reference(prefix)
+            && (!prefix.trim_end().ends_with('!')
+                || self.typed_formula_sheet(prefix) == Some(self.sheet))
             && matches!(&self.doc().content, Content::Sheets(sheets)
                 if sheets.get(self.sheet).is_some_and(|sheet| {
                     sheet.chart_sheet_print.is_none()
                         && sheets[origin.sheet].cell(origin.selected.0, origin.selected.1)
                             .is_none_or(|cell| !cell.has_user_input(&self.cell_input))
                 }))
+    }
+
+    fn typed_formula_sheet(&self, prefix: &str) -> Option<usize> {
+        let expression = prefix.trim_end().strip_suffix('!')?;
+        if !formula_wants_reference(prefix) {
+            return None;
+        }
+        let Content::Sheets(sheets) = &self.doc().content else {
+            return None;
+        };
+        sheets.iter().position(|sheet| {
+            if !sheet.visibility.visible() || sheet.chart_sheet_print.is_some() {
+                return false;
+            }
+            let quoted = format!("'{}'", sheet.name.replace('\'', "''"));
+            let matches = |name: &str| {
+                expression
+                    .strip_suffix(name)
+                    .is_some_and(|before| {
+                        before.trim_end().ends_with(['=', '+', '-', '*', '/', '^', '&', '<', '>', ',', ';', '('])
+                    })
+            };
+            matches(&quoted)
+                || (sheet
+                    .name
+                    .chars()
+                    .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '.'))
+                    && matches(&sheet.name))
+        })
+    }
+
+    fn show_formula_sheet(&mut self, sheet: usize) {
+        let origin = self.formula_origin();
+        let draft = std::mem::take(&mut self.cell_input);
+        let reference = self.formula_reference.take().map(|mut reference| {
+            reference.dragging = false;
+            reference
+        });
+        self.show_workbook_sheet(sheet);
+        self.cell_input = draft;
+        self.formula_edit_origin = Some(origin);
+        self.formula_reference = reference;
     }
 
     fn begin_formula_reference(
@@ -58633,6 +58694,7 @@ impl App {
 
     fn write_formula_reference(&mut self, reference: FormulaReference) {
         let qualified = if !reference.endpoint_only
+            && !self.cell_input[..reference.prefix_len].trim_end().ends_with('!')
             && self.formula_origin().sheet != reference.sheet
             && let Content::Sheets(sheets) = &self.doc().content
         {
