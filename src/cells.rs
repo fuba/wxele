@@ -1222,7 +1222,7 @@ fn natural_horizontal_phonetic_size(
     Some((width, height))
 }
 
-fn repeated_phonetic_width(
+fn phonetic_layout_width(
     cell: &Cell,
     engine: &mut TextEngine,
     style: &Style,
@@ -1942,6 +1942,54 @@ fn rotated_phonetics_contribute_to_autofit_width() {
     std::sync::Arc::make_mut(&mut sheet.conditional_cells).insert("A1".into(), shown);
     grow_automatic_column_widths(&mut sheet, &mut engine).unwrap();
     assert!(sheet.widths[&1] > before);
+}
+
+#[test]
+fn rotated_uncontrolled_phonetics_use_reading_width_when_the_column_is_autofitted() {
+    let mut cell = Cell {
+        input: "山".into(),
+        original_input: Some("山".into()),
+        display: "山".into(),
+        phonetic_text: Some("たかくおおきなやま".into()),
+        phonetic_runs: vec![PhoneticRun {
+            start: 0,
+            end: 1,
+            text: "たかくおおきなやま".into(),
+        }],
+        phonetic_font: Some(Style {
+            size: 12.,
+            ..Style::default()
+        }),
+        show_phonetic: true,
+        phonetic_alignment: Some(PhoneticAlignment::NoControl),
+        style: Style {
+            text_rotation: 45,
+            horizontal: "right".into(),
+            wrap: false,
+            ..Style::default()
+        },
+        ..Cell::default()
+    };
+    let mut engine = TextEngine::default();
+    let (draws, _, width) = shape_rotated_phonetic(
+        &mut engine,
+        &cell,
+        &cell.style,
+        1_000_000.,
+        Some(cosmic_text::Align::Right),
+    )
+    .unwrap();
+    let parent_width = phonetic_base_width(&mut engine, &cell, &cell.style, 1_000_000.);
+    assert!(width > parent_width * 2.);
+    assert!(draws.iter().any(|draw| matches!(
+        draw,
+        Draw::Glyph(glyph) if glyph.unicode == "ま" && (glyph.size - 12.).abs() < 0.01
+    )));
+    let without_alignment_control = required_width(&cell, &mut engine, DateSystem::default(), None);
+    cell.phonetic_alignment = Some(PhoneticAlignment::Center);
+    assert!(
+        without_alignment_control > required_width(&cell, &mut engine, DateSystem::default(), None)
+    );
 }
 
 #[test]
@@ -3678,6 +3726,11 @@ fn shape_rotated_phonetic(
         return engine.shape_cell_phonetic(cell, style, width, align, None);
     }
     let base_width = phonetic_base_width(engine, cell, style, width);
+    if cell.phonetic_alignment == Some(PhoneticAlignment::NoControl) {
+        let width = phonetic_layout_width(cell, engine, style, base_width, width);
+        let (draws, height, _) = engine.shape_cell_phonetic(cell, style, width, align, None)?;
+        return Some((draws, height, width));
+    }
     engine.shape_cell_phonetic(cell, style, base_width.max(1.), align, None)
 }
 
@@ -4001,7 +4054,7 @@ fn cell_text_draws_clipped(
             && let Some(layout) = if angle == 0. {
                 let base_width = phonetic_base_width(engine, cell, style, local_width);
                 let ruby_width = if repeats {
-                    repeated_phonetic_width(cell, engine, style, base_width, cw)
+                    phonetic_layout_width(cell, engine, style, base_width, cw)
                 } else {
                     cw.max(base_width)
                 };
@@ -4428,7 +4481,7 @@ fn required_height_in(
                 } else {
                     let base_width = phonetic_base_width(engine, cell, style, layout_width);
                     if repeat_readings {
-                        repeated_phonetic_width(cell, engine, style, base_width, available)
+                        phonetic_layout_width(cell, engine, style, base_width, available)
                     } else {
                         available.max(base_width)
                     }
