@@ -58231,18 +58231,20 @@ impl App {
             | (u32::from(self.cell_palette.is_some()) * ACCESSORY_PALETTE_REQUESTED);
         let accessories = ui_runtime::workspace_accessories(self.doc().kind(), accessory_state);
         if accessories & WORKSPACE_PRINT_WARNING != 0 {
+            let panel = ui_runtime::print_warning_panel();
+            let [red, green, blue] = panel.background;
             let mut actions = row![
-                text("繰り返し見出しを解決できません")
-                    .size(13)
+                text(panel.warning.as_str())
+                    .size(panel.size)
                     .width(Length::Fill),
-                button(text("選択範囲をプレビュー").size(13))
+                button(text(panel.preview.as_str()).size(panel.size))
                     .on_press(Message::PreviewTarget(PrintTarget::Selection)),
             ]
             .align_y(iced::Alignment::Center)
-            .spacing(8);
+            .spacing(panel.spacing);
             if accessories & WORKSPACE_PRINT_SETTINGS != 0 {
                 actions = actions.push(
-                    button(text("ページ レイアウト").size(13))
+                    button(text(panel.settings.as_str()).size(panel.size))
                         .on_press(Message::RibbonTab("ページ レイアウト"))
                         .style(button::secondary),
                 );
@@ -58250,9 +58252,9 @@ impl App {
             regions[WORKSPACE_REGION_PRINT_WARNING] = Some(
                 container(actions)
                     .width(Length::Fill)
-                    .padding([5, 10])
-                    .style(|_| {
-                        container::Style::default().background(Color::from_rgb8(255, 246, 221))
+                    .padding(panel.padding)
+                    .style(move |_| {
+                        container::Style::default().background(Color::from_rgb8(red, green, blue))
                     })
                     .into(),
             );

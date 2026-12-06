@@ -2920,6 +2920,17 @@ pub extern "C" fn workspace_regions(accessories: u32, closing: i32, warnings: i3
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn print_warning_panel(field: u32) -> u64 {
+    match field {
+        0 => u64::from_le_bytes([13, 8, 5, 10, 255, 246, 221, 0]),
+        1 => word_decoration_string("繰り返し見出しを解決できません"),
+        2 => word_decoration_string("選択範囲をプレビュー"),
+        3 => word_decoration_string("ページ レイアウト"),
+        _ => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn workspace_accessories(kind: i32, state: u32) -> u32 {
     use ui_abi::*;
     if kind != 0 || state & (ACCESSORY_BROWSER | ACCESSORY_CHART_SHEET) != 0 {

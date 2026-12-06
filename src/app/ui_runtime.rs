@@ -158,6 +158,7 @@ struct UiRuntime {
     workspace_regions: TypedFunc<(u32, i32, i32), u32>,
     close_confirmation: TypedFunc<u32, u64>,
     close_confirmation_layout: TypedFunc<(), u64>,
+    print_warning_panel: TypedFunc<u32, u64>,
     slide_workspace_layout: TypedFunc<(u32, u32, u32), u64>,
     slide_notes_portions: TypedFunc<(), u32>,
     slide_notes_image_size: TypedFunc<(u32, u32, f32, f32), u64>,
@@ -439,6 +440,7 @@ impl UiRuntime {
             close_confirmation: instance.get_typed_func(&store, "close_confirmation")?,
             close_confirmation_layout: instance
                 .get_typed_func(&store, "close_confirmation_layout")?,
+            print_warning_panel: instance.get_typed_func(&store, "print_warning_panel")?,
             slide_workspace_layout: instance.get_typed_func(&store, "slide_workspace_layout")?,
             slide_notes_portions: instance.get_typed_func(&store, "slide_notes_portions")?,
             slide_notes_image_size: instance.get_typed_func(&store, "slide_notes_image_size")?,
@@ -2355,6 +2357,40 @@ pub(super) fn workspace_accessories(kind: Kind, state: u32) -> u32 {
         ui.workspace_accessories
             .call(&mut ui.store, (document_kind_code(kind), state))
             .expect("select workspace accessories in Wasm")
+    })
+}
+
+pub(super) struct PrintWarningPanel {
+    pub warning: String,
+    pub preview: String,
+    pub settings: String,
+    pub size: u32,
+    pub spacing: u32,
+    pub padding: [f32; 2],
+    pub background: [u8; 3],
+}
+
+pub(super) fn print_warning_panel() -> &'static PrintWarningPanel {
+    static PANEL: OnceLock<PrintWarningPanel> = OnceLock::new();
+    PANEL.get_or_init(|| {
+        UI.with_borrow_mut(|ui| {
+            let mut field = |id| {
+                ui.print_warning_panel
+                    .call(&mut ui.store, id)
+                    .expect("read print warning panel in Wasm")
+            };
+            let [size, spacing, vertical, horizontal, red, green, blue, _] = field(0).to_le_bytes();
+            let [warning, preview, settings] = [1, 2, 3].map(field);
+            PrintWarningPanel {
+                warning: ui.text(warning),
+                preview: ui.text(preview),
+                settings: ui.text(settings),
+                size: size.into(),
+                spacing: spacing.into(),
+                padding: [vertical.into(), horizontal.into()],
+                background: [red, green, blue],
+            }
+        })
     })
 }
 
@@ -7294,6 +7330,11 @@ mod tests {
     #[test]
     fn bundled_guest_selects_workspace_print_warning_and_cell_palette() {
         use crate::ui_abi::*;
+        let panel = print_warning_panel();
+        assert_eq!(panel.warning, "繰り返し見出しを解決できません");
+        assert_eq!(panel.preview, "選択範囲をプレビュー");
+        assert_eq!(panel.settings, "ページ レイアウト");
+        assert_eq!(panel.background, [255, 246, 221]);
         let requested = ACCESSORY_UNRESOLVED_TITLES | ACCESSORY_PALETTE_REQUESTED;
         let sheet = Kind::Spreadsheet;
         assert_eq!(
