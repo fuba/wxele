@@ -3621,3 +3621,9 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 
 - Windows 上で Apple Silicon と Intel Mac 向けの `cargo check --release --tests --locked --offline` が通過した。両ターゲットの Wasm UI は Windows の配布版と一致し、Linux 版との差は診断用ソースパスの区切りだけだった。外部インポートは0件。Windows・macOS・Linux の x64／Arm64 計6構成で依存監査が通過した。
 - Windows の再生成可能な出力を 311.9 MiB 整理し、5 GB 上限の検査スクリプトを使った。macOS のリンク・署名・起動・IME・印刷は実機未確認。証跡は `artifacts/macos-print-and-ruby-378e4fc6/`。
+
+## PPTX のスライド番号修正を含む配布版（990a9543）
+
+- Windows と Linux の x64 配布版をローカルでビルドした。出力先は `dist/print-990a9543/`。ZIP の 925 件と tar.gz の 1,045 件を、目録と照合した。両版で JavaScript・Node.js・非 Rust 処理エンジンの依存監査が通過した。
+- 両版の配布物から起動し、XLSX・XLS・DOCX・DOC・PPTX・PPT をそれぞれ PDF に出力した。両版とも合計 7 ページ。Linux の GUI は WSLg の X11 と XKB ライブラリで確認した。
+- Windows と WSL のビルドキャッシュを合わせて 5 GB の上限を適用した。Windows の配布物を作成した後、再生成可能な release 出力を約 1.4 GiB 整理してから Linux をビルドした。完了時の両環境の Cargo レジストリと target の計測値は計 3,450,060,800 バイト。GitHub Actions は無効。
