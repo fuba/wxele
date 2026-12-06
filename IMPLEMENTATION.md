@@ -3579,3 +3579,7 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 
 - Windows・Linux x64 の配布アーカイブを `dist/inline-formatting/` に作成し、目録を含む各925件・1,045件のサイズとハッシュを照合した。両版を起動し、6形式のサンプルから各7ページを PDF 出力した。
 - Windows 版では Microsoft Print to PDF とアプリの PDF 保存を比較し、全7ページで描画範囲が96 dpiの1 px以内で一致した。Linux 版では数式バーで「出」を選び上付きに、「し」を選び下付きにした。XLS・XLSX とも、再読込後に選んだ文字だけの書式と「後」のふりがなを確認した。証跡は `artifacts/inline-formatting-release/`。
+
+## XLSX グラフの縦書き軸ラベルの印刷（7017979d）
+
+- Windows x64 版で、同じ横棒グラフの項目軸を横書きと縦書きにした XLSX を開き、それぞれ A4 で直接 PDF 出力し Microsoft Print to PDF にも送信した。両経路の出力を画像に変換し、「東ー京」が縦並びになって長音符の向きも変わることを確認した。縦書きでは間隔の自動調整により、検証用グラフの項目ラベルの一部が間引かれた。検証用の XLSX と出力は `artifacts/chart-axis-vertical-print/`。

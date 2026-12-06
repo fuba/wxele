@@ -30365,6 +30365,63 @@ mod format_editor_tests {
         assert_eq!(ss[0].charts[0].category_crossing, ChartCrossing::Maximum);
     }
     #[test]
+    fn xlsx_chart_axis_vertical_label_survives_save_and_print() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            panic!()
+        };
+        for (row, label, value) in [(1, "地域", "個数"), (2, "東ー京", "10"), (3, "大阪", "20")] {
+            sheets[0].ensure_cell(row, 1).input = label.into();
+            sheets[0].ensure_cell(row, 2).input = value.into();
+        }
+        app.doc_mut().recalculate();
+        app.range = "A1:B3".into();
+        let _ = app.update(Message::Chart);
+        let _ = app.update(Message::ChartAxisLabelRotationDraft(0, "縦書き".into()));
+        let _ = app.update(Message::ApplyChartAxisLabelFormat);
+
+        let path = std::env::temp_dir().join(format!("wxele-axis-vertical-{}.xlsx", new_chart_id()));
+        formats::save(app.doc_mut(), &path).unwrap();
+        let reopened = formats::open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let Content::Sheets(sheets) = &reopened.content else {
+            panic!()
+        };
+        assert_eq!(
+            sheets[0].charts[0].category_labels.label_rotation,
+            EAST_ASIAN_AXIS_LABEL_ROTATION
+        );
+        let pages = layout::pages_for(
+            &reopened,
+            &mut TextEngine::default(),
+            layout::PrintScope::Chart { sheet: 0, chart: 0 },
+        )
+        .unwrap();
+        let label: Vec<_> = pages[0]
+            .draws
+            .iter()
+            .filter_map(|draw| match draw {
+                layout::Draw::Glyph(glyph)
+                    if matches!(glyph.unicode.as_str(), "東" | "ー" | "京") =>
+                {
+                    Some(glyph)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(label.len(), 3, "{:?}", pages[0].draws.iter().filter_map(|draw| {
+            match draw {
+                layout::Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                _ => None,
+            }
+        }).collect::<String>());
+        assert_eq!(label[0].unicode, "東");
+        assert_eq!(label[1].unicode, "ー");
+        assert_eq!(label[2].unicode, "京");
+        assert!(label.windows(2).all(|pair| pair[0].y < pair[1].y));
+    }
+
+    #[test]
     fn xlsx_axis_labels_use_saved_color_and_font_size_in_print() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
