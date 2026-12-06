@@ -4463,6 +4463,13 @@ fn chart_group_for_write(
         config.reversed = scale("orientation") == Some("maxMin");
         let crossing = option("crosses").map(str::trim);
         config.max_cross = crossing == Some("max");
+        if crossing == Some("min") {
+            // BIFF can store an explicit crossing coordinate or the maximum flag.
+            // A fixed lower bound is also a fixed crossing coordinate.
+            config.values[4] = Some(config.values[0].ok_or(
+                "自動の最小値で交差する軸を保持するには XLSX で保存してください",
+            )?);
+        }
         if config.log_base.is_some()
             && [0, 1, 4].into_iter().any(|index| {
                 config.values[index]
@@ -4470,9 +4477,6 @@ fn chart_group_for_write(
             })
         {
             return Err("XLS グラフの対数軸の範囲と交差位置に不正な値があります".into());
-        }
-        if crossing == Some("min") {
-            return Err("最小値で交差する軸を保持するには XLSX で保存してください".into());
         }
         let index = usize::from(!numeric_x || !matches!(option("axPos"), Some("b" | "t")));
         if category_axis.is_some() {

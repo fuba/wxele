@@ -923,6 +923,39 @@ fn xls_rejects_hidden_axis_without_overwriting_workbook() {
 }
 
 #[test]
+fn xls_preserves_crossing_at_a_fixed_minimum() {
+    let path = fixture(0x1017, true, false, 0);
+    let mut doc = formats::open(&path).unwrap();
+    let Content::Sheets(sheets) = &mut doc.content else {
+        panic!()
+    };
+    let chart = &mut sheets[1].charts[0];
+    chart.scale.minimum = Some(2.);
+    chart.scale.maximum = Some(128.);
+    chart.scale.log_base = Some(2.);
+    chart.edits.scale = true;
+    chart.category_crossing = ChartCrossing::Minimum;
+    chart.edits.crossing = true;
+    formats::save(&mut doc, &path).unwrap();
+
+    let mut reopened = formats::open(&path).unwrap();
+    let Content::Sheets(sheets) = &mut reopened.content else {
+        panic!()
+    };
+    let chart = &mut sheets[1].charts[0];
+    assert_eq!(chart.scale.minimum, Some(2.));
+    assert_eq!(chart.category_crossing, ChartCrossing::Value(2.));
+    chart.scale.minimum = None;
+    chart.edits.scale = true;
+    chart.category_crossing = ChartCrossing::Minimum;
+    chart.edits.crossing = true;
+    let saved = std::fs::read(&path).unwrap();
+    assert!(formats::save(&mut reopened, &path).unwrap_err().contains("自動の最小値"));
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn xls_preserves_standard_and_extended_logarithmic_scales() {
     let path = fixture(0x1017, true, false, 0);
     let mut doc = formats::open(&path).unwrap();
