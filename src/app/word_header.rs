@@ -663,6 +663,34 @@ mod tests {
             formats::docx::section_page_number(app.doc(), 1).unwrap().1,
             Some(17)
         );
+        use formats::docx::PageNumberFormat::*;
+        let mut engine = crate::layout::TextEngine::default();
+        app.editor.move_to(text_editor::Cursor {
+            position: text_editor::Position { line: 1, column: 0 },
+            selection: None,
+        });
+        for (format, expected) in [
+            (JapaneseCounting, "十七"),
+            (JapaneseLegal, "壱拾七"),
+            (AiueoFullWidth, "チ"),
+            (IrohaFullWidth, "レ"),
+        ] {
+            let _ = app.update(Message::SectionPageNumberFormat(format));
+            assert_eq!(
+                formats::docx::section_page_number(app.doc(), 1).unwrap().2,
+                Some(format)
+            );
+            let pages = crate::layout::pages(app.doc(), &mut engine).unwrap();
+            let text = pages[1]
+                .draws
+                .iter()
+                .filter_map(|draw| match draw {
+                    crate::layout::Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                    _ => None,
+                })
+                .collect::<String>();
+            assert!(text.contains(expected), "{format}: {text}");
+        }
     }
     #[test]
     fn section_page_count_inserts_a_field_at_the_header_cursor() {

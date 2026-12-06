@@ -875,7 +875,11 @@ fn doc_section_properties(
                         2 => "lowerRoman",
                         3 => "upperLetter",
                         4 => "lowerLetter",
+                        0x0B => "japaneseCounting",
                         0x0E => "decimalFullWidth",
+                        0x10 => "japaneseLegal",
+                        0x14 => "aiueoFullWidth",
+                        0x15 => "irohaFullWidth",
                         code => {
                             warnings.push(format!(
                                 "旧 doc のページ番号書式 0x{code:02X} は十進数で表示します。"

@@ -2969,7 +2969,11 @@ fn doc_page_number_format_code(format: docx::PageNumberFormat) -> u8 {
         LowerRoman => 2,
         UpperLetter => 3,
         LowerLetter => 4,
+        JapaneseCounting => 0x0B,
         FullWidth => 0x0E,
+        JapaneseLegal => 0x10,
+        AiueoFullWidth => 0x14,
+        IrohaFullWidth => 0x15,
     }
 }
 
@@ -4524,6 +4528,43 @@ fn initial_doc_streams_reopen_with_utf16_text_and_landscape_page_geometry() {
     let (width, height) = reopened.print.size();
     assert!((width - expected_w).abs() < 0.05 && (height - expected_h).abs() < 0.05);
     assert_eq!(reopened.print.page_margins().left, 36.);
+}
+
+#[test]
+fn japanese_page_number_formats_survive_doc_conversion_and_editing() {
+    use docx::PageNumberFormat::*;
+
+    let dir = std::env::temp_dir().join(format!("wxele-doc-page-number-{}", new_chart_id()));
+    std::fs::create_dir(&dir).unwrap();
+    let source = dir.join("numbering.docx");
+    let target = dir.join("numbering.doc");
+    let mut document = Document::new(Kind::Document);
+    document.set_text("日本語のページ番号");
+    docx::set_section_page_number(&mut document, 0, Some(3)).unwrap();
+    docx::set_section_page_number_format(&mut document, 0, JapaneseCounting).unwrap();
+    crate::formats::save(&mut document, &source).unwrap();
+    let mut document = crate::formats::open(&source).unwrap();
+    crate::formats::save(&mut document, &target).unwrap();
+    let mut document = crate::formats::open(&target).unwrap();
+    assert_eq!(
+        docx::section_page_number(&document, 0).unwrap().2,
+        Some(JapaneseCounting)
+    );
+    for format in [
+        JapaneseLegal,
+        AiueoFullWidth,
+        IrohaFullWidth,
+        JapaneseCounting,
+    ] {
+        docx::set_section_page_number_format(&mut document, 0, format).unwrap();
+        crate::formats::save(&mut document, &target).unwrap();
+        document = crate::formats::open(&target).unwrap();
+        let (_, start, actual) = docx::section_page_number(&document, 0).unwrap();
+        assert_eq!((start, actual), (Some(3), Some(format)));
+    }
+    std::fs::remove_file(source).unwrap();
+    std::fs::remove_file(target).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }
 
 #[test]
