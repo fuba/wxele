@@ -3511,3 +3511,8 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 ## 表計算の縦並びルビ（22b25800）
 
 - Linux x64 の GUI で、空行を挟む「東京」と「大阪」の右側にそれぞれの読みが付くことを確認した。上揃えと均等割り付けを比較し、読みが親文字に合わせて移動することを画面と印刷 PDF の両方で確認した。各 PDF は1ページ。検証画像と入力は `artifacts/stacked-ruby-linux/`。Linux のライブラリテストは1,867件通過、3件スキップ。
+
+## 表計算の印刷範囲解除（68b5530d）
+
+- Linux x64 で XLSX と XLS の複数の印刷範囲をリボンから解除した。取り消しとやり直しを経て保存し、再読込後に保存形式と設定を確認した。各ファイルの印刷 PDF は解除前の2ページから1ページになった。
+- Windows x64 でも、旧 XLS の解除前と解除後のファイルを開き、リボン上の保存済み範囲と直接 PDF のページ数が Linux での検証と一致した。Windows での解除操作自体と物理プリンターは未確認。証跡は `artifacts/clear-print-range-linux/`、`artifacts/clear-print-range-xls-linux/`、`artifacts/clear-print-range-xls-windows/`。
