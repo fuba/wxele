@@ -17,14 +17,18 @@ trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; rm -rf -
 window=$(timeout 15s xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 sleep 1.5
+width=$(xdotool getwindowgeometry --shell "$window" | awk -F= '$1 == "WIDTH" {print $2}')
+[[ "$width" =~ ^[1-9][0-9]*$ ]]
 
 move_pointer() {
-    xdotool mousemove --window "$window" "$1" "$2"
+    # Positions refer to the default 1460-wide window at 100% system scale.
+    xdotool mousemove --window "$window" \
+        "$(( ($1 * width + 730) / 1460 ))" "$(( ($2 * width + 730) / 1460 ))"
     sleep 0.2
 }
 
 focus_ruby_size() {
-    move_pointer 1320 130
+    move_pointer 1100 118
     xdotool click 1
 }
 
@@ -43,16 +47,16 @@ save_and_inspect() {
 }
 
 # Select the second fixture row.
-move_pointer 100 350
+move_pointer 100 327
 xdotool click 1
 sleep 0.4
 set_ruby_size 4.5
 printf '['
 save_and_inspect
 
-move_pointer 100 302
+move_pointer 100 278
 xdotool mousedown 1
-move_pointer 100 350
+move_pointer 100 327
 xdotool mouseup 1
 sleep 0.4
 set_ruby_size 3.5

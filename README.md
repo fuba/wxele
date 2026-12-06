@@ -167,7 +167,7 @@ Windows x64 と Ubuntu x64（WSL2）でビルド、起動、印刷プレビュ�
 Linux は X11 または Wayland とシステムフォントが必要です。GPU 描画を初期化できない場合は、ソフトウェア描画に切り替わります。
 
 表計算と文書の印刷レイアウトでは、`sans-serif`、`serif`、`monospace` を一般書体の指定として扱います。配布版では、それぞれ DejaVu Sans、Liberation Serif、Liberation Mono を使用します。Times New Roman など文書が名前で指定した書体は、インストール済みならその書体を使います。 指定書体がない場合は同梱の互換書体を使います。たとえば Times New Roman は Liberation Serif で代替します。出力先で使えるフォントによって、印刷時の字形に差が出る場合があります。
-macOS / Linux の印刷は OS の `lpr` と、設定済みのプリンターを使用します。
+macOS / Linux の印刷は OS の `lpr` と、設定済みの CUPS キューを使用します。Debian・Ubuntu では `lpr` は `cups-bsd` パッケージに含まれます。
 
 ## 基本操作
 
