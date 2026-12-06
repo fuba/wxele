@@ -3627,3 +3627,9 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 - Windows と Linux の x64 配布版をローカルでビルドした。出力先は `dist/print-990a9543/`。ZIP の 925 件と tar.gz の 1,045 件を、目録と照合した。両版で JavaScript・Node.js・非 Rust 処理エンジンの依存監査が通過した。
 - 両版の配布物から起動し、XLSX・XLS・DOCX・DOC・PPTX・PPT をそれぞれ PDF に出力した。両版とも合計 7 ページ。Linux の GUI は WSLg の X11 と XKB ライブラリで確認した。
 - Windows と WSL のビルドキャッシュを合わせて 5 GB の上限を適用した。Windows の配布物を作成した後、再生成可能な release 出力を約 1.4 GiB 整理してから Linux をビルドした。完了時の両環境の Cargo レジストリと target の計測値は計 3,450,060,800 バイト。GitHub Actions は無効。
+
+## 表計算の操作と表示寸法を改善した配布版（ee0abbe0）
+
+- Windows と Linux の x64 配布アーカイブを `dist/desktop-ee0abbe0/` に作成した。両版の JavaScript・Node.js・非 Rust の文書処理エンジンの依存監査を行い、ZIP の 925 件と tar.gz の 1,045 件を目録と照合した。
+- 両版の配布物から起動し、6 形式を合計 7 ページの PDF に出力した。Windows のセル書式リボンは `windows-cell-format.png` に記録した。Linux の配布物を使い、ウィンドウ縮小後も選択セル Q28 が右下に残ることを確認した。証跡は `artifacts/grid-window-selection-20261207/package/`。
+- Linux 版を作成した後、Windows のビルド前に Linux の Wxele 用 release 出力 326.6 MiB を整理した。完了時の Windows と WSL の Cargo レジストリと target は計 4,574,686,068 バイト。GitHub Actions は無効。
