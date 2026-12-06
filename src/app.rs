@@ -7187,6 +7187,8 @@ mod format_editor_tests {
             app.sheet_selection_summary(&sheets[0]).as_deref(),
             Some("平均 4  件数 3  合計 8")
         );
+        let _ = app.update(Message::Scroll(1, 0));
+        assert!(app.selection_summary_cache.borrow().is_some());
         app.filter = "6".into();
         app.filter_active = true;
         let Content::Sheets(sheets) = &app.doc().content else {
@@ -36210,6 +36212,13 @@ struct FilteredSheetRows {
     ordered: std::rc::Rc<[u32]>,
 }
 
+struct SelectionSummary {
+    sheet: (usize, usize),
+    selection: [(u32, u32); 2],
+    filter: Option<String>,
+    text: String,
+}
+
 type GridNotes = std::collections::BTreeMap<(u32, u32), String>;
 
 struct SheetNoteCache {
@@ -36376,6 +36385,7 @@ pub struct App {
     sheet_note_cache: std::cell::RefCell<Option<SheetNoteCache>>,
     show_sheet_note: bool,
     filtered_rows_cache: std::cell::RefCell<Option<FilteredSheetRows>>,
+    selection_summary_cache: std::cell::RefCell<Option<SelectionSummary>>,
     section_page_number_draft: Option<(usize, String)>,
     word_tab_interval_draft: Option<String>,
     word_paragraph_tab_position: String,
@@ -37872,6 +37882,7 @@ impl App {
             sheet_note_cache: Default::default(),
             show_sheet_note: false,
             filtered_rows_cache: Default::default(),
+            selection_summary_cache: Default::default(),
             print_range_draft: String::new(),
             repeat_title_drafts: Default::default(),
             repeat_title_draft_dirty: [false; 2],
@@ -37918,6 +37929,7 @@ impl App {
         self.overflow_index.get_mut().take();
         self.sheet_note_cache.get_mut().take();
         self.filtered_rows_cache.get_mut().take();
+        self.selection_summary_cache.get_mut().take();
         &mut self.tabs[self.active].doc
     }
     fn show_ribbon_tab(&mut self, name: &'static str) {
@@ -37944,6 +37956,7 @@ impl App {
         self.overflow_index.get_mut().take();
         self.sheet_note_cache.get_mut().take();
         self.filtered_rows_cache.get_mut().take();
+        self.selection_summary_cache.get_mut().take();
         self.section_page_number_draft = None;
         self.word_tab_interval_draft = None;
         self.word_paragraph_tab_position.clear();
@@ -38750,6 +38763,7 @@ impl App {
         self.print_guide_cache.get_mut().take();
         self.overflow_index.get_mut().take();
         self.filtered_rows_cache.get_mut().take();
+        self.selection_summary_cache.get_mut().take();
         self.refresh_word_editor();
         if self.capture_path.is_some() {
             return;
@@ -42880,6 +42894,7 @@ impl App {
                 | Message::Noop
         ) {
             self.filtered_rows_cache.get_mut().take();
+            self.selection_summary_cache.get_mut().take();
         }
         if matches!(
             message,
@@ -58580,6 +58595,16 @@ impl App {
         {
             return None;
         }
+        let sheet_key = (self.active, self.sheet);
+        let selection = [self.selected, self.end];
+        let filter = self.filter_active.then_some(self.filter.as_str());
+        if let Some(summary) = self.selection_summary_cache.borrow().as_ref()
+            && summary.sheet == sheet_key
+            && summary.selection == selection
+            && summary.filter.as_deref() == filter
+        {
+            return Some(summary.text.clone());
+        }
         let (top, left, bottom, right) = self.selected_range();
         let filtered = self.filtered_sheet_rows(sheet);
         let mut count = 0;
@@ -58628,7 +58653,7 @@ impl App {
                 }
             }
         }
-        if numbers > 0 && sum.is_finite() {
+        let text = if numbers > 0 && sum.is_finite() {
             let concise = |value: f64| {
                 if value != 0. && !(1e-9..1e12).contains(&value.abs()) {
                     format!("{value:.6e}")
@@ -58636,14 +58661,21 @@ impl App {
                     crate::number_format::numeric(&value.to_string(), "General")
                 }
             };
-            Some(format!(
+            format!(
                 "平均 {}  件数 {count}  合計 {}",
                 concise(sum / f64::from(numbers)),
                 concise(sum)
-            ))
+            )
         } else {
-            Some(format!("件数 {count}"))
-        }
+            format!("件数 {count}")
+        };
+        self.selection_summary_cache.replace(Some(SelectionSummary {
+            sheet: sheet_key,
+            selection,
+            filter: filter.map(str::to_owned),
+            text: text.clone(),
+        }));
+        Some(text)
     }
 
     fn remember_sheet_view_origin(&mut self) {
