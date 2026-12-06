@@ -6408,6 +6408,37 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn opening_sheet_phonetics_uses_selected_graphemes_and_their_occurrence() {
+        let mut app = app();
+        let text = "'東京👩‍💻東京";
+        let _ = app.update(Message::CellInput(text.into()));
+        let _ = app.update(Message::GridTextSelection(text.into(), Some((4, 6))));
+        let _ = app.update(Message::OpenSheetPhonetics);
+        assert_eq!(app.sheet_phonetic_base, "東京");
+        assert_eq!(app.sheet_phonetic_occurrence, "2");
+        assert!(app.sheet_phonetic_draft.is_empty());
+
+        let _ = app.update(Message::SheetPhoneticDraft("とうきょう".into()));
+        let _ = app.update(Message::ApplySheetPhonetic);
+        for extension in ["xls", "xlsx"] {
+            let path = std::env::temp_dir()
+                .join(format!("wxele-selected-phonetic-{}.{extension}", new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let doc = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let Content::Sheets(sheets) = &doc.content else {
+                unreachable!()
+            };
+            let cell = sheets[0].cell(1, 1).unwrap();
+            let [run] = cell.phonetic_runs.as_slice() else {
+                panic!("expected one partial reading");
+            };
+            assert_eq!((run.start, run.end), (7, 9));
+            assert_eq!(run.text, "とうきょう");
+        }
+    }
+
+    #[test]
     fn cell_emphasis_applies_only_to_selected_graphemes_and_round_trips() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Spreadsheet));
@@ -39551,6 +39582,16 @@ impl App {
         }
     }
 
+    fn selected_phonetic_parent(&self) -> Option<(String, String)> {
+        let (cell, range) = self.selected_cell_text()?;
+        let base = cell.input.strip_prefix('\'').unwrap_or(&cell.input);
+        let text = base.get(range.clone())?;
+        let start = base.get(..range.start)?.encode_utf16().count();
+        let end = start + text.encode_utf16().count();
+        let occurrence = phonetic_occurrence(base, text, (start, end))?;
+        Some((text.into(), occurrence))
+    }
+
     fn adjacent_sheet_phonetic_run(
         &self,
         cell: &Cell,
@@ -39611,13 +39652,7 @@ impl App {
                 .find(|run| (run.start, run.end) == (start, end))?;
             let utf16: Vec<_> = base.encode_utf16().collect();
             let selected = String::from_utf16(utf16.get(start..end)?).ok()?;
-            let mut matches = sheet_phonetic_matches(base, &selected).enumerate();
-            let (index, _) = matches.find(|(_, range)| *range == (start, end))?;
-            let occurrence = if index == 0 && matches.next().is_none() {
-                String::new()
-            } else {
-                (index + 1).to_string()
-            };
+            let occurrence = phonetic_occurrence(base, &selected, (start, end))?;
             Some((selected, occurrence, run.text.clone()))
         })();
         let Some((base, occurrence, reading)) = target else {
@@ -57438,6 +57473,7 @@ impl App {
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
                 }
+                let parent = self.selected_phonetic_parent();
                 self.commit();
                 self.grid_inline_edit = false;
                 if let Content::Sheets(sheets) = &self.doc().content
@@ -57447,7 +57483,13 @@ impl App {
                 {
                     self.select_cells((row, col), (row, col));
                 }
-                self.select_initial_partial_phonetic();
+                if let Some((base, occurrence)) = parent {
+                    self.sheet_phonetic_base = base;
+                    self.sheet_phonetic_occurrence = occurrence;
+                    self.sync_sheet_phonetic_reading();
+                } else {
+                    self.select_initial_partial_phonetic();
+                }
                 self.show_ribbon_tab("表示");
                 self.reveal_sheet_phonetics = true;
                 self.ribbon_collapsed = ui_runtime::ribbon_collapsed(self.ribbon_collapsed, false);
@@ -61690,6 +61732,16 @@ fn sheet_phonetic_edit_range(
         }
     }
     Ok(range)
+}
+
+fn phonetic_occurrence(base: &str, text: &str, range: (usize, usize)) -> Option<String> {
+    let mut matches = sheet_phonetic_matches(base, text).enumerate();
+    let (index, _) = matches.find(|&(_, candidate)| candidate == range)?;
+    Some(if index == 0 && matches.next().is_none() {
+        String::new()
+    } else {
+        (index + 1).to_string()
+    })
 }
 
 fn sheet_phonetic_matches(
