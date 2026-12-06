@@ -1636,6 +1636,44 @@ fn row_measures_do_not_prevent_printing_the_parent_label_after_a_break() {
         .collect::<String>();
     assert!(printed.contains("東京"), "{printed}");
     assert!(!printed.contains("売上"), "{printed}");
+
+    // A blank row breaks the item chain. Its successor must not borrow labels
+    // from an earlier group even when it declares repeated items.
+    let mut table =
+        cache_xml(doc.package.as_ref().unwrap(), &doc.pivot_record_edits, part).unwrap();
+    let mut rows = table.child_mut("rowItems").unwrap().elements_mut();
+    rows.next().unwrap();
+    let blank = rows.next().unwrap();
+    blank.set("t", "blank");
+    blank.set("r", "0");
+    let third = rows.next().unwrap();
+    third.set("t", "data");
+    third.set("r", "2");
+    third.children.clear();
+    drop(rows);
+    doc.pivot_record_edits
+        .insert(part.into(), String::from_utf8(table.bytes()).unwrap());
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let sheet = &mut sheets[2];
+    sheet.print.row_breaks = vec![5];
+    sheet.ensure_cell(6, 3).input = "30".into();
+    sheet.cells.remove("A6");
+    sheet.cells.remove("B6");
+    doc.recalculate();
+    let pages = layout::pages_for(&doc, &mut TextEngine::default(), PrintScope::Sheet(2)).unwrap();
+    assert_eq!(pages.len(), 2);
+    let printed = pages[1]
+        .draws
+        .iter()
+        .filter_map(|draw| match draw {
+            Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+            _ => None,
+        })
+        .collect::<String>();
+    assert!(printed.contains("30"), "{printed}");
+    assert!(!printed.contains("東京"), "{printed}");
 }
 
 pub(crate) fn print_item_labels(
@@ -1695,9 +1733,6 @@ pub(crate) fn print_item_labels(
         };
         let mut origins = vec![None; fields.len()];
         for (row, item) in (first..=bottom).zip(items) {
-            if !matches!(item.attr("t").map(str::trim), None | Some("data")) {
-                continue;
-            }
             let Some(repeated) = item
                 .attr("r")
                 .unwrap_or("0")
@@ -1709,6 +1744,12 @@ pub(crate) fn print_item_labels(
                 origins.fill(None);
                 continue;
             };
+            if !matches!(item.attr("t").map(str::trim), None | Some("data")) {
+                // The next item's repeat count refers to this row. Only an
+                // inherited prefix can still refer to earlier data labels.
+                origins[repeated..].fill(None);
+                continue;
+            }
             for (offset, origin) in origins.iter_mut().enumerate().filter(|(i, _)| fields[*i]) {
                 let col = left + offset as u32;
                 if sheet
