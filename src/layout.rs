@@ -3126,6 +3126,12 @@ fn build_pages(
                 }
                 let mut objects = objects.into_iter().peekable();
                 let title_lines = s.title.split('\n').count();
+                let (slide_title, slide_body) = text
+                    .rendered_text
+                    .as_ref()
+                    .map_or((s.title.as_str(), s.body.as_str()), |(title, body)| {
+                        (title.as_str(), body.as_str())
+                    });
                 if text.boxes.is_empty() {
                     p.draws.extend(objects.by_ref().map(|(_, draw)| draw));
                     let hidden = |index| text.hidden_fallback_lines.binary_search(&index).is_ok();
@@ -3133,7 +3139,7 @@ fn build_pages(
                         draw_slide_text(
                             &mut p,
                             engine,
-                            &s.title,
+                            slide_title,
                             &title,
                             text.spans.get(..title_lines).unwrap_or_default(),
                             [x, title_y, width * 0.9, height * 0.18],
@@ -3144,12 +3150,11 @@ fn build_pages(
                     let filtered_spans;
                     let (body_text, body_spans) = if text.hidden_fallback_lines.is_empty() {
                         (
-                            s.body.as_str(),
+                            slide_body,
                             text.spans.get(title_lines..).unwrap_or_default(),
                         )
                     } else {
-                        let visible = s
-                            .body
+                        let visible = slide_body
                             .split('\n')
                             .enumerate()
                             .filter(|(i, _)| !hidden(i + title_lines));
@@ -3175,7 +3180,10 @@ fn build_pages(
                         None,
                     )?;
                 } else {
-                    let lines: Vec<_> = s.title.split('\n').chain(s.body.split('\n')).collect();
+                    let lines: Vec<_> = slide_title
+                        .split('\n')
+                        .chain(slide_body.split('\n'))
+                        .collect();
                     for text_box in text.boxes {
                         while objects
                             .peek()

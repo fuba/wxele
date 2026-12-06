@@ -617,6 +617,7 @@ pub(crate) struct SlideThemeCache {
     layouts: BTreeMap<String, Option<SlideTheme>>,
     slide_overrides: BTreeMap<String, Option<(String, Element)>>,
     default_text: std::cell::OnceCell<Option<Element>>,
+    first_slide_number: std::cell::OnceCell<i32>,
     background_images: BackgroundImageCache,
 }
 
@@ -775,6 +776,7 @@ impl SlideTheme {
         package: &Package,
         slide: &Element,
         context: SlideTextContext<'_>,
+        number: Option<&str>,
     ) -> Vec<InheritedSlideObject> {
         if matches!(slide.attr("showMasterSp"), Some("0" | "false")) {
             return Vec::new();
@@ -808,6 +810,17 @@ impl SlideTheme {
                         charts.next().unwrap(),
                     )));
                 }
+                let refreshed_shape = number.and_then(|number| {
+                    let mut fields = Vec::new();
+                    shape.all("fld", &mut fields);
+                    if !fields.into_iter().any(is_slide_number_field) {
+                        return None;
+                    }
+                    let mut refreshed = shape.clone();
+                    refresh_slide_number_fields(&mut refreshed, number);
+                    Some(refreshed)
+                });
+                let shape = refreshed_shape.as_ref().unwrap_or(shape);
                 if let Some(text) =
                     inherited_shape_text(shape, group, context, colors, package, part)
                 {
@@ -2154,6 +2167,74 @@ fn multiline_title_can_be_added_after_existing_nontext_shapes() {
 }
 
 #[test]
+fn slide_number_fields_follow_presentation_order_and_start_number() {
+    let mut doc = Document::new(Kind::Presentation);
+    let Content::Slides(slides) = &mut doc.content else {
+        unreachable!()
+    };
+    slides[0].title = "9".into();
+    slides[0].body = "印刷テスト".into();
+    slides.push(slides[0].clone());
+    let mut package = write(&doc).unwrap();
+    let mut main = package.get(PRESENTATION).unwrap();
+    main.set("firstSlideNum", "9");
+    package.put(PRESENTATION, &main);
+    for index in 1..=2 {
+        let part = format!("ppt/slides/wxele-slide{index}.xml");
+        let mut root = package.get(&part).unwrap();
+        let paragraph = root
+            .child_ns_mut("cSld", P)
+            .unwrap()
+            .child_ns_mut("spTree", P)
+            .unwrap()
+            .child_ns_mut("sp", P)
+            .unwrap()
+            .child_ns_mut("txBody", P)
+            .unwrap()
+            .child_ns_mut("p", A)
+            .unwrap();
+        let run = paragraph.child_ns_mut("r", A).unwrap();
+        let mut field = run.new_child("fld");
+        field.set("type", "slidenum");
+        field.set("id", "{19AC5400-753B-4737-ACED-B513C9D161C2}");
+        field.children = std::mem::take(&mut run.children);
+        *run = field;
+        package.put(&part, &root);
+    }
+    let mut doc = read(package).unwrap();
+    let Content::Slides(slides) = &mut doc.content else {
+        unreachable!()
+    };
+    slides.swap(0, 1);
+    let Content::Slides(slides) = &doc.content else {
+        unreachable!()
+    };
+    let mut themes = SlideThemeCache::default();
+    assert_eq!(
+        slides[0].source_part.as_deref(),
+        Some("ppt/slides/wxele-slide2.xml")
+    );
+    assert!(
+        slide_text(&doc, &slides[0], &mut themes)
+            .rendered_text
+            .is_none()
+    );
+    let text = slide_text(&doc, &slides[1], &mut themes);
+    assert_eq!(text.rendered_text.unwrap().0, "10");
+    assert_eq!(slides[1].title, "9");
+    let pages = crate::layout::pages(&doc, &mut crate::layout::TextEngine::default()).unwrap();
+    let printed_number: String = pages[1]
+        .draws
+        .iter()
+        .filter_map(|draw| match draw {
+            crate::layout::Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(printed_number, "10印刷テスト");
+}
+
+#[test]
 fn ordinary_text_box_named_title_keeps_following_lines_in_body() {
     let doc = Document::new(Kind::Presentation);
     let mut package = write(&doc).unwrap();
@@ -3048,6 +3129,7 @@ fn paragraph_end_properties(paragraph: &Element) -> Option<&Element> {
 
 #[derive(Default)]
 pub(crate) struct SlideText {
+    pub rendered_text: Option<(String, String)>,
     pub hidden_fallback_lines: Vec<usize>,
     pub spans: Vec<Vec<word_runs::Span>>,
     pub boxes: Vec<SlideTextBox>,
@@ -8323,6 +8405,33 @@ fn unprinted_table_node(element: &Element) -> bool {
                 .any(|name| matches!(element.attr(name), Some("1" | "true"))))
 }
 
+fn is_slide_number_field(element: &Element) -> bool {
+    element.local() == "fld"
+        && element.namespace_uri() == Some(A)
+        && element.attr("type") == Some("slidenum")
+}
+
+fn refresh_slide_number_fields(element: &mut Element, number: &str) -> bool {
+    if is_slide_number_field(element) {
+        if let Some(text) = element.child_ns_mut("t", A) {
+            if text.text() == number {
+                return false;
+            }
+            text.children = vec![Node::Text(number.into())];
+        } else {
+            let mut text = element.new_child("t");
+            text.children.push(Node::Text(number.into()));
+            element.push(text);
+        }
+        return true;
+    }
+    let mut changed = false;
+    for child in element.elements_mut() {
+        changed |= refresh_slide_number_fields(child, number);
+    }
+    changed
+}
+
 pub(crate) fn slide_text(doc: &Document, slide: &Slide, themes: &mut SlideThemeCache) -> SlideText {
     let Some((package, part)) = doc.package.as_deref().zip(slide.source_part.as_deref()) else {
         if (doc.path.is_none() && slide.legacy_ppt_id.is_none() && slide.source_part.is_none())
@@ -8373,11 +8482,36 @@ pub(crate) fn slide_text(doc: &Document, slide: &Slide, themes: &mut SlideThemeC
         };
         root = original;
     }
+    let number = if let Content::Slides(slides) = &doc.content {
+        slides
+            .iter()
+            .position(|candidate| std::ptr::eq(candidate, slide))
+            .or_else(|| {
+                slides
+                    .iter()
+                    .position(|candidate| candidate.source_part.as_deref() == Some(part))
+            })
+            .map(|index| {
+                let first = themes.first_slide_number.get_or_init(|| {
+                    package
+                        .get(PRESENTATION)
+                        .ok()
+                        .and_then(|root| root.attr("firstSlideNum")?.parse().ok())
+                        .unwrap_or(1)
+                });
+                (i64::from(*first) + index as i64).to_string()
+            })
+    } else {
+        None
+    };
+    let refreshed = number
+        .as_deref()
+        .is_some_and(|number| edited.is_ok() && refresh_slide_number_fields(&mut root, number));
     let hidden_fallback_lines = hidden_table_paragraphs(&root);
     let shapes = slide_shapes(&root);
     let context = themes.get(package, part);
     let inherited_objects = context.theme.map_or_else(Vec::new, |theme| {
-        theme.inherited_objects(package, &root, context)
+        theme.inherited_objects(package, &root, context, number.as_deref())
     });
     let colors = context.colors(&root);
     let background_fill = slide
@@ -8387,7 +8521,7 @@ pub(crate) fn slide_text(doc: &Document, slide: &Slide, themes: &mut SlideThemeC
         .flatten();
     let objects = slide_objects(package, part, &shapes, &colors);
     let charts = slide_charts(package, part, &shapes, &colors);
-    let Ok(lines) = edited else {
+    let Ok(mut lines) = edited else {
         return SlideText {
             hidden_fallback_lines,
             objects,
@@ -8412,13 +8546,24 @@ pub(crate) fn slide_text(doc: &Document, slide: &Slide, themes: &mut SlideThemeC
         &colors,
     );
     let paragraph_count = paragraphs.len();
+    let title_lines = slide.title.split('\n').count();
+    let rendered_text = if refreshed && paragraph_count == lines.len() {
+        for (line, (paragraph, _, _)) in lines.iter_mut().zip(&paragraphs) {
+            if paragraph.elements().any(is_slide_number_field) {
+                *line = paragraph_text(paragraph);
+            }
+        }
+        let (title, body) = lines.split_at(title_lines.min(lines.len()));
+        Some((title.join("\n"), body.join("\n")))
+    } else {
+        None
+    };
     let boxes = if paragraph_count == lines.len() {
         slide_text_boxes(&shapes, paragraph_count, context, &colors, package, part)
             .unwrap_or_default()
     } else {
         Vec::new()
     };
-    let title_lines = slide.title.split('\n').count();
     let mut spans: Vec<_> = paragraphs
         .into_iter()
         .zip(lines)
@@ -8440,6 +8585,7 @@ pub(crate) fn slide_text(doc: &Document, slide: &Slide, themes: &mut SlideThemeC
         }
     }
     SlideText {
+        rendered_text,
         hidden_fallback_lines,
         spans,
         boxes,
