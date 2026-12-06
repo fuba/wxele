@@ -1522,6 +1522,13 @@ fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
         height,
     )?];
     for slide in input {
+        if slide
+            .legacy_text_emphasis
+            .iter()
+            .any(|style| style.typefaces.iter().any(|faces| !faces.is_empty()))
+        {
+            return Err("書体を指定したスライドは PPTX で保存してください".into());
+        }
         if slide.inherited_background.is_some()
             || slide.legacy_gradient.is_some()
             || !slide.legacy_shapes.is_empty()

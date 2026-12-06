@@ -10,6 +10,9 @@ mod drawing;
 
 const DOCUMENT: u16 = 1000;
 const DOCUMENT_ATOM: u16 = 1001;
+const DOCUMENT_TEXT_INFO: u16 = 0x03f2;
+const FONT_COLLECTION: u16 = 0x07d5;
+const FONT_ENTITY: u16 = 0x0fb7;
 const DOCUMENT_RIGHT_TO_LEFT: usize = 38;
 const END_DOCUMENT: u16 = 1002;
 const ROUND_TRIP_TABLE_STYLES: u16 = 0x0428;
@@ -222,6 +225,7 @@ impl TextBodies {
                         && (!ranges.sizes.is_empty()
                             || !ranges.colors.is_empty()
                             || !ranges.baselines.is_empty()
+                            || ranges.typefaces.iter().any(|ranges| !ranges.is_empty())
                             || ranges.flags.iter().any(|ranges| !ranges.is_empty()))
                     {
                         self.emphasis.insert(index, ranges);
@@ -447,8 +451,10 @@ fn legacy_placeholder_underlines_respect_indent_and_explicit_off() {
     let mut master = 2u16.to_le_bytes().to_vec();
     for (flags, size, baseline) in [(5u16, 24u16, 30i16), (2, 18, -25)] {
         master.extend(0u32.to_le_bytes());
-        master.extend((0x000e_0000u32 | 7).to_le_bytes());
+        master.extend((0x002f_0000u32 | 7).to_le_bytes());
         master.extend(flags.to_le_bytes());
+        master.extend(7u16.to_le_bytes());
+        master.extend(9u16.to_le_bytes());
         master.extend(size.to_le_bytes());
         master.extend([0, 0, 0, 5]);
         master.extend(baseline.to_le_bytes());
@@ -461,11 +467,12 @@ fn legacy_placeholder_underlines_respect_indent_and_explicit_off() {
         style.extend(level.to_le_bytes());
         style.extend(0u32.to_le_bytes());
     }
-    for (count, mask) in [(1u32, 0u32), (2, 0x000c_0004), (5, 0)] {
+    for (count, mask) in [(1u32, 0u32), (2, 0x004c_0004), (5, 0)] {
         style.extend(count.to_le_bytes());
         style.extend(mask.to_le_bytes());
         if mask != 0 {
             style.extend(0u16.to_le_bytes());
+            style.extend(11u16.to_le_bytes());
             style.extend([178, 12, 65, 0xfe]);
             style.extend(0i16.to_le_bytes());
         }
@@ -499,16 +506,38 @@ fn legacy_placeholder_underlines_respect_indent_and_explicit_off() {
     let mut atom = [0; 24];
     atom[12..16].copy_from_slice(&9u32.to_le_bytes());
     atom[20] = 2;
+    let font_records: Vec<_> = [(7, "Arial"), (9, "ＭＳ 明朝"), (11, "Tahoma")]
+        .into_iter()
+        .flat_map(|(id, name)| {
+            let mut data = [0; 68];
+            let bytes: Vec<_> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            data[..bytes.len()].copy_from_slice(&bytes);
+            test_record(FONT_ENTITY, id << 4, &data)
+        })
+        .collect();
+    let fonts = document_fonts(&test_record(FONT_COLLECTION, 0xf, &font_records)).unwrap();
     let (slide, ..) = slide(
         &test_record(SLIDE_ATOM, 2, &atom),
         bodies,
         &masters,
         &HashMap::from([(9, appearance)]),
+        &fonts,
     )
     .unwrap();
     assert_eq!(slide.legacy_text_underlines[1], [0..3, 7..11]);
     assert_eq!(slide.legacy_text_emphasis[1].bold, [0..11]);
     assert_eq!(slide.legacy_text_emphasis[1].italic, [11..17]);
+    assert_eq!(
+        slide.legacy_text_emphasis[1].typefaces,
+        [
+            vec![
+                (0..3, "Arial".into()),
+                (3..7, "Tahoma".into()),
+                (7..17, "Arial".into())
+            ],
+            vec![(0..17, "ＭＳ 明朝".into())],
+        ]
+    );
     assert_eq!(
         slide.legacy_text_emphasis[1].baseline_shifts,
         [(0..3, 30_000), (7..11, 30_000), (11..17, -25_000)]
@@ -552,7 +581,14 @@ fn legacy_text_emphasis_survives_pptx_conversion_and_keeps_emoji_intact() {
                 .unwrap();
         }
     }
-    let (mut slide, ..) = slide(&[], text, &MasterStyles::new(), &HashMap::new()).unwrap();
+    let (mut slide, ..) = slide(
+        &[],
+        text,
+        &MasterStyles::new(),
+        &HashMap::new(),
+        &HashMap::new(),
+    )
+    .unwrap();
     assert_eq!(slide.legacy_text_underlines, [vec![3..7], vec![1..4]]);
     slide.set_title("追加😀後".into());
     let mut doc = Document::new(crate::model::Kind::Presentation);
@@ -629,7 +665,14 @@ fn outline_levels_follow_visible_legacy_text_and_utf16_offsets() {
         text.add(Record::take(&mut record.as_slice()).unwrap())
             .unwrap();
     }
-    let (mut slide, ..) = slide(&[], text, &MasterStyles::new(), &HashMap::new()).unwrap();
+    let (mut slide, ..) = slide(
+        &[],
+        text,
+        &MasterStyles::new(),
+        &HashMap::new(),
+        &HashMap::new(),
+    )
+    .unwrap();
     assert_eq!(slide.legacy_outline_levels, [0, 2, 1]);
     slide.set_body(slide.body.replace("한국어", "한국어\n中文"));
     // The existing separator is part of the common prefix. The inserted
@@ -681,6 +724,7 @@ fn rotated_group_preserves_text_box_in_pptx() {
         &drawing,
         TextBodies::default(),
         &MasterStyles::new(),
+        &HashMap::new(),
         &HashMap::new(),
     )
     .unwrap();
@@ -812,6 +856,7 @@ fn slide_text_flow_is_read_from_the_containing_shape() {
         &record(DRAWING, 0xf, &children),
         TextBodies::default(),
         &MasterStyles::new(),
+        &HashMap::new(),
         &HashMap::new(),
     )
     .unwrap();
@@ -1044,6 +1089,7 @@ fn slide(
     mut text: TextBodies,
     master_styles: &MasterStyles,
     masters: &HashMap<u32, background::Background>,
+    fonts: &HashMap<u16, String>,
 ) -> Result<(Slide, u32, TextBodies, background::Background)> {
     let mut hidden = false;
     let mut notes_id = 0;
@@ -1179,6 +1225,18 @@ fn slide(
                 master.map(|style| style.baseline),
                 |baseline| baseline != 0,
             ),
+            typefaces: std::array::from_fn(|script| {
+                text.resolve_character_property(
+                    index,
+                    value,
+                    direct.map_or(&[], |ranges| ranges.typefaces[script].as_slice()),
+                    master.map(|style| style.typefaces[script]),
+                    |id| fonts.contains_key(&id),
+                )
+                .into_iter()
+                .filter_map(|(range, id)| fonts.get(&id).map(|face| (range, face.clone())))
+                .collect()
+            }),
         };
         if is_title {
             title = value.clone();
@@ -1231,6 +1289,11 @@ fn slide(
                             (body_offset + range.start..body_offset + range.end, baseline)
                         }),
                 );
+            for (target, faces) in body_emphasis.typefaces.iter_mut().zip(emphasis.typefaces) {
+                target.extend(faces.into_iter().map(|(range, face)| {
+                    (body_offset + range.start..body_offset + range.end, face)
+                }));
+            }
             body_offset += value.len() + 1;
             let paragraphs = text.paragraph_formats.get(&index);
             for (line, _) in value.split('\n').enumerate() {
@@ -1402,6 +1465,27 @@ fn show_name(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&units)
 }
 
+fn document_fonts(mut records: &[u8]) -> Result<HashMap<u16, String>> {
+    let mut fonts = HashMap::new();
+    while !records.is_empty() {
+        let collection = Record::take(&mut records)?;
+        if collection.kind != FONT_COLLECTION || !collection.container() {
+            continue;
+        }
+        let mut entries = collection.data;
+        while !entries.is_empty() {
+            let font = Record::take(&mut entries)?;
+            if font.kind == FONT_ENTITY && font.data.len() == 68 {
+                let name = show_name(&font.data[..64]);
+                if !name.is_empty() && !name.chars().any(char::is_control) {
+                    fonts.entry(font.options >> 4).or_insert(name);
+                }
+            }
+        }
+    }
+    Ok(fonts)
+}
+
 fn read_named_shows(mut records: &[u8]) -> Result<Vec<(String, Vec<u32>)>> {
     let mut shows = Vec::new();
     while !records.is_empty() {
@@ -1464,11 +1548,13 @@ fn parse(bytes: &[u8], current_user: &[u8]) -> Result<Presentation> {
     let mut notes = HashMap::new();
     let mut masters = HashMap::new();
     let mut master_styles = MasterStyles::new();
+    let mut fonts = HashMap::new();
     let mut named_shows = Vec::new();
     let mut show_info = None;
     while !children.is_empty() {
         let record = Record::take(&mut children)?;
         match record.kind {
+            DOCUMENT_TEXT_INFO => fonts.extend(document_fonts(record.data).unwrap_or_default()),
             NAMED_SHOWS => named_shows = read_named_shows(record.data)?,
             SLIDE_SHOW_DOC_INFO if record.data.len() == 80 => show_info = Some(record.data),
             DOCUMENT_ATOM => {
@@ -1587,7 +1673,8 @@ fn parse(bytes: &[u8], current_user: &[u8]) -> Result<Presentation> {
     let mut note_objects = Vec::with_capacity(slides.len());
     let mut slide_text = Vec::with_capacity(slides.len());
     for (index, (data, text, slide_id)) in slides.into_iter().enumerate() {
-        let (mut slide, notes_id, text, background) = slide(data, text, &master_styles, &masters)?;
+        let (mut slide, notes_id, text, background) =
+            slide(data, text, &master_styles, &masters, &fonts)?;
         let (_, offset) = slide_objects[index];
         slide.legacy_shapes = drawing::read(Record::at(bytes, offset, SLIDE)?.data, |color| {
             background.resolve_fill(color, &masters)

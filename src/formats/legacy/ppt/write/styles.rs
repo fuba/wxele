@@ -116,6 +116,7 @@ pub(in crate::formats::legacy::ppt) struct MasterTextStyle {
     pub size: Option<u32>,
     pub color: Option<[u8; 4]>,
     pub baseline: Option<i32>,
+    pub typefaces: [Option<u16>; 2],
 }
 
 pub(super) const FONT_SIZE_MASK: u32 = 1 << 17;
@@ -124,6 +125,20 @@ pub(super) const BASELINE_MASK: u32 = 1 << 19;
 
 fn font_size_offset(mask: u32) -> usize {
     4 + 2 * usize::from(mask & 0x3eb7 != 0) + 2 * (mask & 0x00e1_0000).count_ones() as usize
+}
+
+fn typefaces(bytes: &[u8]) -> [Option<u16>; 2] {
+    let mask = u32at(bytes, 0).unwrap_or_default();
+    let mut offset = 4 + 2 * usize::from(mask & 0x3eb7 != 0);
+    let [generic, east_asian, ansi] = [1 << 16, 1 << 21, 1 << 22].map(|bit| {
+        if mask & bit == 0 {
+            return None;
+        }
+        let index = u16at(bytes, offset).ok();
+        offset += 2;
+        index.filter(|index| *index <= 0x0fff)
+    });
+    [ansi.or(generic), east_asian]
 }
 
 fn font_size(bytes: &[u8]) -> Option<u32> {
@@ -200,6 +215,7 @@ pub(in crate::formats::legacy::ppt) fn master_text_styles(
             size: font_size(cf),
             color: text_color(cf),
             baseline: baseline_shift(cf),
+            typefaces: typefaces(cf),
         };
         bytes = tail;
     }
@@ -238,6 +254,7 @@ pub(in crate::formats::legacy::ppt) struct EmphasisRanges {
     pub sizes: Vec<(std::ops::Range<usize>, u32)>,
     pub colors: Vec<(std::ops::Range<usize>, [u8; 4])>,
     pub baselines: Vec<(std::ops::Range<usize>, i32)>,
+    pub typefaces: [Vec<(std::ops::Range<usize>, u16)>; 2],
 }
 
 fn push_text_range<T: PartialEq>(
@@ -302,6 +319,11 @@ pub(in crate::formats::legacy::ppt) fn outline_emphasis(
         }
         if let Some(baseline) = baseline_shift(run.properties) {
             push_text_range(&mut ranges.baselines, start, end, baseline);
+        }
+        for (ranges, font) in ranges.typefaces.iter_mut().zip(typefaces(run.properties)) {
+            if let Some(font) = font {
+                push_text_range(ranges, start, end, font);
+            }
         }
     }
     Some(ranges)

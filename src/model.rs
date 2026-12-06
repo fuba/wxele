@@ -6921,6 +6921,13 @@ pub struct LegacySlideEmphasis {
     /// Baseline shifts in thousandths of a percent, as in DrawingML.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub baseline_shifts: Vec<(std::ops::Range<usize>, i32)>,
+    /// Explicit Latin and East Asian typefaces, in that order.
+    #[serde(default, skip_serializing_if = "legacy_typefaces_empty")]
+    pub typefaces: [Vec<(std::ops::Range<usize>, String)>; 2],
+}
+
+fn legacy_typefaces_empty(faces: &[Vec<(std::ops::Range<usize>, String)>; 2]) -> bool {
+    faces.iter().all(Vec::is_empty)
 }
 
 impl LegacySlideEmphasis {
@@ -6931,6 +6938,7 @@ impl LegacySlideEmphasis {
             && self.font_sizes.is_empty()
             && self.text_colors.is_empty()
             && self.baseline_shifts.is_empty()
+            && legacy_typefaces_empty(&self.typefaces)
     }
 
     fn rebase(&mut self, old: &str, new: &str) {
@@ -6945,6 +6953,11 @@ impl LegacySlideEmphasis {
         }
         if !self.baseline_shifts.is_empty() && old != new {
             self.baseline_shifts = rebase_slide_text_runs(old, new, &self.baseline_shifts);
+        }
+        for faces in &mut self.typefaces {
+            if !faces.is_empty() && old != new {
+                *faces = rebase_slide_text_runs(old, new, faces);
+            }
         }
     }
 }
@@ -7062,7 +7075,7 @@ fn rebase_slide_text_ranges(old: &str, new: &str, ranges: &mut Vec<std::ops::Ran
     );
 }
 
-fn rebase_slide_text_runs<T: Copy + PartialEq>(
+fn rebase_slide_text_runs<T: Clone + PartialEq>(
     old: &str,
     new: &str,
     runs: &[(std::ops::Range<usize>, T)],
@@ -7088,12 +7101,12 @@ fn rebase_slide_text_runs<T: Copy + PartialEq>(
     let mut updated: Vec<_> = runs
         .iter()
         .filter(|(range, _)| range.start < prefix)
-        .map(|(range, value)| (range.start..range.end.min(prefix), *value))
+        .map(|(range, value)| (range.start..range.end.min(prefix), value.clone()))
         .collect();
     if let Some((_, value)) = inherit
         && prefix < new_end
     {
-        updated.push((prefix..new_end, *value));
+        updated.push((prefix..new_end, value.clone()));
     }
     updated.extend(
         runs.iter()
@@ -7101,7 +7114,7 @@ fn rebase_slide_text_runs<T: Copy + PartialEq>(
             .map(|(range, value)| {
                 (
                     new_end + (range.start.max(old_end) - old_end)..new_end + (range.end - old_end),
-                    *value,
+                    value.clone(),
                 )
             }),
     );

@@ -1831,7 +1831,7 @@ fn text_paragraph(line: &str, title: bool) -> Element {
     p
 }
 
-fn slide_style_ranges<T: Copy>(
+fn slide_style_ranges<T: Clone>(
     ranges: &[(std::ops::Range<usize>, T)],
     line: &str,
     start: usize,
@@ -1847,7 +1847,7 @@ fn slide_style_ranges<T: Copy>(
             let to = range.end.min(end) - start;
             if from < to && line.is_char_boundary(from) && line.is_char_boundary(to) {
                 boundaries.extend([from, to]);
-                Some((from..to, *value))
+                Some((from..to, value.clone()))
             } else {
                 None
             }
@@ -1901,6 +1901,10 @@ fn apply_legacy_emphasis(
         let sizes = slide_style_ranges(&emphasis.font_sizes, line, start, &mut boundaries);
         let colors = slide_style_ranges(&emphasis.text_colors, line, start, &mut boundaries);
         let baselines = slide_style_ranges(&emphasis.baseline_shifts, line, start, &mut boundaries);
+        let fonts = emphasis
+            .typefaces
+            .each_ref()
+            .map(|faces| slide_style_ranges(faces, line, start, &mut boundaries));
         if boundaries.len() == 2 {
             continue;
         }
@@ -1936,6 +1940,13 @@ fn apply_legacy_emphasis(
                 let mut fill = Element::new("a:solidFill");
                 fill.push(Element::new("a:srgbClr").with("val", &format!("{r:02X}{g:02X}{b:02X}")));
                 properties.push(fill);
+            }
+            for (faces, tag) in fonts.iter().zip(["a:latin", "a:ea"]) {
+                let index = faces.partition_point(|(range, _)| range.end <= from);
+                if let Some((_, font)) = faces.get(index).filter(|(range, _)| range.contains(&from))
+                {
+                    properties.push(Element::new(tag).with("typeface", font));
+                }
             }
             run.child_mut("t").unwrap().children = vec![Node::Text(line[from..to].into())];
             paragraph.push(run);
@@ -2940,6 +2951,22 @@ fn direct_slide_emphasis(
                 }
                 if matches!(properties.attr("i"), Some("1" | "true")) {
                     append(&mut emphasis.italic);
+                }
+                for (faces, tag) in emphasis.typefaces.iter_mut().zip(["latin", "ea"]) {
+                    if let Some(font) = properties
+                        .child_ns(tag, A)
+                        .and_then(|font| font.attr("typeface"))
+                        .filter(|font| !font.is_empty() && !font.starts_with('+'))
+                    {
+                        if let Some((range, _)) = faces
+                            .last_mut()
+                            .filter(|(range, previous)| range.end == offset && previous == font)
+                        {
+                            range.end = end;
+                        } else {
+                            faces.push((offset..end, font.into()));
+                        }
+                    }
                 }
                 if let Some(baseline) = properties
                     .attr("baseline")
