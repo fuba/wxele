@@ -817,6 +817,9 @@ mod format_editor_tests {
         let _ = app.update(Message::CellInput("=SUM(".into()));
         let _ = app.update(Message::GridSelect(3, 2));
         assert_eq!(app.cell_input, "=SUM(B3");
+        let _ = app.update(Message::GridSelectAll);
+        assert_eq!(app.selected_range(), (1, 4, 1, 4));
+        assert_eq!(app.cell_input, "=SUM(B3");
         let point = iced::Point::new(40., 40.);
         let _ = app.update(Message::OpenGridContextMenu {
             cell: (4, 3),
@@ -8213,6 +8216,23 @@ mod format_editor_tests {
             Some(Message::GridSelectAll)
         ));
         let _ = canvas::Program::update(&grid, &mut interrupted_click, &release, bounds, corner);
+        let formula_grid = Grid {
+            formula_picking: true,
+            ..grid.clone()
+        };
+        let action = canvas::Program::update(
+            &formula_grid,
+            &mut interrupted_click,
+            &press,
+            bounds,
+            corner,
+        )
+        .unwrap();
+        assert!(action.into_inner().0.is_none());
+        assert_eq!(
+            canvas::Program::mouse_interaction(&formula_grid, &interrupted_click, bounds, corner),
+            mouse::Interaction::default()
+        );
         assert!(matches!(
             canvas::Program::update(&grid, &mut interrupted_click, &press, bounds, cell_cursor)
                 .and_then(|action| action.into_inner().0),
@@ -43519,6 +43539,9 @@ impl App {
                 }
             }
             Message::GridSelectAll => {
+                if self.can_begin_formula_reference() {
+                    return Task::none();
+                }
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
                 }
@@ -63661,7 +63684,7 @@ impl canvas::Program<Message> for Grid<'_> {
                         .is_some_and(|corner| corner.contains(point))
                 });
                 let boundary = point
-                    .filter(|_| !state.shift_down)
+                    .filter(|_| !state.shift_down && !self.formula_picking)
                     .and_then(|point| self.dimension_boundary_at(point, bounds));
                 let heading = if boundary.is_none() && !corner {
                     point.and_then(|point| self.dimension_heading_at(point, bounds))
@@ -63841,6 +63864,9 @@ impl canvas::Program<Message> for Grid<'_> {
                 .heading_corner(bounds.width)
                 .is_some_and(|corner| corner.contains(point))
         {
+            if self.formula_picking {
+                return Some(canvas::Action::capture());
+            }
             state.cell_click = None;
             state.dragging = false;
             state.edge_scroll_at = None;
@@ -65488,11 +65514,21 @@ impl canvas::Program<Message> for Grid<'_> {
             return mouse::Interaction::Pointer;
         }
         if let Some(point) = cursor.position_in(bounds) {
+            if self.formula_picking {
+                return if self.dimension_heading_at(point, bounds).is_some()
+                    && self.outline_button_at(point, bounds).is_none()
+                {
+                    mouse::Interaction::Pointer
+                } else if self.hit(point, bounds.width).is_some() {
+                    mouse::Interaction::Crosshair
+                } else {
+                    mouse::Interaction::default()
+                };
+            }
             if self.fill_handle_hit(bounds, point) {
                 return mouse::Interaction::Crosshair;
             }
             if !state.shift_down
-                && !self.formula_picking
                 && let Some((axis, _)) = self.dimension_boundary_at(point, bounds)
             {
                 return match axis {
