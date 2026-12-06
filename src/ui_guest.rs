@@ -3362,9 +3362,13 @@ pub extern "C" fn ribbon_regions(
     multiple_documents: i32,
 ) -> u32 {
     use ui_abi::*;
-    // Additional document and slide pickers reduce the space left for tabs.
-    let split_width =
-        1040. + if kind == 2 { 150. } else { 0. } + if multiple_documents != 0 { 112. } else { 0. };
+    // Keep room for the common editing tabs when the quick actions share
+    // their row. The tab strip scrolls to the remaining tabs as needed.
+    let split_width = if kind == 2 || multiple_documents != 0 {
+        1040. + if kind == 2 { 150. } else { 0. } + if multiple_documents != 0 { 112. } else { 0. }
+    } else {
+        920.
+    };
     let flags = if preview != 0 {
         RIBBON_HEADER_WRAP
             | if kind == 0 {

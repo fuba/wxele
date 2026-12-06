@@ -7532,8 +7532,16 @@ mod tests {
             (0, editor)
         );
         assert_eq!(
+            ribbon_regions(false, false, Kind::Spreadsheet, 960., false),
+            (0, editor)
+        );
+        assert_eq!(
+            ribbon_regions(false, false, Kind::Document, 919., false),
+            (RIBBON_HEADER_SPLIT_TABS, editor)
+        );
+        assert_eq!(
             ribbon_regions(false, true, Kind::Spreadsheet, 960., false),
-            (RIBBON_HEADER_SPLIT_TABS, compact)
+            (0, compact)
         );
         assert_eq!(
             ribbon_regions(true, false, Kind::Spreadsheet, 960., false),
