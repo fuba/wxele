@@ -143,6 +143,19 @@ pub fn dimensions(name: &str) -> Option<[f32; 2]> {
 pub(crate) fn dimensions_for_code(code: u32) -> Option<[f32; 2]> {
     PAPERS.iter().find(|p| p.1 == code).map(|p| p.2)
 }
+
+pub(crate) fn stock_for_input_size(size: [f32; 2], preferred: &str) -> Option<&'static str> {
+    // Compare at the same hundredth-of-a-millimeter precision shown by the
+    // fields. Some built-in dimensions are rounded to two decimal points.
+    let units = |size: [f32; 2]| size.map(|points| (f64::from(points) * 2540. / 72.).round());
+    let target = units(size);
+    PAPERS
+        .iter()
+        .filter(|(_, _, dimensions)| units(*dimensions) == target)
+        .min_by_key(|(name, _, _)| *name != preferred)
+        .map(|(name, _, _)| *name)
+}
+
 pub fn valid(dimensions: [f32; 2]) -> bool {
     dimensions
         .iter()
@@ -312,4 +325,18 @@ fn paper_dimensions_accept_a_pair_with_shared_or_individual_units() {
     assert_eq!(input_size("8.5 in × 11"), Some([612., 792.]));
     assert!(input_size("8.5×11×12").is_none());
     assert!(input_size("210×").is_none());
+    let a4 = a4.unwrap();
+    assert_eq!(stock_for_input_size(a4, "Letter"), Some("A4"));
+    assert_eq!(
+        stock_for_input_size(a4, "A4 Transverse"),
+        Some("A4 Transverse")
+    );
+    assert_eq!(
+        stock_for_input_size([a4[1], a4[0]], "A4"),
+        Some("A4 (回転)")
+    );
+    assert_eq!(
+        stock_for_input_size(input_size("210.02 × 297 mm").unwrap(), "A4"),
+        None
+    );
 }

@@ -17360,10 +17360,16 @@ mod format_editor_tests {
     fn pasted_paper_size_applies_both_axes_as_one_edit() {
         let mut app = app();
         let original = app.settings().size();
+        let _ = app.update(Message::PaperWidthDraft("210 × 297 mm".into()));
+        let _ = app.update(Message::ApplyPaperDimensions);
+        assert_eq!(app.settings().print_paper_code(), Some(9));
+        assert!(app.tabs[0].undo.is_empty());
         let _ = app.update(Message::PaperWidthDraft("８．５ × １１インチ".into()));
         assert_eq!(app.settings().size(), original);
         let _ = app.update(Message::ApplyPaperDimensions);
         assert_eq!(app.settings().size(), (612., 792.));
+        assert_eq!(app.settings().print_paper_code(), Some(1));
+        assert!(app.settings().custom_paper.is_none());
         assert_eq!(app.tabs[0].undo.len(), 1);
         let _ = app.update(Message::Undo);
         assert_eq!(app.settings().size(), original);
@@ -46526,6 +46532,16 @@ impl App {
                 if !crate::paper::valid(size) {
                     self.status = "用紙の幅・高さは0より大きく5080mm以下で指定してください".into();
                     return Task::none();
+                }
+                if paired.is_some()
+                    && let Some(stock) = crate::paper::stock_for_input_size(size, &settings.paper)
+                {
+                    if settings.paper == stock && settings.custom_paper.is_none()
+                        && !settings.automatic_paper
+                    {
+                        [self.paper_width, self.paper_height] = current;
+                    }
+                    return self.update(Message::Paper(stock.into()));
                 }
                 if let Some((paragraph, _, mut settings, _)) = word {
                     settings.custom_paper = Some(size);
