@@ -853,6 +853,12 @@ fn remap_cell_rich_text(old: &str, new: &str, runs: &[CellTextRun]) -> Vec<CellT
         .zip(new_clusters[prefix..].iter().rev())
         .take_while(|((_, a), (_, b))| equivalent_cell_graphemes(a, b))
         .count();
+    // Extend a run across an insertion only when its formatting survives on both sides.
+    let insertion = (prefix + suffix == old_clusters.len()
+        && prefix > 0
+        && suffix > 0
+        && old_clusters.len() < new_clusters.len())
+        .then(|| new_clusters[prefix].0..new_clusters[new_clusters.len() - suffix].0);
     let mut result: Vec<CellTextRun> = Vec::new();
     for run in runs {
         let first_result = result.len();
@@ -886,7 +892,10 @@ fn remap_cell_rich_text(old: &str, new: &str, runs: &[CellTextRun]) -> Vec<CellT
                 }
                 if result.len() > first_result
                     && let Some(previous) = result.last_mut()
-                    && previous.range.end == range.start
+                    && (previous.range.end == range.start
+                        || insertion.as_ref().is_some_and(|inserted| {
+                            previous.range.end == inserted.start && range.start == inserted.end
+                        }))
                 {
                     previous.range.end = range.end;
                 } else {
@@ -898,6 +907,53 @@ fn remap_cell_rich_text(old: &str, new: &str, runs: &[CellTextRun]) -> Vec<CellT
         }
     }
     result
+}
+
+#[test]
+fn text_inserted_inside_one_cell_run_inherits_its_format() {
+    let original = "前東京大阪後";
+    let cell = Cell {
+        input: original.into(),
+        original_input: Some(original.into()),
+        rich_text_runs: vec![
+            CellTextRun {
+                range: "前".len().."前東京".len(),
+                bold: Some(true),
+                color: Some([24, 84, 120]),
+                ..Default::default()
+            },
+            CellTextRun {
+                range: "前東京".len().."前東京大阪".len(),
+                italic: Some(true),
+                ..Default::default()
+            },
+        ],
+        phonetic_text: Some("おおさか".into()),
+        phonetic_runs: vec![PhoneticRun {
+            start: 3,
+            end: 5,
+            text: "おおさか".into(),
+        }],
+        show_phonetic: true,
+        ..Default::default()
+    };
+
+    let mut inside = cell.clone();
+    inside.set_user_input("前東👩‍💻京大阪後".into());
+    assert_eq!(inside.rich_text_runs.len(), 2);
+    let first = &inside.rich_text_runs[0];
+    assert_eq!(&inside.input[first.range.clone()], "東👩‍💻京");
+    assert_eq!(first.bold, Some(true));
+    assert_eq!(first.color, Some([24, 84, 120]));
+    assert_eq!(inside.phonetic_runs[0].start, 8);
+    assert_eq!(inside.phonetic_runs[0].text, "おおさか");
+    assert!(inside.show_phonetic);
+
+    let mut between = cell;
+    between.set_user_input("前東京と大阪後".into());
+    assert_eq!(between.rich_text_runs.len(), 2);
+    assert_eq!(&between.input[between.rich_text_runs[0].range.clone()], "東京");
+    assert_eq!(&between.input[between.rich_text_runs[1].range.clone()], "大阪");
 }
 
 fn remap_phonetic_runs(old: &str, new: &str, runs: &[PhoneticRun]) -> Vec<PhoneticRun> {
