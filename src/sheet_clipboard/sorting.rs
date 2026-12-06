@@ -372,7 +372,7 @@ pub fn apply(
     let mut refit_phonetic_rows = false;
     for (row, column, cell) in changed {
         if cell.shows_current_phonetic() {
-            sorted_sheet.track_phonetic_row_height(row, column);
+            sorted_sheet.track_cell_autofit_row(row, column);
             refit_phonetic_rows = true;
         }
         sorted_sheet.cells.insert(address(row, column), cell);

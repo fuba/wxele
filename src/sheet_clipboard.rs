@@ -1680,7 +1680,7 @@ impl CopyBuffer {
         s.merges = merges.into_iter().map(rect_text).collect();
         for (row, col, a, c) in cells {
             if c.show_phonetic {
-                s.track_phonetic_row_height(row, col);
+                s.track_cell_autofit_row(row, col);
             }
             s.cells.insert(a, c);
         }
@@ -2727,7 +2727,7 @@ pub(crate) fn paste_text_with_html(
                 compiler.check_cell(&cell.input, &dest.name, row, col)?;
             }
             if cell.show_phonetic {
-                sheet.track_phonetic_row_height(row, col);
+                sheet.track_cell_autofit_row(row, col);
             }
         }
     }

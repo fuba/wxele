@@ -16118,7 +16118,7 @@ impl App {
                     flags |= flag;
                 }
             }
-            let inline = self.selected_cell_emphasis_style();
+            let inline = self.selected_cell_inline_style();
             let font = inline.as_ref().map_or_else(
                 || formatting.map_or_else(|| font_toggles(style).map(Some), |f| f.font),
                 |style| font_toggles(style).map(Some),
@@ -16177,20 +16177,30 @@ impl App {
             let fill_color = formatting
                 .filter(|format| format.fill == Some(CellFillChoice::Solid))
                 .and_then(|format| format.fill_colors[1]);
-            let colors = [fill_color, formatting.and_then(|format| format.font_color)];
+            let text_color = inline
+                .as_ref()
+                .map(|style| style.color)
+                .or_else(|| formatting.and_then(|format| format.font_color));
+            let colors = [fill_color, text_color];
             let mut font_actions = row![].spacing(3).align_y(iced::Alignment::Center).extend(
                 ui_runtime::ribbon_home_formats(kind, HomeFormatGroup::Font)
                     .map(|item| self.home_format_command(item, states, colors)),
             );
             let [name_draft, size_draft] = self.font_field_drafts;
-            let mixed_name = formatting.is_some_and(|f| f.font_family.is_none());
-            let mixed_size = formatting.is_some_and(|f| f.font_size.is_none());
+            let mixed_name = inline.is_none() && formatting.is_some_and(|f| f.font_family.is_none());
+            let mixed_size = inline.is_none() && formatting.is_some_and(|f| f.font_size.is_none());
             let font_name = if name_draft {
                 self.font_name.as_str()
+            } else if let Some(style) = &inline {
+                &style.font
             } else {
                 formatting.map_or(self.font_name.as_str(), |f| f.font_family.unwrap_or(""))
             };
-            let font_size = if size_draft || formatting.is_none() {
+            let font_size = if size_draft {
+                self.font_size.clone()
+            } else if let Some(style) = &inline {
+                style.size.to_string()
+            } else if formatting.is_none() {
                 self.font_size.clone()
             } else {
                 formatting

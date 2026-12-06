@@ -615,6 +615,14 @@ pub struct CellTextRun {
     pub script: Option<CellTextScript>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum InlineCellFormat<'a> {
+    Emphasis(crate::ui_abi::HomeFormat),
+    Font(&'a str),
+    Size(f32),
+    Color([u8; 3]),
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u16)]
 pub enum CellTextScript {
@@ -1306,15 +1314,15 @@ impl Cell {
             .then_some(&self.rich_text_runs)
     }
 
-    pub(crate) fn format_inline_emphasis(
+    pub(crate) fn format_inline_text(
         &mut self,
         range: std::ops::Range<usize>,
-        item: crate::ui_abi::HomeFormat,
-    ) -> bool {
+        format: InlineCellFormat<'_>,
+    ) -> Option<bool> {
         use crate::ui_abi::HomeFormat;
         let text = self.input.strip_prefix('\'').unwrap_or(&self.input);
         if text.get(range.clone()).is_none_or(str::is_empty) {
-            return false;
+            return None;
         }
         let original = self.current_rich_text(text).unwrap_or(&[]);
         let run_at = |byte| {
@@ -1339,15 +1347,22 @@ impl Cell {
             let current = run_at(span.start);
             let mut run = current.cloned().unwrap_or_default();
             if range.contains(&span.start) {
-                match item {
-                    HomeFormat::Bold => run.bold = Some(!first.bold),
-                    HomeFormat::Italic => run.italic = Some(!first.italic),
-                    HomeFormat::Underline => {
+                match format {
+                    InlineCellFormat::Font(name) => run.font = Some(name.into()),
+                    InlineCellFormat::Size(size) => run.size = Some(size),
+                    InlineCellFormat::Color(color) => run.color = Some(color),
+                    InlineCellFormat::Emphasis(HomeFormat::Bold) => run.bold = Some(!first.bold),
+                    InlineCellFormat::Emphasis(HomeFormat::Italic) => {
+                        run.italic = Some(!first.italic);
+                    }
+                    InlineCellFormat::Emphasis(HomeFormat::Underline) => {
                         let underline = if first.underline == "none" { "single" } else { "none" };
                         run.underline = Some(underline.into());
                     }
-                    HomeFormat::Strike => run.strike = Some(!first.strike),
-                    _ => return false,
+                    InlineCellFormat::Emphasis(HomeFormat::Strike) => {
+                        run.strike = Some(!first.strike);
+                    }
+                    _ => return None,
                 }
             } else if current.is_none() {
                 continue;
@@ -1364,10 +1379,13 @@ impl Cell {
             run.range = span;
             runs.push(run);
         }
+        if runs == original {
+            return Some(false);
+        }
         self.original_input = Some(self.input.clone());
         self.rich_text_runs = runs;
         self.rich_text_edited = true;
-        true
+        Some(true)
     }
 
     pub(crate) fn phonetic_runs_for(&self, base: &str, reading: &str) -> &[PhoneticRun] {
@@ -6041,7 +6059,7 @@ impl Sheet {
         })
     }
 
-    pub(crate) fn track_phonetic_row_height(&mut self, row: u32, col: u32) {
+    pub(crate) fn track_cell_autofit_row(&mut self, row: u32, col: u32) {
         if let Some(row) = self.first_autofit_row_for_cell(row, col)
             && !self.heights.contains_key(&row)
         {

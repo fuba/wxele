@@ -196,7 +196,7 @@ pub fn move_range_between(
         let has_phonetic = cell.has_current_phonetic();
         sheet.cells.insert(address(row, col), cell);
         if has_phonetic {
-            sheet.track_phonetic_row_height(row, col);
+            sheet.track_cell_autofit_row(row, col);
         }
     }
     next.recalculate();

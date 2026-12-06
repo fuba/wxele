@@ -1872,7 +1872,7 @@ pub(crate) fn detail_sheet(
         cell.style.bold = true;
         copy_detail_phonetics(cell, source, &text);
         if cell.shows_current_phonetic() {
-            detail.track_phonetic_row_height(1, index as u32 + 1);
+            detail.track_cell_autofit_row(1, index as u32 + 1);
         }
     }
     let mut row = 2;
@@ -1910,7 +1910,7 @@ pub(crate) fn detail_sheet(
                 cell.input = literal(text);
                 copy_detail_phonetics(cell, source_cell, text);
                 if cell.shows_current_phonetic() {
-                    detail.track_phonetic_row_height(row, index as u32 + 1);
+                    detail.track_cell_autofit_row(row, index as u32 + 1);
                 }
                 continue;
             }

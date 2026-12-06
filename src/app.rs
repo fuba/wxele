@@ -6352,6 +6352,46 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn cell_inline_font_size_and_color_preserve_cell_defaults_and_round_trip() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Spreadsheet));
+        let text = "前👩‍💻東京後";
+        let _ = app.update(Message::CellInput(text.into()));
+        let _ = app.update(Message::GridTextSelection(text.into(), Some((1, 4))));
+        let _ = app.update(Message::FontName("Noto Sans CJK JP".into()));
+        let _ = app.update(Message::FontSize("30".into()));
+        let _ = app.update(Message::SetCellTextColor([24, 84, 120]));
+        let history = app.tabs[app.active].undo.len();
+        let _ = app.update(Message::FontSize("30".into()));
+        assert_eq!(app.tabs[app.active].undo.len(), history);
+        for extension in ["xls", "xlsx"] {
+            let path = std::env::temp_dir()
+                .join(format!("wxele-inline-font-{}.{extension}", new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let saved = formats::open(&path);
+            std::fs::remove_file(path).unwrap();
+            let Content::Sheets(sheets) = saved.unwrap().content else {
+                unreachable!()
+            };
+            let cell = sheets[0].cell(1, 1).unwrap();
+            let formatted: String = cell
+                .rich_text_runs
+                .iter()
+                .filter(|run| {
+                    run.size == Some(30.)
+                        && run.color == Some([24, 84, 120])
+                        && run.font.as_deref() == Some("Noto Sans CJK JP")
+                })
+                .map(|run| &cell.display[run.range.clone()])
+                .collect();
+            assert_eq!(formatted, "👩‍💻東京");
+            assert_ne!(cell.style.size, 30.);
+            assert_ne!(cell.style.color, [24, 84, 120]);
+            assert!(sheets[0].row_height(1) > 30.);
+        }
+    }
+
+    #[test]
     fn applying_a_preset_to_whole_columns_preserves_row_defaults_and_round_trips() {
         use crate::sheet_edit::Axis;
         for extension in ["xls", "xlsx"] {
@@ -39283,7 +39323,7 @@ impl App {
                 cell.phonetic_font = Some(font);
                 cell.phonetic_edited = true;
                 if cell.show_phonetic {
-                    sheet.track_phonetic_row_height(row, col);
+                    sheet.track_cell_autofit_row(row, col);
                 }
             }
         }
@@ -39864,7 +39904,7 @@ impl App {
         (!range.is_empty()).then_some((cell, range))
     }
 
-    fn selected_cell_emphasis_style(&self) -> Option<Style> {
+    fn selected_cell_inline_style(&self) -> Option<Style> {
         let (cell, range) = self.selected_cell_text()?;
         let text = cell.input.strip_prefix('\'').unwrap_or(&cell.input);
         let run = cell.current_rich_text(text).and_then(|runs| {
@@ -39876,13 +39916,16 @@ impl App {
         ))
     }
 
-    fn format_selected_cell_emphasis(&mut self, item: crate::ui_abi::HomeFormat) -> bool {
+    fn format_selected_cell_text(&mut self, format: InlineCellFormat<'_>) -> bool {
         let Some((cell, range)) = self.selected_cell_text() else {
             return false;
         };
         let mut cell = cell.into_owned();
-        if !cell.format_inline_emphasis(range, item) {
+        let Some(changed) = cell.format_inline_text(range, format) else {
             return false;
+        };
+        if !changed {
+            return true;
         }
         let (row, col) = self.selected;
         let sheet = self.sheet;
@@ -39893,7 +39936,13 @@ impl App {
         let Content::Sheets(sheets) = &mut self.doc_mut().content else {
             unreachable!()
         };
-        *sheets[sheet].ensure_cell(row, col) = cell;
+        let sheet = &mut sheets[sheet];
+        *sheet.ensure_cell(row, col) = cell;
+        if matches!(format, InlineCellFormat::Font(_) | InlineCellFormat::Size(_))
+            && sheet.default_row_height_custom != Some(true)
+        {
+            sheet.track_cell_autofit_row(row, col);
+        }
         self.recalculate_with_sheet_dimensions();
         self.status = "選択した文字に書式を適用しました".into();
         self.persist();
@@ -46335,14 +46384,18 @@ impl App {
                 }
             }
             Message::Italic => {
-                if self.format_selected_cell_emphasis(crate::ui_abi::HomeFormat::Italic) {
+                if self.format_selected_cell_text(InlineCellFormat::Emphasis(
+                    crate::ui_abi::HomeFormat::Italic,
+                )) {
                     return Task::none();
                 }
                 self.format_text(|s| s.italic = !s.italic);
                 return self.word_editor_focus();
             }
             Message::Underline => {
-                if self.format_selected_cell_emphasis(crate::ui_abi::HomeFormat::Underline) {
+                if self.format_selected_cell_text(InlineCellFormat::Emphasis(
+                    crate::ui_abi::HomeFormat::Underline,
+                )) {
                     return Task::none();
                 }
                 self.format_text(|s| {
@@ -46356,14 +46409,18 @@ impl App {
                 return self.word_editor_focus();
             }
             Message::Strike => {
-                if self.format_selected_cell_emphasis(crate::ui_abi::HomeFormat::Strike) {
+                if self.format_selected_cell_text(InlineCellFormat::Emphasis(
+                    crate::ui_abi::HomeFormat::Strike,
+                )) {
                     return Task::none();
                 }
                 self.format_text(|s| s.strike = !s.strike);
                 return self.word_editor_focus();
             }
             Message::Bold => {
-                if self.format_selected_cell_emphasis(crate::ui_abi::HomeFormat::Bold) {
+                if self.format_selected_cell_text(InlineCellFormat::Emphasis(
+                    crate::ui_abi::HomeFormat::Bold,
+                )) {
                     return Task::none();
                 }
                 self.format_text(|s| s.bold = !s.bold);
@@ -46514,6 +46571,7 @@ impl App {
                 self.font_size = s.clone();
                 if let Ok(n) = s.parse::<f32>()
                     && (5.0..=200.).contains(&n)
+                    && !self.format_selected_cell_text(InlineCellFormat::Size(n))
                 {
                     self.format_text(|s| s.size = n)
                 }
@@ -46557,7 +46615,9 @@ impl App {
             }
             Message::FontName(s) => {
                 self.font_name = s.clone();
-                if !s.trim().is_empty() {
+                if !s.trim().is_empty()
+                    && !self.format_selected_cell_text(InlineCellFormat::Font(&s))
+                {
                     self.format_text(|style| style.font = s.clone())
                 }
             }
@@ -46604,6 +46664,12 @@ impl App {
                 }
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
+                }
+                if let Message::SetCellTextColor(color) = message
+                    && self.format_selected_cell_text(InlineCellFormat::Color(color))
+                {
+                    self.cell_palette = None;
+                    return Task::none();
                 }
                 self.commit();
                 self.cell_palette = None;
@@ -57236,7 +57302,7 @@ impl App {
                     }
                     cell.phonetic_edited = true;
                     if cell.show_phonetic {
-                        sheet.track_phonetic_row_height(row, col);
+                        sheet.track_cell_autofit_row(row, col);
                     }
                 }
                 self.doc_mut().recalculate();
@@ -57474,7 +57540,7 @@ impl App {
                         }
                         cell.phonetic_edited = true;
                         if cell.show_phonetic {
-                            sheet.track_phonetic_row_height(row, col);
+                            sheet.track_cell_autofit_row(row, col);
                         }
                     }
                 }
@@ -57521,7 +57587,7 @@ impl App {
                         cell.show_phonetic = value;
                         cell.phonetic_visibility = Some(value);
                         if value {
-                            sheet.track_phonetic_row_height(row, col);
+                            sheet.track_cell_autofit_row(row, col);
                         }
                     }
                 }
