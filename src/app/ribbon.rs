@@ -9333,7 +9333,7 @@ impl App {
                                 ]
                                 .spacing(5)
                                 .width(245),
-                                column![
+                                row![
                                     compact_toggle(
                                         Save,
                                         "適用",
@@ -9349,6 +9349,7 @@ impl App {
                                         false
                                     )
                                 ]
+                                .spacing(4)
                             ]
                             .spacing(5),
                         ))
