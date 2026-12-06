@@ -3566,3 +3566,7 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 
 - Windows 上で両 Mac ターゲットの `cargo check --release --locked --offline --tests` が通過した。両方の Wasm UI は Windows x64 配布版に埋め込まれたモジュールとバイト一致した。Linux x64 配布版との差は診断用ソースパスの区切り1バイト。Wasm の外部インポートは0件、エクスポートは199件だった。
 - Windows・macOS・Linux の x64／Arm64 6構成で、JavaScript・Node.js・非 Rust 処理エンジンを対象にした依存監査が通過した。Windows 配布版を保持したうえで、再生成可能なビルド出力を整理し、5 GB上限のラッパーで実行した。macOS でのリンク・署名・起動・IME・印刷は未確認。証跡は `artifacts/macos-compact-ribbon/`。
+
+## セル内の混在文字サイズの表示と印刷（71f71a5b）
+
+- 親書式16 ptと部分書式30 ptを持つ XLS と XLSX の検証用ファイルを Linux x64 のアプリで開いた。両形式で自動行は18 ptから45.5 ptに広がり、固定行は18 ptを維持した。編集画面と PDF で、空欄の隣接セルには30 ptの文字が続き、値の入った隣接セルには重ならないことを確認した。PDF の描画は144 dpiの比較でも照合した。証跡は `artifacts/inline-style-print/`。
