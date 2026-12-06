@@ -625,10 +625,10 @@ fn drawing_text_typography_roundtrips_and_remains_in_print_surface() {
 }
 
 #[test]
-fn vietnamese_nfc_and_nfd_shape_with_the_same_complete_cluster_face() {
+fn vietnamese_nfc_and_nfd_shape_with_a_complete_face_and_keep_the_source_spelling() {
     let mut engine = TextEngine::default();
     let style = Style {
-        font: "Yu Gothic".into(),
+        font: "DejaVu Sans".into(),
         size: 18.,
         ..Default::default()
     };
