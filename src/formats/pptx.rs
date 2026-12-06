@@ -4239,6 +4239,7 @@ pub(crate) struct SlideTextBox {
     pub rotation: f32,
     pub center: [f32; 2],
     pub group: TextGroupTransform,
+    pub font_scale: f32,
     pub wrap: bool,
     pub vertical_text: Option<SlideVerticalText>,
     pub clip_horizontal: bool,
@@ -4277,6 +4278,36 @@ pub(crate) struct SlideParagraphLayout {
     pub before: Option<DrawingTextMeasure>,
     pub after: Option<DrawingTextMeasure>,
     pub bullet: Option<SlideBullet>,
+}
+
+fn slide_autofit<'a>(
+    bodies: impl IntoIterator<Item = &'a Element>,
+    paragraphs: &mut [SlideParagraphLayout],
+) -> f32 {
+    let fit = bodies.into_iter().find_map(|body| {
+        body.elements().find(|child| {
+            child.namespace_uri() == Some(A)
+                && matches!(child.local(), "noAutofit" | "normAutofit" | "spAutoFit")
+        })
+    });
+    let Some(fit) = fit.filter(|fit| fit.local() == "normAutofit") else {
+        return 1.;
+    };
+    let percentage = |attribute, min| {
+        fit.attr(attribute)
+            .and_then(super::colors::drawing_percentage)
+            .filter(|value| (min..=1.).contains(value))
+            .map(|value| value as f32)
+    };
+    if let Some(reduction) = percentage("lnSpcReduction", 0.) {
+        use crate::model::ParagraphLineSpacing::Multiple;
+        for paragraph in paragraphs {
+            if let Some(Multiple(ratio)) = paragraph.format.line {
+                paragraph.format.line = Some(Multiple((ratio - reduction).max(0.001)));
+            }
+        }
+    }
+    percentage("fontScale", 0.01).unwrap_or(1.)
 }
 
 #[derive(Clone)]
@@ -7869,7 +7900,7 @@ fn slide_text_boxes(
                     };
                     let inherited = [None, None, None, context.default_text];
                     let mut numbers = [None; 9];
-                    let paragraphs: Vec<_> = body
+                    let mut paragraphs: Vec<_> = body
                         .elements()
                         .filter(|p| p.namespace_uri() == Some(A) && p.local() == "p")
                         .map(|p| {
@@ -7926,6 +7957,7 @@ fn slide_text_boxes(
                         Some("b") => 1.,
                         _ => 0.,
                     };
+                    let font_scale = slide_autofit(body_properties, &mut paragraphs);
                     boxes.push(SlideTextBox {
                         order,
                         hidden: frame_hidden(shape),
@@ -7939,6 +7971,7 @@ fn slide_text_boxes(
                         rotation,
                         center,
                         group,
+                        font_scale,
                         vertical_text: SlideVerticalText::from_xml(direction),
                         wrap: body_properties.and_then(|p| p.attr("wrap")) != Some("none"),
                         clip_horizontal: true,
@@ -7999,6 +8032,7 @@ fn slide_text_boxes(
                 .flatten()
                 .find_map(|body| body.attr(name))
         };
+        let font_scale = slide_autofit(body_properties.into_iter().flatten(), &mut paragraphs);
         if !matches!(body_attr("spcFirstLastPara"), Some("1" | "true")) {
             paragraphs[0].before = None;
             paragraphs[count - 1].after = None;
@@ -8110,6 +8144,7 @@ fn slide_text_boxes(
             rotation: (rotation + text_flow_angle).rem_euclid(360.),
             center,
             group,
+            font_scale,
             wrap: body_attr("wrap") != Some("none"),
             vertical_text: SlideVerticalText::from_xml(direction),
             clip_horizontal: body_attr("horzOverflow") == Some("clip"),
@@ -8398,7 +8433,7 @@ pub(crate) fn slide_text(doc: &Document, slide: &Slide, themes: &mut SlideThemeC
         Vec::new()
     };
     let title_lines = slide.title.split('\n').count();
-    let spans = paragraphs
+    let mut spans: Vec<_> = paragraphs
         .into_iter()
         .zip(lines)
         .enumerate()
@@ -8411,6 +8446,13 @@ pub(crate) fn slide_text(doc: &Document, slide: &Slide, themes: &mut SlideThemeC
             slide_run_spans(paragraph, properties, &line, default, &colors, table_style)
         })
         .collect();
+    for text_box in boxes.iter().filter(|text_box| text_box.font_scale != 1.) {
+        for span in spans[text_box.lines.clone()].iter_mut().flatten() {
+            span.style.size *= text_box.font_scale;
+            span.style.drawing_letter_spacing *= text_box.font_scale;
+            span.baseline_shift *= text_box.font_scale;
+        }
+    }
     SlideText {
         hidden_fallback_lines,
         spans,
@@ -8746,7 +8788,7 @@ fn slide_print_honors_inherited_and_explicit_character_spacing() {
     slides[0].title = "日本日".into();
     let package = write(&doc).unwrap();
     let part = "ppt/slides/wxele-slide1.xml";
-    let glyph_distance = |vertical: bool, direct: Option<&str>| {
+    let glyph_distance = |vertical: bool, direct: Option<&str>, scale: Option<&str>| {
         let mut package = package.clone();
         let mut root = package.get(part).unwrap();
         let shape = root
@@ -8767,8 +8809,12 @@ fn slide_print_honors_inherited_and_explicit_character_spacing() {
                 .set("cy", "3600000");
         }
         let body = shape.child_ns_mut("txBody", P).unwrap();
+        let properties = body.child_ns_mut("bodyPr", A).unwrap();
         if vertical {
-            body.child_ns_mut("bodyPr", A).unwrap().set("vert", "eaVert");
+            properties.set("vert", "eaVert");
+        }
+        if let Some(scale) = scale {
+            properties.push(properties.new_child("normAutofit").with("fontScale", scale));
         }
         let title = body.child_ns_mut("p", A).unwrap();
         let mut defaults = title.new_child("pPr");
@@ -8810,10 +8856,31 @@ fn slide_print_honors_inherited_and_explicit_character_spacing() {
         before
     };
     for vertical in [false, true] {
-        let normal = glyph_distance(vertical, Some("0"));
-        assert!(glyph_distance(vertical, None) > normal + 2.);
-        assert!(glyph_distance(vertical, Some("-200")) < normal - 2.);
+        let normal = glyph_distance(vertical, Some("0"), None);
+        assert!(glyph_distance(vertical, None, None) > normal + 2.);
+        assert!(glyph_distance(vertical, Some("-200"), None) < normal - 2.);
+        assert!(glyph_distance(vertical, None, Some("50%")) < normal * 0.75);
     }
+}
+
+#[test]
+fn slide_autofit_reduces_percentage_line_spacing_and_respects_an_explicit_opt_out() {
+    use crate::model::ParagraphLineSpacing::{Exact, Multiple};
+    let inherited = super::xml::parse(
+        format!(r#"<a:bodyPr xmlns:a="{A}"><a:normAutofit fontScale="50000" lnSpcReduction="20%"/></a:bodyPr>"#)
+            .as_bytes(),
+    )
+    .unwrap();
+    let mut direct = inherited.new_child("bodyPr");
+    direct.push(direct.new_child("noAutofit"));
+    let mut paragraphs = [SlideParagraphLayout::default(), SlideParagraphLayout::default()];
+    paragraphs[0].format.line = Some(Multiple(1.2));
+    paragraphs[1].format.line = Some(Exact(20.));
+    assert_eq!(slide_autofit([&direct, &inherited], &mut paragraphs), 1.);
+    assert_eq!(paragraphs[0].format.line, Some(Multiple(1.2)));
+    assert_eq!(slide_autofit([&inherited], &mut paragraphs), 0.5);
+    assert_eq!(paragraphs[0].format.line, Some(Multiple(1.)));
+    assert_eq!(paragraphs[1].format.line, Some(Exact(20.)));
 }
 
 fn plain_run(line: &str) -> Element {
