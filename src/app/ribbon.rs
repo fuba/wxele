@@ -1317,6 +1317,7 @@ impl App {
                     {
                         defaults.apply_to_new_reading(&mut sample);
                     }
+                    let mut previewing_print_size = false;
                     if cell_with_reading.is_some()
                         && self
                             .sheet_phonetic_font_drafts_dirty
@@ -1332,6 +1333,7 @@ impl App {
                             )
                         {
                             reading_style.size = size;
+                            previewing_print_size = true;
                         }
                         if self.sheet_phonetic_font_drafts_dirty[1]
                             && let Some(family) = sheet_phonetic_font_family(
@@ -1347,16 +1349,19 @@ impl App {
                             reading_style.color = color;
                         }
                     }
-                    let compact_font = crate::cells::compact_phonetic_font(&sample);
-                    let limited = compact_font.is_some();
-                    if let Some(font) = compact_font {
+                    let hint_text = if previewing_print_size {
+                        Some(preview_spec.print_size_hint.as_str())
+                    } else if let Some(font) = crate::cells::compact_phonetic_font(&sample) {
                         sample.phonetic_font = Some(font);
-                    }
+                        Some(preview_spec.compact_hint.as_str())
+                    } else {
+                        None
+                    };
                     let canvas = canvas(SheetCellSample::Ruby(Box::new(sample)))
                         .width(Length::Fill)
                         .height(Length::Fill);
-                    if limited {
-                        hint(canvas, preview_spec.compact_hint.as_str())
+                    if let Some(label) = hint_text {
+                        hint(canvas, label)
                     } else {
                         canvas.into()
                     }

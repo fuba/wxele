@@ -4781,6 +4781,7 @@ pub(super) struct SheetRubyPreview {
     pub invalid_parent: String,
     pub missing_cell: String,
     pub compact_hint: String,
+    pub print_size_hint: String,
     pub label: String,
 }
 
@@ -4796,8 +4797,8 @@ pub(super) fn sheet_ruby_preview() -> &'static SheetRubyPreview {
     static PREVIEW: OnceLock<SheetRubyPreview> = OnceLock::new();
     PREVIEW.get_or_init(|| {
         UI.with_borrow_mut(|ui| {
-            let [metrics, invalid_parent, missing_cell, compact_hint, label] =
-                [0, 1, 2, 3, 4].map(|part| {
+            let [metrics, invalid_parent, missing_cell, compact_hint, label, print_size_hint] =
+                [0, 1, 2, 3, 4, 5].map(|part| {
                     ui.sheet_ruby_spec
                         .call(
                             &mut ui.store,
@@ -4817,6 +4818,7 @@ pub(super) fn sheet_ruby_preview() -> &'static SheetRubyPreview {
                 invalid_parent: ui.text(invalid_parent),
                 missing_cell: ui.text(missing_cell),
                 compact_hint: ui.text(compact_hint),
+                print_size_hint: ui.text(print_size_hint),
                 label: ui.text(label),
             }
         })

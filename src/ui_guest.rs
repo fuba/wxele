@@ -520,6 +520,7 @@ pub extern "C" fn sheet_ruby_spec(index: u32, part: u32) -> u64 {
                 "セル上では読み仮名を小さく表示します。印刷には指定したサイズを使います。",
             ),
             4 => word_decoration_string("ふりがな"),
+            5 => word_decoration_string("入力中の印刷サイズで表示しています。セル上では読み仮名を小さく表示します。"),
             _ => 0,
         };
     }
