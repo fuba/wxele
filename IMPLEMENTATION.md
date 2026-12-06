@@ -3516,3 +3516,8 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 
 - Linux x64 で XLSX と XLS の複数の印刷範囲をリボンから解除した。取り消しとやり直しを経て保存し、再読込後に保存形式と設定を確認した。各ファイルの印刷 PDF は解除前の2ページから1ページになった。
 - Windows x64 でも、旧 XLS の解除前と解除後のファイルを開き、リボン上の保存済み範囲と直接 PDF のページ数が Linux での検証と一致した。Windows での解除操作自体と物理プリンターは未確認。証跡は `artifacts/clear-print-range-linux/`、`artifacts/clear-print-range-xls-linux/`、`artifacts/clear-print-range-xls-windows/`。
+
+## macOS 向けの再検証（cacc83fb）
+
+- 漢数字・韓国語のページ番号、PPTX の印刷倍率、図形に重なるセル選択枠を含むソースで、Apple Silicon と Intel Mac 向けのリリース構成をテストコードまで型検査した。両構成から生成された Wasm UI はバイト単位で一致し、インポートは0件。Windows・macOS・Linux の x64／ARM64 全6構成の依存監査も通過した。
+- 初回は5 GBの上限で停止し、Windows側の生成済みキャッシュを整理して再実行した。再検査後の Windows・WSL の監視対象は計4,201,667,663バイト。macOS SDK でのリンク、署名、実機での起動・印刷は未確認。ログは `artifacts/macos-current-cacc83fb/`。
