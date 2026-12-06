@@ -1232,20 +1232,27 @@ mod format_editor_tests {
     #[test]
     fn changing_ui_scale_reveals_a_visible_selection_using_the_new_grid_bounds() {
         let mut app = app();
-        app.selected = (3, 3);
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        for index in 1..=6 {
+            sheets[0].heights.insert(index, 15.);
+            sheets[0].widths.insert(index, 45.);
+        }
+        app.selected = (5, 5);
         app.end = app.selected;
         app.grid_active_visible.set(true);
         let _ = app.update(Message::UiScale(UiScale::Large));
         assert!(app.grid_reveal_after_scale);
         assert_eq!((app.row_offset, app.col_offset), (0, 0));
 
-        app.grid_body_size.set(Some(iced::Size::new(60., 25.)));
+        app.grid_body_size.set(Some(iced::Size::new(180.1, 60.1)));
         let _ = app.update(Message::RevealGridAfterScale(UiScale::Standard));
         assert!(app.grid_reveal_after_scale);
         let _ = app.update(Message::RevealGridAfterScale(UiScale::Large));
         assert!(!app.grid_reveal_after_scale);
         assert_eq!((app.row_offset, app.col_offset), (2, 2));
-        assert_eq!(app.selected, (3, 3));
+        assert_eq!(app.selected, (5, 5));
 
         app.selected = (50, 50);
         app.grid_active_visible.set(false);
@@ -43436,7 +43443,7 @@ impl App {
             }
             Message::RevealGridAfterScale(scale) => {
                 if scale == self.ui_scale && std::mem::take(&mut self.grid_reveal_after_scale) {
-                    self.reveal_grid_cell(self.selected);
+                    self.reveal_grid_cell_with_context(self.selected, true);
                 }
             }
             Message::RevealActiveRibbonTab => {
@@ -58801,7 +58808,15 @@ impl App {
         Some(grid_navigation_destination(sheet, (next, column), extend))
     }
 
-    fn reveal_grid_cell(&mut self, (row, column): (u32, u32)) {
+    fn reveal_grid_cell(&mut self, cell: (u32, u32)) {
+        self.reveal_grid_cell_with_context(cell, false);
+    }
+
+    fn reveal_grid_cell_with_context(
+        &mut self,
+        (row, column): (u32, u32),
+        keep_nearby_cells: bool,
+    ) {
         let Content::Sheets(sheets) = &self.doc().content else {
             return;
         };
@@ -58899,7 +58914,9 @@ impl App {
             column_extent,
         );
         let row_offset = row_offset.map(|offset| {
-            if row_distance > 0. && row_distance < f64::from(height) {
+            if row > first.0
+                && (keep_nearby_cells || (row_distance > 0. && row_distance < f64::from(height)))
+            {
                 least_grid_scroll(first.0, row, height, row_extent * 4. / 3., |start| {
                     let distance = filtered_rows.as_ref().map_or_else(
                         || sheet.row_span_height_precise(start, row),
@@ -58916,7 +58933,10 @@ impl App {
             }
         });
         let column_offset = column_offset.map(|offset| {
-            if column_distance > 0. && column_distance < f64::from(width) {
+            if column > first.1
+                && (keep_nearby_cells
+                    || (column_distance > 0. && column_distance < f64::from(width)))
+            {
                 least_grid_scroll(first.1, column, width, column_extent, |start| {
                     sheet.column_span_width_precise(start, column) * 4. / 3.
                 })
