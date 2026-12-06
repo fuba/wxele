@@ -4035,13 +4035,18 @@ fn slide_outline_pages(
     for i in selected {
         any_slide = true;
         let slide = &slides[i];
-        let title = if slide.title.trim().is_empty() {
+        let outline = crate::formats::pptx::outline_text(doc, slide, &mut themes);
+        let slide_title = outline
+            .as_ref()
+            .map_or(slide.title.as_str(), |(title, _)| title.as_str())
+            .trim();
+        let title = if slide_title.is_empty() {
             format!("スライド {}", i + 1)
         } else {
-            format!("{}. {}", i + 1, slide.title.trim())
+            format!("{}. {}", i + 1, slide_title)
         };
         let mut bookmark = Some(title.split_whitespace().collect::<Vec<_>>().join(" "));
-        let body = crate::formats::pptx::outline_body(doc, slide, &mut themes).or_else(|| {
+        let body = outline.map(|(_, body)| body).or_else(|| {
             (!slide.legacy_outline_levels.is_empty() || !slide.legacy_outline_bullets.is_empty())
                 .then(|| {
                     let mut paragraphs: Vec<_> = slide

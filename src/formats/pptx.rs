@@ -662,6 +662,16 @@ fn cached_slide_image(
 }
 
 impl SlideThemeCache {
+    fn slide_number(&self, package: &Package, doc: &Document, slide: &Slide) -> Option<String> {
+        let index = slide_index(doc, slide)?;
+        let first = self.first_slide_number.get_or_init(|| {
+            package
+                .get(PRESENTATION)
+                .map_or(1, |root| first_slide_number(&root))
+        });
+        Some((i64::from(*first) + index as i64).to_string())
+    }
+
     fn get(&mut self, package: &Package, slide: &str) -> SlideTextContext<'_> {
         let theme = related_part(package, slide, "slideLayout").and_then(|layout| {
             self.layouts
@@ -2280,6 +2290,23 @@ fn slide_number_fields_follow_presentation_order_and_start_number() {
         write(&reopened).unwrap().get(part).unwrap().bytes(),
         root.bytes()
     );
+
+    doc.print.slide_handout = crate::slides::Handout::Outline;
+    let outline = crate::layout::print_pages_for(
+        &doc,
+        &mut crate::layout::TextEngine::default(),
+        crate::layout::PrintScope::Workbook,
+    )
+    .unwrap();
+    let headings: Vec<_> = outline
+        .iter()
+        .flat_map(|page| &page.draws)
+        .filter_map(|draw| match draw {
+            crate::layout::Draw::OutlineHeading { title, .. } => Some(title.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(headings, ["1. 9", "2. 10"]);
 }
 
 #[test]
@@ -2928,11 +2955,11 @@ fn slide_text_paragraphs<'a>(
 
 pub(crate) type OutlineParagraph = (String, usize, Option<SlideBullet>);
 
-pub(crate) fn outline_body(
+pub(crate) fn outline_text(
     doc: &Document,
     slide: &Slide,
     themes: &mut SlideThemeCache,
-) -> Option<Vec<OutlineParagraph>> {
+) -> Option<(String, Vec<OutlineParagraph>)> {
     let (package, part) = doc.package.as_deref().zip(slide.source_part.as_deref())?;
     let mut root = package.get(part).ok()?;
     let (title, body) = slide_text_paragraphs(&root, part);
@@ -2952,6 +2979,10 @@ pub(crate) fn outline_body(
     if read_text(&body) != slide.body {
         return None;
     }
+    let refreshed = themes
+        .slide_number(package, doc, slide)
+        .is_some_and(|number| refresh_slide_number_fields(&mut root, &number));
+    let (title, body) = slide_text_paragraphs(&root, part);
     let context = themes.get(package, part);
     let colors = context.colors(&root);
     let mut images = SlideBulletImages::for_slide(package, part, &colors);
@@ -2994,9 +3025,10 @@ pub(crate) fn outline_body(
             )
         })
         .collect();
-    if !paragraphs
-        .iter()
-        .any(|(text, level, bullet)| text.contains('\n') || *level > 0 || bullet.is_some())
+    if !refreshed
+        && !paragraphs
+            .iter()
+            .any(|(text, level, bullet)| text.contains('\n') || *level > 0 || bullet.is_some())
     {
         return None;
     }
@@ -3006,7 +3038,7 @@ pub(crate) fn outline_body(
             .rposition(|(text, _, bullet)| !text.trim().is_empty() || bullet.is_some())
             .map_or(0, |index| index + 1),
     );
-    Some(paragraphs)
+    Some((read_text(&title), paragraphs))
 }
 
 fn title_body_path(root: &Element, part: &str) -> Option<Vec<usize>> {
@@ -8606,14 +8638,7 @@ pub(crate) fn slide_text(doc: &Document, slide: &Slide, themes: &mut SlideThemeC
         };
         root = original;
     }
-    let number = slide_index(doc, slide).map(|index| {
-        let first = themes.first_slide_number.get_or_init(|| {
-            package
-                .get(PRESENTATION)
-                .map_or(1, |root| first_slide_number(&root))
-        });
-        (i64::from(*first) + index as i64).to_string()
-    });
+    let number = themes.slide_number(package, doc, slide);
     let refreshed = number
         .as_deref()
         .is_some_and(|number| edited.is_ok() && refresh_slide_number_fields(&mut root, number));
