@@ -3899,6 +3899,7 @@ pub(crate) fn ruby_preview_draws(
     cell: &Cell,
     engine: &mut TextEngine,
     [width, height]: [f32; 2],
+    right_to_left: bool,
 ) -> Vec<Draw> {
     const POINTS_TO_PIXELS: f32 = 4. / 3.;
     let available_width = width / POINTS_TO_PIXELS;
@@ -3911,10 +3912,20 @@ pub(crate) fn ruby_preview_draws(
     let fit = (width / natural_width).min(height / natural_height);
     let x = (width - natural_width * fit) * 0.5;
     let y = (height - natural_height * fit) * 0.5;
-    text_draws(cell, engine, [0., 0., natural_width, natural_height], 1.)
-        .into_iter()
-        .map(|draw| crate::layout::transform_draw(draw, fit, x, y))
-        .collect()
+    let mut sample = Sheet::new("");
+    sample.right_to_left = right_to_left;
+    sample.cells.insert("A1".into(), cell.clone());
+    sheet_draws(
+        &sample,
+        &[(1, 0., natural_height)],
+        &[(1, 0., natural_width)],
+        engine,
+        1.,
+        false,
+    )
+    .into_iter()
+    .map(|draw| crate::layout::transform_draw(draw, fit, x, y))
+    .collect()
 }
 
 #[test]
@@ -3936,7 +3947,13 @@ fn ruby_preview_fits_a_stacked_parent_in_the_ribbon() {
     cell.style.text_rotation = 255;
     cell.style.size = 28.;
     let [width, height] = [132., 44.];
-    let draws = ruby_preview_draws(&cell, &mut TextEngine::default(), [width, height]);
+    cell.style.gradient_fill = Some(crate::model::CellGradient {
+        angle: 0.,
+        path: None,
+        stops: vec![(0, [255, 240, 200]), (100_000, [200, 240, 255])],
+    });
+    let draws = ruby_preview_draws(&cell, &mut TextEngine::default(), [width, height], false);
+    assert!(draws.iter().any(|draw| matches!(draw, Draw::GradientFill { .. })));
     let glyph = |text| {
         draws
             .iter()

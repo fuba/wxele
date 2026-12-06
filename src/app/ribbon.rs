@@ -14,10 +14,15 @@ const RIBBON_FIELD_PADDING: [u16; 2] = [
 ];
 
 enum SheetCellSample {
-    Ruby(Box<Cell>),
+    Ruby {
+        cell: Box<Cell>,
+        right_to_left: bool,
+        document_language: Option<String>,
+    },
     Formatted {
         sheet: Box<Sheet>,
         cell_size: iced::Size,
+        document_language: Option<String>,
     },
 }
 
@@ -38,12 +43,24 @@ impl canvas::Program<Message> for SheetCellSample {
         let mut engine = state.borrow_mut();
         let engine = engine.get_or_insert_with(TextEngine::default);
         let draws = match self {
-            Self::Ruby(cell) => crate::cells::ruby_preview_draws(
+            Self::Ruby {
                 cell,
-                engine,
-                [bounds.width, bounds.height],
-            ),
-            Self::Formatted { sheet, cell_size } => {
+                right_to_left,
+                document_language,
+            } => {
+                engine.set_document_language(document_language.as_deref());
+                crate::cells::ruby_preview_draws(
+                    cell,
+                    engine,
+                    [bounds.width, bounds.height],
+                    *right_to_left,
+                )
+            }
+            Self::Formatted {
+                sheet,
+                cell_size,
+                document_language,
+            } => {
                 if cell_size.width <= 0. || cell_size.height <= 0. {
                     return Vec::new();
                 }
@@ -52,6 +69,7 @@ impl canvas::Program<Message> for SheetCellSample {
                     .min(1.);
                 let x = (bounds.width - cell_size.width * fit) / 2.;
                 let y = (bounds.height - cell_size.height * fit) / 2.;
+                engine.set_document_language(document_language.as_deref());
                 crate::cells::viewport_sheet_draws(
                     sheet,
                     &[(1, 0., cell_size.height)],
@@ -1376,7 +1394,12 @@ impl App {
                     } else {
                         None
                     };
-                    let canvas = canvas(SheetCellSample::Ruby(Box::new(sample)))
+                    let canvas = canvas(SheetCellSample::Ruby {
+                        cell: Box::new(sample),
+                        right_to_left: sheet.right_to_left,
+                        document_language: self.doc().package.as_deref()
+                            .and_then(formats::Package::document_language),
+                    })
                         .width(Length::Fill)
                         .height(Length::Fill);
                     if let Some(label) = hint_text {
@@ -9355,6 +9378,7 @@ impl App {
                     sample_sheet.show_zeros = sheet.show_zeros;
                     sample_sheet.show_formulas = sheet.show_formulas;
                     sample_sheet.right_to_left = sheet.right_to_left;
+                    sample_sheet.date_system = sheet.date_system;
                     sample_sheet.cells.insert(address(1, 1), cell);
                     if let Some(bar) = sheet.conditional_bars.get(&source_address) {
                         std::sync::Arc::make_mut(&mut sample_sheet.conditional_bars)
@@ -9367,6 +9391,8 @@ impl App {
                     let sample = canvas(SheetCellSample::Formatted {
                         sheet: sample_sheet,
                         cell_size,
+                        document_language: self.doc().package.as_deref()
+                            .and_then(formats::Package::document_language),
                     })
                     .width(144)
                     .height(44);
