@@ -1019,23 +1019,14 @@ impl App {
         let mut common_size = None;
         let mut common_font = None;
         let mut common_color = None;
-        let legacy = self.is_legacy_xls();
         for (index, cell) in self.selected_phonetic_cells(sheet).enumerate() {
             let alignment = cell
                 .phonetic_alignment
                 .unwrap_or(PhoneticAlignment::NoControl);
             let kind = cell.phonetic_type.unwrap_or(PhoneticType::NoConversion);
-            let (size, font, color) = cell.phonetic_font.as_ref().map_or_else(
-                || {
-                    let size = cell.default_phonetic_font().size;
-                    (
-                        if legacy { size.max(1.) } else { size },
-                        cell.style.font.as_str(),
-                        cell.style.color,
-                    )
-                },
-                |style| (style.size, style.font.as_str(), style.color),
-            );
+            let Style {
+                size, font, color, ..
+            } = self.sheet_phonetic_font_for(cell, false);
             if index == 0 {
                 common_alignment = Some(alignment);
                 common_type = Some(kind);
@@ -1046,13 +1037,13 @@ impl App {
                 common_alignment = common_alignment.filter(|&value| value == alignment);
                 common_type = common_type.filter(|&value| value == kind);
                 common_size = common_size.filter(|&value| value == size);
-                common_font = common_font.filter(|&value| value == font);
+                common_font = common_font.filter(|value| *value == font);
                 common_color = common_color.filter(|&value| value == color);
             }
         }
         let common_fields = [
             common_size.map(|size| size.to_string()),
-            common_font.map(str::to_owned),
+            common_font,
             common_color.map(|[r, g, b]| format!("#{r:02X}{g:02X}{b:02X}")),
         ];
         let draft_fields = [
