@@ -8312,6 +8312,40 @@ mod format_editor_tests {
                 .and_then(|action| action.into_inner().0),
             Some(Message::GridFinishDrag(Some((1, 2))))
         ));
+        let mut leaving_window = GridState::default();
+        let _ = canvas::Program::update(&grid, &mut leaving_window, &press, bounds, cell_cursor);
+        // The batched cursor snapshot is already unavailable, but the move
+        // and release occurred before the cursor-left event.
+        assert!(matches!(
+            canvas::Program::update(
+                &grid,
+                &mut leaving_window,
+                &canvas::Event::Mouse(mouse::Event::CursorMoved { position: next_cell }),
+                bounds,
+                mouse::Cursor::Unavailable,
+            )
+            .and_then(|action| action.into_inner().0),
+            Some(Message::Extend(1, 2))
+        ));
+        assert!(matches!(
+            canvas::Program::update(
+                &grid,
+                &mut leaving_window,
+                &release,
+                bounds,
+                mouse::Cursor::Unavailable,
+            )
+            .and_then(|action| action.into_inner().0),
+            Some(Message::GridFinishDrag(Some((1, 2))))
+        ));
+        let _ = canvas::Program::update(
+            &grid,
+            &mut leaving_window,
+            &canvas::Event::Mouse(mouse::Event::CursorLeft),
+            bounds,
+            mouse::Cursor::Unavailable,
+        );
+        assert!(leaving_window.pending_pointer.is_none());
         let mut dragged_click = GridState::default();
         let start = Point::new(254., 35.);
         let shifted = Point::new(244., 35.);
@@ -63251,6 +63285,25 @@ impl canvas::Program<Message> for Grid<'_> {
                 state.pending_pointer = (*position != latest).then_some(*position);
                 mouse::Cursor::Available(*position)
             }
+            (
+                canvas::Event::Mouse(mouse::Event::CursorMoved { position }),
+                mouse::Cursor::Unavailable,
+            ) if state.dragging
+                || state.fill_drag.is_some()
+                || state.dimension_drag.is_some()
+                || state.dimension_resize.is_some()
+                || state.break_drag.is_some() =>
+            {
+                state.pending_pointer = Some(*position);
+                mouse::Cursor::Available(*position)
+            }
+            (
+                canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                mouse::Cursor::Unavailable,
+            ) => state
+                .pending_pointer
+                .take()
+                .map_or(cursor, mouse::Cursor::Available),
             (
                 canvas::Event::Mouse(
                     mouse::Event::ButtonPressed(_)
