@@ -655,6 +655,19 @@ pub(crate) fn fit_loaded_cell_layout(
                 .filter_map(|(address, _)| parse_address(address))
                 .filter_map(|(row, col)| sheet.first_autofit_row_for_cell(row, col)),
         );
+        rows.extend(sheet.cells.iter().filter_map(|(address, cell)| {
+            let runs = cell.current_rich_text(&cell.display)?;
+            if !runs.iter().any(|run| {
+                run.size
+                    .is_some_and(|size| size.is_finite() && size > cell.style.size)
+            }) {
+                return None;
+            }
+            let (row, col) = parse_address(address)?;
+            sheet.first_autofit_row_for_cell(row, col).filter(|row| {
+                sheet.default_row_height_custom != Some(true) || sheet.heights.contains_key(row)
+            })
+        }));
         if !rows.is_empty() {
             fit_row_heights(
                 sheet,
@@ -666,6 +679,35 @@ pub(crate) fn fit_loaded_cell_layout(
         }
     }
     Ok(())
+}
+
+#[test]
+fn opening_a_workbook_fits_large_inline_text_in_automatic_rows() {
+    let mut sheet = Sheet::new("Sheet");
+    let original_height = sheet.default_row_height;
+    sheet.heights.extend([(2, 10.), (3, 10.)]);
+    sheet.automatic_row_heights.insert(3, 10.);
+    for row in 1..=3 {
+        let cell = sheet.ensure_cell(row, 1);
+        cell.input = "ab".into();
+        cell.display.clone_from(&cell.input);
+        cell.original_input = Some(cell.input.clone());
+        cell.rich_text_runs.push(CellTextRun {
+            range: 1..2,
+            size: Some(30.),
+            ..Default::default()
+        });
+    }
+    let mut custom = sheet.clone();
+    custom.default_row_height_custom = Some(true);
+    fit_loaded_cell_layout(std::slice::from_mut(&mut sheet), None).unwrap();
+    fit_loaded_cell_layout(std::slice::from_mut(&mut custom), None).unwrap();
+    assert!(sheet.row_height(1) >= 30.);
+    assert_eq!(sheet.automatic_row_heights[&1], sheet.row_height(1));
+    assert_eq!(sheet.row_height(2), 10.);
+    assert_eq!(custom.row_height(1), original_height);
+    assert!(sheet.row_height(3) >= 30.);
+    assert_eq!(custom.row_height(3), sheet.row_height(3));
 }
 
 fn fit_row_heights(
