@@ -62152,6 +62152,51 @@ struct SheetTabClicks<'a> {
 struct SheetTabPointer {
     previous: Option<iced::advanced::mouse::Click>,
     drop_hover: bool,
+    pending_pointer: Option<Point>,
+}
+
+// Iced supplies the latest cursor snapshot for every event in a batch.
+// Button and wheel events use the most recent move in event order instead.
+fn canvas_event_cursor(
+    event: &canvas::Event,
+    cursor: mouse::Cursor,
+    bounds: Rectangle,
+    dragging: bool,
+    pending: &mut Option<Point>,
+) -> mouse::Cursor {
+    use mouse::{Button, Cursor, Event};
+    match (event, cursor) {
+        (canvas::Event::Mouse(Event::CursorMoved { position }), Cursor::Available(latest)) => {
+            *pending = (*position != latest).then_some(*position);
+            Cursor::Available(*position)
+        }
+        (canvas::Event::Mouse(Event::CursorMoved { position }), Cursor::Unavailable)
+            if dragging || bounds.contains(*position) =>
+        {
+            *pending = Some(*position);
+            Cursor::Available(*position)
+        }
+        (canvas::Event::Mouse(Event::ButtonReleased(Button::Left)), Cursor::Unavailable) => {
+            pending.take().map_or(cursor, Cursor::Available)
+        }
+        (
+            canvas::Event::Mouse(
+                Event::ButtonPressed(_) | Event::ButtonReleased(_) | Event::WheelScrolled { .. },
+            ),
+            Cursor::Available(_) | Cursor::Unavailable,
+        ) => pending.map_or(cursor, Cursor::Available),
+        (
+            canvas::Event::Mouse(Event::CursorMoved { .. } | Event::CursorLeft)
+            | canvas::Event::Window(
+                iced::window::Event::Unfocused | iced::window::Event::RedrawRequested(_),
+            ),
+            _,
+        ) => {
+            *pending = None;
+            cursor
+        }
+        _ => cursor,
+    }
 }
 
 impl SheetTabClicks<'_> {
@@ -62212,6 +62257,52 @@ fn a_second_sheet_tab_press_can_become_a_reorder_drag() {
     ));
 }
 
+#[test]
+fn a_batched_sheet_tab_drag_uses_the_original_press_and_drop_positions() {
+    use canvas::Program;
+
+    let drag = std::cell::Cell::new(None);
+    let source = SheetTabClicks {
+        index: 0,
+        drag: &drag,
+    };
+    let target = SheetTabClicks {
+        index: 1,
+        drag: &drag,
+    };
+    let bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(100., 24.));
+    let target_bounds = Rectangle { x: 100., ..bounds };
+    let mut source_state = SheetTabPointer::default();
+    let mut target_state = SheetTabPointer::default();
+    let cursor = mouse::Cursor::Unavailable;
+    let start = Point::new(50., 12.);
+    let end = Point::new(150., 12.);
+    for event in [
+        mouse::Event::CursorMoved { position: start },
+        mouse::Event::ButtonPressed(mouse::Button::Left),
+        mouse::Event::CursorMoved { position: end },
+    ] {
+        let event = canvas::Event::Mouse(event);
+        let _ = source.update(&mut source_state, &event, bounds, cursor);
+        let _ = target.update(&mut target_state, &event, target_bounds, cursor);
+    }
+    assert_eq!(drag.get(), Some((0, start)));
+    assert!(target_state.drop_hover);
+    let release = canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    assert!(
+        source
+            .update(&mut source_state, &release, bounds, cursor)
+            .is_none()
+    );
+    assert!(matches!(
+        target
+            .update(&mut target_state, &release, target_bounds, cursor)
+            .and_then(|action| action.into_inner().0),
+        Some(Message::DropSheetTab { from: 0, to: 1 })
+    ));
+    assert!(drag.get().is_none());
+}
+
 impl canvas::Program<Message> for SheetTabClicks<'_> {
     type State = SheetTabPointer;
 
@@ -62222,6 +62313,13 @@ impl canvas::Program<Message> for SheetTabClicks<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
+        let cursor = canvas_event_cursor(
+            event,
+            cursor,
+            bounds,
+            self.drag.get().is_some(),
+            &mut state.pending_pointer,
+        );
         match event {
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let Some(position) = cursor.position_in(bounds) else {
@@ -63858,59 +63956,12 @@ impl canvas::Program<Message> for Grid<'_> {
                 ..GridState::default()
             };
         }
-        // Iced passes the latest cursor to every event in a batch. A move
-        // carries its own position, which applies to the presses and releases
-        // before the next move in that batch.
-        let cursor = match (event, cursor) {
-            (
-                canvas::Event::Mouse(mouse::Event::CursorMoved { position }),
-                mouse::Cursor::Available(latest),
-            ) => {
-                state.pending_pointer = (*position != latest).then_some(*position);
-                mouse::Cursor::Available(*position)
-            }
-            (
-                canvas::Event::Mouse(mouse::Event::CursorMoved { position }),
-                mouse::Cursor::Unavailable,
-            ) if bounds.contains(*position)
-                || state.dragging
-                || state.fill_drag.is_some()
-                || state.dimension_drag.is_some()
-                || state.dimension_resize.is_some()
-                || state.break_drag.is_some() =>
-            {
-                state.pending_pointer = Some(*position);
-                mouse::Cursor::Available(*position)
-            }
-            (
-                canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-                mouse::Cursor::Unavailable,
-            ) => state
-                .pending_pointer
-                .take()
-                .map_or(cursor, mouse::Cursor::Available),
-            (
-                canvas::Event::Mouse(
-                    mouse::Event::ButtonPressed(_)
-                    | mouse::Event::ButtonReleased(_)
-                    | mouse::Event::WheelScrolled { .. },
-                ),
-                mouse::Cursor::Available(_) | mouse::Cursor::Unavailable,
-            ) => state
-                .pending_pointer
-                .map_or(cursor, mouse::Cursor::Available),
-            (
-                canvas::Event::Mouse(mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft)
-                | canvas::Event::Window(
-                    iced::window::Event::Unfocused | iced::window::Event::RedrawRequested(_),
-                ),
-                _,
-            ) => {
-                state.pending_pointer = None;
-                cursor
-            }
-            _ => cursor,
-        };
+        let dragging = state.dragging
+            || state.fill_drag.is_some()
+            || state.dimension_drag.is_some()
+            || state.dimension_resize.is_some()
+            || state.break_drag.is_some();
+        let cursor = canvas_event_cursor(event, cursor, bounds, dragging, &mut state.pending_pointer);
         match event {
             canvas::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 let zoom_down = modifiers.control() || modifiers.command();
