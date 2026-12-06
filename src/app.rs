@@ -9655,6 +9655,34 @@ mod format_editor_tests {
             mouse::Interaction::Pointer
         );
         assert!(grid.update(&mut state, &press, bounds, outside).is_none());
+
+        let mut compact_sheet = sheet.clone();
+        compact_sheet.heights.insert(3, 8.);
+        let compact = Grid {
+            sheet: &compact_sheet,
+            sheets: std::slice::from_ref(&compact_sheet),
+            ..grid
+        };
+        let rows = compact.visible_rows(bounds.height);
+        let &(_, y, height) = rows.iter().find(|&&(row, _, _)| row == 3).unwrap();
+        let point = Point::new(row.x + row.width / 2., y + height / 2.);
+        assert_eq!(
+            compact.outline_button_at(point, bounds),
+            Some((Axis::Row, 3))
+        );
+        let cursor = mouse::Cursor::Available(Point::new(bounds.x + point.x, bounds.y + point.y));
+        assert!(matches!(
+            compact
+                .update(&mut state, &press, bounds, cursor)
+                .unwrap()
+                .into_inner()
+                .0,
+            Some(Message::ToggleDimensionGroup(Axis::Row, Some(3)))
+        ));
+        assert_eq!(
+            compact.outline_button_at(Point::new(point.x, y + height), bounds),
+            None
+        );
     }
 
     #[test]
@@ -64638,20 +64666,21 @@ impl canvas::Program<Message> for Grid<'_> {
             .collect::<Vec<_>>();
         for (_, _, rect, collapsed) in self.outline_buttons(bounds.width, &rows, &cols, None) {
             let ink = Color::from_rgb8(71, 93, 110);
+            let center = rect.center();
             frame.fill_rectangle(Point::new(rect.x, rect.y), rect.size(), ink);
             frame.fill_rectangle(
                 Point::new(rect.x + 1., rect.y + 1.),
-                iced::Size::new(10., 10.),
+                iced::Size::new(rect.width - 2., rect.height - 2.),
                 Color::WHITE,
             );
             frame.fill_rectangle(
-                Point::new(rect.x + 3., rect.y + 5.5),
+                Point::new(center.x - 3., center.y - 0.5),
                 iced::Size::new(6., 1.),
                 ink,
             );
             if collapsed {
                 frame.fill_rectangle(
-                    Point::new(rect.x + 5.5, rect.y + 3.),
+                    Point::new(center.x - 0.5, center.y - 3.),
                     iced::Size::new(1., 6.),
                     ink,
                 );

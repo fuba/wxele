@@ -1837,17 +1837,23 @@ pub extern "C" fn grid_outline_button(
     pointer_y: f32,
 ) -> u64 {
     let size = ui_abi::GRID_OUTLINE_BUTTON_SIZE;
-    if depth >= adjacent_depth || extent < size {
+    if depth >= adjacent_depth || extent < 8. {
         return u64::MAX;
     }
-    let center = start + (extent - size) / 2.;
+    let axis_size = extent.min(size);
+    let center = start + (extent - axis_size) / 2.;
     let (x, y) = if row != 0 {
         (header_end - size - 3., center)
     } else {
         (center, header_end - size - 1.)
     };
+    let (width, height) = if row != 0 {
+        (size, axis_size)
+    } else {
+        (axis_size, size)
+    };
     if !pointer_x.is_nan()
-        && !((x..x + size).contains(&pointer_x) && (y..y + size).contains(&pointer_y))
+        && !((x..x + width).contains(&pointer_x) && (y..y + height).contains(&pointer_y))
     {
         return u64::MAX;
     }

@@ -857,13 +857,18 @@ pub(super) fn grid_outline_button(
             .expect("position grid outline button in Wasm")
     });
     let size = crate::ui_abi::GRID_OUTLINE_BUTTON_SIZE;
+    let axis_size = extent.min(size);
     (packed != u64::MAX).then(|| {
         iced::Rectangle::new(
             iced::Point::new(
                 f32::from_bits(packed as u32),
                 f32::from_bits((packed >> 32) as u32),
             ),
-            iced::Size::new(size, size),
+            if row {
+                iced::Size::new(size, axis_size)
+            } else {
+                iced::Size::new(axis_size, size)
+            },
         )
     })
 }
