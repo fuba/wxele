@@ -399,16 +399,19 @@ pub extern "C" fn word_paragraph_direction(index: u32, part: u32) -> u64 {
 pub extern "C" fn sheet_ruby_controls(state: u32) -> u64 {
     use ui_abi::{
         RIBBON_CONTROL_ENABLED, SHEET_RUBY_CAN_MOVE_NEXT, SHEET_RUBY_CAN_MOVE_PREVIOUS,
-        SHEET_RUBY_DEFAULTS, SHEET_RUBY_EDITABLE, SHEET_RUBY_FORMATTING, SHEET_RUBY_HAS_DRAFT,
+        SHEET_RUBY_EDITABLE, SHEET_RUBY_FORMATTING, SHEET_RUBY_HAS_DRAFT,
         SHEET_RUBY_HAS_RANGE_READINGS, SHEET_RUBY_HAS_READING, SHEET_RUBY_MULTIPLE_READINGS,
-        SHEET_RUBY_TEXT_CELL, SheetRubyControl::*,
+        SHEET_RUBY_NAVIGATION, SHEET_RUBY_TEXT_CELL, SheetRubyControl::*,
     };
     let has = |flag| state & flag != 0;
     let editable = has(SHEET_RUBY_EDITABLE);
     let text = editable && has(SHEET_RUBY_TEXT_CELL);
     let control = |item, enabled| (item as u8 + 1) | (u8::from(enabled) * RIBBON_CONTROL_ENABLED);
-    if has(SHEET_RUBY_DEFAULTS) {
-        return u64::from(control(SetDefault, editable && has(SHEET_RUBY_HAS_READING)));
+    if has(SHEET_RUBY_NAVIGATION) {
+        return u64::from(u16::from_le_bytes([
+            control(PreviousCell, editable && has(SHEET_RUBY_CAN_MOVE_PREVIOUS)),
+            control(NextCell, editable && has(SHEET_RUBY_CAN_MOVE_NEXT)),
+        ]));
     }
     if has(SHEET_RUBY_FORMATTING) {
         let enabled = editable && has(SHEET_RUBY_HAS_READING);
@@ -437,8 +440,8 @@ pub extern "C" fn sheet_ruby_controls(state: u32) -> u64 {
         control(Apply, text && has(SHEET_RUBY_HAS_DRAFT)),
         control(Remove, editable && has(SHEET_RUBY_HAS_READING)),
         control(Show, editable && has(SHEET_RUBY_HAS_RANGE_READINGS)),
-        control(PreviousCell, editable && has(SHEET_RUBY_CAN_MOVE_PREVIOUS)),
-        control(NextCell, editable && has(SHEET_RUBY_CAN_MOVE_NEXT)),
+        control(SetDefault, editable && has(SHEET_RUBY_HAS_READING)),
+        0,
     ])
 }
 

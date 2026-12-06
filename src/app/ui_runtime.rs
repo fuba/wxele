@@ -5631,11 +5631,12 @@ mod tests {
         use crate::ui_abi::{
             SHEET_RUBY_CAN_MOVE_NEXT, SHEET_RUBY_CAN_MOVE_PREVIOUS, SHEET_RUBY_EDITABLE,
             SHEET_RUBY_HAS_DRAFT, SHEET_RUBY_HAS_RANGE_READINGS, SHEET_RUBY_HAS_READING,
-            SHEET_RUBY_TEXT_CELL,
+            SHEET_RUBY_NAVIGATION, SHEET_RUBY_TEXT_CELL,
         };
         use SheetRubyControl::*;
         let controls = |state| {
             sheet_ruby_controls(state)
+                .chain(sheet_ruby_controls(state | SHEET_RUBY_NAVIGATION))
                 .filter(|(_, enabled)| *enabled)
                 .map(|(item, _)| item as u8)
                 .collect::<Vec<_>>()
@@ -5675,6 +5676,7 @@ mod tests {
                 Reading,
                 Apply,
                 Remove,
+                SetDefault,
                 PreviousCell,
                 NextCell,
             ]

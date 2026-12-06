@@ -285,7 +285,7 @@ pub const SHEET_RUBY_FORMATTING: u32 = 32;
 pub const SHEET_RUBY_MULTIPLE_READINGS: u32 = 64;
 pub const SHEET_RUBY_CAN_MOVE_PREVIOUS: u32 = 128;
 pub const SHEET_RUBY_CAN_MOVE_NEXT: u32 = 256;
-pub const SHEET_RUBY_DEFAULTS: u32 = 512;
+pub const SHEET_RUBY_NAVIGATION: u32 = 512;
 pub const RUBY_POSITION_BATCH: usize = 256;
 
 pub const TRENDLINE_TYPES: [&str; 6] = ["線形", "指数", "対数", "累乗", "多項式", "移動平均"];

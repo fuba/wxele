@@ -973,7 +973,7 @@ impl App {
         .filter_map(|(active, flag)| active.then_some(flag))
         .fold(0, |state, flag| state | flag);
         let controls = ui_runtime::sheet_ruby_controls(state)
-            .chain(ui_runtime::sheet_ruby_controls(state | ui_abi::SHEET_RUBY_DEFAULTS))
+            .chain(ui_runtime::sheet_ruby_controls(state | ui_abi::SHEET_RUBY_NAVIGATION))
             .collect::<Vec<_>>();
         let apply = controls
             .iter()
