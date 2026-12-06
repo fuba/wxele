@@ -24,7 +24,7 @@ pub enum HeaderItem {
 pub const HEADER_ITEM_BITS: usize = 5;
 pub const HEADER_RASTER_SIDE: usize = 52;
 pub const RIBBON_ICON_CAPACITY: usize = 128;
-pub const UI_SCALE_PERCENTAGES: [u8; 3] = [85, 100, 115];
+pub const UI_SCALE_PERCENTAGES: [u8; 4] = [85, 100, 115, 130];
 
 #[derive(Clone, Copy)]
 #[repr(u8)]

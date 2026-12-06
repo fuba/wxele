@@ -9666,7 +9666,10 @@ mod format_editor_tests {
             Some(Message::StepUiScale(-2))
         ));
         assert_eq!(UiScale::Large.step(-2), UiScale::Compact);
-        assert_eq!(UiScale::Compact.step(i32::MAX), UiScale::Large);
+        assert_eq!(UiScale::Large.step(1), UiScale::ExtraLarge);
+        assert_eq!(UiScale::ExtraLarge.step(-1), UiScale::Large);
+        assert_eq!(UiScale::Compact.step(i32::MAX), UiScale::ExtraLarge);
+        assert_eq!(UiScale::ExtraLarge.to_string(), "130%");
         for (dragging, dimension_drag) in [
             (true, None),
             (false, Some((crate::sheet_edit::Axis::Column, Some(1)))),
@@ -36387,11 +36390,12 @@ pub enum UiScale {
     #[default]
     Standard,
     Large,
+    ExtraLarge,
 }
 
 impl UiScale {
     const ALL: [Self; crate::ui_abi::UI_SCALE_PERCENTAGES.len()] =
-        [Self::Compact, Self::Standard, Self::Large];
+        [Self::Compact, Self::Standard, Self::Large, Self::ExtraLarge];
 
     fn percent(self) -> u8 {
         crate::ui_abi::UI_SCALE_PERCENTAGES[self as usize]

@@ -16827,12 +16827,12 @@ fn small_field_editable<'a>(
     width: f32,
 ) -> Element<'a, Message> {
     row![
-        text(label).size(10),
+        text(label).size(13),
         text_input("", value)
             .on_input_maybe(editable.then_some(message))
-            .size(11)
-            .padding(3)
-            .width(width)
+            .size(14)
+            .padding([4, 4])
+            .width(width.max(48.))
     ]
     .spacing(5)
     .align_y(iced::Alignment::Center)
