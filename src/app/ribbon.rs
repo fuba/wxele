@@ -121,9 +121,39 @@ fn sheet_ruby_sample(
     cell: &Cell,
     style: &Style,
     (parent, rich_text_runs): (&str, Vec<CellTextRun>),
+    range: (usize, usize),
     reading: &str,
 ) -> Cell {
     let input = format!("'{parent}");
+    let font = cell.phonetic_font.clone().or_else(|| {
+        if !cell.has_current_phonetic() || reading.is_empty() {
+            return None;
+        }
+        let base = cell.input.strip_prefix('\'').unwrap_or(&cell.input);
+        let runs = cell.phonetic_runs_for(base, cell.phonetic_text.as_deref()?);
+        let (start, end) = range;
+        let mut formatted = cell.clone();
+        formatted.style = style.clone();
+        formatted.phonetic_runs = runs
+            .iter()
+            .filter(|run| run.end <= start || end <= run.start)
+            .cloned()
+            .collect();
+        formatted.phonetic_runs.push(PhoneticRun {
+            start,
+            end,
+            text: reading.into(),
+        });
+        formatted.phonetic_runs.sort_by_key(|run| run.start);
+        formatted.phonetic_text = Some(
+            formatted
+                .phonetic_runs
+                .iter()
+                .map(|run| run.text.as_str())
+                .collect(),
+        );
+        Some(formatted.default_phonetic_font())
+    });
     Cell {
         original_input: Some(input.clone()),
         input,
@@ -140,7 +170,7 @@ fn sheet_ruby_sample(
             .into_iter()
             .collect(),
         phonetic_text: (!reading.is_empty()).then(|| reading.into()),
-        phonetic_font: cell.phonetic_font.clone(),
+        phonetic_font: font,
         phonetic_type: cell.phonetic_type,
         phonetic_alignment: cell.phonetic_alignment,
         show_phonetic: true,
@@ -178,12 +208,12 @@ fn ruby_preview_retains_partial_parent_formatting_after_supplementary_characters
         text: "にほん".into(),
     });
     let parent = sheet_ruby_preview_parent(&cell, 4, 5).unwrap();
-    let sample = sheet_ruby_sample(&cell, &cell.style, parent, "はし");
+    let sample = sheet_ruby_sample(&cell, &cell.style, parent, (4, 5), "はし");
     assert_eq!(sample.default_phonetic_font().size, 7.5);
     assert!(cell.default_phonetic_font().size < 3.);
     assert_eq!(
-        crate::cells::compact_phonetic_font(&sample).unwrap().size,
-        7.
+        sample.phonetic_font.as_ref().unwrap().size,
+        cell.default_phonetic_font().size
     );
 
     cell.original_input = None;
@@ -915,7 +945,7 @@ impl App {
                 &self.sheet_phonetic_base,
                 &self.sheet_phonetic_occurrence,
             )?;
-            sheet_ruby_preview_parent(cell, start, end)
+            sheet_ruby_preview_parent(cell, start, end).map(|parent| (parent, (start, end)))
         });
         let existing = cell_with_reading
             .filter(|cell| cell.phonetic_runs.len() > 1)
@@ -1266,12 +1296,13 @@ impl App {
                 .filter(|_| preview_parent.is_some())
                 .map(|cell| cell.style.fill.unwrap_or([255; 3]));
             let sample: Element<'_, Message> = match (text_cell, preview_parent) {
-                (Some(cell), Some(parent)) => {
+                (Some(cell), Some((parent, range))) => {
                     let displayed_cell = displayed_cell.unwrap_or(cell);
                     let mut sample = sheet_ruby_sample(
                         cell,
                         &displayed_cell.style,
                         parent,
+                        range,
                         &self.sheet_phonetic_draft,
                     );
                     if cell_with_reading.is_some()
