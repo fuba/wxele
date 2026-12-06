@@ -1118,8 +1118,17 @@ pub(super) fn read(b: &[u8], sheets: &mut [Sheet]) -> Result<WorkbookPrintMetada
             p.margins = Some(m);
         }
         sheet.legacy_printer_paper = None;
+        let explicit_private_stock =
+            setup_has_printer_fields && crate::paper::code(&p.paper).is_some_and(|code| code >= 256);
         let fallback_paper = |print: &mut PrintSettings, warnings: &mut Vec<String>| {
             if crate::paper::dimensions(&print.paper).is_none() && print.custom_paper.is_none() {
+                if explicit_private_stock {
+                    warnings.push(format!(
+                        "{}: XLS の独自用紙（{}）の寸法がありません。印刷には用紙寸法を指定してください",
+                        sheet.name, print.paper,
+                    ));
+                    return;
+                }
                 warnings.push(format!(
                     "{}: XLS の用紙サイズ（{}）を特定できないため Letter として読み込みました",
                     sheet.name, print.paper,
@@ -1158,7 +1167,8 @@ pub(super) fn read(b: &[u8], sheets: &mut [Sheet]) -> Result<WorkbookPrintMetada
             {
                 p.custom_paper = Some(dimensions);
             }
-            if crate::paper::dimensions(&p.paper).is_none()
+            if !explicit_private_stock
+                && crate::paper::dimensions(&p.paper).is_none()
                 && p.custom_paper.is_none()
                 && let Some(stock) = printer.paper_code.filter(|&stock| standard_stock(stock))
             {
@@ -1168,7 +1178,8 @@ pub(super) fn read(b: &[u8], sheets: &mut [Sheet]) -> Result<WorkbookPrintMetada
             if let Some(stock) =
                 crate::paper::code(&p.paper).and_then(|code| u16::try_from(code).ok())
                 && (standard_stock(stock)
-                    || p.custom_paper.is_some() && (stock == 0 || stock >= 256))
+                    || stock >= 256
+                    || p.custom_paper.is_some() && stock == 0)
                 && records.len() <= MAX_PLS_RECORD_BYTES
             {
                 sheet.legacy_printer_paper = Some(LegacyPrinterPaper {
@@ -1373,7 +1384,7 @@ pub(super) fn write(
     let mut paper = if let Some(dimensions) = p.custom_paper {
         custom_stock(sheet, dimensions)
     } else {
-        code.filter(|&paper| standard_stock(paper))
+        code.filter(|&paper| standard_stock(paper) || paper >= 256)
             .ok_or("xls 保存に対応しない用紙です")?
     };
     let mut printer_records = None;
@@ -1388,10 +1399,8 @@ pub(super) fn write(
         printer_records =
             Some(encode_printer(&public_printer_mode(p, stock, fields, dimensions)).into());
     }
-    if printer_records.is_none()
-        && (p.paper_source.is_some() || p.duplex.is_some())
-        && let Some(mode) = portable_printer_mode(p)
-    {
+    if printer_records.is_none() && (p.paper_source.is_some() || p.duplex.is_some()) {
+        let mode = portable_printer_mode(p).unwrap_or_else(|| portable_printer_preferences(p));
         printer_records = Some(encode_printer(&mode).into());
     }
     let scale = match p.scale_percent()? {
@@ -1773,9 +1782,13 @@ fn printer_records_for_save<'a>(
     let mut updated_flags = flags;
     let invalid_paper_fields = (flags & 0x0002 != 0 && setup.paper_code.is_none())
         || (flags & 0x000c != 0 && setup.paper_fields.is_none());
+    let unrelated_device_stock = paper >= 256
+        && paper == source.stock
+        && print.custom_paper.is_none()
+        && setup.paper_code.is_some_and(|stock| stock != paper);
     if invalid_paper_fields
         || paper != source.stock
-        || print.custom_paper.is_some() != setup.paper_fields.is_some()
+        || (!unrelated_device_stock && print.custom_paper.is_some() != setup.paper_fields.is_some())
     {
         let (stock, dimensions, paper_flags) = if let Some(dimensions) = print.custom_paper {
             let (stock, flags, fields) = generated_paper(print, dimensions)?;
@@ -2868,11 +2881,14 @@ mod tests {
         assert_eq!(settings.header_footer_variants.unwrap().even_header, "🙂");
     }
     #[test]
-    fn xls_resolves_unknown_setup_stock_from_printer_or_letter() {
+    fn xls_resolves_reserved_stock_and_preserves_explicit_private_stock() {
         let printer = encode_printer(&portable_printer_mode(&PrintSettings::default()).unwrap());
-        for (records, expected, warns) in
-            [(&[][..], "Letter", true), (printer.as_slice(), "A4", false)]
-        {
+        for (stock, records, expected, warns) in [
+            (119u16, &[][..], "Letter", true),
+            (119, printer.as_slice(), "A4", false),
+            (300, &[][..], "OOXML:300", true),
+            (300, printer.as_slice(), "OOXML:300", true),
+        ] {
             let mut book = Vec::new();
             rec(&mut book, 0x0809, &[0, 6, 5, 0]);
             let pointer = book.len() + 4;
@@ -2883,7 +2899,7 @@ mod tests {
             rec(&mut book, 0x0809, &[0, 6, 16, 0]);
             book.extend_from_slice(records);
             let mut setup = [0; 34];
-            setup[..2].copy_from_slice(&119u16.to_le_bytes());
+            setup[..2].copy_from_slice(&stock.to_le_bytes());
             setup[2..4].copy_from_slice(&100u16.to_le_bytes());
             setup[10..12].copy_from_slice(&2u16.to_le_bytes());
             rec(&mut book, 0x00a1, &setup);
@@ -2893,21 +2909,35 @@ mod tests {
             let (_, _, _, _, warnings, _, _, _, _) = read(&book, &mut sheets).unwrap();
             assert_eq!(sheets[0].print.paper, expected);
             assert_eq!(
-                warnings.iter().any(|warning| warning.contains("OOXML:119")),
+                warnings
+                    .iter()
+                    .any(|warning| warning.contains(&format!("OOXML:{stock}"))),
                 warns
             );
-            let size = crate::paper::dimensions(expected).unwrap();
-            assert_eq!(sheets[0].print.size(), (size[0], size[1]));
+            if let Some([width, height]) = crate::paper::dimensions(expected) {
+                assert_eq!(sheets[0].print.size(), (width, height));
+            } else {
+                assert!(sheets[0].print.custom_paper.is_none());
+                assert!(sheets[0].print.size().0.is_nan());
+                sheets[0].print.duplex = Some(PrintDuplex::LongEdge);
+            }
             let mut saved = Vec::new();
             write(&sheets[0], false, &mut saved).unwrap();
+            let mut has_long_edge = false;
             let mut position = 0;
             loop {
                 let (id, data) = next(&saved, &mut position).unwrap();
+                if id == PLS {
+                    has_long_edge = read_printer_setup(data, &saved, &mut position)
+                        .unwrap()
+                        .is_some_and(|printer| printer.duplex == Some(PrintDuplex::LongEdge));
+                }
                 if id == 0x00a1 {
                     assert_eq!(
                         u32::from(word(data, 0).unwrap()),
                         crate::paper::code(expected).unwrap()
                     );
+                    assert_eq!(has_long_edge, stock >= 256);
                     break;
                 }
             }
@@ -2954,7 +2984,7 @@ mod tests {
             let mut named_device = device.clone();
             named_device[name_width + 8..name_width + 12].copy_from_slice(&0x250fu32.to_le_bytes());
             named_device[name_width + 14..name_width + 16].copy_from_slice(&256u16.to_le_bytes());
-            for (stock, expected, custom) in [(256, "OOXML:256", true), (257, "Letter", false)] {
+            for (stock, expected, custom) in [(256, "OOXML:256", true), (257, "OOXML:257", false)] {
                 let mut sheets = [Sheet::new("S")];
                 let (_, _, _, _, warnings, _, _, _, _) =
                     read(&build(stock, Some(2), &named_device), &mut sheets).unwrap();
@@ -2963,6 +2993,12 @@ mod tests {
                 assert_eq!(
                     warnings.iter().any(|warning| warning.contains("OOXML:257")),
                     !custom
+                );
+                let saved = write(&sheets[0], false, &mut Vec::new()).unwrap();
+                assert_eq!(saved.paper, expected);
+                assert_eq!(
+                    saved.printer.unwrap().records,
+                    sheets[0].legacy_printer_paper.as_ref().unwrap().records
                 );
             }
             for reserved in [48_u16, 49, 0x8000, 0xffff] {

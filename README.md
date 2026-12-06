@@ -657,6 +657,8 @@ xlsx の紙サイズIDを名前へ変換し、独自の paperWidth/paperHeight �
 
 XLSX・BIFF8 XLSでは標準用紙ID 1〜118のうち、予約値48・49を除く116種を選択できます。JIS B4は257×364 mm、ISO B4は250×353 mmで区別します。角形・長形・洋形封筒、PRC封筒、回転用紙の寸法も印刷プレビューとPDFへ反映します。用紙種別と文書の向きは別々に保持します。寸法が不明なXLSX用紙IDは保存・復旧時に保持し、描画時にはエラーになります。プリンタードライバーとExcel実機での比較は残件です。
 
+BIFF8 XLS で明示されたプリンター固有の用紙 ID（256 以上）は、寸法を取得できない場合も保存時に保持します。印刷するには「用紙寸法 mm」で寸法を補うか、用紙一覧から標準用紙を選びます。
+
 参照: [Microsoft PageSetup](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.pagesetup?view=openxml-3.0.1)。
 複数の印刷範囲にまたがるグラフ・画像・図形は、1回の印刷レイアウト作成につき各シートで描画内容を1回準備し、各領域で同じ内容を切り抜き・配置します。文書を編集した後のレイアウトでは準備し直します。確認例は examples/複数範囲のグラフ-棒.xlsx・複数範囲のグラフ-横棒.xlsx・複数範囲のグラフ-折れ線.xlsx です。
 Windows の上書き保存では ReplaceFileW に退避先を指定します。共有/ロック違反や置換前の削除失敗（32/33/1175）は、保存先のサイズ・更新時刻が変わっていない場合に限り最大550msの待ちを挟んで再試行します。失敗時に元の名前が失われていた場合は退避ファイルを排他的にリンクして戻し、別のファイルが既に現れていれば上書きせず退避先をエラーに表示します。復元できない場合も退避内容を残します。参照: [Microsoft ReplaceFileW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew)
