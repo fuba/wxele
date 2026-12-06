@@ -25521,44 +25521,38 @@ fn east_asian_axis_label_draws(
     if w <= 0. || h <= 0. || label.is_empty() {
         return Vec::new();
     }
-    let mut shape = Shape::new(
-        "",
-        "rect",
-        DrawingAnchor::Absolute {
-            x: 0.,
-            y: 0.,
-            width: w,
-            height: h,
-        },
-        0,
+    let mut style = style.clone();
+    style.wrap = false;
+    // Shape complete runs first so sideways text keeps kerning and combining marks.
+    let (draws, width, height) = engine.shape_with_metrics(
+        label,
+        &style,
+        0.,
+        0.,
+        1_000_000.,
+        f32::MAX,
+        Some(cosmic_text::Align::Left),
+        style.size * 1.2,
     );
-    shape.text_east_asian_vertical = true;
-    shape.alignment = "left".into();
-    shape.text[0].text = label.into();
-    shape.text[0].style = style.clone();
-    shape.text[0].style.wrap = false;
-    // With a zero layout width, the right edge of the columns is at x = 0.
-    let Ok(layout) = shape_vertical_text_layout(&shape, engine, 0., h, 1.) else {
-        return Vec::new();
-    };
-    let scale = (w / layout.width.max(1.))
-        .min(h / layout.height.max(1.))
-        .min(1.);
-    let width = layout.width * scale;
+    let scale = (w / width.max(1.)).min(h / height.max(1.)).min(1.);
+    let fitted_width = width * scale;
     let offset = match align {
         cosmic_text::Align::Right => w,
-        cosmic_text::Align::Center => (w + width) / 2.,
-        _ => width,
+        cosmic_text::Align::Center => (w + fitted_width) / 2.,
+        _ => fitted_width,
     };
     let top = if center_vertically {
-        y + (h - layout.height * scale).max(0.) / 2.
+        y + (h - height * scale).max(0.) / 2.
     } else {
         y
     };
-    layout
-        .paragraphs
+    draws
         .into_iter()
-        .flat_map(|(draws, _, _)| draws)
+        .filter_map(|draw| {
+            engine
+                .rotate_word_vertical_draw(draw, &|[u, v]| [-v, u], 90., true)
+                .ok()
+        })
         .map(|draw| transform_draw(draw, scale, x + offset, top))
         .collect()
 }
@@ -25662,6 +25656,34 @@ fn east_asian_chart_axis_labels_use_vertical_forms() {
     };
     let mark = glyphs[1];
     assert_eq!(mark.rotation, if mark.id == horizontal_mark.id { 90. } else { 0. });
+}
+
+#[test]
+fn east_asian_chart_axis_labels_rotate_latin_and_keep_cjk_upright() {
+    let text = "東Tiếng 42Ａ🦀京";
+    let draws = east_asian_axis_label_draws(
+        &mut TextEngine::default(),
+        text,
+        &Style::default(),
+        [0., 0., 30., 180.],
+        cosmic_text::Align::Center,
+        true,
+    );
+    let glyphs: Vec<_> = draws
+        .iter()
+        .filter_map(|draw| match draw {
+            Draw::Glyph(glyph) => Some(glyph),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        glyphs.iter().map(|glyph| glyph.unicode.as_str()).collect::<String>(),
+        text
+    );
+    for glyph in glyphs {
+        let upright = matches!(glyph.unicode.as_str(), "東" | "Ａ" | "🦀" | "京");
+        assert_eq!(glyph.rotation, if upright { 0. } else { 90. }, "{}", glyph.unicode);
+    }
 }
 
 #[test]
