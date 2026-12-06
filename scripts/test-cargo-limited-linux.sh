@@ -34,6 +34,11 @@ case "${WXELE_FAKE_MODE:-ok}" in
         (sleep 12; printf 'leaked\n' >"$WXELE_FAKE_LATE") &
         wait
         ;;
+    fail_local_measurement)
+        touch "$WXELE_FAKE_DU_MARKER.armed"
+        sleep 4
+        printf 'leaked\n' >"$WXELE_FAKE_LATE"
+        ;;
     replace)
         # Simulate a linker producing the new artifact before replacing the old.
         truncate -s 350000 "$WXELE_FAKE_TARGET/replacement"
@@ -92,6 +97,15 @@ case "${WXELE_FAKE_DU_MODE:-ok}" in
         fi
         ;;
     always) exit 1 ;;
+    fail_during_build)
+        if [[ "${@: -1}" == "$WXELE_FAKE_TARGET" && -f "$WXELE_FAKE_DU_MARKER.armed" ]]; then
+            failures=$(cat "$WXELE_FAKE_DU_MARKER.armed")
+            printf '%s\n' "$((failures + 1))" >"$WXELE_FAKE_DU_MARKER.armed"
+            if (( failures == 2 )); then rm -- "$WXELE_FAKE_DU_MARKER.armed"; fi
+            printf 'du: simulated inaccessible target\n' >&2
+            exit 1
+        fi
+        ;;
     slow_external)
         if [[ "${@: -1}" == "$WXELE_CARGO_OTHER_TARGET" && -f "$WXELE_FAKE_DU_MARKER.armed" && ! -f "$WXELE_FAKE_DU_MARKER.started" ]]; then
             touch "$WXELE_FAKE_DU_MARKER.started"
@@ -205,7 +219,11 @@ run_case 2 "${runner[@]}" check
 [[ "$(stat -c %s "$test_root/other/probe")" == 1000000 ]]
 rm -- "$project/target"
 mkdir -- "$project/target"
+WXELE_FAKE_DU_MODE=fail_during_build WXELE_FAKE_MODE=fail_local_measurement \
+    WXELE_FAKE_DU_MARKER="$test_root/du-failed-during-build" \
+    WXELE_FAKE_LATE="$test_root/late_measurement" run_case 1 "${runner[@]}" check
+[[ "$(cat "$test_root/output")" == *'Cargo was stopped because its target size could not be measured.'* ]]
 sleep 8
-[[ ! -e "$test_root/late1" && ! -e "$test_root/late2" && ! -e "$test_root/late_cache" ]]
+[[ ! -e "$test_root/late1" && ! -e "$test_root/late2" && ! -e "$test_root/late_cache" && ! -e "$test_root/late_measurement" ]]
 [[ "$(cat "$project/source-sentinel")" == keep && "$(cat "$test_root/other/sentinel")" == other ]]
-printf '%s\n' '22 Linux build-budget checks passed (arguments, validation, exit status, pre-build headroom, scoped and full cleanup, process groups, combined budget, newly created targets and Cargo caches, symlinks, hard links, measurement retries, slow external measurement and build completion during measurement).'
+printf '%s\n' '23 Linux build-budget checks passed (arguments, validation, exit status, pre-build headroom, scoped and full cleanup, process groups, combined budget, newly created targets and Cargo caches, symlinks, hard links, measurement retries and failures, slow external measurement and build completion during measurement).'

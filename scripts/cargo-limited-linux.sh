@@ -155,13 +155,17 @@ monitor_local_target() {
     local capacity=$1 bytes
     while kill -0 "$build_pid" 2>/dev/null; do
         sleep 1
-        bytes=$(measure "$target") || return 1
+        if ! kill -0 "$build_pid" 2>/dev/null; then return 0; fi
+        if ! bytes=$(measure "$target"); then
+            if ! kill -0 "$build_pid" 2>/dev/null; then return 0; fi
+            printf '%s\n' 'Cargo was stopped because its target size could not be measured.' >&2
+            stop_build
+            return 1
+        fi
         if (( bytes > capacity )) && kill -0 "$build_pid" 2>/dev/null; then
             printf 'Cargo was stopped at the combined 5 GB limit: target %s bytes, target budget %s bytes.\n' \
                 "$bytes" "$capacity" >&2
-            kill -TERM -- "-$build_pid" 2>/dev/null || :
-            sleep 0.2
-            kill -KILL -- "-$build_pid" 2>/dev/null || :
+            stop_build
             return 75
         fi
     done
@@ -237,8 +241,7 @@ build_pid=
 if wait "$target_monitor_pid"; then
     :
 else
-    monitor_status=$?
-    if (( monitor_status == 75 )); then status=75; fi
+    status=$?
 fi
 target_monitor_pid=
 exit "$status"
