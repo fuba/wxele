@@ -6,6 +6,19 @@ use super::*;
 
 const DRAWING_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 
+const MAX_TEXT_OFFSET: f32 = 4032.;
+
+pub(super) fn drawing_text_offset(value: &str, signed: bool) -> Option<f32> {
+    let value = value.trim();
+    let points = value
+        .parse::<i32>()
+        .ok()
+        .map(|emu| emu as f32 / 12_700.)
+        .or_else(|| crate::paper::universal_points(value, None))?;
+    let min = if signed { -MAX_TEXT_OFFSET } else { 0. };
+    (min..=MAX_TEXT_OFFSET).contains(&points).then_some(points)
+}
+
 pub(super) fn drawing_text_measure(spacing: &Element) -> Option<DrawingTextMeasure> {
     let points = spacing
         .child_ns("spcPts", DRAWING_NS)
@@ -562,11 +575,13 @@ fn sheet_shape_paragraph_uses_drawingml_spacing_children_only() {
     let shape = super::xml::parse(
         format!(r#"<sp xmlns:a="{DRAWING_NS}" xmlns:e="urn:other">
             <nvSpPr><cNvPr id="1"/></nvSpPr><spPr><a:prstGeom prst="rect"/></spPr>
-            <txBody><a:bodyPr/><a:p><a:pPr>
+            <txBody><a:bodyPr/><a:p><a:pPr marL=" 24pt " indent=" -152400 " defTabSz=" 36pt ">
                 <e:lnSpc><e:spcPts val="1200"/></e:lnSpc>
                 <a:lnSpc><e:spcPts val="1300"/><a:spcPts val=" 2400 "/></a:lnSpc>
                 <a:spcBef><a:spcPct val="25%"/></a:spcBef>
                 <a:spcAft><a:spcPts val=" 600 "/></a:spcAft>
+                <e:tabLst><e:tab pos="12700"/></e:tabLst>
+                <a:tabLst><e:tab pos="25400"/><a:tab pos=" 72pt " algn="r"/></a:tabLst>
             </a:pPr><a:r><a:t>印刷</a:t></a:r></a:p></txBody>
         </sp>"#).as_bytes(),
     )
@@ -595,14 +610,21 @@ fn sheet_shape_paragraph_uses_drawingml_spacing_children_only() {
         false,
     )
     .unwrap();
+    let format = &shape.text[0].format;
     assert_eq!(
-        shape.text[0].format.line,
+        format.line,
         Some(ParagraphLineSpacing::Exact(24.))
     );
     assert_eq!(
-        shape.text[0].format.drawing_spacing,
+        format.drawing_spacing,
         [Some(DrawingTextMeasure::Ratio(0.25)), Some(DrawingTextMeasure::Points(6.))]
     );
+    assert_eq!(format.indent.left, 24.);
+    assert_eq!(format.indent.first_line, -12.);
+    assert_eq!(format.drawing_tab_interval, Some(36.));
+    assert_eq!(format.tabs.len(), 1);
+    assert_eq!(format.tabs[0].position, 72.);
+    assert_eq!(format.tabs[0].alignment, TabAlignment::End);
 }
 
 #[test]
@@ -3096,9 +3118,8 @@ fn parse_shape(
                     .into_iter()
                     .flatten()
                     .find_map(|props| props.attr(name))
-                    .and_then(|value| value.parse::<u32>().ok())
-                    .filter(|value| *value <= 51_206_400)
-                    .map_or(0., |value| value as f32 / 12_700.)
+                    .and_then(|value| drawing_text_offset(value, false))
+                    .unwrap_or(0.)
             };
             let line = paragraph_layers
                 .into_iter()
@@ -3115,16 +3136,13 @@ fn parse_shape(
             let mut tabs: Vec<_> = paragraph_layers
                 .into_iter()
                 .flatten()
-                .find_map(|props| props.child("tabLst"))
+                .find_map(|props| props.child_ns("tabLst", DRAWING_NS))
                 .map(|list| {
                     list.elements()
-                        .filter(|tab| tab.local() == "tab")
+                        .filter(|tab| tab.local() == "tab" && tab.namespace_uri() == Some(DRAWING_NS))
                         .take(32)
                         .filter_map(|tab| {
-                            let position = tab.attr("pos")?.parse::<i32>().ok()?;
-                            if !(-51_206_400..=51_206_400).contains(&position) {
-                                return None;
-                            }
+                            let position = drawing_text_offset(tab.attr("pos")?, true)?;
                             let alignment = match tab.attr("algn").unwrap_or("l") {
                                 "l" => TabAlignment::Start,
                                 "ctr" => TabAlignment::Center,
@@ -3133,7 +3151,7 @@ fn parse_shape(
                                 _ => return None,
                             };
                             Some(TabStop {
-                                position: position as f32 / 12_700.,
+                                position,
                                 alignment,
                                 leader: None,
                             })
@@ -3223,9 +3241,8 @@ fn parse_shape(
                         .into_iter()
                         .flatten()
                         .find_map(|props| props.attr("defTabSz"))
-                        .and_then(|value| value.parse::<u32>().ok())
-                        .filter(|size| (1..=51_206_400).contains(size))
-                        .map(|size| size as f32 / 12_700.),
+                        .and_then(|value| drawing_text_offset(value, false))
+                        .filter(|size| *size > 0.),
                     tabs,
                     drawing_bullet,
                     drawing_list_level: level,
@@ -3236,9 +3253,8 @@ fn parse_shape(
                             .into_iter()
                             .flatten()
                             .find_map(|props| props.attr("indent"))
-                            .and_then(|value| value.parse::<i32>().ok())
-                            .filter(|value| (-51_206_400..=51_206_400).contains(value))
-                            .map_or(0., |value| value as f32 / 12_700.),
+                            .and_then(|value| drawing_text_offset(value, true))
+                            .unwrap_or(0.),
                         ..Default::default()
                     },
                     ..Default::default()

@@ -4427,18 +4427,18 @@ fn slide_text_alignment(value: Option<&str>) -> Option<cosmic_text::Align> {
 }
 
 fn slide_text_indent(properties: SlideParagraphProperties<'_>) -> crate::model::ParagraphIndent {
-    let points = |name| {
+    let points = |name, signed| {
         properties
             .iter()
             .flatten()
             .find_map(|props| props.attr(name))
-            .and_then(text_points)
+            .and_then(|value| super::shapes::drawing_text_offset(value, signed))
             .unwrap_or(0.)
     };
     crate::model::ParagraphIndent {
-        left: points("marL"),
-        right: points("marR"),
-        first_line: points("indent"),
+        left: points("marL", false),
+        right: points("marR", false),
+        first_line: points("indent", true),
         ..Default::default()
     }
 }
@@ -4795,8 +4795,10 @@ fn resolve_slide_paragraph_layout<'a>(
                 font,
                 color,
                 size,
-                left_margin: attribute("marL").and_then(text_points),
-                indent: attribute("indent").and_then(text_points),
+                left_margin: attribute("marL")
+                    .and_then(|value| super::shapes::drawing_text_offset(value, false)),
+                indent: attribute("indent")
+                    .and_then(|value| super::shapes::drawing_text_offset(value, true)),
             }
         }),
         format: crate::model::ParagraphFormat {
