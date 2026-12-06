@@ -52369,7 +52369,7 @@ impl App {
                     }
                 });
                 let [Some(category), Some(value)] = parsed else {
-                    self.status = "軸ラベルは−180〜180度または「縦積み」で指定してください".into();
+                    self.status = "軸ラベルは−180〜180度、「縦積み」、「縦書き」のいずれかで指定してください".into();
                     return Task::none();
                 };
                 let changed = [
@@ -61889,6 +61889,9 @@ fn parse_chart_label_rotation(input: &str) -> Option<i32> {
     if input == "縦積み" {
         return Some(STACKED_AXIS_LABEL_ROTATION);
     }
+    if input == "縦書き" {
+        return Some(EAST_ASIAN_AXIS_LABEL_ROTATION);
+    }
     if input.is_empty() {
         return Some(0);
     }
@@ -61902,6 +61905,8 @@ fn parse_chart_label_rotation(input: &str) -> Option<i32> {
 fn chart_label_rotation_text(rotation: i32) -> String {
     if rotation == STACKED_AXIS_LABEL_ROTATION {
         "縦積み".into()
+    } else if rotation == EAST_ASIAN_AXIS_LABEL_ROTATION {
+        "縦書き".into()
     } else {
         (f64::from(rotation) / 60_000.).to_string()
     }

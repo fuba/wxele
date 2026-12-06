@@ -177,7 +177,7 @@ pub extern "C" fn chart_scatter_spec(index: u32, part: u32) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn chart_axis_label_spec(index: u32, part: u32) -> u64 {
     let (label, width) = match index {
-        0 => ("角度", 72),
+        0 => ("角度・縦書き", 104),
         1 => ("pt", 64),
         2 => ("フォント", 144),
         3 => ("#RRGGBB", 96),
@@ -189,7 +189,7 @@ pub extern "C" fn chart_axis_label_spec(index: u32, part: u32) -> u64 {
         9 => ("X軸", 38),
         10 => ("Y軸", 38),
         11 => ("軸ラベルの書式（角度 °・サイズ pt）", 0),
-        12 => ("軸ラベルの角度（度）", 0),
+        12 => ("角度（度）または「縦書き」", 0),
         13 => {
             let editable = part & 1 != 0;
             let stacked = part & 2 != 0;

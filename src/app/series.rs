@@ -2897,7 +2897,7 @@ impl App {
                         STACKED_AXIS_LABEL_ROTATION
                     } else {
                         parse_chart_label_rotation(&self.secondary_chart_label_rotation)
-                            .ok_or("軸ラベルは−180〜180度または「縦積み」で指定してください")?
+                            .ok_or("軸ラベルは−180〜180度、「縦積み」、「縦書き」のいずれかで指定してください")?
                     },
                     label_size,
                     label_color,

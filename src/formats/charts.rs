@@ -11643,12 +11643,13 @@ pub(super) fn write_axis_label_rotation(tx: &mut Element, rotation: i32) {
     let body = tx.elements_mut().nth(body_index.unwrap_or(0)).unwrap();
     let (direction, angle) = match rotation {
         STACKED_AXIS_LABEL_ROTATION => ("wordArtVert", 0),
+        EAST_ASIAN_AXIS_LABEL_ROTATION => ("eaVert", 0),
         5_400_001.. => ("vert", rotation - 5_400_000),
         ..=-5_400_001 => ("vert270", rotation + 5_400_000),
         _ => ("horz", rotation),
     };
     if direction != "horz"
-        || matches!(body.attr("vert").map(str::trim), Some("vert" | "vert270" | "wordArtVert"))
+        || matches!(body.attr("vert").map(str::trim), Some("vert" | "vert270" | "wordArtVert" | "eaVert"))
     {
         body.set("vert", direction);
     }
@@ -11664,6 +11665,7 @@ fn read_axis_label_rotation(axis: &Element) -> i32 {
     };
     let direction = match body.attr("vert").map(str::trim) {
         Some("wordArtVert") => return STACKED_AXIS_LABEL_ROTATION,
+        Some("eaVert") => return EAST_ASIAN_AXIS_LABEL_ROTATION,
         Some("vert") => 5_400_000,
         Some("vert270") => -5_400_000,
         _ => 0,
@@ -11682,11 +11684,22 @@ fn axis_label_rotation_combines_writing_direction_and_angle() {
         r#"<c:catAx xmlns:c="{C}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:txPr><a:bodyPr vert="vert270" rot="-1800000"/><a:p/></c:txPr></c:catAx>"#
     ).as_bytes()).unwrap();
     assert_eq!(read_axis_label_rotation(&axis), -7_200_000);
-    for rotation in [STACKED_AXIS_LABEL_ROTATION, 8_100_000, -10_800_000, 0, 5_400_000] {
+    for rotation in [
+        STACKED_AXIS_LABEL_ROTATION,
+        EAST_ASIAN_AXIS_LABEL_ROTATION,
+        8_100_000,
+        -10_800_000,
+        0,
+        5_400_000,
+    ] {
         let mut axis = axis.clone();
         write_axis_label_rotation(axis.child_mut("txPr").unwrap(), rotation);
         let reopened = super::xml::parse(&axis.bytes()).unwrap();
         assert_eq!(read_axis_label_rotation(&reopened), rotation);
+        if rotation == EAST_ASIAN_AXIS_LABEL_ROTATION {
+            write_axis_label_rotation(axis.child_mut("txPr").unwrap(), 0);
+            assert_eq!(read_axis_label_rotation(&axis), 0);
+        }
     }
 }
 

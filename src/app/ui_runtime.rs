@@ -4520,7 +4520,7 @@ fn bundled_guest_disables_the_angle_when_chart_labels_are_stacked() {
     assert_eq!(chart_axis_label_states(false, false), [false, false, true]);
     assert_eq!(chart_axis_label_states(false, true), [false, false, false]);
     assert_eq!(chart_axis_label_ribbon().toggles[0], "縦積み");
-    assert_eq!(chart_axis_label_ribbon().inputs[0].width, 72);
+    assert_eq!(chart_axis_label_ribbon().inputs[0].width, 104);
 }
 
 pub(super) fn chart_scatter_styles() -> &'static [(String, String); 5] {

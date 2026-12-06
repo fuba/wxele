@@ -3699,6 +3699,7 @@ pub struct ChartAxes {
 }
 // A BIFF8 upright stack has no angle and lies outside DrawingML's angle range.
 pub(crate) const STACKED_AXIS_LABEL_ROTATION: i32 = 255 * 60_000;
+pub(crate) const EAST_ASIAN_AXIS_LABEL_ROTATION: i32 = 256 * 60_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]

@@ -25371,7 +25371,10 @@ fn numeric_label_box(display: &ChartAxisDisplay) -> [f32; 2] {
 }
 
 fn rotated_axis_label_box([w, h]: [f32; 2], rotation: i32) -> [f32; 2] {
-    if rotation == STACKED_AXIS_LABEL_ROTATION {
+    if matches!(
+        rotation,
+        STACKED_AXIS_LABEL_ROTATION | EAST_ASIAN_AXIS_LABEL_ROTATION
+    ) {
         return [h, w.max(h)];
     }
     let (sin, cos) = rotation_trig(rotation as f32 / 60_000.);
@@ -25494,7 +25497,10 @@ fn fitted_category_label_draws(
     if width <= 0. || height <= 0. {
         return Vec::new();
     }
-    if rotation == STACKED_AXIS_LABEL_ROTATION {
+    if matches!(
+        rotation,
+        STACKED_AXIS_LABEL_ROTATION | EAST_ASIAN_AXIS_LABEL_ROTATION
+    ) {
         return axis_label_draws(engine, label, style, bounds, align, rotation);
     }
     let (_, _, measured) =
@@ -25512,6 +25518,46 @@ fn axis_label_draws(
     align: cosmic_text::Align,
     rotation: i32,
 ) -> Vec<Draw> {
+    if rotation == EAST_ASIAN_AXIS_LABEL_ROTATION {
+        if w <= 0. || h <= 0. || label.is_empty() {
+            return Vec::new();
+        }
+        let mut shape = Shape::new(
+            "",
+            "rect",
+            DrawingAnchor::Absolute {
+                x: 0.,
+                y: 0.,
+                width: w,
+                height: h,
+            },
+            0,
+        );
+        shape.text_east_asian_vertical = true;
+        shape.alignment = "left".into();
+        shape.text[0].text = label.into();
+        shape.text[0].style = style.clone();
+        shape.text[0].style.wrap = false;
+        // With a zero layout width, the right edge of the columns is at x = 0.
+        let Ok(layout) = shape_vertical_text_layout(&shape, engine, 0., h, 1.) else {
+            return Vec::new();
+        };
+        let scale = (w / layout.width.max(1.))
+            .min(h / layout.height.max(1.))
+            .min(1.);
+        let width = layout.width * scale;
+        let offset = match align {
+            cosmic_text::Align::Right => w,
+            cosmic_text::Align::Center => (w + width) / 2.,
+            _ => width,
+        };
+        return layout
+            .paragraphs
+            .into_iter()
+            .flat_map(|(draws, _, _)| draws)
+            .map(|draw| transform_draw(draw, scale, x + offset, y))
+            .collect();
+    }
     if rotation == STACKED_AXIS_LABEL_ROTATION {
         if w <= 0. || h <= 0. {
             return Vec::new();
@@ -25566,6 +25612,40 @@ fn axis_label_draws(
         .into_iter()
         .filter_map(|draw| rotate_shape_draw(draw, &point, degrees).ok())
         .collect()
+}
+
+#[test]
+fn east_asian_chart_axis_labels_use_vertical_forms() {
+    let mut engine = TextEngine::default();
+    let style = Style::default();
+    let draws = fitted_category_label_draws(
+        &mut engine,
+        "東ー京",
+        &style,
+        [10., 20., 24., 40.],
+        cosmic_text::Align::Center,
+        EAST_ASIAN_AXIS_LABEL_ROTATION,
+    );
+    let glyphs: Vec<_> = draws
+        .iter()
+        .filter_map(|draw| match draw {
+            Draw::Glyph(glyph) => Some(glyph),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        glyphs.iter().map(|glyph| glyph.unicode.as_str()).collect::<String>(),
+        "東ー京"
+    );
+    assert!(glyphs.windows(2).all(|pair| pair[0].y < pair[1].y));
+    assert!(glyphs.iter().all(|glyph| (10. ..34.).contains(&glyph.x)));
+    assert_eq!(glyphs[0].rotation, 0.);
+    let horizontal = engine.shape_metrics_aligned("ー", &style, 0., 0., 100., 100., None).0;
+    let Draw::Glyph(horizontal_mark) = &horizontal[0] else {
+        panic!("expected a glyph for the horizontal long vowel mark");
+    };
+    let mark = glyphs[1];
+    assert_eq!(mark.rotation, if mark.id == horizontal_mark.id { 90. } else { 0. });
 }
 
 #[test]
