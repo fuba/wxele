@@ -7150,6 +7150,27 @@ mod format_editor_tests {
             app.sheet_selection_summary(&sheets[0]).as_deref(),
             Some("平均 4  件数 3  合計 8")
         );
+        let axis = crate::sheet_edit::Axis::Column;
+        let _ = app.update(Message::GridBeginDimensionDrag(axis, 1, false));
+        let _ = app.update(Message::GridDragDimension {
+            axis,
+            index: 2,
+            scroll: (0, 0),
+        });
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        assert_eq!(app.cell_address, "A:B");
+        assert_eq!(app.sheet_selection_summary(&sheets[0]), None);
+        let _ = app.update(Message::GridFinishDimensionDrag(Some((axis, 1))));
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        assert_eq!(app.cell_address, "A:A");
+        assert_eq!(
+            app.sheet_selection_summary(&sheets[0]).as_deref(),
+            Some("平均 4  件数 3  合計 8")
+        );
         app.filter = "6".into();
         app.filter_active = true;
         let Content::Sheets(sheets) = &app.doc().content else {
@@ -8463,7 +8484,8 @@ mod format_editor_tests {
             assert!(matches!(
                 canvas::Program::update(&grid, &mut shift, &press, bounds, cursor)
                     .and_then(|action| action.into_inner().0),
-                Some(Message::GridExtendDimension(actual_axis, actual_index)) if actual_axis == axis && actual_index == index
+                Some(Message::GridBeginDimensionDrag(actual_axis, actual_index, true))
+                    if actual_axis == axis && actual_index == index
             ));
             assert!(shift.dimension_resize.is_none());
         }
@@ -9104,7 +9126,7 @@ mod format_editor_tests {
                     mouse::Cursor::Available(finish),
                 )
                 .and_then(|action| action.into_inner().0),
-                Some(Message::GridDragDimension { axis: actual, index: 2, scroll: (0, 0) })
+                Some(Message::GridFinishDimensionDrag(Some((actual, 2))))
                     if std::mem::discriminant(&actual) == std::mem::discriminant(&axis)
             ));
             assert!(fast_drag.dimension_drag.is_none());
@@ -9127,11 +9149,7 @@ mod format_editor_tests {
                 mouse::Cursor::Available(Point::new(245., bounds.height - 1.)),
             )
             .and_then(|action| action.into_inner().0),
-            Some(Message::GridDragDimension {
-                axis: crate::sheet_edit::Axis::Row,
-                index: 2,
-                scroll: (0, 0)
-            })
+            Some(Message::GridFinishDimensionDrag(Some((crate::sheet_edit::Axis::Row, 2))))
         ));
         let escape = keyboard::Key::Named(keyboard::key::Named::Escape);
         let cancel = canvas::Event::Keyboard(keyboard::Event::KeyPressed {
@@ -9211,9 +9229,10 @@ mod format_editor_tests {
                 mouse::Cursor::Available(first_heading)
             )
             .and_then(|action| action.into_inner().0),
-            Some(Message::GridSelectDimension(
+            Some(Message::GridBeginDimensionDrag(
                 crate::sheet_edit::Axis::Column,
-                1
+                1,
+                false,
             ))
         ));
         assert!(matches!(
@@ -9306,11 +9325,7 @@ mod format_editor_tests {
                 mouse::Cursor::Available(outside),
             )
             .and_then(|action| action.into_inner().0),
-            Some(Message::GridDragDimension {
-                axis: crate::sheet_edit::Axis::Column,
-                scroll: (0, 0),
-                ..
-            })
+            Some(Message::GridFinishDimensionDrag(Some((crate::sheet_edit::Axis::Column, _))))
         ));
         assert!(state.dimension_drag.is_none());
         assert!(state.edge_scroll_at.is_none());
@@ -34845,6 +34860,8 @@ pub enum Message {
     GridSelectDimension(crate::sheet_edit::Axis, u32),
     GridSelectAll,
     GridExtendDimension(crate::sheet_edit::Axis, u32),
+    GridBeginDimensionDrag(crate::sheet_edit::Axis, u32, bool),
+    GridFinishDimensionDrag(Option<(crate::sheet_edit::Axis, u32)>),
     GridDragDimension {
         axis: crate::sheet_edit::Axis,
         index: u32,
@@ -36375,6 +36392,7 @@ pub struct App {
     formula_edit_origin: Option<FormulaEditOrigin>,
     grid_quick_entry: bool,
     grid_inline_edit: bool,
+    grid_dimension_dragging: bool,
     grid_context_menu: Option<GridContextMenu>,
     sheet_tab_menu: bool,
     sheet_tab_drag: std::cell::Cell<Option<(usize, Point)>>,
@@ -37427,6 +37445,7 @@ impl App {
             formula_edit_origin: None,
             grid_quick_entry: false,
             grid_inline_edit: false,
+            grid_dimension_dragging: false,
             grid_context_menu: None,
             sheet_tab_menu: false,
             sheet_tab_drag: std::cell::Cell::new(None),
@@ -38144,6 +38163,7 @@ impl App {
     }
 
     fn sync_cell(&mut self) {
+        self.grid_dimension_dragging = false;
         self.formula_reference = None;
         self.formula_edit_origin = None;
         if self.print_target == PrintTarget::Selection
@@ -42825,6 +42845,8 @@ impl App {
             Message::Key(..)
                 | Message::GridQuickArrow(..)
                 | Message::MoveGridSelection { .. }
+                | Message::GridDragDimension { .. }
+                | Message::GridFinishDimensionDrag(..)
                 | Message::Scroll(..)
                 | Message::ScrollSheetTo(..)
                 | Message::ScrollRibbon(_)
@@ -43545,6 +43567,7 @@ impl App {
             Message::CloseSheetTabMenu => self.sheet_tab_menu = false,
             Message::EndSheetTabDrag => self.sheet_tab_drag.set(None),
             Message::OpenGridContextMenu { cell, point } => {
+                self.grid_dimension_dragging = false;
                 use crate::ui_abi::{GRID_CONTEXT_COMMIT, GRID_CONTEXT_KEEP};
                 if self.can_begin_formula_reference() {
                     return Task::none();
@@ -43587,6 +43610,7 @@ impl App {
                 );
             }
             Message::OpenGridDimensionMenu { axis, index, point } => {
+                self.grid_dimension_dragging = false;
                 use crate::sheet_edit::Axis;
                 use crate::ui_abi::{GRID_CONTEXT_COMMIT, GRID_CONTEXT_KEEP};
                 if self.can_begin_formula_reference() {
@@ -43825,6 +43849,25 @@ impl App {
                     iced::advanced::widget::operation::focusable::unfocus(),
                 );
             }
+            Message::GridBeginDimensionDrag(axis, index, extend) => {
+                let task = self.update(if extend {
+                    Message::GridExtendDimension(axis, index)
+                } else {
+                    Message::GridSelectDimension(axis, index)
+                });
+                self.grid_dimension_dragging = true;
+                return task;
+            }
+            Message::GridFinishDimensionDrag(end) => {
+                self.grid_dimension_dragging = false;
+                if let Some((axis, index)) = end {
+                    return self.update(Message::GridDragDimension {
+                        axis,
+                        index,
+                        scroll: (0, 0),
+                    });
+                }
+            }
             Message::GridSelectDimension(axis, index)
             | Message::GridExtendDimension(axis, index) => {
                 let limits = self.doc().sheet_cell_limits();
@@ -43894,6 +43937,7 @@ impl App {
                 return self.update(Message::Scroll(scroll.0, scroll.1));
             }
             Message::GridFinishSelection(cell) | Message::GridFinishDrag(cell) => {
+                self.grid_dimension_dragging = false;
                 if self.finish_formula_reference(cell) {
                     return self.focus_formula_reference();
                 }
@@ -44288,6 +44332,7 @@ impl App {
                             self.sheet_notes(sheet, sheets).contains_key(&self.selected)));
             }
             Message::CancelCellDraft => {
+                self.grid_dimension_dragging = false;
                 if self.cancel_cell_draft() {
                     return iced::advanced::widget::operate(
                         iced::advanced::widget::operation::focusable::unfocus(),
@@ -58494,7 +58539,8 @@ impl App {
     }
 
     fn sheet_selection_summary(&self, sheet: &Sheet) -> Option<String> {
-        if self.selected == self.end
+        if self.grid_dimension_dragging
+            || self.selected == self.end
             || sheet.chart_sheet_print.is_some()
             || self.selected_chart.is_some()
             || self.selected_group.is_some()
@@ -63729,6 +63775,7 @@ impl canvas::Program<Message> for Grid<'_> {
                 })
             )
         {
+            let heading_dragging = state.dimension_drag.is_some();
             state.dimension_drag = None;
             state.dragging = false;
             state.wheel_drag_recheck = false;
@@ -63738,6 +63785,8 @@ impl canvas::Program<Message> for Grid<'_> {
             state.cell_click = None;
             let action = if self.formula_picking {
                 canvas::Action::publish(Message::CancelCellDraft)
+            } else if heading_dragging {
+                canvas::Action::publish(Message::GridFinishDimensionDrag(None))
             } else {
                 canvas::Action::request_redraw()
             };
@@ -63764,6 +63813,9 @@ impl canvas::Program<Message> for Grid<'_> {
                         state.edge_scroll_progress = None;
                         if self.formula_picking && release {
                             return Some(canvas::Action::publish(Message::GridFinishDrag(None)).and_capture());
+                        }
+                        if release {
+                            return Some(canvas::Action::publish(Message::GridFinishDimensionDrag(None)).and_capture());
                         }
                         return Some(canvas::Action::capture());
                     };
@@ -63839,13 +63891,20 @@ impl canvas::Program<Message> for Grid<'_> {
                     let actions = heading.map_or(0, |index| {
                         ui_runtime::grid_heading_drag_actions(index, previous, step, release)
                     });
+                    if release {
+                        let end = heading
+                            .filter(|_| actions & GRID_HEADING_DRAG_UPDATE != 0)
+                            .map(|index| (axis, index));
+                        return Some(
+                            canvas::Action::publish(Message::GridFinishDimensionDrag(end))
+                                .and_capture(),
+                        );
+                    }
                     let message = heading.and_then(|index| {
-                        if !release {
-                            state.dimension_drag = Some((
-                                axis,
-                                (actions & GRID_HEADING_DRAG_TRACK != 0).then_some(index),
-                            ));
-                        }
+                        state.dimension_drag = Some((
+                            axis,
+                            (actions & GRID_HEADING_DRAG_TRACK != 0).then_some(index),
+                        ));
                         (actions & GRID_HEADING_DRAG_UPDATE != 0).then_some(
                             Message::GridDragDimension {
                                 axis,
@@ -63883,6 +63942,7 @@ impl canvas::Program<Message> for Grid<'_> {
                     if self.formula_picking {
                         return Some(canvas::Action::publish(Message::GridFinishDrag(None)));
                     }
+                    return Some(canvas::Action::publish(Message::GridFinishDimensionDrag(None)));
                 }
                 _ => {}
             }
@@ -64318,11 +64378,7 @@ impl canvas::Program<Message> for Grid<'_> {
             state.dimension_drag = Some((axis, Some(index)));
             state.edge_scroll_progress = None;
             state.wheel_drag_recheck = false;
-            let message = if state.shift_down {
-                Message::GridExtendDimension(axis, index)
-            } else {
-                Message::GridSelectDimension(axis, index)
-            };
+            let message = Message::GridBeginDimensionDrag(axis, index, state.shift_down);
             return Some(canvas::Action::publish(message).and_capture());
         }
         enum Hit {
