@@ -304,7 +304,7 @@ pub(super) fn embedded_chart_page_setup(
                 if flags & 4 == 0 {
                     let paper = word(data, 0)?;
                     setup_stock = Some(paper);
-                    if standard_stock(paper) {
+                    if standard_stock(paper) || paper >= 256 {
                         print.paper = crate::paper::name(&paper.to_string());
                         print.custom_paper = None;
                         print.automatic_paper = false;
@@ -356,8 +356,10 @@ pub(super) fn embedded_chart_page_setup(
         }
         let stock = printer.paper_code;
         let use_device_stock = matches!(setup_stock, None | Some(0));
+        let unnamed_private_stock = setup_stock.is_some_and(|paper| paper >= 256)
+            && stock.is_none();
         if let Some((_, dimensions)) = printer.paper_fields
-            && (use_device_stock || stock == setup_stock)
+            && (use_device_stock || stock == setup_stock || unnamed_private_stock)
         {
             if print.automatic_paper {
                 print.paper = crate::paper::name(&stock.unwrap_or(0).to_string());
@@ -378,6 +380,40 @@ pub(super) fn embedded_chart_page_setup(
         own_feed,
         pictures,
     })
+}
+
+#[test]
+fn embedded_chart_keeps_its_explicit_private_stock() {
+    let sheet = Sheet::new("印刷");
+    let mut setup = [0; 34];
+    setup[..2].copy_from_slice(&300u16.to_le_bytes());
+    setup[10] = 2;
+    setup[32] = 1;
+    let [l0, l1] = 2400u16.to_le_bytes();
+    let [w0, w1] = 1500u16.to_le_bytes();
+    for (stock, fields, resolved) in [
+        (9, 0x0002, false),
+        (301, 0x000e, false),
+        (300, 0x000e, true),
+        (0, 0x000c, true),
+    ] {
+        let mode = public_printer_mode(&sheet.print, stock, fields, [l0, l1, w0, w1]);
+        let record = encode_printer(&mode);
+        let loaded = embedded_chart_page_setup(
+            &[(PLS, &record[4..]), (0xa1, &setup)],
+            &sheet,
+            &mut Vec::new(),
+        )
+        .unwrap()
+        .setup
+        .unwrap();
+        assert_eq!(loaded.paper, "OOXML:300");
+        assert!(!loaded.automatic_paper);
+        assert_eq!(
+            loaded.custom_paper,
+            resolved.then_some([1500. * 72. / 254., 2400. * 72. / 254.])
+        );
+    }
 }
 
 #[test]
@@ -458,7 +494,7 @@ fn embedded_chart_reads_split_printer_preferences() {
     assert_eq!(crate::paper::code(&loaded.paper), Some(256));
     assert_eq!(loaded.size(), (width, height));
 
-    // An unrelated PLS record must not replace the host paper in the fallback.
+    // An unrelated PLS record leaves the chart's explicit stock unresolved.
     let loaded = embedded_chart_page_setup(
         &[(PLS, &record[4..]), (0xa1, &setup)],
         &sheet,
@@ -467,8 +503,9 @@ fn embedded_chart_reads_split_printer_preferences() {
     .unwrap()
     .setup
     .unwrap();
-    assert!(loaded.automatic_paper);
-    assert_eq!(loaded.size(), (612., 792.));
+    assert!(!loaded.automatic_paper);
+    assert_eq!(crate::paper::code(&loaded.paper), Some(256));
+    assert!(loaded.custom_paper.is_none());
 }
 
 #[test]
