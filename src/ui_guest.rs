@@ -4387,9 +4387,9 @@ pub extern "C" fn print_field(index: u32, part: u32) -> u64 {
         VerticalDpi => ("垂直", 62, 3, ""),
         Header => ("ヘッダー", 190, 4, ""),
         Footer => ("フッター（&P = ページ）", 190, 4, ""),
-        HeaderFont => ("フォント", 135, 3, ""),
-        HeaderSize => ("pt", 35, 3, ""),
-        HeaderColor => ("#RRGGBB", 75, 3, ""),
+        HeaderFont => ("フォント", 167, 3, ""),
+        HeaderSize => ("pt", 66, 3, ""),
+        HeaderColor => ("#RRGGBB", 100, 3, ""),
         OutputPages => ("全ページ", 112, 4, "例 :2,4:"),
         SlideRange => ("例 1,3-5", 128, 3, ""),
         SlideScope => ("出力対象", 128, 3, ""),
@@ -4408,7 +4408,7 @@ pub extern "C" fn print_field(index: u32, part: u32) -> u64 {
                 Range | LegacyRange | RepeatRows | RepeatColumns | RowBreaks | ColumnBreaks
                 | PartialBreaks | FitWide | FitTall | Scale | PaperWidth | PaperHeight
                 | MarginLeft | MarginRight | MarginTop | MarginBottom | MarginHeader
-                | MarginFooter => (
+                | MarginFooter | HeaderFont | HeaderSize | HeaderColor => (
                     13,
                     ui_abi::RIBBON_FIELD_TEXT_SIZE,
                     ui_abi::RIBBON_FIELD_PADDING,

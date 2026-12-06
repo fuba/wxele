@@ -7674,8 +7674,8 @@ impl App {
                                 Message::HeaderVariant
                             )
                             .width(100)
-                            .padding([2, 4])
-                            .text_size(11),
+                            .padding(RIBBON_FIELD_PADDING)
+                            .text_size(RIBBON_FIELD_TEXT_SIZE),
                             header_variant_commands(
                                 self.header_edit_footer,
                                 variants.is_some_and(|v| v.different_first),
@@ -7694,10 +7694,10 @@ impl App {
                         text_editor(&self.header_editor)
                             .id("print-header-editor")
                             .on_action(Message::HeaderEditor)
-                            .size(11)
-                            .padding(3)
+                            .size(RIBBON_FIELD_TEXT_SIZE)
+                            .padding(RIBBON_FIELD_PADDING)
                             .width(300)
-                            .height(44),
+                            .height(crate::ui_abi::RIBBON_COMMAND_HEIGHT as u32),
                     ))
                     .push(group(
                         "フォント / 末尾に追加",
@@ -7807,9 +7807,9 @@ impl App {
                         column![
                             text_input("PNG / JPEG のパス", &self.picture_path)
                                 .on_input_maybe(editable.then_some(Message::PicturePath))
-                                .size(11)
-                                .padding(3)
-                                .width(138),
+                                .size(RIBBON_FIELD_TEXT_SIZE)
+                                .padding(RIBBON_FIELD_PADDING)
+                                .width(190),
                             row![].spacing(2).extend(
                                 [
                                     (Picture, "左画像", Message::InsertHeaderPicture(0)),
