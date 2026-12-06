@@ -8725,6 +8725,15 @@ mod format_editor_tests {
             rows: vec![1, 2],
             ..grid.clone()
         };
+        let mut diagonal = GridState::default();
+        assert_eq!(edge_grid.edge_drag_step(&mut diagonal, (1, 1), false), (1, 1));
+        for offset in 1..=3 {
+            let at_bottom = Grid {
+                offset: edge_grid.offset + offset,
+                ..edge_grid.clone()
+            };
+            assert_eq!(at_bottom.edge_drag_step(&mut diagonal, (1, 1), true), (0, 1));
+        }
         let edge_row = edge_grid.visible_rows(bounds.height)[1];
         let along_edge = Point::new(outside.x, edge_row.1 + edge_row.2 / 2.);
         let mut waiting = GridState {
@@ -62414,12 +62423,13 @@ impl Grid<'_> {
     fn edge_drag_step(
         &self,
         state: &mut GridState,
-        (mut rows, mut columns): (i32, i32),
+        requested: (i32, i32),
         timed: bool,
     ) -> (i32, i32) {
-        if (rows, columns) == (0, 0) {
-            return (0, 0);
+        if requested == (0, 0) {
+            return requested;
         }
+        let (mut rows, mut columns) = requested;
         let frozen_rows = self.sheet.frozen_panes.map_or(0, |(rows, _)| rows);
         let origin = (
             self.rows.iter().copied().find(|&row| row > frozen_rows),
@@ -62435,7 +62445,11 @@ impl Grid<'_> {
         }
         let step = (rows, columns);
         if step != (0, 0) && (state.edge_scroll_at.is_none() || timed) {
-            state.edge_scroll_progress = Some(GridEdgeScrollProgress { origin, step });
+            // Remember a blocked axis while the other axis can still move.
+            state.edge_scroll_progress = Some(GridEdgeScrollProgress {
+                origin,
+                step: requested,
+            });
         }
         step
     }
