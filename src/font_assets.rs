@@ -102,32 +102,29 @@ pub(crate) fn editor_font(style: &crate::model::Style) -> iced::Font {
 }
 
 fn compatible_family(name: &str) -> Option<&'static str> {
-    if name.eq_ignore_ascii_case("Calibri") {
-        Some("Carlito")
-    } else if name.eq_ignore_ascii_case("Arial") {
-        Some("Liberation Sans")
-    } else if name.eq_ignore_ascii_case("Times New Roman") {
-        Some("Liberation Serif")
-    } else if name.eq_ignore_ascii_case("Courier New") {
-        Some("Liberation Mono")
-    } else if name.eq_ignore_ascii_case("Yu Gothic") || name == "游ゴシック" {
-        Some("Noto Sans CJK JP")
-    } else if name.eq_ignore_ascii_case("Yu Mincho")
-        || name.eq_ignore_ascii_case("MS Mincho")
-        || matches!(name, "游明朝" | "ＭＳ 明朝")
-    {
-        Some("Noto Serif CJK JP")
-    } else if name.eq_ignore_ascii_case("SimSun") || name == "宋体" {
-        Some("Noto Serif CJK SC")
-    } else if name.eq_ignore_ascii_case("MingLiU") || name == "細明體" {
-        Some("Noto Serif CJK TC")
-    } else if name.eq_ignore_ascii_case("MingLiU_HKSCS") || name == "細明體_HKSCS" {
-        Some("Noto Serif CJK HK")
-    } else if name.eq_ignore_ascii_case("Batang") || name == "바탕" {
-        Some("Noto Serif CJK KR")
-    } else {
-        None
-    }
+    // Legacy vertical fonts may carry the Windows @ family prefix.
+    let name = name.strip_prefix('@').unwrap_or(name);
+    Some(match name.to_ascii_lowercase().as_str() {
+        "calibri" => "Carlito",
+        "arial" => "Liberation Sans",
+        "times new roman" => "Liberation Serif",
+        "courier new" => "Liberation Mono",
+        "yu gothic" | "yu gothic ui" | "游ゴシック" | "meiryo" | "メイリオ" | "ms gothic"
+        | "ms pgothic" | "ms ui gothic" | "ＭＳ ゴシック" | "ＭＳ Ｐゴシック" => "Noto Sans CJK JP",
+        "yu mincho" | "ms mincho" | "ms pmincho" | "游明朝" | "ＭＳ 明朝" | "ＭＳ Ｐ明朝" => {
+            "Noto Serif CJK JP"
+        }
+        "simsun" | "nsimsun" | "宋体" | "新宋体" => "Noto Serif CJK SC",
+        "simhei" | "黑体" | "microsoft yahei" | "microsoft yahei ui" | "微软雅黑" => {
+            "Noto Sans CJK SC"
+        }
+        "mingliu" | "pmingliu" | "細明體" | "新細明體" => "Noto Serif CJK TC",
+        "mingliu_hkscs" | "mingliu_hkscs-extb" | "細明體_hkscs" => "Noto Serif CJK HK",
+        "microsoft jhenghei" | "microsoft jhenghei ui" | "微軟正黑體" => "Noto Sans CJK TC",
+        "batang" | "batangche" | "바탕" | "바탕체" => "Noto Serif CJK KR",
+        "malgun gothic" | "맑은 고딕" | "gulim" | "굴림" | "dotum" | "돋움" => "Noto Sans CJK KR",
+        _ => return None,
+    })
 }
 
 pub(crate) fn query_named_face(

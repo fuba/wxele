@@ -620,24 +620,21 @@ mod tests {
             assert_eq!(face.weight, fontdb::Weight::BOLD);
             assert_eq!(face.style, fontdb::Style::Italic);
         }
-        for name in ["yu gothic", "游ゴシック"] {
-            let face =
-                crate::font_assets::query_named_face(&portable, name, fontdb::Query::default())
-                    .and_then(|id| portable.face(id))
-                    .expect("packaged Japanese Gothic fallback");
-            assert!(
-                face.families
-                    .iter()
-                    .any(|(name, _)| name == "Noto Sans CJK JP")
-            );
-        }
         for (name, expected) in [
+            ("yu gothic", "Noto Sans CJK JP"),
+            ("游ゴシック", "Noto Sans CJK JP"),
+            ("@MS PGothic", "Noto Sans CJK JP"),
+            ("メイリオ", "Noto Sans CJK JP"),
             ("yu mincho", "Noto Serif CJK JP"),
             ("ＭＳ 明朝", "Noto Serif CJK JP"),
             ("宋体", "Noto Serif CJK SC"),
+            ("Microsoft YaHei", "Noto Sans CJK SC"),
             ("細明體", "Noto Serif CJK TC"),
+            ("PMingLiU", "Noto Serif CJK TC"),
             ("MingLiU_HKSCS", "Noto Serif CJK HK"),
+            ("微軟正黑體", "Noto Sans CJK TC"),
             ("바탕", "Noto Serif CJK KR"),
+            ("Malgun Gothic", "Noto Sans CJK KR"),
         ] {
             for weight in [fontdb::Weight::NORMAL, fontdb::Weight::BOLD] {
                 let face = crate::font_assets::query_named_face(
@@ -649,7 +646,7 @@ mod tests {
                     },
                 )
                 .and_then(|id| portable.face(id))
-                .expect("packaged CJK serif fallback");
+                .expect("packaged CJK fallback");
                 assert!(face.families.iter().any(|(name, _)| name == expected));
                 assert_eq!(face.weight, weight);
             }
