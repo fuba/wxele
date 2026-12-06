@@ -175,6 +175,44 @@ pub extern "C" fn chart_scatter_spec(index: u32, part: u32) -> u64 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn chart_axis_label_spec(index: u32, part: u32) -> u64 {
+    let (label, width) = match index {
+        0 => ("角度", 72),
+        1 => ("pt", 64),
+        2 => ("フォント", 144),
+        3 => ("#RRGGBB", 96),
+        4 => ("縦積み", 0),
+        5 => ("太字", 0),
+        6 => ("斜体", 0),
+        7 => ("項目", 38),
+        8 => ("数値", 38),
+        9 => ("X軸", 38),
+        10 => ("Y軸", 38),
+        11 => ("軸ラベルの書式（角度 °・サイズ pt）", 0),
+        12 => ("軸ラベルの角度（度）", 0),
+        13 => {
+            let editable = part & 1 != 0;
+            let stacked = part & 2 != 0;
+            return u64::from(editable)
+                | (u64::from(editable && !stacked) << 1)
+                | (u64::from(!stacked) << 2);
+        }
+        _ => return 0,
+    };
+    match part {
+        0 => word_decoration_string(label),
+        1 => {
+            let [vertical, horizontal] = ui_abi::RIBBON_FIELD_PADDING;
+            u64::from_le_bytes([
+                width, 0, 0, ui_abi::RIBBON_FIELD_TEXT_SIZE, vertical, horizontal, 17, 0,
+            ])
+        }
+        2 => u64::from_le_bytes([6, 2, 4, 0, 0, 0, 0, 0]),
+        _ => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn chart_gradient_spec(index: u32, part: u32) -> u64 {
     let (label, width, size) = match index {
         0 => ("プロット領域のグラデーション", 0, 10),

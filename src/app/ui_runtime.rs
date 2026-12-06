@@ -96,6 +96,7 @@ struct UiRuntime {
     chart_bubble_spec: TypedFunc<(u32, u32), u64>,
     chart_bubble_states: TypedFunc<(u32, u32, u32), u32>,
     chart_scatter_spec: TypedFunc<(u32, u32), u64>,
+    chart_axis_label_spec: TypedFunc<(u32, u32), u64>,
     word_insert_states: TypedFunc<(i32, i32, u32), u64>,
     word_insert_label: TypedFunc<(u32, i32), u64>,
     word_table_panel_rows: TypedFunc<(u32, u32), u64>,
@@ -370,6 +371,7 @@ impl UiRuntime {
             chart_bubble_spec: instance.get_typed_func(&store, "chart_bubble_spec")?,
             chart_bubble_states: instance.get_typed_func(&store, "chart_bubble_states")?,
             chart_scatter_spec: instance.get_typed_func(&store, "chart_scatter_spec")?,
+            chart_axis_label_spec: instance.get_typed_func(&store, "chart_axis_label_spec")?,
             word_insert_states: instance.get_typed_func(&store, "word_insert_states")?,
             word_insert_label: instance.get_typed_func(&store, "word_insert_label")?,
             word_table_panel_rows: instance.get_typed_func(&store, "word_table_panel_rows")?,
@@ -4419,6 +4421,71 @@ fn bundled_word_insert_states_follow_paragraph_selection_and_editability() {
     assert!(!current.selected(KeepNext));
     assert_eq!(word_insert_label(SuppressLineNumbers), "行番号を抑制");
     assert_eq!(word_insert_text(TableColumns, true), "列数");
+}
+
+pub(super) struct ChartAxisLabelRibbon {
+    pub inputs: [RibbonInput; 4],
+    pub toggles: [String; 3],
+    pub axis_labels: [String; 4],
+    pub axis_width: u32,
+    pub checkbox_size: f32,
+    pub title: String,
+    pub angle_hint: String,
+    pub spacing: [u32; 3],
+}
+
+pub(super) fn chart_axis_label_ribbon() -> &'static ChartAxisLabelRibbon {
+    static RIBBON: OnceLock<ChartAxisLabelRibbon> = OnceLock::new();
+    RIBBON.get_or_init(|| {
+        UI.with_borrow_mut(|ui| {
+            let get = |ui: &mut UiRuntime, index, part| {
+                ui.chart_axis_label_spec
+                    .call(&mut ui.store, (index, part))
+                    .expect("read chart axis label controls from Wasm")
+            };
+            let label = |ui: &mut UiRuntime, index| {
+                let pointer = get(ui, index, 0);
+                ui.text(pointer)
+            };
+            let inputs = std::array::from_fn(|index| {
+                let text = get(ui, index as u32, 0);
+                let metrics = get(ui, index as u32, 1);
+                ribbon_input(ui, text, metrics, 0)
+            });
+            let metrics = get(ui, 7, 1).to_le_bytes();
+            let spacing = get(ui, 0, 2).to_le_bytes();
+            ChartAxisLabelRibbon {
+                inputs,
+                toggles: std::array::from_fn(|index| label(ui, index as u32 + 4)),
+                axis_labels: std::array::from_fn(|index| label(ui, index as u32 + 7)),
+                axis_width: u32::from(metrics[0]),
+                checkbox_size: f32::from(metrics[6]),
+                title: label(ui, 11),
+                angle_hint: label(ui, 12),
+                spacing: [spacing[0], spacing[1], spacing[2]].map(u32::from),
+            }
+        })
+    })
+}
+
+pub(super) fn chart_axis_label_states(editable: bool, stacked: bool) -> [bool; 3] {
+    UI.with_borrow_mut(|ui| {
+        let flags = u32::from(editable) | (u32::from(stacked) << 1);
+        let state = ui.chart_axis_label_spec
+            .call(&mut ui.store, (13, flags))
+            .expect("read chart axis label states from Wasm");
+        [state & 1 != 0, state & 2 != 0, state & 4 != 0]
+    })
+}
+
+#[test]
+fn bundled_guest_disables_the_angle_when_chart_labels_are_stacked() {
+    assert_eq!(chart_axis_label_states(true, false), [true, true, true]);
+    assert_eq!(chart_axis_label_states(true, true), [true, false, false]);
+    assert_eq!(chart_axis_label_states(false, false), [false, false, true]);
+    assert_eq!(chart_axis_label_states(false, true), [false, false, false]);
+    assert_eq!(chart_axis_label_ribbon().toggles[0], "縦積み");
+    assert_eq!(chart_axis_label_ribbon().inputs[0].width, 72);
 }
 
 pub(super) fn chart_scatter_styles() -> &'static [(String, String); 5] {

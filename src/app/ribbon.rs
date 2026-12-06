@@ -7352,83 +7352,88 @@ impl App {
         use IconKind::Save;
         let editable = !self.doc().read_only;
         let apply = editable.then_some(Message::ApplyChartAxisLabelFormat);
+        let spec = ui_runtime::chart_axis_label_ribbon();
+        let [angle_field, size_field, font_field, color_field] = &spec.inputs;
         let rotation = |axis: usize, label| {
             let angle = self.chart_axis_label_rotations[axis].as_str();
             let stacked = self.chart_axis_labels_stacked[axis];
+            let [editable, angle_enabled, angle_visible] =
+                ui_runtime::chart_axis_label_states(editable, stacked);
             row![
-                text(label).size(RIBBON_FIELD_TEXT_SIZE).width(38),
+                text(label).size(angle_field.text_size).width(spec.axis_width),
                 hint(
-                    text_input("角度", if stacked { "" } else { angle })
-                        .on_input_maybe((editable && !stacked).then_some(move |value| {
+                    text_input(&angle_field.label, if angle_visible { angle } else { "" })
+                        .on_input_maybe(angle_enabled.then_some(move |value| {
                             Message::ChartAxisLabelRotationDraft(axis, value)
                         }))
-                        .on_submit_maybe(if stacked { None } else { apply.clone() })
-                        .size(RIBBON_FIELD_TEXT_SIZE)
-                        .padding(RIBBON_FIELD_PADDING)
-                        .width(72),
-                    "軸ラベルの角度（度）",
+                        .on_submit_maybe(angle_enabled.then_some(Message::ApplyChartAxisLabelFormat))
+                        .size(angle_field.text_size)
+                        .padding(angle_field.padding)
+                        .width(angle_field.width),
+                    &spec.angle_hint,
                 ),
                 checkbox(stacked)
-                    .label("縦積み")
-                    .size(17)
-                    .text_size(RIBBON_FIELD_TEXT_SIZE)
+                    .label(spec.toggles[0].as_str())
+                    .size(spec.checkbox_size)
+                    .text_size(angle_field.text_size)
                     .on_toggle_maybe(editable.then_some(move |enabled| {
                         Message::ChartAxisLabelStackedDraft(axis, enabled)
                     })),
-                text_input("pt", self.chart_axis_label_sizes[axis].as_str())
+                text_input(&size_field.label, self.chart_axis_label_sizes[axis].as_str())
                     .on_input_maybe(
                         editable.then_some(move |value| Message::ChartAxisLabelSizeDraft(axis, value))
                     )
                     .on_submit_maybe(apply.clone())
-                    .size(RIBBON_FIELD_TEXT_SIZE)
-                    .padding(RIBBON_FIELD_PADDING)
-                    .width(64),
-                text_input("フォント", self.chart_axis_label_fonts[axis].as_str())
+                    .size(size_field.text_size)
+                    .padding(size_field.padding)
+                    .width(size_field.width),
+                text_input(&font_field.label, self.chart_axis_label_fonts[axis].as_str())
                     .on_input_maybe(editable.then_some(move |value| {
                         Message::ChartAxisLabelPaintDraft(axis, false, value)
                     }))
                     .on_submit_maybe(apply.clone())
-                    .size(RIBBON_FIELD_TEXT_SIZE)
-                    .padding(RIBBON_FIELD_PADDING)
-                    .width(144),
-                text_input("#RRGGBB", self.chart_axis_label_colors[axis].as_str())
+                    .size(font_field.text_size)
+                    .padding(font_field.padding)
+                    .width(font_field.width),
+                text_input(&color_field.label, self.chart_axis_label_colors[axis].as_str())
                     .on_input_maybe(editable.then_some(move |value| {
                         Message::ChartAxisLabelPaintDraft(axis, true, value)
                     }))
                     .on_submit_maybe(apply.clone())
-                    .size(RIBBON_FIELD_TEXT_SIZE)
-                    .padding(RIBBON_FIELD_PADDING)
-                    .width(96),
+                    .size(color_field.text_size)
+                    .padding(color_field.padding)
+                    .width(color_field.width),
                 checkbox(self.chart_axis_label_emphasis[axis][0])
-                    .label("太字")
-                    .size(17)
-                    .text_size(RIBBON_FIELD_TEXT_SIZE)
+                    .label(spec.toggles[1].as_str())
+                    .size(spec.checkbox_size)
+                    .text_size(angle_field.text_size)
                     .on_toggle_maybe(editable.then_some(move |value| {
                         Message::ChartAxisLabelEmphasisDraft(axis, false, value)
                     })),
                 checkbox(self.chart_axis_label_emphasis[axis][1])
-                    .label("斜体")
-                    .size(17)
-                    .text_size(RIBBON_FIELD_TEXT_SIZE)
+                    .label(spec.toggles[2].as_str())
+                    .size(spec.checkbox_size)
+                    .text_size(angle_field.text_size)
                     .on_toggle_maybe(editable.then_some(move |value| {
                         Message::ChartAxisLabelEmphasisDraft(axis, true, value)
                     })),
             ]
-            .spacing(6)
+            .spacing(spec.spacing[0])
             .align_y(iced::Alignment::Center)
         };
         let labels = if matches!(chart.kind.as_str(), "散布図" | "バブル") {
-            ["X軸", "Y軸"]
+            &spec.axis_labels[2..]
         } else {
-            ["項目", "数値"]
+            &spec.axis_labels[..2]
         };
         group(
-            "軸ラベルの書式（角度 °・サイズ pt）",
+            spec.title.as_str(),
             row![
-                column![rotation(0, labels[0]), rotation(1, labels[1])].spacing(2),
+                column![rotation(0, labels[0].as_str()), rotation(1, labels[1].as_str())]
+                    .spacing(spec.spacing[1]),
                 compact_toggle(Save, "適用", apply.clone(), false),
             ]
-            .spacing(4),
+            .spacing(spec.spacing[2]),
         )
     }
 
