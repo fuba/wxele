@@ -7126,6 +7126,8 @@ pub struct Document {
     pub slide_right_to_left: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legacy_ppt_shows: Option<crate::slides::LegacyPptShows>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) legacy_ppt_generated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub word_document_xml: Option<std::sync::Arc<String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -7291,6 +7293,7 @@ impl Document {
             slide_size: Default::default(),
             slide_right_to_left: false,
             legacy_ppt_shows: None,
+            legacy_ppt_generated: false,
             word_document_xml: None,
             word_parts: BTreeMap::new(),
             indexed_colors: vec![],

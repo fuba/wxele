@@ -2127,7 +2127,7 @@ fn ordinary_text_box_named_title_keeps_following_lines_in_body() {
     assert!(slides[0].body.is_empty());
 }
 
-fn blank_slide(slide: &Slide, size: crate::slides::SlideSize) -> Element {
+fn blank_slide(slide: &Slide, size: crate::slides::SlideSize, generated_legacy: bool) -> Element {
     let mut e = Element::new("p:sld")
         .with("xmlns:p", P)
         .with("xmlns:a", A)
@@ -2200,6 +2200,18 @@ fn blank_slide(slide: &Slide, size: crate::slides::SlideSize) -> Element {
         let extent = transform.child_mut("ext").unwrap();
         extent.set("cx", &width.to_string());
         extent.set("cy", &height.to_string());
+    };
+    // Native PPT rounds the four frame edges to master units. Only restore
+    // the finer layout for matching default frames from our native writer.
+    let default_anchor = |anchor, angle, title| {
+        generated_legacy
+            && angle == 0
+            && anchor
+                == crate::slides::legacy_default_text_anchor(
+                    (size.width * 2 + 1587) / 3175,
+                    (size.height * 2 + 1587) / 3175,
+                    title,
+                )
     };
     let mut title = text_shape(2, &slide.title, true, slide.legacy_text_flow[0]);
     apply_legacy_emphasis(
@@ -2303,7 +2315,9 @@ fn blank_slide(slide: &Slide, size: crate::slides::SlideSize) -> Element {
         }
     };
     set_rotation(&mut title, rotation(0));
-    if let Some(&Some(anchor)) = slide.legacy_text_bounds.first() {
+    if let Some(&Some(anchor)) = slide.legacy_text_bounds.first()
+        && !default_anchor(anchor, rotation(0), true)
+    {
         set_bounds(&mut title, anchor, rotation(0));
     }
     tree.push(title);
@@ -2374,7 +2388,12 @@ fn blank_slide(slide: &Slide, size: crate::slides::SlideSize) -> Element {
             set_rotation(&mut body, rotation(start + 1));
             set_insets(&mut body, start + 1);
             if let Some(anchor) = anchor {
-                set_bounds(&mut body, anchor, rotation(start + 1));
+                if start != 0
+                    || end != lines.len()
+                    || !default_anchor(anchor, rotation(start + 1), false)
+                {
+                    set_bounds(&mut body, anchor, rotation(start + 1));
+                }
             } else {
                 let transform = body.child_mut("spPr").unwrap().child_mut("xfrm").unwrap();
                 let y: u64 = transform
@@ -8170,7 +8189,10 @@ pub(crate) fn slide_text(doc: &Document, slide: &Slide, themes: &mut SlideThemeC
             projected.legacy_gradient = None;
             let part = "ppt/slides/wxele-preview.xml";
             let mut package = Package::default();
-            package.put(part, &blank_slide(&projected, doc.slide_size));
+            package.put(
+                part,
+                &blank_slide(&projected, doc.slide_size, doc.legacy_ppt_generated),
+            );
             projected.source_part = Some(part.into());
             let mut preview = Document::new(Kind::Presentation);
             preview.slide_size = doc.slide_size;
@@ -9398,7 +9420,7 @@ pub fn write(d: &Document) -> Result<Package> {
             set_background(&mut old, s.background)?;
             old
         } else {
-            blank_slide(s, d.slide_size)
+            blank_slide(s, d.slide_size, d.legacy_ppt_generated)
         };
         if s.source_part.is_none() {
             super::pptx_templates::attach(&mut p, &part);

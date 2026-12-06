@@ -106,7 +106,7 @@ fn append_edit(
     let current = bytes.len() as u32;
     append(bytes, USER_EDIT, 0, &edit)?;
     if user.is_empty() {
-        let name = b"wxele";
+        let name = GENERATED_CURRENT_USER;
         let mut data = Vec::new();
         data.extend(20u32.to_le_bytes());
         data.extend(0xe391_c05fu32.to_le_bytes());
@@ -1264,6 +1264,7 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
         atomic_write(path, &bytes)?;
         doc.content = reopened.content;
         doc.slide_size = reopened.slide_size;
+        doc.legacy_ppt_generated = reopened.legacy_ppt_generated;
         doc.package = None;
         return Ok(());
     }
@@ -1284,6 +1285,7 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
     doc.content = reopened.content;
     doc.slide_size = reopened.slide_size;
     doc.legacy_ppt_shows = reopened.legacy_ppt_shows;
+    doc.legacy_ppt_generated = reopened.legacy_ppt_generated;
     Ok(())
 }
 
@@ -1508,9 +1510,8 @@ fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
     };
     let [width, height] = units.map(|value| value as i16);
     let bounds = |title| {
-        let [x, y, w, h] =
-            crate::slides::default_text_bounds(f64::from(width), f64::from(height), title);
-        [x, y, x + w, y + h].map(|value| value.round() as i16)
+        let [x, y, w, h] = crate::slides::legacy_default_text_anchor(units[0], units[1], title);
+        [x, y, x + w, y + h].map(|value| value as i16)
     };
     let title_bounds = bounds(true);
     let body_bounds = bounds(false);
@@ -2477,6 +2478,27 @@ mod tests {
         };
         slides[0].legacy_ppt_id = None;
         let package = crate::formats::pptx::write(&converted).unwrap();
+        let geometry = |package: &crate::formats::Package| {
+            let root = package.get("ppt/slides/wxele-slide1.xml").unwrap();
+            let mut transforms = Vec::new();
+            root.all("xfrm", &mut transforms);
+            transforms
+                .into_iter()
+                .filter_map(|transform| {
+                    let (offset, extents) = (transform.child("off")?, transform.child("ext")?);
+                    Some(
+                        [
+                            offset.attr("x")?,
+                            offset.attr("y")?,
+                            extents.attr("cx")?,
+                            extents.attr("cy")?,
+                        ]
+                        .map(str::to_owned),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(geometry(&package), geometry(&modern));
         let round_trip = crate::formats::pptx::read(package).unwrap();
         let original = &super::slides(&loaded)[0];
         let restored = &super::slides(&round_trip)[0];

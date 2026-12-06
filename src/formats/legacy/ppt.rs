@@ -1328,6 +1328,20 @@ fn master_units_to_emu(units: u32) -> u32 {
     (units * 3175).div_ceil(2)
 }
 
+const GENERATED_CURRENT_USER: &[u8] = b"wxele";
+
+fn generated_current_user(user: &[u8]) -> bool {
+    let Ok(record) = Record::at(user, 0, CURRENT_USER) else {
+        return false;
+    };
+    u32at(record.data, 0).ok() == Some(20)
+        && u16at(record.data, 12).ok() == Some(GENERATED_CURRENT_USER.len() as u16)
+        && record.data.get(14..20) == Some(&[0xf4, 0x03, 3, 0, 0, 0])
+        && record.data.get(20..20 + GENERATED_CURRENT_USER.len()) == Some(GENERATED_CURRENT_USER)
+        && record.data.get(20 + GENERATED_CURRENT_USER.len()..)
+            == Some(8u32.to_le_bytes().as_slice())
+}
+
 fn parse(bytes: &[u8], current_user: &[u8]) -> Result<Presentation> {
     let (document_id, directory) = current_document(bytes, current_user)?;
     let resolve = |id, kind| {
@@ -1449,6 +1463,7 @@ fn parse(bytes: &[u8], current_user: &[u8]) -> Result<Presentation> {
     }
     let mut document = Document::new(Kind::Presentation);
     document.slide_size = size.ok_or("ppt にスライド寸法がありません")?;
+    document.legacy_ppt_generated = generated_current_user(current_user);
     document.slide_right_to_left = right_to_left;
     if let Some([mode, color, hidden, fit, frame]) = print {
         document.print.slide_handout = PRINT_MODES

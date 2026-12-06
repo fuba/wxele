@@ -12,6 +12,12 @@ pub(crate) fn default_text_bounds(width: f64, height: f64, title: bool) -> [f64;
     [width * 0.05, y, width * 0.9, box_height]
 }
 
+pub(crate) fn legacy_default_text_anchor(width: u32, height: u32, title: bool) -> [i32; 4] {
+    let [x, y, w, h] = default_text_bounds(f64::from(width), f64::from(height), title);
+    let [left, top, right, bottom] = [x, y, x + w, y + h].map(|value| value.round() as i32);
+    [left, top, right - left, bottom - top]
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Handout {
     #[default]
