@@ -3568,6 +3568,12 @@ impl App {
     }
 
     fn cell_fill_controls(&self, format: Option<RangeFormatting<'_>>) -> Element<'_, Message> {
+        let longest_label = CellFillChoice::OPTIONS
+            .iter()
+            .map(|choice| choice.label().chars().count())
+            .max()
+            .unwrap_or(0);
+        let layout = ui_runtime::sheet_fill_picker(longest_label);
         let fill = format.and_then(|format| format.fill);
         let has_gradient = matches!(
             fill,
@@ -3597,18 +3603,19 @@ impl App {
                 row![
                     pick_list(CellFillChoice::OPTIONS, fill, Message::CellFillPattern)
                         .placeholder(if format.is_some() { "混在" } else { "—" })
-                        .text_size(11)
-                        .padding(3)
-                        .width(100),
+                        .text_size(layout.picker_text)
+                        .padding(layout.padding)
+                        .width(layout.picker_width)
+                        .style(toolbar_picker),
                 ]
                 .extend((fill == Some(CellFillChoice::Gradient)).then(|| {
                     tooltip(
                         text_input("角度", &self.cell_gradient_angle)
                             .on_input(Message::CellGradientAngleDraft)
                             .on_submit(Message::ApplyCellGradientAngle)
-                            .size(10)
-                            .padding(3)
-                            .width(40),
+                            .size(layout.field_text)
+                            .padding(layout.padding)
+                            .width(layout.angle_width),
                         text("角度（度）を入力して Enter").size(11),
                         tooltip::Position::Bottom,
                     )
@@ -3619,19 +3626,19 @@ impl App {
                         text_input("25,25,75,75", &self.cell_gradient_path)
                             .on_input(Message::CellGradientPathDraft)
                             .on_submit(Message::ApplyCellGradientPath)
-                            .size(10)
-                            .padding(3)
-                            .width(82),
+                            .size(layout.field_text)
+                            .padding(layout.padding)
+                            .width(layout.path_width),
                         text("内側の矩形を左・上・右・下の順に % で入力して Enter").size(11),
                         tooltip::Position::Bottom,
                     )
                     .into()
                 }))
                 .spacing(4)
-                .width(186),
+                .align_y(iced::Alignment::Center),
                 row![
                     column![
-                        text(if has_gradient { "開始色" } else { "前景" }).size(9),
+                        text(if has_gradient { "開始色" } else { "前景" }).size(layout.caption_text),
                         text_input(placeholder(0), color(0))
                             .on_input_maybe(
                                 (detail_editable
@@ -3642,12 +3649,12 @@ impl App {
                             .on_submit_maybe(
                                 detail_editable.then_some(Message::ApplyCellFillColor(false))
                             )
-                            .size(10)
-                            .padding(3)
-                            .width(63)
+                            .size(layout.field_text)
+                            .padding(layout.padding)
+                            .width(layout.color_width)
                     ],
                     column![
-                        text(if has_gradient { "終了色" } else { "背景" }).size(9),
+                        text(if has_gradient { "終了色" } else { "背景" }).size(layout.caption_text),
                         text_input(placeholder(1), color(1))
                             .on_input_maybe(
                                 detail_editable
@@ -3656,9 +3663,9 @@ impl App {
                             .on_submit_maybe(
                                 detail_editable.then_some(Message::ApplyCellFillColor(true))
                             )
-                            .size(10)
-                            .padding(3)
-                            .width(63)
+                            .size(layout.field_text)
+                            .padding(layout.padding)
+                            .width(layout.color_width)
                     ],
                 ]
                 .spacing(4)
@@ -3668,9 +3675,9 @@ impl App {
                     text_input("中間色 50%:#RRGGBB", &self.cell_gradient_stops)
                         .on_input(Message::CellGradientStopsDraft)
                         .on_submit(Message::ApplyCellGradientStops)
-                        .size(10)
-                        .padding(3)
-                        .width(144),
+                        .size(layout.field_text)
+                        .padding(layout.padding)
+                        .width(layout.picker_width),
                     text("位置%:色をカンマで区切り Enter。空欄で中間色を削除").size(11),
                     tooltip::Position::Bottom,
                 )

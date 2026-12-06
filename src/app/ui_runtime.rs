@@ -200,6 +200,7 @@ struct UiRuntime {
     grid_context_vertical_bounds: TypedFunc<(f32, f32, f32, f32), u64>,
     grid_context_horizontal_bounds: TypedFunc<(f32, f32, f32), u64>,
     grid_context_style: TypedFunc<(), u64>,
+    sheet_fill_picker: TypedFunc<u32, u64>,
     grid_context_open_allowed: TypedFunc<(i32, i32, i32, i32), i32>,
     grid_context_selection_actions: TypedFunc<(u32, u32, u32, u32, u32, u32, i32, i32), u32>,
     grid_context_reveal_offset: TypedFunc<(u32, f32, f32, f32), f32>,
@@ -491,6 +492,7 @@ impl UiRuntime {
             grid_context_horizontal_bounds: instance
                 .get_typed_func(&store, "grid_context_horizontal_bounds")?,
             grid_context_style: instance.get_typed_func(&store, "grid_context_style")?,
+            sheet_fill_picker: instance.get_typed_func(&store, "sheet_fill_picker")?,
             grid_context_open_allowed: instance
                 .get_typed_func(&store, "grid_context_open_allowed")?,
             grid_context_selection_actions: instance
@@ -1371,6 +1373,36 @@ pub(super) struct GridContextStyle {
     pub padding: u16,
     pub item_padding: [u16; 2],
     pub highlight: iced::Color,
+}
+
+pub(super) struct SheetFillLayout {
+    pub picker_width: u32,
+    pub picker_text: u32,
+    pub padding: [u16; 2],
+    pub field_text: u32,
+    pub caption_text: u32,
+    pub angle_width: u32,
+    pub path_width: u32,
+    pub color_width: u32,
+}
+
+pub(super) fn sheet_fill_picker(longest_label: usize) -> SheetFillLayout {
+    let [low, high, text, side, vertical, angle, path, color] = UI.with_borrow_mut(|ui| {
+        ui.sheet_fill_picker
+            .call(&mut ui.store, longest_label as u32)
+            .expect("lay out the sheet fill picker in Wasm")
+            .to_le_bytes()
+    });
+    SheetFillLayout {
+        picker_width: u16::from_le_bytes([low, high]).into(),
+        picker_text: text.into(),
+        padding: [vertical.into(), side.into()],
+        field_text: u32::from(text.saturating_sub(2)),
+        caption_text: u32::from(text.saturating_sub(3)),
+        angle_width: angle.into(),
+        path_width: path.into(),
+        color_width: color.into(),
+    }
 }
 
 pub(super) fn grid_context_style() -> GridContextStyle {

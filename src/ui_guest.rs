@@ -2112,6 +2112,18 @@ pub extern "C" fn grid_context_selection_actions(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sheet_fill_picker(longest_label: u32) -> u64 {
+    let text_size = ui_abi::RIBBON_COMMAND_TEXT_SIZE;
+    let horizontal_padding = 6;
+    let width = longest_label
+        .saturating_mul(u32::from(text_size))
+        .saturating_add(32)
+        .clamp(96, u16::MAX.into()) as u16;
+    let [low, high] = width.to_le_bytes();
+    u64::from_le_bytes([low, high, text_size, horizontal_padding, 4, 52, 118, 85])
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn grid_context_style() -> u64 {
     u64::from_le_bytes([
         GRID_CONTEXT_ITEM_HEIGHT,

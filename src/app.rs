@@ -34765,9 +34765,9 @@ impl CellFillChoice {
     }
 }
 
-impl std::fmt::Display for CellFillChoice {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
+impl CellFillChoice {
+    fn label(self) -> &'static str {
+        match self {
             Self::None => "なし",
             Self::Solid => "単色",
             Self::Gradient => "グラデーション",
@@ -34790,7 +34790,13 @@ impl std::fmt::Display for CellFillChoice {
             Self::Stripes(15) => "細い格子",
             Self::Stripes(16) => "細い斜め格子",
             Self::Stripes(_) => "縞模様",
-        })
+        }
+    }
+}
+
+impl std::fmt::Display for CellFillChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
     }
 }
 
