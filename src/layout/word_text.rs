@@ -2301,6 +2301,9 @@ impl TextEngine {
                     1.
                 };
                 let reading_width = reading_width * scale;
+                if matches!(alignment, RubyAlignment::LineLeft) {
+                    measured_width = measured_width.max(reading_width);
+                }
                 let size = spans
                     .iter()
                     .map(|span| span.style.size)

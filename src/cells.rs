@@ -1986,6 +1986,17 @@ fn rotated_uncontrolled_phonetics_use_reading_width_when_the_column_is_autofitte
         Draw::Glyph(glyph) if glyph.unicode == "ま" && (glyph.size - 12.).abs() < 0.01
     )));
     let without_alignment_control = required_width(&cell, &mut engine, DateSystem::default(), None);
+    cell.style.wrap = true;
+    let (_, _, wrapped_width) = shape_rotated_phonetic(
+        &mut engine,
+        &cell,
+        &cell.style,
+        width + 1.,
+        Some(cosmic_text::Align::Left),
+    )
+    .unwrap();
+    assert!((wrapped_width - width).abs() < 0.1);
+    cell.style.wrap = false;
     cell.phonetic_alignment = Some(PhoneticAlignment::Center);
     assert!(
         without_alignment_control > required_width(&cell, &mut engine, DateSystem::default(), None)
