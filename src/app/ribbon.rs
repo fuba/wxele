@@ -1438,6 +1438,7 @@ impl App {
         container(group(
             preview_spec.label.as_str(),
             row![
+                command(IconKind::MoveUp, "閉じる", Message::CloseSheetPhonetics),
                 preview,
                 column![inputs, formatting].spacing(preview_spec.row_gap)
             ]
@@ -15673,6 +15674,16 @@ impl App {
                             .width(100),
                     ))
                     .push(separator());
+                if let Content::Sheets(sheets) = &self.doc().content
+                    && !self.on_chart_sheet()
+                {
+                    let phonetics = if self.sheet_phonetics_open {
+                        self.sheet_phonetic_group(&sheets[self.sheet])
+                    } else {
+                        command(IconKind::Ruby, "ふりがな", Message::OpenSheetPhonetics).into()
+                    };
+                    groups = groups.push(phonetics).push(separator());
+                }
                 let commands = |window| {
                     let (frozen, auto_page_breaks) = match &self.doc().content {
                         Content::Sheets(sheets) => {
@@ -15732,11 +15743,6 @@ impl App {
                 groups = groups
                     .push(group("作業領域", commands(false)))
                     .push(separator());
-                if let Content::Sheets(sheets) = &self.doc().content {
-                    groups = groups
-                        .push(self.sheet_phonetic_group(&sheets[self.sheet]))
-                        .push(separator());
-                }
                 groups = groups
                     .push(group(
                         "ページの表示",

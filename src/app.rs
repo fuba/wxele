@@ -620,6 +620,11 @@ mod format_editor_tests {
         let _ = app.update(Message::OpenSheetPhonetics);
         assert_eq!(app.sheet_phonetic_base, "東京");
         assert_eq!(app.sheet_phonetic_draft, "とうきょう");
+        assert!(app.sheet_phonetics_open);
+        let _ = app.update(Message::CloseSheetPhonetics);
+        assert!(!app.sheet_phonetics_open);
+        assert!(!app.reveal_sheet_phonetics);
+        assert_eq!(app.sheet_phonetic_draft, "とうきょう");
         assert_eq!(app.tabs[0].undo.len(), history);
     }
 
@@ -35428,6 +35433,7 @@ pub enum Message {
     SetSheetPhoneticDefault,
     ResetSheetPhoneticFont,
     OpenSheetPhonetics,
+    CloseSheetPhonetics,
     SelectSheetPhonetic(usize, usize),
     SheetPhoneticDraft(String),
     NavigateSheetPhonetic(bool),
@@ -37300,6 +37306,7 @@ pub struct App {
     reveal_active_ribbon_tab: bool,
     reset_ribbon_commands: bool,
     reveal_sheet_phonetics: bool,
+    sheet_phonetics_open: bool,
     document_picker_open: bool,
     cell_palette: Option<CellPalette>,
     cell_palette_color: String,
@@ -38397,6 +38404,7 @@ impl App {
             reveal_active_ribbon_tab: false,
             reset_ribbon_commands: false,
             reveal_sheet_phonetics: false,
+            sheet_phonetics_open: false,
             document_picker_open: false,
             cell_palette: None,
             cell_palette_color: String::new(),
@@ -57495,6 +57503,7 @@ impl App {
                     self.select_initial_partial_phonetic();
                 }
                 self.show_ribbon_tab("表示");
+                self.sheet_phonetics_open = true;
                 self.reveal_sheet_phonetics = true;
                 self.ribbon_collapsed = ui_runtime::ribbon_collapsed(self.ribbon_collapsed, false);
                 if !self.doc().read_only && !self.preview && !self.browser {
@@ -57503,6 +57512,11 @@ impl App {
                         widget::operation::select_all("ribbon-phonetic-reading"),
                     ]);
                 }
+            }
+            Message::CloseSheetPhonetics => {
+                self.sheet_phonetics_open = false;
+                self.reveal_sheet_phonetics = false;
+                self.reset_ribbon_commands = true;
             }
             Message::SelectSheetPhonetic(start, end) => {
                 if !self.doc().read_only && !self.preview && !self.browser {
