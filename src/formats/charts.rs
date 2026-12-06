@@ -1124,6 +1124,9 @@ pub(crate) fn edit_chart_print_option(
                     .is_none_or(|old| old.iter().zip(size).any(|(a, b)| (*a - b).abs() >= 0.001))
             });
             if let Some(size) = custom_paper {
+                if doc.is_legacy_xls() {
+                    super::xls_print::validate_custom_paper(sheet, size)?;
+                }
                 updated.custom_paper = Some(size);
             }
             let (width, height) = updated.size();

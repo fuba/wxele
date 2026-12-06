@@ -19897,6 +19897,49 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn xls_embedded_chart_checks_custom_paper_before_changing_history() {
+        let mut app = app();
+        app.range = "A1:B3".into();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        for (row, label, value) in [(1, "商品", "売上"), (2, "桜", "18"), (3, "桃", "25")] {
+            sheets[0].ensure_cell(row, 1).input = label.into();
+            sheets[0].ensure_cell(row, 2).input = value.into();
+        }
+        app.doc_mut().recalculate();
+        let _ = app.update(Message::Chart);
+        let path =
+            std::env::temp_dir().join(format!("wxele-chart-custom-paper-{}.xls", new_chart_id()));
+        formats::save(app.doc_mut(), &path).unwrap();
+        assert!(app.is_legacy_xls());
+
+        let history = app.tabs[0].undo.len();
+        let _ = app.update(Message::ChartPrintDetailsDraft(10, "200.05 mm".into()));
+        let _ = app.update(Message::ChartPrintDetailsDraft(11, "300 mm".into()));
+        let _ = app.update(Message::ApplyChartPrintDetails);
+        assert!(app.status.contains("0.1"), "{}", app.status);
+        assert_eq!(app.tabs[0].undo.len(), history);
+        assert!(app.selected_chart_print_settings().unwrap().custom_paper.is_none());
+
+        let _ = app.update(Message::ChartPrintDetailsDraft(10, "200.1 mm".into()));
+        let _ = app.update(Message::ApplyChartPrintDetails);
+        assert!(app.status.contains("設定しました"), "{}", app.status);
+        assert_eq!(app.tabs[0].undo.len(), history + 1);
+        formats::save(app.doc_mut(), &path).unwrap();
+        let doc = formats::open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let pages = layout::pages_for(
+            &doc,
+            &mut layout::TextEngine::default(),
+            layout::PrintScope::Chart { sheet: 0, chart: 0 },
+        )
+        .unwrap();
+        assert!((pages[0].width - 200.1 * 72. / 25.4).abs() < 0.001);
+        assert!((pages[0].height - 300. * 72. / 25.4).abs() < 0.001);
+    }
+
+    #[test]
     fn moving_chart_to_dedicated_sheet_preserves_references_and_print_settings() {
         let mut app = app();
         app.range = "A1:B3".into();
