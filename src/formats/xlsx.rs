@@ -4086,12 +4086,20 @@ pub fn read(mut p: Package) -> Result<Document> {
                 sheet.print.paper = crate::paper::name(paper_size.unwrap_or("1"));
                 sheet.print.custom_paper = custom_paper(e);
                 let explicit_dimensions = sheet.print.custom_paper.is_some();
+                let private_stock = paper_size
+                    .and_then(|size| size.parse::<u32>().ok())
+                    .filter(|&code| code >= 256);
+                let device_stock = device.as_ref().and_then(|mode| mode.paper_code());
+                let different_private_stock = private_stock
+                    .zip(device_stock)
+                    .is_some_and(|(sheet, device)| sheet != u32::from(device));
                 if sheet.print.custom_paper.is_none()
+                    && !different_private_stock
                     && (automatic_paper || crate::paper::dimensions(&sheet.print.paper).is_none())
                 {
                     sheet.print.custom_paper = device.as_ref().and_then(|mode| mode.dimensions());
                     if automatic_paper
-                        && let Some(code) = device.as_ref().and_then(|mode| mode.paper_code())
+                        && let Some(code) = device_stock
                         && (crate::paper::dimensions_for_code(u32::from(code)).is_some()
                             || (256..=i16::MAX as u16).contains(&code)
                                 && sheet.print.custom_paper.is_some())
@@ -4100,11 +4108,10 @@ pub fn read(mut p: Package) -> Result<Document> {
                     }
                 }
                 if sheet.print.custom_paper.is_none()
+                    && private_stock.is_none()
                     && crate::paper::dimensions(&sheet.print.paper).is_none()
                 {
-                    let resolved = device
-                        .as_ref()
-                        .and_then(|mode| mode.paper_code())
+                    let resolved = device_stock
                         .filter(|&code| {
                             crate::paper::dimensions_for_code(u32::from(code)).is_some()
                         })
@@ -15070,6 +15077,73 @@ fn unknown_xlsx_paper_stock_uses_the_linked_printer_stock() {
             .attr("paperSize"),
         Some("9")
     );
+}
+
+#[test]
+fn explicit_xlsx_private_stock_uses_only_compatible_printer_dimensions() {
+    let part = "xl/worksheets/wxele-sheet1.xml";
+    let size = [200.0 * 72.0 / 25.4, 300.0 * 72.0 / 25.4];
+    for (device_stock, device_dimensions, expected) in [
+        ("A4", None, None),
+        ("OOXML:301", Some(size), None),
+        ("OOXML:300", Some(size), Some(size)),
+        ("OOXML:0", Some(size), Some(size)),
+    ] {
+        let mut package = write(&Document::new(Kind::Spreadsheet)).unwrap();
+        let mut sheet = package.get(part).unwrap();
+        let setup = sheet.child_ns_mut("pageSetup", NS).unwrap();
+        setup.set("paperSize", "300");
+        let mode = super::xls_print::portable_printer_mode(&PrintSettings {
+            paper: device_stock.into(),
+            custom_paper: device_dimensions,
+            ..PrintSettings::default()
+        })
+        .unwrap();
+        link_printer_settings(&mut package, part, setup, mode, &mut BTreeSet::new()).unwrap();
+        package.put(part, &sheet);
+
+        let opened = read(package).unwrap();
+        let reopened = read(write(&opened).unwrap()).unwrap();
+        for doc in [&opened, &reopened] {
+            let Content::Sheets(sheets) = &doc.content else {
+                unreachable!();
+            };
+            let print = &sheets[0].print;
+            assert_eq!(print.paper, "OOXML:300", "{device_stock}");
+            match (print.custom_paper, expected) {
+                (Some(actual), Some(expected)) => {
+                    for axis in 0..2 {
+                        assert!((actual[axis] - expected[axis]).abs() < 0.001);
+                    }
+                }
+                (actual, expected) => assert_eq!(actual, expected, "{device_stock}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn unresolved_private_paper_stock_survives_xls_xlsx_conversion() {
+    let stem = std::env::temp_dir().join(format!("wxele-private-paper-{}", new_chart_id()));
+    let initial_xls = stem.with_extension("xls");
+    let xlsx = stem.with_extension("xlsx");
+    let final_xls = stem.with_extension("roundtrip.xls");
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!();
+    };
+    sheets[0].print.paper = "OOXML:300".into();
+
+    for path in [&initial_xls, &xlsx, &final_xls] {
+        crate::formats::save(&mut doc, path).unwrap();
+        doc = crate::formats::open(path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let Content::Sheets(sheets) = &doc.content else {
+            unreachable!();
+        };
+        assert_eq!(sheets[0].print.paper, "OOXML:300", "{path:?}");
+        assert!(sheets[0].print.custom_paper.is_none(), "{path:?}");
+    }
 }
 
 #[test]
