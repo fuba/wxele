@@ -7877,6 +7877,33 @@ fn printing_whole_rows_or_columns_uses_only_the_occupied_extent() {
 }
 
 #[test]
+fn invalid_workbook_paper_identifies_its_sheet_in_preview_and_print_guide() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    sheets[0].ensure_cell(1, 1).input = "案内".into();
+    let mut invoice = sheets[0].clone();
+    invoice.name = "請求書".into();
+    invoice.print.paper = "OOXML:300".into();
+    sheets.push(invoice);
+    doc.recalculate();
+
+    let mut engine = TextEngine::default();
+    let preview = pages_for(&doc, &mut engine, PrintScope::Workbook).unwrap_err();
+    let physical = print_pages_for(&doc, &mut engine, PrintScope::Workbook).unwrap_err();
+    let Content::Sheets(sheets) = &doc.content else {
+        unreachable!()
+    };
+    let guide = print_guide_pages(&sheets[1], sheets, None, &[], false, SheetObjectDisplay::All)
+        .unwrap_err();
+    assert!(preview.contains("請求書") && preview.contains("OOXML:300"));
+    assert_eq!(preview, physical);
+    assert_eq!(preview, guide);
+    assert!(pages_for(&doc, &mut engine, PrintScope::Sheet(0)).is_ok());
+}
+
+#[test]
 fn printing_a_cell_selection_uses_the_workbook_formats_limits() {
     let mut doc = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut doc.content else {
@@ -8011,7 +8038,7 @@ fn sheet_pages(
 ) -> Result<Option<PrintArea>> {
     let inferred = areas.is_empty();
     let (w, h) = settings.size();
-    page_margins(settings, w, h)?;
+    sheet_page_margins(sheet, settings, w, h)?;
     let drawings = prepare_sheet_print_drawings(
         (sheet, sheets, package, settings),
         areas,
@@ -8652,14 +8679,14 @@ pub(crate) fn print_guide_pages_with_edits(
     object_display: SheetObjectDisplay,
 ) -> Result<Vec<PrintRegion>> {
     let settings = crate::formats::xlsx::worksheet_print_settings(sheet, sheets, package, edits)?;
+    let (w, h) = settings.size();
+    let margins = sheet_page_margins(sheet, &settings, w, h)?;
     let drawings = prepare_sheet_print_drawings(
         (sheet, sheets, package, &settings),
         areas,
         object_display,
         None,
     )?;
-    let (w, h) = settings.size();
-    let margins = page_margins(&settings, w, h)?;
     let content = [
         w - margins.left - margins.right,
         h - margins.top - margins.bottom,
@@ -15234,7 +15261,7 @@ fn selected_chart_page(
         .as_ref()
         .map_or(&sheet.print, |settings| &settings.print);
     let (width, height) = print.size();
-    let margins = page_margins(print, width, height)?;
+    let margins = sheet_page_margins(sheet, print, width, height)?;
     let body_width = width - margins.left - margins.right;
     let body_height = height - margins.top - margins.bottom;
     let print_size = sheet.chart_sheet_print.as_ref().map_or_else(
@@ -15655,6 +15682,10 @@ fn chart_surface_with_sources(
     page
 }
 const MIN_PRINT_BODY_POINTS: f32 = 12.;
+
+fn sheet_page_margins(sheet: &Sheet, print: &PrintSettings, w: f32, h: f32) -> Result<PageMargins> {
+    page_margins(print, w, h).map_err(|error| format!("{}: {error}", sheet.name))
+}
 
 pub(crate) fn page_margins(settings: &PrintSettings, w: f32, h: f32) -> Result<PageMargins> {
     if !crate::paper::valid([w, h]) {
