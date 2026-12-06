@@ -95,6 +95,16 @@ fn east_asian_character(ch: char) -> bool {
         || kana_length_mark(ch)
 }
 
+fn ideographic_variation(cluster: &str) -> Option<(char, char)> {
+    let mut characters = cluster.chars();
+    let base = characters.next()?;
+    let selector = characters.next()?;
+    (base.script() == Script::Han
+        && matches!(selector, '\u{fe00}'..='\u{fe0d}' | '\u{e0100}'..='\u{e01ef}')
+        && characters.next().is_none())
+    .then_some((base, selector))
+}
+
 fn cjk_punctuation(ch: char) -> bool {
     matches!(
         ch,
@@ -227,6 +237,9 @@ impl ClusterFallback {
                 let Ok(face) = ttf_parser::Face::parse(data, index) else {
                     return false;
                 };
+                if let Some((base, selector)) = ideographic_variation(normalized) {
+                    return face.glyph_variation_index(base, selector).is_some();
+                }
                 normalized.chars().all(|c| {
                     face.glyph_index(c).is_some_and(|gid| {
                         // A remaining nonspacing mark must not introduce a spacing
@@ -246,6 +259,32 @@ impl ClusterFallback {
         style: &Style,
     ) -> Option<String> {
         const COLOR_EMOJI: &str = "Noto Color Emoji";
+        if ideographic_variation(cluster).is_some() {
+            self.refresh(fonts);
+            let primary = Self::query(fonts, &style.font, style);
+            let key = (primary, style.bold, style.italic, cluster.to_owned());
+            if let Some(value) = self.choices.get(&key) {
+                return value.clone();
+            }
+            let choice = if primary.is_some_and(|id| self.covers(fonts, id, cluster)) {
+                None
+            } else {
+                let mut checked = BTreeSet::new();
+                fonts
+                    .db()
+                    .faces()
+                    .flat_map(|face| face.families.first())
+                    .find_map(|(family, _)| {
+                        let id = Self::query(fonts, family, style)?;
+                        (Some(id) != primary
+                            && checked.insert(id)
+                            && self.covers(fonts, id, cluster))
+                            .then(|| family.clone())
+                    })
+            };
+            self.choices.insert(key, choice.clone());
+            return choice;
+        }
         let mut characters = cluster.chars();
         let regional_indicator = |c| ('\u{1f1e6}'..='\u{1f1ff}').contains(&c);
         let first = characters.next();
@@ -666,6 +705,33 @@ mod tests {
                 assert!(face.families.iter().any(|(name, _)| name == "Carlito"));
             }
         }
+        let variation = "葛\u{e0100}";
+        let style = Style {
+            font: "DejaVu Sans".into(),
+            text_language: Some("ja-JP".into()),
+            ..Style::default()
+        };
+        assert_eq!(
+            ClusterFallback::default().ranges(&engine.fonts, variation, &style),
+            vec![(0..variation.len(), "Noto Sans CJK JP".into())]
+        );
+        let (draws, _) = engine.shape(variation, &style, 0., 0., 100., 18.);
+        let [Draw::Glyph(glyph)] = draws.as_slice() else {
+            panic!("expected one glyph for the ideographic variation sequence");
+        };
+        assert_eq!(glyph.unicode, variation);
+        engine
+            .fonts
+            .db()
+            .with_face_data(glyph.font, |data, index| {
+                let face = Face::parse(data, index).unwrap();
+                assert_eq!(
+                    Some(GlyphId(glyph.id)),
+                    face.glyph_variation_index('葛', '\u{e0100}')
+                );
+                assert_ne!(Some(GlyphId(glyph.id)), face.glyph_index('葛'));
+            })
+            .unwrap();
         let mixed = "見出し\r\n한국어 漢字\n中文";
         let ranges = ClusterFallback::default().ranges(&engine.fonts, mixed, &Style::default());
         assert_eq!(
