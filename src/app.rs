@@ -821,6 +821,13 @@ mod format_editor_tests {
         assert_eq!(app.cell_input, "=SUM(B2:B3");
         let _ = app.update(Message::GridFinishDrag(Some((2, 2))));
         assert_eq!(app.selected_range(), (1, 4, 1, 4));
+        for expected in ["$B$2:$B$3", "B$2:B$3", "$B2:$B3", "B2:B3"] {
+            let _ = app.update(Message::Key(
+                keyboard::Key::Named(keyboard::key::Named::F4),
+                keyboard::Modifiers::empty(),
+            ));
+            assert_eq!(app.cell_input, format!("=SUM({expected}"));
+        }
         let _ = app.update(Message::GridSelect(2, 2));
         let _ = app.update(Message::GridFinishSelection(Some((2, 2))));
         assert_eq!(app.selected_range(), (1, 4, 1, 4));
@@ -868,6 +875,13 @@ mod format_editor_tests {
         });
         let _ = app.update(Message::GridFinishDrag(Some((1, 2))));
         assert_eq!(app.cell_input, "=SUM(B:C");
+        for expected in ["$B:$C", "B:C"] {
+            let _ = app.update(Message::Key(
+                keyboard::Key::Named(keyboard::key::Named::F4),
+                keyboard::Modifiers::empty(),
+            ));
+            assert_eq!(app.cell_input, format!("=SUM({expected}"));
+        }
         let _ = app.update(Message::GridSelectDimension(Axis::Row, 2));
         let _ = app.update(Message::GridFinishDrag(Some((2, 1))));
         assert_eq!(app.cell_input, "=SUM(2:2");
@@ -35835,7 +35849,16 @@ struct FormulaReference {
     start: (u32, u32),
     end: (u32, u32),
     axis: Option<crate::sheet_edit::Axis>,
+    lock: FormulaReferenceLock,
     dragging: bool,
+}
+
+#[derive(Clone, Copy)]
+enum FormulaReferenceLock {
+    Relative,
+    Absolute,
+    Row,
+    Column,
 }
 
 impl FormulaReference {
@@ -35847,6 +35870,33 @@ impl FormulaReference {
             Some(Axis::Column) => PrintRegion::Columns(area.1, area.3),
             None => PrintRegion::Cells(area),
         }
+    }
+
+    fn text(self) -> String {
+        use FormulaReferenceLock::*;
+        let region = self.region();
+        let PrintRegion::Cells((top, left, bottom, right)) = region else {
+            return region.reference(matches!(self.lock, Absolute));
+        };
+        let column_mark = if matches!(self.lock, Absolute | Column) { "$" } else { "" };
+        let row_mark = if matches!(self.lock, Absolute | Row) { "$" } else { "" };
+        let cell = |row, col| format!("{column_mark}{}{row_mark}{row}", column_heading(col, false));
+        let first = cell(top, left);
+        if (top, left) == (bottom, right) {
+            first
+        } else {
+            format!("{first}:{}", cell(bottom, right))
+        }
+    }
+
+    fn cycle_lock(&mut self) {
+        use FormulaReferenceLock::*;
+        self.lock = match self.lock {
+            Relative => Absolute,
+            Absolute if self.axis.is_none() => Row,
+            Row => Column,
+            _ => Relative,
+        };
     }
 }
 
@@ -42306,12 +42356,12 @@ impl App {
             }
             // Holding Delete after removing a drawing must not clear the cell
             // when the drawing selection disappears.
-            if repeat && matches!(key, keyboard::Key::Named(keyboard::key::Named::Delete)) {
+            if repeat && matches!(key, keyboard::Key::Named(Named::Delete | Named::F4)) {
                 return None;
             }
             // The formula bar consumes Escape when it releases text focus.
             if status != iced::event::Status::Ignored
-                && !matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape))
+                && !matches!(key, keyboard::Key::Named(Named::Escape | Named::F4))
             {
                 return None;
             }
@@ -57149,7 +57199,7 @@ impl App {
             Message::Key(key, modifiers) => {
                 use crate::ui_abi::{
                     KEY_ARROW_DOWN, KEY_ARROW_LEFT, KEY_ARROW_RIGHT, KEY_ARROW_UP, KEY_DELETE,
-                    KEY_END, KEY_ESCAPE, KEY_F1, KEY_F2, KEY_HOME, KEY_PAGE_DOWN, KEY_PAGE_UP,
+                    KEY_END, KEY_ESCAPE, KEY_F1, KEY_F2, KEY_F4, KEY_HOME, KEY_PAGE_DOWN, KEY_PAGE_UP,
                     KEY_TAB, Shortcut,
                 };
                 use keyboard::key::Named;
@@ -57255,6 +57305,7 @@ impl App {
                     keyboard::Key::Named(keyboard::key::Named::F2) if modifiers.is_empty() => {
                         KEY_F2
                     }
+                    keyboard::Key::Named(Named::F4) if modifiers.is_empty() => KEY_F4,
                     keyboard::Key::Named(keyboard::key::Named::Tab) if !modifiers.alt() => KEY_TAB,
                     keyboard::Key::Named(keyboard::key::Named::ArrowUp) if !modifiers.alt() => {
                         KEY_ARROW_UP
@@ -57472,6 +57523,18 @@ impl App {
                         Message::GridEditCell(self.selected.0, self.selected.1)
                     }
                     Shortcut::EditCell => return Task::none(),
+                    Shortcut::CycleFormulaReference => {
+                        if self.can_begin_formula_reference()
+                            && let Some(mut reference) = self.formula_reference
+                            && reference.sheet == self.sheet
+                        {
+                            reference.cycle_lock();
+                            self.formula_reference = Some(reference);
+                            self.write_formula_reference(reference);
+                            return self.focus_formula_reference();
+                        }
+                        return Task::none();
+                    }
                     Shortcut::CommitCellAcross
                         if self.doc().kind() == Kind::Spreadsheet
                             && !self.preview
@@ -58373,6 +58436,10 @@ impl App {
             start: cell,
             end: cell,
             axis,
+            lock: self
+                .formula_reference
+                .filter(|reference| reference.axis == axis)
+                .map_or(FormulaReferenceLock::Relative, |reference| reference.lock),
             dragging: true,
         });
         self.grid_context_menu = None;
@@ -58380,33 +58447,29 @@ impl App {
     }
 
     fn update_formula_reference(&mut self, cell: (u32, u32)) -> bool {
-        let origin = self.formula_origin();
         let Some(reference) = self.formula_reference.as_mut().filter(|reference| reference.dragging)
         else {
             return false;
         };
         reference.end = cell;
-        let region = reference.region();
-        let prefix_len = reference.prefix_len;
-        let qualified = if origin.sheet != self.sheet
+        let reference = *reference;
+        self.write_formula_reference(reference);
+        true
+    }
+
+    fn write_formula_reference(&mut self, reference: FormulaReference) {
+        let qualified = if self.formula_origin().sheet != reference.sheet
             && let Content::Sheets(sheets) = &self.doc().content
         {
-            Some(format!("'{}'!", sheets[self.sheet].name.replace('\'', "''")))
+            Some(format!("'{}'!", sheets[reference.sheet].name.replace('\'', "''")))
         } else {
             None
         };
-        self.cell_input.truncate(prefix_len);
+        self.cell_input.truncate(reference.prefix_len);
         if let Some(qualified) = qualified {
             self.cell_input.push_str(&qualified);
         }
-        let text = match region {
-            PrintRegion::Cells((top, left, bottom, right)) if (top, left) == (bottom, right) => {
-                address(top, left)
-            }
-            _ => region.reference(false),
-        };
-        self.cell_input.push_str(&text);
-        true
+        self.cell_input.push_str(&reference.text());
     }
 
     fn finish_formula_reference(&mut self, cell: Option<(u32, u32)>) -> bool {

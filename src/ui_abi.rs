@@ -690,6 +690,7 @@ pub const KEY_PAGE_UP: u32 = 0x11_0009;
 pub const KEY_PAGE_DOWN: u32 = 0x11_000a;
 pub const KEY_HOME: u32 = 0x11_000b;
 pub const KEY_END: u32 = 0x11_000c;
+pub const KEY_F4: u32 = 0x11_000d;
 pub const MOD_CONTROL: u32 = 1;
 pub const MOD_COMMAND: u32 = 1 << 1;
 pub const MOD_SHIFT: u32 = 1 << 2;
@@ -721,6 +722,7 @@ pub enum Shortcut {
     PreviewFirstPage,
     PreviewLastPage,
     MoveSheet,
+    CycleFormulaReference,
 }
 
 #[derive(Clone, Copy)]
