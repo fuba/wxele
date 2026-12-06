@@ -4809,6 +4809,15 @@ fn resolve_slide_paragraph_layout<'a>(
                 _ => None,
             },
             indent: slide_text_indent(properties),
+            tabs: super::shapes::drawing_text_tabs(
+                properties
+                    .iter()
+                    .flatten()
+                    .find_map(|props| props.child_ns("tabLst", A)),
+            ),
+            drawing_tab_interval: attribute("defTabSz")
+                .and_then(|value| super::shapes::drawing_text_offset(value, false))
+                .filter(|size| *size > 0.),
             ..Default::default()
         },
     }
@@ -8754,6 +8763,55 @@ fn apply_run_properties(props: &Element, style: &mut Style, colors: &ThemeColors
     {
         style.color = to_rgb(color);
     }
+}
+
+#[test]
+fn slide_print_positions_text_at_the_saved_tab_stop() {
+    let mut doc = Document::new(Kind::Presentation);
+    let Content::Slides(slides) = &mut doc.content else {
+        unreachable!()
+    };
+    slides[0].title = "A\tB".into();
+    let package = write(&doc).unwrap();
+    let part = "ppt/slides/wxele-slide1.xml";
+    let root = package.get(part).unwrap();
+    let measure_gap = |tab_position: &str| {
+        let mut root = root.clone();
+        let paragraph = root
+            .child_ns_mut("cSld", P)
+            .unwrap()
+            .child_ns_mut("spTree", P)
+            .unwrap()
+            .child_ns_mut("sp", P)
+            .unwrap()
+            .child_ns_mut("txBody", P)
+            .unwrap()
+            .child_ns_mut("p", A)
+            .unwrap();
+        paragraph.remove_ns("pPr", A);
+        let mut properties = paragraph.new_child("pPr");
+        let mut tabs = properties.new_child("tabLst");
+        tabs.push(tabs.new_child("tab").with("pos", tab_position));
+        properties.push(tabs);
+        paragraph.children.insert(0, Node::Element(properties));
+        let mut package = package.clone();
+        package.put(part, &root);
+        let doc = read(package).unwrap();
+        let pages = crate::layout::pages(&doc, &mut crate::layout::TextEngine::default()).unwrap();
+        let x = |text| {
+            pages[0]
+                .draws
+                .iter()
+                .find_map(|draw| match draw {
+                    crate::layout::Draw::Glyph(glyph) if glyph.unicode == text => Some(glyph.x),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        x("B") - x("A")
+    };
+    let delta = measure_gap("144pt") - measure_gap("72pt");
+    assert!((delta - 72.).abs() < 0.1, "{delta}");
 }
 
 #[test]

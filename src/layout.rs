@@ -3615,19 +3615,27 @@ fn draw_slide_text(
         let paragraph_width = width - margin - indent.right;
         let line_style = if line.is_empty() { first_style } else { style };
         let line_spans = if line.is_empty() { &[] } else { spans };
+        let tabs = line.contains('\t').then_some(word_text::WordTabs {
+            character_grid: None,
+            first_indent,
+            interval: format.drawing_tab_interval.unwrap_or(36.),
+            word_decimal: false,
+            implicit_decimal: false,
+        });
+        let origin_indent = if tabs.is_some() { 0. } else { first_indent };
         let (mut draws, mut used, mut measured, lines) = engine.shape_rich_lines(
             line,
             line_style,
             line_spans,
-            x + margin + first_indent,
+            x + margin + origin_indent,
             top,
-            paragraph_width - first_indent,
+            paragraph_width - origin_indent,
             alignment,
             format,
             distribution,
-            None,
+            tabs,
         );
-        if first_indent != 0.
+        if origin_indent != 0.
             && let [first, next, ..] = lines.as_slice()
         {
             let boundary = next.source_start;
@@ -3683,7 +3691,7 @@ fn draw_slide_text(
             {
                 width
             } else {
-                measured + margin + indent.right + first_indent.max(0.)
+                measured + margin + indent.right + origin_indent.max(0.)
             };
             block_width = block_width.max(measured);
             paragraph_draws.push((marker_start, text_start, content.len(), alignment_offset));

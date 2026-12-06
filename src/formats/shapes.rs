@@ -19,6 +19,34 @@ pub(super) fn drawing_text_offset(value: &str, signed: bool) -> Option<f32> {
     (min..=MAX_TEXT_OFFSET).contains(&points).then_some(points)
 }
 
+pub(super) fn drawing_text_tabs(list: Option<&Element>) -> Vec<TabStop> {
+    let mut tabs: Vec<_> = list
+        .map(|list| {
+            list.elements()
+                .filter(|tab| tab.local() == "tab" && tab.namespace_uri() == Some(DRAWING_NS))
+                .take(32)
+                .filter_map(|tab| {
+                    let position = drawing_text_offset(tab.attr("pos")?, true)?;
+                    let alignment = match tab.attr("algn").unwrap_or("l") {
+                        "l" => TabAlignment::Start,
+                        "ctr" => TabAlignment::Center,
+                        "r" => TabAlignment::End,
+                        "dec" => TabAlignment::Decimal,
+                        _ => return None,
+                    };
+                    Some(TabStop {
+                        position,
+                        alignment,
+                        leader: None,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    tabs.sort_by(|a, b| a.position.total_cmp(&b.position));
+    tabs
+}
+
 pub(super) fn drawing_text_measure(spacing: &Element) -> Option<DrawingTextMeasure> {
     let points = spacing
         .child_ns("spcPts", DRAWING_NS)
@@ -3133,33 +3161,12 @@ fn parse_shape(
                     .find_map(|props| props.child_ns(name, DRAWING_NS))
                     .and_then(drawing_text_measure)
             });
-            let mut tabs: Vec<_> = paragraph_layers
-                .into_iter()
-                .flatten()
-                .find_map(|props| props.child_ns("tabLst", DRAWING_NS))
-                .map(|list| {
-                    list.elements()
-                        .filter(|tab| tab.local() == "tab" && tab.namespace_uri() == Some(DRAWING_NS))
-                        .take(32)
-                        .filter_map(|tab| {
-                            let position = drawing_text_offset(tab.attr("pos")?, true)?;
-                            let alignment = match tab.attr("algn").unwrap_or("l") {
-                                "l" => TabAlignment::Start,
-                                "ctr" => TabAlignment::Center,
-                                "r" => TabAlignment::End,
-                                "dec" => TabAlignment::Decimal,
-                                _ => return None,
-                            };
-                            Some(TabStop {
-                                position,
-                                alignment,
-                                leader: None,
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            tabs.sort_by(|a, b| a.position.total_cmp(&b.position));
+            let tabs = drawing_text_tabs(
+                paragraph_layers
+                    .into_iter()
+                    .flatten()
+                    .find_map(|props| props.child_ns("tabLst", DRAWING_NS)),
+            );
             let bullet_property = |names: &[&str]| {
                 paragraph_layers.into_iter().flatten().find_map(|props| {
                     props
