@@ -3613,7 +3613,7 @@ mod format_editor_tests {
             assert_eq!(guide.position, from);
             assert_eq!(guide.automatic, automatic);
             if !automatic {
-                let edge = Point::new(start.x, bounds.height - 2.);
+                let edge = Point::new(start.x, bounds.height + 16.);
                 let action = canvas::Program::update(
                     &grid,
                     &mut state,
@@ -3910,9 +3910,9 @@ mod format_editor_tests {
                     .is_none()
             );
             assert_eq!(grid.break_drag_target(drag, end, bounds), Some((2, end.x)));
-            let end_over_heading = Point::new(end.x, grid.body_top() / 2.);
+            let end_outside_grid = Point::new(end.x, bounds.y - 12.);
             assert_eq!(
-                grid.break_drag_target(drag, end_over_heading, bounds),
+                grid.break_drag_target(drag, end_outside_grid, bounds),
                 Some((2, end.x))
             );
             canvas::Program::update(
@@ -3920,7 +3920,7 @@ mod format_editor_tests {
                 &mut state,
                 &canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
                 bounds,
-                mouse::Cursor::Available(end_over_heading),
+                mouse::Cursor::Available(end_outside_grid),
             )
             .unwrap()
             .into_inner()
@@ -64381,6 +64381,10 @@ impl canvas::Program<Message> for Grid<'_> {
             }
         }
         if let Some(drag) = state.break_drag.as_mut() {
+            let position = cursor.position();
+            let drag_point = point.or_else(|| {
+                position.and_then(|position| self.clamped_drag_point(position, bounds))
+            });
             let event = match event {
                 canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => E::Move,
                 _ if redraw.is_some() => E::Move,
@@ -64401,8 +64405,8 @@ impl canvas::Program<Message> for Grid<'_> {
             match action {
                 A::UpdatePageBreakDrag => {
                     drag.target =
-                        point.and_then(|point| self.break_drag_target(drag, point, bounds));
-                    if let Some(point) = point
+                        drag_point.and_then(|point| self.break_drag_target(drag, point, bounds));
+                    if let Some(position) = position
                         && !self.sheet.print.fit_width
                         && self
                             .print_guides
@@ -64413,14 +64417,20 @@ impl canvas::Program<Message> for Grid<'_> {
                         let (coordinate, start, leading, trailing, reversed) = if drag.guide.column
                         {
                             (
-                                point.x,
+                                position.x - bounds.x,
                                 drag.start.x,
                                 body.x,
                                 body.x + body.width,
                                 self.sheet.right_to_left,
                             )
                         } else {
-                            (point.y, drag.start.y, body.y, body.y + body.height, false)
+                            (
+                                position.y - bounds.y,
+                                drag.start.y,
+                                body.y,
+                                body.y + body.height,
+                                false,
+                            )
                         };
                         let step = ui_runtime::grid_break_drag_scroll(
                             coordinate, start, leading, trailing, reversed,
@@ -64452,7 +64462,7 @@ impl canvas::Program<Message> for Grid<'_> {
                     state.edge_scroll_at = None;
                     state.edge_scroll_progress = None;
                     let drag = state.break_drag.take().unwrap();
-                    let to = point
+                    let to = drag_point
                         .and_then(|point| self.break_drag_target(&drag, point, bounds))
                         .map(|(to, _)| to);
                     let guide = drag.guide;
