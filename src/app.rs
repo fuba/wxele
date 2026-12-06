@@ -24777,10 +24777,20 @@ mod format_editor_tests {
         assert_eq!(selection, "東京".len().."東京😀".len());
         let styles =
             ui_runtime::word_decoration_options(crate::ui_abi::WordDecoration::UnderlineStyle);
+        let color = formats::word_headers::Format::VisibleUnderlineColor([190, 25, 40]);
+        let _ = app.update(Message::WordCharacterFormat(color));
+        assert_eq!(
+            app.word_editor.selected_underline(app.editor.cursor()),
+            Some("single")
+        );
         let _ = app.update(Message::WordCharacterFormat(
             styles.last().unwrap().format(),
         ));
         assert_eq!(app.word_text_selection(), Some(selection.clone()));
+        assert_eq!(
+            app.word_editor.selected_underline(app.editor.cursor()),
+            Some("wavyDouble")
+        );
         for extension in ["docx", "doc"] {
             let path = std::env::temp_dir().join(format!(
                 "wxele-word-underline-{}.{}",
@@ -24797,8 +24807,13 @@ mod format_editor_tests {
             let runs = formats::word_runs::read(&reopened, paragraphs).unwrap();
             assert_eq!(runs[0][0].style.underline, "none");
             assert_eq!(runs[0].last().unwrap().style.underline, "wavyDouble");
+            assert_eq!(runs[0].last().unwrap().underline_color, Some([190, 25, 40]));
             assert_eq!(runs[0].last().unwrap().range, selection);
         }
+        let _ = app.update(Message::Editor(text_editor::Action::Select(
+            text_editor::Motion::Left,
+        )));
+        assert_eq!(app.word_editor.selected_underline(app.editor.cursor()), None);
         let _ = app.update(Message::Undo);
         assert!(
             app.doc()

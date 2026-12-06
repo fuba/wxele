@@ -759,10 +759,21 @@ impl App {
                 | WordDecoration::UnderlineStyle => {
                     if enabled {
                         let options = ui_runtime::word_decoration_options(item);
+                        let selected = if item == WordDecoration::UnderlineStyle {
+                            self.word_editor
+                                .selected_underline(self.editor.cursor())
+                                .and_then(|style| {
+                                    options
+                                        .iter()
+                                        .find(|option| option.underline_style() == Some(style))
+                                })
+                        } else {
+                            None
+                        };
                         controls = controls.push(
                             pick_list(
                                 options.iter().collect::<Vec<_>>(),
-                                None::<&ui_runtime::WordDecorationOption>,
+                                selected,
                                 |option| Message::WordCharacterFormat(option.format()),
                             )
                             .placeholder(label)

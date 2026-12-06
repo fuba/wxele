@@ -352,6 +352,39 @@ impl Settings {
             .map(|(_, style)| style)
             .or(Some(&line.empty_style))
     }
+
+    pub(super) fn selected_underline(&self, cursor: Cursor) -> Option<&str> {
+        let a = cursor.selection?;
+        let b = cursor.position;
+        let (start, end) = if (a.line, a.column) <= (b.line, b.column) {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let mut common = None;
+        for (offset, line) in self.0.get(start.line..=end.line)?.iter().enumerate() {
+            let index = start.line + offset;
+            let left = if index == start.line { start.column } else { 0 };
+            let right = if index == end.line {
+                end.column
+            } else {
+                line.text.len()
+            };
+            if left >= right {
+                continue;
+            }
+            for (range, style) in &line.spans {
+                if range.start < right && left < range.end {
+                    let underline = style.underline.as_str();
+                    if common.is_some_and(|value| value != underline) {
+                        return None;
+                    }
+                    common = Some(underline);
+                }
+            }
+        }
+        common
+    }
 }
 pub(super) struct WordHighlighter {
     settings: Settings,

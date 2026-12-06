@@ -5075,6 +5075,13 @@ impl std::fmt::Display for WordDecorationOption {
 }
 
 impl WordDecorationOption {
+    pub(super) fn underline_style(&self) -> Option<&str> {
+        match &self.value {
+            WordDecorationValue::UnderlineStyle(name) => Some(name),
+            _ => None,
+        }
+    }
+
     pub(super) fn format(&'static self) -> crate::formats::word_headers::Format {
         use crate::formats::word_headers::Format;
         match &self.value {
