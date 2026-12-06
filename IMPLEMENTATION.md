@@ -3559,3 +3559,4 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 
 - 表計算または文書を1つ開いている場合、幅920論理px以上でクイック操作とタブを同じ行に並べる。入り切らないタブは横送りで表示し、選択済みのタブは自動で表示範囲に入れる。
 - Windows の1200×750 pxの比較では、選択セルの上端が y=383 から y=318 に移動した。「検索」の自動表示も実行版で確認した。画像と計測値は `artifacts/compact-ribbon/`。配布物は `dist/compact-ribbon/wxele-0.1.0-windows-x64.zip`。Linux のライブラリテスト1,899件が通過した。
+- 同じ変更を含む Linux x64 版を WSL で起動し、960×600 px の画面で1行のリボンヘッダー、ふりがな、絵文字を確認した。6形式から出力した計7ページの PDF は直前の Linux 検証結果とバイト一致した。配布アーカイブ `dist/compact-ribbon/wxele-0.1.0-linux-x64.tar.gz` は全1,045ファイルを目録と照合した。Windows・Linux x64 の配布物では、JavaScript・Node.js・非 Rust 処理エンジンを対象にした依存監査が通過した。証跡は `artifacts/linux-compact-ribbon/`。
