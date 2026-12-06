@@ -11391,18 +11391,24 @@ impl App {
                             }
                             controls.into()
                         },
-                        PrintGroup::Range => column![
+                        PrintGroup::Range => {
+                            let field = if s.unsupported_legacy_print_range.is_some() {
+                                PrintField::LegacyRange
+                            } else {
+                                PrintField::Range
+                            };
+                            let spec = ui_runtime::print_field(field);
+                            let input = print_input(field, &self.print_range_draft)
+                                .on_input_maybe(editable.then_some(Message::PrintRange))
+                                .on_submit_maybe(editable.then_some(Message::ApplyPrintRange));
+                            let input = if spec.hint.is_empty() {
+                                input.into()
+                            } else {
+                                hint(input, &spec.hint)
+                            };
+                            column![
                                 row![
-                                    print_input(
-                                        if s.unsupported_legacy_print_range.is_some() {
-                                            PrintField::LegacyRange
-                                        } else {
-                                            PrintField::Range
-                                        },
-                                        &self.print_range_draft,
-                                    )
-                                    .on_input_maybe(editable.then_some(Message::PrintRange))
-                                    .on_submit_maybe(editable.then_some(Message::ApplyPrintRange)),
+                                    input,
                                     print_command(PrintButton::ApplySettings, Message::ApplyPrintRange),
                                 ].spacing(3).align_y(iced::Alignment::Center),
                                 row![
@@ -11423,7 +11429,8 @@ impl App {
                                     print_command(PrintButton::ClearSelectionRange, Message::ClearPrintRange),
                                 ].spacing(3).align_y(iced::Alignment::Center)
                             ]
-                            .spacing(5).into(),
+                            .spacing(5).into()
+                        },
                         PrintGroup::FitPages => row![
                                 column![
                                     fit_field(PrintField::FitWide, &self.fit_wide, Message::FitWideDraft),

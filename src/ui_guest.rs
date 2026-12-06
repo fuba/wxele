@@ -4342,7 +4342,12 @@ pub extern "C" fn print_field(index: u32, part: u32) -> u64 {
         return 0;
     };
     let (label, width, padding, hint) = match item {
-        Range => ("A1:F20,H:J,22:25", 205, 4, ""),
+        Range => (
+            "範囲の指定なし",
+            205,
+            4,
+            "複数範囲はカンマで区切ります（例 A1:F20,H:J,22:25）。空欄で適用すると指定を解除します。",
+        ),
         LegacyRange => ("未対応のXLS印刷範囲", 205, 4, ""),
         FitWide => ("横", 65, 3, "空欄または0は横のページ数を制限しません"),
         FitTall => ("縦", 65, 3, "空欄または0は縦のページ数を制限しません"),
