@@ -1214,15 +1214,21 @@ impl Cell {
     }
 
     pub(crate) fn phonetic_runs_for(&self, base: &str, reading: &str) -> &[PhoneticRun] {
+        use unicode_segmentation::UnicodeSegmentation;
+
         if self.phonetic_runs.is_empty() {
             return &[];
         }
-        let base: Vec<_> = base.encode_utf16().collect();
-        let is_boundary = |index| {
-            index == base.len()
-                || base
-                    .get(index)
-                    .is_some_and(|unit| !(0xdc00..=0xdfff).contains(unit))
+        let mut graphemes = base.graphemes(true);
+        let mut boundary = 0;
+        let mut is_boundary = |index| {
+            while boundary < index {
+                let Some(grapheme) = graphemes.next() else {
+                    return false;
+                };
+                boundary += grapheme.encode_utf16().count();
+            }
+            boundary == index
         };
         let mut remaining = reading;
         let mut previous_end = 0;

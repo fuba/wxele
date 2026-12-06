@@ -3134,6 +3134,10 @@ fn cell_phonetic_does_not_split_graphemes() {
             .shape_cell_phonetic(&cell, &cell.style, 100., None, None)
             .is_none()
     );
+    cell.phonetic_runs[0].end = 1;
+    assert!(cell.phonetic_runs_for(base, "が").is_empty());
+    cell.phonetic_runs[0].end = base.encode_utf16().count();
+    assert_eq!(cell.phonetic_runs_for(base, "が").len(), 1);
 }
 
 #[test]
