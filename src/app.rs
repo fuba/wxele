@@ -8003,6 +8003,33 @@ mod format_editor_tests {
         assert!(move_to(Point::new(heading.x, 35.)));
         assert_eq!(hover.hovered_boundary, None);
         assert_eq!(hover.hovered_heading, None);
+        let (_, row_y, row_height) = grid.visible_rows(bounds.height)[0];
+        let row_divider = Point::new(
+            grid.heading_corner(bounds.width).unwrap().center().x,
+            row_y + row_height - 1.,
+        );
+        for point in [boundary, row_divider] {
+            assert!(grid.dimension_boundary_at(point, bounds).is_some());
+            let (axis, index) = grid.dimension_heading_at(point, bounds).unwrap();
+            let cursor = mouse::Cursor::Available(point);
+            let mut shift = GridState::default();
+            let modifiers = canvas::Event::Keyboard(keyboard::Event::ModifiersChanged(
+                keyboard::Modifiers::SHIFT,
+            ));
+            assert!(
+                canvas::Program::update(&grid, &mut shift, &modifiers, bounds, cursor).is_some()
+            );
+            assert_eq!(
+                canvas::Program::mouse_interaction(&grid, &shift, bounds, cursor),
+                mouse::Interaction::Pointer
+            );
+            assert!(matches!(
+                canvas::Program::update(&grid, &mut shift, &press, bounds, cursor)
+                    .and_then(|action| action.into_inner().0),
+                Some(Message::GridExtendDimension(actual_axis, actual_index)) if actual_axis == axis && actual_index == index
+            ));
+            assert!(shift.dimension_resize.is_none());
+        }
         let read_only_grid = Grid {
             resize_enabled: false,
             ..grid.clone()
@@ -62244,13 +62271,18 @@ impl canvas::Program<Message> for Grid<'_> {
         match event {
             canvas::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 let zoom_down = modifiers.control() || modifiers.command();
-                if state.shift_down != modifiers.shift() || state.zoom_down != zoom_down {
+                let shift_changed = state.shift_down != modifiers.shift();
+                if shift_changed || state.zoom_down != zoom_down {
                     state.shift_down = modifiers.shift();
                     state.zoom_down = zoom_down;
                     state.wheel_remainder = Default::default();
                 }
                 state.fill_copy_only = modifiers.command();
-                return None;
+                return (shift_changed
+                    && cursor
+                        .position_in(bounds)
+                        .is_some_and(|point| self.dimension_boundary_at(point, bounds).is_some()))
+                .then(canvas::Action::request_redraw);
             }
             canvas::Event::Window(iced::window::Event::Unfocused) => {
                 state.shift_down = false;
@@ -62929,7 +62961,9 @@ impl canvas::Program<Message> for Grid<'_> {
                     self.heading_corner(bounds.width)
                         .is_some_and(|corner| corner.contains(point))
                 });
-                let boundary = point.and_then(|point| self.dimension_boundary_at(point, bounds));
+                let boundary = point
+                    .filter(|_| !state.shift_down)
+                    .and_then(|point| self.dimension_boundary_at(point, bounds));
                 let heading = if boundary.is_none() && !corner {
                     point.and_then(|point| self.dimension_heading_at(point, bounds))
                 } else {
@@ -63051,6 +63085,7 @@ impl canvas::Program<Message> for Grid<'_> {
             }
         }
         if matches!(event, E::Press)
+            && !state.shift_down
             && let Some(point) = point
             && let Some((axis, index)) = self.dimension_boundary_at(point, bounds)
         {
@@ -63362,7 +63397,7 @@ impl canvas::Program<Message> for Grid<'_> {
             if state.dragging
                 || state.fill_drag.is_some()
                 || state.dimension_resize.is_some()
-                || self.dimension_boundary_at(point, bounds).is_some()
+                || (!state.shift_down && self.dimension_boundary_at(point, bounds).is_some())
             {
                 return None;
             }
@@ -64596,6 +64631,7 @@ impl canvas::Program<Message> for Grid<'_> {
         if state.dimension_resize.is_none()
             && state.dimension_drag.is_none()
             && !state.dragging
+            && !state.shift_down
             && let Some((axis, index)) = cursor
                 .position_in(bounds)
                 .and_then(|point| self.dimension_boundary_at(point, bounds))
@@ -64720,7 +64756,9 @@ impl canvas::Program<Message> for Grid<'_> {
             if self.fill_handle_hit(bounds, point) {
                 return mouse::Interaction::Crosshair;
             }
-            if let Some((axis, _)) = self.dimension_boundary_at(point, bounds) {
+            if !state.shift_down
+                && let Some((axis, _)) = self.dimension_boundary_at(point, bounds)
+            {
                 return match axis {
                     crate::sheet_edit::Axis::Row => mouse::Interaction::ResizingVertically,
                     crate::sheet_edit::Axis::Column => mouse::Interaction::ResizingHorizontally,
