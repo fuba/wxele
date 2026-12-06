@@ -528,6 +528,18 @@ fn xlsx_column_autofit_and_phonetic_visibility_survive_spaced_flags() {
     missing_font_package.put(&part, &missing_font_root);
     let mut missing_font_book = read(missing_font_package).unwrap();
     let expected_fallback = missing_font_book.workbook_normal_font.clone().unwrap();
+    let saved_without_ruby_edits = write(&missing_font_book).unwrap();
+    let repaired_sheet = saved_without_ruby_edits.get(&part).unwrap();
+    for row in repaired_sheet.child("sheetData").unwrap().elements().take(2) {
+        let properties = row
+            .child("c")
+            .unwrap()
+            .child("is")
+            .unwrap()
+            .child("phoneticPr")
+            .unwrap();
+        assert_eq!(properties.attr("fontId"), Some("0"));
+    }
     let Content::Sheets(sheets) = &mut missing_font_book.content else {
         unreachable!()
     };
@@ -12504,7 +12516,20 @@ fn write_with_print_definitions(
         }
     }
     let mut style_cache = BTreeMap::new();
-    let shared_strings = p.get("xl/sharedStrings.xml").ok();
+    let original_font_count = styles.child("fonts").map_or(0, |fonts| fonts.elements().count());
+    let normal_font_id = normal_style_font_index(&styles);
+    let normal_font_id = if normal_font_id < original_font_count { normal_font_id } else { 0 };
+    let normal_font_id = normal_font_id.to_string();
+    let mut shared_strings = p.get("xl/sharedStrings.xml").ok();
+    if let Some(strings) = &mut shared_strings {
+        let mut repaired = false;
+        for item in strings.elements_mut().filter(|item| item.local() == "si") {
+            repaired |= repair_phonetic_font_id(item, original_font_count, &normal_font_id);
+        }
+        if repaired {
+            p.put("xl/sharedStrings.xml", strings);
+        }
+    }
     let shared_items: Vec<_> = shared_strings
         .iter()
         .flat_map(Element::elements)
@@ -12655,6 +12680,7 @@ fn write_with_print_definitions(
             );
         }
         root.ensure_namespace("", NS);
+        repair_phonetic_font_id(&mut root, original_font_count, &normal_font_id);
         const OFFICE_REL: &str =
             "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
         if rebuild_source
@@ -12835,6 +12861,9 @@ fn write_with_print_definitions(
                 .cloned();
             let has_source = source_cell.is_some();
             let mut c = source_cell.unwrap_or_else(|| row.new_child("c").with("r", addr));
+            if let Some(inline) = c.child_ns_mut("is", NS) {
+                repair_phonetic_font_id(inline, original_font_count, &normal_font_id);
+            }
             if let Some(visible) = cell.phonetic_visibility {
                 c.set("ph", if visible { "1" } else { "0" });
             } else if rebuild_phonetics || (cell.show_phonetic && !has_source) {
@@ -14413,7 +14442,32 @@ pub(super) fn normal_font_digit_width(family: &str, size: f64, bold: bool, itali
     measure_digit_width(fonts, family, size, bold, italic).unwrap_or(7.)
 }
 
+fn repair_phonetic_font_id(element: &mut Element, font_count: usize, fallback: &str) -> bool {
+    if font_count == 0 {
+        return false;
+    }
+    let Some(properties) = element.child_ns_mut("phoneticPr", NS) else {
+        return false;
+    };
+    if properties
+        .attr("fontId")
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .is_some_and(|id| id < font_count)
+    {
+        return false;
+    }
+    properties.set("fontId", fallback);
+    true
+}
+
 fn normal_style_font(styles: &Element) -> Option<&Element> {
+    styles
+        .child("fonts")?
+        .elements()
+        .nth(normal_style_font_index(styles))
+}
+
+fn normal_style_font_index(styles: &Element) -> usize {
     let normal = styles.child("cellStyles").and_then(|styles| {
         styles
             .elements()
@@ -14433,13 +14487,12 @@ fn normal_style_font(styles: &Element) -> Option<&Element> {
         .and_then(|style| style.attr("xfId"))
         .and_then(|id| id.trim().parse::<usize>().ok())
         .unwrap_or(0);
-    let font = styles
+    styles
         .child("cellStyleXfs")
         .and_then(|xfs| xfs.elements().nth(xf))
         .and_then(|xf| xf.attr("fontId"))
         .and_then(|id| id.trim().parse::<usize>().ok())
-        .unwrap_or(0);
-    styles.child("fonts")?.elements().nth(font)
+        .unwrap_or(0)
 }
 
 fn measure_digit_width(
