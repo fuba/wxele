@@ -5068,7 +5068,10 @@ pub extern "C" fn data_group_plan(available: u32, page: u32) -> u64 {
             .filter(|group| available & (1 << *group as u32) != 0)
             .skip(page as usize * 8),
     ) {
-        let separator = matches!(group, SelectedPivot | PivotCaches | Sort | Filter | Summary);
+        let separator = matches!(
+            group,
+            PivotPrint | SelectedPivot | PivotCaches | Sort | Filter | Summary
+        );
         *slot = (group as u8 + 1) | (u8::from(separator) * ui_abi::DATA_GROUP_SEPARATOR);
     }
     u64::from_le_bytes(plan)
@@ -5083,6 +5086,7 @@ pub extern "C" fn data_group_metrics() -> u32 {
 pub extern "C" fn data_group_label(index: u32) -> u64 {
     use ui_abi::DataGroup::*;
     let label = match ui_abi::DataGroup::ALL.get(index as usize) {
+        Some(PivotPrint) => "ピボットの印刷",
         Some(Table) => "テーブル",
         Some(Names) => "名前",
         Some(SelectedPivot) => "シートのピボットテーブル",
@@ -5129,11 +5133,23 @@ pub extern "C" fn data_controls(read_only: i32, active: i32, section: i32) -> u6
         return u64::from_le_bytes([
             editable(PivotName),
             control(ApplyPivotName, read_only == 0 && active != 0),
+            editable(PivotStyle),
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]);
+    }
+    if section == DataSection::PivotPrint as i32 {
+        return u64::from_le_bytes([
             editable(PivotPrintTitles),
             editable(PivotPrintItems),
             editable(PivotItemPageBreak),
-            editable(PreviewPivot),
-            editable(PivotStyle),
+            control(PreviewPivot, true),
+            0,
+            0,
+            0,
             0,
         ]);
     }

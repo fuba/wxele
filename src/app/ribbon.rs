@@ -14749,6 +14749,75 @@ impl App {
                     );
                     data_groups[DataGroup::SelectedPivot as usize] =
                         Some(actions.align_y(iced::Alignment::Center).into());
+                    if selected.is_some() {
+                        let controls = ui_runtime::data_controls(
+                            self.doc().read_only,
+                            false,
+                            DataSection::PivotPrint,
+                        );
+                        data_groups[DataGroup::PivotPrint as usize] = Some(
+                            row![]
+                                .spacing(3)
+                                .extend(controls.map(|(item, enabled)| match item {
+                                    DataControl::PivotPrintTitles
+                                    | DataControl::PivotPrintItems
+                                    | DataControl::PivotItemPageBreak => {
+                                        let spec = ui_runtime::data_button(item);
+                                        let (current, message) =
+                                            if matches!(item, DataControl::PivotItemPageBreak) {
+                                                (
+                                                    formats::pivot_cache::first_row_item_break_setting(
+                                                        self.doc(),
+                                                        table,
+                                                    ),
+                                                    Message::TogglePivotItemPageBreak,
+                                                )
+                                            } else {
+                                                let items =
+                                                    matches!(item, DataControl::PivotPrintItems);
+                                                let current =
+                                                    formats::pivot_cache::print_titles_setting(
+                                                        self.doc(),
+                                                        table,
+                                                        items,
+                                                    );
+                                                let message = if items {
+                                                    Message::TogglePivotPrintItems
+                                                } else {
+                                                    Message::TogglePivotPrintTitles
+                                                };
+                                                (current, message)
+                                            };
+                                        let (available, selected) =
+                                            ui_runtime::pivot_print_button_state(enabled, current);
+                                        hint(
+                                            described_command(spec, available.then_some(message))
+                                                .style(move |_, status| {
+                                                    let mut style = command_style(status, selected);
+                                                    if selected && status == button::Status::Disabled {
+                                                        style.background =
+                                                            Some(Color::from_rgb8(220, 231, 244).into());
+                                                    }
+                                                    style
+                                                }),
+                                            &spec.label,
+                                        )
+                                    }
+                                    DataControl::PreviewPivot => {
+                                        let spec = ui_runtime::data_button(item);
+                                        hint(
+                                            described_command(
+                                                spec,
+                                                enabled.then_some(Message::PreviewPivotTable),
+                                            ),
+                                            &spec.label,
+                                        )
+                                    }
+                                    _ => unreachable!("unrecognized pivot print control"),
+                                }))
+                                .into(),
+                        );
+                    }
                     if selected.is_some() && !self.doc().read_only {
                         let draft = self
                             .pivot_name_draft
@@ -14877,54 +14946,6 @@ impl App {
                                         } else {
                                             text(&spec.label).size(spec.text_size).into()
                                         }
-                                    }
-                                    DataControl::PivotPrintTitles
-                                    | DataControl::PivotPrintItems
-                                    | DataControl::PivotItemPageBreak => {
-                                        let spec = ui_runtime::data_button(item);
-                                        let (current, message) =
-                                            if matches!(item, DataControl::PivotItemPageBreak) {
-                                                (
-                                                formats::pivot_cache::first_row_item_break_setting(
-                                                    self.doc(),
-                                                    table,
-                                                ),
-                                                Message::TogglePivotItemPageBreak,
-                                            )
-                                            } else {
-                                                let items = matches!(item, DataControl::PivotPrintItems);
-                                                let current =
-                                                    formats::pivot_cache::print_titles_setting(
-                                                        self.doc(),
-                                                        table,
-                                                        items,
-                                                    );
-                                                let message = if items {
-                                                    Message::TogglePivotPrintItems
-                                                } else {
-                                                    Message::TogglePivotPrintTitles
-                                                };
-                                                (current, message)
-                                            };
-                                        let (available, selected) =
-                                            ui_runtime::pivot_print_button_state(enabled, current);
-                                        hint(
-                                            described_command(spec, available.then_some(message))
-                                                .style(move |_, status| {
-                                                    command_style(status, selected)
-                                                }),
-                                            &spec.label,
-                                        )
-                                    }
-                                    DataControl::PreviewPivot => {
-                                        let spec = ui_runtime::data_button(item);
-                                        hint(
-                                            described_command(
-                                                spec,
-                                                enabled.then_some(Message::PreviewPivotTable),
-                                            ),
-                                            &spec.label,
-                                        )
                                     }
                                     _ => unreachable!("unrecognized pivot identity control"),
                                 }))

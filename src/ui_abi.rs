@@ -1168,6 +1168,7 @@ pub enum DataSection {
     PivotValues,
     Table,
     PivotStyleOptions,
+    PivotPrint,
 }
 
 pub const DATA_SHEET_CAN_MOVE_LEFT: u8 = 1;
@@ -1186,6 +1187,7 @@ pub const DATA_TABLE_HAS_ROWS: u8 = 2;
 #[derive(Clone, Copy)]
 #[repr(u8)]
 pub enum DataGroup {
+    PivotPrint,
     Names,
     Table,
     SelectedPivot,
@@ -1201,7 +1203,8 @@ pub enum DataGroup {
 }
 
 impl DataGroup {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
+        Self::PivotPrint,
         Self::Names,
         Self::Table,
         Self::SelectedPivot,

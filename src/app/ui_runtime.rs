@@ -6641,6 +6641,7 @@ mod tests {
         assert_eq!(
             plan((1 << DataGroup::ALL.len()) - 1),
             [
+                ("ピボットの印刷", true),
                 ("名前", false),
                 ("テーブル", false),
                 ("シートのピボットテーブル", true),
@@ -6698,10 +6699,6 @@ mod tests {
             [
                 (PivotName as u8, true),
                 (ApplyPivotName as u8, false),
-                (PivotPrintTitles as u8, true),
-                (PivotPrintItems as u8, true),
-                (PivotItemPageBreak as u8, true),
-                (PreviewPivot as u8, true),
                 (PivotStyle as u8, true),
             ]
         );
@@ -6710,13 +6707,20 @@ mod tests {
             [
                 (PivotName as u8, true),
                 (ApplyPivotName as u8, true),
-                (PivotPrintTitles as u8, true),
-                (PivotPrintItems as u8, true),
-                (PivotItemPageBreak as u8, true),
-                (PreviewPivot as u8, true),
                 (PivotStyle as u8, true),
             ]
         );
+        for read_only in [false, true] {
+            assert_eq!(
+                plan(read_only, false, DataSection::PivotPrint),
+                [
+                    (PivotPrintTitles as u8, !read_only),
+                    (PivotPrintItems as u8, !read_only),
+                    (PivotItemPageBreak as u8, !read_only),
+                    (PreviewPivot as u8, true),
+                ]
+            );
+        }
         for (section, field, label) in [
             (
                 DataSection::PivotErrorCaption,
