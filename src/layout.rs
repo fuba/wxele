@@ -4284,19 +4284,16 @@ fn speaker_notes_pages(
         let mut lines = Vec::new();
         let mut bullet_margin = None;
         for segment in segments {
-            let indent = segment.indent;
+            let format = &segment.format;
+            let indent = format.indent;
             let width = notes_width / notes_scale;
-            let format = ParagraphFormat {
-                line: segment.line,
-                ..Default::default()
-            };
             let marker = segment
                 .bullet
                 .as_ref()
                 .filter(|_| !segment.text.is_empty())
                 .map(|bullet| {
                     let first_style = segment.spans.first().map_or(&style, |span| &span.style);
-                    slide_bullet_draws(engine, bullet, first_style, [0., 0., width], &format)
+                    slide_bullet_draws(engine, bullet, first_style, [0., 0., width], format)
                 });
             if segment.paragraph_start {
                 bullet_margin = marker.as_ref().map(|(_, margin, _)| *margin);
@@ -4316,12 +4313,12 @@ fn speaker_notes_pages(
                 0.,
                 paragraph_width,
                 segment.alignment,
-                &format,
+                format,
                 word_text::LineDistribution::Natural,
-                (first_indent != 0.).then_some(word_text::WordTabs {
+                (first_indent != 0. || segment.text.contains('\t')).then_some(word_text::WordTabs {
                     character_grid: None,
                     first_indent,
-                    interval: 36.,
+                    interval: format.drawing_tab_interval.unwrap_or(36.),
                     word_decimal: false,
                     implicit_decimal: false,
                 }),

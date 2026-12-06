@@ -1268,8 +1268,7 @@ pub(crate) struct SpeakerNoteLine<'a> {
     pub text: &'a str,
     pub spans: Vec<word_runs::Span>,
     pub alignment: Option<cosmic_text::Align>,
-    pub indent: crate::model::ParagraphIndent,
-    pub line: Option<crate::model::ParagraphLineSpacing>,
+    pub format: crate::model::ParagraphFormat,
     pub before: f32,
     pub after: f32,
     pub bullet: Option<SlideBullet>,
@@ -1343,7 +1342,6 @@ pub(crate) fn speaker_note_lines<'a>(
         previous_body = Some(body);
         let paragraph_layout =
             resolve_slide_paragraph_layout(properties, &mut numbers, &colors, &mut images);
-        let mut indent = paragraph_layout.format.indent;
         let spans = slide_run_spans(
             paragraph,
             properties,
@@ -1370,12 +1368,15 @@ pub(crate) fn speaker_note_lines<'a>(
                     Some(span)
                 })
                 .collect();
+            let mut format = paragraph_layout.format.clone();
+            if start != 0 {
+                format.indent.first_line = 0.;
+            }
             lines.push(SpeakerNoteLine {
                 text,
                 spans,
                 alignment: paragraph_layout.alignment,
-                indent,
-                line: paragraph_layout.format.line,
+                format,
                 before: if start == 0 {
                     gap(paragraph_layout.before)
                 } else {
@@ -1394,7 +1395,6 @@ pub(crate) fn speaker_note_lines<'a>(
                 paragraph_start: start == 0,
             });
             start = end + 1;
-            indent.first_line = 0.;
         }
     }
     remaining.is_empty().then_some(lines)
@@ -8775,19 +8775,30 @@ fn slide_print_positions_text_at_the_saved_tab_stop() {
     let package = write(&doc).unwrap();
     let part = "ppt/slides/wxele-slide1.xml";
     let root = package.get(part).unwrap();
-    let measure_gap = |tab_position: &str| {
+    let measure_gap = |tab_position: &str, vertical: bool| {
         let mut root = root.clone();
-        let paragraph = root
+        let shape = root
             .child_ns_mut("cSld", P)
             .unwrap()
             .child_ns_mut("spTree", P)
             .unwrap()
             .child_ns_mut("sp", P)
-            .unwrap()
-            .child_ns_mut("txBody", P)
-            .unwrap()
-            .child_ns_mut("p", A)
             .unwrap();
+        if vertical {
+            shape
+                .child_ns_mut("spPr", P)
+                .unwrap()
+                .child_ns_mut("xfrm", A)
+                .unwrap()
+                .child_ns_mut("ext", A)
+                .unwrap()
+                .set("cy", "3600000");
+        }
+        let body = shape.child_ns_mut("txBody", P).unwrap();
+        if vertical {
+            body.child_ns_mut("bodyPr", A).unwrap().set("vert", "eaVert");
+        }
+        let paragraph = body.child_ns_mut("p", A).unwrap();
         paragraph.remove_ns("pPr", A);
         let mut properties = paragraph.new_child("pPr");
         let mut tabs = properties.new_child("tabLst");
@@ -8798,20 +8809,24 @@ fn slide_print_positions_text_at_the_saved_tab_stop() {
         package.put(part, &root);
         let doc = read(package).unwrap();
         let pages = crate::layout::pages(&doc, &mut crate::layout::TextEngine::default()).unwrap();
-        let x = |text| {
+        let position = |text| {
             pages[0]
                 .draws
                 .iter()
                 .find_map(|draw| match draw {
-                    crate::layout::Draw::Glyph(glyph) if glyph.unicode == text => Some(glyph.x),
+                    crate::layout::Draw::Glyph(glyph) if glyph.unicode == text => {
+                        Some(if vertical { glyph.y } else { glyph.x })
+                    }
                     _ => None,
                 })
                 .unwrap()
         };
-        x("B") - x("A")
+        position("B") - position("A")
     };
-    let delta = measure_gap("144pt") - measure_gap("72pt");
-    assert!((delta - 72.).abs() < 0.1, "{delta}");
+    for vertical in [false, true] {
+        let delta = measure_gap("144pt", vertical) - measure_gap("72pt", vertical);
+        assert!((delta - 72.).abs() < 0.1, "{delta}");
+    }
 }
 
 #[test]
