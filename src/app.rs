@@ -17927,6 +17927,46 @@ mod format_editor_tests {
         assert_eq!(variants.even_footer, "偶数頁");
     }
     #[test]
+    fn xls_chart_sheet_first_page_ribbon_uses_signed_biff_range() {
+        let mut app = app();
+        app.range = "A1:B3".into();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        for (row, label, value) in [(1, "商品", "売上"), (2, "桜", "18"), (3, "桃", "25")] {
+            sheets[0].ensure_cell(row, 1).input = label.into();
+            sheets[0].ensure_cell(row, 2).input = value.into();
+        }
+        app.doc_mut().recalculate();
+        let _ = app.update(Message::Chart);
+        let _ = app.update(Message::MoveChartToSheet);
+        assert!(app.on_chart_sheet(), "{}", app.status);
+        let index = app.sheet;
+        let path =
+            std::env::temp_dir().join(format!("wxele-chart-page-number-{}.xls", new_chart_id()));
+        formats::save(app.doc_mut(), &path).unwrap();
+        let history = app.tabs[0].undo.len();
+        for invalid in ["-32769", "32768"] {
+            let _ = app.update(Message::FirstPageNumber(invalid.into()));
+            let _ = app.update(Message::ApplyFirstPageNumber);
+            assert!(app.status.contains("32767"), "{}", app.status);
+            assert_eq!(app.tabs[0].undo.len(), history);
+        }
+        for (input, expected) in [("-32768", Some(-32768)), ("32767", Some(32767)), ("", None)] {
+            let _ = app.update(Message::FirstPageNumber(input.into()));
+            let _ = app.update(Message::ApplyFirstPageNumber);
+            assert_eq!(app.settings().first_page_number, expected);
+            formats::save(app.doc_mut(), &path).unwrap();
+            let doc = formats::open(&path).unwrap();
+            let Content::Sheets(sheets) = &doc.content else {
+                unreachable!()
+            };
+            assert_eq!(sheets[index].print.first_page_number, expected);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn chart_sheet_print_size_ribbon_respects_sheet_type_history_and_read_only() {
         let mut app = app();
         app.doc_mut().path = Some("chart.xls".into());
@@ -50977,11 +51017,10 @@ impl App {
                     return Task::none();
                 }
                 let value = self.first_page_draft.trim();
-                let chart_sheet = self.on_chart_sheet();
-                let limits = if chart_sheet {
-                    0..=65534
-                } else if self.is_legacy_xls() {
+                let limits = if self.is_legacy_xls() {
                     i32::from(i16::MIN)..=i32::from(i16::MAX)
+                } else if self.on_chart_sheet() {
+                    0..=65534
                 } else {
                     -32767..=32767
                 };
