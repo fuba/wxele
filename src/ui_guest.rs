@@ -2533,6 +2533,11 @@ fn grid_wheel(y: f32, pixels: i32) -> i32 {
     }
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn grid_address_width(address_bytes: u32) -> u32 {
+    address_bytes.saturating_mul(10).saturating_add(16).clamp(126, 240)
+}
+
 fn grid_edge_scroll(position: f32, start: f32, end: f32, reversed: i32) -> i32 {
     if start >= end {
         return 0;

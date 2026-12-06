@@ -211,6 +211,7 @@ struct UiRuntime {
     grid_break_hits: TypedFunc<(u32, f32, f32, u64), u64>,
     grid_break_hits_buffer: usize,
     grid_drag_edge: TypedFunc<(f32, f32, f32, i32), u64>,
+    grid_address_width: TypedFunc<u32, u32>,
     sheet_scroll_thumb: TypedFunc<(u32, u32, f32, i32), u64>,
     sheet_scroll_track: TypedFunc<(f32, f32, f32, i32), i32>,
     sheet_scroll_seek: TypedFunc<(f32, f32, f32, u32, i32), u32>,
@@ -504,6 +505,7 @@ impl UiRuntime {
                 .get_typed_func::<(), u32>(&store, "grid_break_hits_buffer")?
                 .call(&mut store, ())? as usize,
             grid_drag_edge: instance.get_typed_func(&store, "grid_drag_edge")?,
+            grid_address_width: instance.get_typed_func(&store, "grid_address_width")?,
             sheet_scroll_thumb: instance.get_typed_func(&store, "sheet_scroll_thumb")?,
             sheet_scroll_track: instance.get_typed_func(&store, "sheet_scroll_track")?,
             sheet_scroll_seek: instance.get_typed_func(&store, "sheet_scroll_seek")?,
@@ -1653,6 +1655,14 @@ pub(super) fn ui_scale_step(current: i32, steps: i32) -> usize {
             .call(&mut ui.store, (current, steps))
             .expect("step interface scale in Wasm")
     }) as usize
+}
+
+pub(super) fn grid_address_width(address: &str) -> f32 {
+    UI.with_borrow_mut(|ui| {
+        ui.grid_address_width
+            .call(&mut ui.store, u32::try_from(address.len()).unwrap_or(u32::MAX))
+            .expect("size the spreadsheet address field in Wasm") as f32
+    })
 }
 
 pub(super) fn grid_drag_edge(position: f32, start: f32, end: f32, reversed: bool) -> (f32, i32) {

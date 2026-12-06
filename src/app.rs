@@ -60465,7 +60465,7 @@ impl App {
                                 .size(14)
                                 .line_height(text::LineHeight::Absolute(20.into()))
                                 .padding([5, 6])
-                                .width(126),
+                                .width(ui_runtime::grid_address_width(&self.cell_address)),
                             widget::tooltip(
                                 button(text("×").size(16))
                                     .width(30)
