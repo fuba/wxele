@@ -150,6 +150,7 @@ struct UiRuntime {
     data_group_label: TypedFunc<u32, u64>,
     data_group_metrics: [u32; 4],
     data_button: TypedFunc<(u32, u32), u64>,
+    pivot_print_button_state: TypedFunc<(i32, i32), u32>,
     dimension_groups: TypedFunc<(), u64>,
     dimension_enabled: TypedFunc<(i32, u32, u32), u32>,
     dimension_button: TypedFunc<(u32, u32), u64>,
@@ -433,6 +434,8 @@ impl UiRuntime {
             data_group_label: instance.get_typed_func(&store, "data_group_label")?,
             data_group_metrics,
             data_button: instance.get_typed_func(&store, "data_button")?,
+            pivot_print_button_state: instance
+                .get_typed_func(&store, "pivot_print_button_state")?,
             dimension_groups: instance.get_typed_func(&store, "dimension_groups")?,
             dimension_enabled: instance.get_typed_func(&store, "dimension_enabled")?,
             dimension_button: instance.get_typed_func(&store, "dimension_button")?,
@@ -3759,6 +3762,33 @@ pub(super) fn data_button(item: DataControl) -> &'static RibbonButton {
             ui.ribbon_button(label, metrics, icon)
         })
     })
+}
+
+pub(super) fn pivot_print_button_state(editable: bool, current: Option<bool>) -> (bool, bool) {
+    UI.with_borrow_mut(|ui| {
+        let state = ui
+            .pivot_print_button_state
+            .call(
+                &mut ui.store,
+                (editable.into(), current.map_or(-1, i32::from)),
+            )
+            .expect("read pivot print button state from Wasm");
+        (state & 1 != 0, state & 2 != 0)
+    })
+}
+
+#[test]
+fn bundled_guest_controls_pivot_print_toggle_availability_and_highlighting() {
+    for (editable, current, expected) in [
+        (true, None, (false, false)),
+        (true, Some(false), (true, false)),
+        (true, Some(true), (true, true)),
+        (false, None, (false, false)),
+        (false, Some(false), (false, false)),
+        (false, Some(true), (false, true)),
+    ] {
+        assert_eq!(pivot_print_button_state(editable, current), expected);
+    }
 }
 
 pub(super) struct DataField {

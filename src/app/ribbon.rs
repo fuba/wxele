@@ -14879,51 +14879,40 @@ impl App {
                                         }
                                     }
                                     DataControl::PivotPrintTitles
-                                    | DataControl::PivotPrintItems => {
+                                    | DataControl::PivotPrintItems
+                                    | DataControl::PivotItemPageBreak => {
                                         let spec = ui_runtime::data_button(item);
-                                        let items = matches!(item, DataControl::PivotPrintItems);
-                                        let current = formats::pivot_cache::print_titles_setting(
-                                            self.doc(),
-                                            table,
-                                            items,
-                                        );
-                                        hint(
-                                            described_command(
-                                                spec,
-                                                (enabled && current.is_some()).then_some(
-                                                    if items {
-                                                        Message::TogglePivotPrintItems
-                                                    } else {
-                                                        Message::TogglePivotPrintTitles
-                                                    },
+                                        let (current, message) =
+                                            if matches!(item, DataControl::PivotItemPageBreak) {
+                                                (
+                                                formats::pivot_cache::first_row_item_break_setting(
+                                                    self.doc(),
+                                                    table,
                                                 ),
+                                                Message::TogglePivotItemPageBreak,
                                             )
-                                            .style(
-                                                move |_, status| {
-                                                    command_style(status, current == Some(true))
-                                                },
-                                            ),
-                                            &spec.label,
-                                        )
-                                    }
-                                    DataControl::PivotItemPageBreak => {
-                                        let spec = ui_runtime::data_button(item);
-                                        let current =
-                                            formats::pivot_cache::first_row_item_break_setting(
-                                                self.doc(),
-                                                table,
-                                            );
+                                            } else {
+                                                let items = matches!(item, DataControl::PivotPrintItems);
+                                                let current =
+                                                    formats::pivot_cache::print_titles_setting(
+                                                        self.doc(),
+                                                        table,
+                                                        items,
+                                                    );
+                                                let message = if items {
+                                                    Message::TogglePivotPrintItems
+                                                } else {
+                                                    Message::TogglePivotPrintTitles
+                                                };
+                                                (current, message)
+                                            };
+                                        let (available, selected) =
+                                            ui_runtime::pivot_print_button_state(enabled, current);
                                         hint(
-                                            described_command(
-                                                spec,
-                                                (enabled && current.is_some())
-                                                    .then_some(Message::TogglePivotItemPageBreak),
-                                            )
-                                            .style(
-                                                move |_, status| {
-                                                    command_style(status, current == Some(true))
-                                                },
-                                            ),
+                                            described_command(spec, available.then_some(message))
+                                                .style(move |_, status| {
+                                                    command_style(status, selected)
+                                                }),
                                             &spec.label,
                                         )
                                     }

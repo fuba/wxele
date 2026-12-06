@@ -5301,6 +5301,12 @@ pub extern "C" fn data_controls(read_only: i32, active: i32, section: i32) -> u6
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn pivot_print_button_state(editable: i32, current: i32) -> u32 {
+    let available = matches!(current, 0 | 1);
+    u32::from(editable != 0 && available) | (u32::from(current == 1) << 1)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn data_button(index: u32, part: u32) -> u64 {
     use ui_abi::DataControl::*;
     const fn sort_icon(tip: u8, arm: u8) -> [[u8; 5]; 9] {
