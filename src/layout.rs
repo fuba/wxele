@@ -20372,7 +20372,7 @@ fn draw_single_chart(
     );
     let offset = f32::from(chart.category_labels.label_offset.unwrap_or(100)) / 100.;
     let gap = if category_high { 10. } else { 8. };
-    let extra = (gap * (offset - 1.)).clamp(0., (h - header - label_height - 24.).max(0.));
+    let extra = (gap * (offset - 1.)).clamp(-gap, (h - header - label_height - 24.).max(0.));
     let category_padding = label_height + 12. + extra;
     let category_margin = if chart.category_labels.labels_visible() {
         category_padding
@@ -26334,11 +26334,11 @@ fn draw_horizontal_bars(
             12.
         }
     } else {
-        labels + gap.max(6.) + 6.
+        labels + gap + 6.
     };
     let right = x + w
         - if chart.category_labels.labels_visible() && category_high {
-            labels + gap.max(6.) + 6.
+            labels + gap + 6.
         } else {
             if chart.axis_display.labels_visible() {
                 31.
@@ -32079,6 +32079,50 @@ mod glyph_image_tests {
             left < center && center < right,
             "{left} < {center} < {right}"
         );
+    }
+
+    #[test]
+    fn smaller_category_label_offsets_release_plot_space_on_both_sides() {
+        let mut sheet = Sheet::new("データ");
+        for (row, label, value) in [(1, "項目", "数値"), (2, "春", "2"), (3, "夏", "4")] {
+            sheet.ensure_cell(row, 1).display = label.into();
+            sheet.ensure_cell(row, 2).display = value.into();
+        }
+        let mut engine = TextEngine::default();
+        for (kind, side, recovered) in [
+            ("棒", AxisLabelPosition::Low, 8.),
+            ("折れ線", AxisLabelPosition::High, 10.),
+            ("横棒", AxisLabelPosition::Low, 6.),
+            ("横棒", AxisLabelPosition::High, 6.),
+        ] {
+            let mut chart: Chart = serde_json::from_value(serde_json::json!({
+                "kind": kind, "range": "A1:B3", "title": "比較"
+            }))
+            .unwrap();
+            chart.category_labels.position = side;
+            chart.plot_paint.fill = Some([231, 246, 243, 255]);
+            let mut extent = |offset| {
+                chart.category_labels.label_offset = Some(offset);
+                chart_surface(&sheet, &chart, &mut engine, 400., 300.)
+                    .draws
+                    .iter()
+                    .find_map(|draw| match draw {
+                        Draw::Path { commands, fill: Some([231, 246, 243, 255]), .. } => {
+                            let [PathCommand::Move([x, y]), _, PathCommand::Line([right, bottom]), ..] =
+                                commands.as_slice()
+                            else {
+                                return None;
+                            };
+                            Some(if kind == "横棒" { right - x } else { bottom - y })
+                        }
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            let standard = extent(100);
+            assert!((extent(50) - standard - recovered / 2.).abs() < 0.01, "{kind}");
+            assert!((extent(0) - standard - recovered).abs() < 0.01, "{kind}");
+        }
     }
 
     #[test]
