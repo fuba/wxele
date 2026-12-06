@@ -498,6 +498,80 @@ fn xlsx_normal_style_width_and_saved_font_agree_on_spaced_attributes() {
 }
 
 #[test]
+fn moved_phonetics_keep_their_source_sheet_format_and_visibility() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    sheets.push(Sheet::new("移動先"));
+    for (index, sheet) in sheets.iter_mut().enumerate() {
+        let (size, alignment) = if index == 0 {
+            (6., PhoneticAlignment::Distributed)
+        } else {
+            (10., PhoneticAlignment::Left)
+        };
+        sheet.phonetic_defaults = Some(SheetPhoneticDefaults::from_settings(
+            Some(Style {
+                size,
+                ..Style::default()
+            }),
+            PhoneticType::Hiragana,
+            alignment,
+        ));
+        for row in 1..=2 {
+            sheet.ensure_cell(row, 1).input = "置き換える文字列".into();
+        }
+    }
+    let mut package = write(&doc).unwrap();
+    for (part, flags, source) in [
+        ("xl/worksheets/wxele-sheet1.xml", ["1", "0"], true),
+        ("xl/worksheets/wxele-sheet2.xml", ["0", "1"], false),
+    ] {
+        let mut root = package.get(part).unwrap();
+        for (row, visible) in root
+            .child_mut("sheetData")
+            .unwrap()
+            .elements_mut()
+            .zip(flags)
+        {
+            row.set("ph", visible);
+            if source {
+                let cell = row.child_mut("c").unwrap();
+                cell.remove_attribute("ph");
+                *cell.child_mut("is").unwrap() = super::xml::parse(
+                    format!(r#"<is xmlns="{NS}"><t>🦀東京</t><rPh sb="2" eb="4"><t>とうきょう</t></rPh></is>"#)
+                        .as_bytes(),
+                )
+                .unwrap();
+            }
+        }
+        package.put(part, &root);
+    }
+    let mut doc = read(package).unwrap();
+    crate::sheet_clipboard::move_range_between(&mut doc, 0, 1, (1, 1, 2, 1), (1, 1)).unwrap();
+    let reopened = read(write(&doc).unwrap()).unwrap();
+    let Content::Sheets(sheets) = reopened.content else {
+        unreachable!()
+    };
+    assert!(sheets[0].cell(1, 1).is_none());
+    for (row, visible) in [(1, true), (2, false)] {
+        let cell = sheets[1].cell(row, 1).unwrap();
+        assert_eq!(cell.input, "🦀東京");
+        assert_eq!(cell.show_phonetic, visible);
+        assert_eq!(cell.phonetic_alignment, Some(PhoneticAlignment::Distributed));
+        assert_eq!(cell.phonetic_font.as_ref().unwrap().size, 6.);
+        assert_eq!(
+            cell.phonetic_runs,
+            [PhoneticRun {
+                start: 2,
+                end: 4,
+                text: "とうきょう".into(),
+            }]
+        );
+    }
+}
+
+#[test]
 fn xlsx_column_autofit_and_phonetic_visibility_survive_spaced_flags() {
     let mut doc = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut doc.content else {
@@ -12965,10 +13039,14 @@ fn write_with_print_definitions(
                     .and_then(|index| shared_items.get(index).copied()),
                 _ => None,
             };
-            // Give inherited readings their current format before replacing the sheet default.
+            // Store inherited reading settings when the sheet default or owner changes.
+            let moved_to_another_sheet = cell
+                .source_sheet_part
+                .as_deref()
+                .is_some_and(|source| source != part.as_str());
             let rebuild_phonetics = cell.phonetic_edited
                 || (cell.phonetic_text.is_some() && cell.original_style.is_none())
-                || (sheet.phonetic_defaults_edited
+                || ((sheet.phonetic_defaults_edited || moved_to_another_sheet)
                     && cell.has_current_phonetic()
                     && original_text()
                         .is_some_and(|text| text.child_ns("phoneticPr", NS).is_none()));
