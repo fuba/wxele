@@ -4703,29 +4703,33 @@ fn slide_text_spacing(
             .flatten()
             .find_map(|props| props.child_ns(name, A))
     };
-    let value =
-        |spacing: &Element, unit| spacing.child_ns(unit, A)?.attr("val")?.parse::<u32>().ok();
     let points = |spacing: &Element| {
-        value(spacing, "spcPts")
+        spacing
+            .child_ns("spcPts", A)?
+            .attr("val")?
+            .trim()
+            .parse::<u32>()
+            .ok()
             .filter(|n| *n <= 158_400)
             .map(|n| n as f32 / 100.)
+    };
+    let percent = |spacing: &Element| {
+        super::colors::drawing_percentage(spacing.child_ns("spcPct", A)?.attr("val")?)
+            .filter(|ratio| (0. ..=132.).contains(ratio))
+            .map(|ratio| ratio as f32)
     };
     let line = child("lnSpc").and_then(|spacing| {
         points(spacing)
             .map(|n| ParagraphLineSpacing::Exact(n.max(0.1)))
             .or_else(|| {
-                value(spacing, "spcPct")
-                    .filter(|n| *n <= 13_200_000)
-                    .map(|n| ParagraphLineSpacing::Multiple((n as f32 / 100_000.).max(0.001)))
+                percent(spacing).map(|ratio| ParagraphLineSpacing::Multiple(ratio.max(0.001)))
             })
     });
     let paragraph_spacing = |name| {
         let spacing = child(name)?;
-        points(spacing).map(DrawingTextMeasure::Points).or_else(|| {
-            value(spacing, "spcPct")
-                .filter(|n| *n <= 13_200_000)
-                .map(|n| DrawingTextMeasure::Ratio(n as f32 / 100_000.))
-        })
+        points(spacing)
+            .map(DrawingTextMeasure::Points)
+            .or_else(|| percent(spacing).map(DrawingTextMeasure::Ratio))
     };
     (
         line,
@@ -8881,6 +8885,56 @@ fn slide_autofit_reduces_percentage_line_spacing_and_respects_an_explicit_opt_ou
     assert_eq!(slide_autofit([&inherited], &mut paragraphs), 0.5);
     assert_eq!(paragraphs[0].format.line, Some(Multiple(1.)));
     assert_eq!(paragraphs[1].format.line, Some(Exact(20.)));
+}
+
+#[test]
+fn slide_print_applies_autofit_to_both_percentage_line_spacing_encodings() {
+    let mut doc = Document::new(Kind::Presentation);
+    let Content::Slides(slides) = &mut doc.content else {
+        unreachable!()
+    };
+    slides[0].title = "日\n日".into();
+    let original = write(&doc).unwrap();
+    let part = "ppt/slides/wxele-slide1.xml";
+    let distance = |unit: &str, value: &str, reduction: &str| {
+        let mut package = original.clone();
+        let mut root = package.get(part).unwrap();
+        let title = root
+            .child_ns_mut("cSld", P)
+            .unwrap()
+            .child_ns_mut("spTree", P)
+            .unwrap()
+            .child_ns_mut("sp", P)
+            .unwrap()
+            .child_ns_mut("txBody", P)
+            .unwrap();
+        let body = title.child_ns_mut("bodyPr", A).unwrap();
+        body.push(body.new_child("normAutofit").with("lnSpcReduction", reduction));
+        for paragraph in title.elements_mut().filter(|child| child.local() == "p") {
+            let mut properties = paragraph.new_child("pPr");
+            let mut spacing = properties.new_child("lnSpc");
+            spacing.push(spacing.new_child(unit).with("val", value));
+            properties.push(spacing);
+            paragraph.children.insert(0, Node::Element(properties));
+        }
+        package.put(part, &root);
+        let doc = read(package).unwrap();
+        let pages = crate::layout::pages(&doc, &mut crate::layout::TextEngine::default()).unwrap();
+        let positions: Vec<_> = pages[0]
+            .draws
+            .iter()
+            .filter_map(|draw| match draw {
+                crate::layout::Draw::Glyph(glyph) if glyph.unicode == "日" => Some(glyph.y),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(positions.len(), 2);
+        positions[1] - positions[0]
+    };
+    let reduced = distance("spcPct", "120000", "20%");
+    assert_eq!(distance("spcPct", "120%", "20%"), reduced);
+    assert!(distance("spcPct", "120%", "0%") > reduced + 2.);
+    assert_eq!(distance("spcPts", "4400", "20%"), distance("spcPts", "4400", "0%"));
 }
 
 fn plain_run(line: &str) -> Element {
