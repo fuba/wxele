@@ -2072,6 +2072,10 @@ mod tests {
         for (width, height, code, stock, media) in [
             (11906, 16838, None, 9, "iso_a4_210x297mm"),
             (16838, 11906, None, 9, "iso_a4_210x297mm"),
+            (11907, 16839, None, 9, "iso_a4_210x297mm"),
+            (11906, 16838, Some("1"), 9, "iso_a4_210x297mm"),
+            (11906, 16838, Some("240"), 9, "iso_a4_210x297mm"),
+            (11906, 16838, Some("invalid"), 9, "iso_a4_210x297mm"),
             (11908, 16838, None, 9, "Custom.210.04x297.00mm"),
             (11906, 16838, Some("0"), 0, "Custom.210.01x297.00mm"),
         ] {

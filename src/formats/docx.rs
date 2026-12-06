@@ -2067,21 +2067,33 @@ pub fn read(p: Package) -> Result<Document> {
 }
 pub(crate) fn section_paper_code(sec: &Element) -> Option<u32> {
     let size = sec.child_ns("pgSz", W)?;
-    if let Some(code) = size.attr("w:code") {
-        return code.trim().parse::<u16>().ok().map(u32::from);
-    }
-    // Word may record only the dimensions rounded to a whole twip.
     let [width, height] = [
         page_measure_points(size.attr("w:w")?)?,
         page_measure_points(size.attr("w:h")?)?,
     ];
-    let stock_twips = |width: f32, height: f32| {
-        [width.min(height), width.max(height)].map(|points| (points * 20.).round())
-    };
-    let dimensions = stock_twips(width, height);
+    let sides = [width.min(height), width.max(height)];
+    if let Some(code) = size.attr("w:code").and_then(|code| code.trim().parse::<u32>().ok()) {
+        if code == 0 {
+            return Some(0);
+        }
+        // The code can distinguish stocks with matching dimensions.
+        if let Some([w, h]) = crate::paper::dimensions_for_code(code)
+            && (w.min(h) - sides[0]).abs() < 0.2
+            && (w.max(h) - sides[1]).abs() < 0.2
+        {
+            return Some(code);
+        }
+    }
+    // Producers differ by one twip when converting standard paper sizes.
+    let dimensions = sides.map(|points| (points * 20.).round());
     crate::paper::PAPERS
         .iter()
-        .find(|(_, _, [w, h])| stock_twips(*w, *h) == dimensions)
+        .find(|(_, _, [w, h])| {
+            [w.min(*h), w.max(*h)]
+                .into_iter()
+                .zip(dimensions)
+                .all(|(stock, actual)| ((stock * 20.).round() - actual).abs() <= 1.)
+        })
         .map(|(_, code, _)| *code)
 }
 
