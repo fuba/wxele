@@ -4,7 +4,9 @@ param(
     [Parameter(Mandatory)][string[]]$InputFiles,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [string]$Locale,
-    [ValidateRange(0., 100.)][double]$TolerancePt = 1.
+    [ValidateRange(0., 100.)][double]$TolerancePt = 1.,
+    [switch]$CompareDrawingBounds,
+    [ValidateRange(0, 100)][int]$DrawingTolerancePx = 2
 )
 
 $ErrorActionPreference = 'Stop'
@@ -23,6 +25,10 @@ foreach ($file in $InputFiles) {
 if ($fixtures.Count -ne $expected.Count) { throw 'Supply one fixture for each of XLSX, XLS, DOCX, DOC, PPTX and PPT.' }
 
 $pdfInfo = (Get-Command pdfinfo -CommandType Application).Source
+if ($CompareDrawingBounds) {
+    $python = (Get-Command python -CommandType Application).Source
+    $pdfRenderer = (Get-Command pdftoppm -CommandType Application).Source
+}
 $culture = [Globalization.CultureInfo]::InvariantCulture
 . (Join-Path $PSScriptRoot 'pdf-page-sizes.ps1')
 $directory = New-Item -ItemType Directory -Path $OutputDirectory
@@ -93,6 +99,13 @@ $results = foreach ($extension in $expected) {
         printer_pages = $audit
     }
 }
+$verification = Join-Path $directory.FullName 'verification.json'
 ConvertTo-Json -InputObject @($results) -Depth 12 |
-    Set-Content -LiteralPath (Join-Path $directory.FullName 'verification.json') -Encoding utf8
+    Set-Content -LiteralPath $verification -Encoding utf8
 $results | ForEach-Object { Write-Output "$($_.format): $($_.pages) pages verified" }
+if ($CompareDrawingBounds) {
+    $drawingReport = Join-Path $directory.FullName 'drawing-bounds.json'
+    & $python (Join-Path $PSScriptRoot 'compare-print-drawing-bounds.py') $pdfRenderer $verification $drawingReport $DrawingTolerancePx
+    if ($LASTEXITCODE -ne 0) { throw "Drawing bounds comparison failed. Report: $drawingReport" }
+    Write-Output "Drawing bounds verified at 96 dpi. Report: $drawingReport"
+}
