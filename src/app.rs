@@ -7171,6 +7171,22 @@ mod format_editor_tests {
             app.sheet_selection_summary(&sheets[0]).as_deref(),
             Some("平均 4  件数 3  合計 8")
         );
+        let _ = app.update(Message::GridSelect(1, 1));
+        let _ = app.update(Message::GridDragCell(2, 1));
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        assert_eq!(app.cell_address, "A1:A2");
+        assert_eq!(app.sheet_selection_summary(&sheets[0]), None);
+        let _ = app.update(Message::GridFinishDrag(Some((3, 1))));
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        assert_eq!(app.cell_address, "A1:A3");
+        assert_eq!(
+            app.sheet_selection_summary(&sheets[0]).as_deref(),
+            Some("平均 4  件数 3  合計 8")
+        );
         app.filter = "6".into();
         app.filter_active = true;
         let Content::Sheets(sheets) = &app.doc().content else {
@@ -7757,7 +7773,7 @@ mod format_editor_tests {
                 mouse::Cursor::Available(corner),
             )
             .and_then(|action| action.into_inner().0),
-            Some(Message::Extend(1, 1))
+            Some(Message::GridDragCell(1, 1))
         ));
         assert!(frozen_drag.edge_scroll_at.is_none());
         for (axis, start_index, point) in [
@@ -8327,7 +8343,7 @@ mod format_editor_tests {
                 next_cursor,
             )
             .and_then(|action| action.into_inner().0),
-            Some(Message::Extend(1, 2))
+            Some(Message::GridDragCell(1, 2))
         ));
         assert!(matches!(
             canvas::Program::update(&grid, &mut click_then_drag, &release, bounds, next_cursor)
@@ -8347,7 +8363,7 @@ mod format_editor_tests {
                 mouse::Cursor::Unavailable,
             )
             .and_then(|action| action.into_inner().0),
-            Some(Message::Extend(1, 2))
+            Some(Message::GridDragCell(1, 2))
         ));
         assert!(matches!(
             canvas::Program::update(
@@ -8616,7 +8632,7 @@ mod format_editor_tests {
                 },
                 mouse::Cursor::Available(after_boundary),
             ),
-            Some(Message::Extend(1, 2))
+            Some(Message::GridDragCell(1, 2))
         ));
         assert!(matches!(
             send(release, mouse::Cursor::Available(after_boundary)),
@@ -8721,7 +8737,7 @@ mod format_editor_tests {
                 mouse::Event::CursorMoved { position: second },
                 mouse::Cursor::Available(second)
             ),
-            Some(Message::Extend(1, 2))
+            Some(Message::GridDragCell(1, 2))
         ));
         let same_cell = Point::new(second.x + 1., second.y);
         assert!(
@@ -8742,7 +8758,7 @@ mod format_editor_tests {
                 },
                 mouse::Cursor::Available(first_cell)
             ),
-            Some(Message::Extend(1, 1))
+            Some(Message::GridDragCell(1, 1))
         ));
         assert!(matches!(
             send(release, first),
@@ -8816,7 +8832,7 @@ mod format_editor_tests {
                 mouse::Cursor::Available(along_edge),
             )
             .and_then(|action| action.into_inner().0),
-            Some(Message::Extend(2, _))
+            Some(Message::GridDragCell(2, _))
         ));
         assert_eq!(waiting.edge_scroll_at, Some(deadline));
         let mut interrupted = GridState {
@@ -8868,7 +8884,7 @@ mod format_editor_tests {
                 mouse::Cursor::Available(outside),
             )
             .and_then(|action| action.into_inner().0),
-            Some(Message::Extend(1, _))
+            Some(Message::GridDragCell(1, _))
         ));
         let next_deadline = state.edge_scroll_at.unwrap();
         let timer = canvas::Event::Window(iced::window::Event::RedrawRequested(next_deadline));
@@ -8891,7 +8907,7 @@ mod format_editor_tests {
         assert!(matches!(
             canvas::Program::update(&grid, &mut dwell, &into_edge, bounds, other_edge)
                 .and_then(|action| action.into_inner().0),
-            Some(Message::Extend(1, 1))
+            Some(Message::GridDragCell(1, 1))
         ));
         assert!(dwell.edge_scroll_progress.is_none());
         let dwell_end = dwell.edge_scroll_at.unwrap();
@@ -8984,7 +9000,7 @@ mod format_editor_tests {
         assert!(matches!(
             canvas::Program::update(&scrolled, &mut wheel_drag, &redraw, bounds, first)
                 .and_then(|action| action.into_inner().0),
-            Some(Message::Extend(4, 1))
+            Some(Message::GridDragCell(4, 1))
         ));
         assert!(
             canvas::Program::update(&scrolled, &mut wheel_drag, &redraw, bounds, first)
@@ -34862,12 +34878,14 @@ pub enum Message {
     GridExtendDimension(crate::sheet_edit::Axis, u32),
     GridBeginDimensionDrag(crate::sheet_edit::Axis, u32, bool),
     GridFinishDimensionDrag(Option<(crate::sheet_edit::Axis, u32)>),
+    GridCancelSelectionDrag,
     GridDragDimension {
         axis: crate::sheet_edit::Axis,
         index: u32,
         scroll: (i32, i32),
     },
     Extend(u32, u32),
+    GridDragCell(u32, u32),
     GridShiftSelect(u32, u32),
     GridExtendAtEdge {
         cell: (u32, u32),
@@ -36392,7 +36410,7 @@ pub struct App {
     formula_edit_origin: Option<FormulaEditOrigin>,
     grid_quick_entry: bool,
     grid_inline_edit: bool,
-    grid_dimension_dragging: bool,
+    grid_selection_dragging: bool,
     grid_context_menu: Option<GridContextMenu>,
     sheet_tab_menu: bool,
     sheet_tab_drag: std::cell::Cell<Option<(usize, Point)>>,
@@ -37445,7 +37463,7 @@ impl App {
             formula_edit_origin: None,
             grid_quick_entry: false,
             grid_inline_edit: false,
-            grid_dimension_dragging: false,
+            grid_selection_dragging: false,
             grid_context_menu: None,
             sheet_tab_menu: false,
             sheet_tab_drag: std::cell::Cell::new(None),
@@ -38163,7 +38181,7 @@ impl App {
     }
 
     fn sync_cell(&mut self) {
-        self.grid_dimension_dragging = false;
+        self.grid_selection_dragging = false;
         self.formula_reference = None;
         self.formula_edit_origin = None;
         if self.print_target == PrintTarget::Selection
@@ -42846,7 +42864,10 @@ impl App {
                 | Message::GridQuickArrow(..)
                 | Message::MoveGridSelection { .. }
                 | Message::GridDragDimension { .. }
+                | Message::GridDragCell(..)
+                | Message::GridExtendAtEdge { .. }
                 | Message::GridFinishDimensionDrag(..)
+                | Message::GridCancelSelectionDrag
                 | Message::Scroll(..)
                 | Message::ScrollSheetTo(..)
                 | Message::ScrollRibbon(_)
@@ -43447,9 +43468,11 @@ impl App {
                 }
                 return self.focus_cell_input();
             }
-            Message::Extend(r, c) | Message::GridShiftSelect(r, c) => {
+            Message::Extend(r, c) | Message::GridDragCell(r, c) | Message::GridShiftSelect(r, c) => {
                 match message {
-                    Message::Extend(..) if self.update_formula_reference((r, c)) => {
+                    Message::Extend(..) | Message::GridDragCell(..)
+                        if self.update_formula_reference((r, c)) =>
+                    {
                         return Task::none();
                     }
                     Message::GridShiftSelect(..)
@@ -43461,6 +43484,9 @@ impl App {
                 }
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
+                }
+                if matches!(message, Message::GridDragCell(..)) {
+                    self.grid_selection_dragging = true;
                 }
                 if matches!(message, Message::GridShiftSelect(..)) {
                     self.commit();
@@ -43477,6 +43503,9 @@ impl App {
             | Message::GridEditVisibleCell(..)
             | Message::GridDoubleClick(..)
             | Message::GridType(_) => {
+                if matches!(message, Message::GridDoubleClick(..)) {
+                    self.grid_selection_dragging = false;
+                }
                 if let Message::GridDoubleClick(row, col) = message
                     && self.finish_formula_reference(Some((row, col)))
                 {
@@ -43567,7 +43596,7 @@ impl App {
             Message::CloseSheetTabMenu => self.sheet_tab_menu = false,
             Message::EndSheetTabDrag => self.sheet_tab_drag.set(None),
             Message::OpenGridContextMenu { cell, point } => {
-                self.grid_dimension_dragging = false;
+                self.grid_selection_dragging = false;
                 use crate::ui_abi::{GRID_CONTEXT_COMMIT, GRID_CONTEXT_KEEP};
                 if self.can_begin_formula_reference() {
                     return Task::none();
@@ -43610,7 +43639,7 @@ impl App {
                 );
             }
             Message::OpenGridDimensionMenu { axis, index, point } => {
-                self.grid_dimension_dragging = false;
+                self.grid_selection_dragging = false;
                 use crate::sheet_edit::Axis;
                 use crate::ui_abi::{GRID_CONTEXT_COMMIT, GRID_CONTEXT_KEEP};
                 if self.can_begin_formula_reference() {
@@ -43855,11 +43884,11 @@ impl App {
                 } else {
                     Message::GridSelectDimension(axis, index)
                 });
-                self.grid_dimension_dragging = true;
+                self.grid_selection_dragging = true;
                 return task;
             }
             Message::GridFinishDimensionDrag(end) => {
-                self.grid_dimension_dragging = false;
+                self.grid_selection_dragging = false;
                 if let Some((axis, index)) = end {
                     return self.update(Message::GridDragDimension {
                         axis,
@@ -43868,6 +43897,7 @@ impl App {
                     });
                 }
             }
+            Message::GridCancelSelectionDrag => self.grid_selection_dragging = false,
             Message::GridSelectDimension(axis, index)
             | Message::GridExtendDimension(axis, index) => {
                 let limits = self.doc().sheet_cell_limits();
@@ -43933,11 +43963,12 @@ impl App {
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
                 }
+                self.grid_selection_dragging = true;
                 self.extend_cell_selection(cell);
                 return self.update(Message::Scroll(scroll.0, scroll.1));
             }
             Message::GridFinishSelection(cell) | Message::GridFinishDrag(cell) => {
-                self.grid_dimension_dragging = false;
+                self.grid_selection_dragging = false;
                 if self.finish_formula_reference(cell) {
                     return self.focus_formula_reference();
                 }
@@ -44332,7 +44363,7 @@ impl App {
                             self.sheet_notes(sheet, sheets).contains_key(&self.selected)));
             }
             Message::CancelCellDraft => {
-                self.grid_dimension_dragging = false;
+                self.grid_selection_dragging = false;
                 if self.cancel_cell_draft() {
                     return iced::advanced::widget::operate(
                         iced::advanced::widget::operation::focusable::unfocus(),
@@ -58539,7 +58570,7 @@ impl App {
     }
 
     fn sheet_selection_summary(&self, sheet: &Sheet) -> Option<String> {
-        if self.grid_dimension_dragging
+        if self.grid_selection_dragging
             || self.selected == self.end
             || sheet.chart_sheet_print.is_some()
             || self.selected_chart.is_some()
@@ -63613,7 +63644,7 @@ impl canvas::Program<Message> for Grid<'_> {
                 .and_then(|point| self.drag_cell_at(point, bounds))
             && state.last_drag_cell.replace(cell) != Some(cell)
         {
-            return Some(canvas::Action::publish(Message::Extend(cell.0, cell.1)).and_capture());
+            return Some(canvas::Action::publish(Message::GridDragCell(cell.0, cell.1)).and_capture());
         }
         let redraw = match event {
             canvas::Event::Window(iced::window::Event::RedrawRequested(now))
@@ -63775,7 +63806,6 @@ impl canvas::Program<Message> for Grid<'_> {
                 })
             )
         {
-            let heading_dragging = state.dimension_drag.is_some();
             state.dimension_drag = None;
             state.dragging = false;
             state.wheel_drag_recheck = false;
@@ -63785,10 +63815,8 @@ impl canvas::Program<Message> for Grid<'_> {
             state.cell_click = None;
             let action = if self.formula_picking {
                 canvas::Action::publish(Message::CancelCellDraft)
-            } else if heading_dragging {
-                canvas::Action::publish(Message::GridFinishDimensionDrag(None))
             } else {
-                canvas::Action::request_redraw()
+                canvas::Action::publish(Message::GridCancelSelectionDrag)
             };
             return Some(action.and_capture());
         }
@@ -64266,7 +64294,7 @@ impl canvas::Program<Message> for Grid<'_> {
                     let action = if state.last_drag_cell.replace(cell) == Some(cell) {
                         canvas::Action::request_redraw_at(deadline)
                     } else {
-                        canvas::Action::publish(Message::Extend(cell.0, cell.1))
+                        canvas::Action::publish(Message::GridDragCell(cell.0, cell.1))
                     };
                     return Some(action.and_capture());
                 }
@@ -64278,7 +64306,7 @@ impl canvas::Program<Message> for Grid<'_> {
                     if redraw.is_none() && state.edge_scroll_at.is_some() {
                         if state.last_drag_cell.replace(cell) != Some(cell) {
                             return Some(
-                                canvas::Action::publish(Message::Extend(cell.0, cell.1))
+                                canvas::Action::publish(Message::GridDragCell(cell.0, cell.1))
                                     .and_capture(),
                             );
                         }
@@ -64491,7 +64519,7 @@ impl canvas::Program<Message> for Grid<'_> {
                 if actions & GRID_CELL_DRAG_CLEAR_CLICK != 0 {
                     state.cell_click = None;
                 }
-                Some(Message::Extend(row, col))
+                Some(Message::GridDragCell(row, col))
             }
             (A::FinishSelection, Hit::Cell(row, col)) => {
                 use crate::ui_abi::{
