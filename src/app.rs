@@ -8488,9 +8488,24 @@ mod format_editor_tests {
             Some(Message::GridFinishDrag(Some((1, 2))))
         ));
         let mut leaving_window = GridState::default();
-        let _ = canvas::Program::update(&grid, &mut leaving_window, &press, bounds, cell_cursor);
-        // The batched cursor snapshot is already unavailable, but the move
-        // and release occurred before the cursor-left event.
+        // Iced can deliver the entire press, move, and release with the cursor
+        // snapshot from after the pointer has already left the window.
+        let _ = canvas::Program::update(
+            &grid,
+            &mut leaving_window,
+            &canvas::Event::Mouse(mouse::Event::CursorMoved {
+                position: cell_cursor.position().unwrap(),
+            }),
+            bounds,
+            mouse::Cursor::Unavailable,
+        );
+        assert!(matches!(
+            canvas::Program::update(
+                &grid, &mut leaving_window, &press, bounds, mouse::Cursor::Unavailable
+            )
+            .and_then(|action| action.into_inner().0),
+            Some(Message::GridSelect(1, 1))
+        ));
         assert!(matches!(
             canvas::Program::update(
                 &grid,
@@ -8521,6 +8536,16 @@ mod format_editor_tests {
             mouse::Cursor::Unavailable,
         );
         assert!(leaving_window.pending_pointer.is_none());
+        assert!(
+            canvas::Program::update(
+                &grid,
+                &mut leaving_window,
+                &press,
+                bounds,
+                mouse::Cursor::Unavailable,
+            )
+            .is_none()
+        );
         let mut dragged_click = GridState::default();
         let start = Point::new(254., 35.);
         let shifted = Point::new(244., 35.);
@@ -63847,7 +63872,8 @@ impl canvas::Program<Message> for Grid<'_> {
             (
                 canvas::Event::Mouse(mouse::Event::CursorMoved { position }),
                 mouse::Cursor::Unavailable,
-            ) if state.dragging
+            ) if bounds.contains(*position)
+                || state.dragging
                 || state.fill_drag.is_some()
                 || state.dimension_drag.is_some()
                 || state.dimension_resize.is_some()
@@ -63869,7 +63895,7 @@ impl canvas::Program<Message> for Grid<'_> {
                     | mouse::Event::ButtonReleased(_)
                     | mouse::Event::WheelScrolled { .. },
                 ),
-                mouse::Cursor::Available(_),
+                mouse::Cursor::Available(_) | mouse::Cursor::Unavailable,
             ) => state
                 .pending_pointer
                 .map_or(cursor, mouse::Cursor::Available),
