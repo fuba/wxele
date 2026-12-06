@@ -7440,7 +7440,7 @@ impl App {
         } else {
             &spec.axis_labels[..2]
         };
-        group(
+        container(group(
             spec.title.as_str(),
             row![
                 column![rotation(0, labels[0].as_str()), rotation(1, labels[1].as_str())]
@@ -7448,7 +7448,9 @@ impl App {
                 compact_toggle(Save, "適用", apply.clone(), false),
             ]
             .spacing(spec.spacing[2]),
-        )
+        ))
+        .id(RIBBON_CHART_AXIS_LABELS)
+        .into()
     }
 
     fn chart_axis_title_controls(&self, chart: &Chart) -> [Element<'_, Message>; 3] {
@@ -7549,6 +7551,11 @@ impl App {
             && let Some(selection) = self.selected_chart_print_target()
             && let Some(chart) = sheets[self.sheet].chart_for_print(selection)
         {
+            let axis_labels = !self.doc().read_only
+                && matches!(
+                    chart.kind.as_str(),
+                    "棒" | "横棒" | "折れ線" | "面" | "散布図" | "バブル" | "レーダー"
+                );
             let kind = match chart.kind.as_str() {
                 "散布図" => K::Scatter,
                 "バブル" => K::Bubble,
@@ -7580,11 +7587,17 @@ impl App {
                         .spacing(3)
                         .align_y(iced::Alignment::Center)
                     ],
-                    command(
+                    column![command(
                         Undo,
                         &ui_runtime::chart_source_spec(C::Reset).label,
                         Message::ResetChartDrafts
-                    )
+                    )]
+                    .extend(axis_labels.then(|| compact_toggle(
+                        Chart,
+                        &ui_runtime::chart_source_spec(C::AxisLabels).label,
+                        Some(Message::RevealChartAxisLabels),
+                        false,
+                    )))
                 ],
             ));
             grouped_chart_series = grouped_series.then_some(chart);
@@ -17532,6 +17545,7 @@ fn header_command(
 const RIBBON_TABS_SCROLL: &str = "ribbon-tabs";
 pub(super) const RIBBON_COMMANDS_SCROLL: &str = "ribbon-commands";
 pub(super) const RIBBON_SHEET_PHONETICS: &str = "ribbon-sheet-phonetics";
+pub(super) const RIBBON_CHART_AXIS_LABELS: &str = "ribbon-chart-axis-labels";
 
 pub(super) struct RevealRibbonItem {
     target: &'static str,

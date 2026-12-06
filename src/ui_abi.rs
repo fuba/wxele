@@ -526,10 +526,11 @@ pub enum ChartSourceControl {
     DoughnutRange,
     ApplyRange,
     Reset,
+    AxisLabels,
 }
 
 impl ChartSourceControl {
-    pub const COUNT: usize = Self::Reset as usize + 1;
+    pub const COUNT: usize = Self::AxisLabels as usize + 1;
 }
 
 #[derive(Clone, Copy)]

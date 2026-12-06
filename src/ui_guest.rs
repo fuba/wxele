@@ -285,6 +285,7 @@ pub extern "C" fn chart_source_spec(index: u32, part: u32) -> u64 {
         i if i == DoughnutRange as u32 => "項目列・各リングの値列を含む名前",
         i if i == ApplyRange as u32 => "範囲を適用",
         i if i == Reset as u32 => "入力を戻す",
+        i if i == AxisLabels as u32 => "軸ラベル",
         _ => return 0,
     };
     match part {

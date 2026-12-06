@@ -35025,6 +35025,7 @@ pub enum Message {
     RevealActiveRibbonTab,
     ToggleWarnings,
     ScrollRibbon(f32),
+    RevealChartAxisLabels,
     ScrollRibbonWheel(mouse::ScrollDelta),
     ScrollRibbonTabWheel(mouse::ScrollDelta),
     ScrollRibbonTabs {
@@ -37013,6 +37014,7 @@ pub struct App {
     capture_open_count: usize,
     capture_started: bool,
     capture_ribbon_x: Option<f32>,
+    capture_chart_axis_labels: bool,
     capture_cell_menu: bool,
     break_input: String,
     partial_break_input: String,
@@ -37331,6 +37333,7 @@ impl App {
                 .find(|pair| pair[0] == "--capture-ribbon-x")
                 .and_then(|pair| pair[1].parse::<f32>().ok())
                 .filter(|offset| offset.is_finite() && *offset > 0.);
+            app.capture_chart_axis_labels = args.iter().any(|arg| arg == "--capture-axis-labels");
             if let Some(direction) = args
                 .windows(2)
                 .find(|a| a[0] == "--capture-move-sheet")
@@ -38097,6 +38100,7 @@ impl App {
             capture_open_count: 0,
             capture_started: false,
             capture_ribbon_x: None,
+            capture_chart_axis_labels: false,
             capture_cell_menu: false,
             break_input: String::new(),
             partial_break_input: String::new(),
@@ -43388,6 +43392,11 @@ impl App {
                     direction,
                 ));
             }
+            Message::RevealChartAxisLabels => {
+                return iced::advanced::widget::operate(ribbon::RevealRibbonItem::new(
+                    ribbon::RIBBON_CHART_AXIS_LABELS,
+                ));
+            }
             Message::ScrollRibbonWheel(delta) => {
                 return iced::advanced::widget::operate(ribbon::ScrollRibbonCommands::Wheel(delta));
             }
@@ -43437,6 +43446,9 @@ impl App {
                         ribbon::RIBBON_COMMANDS_SCROLL,
                         scrollable::AbsoluteOffset { x, y: 0. },
                     );
+                }
+                if std::mem::take(&mut self.capture_chart_axis_labels) {
+                    return self.update(Message::RevealChartAxisLabels);
                 }
                 if std::mem::take(&mut self.capture_cell_menu) {
                     let (row, column, ..) = self.selected_range();
