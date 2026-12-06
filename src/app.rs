@@ -24762,6 +24762,53 @@ mod format_editor_tests {
         assert_eq!(app.doc().word_document_xml, changed);
     }
     #[test]
+    fn word_ribbon_saves_a_double_wave_on_only_the_selected_text() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Document));
+        app.doc_mut().set_text("東京😀");
+        app.sync();
+        let _ = app.update(Message::Editor(text_editor::Action::Move(
+            text_editor::Motion::DocumentEnd,
+        )));
+        let _ = app.update(Message::Editor(text_editor::Action::Select(
+            text_editor::Motion::Left,
+        )));
+        let selection = app.word_text_selection().unwrap();
+        assert_eq!(selection, "東京".len().."東京😀".len());
+        let styles =
+            ui_runtime::word_decoration_options(crate::ui_abi::WordDecoration::UnderlineStyle);
+        let _ = app.update(Message::WordCharacterFormat(
+            styles.last().unwrap().format(),
+        ));
+        assert_eq!(app.word_text_selection(), Some(selection.clone()));
+        for extension in ["docx", "doc"] {
+            let path = std::env::temp_dir().join(format!(
+                "wxele-word-underline-{}.{}",
+                new_chart_id(),
+                extension
+            ));
+            let mut document = app.doc().clone();
+            formats::save(&mut document, &path).unwrap();
+            let reopened = formats::open(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let Content::Text(paragraphs) = &reopened.content else {
+                panic!()
+            };
+            let runs = formats::word_runs::read(&reopened, paragraphs).unwrap();
+            assert_eq!(runs[0][0].style.underline, "none");
+            assert_eq!(runs[0].last().unwrap().style.underline, "wavyDouble");
+            assert_eq!(runs[0].last().unwrap().range, selection);
+        }
+        let _ = app.update(Message::Undo);
+        assert!(
+            app.doc()
+                .word_document_xml
+                .as_deref()
+                .is_none_or(|xml| !xml.contains("wavyDouble"))
+        );
+    }
+
+    #[test]
     fn word_ribbon_sets_and_clears_horizontal_text_in_vertical_runs() {
         use formats::word_headers::Format;
         let mut app = app();

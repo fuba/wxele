@@ -754,7 +754,9 @@ impl App {
                         label,
                     ));
                 }
-                WordDecoration::Highlight | WordDecoration::UnderlineColor => {
+                WordDecoration::Highlight
+                | WordDecoration::UnderlineColor
+                | WordDecoration::UnderlineStyle => {
                     if enabled {
                         let options = ui_runtime::word_decoration_options(item);
                         controls = controls.push(

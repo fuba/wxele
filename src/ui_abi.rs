@@ -500,6 +500,7 @@ pub enum WordDecoration {
     ClearHorizontalInVertical,
     CharacterSpacing,
     CharacterSpacingHint,
+    UnderlineStyle,
 }
 
 pub const WORD_DECORATION_ENABLED: u64 = 1 << 60;

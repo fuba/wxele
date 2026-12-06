@@ -1064,6 +1064,7 @@ pub extern "C" fn ribbon_word_decorations(kind: i32, has_selection: i32, read_on
         DoubleStrike,
         ClearDoubleStrike,
         Highlight,
+        UnderlineStyle,
         UnderlineColor,
         Position,
         CharacterSpacing,
@@ -1090,6 +1091,7 @@ fn word_decoration_label(item: i32) -> &'static str {
         i if i == ClearDoubleStrike as i32 => "二重解除",
         i if i == Highlight as i32 => "蛍光ペン",
         i if i == UnderlineColor as i32 => "下線色",
+        i if i == UnderlineStyle as i32 => "下線の線種",
         i if i == Position as i32 => "上下 pt",
         i if i == PositionHint as i32 => "上下位置（pt）。入力後に Enter で適用",
         i if i == CharacterSpacing as i32 => "字間 pt",
@@ -1116,6 +1118,7 @@ pub extern "C" fn word_decoration_metrics(item: i32) -> u64 {
             compact_command_metrics(word_decoration_label(item), 40)
         }
         i if i == Highlight as i32 => [76, 0, 0, 13, 1, 3, 0, 0],
+        i if i == UnderlineStyle as i32 => [108, 0, 0, 13, 1, 3, 0, 0],
         i if i == UnderlineColor as i32 || i == Position as i32 || i == CharacterSpacing as i32 => {
             [68, 0, 0, 13, 1, 3, 0, 0]
         }
@@ -1190,6 +1193,27 @@ const WORD_UNDERLINE_COLORS: &[(&str, u32)] = &[
     ("紫", 0x6E2D96),
 ];
 
+const WORD_UNDERLINE_STYLES: &[(&str, &str)] = &[
+    ("なし", "none"),
+    ("一重線", "single"),
+    ("単語のみ", "words"),
+    ("二重線", "double"),
+    ("太線", "heavy"),
+    ("点線", "dotted"),
+    ("太い点線", "dottedHeavy"),
+    ("破線", "dashed"),
+    ("太い破線", "dashedHeavy"),
+    ("長い破線", "dashLong"),
+    ("太く長い破線", "dashLongHeavy"),
+    ("一点鎖線", "dotDash"),
+    ("太い一点鎖線", "dashDotHeavy"),
+    ("二点鎖線", "dotDotDash"),
+    ("太い二点鎖線", "dashDotDotHeavy"),
+    ("波線", "wave"),
+    ("太い波線", "wavyHeavy"),
+    ("二重波線", "wavyDouble"),
+];
+
 #[unsafe(no_mangle)]
 pub extern "C" fn word_decoration_option_label(item: i32, index: u32) -> u64 {
     let index = index as usize;
@@ -1199,6 +1223,9 @@ pub extern "C" fn word_decoration_option_label(item: i32, index: u32) -> u64 {
         }
         i if i == ui_abi::WordDecoration::UnderlineColor as i32 => {
             WORD_UNDERLINE_COLORS.get(index).map(|(label, _)| *label)
+        }
+        i if i == ui_abi::WordDecoration::UnderlineStyle as i32 => {
+            WORD_UNDERLINE_STYLES.get(index).map(|(label, _)| *label)
         }
         _ => None,
     };
@@ -1215,6 +1242,9 @@ pub extern "C" fn word_decoration_option_value(item: i32, index: u32) -> u64 {
         i if i == ui_abi::WordDecoration::UnderlineColor as i32 => WORD_UNDERLINE_COLORS
             .get(index)
             .map_or(0, |(_, rgb)| u64::from(*rgb)),
+        i if i == ui_abi::WordDecoration::UnderlineStyle as i32 => WORD_UNDERLINE_STYLES
+            .get(index)
+            .map_or(0, |(_, name)| word_decoration_string(name)),
         _ => 0,
     }
 }

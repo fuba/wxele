@@ -4976,6 +4976,7 @@ pub(super) fn ribbon_word_decorations(
         7 => HorizontalInVertical,
         8 => ClearHorizontalInVertical,
         9 => CharacterSpacing,
+        11 => UnderlineStyle,
         _ => panic!("unknown Word decoration command"),
     });
     (plan & WORD_DECORATION_ENABLED != 0, items)
@@ -4995,7 +4996,7 @@ pub(super) struct WordDecorationControl {
 }
 
 pub(super) fn word_decoration_control(item: WordDecoration) -> &'static WordDecorationControl {
-    const COUNT: usize = WordDecoration::CharacterSpacingHint as usize + 1;
+    const COUNT: usize = WordDecoration::UnderlineStyle as usize + 1;
     static CONTROLS: [OnceLock<WordDecorationControl>; COUNT] = [const { OnceLock::new() }; COUNT];
     CONTROLS[item as usize].get_or_init(|| {
         UI.with_borrow_mut(|ui| {
@@ -5058,6 +5059,7 @@ fn bundled_word_spacing_control_and_hint_load() {
 enum WordDecorationValue {
     Highlight(String),
     UnderlineColor([u8; 3]),
+    UnderlineStyle(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -5078,6 +5080,7 @@ impl WordDecorationOption {
         match &self.value {
             WordDecorationValue::Highlight(name) => Format::Highlight(name),
             WordDecorationValue::UnderlineColor(rgb) => Format::VisibleUnderlineColor(*rgb),
+            WordDecorationValue::UnderlineStyle(name) => Format::UnderlineStyle(name.clone()),
         }
     }
 }
@@ -5085,9 +5088,11 @@ impl WordDecorationOption {
 pub(super) fn word_decoration_options(item: WordDecoration) -> &'static [WordDecorationOption] {
     static HIGHLIGHT: OnceLock<Vec<WordDecorationOption>> = OnceLock::new();
     static UNDERLINE: OnceLock<Vec<WordDecorationOption>> = OnceLock::new();
+    static UNDERLINE_STYLE: OnceLock<Vec<WordDecorationOption>> = OnceLock::new();
     let cache = match item {
         WordDecoration::Highlight => &HIGHLIGHT,
         WordDecoration::UnderlineColor => &UNDERLINE,
+        WordDecoration::UnderlineStyle => &UNDERLINE_STYLE,
         _ => return &[],
     };
     cache.get_or_init(|| {
@@ -5106,11 +5111,16 @@ pub(super) fn word_decoration_options(item: WordDecoration) -> &'static [WordDec
                     .word_decoration_option_value
                     .call(&mut ui.store, args)
                     .expect("read Word decoration option value from Wasm");
-                let value = if item == WordDecoration::Highlight {
-                    WordDecorationValue::Highlight(ui.text(value))
-                } else {
-                    let [_, red, green, blue] = (value as u32).to_be_bytes();
-                    WordDecorationValue::UnderlineColor([red, green, blue])
+                let value = match item {
+                    WordDecoration::Highlight => WordDecorationValue::Highlight(ui.text(value)),
+                    WordDecoration::UnderlineStyle => {
+                        WordDecorationValue::UnderlineStyle(ui.text(value))
+                    }
+                    WordDecoration::UnderlineColor => {
+                        let [_, red, green, blue] = (value as u32).to_be_bytes();
+                        WordDecorationValue::UnderlineColor([red, green, blue])
+                    }
+                    _ => unreachable!(),
                 };
                 options.push(WordDecorationOption {
                     label: ui.text(label),
@@ -6192,6 +6202,7 @@ mod tests {
             DoubleStrike,
             ClearDoubleStrike,
             Highlight,
+            UnderlineStyle,
             UnderlineColor,
             Position,
             CharacterSpacing,
@@ -6276,6 +6287,14 @@ mod tests {
         assert!(matches!(
             underline[2].format(),
             crate::formats::word_headers::Format::VisibleUnderlineColor([190, 25, 40])
+        ));
+        let styles = word_decoration_options(UnderlineStyle);
+        assert_eq!(word_decoration_control(UnderlineStyle).label, "下線の線種");
+        assert_eq!(styles.len(), 18);
+        assert_eq!(styles[17].label, "二重波線");
+        assert!(matches!(
+            styles[17].format(),
+            crate::formats::word_headers::Format::UnderlineStyle(style) if style == "wavyDouble"
         ));
         assert!(word_decoration_options(Position).is_empty());
     }
