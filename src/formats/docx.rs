@@ -2086,12 +2086,40 @@ pub(crate) fn section_paper_code(sec: &Element) -> Option<u32> {
 }
 
 pub(crate) fn section_paper_sources(sec: &Element) -> [Option<i16>; 2] {
+    section_paper_source_codes(sec).map(|code| code.and_then(|code| i16::try_from(code).ok()))
+}
+
+pub(super) fn section_paper_source_codes(sec: &Element) -> [Option<u16>; 2] {
     ["w:first", "w:other"].map(|name| {
         sec.child_ns("paperSrc", W)?
             .attr(name)?
-            .parse::<i16>()
+            .parse::<u16>()
             .ok()
             .filter(|code| *code > 0)
+    })
+}
+
+pub(super) fn write_section_paper_sources(
+    doc: &mut Document,
+    index: usize,
+    codes: [Option<u16>; 2],
+) -> Result<bool> {
+    edit_section(doc, index, |section| {
+        if section_paper_source_codes(section) == codes {
+            return false;
+        }
+        section.remove_ns("paperSrc", W);
+        if codes.iter().any(Option::is_some) {
+            let mut source = section.new_child("paperSrc");
+            for (name, code) in ["w:first", "w:other"].into_iter().zip(codes) {
+                if let Some(code) = code {
+                    source.set(name, &code.to_string());
+                }
+            }
+            section.push(source);
+            order_section_properties(section);
+        }
+        true
     })
 }
 

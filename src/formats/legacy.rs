@@ -676,6 +676,7 @@ fn doc_section_properties(
         .with("w:w", "12240")
         .with("w:h", "15840");
     let mut margins = section.new_child("pgMar");
+    let mut paper_sources = section.new_child("paperSrc");
     let mut borders = section.new_child("pgBorders");
     let mut columns = section.new_child("cols");
     let mut column_count = 1;
@@ -733,6 +734,15 @@ fn doc_section_properties(
                 margins.set(name, &value.to_string());
             }
             match opcode {
+                0x5007 | 0x5008 => {
+                    let name = if opcode == 0x5007 { "w:first" } else { "w:other" };
+                    let source = u16at(operand, 0)?;
+                    if source == 0 {
+                        paper_sources.remove_attribute(name);
+                    } else {
+                        paper_sources.set(name, &source.to_string());
+                    }
+                }
                 0x303B => {
                     footnote_position = match operand[0] {
                         1 => Some("pageBottom"),
@@ -907,6 +917,9 @@ fn doc_section_properties(
     }
     section.push(size);
     section.push(margins);
+    if !paper_sources.attrs.is_empty() {
+        section.push(paper_sources);
+    }
     if page_restart {
         let start = page_start.unwrap_or(page_start_97);
         if start > 2_147_483_646 {

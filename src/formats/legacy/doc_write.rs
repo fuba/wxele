@@ -3954,6 +3954,14 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
         .transpose()?
         .unwrap_or_default();
     let (_, columns) = docx::section_column_settings(doc, 0)?;
+    let paper_sources = |doc: &Document| -> Result<_> {
+        Ok(word_document(doc)?.as_ref().map_or([None; 2], |root| {
+            docx::page_sections(root).first().map_or([None; 2], |(_, section)| {
+                docx::section_paper_source_codes(section)
+            })
+        }))
+    };
+    let source_codes = paper_sources(doc)?;
     let mut section_edits = Vec::new();
     let (_, gutter, rtl_gutter) = docx::section_gutter(doc, 0)?;
     let gutter = u16::try_from(gutter).map_err(|_| FALLBACK)?;
@@ -3977,6 +3985,15 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
         }
         if rtl_gutter {
             docx::set_section_rtl_gutter(&mut plain, 0, true)?;
+        }
+        if source_codes.iter().any(Option::is_some) {
+            docx::write_section_paper_sources(&mut plain, 0, source_codes)?;
+            section_edits.extend(
+                [0x5007, 0x5008]
+                    .into_iter()
+                    .zip(source_codes)
+                    .filter_map(|(opcode, code)| code.map(|code| (opcode, u32::from(code)))),
+            );
         }
         docx::set_section_page_alignment(&mut plain, 0, alignment)?;
         docx::set_section_page_number(&mut plain, 0, page_start)?;
@@ -4133,6 +4150,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
         || word_headers::default_tab_interval(&saved)? != interval
         || word_headers::binding_layout(&saved)? != binding
         || (saved_gutter, saved_rtl_gutter) != (u32::from(gutter), rtl_gutter)
+        || paper_sources(&saved)? != source_codes
         || docx::section_page_alignment(&saved, 0)? != alignment
         || (saved_start, saved_format) != (page_start, Some(page_format))
         || line_settings(&saved)? != line_numbers
@@ -4837,6 +4855,34 @@ fn plain_docx_can_save_as_doc_but_an_extra_package_part_prevents_conversion() {
     std::fs::remove_file(target).unwrap();
     std::fs::remove_file(source).unwrap();
     std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn word_paper_sources_survive_conversion_and_drive_print_pages() {
+    use crate::layout::{Draw, PrintScope, TextEngine, print_pages_for};
+
+    let mut source = Document::new(Kind::Document);
+    source.set_text(&vec!["給紙トレイの確認"; 100].join("\n"));
+    docx::write_section_paper_sources(&mut source, 0, [Some(4), Some(2)]).unwrap();
+    let base = std::env::temp_dir().join(format!("wxele-word-trays-{}", new_chart_id()));
+    let legacy = base.with_extension("doc");
+    let modern = base.with_extension("docx");
+    crate::formats::save(&mut source, &legacy).unwrap();
+    let mut reopened = crate::formats::open(&legacy).unwrap();
+    crate::formats::save(&mut reopened, &modern).unwrap();
+    for path in [legacy, modern] {
+        let doc = crate::formats::open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let pages = print_pages_for(&doc, &mut TextEngine::default(), PrintScope::Workbook).unwrap();
+        assert!(pages.len() >= 2);
+        for (index, page) in pages.iter().enumerate() {
+            let source = page.draws.iter().find_map(|draw| match draw {
+                Draw::PrintPaperSource(source) => Some(*source),
+                _ => None,
+            });
+            assert_eq!(source, Some(if index == 0 { 4 } else { 2 }));
+        }
+    }
 }
 
 #[test]
