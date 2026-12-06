@@ -3398,8 +3398,8 @@ fn build_pages(
 fn slide_vertical_run(text: &str, style: Style) -> ShapeTextRun {
     ShapeTextRun {
         text: text.into(),
+        spacing: style.drawing_letter_spacing,
         style,
-        spacing: 0.,
         baseline_ratio: 0.,
         double_strike: false,
         underline_color: None,

@@ -8692,6 +8692,13 @@ fn apply_run_properties(props: &Element, style: &mut Style, colors: &ThemeColors
     {
         style.size = size as f32 / 100.;
     }
+    if let Some(spacing) = props
+        .attr("spc")
+        .and_then(|value| value.trim().parse::<i32>().ok())
+        .filter(|value| (-400_000..=400_000).contains(value))
+    {
+        style.drawing_letter_spacing = spacing as f32 / 100.;
+    }
     if let Some(bold) = props.attr("b") {
         style.bold = matches!(bold, "1" | "true");
     }
@@ -8728,6 +8735,59 @@ fn apply_run_properties(props: &Element, style: &mut Style, colors: &ThemeColors
     {
         style.color = to_rgb(color);
     }
+}
+
+#[test]
+fn slide_print_honors_inherited_and_explicit_character_spacing() {
+    let mut doc = Document::new(Kind::Presentation);
+    let Content::Slides(slides) = &mut doc.content else {
+        unreachable!()
+    };
+    slides[0].title = "日本日".into();
+    let package = write(&doc).unwrap();
+    let part = "ppt/slides/wxele-slide1.xml";
+    let glyph_distance = |direct: Option<&str>| {
+        let mut package = package.clone();
+        let mut root = package.get(part).unwrap();
+        let title = root
+            .child_ns_mut("cSld", P)
+            .unwrap()
+            .child_ns_mut("spTree", P)
+            .unwrap()
+            .child_ns_mut("sp", P)
+            .unwrap()
+            .child_ns_mut("txBody", P)
+            .unwrap()
+            .child_ns_mut("p", A)
+            .unwrap();
+        let mut defaults = title.new_child("pPr");
+        defaults.push(defaults.new_child("defRPr").with("spc", "250"));
+        title.remove_ns("pPr", A);
+        title.children.insert(0, Node::Element(defaults));
+        if let Some(value) = direct {
+            title
+                .child_ns_mut("r", A)
+                .unwrap()
+                .child_ns_mut("rPr", A)
+                .unwrap()
+                .set("spc", value);
+        }
+        package.put(part, &root);
+        let doc = read(package).unwrap();
+        let pages = crate::layout::pages(&doc, &mut crate::layout::TextEngine::default()).unwrap();
+        let positions: Vec<_> = pages[0]
+            .draws
+            .iter()
+            .filter_map(|draw| match draw {
+                crate::layout::Draw::Glyph(glyph) if glyph.unicode == "日" => Some(glyph.x),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(positions.len(), 2);
+        positions[1] - positions[0]
+    };
+    assert!(glyph_distance(None) > glyph_distance(Some("0")) + 2.);
+    assert!(glyph_distance(Some("-200")) < glyph_distance(Some("0")) - 2.);
 }
 
 fn plain_run(line: &str) -> Element {
