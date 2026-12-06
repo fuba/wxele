@@ -221,6 +221,7 @@ impl TextBodies {
                     if let Some(ranges) = write::outline_emphasis(record.data, text)
                         && (!ranges.sizes.is_empty()
                             || !ranges.colors.is_empty()
+                            || !ranges.baselines.is_empty()
                             || ranges.flags.iter().any(|ranges| !ranges.is_empty()))
                     {
                         self.emphasis.insert(index, ranges);
@@ -444,12 +445,13 @@ fn test_record(kind: u16, options: u16, data: &[u8]) -> Vec<u8> {
 #[test]
 fn legacy_placeholder_underlines_respect_indent_and_explicit_off() {
     let mut master = 2u16.to_le_bytes().to_vec();
-    for (flags, size) in [(5u16, 24u16), (2, 18)] {
+    for (flags, size, baseline) in [(5u16, 24u16, 30i16), (2, 18, -25)] {
         master.extend(0u32.to_le_bytes());
-        master.extend((0x0006_0000u32 | 7).to_le_bytes());
+        master.extend((0x000e_0000u32 | 7).to_le_bytes());
         master.extend(flags.to_le_bytes());
         master.extend(size.to_le_bytes());
         master.extend([0, 0, 0, 5]);
+        master.extend(baseline.to_le_bytes());
     }
     let master = write::master_text_styles(&master, false).unwrap();
     let text = "前😀後\n本文";
@@ -459,12 +461,13 @@ fn legacy_placeholder_underlines_respect_indent_and_explicit_off() {
         style.extend(level.to_le_bytes());
         style.extend(0u32.to_le_bytes());
     }
-    for (count, mask) in [(1u32, 0u32), (2, 0x0004_0004), (5, 0)] {
+    for (count, mask) in [(1u32, 0u32), (2, 0x000c_0004), (5, 0)] {
         style.extend(count.to_le_bytes());
         style.extend(mask.to_le_bytes());
         if mask != 0 {
             style.extend(0u16.to_le_bytes());
             style.extend([178, 12, 65, 0xfe]);
+            style.extend(0i16.to_le_bytes());
         }
     }
     let mut bodies = TextBodies::default();
@@ -506,6 +509,10 @@ fn legacy_placeholder_underlines_respect_indent_and_explicit_off() {
     assert_eq!(slide.legacy_text_underlines[1], [0..3, 7..11]);
     assert_eq!(slide.legacy_text_emphasis[1].bold, [0..11]);
     assert_eq!(slide.legacy_text_emphasis[1].italic, [11..17]);
+    assert_eq!(
+        slide.legacy_text_emphasis[1].baseline_shifts,
+        [(0..3, 30_000), (7..11, 30_000), (11..17, -25_000)]
+    );
     assert_eq!(
         slide.legacy_text_emphasis[1].font_sizes,
         [(0..11, 2400), (11..17, 1800)]
@@ -1165,6 +1172,13 @@ fn slide(
                 |size| size != if is_title { 3200 } else { 2000 },
             ),
             text_colors,
+            baseline_shifts: text.resolve_character_property(
+                index,
+                value,
+                direct.map_or(&[], |ranges| ranges.baselines.as_slice()),
+                master.map(|style| style.baseline),
+                |baseline| baseline != 0,
+            ),
         };
         if is_title {
             title = value.clone();
@@ -1207,6 +1221,16 @@ fn slide(
                     (body_offset + range.start..body_offset + range.end, color)
                 }),
             );
+            body_emphasis
+                .baseline_shifts
+                .extend(
+                    emphasis
+                        .baseline_shifts
+                        .into_iter()
+                        .map(|(range, baseline)| {
+                            (body_offset + range.start..body_offset + range.end, baseline)
+                        }),
+                );
             body_offset += value.len() + 1;
             let paragraphs = text.paragraph_formats.get(&index);
             for (line, _) in value.split('\n').enumerate() {

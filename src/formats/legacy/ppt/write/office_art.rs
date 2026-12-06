@@ -132,6 +132,14 @@ fn text_shape(
     Ok((TEXT_BOX, properties))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CharacterStyle {
+    flags: u16,
+    size: u16,
+    color: Option<[u8; 3]>,
+    baseline: i16,
+}
+
 fn append_character_runs(
     output: &mut Vec<u8>,
     text: &str,
@@ -140,29 +148,49 @@ fn append_character_runs(
     default_bold: bool,
     total: u32,
 ) -> Result<()> {
-    let append_run =
-        |output: &mut Vec<u8>, count: u32, flags: u16, size: u16, color: Option<[u8; 3]>| {
-            let mask = flags | u16::from(default_bold);
-            let properties = super::styles::FONT_SIZE_MASK
-                | u32::from(mask)
-                | if color.is_some() {
-                    super::styles::FONT_COLOR_MASK
-                } else {
-                    0
-                };
-            output.extend(count.to_le_bytes());
-            output.extend(properties.to_le_bytes());
-            if mask != 0 {
-                output.extend(flags.to_le_bytes());
+    let append_run = |output: &mut Vec<u8>,
+                      count: u32,
+                      CharacterStyle {
+                          flags,
+                          size,
+                          color,
+                          baseline,
+                      }| {
+        let mask = flags | u16::from(default_bold);
+        let properties = super::styles::FONT_SIZE_MASK
+            | u32::from(mask)
+            | if color.is_some() {
+                super::styles::FONT_COLOR_MASK
+            } else {
+                0
             }
-            output.extend(size.to_le_bytes());
-            if let Some([r, g, b]) = color {
-                output.extend([r, g, b, 0xfe]);
-            }
-        };
+            | if baseline != 0 {
+                super::styles::BASELINE_MASK
+            } else {
+                0
+            };
+        output.extend(count.to_le_bytes());
+        output.extend(properties.to_le_bytes());
+        if mask != 0 {
+            output.extend(flags.to_le_bytes());
+        }
+        output.extend(size.to_le_bytes());
+        if let Some([r, g, b]) = color {
+            output.extend([r, g, b, 0xfe]);
+        }
+        if baseline != 0 {
+            output.extend(baseline.to_le_bytes());
+        }
+    };
+    let default = CharacterStyle {
+        flags: u16::from(default_bold),
+        size,
+        color: None,
+        baseline: 0,
+    };
     let Some((underlines, emphasis)) = emphasis.filter(|(u, e)| !u.is_empty() || !e.is_empty())
     else {
-        append_run(output, total, u16::from(default_bold), size, None);
+        append_run(output, total, default);
         return Ok(());
     };
     let sizes = &emphasis.font_sizes;
@@ -173,7 +201,16 @@ fn append_character_runs(
         return Err("旧 PPT では整数ポイントの文字サイズだけを保存できます".into());
     }
     let colors = &emphasis.text_colors;
-    let mut previous = (u16::from(default_bold), size, None);
+    let baselines = &emphasis.baseline_shifts;
+    if baselines
+        .iter()
+        .any(|(_, value)| value % 1000 != 0 || !(-100_000..=100_000).contains(value))
+    {
+        return Err(
+            "旧 PPT の上付き・下付き文字の位置は −100% から 100% の整数で指定してください".into(),
+        );
+    }
+    let mut previous = default;
     let mut count = 0;
     for (index, ch) in text.char_indices() {
         let contains = |ranges: &[Range<usize>]| {
@@ -193,15 +230,24 @@ fn append_character_runs(
             .get(colors.partition_point(|(range, _)| range.end <= index))
             .filter(|(range, _)| range.contains(&index))
             .map(|(_, color)| *color);
-        let style = (flags, run_size, color);
+        let baseline = baselines
+            .get(baselines.partition_point(|(range, _)| range.end <= index))
+            .filter(|(range, _)| range.contains(&index))
+            .map_or(0, |(_, baseline)| (baseline / 1000) as i16);
+        let style = CharacterStyle {
+            flags,
+            size: run_size,
+            color,
+            baseline,
+        };
         if style != previous && count != 0 {
-            append_run(output, count, previous.0, previous.1, previous.2);
+            append_run(output, count, previous);
             count = 0;
         }
         previous = style;
         count += ch.len_utf16() as u32;
     }
-    append_run(output, count + 1, previous.0, previous.1, previous.2);
+    append_run(output, count + 1, previous);
     Ok(())
 }
 

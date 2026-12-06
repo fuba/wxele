@@ -115,10 +115,12 @@ pub(in crate::formats::legacy::ppt) struct MasterTextStyle {
     pub emphasis: [Option<bool>; 3],
     pub size: Option<u32>,
     pub color: Option<[u8; 4]>,
+    pub baseline: Option<i32>,
 }
 
 pub(super) const FONT_SIZE_MASK: u32 = 1 << 17;
 pub(super) const FONT_COLOR_MASK: u32 = 1 << 18;
+pub(super) const BASELINE_MASK: u32 = 1 << 19;
 
 fn font_size_offset(mask: u32) -> usize {
     4 + 2 * usize::from(mask & 0x3eb7 != 0) + 2 * (mask & 0x00e1_0000).count_ones() as usize
@@ -141,6 +143,20 @@ fn text_color(bytes: &[u8]) -> Option<[u8; 4]> {
     let offset = font_size_offset(mask) + 2 * usize::from(mask & FONT_SIZE_MASK != 0);
     let color: [u8; 4] = bytes.get(offset..offset + 4)?.try_into().ok()?;
     matches!(color[3], 0..=7 | 0xfe).then_some(color)
+}
+
+fn baseline_shift(bytes: &[u8]) -> Option<i32> {
+    let mask = u32at(bytes, 0).ok()?;
+    if mask & BASELINE_MASK == 0 {
+        return None;
+    }
+    let offset = font_size_offset(mask)
+        + 2 * usize::from(mask & FONT_SIZE_MASK != 0)
+        + 4 * usize::from(mask & FONT_COLOR_MASK != 0);
+    let position = u16at(bytes, offset).ok()? as i16;
+    (-100..=100)
+        .contains(&position)
+        .then_some(i32::from(position) * 1000)
 }
 
 fn emphasis_properties(bytes: &[u8]) -> [Option<bool>; 3] {
@@ -183,6 +199,7 @@ pub(in crate::formats::legacy::ppt) fn master_text_styles(
             emphasis: emphasis_properties(cf),
             size: font_size(cf),
             color: text_color(cf),
+            baseline: baseline_shift(cf),
         };
         bytes = tail;
     }
@@ -220,6 +237,7 @@ pub(in crate::formats::legacy::ppt) struct EmphasisRanges {
     pub flags: [Vec<(std::ops::Range<usize>, bool)>; 3],
     pub sizes: Vec<(std::ops::Range<usize>, u32)>,
     pub colors: Vec<(std::ops::Range<usize>, [u8; 4])>,
+    pub baselines: Vec<(std::ops::Range<usize>, i32)>,
 }
 
 fn push_text_range<T: PartialEq>(
@@ -281,6 +299,9 @@ pub(in crate::formats::legacy::ppt) fn outline_emphasis(
         }
         if let Some(color) = text_color(run.properties) {
             push_text_range(&mut ranges.colors, start, end, color);
+        }
+        if let Some(baseline) = baseline_shift(run.properties) {
+            push_text_range(&mut ranges.baselines, start, end, baseline);
         }
     }
     Some(ranges)

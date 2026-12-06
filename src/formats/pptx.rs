@@ -1900,6 +1900,7 @@ fn apply_legacy_emphasis(
         });
         let sizes = slide_style_ranges(&emphasis.font_sizes, line, start, &mut boundaries);
         let colors = slide_style_ranges(&emphasis.text_colors, line, start, &mut boundaries);
+        let baselines = slide_style_ranges(&emphasis.baseline_shifts, line, start, &mut boundaries);
         if boundaries.len() == 2 {
             continue;
         }
@@ -1920,6 +1921,13 @@ fn apply_legacy_emphasis(
             let size = sizes.partition_point(|(range, _)| range.end <= from);
             if let Some((_, value)) = sizes.get(size).filter(|(range, _)| range.contains(&from)) {
                 properties.set("sz", &value.to_string());
+            }
+            let baseline = baselines.partition_point(|(range, _)| range.end <= from);
+            if let Some((_, value)) = baselines
+                .get(baseline)
+                .filter(|(range, _)| range.contains(&from))
+            {
+                properties.set("baseline", &value.to_string());
             }
             let color = colors.partition_point(|(range, _)| range.end <= from);
             if let Some((_, [r, g, b])) =
@@ -2932,6 +2940,21 @@ fn direct_slide_emphasis(
                 }
                 if matches!(properties.attr("i"), Some("1" | "true")) {
                     append(&mut emphasis.italic);
+                }
+                if let Some(baseline) = properties
+                    .attr("baseline")
+                    .and_then(|value| value.parse::<i32>().ok())
+                    .filter(|baseline| *baseline != 0)
+                {
+                    if let Some((range, _)) = emphasis
+                        .baseline_shifts
+                        .last_mut()
+                        .filter(|(range, value)| range.end == offset && *value == baseline)
+                    {
+                        range.end = end;
+                    } else {
+                        emphasis.baseline_shifts.push((offset..end, baseline));
+                    }
                 }
                 if let Some(color) = properties
                     .child_ns("solidFill", A)

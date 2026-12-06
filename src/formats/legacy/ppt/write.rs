@@ -2459,11 +2459,17 @@ mod tests {
         slide.legacy_text_emphasis[0].italic.push(3..7);
         slide.legacy_text_emphasis[0].font_sizes.push((3..7, 4200));
         slide.legacy_text_emphasis[0]
+            .baseline_shifts
+            .push((3..7, 30_000));
+        slide.legacy_text_emphasis[0]
             .text_colors
             .push((3..7, [180, 30, 67]));
         slide.legacy_text_underlines[1].push(1..4);
         slide.legacy_text_emphasis[1].bold.extend([1..4, 6..12]);
         slide.legacy_text_emphasis[1].italic.push(1..4);
+        slide.legacy_text_emphasis[1]
+            .baseline_shifts
+            .push((1..4, -25_000));
         slide.legacy_text_emphasis[1]
             .text_colors
             .push((1..4, [24, 111, 160]));

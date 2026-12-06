@@ -6918,6 +6918,9 @@ pub struct LegacySlideEmphasis {
     pub font_sizes: Vec<(std::ops::Range<usize>, u32)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub text_colors: Vec<(std::ops::Range<usize>, [u8; 3])>,
+    /// Baseline shifts in thousandths of a percent, as in DrawingML.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub baseline_shifts: Vec<(std::ops::Range<usize>, i32)>,
 }
 
 impl LegacySlideEmphasis {
@@ -6927,6 +6930,7 @@ impl LegacySlideEmphasis {
             && self.italic.is_empty()
             && self.font_sizes.is_empty()
             && self.text_colors.is_empty()
+            && self.baseline_shifts.is_empty()
     }
 
     fn rebase(&mut self, old: &str, new: &str) {
@@ -6938,6 +6942,9 @@ impl LegacySlideEmphasis {
         }
         if !self.text_colors.is_empty() && old != new {
             self.text_colors = rebase_slide_text_runs(old, new, &self.text_colors);
+        }
+        if !self.baseline_shifts.is_empty() && old != new {
+            self.baseline_shifts = rebase_slide_text_runs(old, new, &self.baseline_shifts);
         }
     }
 }
