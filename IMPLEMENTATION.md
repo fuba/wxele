@@ -3526,3 +3526,8 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 
 - 漢数字・韓国語のページ番号、PPTX の印刷倍率、図形に重なるセル選択枠を含むソースで、Apple Silicon と Intel Mac 向けのリリース構成をテストコードまで型検査した。両構成から生成された Wasm UI はバイト単位で一致し、インポートは0件。Windows・macOS・Linux の x64／ARM64 全6構成の依存監査も通過した。
 - 初回は5 GBの上限で停止し、Windows側の生成済みキャッシュを整理して再実行した。再検査後の Windows・WSL の監視対象は計4,201,667,663バイト。macOS SDK でのリンク、署名、実機での起動・印刷は未確認。ログは `artifacts/macos-current-cacc83fb/`。
+
+## 3dda161f の配布版と macOS のコンパイル検査
+
+- Windows x64 と Linux x64 のローカル配布版を展開し、同梱ファイルのハッシュと目録を照合した。両版から日本語のルビと絵文字を表示し、6形式のサンプル計7ページを PDF 出力した。配布物は `dist/current-3dda161f/`。
+- 同じソースで Apple Silicon と Intel Mac 向けに `cargo check --release --locked --tests` が通過した。両構成の Wasm UI はハッシュが一致し、インポートは0件。Windows・macOS・Linux の計6構成で依存監査が通過した。macOS SDK でのリンク、署名、実機の起動と印刷は未確認。検査後の監視対象キャッシュは4,067,932,676バイト。ログは `artifacts/macos-current-3dda161f/`。
