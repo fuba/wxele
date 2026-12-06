@@ -1987,15 +1987,25 @@ fn rotated_uncontrolled_phonetics_use_reading_width_when_the_column_is_autofitte
     )));
     let without_alignment_control = required_width(&cell, &mut engine, DateSystem::default(), None);
     cell.style.wrap = true;
-    let (_, _, wrapped_width) = shape_rotated_phonetic(
-        &mut engine,
-        &cell,
-        &cell.style,
-        width + 1.,
-        Some(cosmic_text::Align::Left),
-    )
-    .unwrap();
-    assert!((wrapped_width - width).abs() < 0.1);
+    for alignment in [
+        cosmic_text::Align::Left,
+        cosmic_text::Align::Center,
+        cosmic_text::Align::Right,
+    ] {
+        let (draws, _, wrapped_width) = shape_rotated_phonetic(
+            &mut engine,
+            &cell,
+            &cell.style,
+            width + 80.,
+            Some(alignment),
+        )
+        .unwrap();
+        assert!((wrapped_width - width).abs() < 0.1);
+        assert!(draws.iter().any(|draw| matches!(
+            draw,
+            Draw::Glyph(glyph) if glyph.unicode == "山" && glyph.x + glyph.advance <= wrapped_width + 0.1
+        )));
+    }
     cell.style.wrap = false;
     cell.phonetic_alignment = Some(PhoneticAlignment::Center);
     assert!(
@@ -3734,7 +3744,18 @@ fn shape_rotated_phonetic(
     align: Option<cosmic_text::Align>,
 ) -> Option<(Vec<Draw>, f32, f32)> {
     if style.wrap {
-        return engine.shape_cell_phonetic(cell, style, width, align, None);
+        let layout = engine.shape_cell_phonetic(cell, style, width, align, None)?;
+        if cell.phonetic_alignment == Some(PhoneticAlignment::NoControl)
+            && matches!(align, Some(cosmic_text::Align::Center | cosmic_text::Align::Right))
+            && layout.2 + 0.01 < width
+        {
+            // Rotation aligns the measured block, so align its contents to that same block.
+            let block_width = (layout.2 + 0.01).max(1.);
+            let (draws, height, measured) =
+                engine.shape_cell_phonetic(cell, style, block_width, align, None)?;
+            return Some((draws, height, measured.max(block_width)));
+        }
+        return Some(layout);
     }
     let base_width = phonetic_base_width(engine, cell, style, width);
     if cell.phonetic_alignment == Some(PhoneticAlignment::NoControl) {
