@@ -2835,7 +2835,7 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
 pub extern "C" fn workspace_layout(kind: i32, flags: i32) -> u64 {
     use ui_abi::{
         WORKSPACE_FILES, WORKSPACE_NOTES, WORKSPACE_NOTES_EDITABLE, WORKSPACE_PREVIEW,
-        WorkspacePane::*,
+        WORKSPACE_SLIDE_CANVAS, WorkspacePane::*,
     };
     let pane = if flags & WORKSPACE_FILES != 0 {
         Files
@@ -2845,6 +2845,7 @@ pub extern "C" fn workspace_layout(kind: i32, flags: i32) -> u64 {
         match kind {
             0 => Spreadsheet,
             1 => Word,
+            _ if flags & WORKSPACE_SLIDE_CANVAS != 0 => SlideCanvas,
             _ if flags & WORKSPACE_NOTES == 0 => Slides,
             _ if flags & WORKSPACE_NOTES_EDITABLE != 0 => SlideNotes,
             _ => ReadOnlySlideNotes,
@@ -3006,6 +3007,7 @@ pub extern "C" fn slide_workspace_label(part: u32) -> u64 {
         1 => "発表者ノート",
         2 => "発表者ノート（読み取り専用）",
         3 => "発表者ノートはありません",
+        4 => "スライドを表示できません",
         _ => "",
     })
 }
@@ -5533,6 +5535,7 @@ pub extern "C" fn view_button(index: u32, part: u32) -> u64 {
         Edit => "編集画面",
         Collapse => "リボン最小化",
         SlideNotes => "発表者ノート",
+        SlideCanvas => "スライド表示",
         Close => "文書を閉じる",
         Open => "ファイルを開く",
         FreezePanes => "行・列を固定",
@@ -5557,6 +5560,14 @@ pub extern "C" fn view_button(index: u32, part: u32) -> u64 {
                     line(9, 7, 17, 7),
                 ];
                 icon_descriptor(&NOTES)
+            }
+            SlideCanvas => {
+                static DISPLAY: [[u8; 5]; 3] = [
+                    rectangle(2, 4, 22, 15),
+                    line(13, 19, 13, 23),
+                    line(8, 23, 18, 23),
+                ];
+                icon_descriptor(&DISPLAY)
             }
             Close => header_icon(ui_abi::HeaderItem::Edit as i32),
             Open => header_icon(ui_abi::HeaderItem::Open as i32),
@@ -5615,7 +5626,7 @@ pub extern "C" fn ribbon_view_commands(kind: u32, flags: u32, rows: u32, columns
     } else if kind == 0 {
         &[first, PrintGuides, AutoPageBreaks, Collapse]
     } else if kind == 2 {
-        &[first, Collapse, SlideNotes]
+        &[first, Collapse, SlideCanvas, SlideNotes]
     } else {
         &[first, Collapse]
     };
@@ -5632,6 +5643,7 @@ pub extern "C" fn ribbon_view_commands(kind: u32, flags: u32, rows: u32, columns
             FreezeFirstColumn => (editable, frozen == (0, 1)),
             UnfreezePanes => (editable && frozen != (0, 0), false),
             SlideNotes => (true, flags & NOTES_VISIBLE != 0),
+            SlideCanvas => (true, flags & SLIDE_CANVAS_VISIBLE != 0),
             PrintGuides => (true, flags & PRINT_GUIDES_VISIBLE != 0),
             AutoPageBreaks => (
                 flags & CAN_CHANGE_AUTO_PAGE_BREAKS != 0,

@@ -15485,6 +15485,7 @@ impl App {
                     let flags = (u32::from(self.preview) * PREVIEW)
                         | (u32::from(window) * WINDOW)
                         | (u32::from(self.show_slide_notes) * NOTES_VISIBLE)
+                        | (u32::from(self.show_slide_canvas) * SLIDE_CANVAS_VISIBLE)
                         | (u32::from(can_change_panes) * CAN_CHANGE_PANES)
                         | (u32::from(self.selected != (1, 1)) * SELECTION_AFTER_A1)
                         | (u32::from(self.show_print_break_guides) * PRINT_GUIDES_VISIBLE)
@@ -15497,6 +15498,7 @@ impl App {
                                     V::Preview | V::Edit => Message::Preview,
                                     V::Collapse => Message::ToggleRibbon,
                                     V::SlideNotes => Message::ToggleSlideNotes,
+                                    V::SlideCanvas => Message::ToggleSlideCanvas,
                                     V::Close => Message::Close(self.active),
                                     V::Open => Message::Open,
                                     V::FreezePanes => Message::SetFrozenPanes((

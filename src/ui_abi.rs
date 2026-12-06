@@ -817,12 +817,14 @@ pub enum WorkspacePane {
     Slides,
     SlideNotes,
     ReadOnlySlideNotes,
+    SlideCanvas,
 }
 
 pub const WORKSPACE_FILES: i32 = 1;
 pub const WORKSPACE_PREVIEW: i32 = 1 << 1;
 pub const WORKSPACE_NOTES: i32 = 1 << 2;
 pub const WORKSPACE_NOTES_EDITABLE: i32 = 1 << 3;
+pub const WORKSPACE_SLIDE_CANVAS: i32 = 1 << 4;
 
 #[cfg(not(target_arch = "wasm32"))]
 impl WorkspacePane {
@@ -835,6 +837,7 @@ impl WorkspacePane {
             Self::Slides,
             Self::SlideNotes,
             Self::ReadOnlySlideNotes,
+            Self::SlideCanvas,
         ][usize::from(code) - 1]
     }
 }
@@ -1282,10 +1285,11 @@ pub enum ViewButton {
     FreezeFirstColumn,
     PrintGuides,
     AutoPageBreaks,
+    SlideCanvas,
 }
 
 impl ViewButton {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Preview,
         Self::Edit,
         Self::Collapse,
@@ -1298,6 +1302,7 @@ impl ViewButton {
         Self::FreezeFirstColumn,
         Self::PrintGuides,
         Self::AutoPageBreaks,
+        Self::SlideCanvas,
     ];
 }
 
@@ -1310,6 +1315,7 @@ pub mod view_flags {
     pub const PRINT_GUIDES_VISIBLE: u32 = 32;
     pub const AUTO_PAGE_BREAKS_VISIBLE: u32 = 64;
     pub const CAN_CHANGE_AUTO_PAGE_BREAKS: u32 = 128;
+    pub const SLIDE_CANVAS_VISIBLE: u32 = 256;
     pub const COMMAND_MASK: u8 = 15;
     pub const ENABLED: u8 = 16;
     pub const SELECTED: u8 = 32;

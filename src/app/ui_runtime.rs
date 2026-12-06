@@ -2323,11 +2323,13 @@ pub(super) fn workspace_layout(
     preview: bool,
     notes: bool,
     notes_editable: bool,
+    slide_canvas: bool,
 ) -> WorkspaceLayout {
     let flags = (i32::from(files) * WORKSPACE_FILES)
         | (i32::from(preview) * WORKSPACE_PREVIEW)
         | (i32::from(notes) * WORKSPACE_NOTES)
-        | (i32::from(notes_editable) * WORKSPACE_NOTES_EDITABLE);
+        | (i32::from(notes_editable) * WORKSPACE_NOTES_EDITABLE)
+        | (i32::from(slide_canvas) * crate::ui_abi::WORKSPACE_SLIDE_CANVAS);
     let [
         pane,
         height,
@@ -2507,6 +2509,7 @@ pub(super) struct SlideWorkspaceLabels {
     pub notes: String,
     pub read_only_notes: String,
     pub empty_notes: String,
+    pub empty_slide: String,
 }
 
 pub(super) fn slide_notes_portions() -> (u16, u16) {
@@ -2538,18 +2541,20 @@ pub(super) fn slide_workspace_labels() -> &'static SlideWorkspaceLabels {
     static LABELS: OnceLock<SlideWorkspaceLabels> = OnceLock::new();
     LABELS.get_or_init(|| {
         UI.with_borrow_mut(|ui| {
-            let [title, notes, read_only_notes, empty_notes] = [0, 1, 2, 3].map(|part| {
-                let label = ui
-                    .slide_workspace_label
-                    .call(&mut ui.store, part)
-                    .expect("read slide workspace label from Wasm");
-                ui.text(label)
-            });
+            let [title, notes, read_only_notes, empty_notes, empty_slide] =
+                [0, 1, 2, 3, 4].map(|part| {
+                    let label = ui
+                        .slide_workspace_label
+                        .call(&mut ui.store, part)
+                        .expect("read slide workspace label from Wasm");
+                    ui.text(label)
+                });
             SlideWorkspaceLabels {
                 title,
                 notes,
                 read_only_notes,
                 empty_notes,
+                empty_slide,
             }
         })
     })
@@ -6206,7 +6211,7 @@ mod tests {
             (Kind::Presentation, false, true, true, true, PrintPreview),
             (Kind::Spreadsheet, true, true, false, false, Files),
         ] {
-            let plan = workspace_layout(kind, files, preview, notes, editable);
+            let plan = workspace_layout(kind, files, preview, notes, editable, false);
             assert_eq!(plan.pane, expected);
             assert_eq!(
                 (
@@ -6840,7 +6845,12 @@ mod tests {
         );
         assert_eq!(
             labels(Kind::Presentation, 0),
-            ["印刷プレビュー", "リボン最小化", "発表者ノート"]
+            [
+                "印刷プレビュー",
+                "リボン最小化",
+                "スライド表示",
+                "発表者ノート"
+            ]
         );
         assert_eq!(
             labels(Kind::Presentation, WINDOW),
@@ -6887,6 +6897,14 @@ mod tests {
             view_commands(Kind::Presentation, NOTES_VISIBLE, (0, 0)).last(),
             Some((SlideNotes, true, true))
         ));
+        assert!(
+            view_commands(Kind::Presentation, SLIDE_CANVAS_VISIBLE, (0, 0))
+                .any(|state| matches!(state, (SlideCanvas, true, true)))
+        );
+        assert_eq!(
+            workspace_layout(Kind::Presentation, false, false, false, false, true).pane,
+            WorkspacePane::SlideCanvas
+        );
         let print = |flags| {
             view_commands(Kind::Spreadsheet, flags, (0, 0))
                 .skip(1)
@@ -7303,7 +7321,7 @@ mod tests {
     fn bundled_guest_orders_status_items_by_workspace() {
         use crate::ui_abi::*;
         let items = |kind, files, preview| {
-            workspace_layout(kind, files, preview, false, false).status_items
+            workspace_layout(kind, files, preview, false, false, false).status_items
         };
         assert_eq!(
             items(Kind::Spreadsheet, false, false),

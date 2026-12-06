@@ -10989,13 +10989,39 @@ mod format_editor_tests {
         std::fs::remove_file(path).unwrap();
     }
     #[test]
+    fn slide_canvas_renders_the_selected_slide_and_keeps_text_edits_in_the_editor() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Presentation));
+        let _ = app.update(Message::SlideTitle("表😀紙".into()));
+        let _ = app.update(Message::AddItem);
+        let _ = app.update(Message::SlideTitle("2枚目".into()));
+        let _ = app.update(Message::ToggleSlideCanvas);
+        assert!(app.show_slide_canvas);
+        assert!(app.slide_preview_image().is_some());
+        assert_eq!(app.slide_preview.as_ref().unwrap().slide.title, "2枚目");
+        let _ = app.update(Message::Pasted(Some("入力しない".into())));
+        let _ = app.update(Message::SlideSelect(0));
+        assert_eq!(app.slide_preview.as_ref().unwrap().slide.title, "表😀紙");
+        let _ = app.update(Message::ToggleSlideNotes);
+        assert!(!app.show_slide_canvas && app.show_slide_notes);
+        let _ = app.update(Message::ToggleSlideCanvas);
+        assert!(app.show_slide_canvas && !app.show_slide_notes);
+        let _ = app.update(Message::ToggleSlideCanvas);
+        assert!(app.slide_preview.is_none());
+        let Content::Slides(slides) = &app.doc().content else {
+            unreachable!()
+        };
+        assert!(slides.iter().all(|slide| !slide.body.contains("入力しない")));
+    }
+
+    #[test]
     fn speaker_notes_can_be_created_on_a_new_slide_and_reopened() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Presentation));
         let _ = app.update(Message::ToggleSlideNotes);
         assert!(app.slide_notes_editable);
         let preview_id = |app: &App| {
-            app.slide_notes_preview
+            app.slide_preview
                 .as_ref()
                 .and_then(|preview| preview.image.as_ref())
                 .unwrap()
@@ -33948,7 +33974,7 @@ struct PreviewLocation {
     title: String,
 }
 
-struct SlideNotesPreview {
+struct SlideCanvasPreview {
     index: usize,
     size: crate::slides::SlideSize,
     package: Option<std::sync::Weak<formats::Package>>,
@@ -33957,7 +33983,7 @@ struct SlideNotesPreview {
     reduced: std::cell::RefCell<Option<([u32; 2], image::Handle)>>,
 }
 
-impl SlideNotesPreview {
+impl SlideCanvasPreview {
     fn image_for_viewport(&self, original: &image::Handle, viewport: iced::Size) -> image::Handle {
         let image::Handle::Rgba {
             width,
@@ -34233,6 +34259,7 @@ pub enum Message {
     MoveSlide(bool),
     ToggleSlideHidden,
     ToggleSlideNotes,
+    ToggleSlideCanvas,
     ResizeSlideNotes(widget::pane_grid::ResizeEvent),
     IncludeHiddenSlides(bool),
     SlideHandout(crate::slides::Handout),
@@ -35589,10 +35616,11 @@ pub struct App {
     word_typing_style: Option<Style>,
     slide_editor: text_editor::Content,
     slide_notes_editor: text_editor::Content,
-    slide_notes_preview: Option<SlideNotesPreview>,
+    slide_preview: Option<SlideCanvasPreview>,
     slide_notes_panes: widget::pane_grid::State<SlideNotesRegion>,
     slide_notes_editable: bool,
     show_slide_notes: bool,
+    show_slide_canvas: bool,
     show_warnings: bool,
     status: String,
     find: String,
@@ -36636,10 +36664,11 @@ impl App {
             word_typing_style: None,
             slide_editor: text_editor::Content::new(),
             slide_notes_editor: text_editor::Content::new(),
-            slide_notes_preview: None,
+            slide_preview: None,
             slide_notes_panes: slide_notes_panes(),
             slide_notes_editable: false,
             show_slide_notes: false,
+            show_slide_canvas: false,
             status,
             show_warnings: false,
             find: String::new(),
@@ -37113,6 +37142,7 @@ impl App {
             self.print_target = PrintTarget::CurrentSheet;
         }
         self.show_slide_notes = false;
+        self.show_slide_canvas = false;
         self.include_hidden_slides = false;
         self.slide_print_target = SlidePrintTarget::All;
         self.slide_print_range.clear();
@@ -37201,22 +37231,25 @@ impl App {
                 self.slide_notes_editor = text_editor::Content::with_text(&slide.notes);
             }
         }
-        self.refresh_slide_notes_preview();
+        self.refresh_slide_preview();
     }
 
-    fn refresh_slide_notes_preview(&mut self) {
+    fn refresh_slide_preview(&mut self) {
         let doc = &self.tabs[self.active].doc;
         let Content::Slides(slides) = &doc.content else {
-            self.slide_notes_preview = None;
+            self.slide_preview = None;
             return;
         };
-        let Some(slide) = slides.get(self.slide).filter(|_| self.show_slide_notes) else {
-            self.slide_notes_preview = None;
+        let Some(slide) = slides
+            .get(self.slide)
+            .filter(|_| self.show_slide_notes || self.show_slide_canvas)
+        else {
+            self.slide_preview = None;
             return;
         };
         let mut visual = slide.clone();
         visual.notes = String::new();
-        if self.slide_notes_preview.as_ref().is_some_and(|preview| {
+        if self.slide_preview.as_ref().is_some_and(|preview| {
             preview.index == self.slide
                 && preview.size == doc.slide_size
                 && preview.slide == visual
@@ -37244,7 +37277,7 @@ impl App {
             let (width, height, rgba) = self.engine.raster(page, scale);
             Some(image::Handle::from_rgba(width, height, rgba))
         });
-        self.slide_notes_preview = Some(SlideNotesPreview {
+        self.slide_preview = Some(SlideCanvasPreview {
             index: self.slide,
             size: doc.slide_size,
             package: doc.package.as_ref().map(std::sync::Arc::downgrade),
@@ -37889,7 +37922,7 @@ impl App {
         true
     }
     fn persist(&mut self) {
-        self.refresh_slide_notes_preview();
+        self.refresh_slide_preview();
         self.persist_session();
     }
 
@@ -43452,7 +43485,8 @@ impl App {
                 self.edit_word_body(action);
             }
             Message::SlideTitle(s) => {
-                if self.doc().read_only
+                if self.show_slide_canvas
+                    || self.doc().read_only
                     || !matches!(&self.doc().content, Content::Slides(slides) if self.slide < slides.len())
                 {
                     return Task::none();
@@ -43466,7 +43500,8 @@ impl App {
             }
             Message::SlideBody(action) => {
                 let edit = action.is_edit();
-                if (edit && self.doc().read_only)
+                if self.show_slide_canvas
+                    || (edit && self.doc().read_only)
                     || !matches!(&self.doc().content, Content::Slides(slides) if self.slide < slides.len())
                 {
                     return Task::none();
@@ -44004,7 +44039,7 @@ impl App {
                 };
                 return iced::clipboard::write(content);
             }
-            Message::Paste if !self.doc().read_only => {
+            Message::Paste if !self.doc().read_only && !self.show_slide_canvas => {
                 if matches!(self.doc().content, Content::Sheets(_)) && self.capture_path.is_none() {
                     if self.native_clipboard.is_none() {
                         self.native_clipboard = arboard::Clipboard::new().ok();
@@ -56538,9 +56573,19 @@ impl App {
             Message::ToggleSlideNotes => {
                 if self.doc().kind() == Kind::Presentation {
                     self.show_slide_notes = !self.show_slide_notes;
+                    self.show_slide_canvas = false;
                     self.preview = false;
                     self.browser = false;
-                    self.refresh_slide_notes_preview();
+                    self.refresh_slide_preview();
+                }
+            }
+            Message::ToggleSlideCanvas => {
+                if self.doc().kind() == Kind::Presentation {
+                    self.show_slide_canvas = !self.show_slide_canvas;
+                    self.show_slide_notes = false;
+                    self.preview = false;
+                    self.browser = false;
+                    self.refresh_slide_preview();
                 }
             }
             Message::ResizeSlideNotes(event) => {
@@ -57996,6 +58041,7 @@ impl App {
             }
             if let Some((index, note_match)) = next.or(first) {
                 self.show_slide_notes |= note_match;
+                self.show_slide_canvas &= !note_match;
                 self.preview = false;
                 let task = self.update(Message::SlideSelect(index));
                 self.status = format!("{count} 件一致（スライド {}）", index + 1);
@@ -58216,6 +58262,7 @@ impl App {
             self.preview,
             self.show_slide_notes,
             self.slide_notes_editable,
+            self.show_slide_canvas,
         );
         let mut regions: [Option<Element<'_, Message>>; WORKSPACE_REGION_STATUS + 1] =
             [const { None }; WORKSPACE_REGION_STATUS + 1];
@@ -58855,6 +58902,21 @@ impl App {
         .into()
     }
 
+    fn slide_preview_image(&self) -> Option<Element<'_, Message>> {
+        let preview = self.slide_preview.as_ref()?;
+        let original = preview.image.as_ref()?;
+        Some(
+            widget::responsive(move |viewport| {
+                image::Image::new(preview.image_for_viewport(original, viewport))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .content_fit(iced::ContentFit::Contain)
+                    .into()
+            })
+            .into(),
+        )
+    }
+
     fn editor_view(&self, pane: crate::ui_abi::WorkspacePane) -> Element<'_, Message> {
         use crate::ui_abi::WorkspacePane;
         match (pane, &self.doc().content) {
@@ -59468,6 +59530,14 @@ impl App {
                     .height(Length::Fill)
                     .into()
             }
+            (WorkspacePane::SlideCanvas, Content::Slides(_)) => {
+                self.slide_preview_image().unwrap_or_else(|| {
+                    container(text(&ui_runtime::slide_workspace_labels().empty_slide))
+                        .center_x(Length::Fill)
+                        .center_y(Length::Fill)
+                        .into()
+                })
+            }
             (
                 WorkspacePane::Slides
                 | WorkspacePane::SlideNotes
@@ -59490,21 +59560,8 @@ impl App {
                     widget::pane_grid(&self.slide_notes_panes, |_, region, _| {
                         let content: Element<'_, Message> = match region {
                             SlideNotesRegion::Slide => {
-                                if let Some((preview, image)) =
-                                    self.slide_notes_preview.as_ref().and_then(|preview| {
-                                        preview.image.as_ref().map(|image| (preview, image))
-                                    })
-                                {
-                                    widget::responsive(move |viewport| {
-                                        image::Image::new(
-                                            preview.image_for_viewport(image, viewport),
-                                        )
-                                        .width(Length::Fill)
-                                        .height(Length::Fill)
-                                        .content_fit(iced::ContentFit::Contain)
-                                        .into()
-                                    })
-                                    .into()
+                                if let Some(preview) = self.slide_preview_image() {
+                                    preview
                                 } else {
                                     scrollable(
                                         column![
