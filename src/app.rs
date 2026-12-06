@@ -30377,7 +30377,7 @@ mod format_editor_tests {
         app.doc_mut().recalculate();
         app.range = "A1:B3".into();
         let _ = app.update(Message::Chart);
-        let _ = app.update(Message::ChartAxisLabelRotationDraft(0, "縦書き".into()));
+        let _ = app.update(Message::ChartAxisLabelRotationDraft(0, "縦書き 30".into()));
         let _ = app.update(Message::ApplyChartAxisLabelFormat);
 
         let path = std::env::temp_dir().join(format!("wxele-axis-vertical-{}.xlsx", new_chart_id()));
@@ -30389,7 +30389,7 @@ mod format_editor_tests {
         };
         assert_eq!(
             sheets[0].charts[0].category_labels.label_rotation,
-            EAST_ASIAN_AXIS_LABEL_ROTATION
+            encode_east_asian_axis_rotation(1_800_000)
         );
         let pages = layout::pages_for(
             &reopened,
@@ -30418,6 +30418,8 @@ mod format_editor_tests {
         assert_eq!(label[0].unicode, "東");
         assert_eq!(label[1].unicode, "ー");
         assert_eq!(label[2].unicode, "京");
+        assert_eq!(label[0].rotation, 30.);
+        assert_eq!(label[2].rotation, 30.);
         assert!(label.windows(2).all(|pair| pair[0].y < pair[1].y));
     }
 
@@ -61949,6 +61951,13 @@ fn parse_chart_label_rotation(input: &str) -> Option<i32> {
     if input == "縦書き" {
         return Some(EAST_ASIAN_AXIS_LABEL_ROTATION);
     }
+    if let Some(angle) = input.strip_prefix("縦書き ") {
+        return normalize_numeric_input(angle.trim())
+            .parse::<f64>()
+            .ok()
+            .filter(|angle| (-90. ..=90.).contains(angle))
+            .map(|angle| encode_east_asian_axis_rotation((angle * 60_000.).round() as i32));
+    }
     if input.is_empty() {
         return Some(0);
     }
@@ -61962,8 +61971,12 @@ fn parse_chart_label_rotation(input: &str) -> Option<i32> {
 fn chart_label_rotation_text(rotation: i32) -> String {
     if rotation == STACKED_AXIS_LABEL_ROTATION {
         "縦積み".into()
-    } else if rotation == EAST_ASIAN_AXIS_LABEL_ROTATION {
-        "縦書き".into()
+    } else if let Some(angle) = east_asian_axis_rotation_angle(rotation) {
+        if angle == 0 {
+            "縦書き".into()
+        } else {
+            format!("縦書き {}", f64::from(angle) / 60_000.)
+        }
     } else {
         (f64::from(rotation) / 60_000.).to_string()
     }

@@ -11641,12 +11641,15 @@ pub(super) fn write_axis_label_rotation(tx: &mut Element, rotation: i32) {
         tx.push(Element::new(&format!("{prefix}:p")));
     }
     let body = tx.elements_mut().nth(body_index.unwrap_or(0)).unwrap();
-    let (direction, angle) = match rotation {
-        STACKED_AXIS_LABEL_ROTATION => ("wordArtVert", 0),
-        EAST_ASIAN_AXIS_LABEL_ROTATION => ("eaVert", 0),
-        5_400_001.. => ("vert", rotation - 5_400_000),
-        ..=-5_400_001 => ("vert270", rotation + 5_400_000),
-        _ => ("horz", rotation),
+    let (direction, angle) = if let Some(angle) = east_asian_axis_rotation_angle(rotation) {
+        ("eaVert", angle)
+    } else {
+        match rotation {
+            STACKED_AXIS_LABEL_ROTATION => ("wordArtVert", 0),
+            5_400_001.. => ("vert", rotation - MAX_AXIS_BODY_ROTATION),
+            ..=-5_400_001 => ("vert270", rotation + MAX_AXIS_BODY_ROTATION),
+            _ => ("horz", rotation),
+        }
     };
     if direction != "horz"
         || matches!(body.attr("vert").map(str::trim), Some("vert" | "vert270" | "wordArtVert" | "eaVert"))
@@ -11663,19 +11666,18 @@ fn read_axis_label_rotation(axis: &Element) -> i32 {
     else {
         return 0;
     };
-    let direction = match body.attr("vert").map(str::trim) {
-        Some("wordArtVert") => return STACKED_AXIS_LABEL_ROTATION,
-        Some("eaVert") => return EAST_ASIAN_AXIS_LABEL_ROTATION,
-        Some("vert") => 5_400_000,
-        Some("vert270") => -5_400_000,
-        _ => 0,
-    };
     let rotation = body
         .attr("rot")
         .and_then(|value| value.trim().parse::<i32>().ok())
-        .filter(|value| (-5_400_000..=5_400_000).contains(value))
+        .filter(|value| (-MAX_AXIS_BODY_ROTATION..=MAX_AXIS_BODY_ROTATION).contains(value))
         .unwrap_or_default();
-    direction + rotation
+    match body.attr("vert").map(str::trim) {
+        Some("wordArtVert") => STACKED_AXIS_LABEL_ROTATION,
+        Some("eaVert") => encode_east_asian_axis_rotation(rotation),
+        Some("vert") => MAX_AXIS_BODY_ROTATION + rotation,
+        Some("vert270") => -MAX_AXIS_BODY_ROTATION + rotation,
+        _ => rotation,
+    }
 }
 
 #[test]
@@ -11687,6 +11689,8 @@ fn axis_label_rotation_combines_writing_direction_and_angle() {
     for rotation in [
         STACKED_AXIS_LABEL_ROTATION,
         EAST_ASIAN_AXIS_LABEL_ROTATION,
+        encode_east_asian_axis_rotation(-1_350_000),
+        encode_east_asian_axis_rotation(1_800_000),
         8_100_000,
         -10_800_000,
         0,
@@ -11696,7 +11700,7 @@ fn axis_label_rotation_combines_writing_direction_and_angle() {
         write_axis_label_rotation(axis.child_mut("txPr").unwrap(), rotation);
         let reopened = super::xml::parse(&axis.bytes()).unwrap();
         assert_eq!(read_axis_label_rotation(&reopened), rotation);
-        if rotation == EAST_ASIAN_AXIS_LABEL_ROTATION {
+        if east_asian_axis_rotation_angle(rotation).is_some() {
             write_axis_label_rotation(axis.child_mut("txPr").unwrap(), 0);
             assert_eq!(read_axis_label_rotation(&axis), 0);
         }

@@ -25371,10 +25371,10 @@ fn numeric_label_box(display: &ChartAxisDisplay) -> [f32; 2] {
 }
 
 fn rotated_axis_label_box([w, h]: [f32; 2], rotation: i32) -> [f32; 2] {
-    if matches!(
-        rotation,
-        STACKED_AXIS_LABEL_ROTATION | EAST_ASIAN_AXIS_LABEL_ROTATION
-    ) {
+    if let Some(angle) = east_asian_axis_rotation_angle(rotation) {
+        return rotated_axis_label_box([h, w.max(h)], angle);
+    }
+    if rotation == STACKED_AXIS_LABEL_ROTATION {
         return [h, w.max(h)];
     }
     let (sin, cos) = rotation_trig(rotation as f32 / 60_000.);
@@ -25497,10 +25497,8 @@ fn fitted_category_label_draws(
     if width <= 0. || height <= 0. {
         return Vec::new();
     }
-    if matches!(
-        rotation,
-        STACKED_AXIS_LABEL_ROTATION | EAST_ASIAN_AXIS_LABEL_ROTATION
-    ) {
+    if rotation == STACKED_AXIS_LABEL_ROTATION || east_asian_axis_rotation_angle(rotation).is_some()
+    {
         return axis_label_draws(engine, label, style, bounds, align, rotation);
     }
     let (_, _, measured) =
@@ -25517,6 +25515,7 @@ fn east_asian_axis_label_draws(
     [x, y, w, h]: [f32; 4],
     align: cosmic_text::Align,
     center_vertically: bool,
+    angle: i32,
 ) -> Vec<Draw> {
     if w <= 0. || h <= 0. || label.is_empty() {
         return Vec::new();
@@ -25534,24 +25533,40 @@ fn east_asian_axis_label_draws(
         Some(cosmic_text::Align::Left),
         style.size * 1.2,
     );
-    let scale = (w / width.max(1.)).min(h / height.max(1.)).min(1.);
-    let fitted_width = width * scale;
+    let degrees = angle as f32 / 60_000.;
+    let [rotated_width, rotated_height] = rotated_axis_label_box([width, height], angle);
+    let scale = (w / rotated_width.max(1.))
+        .min(h / rotated_height.max(1.))
+        .min(1.);
+    let fitted_width = rotated_width * scale;
     let offset = match align {
-        cosmic_text::Align::Right => w,
-        cosmic_text::Align::Center => (w + fitted_width) / 2.,
-        _ => fitted_width,
+        cosmic_text::Align::Right => w - fitted_width,
+        cosmic_text::Align::Center => (w - fitted_width) / 2.,
+        _ => 0.,
     };
     let top = if center_vertically {
-        y + (h - height * scale).max(0.) / 2.
+        y + (h - rotated_height * scale).max(0.) / 2.
     } else {
         y
     };
+    let (sin, cos) = rotation_trig(degrees);
+    let min_y = (width * sin).min(0.) + (height * cos).min(0.);
+    let min_x = (width * cos).min(0.) - (height * sin).max(0.);
     draws
         .into_iter()
         .filter_map(|draw| {
-            engine
-                .rotate_word_vertical_draw(draw, &|[u, v]| [-v, u], 90., true)
-                .ok()
+            let draw = engine
+                .rotate_word_vertical_draw(draw, &|[u, v]| [width - v, u], 90., true)
+                .ok()?;
+            if angle == 0 {
+                return Some(draw);
+            }
+            rotate_shape_draw(
+                draw,
+                &|[u, v]| [u * cos - v * sin - min_x, u * sin + v * cos - min_y],
+                degrees,
+            )
+            .ok()
         })
         .map(|draw| transform_draw(draw, scale, x + offset, top))
         .collect()
@@ -25565,8 +25580,8 @@ fn axis_label_draws(
     align: cosmic_text::Align,
     rotation: i32,
 ) -> Vec<Draw> {
-    if rotation == EAST_ASIAN_AXIS_LABEL_ROTATION {
-        return east_asian_axis_label_draws(engine, label, style, [x, y, w, h], align, false);
+    if let Some(angle) = east_asian_axis_rotation_angle(rotation) {
+        return east_asian_axis_label_draws(engine, label, style, [x, y, w, h], align, false, angle);
     }
     if rotation == STACKED_AXIS_LABEL_ROTATION {
         if w <= 0. || h <= 0. {
@@ -25668,6 +25683,7 @@ fn east_asian_chart_axis_labels_rotate_latin_and_keep_cjk_upright() {
         [0., 0., 30., 180.],
         cosmic_text::Align::Center,
         true,
+        0,
     );
     let glyphs: Vec<_> = draws
         .iter()
@@ -26456,8 +26472,8 @@ fn draw_horizontal_bars(
             };
             let bounds = [label_x, label_top, labels, height];
             let align = category_label_alignment(&chart.category_labels, align);
-            let label_draws = if rotation == EAST_ASIAN_AXIS_LABEL_ROTATION {
-                east_asian_axis_label_draws(engine, label, &label_style, bounds, align, true)
+            let label_draws = if let Some(angle) = east_asian_axis_rotation_angle(rotation) {
+                east_asian_axis_label_draws(engine, label, &label_style, bounds, align, true, angle)
             } else {
                 fitted_category_label_draws(engine, label, &label_style, bounds, align, rotation)
             };
@@ -26552,7 +26568,7 @@ fn draw_horizontal_bars(
     }
     let label_gap = 4. * label_scale;
     // Allow longer labels to shrink when the slot has room for three full-size glyphs.
-    let minimum_label_height = if rotation == EAST_ASIAN_AXIS_LABEL_ROTATION {
+    let minimum_label_height = if east_asian_axis_rotation_angle(rotation).is_some() {
         label_height.min(label_style.size * 1.15 * 3.)
     } else {
         label_height
@@ -26568,7 +26584,7 @@ fn draw_horizontal_bars(
         },
         |interval| interval.get() as usize,
     );
-    let label_height = if rotation == EAST_ASIAN_AXIS_LABEL_ROTATION {
+    let label_height = if east_asian_axis_rotation_angle(rotation).is_some() {
         label_height.min((step * stride as f32 - label_gap).max(1.))
     } else {
         label_height

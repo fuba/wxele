@@ -3701,6 +3701,29 @@ pub struct ChartAxes {
 pub(crate) const STACKED_AXIS_LABEL_ROTATION: i32 = 255 * 60_000;
 pub(crate) const EAST_ASIAN_AXIS_LABEL_ROTATION: i32 = 256 * 60_000;
 
+// Keep the existing serialized i32 values for plain angles and vertical modes.
+// The separate range stores a vertical mode together with a DrawingML angle.
+const ANGLED_EAST_ASIAN_AXIS_LABEL_BASE: i32 = 40_000_000;
+pub(crate) const MAX_AXIS_BODY_ROTATION: i32 = 90 * 60_000;
+
+pub(crate) fn encode_east_asian_axis_rotation(angle: i32) -> i32 {
+    if angle == 0 {
+        EAST_ASIAN_AXIS_LABEL_ROTATION
+    } else {
+        ANGLED_EAST_ASIAN_AXIS_LABEL_BASE + angle
+    }
+}
+
+pub(crate) fn east_asian_axis_rotation_angle(rotation: i32) -> Option<i32> {
+    if rotation == EAST_ASIAN_AXIS_LABEL_ROTATION {
+        return Some(0);
+    }
+    let angle = rotation.checked_sub(ANGLED_EAST_ASIAN_AXIS_LABEL_BASE)?;
+    (-MAX_AXIS_BODY_ROTATION..=MAX_AXIS_BODY_ROTATION)
+        .contains(&angle)
+        .then_some(angle)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChartAxisDisplay {
