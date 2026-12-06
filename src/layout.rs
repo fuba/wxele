@@ -26167,17 +26167,19 @@ fn horizontal_label_width(
     if !chart.category_labels.labels_visible() {
         return default;
     }
+    let rotation = chart.category_labels.label_rotation;
+    let minimum = if rotation == 0 { default } else { 24. };
     // Preserve enough room for the value axis and bars on narrow charts.
-    let limit = (width * 0.45).min(width - 68.).max(default);
-    if limit == default {
-        return default;
+    let limit = (width * 0.45).min(width - 68.).max(minimum);
+    if limit == minimum {
+        return minimum;
     }
     let style = category_label_style(&chart.category_labels);
     let stride = chart
         .category_labels
         .interval
         .map_or(1, |n| n.get() as usize);
-    let mut widest = default;
+    let mut widest = minimum;
     let date_labels = dates.map(|(dates, system)| {
         let format = dates.label_format(&chart.category_labels);
         let ticks = fixed_date_interval(chart.category_labels.date_intervals[0].as_ref())
@@ -26202,21 +26204,44 @@ fn horizontal_label_width(
             .take(512)
             .map(|(label, _, _)| label.as_str()),
     );
+    let line_height = 14. * (style.size / 8.).max(1.);
     for label in labels {
         let (_, _, measured) = engine.shape_metrics(
             label,
             &style,
             0.,
             0.,
-            limit,
-            14. * (style.size / 8.).max(1.),
+            if rotation == 0 { limit } else { 1_000_000. },
+            line_height,
         );
-        widest = widest.max(measured + 4.).min(limit);
+        let [projected, _] = rotated_axis_label_box([measured, line_height], rotation);
+        widest = widest.max(projected + 4.).min(limit);
         if widest == limit {
             break;
         }
     }
     widest
+}
+
+#[test]
+fn horizontal_rotated_category_labels_use_their_projected_width() {
+    let mut chart = Chart::new("", "横棒", "A1:B2");
+    let labels = [("東京都の年度別販売状況および営業活動の概要".into(), 4., 0)];
+    let mut engine = TextEngine::default();
+    let original = horizontal_label_width(&chart, &mut engine, &labels, 400., None);
+    assert!(original > 110.);
+    for rotation in [90 * 60_000, -90 * 60_000, STACKED_AXIS_LABEL_ROTATION] {
+        chart.category_labels.label_rotation = rotation;
+        assert_eq!(
+            horizontal_label_width(&chart, &mut engine, &labels, 400., None),
+            24.,
+        );
+    }
+    chart.category_labels.label_style = Some(PieLabelTextStyle {
+        size_hundredths: 3000,
+        ..Default::default()
+    });
+    assert!(horizontal_label_width(&chart, &mut engine, &labels, 400., None) > 48.);
 }
 
 #[test]
