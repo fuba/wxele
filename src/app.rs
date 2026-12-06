@@ -807,6 +807,39 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn dragging_a_formula_reference_keeps_the_editing_cell() {
+        let mut app = app();
+        if let Content::Sheets(sheets) = &mut app.doc_mut().content {
+            sheets[0].ensure_cell(2, 2).set_user_input("2".into());
+            sheets[0].ensure_cell(3, 2).set_user_input("3".into());
+        }
+        let _ = app.update(Message::GridSelect(1, 4));
+        let _ = app.update(Message::CellInput("=SUM(".into()));
+        let _ = app.update(Message::GridSelect(3, 2));
+        assert_eq!(app.cell_input, "=SUM(B3");
+        let _ = app.update(Message::Extend(2, 2));
+        assert_eq!(app.cell_input, "=SUM(B2:B3");
+        let _ = app.update(Message::GridFinishDrag(Some((2, 2))));
+        assert_eq!(app.selected_range(), (1, 4, 1, 4));
+        let _ = app.update(Message::CellInput("=SUM(B2:B3)+".into()));
+        let _ = app.update(Message::GridSelect(2, 2));
+        let _ = app.update(Message::GridFinishSelection(Some((2, 2))));
+        assert_eq!(app.cell_input, "=SUM(B2:B3)+B2");
+        let _ = app.update(Message::Commit);
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        let cell = sheets[0].cell(1, 4).unwrap();
+        assert_eq!(cell.input, "=SUM(B2:B3)+B2");
+        assert_eq!(cell.number(), Some(7.));
+        assert!(app.formula_reference.is_none());
+        assert!(!formula_wants_reference("=\"東京+\""));
+        assert!(!formula_wants_reference("=\"東京+"));
+        assert!(!formula_wants_reference("='売上+"));
+        assert!(!formula_wants_reference("=Table[売上+"));
+    }
+
+    #[test]
     fn cell_entry_history_returns_to_the_edited_cell_after_enter() {
         let mut app = app();
         if let Content::Sheets(sheets) = &mut app.doc_mut().content {
@@ -3211,6 +3244,8 @@ mod format_editor_tests {
                 sheet: &sheets[0],
                 sheets,
                 resize_enabled: true,
+                formula_picking: false,
+                formula_outline: None,
                 clipboard_outline: None,
                 row_limit: 1_048_576,
                 overflow_index: None,
@@ -3512,6 +3547,8 @@ mod format_editor_tests {
                 sheet: &sheets[0],
                 sheets,
                 resize_enabled: true,
+                formula_picking: false,
+                formula_outline: None,
                 clipboard_outline: None,
                 row_limit: 1_048_576,
                 overflow_index: None,
@@ -3985,6 +4022,8 @@ mod format_editor_tests {
                 sheet: &sheets[0],
                 sheets,
                 resize_enabled: true,
+                formula_picking: false,
+                formula_outline: None,
                 clipboard_outline: None,
                 row_limit: 1_048_576,
                 overflow_index: None,
@@ -7326,6 +7365,8 @@ mod format_editor_tests {
             document_language: None,
             filtered_selection_rows: None,
             resize_enabled: true,
+            formula_picking: false,
+            formula_outline: None,
             clipboard_outline: None,
             row_limit: 1_048_576,
             overflow_index: None,
@@ -9021,6 +9062,8 @@ mod format_editor_tests {
             document_language: None,
             filtered_selection_rows: None,
             resize_enabled: true,
+            formula_picking: false,
+            formula_outline: None,
             clipboard_outline: None,
             row_limit: 1_048_576,
             overflow_index: None,
@@ -9129,6 +9172,8 @@ mod format_editor_tests {
             document_language: None,
             filtered_selection_rows: None,
             resize_enabled: true,
+            formula_picking: false,
+            formula_outline: None,
             clipboard_outline: None,
             row_limit: 1_048_576,
             overflow_index: None,
@@ -9225,6 +9270,8 @@ mod format_editor_tests {
             document_language: None,
             filtered_selection_rows: None,
             resize_enabled: true,
+            formula_picking: false,
+            formula_outline: None,
             clipboard_outline: None,
             row_limit: 1_048_576,
             overflow_index: None,
@@ -9275,6 +9322,8 @@ mod format_editor_tests {
             document_language: None,
             filtered_selection_rows: None,
             resize_enabled: true,
+            formula_picking: false,
+            formula_outline: None,
             clipboard_outline: None,
             row_limit: 1_048_576,
             overflow_index: None,
@@ -35689,6 +35738,34 @@ enum GroupChildSaveSource {
     Picture(String, String),
 }
 
+#[derive(Clone, Copy)]
+struct FormulaReference {
+    prefix_len: usize,
+    start: (u32, u32),
+    end: (u32, u32),
+    dragging: bool,
+}
+
+fn formula_wants_reference(input: &str) -> bool {
+    if !input.starts_with('=')
+        || !input.trim_end().ends_with(['=', '+', '-', '*', '/', '^', '&', '<', '>', ',', ';', '('])
+    {
+        return false;
+    }
+    let mut quote = None;
+    let mut brackets = 0_u32;
+    for ch in input.chars() {
+        match (quote, ch) {
+            (Some(open), close) if open == close => quote = None,
+            (None, '"' | '\'') => quote = Some(ch),
+            (None, '[') => brackets += 1,
+            (None, ']') => brackets = brackets.saturating_sub(1),
+            _ => {}
+        }
+    }
+    quote.is_none() && brackets == 0
+}
+
 pub struct App {
     name_editor: name_editor::State,
     chart_sheet_revision: u64,
@@ -35728,6 +35805,7 @@ pub struct App {
     entering_save_path: bool,
     suggested_save_path: Option<PathBuf>,
     cell_input: String,
+    formula_reference: Option<FormulaReference>,
     grid_quick_entry: bool,
     grid_inline_edit: bool,
     grid_context_menu: Option<GridContextMenu>,
@@ -36776,6 +36854,7 @@ impl App {
             entering_save_path: false,
             suggested_save_path: None,
             cell_input: String::new(),
+            formula_reference: None,
             grid_quick_entry: false,
             grid_inline_edit: false,
             grid_context_menu: None,
@@ -37491,6 +37570,7 @@ impl App {
     }
 
     fn sync_cell(&mut self) {
+        self.formula_reference = None;
         if self.print_target == PrintTarget::Selection
             && let Content::Sheets(sheets) = &self.doc().content
             && let Some(sheet) = sheets.get(self.sheet)
@@ -38202,6 +38282,7 @@ impl App {
             return false;
         }
         self.grid_quick_entry = false;
+        self.formula_reference = None;
         let inline = std::mem::take(&mut self.grid_inline_edit);
         let Content::Sheets(sheets) = &self.doc().content else {
             return inline;
@@ -38218,6 +38299,7 @@ impl App {
     }
 
     fn commit(&mut self) {
+        self.formula_reference = None;
         if self.doc().read_only || self.on_chart_sheet() {
             return;
         }
@@ -42736,6 +42818,9 @@ impl App {
                 self.open_file(p)
             }
             Message::Select(r, c) | Message::GridSelect(r, c) => {
+                if matches!(message, Message::GridSelect(..)) && self.begin_formula_reference((r, c)) {
+                    return self.focus_formula_reference();
+                }
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
                 }
@@ -42748,6 +42833,15 @@ impl App {
                 return self.focus_cell_input();
             }
             Message::Extend(r, c) | Message::GridShiftSelect(r, c) => {
+                match message {
+                    Message::Extend(..) if self.update_formula_reference((r, c)) => {
+                        return Task::none();
+                    }
+                    Message::GridShiftSelect(..) if self.begin_formula_reference((r, c)) => {
+                        return self.focus_formula_reference();
+                    }
+                    _ => {}
+                }
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
                 }
@@ -42766,6 +42860,11 @@ impl App {
             | Message::GridEditVisibleCell(..)
             | Message::GridDoubleClick(..)
             | Message::GridType(_) => {
+                if let Message::GridDoubleClick(row, col) = message
+                    && self.finish_formula_reference(Some((row, col)))
+                {
+                    return self.focus_formula_reference();
+                }
                 if self.doc().read_only || self.preview || self.browser {
                     return Task::none();
                 }
@@ -43163,6 +43262,9 @@ impl App {
                 }
             }
             Message::GridExtendAtEdge { cell, scroll } => {
+                if self.update_formula_reference(cell) {
+                    return self.update(Message::Scroll(scroll.0, scroll.1));
+                }
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
                 }
@@ -43170,6 +43272,9 @@ impl App {
                 return self.update(Message::Scroll(scroll.0, scroll.1));
             }
             Message::GridFinishSelection(cell) | Message::GridFinishDrag(cell) => {
+                if self.finish_formula_reference(cell) {
+                    return self.focus_formula_reference();
+                }
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
                 }
@@ -43314,6 +43419,7 @@ impl App {
             }
             Message::CellInput(s) => {
                 if !self.doc().read_only {
+                    self.formula_reference = None;
                     self.grid_quick_entry = false;
                     self.cell_input = s;
                 }
@@ -58079,6 +58185,66 @@ impl App {
         self.sync_cell();
     }
 
+    fn can_begin_formula_reference(&self) -> bool {
+        !self.doc().read_only
+            && !self.browser
+            && !self.preview
+            && !self.ruby_preedit
+            && formula_wants_reference(&self.cell_input)
+            && matches!(&self.doc().content, Content::Sheets(sheets)
+                if sheets.get(self.sheet).is_some_and(|sheet| {
+                    sheet.chart_sheet_print.is_none()
+                        && sheet.cell(self.selected.0, self.selected.1)
+                            .is_none_or(|cell| !cell.has_user_input(&self.cell_input))
+                }))
+    }
+
+    fn begin_formula_reference(&mut self, cell: (u32, u32)) -> bool {
+        if !self.can_begin_formula_reference() {
+            return false;
+        }
+        self.formula_reference = Some(FormulaReference {
+            prefix_len: self.cell_input.len(),
+            start: cell,
+            end: cell,
+            dragging: true,
+        });
+        self.grid_context_menu = None;
+        self.update_formula_reference(cell)
+    }
+
+    fn update_formula_reference(&mut self, cell: (u32, u32)) -> bool {
+        let Some(reference) = self.formula_reference.as_mut().filter(|reference| reference.dragging)
+        else {
+            return false;
+        };
+        reference.end = cell;
+        let (top, left, bottom, right) = grid_rect(reference.start, reference.end);
+        self.cell_input.truncate(reference.prefix_len);
+        self.cell_input.push_str(&address(top, left));
+        if (top, left) != (bottom, right) {
+            self.cell_input.push(':');
+            self.cell_input.push_str(&address(bottom, right));
+        }
+        true
+    }
+
+    fn finish_formula_reference(&mut self, cell: Option<(u32, u32)>) -> bool {
+        let Some(reference) = self.formula_reference.filter(|reference| reference.dragging) else {
+            return false;
+        };
+        self.update_formula_reference(cell.unwrap_or(reference.end));
+        if let Some(reference) = &mut self.formula_reference {
+            reference.dragging = false;
+        }
+        true
+    }
+
+    fn focus_formula_reference(&self) -> Task<Message> {
+        widget::operation::focus("cell-input")
+            .chain(widget::operation::move_cursor_to_end("cell-input"))
+    }
+
     fn focus_cell_input(&self) -> Task<Message> {
         Task::batch([
             widget::operation::focus("cell-input"),
@@ -59188,6 +59354,10 @@ impl App {
                     })
                     .flatten(),
                     resize_enabled: editable,
+                    formula_picking: self.can_begin_formula_reference(),
+                    formula_outline: self.formula_reference.map(|reference| {
+                        grid_rect(reference.start, reference.end)
+                    }),
                     clipboard_outline: self.sheet_clipboard.as_ref().and_then(
                         |(origin, _, copy)| {
                             (origin == &self.tabs[self.active].id
@@ -60781,6 +60951,8 @@ struct Grid<'a> {
     document_language: Option<String>,
     fill_source: Option<PrintArea>,
     clipboard_outline: Option<PrintArea>,
+    formula_picking: bool,
+    formula_outline: Option<PrintArea>,
     resize_enabled: bool,
     row_limit: u32,
     overflow_index: Option<std::rc::Rc<crate::cells::ViewportOverflowIndex>>,
@@ -62627,6 +62799,7 @@ impl canvas::Program<Message> for Grid<'_> {
             event,
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
         ) && !state.shift_down
+            && !self.formula_picking
             && let (Some(source), Some(point)) = (self.fill_source, point)
             && self.fill_handle_hit(bounds, point)
         {
@@ -63246,7 +63419,7 @@ impl canvas::Program<Message> for Grid<'_> {
             Cell(u32, u32),
         }
         let hit = point.map_or(Hit::None, |point| {
-            if matches!(event, E::Press) {
+            if matches!(event, E::Press) && !self.formula_picking {
                 if let Some((axis, index)) = self.outline_button_at(point, bounds) {
                     return Hit::Outline(axis, index);
                 }
@@ -64473,7 +64646,12 @@ impl canvas::Program<Message> for Grid<'_> {
             geometry.push(markers.into_geometry());
         }
 
-        if let Some((top, left, bottom, right)) = self.clipboard_outline {
+        for ((top, left, bottom, right), formula) in self
+            .clipboard_outline
+            .map(|area| (area, false))
+            .into_iter()
+            .chain(self.formula_outline.map(|area| (area, true)))
+        {
             let mut covered_rows = rows
                 .iter()
                 .filter(|&&(row, _, _)| (top..=bottom).contains(&row));
@@ -64527,6 +64705,19 @@ impl canvas::Program<Message> for Grid<'_> {
                     ),
                 ] {
                     if !enabled || start >= end {
+                        continue;
+                    }
+                    if formula {
+                        let edge = if horizontal {
+                            [start, fixed, end - start, 2.]
+                        } else {
+                            [fixed, start, 2., end - start]
+                        };
+                        static REFERENCE_EDGE: std::sync::OnceLock<image::Handle> =
+                            std::sync::OnceLock::new();
+                        let color = REFERENCE_EDGE
+                            .get_or_init(|| image::Handle::from_rgba(1, 1, vec![38, 101, 167, 255]));
+                        paint_selection(&mut overlay, edge, color);
                         continue;
                     }
                     let mut at = start;
