@@ -887,6 +887,10 @@ mod format_editor_tests {
         let _ = app.update(Message::GridSelect(2, 3));
         let _ = app.update(Message::GridFinishDrag(Some((3, 2))));
         assert_eq!(app.cell_input, "=SUM($B$2:B3");
+        assert_eq!(
+            app.formula_reference.unwrap().region(),
+            PrintRegion::Cells((2, 2, 3, 2))
+        );
         let _ = app.update(Message::Key(
             keyboard::Key::Named(keyboard::key::Named::F4),
             keyboard::Modifiers::empty(),
@@ -896,6 +900,10 @@ mod format_editor_tests {
         let _ = app.update(Message::GridSelectDimension(Axis::Column, 3));
         let _ = app.update(Message::GridFinishDrag(None));
         assert_eq!(app.cell_input, "=SUM(B:C");
+        assert_eq!(
+            app.formula_reference.unwrap().region(),
+            PrintRegion::Columns(2, 3)
+        );
         let _ = app.update(Message::CellInput("=SUM($B$2:$B$3)".into()));
         let _ = app.update(Message::ApplyCellDraft);
         let Content::Sheets(sheets) = &app.doc().content else {
@@ -35955,6 +35963,9 @@ impl FormulaReference {
         let column_mark = if matches!(self.lock, Absolute | Column) { "$" } else { "" };
         let row_mark = if matches!(self.lock, Absolute | Row) { "$" } else { "" };
         let cell = |row, col| format!("{column_mark}{}{row_mark}{row}", column_heading(col, false));
+        if self.endpoint_only {
+            return cell(row, col);
+        }
         let first = cell(top, left);
         if (top, left) == (bottom, right) {
             first
@@ -35978,6 +35989,40 @@ fn formula_heading_cell(axis: crate::sheet_edit::Axis, index: u32) -> (u32, u32)
     match axis {
         crate::sheet_edit::Axis::Row => (index, 1),
         crate::sheet_edit::Axis::Column => (1, index),
+    }
+}
+
+fn typed_formula_range_start(
+    prefix: &str,
+    axis: Option<crate::sheet_edit::Axis>,
+) -> Option<(u32, u32)> {
+    use crate::sheet_edit::Axis;
+    let left = prefix.trim_end().strip_suffix(':')?.trim_end();
+    let boundary = left
+        .trim_end_matches(|ch: char| ch.is_ascii_alphanumeric() || ch == '$')
+        .len();
+    if !left[..boundary]
+        .ends_with(|ch: char| ch.is_whitespace() || "=+-*/^&<>,;(!:".contains(ch))
+    {
+        return None;
+    }
+    let endpoint = &left[boundary..];
+    match axis {
+        Some(Axis::Row) => endpoint
+            .strip_prefix('$')
+            .unwrap_or(endpoint)
+            .parse::<u32>()
+            .ok()
+            .filter(|row| (1..=1_048_576).contains(row))
+            .map(|row| (row, 1)),
+        Some(Axis::Column) => {
+            let letters = endpoint.strip_prefix('$').unwrap_or(endpoint);
+            if !letters.bytes().all(|ch| ch.is_ascii_alphabetic()) {
+                return None;
+            }
+            parse_address(&format!("{letters}1"))
+        }
+        None => parse_address(endpoint),
     }
 }
 
@@ -58528,15 +58573,17 @@ impl App {
         let prefix = self.formula_reference_prefix();
         let prefix_len = prefix.len();
         let endpoint_only = prefix.trim_end().ends_with(':');
+        let start = if endpoint_only {
+            typed_formula_range_start(prefix, axis).unwrap_or(cell)
+        } else {
+            self.formula_reference
+                .filter(|reference| extend && reference.sheet == self.sheet && reference.axis == axis)
+                .map_or(cell, |reference| reference.start)
+        };
         self.formula_reference = Some(FormulaReference {
             sheet: self.sheet,
             prefix_len,
-            start: self
-                .formula_reference
-                .filter(|reference| {
-                    !endpoint_only && extend && reference.sheet == self.sheet && reference.axis == axis
-                })
-                .map_or(cell, |reference| reference.start),
+            start,
             end: cell,
             axis,
             lock: self
@@ -58556,9 +58603,6 @@ impl App {
             return false;
         };
         reference.end = cell;
-        if reference.endpoint_only {
-            reference.start = cell;
-        }
         let reference = *reference;
         self.write_formula_reference(reference);
         true
