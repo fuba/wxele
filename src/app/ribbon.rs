@@ -2054,6 +2054,8 @@ impl App {
         .into()
     }
     fn print_feed_controls(settings: &PrintSettings, chart: bool) -> Element<'static, Message> {
+        let source_style = ui_runtime::print_field(PrintField::PaperSource);
+        let duplex_style = ui_runtime::print_field(PrintField::Duplex);
         let source = PaperSourceChoice(settings.paper_source);
         let mut sources = [
             None,
@@ -2085,9 +2087,10 @@ impl App {
                     Message::SheetPrintPaperSource(choice.0)
                 }
             })
-            .text_size(11)
-            .padding(3)
-            .width(105),
+            .text_size(source_style.text_size)
+            .padding(source_style.padding)
+            .width(source_style.width)
+            .style(toolbar_picker),
             pick_list(duplex, Some(DuplexChoice(settings.duplex)), move |choice| {
                 if chart {
                     Message::ChartPrintSetup(ChartPrintOption::Duplex(choice.0))
@@ -2095,9 +2098,10 @@ impl App {
                     Message::SheetPrintDuplex(choice.0)
                 }
             })
-            .text_size(11)
-            .padding(3)
-            .width(105),
+            .text_size(duplex_style.text_size)
+            .padding(duplex_style.padding)
+            .width(duplex_style.width)
+            .style(toolbar_picker),
         ]
         .spacing(3)
         .into()
@@ -11639,15 +11643,18 @@ impl App {
                                     .on_input_maybe(editable.then_some(Message::Footer))
                             ]
                             .spacing(4).into(),
-                        PrintGroup::HeaderVariants => column![
+                        PrintGroup::HeaderVariants => {
+                            let spec = ui_runtime::print_field(PrintField::HeaderVariant);
+                            column![
                                 pick_list(
                                     vec!["通常".to_string(), "先頭".into(), "偶数".into()],
                                     Some(self.header_variant.to_string()),
                                     Message::HeaderVariant
                                 )
-                                .text_size(11)
-                                .padding(3)
-                                .width(130),
+                                .text_size(spec.text_size)
+                                .padding(spec.padding)
+                                .width(spec.width)
+                                .style(toolbar_picker),
                                 row![
                                     print_checkbox(PrintToggle::DifferentFirst, variants.is_some_and(|v| v.different_first))
                                         .on_toggle_maybe(editable.then_some(Message::DifferentFirst)),
@@ -11656,7 +11663,8 @@ impl App {
                                 ]
                                 .spacing(6)
                             ]
-                            .spacing(4).into(),
+                            .spacing(4).into()
+                        },
                         PrintGroup::Placement => column![
                                 print_checkbox(PrintToggle::CenterHorizontal, s.center_horizontal)
                                     .on_toggle_maybe(editable.then_some(Message::CenterHorizontal)),

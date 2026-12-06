@@ -1408,6 +1408,9 @@ pub enum PrintField {
     SlideScope,
     SlideShow,
     PartialBreaks,
+    PaperSource,
+    Duplex,
+    HeaderVariant,
 }
 
 #[derive(Clone, Copy)]
@@ -1418,7 +1421,7 @@ pub enum PrintItem {
 }
 
 impl PrintField {
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 34] = [
         Self::Range,
         Self::LegacyRange,
         Self::FitWide,
@@ -1450,6 +1453,9 @@ impl PrintField {
         Self::SlideScope,
         Self::SlideShow,
         Self::PartialBreaks,
+        Self::PaperSource,
+        Self::Duplex,
+        Self::HeaderVariant,
     ];
 }
 

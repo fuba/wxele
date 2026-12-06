@@ -7906,31 +7906,10 @@ mod tests {
             let spec = print_field(field);
             assert!(!spec.label.is_empty());
             assert!(spec.width > 0);
-            let uses_ribbon_size = matches!(
-                field,
-                PrintField::Range
-                    | PrintField::LegacyRange
-                    | PrintField::RepeatRows
-                    | PrintField::RepeatColumns
-                    | PrintField::RowBreaks
-                    | PrintField::ColumnBreaks
-                    | PrintField::PartialBreaks
-                    | PrintField::FitWide
-                    | PrintField::FitTall
-                    | PrintField::Scale
-                    | PrintField::PaperWidth
-                    | PrintField::PaperHeight
-                    | PrintField::MarginLeft
-                    | PrintField::MarginRight
-                    | PrintField::MarginTop
-                    | PrintField::MarginBottom
-                    | PrintField::MarginHeader
-                    | PrintField::MarginFooter
-                    | PrintField::HeaderFont
-                    | PrintField::HeaderSize
-                    | PrintField::HeaderColor
-            );
-            if uses_ribbon_size {
+            if matches!(field, PrintField::Copies | PrintField::OutputPages) {
+                assert_eq!(spec.text_size, 16.);
+                assert_eq!(spec.padding, [4, 6]);
+            } else {
                 assert_eq!(
                     spec.text_size,
                     f32::from(crate::ui_abi::RIBBON_FIELD_TEXT_SIZE)
@@ -7939,11 +7918,6 @@ mod tests {
                     spec.padding,
                     crate::ui_abi::RIBBON_FIELD_PADDING.map(u16::from)
                 );
-            } else if matches!(field, PrintField::Copies | PrintField::OutputPages) {
-                assert_eq!(spec.text_size, 16.);
-                assert_eq!(spec.padding, [4, 6]);
-            } else {
-                assert_eq!(spec.text_size, 11.);
             }
         }
         assert_eq!(print_field(PrintField::PaperWidth).label, "幅");
