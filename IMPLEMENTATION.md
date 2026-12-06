@@ -3561,3 +3561,8 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 - Windows の1200×750 pxの比較では、選択セルの上端が y=383 から y=318 に移動した。「検索」の自動表示も実行版で確認した。画像と計測値は `artifacts/compact-ribbon/`。配布物は `dist/compact-ribbon/wxele-0.1.0-windows-x64.zip`。Linux のライブラリテスト1,899件が通過した。
 - 同じ変更を含む Linux x64 版を WSL で起動し、960×600 px の画面で1行のリボンヘッダー、ふりがな、絵文字を確認した。6形式から出力した計7ページの PDF は直前の Linux 検証結果とバイト一致した。配布アーカイブ `dist/compact-ribbon/wxele-0.1.0-linux-x64.tar.gz` は全1,045ファイルを目録と照合した。Windows・Linux x64 の配布物では、JavaScript・Node.js・非 Rust 処理エンジンを対象にした依存監査が通過した。証跡は `artifacts/linux-compact-ribbon/`。
 - Windows x64 の `e1ce0903` 配布版から、6形式の既存サンプル計7ページを Microsoft Print to PDF で印刷した。アプリの直接 PDF 出力とページ数・順序が一致し、用紙寸法差は最大0.04 pt、描画外接矩形の差は全ページで96 dpiの1 px以内だった。証跡は `artifacts/windows-compact-ribbon-printer/`。
+
+## macOS Apple Silicon・Intel のコンパイル検査（2da36774）
+
+- Windows 上で両 Mac ターゲットの `cargo check --release --locked --offline --tests` が通過した。両方の Wasm UI は Windows x64 配布版に埋め込まれたモジュールとバイト一致した。Linux x64 配布版との差は診断用ソースパスの区切り1バイト。Wasm の外部インポートは0件、エクスポートは199件だった。
+- Windows・macOS・Linux の x64／Arm64 6構成で、JavaScript・Node.js・非 Rust 処理エンジンを対象にした依存監査が通過した。Windows 配布版を保持したうえで、再生成可能なビルド出力を整理し、5 GB上限のラッパーで実行した。macOS でのリンク・署名・起動・IME・印刷は未確認。証跡は `artifacts/macos-compact-ribbon/`。
