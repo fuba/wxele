@@ -164,7 +164,7 @@ struct TextBodies {
     direct_properties: HashMap<usize, TextProperties>,
     outline_properties: HashMap<usize, TextProperties>,
     paragraph_formats: HashMap<usize, Vec<(u8, write::BulletProperties)>>,
-    underlines: HashMap<usize, Vec<std::ops::Range<usize>>>,
+    underlines: HashMap<usize, Vec<(std::ops::Range<usize>, bool)>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -228,6 +228,51 @@ impl TextBodies {
             _ => {}
         }
         Ok(())
+    }
+
+    fn resolved_underlines(
+        &self,
+        index: usize,
+        text: &str,
+        master: Option<&[write::MasterTextStyle; 5]>,
+    ) -> Vec<std::ops::Range<usize>> {
+        let mut direct = self.underlines.get(&index).into_iter().flatten().peekable();
+        let mut result: Vec<std::ops::Range<usize>> = Vec::new();
+        if direct.peek().is_none()
+            && !master
+                .is_some_and(|styles| styles.iter().any(|style| style.underline == Some(true)))
+        {
+            return result;
+        }
+        let paragraphs = self.paragraph_formats.get(&index);
+        let mut offset = 0;
+        for (line, value) in text.split_inclusive('\n').enumerate() {
+            let level = paragraphs
+                .and_then(|paragraphs| paragraphs.get(line))
+                .map_or(0, |(level, _)| usize::from(*level));
+            let inherited = master.and_then(|styles| styles[level].underline);
+            for (byte, ch) in value.char_indices() {
+                let start = offset + byte;
+                while direct.peek().is_some_and(|(range, _)| range.end <= start) {
+                    direct.next();
+                }
+                let underline = direct
+                    .peek()
+                    .filter(|(range, _)| range.contains(&start))
+                    .map(|(_, underline)| *underline)
+                    .or(inherited);
+                if underline == Some(true) {
+                    let end = start + ch.len_utf8();
+                    if let Some(last) = result.last_mut().filter(|last| last.end == start) {
+                        last.end = end;
+                    } else {
+                        result.push(start..end);
+                    }
+                }
+            }
+            offset += value.len();
+        }
+        result
     }
 }
 
@@ -393,6 +438,52 @@ fn test_record(kind: u16, options: u16, data: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn legacy_placeholder_underlines_respect_indent_and_explicit_off() {
+    let mut master = 2u16.to_le_bytes().to_vec();
+    for flags in [4u16, 0] {
+        master.extend(0u32.to_le_bytes());
+        master.extend(4u32.to_le_bytes());
+        master.extend(flags.to_le_bytes());
+    }
+    let master = write::master_text_styles(&master, false).unwrap();
+    let text = "前😀後\n本文";
+    let mut style = Vec::new();
+    for (count, level) in [(5u32, 0u16), (3, 1)] {
+        style.extend(count.to_le_bytes());
+        style.extend(level.to_le_bytes());
+        style.extend(0u32.to_le_bytes());
+    }
+    for (count, mask) in [(1u32, 0u32), (2, 4), (5, 0)] {
+        style.extend(count.to_le_bytes());
+        style.extend(mask.to_le_bytes());
+        if mask != 0 {
+            style.extend(0u16.to_le_bytes());
+        }
+    }
+    let mut bodies = TextBodies::default();
+    let encoded: Vec<_> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    for record in [
+        test_record(TEXT_HEADER, 0, &1u32.to_le_bytes()),
+        test_record(TEXT_CHARS, 0, &encoded),
+        test_record(write::STYLE_TEXT_PROP, 0, &style),
+    ] {
+        bodies
+            .add(Record::take(&mut record.as_slice()).unwrap())
+            .unwrap();
+    }
+    bodies.outline_properties.insert(
+        0,
+        TextProperties {
+            placeholder: true,
+            ..TextProperties::default()
+        },
+    );
+    let masters = MasterStyles::from([((0, 1), master)]);
+    let (slide, ..) = slide(&[], bodies, &masters).unwrap();
+    assert_eq!(slide.legacy_text_underlines[1], [0..3, 7..11]);
+}
+
+#[test]
 fn legacy_text_underlines_survive_pptx_conversion_and_keep_emoji_intact() {
     let mut text = TextBodies::default();
     for (kind, input, underlined_units) in [(0u32, "前😀後", 2u32), (1, "A字B", 1)] {
@@ -417,7 +508,7 @@ fn legacy_text_underlines_survive_pptx_conversion_and_keep_emoji_intact() {
                 .unwrap();
         }
     }
-    let (mut slide, ..) = slide(&[], text, &MasterBullets::new()).unwrap();
+    let (mut slide, ..) = slide(&[], text, &MasterStyles::new()).unwrap();
     assert_eq!(slide.legacy_text_underlines, [vec![3..7], vec![1..4]]);
     slide.set_title("追加😀後".into());
     let mut doc = Document::new(crate::model::Kind::Presentation);
@@ -471,7 +562,7 @@ fn outline_levels_follow_visible_legacy_text_and_utf16_offsets() {
         text.add(Record::take(&mut record.as_slice()).unwrap())
             .unwrap();
     }
-    let (mut slide, ..) = slide(&[], text, &MasterBullets::new()).unwrap();
+    let (mut slide, ..) = slide(&[], text, &MasterStyles::new()).unwrap();
     assert_eq!(slide.legacy_outline_levels, [0, 2, 1]);
     slide.set_body(slide.body.replace("한국어", "한국어\n中文"));
     // The existing separator is part of the common prefix. The inserted
@@ -519,7 +610,7 @@ fn rotated_group_preserves_text_box_in_pptx() {
     child.extend(record(CLIENT_TEXTBOX, 0, &textbox));
     group.extend(record(0xf004, 0xf, &child));
     let drawing = record(DRAWING, 0xf, &record(0xf003, 0xf, &group));
-    let (slide, ..) = slide(&drawing, TextBodies::default(), &MasterBullets::new()).unwrap();
+    let (slide, ..) = slide(&drawing, TextBodies::default(), &MasterStyles::new()).unwrap();
     assert_eq!(slide.legacy_text_rotations, [90 << 16]);
     assert_eq!(slide.legacy_text_font_scales, [3_000_000]);
     let expected_insets = [[Some(50_800), Some(38_100), Some(182_880), Some(0)]];
@@ -647,7 +738,7 @@ fn slide_text_flow_is_read_from_the_containing_shape() {
     let (slide, ..) = slide(
         &record(DRAWING, 0xf, &children),
         TextBodies::default(),
-        &MasterBullets::new(),
+        &MasterStyles::new(),
     )
     .unwrap();
     assert_eq!(slide.legacy_text_flow, [2, 0]);
@@ -872,12 +963,12 @@ fn hidden_container(container: Record<'_>) -> Result<bool> {
     Ok(hidden)
 }
 
-type MasterBullets = HashMap<(u32, u32), [write::BulletProperties; 5]>;
+type MasterStyles = HashMap<(u32, u32), [write::MasterTextStyle; 5]>;
 
 fn slide(
     mut children: &[u8],
     mut text: TextBodies,
-    master_bullets: &MasterBullets,
+    master_styles: &MasterStyles,
 ) -> Result<(Slide, u32, TextBodies, background::Background)> {
     let mut hidden = false;
     let mut notes_id = 0;
@@ -946,6 +1037,10 @@ fn slide(
             font_scale,
             placeholder,
         } = properties.get(&index).copied().unwrap_or_default();
+        let inherited = placeholder
+            .then(|| master_styles.get(&(master_id, *text_type)))
+            .flatten();
+        let underlines = text.resolved_underlines(index, value, inherited);
         if matches!(text_type, 0 | 6) && title.is_empty() {
             title = value.clone();
             flows[0] = flow;
@@ -955,9 +1050,7 @@ fn slide(
             title_alignment = alignment;
             title_no_wrap = no_wrap;
             title_font_scale = font_scale;
-            if let Some(ranges) = text.underlines.get(&index) {
-                legacy_text_underlines[0].clone_from(ranges);
-            }
+            legacy_text_underlines[0] = underlines;
         } else {
             if body.is_empty() {
                 flows[1] = flow;
@@ -965,17 +1058,12 @@ fn slide(
                 flows[1] = 0;
             }
             body.push(value.as_str());
-            if let Some(ranges) = text.underlines.get(&index) {
-                legacy_text_underlines[1].extend(
-                    ranges
-                        .iter()
-                        .map(|range| body_offset + range.start..body_offset + range.end),
-                );
-            }
+            legacy_text_underlines[1].extend(
+                underlines
+                    .into_iter()
+                    .map(|range| body_offset + range.start..body_offset + range.end),
+            );
             body_offset += value.len() + 1;
-            let inherited = placeholder
-                .then(|| master_bullets.get(&(master_id, *text_type)))
-                .flatten();
             let paragraphs = text.paragraph_formats.get(&index);
             for (line, _) in value.split('\n').enumerate() {
                 let (level, bullet) = paragraphs
@@ -987,7 +1075,7 @@ fn slide(
                     .copied()
                     .unwrap_or_default();
                 body_levels.push(level);
-                body_bullets.push(bullet.resolve(master));
+                body_bullets.push(bullet.resolve(master.bullets));
             }
             body_box_starts.push(body_flows.len());
             body_flows.extend(std::iter::repeat_n(flow, value.split('\n').count()));
@@ -1192,7 +1280,7 @@ fn parse(bytes: &[u8], current_user: &[u8]) -> Result<Presentation> {
     let mut slide_objects = Vec::new();
     let mut notes = HashMap::new();
     let mut masters = HashMap::new();
-    let mut master_bullets = MasterBullets::new();
+    let mut master_styles = MasterStyles::new();
     let mut named_shows = Vec::new();
     let mut show_info = None;
     while !children.is_empty() {
@@ -1270,10 +1358,9 @@ fn parse(bytes: &[u8], current_user: &[u8]) -> Result<Presentation> {
                             if child.kind == 0x0fa3 {
                                 let instance = child.options >> 4;
                                 if let Some(bullets) =
-                                    write::master_bullets(child.data, instance >= 5)
+                                    write::master_text_styles(child.data, instance >= 5)
                                 {
-                                    master_bullets
-                                        .insert((master_id, u32::from(instance)), bullets);
+                                    master_styles.insert((master_id, u32::from(instance)), bullets);
                                 }
                             }
                             style.add(child)?;
@@ -1316,7 +1403,7 @@ fn parse(bytes: &[u8], current_user: &[u8]) -> Result<Presentation> {
     let mut note_objects = Vec::with_capacity(slides.len());
     let mut slide_text = Vec::with_capacity(slides.len());
     for (index, (data, text, slide_id)) in slides.into_iter().enumerate() {
-        let (mut slide, notes_id, text, background) = slide(data, text, &master_bullets)?;
+        let (mut slide, notes_id, text, background) = slide(data, text, &master_styles)?;
         let (_, offset) = slide_objects[index];
         slide.legacy_shapes = drawing::read(Record::at(bytes, offset, SLIDE)?.data, |color| {
             background.resolve_fill(color, &masters)

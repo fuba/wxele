@@ -109,15 +109,29 @@ fn bullet_properties(bytes: &[u8]) -> BulletProperties {
     BulletProperties { enabled, character }
 }
 
-pub(in crate::formats::legacy::ppt) fn master_bullets(
+#[derive(Clone, Copy, Default)]
+pub(in crate::formats::legacy::ppt) struct MasterTextStyle {
+    pub bullets: BulletProperties,
+    pub underline: Option<bool>,
+}
+
+fn underline_property(bytes: &[u8]) -> Option<bool> {
+    const UNDERLINE: u16 = 0x0004;
+    if u32at(bytes, 0).ok()? & u32::from(UNDERLINE) == 0 {
+        return None;
+    }
+    Some(u16at(bytes, 4).ok()? & UNDERLINE != 0)
+}
+
+pub(in crate::formats::legacy::ppt) fn master_text_styles(
     bytes: &[u8],
     explicit_levels: bool,
-) -> Option<[BulletProperties; 5]> {
+) -> Option<[MasterTextStyle; 5]> {
     let count = u16at(bytes, 0).ok()?;
     if !(1..=5).contains(&count) {
         return None;
     }
-    let mut levels = [BulletProperties::default(); 5];
+    let mut levels = [MasterTextStyle::default(); 5];
     let mut bytes = &bytes[2..];
     for index in 0..count {
         let level = if explicit_levels {
@@ -129,8 +143,12 @@ pub(in crate::formats::legacy::ppt) fn master_bullets(
             bytes = &bytes[2..];
         }
         let (pf, rest) = bytes.split_at_checked(paragraph_exception_size(bytes)?)?;
-        *levels.get_mut(usize::from(level))? = bullet_properties(pf);
-        bytes = rest.get(character_properties(rest)?..)?;
+        let (cf, tail) = rest.split_at_checked(character_properties(rest)?)?;
+        *levels.get_mut(usize::from(level))? = MasterTextStyle {
+            bullets: bullet_properties(pf),
+            underline: underline_property(cf),
+        };
+        bytes = tail;
     }
     Some(levels)
 }
@@ -164,7 +182,7 @@ pub(in crate::formats::legacy::ppt) fn outline_paragraphs(
 pub(in crate::formats::legacy::ppt) fn outline_underlines(
     bytes: &[u8],
     text: &str,
-) -> Option<Vec<std::ops::Range<usize>>> {
+) -> Option<Vec<(std::ops::Range<usize>, bool)>> {
     let total = text.encode_utf16().count();
     let mut bytes = bytes;
     let runs = (|| {
@@ -178,7 +196,7 @@ pub(in crate::formats::legacy::ppt) fn outline_underlines(
         let characters = read_runs(&mut bytes, total, character_properties)?;
         bytes.is_empty().then_some(characters)
     })?;
-    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut ranges: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
     let mut cp = 0;
     let mut runs = runs.iter().peekable();
     for (start, ch) in text.char_indices() {
@@ -190,15 +208,15 @@ pub(in crate::formats::legacy::ppt) fn outline_underlines(
         if cp > run.end {
             return None;
         }
-        const UNDERLINE: u16 = 0x0004;
-        if u32at(run.properties, 0).ok()? & u32::from(UNDERLINE) != 0
-            && u16at(run.properties, 4).ok()? & UNDERLINE != 0
-        {
+        if let Some(underline) = underline_property(run.properties) {
             let end = start + ch.len_utf8();
-            if let Some(last) = ranges.last_mut().filter(|last| last.end == start) {
+            if let Some((last, _)) = ranges
+                .last_mut()
+                .filter(|(last, style)| last.end == start && *style == underline)
+            {
                 last.end = end;
             } else {
-                ranges.push(start..end);
+                ranges.push((start..end, underline));
             }
         }
     }
