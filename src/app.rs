@@ -6308,6 +6308,50 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn cell_emphasis_applies_only_to_selected_graphemes_and_round_trips() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Spreadsheet));
+        let text = "前👩‍💻東京後";
+        let _ = app.update(Message::CellInput(text.into()));
+        let _ = app.update(Message::GridTextSelection(text.into(), Some((1, 4))));
+        let history = app.tabs[app.active].undo.len();
+        let _ = app.update(Message::Bold);
+        let _ = app.update(Message::Italic);
+        assert_eq!(app.tabs[app.active].undo.len(), history + 2);
+        for extension in ["xls", "xlsx"] {
+            let path = std::env::temp_dir()
+                .join(format!("wxele-inline-emphasis-{}.{extension}", new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let saved = formats::open(&path);
+            std::fs::remove_file(path).unwrap();
+            let Content::Sheets(sheets) = saved.unwrap().content else {
+                unreachable!()
+            };
+            let cell = sheets[0].cell(1, 1).unwrap();
+            let formatted: String = cell
+                .rich_text_runs
+                .iter()
+                .filter(|run| run.bold == Some(true) && run.italic == Some(true))
+                .map(|run| &cell.display[run.range.clone()])
+                .collect();
+            assert_eq!(formatted, "👩‍💻東京");
+            assert!(!cell.style.bold && !cell.style.italic);
+        }
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        assert!(
+            sheets[0]
+                .cell(1, 1)
+                .unwrap()
+                .rich_text_runs
+                .iter()
+                .any(|run| run.bold == Some(true) && run.italic != Some(true))
+        );
+    }
+
+    #[test]
     fn applying_a_preset_to_whole_columns_preserves_row_defaults_and_round_trips() {
         use crate::sheet_edit::Axis;
         for extension in ["xls", "xlsx"] {
@@ -34916,6 +34960,7 @@ pub enum Message {
     },
     Extend(u32, u32),
     GridDragCell(u32, u32),
+    GridTextSelection(String, Option<(usize, usize)>),
     GridShiftSelect(u32, u32),
     GridExtendAtEdge {
         cell: (u32, u32),
@@ -36448,6 +36493,7 @@ pub struct App {
     formula_edit_origin: Option<FormulaEditOrigin>,
     grid_quick_entry: bool,
     grid_inline_edit: bool,
+    grid_text_selection: Option<(usize, usize)>,
     grid_selection_dragging: bool,
     grid_context_menu: Option<GridContextMenu>,
     sheet_tab_menu: bool,
@@ -37501,6 +37547,7 @@ impl App {
             formula_edit_origin: None,
             grid_quick_entry: false,
             grid_inline_edit: false,
+            grid_text_selection: None,
             grid_selection_dragging: false,
             grid_context_menu: None,
             sheet_tab_menu: false,
@@ -38223,6 +38270,7 @@ impl App {
 
     fn sync_cell(&mut self) {
         self.grid_selection_dragging = false;
+        self.grid_text_selection = None;
         self.formula_reference = None;
         self.formula_edit_origin = None;
         if self.print_target == PrintTarget::Selection
@@ -38938,6 +38986,7 @@ impl App {
             return false;
         }
         self.grid_quick_entry = false;
+        self.grid_text_selection = None;
         self.formula_reference = None;
         self.restore_formula_origin();
         let inline = std::mem::take(&mut self.grid_inline_edit);
@@ -38956,6 +39005,7 @@ impl App {
     }
 
     fn commit(&mut self) {
+        self.grid_text_selection = None;
         self.formula_reference = None;
         self.restore_formula_origin();
         if self.doc().read_only || self.on_chart_sheet() {
@@ -39788,6 +39838,68 @@ impl App {
         }
         Ok(rule)
     }
+    fn selected_cell_text(&self) -> Option<(std::borrow::Cow<'_, Cell>, std::ops::Range<usize>)> {
+        use unicode_segmentation::UnicodeSegmentation;
+        let (start, end) = self.grid_text_selection?;
+        let Content::Sheets(sheets) = &self.doc().content else {
+            return None;
+        };
+        if self.doc().read_only
+            || !self.cell_clipboard_available()
+            || self.selected != self.end
+            || self.ruby_preedit
+        {
+            return None;
+        }
+        let cell = self.formula_ruby_cell(&sheets[self.sheet])?;
+        let mut offsets = self
+            .cell_input
+            .grapheme_indices(true)
+            .map(|(byte, _)| byte)
+            .chain(std::iter::once(self.cell_input.len()));
+        let first = offsets.nth(start)?;
+        let last = offsets.nth(end - start - 1)?;
+        let quote = usize::from(self.cell_input.starts_with('\''));
+        let range = first.saturating_sub(quote)..last.saturating_sub(quote);
+        (!range.is_empty()).then_some((cell, range))
+    }
+
+    fn selected_cell_emphasis_style(&self) -> Option<Style> {
+        let (cell, range) = self.selected_cell_text()?;
+        let text = cell.input.strip_prefix('\'').unwrap_or(&cell.input);
+        let run = cell.current_rich_text(text).and_then(|runs| {
+            runs.iter().find(|run| run.range.contains(&range.start))
+        });
+        Some(run.map_or_else(
+            || cell.style.clone(),
+            |run| crate::layout::cell_run_style(&cell.style, run, 1.),
+        ))
+    }
+
+    fn format_selected_cell_emphasis(&mut self, item: crate::ui_abi::HomeFormat) -> bool {
+        let Some((cell, range)) = self.selected_cell_text() else {
+            return false;
+        };
+        let mut cell = cell.into_owned();
+        if !cell.format_inline_emphasis(range, item) {
+            return false;
+        }
+        let (row, col) = self.selected;
+        let sheet = self.sheet;
+        self.checkpoint_sheet_selection();
+        if let Some(snapshot) = self.tabs[self.active].undo.last_mut() {
+            snapshot.edited_cell = Some((row, col));
+        }
+        let Content::Sheets(sheets) = &mut self.doc_mut().content else {
+            unreachable!()
+        };
+        *sheets[sheet].ensure_cell(row, col) = cell;
+        self.recalculate_with_sheet_dimensions();
+        self.status = "選択した文字に書式を適用しました".into();
+        self.persist();
+        true
+    }
+
     fn format_text(&mut self, change: impl Fn(&mut Style)) {
         if self.selected_shape.is_some() {
             self.edit_shape(false, |shape| {
@@ -44159,6 +44271,7 @@ impl App {
             }
             Message::CellInput(s) => {
                 if !self.doc().read_only {
+                    self.grid_text_selection = None;
                     self.formula_reference = None;
                     self.grid_quick_entry = false;
                     self.cell_input = s;
@@ -44171,6 +44284,11 @@ impl App {
                         self.show_formula_sheet(sheet);
                         return self.focus_formula_reference();
                     }
+                }
+            }
+            Message::GridTextSelection(input, selection) => {
+                if input == self.cell_input {
+                    self.grid_text_selection = selection.filter(|(start, end)| start < end);
                 }
             }
             Message::CellAddressDraft(s) => self.cell_address = s,
@@ -46217,10 +46335,16 @@ impl App {
                 }
             }
             Message::Italic => {
+                if self.format_selected_cell_emphasis(crate::ui_abi::HomeFormat::Italic) {
+                    return Task::none();
+                }
                 self.format_text(|s| s.italic = !s.italic);
                 return self.word_editor_focus();
             }
             Message::Underline => {
+                if self.format_selected_cell_emphasis(crate::ui_abi::HomeFormat::Underline) {
+                    return Task::none();
+                }
                 self.format_text(|s| {
                     s.underline = if s.underline == "none" {
                         "single"
@@ -46232,10 +46356,16 @@ impl App {
                 return self.word_editor_focus();
             }
             Message::Strike => {
+                if self.format_selected_cell_emphasis(crate::ui_abi::HomeFormat::Strike) {
+                    return Task::none();
+                }
                 self.format_text(|s| s.strike = !s.strike);
                 return self.word_editor_focus();
             }
             Message::Bold => {
+                if self.format_selected_cell_emphasis(crate::ui_abi::HomeFormat::Bold) {
+                    return Task::none();
+                }
                 self.format_text(|s| s.bold = !s.bold);
                 return self.word_editor_focus();
             }
@@ -60587,7 +60717,11 @@ impl App {
                                 style.value = ink;
                                 style
                             });
-                        let editor = container(editor)
+                        let editor = container(Element::new(grid_formula_input::GridFormulaInput {
+                            input: editor.into(),
+                            cell_shortcuts: false,
+                            selection_text: Some(&self.cell_input),
+                        }))
                             .height(bounds.height)
                             .width(bounds.width)
                             .align_y(vertical)
@@ -60702,6 +60836,8 @@ impl App {
                     .cell(self.selected.0, self.selected.1)
                     .map_or("", |cell| cell.input.as_str());
                 let formula_input = grid_formula_input::GridFormulaInput {
+                    selection_text: (editable && !inline && !self.ruby_preedit)
+                        .then_some(formula_value),
                     cell_shortcuts: self.grid_quick_entry
                         && self.cell_clipboard_available()
                         && !self.ruby_preedit

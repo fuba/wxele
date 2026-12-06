@@ -1306,6 +1306,70 @@ impl Cell {
             .then_some(&self.rich_text_runs)
     }
 
+    pub(crate) fn format_inline_emphasis(
+        &mut self,
+        range: std::ops::Range<usize>,
+        item: crate::ui_abi::HomeFormat,
+    ) -> bool {
+        use crate::ui_abi::HomeFormat;
+        let text = self.input.strip_prefix('\'').unwrap_or(&self.input);
+        if text.get(range.clone()).is_none_or(str::is_empty) {
+            return false;
+        }
+        let original = self.current_rich_text(text).unwrap_or(&[]);
+        let run_at = |byte| {
+            let index = original.partition_point(|run| run.range.end <= byte);
+            original.get(index).filter(|run| run.range.contains(&byte))
+        };
+        let first = run_at(range.start).map_or_else(
+            || self.style.clone(),
+            |run| crate::layout::cell_run_style(&self.style, run, 1.),
+        );
+        let mut bounds = vec![range.start, range.end];
+        bounds.extend(
+            original
+                .iter()
+                .flat_map(|run| [run.range.start, run.range.end]),
+        );
+        bounds.sort_unstable();
+        bounds.dedup();
+        let mut runs = Vec::<CellTextRun>::new();
+        for segment in bounds.windows(2) {
+            let span = segment[0]..segment[1];
+            let current = run_at(span.start);
+            let mut run = current.cloned().unwrap_or_default();
+            if range.contains(&span.start) {
+                match item {
+                    HomeFormat::Bold => run.bold = Some(!first.bold),
+                    HomeFormat::Italic => run.italic = Some(!first.italic),
+                    HomeFormat::Underline => {
+                        let underline = if first.underline == "none" { "single" } else { "none" };
+                        run.underline = Some(underline.into());
+                    }
+                    HomeFormat::Strike => run.strike = Some(!first.strike),
+                    _ => return false,
+                }
+            } else if current.is_none() {
+                continue;
+            }
+            if let Some(previous) = runs.last_mut()
+                && previous.range.end == span.start
+            {
+                run.range = previous.range.clone();
+                if *previous == run {
+                    previous.range.end = span.end;
+                    continue;
+                }
+            }
+            run.range = span;
+            runs.push(run);
+        }
+        self.original_input = Some(self.input.clone());
+        self.rich_text_runs = runs;
+        self.rich_text_edited = true;
+        true
+    }
+
     pub(crate) fn phonetic_runs_for(&self, base: &str, reading: &str) -> &[PhoneticRun] {
         use unicode_segmentation::UnicodeSegmentation;
 

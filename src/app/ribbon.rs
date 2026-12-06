@@ -16118,7 +16118,11 @@ impl App {
                     flags |= flag;
                 }
             }
-            let font = formatting.map_or_else(|| font_toggles(style).map(Some), |f| f.font);
+            let inline = self.selected_cell_emphasis_style();
+            let font = inline.as_ref().map_or_else(
+                || formatting.map_or_else(|| font_toggles(style).map(Some), |f| f.font),
+                |style| font_toggles(style).map(Some),
+            );
             for (value, (on, mixed)) in font.into_iter().zip([
                 (HOME_BOLD, HOME_BOLD_MIXED),
                 (HOME_ITALIC, HOME_ITALIC_MIXED),

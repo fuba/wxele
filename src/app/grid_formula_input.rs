@@ -21,6 +21,7 @@ pub(super) fn entry_text<'a>(
 pub(super) struct GridFormulaInput<'a> {
     pub(super) input: Element<'a, Message>,
     pub(super) cell_shortcuts: bool,
+    pub(super) selection_text: Option<&'a str>,
 }
 
 impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
@@ -153,6 +154,10 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
                 return;
             }
         }
+        type InputState = text_input::State<<Renderer as text::Renderer>::Paragraph>;
+        let before = self
+            .selection_text
+            .map(|_| tree.children[0].state.downcast_ref::<InputState>().cursor());
         self.input.as_widget_mut().update(
             &mut tree.children[0],
             event,
@@ -163,6 +168,16 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
             shell,
             viewport,
         );
+        if let Some(input) = self.selection_text
+            && let Some(before) = before
+        {
+            let state = tree.children[0].state.downcast_ref::<InputState>();
+            let cursor = state.cursor();
+            if state.is_focused() && cursor != before {
+                let selection = cursor.selection(&text_input::Value::new(input));
+                shell.publish(Message::GridTextSelection(input.to_owned(), selection));
+            }
+        }
     }
 
     fn operate(
