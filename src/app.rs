@@ -7196,6 +7196,20 @@ mod format_editor_tests {
         };
         let original = rows(&app);
         assert!(original.contains(&1));
+        for action in [
+            Message::GridSelect(1, 1),
+            Message::GridFinishSelection(Some((1, 1))),
+            Message::GridShiftSelect(1, 2),
+            Message::GridDragCell(1, 3),
+            Message::GridFinishDrag(Some((1, 3))),
+            Message::GridBeginDimensionDrag(crate::sheet_edit::Axis::Column, 1, false),
+            Message::GridFinishDimensionDrag(Some((crate::sheet_edit::Axis::Column, 2))),
+        ] {
+            let _ = app.update(action);
+            assert!(std::rc::Rc::ptr_eq(&original, &rows(&app)));
+        }
+        let _ = app.update(Message::GridSelect(1, 1));
+        let _ = app.update(Message::GridFinishSelection(Some((1, 1))));
         let _ = app.update(Message::OpenGridContextMenu {
             cell: (1, 1),
             point: Point::ORIGIN,
@@ -43391,9 +43405,17 @@ impl App {
             Message::Key(..)
                 | Message::GridQuickArrow(..)
                 | Message::MoveGridSelection { .. }
+                | Message::GridSelect(..)
+                | Message::GridShiftSelect(..)
+                | Message::GridSelectAll
+                | Message::GridBeginDimensionDrag(..)
+                | Message::GridSelectDimension(..)
+                | Message::GridExtendDimension(..)
                 | Message::GridDragDimension { .. }
                 | Message::GridDragCell(..)
                 | Message::GridExtendAtEdge { .. }
+                | Message::GridFinishSelection(..)
+                | Message::GridFinishDrag(..)
                 | Message::GridFinishDimensionDrag(..)
                 | Message::GridCancelSelectionDrag
                 | Message::Scroll(..)
