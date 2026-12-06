@@ -16137,7 +16137,11 @@ impl App {
             }
             if let Some(format) = formatting {
                 use crate::model::CellTextScript;
-                flags |= match format.cell_script {
+                let script = inline
+                    .as_ref()
+                    .map(|style| style.cell_script)
+                    .or(format.cell_script);
+                flags |= match script {
                     Some(CellTextScript::Superscript) => HOME_CELL_SUPERSCRIPT,
                     Some(CellTextScript::Subscript) => HOME_CELL_SUBSCRIPT,
                     Some(CellTextScript::Baseline) => 0,

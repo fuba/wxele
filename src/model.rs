@@ -621,6 +621,7 @@ pub(crate) enum InlineCellFormat<'a> {
     Font(&'a str),
     Size(f32),
     Color([u8; 3]),
+    Script(CellTextScript),
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1351,6 +1352,7 @@ impl Cell {
                     InlineCellFormat::Font(name) => run.font = Some(name.into()),
                     InlineCellFormat::Size(size) => run.size = Some(size),
                     InlineCellFormat::Color(color) => run.color = Some(color),
+                    InlineCellFormat::Script(script) => run.script = Some(script),
                     InlineCellFormat::Emphasis(HomeFormat::Bold) => run.bold = Some(!first.bold),
                     InlineCellFormat::Emphasis(HomeFormat::Italic) => {
                         run.italic = Some(!first.italic);

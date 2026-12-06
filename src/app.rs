@@ -5957,6 +5957,57 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn home_cell_script_formats_selected_text_and_round_trips() {
+        use crate::model::CellTextScript::{Baseline, Subscript, Superscript};
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Spreadsheet));
+        let text = "式2🙂";
+        let _ = app.update(Message::CellInput(text.into()));
+        let _ = app.update(Message::ApplyCellDraft);
+        let _ = app.update(Message::HomeCellScript(Superscript));
+        let _ = app.update(Message::GridTextSelection(text.into(), Some((1, 2))));
+        let _ = app.update(Message::HomeCellScript(Baseline));
+        let _ = app.update(Message::GridTextSelection(text.into(), Some((2, 3))));
+        let _ = app.update(Message::HomeCellScript(Subscript));
+
+        for extension in ["xls", "xlsx"] {
+            let path = std::env::temp_dir()
+                .join(format!("wxele-inline-script-{}.{extension}", new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let saved = formats::open(&path);
+            std::fs::remove_file(path).unwrap();
+            let Content::Sheets(sheets) = saved.unwrap().content else {
+                unreachable!()
+            };
+            let cell = sheets[0].cell(1, 1).unwrap();
+            assert_eq!(cell.style.cell_script, Superscript);
+            let script_at = |part: &str| {
+                let offset = text.find(part).unwrap();
+                cell.rich_text_runs
+                    .iter()
+                    .find(|run| run.range.contains(&offset))
+                    .and_then(|run| run.script)
+                    .unwrap_or(cell.style.cell_script)
+            };
+            assert_eq!(script_at("式"), Superscript);
+            assert_eq!(script_at("2"), Baseline);
+            assert_eq!(script_at("🙂"), Subscript);
+            let draws = crate::cells::text_draws(cell, &mut app.engine, [0., 0., 100., 40.], 1.);
+            let baseline = |value: &str| {
+                draws
+                    .iter()
+                    .find_map(|draw| match draw {
+                        layout::Draw::Glyph(glyph) if glyph.unicode == value => Some(glyph.y),
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            assert!(baseline("式") < baseline("2"));
+            assert!(baseline("2") < baseline("🙂"));
+        }
+    }
+
+    #[test]
     fn range_formatting_only_creates_cells_whose_effective_style_changes() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -39938,7 +39989,10 @@ impl App {
         };
         let sheet = &mut sheets[sheet];
         *sheet.ensure_cell(row, col) = cell;
-        if matches!(format, InlineCellFormat::Font(_) | InlineCellFormat::Size(_))
+        if matches!(
+            format,
+            InlineCellFormat::Font(_) | InlineCellFormat::Size(_) | InlineCellFormat::Script(_)
+        )
             && sheet.default_row_height_custom != Some(true)
         {
             sheet.track_cell_autofit_row(row, col);
@@ -45942,7 +45996,9 @@ impl App {
             Message::CellWrap(v) => self.format_cells(|s| s.wrap = v),
             Message::CellShrink(v) => self.format_cells(|s| s.shrink_to_fit = v),
             Message::HomeCellScript(script) => {
-                if self.doc().kind() == Kind::Spreadsheet {
+                if self.doc().kind() == Kind::Spreadsheet
+                    && !self.format_selected_cell_text(InlineCellFormat::Script(script))
+                {
                     self.format_cells(|style| style.cell_script = script);
                 }
             }
