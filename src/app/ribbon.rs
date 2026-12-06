@@ -38,11 +38,10 @@ impl canvas::Program<Message> for SheetCellSample {
         let mut engine = state.borrow_mut();
         let engine = engine.get_or_insert_with(TextEngine::default);
         let draws = match self {
-            Self::Ruby(cell) => crate::cells::text_draws(
+            Self::Ruby(cell) => crate::cells::ruby_preview_draws(
                 cell,
                 engine,
-                [0., 0., bounds.width, bounds.height],
-                4. / 3.,
+                [bounds.width, bounds.height],
             ),
             Self::Formatted { sheet, cell_size } => {
                 if cell_size.width <= 0. || cell_size.height <= 0. {

@@ -3852,6 +3852,63 @@ pub fn text_draws(cell: &Cell, engine: &mut TextEngine, rect: [f32; 4], scale: f
         false,
     )
 }
+
+pub(crate) fn ruby_preview_draws(
+    cell: &Cell,
+    engine: &mut TextEngine,
+    [width, height]: [f32; 2],
+) -> Vec<Draw> {
+    const POINTS_TO_PIXELS: f32 = 4. / 3.;
+    let available_width = width / POINTS_TO_PIXELS;
+    let natural_width = if cell.style.wrap && cell.style.text_rotation == 0 {
+        available_width
+    } else {
+        required_width(cell, engine, DateSystem::default(), None).max(available_width)
+    };
+    let natural_height = required_height(cell, engine, natural_width).max(height / POINTS_TO_PIXELS);
+    let fit = (width / natural_width).min(height / natural_height);
+    let x = (width - natural_width * fit) * 0.5;
+    let y = (height - natural_height * fit) * 0.5;
+    text_draws(cell, engine, [0., 0., natural_width, natural_height], 1.)
+        .into_iter()
+        .map(|draw| crate::layout::transform_draw(draw, fit, x, y))
+        .collect()
+}
+
+#[test]
+fn ruby_preview_fits_a_stacked_parent_in_the_ribbon() {
+    let mut cell = Cell {
+        input: "東京日本橋".into(),
+        display: "東京日本橋".into(),
+        original_input: Some("東京日本橋".into()),
+        phonetic_text: Some("とうきょうにほんばし".into()),
+        phonetic_runs: vec![PhoneticRun {
+            start: 0,
+            end: 5,
+            text: "とうきょうにほんばし".into(),
+        }],
+        show_phonetic: true,
+        value_type: 2,
+        ..Default::default()
+    };
+    cell.style.text_rotation = 255;
+    cell.style.size = 28.;
+    let [width, height] = [132., 44.];
+    let draws = ruby_preview_draws(&cell, &mut TextEngine::default(), [width, height]);
+    let glyph = |text| {
+        draws
+            .iter()
+            .find_map(|draw| match draw {
+                Draw::Glyph(glyph) if glyph.unicode == text => Some(glyph),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (first, last) = (glyph("東"), glyph("橋"));
+    assert!(first.y >= 0. && first.y < last.y && last.y <= height);
+    assert!(glyph("と").x > first.x && glyph("し").y <= height);
+}
+
 fn text_draws_clipped(
     cell: &Cell,
     engine: &mut TextEngine,
