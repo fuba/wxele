@@ -4477,8 +4477,12 @@ impl RankLimit {
             let index = if top { values.len() - count } else { count - 1 };
             return Some(*values.select_nth_unstable_by(index, f64::total_cmp).1);
         }
-        // A cumulative threshold needs a strictly increasing running sum.
-        if values.iter().any(|&value| value <= 0.) {
+        // A cumulative threshold needs a nondecreasing running sum. Zero
+        // groups still participate in the comparison against the boundary.
+        if values.iter().any(|&value| value < 0.) {
+            return None;
+        }
+        if matches!(self, Self::Percent(_)) && values.iter().all(|&value| value == 0.) {
             return None;
         }
         values.sort_unstable_by(|a, b| if top { b.total_cmp(a) } else { a.total_cmp(b) });
@@ -4499,7 +4503,7 @@ impl RankLimit {
             return None;
         }
         let mut sum = ScaledSum::ZERO;
-        for value in values {
+        for value in values.into_iter().filter(|&value| value > 0.) {
             sum.add(value);
             if sum.scaled()?.ratio(denominator)? >= target {
                 return Some(value);
@@ -4529,6 +4533,19 @@ fn pivot_percent_filter_handles_finite_groups_with_an_overflowing_total() {
 }
 
 #[test]
+fn pivot_cumulative_filters_can_include_zero_value_groups() {
+    let values = vec![0., 2., 0., 8.];
+    assert_eq!(RankLimit::Percent(20.).boundary(values.clone(), false), Some(2.));
+    assert_eq!(RankLimit::Percent(20.).boundary(values.clone(), true), Some(8.));
+    assert_eq!(RankLimit::Percent(100.).boundary(values.clone(), true), Some(0.));
+    assert_eq!(RankLimit::Sum(2.).boundary(values.clone(), false), Some(2.));
+    assert_eq!(RankLimit::Sum(11.).boundary(values, true), Some(0.));
+    assert_eq!(RankLimit::Sum(1.).boundary(vec![0., 0.], false), Some(0.));
+    assert_eq!(RankLimit::Percent(20.).boundary(vec![0., 0.], false), None);
+    assert_eq!(RankLimit::Sum(2.).boundary(vec![-1., 8.], true), None);
+}
+
+#[test]
 fn pivot_percent_filter_keeps_the_selected_groups_when_the_boundary_changes() {
     let filter = crate::formats::xml::parse(
         br#"<filter type="percent" fld="0"><autoFilter><filterColumn colId="0">
@@ -4540,6 +4557,7 @@ fn pivot_percent_filter_keeps_the_selected_groups_when_the_boundary_changes() {
         ("東京", [1.2e308, 1.3e308]),
         ("大阪", [1.1e308, 1.05e308]),
         ("京都", [1e308, 1e308]),
+        ("福岡", [0., 0.]),
     ]
     .into_iter()
     .map(|(name, values)| {
