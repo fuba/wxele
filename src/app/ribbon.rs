@@ -7699,74 +7699,77 @@ impl App {
                             .height(44),
                     ))
                     .push(group(
-                        "書式 / 末尾に追加",
-                        column![
+                        "フォント / 末尾に追加",
+                        row![
+                            print_input(PrintField::HeaderFont, &self.header_font)
+                                .on_input_maybe(editable.then_some(Message::HeaderFontDraft))
+                                .on_submit_maybe(editable.then_some(Message::HeaderFontApply)),
+                            compact(Save, "字体適用", Message::HeaderFontApply),
                             row![
-                                print_input(PrintField::HeaderFont, &self.header_font)
-                                    .on_input_maybe(editable.then_some(Message::HeaderFontDraft))
-                                    .on_submit_maybe(editable.then_some(Message::HeaderFontApply)),
-                                compact(Save, "字体適用", Message::HeaderFontApply),
-                                row![
-                                    text(&header_size.label).size(header_size.height),
-                                    described_print_input(header_size, "", &self.header_size)
-                                        .on_input_maybe(
-                                            editable.then_some(Message::HeaderSizeDraft)
-                                        )
-                                        .on_submit_maybe(
-                                            editable.then_some(Message::HeaderSizeApply)
-                                        ),
-                                ]
-                                .spacing(5)
-                                .align_y(iced::Alignment::Center),
-                                compact(Save, "サイズ適用", Message::HeaderSizeApply)
+                                text(&header_size.label).size(header_size.height),
+                                described_print_input(header_size, "", &self.header_size)
+                                    .on_input_maybe(
+                                        editable.then_some(Message::HeaderSizeDraft)
+                                    )
+                                    .on_submit_maybe(
+                                        editable.then_some(Message::HeaderSizeApply)
+                                    ),
                             ]
-                            .spacing(4),
-                            row![
-                                compact(Bold, "太字", Message::HeaderCode("&B")),
-                                compact(Italic, "斜体", Message::HeaderCode("&I")),
-                                compact(Underline, "下線", Message::HeaderCode("&U")),
-                                compact(Strike, "取消線", Message::HeaderCode("&S")),
-                                compact_toggle(
-                                    DoubleUnderline,
-                                    "二重下線",
-                                    (!self.doc().read_only).then_some(Message::HeaderCode("&E")),
-                                    false
-                                ),
-                                compact_toggle(
-                                    TextSuperscript,
-                                    "上付き",
-                                    (!self.doc().read_only).then_some(Message::HeaderCode("&X")),
-                                    false
-                                ),
-                                compact_toggle(
-                                    TextSubscript,
-                                    "下付き",
-                                    (!self.doc().read_only).then_some(Message::HeaderCode("&Y")),
-                                    false
-                                ),
-                            ]
-                            .spacing(2),
-                            row![
-                                compact_toggle(
-                                    TextShadow,
-                                    "影",
-                                    (!self.doc().read_only).then_some(Message::HeaderCode("&H")),
-                                    false
-                                ),
-                                compact_toggle(
-                                    TextOutline,
-                                    "輪郭",
-                                    (!self.doc().read_only).then_some(Message::HeaderCode("&O")),
-                                    false
-                                ),
-                                print_input(PrintField::HeaderColor, &self.header_color)
-                                    .on_input_maybe(editable.then_some(Message::HeaderColorDraft))
-                                    .on_submit_maybe(editable.then_some(Message::HeaderColorApply)),
-                                compact(Fill, "文字色", Message::HeaderColorApply)
-                            ]
-                            .spacing(2)
+                            .spacing(5)
+                            .align_y(iced::Alignment::Center),
+                            compact(Save, "サイズ適用", Message::HeaderSizeApply)
                         ]
-                        .spacing(3),
+                        .spacing(4),
+                    ))
+                    .push(group(
+                        "文字の装飾 / 末尾に追加",
+                        row![
+                            compact(Bold, "太字", Message::HeaderCode("&B")),
+                            compact(Italic, "斜体", Message::HeaderCode("&I")),
+                            compact(Underline, "下線", Message::HeaderCode("&U")),
+                            compact(Strike, "取消線", Message::HeaderCode("&S")),
+                            compact_toggle(
+                                DoubleUnderline,
+                                "二重下線",
+                                (!self.doc().read_only).then_some(Message::HeaderCode("&E")),
+                                false
+                            ),
+                            compact_toggle(
+                                TextSuperscript,
+                                "上付き",
+                                (!self.doc().read_only).then_some(Message::HeaderCode("&X")),
+                                false
+                            ),
+                            compact_toggle(
+                                TextSubscript,
+                                "下付き",
+                                (!self.doc().read_only).then_some(Message::HeaderCode("&Y")),
+                                false
+                            ),
+                            compact_toggle(
+                                TextShadow,
+                                "影",
+                                (!self.doc().read_only).then_some(Message::HeaderCode("&H")),
+                                false
+                            ),
+                            compact_toggle(
+                                TextOutline,
+                                "輪郭",
+                                (!self.doc().read_only).then_some(Message::HeaderCode("&O")),
+                                false
+                            ),
+                        ]
+                        .spacing(2),
+                    ))
+                    .push(group(
+                        "文字色 / 末尾に追加",
+                        row![
+                            print_input(PrintField::HeaderColor, &self.header_color)
+                                .on_input_maybe(editable.then_some(Message::HeaderColorDraft))
+                                .on_submit_maybe(editable.then_some(Message::HeaderColorApply)),
+                            compact(Fill, "文字色", Message::HeaderColorApply)
+                        ]
+                        .spacing(2),
                     ))
                     .push(group(
                         "位置 / 末尾に追加",
