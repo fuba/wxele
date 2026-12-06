@@ -2238,6 +2238,32 @@ fn slide_number_fields_follow_presentation_order_and_start_number() {
         })
         .collect();
     assert_eq!(printed_number, "10印刷テスト");
+
+    let saved = write(&doc).unwrap();
+    let reopened = read(saved.clone()).unwrap();
+    let Content::Slides(slides) = &reopened.content else {
+        unreachable!()
+    };
+    assert_eq!(slides[0].title, "9");
+    assert_eq!(slides[1].title, "10");
+    let part = slides[1].source_part.as_deref().unwrap();
+    let root = saved.get(part).unwrap();
+    let mut fields = Vec::new();
+    root.all("fld", &mut fields);
+    let field = fields
+        .into_iter()
+        .find(|field| is_slide_number_field(field))
+        .unwrap();
+    assert_eq!(
+        field.attr("id"),
+        Some("{19AC5400-753B-4737-ACED-B513C9D161C2}")
+    );
+    assert!(field.child_ns("rPr", A).is_some());
+    assert_eq!(field.child_ns("t", A).unwrap().text(), "10");
+    assert_eq!(
+        write(&reopened).unwrap().get(part).unwrap().bytes(),
+        root.bytes()
+    );
 }
 
 #[test]
@@ -8467,6 +8493,13 @@ fn is_slide_number_field(element: &Element) -> bool {
         && element.attr("type") == Some("slidenum")
 }
 
+fn first_slide_number(presentation: &Element) -> i32 {
+    presentation
+        .attr("firstSlideNum")
+        .and_then(|number| number.parse().ok())
+        .unwrap_or(1)
+}
+
 fn contains_slide_number_field(element: &Element) -> bool {
     is_slide_number_field(element) || element.elements().any(contains_slide_number_field)
 }
@@ -8555,9 +8588,7 @@ pub(crate) fn slide_text(doc: &Document, slide: &Slide, themes: &mut SlideThemeC
                 let first = themes.first_slide_number.get_or_init(|| {
                     package
                         .get(PRESENTATION)
-                        .ok()
-                        .and_then(|root| root.attr("firstSlideNum")?.parse().ok())
-                        .unwrap_or(1)
+                        .map_or(1, |root| first_slide_number(&root))
                 });
                 (i64::from(*first) + index as i64).to_string()
             })
@@ -10021,6 +10052,7 @@ pub fn write(d: &Document) -> Result<Package> {
     if slides.iter().any(|s| s.source_part.is_none()) {
         super::pptx_templates::ensure(&mut p, &mut root, &mut rels)?;
     }
+    let first_slide_number = i64::from(first_slide_number(&root));
     let mut ids = root.new_child("sldIdLst");
     for (i, s) in slides.iter().enumerate() {
         let part = s.source_part.clone().unwrap_or_else(|| {
@@ -10093,6 +10125,7 @@ pub fn write(d: &Document) -> Result<Package> {
         if s.hidden != matches!(slide.attr("show"), Some("0" | "false")) {
             slide.set("show", if s.hidden { "0" } else { "1" });
         }
+        refresh_slide_number_fields(&mut slide, &(first_slide_number + i as i64).to_string());
         p.put(&part, &slide);
         write_speaker_notes(&mut p, &part, &s.notes, &root, &rels)?;
         add_type(
