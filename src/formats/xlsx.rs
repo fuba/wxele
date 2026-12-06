@@ -319,6 +319,46 @@ fn xlsx_escaped_text_keeps_phonetic_and_rich_text_boundaries() {
 }
 
 #[test]
+fn xlsx_to_xls_keeps_sheet_ruby_defaults_when_their_attributes_are_omitted() {
+    let mut source = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut source.content else {
+        unreachable!()
+    };
+    let defaults = SheetPhoneticDefaults::from_settings(
+        Some(Style {
+            size: 6.,
+            color: [255, 0, 0],
+            ..Style::default()
+        }),
+        PhoneticType::FullWidthKatakana,
+        PhoneticAlignment::Left,
+    );
+    sheets[0].phonetic_defaults = Some(defaults.clone());
+    let mut package = write(&source).unwrap();
+    let part = package
+        .parts
+        .keys()
+        .find(|part| part.starts_with("xl/worksheets/") && part.ends_with(".xml"))
+        .unwrap()
+        .clone();
+    let mut sheet = package.get(&part).unwrap();
+    let properties = sheet.child_ns_mut("phoneticPr", NS).unwrap();
+    properties.remove_attribute("type");
+    properties.remove_attribute("alignment");
+    package.put(&part, &sheet);
+
+    let mut doc = read(package).unwrap();
+    let path = std::env::temp_dir().join(format!("wxele-xlsx-phonetic-defaults-{}.xls", new_chart_id()));
+    super::save(&mut doc, &path).unwrap();
+    let reopened = super::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let Content::Sheets(sheets) = &reopened.content else {
+        unreachable!()
+    };
+    assert_eq!(sheets[0].phonetic_defaults.as_ref(), Some(&defaults));
+}
+
+#[test]
 fn xlsx_ruby_uses_left_alignment_for_omitted_cell_values_and_inherits_sheet_defaults() {
     let mut source = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut source.content else {
@@ -2166,6 +2206,15 @@ pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) 
             }
             changed |= restore_equivalent_sheet_dimensions(&original, &mut candidate, digit_width);
             changed |= restore_implicit_worksheet_metadata(&original, &mut candidate);
+            if let Some(source) = original.child_ns("phoneticPr", NS)
+                && let Some(target) = candidate.child_ns("phoneticPr", NS)
+                && plain_phonetic_properties(source).is_some_and(|properties| {
+                    plain_phonetic_properties(target) == Some(properties)
+                })
+            {
+                replace_ordered(&mut candidate, source.clone());
+                changed = true;
+            }
             if let Some(original_views) = original.child_ns("sheetViews", NS)
                 && candidate.child_ns("sheetViews", NS).is_none()
                 && default_sheet_view(original_views, false)
@@ -3133,11 +3182,27 @@ fn plain_cell_string(item: &Element) -> Option<(String, Vec<PhoneticRun>)> {
     Some((base, readings))
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 struct PhoneticProperties {
     font: Option<usize>,
     alignment: Option<PhoneticAlignment>,
     kind: Option<PhoneticType>,
+}
+
+fn plain_phonetic_properties(element: &Element) -> Option<PhoneticProperties> {
+    if !element.attrs.iter().all(|(name, _)| {
+        matches!(name.as_str(), "fontId" | "alignment" | "type" | "xmlns")
+            || name.starts_with("xmlns:")
+    }) || !element.children.iter().all(|node| {
+        matches!(node, Node::Text(text) if text.trim().is_empty())
+    }) {
+        return None;
+    }
+    let properties = PhoneticProperties::read(element);
+    properties.font?;
+    properties.alignment?;
+    properties.kind?;
+    Some(properties)
 }
 
 impl PhoneticProperties {
