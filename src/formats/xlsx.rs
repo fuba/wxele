@@ -498,7 +498,7 @@ fn xlsx_normal_style_width_and_saved_font_agree_on_spaced_attributes() {
 }
 
 #[test]
-fn moved_phonetics_keep_their_source_sheet_format_and_visibility() {
+fn moved_and_sorted_phonetics_keep_their_source_format_and_visibility() {
     let mut doc = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut doc.content else {
         unreachable!()
@@ -538,8 +538,13 @@ fn moved_phonetics_keep_their_source_sheet_format_and_visibility() {
             if source {
                 let cell = row.child_mut("c").unwrap();
                 cell.remove_attribute("ph");
+                let (base, reading) = if visible == "1" {
+                    ("東京", "とうきょう")
+                } else {
+                    ("大阪", "おおさか")
+                };
                 *cell.child_mut("is").unwrap() = super::xml::parse(
-                    format!(r#"<is xmlns="{NS}"><t>🦀東京</t><rPh sb="2" eb="4"><t>とうきょう</t></rPh></is>"#)
+                    format!(r#"<is xmlns="{NS}"><t>🦀{base}</t><rPh sb="2" eb="4"><t>{reading}</t></rPh></is>"#)
                         .as_bytes(),
                 )
                 .unwrap();
@@ -548,15 +553,32 @@ fn moved_phonetics_keep_their_source_sheet_format_and_visibility() {
         package.put(part, &root);
     }
     let mut doc = read(package).unwrap();
+    let mut sorted = doc.clone();
+    assert!(
+        crate::sheet_clipboard::sorting::apply(
+            &mut sorted,
+            0,
+            (1, 1, 2, 1),
+            crate::sheet_clipboard::sorting::Options {
+                column: 1,
+                ascending: true,
+                header: false,
+            },
+        )
+        .unwrap()
+    );
+    let sorted = read(write(&sorted).unwrap()).unwrap();
+    let Content::Sheets(sorted_sheets) = sorted.content else {
+        unreachable!()
+    };
     crate::sheet_clipboard::move_range_between(&mut doc, 0, 1, (1, 1, 2, 1), (1, 1)).unwrap();
     let reopened = read(write(&doc).unwrap()).unwrap();
     let Content::Sheets(sheets) = reopened.content else {
         unreachable!()
     };
     assert!(sheets[0].cell(1, 1).is_none());
-    for (row, visible) in [(1, true), (2, false)] {
-        let cell = sheets[1].cell(row, 1).unwrap();
-        assert_eq!(cell.input, "🦀東京");
+    let check = |cell: &Cell, visible, base, reading: &str| {
+        assert_eq!(cell.input, base);
         assert_eq!(cell.show_phonetic, visible);
         assert_eq!(cell.phonetic_alignment, Some(PhoneticAlignment::Distributed));
         assert_eq!(cell.phonetic_font.as_ref().unwrap().size, 6.);
@@ -565,9 +587,16 @@ fn moved_phonetics_keep_their_source_sheet_format_and_visibility() {
             [PhoneticRun {
                 start: 2,
                 end: 4,
-                text: "とうきょう".into(),
+                text: reading.into(),
             }]
         );
+    };
+    for (row, visible, base, reading) in [
+        (1, true, "🦀東京", "とうきょう"),
+        (2, false, "🦀大阪", "おおさか"),
+    ] {
+        check(sheets[1].cell(row, 1).unwrap(), visible, base, reading);
+        check(sorted_sheets[0].cell(3 - row, 1).unwrap(), visible, base, reading);
     }
 }
 
@@ -13061,7 +13090,11 @@ fn write_with_print_definitions(
             };
             if let Some(visible) = cell.phonetic_visibility {
                 c.set("ph", if visible { "1" } else { "0" });
-            } else if rebuild_phonetics || (cell.show_phonetic && !has_source) {
+            } else if rebuild_phonetics
+                || (cell.show_phonetic && !has_source)
+                || ((moved_to_another_sheet || source_address != addr.as_str())
+                    && cell.has_current_phonetic())
+            {
                 c.set("ph", if cell.show_phonetic { "1" } else { "0" });
             } else if !cell.show_phonetic && phonetic_flag(c.attr("ph")) == Some(true) {
                 c.set("ph", "0");

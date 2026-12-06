@@ -144,10 +144,6 @@ pub fn move_range_between(
             }
             cell.input = input;
             if moving {
-                if cell.has_current_phonetic() {
-                    // Row and column defaults belong to the source location.
-                    cell.phonetic_visibility = Some(cell.show_phonetic);
-                }
                 if from != to && cell.source_sheet_part.is_none() {
                     cell.source_sheet_part.clone_from(&original.source_part);
                 }
