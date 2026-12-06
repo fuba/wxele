@@ -3616,3 +3616,8 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 
 - Windows・Linux x64 の配布アーカイブを `dist/print-and-ruby-93a641d4/` に作成した。目録を含めて Windows ZIP の 925 件と Linux tar.gz の 1,045 件のサイズ・SHA-256 を照合した。両版の JavaScript・Node.js・非 Rust 処理エンジンを対象にした依存監査が通過した。
 - 両版を配布物から起動し、XLSX・XLS・DOCX・DOC・PPTX・PPT のサンプルをそれぞれ計 7 ページの PDF に出力した。Windows では Microsoft Print to PDF でも同じページを出力し、全ページの描画範囲が直接 PDF と比べて 96 dpi で 1 px 以内だった。証跡は `artifacts/print-and-ruby-release/`。
+
+## 改ページ操作とふりがな見本を含む macOS のコンパイル検査（378e4fc6）
+
+- Windows 上で Apple Silicon と Intel Mac 向けの `cargo check --release --tests --locked --offline` が通過した。両ターゲットの Wasm UI は Windows の配布版と一致し、Linux 版との差は診断用ソースパスの区切りだけだった。外部インポートは0件。Windows・macOS・Linux の x64／Arm64 計6構成で依存監査が通過した。
+- Windows の再生成可能な出力を 311.9 MiB 整理し、5 GB 上限の検査スクリプトを使った。macOS のリンク・署名・起動・IME・印刷は実機未確認。証跡は `artifacts/macos-print-and-ruby-378e4fc6/`。
