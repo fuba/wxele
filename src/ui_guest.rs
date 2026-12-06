@@ -3257,11 +3257,12 @@ pub extern "C" fn ribbon_tab_actions(tab: i32, kind: i32, changed: i32, editor: 
 #[unsafe(no_mangle)]
 pub extern "C" fn ribbon_command_layout(tab: i32, document_kind: i32, grouped_chart: i32) -> u64 {
     let name = TABS.get(tab as usize).map(|&(name, _)| name);
-    // Home captions need a full line above the overlaid horizontal scrollbar.
-    let home_bottom_padding = 7;
+    let sheet_captioned = document_kind == 0 && matches!(name, Some("ページ レイアウト" | "表示"));
+    // Leave room for captions above the overlaid horizontal scrollbar.
+    let caption_bottom_padding = 7;
     let height = match name {
-        Some("ホーム") => ui_abi::HOME_GROUP_HEIGHT as u8 + 27 + home_bottom_padding,
-        Some("ページ レイアウト") if document_kind == 0 => 148,
+        Some("ホーム") => ui_abi::HOME_GROUP_HEIGHT as u8 + 27 + caption_bottom_padding,
+        _ if sheet_captioned => 160,
         Some("グラフの書式" | "グラフの系列") => 164,
         Some("図形の書式") if grouped_chart != 0 => 164,
         _ => 144,
@@ -3275,10 +3276,11 @@ pub extern "C" fn ribbon_command_layout(tab: i32, document_kind: i32, grouped_ch
             0,
             0,
             0,
-            home_bottom_padding,
+            caption_bottom_padding,
         )
     } else {
-        (order, 7, 4, 7, 4)
+        let bottom = if sheet_captioned { caption_bottom_padding } else { 4 };
+        (order, 7, 4, 7, bottom)
     };
     u64::from_le_bytes([
         height,

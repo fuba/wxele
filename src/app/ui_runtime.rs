@@ -7500,10 +7500,10 @@ mod tests {
             ([5, 3], [0, 0], [0, 7])
         );
         let page = ribbon_command_layout("ページ レイアウト", sheet, false);
-        assert_eq!((page.height, page.home), (148, false));
+        assert_eq!((page.height, page.home), (160, false));
         assert_eq!(
             (page.horizontal, page.vertical, page.padding),
-            ([5, 3], [7, 4], [7, 4])
+            ([5, 3], [7, 4], [7, 7])
         );
         assert_eq!(
             ribbon_command_layout("ページ レイアウト", Kind::Document, false).height,
@@ -7522,7 +7522,8 @@ mod tests {
             ribbon_command_layout("図形の書式", sheet, false).height,
             144
         );
-        assert_eq!(ribbon_command_layout("表示", sheet, false).height, 144);
+        let view = ribbon_command_layout("表示", sheet, false);
+        assert_eq!((view.height, view.padding), (160, [7, 7]));
         assert_eq!(ribbon_command_layout("", sheet, false).height, 144);
     }
 
