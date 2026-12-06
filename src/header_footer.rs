@@ -516,17 +516,11 @@ pub(crate) fn parse_with_images(
                 }
                 .into()
             }
-            'X' => {
+            'X' | 'Y' => {
+                let direction = if code == 'X' { 1 } else { -1 };
                 if *script == 0 {
-                    *script = 1;
-                } else if *script == 1 {
-                    *script = 0;
-                }
-            }
-            'Y' => {
-                if *script == 0 {
-                    *script = -1;
-                } else if *script == -1 {
+                    *script = direction;
+                } else if *script == direction {
                     *script = 0;
                 }
             }
@@ -2412,6 +2406,37 @@ fn print_footer_applies_offsets_to_the_generated_page_count() {
         })
         .collect();
     assert!(text.contains("3/3頁 -3 1+無 1終 2026"), "{text}");
+}
+
+#[cfg(test)]
+#[test]
+fn spreadsheet_header_ignores_opposing_script_codes_while_a_script_is_active() {
+    let fields = Fields {
+        page: 1,
+        total: 1,
+        sheet: "表",
+        file: "",
+        directory: "",
+        date: "",
+        time: "",
+    };
+    let runs = parse(
+        "&L&X上&Y付&X標準&Y下付き&C&Y下&X付&Y標準&X上付き&R本文",
+        &fields,
+        &Theme::new(None),
+    )
+    .unwrap();
+    assert_eq!(
+        runs.each_ref().map(|section| section
+            .iter()
+            .map(|run| (run.text.as_str(), run.script))
+            .collect::<Vec<_>>()),
+        [
+            vec![("上付", 1), ("標準", 0), ("下付き", -1)],
+            vec![("下付", -1), ("標準", 0), ("上付き", 1)],
+            vec![("本文", 0)],
+        ]
+    );
 }
 
 #[cfg(test)]
