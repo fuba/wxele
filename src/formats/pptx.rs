@@ -1878,7 +1878,7 @@ fn apply_legacy_emphasis(
         boundaries.sort_unstable();
         boundaries.dedup();
         let original = paragraph.child("r").unwrap().clone();
-        paragraph.remove_ns("r", A);
+        paragraph.remove("r");
         for segment in boundaries.windows(2) {
             let [from, to] = [segment[0], segment[1]];
             let mut run = original.clone();

@@ -548,6 +548,12 @@ fn legacy_text_emphasis_survives_pptx_conversion_and_keeps_emoji_intact() {
         .collect();
     assert_eq!(
         runs.iter()
+            .map(|(text, ..)| text.as_str())
+            .collect::<Vec<_>>(),
+        ["追加", "😀", "後", "A", "字", "B"]
+    );
+    assert_eq!(
+        runs.iter()
             .filter(|(_, underline, _, _)| underline.is_some())
             .cloned()
             .collect::<Vec<_>>(),
