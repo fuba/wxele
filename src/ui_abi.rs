@@ -1340,10 +1340,11 @@ pub enum PrintButton {
     ApplyFitPages,
     ApplyBreaks,
     DefaultSlideShow,
+    ClearSelectionRange,
 }
 
 impl PrintButton {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Scale,
         Self::ActualSize,
         Self::PaperDimensions,
@@ -1360,6 +1361,7 @@ impl PrintButton {
         Self::ApplyFitPages,
         Self::ApplyBreaks,
         Self::DefaultSlideShow,
+        Self::ClearSelectionRange,
     ];
 }
 

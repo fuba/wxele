@@ -11159,6 +11159,7 @@ impl App {
                     s.fit_width,
                     s.scale,
                     s.unsupported_legacy_print_range.is_none() && s.range != "#REF!",
+                    !s.range.is_empty() || s.unsupported_legacy_print_range.is_some(),
                 );
                 let print_command = |item, message| {
                     let spec = ui_runtime::print_button(item);
@@ -11419,6 +11420,7 @@ impl App {
                                         ui_runtime::print_button(PrintButton::AddSelectionRange),
                                         print_state(PrintButton::AddSelectionRange).0.then_some(Message::AddSelectionToPrintRange),
                                     ),
+                                    print_command(PrintButton::ClearSelectionRange, Message::ClearPrintRange),
                                 ].spacing(3).align_y(iced::Alignment::Center)
                             ]
                             .spacing(5).into(),

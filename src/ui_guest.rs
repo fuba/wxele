@@ -4243,16 +4243,14 @@ pub extern "C" fn print_button_states(
     fit_pages: i32,
     scale: f32,
     append_range: i32,
-) -> u32 {
+    has_range: i32,
+) -> u64 {
     use ui_abi::PrintButton::*;
-    let bit = |item: ui_abi::PrintButton| 1 << item as u32;
+    let bit = |item: ui_abi::PrintButton| 1_u64 << item as u32;
     let enabled = if editable != 0 {
         let all = (1 << ui_abi::PrintButton::ALL.len()) - 1;
-        if append_range != 0 {
-            all
-        } else {
-            all & !bit(AddSelectionRange)
-        }
+        all & !(if append_range == 0 { bit(AddSelectionRange) } else { 0 })
+            & !(if has_range == 0 { bit(ClearSelectionRange) } else { 0 })
     } else {
         bit(Preview) | bit(Print) | bit(Pdf) | bit(HeaderFormat)
     };
@@ -4261,7 +4259,7 @@ pub extern "C" fn print_button_states(
     } else {
         0
     };
-    enabled | (selected << 16)
+    enabled | (selected << 32)
 }
 
 #[unsafe(no_mangle)]
@@ -4311,6 +4309,7 @@ pub extern "C" fn print_button(index: u32, part: u32) -> u64 {
         ApplySettings | ApplyBreaks => "適用",
         SelectionRange => "選択を指定",
         AddSelectionRange => "選択を追加",
+        ClearSelectionRange => "範囲を解除",
         ApplyFitPages => "ページ適用",
         DefaultSlideShow => "既定",
     };
@@ -4328,6 +4327,7 @@ pub extern "C" fn print_button(index: u32, part: u32) -> u64 {
             ChartActualSize => FileCommand::NewDocument,
             SelectionRange => return icon_descriptor(&RANGE_ICON),
             AddSelectionRange => return icon_descriptor(&ADD_RANGE_ICON),
+            ClearSelectionRange => FileCommand::Close,
             ApplyFitPages => return icon_descriptor(&FIT_ICON),
             DefaultSlideShow => return icon_descriptor(&DEFAULT_SHOW_ICON),
         } as i32),

@@ -5060,6 +5060,14 @@ mod format_editor_tests {
         assert_eq!(app.print_range_draft, "#REF!");
         let _ = app.update(Message::Redo);
         assert_eq!(app.print_range_draft, "B3:D5");
+        let _ = app.update(Message::PrintRange("invalid draft".into()));
+        let _ = app.update(Message::ClearPrintRange);
+        assert!(app.settings().range.is_empty());
+        assert!(app.print_range_draft.is_empty());
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.settings().range, "B3:D5");
+        let _ = app.update(Message::Redo);
+        assert!(app.settings().range.is_empty());
     }
 
     #[test]
@@ -34762,6 +34770,7 @@ pub enum Message {
     DifferentOddEven(bool),
     PrintRange(String),
     ApplyPrintRange,
+    ClearPrintRange,
     UseSelectionAsPrintRange,
     AddSelectionToPrintRange,
     Header(String),
@@ -49681,6 +49690,12 @@ impl App {
                 );
                 return self.update(Message::ApplyPrintRange);
             }
+            Message::ClearPrintRange => {
+                if !self.doc().read_only && self.doc().kind() == Kind::Spreadsheet {
+                    self.print_range_draft.clear();
+                    return self.update(Message::ApplyPrintRange);
+                }
+            }
             Message::ApplyPrintRange => {
                 if self.doc().read_only {
                     return Task::none();
@@ -49755,7 +49770,12 @@ impl App {
                     settings.range = value.clone();
                     settings.unsupported_legacy_print_range = None;
                     self.clear_output_pagination();
-                    self.status = "印刷範囲を適用しました".into();
+                    self.status = if value.is_empty() {
+                        "印刷範囲の指定を解除しました"
+                    } else {
+                        "印刷範囲を適用しました"
+                    }
+                    .into();
                     self.persist();
                 }
                 self.print_range_draft = value;

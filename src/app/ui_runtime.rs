@@ -110,7 +110,7 @@ struct UiRuntime {
     print: TypedFunc<(i32, i32, i32), u64>,
     print_group: TypedFunc<(u32, u32), u64>,
     print_button: TypedFunc<(u32, u32), u64>,
-    print_button_states: TypedFunc<(i32, i32, f32, i32), u32>,
+    print_button_states: TypedFunc<(i32, i32, f32, i32, i32), u64>,
     print_field: TypedFunc<(u32, u32), u64>,
     print_toggle: TypedFunc<(u32, u32), u64>,
     chart_print_size_plan: TypedFunc<(u32, i32), u32>,
@@ -3038,6 +3038,7 @@ pub(super) fn print_button_states(
     fit_pages: bool,
     scale: f32,
     append_range: bool,
+    has_range: bool,
 ) -> impl Fn(PrintButton) -> (bool, bool) {
     let states = UI.with_borrow_mut(|ui| {
         ui.print_button_states
@@ -3048,13 +3049,14 @@ pub(super) fn print_button_states(
                     fit_pages.into(),
                     scale,
                     append_range.into(),
+                    has_range.into(),
                 ),
             )
             .expect("project print button states in Wasm")
     });
     move |item| {
         let bit = 1 << item as u32;
-        (states & bit != 0, (states >> 16) & bit != 0)
+        (states & bit != 0, (states >> 32) & bit != 0)
     }
 }
 
@@ -6936,7 +6938,7 @@ mod tests {
     #[test]
     fn bundled_guest_supplies_print_button_states() {
         use PrintButton::*;
-        let read_only = print_button_states(false, false, 1., true);
+        let read_only = print_button_states(false, false, 1., true, true);
         for item in PrintButton::ALL {
             assert_eq!(
                 read_only(item),
@@ -6946,15 +6948,17 @@ mod tests {
                 )
             );
         }
-        let invalid_range = print_button_states(true, false, 1., false);
+        let invalid_range = print_button_states(true, false, 1., false, true);
         assert_eq!(invalid_range(AddSelectionRange), (false, false));
         assert_eq!(invalid_range(SelectionRange), (true, false));
         assert_eq!(invalid_range(ActualSize), (true, true));
-        let fit_pages = print_button_states(true, true, 1., true);
+        assert_eq!(invalid_range(ClearSelectionRange), (true, false));
+        let fit_pages = print_button_states(true, true, 1., true, false);
         assert_eq!(fit_pages(ActualSize), (true, false));
         assert_eq!(fit_pages(AddSelectionRange), (true, false));
+        assert_eq!(fit_pages(ClearSelectionRange), (false, false));
         assert_eq!(
-            print_button_states(true, false, 0.9, true)(ActualSize),
+            print_button_states(true, false, 0.9, true, true)(ActualSize),
             (true, false)
         );
     }
