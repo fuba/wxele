@@ -140,18 +140,29 @@ fn append_character_runs(
     default_bold: bool,
     total: u32,
 ) -> Result<()> {
-    let append_run = |output: &mut Vec<u8>, count: u32, (flags, size): (u16, u16)| {
-        let mask = flags | u16::from(default_bold);
-        output.extend(count.to_le_bytes());
-        output.extend((super::styles::FONT_SIZE_MASK | u32::from(mask)).to_le_bytes());
-        if mask != 0 {
-            output.extend(flags.to_le_bytes());
-        }
-        output.extend(size.to_le_bytes());
-    };
+    let append_run =
+        |output: &mut Vec<u8>, count: u32, flags: u16, size: u16, color: Option<[u8; 3]>| {
+            let mask = flags | u16::from(default_bold);
+            let properties = super::styles::FONT_SIZE_MASK
+                | u32::from(mask)
+                | if color.is_some() {
+                    super::styles::FONT_COLOR_MASK
+                } else {
+                    0
+                };
+            output.extend(count.to_le_bytes());
+            output.extend(properties.to_le_bytes());
+            if mask != 0 {
+                output.extend(flags.to_le_bytes());
+            }
+            output.extend(size.to_le_bytes());
+            if let Some([r, g, b]) = color {
+                output.extend([r, g, b, 0xfe]);
+            }
+        };
     let Some((underlines, emphasis)) = emphasis.filter(|(u, e)| !u.is_empty() || !e.is_empty())
     else {
-        append_run(output, total, (u16::from(default_bold), size));
+        append_run(output, total, u16::from(default_bold), size, None);
         return Ok(());
     };
     let sizes = &emphasis.font_sizes;
@@ -161,7 +172,8 @@ fn append_character_runs(
     {
         return Err("旧 PPT では整数ポイントの文字サイズだけを保存できます".into());
     }
-    let mut previous = (u16::from(default_bold), size);
+    let colors = &emphasis.text_colors;
+    let mut previous = (u16::from(default_bold), size, None);
     let mut count = 0;
     for (index, ch) in text.char_indices() {
         let contains = |ranges: &[Range<usize>]| {
@@ -177,15 +189,19 @@ fn append_character_runs(
             .get(sizes.partition_point(|(range, _)| range.end <= index))
             .filter(|(range, _)| range.contains(&index))
             .map_or(size, |(_, size)| (size / 100) as u16);
-        let style = (flags, run_size);
+        let color = colors
+            .get(colors.partition_point(|(range, _)| range.end <= index))
+            .filter(|(range, _)| range.contains(&index))
+            .map(|(_, color)| *color);
+        let style = (flags, run_size, color);
         if style != previous && count != 0 {
-            append_run(output, count, previous);
+            append_run(output, count, previous.0, previous.1, previous.2);
             count = 0;
         }
         previous = style;
         count += ch.len_utf16() as u32;
     }
-    append_run(output, count + 1, previous);
+    append_run(output, count + 1, previous.0, previous.1, previous.2);
     Ok(())
 }
 

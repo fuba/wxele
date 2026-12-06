@@ -88,6 +88,8 @@
 
 ### 検証・実装の記録
 
+- 旧 PPT の文字色を印刷と PPTX 変換に反映する。直接指定の RGB と、スライドまたはマスターの配色を参照する色を扱う。Wxele の標準レイアウトの PPTX から旧 PPT への変換では、直接指定の RGB を保存する。Linux x64 の画面で日本語と絵文字を含むタイトルを往復変換し、RGB 値 `B41E43` が残り、印刷描画は2ページとも全画素で各 RGB 成分の差が最大1（8ビット）だった。ライブラリテスト1,866件と統合テスト10件が通過。証跡は `artifacts/modern-to-native-ppt-text-color/` と `artifacts/native-ppt-text-color-roundtrip/`。
+
 - 旧 PPT で範囲に直接指定された文字サイズと、スライドマスターから継承した文字サイズを印刷と PPTX 変換に反映する。Wxele の標準レイアウトの PPTX から旧 PPT に保存する場合も整数ポイントの文字サイズを保持し、小数ポイントは元の値を丸めずに保存エラーを返す。Linux x64 の画面で外部 PPT の44ポイントを PPTX に引き継ぎ、印刷前後の2ページは96 dpiで画素差がなかった。日本語・絵文字の42ポイントのタイトルを含む PPTX から旧 PPT への変換では、各 RGB 成分の描画差は最大1（8ビット）。ライブラリテスト1,866件と統合テスト10件が通過。証跡は `artifacts/external-ppt-conversion-font-size/` と `artifacts/modern-to-native-ppt-font-size/`。
 
 - Wxele が生成した旧 PPT で、保存時に丸められた標準のタイトル枠と本文枠を識別し、印刷と PPTX への変換に元の座標を使う。旧 PPT の保存データでは形式固有の整数座標を使う。日本語と絵文字のサンプルを Linux x64 の画面から PPT に変換すると、以前は96 dpi で見られた行の位置ずれが解消し、A4 横2ページの全画素で前後の色差は各 RGB 成分につき最大1（8ビット）だった。6形式の代表サンプルの同形式での別名保存と再読込では、印刷 PDF が各形式でバイト単位に一致した。ライブラリテスト1,866件と統合テスト10件が通過。証跡は `artifacts/modern-to-native-ppt-position/` と `artifacts/current-acceptance-ppt-position/`。

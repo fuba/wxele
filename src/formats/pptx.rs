@@ -1831,6 +1831,30 @@ fn text_paragraph(line: &str, title: bool) -> Element {
     p
 }
 
+fn slide_style_ranges<T: Copy>(
+    ranges: &[(std::ops::Range<usize>, T)],
+    line: &str,
+    start: usize,
+    boundaries: &mut Vec<usize>,
+) -> Vec<(std::ops::Range<usize>, T)> {
+    let end = start + line.len();
+    let first = ranges.partition_point(|(range, _)| range.end <= start);
+    ranges[first..]
+        .iter()
+        .take_while(|(range, _)| range.start < end)
+        .filter_map(|(range, value)| {
+            let from = range.start.max(start) - start;
+            let to = range.end.min(end) - start;
+            if from < to && line.is_char_boundary(from) && line.is_char_boundary(to) {
+                boundaries.extend([from, to]);
+                Some((from..to, *value))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 fn apply_legacy_emphasis(
     shape: &mut Element,
     text: &str,
@@ -1874,22 +1898,8 @@ fn apply_legacy_emphasis(
                 })
                 .collect::<Vec<_>>()
         });
-        let sizes = &emphasis.font_sizes;
-        let first_size = sizes.partition_point(|(range, _)| range.end <= start);
-        let sizes: Vec<_> = sizes[first_size..]
-            .iter()
-            .take_while(|(range, _)| range.start < end)
-            .filter_map(|(range, size)| {
-                let from = range.start.max(start) - start;
-                let to = range.end.min(end) - start;
-                if from < to && line.is_char_boundary(from) && line.is_char_boundary(to) {
-                    boundaries.extend([from, to]);
-                    Some((from..to, *size))
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let sizes = slide_style_ranges(&emphasis.font_sizes, line, start, &mut boundaries);
+        let colors = slide_style_ranges(&emphasis.text_colors, line, start, &mut boundaries);
         if boundaries.len() == 2 {
             continue;
         }
@@ -1910,6 +1920,14 @@ fn apply_legacy_emphasis(
             let size = sizes.partition_point(|(range, _)| range.end <= from);
             if let Some((_, value)) = sizes.get(size).filter(|(range, _)| range.contains(&from)) {
                 properties.set("sz", &value.to_string());
+            }
+            let color = colors.partition_point(|(range, _)| range.end <= from);
+            if let Some((_, [r, g, b])) =
+                colors.get(color).filter(|(range, _)| range.contains(&from))
+            {
+                let mut fill = Element::new("a:solidFill");
+                fill.push(Element::new("a:srgbClr").with("val", &format!("{r:02X}{g:02X}{b:02X}")));
+                properties.push(fill);
             }
             run.child_mut("t").unwrap().children = vec![Node::Text(line[from..to].into())];
             paragraph.push(run);
@@ -2914,6 +2932,22 @@ fn direct_slide_emphasis(
                 }
                 if matches!(properties.attr("i"), Some("1" | "true")) {
                     append(&mut emphasis.italic);
+                }
+                if let Some(color) = properties
+                    .child_ns("solidFill", A)
+                    .and_then(|fill| fill.child_ns("srgbClr", A))
+                    && color.elements().next().is_none()
+                    && let Some(rgb) = color.attr("val").and_then(super::colors::rgb)
+                {
+                    if let Some((range, _)) = emphasis
+                        .text_colors
+                        .last_mut()
+                        .filter(|(range, value)| range.end == offset && *value == rgb)
+                    {
+                        range.end = end;
+                    } else {
+                        emphasis.text_colors.push((offset..end, rgb));
+                    }
                 }
                 if let Some(size) = properties
                     .attr("sz")

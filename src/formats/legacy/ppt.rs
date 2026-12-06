@@ -220,6 +220,7 @@ impl TextBodies {
                     }
                     if let Some(ranges) = write::outline_emphasis(record.data, text)
                         && (!ranges.sizes.is_empty()
+                            || !ranges.colors.is_empty()
                             || ranges.flags.iter().any(|ranges| !ranges.is_empty()))
                     {
                         self.emphasis.insert(index, ranges);
@@ -445,9 +446,10 @@ fn legacy_placeholder_underlines_respect_indent_and_explicit_off() {
     let mut master = 2u16.to_le_bytes().to_vec();
     for (flags, size) in [(5u16, 24u16), (2, 18)] {
         master.extend(0u32.to_le_bytes());
-        master.extend((0x0002_0000u32 | 7).to_le_bytes());
+        master.extend((0x0006_0000u32 | 7).to_le_bytes());
         master.extend(flags.to_le_bytes());
         master.extend(size.to_le_bytes());
+        master.extend([0, 0, 0, 5]);
     }
     let master = write::master_text_styles(&master, false).unwrap();
     let text = "前😀後\n本文";
@@ -457,11 +459,12 @@ fn legacy_placeholder_underlines_respect_indent_and_explicit_off() {
         style.extend(level.to_le_bytes());
         style.extend(0u32.to_le_bytes());
     }
-    for (count, mask) in [(1u32, 0u32), (2, 4), (5, 0)] {
+    for (count, mask) in [(1u32, 0u32), (2, 0x0004_0004), (5, 0)] {
         style.extend(count.to_le_bytes());
         style.extend(mask.to_le_bytes());
         if mask != 0 {
             style.extend(0u16.to_le_bytes());
+            style.extend([178, 12, 65, 0xfe]);
         }
     }
     let mut bodies = TextBodies::default();
@@ -482,14 +485,38 @@ fn legacy_placeholder_underlines_respect_indent_and_explicit_off() {
             ..TextProperties::default()
         },
     );
-    let masters = MasterStyles::from([((0, 1), master)]);
-    let (slide, ..) = slide(&[], bodies, &masters).unwrap();
+    let masters = MasterStyles::from([((9, 1), master)]);
+    let mut appearance = background::Background::default();
+    let mut scheme = [0; 32];
+    scheme[20..23].copy_from_slice(&[21, 97, 165]);
+    let record = test_record(0x07f0, 0x10, &scheme);
+    appearance
+        .add(Record::take(&mut record.as_slice()).unwrap())
+        .unwrap();
+    let mut atom = [0; 24];
+    atom[12..16].copy_from_slice(&9u32.to_le_bytes());
+    atom[20] = 2;
+    let (slide, ..) = slide(
+        &test_record(SLIDE_ATOM, 2, &atom),
+        bodies,
+        &masters,
+        &HashMap::from([(9, appearance)]),
+    )
+    .unwrap();
     assert_eq!(slide.legacy_text_underlines[1], [0..3, 7..11]);
     assert_eq!(slide.legacy_text_emphasis[1].bold, [0..11]);
     assert_eq!(slide.legacy_text_emphasis[1].italic, [11..17]);
     assert_eq!(
         slide.legacy_text_emphasis[1].font_sizes,
         [(0..11, 2400), (11..17, 1800)]
+    );
+    assert_eq!(
+        slide.legacy_text_emphasis[1].text_colors,
+        [
+            (0..3, [21, 97, 165]),
+            (3..7, [178, 12, 65]),
+            (7..17, [21, 97, 165])
+        ]
     );
 }
 
@@ -518,7 +545,7 @@ fn legacy_text_emphasis_survives_pptx_conversion_and_keeps_emoji_intact() {
                 .unwrap();
         }
     }
-    let (mut slide, ..) = slide(&[], text, &MasterStyles::new()).unwrap();
+    let (mut slide, ..) = slide(&[], text, &MasterStyles::new(), &HashMap::new()).unwrap();
     assert_eq!(slide.legacy_text_underlines, [vec![3..7], vec![1..4]]);
     slide.set_title("追加😀後".into());
     let mut doc = Document::new(crate::model::Kind::Presentation);
@@ -595,7 +622,7 @@ fn outline_levels_follow_visible_legacy_text_and_utf16_offsets() {
         text.add(Record::take(&mut record.as_slice()).unwrap())
             .unwrap();
     }
-    let (mut slide, ..) = slide(&[], text, &MasterStyles::new()).unwrap();
+    let (mut slide, ..) = slide(&[], text, &MasterStyles::new(), &HashMap::new()).unwrap();
     assert_eq!(slide.legacy_outline_levels, [0, 2, 1]);
     slide.set_body(slide.body.replace("한국어", "한국어\n中文"));
     // The existing separator is part of the common prefix. The inserted
@@ -643,7 +670,13 @@ fn rotated_group_preserves_text_box_in_pptx() {
     child.extend(record(CLIENT_TEXTBOX, 0, &textbox));
     group.extend(record(0xf004, 0xf, &child));
     let drawing = record(DRAWING, 0xf, &record(0xf003, 0xf, &group));
-    let (slide, ..) = slide(&drawing, TextBodies::default(), &MasterStyles::new()).unwrap();
+    let (slide, ..) = slide(
+        &drawing,
+        TextBodies::default(),
+        &MasterStyles::new(),
+        &HashMap::new(),
+    )
+    .unwrap();
     assert_eq!(slide.legacy_text_rotations, [90 << 16]);
     assert_eq!(slide.legacy_text_font_scales, [3_000_000]);
     let expected_insets = [[Some(50_800), Some(38_100), Some(182_880), Some(0)]];
@@ -772,6 +805,7 @@ fn slide_text_flow_is_read_from_the_containing_shape() {
         &record(DRAWING, 0xf, &children),
         TextBodies::default(),
         &MasterStyles::new(),
+        &HashMap::new(),
     )
     .unwrap();
     assert_eq!(slide.legacy_text_flow, [2, 0]);
@@ -1002,6 +1036,7 @@ fn slide(
     mut children: &[u8],
     mut text: TextBodies,
     master_styles: &MasterStyles,
+    masters: &HashMap<u32, background::Background>,
 ) -> Result<(Slide, u32, TextBodies, background::Background)> {
     let mut hidden = false;
     let mut notes_id = 0;
@@ -1090,6 +1125,26 @@ fn slide(
         };
         let underlines = resolve(write::UNDERLINE, true);
         let is_title = matches!(text_type, 0 | 6) && title.is_empty();
+        let mut text_colors: Vec<(std::ops::Range<usize>, [u8; 3])> = Vec::new();
+        for (range, color) in text.resolve_character_property(
+            index,
+            value,
+            direct.map_or(&[], |ranges| ranges.colors.as_slice()),
+            master.map(|style| style.color),
+            |_| true,
+        ) {
+            let Some(color) = background.resolve_text_color(color, masters) else {
+                continue;
+            };
+            if let Some((previous, _)) = text_colors
+                .last_mut()
+                .filter(|(previous, current)| previous.end == range.start && *current == color)
+            {
+                previous.end = range.end;
+            } else {
+                text_colors.push((range, color));
+            }
+        }
         let emphasis = LegacySlideEmphasis {
             bold: if is_title {
                 Vec::new()
@@ -1109,6 +1164,7 @@ fn slide(
                 master.map(|style| style.size),
                 |size| size != if is_title { 3200 } else { 2000 },
             ),
+            text_colors,
         };
         if is_title {
             title = value.clone();
@@ -1144,6 +1200,11 @@ fn slide(
             body_emphasis.font_sizes.extend(
                 emphasis.font_sizes.into_iter().map(|(range, size)| {
                     (body_offset + range.start..body_offset + range.end, size)
+                }),
+            );
+            body_emphasis.text_colors.extend(
+                emphasis.text_colors.into_iter().map(|(range, color)| {
+                    (body_offset + range.start..body_offset + range.end, color)
                 }),
             );
             body_offset += value.len() + 1;
@@ -1502,7 +1563,7 @@ fn parse(bytes: &[u8], current_user: &[u8]) -> Result<Presentation> {
     let mut note_objects = Vec::with_capacity(slides.len());
     let mut slide_text = Vec::with_capacity(slides.len());
     for (index, (data, text, slide_id)) in slides.into_iter().enumerate() {
-        let (mut slide, notes_id, text, background) = slide(data, text, &master_styles)?;
+        let (mut slide, notes_id, text, background) = slide(data, text, &master_styles, &masters)?;
         let (_, offset) = slide_objects[index];
         slide.legacy_shapes = drawing::read(Record::at(bytes, offset, SLIDE)?.data, |color| {
             background.resolve_fill(color, &masters)

@@ -160,6 +160,18 @@ impl Background {
         }
     }
 
+    pub(super) fn resolve_text_color(
+        &self,
+        color: [u8; 4],
+        masters: &HashMap<u32, Self>,
+    ) -> Option<[u8; 3]> {
+        match color {
+            [r, g, b, 0xfe] => Some([r, g, b]),
+            [_, _, _, index @ 0..=7] => self.resolve_fill([index, 0, 0, 8], masters),
+            _ => None,
+        }
+    }
+
     fn source<'a>(&'a self, masters: &'a HashMap<u32, Self>, flag: u16) -> Option<&'a Self> {
         let mut current = self;
         for _ in 0..64 {

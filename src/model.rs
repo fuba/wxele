@@ -6916,6 +6916,8 @@ pub struct LegacySlideEmphasis {
     /// Explicit run sizes in hundredths of a point.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub font_sizes: Vec<(std::ops::Range<usize>, u32)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_colors: Vec<(std::ops::Range<usize>, [u8; 3])>,
 }
 
 impl LegacySlideEmphasis {
@@ -6924,6 +6926,7 @@ impl LegacySlideEmphasis {
             && self.regular.is_empty()
             && self.italic.is_empty()
             && self.font_sizes.is_empty()
+            && self.text_colors.is_empty()
     }
 
     fn rebase(&mut self, old: &str, new: &str) {
@@ -6932,6 +6935,9 @@ impl LegacySlideEmphasis {
         }
         if !self.font_sizes.is_empty() && old != new {
             self.font_sizes = rebase_slide_text_runs(old, new, &self.font_sizes);
+        }
+        if !self.text_colors.is_empty() && old != new {
+            self.text_colors = rebase_slide_text_runs(old, new, &self.text_colors);
         }
     }
 }

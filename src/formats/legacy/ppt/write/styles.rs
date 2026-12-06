@@ -114,19 +114,33 @@ pub(in crate::formats::legacy::ppt) struct MasterTextStyle {
     pub bullets: BulletProperties,
     pub emphasis: [Option<bool>; 3],
     pub size: Option<u32>,
+    pub color: Option<[u8; 4]>,
 }
 
 pub(super) const FONT_SIZE_MASK: u32 = 1 << 17;
+pub(super) const FONT_COLOR_MASK: u32 = 1 << 18;
+
+fn font_size_offset(mask: u32) -> usize {
+    4 + 2 * usize::from(mask & 0x3eb7 != 0) + 2 * (mask & 0x00e1_0000).count_ones() as usize
+}
 
 fn font_size(bytes: &[u8]) -> Option<u32> {
     let mask = u32at(bytes, 0).ok()?;
     if mask & FONT_SIZE_MASK == 0 {
         return None;
     }
-    let offset =
-        4 + 2 * usize::from(mask & 0x3eb7 != 0) + 2 * (mask & 0x00e1_0000).count_ones() as usize;
-    let size = u16at(bytes, offset).ok()?;
+    let size = u16at(bytes, font_size_offset(mask)).ok()?;
     (1..=4000).contains(&size).then_some(u32::from(size) * 100)
+}
+
+fn text_color(bytes: &[u8]) -> Option<[u8; 4]> {
+    let mask = u32at(bytes, 0).ok()?;
+    if mask & FONT_COLOR_MASK == 0 {
+        return None;
+    }
+    let offset = font_size_offset(mask) + 2 * usize::from(mask & FONT_SIZE_MASK != 0);
+    let color: [u8; 4] = bytes.get(offset..offset + 4)?.try_into().ok()?;
+    matches!(color[3], 0..=7 | 0xfe).then_some(color)
 }
 
 fn emphasis_properties(bytes: &[u8]) -> [Option<bool>; 3] {
@@ -168,6 +182,7 @@ pub(in crate::formats::legacy::ppt) fn master_text_styles(
             bullets: bullet_properties(pf),
             emphasis: emphasis_properties(cf),
             size: font_size(cf),
+            color: text_color(cf),
         };
         bytes = tail;
     }
@@ -204,6 +219,7 @@ pub(in crate::formats::legacy::ppt) fn outline_paragraphs(
 pub(in crate::formats::legacy::ppt) struct EmphasisRanges {
     pub flags: [Vec<(std::ops::Range<usize>, bool)>; 3],
     pub sizes: Vec<(std::ops::Range<usize>, u32)>,
+    pub colors: Vec<(std::ops::Range<usize>, [u8; 4])>,
 }
 
 fn push_text_range<T: PartialEq>(
@@ -262,6 +278,9 @@ pub(in crate::formats::legacy::ppt) fn outline_emphasis(
         }
         if let Some(size) = font_size(run.properties) {
             push_text_range(&mut ranges.sizes, start, end, size);
+        }
+        if let Some(color) = text_color(run.properties) {
+            push_text_range(&mut ranges.colors, start, end, color);
         }
     }
     Some(ranges)
