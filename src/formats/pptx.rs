@@ -45,6 +45,8 @@ pub fn read(p: Package) -> Result<Document> {
                 ));
             }
             let (title, body) = slide_text_paragraphs(&slide, &part);
+            let (title_underlines, title_emphasis) = direct_slide_emphasis(&title, true);
+            let (body_underlines, body_emphasis) = direct_slide_emphasis(&body, false);
             let join = |paragraphs: &[&Element]| {
                 paragraphs
                     .iter()
@@ -108,8 +110,8 @@ pub fn read(p: Package) -> Result<Document> {
                 notes,
                 legacy_body_box_starts: Vec::new(),
                 legacy_text_font_scales: Vec::new(),
-                legacy_text_underlines: Default::default(),
-                legacy_text_emphasis: Default::default(),
+                legacy_text_underlines: [title_underlines, body_underlines],
+                legacy_text_emphasis: [title_emphasis, body_emphasis],
                 legacy_text_no_wrap: Vec::new(),
                 legacy_text_alignment: Vec::new(),
                 legacy_text_insets: Vec::new(),
@@ -2821,6 +2823,57 @@ fn paragraph_text(paragraph: &Element) -> String {
         .filter(|run| run.namespace_uri() == Some(A))
         .map(Element::text)
         .collect()
+}
+
+fn direct_slide_emphasis(
+    paragraphs: &[&Element],
+    title: bool,
+) -> (
+    Vec<std::ops::Range<usize>>,
+    crate::model::LegacySlideEmphasis,
+) {
+    let mut underlines = Vec::new();
+    let mut emphasis = crate::model::LegacySlideEmphasis::default();
+    let mut offset = 0;
+    for paragraph in paragraphs {
+        for run in paragraph
+            .elements()
+            .filter(|run| run.namespace_uri() == Some(A))
+        {
+            let Some(text) = run.child_ns("t", A) else {
+                continue;
+            };
+            let end = offset + text.text().len();
+            if let Some(properties) = run.child_ns("rPr", A)
+                && end > offset
+            {
+                let append = |ranges: &mut Vec<std::ops::Range<usize>>| {
+                    if let Some(previous) =
+                        ranges.last_mut().filter(|previous| previous.end == offset)
+                    {
+                        previous.end = end;
+                    } else {
+                        ranges.push(offset..end);
+                    }
+                };
+                if properties.attr("u") == Some("sng") {
+                    append(&mut underlines);
+                }
+                if !title && matches!(properties.attr("b"), Some("1" | "true")) {
+                    append(&mut emphasis.bold);
+                }
+                if title && matches!(properties.attr("b"), Some("0" | "false")) {
+                    append(&mut emphasis.regular);
+                }
+                if matches!(properties.attr("i"), Some("1" | "true")) {
+                    append(&mut emphasis.italic);
+                }
+            }
+            offset = end;
+        }
+        offset += 1;
+    }
+    (underlines, emphasis)
 }
 
 fn paragraph_end_properties(paragraph: &Element) -> Option<&Element> {

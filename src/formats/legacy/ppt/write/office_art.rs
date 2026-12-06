@@ -1,6 +1,10 @@
 use super::{
     CLIENT_TEXTBOX, DRAWING, Replacement, Result, STYLE_TEXT_PROP, TEXT_CHARS, TEXT_HEADER, append,
 };
+use crate::model::{LegacySlideEmphasis, Slide};
+use std::ops::Range;
+
+type TextEmphasis<'a> = (&'a [Range<usize>], &'a LegacySlideEmphasis);
 
 const DRAWING_GROUP: u16 = 1035;
 const SP_CONTAINER: u16 = 0xf004;
@@ -8,7 +12,8 @@ const SP: u16 = 0xf00a;
 const FILL_COLOR: u16 = 0x0181;
 const TEXT_BOX: u16 = 202;
 
-pub(super) fn text_box(
+#[cfg(test)]
+fn text_box(
     [left, top, right, bottom]: [i16; 4],
     title: bool,
     text: &str,
@@ -19,16 +24,35 @@ pub(super) fn text_box(
         text,
         None,
         (&[], &[]),
+        None,
     )
 }
 
-pub(super) fn body_box(bounds: [i16; 4], slide: &crate::model::Slide) -> Result<(u16, Vec<u8>)> {
+pub(super) fn title_box(bounds: [i16; 4], slide: &Slide) -> Result<(u16, Vec<u8>)> {
+    text_shape(
+        bounds,
+        0,
+        &slide.title,
+        None,
+        (&[], &[]),
+        Some((
+            &slide.legacy_text_underlines[0],
+            &slide.legacy_text_emphasis[0],
+        )),
+    )
+}
+
+pub(super) fn body_box(bounds: [i16; 4], slide: &Slide) -> Result<(u16, Vec<u8>)> {
     text_shape(
         bounds,
         1,
         &slide.body,
         None,
         (&slide.legacy_outline_levels, &slide.legacy_outline_bullets),
+        Some((
+            &slide.legacy_text_underlines[1],
+            &slide.legacy_text_emphasis[1],
+        )),
     )
 }
 
@@ -38,6 +62,7 @@ fn text_shape(
     text: &str,
     placeholder: Option<(u32, u8)>,
     (levels, bullets): (&[u8], &[Option<char>]),
+    emphasis: Option<TextEmphasis<'_>>,
 ) -> Result<(u16, Vec<u8>)> {
     if left >= right || top >= bottom {
         return Err("ppt のテキスト枠の寸法が不正です".into());
@@ -101,15 +126,54 @@ fn text_shape(
             }
         }
     }
-    style.extend(count.to_le_bytes());
-    style.extend((0x0002_0000u32 | u32::from(bold)).to_le_bytes());
-    if bold {
-        style.extend(1u16.to_le_bytes());
-    }
-    style.extend(size.to_le_bytes());
+    append_character_runs(&mut style, text, emphasis, size, bold, count);
     append(&mut contents, STYLE_TEXT_PROP, 0, &style)?;
     append(&mut properties, CLIENT_TEXTBOX, 0xf, &contents)?;
     Ok((TEXT_BOX, properties))
+}
+
+fn append_character_runs(
+    output: &mut Vec<u8>,
+    text: &str,
+    emphasis: Option<TextEmphasis<'_>>,
+    size: u16,
+    default_bold: bool,
+    total: u32,
+) {
+    let append_run = |output: &mut Vec<u8>, count: u32, flags: u16| {
+        let mask = flags | u16::from(default_bold);
+        output.extend(count.to_le_bytes());
+        output.extend((0x0002_0000u32 | u32::from(mask)).to_le_bytes());
+        if mask != 0 {
+            output.extend(flags.to_le_bytes());
+        }
+        output.extend(size.to_le_bytes());
+    };
+    let Some((underlines, emphasis)) = emphasis.filter(|(u, e)| !u.is_empty() || !e.is_empty())
+    else {
+        append_run(output, total, u16::from(default_bold));
+        return;
+    };
+    let mut previous = 0;
+    let mut count = 0;
+    for (index, ch) in text.char_indices() {
+        let contains = |ranges: &[Range<usize>]| {
+            ranges
+                .get(ranges.partition_point(|range| range.end <= index))
+                .is_some_and(|range| range.contains(&index))
+        };
+        let bold = (default_bold || contains(&emphasis.bold)) && !contains(&emphasis.regular);
+        let flags = u16::from(bold)
+            | (u16::from(contains(&emphasis.italic)) << 1)
+            | (u16::from(contains(underlines)) << 2);
+        if flags != previous && count != 0 {
+            append_run(output, count, previous);
+            count = 0;
+        }
+        previous = flags;
+        count += ch.len_utf16() as u32;
+    }
+    append_run(output, count + 1, previous);
 }
 
 pub(super) const NOTES_SIZE: [i16; 2] = [4896, 6336];
@@ -125,6 +189,7 @@ pub(super) fn notes_placeholders(master: bool, notes: &str) -> Result<Vec<(u16, 
             "",
             Some((0, if master { 5 } else { 11 })),
             (&[], &[]),
+            None,
         )?,
         text_shape(
             [left, height / 2, right, height - height / 12],
@@ -132,6 +197,7 @@ pub(super) fn notes_placeholders(master: bool, notes: &str) -> Result<Vec<(u16, 
             notes,
             Some((1, if master { 6 } else { 12 })),
             (&[], &[]),
+            None,
         )?,
     ])
 }
@@ -160,6 +226,7 @@ pub(super) fn master_placeholders(
             "",
             Some((index as u32, kind)),
             (&[], &[]),
+            None,
         )
     })
     .collect()
@@ -306,7 +373,7 @@ mod tests {
         use crate::formats::legacy::ppt::u16at;
         let bounds = [10, 20, 3000, 1000];
         for (kind, size, bold) in [(0, 32, true), (1, 20, false), (2, 12, false)] {
-            let (_, records) = text_shape(bounds, kind, "🦀\n文", None, (&[], &[])).unwrap();
+            let (_, records) = text_shape(bounds, kind, "🦀\n文", None, (&[], &[]), None).unwrap();
             let mut tail = records.as_slice();
             Record::take(&mut tail).unwrap();
             Record::take(&mut tail).unwrap();

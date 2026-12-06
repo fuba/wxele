@@ -1489,7 +1489,7 @@ fn set_vertical_handout_order(
 }
 
 fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
-    use office_art::{Drawing, NOTES_SIZE, master_placeholders, notes_placeholders, text_box};
+    use office_art::{Drawing, NOTES_SIZE, master_placeholders, notes_placeholders, title_box};
     const MASTER_ID: u32 = 0x8000_0000;
     let input = slides(doc);
     let unsupported = "このプレゼンテーションには旧 ppt の新規保存に未対応の内容があります。PPTX で保存してください";
@@ -1539,7 +1539,7 @@ fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
             return Err(unsupported.into());
         }
         shapes.push(vec![
-            text_box(title_bounds, true, &slide.title)?,
+            title_box(title_bounds, slide)?,
             office_art::body_box(body_bounds, slide)?,
         ]);
     }
@@ -1683,6 +1683,8 @@ fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
                     || saved.notes != original.notes
                     || saved.legacy_outline_levels != original.legacy_outline_levels
                     || saved.legacy_outline_bullets != original.legacy_outline_bullets
+                    || saved.legacy_text_underlines != original.legacy_text_underlines
+                    || saved.legacy_text_emphasis != original.legacy_text_emphasis
                     || saved.background != original.background
                     || saved.hidden != original.hidden
             })
@@ -2441,5 +2443,56 @@ mod tests {
             }
             assert!(records.is_empty());
         }
+    }
+
+    #[test]
+    fn canonical_pptx_emphasis_round_trips_through_native_ppt() {
+        let mut document = Document::new(Kind::Presentation);
+        let Content::Slides(slides) = &mut document.content else {
+            unreachable!()
+        };
+        let slide = &mut slides[0];
+        slide.title = "表😀紙".into();
+        slide.body = "A字B\n太字".into();
+        slide.legacy_text_emphasis[0].regular.push(3..7);
+        slide.legacy_text_emphasis[0].italic.push(3..7);
+        slide.legacy_text_underlines[1].push(1..4);
+        slide.legacy_text_emphasis[1].bold.extend([1..4, 6..12]);
+        slide.legacy_text_emphasis[1].italic.push(1..4);
+        let modern = crate::formats::pptx::write(&document).unwrap();
+        let loaded = crate::formats::pptx::read(modern.clone()).unwrap();
+        let detached = prepare_modern_export(&loaded).unwrap();
+        let (_, _, reopened) = new_streams(&detached).unwrap();
+        assert_eq!(
+            super::slides(&reopened)[0].legacy_text_emphasis,
+            super::slides(&loaded)[0].legacy_text_emphasis
+        );
+        assert_eq!(
+            super::slides(&reopened)[0].legacy_text_underlines,
+            super::slides(&loaded)[0].legacy_text_underlines
+        );
+        let mut converted = reopened;
+        let Content::Slides(slides) = &mut converted.content else {
+            unreachable!()
+        };
+        slides[0].legacy_ppt_id = None;
+        let package = crate::formats::pptx::write(&converted).unwrap();
+        let round_trip = crate::formats::pptx::read(package).unwrap();
+        let original = &super::slides(&loaded)[0];
+        let restored = &super::slides(&round_trip)[0];
+        assert_eq!(
+            (
+                &restored.title,
+                &restored.body,
+                &restored.legacy_text_emphasis,
+                &restored.legacy_text_underlines
+            ),
+            (
+                &original.title,
+                &original.body,
+                &original.legacy_text_emphasis,
+                &original.legacy_text_underlines
+            )
+        );
     }
 }

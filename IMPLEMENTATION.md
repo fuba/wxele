@@ -88,6 +88,8 @@
 
 ### 検証・実装の記録
 
+- Wxele の標準レイアウトで生成した PPTX から、太字・斜体・一重下線を旧 PPT の文字書式として保存できるようにした。日本語と絵文字を含むスライドを PPTX → PPT → PPTX と往復させ、文字列と書式の範囲が一致することをテストした。Linux x64 の画面から斜体と一重下線付きのサンプルを旧 PPT として保存し、前後とも A4 横2ページで絵文字と下線を確認した。96 dpi の描画では位置の差が残る。ライブラリテスト1,866件と統合テスト10件が通過。証跡は `artifacts/modern-to-native-ppt-emphasis/`。
+
 - 外部サンプル `basic_test_ppt_file.ppt` を Linux x64 の画面から PPTX として保存し、書式ごとに分割したタイトルの元の文字列が重複する問題を修正した。変換前後の印刷 PDF は A4 横の2ページで、96 dpi の描画を比較すると両ページとも画素差がなかった。同じ版で6形式の代表サンプルを別名保存して開き直し、印刷 PDF は各形式でバイト単位に一致した。ライブラリテスト1,865件と統合テスト10件が通過。証跡は `artifacts/external-ppt-conversion-run-fix/` と `artifacts/current-acceptance-ppt-run-fix/`。
 
 - 旧 PPT のタイトルと本文に直接指定された下線を、印刷と PPTX への変換に引き継ぐ。日本語と絵文字を含む文字列で、タイトルを編集しても絵文字の下線が維持され、PPTX を開き直した際の印刷にも下線が出ることをテストした。Linux x64 のライブラリテストは1,864件通過、3件スキップ。`c1756005` の Linux x64 版を X11 で操作し、XLSX・XLS・DOCX・DOC・PPTX・PPT の別名保存と再読込の前後で、代表サンプルの印刷 PDF のページ内容が一致した。証跡は `artifacts/current-acceptance-ppt-underlines/`。
