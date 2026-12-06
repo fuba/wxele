@@ -3611,3 +3611,8 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 ## 表計算のふりがなサイズを保存・印刷まで検証（4d91af8c）
 
 - Linux x64 のデスクトップ版で、XLS・XLSX のセル A2「🦀 日本語」の読みを 8 pt と 14 pt に変更し、Enter で適用して保存した。再読込後も親文字、読み「にほんご」、指定サイズを維持した。144 dpi の PDF 描画では、XLS の読みの高さが 14 px から 24 px、XLSX は 14 px から 26 px に変化した。証跡は `artifacts/sheet-ruby-size-save-print/`。
+
+## 改ページ操作とふりがな見本を含む配布版（93a641d4）
+
+- Windows・Linux x64 の配布アーカイブを `dist/print-and-ruby-93a641d4/` に作成した。目録を含めて Windows ZIP の 925 件と Linux tar.gz の 1,045 件のサイズ・SHA-256 を照合した。両版の JavaScript・Node.js・非 Rust 処理エンジンを対象にした依存監査が通過した。
+- 両版を配布物から起動し、XLSX・XLS・DOCX・DOC・PPTX・PPT のサンプルをそれぞれ計 7 ページの PDF に出力した。Windows では Microsoft Print to PDF でも同じページを出力し、全ページの描画範囲が直接 PDF と比べて 96 dpi で 1 px 以内だった。証跡は `artifacts/print-and-ruby-release/`。
