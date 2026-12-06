@@ -638,6 +638,12 @@ impl CellTextScript {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct LegacyPhoneticDefaults {
+    pub font: Option<Style>,
+    pub flags: u16,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhoneticRun {
     /// Half-open UTF-16 range in the base text, excluding any input quote.
@@ -1458,6 +1464,8 @@ impl Cell {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Sheet {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) legacy_phonetic_defaults: Option<LegacyPhoneticDefaults>,
     #[serde(default)]
     pub date_system: crate::date_format::DateSystem,
     #[serde(skip)]
@@ -1832,6 +1840,7 @@ impl Sheet {
 
     pub fn new(name: &str) -> Self {
         Self {
+            legacy_phonetic_defaults: None,
             date_system: Default::default(),
             normal_font: None,
             right_to_left: false,

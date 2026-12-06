@@ -1188,6 +1188,14 @@ pub(super) fn read(b: &[u8], sheets: &mut [Sheet]) -> Result<WorkbookPrintMetada
         p.margin = p.page_margins().left;
         widths.finish(sheet);
         let phonetic_rows = index_phonetic_ranges(&phonetic_ranges);
+        sheet.legacy_phonetic_defaults = phonetic_default_flags.map(|flags| {
+            crate::model::LegacyPhoneticDefaults {
+                font: phonetic_default_font
+                    .and_then(|index| fonts.note_font(index, 0))
+                    .map(|font| font.style),
+                flags,
+            }
+        });
         for (address, cell) in &mut sheet.cells {
             if cell.has_current_phonetic()
                 && let Some((row, col)) = parse_address(address)
@@ -1205,8 +1213,10 @@ pub(super) fn read(b: &[u8], sheets: &mut [Sheet]) -> Result<WorkbookPrintMetada
                     .as_deref()
                     .and_then(super::xls_strings::phonetic_font_index)
                     .and_then(|index| fonts.note_font(index, 0))
-                    .or_else(|| phonetic_default_font.and_then(|index| fonts.note_font(index, 0)))
-                    .map(|font| font.style);
+                    .map(|font| font.style)
+                    .or_else(|| {
+                        sheet.legacy_phonetic_defaults.as_ref().and_then(|defaults| defaults.font.clone())
+                    });
                 if let Some(flags) = phonetic_default_flags {
                     use super::xls_strings::{
                         phonetic_alignment_from_flags, phonetic_type_from_flags,
@@ -2024,7 +2034,7 @@ fn read_phonetic_ranges(b: &[u8], pos: &mut usize, data: &[u8]) -> Result<Vec<Pr
         .collect()
 }
 
-pub(super) fn write_phonetic_visibility(sheet: &Sheet, out: &mut Vec<u8>) -> Result<()> {
+pub(super) fn write_phonetic_visibility(sheet: &Sheet, font_id: u16, out: &mut Vec<u8>) -> Result<()> {
     let mut cells: Vec<_> = sheet
         .cells
         .iter()
@@ -2044,13 +2054,16 @@ pub(super) fn write_phonetic_visibility(sheet: &Sheet, out: &mut Vec<u8>) -> Res
                 .collect();
         }
     }
-    if ranges.is_empty() {
+    if ranges.is_empty() && sheet.legacy_phonetic_defaults.is_none() {
         return Ok(());
     }
     if ranges.len() > 8192 {
         return Err("xls のふりがな表示範囲が多すぎます".into());
     }
-    let mut data = vec![0, 0, 3, 0];
+    let flags = sheet.legacy_phonetic_defaults.as_ref().map_or(3, |defaults| defaults.flags);
+    let mut data = Vec::with_capacity(6 + ranges.len() * 8);
+    data.extend_from_slice(&font_id.to_le_bytes());
+    data.extend_from_slice(&flags.to_le_bytes());
     data.extend_from_slice(&(ranges.len() as u16).to_le_bytes());
     for (top, left, bottom, right) in ranges {
         for index in [top, bottom, left, right] {
@@ -2546,7 +2559,7 @@ mod tests {
             cell.show_phonetic = true;
         }
         let mut records = Vec::new();
-        write_phonetic_visibility(&sheet, &mut records).unwrap();
+        write_phonetic_visibility(&sheet, 0, &mut records).unwrap();
         let mut pos = 0;
         let (id, payload) = next(&records, &mut pos).unwrap();
         assert_eq!(id, PHONETIC_INFO);
@@ -2569,7 +2582,7 @@ mod tests {
             }
         }
         let mut records = Vec::new();
-        write_phonetic_visibility(&sheet, &mut records).unwrap();
+        write_phonetic_visibility(&sheet, 0, &mut records).unwrap();
         let mut pos = 0;
         let (id, payload) = next(&records, &mut pos).unwrap();
         assert_eq!(id, PHONETIC_INFO);
@@ -2706,7 +2719,7 @@ mod tests {
             Some(crate::model::PhoneticAlignment::Center)
         );
         let mut records = Vec::new();
-        write_phonetic_visibility(&sheets[0], &mut records).unwrap();
+        write_phonetic_visibility(&sheets[0], 0, &mut records).unwrap();
         let mut pos = 0;
         let (id, payload) = next(&records, &mut pos).unwrap();
         assert_eq!(id, PHONETIC_INFO);
@@ -2714,6 +2727,21 @@ mod tests {
             read_phonetic_ranges(&records, &mut pos, payload).unwrap(),
             [(1, 1, 1, 1)]
         );
+        let defaults = sheets[0].legacy_phonetic_defaults.clone().unwrap();
+        sheets[0].cells.clear();
+        let mut doc = crate::model::Document::new(crate::model::Kind::Spreadsheet);
+        doc.content = crate::model::Content::Sheets(Vec::from(sheets));
+        let path = std::env::temp_dir().join(format!(
+            "wxele-phonetic-sheet-defaults-{}.xls",
+            crate::model::new_chart_id()
+        ));
+        crate::formats::save(&mut doc, &path).unwrap();
+        let reopened = crate::formats::open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let crate::model::Content::Sheets(sheets) = reopened.content else {
+            unreachable!()
+        };
+        assert_eq!(sheets[0].legacy_phonetic_defaults.as_ref(), Some(&defaults));
     }
 
     #[test]

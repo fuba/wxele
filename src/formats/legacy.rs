@@ -3547,7 +3547,14 @@ fn write_xls_with_notes(doc: &mut Document, path: &Path) -> Result<()> {
             record(0x001d, &selection, &mut b);
         }
         super::xls_conditional::write(s, &mut fonts, &mut compiler, &mut b)?;
-        super::xls_print::write_phonetic_visibility(s, &mut b)?;
+        let phonetic_font_id = s
+            .legacy_phonetic_defaults
+            .as_ref()
+            .and_then(|defaults| defaults.font.as_ref())
+            .map(|font| fonts.note_font(font, font.cell_script as u16))
+            .transpose()?
+            .unwrap_or(0);
+        super::xls_print::write_phonetic_visibility(s, phonetic_font_id, &mut b)?;
         let tab_color_offset = super::xls_print::write_sheet_tab_color(s, &mut b);
         record(0x000A, &[], &mut b);
         let patch_locations: Vec<_> = std::iter::once((index_start + 16, column_position))
