@@ -63735,7 +63735,13 @@ impl canvas::Program<Message> for Grid<'_> {
                     );
                 }
             };
-        let paint_cell =
+        let drawing_selected = self.selected_chart.is_some()
+            || self.selected_picture.is_some()
+            || self.selected_shape.is_some()
+            || self.selected_group.is_some();
+        // Keep cell highlights beneath objects and put the active selection edges above them.
+        let mut selection_overlay = canvas::Frame::new(renderer, bounds.size());
+        let mut paint_cell =
             |frame: &mut canvas::Frame,
              (row, col, last_row, last_column),
              [left, top, width, height]: [f32; 4],
@@ -63785,7 +63791,12 @@ impl canvas::Program<Message> for Grid<'_> {
                     ),
                 ] {
                     if visible && (active || (in_range && selected_edge)) {
-                        paint_selection(frame, edge, active_edge);
+                        let edges = if drawing_selected {
+                            &mut *frame
+                        } else {
+                            &mut selection_overlay
+                        };
+                        paint_selection(edges, edge, active_edge);
                     }
                 }
             };
@@ -63939,13 +63950,13 @@ impl canvas::Program<Message> for Grid<'_> {
                     [left, top, width, bottom - top],
                     [right - width, top, width, bottom - top],
                 ] {
-                    paint_selection(&mut frame, edge, active_edge);
+                    paint_selection(&mut selection_overlay, edge, active_edge);
                 }
             }
         }
         if let Some(handle) = self.fill_handle(bounds) {
             paint_selection(
-                &mut frame,
+                &mut selection_overlay,
                 [handle.x, handle.y, handle.width, handle.height],
                 active_edge,
             );
@@ -64406,7 +64417,11 @@ impl canvas::Program<Message> for Grid<'_> {
             );
             cache.retain(|(key, _)| visible_keys.contains(key));
         }
-        let mut geometry = vec![background, frame.into_geometry()];
+        let mut geometry = vec![
+            background,
+            frame.into_geometry(),
+            selection_overlay.into_geometry(),
+        ];
         if let Some(notes) = self.notes.as_ref().filter(|notes| !notes.is_empty()) {
             // Use the image layer so cell rasterization cannot cover the markers.
             static LEFT_MARKER: std::sync::OnceLock<image::Handle> = std::sync::OnceLock::new();
