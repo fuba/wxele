@@ -1654,15 +1654,26 @@ fn row_measures_do_not_prevent_printing_the_parent_label_after_a_break() {
     let mut doc = crate::formats::open(&fixture).unwrap();
     let part = "xl/pivotTables/pivotTable2.xml";
     let mut table = doc.package.as_ref().unwrap().get(part).unwrap();
-    table.set("compact", "0");
-    table.set("outline", "0");
+    // New fields default to compact, but the saved row field is tabular.
+    table.set("compact", "1");
+    table.set("outline", "1");
     table.set("itemPrintTitles", "1");
+    assert_eq!(item_print_titles_setting(&table), None);
+    let row_field = table
+        .child_mut("pivotFields")
+        .unwrap()
+        .elements_mut()
+        .next()
+        .unwrap();
+    row_field.set("compact", "0");
+    row_field.set("outline", "0");
     let location = table.child_mut("location").unwrap();
     location.set("ref", "A3:C6");
     location.set("firstDataCol", "2");
     let fields = table.child_mut("rowFields").unwrap();
     fields.push(fields.new_child("field").with("x", "-2"));
     fields.set("count", "2");
+    assert_eq!(item_print_titles_setting(&table), Some(true));
     let rows = table.child_mut("rowItems").unwrap();
     let second = rows.elements_mut().nth(1).unwrap();
     second.set("r", "2");
@@ -1863,9 +1874,32 @@ fn field_titles_enabled(table: &Element) -> bool {
 }
 
 fn item_print_titles_setting(table: &Element) -> Option<bool> {
-    (matches!(table.attr("compact").map(str::trim), Some("0" | "false"))
-        && !matches!(table.attr("outline").map(str::trim), Some("1" | "true")))
-    .then(|| {
+    let namespace = table.namespace_uri()?;
+    let fields: Vec<_> = table
+        .child_ns("pivotFields", namespace)?
+        .elements()
+        .filter(|field| field.local() == "pivotField" && field.namespace_uri() == Some(namespace))
+        .collect();
+    let mut has_row_field = false;
+    for row in table
+        .child_ns("rowFields", namespace)?
+        .elements()
+        .filter(|row| row.local() == "field" && row.namespace_uri() == Some(namespace))
+    {
+        let index = row.attr("x")?.trim();
+        if index == "-2" {
+            continue;
+        }
+        let field = fields.get(index.parse::<usize>().ok()?)?;
+        let flag = |name| field.attr(name).or_else(|| table.attr(name)).map(str::trim);
+        if !matches!(flag("compact"), Some("0" | "false"))
+            || matches!(flag("outline"), Some("1" | "true"))
+        {
+            return None;
+        }
+        has_row_field = true;
+    }
+    has_row_field.then(|| {
         matches!(
             table.attr("itemPrintTitles").map(str::trim),
             Some("1" | "true")
