@@ -1,5 +1,5 @@
 mod headers;
-mod tables;
+pub(super) mod tables;
 use super::*;
 mod notes;
 use crate::formats::{

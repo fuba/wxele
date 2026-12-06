@@ -479,7 +479,14 @@ impl<'a> DocumentBlocks<'a> {
         Ok(result)
     }
 }
-pub(super) fn rule(draws: &mut Vec<Draw>, border: &Border, x: f32, y: f32, x2: f32, y2: f32) {
+pub(in crate::layout) fn rule(
+    draws: &mut Vec<Draw>,
+    border: &Border,
+    x: f32,
+    y: f32,
+    x2: f32,
+    y2: f32,
+) {
     if border.width <= 0. {
         return;
     }
@@ -714,6 +721,7 @@ pub(super) fn border_dash(style: &str) -> &'static [f32] {
     match style {
         "dotted" => &[1., 1.],
         "dashed" => &[4., 4.],
+        "dashLong" => &[8., 4.],
         "dashSmallGap" => &[4., 2.],
         "dotDash" => &[4., 2., 1., 2.],
         "dotDotDash" => &[4., 2., 1., 2., 1., 2.],

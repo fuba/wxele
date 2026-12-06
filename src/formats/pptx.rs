@@ -6806,6 +6806,66 @@ fn trailing_paragraph_is_printed_when_last_table_slot_is_merged() {
 }
 
 #[test]
+fn pptx_prints_patterned_underlines_after_round_trip() {
+    use crate::layout::{Draw, TextEngine, pages};
+    let mut package = write(&Document::new(Kind::Presentation)).unwrap();
+    let part = "ppt/slides/wxele-slide1.xml";
+    let mut root = package.get(part).unwrap();
+    let shape = super::xml::parse(
+        format!(
+            r#"<p:sp xmlns:a="{A}" xmlns:p="{P}">
+              <p:nvSpPr><p:cNvPr id="90" name="Underlines"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+              <p:spPr><a:xfrm><a:off x="508000" y="1270000"/><a:ext cx="5080000" cy="1270000"/></a:xfrm>
+                <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+              </p:spPr>
+              <p:txBody><a:bodyPr/><a:lstStyle/>
+                <a:p><a:r><a:rPr sz="1800" u="wavyDbl"><a:solidFill><a:srgbClr val="1280AB"/></a:solidFill></a:rPr>
+                  <a:t>Wave 東京</a:t></a:r></a:p>
+                <a:p><a:r><a:rPr sz="1800" u="dottedHeavy"><a:uFill><a:solidFill><a:srgbClr val="991234"/></a:solidFill></a:uFill></a:rPr>
+                  <a:t>Dot 東京</a:t></a:r></a:p>
+              </p:txBody>
+            </p:sp>"#
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    root.child_ns_mut("cSld", P)
+        .unwrap()
+        .child_ns_mut("spTree", P)
+        .unwrap()
+        .push(shape);
+    package.put(part, &root);
+    let doc = read(write(&read(package).unwrap()).unwrap()).unwrap();
+    let print = pages(&doc, &mut TextEngine::default()).unwrap();
+    let draws = &print[0].draws;
+    assert!(
+        draws
+            .iter()
+            .filter(|draw| matches!(
+                draw,
+                Draw::Path { commands, stroke: Some(stroke), .. }
+                    if stroke.color == [18, 128, 171, 255]
+                        && commands.iter().any(|command| matches!(command, PathCommand::Quad(_)))
+            ))
+            .count()
+            >= 2
+    );
+    assert!(
+        draws
+            .iter()
+            .filter(|draw| matches!(
+                draw,
+                Draw::Line {
+                    color: [153, 18, 52],
+                    ..
+                }
+            ))
+            .count()
+            > 2
+    );
+}
+
+#[test]
 fn slide_group_affine_preserves_drawings_and_table_text() {
     use crate::layout::{self, Draw, TextEngine};
     use image::ImageEncoder;
@@ -8328,6 +8388,14 @@ fn apply_run_properties(props: &Element, style: &mut Style, colors: &ThemeColors
         style.underline = match underline {
             "sng" => "single",
             "dbl" => "double",
+            "dash" => "dashed",
+            "dashHeavy" => "dashedHeavy",
+            "dotDashHeavy" => "dashDotHeavy",
+            "dotDotDashHeavy" => "dashDotDotHeavy",
+            "wavy" => "wave",
+            "wavyDbl" => "wavyDouble",
+            "words" | "heavy" | "dotted" | "dottedHeavy" | "dashLong" | "dashLongHeavy"
+            | "dotDash" | "dotDotDash" | "wavyHeavy" => underline,
             _ => "none",
         }
         .into();

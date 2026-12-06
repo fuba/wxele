@@ -2488,9 +2488,17 @@ impl TextEngine {
                         stroke: None,
                     });
                 }
-                let mut line = |left: f32, right: f32, position: f32, thickness: f32, color| {
+                let mut line = |left: f32,
+                                right: f32,
+                                position: f32,
+                                thickness: f32,
+                                color,
+                                underline: &str| {
                     let [x1, y1] = point([x + left, baseline - position]);
                     let [x2, y2] = point([x + right, baseline - position]);
+                    if styled_underline(&mut draws, underline, thickness, color, [x1, y1, x2, y2]) {
+                        return;
+                    }
                     draws.push(Draw::Line {
                         x: x1,
                         y: y1,
@@ -2518,11 +2526,11 @@ impl TextEngine {
                                     .iter()
                                     .map(|g| g.x + g.w)
                                     .fold(f32::NEG_INFINITY, f32::max);
-                                line(start, end, position, thickness, color);
+                                line(start, end, position, thickness, color, "");
                             }
                         }
                     } else {
-                        line(left, right, position, thickness, color);
+                        line(left, right, position, thickness, color, &s.underline);
                     }
                     if matches!(s.underline.as_str(), "double" | "doubleAccounting") {
                         line(
@@ -2531,6 +2539,7 @@ impl TextEngine {
                             position - thickness.max(0.3) * 2.5,
                             thickness,
                             color,
+                            "",
                         );
                     }
                 }
@@ -2538,7 +2547,7 @@ impl TextEngine {
                     let (position, thickness) = metrics
                         .and_then(|m| m.1)
                         .unwrap_or((s.size * 0.3, s.size * 0.05));
-                    line(left, right, position, thickness, s.color);
+                    line(left, right, position, thickness, s.color, "");
                     if span.double_strike {
                         line(
                             left,
@@ -2546,6 +2555,7 @@ impl TextEngine {
                             position - thickness.max(0.3) * 2.5,
                             thickness,
                             s.color,
+                            "",
                         );
                     }
                 }

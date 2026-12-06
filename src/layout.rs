@@ -437,6 +437,39 @@ fn cell_rich_line_format(
     }
 }
 
+fn styled_underline(
+    draws: &mut Vec<Draw>,
+    style: &str,
+    width: f32,
+    color: [u8; 3],
+    [x, y, x2, y2]: [f32; 4],
+) -> bool {
+    let (style, weight) = match style {
+        "heavy" => ("single", 1.8),
+        "dotted" => ("dotted", 1.),
+        "dottedHeavy" => ("dotted", 1.8),
+        "dashed" => ("dashed", 1.),
+        "dashedHeavy" => ("dashed", 1.8),
+        "dashLong" => ("dashLong", 1.),
+        "dashLongHeavy" => ("dashLong", 1.8),
+        "dotDash" => ("dotDash", 1.),
+        "dashDotHeavy" => ("dotDash", 1.8),
+        "dotDotDash" => ("dotDotDash", 1.),
+        "dashDotDotHeavy" => ("dotDotDash", 1.8),
+        "wave" => ("wave", 1.),
+        "wavyHeavy" => ("wave", 1.8),
+        "wavyDouble" => ("doubleWave", 1.),
+        _ => return false,
+    };
+    let border = WordBorder {
+        width: width.max(0.3) * weight,
+        color,
+        style: style.into(),
+    };
+    word::tables::rule(draws, &border, x, y, x2, y2);
+    true
+}
+
 pub(crate) fn cell_run_style(style: &Style, run: &CellTextRun, scale: f32) -> Style {
     let mut style = style.clone();
     if run.text_language.is_some() || run.font_charset.is_some() {
@@ -1189,7 +1222,17 @@ impl TextEngine {
                     .map(|g| g.x + g.w)
                     .fold(f32::NEG_INFINITY, f32::max);
                 let baseline = y + run.line_y;
-                let mut line = |position: f32, width: f32| {
+                let mut line = |position: f32, width: f32, underline: &str| {
+                    let y = baseline - position;
+                    if styled_underline(
+                        &mut out,
+                        underline,
+                        width,
+                        style.color,
+                        [x + start, y, x + end, y],
+                    ) {
+                        return;
+                    }
                     out.push(Draw::Line {
                         x: x + start,
                         y: baseline - position,
@@ -1203,16 +1246,16 @@ impl TextEngine {
                     let (position, width) = metrics
                         .and_then(|m| m.0)
                         .unwrap_or((-style.size * 0.1, style.size * 0.05));
-                    line(position, width);
+                    line(position, width, &style.underline);
                     if matches!(style.underline.as_str(), "double" | "doubleAccounting") {
-                        line(position - width.max(0.3) * 2.5, width);
+                        line(position - width.max(0.3) * 2.5, width, "");
                     }
                 }
                 if style.strike {
                     let (position, width) = metrics
                         .and_then(|m| m.1)
                         .unwrap_or((style.size * 0.3, style.size * 0.05));
-                    line(position, width);
+                    line(position, width, "");
                 }
             }
             let carriers = cluster_carriers(glyphs);
@@ -12470,8 +12513,18 @@ fn shape_vertical_columns(
             if (strike && !whitespace) || underline_cluster {
                 let width = (style.size * 0.05).max(0.3);
                 let center = measured / 2.;
-                let mut line = |x: f32, color| {
+                let mut line = |x: f32, color, underline: &str| {
                     decoration_extent = decoration_extent.max((x - center).abs() + width / 2.);
+                    if styled_underline(
+                        &mut glyphs,
+                        underline,
+                        width,
+                        color,
+                        [x, y, x, y + advance],
+                    ) {
+                        decoration_extent = decoration_extent.max((x - center).abs() + width * 4.);
+                        return;
+                    }
                     glyphs.push(Draw::Line {
                         x,
                         y,
@@ -12483,10 +12536,10 @@ fn shape_vertical_columns(
                 };
                 if strike && !whitespace {
                     if run.is_some_and(|run| run.double_strike) {
-                        line(center - width, style.color);
-                        line(center + width, style.color);
+                        line(center - width, style.color, "");
+                        line(center + width, style.color, "");
                     } else {
-                        line(center, style.color);
+                        line(center, style.color, "");
                     }
                 }
                 if underline_cluster {
@@ -12494,9 +12547,9 @@ fn shape_vertical_columns(
                     let color = run
                         .and_then(|run| run.underline_color)
                         .unwrap_or(style.color);
-                    line(x, color);
+                    line(x, color, &underline);
                     if matches!(underline.as_str(), "double" | "doubleAccounting") {
-                        line(x + 2. * width, color);
+                        line(x + 2. * width, color, "");
                     }
                 }
             }
