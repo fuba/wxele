@@ -3961,6 +3961,49 @@ fn native_pptx_print_layout_round_trips_and_keeps_other_properties() {
     assert!(!reset.print.slide_print_fit);
     assert_eq!(reset.print.margin, 31.);
     assert_eq!(reset.print.slide_print_color, SlidePrintColor::BlackWhite);
+
+    let mut presentation = package.get("ppt/presentation.xml").unwrap();
+    let settings = presentation
+        .child_mut("extLst")
+        .unwrap()
+        .child_mut("ext")
+        .unwrap()
+        .child_mut("settings")
+        .unwrap();
+    settings.remove_attribute("nativeHandout");
+    settings.children = vec![formats::Node::Text("{truncated".into())];
+    package.put("ppt/presentation.xml", &presentation);
+    package.write(&path).unwrap();
+    let mut recovered = formats::open(&path).unwrap();
+    assert_eq!(
+        recovered.print.slide_handout,
+        wxele::slides::Handout::SpeakerNotes
+    );
+    assert!(!recovered.print.slide_print_fit);
+    assert_eq!(
+        recovered.print.slide_print_color,
+        SlidePrintColor::BlackWhite
+    );
+    assert!(
+        recovered
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("標準の印刷設定"))
+    );
+    recovered.print.copies = 32768;
+    formats::save(&mut recovered, &path).unwrap();
+    let mut repaired = formats::open(&path).unwrap();
+    assert_eq!(repaired.print.copies, 1);
+    assert_eq!(
+        repaired.print.slide_handout,
+        wxele::slides::Handout::SpeakerNotes
+    );
+    formats::save(&mut repaired, &path).unwrap();
+    let reopened = formats::open(&path).unwrap();
+    assert_eq!(reopened.print, repaired.print);
+    assert!(!reopened.warnings.iter().any(|warning| {
+        warning.contains("標準の印刷設定") || warning.contains("範囲外")
+    }));
     std::fs::remove_file(path).unwrap();
 }
 

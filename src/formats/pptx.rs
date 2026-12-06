@@ -162,12 +162,24 @@ pub fn read(p: Package) -> Result<Document> {
                 .find(|e| e.namespace_uri() == Some(P) && e.attr("uri") == Some(PRINT_URI))
         })
         .and_then(|ext| ext.child_ns("settings", PRINT_NS));
-    if let Some(settings) = settings {
-        d.print = serde_json::from_str(&settings.text())
-            .map_err(|e| format!("スライド印刷設定を読めません: {e}"))?;
-    } else {
-        d.print.slide_print_fit = false;
-    }
+    d.print.slide_print_fit = false;
+    let settings = settings.filter(|settings| match serde_json::from_str(&settings.text()) {
+        Ok(print) => {
+            d.print = print;
+            if !(1..=32767).contains(&d.print.copies) {
+                d.print.copies = 1;
+                d.warnings
+                    .push("スライドの印刷部数が範囲外のため、1部に戻しました。".into());
+            }
+            true
+        }
+        Err(error) => {
+            d.warnings.push(format!(
+                "Wxele のスライド印刷設定を読めないため、標準の印刷設定を使います: {error}"
+            ));
+            false
+        }
+    });
     if let Some(part) = related_part(&p, PRESENTATION, "presProps")
         && let Ok(properties) = p.get(&part)
         && properties.local() == "presentationPr"
