@@ -7522,6 +7522,37 @@ mod format_editor_tests {
             (None, (0, 0))
         );
         assert!(!fill_grid.fill_handle_hit(fill_bounds, Point::new(handle.x - 3., near_handle.y)));
+        let shift_point = Point::new(near_handle.x, handle.y + handle.height - 0.5);
+        assert!(fill_grid.fill_handle_hit(fill_bounds, shift_point));
+        let target = fill_grid.hit_position(shift_point, fill_bounds.width).unwrap();
+        assert_ne!(target, fill_grid.selected);
+        let mut shift_drag = GridState {
+            shift_down: true,
+            ..Default::default()
+        };
+        assert!(matches!(
+            canvas::Program::update(
+                &fill_grid,
+                &mut shift_drag,
+                &canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                fill_bounds,
+                mouse::Cursor::Available(shift_point),
+            )
+            .and_then(|action| action.into_inner().0),
+            Some(Message::GridShiftSelect(row, col)) if (row, col) == target
+        ));
+        assert!(shift_drag.dragging && shift_drag.fill_drag.is_none());
+        assert!(matches!(
+            canvas::Program::update(
+                &fill_grid,
+                &mut shift_drag,
+                &canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                fill_bounds,
+                mouse::Cursor::Available(shift_point),
+            )
+            .and_then(|action| action.into_inner().0),
+            Some(Message::GridFinishDrag(Some(cell))) if cell == target
+        ));
         let _ = canvas::Program::update(
             &fill_grid,
             &mut fill_state,
@@ -62555,7 +62586,8 @@ impl canvas::Program<Message> for Grid<'_> {
         if matches!(
             event,
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
-        ) && let (Some(source), Some(point)) = (self.fill_source, point)
+        ) && !state.shift_down
+            && let (Some(source), Some(point)) = (self.fill_source, point)
             && self.fill_handle_hit(bounds, point)
         {
             state.dragging = false;
