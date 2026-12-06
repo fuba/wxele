@@ -19897,7 +19897,7 @@ mod format_editor_tests {
     }
 
     #[test]
-    fn xls_embedded_chart_checks_custom_paper_before_changing_history() {
+    fn xls_embedded_chart_checks_print_details_before_changing_history() {
         let mut app = app();
         app.range = "A1:B3".into();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -19915,6 +19915,18 @@ mod format_editor_tests {
         assert!(app.is_legacy_xls());
 
         let history = app.tabs[0].undo.len();
+        for (index, invalid, message) in [
+            (6, "65536", "65535"),
+            (9, "32768", "32767"),
+            (4, "49 in", "49インチ未満"),
+        ] {
+            let original = app.chart_print_details[index].clone();
+            let _ = app.update(Message::ChartPrintDetailsDraft(index, invalid.into()));
+            let _ = app.update(Message::ApplyChartPrintDetails);
+            assert!(app.status.contains(message), "{}", app.status);
+            assert_eq!(app.tabs[0].undo.len(), history);
+            let _ = app.update(Message::ChartPrintDetailsDraft(index, original));
+        }
         let _ = app.update(Message::ChartPrintDetailsDraft(10, "200.05 mm".into()));
         let _ = app.update(Message::ChartPrintDetailsDraft(11, "300 mm".into()));
         let _ = app.update(Message::ApplyChartPrintDetails);
@@ -19923,12 +19935,22 @@ mod format_editor_tests {
         assert!(app.selected_chart_print_settings().unwrap().custom_paper.is_none());
 
         let _ = app.update(Message::ChartPrintDetailsDraft(10, "200.1 mm".into()));
+        let _ = app.update(Message::ChartPrintDetailsDraft(6, "1200".into()));
+        let _ = app.update(Message::ChartPrintDetailsDraft(9, "-32768".into()));
         let _ = app.update(Message::ApplyChartPrintDetails);
         assert!(app.status.contains("設定しました"), "{}", app.status);
         assert_eq!(app.tabs[0].undo.len(), history + 1);
         formats::save(app.doc_mut(), &path).unwrap();
         let doc = formats::open(&path).unwrap();
         std::fs::remove_file(path).unwrap();
+        let Content::Sheets(sheets) = &doc.content else {
+            unreachable!()
+        };
+        let print = formats::chart_print_settings(&sheets[0], &sheets[0].charts[0])
+            .unwrap()
+            .print;
+        assert_eq!(print.print_dpi[0], Some(1200));
+        assert_eq!(print.first_page_number, Some(-32768));
         let pages = layout::pages_for(
             &doc,
             &mut layout::TextEngine::default(),

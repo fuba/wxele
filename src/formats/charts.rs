@@ -1107,6 +1107,11 @@ pub(crate) fn edit_chart_print_option(
             }
             let mut updated = print.clone();
             updated.margins = Some(margins);
+            if doc.is_legacy_xls() {
+                updated.first_page_number = first_page;
+                updated.print_dpi = dpi;
+                super::xls_print::checked_page_setup_fields(&updated)?;
+            }
             if custom_paper.is_some_and(|size| !crate::paper::valid(size)) {
                 return Err("グラフの用紙寸法が不正です".into());
             }

@@ -1462,17 +1462,8 @@ pub(super) fn write(
     if pages.iter().any(|n| *n > 32767) {
         return Err("xls 印刷ページ数が範囲外です".into());
     }
-    let first_page = i16::try_from(p.first_page_number.unwrap_or(1))
-        .map_err(|_| "xls 印刷開始番号が範囲外です")?;
+    let (first_page, [horizontal_dpi, vertical_dpi]) = checked_page_setup_fields(p)?;
     let m = p.page_margins();
-    for v in [m.left, m.right, m.top, m.bottom, m.header, m.footer] {
-        if !v.is_finite() || !(0. ..=49. * 72.).contains(&v) {
-            return Err("xls 印刷余白が範囲外です".into());
-        }
-    }
-    if m.header >= 49. * 72. || m.footer >= 49. * 72. {
-        return Err("xls ヘッダー/フッター余白は49インチ未満です".into());
-    }
     for (id, value) in [(0x000f, !r1c1_headings), (0x2a, p.headings), (0x2b, p.grid)] {
         rec(out, id, &u16::from(value).to_le_bytes());
     }
@@ -1614,10 +1605,6 @@ pub(super) fn write(
             0
         }
         | (errors << 10);
-    let dpi = |axis: usize| {
-        u16::try_from(p.print_dpi[axis].unwrap_or(0))
-            .map_err(|_| "xls に保存できる印刷解像度は 65535 DPI 以下です")
-    };
     let mut b = vec![];
     for v in [
         paper,
@@ -1626,8 +1613,8 @@ pub(super) fn write(
         pages[0] as u16,
         pages[1] as u16,
         flags,
-        dpi(0)?,
-        dpi(1)?,
+        horizontal_dpi,
+        vertical_dpi,
     ] {
         b.extend(v.to_le_bytes());
     }
@@ -1746,6 +1733,26 @@ fn custom_stock(sheet: &Sheet, dimensions: [f32; 2]) -> u16 {
         Ok(Some(setup)) if setup.paper_fields.is_some() => stock,
         _ => 0,
     }
+}
+
+pub(super) fn checked_page_setup_fields(print: &PrintSettings) -> Result<(i16, [u16; 2])> {
+    let first_page = i16::try_from(print.first_page_number.unwrap_or(1))
+        .map_err(|_| "XLS の先頭ページ番号は−32768〜32767で指定してください")?;
+    let m = print.page_margins();
+    if [m.left, m.right, m.top, m.bottom, m.header, m.footer]
+        .into_iter()
+        .any(|value| !(0. ..=49. * 72.).contains(&value))
+    {
+        return Err("xls 印刷余白が範囲外です".into());
+    }
+    if m.header >= 49. * 72. || m.footer >= 49. * 72. {
+        return Err("xls ヘッダー/フッター余白は49インチ未満です".into());
+    }
+    let [horizontal, vertical] = print.print_dpi.map(|dpi| {
+        u16::try_from(dpi.unwrap_or(0))
+            .map_err(|_| "xls に保存できる印刷解像度は 65535 DPI 以下です")
+    });
+    Ok((first_page, [horizontal?, vertical?]))
 }
 
 pub(crate) fn validate_custom_paper(sheet: &Sheet, dimensions: [f32; 2]) -> Result<()> {
