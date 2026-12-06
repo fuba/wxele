@@ -2563,7 +2563,9 @@ pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) 
                     } else if let (Some(source), Some(rebuilt)) =
                         (original_field, header.child_ns_mut(field, NS))
                         && source.attrs.is_empty()
-                        && rebuilt.attrs.is_empty()
+                        && (rebuilt.attrs.is_empty()
+                            || (rebuilt.attrs.len() == 1
+                                && rebuilt.attr("xml:space") == Some("preserve")))
                         && source
                             .children
                             .iter()
@@ -2572,6 +2574,7 @@ pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) 
                         && crate::header_footer::decode_xml_text(&source.text())
                             == crate::header_footer::decode_xml_text(&rebuilt.text())
                     {
+                        rebuilt.attrs.clear();
                         rebuilt.children.clone_from(&source.children);
                         changed = true;
                     }
@@ -16153,9 +16156,14 @@ pub(super) fn header_footer_element(root: &Element, print: &PrintSettings) -> El
         let child = element
             .elements_mut()
             .find(|child| child.local() == *name && child.namespace_uri() == namespace.as_deref());
+        let preserve_space = value.starts_with(char::is_whitespace)
+            || value.ends_with(char::is_whitespace);
         if let Some(child) = child {
             if crate::header_footer::decode_xml_text(&child.text()) != *value {
                 child.children = vec![Node::Text(crate::header_footer::encode_xml_text(value))];
+                if preserve_space {
+                    child.set("xml:space", "preserve");
+                }
             }
         } else if existing.is_none()
             && (!matches!(*name, "firstHeader" | "firstFooter")
@@ -16171,7 +16179,10 @@ pub(super) fn header_footer_element(root: &Element, print: &PrintSettings) -> El
                         && fields[index + 1..].iter().any(|(later, _)| child.local() == *later))
                 })
                 .unwrap_or(element.children.len());
-            let child = element.value_child(name, &crate::header_footer::encode_xml_text(value));
+            let mut child = element.value_child(name, &crate::header_footer::encode_xml_text(value));
+            if preserve_space {
+                child.set("xml:space", "preserve");
+            }
             element.children.insert(before, Node::Element(child));
         }
     }
@@ -16180,6 +16191,44 @@ pub(super) fn header_footer_element(root: &Element, print: &PrintSettings) -> El
 
 fn patch_header_footer(root: &mut Element, print: &PrintSettings) {
     replace_ordered(root, header_footer_element(root, print));
+}
+
+#[test]
+fn edited_print_header_and_footer_preserve_boundary_whitespace() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    sheets[0].print.header = "  資料".into();
+    sheets[0].print.footer = "&R控え".into();
+    let part = "xl/worksheets/wxele-sheet1.xml";
+    let check = |package: &Package, field: &str, text: &str, space: Option<&str>| {
+        let root = package.get(part).unwrap();
+        let child = root.child_ns("headerFooter", NS).unwrap().child_ns(field, NS).unwrap();
+        assert_eq!(child.text(), text);
+        assert_eq!(child.attr("xml:space"), space);
+    };
+    let package = write(&doc).unwrap();
+    check(&package, "oddHeader", "  資料", Some("preserve"));
+    check(&package, "oddFooter", "&R控え", None);
+    let mut old_package = package.clone();
+    let mut old_sheet = old_package.get(part).unwrap();
+    old_sheet
+        .child_ns_mut("headerFooter", NS)
+        .unwrap()
+        .child_ns_mut("oddHeader", NS)
+        .unwrap()
+        .remove_attribute("xml:space");
+    old_package.put(part, &old_sheet);
+    assert_eq!(xls_conversion_difference(&old_package, package.clone()), None);
+    let mut doc = read(package).unwrap();
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    sheets[0].print.footer = "&R控え  ".into();
+    let package = write(&doc).unwrap();
+    check(&package, "oddHeader", "  資料", Some("preserve"));
+    check(&package, "oddFooter", "&R控え  ", Some("preserve"));
 }
 
 #[test]
