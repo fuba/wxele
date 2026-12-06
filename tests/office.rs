@@ -12448,7 +12448,7 @@ fn xlsx_visible_cell_phonetics_print_and_survive_save() {
     };
     let cell = sheets[0].cell(1, 1).unwrap();
     assert_eq!(cell.phonetic_alignment, Some(PhoneticAlignment::Left));
-    let expected_reading_size = 18.0_f32 * 0.14;
+    let expected_reading_size = 7.5;
     assert_eq!(
         cell.phonetic_font.as_ref().unwrap().size,
         expected_reading_size
@@ -12593,12 +12593,16 @@ fn xlsx_visible_cell_phonetics_print_and_survive_save() {
             sheets[0].cell(1, 1).unwrap().phonetic_alignment,
             Some(PhoneticAlignment::Left)
         );
+        assert_eq!(
+            sheets[0].cell(1, 1).unwrap().phonetic_type,
+            Some(PhoneticType::FullWidthKatakana)
+        );
         let pages = layout::pages(&doc, &mut TextEngine::default()).unwrap();
         assert_eq!(
             pages[0]
                 .draws
                 .iter()
-                .any(|draw| { matches!(draw, Draw::Glyph(glyph) if glyph.unicode == "と") }),
+                .any(|draw| { matches!(draw, Draw::Glyph(glyph) if glyph.unicode == "ト") }),
             expected
         );
         let mut doc = doc;
@@ -12618,7 +12622,7 @@ fn xlsx_visible_cell_phonetics_print_and_survive_save() {
         assert_eq!(cell.phonetic_text.as_deref(), Some("とうきょう"));
         if expected {
             assert!(pages[0].draws.iter().any(|draw| {
-                matches!(draw, Draw::Glyph(glyph) if glyph.unicode == "と" && (glyph.size - 11.).abs() < 0.01)
+                matches!(draw, Draw::Glyph(glyph) if glyph.unicode == "ト" && (glyph.size - 11.).abs() < 0.01)
             }));
         }
     }

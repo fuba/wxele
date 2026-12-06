@@ -13390,7 +13390,11 @@ fn write_with_print_definitions(
                             properties.set("alignment", alignment.xml());
                         }
                         is.push(properties);
-                    } else {
+                    } else if rebuild_source.is_none()
+                        || cell.phonetic_font.is_some()
+                        || cell.phonetic_alignment.is_some()
+                        || cell.phonetic_type.is_some()
+                    {
                         let font_id = append_phonetic_font(&mut styles, cell);
                         let alignment = cell.phonetic_alignment.unwrap_or(PhoneticAlignment::Center);
                         let kind = cell.phonetic_type.unwrap_or(PhoneticType::NoConversion);

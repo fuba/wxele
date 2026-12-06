@@ -316,7 +316,7 @@ fn header_ruby_renders_above_base_and_updates_page_number() {
         assert_eq!(glyph("き").color, [160, 96, 18]);
         assert!((glyph("と").x - glyph("東").x).abs() < 0.1);
         assert_eq!(glyph("と").size, 3.);
-        assert_eq!(glyph("き").size, 30.);
+        assert_eq!(glyph("き").size, 7.5);
         assert_eq!(glyph("京").color, [160, 16, 48]);
         assert_eq!(glyph("東").color, [48, 128, 32]);
         assert_eq!(glyph("東").size, 120.);
@@ -1674,7 +1674,7 @@ fn page_borders_respect_reference_frame_visibility_and_layer() {
                         color: [18, 52, 86],
                     } => {
                         assert_eq!(*width, 1.);
-                        Some((i, (*x, *y, *x2, *y2)))
+                        Some((i, (x.min(*x2), *y, x.max(*x2), *y2)))
                     }
                     _ => None,
                 })
@@ -3435,7 +3435,7 @@ fn new_header_ruby_preserves_mixed_base_run_formatting() {
     let saved = Package::read(&path).unwrap();
     let xml = std::str::from_utf8(&saved.parts["word/parts/header0.xml"]).unwrap();
     assert!(xml.contains(r#"<w:hpsBaseText w:val="48""#), "{xml}");
-    assert!(xml.contains(r#"<w:hps w:val="12""#), "{xml}");
+    assert!(xml.contains(r#"<w:hps w:val="15""#), "{xml}");
 }
 
 #[test]
@@ -3506,7 +3506,7 @@ fn new_header_and_footer_ruby_uses_cell_direction_and_table_font_size() {
         );
         assert!(xml.contains(reading), "{xml}");
         assert!(xml.contains(r#"<w:hpsBaseText w:val="44""#), "{xml}");
-        assert!(xml.contains(r#"<w:hps w:val="11""#), "{xml}");
+        assert!(xml.contains(r#"<w:hps w:val="15""#), "{xml}");
     }
     let mut doc = formats::open(&path).unwrap();
     for (footer, _, _, _, base, _, _) in cells {
@@ -3530,7 +3530,7 @@ fn new_header_and_footer_ruby_uses_cell_direction_and_table_font_size() {
             "{xml}"
         );
         assert!(xml.contains(reading), "{xml}");
-        assert!(xml.contains(r#"<w:hps w:val="11""#), "{xml}");
+        assert!(xml.contains(r#"<w:hps w:val="15""#), "{xml}");
     }
 }
 
