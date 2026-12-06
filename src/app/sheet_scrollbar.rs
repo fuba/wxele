@@ -20,12 +20,15 @@ pub(super) struct ScrollbarState {
     track: Option<TrackHold>,
     wheel: ui_runtime::GridWheelState,
     zoom_down: bool,
+    pending_pointer: Option<Point>,
 }
 
 #[derive(Clone, Copy)]
 struct ThumbGrab {
     anchor: f32,
     maximum: u32,
+    // Several moves may queue messages before the view's offset is updated.
+    last_offset: u32,
 }
 
 struct TrackHold {
@@ -90,8 +93,16 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
                 ..ScrollbarState::default()
             };
         }
+        let cursor = canvas_event_cursor(
+            event,
+            cursor,
+            bounds,
+            state.grab.is_some() || state.track.is_some(),
+            &mut state.pending_pointer,
+        );
         let local = |point: Point| Point::new(point.x - bounds.x, point.y - bounds.y);
-        let seek = |coordinate: f32, grab: ThumbGrab, travel: f32| {
+        let seek = |coordinate: f32, grab: &mut ThumbGrab| {
+            let (_, _, travel) = self.thumb(bounds, grab.maximum);
             let offset = ui_runtime::sheet_scroll_seek(
                 coordinate,
                 grab.anchor,
@@ -99,7 +110,7 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
                 grab.maximum,
                 self.reversed,
             );
-            if self.offset == offset || travel <= 0. {
+            if grab.last_offset == offset || travel <= 0. {
                 canvas::Action::request_redraw()
             } else {
                 let row_offset = self.row_order.as_ref().and_then(|(rows, first)| {
@@ -107,10 +118,13 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
                 });
                 match (&self.row_order, row_offset) {
                     (Some(_), None) => canvas::Action::capture(),
-                    (_, row) => canvas::Action::publish(Message::ScrollSheetTo(
-                        self.axis,
-                        row.unwrap_or(offset),
-                    )),
+                    (_, row) => {
+                        grab.last_offset = offset;
+                        canvas::Action::publish(Message::ScrollSheetTo(
+                            self.axis,
+                            row.unwrap_or(offset),
+                        ))
+                    }
                 }
             }
             .and_capture()
@@ -150,6 +164,7 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
                     state.grab = Some(ThumbGrab {
                         anchor: position - start,
                         maximum: self.maximum,
+                        last_offset: self.offset,
                     });
                     return Some(canvas::Action::request_redraw().and_capture());
                 }
@@ -185,12 +200,21 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
                 Some(canvas::Action::capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                let grab = state.grab?;
-                let (_, _, travel) = self.displayed_thumb(bounds, state);
-                Some(seek(self.coordinate(local(*position)), grab, travel))
+                let grab = state.grab.as_mut()?;
+                let coordinate = self.coordinate(local(*position));
+                Some(seek(coordinate, grab))
             }
-            canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-            | canvas::Event::Keyboard(keyboard::Event::KeyPressed {
+            canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                let active_track = state.track.take().is_some();
+                if let Some(mut grab) = state.grab.take() {
+                    if let Some(point) = cursor.position() {
+                        return Some(seek(self.coordinate(local(point)), &mut grab));
+                    }
+                    return Some(canvas::Action::request_redraw().and_capture());
+                }
+                active_track.then(|| canvas::Action::request_redraw().and_capture())
+            }
+            canvas::Event::Keyboard(keyboard::Event::KeyPressed {
                 key: keyboard::Key::Named(keyboard::key::Named::Escape),
                 ..
             }) => {
@@ -419,13 +443,14 @@ fn scrollbar_grab_uses_the_original_scale_when_the_range_grows() {
         let mut state = ScrollbarState::default();
         let (start, _, travel) = bar.displayed_thumb(bounds, &state);
         let pointer = Point::new(start + 10., 5.);
-        let cursor = mouse::Cursor::Available(pointer);
+        let moved = Point::new(if reversed { 10. } else { travel + 10. }, 5.);
+        let cursor = mouse::Cursor::Available(moved);
+        let approach = canvas::Event::Mouse(mouse::Event::CursorMoved { position: pointer });
+        let _ = canvas::Program::update(&bar, &mut state, &approach, bounds, cursor);
         let press = canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
         let _ = canvas::Program::update(&bar, &mut state, &press, bounds, cursor);
         assert!(state.grab.is_some());
-        let moved = Point::new(if reversed { 10. } else { travel + 10. }, 5.);
         let motion = canvas::Event::Mouse(mouse::Event::CursorMoved { position: moved });
-        let cursor = mouse::Cursor::Available(moved);
         let message = canvas::Program::update(&bar, &mut state, &motion, bounds, cursor)
             .unwrap()
             .into_inner()
@@ -434,6 +459,16 @@ fn scrollbar_grab_uses_the_original_scale_when_the_range_grows() {
             message,
             Some(Message::ScrollSheetTo(Axis::Column, 100))
         ));
+        // The view still reports offset 25. Returning to that position must
+        // publish a new offset after the move to 100 already queued above.
+        let back = canvas::Event::Mouse(mouse::Event::CursorMoved { position: pointer });
+        let message = canvas::Program::update(&bar, &mut state, &back, bounds, cursor)
+            .and_then(|action| action.into_inner().0);
+        assert!(matches!(
+            message,
+            Some(Message::ScrollSheetTo(Axis::Column, 25))
+        ));
+        let _ = canvas::Program::update(&bar, &mut state, &motion, bounds, cursor);
 
         bar.offset = 100;
         bar.maximum = 127;
@@ -451,6 +486,27 @@ fn scrollbar_grab_uses_the_original_scale_when_the_range_grows() {
         let _ = canvas::Program::update(&bar, &mut state, &release, bounds, cursor);
         assert_ne!(bar.displayed_thumb(bounds, &state).0, start);
         let pointer = Point::new(bar.displayed_thumb(bounds, &state).0 + 4., 5.);
+        let _ = canvas::Program::update(
+            &bar,
+            &mut state,
+            &press,
+            bounds,
+            mouse::Cursor::Available(pointer),
+        );
+        assert!(state.grab.is_some());
+        let end = Point::new(if reversed { bounds.width } else { 0. }, 5.);
+        let release_message = canvas::Program::update(
+            &bar,
+            &mut state,
+            &release,
+            bounds,
+            mouse::Cursor::Available(end),
+        )
+        .and_then(|action| action.into_inner().0);
+        assert!(matches!(
+            release_message,
+            Some(Message::ScrollSheetTo(Axis::Column, 0))
+        ));
         let _ = canvas::Program::update(
             &bar,
             &mut state,
