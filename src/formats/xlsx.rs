@@ -12985,13 +12985,12 @@ fn write_with_print_definitions(
                         is.push(properties);
                     } else {
                         let font_id = append_phonetic_font(&mut styles, cell);
-                        let mut properties =
-                            Element::new("phoneticPr").with("fontId", &font_id.to_string());
+                        let alignment = cell.phonetic_alignment.unwrap_or(PhoneticAlignment::Center);
+                        let mut properties = Element::new("phoneticPr")
+                            .with("fontId", &font_id.to_string())
+                            .with("alignment", alignment.xml());
                         if let Some(kind) = cell.phonetic_type {
                             properties.set("type", kind.xml());
-                        }
-                        if let Some(alignment) = cell.phonetic_alignment {
-                            properties.set("alignment", alignment.xml());
                         }
                         is.push(properties);
                     }

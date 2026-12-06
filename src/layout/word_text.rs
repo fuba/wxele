@@ -2285,6 +2285,7 @@ impl TextEngine {
                     && ((index == 0 && center - reading_width / 2. < lower)
                         || (index + 1 == readings.len() && center + reading_width / 2. > upper));
                 let available = match alignment {
+                    RubyAlignment::LineLeft => available_width,
                     RubyAlignment::Left | RubyAlignment::Start => upper - left_anchor,
                     RubyAlignment::Center if shift_at_edge => upper - lower,
                     RubyAlignment::Center => 2. * (center - lower).min(upper - center),
@@ -2348,6 +2349,7 @@ impl TextEngine {
                     }
                 }
                 let dx = x + match alignment {
+                    RubyAlignment::LineLeft => 0.,
                     RubyAlignment::Left | RubyAlignment::Start => left_anchor,
                     RubyAlignment::Center if shift_at_edge => (center - reading_width / 2.)
                         .min(upper - reading_width)
@@ -2757,7 +2759,7 @@ pub(super) fn slice_with_ruby(
     sliced
 }
 
-fn ruby_breaks(base: &str, reading: &str) -> Vec<(usize, usize)> {
+pub(super) fn ruby_breaks(base: &str, reading: &str) -> Vec<(usize, usize)> {
     let base: Vec<_> = base
         .grapheme_indices(true)
         .filter(|(_, cluster)| {

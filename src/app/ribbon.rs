@@ -1052,7 +1052,7 @@ impl App {
         for (index, cell) in self.selected_phonetic_cells(sheet).enumerate() {
             let alignment = cell
                 .phonetic_alignment
-                .unwrap_or(PhoneticAlignment::NoControl);
+                .unwrap_or(PhoneticAlignment::Center);
             let kind = cell.phonetic_type.unwrap_or(PhoneticType::NoConversion);
             let Style {
                 size, font, color, ..

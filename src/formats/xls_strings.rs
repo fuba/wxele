@@ -1211,8 +1211,8 @@ impl Strings {
                 }
                 let count = reading.len() as u16;
                 // Phs type 3 allows arbitrary Unicode characters in the reading.
-                let flags = cell.phonetic_type.map_or(3, type_bits)
-                    | (cell.phonetic_alignment.map_or(0, alignment_bits) << 2);
+                let alignment = cell.phonetic_alignment.unwrap_or(PhoneticAlignment::Center);
+                let flags = cell.phonetic_type.map_or(3, type_bits) | (alignment_bits(alignment) << 2);
                 for field in [
                     1,
                     size as u16,

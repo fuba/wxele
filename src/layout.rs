@@ -794,6 +794,37 @@ impl TextEngine {
                 }
             }
         }
+        if cell.phonetic_alignment == Some(PhoneticAlignment::NoControl) {
+            // Group readings for alignment while keeping their original wrap boundaries.
+            let mut reading = String::new();
+            let mut breaks = Vec::new();
+            for span in &mut spans {
+                let Some(ruby) = span.ruby.take() else { continue };
+                let start = span.range.start;
+                let base = &text[start..start + ruby.base_bytes];
+                breaks.extend(
+                    word_text::ruby_breaks(base, &ruby.reading)
+                        .into_iter()
+                        .map(|(parent, offset)| (start + parent, reading.len() + offset)),
+                );
+                reading.push_str(&ruby.reading);
+            }
+            if !reading.is_empty() {
+                if breaks.last().is_none_or(|&(base, _)| base < text.len()) {
+                    breaks.push((text.len(), reading.len()));
+                }
+                spans[0].ruby = Some(Ruby {
+                    reflow_breaks: Some(breaks.into()),
+                    reading_styles: Vec::new(),
+                    base_bytes: text.len(),
+                    reading,
+                    size: Some(reading_size),
+                    style: Some(reading_style),
+                    gap: 0.,
+                    alignment: RubyAlignment::LineLeft,
+                });
+            }
+        }
         let distribution = match style.horizontal.as_str() {
             "justify" => word_text::LineDistribution::CellJustify,
             "distributed" => word_text::LineDistribution::CellWords,

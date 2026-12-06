@@ -1742,6 +1742,46 @@ fn stacked_phonetics_attach_to_the_same_parent_after_lf_and_crlf() {
 }
 
 #[test]
+fn uncontrolled_phonetics_are_grouped_at_the_left_of_each_wrapped_line() {
+    let mut cell = Cell {
+        input: "始山谷\n終川".into(),
+        display: "始山谷\n終川".into(),
+        original_input: Some("始山谷\n終川".into()),
+        phonetic_text: Some("やまたにかわ".into()),
+        phonetic_runs: [(1, 2, "やま"), (2, 3, "たに"), (5, 6, "かわ")]
+            .into_iter()
+            .map(|(start, end, reading)| PhoneticRun {
+                start,
+                end,
+                text: reading.into(),
+            })
+            .collect(),
+        show_phonetic: true,
+        phonetic_alignment: Some(PhoneticAlignment::NoControl),
+        ..Cell::default()
+    };
+    let mut engine = TextEngine::default();
+    let mut shape = |cell: &Cell| {
+        let (draws, _, _) = engine
+            .shape_cell_phonetic(cell, &cell.style, 140., Some(cosmic_text::Align::Right), None)
+            .unwrap();
+        let positions = |text| draws.iter().find_map(|draw| match draw {
+            Draw::Glyph(glyph) if glyph.unicode == text => Some((glyph.x, glyph.y)),
+            _ => None,
+        }).unwrap();
+        [positions("や"), positions("た"), positions("か"), positions("山")]
+    };
+    let [first, second, next_line, base] = shape(&cell);
+    assert!(first.0 < 1. && next_line.0 < 1.);
+    assert!(second.0 > first.0 && second.0 < 40.);
+    assert_eq!(first.1, second.1);
+    assert!(next_line.1 > first.1);
+    assert!(base.0 > 70.);
+    cell.phonetic_alignment = Some(PhoneticAlignment::Center);
+    assert!(shape(&cell)[0].0 > 70.);
+}
+
+#[test]
 fn horizontal_phonetics_grow_an_automatic_column_to_the_reading_width() {
     let mut sheet = Sheet::new("Sheet1");
     let cell = sheet.ensure_cell(1, 1);

@@ -157,6 +157,7 @@ pub(super) fn ruby_reading_styles(
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RubyAlignment {
     Left,
+    LineLeft,
     #[default]
     Center,
     Start,
@@ -169,7 +170,7 @@ pub enum RubyAlignment {
 impl RubyAlignment {
     pub(crate) fn word_value(self) -> &'static str {
         match self {
-            Self::Left | Self::Start => "left",
+            Self::Left | Self::LineLeft | Self::Start => "left",
             Self::End => "right",
             Self::Center => "center",
             Self::RightVertical => "rightVertical",

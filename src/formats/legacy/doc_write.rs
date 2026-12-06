@@ -1594,7 +1594,7 @@ fn update_ruby_instructions(
                 A::Left | A::Start => r"\al",
                 A::End => r"\ar",
                 A::DistributeLetter => r"\ad",
-                A::DistributeSpace | A::RightVertical => return Err(FALLBACK.into()),
+                A::DistributeSpace | A::RightVertical | A::LineLeft => return Err(FALLBACK.into()),
             };
             let region = before.alignment_region;
             let mut replacement: Vec<_> = region.encode_utf16().collect();
