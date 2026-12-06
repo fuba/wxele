@@ -7350,49 +7350,73 @@ impl App {
 
     fn chart_axis_label_controls(&self, chart: &Chart) -> Element<'_, Message> {
         use IconKind::Save;
+        let editable = !self.doc().read_only;
+        let apply = editable.then_some(Message::ApplyChartAxisLabelFormat);
         let rotation = |axis: usize, label| {
+            let angle = self.chart_axis_label_rotations[axis].as_str();
+            let stacked = parse_chart_label_rotation(angle) == Some(STACKED_AXIS_LABEL_ROTATION);
             row![
-                text(label).size(10),
-                text_input("0", self.chart_axis_label_rotations[axis].as_str())
-                    .on_input(move |value| { Message::ChartAxisLabelRotationDraft(axis, value) })
-                    .on_submit(Message::ApplyChartAxisLabelFormat)
-                    .size(10)
-                    .padding(3)
-                    .width(52),
+                text(label).size(RIBBON_FIELD_TEXT_SIZE).width(38),
+                hint(
+                    text_input("角度", if stacked { "" } else { angle })
+                        .on_input_maybe((editable && !stacked).then_some(move |value| {
+                            Message::ChartAxisLabelRotationDraft(axis, value)
+                        }))
+                        .on_submit_maybe(if stacked { None } else { apply.clone() })
+                        .size(RIBBON_FIELD_TEXT_SIZE)
+                        .padding(RIBBON_FIELD_PADDING)
+                        .width(72),
+                    "軸ラベルの角度（度）",
+                ),
+                checkbox(stacked)
+                    .label("縦積み")
+                    .size(17)
+                    .text_size(RIBBON_FIELD_TEXT_SIZE)
+                    .on_toggle_maybe(editable.then_some(move |enabled| {
+                        let draft = if enabled { "縦積み" } else { "0" };
+                        Message::ChartAxisLabelRotationDraft(axis, draft.into())
+                    })),
                 text_input("pt", self.chart_axis_label_sizes[axis].as_str())
-                    .on_input(move |value| Message::ChartAxisLabelSizeDraft(axis, value))
-                    .on_submit(Message::ApplyChartAxisLabelFormat)
-                    .size(10)
-                    .padding(3)
-                    .width(46),
+                    .on_input_maybe(
+                        editable.then_some(move |value| Message::ChartAxisLabelSizeDraft(axis, value))
+                    )
+                    .on_submit_maybe(apply.clone())
+                    .size(RIBBON_FIELD_TEXT_SIZE)
+                    .padding(RIBBON_FIELD_PADDING)
+                    .width(64),
                 text_input("フォント", self.chart_axis_label_fonts[axis].as_str())
-                    .on_input(move |value| Message::ChartAxisLabelPaintDraft(axis, false, value))
-                    .on_submit(Message::ApplyChartAxisLabelFormat)
-                    .size(10)
-                    .padding(3)
-                    .width(82),
+                    .on_input_maybe(editable.then_some(move |value| {
+                        Message::ChartAxisLabelPaintDraft(axis, false, value)
+                    }))
+                    .on_submit_maybe(apply.clone())
+                    .size(RIBBON_FIELD_TEXT_SIZE)
+                    .padding(RIBBON_FIELD_PADDING)
+                    .width(144),
                 text_input("#RRGGBB", self.chart_axis_label_colors[axis].as_str())
-                    .on_input(move |value| Message::ChartAxisLabelPaintDraft(axis, true, value))
-                    .on_submit(Message::ApplyChartAxisLabelFormat)
-                    .size(10)
-                    .padding(3)
-                    .width(65),
+                    .on_input_maybe(editable.then_some(move |value| {
+                        Message::ChartAxisLabelPaintDraft(axis, true, value)
+                    }))
+                    .on_submit_maybe(apply.clone())
+                    .size(RIBBON_FIELD_TEXT_SIZE)
+                    .padding(RIBBON_FIELD_PADDING)
+                    .width(96),
                 checkbox(self.chart_axis_label_emphasis[axis][0])
                     .label("太字")
-                    .size(12)
-                    .text_size(10)
-                    .on_toggle(move |value| {
+                    .size(17)
+                    .text_size(RIBBON_FIELD_TEXT_SIZE)
+                    .on_toggle_maybe(editable.then_some(move |value| {
                         Message::ChartAxisLabelEmphasisDraft(axis, false, value)
-                    }),
+                    })),
                 checkbox(self.chart_axis_label_emphasis[axis][1])
                     .label("斜体")
-                    .size(12)
-                    .text_size(10)
-                    .on_toggle(move |value| {
+                    .size(17)
+                    .text_size(RIBBON_FIELD_TEXT_SIZE)
+                    .on_toggle_maybe(editable.then_some(move |value| {
                         Message::ChartAxisLabelEmphasisDraft(axis, true, value)
-                    }),
+                    })),
             ]
-            .spacing(3)
+            .spacing(6)
+            .align_y(iced::Alignment::Center)
         };
         let labels = if matches!(chart.kind.as_str(), "散布図" | "バブル") {
             ["X軸", "Y軸"]
@@ -7403,7 +7427,7 @@ impl App {
             "軸ラベルの書式（角度 °・サイズ pt）",
             row![
                 column![rotation(0, labels[0]), rotation(1, labels[1])].spacing(2),
-                compact(Save, "適用", Message::ApplyChartAxisLabelFormat),
+                compact_toggle(Save, "適用", apply.clone(), false),
             ]
             .spacing(4),
         )
