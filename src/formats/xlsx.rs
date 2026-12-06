@@ -12915,6 +12915,7 @@ fn write_with_print_definitions(
             let source_address = cell.source_address.as_deref().unwrap_or(addr);
             let source_row = parse_address(source_address).map(|p| p.0).unwrap_or(r);
             let rebuild_phonetics = cell.phonetic_edited
+                || (sheet.phonetic_defaults_edited && cell.has_current_phonetic())
                 || (cell.phonetic_text.is_some() && cell.original_style.is_none());
             let cell_source_data = cell
                 .source_sheet_part
@@ -12985,7 +12986,7 @@ fn write_with_print_definitions(
             } else {
                 None
             };
-            let source_text = if cell.phonetic_edited && !cell.rich_text_edited {
+            let source_text = if rebuild_phonetics && !cell.rich_text_edited {
                 match c.attr("t") {
                     Some("inlineStr") => c.child_ns("is", NS),
                     Some("s") => c
@@ -13799,7 +13800,7 @@ fn write_with_print_definitions(
         write_legacy_notes(&mut p, &mut root, sheet, &part)?;
         super::conditional::write(&mut root, &mut styles, sheet, d.package.is_some())?;
         super::conditional::restore_extended(&mut root, sheet)?;
-        if root.child_ns("phoneticPr", NS).is_none()
+        if (sheet.phonetic_defaults_edited || root.child_ns("phoneticPr", NS).is_none())
             && let Some(defaults) = &sheet.phonetic_defaults
         {
             let font = defaults.font.as_ref().map_or_else(
@@ -13809,7 +13810,9 @@ fn write_with_print_definitions(
             let kind = super::xls_strings::phonetic_type_from_flags(defaults.flags);
             let alignment = super::xls_strings::phonetic_alignment_from_flags(defaults.flags);
             let properties = root
-                .new_child("phoneticPr")
+                .child_ns("phoneticPr", NS)
+                .cloned()
+                .unwrap_or_else(|| root.new_child("phoneticPr"))
                 .with("fontId", &font)
                 .with("type", kind.xml())
                 .with("alignment", alignment.xml());

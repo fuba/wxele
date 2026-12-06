@@ -1357,7 +1357,7 @@ pub(super) fn phonetic_alignment_from_flags(flags: u16) -> PhoneticAlignment {
 }
 
 impl crate::model::SheetPhoneticDefaults {
-    pub(super) fn from_settings(
+    pub(crate) fn from_settings(
         font: Option<crate::model::Style>,
         kind: PhoneticType,
         alignment: PhoneticAlignment,

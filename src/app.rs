@@ -1862,6 +1862,59 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn selected_ruby_format_replaces_saved_sheet_default() {
+        for extension in ["xls", "xlsx"] {
+            let mut app = app();
+            let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+                unreachable!()
+            };
+            let initial = SheetPhoneticDefaults::from_settings(
+                Some(Style {
+                    size: 5.,
+                    ..Style::default()
+                }),
+                PhoneticType::NoConversion,
+                PhoneticAlignment::Center,
+            );
+            sheets[0].phonetic_defaults = Some(initial);
+            let path = std::env::temp_dir()
+                .join(format!("wxele-ruby-default-{}.{extension}", new_chart_id()));
+            formats::save(app.doc_mut(), &path).unwrap();
+            app.tabs[0].doc = formats::open(&path).unwrap();
+            app.sync();
+            let _ = app.update(Message::CellInput("東京".into()));
+            let _ = app.update(Message::SheetPhoneticDraft("とうきょう".into()));
+            let _ = app.update(Message::ApplySheetPhonetic);
+            let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+                unreachable!()
+            };
+            let cell = sheets[0].ensure_cell(1, 1);
+            let font = cell.phonetic_font.as_mut().unwrap();
+            font.size = 7.;
+            font.color = [128, 0, 0];
+            cell.phonetic_type = Some(PhoneticType::Hiragana);
+            cell.phonetic_alignment = Some(PhoneticAlignment::Left);
+            let _ = app.update(Message::SetSheetPhoneticDefault);
+            formats::save(app.doc_mut(), &path).unwrap();
+            app.tabs[0].doc = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            app.sync();
+            let _ = app.update(Message::Select(2, 1));
+            let _ = app.update(Message::CellInput("京都".into()));
+            let _ = app.update(Message::SheetPhoneticDraft("きょうと".into()));
+            let _ = app.update(Message::ApplySheetPhonetic);
+            let Content::Sheets(sheets) = &app.doc().content else {
+                unreachable!()
+            };
+            let cell = sheets[0].cell(2, 1).unwrap();
+            let font = cell.phonetic_font.as_ref().unwrap();
+            assert_eq!((font.size, font.color), (7., [128, 0, 0]), "{extension}");
+            assert_eq!(cell.phonetic_type, Some(PhoneticType::Hiragana));
+            assert_eq!(cell.phonetic_alignment, Some(PhoneticAlignment::Left));
+        }
+    }
+
+    #[test]
     fn sheet_phonetic_edit_updates_formula_and_saved_reading() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -34737,6 +34790,7 @@ pub enum Message {
     SheetPhoneticColorDraft(String),
     ApplySheetPhoneticColor,
     ToggleSheetPhonetic(PhoneticEmphasis),
+    SetSheetPhoneticDefault,
     ResetSheetPhoneticFont,
     OpenSheetPhonetics,
     SelectSheetPhonetic(usize, usize),
@@ -56841,6 +56895,39 @@ impl App {
                     })
                     .collect::<Vec<_>>();
                 self.apply_sheet_phonetic_fonts(changes);
+            }
+            Message::SetSheetPhoneticDefault => {
+                if self.doc().read_only || self.on_chart_sheet() {
+                    return Task::none();
+                }
+                if let Some(task) = self.rejected_cell_input() {
+                    return task;
+                }
+                let index = self.sheet;
+                let Content::Sheets(sheets) = &self.doc().content else {
+                    return Task::none();
+                };
+                let sheet = &sheets[index];
+                let Some(cell) = sheet
+                    .cell(self.selected.0, self.selected.1)
+                    .filter(|cell| cell.has_current_phonetic())
+                else {
+                    return Task::none();
+                };
+                let defaults = SheetPhoneticDefaults::from_settings(
+                    Some(self.sheet_phonetic_font_for(cell, false)),
+                    cell.phonetic_type.unwrap_or(PhoneticType::NoConversion),
+                    cell.phonetic_alignment.unwrap_or(PhoneticAlignment::Center),
+                );
+                if sheet.phonetic_defaults.as_ref() != Some(&defaults) {
+                    self.checkpoint_sheet_selection();
+                    if let Content::Sheets(sheets) = &mut self.doc_mut().content {
+                        sheets[index].phonetic_defaults = Some(defaults);
+                        sheets[index].phonetic_defaults_edited = true;
+                    }
+                    self.persist();
+                }
+                self.status = "選択セルのルビ書式をシートの既定に設定しました".into();
             }
             Message::ApplySheetPhoneticSize
             | Message::ApplySheetPhoneticFont

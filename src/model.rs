@@ -1467,6 +1467,8 @@ impl Cell {
 pub struct Sheet {
     #[serde(default, alias = "legacy_phonetic_defaults", skip_serializing_if = "Option::is_none")]
     pub(crate) phonetic_defaults: Option<SheetPhoneticDefaults>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) phonetic_defaults_edited: bool,
     #[serde(default)]
     pub date_system: crate::date_format::DateSystem,
     #[serde(skip)]
@@ -1842,6 +1844,7 @@ impl Sheet {
     pub fn new(name: &str) -> Self {
         Self {
             phonetic_defaults: None,
+            phonetic_defaults_edited: false,
             date_system: Default::default(),
             normal_font: None,
             right_to_left: false,

@@ -1081,8 +1081,10 @@ impl App {
             self.sheet_phonetic_font.as_str(),
             self.sheet_phonetic_color.as_str(),
         ];
+        let format_controls = ui_runtime::sheet_ruby_controls(state | ui_abi::SHEET_RUBY_FORMATTING)
+            .chain(ui_runtime::sheet_ruby_controls(state | ui_abi::SHEET_RUBY_DEFAULTS));
         let formatting = row![].spacing(2).align_y(iced::Alignment::Center).extend(
-            ui_runtime::sheet_ruby_controls(state | ui_abi::SHEET_RUBY_FORMATTING).map(
+            format_controls.map(
                 |(item, enabled)| match item {
                     R::Alignment => {
                         let values = [
@@ -1234,6 +1236,14 @@ impl App {
                             &spec.label,
                         )
                     }
+                    R::SetDefault => hint(
+                        described_command(
+                            ui_runtime::sheet_ruby_button(item),
+                            enabled.then_some(Message::SetSheetPhoneticDefault),
+                        )
+                        .style(|_, status| command_style(status, false)),
+                        "選択セルのルビ書式を、このシートで次に追加する読みに使います",
+                    ),
                     R::ChooseReading => {
                         let spec = ui_runtime::sheet_ruby_field(item);
                         let current = existing.as_ref().and_then(|(base, _)| {

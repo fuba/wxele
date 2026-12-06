@@ -399,7 +399,7 @@ pub extern "C" fn word_paragraph_direction(index: u32, part: u32) -> u64 {
 pub extern "C" fn sheet_ruby_controls(state: u32) -> u64 {
     use ui_abi::{
         RIBBON_CONTROL_ENABLED, SHEET_RUBY_CAN_MOVE_NEXT, SHEET_RUBY_CAN_MOVE_PREVIOUS,
-        SHEET_RUBY_EDITABLE, SHEET_RUBY_FORMATTING, SHEET_RUBY_HAS_DRAFT,
+        SHEET_RUBY_DEFAULTS, SHEET_RUBY_EDITABLE, SHEET_RUBY_FORMATTING, SHEET_RUBY_HAS_DRAFT,
         SHEET_RUBY_HAS_RANGE_READINGS, SHEET_RUBY_HAS_READING, SHEET_RUBY_MULTIPLE_READINGS,
         SHEET_RUBY_TEXT_CELL, SheetRubyControl::*,
     };
@@ -407,6 +407,9 @@ pub extern "C" fn sheet_ruby_controls(state: u32) -> u64 {
     let editable = has(SHEET_RUBY_EDITABLE);
     let text = editable && has(SHEET_RUBY_TEXT_CELL);
     let control = |item, enabled| (item as u8 + 1) | (u8::from(enabled) * RIBBON_CONTROL_ENABLED);
+    if has(SHEET_RUBY_DEFAULTS) {
+        return u64::from(control(SetDefault, editable && has(SHEET_RUBY_HAS_READING)));
+    }
     if has(SHEET_RUBY_FORMATTING) {
         let enabled = editable && has(SHEET_RUBY_HAS_READING);
         let range_enabled = enabled || editable && has(SHEET_RUBY_HAS_RANGE_READINGS);
@@ -502,6 +505,7 @@ pub extern "C" fn sheet_ruby_spec(index: u32, part: u32) -> u64 {
             Some(Color) => ("読みの色", input(112), &[]),
             Some(Emphasis) => ("読みの強調", [0; 8], &[]),
             Some(ResetFormat) => ("読み書式を戻す", [88, 32, 16, 11, 1, 3, 0, 0], &RESET),
+            Some(SetDefault) => ("シートの既定に", button, &RUBY_ICON),
             Some(ChooseReading) => ("既存の読み", input(188), &[]),
             Some(PreviousCell) => ("前の読み", button, &RUBY_PREVIOUS_ICON),
             Some(NextCell) => ("次の読み", button, &RUBY_NEXT_ICON),
