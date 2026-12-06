@@ -156,6 +156,7 @@ struct UiRuntime {
     workspace: TypedFunc<(i32, i32), u64>,
     workspace_accessories: TypedFunc<(i32, u32), u32>,
     workspace_regions: TypedFunc<(u32, i32, i32), u32>,
+    close_confirmation: TypedFunc<u32, u64>,
     slide_workspace_layout: TypedFunc<(u32, u32, u32), u64>,
     slide_notes_portions: TypedFunc<(), u32>,
     slide_notes_image_size: TypedFunc<(u32, u32, f32, f32), u64>,
@@ -434,6 +435,7 @@ impl UiRuntime {
             workspace: instance.get_typed_func(&store, "workspace_layout")?,
             workspace_accessories: instance.get_typed_func(&store, "workspace_accessories")?,
             workspace_regions: instance.get_typed_func(&store, "workspace_regions")?,
+            close_confirmation: instance.get_typed_func(&store, "close_confirmation")?,
             slide_workspace_layout: instance.get_typed_func(&store, "slide_workspace_layout")?,
             slide_notes_portions: instance.get_typed_func(&store, "slide_notes_portions")?,
             slide_notes_image_size: instance.get_typed_func(&store, "slide_notes_image_size")?,
@@ -2350,6 +2352,21 @@ pub(super) fn workspace_accessories(kind: Kind, state: u32) -> u32 {
         ui.workspace_accessories
             .call(&mut ui.store, (document_kind_code(kind), state))
             .expect("select workspace accessories in Wasm")
+    })
+}
+
+pub(super) fn close_confirmation() -> &'static [String; 4] {
+    static LABELS: OnceLock<[String; 4]> = OnceLock::new();
+    LABELS.get_or_init(|| {
+        UI.with_borrow_mut(|ui| {
+            std::array::from_fn(|index| {
+                let descriptor = ui
+                    .close_confirmation
+                    .call(&mut ui.store, index as u32)
+                    .expect("read close confirmation in Wasm");
+                ui.text(descriptor)
+            })
+        })
     })
 }
 
@@ -7171,6 +7188,14 @@ mod tests {
 
     #[test]
     fn bundled_guest_orders_workspace_regions_with_optional_panels() {
+        let [prompt, save, discard, cancel] = close_confirmation();
+        assert_eq!(
+            prompt.replace("{title}", "集計😀"),
+            "「集計😀」に未保存の変更があります"
+        );
+        assert_eq!(save, "保存して閉じる");
+        assert_eq!(discard, "破棄して閉じる");
+        assert_eq!(cancel, "戻る");
         use crate::ui_abi::*;
         assert!(workspace_regions(0, false, false).eq([
             WORKSPACE_REGION_RIBBON,

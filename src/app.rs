@@ -58277,15 +58277,16 @@ impl App {
         if let Some(id) = self.pending_close.as_ref()
             && let Some(tab) = self.tabs.iter().find(|tab| &tab.id == id)
         {
+            let [prompt, save, discard, cancel] = ui_runtime::close_confirmation();
             regions[WORKSPACE_REGION_CLOSE] = Some(
                 container(
                     row![
-                        text(format!("「{}」に未保存の変更があります", tab.doc.title)).size(12),
-                        button(text("保存して閉じる").size(11)).on_press(Message::SaveAndClose),
-                        button(text("破棄して閉じる").size(11))
+                        text(prompt.replace("{title}", &tab.doc.title)).size(12),
+                        button(text(save.as_str()).size(11)).on_press(Message::SaveAndClose),
+                        button(text(discard.as_str()).size(11))
                             .on_press(Message::ConfirmClose)
                             .style(button::danger),
-                        button(text("戻る").size(11)).on_press(Message::CancelClose)
+                        button(text(cancel.as_str()).size(11)).on_press(Message::CancelClose)
                     ]
                     .spacing(10)
                     .align_y(iced::Alignment::Center),

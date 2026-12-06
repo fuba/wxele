@@ -2863,6 +2863,17 @@ pub extern "C" fn workspace_layout(kind: i32, flags: i32) -> u64 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn close_confirmation(index: u32) -> u64 {
+    word_decoration_string(match index {
+        0 => "「{title}」に未保存の変更があります",
+        1 => "保存して閉じる",
+        2 => "破棄して閉じる",
+        3 => "戻る",
+        _ => "",
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn workspace_regions(accessories: u32, closing: i32, warnings: i32) -> u32 {
     use ui_abi::*;
     let mut plan = 0;
