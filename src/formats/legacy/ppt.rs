@@ -1792,6 +1792,8 @@ struct PrintPaper {
     custom_paper: Option<[f32; 2]>,
     margin: f32,
     margins: Option<crate::model::PageMargins>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    copies: Option<u16>,
 }
 
 impl From<&crate::model::PrintSettings> for PrintPaper {
@@ -1802,6 +1804,7 @@ impl From<&crate::model::PrintSettings> for PrintPaper {
             custom_paper: print.custom_paper,
             margin: print.margin,
             margins: print.margins,
+            copies: (print.copies != 1).then_some(print.copies),
         }
     }
 }
@@ -1813,12 +1816,16 @@ impl PrintPaper {
         print.custom_paper = self.custom_paper;
         print.margin = self.margin;
         print.margins = self.margins;
+        print.copies = self.copies.unwrap_or(1);
     }
 
     fn is_valid(&self) -> bool {
         self.custom_paper
             .or_else(|| crate::paper::dimensions(&self.paper))
             .is_some_and(crate::paper::valid)
+            && self
+                .copies
+                .is_none_or(|copies| (1..=32767).contains(&copies))
             && self.margin.is_finite()
             && self.margin >= 0.
             && self.margins.as_ref().is_none_or(|m| {

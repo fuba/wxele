@@ -243,7 +243,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .map(|count| count as u16)
                     .ok_or("印刷部数は1〜32767で指定してください")
             })
-            .transpose()?;
+            .transpose()?
+            .or_else(|| (doc.kind() == Kind::Presentation).then_some(doc.print.copies));
         #[cfg(not(windows))]
         if print_cups {
             let status = wxele::printing::print_to_cups_status(

@@ -1923,28 +1923,31 @@ impl App {
     fn sheet_print_target_controls(&self) -> Element<'_, Message> {
         let targets = self.sheet_print_targets();
         let can_ignore_area = targets.ignore_area;
-        let copies = ui_runtime::print_field(PrintField::Copies);
-        let editable = !self.doc().read_only;
         column![
             self.sheet_print_scope_picker(targets, false),
-            row![
-                text(&copies.label).size(copies.height),
-                described_print_input(copies, "1", &self.print_copies_draft)
-                    .on_input_maybe(editable.then_some(Message::PrintCopiesDraft))
-                    .on_submit_maybe(editable.then_some(Message::ApplyPrintCopies)),
-                described_command(
-                    ui_runtime::print_button(PrintButton::ApplySettings),
-                    editable.then_some(Message::ApplyPrintCopies),
-                ),
-                self.ignore_print_area_checkbox(can_ignore_area)
-            ]
-            .spacing(4)
-            .align_y(iced::Alignment::Center)
+            self.print_copy_controls()
+                .push(self.ignore_print_area_checkbox(can_ignore_area))
         ]
         .spacing(5)
         .into()
     }
-    fn ignore_print_area_checkbox(&self, available: bool) -> widget::Checkbox<'static, Message> {
+    fn print_copy_controls(&self) -> widget::Row<'_, Message> {
+        let copies = ui_runtime::print_field(PrintField::Copies);
+        let editable = !self.doc().read_only;
+        row![
+            text(&copies.label).size(copies.height),
+            described_print_input(copies, "1", &self.print_copies_draft)
+                .on_input_maybe(editable.then_some(Message::PrintCopiesDraft))
+                .on_submit_maybe(editable.then_some(Message::ApplyPrintCopies)),
+            described_command(
+                ui_runtime::print_button(PrintButton::ApplySettings),
+                editable.then_some(Message::ApplyPrintCopies),
+            ),
+        ]
+        .spacing(4)
+        .align_y(iced::Alignment::Center)
+    }
+    fn ignore_print_area_checkbox<'a>(&self, available: bool) -> widget::Checkbox<'a, Message> {
         print_checkbox(PrintToggle::IgnoreArea, available && self.ignore_print_area)
             .on_toggle_maybe(available.then_some(Message::IgnorePrintArea))
     }
@@ -2079,7 +2082,7 @@ impl App {
         } else {
             target
         };
-        target.into()
+        row![target, self.print_copy_controls()].spacing(6).into()
     }
     fn chart_paint_controls(&self, target: ChartPaintTarget) -> Element<'_, Message> {
         let editable = !self.doc().read_only;
@@ -16588,7 +16591,7 @@ fn print_item_row<T: Copy + PartialEq + 'static, const N: usize>(
         .into()
 }
 
-fn print_checkbox(item: PrintToggle, checked: bool) -> iced::widget::Checkbox<'static, Message> {
+fn print_checkbox<'a>(item: PrintToggle, checked: bool) -> iced::widget::Checkbox<'a, Message> {
     let spec = ui_runtime::print_toggle(item);
     checkbox(checked)
         .label(&spec.label)

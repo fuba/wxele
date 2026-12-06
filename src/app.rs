@@ -18128,6 +18128,20 @@ mod format_editor_tests {
         assert_eq!(app.tabs[0].undo.len(), 1);
     }
     #[test]
+    fn presentation_copies_keep_the_selected_print_pages() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Presentation));
+        app.print_pages_draft = "1".into();
+        let _ = app.update(Message::PrintCopiesDraft("3".into()));
+        let _ = app.update(Message::ApplyPrintCopies);
+        assert_eq!(app.settings().copies, 3);
+        assert_eq!(app.print_pages_draft, "1");
+        app.sync();
+        assert_eq!(app.print_copies_draft, "3");
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.settings().copies, 1);
+    }
+    #[test]
     fn print_error_changes_ignore_same_value_and_are_undoable() {
         let mut app = app();
         let _ = app.update(Message::PrintErrors(PrintErrors::Displayed));
@@ -46835,13 +46849,15 @@ impl App {
                 let destination = self.print_destination.as_deref();
                 #[cfg(windows)]
                 let destination = None;
+                let copies =
+                    (self.doc().kind() == Kind::Presentation).then(|| self.doc().print.copies);
                 let result =
                     crate::printing::page_ranges(&self.print_pages_draft, self.pages.len())
                         .and_then(|ranges| {
                             crate::printing::print_job(
                                 &self.pages,
                                 &mut self.engine,
-                                None,
+                                copies,
                                 &ranges,
                                 destination,
                             )
@@ -50285,7 +50301,8 @@ impl App {
                 self.print_destination_draft.clear();
             }
             Message::ApplyPrintCopies => {
-                if self.doc().kind() != Kind::Spreadsheet || self.doc().read_only {
+                let kind = self.doc().kind();
+                if !matches!(kind, Kind::Spreadsheet | Kind::Presentation) || self.doc().read_only {
                     return Task::none();
                 }
                 let max = if self.is_legacy_xls() && !self.on_chart_sheet() {
@@ -50302,7 +50319,9 @@ impl App {
                 if copies != self.settings().copies {
                     self.checkpoint(false);
                     self.settings_mut().copies = copies;
-                    self.clear_preview_pages();
+                    if kind == Kind::Spreadsheet {
+                        self.clear_preview_pages();
+                    }
                     self.persist();
                 }
             }

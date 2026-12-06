@@ -1916,6 +1916,7 @@ fn legacy_ppt_keeps_custom_handout_paper_when_editing_and_converting() {
     let mut doc = Document::new(Kind::Presentation);
     doc.print.slide_handout = Handout::Four;
     doc.print.slide_handout_vertical = true;
+    doc.print.copies = 3;
     doc.print.custom_paper = Some([432., 612.]);
     doc.print.landscape = true;
     doc.print.margins = Some(PageMargins {
@@ -1930,6 +1931,7 @@ fn legacy_ppt_keeps_custom_handout_paper_when_editing_and_converting() {
 
     let mut doc = formats::open(&binary.0).unwrap();
     assert_eq!(doc.print.custom_paper, Some([432., 612.]));
+    assert_eq!(doc.print.copies, 3);
     let streams = || {
         let mut compound = cfb::open(&binary.0).unwrap();
         ["/PowerPoint Document", "/Current User"].map(|name| {
@@ -1941,6 +1943,7 @@ fn legacy_ppt_keeps_custom_handout_paper_when_editing_and_converting() {
     };
     let original_streams = streams();
     doc.print.landscape = false;
+    doc.print.copies = 4;
     formats::save(&mut doc, &binary.0).unwrap();
     assert_eq!(streams(), original_streams);
     let expected = doc.print.clone();
@@ -1958,6 +1961,7 @@ fn legacy_ppt_keeps_custom_handout_paper_when_editing_and_converting() {
         )
         .unwrap();
         assert_eq!((pages[0].width, pages[0].height), (432., 612.));
+        assert_eq!(pages.len(), 1);
     }
 
     let mut doc = formats::open(&binary.0).unwrap();
