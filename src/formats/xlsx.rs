@@ -318,6 +318,65 @@ fn xlsx_escaped_text_keeps_phonetic_and_rich_text_boundaries() {
     check(&read(write(&doc).unwrap()).unwrap());
 }
 
+#[test]
+fn xlsx_ruby_uses_left_alignment_for_omitted_cell_values_and_inherits_sheet_defaults() {
+    let mut source = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut source.content else {
+        unreachable!()
+    };
+    for row in 1..=2 {
+        sheets[0].ensure_cell(row, 1).input = "東京".into();
+    }
+    let mut package = write(&source).unwrap();
+    let part = package
+        .parts
+        .keys()
+        .find(|part| part.starts_with("xl/worksheets/") && part.ends_with(".xml"))
+        .unwrap()
+        .clone();
+    let mut root = package.get(&part).unwrap();
+    let settings = root
+        .new_child("phoneticPr")
+        .with("fontId", "0")
+        .with("alignment", "distributed")
+        .with("type", "Hiragana");
+    let sheet_data = root
+        .children
+        .iter()
+        .position(|node| matches!(node, Node::Element(e) if e.local() == "sheetData"))
+        .unwrap();
+    root.children.insert(sheet_data + 1, Node::Element(settings));
+    for (row, extra) in root
+        .child_mut("sheetData")
+        .unwrap()
+        .elements_mut()
+        .zip([r#"<phoneticPr fontId="0"/>"#, ""])
+    {
+        let cell = row.child_mut("c").unwrap();
+        *cell.child_mut("is").unwrap() = super::xml::parse(
+            format!(
+                r#"<is xmlns="{NS}"><t>東京</t><rPh sb="0" eb="2"><t>とうきょう</t></rPh>{extra}</is>"#
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    }
+    package.put(&part, &root);
+    let doc = read(package).unwrap();
+    let reopened = read(write(&doc).unwrap()).unwrap();
+    for doc in [doc, reopened] {
+        let Content::Sheets(sheets) = &doc.content else {
+            unreachable!()
+        };
+        let direct = &sheets[0].cells["A1"];
+        let inherited = &sheets[0].cells["A2"];
+        assert_eq!(direct.phonetic_alignment, Some(PhoneticAlignment::Left));
+        assert_eq!(inherited.phonetic_alignment, Some(PhoneticAlignment::Distributed));
+        assert_eq!(inherited.phonetic_type, Some(PhoneticType::Hiragana));
+        assert_eq!(direct.phonetic_text, inherited.phonetic_text);
+    }
+}
+
 fn same_print_boolean(left: &str, right: &str) -> bool {
     matches!(
         (left.trim(), right.trim()),
@@ -3041,9 +3100,25 @@ struct PhoneticProperties {
     kind: Option<PhoneticType>,
 }
 
+impl PhoneticProperties {
+    fn read(element: &Element) -> Self {
+        Self {
+            font: element.attr("fontId").and_then(|value| value.trim().parse().ok()),
+            kind: element.attr("type").and_then(PhoneticType::from_xml),
+            alignment: match element.attr("alignment").map(str::trim) {
+                Some("noControl") => Some(PhoneticAlignment::NoControl),
+                None | Some("left") => Some(PhoneticAlignment::Left),
+                Some("center") => Some(PhoneticAlignment::Center),
+                Some("distributed") => Some(PhoneticAlignment::Distributed),
+                _ => None,
+            },
+        }
+    }
+}
+
 fn cell_string(
     element: &Element,
-) -> (String, Option<String>, Vec<PhoneticRun>, PhoneticProperties) {
+) -> (String, Option<String>, Vec<PhoneticRun>, Option<PhoneticProperties>) {
     let mut text = String::new();
     let mut runs = Vec::new();
     for child in element.elements().filter(|e| e.namespace_uri() == Some(NS)) {
@@ -3070,20 +3145,9 @@ fn cell_string(
     }
     retain_valid_phonetic_runs(&text, &mut runs);
     let reading: String = runs.iter().map(|run| run.text.as_str()).collect();
-    let properties =
-        element
-            .child_ns("phoneticPr", NS)
-            .map_or_else(PhoneticProperties::default, |p| PhoneticProperties {
-                font: p.attr("fontId").and_then(|value| value.trim().parse().ok()),
-                kind: p.attr("type").and_then(PhoneticType::from_xml),
-                alignment: match p.attr("alignment").map(str::trim) {
-                    Some("noControl") => Some(PhoneticAlignment::NoControl),
-                    Some("left") => Some(PhoneticAlignment::Left),
-                    Some("center") => Some(PhoneticAlignment::Center),
-                    Some("distributed") => Some(PhoneticAlignment::Distributed),
-                    _ => None,
-                },
-            });
+    let properties = element
+        .child_ns("phoneticPr", NS)
+        .map(PhoneticProperties::read);
     (
         text,
         (!reading.is_empty()).then_some(reading),
@@ -3371,6 +3435,9 @@ pub fn read(mut p: Package) -> Result<Document> {
             // Excel defaults to percent scaling; fitToWidth alone does not enable fitting.
             sheet.print.fit_width = false;
             sheet.source_part = Some(part);
+            let sheet_phonetics = root
+                .child_ns("phoneticPr", NS)
+                .map(PhoneticProperties::read);
             let mut phonetic_columns = std::collections::BTreeSet::new();
             if let Some(outline) = root
                 .child_ns("sheetPr", NS)
@@ -3528,7 +3595,7 @@ pub fn read(mut p: Package) -> Result<Document> {
                         };
                         let mut phonetic_text = None;
                         let mut phonetic_runs = Vec::new();
-                        let mut phonetic_properties = PhoneticProperties::default();
+                        let mut phonetic_properties = None;
                         let mut input = if let Some(f) = formula {
                             if f.text().is_empty() {
                                 value.clone()
@@ -3623,6 +3690,9 @@ pub fn read(mut p: Package) -> Result<Document> {
                                 .saved_formula_filter_values
                                 .insert(addr.into(), cached);
                         }
+                        let phonetic_properties = phonetic_properties
+                            .or_else(|| phonetic_text.as_ref().and_then(|_| sheet_phonetics.clone()))
+                            .unwrap_or_default();
                         sheet.cells.insert(
                             addr.into(),
                             Cell {
@@ -12979,7 +13049,10 @@ fn write_with_print_definitions(
                                 properties.set("fontId", &id.to_string());
                             }
                         }
-                        if let Some(alignment) = cell.phonetic_alignment {
+                        if let Some(alignment) = cell.phonetic_alignment
+                            && (alignment != PhoneticAlignment::Left
+                                || properties.attr("alignment").is_some())
+                        {
                             properties.set("alignment", alignment.xml());
                         }
                         is.push(properties);
