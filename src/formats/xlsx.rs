@@ -16229,6 +16229,30 @@ fn edited_print_header_and_footer_preserve_boundary_whitespace() {
     let package = write(&doc).unwrap();
     check(&package, "oddHeader", "  資料", Some("preserve"));
     check(&package, "oddFooter", "&R控え  ", Some("preserve"));
+
+    let stem = std::env::temp_dir().join(format!("wxele-print-spaces-{}", new_chart_id()));
+    let xlsx = stem.with_extension("xlsx");
+    let xls = stem.with_extension("xls");
+    package.write(&xlsx).unwrap();
+    let mut original = crate::formats::open(&xlsx).unwrap();
+    crate::formats::save(&mut original, &xls).unwrap();
+    let converted = crate::formats::open(&xls).unwrap();
+    let original = crate::formats::open(&xlsx).unwrap();
+    let pdfs = [stem.with_extension("xlsx.pdf"), stem.with_extension("xls.pdf")];
+    for (doc, pdf) in [original, converted].iter().zip(&pdfs) {
+        let Content::Sheets(sheets) = &doc.content else {
+            unreachable!()
+        };
+        assert_eq!(sheets[0].print.header, "  資料");
+        assert_eq!(sheets[0].print.footer, "&R控え  ");
+        let mut engine = crate::layout::TextEngine::default();
+        let pages = crate::layout::pages(doc, &mut engine).unwrap();
+        crate::pdf::export(&pages, &mut engine, pdf).unwrap();
+    }
+    assert_eq!(std::fs::read(&pdfs[0]).unwrap(), std::fs::read(&pdfs[1]).unwrap());
+    for path in [xlsx, xls].into_iter().chain(pdfs) {
+        std::fs::remove_file(path).unwrap();
+    }
 }
 
 #[test]
