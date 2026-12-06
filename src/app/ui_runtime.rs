@@ -5517,10 +5517,18 @@ mod tests {
                 .map(|(item, enabled)| (item as u8, enabled))
                 .collect::<Vec<_>>();
             assert_eq!(actual, fields.map(|item| (item as u8, expected)));
-            let choice =
+            let first =
                 sheet_ruby_controls(state | SHEET_RUBY_FORMATTING | SHEET_RUBY_MULTIPLE_READINGS)
-                    .find(|(item, _)| matches!(item, ChooseReading));
-            assert_eq!(choice.map(|(_, enabled)| enabled), expected.then_some(true));
+                    .next();
+            let expected_first = if expected {
+                (ChooseReading, true)
+            } else {
+                (Alignment, false)
+            };
+            assert_eq!(
+                first.map(|(item, enabled)| (item as u8, enabled)),
+                Some((expected_first.0 as u8, expected_first.1))
+            );
         }
         assert_eq!(sheet_ruby_field(ChooseReading).label, "既存の読み");
         assert_eq!(sheet_ruby_field(ChooseReading).text_size, 15.);

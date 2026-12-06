@@ -410,7 +410,8 @@ pub extern "C" fn sheet_ruby_controls(state: u32) -> u64 {
     if has(SHEET_RUBY_FORMATTING) {
         let enabled = editable && has(SHEET_RUBY_HAS_READING);
         let range_enabled = enabled || editable && has(SHEET_RUBY_HAS_RANGE_READINGS);
-        return u64::from_le_bytes([
+        let mut controls = [
+            0,
             control(Alignment, range_enabled),
             control(TextKind, range_enabled),
             control(Size, range_enabled),
@@ -418,12 +419,13 @@ pub extern "C" fn sheet_ruby_controls(state: u32) -> u64 {
             control(Color, range_enabled),
             control(Emphasis, range_enabled),
             control(ResetFormat, range_enabled),
-            if enabled && has(SHEET_RUBY_MULTIPLE_READINGS) {
-                control(ChooseReading, true)
-            } else {
-                0
-            },
-        ]);
+        ];
+        if enabled && has(SHEET_RUBY_MULTIPLE_READINGS) {
+            controls[0] = control(ChooseReading, true);
+        } else {
+            controls.rotate_left(1);
+        }
+        return u64::from_le_bytes(controls);
     }
     u64::from_le_bytes([
         control(Base, text),

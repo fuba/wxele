@@ -889,6 +889,10 @@ impl App {
         }
         impl std::fmt::Display for ReadingChoice {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                use unicode_segmentation::UnicodeSegmentation;
+                if let Some((end, _)) = self.label.grapheme_indices(true).nth(11) {
+                    return write!(f, "{}…", &self.label[..end]);
+                }
                 f.write_str(&self.label)
             }
         }
