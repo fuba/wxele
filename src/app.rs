@@ -841,6 +841,10 @@ mod format_editor_tests {
             ));
             assert_eq!(app.cell_input, format!("=SUM({expected}"));
         }
+        let _ = app.update(Message::GridShiftSelect(2, 3));
+        let _ = app.update(Message::GridFinishSelection(Some((2, 3))));
+        assert_eq!(app.cell_input, "=SUM(B2:C3");
+        assert_eq!(app.selected_range(), (1, 4, 1, 4));
         let _ = app.update(Message::GridSelect(2, 2));
         let _ = app.update(Message::GridFinishSelection(Some((2, 2))));
         assert_eq!(app.selected_range(), (1, 4, 1, 4));
@@ -881,11 +885,8 @@ mod format_editor_tests {
         let _ = app.update(Message::CellInput("=SUM(".into()));
         let _ = app.update(Message::GridSelectDimension(Axis::Column, 3));
         assert_eq!(app.cell_input, "=SUM(C:C");
-        let _ = app.update(Message::GridDragDimension {
-            axis: Axis::Column,
-            index: 2,
-            scroll: (0, 0),
-        });
+        let _ = app.update(Message::GridFinishDrag(Some((1, 3))));
+        let _ = app.update(Message::GridExtendDimension(Axis::Column, 2));
         let _ = app.update(Message::GridFinishDrag(Some((1, 2))));
         assert_eq!(app.cell_input, "=SUM(B:C");
         for expected in ["$B:$C", "B:C"] {
@@ -43022,7 +43023,7 @@ impl App {
             }
             Message::Select(r, c) | Message::GridSelect(r, c) => {
                 if matches!(message, Message::GridSelect(..))
-                    && self.begin_formula_reference((r, c), None)
+                    && self.begin_formula_reference((r, c), None, false)
                 {
                     return self.focus_formula_reference();
                 }
@@ -43042,7 +43043,9 @@ impl App {
                     Message::Extend(..) if self.update_formula_reference((r, c)) => {
                         return Task::none();
                     }
-                    Message::GridShiftSelect(..) if self.begin_formula_reference((r, c), None) => {
+                    Message::GridShiftSelect(..)
+                        if self.begin_formula_reference((r, c), None, true) =>
+                    {
                         return self.focus_formula_reference();
                     }
                     _ => {}
@@ -43436,9 +43439,10 @@ impl App {
             | Message::GridExtendDimension(axis, index) => {
                 let limits = self.doc().sheet_cell_limits();
                 let (row, col) = formula_heading_cell(axis, index);
+                let extend = matches!(message, Message::GridExtendDimension(..));
                 if (1..=limits.0).contains(&row)
                     && (1..=limits.1).contains(&col)
-                    && self.begin_formula_reference((row, col), Some(axis))
+                    && self.begin_formula_reference((row, col), Some(axis), extend)
                 {
                     return self.focus_formula_reference();
                 }
@@ -43446,7 +43450,6 @@ impl App {
                     return task;
                 }
                 let (rows, columns) = self.doc().sheet_cell_limits();
-                let extend = matches!(message, Message::GridExtendDimension(..));
                 let (start, end) = match axis {
                     crate::sheet_edit::Axis::Row if (1..=rows).contains(&index) => (
                         (if extend { self.selected.0 } else { index }, 1),
@@ -58462,6 +58465,7 @@ impl App {
         &mut self,
         cell: (u32, u32),
         axis: Option<crate::sheet_edit::Axis>,
+        extend: bool,
     ) -> bool {
         if !self.can_begin_formula_reference() {
             return false;
@@ -58471,7 +58475,10 @@ impl App {
             prefix_len: self
                 .formula_reference
                 .map_or(self.cell_input.len(), |reference| reference.prefix_len),
-            start: cell,
+            start: self
+                .formula_reference
+                .filter(|reference| extend && reference.sheet == self.sheet && reference.axis == axis)
+                .map_or(cell, |reference| reference.start),
             end: cell,
             axis,
             lock: self
