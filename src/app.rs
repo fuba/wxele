@@ -1895,7 +1895,23 @@ mod format_editor_tests {
             cell.phonetic_type = Some(PhoneticType::Hiragana);
             cell.phonetic_alignment = Some(PhoneticAlignment::Left);
             let _ = app.update(Message::SetSheetPhoneticDefault);
-            formats::save(app.doc_mut(), &path).unwrap();
+            for (action, expected) in [
+                (None, 7.),
+                (Some(Message::Undo), 5.),
+                (Some(Message::Redo), 7.),
+            ] {
+                if let Some(action) = action {
+                    let _ = app.update(action);
+                }
+                let _ = app.update(Message::Save);
+                assert!(app.status.starts_with("保存しました"), "{}", app.status);
+                let saved = formats::open(&path).unwrap();
+                let Content::Sheets(sheets) = &saved.content else {
+                    unreachable!()
+                };
+                let defaults = sheets[0].phonetic_defaults.as_ref().unwrap();
+                assert_eq!(defaults.font.as_ref().unwrap().size, expected, "{extension}");
+            }
             app.tabs[0].doc = formats::open(&path).unwrap();
             std::fs::remove_file(path).unwrap();
             app.sync();
