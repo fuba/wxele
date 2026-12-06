@@ -164,6 +164,7 @@ struct TextBodies {
     direct_properties: HashMap<usize, TextProperties>,
     outline_properties: HashMap<usize, TextProperties>,
     paragraph_formats: HashMap<usize, Vec<(u8, write::BulletProperties)>>,
+    underlines: HashMap<usize, Vec<std::ops::Range<usize>>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -208,14 +209,20 @@ impl TextBodies {
                 }
             }
             write::STYLE_TEXT_PROP => {
-                if let Some(index) = self.style_target.take()
-                    && let Some(paragraphs) =
-                        write::outline_paragraphs(record.data, &self.bodies[index].1)
-                    && paragraphs
-                        .iter()
-                        .any(|(level, bullet)| *level != 0 || bullet.is_specified())
-                {
-                    self.paragraph_formats.insert(index, paragraphs);
+                if let Some(index) = self.style_target.take() {
+                    let text = &self.bodies[index].1;
+                    if let Some(paragraphs) = write::outline_paragraphs(record.data, text)
+                        && paragraphs
+                            .iter()
+                            .any(|(level, bullet)| *level != 0 || bullet.is_specified())
+                    {
+                        self.paragraph_formats.insert(index, paragraphs);
+                    }
+                    if let Some(ranges) = write::outline_underlines(record.data, text)
+                        && !ranges.is_empty()
+                    {
+                        self.underlines.insert(index, ranges);
+                    }
                 }
             }
             _ => {}
@@ -383,6 +390,64 @@ fn test_record(kind: u16, options: u16, data: &[u8]) -> Vec<u8> {
         data,
     ]
     .concat()
+}
+
+#[test]
+fn legacy_text_underlines_survive_pptx_conversion_and_keep_emoji_intact() {
+    let mut text = TextBodies::default();
+    for (kind, input, underlined_units) in [(0u32, "前😀後", 2u32), (1, "A字B", 1)] {
+        let encoded: Vec<_> = input.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let mut style = Vec::new();
+        style.extend((encoded.len() as u32 / 2 + 1).to_le_bytes());
+        style.extend(0u16.to_le_bytes());
+        style.extend(0u32.to_le_bytes());
+        for (units, underline) in [(1u32, false), (underlined_units, true), (2, false)] {
+            style.extend(units.to_le_bytes());
+            style.extend(if underline { 4u32 } else { 0 }.to_le_bytes());
+            if underline {
+                style.extend(4u16.to_le_bytes());
+            }
+        }
+        for record in [
+            test_record(TEXT_HEADER, 0, &kind.to_le_bytes()),
+            test_record(TEXT_CHARS, 0, &encoded),
+            test_record(write::STYLE_TEXT_PROP, 0, &style),
+        ] {
+            text.add(Record::take(&mut record.as_slice()).unwrap())
+                .unwrap();
+        }
+    }
+    let (mut slide, ..) = slide(&[], text, &MasterBullets::new()).unwrap();
+    assert_eq!(slide.legacy_text_underlines, [vec![3..7], vec![1..4]]);
+    slide.set_title("追加😀後".into());
+    let mut doc = Document::new(crate::model::Kind::Presentation);
+    doc.content = Content::Slides(vec![slide]);
+    let package = crate::formats::pptx::write(&doc).unwrap();
+    let root = package.get("ppt/slides/wxele-slide1.xml").unwrap();
+    let underlined: Vec<_> = root
+        .child("cSld")
+        .unwrap()
+        .child("spTree")
+        .unwrap()
+        .elements()
+        .filter_map(|e| e.child("txBody"))
+        .flat_map(|body| body.elements().filter(|e| e.local() == "p"))
+        .flat_map(|paragraph| paragraph.elements().filter(|e| e.local() == "r"))
+        .filter(|run| run.child("rPr").and_then(|properties| properties.attr("u")) == Some("sng"))
+        .map(|run| run.child("t").unwrap().text())
+        .collect();
+    assert_eq!(underlined, ["😀", "字"]);
+    let converted = crate::formats::pptx::read(package).unwrap();
+    let pages =
+        crate::layout::pages(&converted, &mut crate::layout::TextEngine::default()).unwrap();
+    assert!(
+        pages[0]
+            .draws
+            .iter()
+            .filter(|draw| matches!(draw, crate::layout::Draw::Line { .. }))
+            .count()
+            >= 2
+    );
 }
 
 #[test]
@@ -863,6 +928,8 @@ fn slide(
     let mut body_no_wrap = Vec::new();
     let mut title_font_scale = None;
     let mut body_font_scales = Vec::new();
+    let mut legacy_text_underlines = [Vec::new(), Vec::new()];
+    let mut body_offset = 0;
     for (index, (text_type, value)) in text.visible().filter(|(_, (_, s))| !s.is_empty()) {
         let properties = if index < outline_count {
             &text.outline_properties
@@ -888,6 +955,9 @@ fn slide(
             title_alignment = alignment;
             title_no_wrap = no_wrap;
             title_font_scale = font_scale;
+            if let Some(ranges) = text.underlines.get(&index) {
+                legacy_text_underlines[0].clone_from(ranges);
+            }
         } else {
             if body.is_empty() {
                 flows[1] = flow;
@@ -895,6 +965,14 @@ fn slide(
                 flows[1] = 0;
             }
             body.push(value.as_str());
+            if let Some(ranges) = text.underlines.get(&index) {
+                legacy_text_underlines[1].extend(
+                    ranges
+                        .iter()
+                        .map(|range| body_offset + range.start..body_offset + range.end),
+                );
+            }
+            body_offset += value.len() + 1;
             let inherited = placeholder
                 .then(|| master_bullets.get(&(master_id, *text_type)))
                 .flatten();
@@ -938,6 +1016,7 @@ fn slide(
             title,
             body: body.join("\n"),
             notes: String::new(),
+            legacy_text_underlines,
             legacy_text_font_scales: if title_font_scale.is_some()
                 || body_font_scales.iter().any(Option::is_some)
             {

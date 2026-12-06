@@ -43460,7 +43460,7 @@ impl App {
                 self.checkpoint(true);
                 let i = self.slide;
                 if let Content::Slides(slides) = &mut self.doc_mut().content {
-                    slides[i].title = s
+                    slides[i].set_title(s)
                 }
                 self.persist()
             }
@@ -43601,6 +43601,7 @@ impl App {
                             notes: String::new(),
                             legacy_body_box_starts: Vec::new(),
                             legacy_text_font_scales: Vec::new(),
+                            legacy_text_underlines: Default::default(),
                             legacy_text_no_wrap: Vec::new(),
                             legacy_text_alignment: Vec::new(),
                             legacy_text_insets: Vec::new(),
@@ -44184,7 +44185,7 @@ impl App {
                         for (index, title, body, notes) in slide_changes {
                             let text_changed = title.is_some() || body.is_some();
                             if let Some(title) = title {
-                                slides[index].title = title;
+                                slides[index].set_title(title);
                             }
                             if let Some(body) = body {
                                 slides[index].body = body;

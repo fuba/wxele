@@ -3,7 +3,7 @@ use std::io::Cursor;
 
 mod office_art;
 mod styles;
-pub(super) use styles::{BulletProperties, master_bullets, outline_paragraphs};
+pub(super) use styles::{BulletProperties, master_bullets, outline_paragraphs, outline_underlines};
 
 const DOCUMENT_STREAM: &str = "/PowerPoint Document";
 const USER_STREAM: &str = "/Current User";

@@ -6891,6 +6891,9 @@ pub struct Slide {
     /// Font scale expressed in millionths, title first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub legacy_text_font_scales: Vec<u32>,
+    /// Byte ranges with an explicit underline, for title and body respectively.
+    #[serde(default)]
+    pub legacy_text_underlines: [Vec<std::ops::Range<usize>>; 2],
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub legacy_body_box_starts: Vec<usize>,
     #[serde(default)]
@@ -6904,7 +6907,13 @@ pub struct Slide {
 }
 
 impl Slide {
+    pub(crate) fn set_title(&mut self, value: String) {
+        rebase_slide_underlines(&self.title, &value, &mut self.legacy_text_underlines[0]);
+        self.title = value;
+    }
+
     pub(crate) fn set_body(&mut self, value: String) {
+        rebase_slide_underlines(&self.body, &value, &mut self.legacy_text_underlines[1]);
         let old_lines = self.body.split('\n').count();
         // A line-for-line edit keeps the existing box assignment even when
         // longer or shorter text shifts the byte offset of a separator.
@@ -6994,6 +7003,47 @@ impl Slide {
         }
         self.body = value;
     }
+}
+
+fn rebase_slide_underlines(old: &str, new: &str, ranges: &mut Vec<std::ops::Range<usize>>) {
+    if ranges.is_empty() || old == new {
+        return;
+    }
+    let prefix: usize = old
+        .chars()
+        .zip(new.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(ch, _)| ch.len_utf8())
+        .sum();
+    let suffix: usize = old[prefix..]
+        .chars()
+        .rev()
+        .zip(new[prefix..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(ch, _)| ch.len_utf8())
+        .sum();
+    let old_end = old.len() - suffix;
+    let new_end = new.len() - suffix;
+    let inherit = ranges
+        .iter()
+        .any(|range| range.contains(&prefix.saturating_sub(1)));
+    let mut updated: Vec<_> = ranges
+        .iter()
+        .filter(|range| range.start < prefix)
+        .map(|range| range.start..range.end.min(prefix))
+        .collect();
+    if inherit && prefix < new_end {
+        updated.push(prefix..new_end);
+    }
+    updated.extend(
+        ranges
+            .iter()
+            .filter(|range| range.end > old_end)
+            .map(|range| {
+                new_end + (range.start.max(old_end) - old_end)..new_end + (range.end - old_end)
+            }),
+    );
+    *ranges = updated;
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Content {
@@ -7187,6 +7237,7 @@ impl Document {
                     notes: String::new(),
                     legacy_body_box_starts: Vec::new(),
                     legacy_text_font_scales: Vec::new(),
+                    legacy_text_underlines: Default::default(),
                     legacy_text_no_wrap: Vec::new(),
                     legacy_text_alignment: Vec::new(),
                     legacy_text_insets: Vec::new(),

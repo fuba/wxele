@@ -108,6 +108,7 @@ pub fn read(p: Package) -> Result<Document> {
                 notes,
                 legacy_body_box_starts: Vec::new(),
                 legacy_text_font_scales: Vec::new(),
+                legacy_text_underlines: Default::default(),
                 legacy_text_no_wrap: Vec::new(),
                 legacy_text_alignment: Vec::new(),
                 legacy_text_insets: Vec::new(),
@@ -1826,6 +1827,60 @@ fn text_paragraph(line: &str, title: bool) -> Element {
     p.push(r);
     p
 }
+
+fn apply_legacy_underlines(
+    shape: &mut Element,
+    text: &str,
+    ranges: &[std::ops::Range<usize>],
+    mut offset: usize,
+) {
+    if ranges.is_empty() {
+        return;
+    }
+    let body = shape.child_mut("txBody").unwrap();
+    for (paragraph, line) in body
+        .elements_mut()
+        .filter(|e| e.local() == "p")
+        .zip(text.split('\n'))
+    {
+        let start = offset;
+        let end = start + line.len();
+        offset = end + 1;
+        let first = ranges.partition_point(|range| range.end <= start);
+        let mut matching = ranges[first..]
+            .iter()
+            .take_while(|range| range.start < end)
+            .peekable();
+        if matching.peek().is_none() {
+            continue;
+        }
+        let original = paragraph.child("r").unwrap().clone();
+        paragraph.remove_ns("r", A);
+        let mut push = |text: &str, underline: bool| {
+            if text.is_empty() {
+                return;
+            }
+            let mut run = original.clone();
+            if underline {
+                run.child_mut("rPr").unwrap().set("u", "sng");
+            }
+            run.child_mut("t").unwrap().children = vec![Node::Text(text.into())];
+            paragraph.push(run);
+        };
+        let mut left = 0;
+        for range in matching {
+            let from = (range.start.max(start) - start).max(left);
+            let to = range.end.min(end) - start;
+            if from >= to || !line.is_char_boundary(from) || !line.is_char_boundary(to) {
+                continue;
+            }
+            push(&line[left..from], false);
+            push(&line[from..to], true);
+            left = to;
+        }
+        push(&line[left..], false);
+    }
+}
 #[test]
 fn unsupported_graphic_frames_report_the_slide_and_skip_hidden_frames() {
     let document = Document::new(Kind::Presentation);
@@ -2132,6 +2187,12 @@ fn blank_slide(slide: &Slide, size: crate::slides::SlideSize) -> Element {
         extent.set("cy", &height.to_string());
     };
     let mut title = text_shape(2, &slide.title, true, slide.legacy_text_flow[0]);
+    apply_legacy_underlines(
+        &mut title,
+        &slide.title,
+        &slide.legacy_text_underlines[0],
+        0,
+    );
     let rotation = |index| {
         slide
             .legacy_text_rotations
@@ -2231,8 +2292,22 @@ fn blank_slide(slide: &Slide, size: crate::slides::SlideSize) -> Element {
     }
     tree.push(title);
     let lines: Vec<_> = slide.body.split('\n').collect();
+    let line_offsets: Vec<_> = lines
+        .iter()
+        .scan(0, |offset, line| {
+            let start = *offset;
+            *offset += line.len() + 1;
+            Some(start)
+        })
+        .collect();
     let body_shape = |id, text: &str, flow, start: usize| {
         let mut body = text_shape(id, text, false, flow);
+        apply_legacy_underlines(
+            &mut body,
+            text,
+            &slide.legacy_text_underlines[1],
+            line_offsets[start],
+        );
         if !slide.legacy_outline_levels.is_empty() || !slide.legacy_outline_bullets.is_empty() {
             for (index, paragraph) in body
                 .child_mut("txBody")
@@ -8010,6 +8085,10 @@ pub(crate) fn slide_text(doc: &Document, slide: &Slide, themes: &mut SlideThemeC
             || !slide.legacy_text_alignment.is_empty()
             || !slide.legacy_text_no_wrap.is_empty()
             || !slide.legacy_text_font_scales.is_empty()
+            || slide
+                .legacy_text_underlines
+                .iter()
+                .any(|ranges| !ranges.is_empty())
         {
             let mut projected = slide.clone();
             projected.legacy_shapes.clear();

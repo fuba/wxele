@@ -161,6 +161,50 @@ pub(in crate::formats::legacy::ppt) fn outline_paragraphs(
     )
 }
 
+pub(in crate::formats::legacy::ppt) fn outline_underlines(
+    bytes: &[u8],
+    text: &str,
+) -> Option<Vec<std::ops::Range<usize>>> {
+    let total = text.encode_utf16().count();
+    let mut bytes = bytes;
+    let runs = (|| {
+        let mut with_mark = bytes;
+        read_runs(&mut with_mark, total + 1, paragraph_properties)?;
+        let characters = read_runs(&mut with_mark, total + 1, character_properties)?;
+        with_mark.is_empty().then_some(characters)
+    })()
+    .or_else(|| {
+        read_runs(&mut bytes, total, paragraph_properties)?;
+        let characters = read_runs(&mut bytes, total, character_properties)?;
+        bytes.is_empty().then_some(characters)
+    })?;
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut cp = 0;
+    let mut runs = runs.iter().peekable();
+    for (start, ch) in text.char_indices() {
+        while runs.peek().is_some_and(|run| run.end <= cp) {
+            runs.next();
+        }
+        let run = runs.peek()?;
+        cp += ch.len_utf16();
+        if cp > run.end {
+            return None;
+        }
+        const UNDERLINE: u16 = 0x0004;
+        if u32at(run.properties, 0).ok()? & u32::from(UNDERLINE) != 0
+            && u16at(run.properties, 4).ok()? & UNDERLINE != 0
+        {
+            let end = start + ch.len_utf8();
+            if let Some(last) = ranges.last_mut().filter(|last| last.end == start) {
+                last.end = end;
+            } else {
+                ranges.push(start..end);
+            }
+        }
+    }
+    Some(ranges)
+}
+
 pub(super) fn rebase(mut bytes: &[u8], edit: &TextEdit, new_text: &[u16]) -> Option<Vec<u8>> {
     // The format counts the implicit final paragraph break in both arrays.
     let total = edit.old_len + 1;

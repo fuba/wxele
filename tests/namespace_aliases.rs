@@ -308,6 +308,7 @@ fn powerpoint_reads_and_edits_drawingml_aliases_without_treating_foreign_a_as_te
         notes: String::new(),
         legacy_body_box_starts: Vec::new(),
         legacy_text_font_scales: Vec::new(),
+        legacy_text_underlines: Default::default(),
         legacy_text_no_wrap: Vec::new(),
         legacy_text_alignment: Vec::new(),
         legacy_text_insets: Vec::new(),
