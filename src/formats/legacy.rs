@@ -870,15 +870,12 @@ fn doc_section_properties(
                 0x501B => line_numbers.set("w:start", &u16at(operand, 0)?.to_string()),
                 0x300E => {
                     let code = operand[0];
-                    let format = docx::PageNumberFormat::ALL
-                        .into_iter()
-                        .find(|&format| doc_write::doc_page_number_format_code(format) == code)
-                        .unwrap_or_else(|| {
-                            warnings.push(format!(
-                                "旧 doc のページ番号書式 0x{code:02X} は十進数で表示します。"
-                            ));
-                            docx::PageNumberFormat::Decimal
-                        });
+                    let format = doc_page_number_format(code).unwrap_or_else(|| {
+                        warnings.push(format!(
+                            "旧 doc のページ番号書式 0x{code:02X} は十進数で表示します。"
+                        ));
+                        docx::PageNumberFormat::Decimal
+                    });
                     page_numbers.set("w:fmt", format.xml());
                 }
                 0x3011 => page_restart = operand[0] != 0,
@@ -2150,24 +2147,19 @@ fn doc_settings_read_same_style_spacing_from_dop2000() {
 
 fn doc_footnote_number_format(code: u16) -> Option<&'static str> {
     match code {
-        0 | 0x28 => Some("decimal"),
-        1 => Some("upperRoman"),
-        2 => Some("lowerRoman"),
-        3 => Some("upperLetter"),
-        4 => Some("lowerLetter"),
-        0x0B => Some("japaneseCounting"),
+        0x28 => Some("decimal"),
         0x0C => Some("aiueo"),
         0x0D => Some("iroha"),
-        0x0E => Some("decimalFullWidth"),
         0x0F => Some("decimalHalfWidth"),
-        0x10 => Some("japaneseLegal"),
         0x12 => Some("decimalEnclosedCircle"),
-        0x14 => Some("aiueoFullWidth"),
-        0x15 => Some("irohaFullWidth"),
-        0x18 => Some("ganada"),
-        0x19 => Some("chosung"),
-        _ => None,
+        _ => doc_page_number_format(u8::try_from(code).ok()?).map(docx::PageNumberFormat::xml),
     }
+}
+
+fn doc_page_number_format(code: u8) -> Option<docx::PageNumberFormat> {
+    docx::PageNumberFormat::ALL
+        .into_iter()
+        .find(|&format| doc_write::doc_page_number_format_code(format) == code)
 }
 
 fn doc_footnote_restart(code: u8) -> Option<&'static str> {

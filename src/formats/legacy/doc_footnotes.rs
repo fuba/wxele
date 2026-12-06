@@ -702,6 +702,8 @@ fn imports_footnote_and_endnote_stories_from_the_same_doc() {
     }
     let mut dop = vec![0; 500];
     dop[0] = 1 << 5;
+    dop[2..4].copy_from_slice(&(10_u16 << 2).to_le_bytes());
+    dop[492..494].copy_from_slice(&0x0A_u16.to_le_bytes());
     dop[494..496].copy_from_slice(&1_u16.to_le_bytes());
     dop[52..54].copy_from_slice(&((6_u16 << 2) | 2).to_le_bytes());
     put(31, table.len(), dop.len());
@@ -742,7 +744,7 @@ fn imports_footnote_and_endnote_stories_from_the_same_doc() {
         })
         .collect();
     assert!(
-        text.contains("本文1末尾VI") && text.contains("文末脚注🦀"),
+        text.contains("本文一〇末尾VI") && text.contains("文末脚注🦀"),
         "{text}"
     );
 
@@ -995,7 +997,7 @@ fn imports_footnote_and_endnote_stories_from_the_same_doc() {
 fn reads_section_note_settings() {
     let properties = [
         0x3C, 0x30, 1, 0x40, 0x50, 0x14, 0, 0x3B, 0x30, 2, 0x12, 0x30, 0, 0x3E, 0x30, 0, 0x41,
-        0x50, 6, 0, 0x42, 0x50, 0x18, 0,
+        0x50, 6, 0, 0x42, 0x50, 0x0A, 0,
     ];
     let mut word = (properties.len() as u16).to_le_bytes().to_vec();
     word.extend(properties);
@@ -1013,7 +1015,7 @@ fn reads_section_note_settings() {
     let endnotes = section.child_ns("endnotePr", W).unwrap();
     assert_eq!(
         endnotes.child_ns("numFmt", W).unwrap().attr("w:val"),
-        Some("ganada")
+        Some("ideographDigital")
     );
     assert_eq!(
         endnotes.child_ns("numRestart", W).unwrap().attr("w:val"),
