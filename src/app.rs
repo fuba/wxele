@@ -821,6 +821,13 @@ mod format_editor_tests {
         assert_eq!(app.cell_input, "=SUM(B2:B3");
         let _ = app.update(Message::GridFinishDrag(Some((2, 2))));
         assert_eq!(app.selected_range(), (1, 4, 1, 4));
+        let _ = app.update(Message::GridSelect(2, 2));
+        let _ = app.update(Message::GridFinishSelection(Some((2, 2))));
+        assert_eq!(app.selected_range(), (1, 4, 1, 4));
+        assert_eq!(app.cell_input, "=SUM(B2");
+        let _ = app.update(Message::GridSelect(2, 2));
+        let _ = app.update(Message::GridFinishDrag(Some((3, 2))));
+        assert_eq!(app.cell_input, "=SUM(B2:B3");
         let _ = app.update(Message::CellInput("=SUM(B2:B3)+".into()));
         let _ = app.update(Message::GridSelect(2, 2));
         let _ = app.update(Message::GridFinishSelection(Some((2, 2))));
@@ -42879,6 +42886,7 @@ impl App {
                             return Task::none();
                         }
                         if self.grid_inline_edit {
+                            self.formula_reference = None;
                             self.cell_input.push_str(&text);
                             return Task::none();
                         }
@@ -58186,11 +58194,15 @@ impl App {
     }
 
     fn can_begin_formula_reference(&self) -> bool {
+        let prefix = self
+            .formula_reference
+            .and_then(|reference| self.cell_input.get(..reference.prefix_len))
+            .unwrap_or(&self.cell_input);
         !self.doc().read_only
             && !self.browser
             && !self.preview
             && !self.ruby_preedit
-            && formula_wants_reference(&self.cell_input)
+            && formula_wants_reference(prefix)
             && matches!(&self.doc().content, Content::Sheets(sheets)
                 if sheets.get(self.sheet).is_some_and(|sheet| {
                     sheet.chart_sheet_print.is_none()
@@ -58204,7 +58216,9 @@ impl App {
             return false;
         }
         self.formula_reference = Some(FormulaReference {
-            prefix_len: self.cell_input.len(),
+            prefix_len: self
+                .formula_reference
+                .map_or(self.cell_input.len(), |reference| reference.prefix_len),
             start: cell,
             end: cell,
             dragging: true,
