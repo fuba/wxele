@@ -15210,6 +15210,39 @@ fn chart_sheet_keeps_automatic_stock_only_when_it_resolves_to_the_same_paper() {
 }
 
 #[test]
+fn chart_sheet_can_fix_automatic_private_stock_without_changing_the_paper() {
+    let part = "xl/chartsheets/sheet1.xml";
+    let mut package = write(&Document::new(Kind::Spreadsheet)).unwrap();
+    let mut root = super::xml::parse(
+        format!(r#"<chartsheet xmlns="{NS}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><pageSetup paperSize="0"/></chartsheet>"#).as_bytes(),
+    )
+    .unwrap();
+    let original = PrintSettings {
+        paper: "OOXML:300".into(),
+        custom_paper: Some([200.0 * 72.0 / 25.4, 300.0 * 72.0 / 25.4]),
+        automatic_paper: true,
+        ..PrintSettings::default()
+    };
+    let data = super::xls_print::portable_printer_mode(&original).unwrap();
+    let setup = root.child_ns_mut("pageSetup", NS).unwrap();
+    link_printer_settings(&mut package, part, setup, data, &mut BTreeSet::new()).unwrap();
+    let requested = PrintSettings {
+        automatic_paper: false,
+        ..original.clone()
+    };
+    assert!(patch_chart_sheet_print(&mut package, part, &mut root, &original, &requested).unwrap());
+    let setup = root.child_ns("pageSetup", NS).unwrap();
+    assert_eq!(setup.attr("paperSize"), Some("300"));
+    for (actual, expected) in custom_paper(setup)
+        .unwrap()
+        .into_iter()
+        .zip(original.custom_paper.unwrap())
+    {
+        assert!((actual - expected).abs() < 0.001);
+    }
+}
+
+#[test]
 fn chart_sheet_writes_the_resolved_stock_from_its_linked_printer() {
     let part = "xl/chartsheets/sheet1.xml";
     let mut package = write(&Document::new(Kind::Spreadsheet)).unwrap();
@@ -16121,7 +16154,9 @@ pub(super) fn patch_chart_sheet_print(
     {
         let code = if write_automatic_paper {
             0
-        } else if print.paper == original.paper && crate::paper::dimensions(&print.paper).is_none()
+        } else if print.paper == original.paper
+            && paper_code.is_none_or(|code| code < 256)
+            && crate::paper::dimensions(&print.paper).is_none()
         {
             default_stock
         } else {
