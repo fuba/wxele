@@ -157,6 +157,7 @@ struct UiRuntime {
     workspace_accessories: TypedFunc<(i32, u32), u32>,
     workspace_regions: TypedFunc<(u32, i32, i32), u32>,
     close_confirmation: TypedFunc<u32, u64>,
+    close_confirmation_layout: TypedFunc<(), u64>,
     slide_workspace_layout: TypedFunc<(u32, u32, u32), u64>,
     slide_notes_portions: TypedFunc<(), u32>,
     slide_notes_image_size: TypedFunc<(u32, u32, f32, f32), u64>,
@@ -436,6 +437,8 @@ impl UiRuntime {
             workspace_accessories: instance.get_typed_func(&store, "workspace_accessories")?,
             workspace_regions: instance.get_typed_func(&store, "workspace_regions")?,
             close_confirmation: instance.get_typed_func(&store, "close_confirmation")?,
+            close_confirmation_layout: instance
+                .get_typed_func(&store, "close_confirmation_layout")?,
             slide_workspace_layout: instance.get_typed_func(&store, "slide_workspace_layout")?,
             slide_notes_portions: instance.get_typed_func(&store, "slide_notes_portions")?,
             slide_notes_image_size: instance.get_typed_func(&store, "slide_notes_image_size")?,
@@ -2355,17 +2358,52 @@ pub(super) fn workspace_accessories(kind: Kind, state: u32) -> u32 {
     })
 }
 
-pub(super) fn close_confirmation() -> &'static [String; 4] {
-    static LABELS: OnceLock<[String; 4]> = OnceLock::new();
-    LABELS.get_or_init(|| {
+pub(super) struct CloseConfirmation {
+    pub prompt: String,
+    pub buttons: [(u8, bool, String); 3],
+    pub prompt_size: u32,
+    pub button_size: u32,
+    pub spacing: u32,
+    pub padding: [f32; 2],
+}
+
+pub(super) fn close_confirmation() -> &'static CloseConfirmation {
+    use crate::ui_abi::CLOSE_DANGER;
+    static PLAN: OnceLock<CloseConfirmation> = OnceLock::new();
+    PLAN.get_or_init(|| {
         UI.with_borrow_mut(|ui| {
-            std::array::from_fn(|index| {
+            let [
+                prompt_size,
+                button_size,
+                spacing,
+                vertical,
+                horizontal,
+                a,
+                b,
+                c,
+            ] = ui
+                .close_confirmation_layout
+                .call(&mut ui.store, ())
+                .expect("read close confirmation layout in Wasm")
+                .to_le_bytes();
+            let mut label = |index: u8| {
                 let descriptor = ui
                     .close_confirmation
-                    .call(&mut ui.store, index as u32)
+                    .call(&mut ui.store, index.into())
                     .expect("read close confirmation in Wasm");
                 ui.text(descriptor)
-            })
+            };
+            CloseConfirmation {
+                prompt: label(0),
+                buttons: [a, b, c].map(|button| {
+                    let action = button & !CLOSE_DANGER;
+                    (action, button & CLOSE_DANGER != 0, label(action))
+                }),
+                prompt_size: prompt_size.into(),
+                button_size: button_size.into(),
+                spacing: spacing.into(),
+                padding: [vertical.into(), horizontal.into()],
+            }
         })
     })
 }
@@ -7188,14 +7226,24 @@ mod tests {
 
     #[test]
     fn bundled_guest_orders_workspace_regions_with_optional_panels() {
-        let [prompt, save, discard, cancel] = close_confirmation();
+        use crate::ui_abi::{CLOSE_CANCEL, CLOSE_DISCARD, CLOSE_SAVE};
+        let confirmation = close_confirmation();
         assert_eq!(
-            prompt.replace("{title}", "集計😀"),
+            confirmation.prompt.replace("{title}", "集計😀"),
             "「集計😀」に未保存の変更があります"
         );
-        assert_eq!(save, "保存して閉じる");
-        assert_eq!(discard, "破棄して閉じる");
-        assert_eq!(cancel, "戻る");
+        assert_eq!(
+            confirmation.buttons.each_ref().map(|(id, danger, label)| (
+                *id,
+                *danger,
+                label.as_str()
+            )),
+            [
+                (CLOSE_SAVE, false, "保存して閉じる"),
+                (CLOSE_DISCARD, true, "破棄して閉じる"),
+                (CLOSE_CANCEL, false, "戻る"),
+            ]
+        );
         use crate::ui_abi::*;
         assert!(workspace_regions(0, false, false).eq([
             WORKSPACE_REGION_RIBBON,

@@ -2864,13 +2864,32 @@ pub extern "C" fn workspace_layout(kind: i32, flags: i32) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn close_confirmation(index: u32) -> u64 {
+    use ui_abi::{CLOSE_CANCEL, CLOSE_DISCARD, CLOSE_SAVE};
+    let Ok(index) = u8::try_from(index) else {
+        return word_decoration_string("");
+    };
     word_decoration_string(match index {
         0 => "「{title}」に未保存の変更があります",
-        1 => "保存して閉じる",
-        2 => "破棄して閉じる",
-        3 => "戻る",
+        CLOSE_SAVE => "保存して閉じる",
+        CLOSE_DISCARD => "破棄して閉じる",
+        CLOSE_CANCEL => "戻る",
         _ => "",
     })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn close_confirmation_layout() -> u64 {
+    use ui_abi::{CLOSE_CANCEL, CLOSE_DANGER, CLOSE_DISCARD, CLOSE_SAVE};
+    u64::from_le_bytes([
+        12,
+        11,
+        10,
+        5,
+        10,
+        CLOSE_SAVE,
+        CLOSE_DISCARD | CLOSE_DANGER,
+        CLOSE_CANCEL,
+    ])
 }
 
 #[unsafe(no_mangle)]

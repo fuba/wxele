@@ -58277,23 +58277,31 @@ impl App {
         if let Some(id) = self.pending_close.as_ref()
             && let Some(tab) = self.tabs.iter().find(|tab| &tab.id == id)
         {
-            let [prompt, save, discard, cancel] = ui_runtime::close_confirmation();
-            regions[WORKSPACE_REGION_CLOSE] = Some(
-                container(
-                    row![
-                        text(prompt.replace("{title}", &tab.doc.title)).size(12),
-                        button(text(save.as_str()).size(11)).on_press(Message::SaveAndClose),
-                        button(text(discard.as_str()).size(11))
-                            .on_press(Message::ConfirmClose)
-                            .style(button::danger),
-                        button(text(cancel.as_str()).size(11)).on_press(Message::CancelClose)
-                    ]
-                    .spacing(10)
-                    .align_y(iced::Alignment::Center),
-                )
-                .padding([5, 10])
-                .into(),
-            );
+            use crate::ui_abi::{CLOSE_CANCEL, CLOSE_DISCARD, CLOSE_SAVE};
+            let confirmation = ui_runtime::close_confirmation();
+            let mut controls = row![
+                text(confirmation.prompt.replace("{title}", &tab.doc.title))
+                    .size(confirmation.prompt_size)
+            ]
+            .spacing(confirmation.spacing)
+            .align_y(iced::Alignment::Center);
+            for (action, danger, label) in &confirmation.buttons {
+                let message = match *action {
+                    CLOSE_SAVE => Message::SaveAndClose,
+                    CLOSE_DISCARD => Message::ConfirmClose,
+                    CLOSE_CANCEL => Message::CancelClose,
+                    _ => unreachable!("invalid close confirmation action"),
+                };
+                let control =
+                    button(text(label.as_str()).size(confirmation.button_size)).on_press(message);
+                controls = controls.push(if *danger {
+                    control.style(button::danger)
+                } else {
+                    control
+                });
+            }
+            regions[WORKSPACE_REGION_CLOSE] =
+                Some(container(controls).padding(confirmation.padding).into());
         }
         let workspace = match layout.pane {
             WorkspacePane::Files => self.browser_view(),
