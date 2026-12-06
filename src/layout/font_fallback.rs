@@ -292,6 +292,20 @@ impl ClusterFallback {
         let flag = first.is_some_and(regional_indicator)
             && second.is_some_and(regional_indicator)
             && characters.next().is_none();
+        let keycap = first.is_some_and(|base| {
+            matches!(base, '#' | '*' | '0'..='9')
+                && matches!(
+                    cluster.strip_prefix(base),
+                    Some("\u{20e3}" | "\u{fe0f}\u{20e3}")
+                )
+        });
+        // Unicode RGI subdivision flags: England, Scotland, and Wales.
+        let subdivision_flag = matches!(
+            cluster,
+            "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}"
+                | "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}"
+                | "\u{1f3f4}\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}"
+        );
         let emoji_base = first.is_some_and(|c| ('\u{1f300}'..='\u{1faff}').contains(&c));
         let pictograph = emoji_base && second.is_none();
         let emoji_sequence = cluster.contains('\u{fe0f}')
@@ -299,7 +313,7 @@ impl ClusterFallback {
                 && cluster
                     .chars()
                     .any(|c| c == '\u{200d}' || ('\u{1f3fb}'..='\u{1f3ff}').contains(&c)));
-        if flag || pictograph || emoji_sequence {
+        if flag || keycap || subdivision_flag || pictograph || emoji_sequence {
             // Prefer a face that shapes the whole emoji sequence. Selectors and
             // joiners influence shaping but do not need standalone glyphs.
             self.refresh(fonts);
@@ -868,10 +882,15 @@ mod tests {
             "👍🏽",
             "🇯🇵",
             "👨‍👩‍👧‍👦",
+            "1\u{fe0f}\u{20e3}",
+            "#\u{20e3}",
+            "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}",
+            "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+            "\u{1f3f4}\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}",
         ];
-        let (draws, _) = engine.shape(&clusters.join(" "), &Style::default(), 12., 12., 360., 36.);
+        let (draws, _) = engine.shape(&clusters.join(" "), &Style::default(), 12., 12., 560., 36.);
         let page = crate::layout::Page {
-            width: 400.,
+            width: 600.,
             height: 100.,
             draws,
             label: String::new(),
