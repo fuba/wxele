@@ -399,6 +399,72 @@ fn border_only_styles(root: &Element) -> bool {
     )
 }
 
+fn without_unused_fonts(mut styles: Element) -> Option<Element> {
+    let tables = ["cellStyleXfs", "cellXfs"];
+    // Font zero remains the implicit default when an XF omits fontId.
+    let mut used = BTreeSet::from([0]);
+    for table in tables {
+        for xf in styles.child_ns(table, NS)?.elements() {
+            if let Some(id) = xf.attr("fontId") {
+                used.insert(id.parse::<usize>().ok()?);
+            }
+        }
+    }
+    let fonts = styles.child_ns_mut("fonts", NS)?;
+    let kept: Vec<_> = fonts
+        .elements()
+        .enumerate()
+        .filter(|(id, _)| used.contains(id))
+        .map(|(_, font)| Node::Element(font.clone()))
+        .collect();
+    if kept.len() != used.len() {
+        return None;
+    }
+    fonts.children = kept;
+    fonts.set("count", &used.len().to_string());
+    let remap: std::collections::BTreeMap<_, _> = used
+        .into_iter()
+        .enumerate()
+        .map(|(new, old)| (old, new))
+        .collect();
+    for table in tables {
+        for xf in styles.child_ns_mut(table, NS)?.elements_mut() {
+            if let Some(id) = xf.attr("fontId") {
+                xf.set(
+                    "fontId",
+                    &remap.get(&id.parse::<usize>().ok()?)?.to_string(),
+                );
+            }
+        }
+    }
+    Some(styles)
+}
+
+fn fonts_only_referenced_in_styles(package: &Package) -> bool {
+    // Worksheet and shared-string phonetic settings can reference a font
+    // by index without going through a cell XF. Leave these packages on
+    // the existing full comparison path.
+    package
+        .parts
+        .keys()
+        .filter(|name| {
+            name.as_str() == "xl/sharedStrings.xml"
+                || (name.starts_with("xl/worksheets/") && name.ends_with(".xml"))
+        })
+        .all(|name| {
+            package.get(name).is_ok_and(|root| {
+                let mut pending = vec![&root];
+                while let Some(element) = pending.pop() {
+                    if element.local() == "phoneticPr" || element.attr("fontId").is_some() {
+                        return false;
+                    }
+                    pending.extend(element.elements());
+                }
+                true
+            })
+        })
+}
+
 pub(super) fn restore_equivalent_references(
     source: &Package,
     rebuilt: &Package,
@@ -411,11 +477,23 @@ pub(super) fn restore_equivalent_references(
             .and_then(|id| id.parse::<usize>().ok())
             .is_some_and(|id| id != 0)
     });
-    if !known_styles(&original)
-        || !known_styles(&generated)
-        || !(inherited || border_only_styles(&original))
-    {
+    if !known_styles(&original) || !known_styles(&generated) {
         return None;
+    }
+    if !(inherited || border_only_styles(&original)) {
+        let old = without_unused_fonts(original)?;
+        let new = without_unused_fonts(generated)?;
+        if !super::same_styles_with_defaults(&old.bytes(), &new.bytes())
+            || !fonts_only_referenced_in_styles(source)
+            || !fonts_only_referenced_in_styles(rebuilt)
+        {
+            return None;
+        }
+        let mut candidate = rebuilt.clone();
+        candidate
+            .parts
+            .insert(part.into(), source.parts.get(part)?.clone());
+        return Some(candidate);
     }
     let colors = super::super::colors::WorkbookColors::read(source, Some(&original));
     let generated_colors = super::super::colors::WorkbookColors::read(rebuilt, Some(&generated));
@@ -512,6 +590,69 @@ pub(super) fn restore_equivalent_references(
         .parts
         .insert(part.into(), source.parts.get(part)?.clone());
     Some(candidate)
+}
+
+#[test]
+fn xls_conversion_ignores_an_unused_font_between_referenced_fonts() {
+    use crate::model::{Content, Document, Kind};
+    let mut document = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut document.content else {
+        unreachable!()
+    };
+    let cell = sheets[0].ensure_cell(1, 1);
+    cell.input = "見出し".into();
+    cell.style.font = "Noto Sans CJK JP".into();
+    let mut package = super::write(&document).unwrap();
+    let part = "xl/styles.xml";
+    let mut styles = package.get(part).unwrap();
+    let fonts = styles.child_ns_mut("fonts", NS).unwrap();
+    let mut unused = fonts.elements().nth(1).unwrap().clone();
+    unused
+        .child_ns_mut("name", NS)
+        .unwrap()
+        .set("val", "Unused Font");
+    fonts.children.insert(1, Node::Element(unused));
+    fonts.set("count", "3");
+    let xf = styles
+        .child_ns_mut("cellXfs", NS)
+        .unwrap()
+        .elements_mut()
+        .nth(1)
+        .unwrap();
+    xf.set("fontId", "2");
+    package.put(part, &styles);
+    let pristine = package.clone();
+    let path = std::env::temp_dir().join(format!(
+        "wxele-unused-font-{}.xls",
+        crate::model::new_chart_id()
+    ));
+    super::super::save(&mut super::read(package.clone()).unwrap(), &path).unwrap();
+    let reopened = super::super::open(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let Content::Sheets(sheets) = reopened.content else {
+        unreachable!()
+    };
+    assert_eq!(sheets[0].cells["A1"].style.font, "Noto Sans CJK JP");
+
+    let fonts = styles.child_ns_mut("fonts", NS).unwrap();
+    fonts
+        .elements_mut()
+        .nth(1)
+        .unwrap()
+        .set("vendorData", "retain");
+    package.put(part, &styles);
+    assert!(super::super::save(&mut super::read(package).unwrap(), &path).is_err());
+    assert!(!path.exists());
+
+    let mut with_phonetics = pristine;
+    let sheet_part = "xl/worksheets/wxele-sheet1.xml";
+    let mut sheet = with_phonetics.get(sheet_part).unwrap();
+    let properties =
+        super::super::xml::parse(format!(r#"<phoneticPr xmlns="{NS}" fontId="1"/>"#).as_bytes())
+            .unwrap();
+    sheet.children.push(Node::Element(properties));
+    with_phonetics.put(sheet_part, &sheet);
+    assert!(!fonts_only_referenced_in_styles(&with_phonetics));
 }
 
 #[test]
