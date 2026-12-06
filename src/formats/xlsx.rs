@@ -3,6 +3,51 @@ use crate::header_footer::decode_xml_text as decode_xstring;
 use std::collections::BTreeSet;
 pub(crate) const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const CHART_SHEET_PRINT_SIZE_NS: &str = "urn:wxele:chart-sheet-print-size:1";
+const CHART_SHEET_PAGE_NUMBER_NS: &str = "urn:wxele:chart-sheet-page-number:1";
+
+fn chart_sheet_page_number(root: &Element) -> Option<i32> {
+    let extension = root.child_ns("extLst", NS)?.elements().find(|entry| {
+        entry.local() == "ext"
+            && entry.namespace_uri() == Some(NS)
+            && entry.attr("uri") == Some(CHART_SHEET_PAGE_NUMBER_NS)
+    })?;
+    let number = extension
+        .child_ns("firstPage", CHART_SHEET_PAGE_NUMBER_NS)?
+        .attr("number")?
+        .parse()
+        .ok()?;
+    (-32768..=-1).contains(&number).then_some(number)
+}
+
+fn write_chart_sheet_page_number(root: &mut Element, number: Option<i32>) -> bool {
+    if chart_sheet_page_number(root) == number {
+        return false;
+    }
+    if root.child_ns("extLst", NS).is_none() {
+        root.push(root.new_child("extLst"));
+    }
+    let list = root.child_ns_mut("extLst", NS).unwrap();
+    list.children.retain(|node| {
+        !matches!(node, Node::Element(entry) if entry.local() == "ext"
+            && entry.namespace_uri() == Some(NS)
+            && entry.attr("uri") == Some(CHART_SHEET_PAGE_NUMBER_NS))
+    });
+    if let Some(number) = number {
+        let mut extension = list.new_child("ext").with("uri", CHART_SHEET_PAGE_NUMBER_NS);
+        let mut page = Element::new("wxele:firstPage")
+            .with("xmlns:wxele", CHART_SHEET_PAGE_NUMBER_NS)
+            .with("number", &number.to_string());
+        page.resolve_created_namespaces();
+        extension.push(page);
+        list.push(extension);
+    } else if list.elements().next().is_none()
+        && list.children.iter().all(|node| matches!(node, Node::Text(text) if text.trim().is_empty()))
+        && list.attrs.iter().all(|(name, _)| name == "xmlns" || name.starts_with("xmlns:"))
+    {
+        root.remove_ns("extLst", NS);
+    }
+    true
+}
 
 fn chart_print_size_element<'a>(root: &'a Element, namespace: &str) -> Option<&'a Element> {
     root.child_ns("extLst", namespace)
@@ -4192,6 +4237,9 @@ pub fn read(mut p: Package) -> Result<Document> {
                         1
                     })
                 });
+            }
+            if chart_sheet && sheet.print.first_page_number.is_none() {
+                sheet.print.first_page_number = chart_sheet_page_number(&root);
             }
             if sheet.print.fit_width && sheet.print.fit_pages.is_none() {
                 sheet.print.fit_pages = Some([1, 1]);
@@ -16207,8 +16255,10 @@ pub(super) fn patch_chart_sheet_print(
     ) && setup
         .attr("firstPageNumber")
         .is_some_and(|raw| !raw.trim().parse::<u16>().is_ok_and(|n| n <= 65534));
-    if print.first_page_number != original.first_page_number || invalid_start {
-        if let Some(number) = print.first_page_number {
+    let extended_page_number = print.first_page_number.filter(|number| (-32768..=-1).contains(number));
+    let page_number_changed = write_chart_sheet_page_number(root, extended_page_number);
+    if print.first_page_number != original.first_page_number || invalid_start || page_number_changed {
+        if let Some(number) = print.first_page_number.filter(|_| extended_page_number.is_none()) {
             if !(0..=65534).contains(&number) {
                 return Err("グラフシートの先頭ページ番号は0～65534にしてください".into());
             }
@@ -16281,7 +16331,7 @@ pub(super) fn patch_chart_sheet_print(
     if header_changed {
         patch_header_footer(root, print);
     }
-    Ok(setup_changed || margins_changed || header_changed)
+    Ok(setup_changed || margins_changed || header_changed || page_number_changed)
 }
 
 fn header_footer_flag(element: &Element, name: &str, default: bool) -> bool {

@@ -17957,11 +17957,24 @@ mod format_editor_tests {
             let _ = app.update(Message::ApplyFirstPageNumber);
             assert_eq!(app.settings().first_page_number, expected);
             formats::save(app.doc_mut(), &path).unwrap();
-            let doc = formats::open(&path).unwrap();
+            let mut doc = formats::open(&path).unwrap();
             let Content::Sheets(sheets) = &doc.content else {
                 unreachable!()
             };
             assert_eq!(sheets[index].print.first_page_number, expected);
+            if input == "-32768" {
+                let modern = path.with_extension("xlsx");
+                let returned = path.with_extension("roundtrip.xls");
+                for converted in [modern, returned] {
+                    formats::save(&mut doc, &converted).unwrap();
+                    doc = formats::open(&converted).unwrap();
+                    std::fs::remove_file(converted).unwrap();
+                    let Content::Sheets(sheets) = &doc.content else {
+                        unreachable!()
+                    };
+                    assert_eq!(sheets[index].print.first_page_number, expected);
+                }
+            }
         }
         std::fs::remove_file(path).unwrap();
     }
