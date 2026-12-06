@@ -82,6 +82,19 @@ try {
         Assert-GuardError -Expected 'must be disjoint' -Reserved '0' -WslTarget $wslTarget -WslCaches $wslTarget
         wsl.exe @wslArguments test -f "$wslCache/cache"
         if ($LASTEXITCODE -ne 0) { throw 'The shared WSL cache file was modified.' }
+        $allocatedBudget = wsl.exe @wslArguments bash -ec '
+            printf x >"$2/cache"
+            target=$(du --bytes --summarize -- "$1")
+            apparent=$(du --bytes --summarize -- "$2")
+            allocated=$(du --block-size=1 --summarize -- "$2")
+            target=${target%%[[:space:]]*}
+            apparent=${apparent%%[[:space:]]*}
+            allocated=${allocated%%[[:space:]]*}
+            test "$allocated" -gt "$apparent"
+            printf "%s\n" "$((5000000000 - target - (apparent + allocated) / 2))"
+        ' wxele $wslTarget $wslCache
+        if ($LASTEXITCODE -ne 0) { throw 'Could not measure the allocated WSL test cache.' }
+        Assert-GuardError -Expected 'entire 5 GB budget' -Reserved $allocatedBudget -WslTarget $wslTarget -WslCaches $wslCache
 
         wsl.exe @wslArguments ln -- "$wslTarget/first" "$wslTarget/second"
         if ($LASTEXITCODE -ne 0) { throw 'Could not create the WSL test hard link.' }

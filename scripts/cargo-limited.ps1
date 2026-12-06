@@ -131,9 +131,13 @@ shift
 test ! -L "$target"
 target=$(realpath -m -- "$target")
 measure() {
-    local measured
-    measured=$(du --count-links --bytes --summarize -- "$1")
-    printf '%s' "${measured%%[[:space:]]*}"
+    local apparent allocated
+    apparent=$(du --count-links --bytes --summarize -- "$1") || return 1
+    allocated=$(du --count-links --block-size=1 --summarize -- "$1") || return 1
+    apparent=${apparent%%[[:space:]]*}
+    allocated=${allocated%%[[:space:]]*}
+    [[ "$apparent" =~ ^[0-9]+$ && "$allocated" =~ ^[0-9]+$ ]] || return 1
+    printf '%s' "$((apparent > allocated ? apparent : allocated))"
 }
 target_bytes=0
 if test -e "$target"; then

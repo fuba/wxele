@@ -87,18 +87,22 @@ measure() {
     local path=$1
     shift
     if [[ ! -e "$path" ]]; then printf '0\n'; return 0; fi
-    local result attempt
+    local apparent allocated attempt
     # Cargo can rename or remove a temporary file while du is walking target.
     # Retry the whole scan. Partial totals cannot be used for the budget.
     for attempt in 1 2 3; do
-        if result=$(du "$@" --bytes --summarize --dereference-args -- "$path" 2>&1) &&
-            [[ "$result" =~ ^([0-9]+)[[:space:]] ]]; then
-            printf '%s\n' "${BASH_REMATCH[1]}"
-            return 0
+        if apparent=$(du "$@" --bytes --summarize --dereference-args -- "$path" 2>&1) &&
+            allocated=$(du "$@" --block-size=1 --summarize --dereference-args -- "$path" 2>&1); then
+            apparent=${apparent%%[[:space:]]*}
+            allocated=${allocated%%[[:space:]]*}
+            if [[ "$apparent" =~ ^[0-9]+$ && "$allocated" =~ ^[0-9]+$ ]]; then
+                printf '%s\n' "$((apparent > allocated ? apparent : allocated))"
+                return 0
+            fi
         fi
         if (( attempt < 3 )); then sleep 0.2; fi
     done
-    printf 'Could not measure Cargo target %s: %s\n' "$path" "$result" >&2
+    printf 'Could not measure Cargo target %s: %s %s\n' "$path" "$apparent" "${allocated:-}" >&2
     return 1
 }
 measure_targets() {
@@ -215,6 +219,10 @@ fi
 if (( own_bytes > limit )); then clean_target; measure_targets; fi
 prepare_target_capacity
 if (( limit <= 0 )); then exit 75; fi
+if (( own_bytes > limit )); then
+    printf '%s\n' 'Cargo target still exceeds its budget after cleanup.' >&2
+    exit 75
+fi
 printf 'Managed target budget: %s bytes; other target: %s; extra caches: %s; reserved: %s.\n' "$limit" "$other_bytes" "$cache_bytes" "$reserved"
 setsid cargo "${args[@]}" &
 build_pid=$!

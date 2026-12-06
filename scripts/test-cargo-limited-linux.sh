@@ -223,7 +223,25 @@ WXELE_FAKE_DU_MODE=fail_during_build WXELE_FAKE_MODE=fail_local_measurement \
     WXELE_FAKE_DU_MARKER="$test_root/du-failed-during-build" \
     WXELE_FAKE_LATE="$test_root/late_measurement" run_case 1 "${runner[@]}" check
 [[ "$(cat "$test_root/output")" == *'Cargo was stopped because its target size could not be measured.'* ]]
+allocated_cache="$test_root/allocated"
+mkdir -- "$allocated_cache"
+for file in {1..64}; do printf x >"$allocated_cache/$file"; done
+apparent=$(du -sb -- "$allocated_cache")
+allocated=$(du -s -B1 -- "$allocated_cache")
+apparent=${apparent%%[[:space:]]*}
+allocated=${allocated%%[[:space:]]*}
+(( apparent < allocated ))
+before=$(wc -l <"$WXELE_FAKE_LOG")
+WXELE_CARGO_CACHE_DIRS="$allocated_cache" WXELE_CARGO_RESERVED_BYTES="$((5000000000 - (apparent + allocated) / 2))" \
+    run_case 75 "${runner[@]}" check
+[[ "$(wc -l <"$WXELE_FAKE_LOG")" == "$before" && "$(cat "$allocated_cache/1")" == x ]]
+mkdir -- "$test_root/empty-cache"
+truncate -s 500000 "$project/target/unreclaimed"
+WXELE_CARGO_CACHE_DIRS="$test_root/empty-cache" WXELE_CARGO_RESERVED_BYTES=4999900000 \
+    WXELE_FAKE_MODE=exit42 run_case 75 "${runner[@]}" check
+[[ "$(cat "$test_root/output")" == *'Cargo target still exceeds its budget after cleanup.'* ]]
+[[ "$(stat -c %s "$project/target/unreclaimed")" == 500000 ]]
 sleep 8
 [[ ! -e "$test_root/late1" && ! -e "$test_root/late2" && ! -e "$test_root/late_cache" && ! -e "$test_root/late_measurement" ]]
 [[ "$(cat "$project/source-sentinel")" == keep && "$(cat "$test_root/other/sentinel")" == other ]]
-printf '%s\n' '23 Linux build-budget checks passed (arguments, validation, exit status, pre-build headroom, scoped and full cleanup, process groups, combined budget, newly created targets and Cargo caches, symlinks, hard links, measurement retries and failures, slow external measurement and build completion during measurement).'
+printf '%s\n' '25 Linux build-budget checks passed (arguments, validation, exit status, pre-build headroom, scoped and full cleanup, process groups, combined budget, newly created targets and Cargo caches, allocated bytes, unreclaimed files, symlinks, hard links, measurement retries and failures, slow external measurement and build completion during measurement).'

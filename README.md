@@ -393,7 +393,7 @@ PowerShell 側の容量管理は `./scripts/test-cargo-limited.ps1` で検証で
 
 PowerShell がない Linux / WSL では、Bash と GNU coreutils・flock・setsid があれば `bash scripts/cargo-limited-linux.sh test --release --locked -j 2 --lib` を使えます。Cargo の対象・実行引数をそのまま渡し、出力先をワークスペースの `target` に固定します。ビルド前に空きが割り当ての20%かつ256 MB未満なら、対象プロファイルの Wxele 生成物を整理し、リンク時の一時ファイルに備えます。他のキャッシュと予約枠だけで5 GBに達している場合は、ローカルの生成物を保持したままビルド開始前に停止します。実行中はローカルの `target` を約1秒ごと、他の計測先を約5秒ごとに確認します。上限超過時は Cargo のプロセスグループを停止して、この `target` だけを `cargo clean` で整理します。他の `target` の計測先は `WXELE_CARGO_OTHER_TARGET`、固定の予約枠は `WXELE_CARGO_RESERVED_BYTES` に指定します。WSL から Windows 側も数える例は `WXELE_CARGO_OTHER_TARGET=/mnt/c/path/to/wxele/target bash scripts/cargo-limited-linux.sh check --release --locked` です。他方の `target` はハードリンクごとのサイズも含めて保守的に計測します。監視間隔の間は一時的に上限を超える場合があります。`bash scripts/test-cargo-limited-linux.sh` で停止・容量計測・他方のキャッシュ保持などの検証を実行できます。
 
-通常は `CARGO_HOME`（未指定ならユーザーの `.cargo`）の `registry` と `git` も自動で計測します。ビルド中に作成された場合も対象になります。計測するキャッシュの一覧を指定する場合は、`WXELE_CARGO_CACHE_DIRS` に絶対パスを渡します。複数のパスは Windows ではセミコロン、Linux / WSL ではコロンで区切ります。指定分を実測して5 GBから差し引き、容量超過時に整理する対象はプロジェクトの `target` だけです。別の `target` と同じディレクトリを重ねて指定する必要はありません。
+通常は `CARGO_HOME`（未指定ならユーザーの `.cargo`）の `registry` と `git` も自動で計測します。ビルド中に作成された場合も対象になります。Linux / WSL 側で計測するディレクトリは、ファイルサイズの合計とディスク使用量のうち大きい方を上限計算に使います。計測するキャッシュの一覧を指定する場合は、`WXELE_CARGO_CACHE_DIRS` に絶対パスを渡します。複数のパスは Windows ではセミコロン、Linux / WSL ではコロンで区切ります。指定分を実測して5 GBから差し引き、容量超過時に整理する対象はプロジェクトの `target` だけです。別の `target` と同じディレクトリを重ねて指定する必要はありません。
 
 Windows から WSL の共有キャッシュも計測する場合は、`WXELE_CARGO_WSL_TARGET` と一緒に `WXELE_CARGO_WSL_CACHE_DIRS` を指定します。WSL 内の絶対パスをコロンで区切って並べます（例 `/home/user/.cargo/registry:/home/user/.cargo/git`）。登録したディレクトリはビルド中も計測されるので、同じ容量を固定の予約枠に含める必要はありません。
 
