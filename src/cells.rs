@@ -5246,11 +5246,30 @@ fn overflow_rects(
         return (rect, rect, None);
     }
     let angle = cell_angle(style.text_rotation);
-    let (_, height, width) = if angle != 0. && cell.show_phonetic {
-        shape_rotated_phonetic(engine, cell, &style, 1_000_000., text_alignment(align))
-            .unwrap_or_else(|| metrics(engine, &cell.display, &style, 1_000_000., None))
+    let (_, height, width) = if angle != 0.
+        && cell.show_phonetic
+        && let Some(layout) =
+            shape_rotated_phonetic(engine, cell, &style, 1_000_000., text_alignment(align))
+    {
+        layout
     } else {
-        metrics(engine, &cell.display, &style, 1_000_000., None)
+        let runs = cell_layout_runs(cell, &cell.display);
+        if runs.is_empty() {
+            metrics(engine, &cell.display, &style, 1_000_000., None)
+        } else {
+            let natural = Style {
+                horizontal: "left".into(),
+                ..style.clone()
+            };
+            engine.shape_rich_cell_lines(
+                &cell.display,
+                &natural,
+                &runs,
+                scale,
+                [1_000_000., 0.],
+                None,
+            )
+        }
     };
     let (sin, cos) = crate::layout::rotation_trig(angle);
     let width = width * cos.abs() + height * sin.abs();
@@ -5509,6 +5528,47 @@ fn rotated_cell_text_overflows_only_into_contiguous_empty_columns() {
     assert!(!spills(&sheet, &columns[..1], &mut engine));
     sheet.ensure_cell(1, 2).input = "=IF(TRUE,\"\",1)".into();
     assert!(!spills(&sheet, &columns, &mut engine));
+}
+
+#[test]
+fn rich_cell_text_overflow_uses_inline_font_size_on_screen_and_in_print() {
+    let mut sheet = Sheet::new("Sheet");
+    sheet.default_column_width = 30.;
+    let owner = sheet.ensure_cell(1, 1);
+    owner.input = "Abc".into();
+    owner.display.clone_from(&owner.input);
+    owner.original_input = Some(owner.input.clone());
+    owner.style.size = 9.;
+    owner.rich_text_runs.push(CellTextRun {
+        range: 1..3,
+        size: Some(30.),
+        color: Some([220, 0, 0]),
+        ..Default::default()
+    });
+    let rows = [(1, 0., 52.)];
+    let cols = [(1, 0., 30.), (2, 30., 30.), (3, 60., 30.)];
+    let mut engine = TextEngine::default();
+    for blocked in [false, true] {
+        if blocked {
+            sheet.ensure_cell(1, 2).input = "隣接セル".into();
+        }
+        for draws in [
+            sheet_draws(&sheet, &rows, &cols, &mut engine, 1., false),
+            viewport_sheet_draws(&sheet, &rows, &cols, &mut engine, 1., &BTreeMap::new()),
+        ] {
+            let page = crate::layout::Page {
+                width: 90.,
+                height: 52.,
+                draws,
+                label: String::new(),
+            };
+            let (width, _, pixels) = engine.raster(&page, 1.);
+            let spills = pixels.chunks_exact(4).enumerate().any(|(index, pixel)| {
+                index % width as usize >= 30 && pixel[0] > 190 && pixel[1] < 128 && pixel[2] < 128
+            });
+            assert_eq!(spills, !blocked);
+        }
+    }
 }
 
 #[test]
