@@ -1238,15 +1238,27 @@ impl App {
                             .iter()
                             .find(|choice| Some((choice.start, choice.end)) == current)
                             .cloned();
-                        pick_list(choices, selected, |choice: ReadingChoice| {
+                        let reading_label = selected.as_ref().map(|choice| choice.label.clone());
+                        let picker = pick_list(choices, selected, |choice: ReadingChoice| {
                             Message::SelectSheetPhonetic(choice.start, choice.end)
                         })
                         .placeholder(&spec.label)
                         .width(spec.width)
                         .text_size(spec.text_size)
                         .padding(spec.padding)
-                        .style(toolbar_picker)
-                        .into()
+                        .style(toolbar_picker);
+                        match reading_label {
+                            Some(label) => widget::tooltip(
+                                picker,
+                                container(text(label).size(RIBBON_FIELD_TEXT_SIZE))
+                                    .max_width(420)
+                                    .padding([4, 7])
+                                    .style(container::rounded_box),
+                                widget::tooltip::Position::Top,
+                            )
+                            .into(),
+                            None => picker.into(),
+                        }
                     }
                     _ => unreachable!("reading control in the formatting row"),
                 },
