@@ -1230,8 +1230,9 @@ mod format_editor_tests {
     }
 
     #[test]
-    fn changing_ui_scale_reveals_a_visible_selection_using_the_new_grid_bounds() {
+    fn scaling_or_shrinking_the_window_keeps_a_visible_selection_in_view() {
         let mut app = app();
+        app.preview_viewport = iced::Size::new(1000., 800.);
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
             unreachable!()
         };
@@ -1241,24 +1242,40 @@ mod format_editor_tests {
         }
         app.selected = (5, 5);
         app.end = app.selected;
-        app.grid_active_visible.set(true);
+        app.grid_visibility.set(Some((iced::Size::new(800., 600.), true)));
         let _ = app.update(Message::UiScale(UiScale::Large));
-        assert!(app.grid_reveal_after_scale);
+        assert!(app.grid_reveal_after_layout);
         assert_eq!((app.row_offset, app.col_offset), (0, 0));
 
         app.grid_body_size.set(Some(iced::Size::new(180.1, 60.1)));
-        let _ = app.update(Message::RevealGridAfterScale(UiScale::Standard));
-        assert!(app.grid_reveal_after_scale);
-        let _ = app.update(Message::RevealGridAfterScale(UiScale::Large));
-        assert!(!app.grid_reveal_after_scale);
+        let _ = app.update(Message::RevealGridAfterLayout(UiScale::Standard, app.preview_viewport));
+        assert!(app.grid_reveal_after_layout);
+        let _ = app.update(Message::RevealGridAfterLayout(UiScale::Large, app.preview_viewport));
+        assert!(!app.grid_reveal_after_layout);
         assert_eq!((app.row_offset, app.col_offset), (2, 2));
         assert_eq!(app.selected, (5, 5));
 
+        let previous_viewport = app.preview_viewport;
+        let resized = iced::Size::new(previous_viewport.width - 60., previous_viewport.height - 20.);
+        // A resize can lay out the grid before delivering the window event.
+        app.grid_visibility.set(Some((iced::Size::new(740., 580.), false)));
+        app.grid_shrank_with_selection.set(true);
+        let _ = app.update(Message::PreviewViewport(resized));
+        assert!(app.grid_shrank_with_selection.get());
+        app.grid_body_size.set(Some(iced::Size::new(120.1, 40.1)));
+        let _ = app.update(Message::RevealGridAfterLayout(UiScale::Large, previous_viewport));
+        assert!(app.grid_shrank_with_selection.get());
+        let _ = app.update(Message::RevealGridAfterLayout(UiScale::Large, resized));
+        assert!(!app.grid_reveal_after_layout);
+        assert!(!app.grid_shrank_with_selection.get());
+        assert_eq!((app.row_offset, app.col_offset), (3, 3));
+        assert_eq!(app.selected, (5, 5));
+
         app.selected = (50, 50);
-        app.grid_active_visible.set(false);
+        app.grid_visibility.set(Some((iced::Size::new(800., 600.), false)));
         let _ = app.update(Message::UiScale(UiScale::Standard));
-        let _ = app.update(Message::RevealGridAfterScale(UiScale::Standard));
-        assert_eq!((app.row_offset, app.col_offset), (2, 2));
+        let _ = app.update(Message::RevealGridAfterLayout(UiScale::Standard, app.preview_viewport));
+        assert_eq!((app.row_offset, app.col_offset), (3, 3));
     }
 
     #[test]
@@ -35085,7 +35102,7 @@ pub enum Message {
     ToggleRibbon,
     UiScale(UiScale),
     StepUiScale(i32),
-    RevealGridAfterScale(UiScale),
+    RevealGridAfterLayout(UiScale, iced::Size),
     RevealActiveRibbonTab,
     ToggleWarnings,
     ScrollRibbon(f32),
@@ -37063,8 +37080,9 @@ pub struct App {
     grid_scroll_page: std::cell::Cell<(i32, i32)>,
     grid_body_size: std::cell::Cell<Option<iced::Size>>,
     grid_frame_size: std::cell::Cell<Option<iced::Size>>,
-    grid_active_visible: std::cell::Cell<bool>,
-    grid_reveal_after_scale: bool,
+    grid_visibility: std::cell::Cell<Option<(iced::Size, bool)>>,
+    grid_shrank_with_selection: std::cell::Cell<bool>,
+    grid_reveal_after_layout: bool,
     preview_image_key: Option<(usize, f32)>,
     preview_image: Option<image::Handle>,
     previous_preview_image: Option<((usize, f32), image::Handle)>,
@@ -38151,8 +38169,9 @@ impl App {
             grid_scroll_page: std::cell::Cell::new((20, 8)),
             grid_body_size: std::cell::Cell::new(None),
             grid_frame_size: std::cell::Cell::new(None),
-            grid_active_visible: std::cell::Cell::new(false),
-            grid_reveal_after_scale: false,
+            grid_visibility: std::cell::Cell::new(None),
+            grid_shrank_with_selection: std::cell::Cell::new(false),
+            grid_reveal_after_layout: false,
             preview_image_key: None,
             preview_image: None,
             previous_preview_image: None,
@@ -38244,8 +38263,9 @@ impl App {
         self.formula_edit_origin = None;
         self.grid_body_size.set(None);
         self.grid_frame_size.set(None);
-        self.grid_active_visible.set(false);
-        self.grid_reveal_after_scale = false;
+        self.grid_visibility.set(None);
+        self.grid_shrank_with_selection.set(false);
+        self.grid_reveal_after_layout = false;
         self.word_table_panel_cache.get_mut().take();
         self.document_picker_open = false;
         self.save_then_close = false;
@@ -43266,7 +43286,7 @@ impl App {
                 | Message::OpenGridContextMenu { .. }
                 | Message::CloseGridContextMenu
                 | Message::PreviewViewport(_)
-                | Message::RevealGridAfterScale(_)
+                | Message::RevealGridAfterLayout(..)
                 | Message::LeaveGridQuickEntry
                 | Message::Noop
         ) {
@@ -43419,11 +43439,7 @@ impl App {
             Message::UiScale(scale) => {
                 if self.ui_scale != scale {
                     self.reveal_active_ribbon_tab = true;
-                    self.grid_reveal_after_scale |= !self.preview
-                        && !self.browser
-                        && !self.on_chart_sheet()
-                        && self.doc().kind() == Kind::Spreadsheet
-                        && self.grid_active_visible.get();
+                    self.keep_visible_grid_selection();
                 }
                 self.ui_scale = scale;
                 self.grid_context_menu = None;
@@ -43441,8 +43457,12 @@ impl App {
                     return self.update(Message::UiScale(scale));
                 }
             }
-            Message::RevealGridAfterScale(scale) => {
-                if scale == self.ui_scale && std::mem::take(&mut self.grid_reveal_after_scale) {
+            Message::RevealGridAfterLayout(scale, viewport) => {
+                if scale == self.ui_scale
+                    && viewport == self.preview_viewport
+                    && (std::mem::take(&mut self.grid_reveal_after_layout)
+                        | self.grid_shrank_with_selection.replace(false))
+                {
                     self.reveal_grid_cell_with_context(self.selected, true);
                 }
             }
@@ -47749,6 +47769,11 @@ impl App {
             Message::PreviewViewport(size) => {
                 self.grid_context_menu = None;
                 if self.preview_viewport != size {
+                    if size.width < self.preview_viewport.width
+                        || size.height < self.preview_viewport.height
+                    {
+                        self.keep_visible_grid_selection();
+                    }
                     self.preview_wheel_remainder = 0.;
                     self.grid_body_size.set(None);
                     self.grid_frame_size.set(None);
@@ -58812,6 +58837,14 @@ impl App {
         self.reveal_grid_cell_with_context(cell, false);
     }
 
+    fn keep_visible_grid_selection(&mut self) {
+        self.grid_reveal_after_layout |= !self.preview
+            && !self.browser
+            && self.doc().kind() == Kind::Spreadsheet
+            && !self.on_chart_sheet()
+            && self.grid_visibility.get().is_some_and(|(_, visible)| visible);
+    }
+
     fn reveal_grid_cell_with_context(
         &mut self,
         (row, column): (u32, u32),
@@ -60941,14 +60974,18 @@ impl App {
                         (size.width - grid.heading_width()).max(0.),
                         height.max(0.),
                     )));
-                    self.grid_active_visible.set(
-                        grid.visible_rows(size.height)
+                    let selected_visible = grid.visible_rows(size.height)
+                        .iter()
+                        .any(|&(row, _, _)| row == self.selected.0)
+                        && visible_columns
                             .iter()
-                            .any(|&(row, _, _)| row == self.selected.0)
-                            && visible_columns
-                                .iter()
-                                .any(|&(column, _, _)| column == self.selected.1),
-                    );
+                            .any(|&(column, _, _)| column == self.selected.1);
+                    if let Some((previous_size, true)) =
+                        self.grid_visibility.replace(Some((size, selected_visible)))
+                        && (size.width < previous_size.width || size.height < previous_size.height)
+                    {
+                        self.grid_shrank_with_selection.set(true);
+                    }
                     let canvas = canvas(grid.clone())
                         .width(Length::Fill)
                         .height(Length::Fill);
@@ -61125,9 +61162,11 @@ impl App {
                     layers.into()
                 });
                 let scale = self.ui_scale;
+                let viewport = self.preview_viewport;
                 let grid = widget::sensor(grid)
-                    .key(scale)
-                    .on_show(move |_| Message::RevealGridAfterScale(scale));
+                    .key((scale, viewport))
+                    .on_show(move |_| Message::RevealGridAfterLayout(scale, viewport))
+                    .on_resize(move |_| Message::RevealGridAfterLayout(scale, viewport));
                 let (grid, scroll_track) = if sheet.right_to_left {
                     (row![vertical, grid], row![corner, horizontal])
                 } else {
