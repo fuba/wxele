@@ -871,6 +871,40 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn a_typed_range_start_keeps_one_mouse_picked_endpoint() {
+        use crate::sheet_edit::Axis;
+
+        let mut app = app();
+        if let Content::Sheets(sheets) = &mut app.doc_mut().content {
+            sheets[0].ensure_cell(2, 2).set_user_input("2".into());
+            sheets[0].ensure_cell(3, 2).set_user_input("3".into());
+            sheets.push(Sheet::new("別シート"));
+        }
+        let _ = app.update(Message::GridSelect(1, 4));
+        let _ = app.update(Message::CellInput("=SUM($B$2:".into()));
+        let _ = app.update(Message::GridSelectSheet(1));
+        assert_eq!(app.sheet, 0);
+        let _ = app.update(Message::GridSelect(2, 3));
+        let _ = app.update(Message::GridFinishDrag(Some((3, 2))));
+        assert_eq!(app.cell_input, "=SUM($B$2:B3");
+        let _ = app.update(Message::Key(
+            keyboard::Key::Named(keyboard::key::Named::F4),
+            keyboard::Modifiers::empty(),
+        ));
+        assert_eq!(app.cell_input, "=SUM($B$2:$B$3");
+        let _ = app.update(Message::CellInput("=SUM(B:".into()));
+        let _ = app.update(Message::GridSelectDimension(Axis::Column, 3));
+        let _ = app.update(Message::GridFinishDrag(None));
+        assert_eq!(app.cell_input, "=SUM(B:C");
+        let _ = app.update(Message::CellInput("=SUM($B$2:$B$3)".into()));
+        let _ = app.update(Message::ApplyCellDraft);
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        assert_eq!(sheets[0].cell(1, 4).unwrap().number(), Some(5.));
+    }
+
+    #[test]
     fn formula_heading_picks_create_whole_axis_references() {
         use crate::sheet_edit::Axis;
 
@@ -35878,6 +35912,7 @@ struct FormulaReference {
     end: (u32, u32),
     axis: Option<crate::sheet_edit::Axis>,
     lock: FormulaReferenceLock,
+    endpoint_only: bool,
     dragging: bool,
 }
 
@@ -35902,6 +35937,17 @@ impl FormulaReference {
 
     fn text(self) -> String {
         use FormulaReferenceLock::*;
+        let (row, col) = self.end;
+        if self.endpoint_only {
+            let mark = if matches!(self.lock, Absolute) { "$" } else { "" };
+            match self.axis {
+                Some(crate::sheet_edit::Axis::Row) => return format!("{mark}{row}"),
+                Some(crate::sheet_edit::Axis::Column) => {
+                    return format!("{mark}{}", column_heading(col, false));
+                }
+                None => {}
+            }
+        }
         let region = self.region();
         let PrintRegion::Cells((top, left, bottom, right)) = region else {
             return region.reference(matches!(self.lock, Absolute));
@@ -35944,7 +35990,9 @@ struct FormulaEditOrigin {
 
 fn formula_wants_reference(input: &str) -> bool {
     if !input.starts_with('=')
-        || !input.trim_end().ends_with(['=', '+', '-', '*', '/', '^', '&', '<', '>', ',', ';', '('])
+        || !input
+            .trim_end()
+            .ends_with(['=', '+', '-', '*', '/', '^', '&', '<', '>', ',', ';', '(', ':'])
     {
         return false;
     }
@@ -44021,8 +44069,13 @@ impl App {
                     if sheets.get(i).is_some_and(|sheet| {
                         sheet.visibility.visible() && sheet.chart_sheet_print.is_none()
                     }));
-                if valid && (self.formula_edit_origin.is_some() || self.can_begin_formula_reference()) {
+                let picking = valid && self.can_begin_formula_reference();
+                if valid && (self.formula_edit_origin.is_some() || picking) {
                     if i != self.sheet {
+                        if picking && self.formula_reference_prefix().trim_end().ends_with(':') {
+                            self.status = "範囲の終点は始点と同じシートで選んでください。".into();
+                            return self.focus_formula_reference();
+                        }
                         let origin = self.formula_origin();
                         let draft = std::mem::take(&mut self.cell_input);
                         let reference = self.formula_reference.take().map(|mut reference| {
@@ -58442,17 +58495,19 @@ impl App {
         self.sync_cell();
     }
 
+    fn formula_reference_prefix(&self) -> &str {
+        self.formula_reference
+            .and_then(|reference| self.cell_input.get(..reference.prefix_len))
+            .unwrap_or(&self.cell_input)
+    }
+
     fn can_begin_formula_reference(&self) -> bool {
         let origin = self.formula_origin();
-        let prefix = self
-            .formula_reference
-            .and_then(|reference| self.cell_input.get(..reference.prefix_len))
-            .unwrap_or(&self.cell_input);
         !self.doc().read_only
             && !self.browser
             && !self.preview
             && !self.ruby_preedit
-            && formula_wants_reference(prefix)
+            && formula_wants_reference(self.formula_reference_prefix())
             && matches!(&self.doc().content, Content::Sheets(sheets)
                 if sheets.get(self.sheet).is_some_and(|sheet| {
                     sheet.chart_sheet_print.is_none()
@@ -58470,14 +58525,17 @@ impl App {
         if !self.can_begin_formula_reference() {
             return false;
         }
+        let prefix = self.formula_reference_prefix();
+        let prefix_len = prefix.len();
+        let endpoint_only = prefix.trim_end().ends_with(':');
         self.formula_reference = Some(FormulaReference {
             sheet: self.sheet,
-            prefix_len: self
-                .formula_reference
-                .map_or(self.cell_input.len(), |reference| reference.prefix_len),
+            prefix_len,
             start: self
                 .formula_reference
-                .filter(|reference| extend && reference.sheet == self.sheet && reference.axis == axis)
+                .filter(|reference| {
+                    !endpoint_only && extend && reference.sheet == self.sheet && reference.axis == axis
+                })
                 .map_or(cell, |reference| reference.start),
             end: cell,
             axis,
@@ -58485,6 +58543,7 @@ impl App {
                 .formula_reference
                 .filter(|reference| reference.axis == axis)
                 .map_or(FormulaReferenceLock::Relative, |reference| reference.lock),
+            endpoint_only,
             dragging: true,
         });
         self.grid_context_menu = None;
@@ -58497,13 +58556,17 @@ impl App {
             return false;
         };
         reference.end = cell;
+        if reference.endpoint_only {
+            reference.start = cell;
+        }
         let reference = *reference;
         self.write_formula_reference(reference);
         true
     }
 
     fn write_formula_reference(&mut self, reference: FormulaReference) {
-        let qualified = if self.formula_origin().sheet != reference.sheet
+        let qualified = if !reference.endpoint_only
+            && self.formula_origin().sheet != reference.sheet
             && let Content::Sheets(sheets) = &self.doc().content
         {
             Some(format!("'{}'!", sheets[reference.sheet].name.replace('\'', "''")))
