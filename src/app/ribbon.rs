@@ -1362,13 +1362,14 @@ impl App {
                         canvas.into()
                     }
                 }
-                (Some(_), None) => text(
-                    preview_range
-                        .and_then(Result::err)
-                        .unwrap_or(preview_spec.invalid_parent.as_str()),
-                )
-                    .size(preview_spec.text_size)
-                    .into(),
+                (Some(_), None) => {
+                    let label = preview_spec.invalid_parent.as_str();
+                    let message = text(label).size(preview_spec.text_size);
+                    match preview_range.and_then(Result::err) {
+                        Some(detail) => hint(message, detail),
+                        None => message.into(),
+                    }
+                }
                 (None, _) => text(preview_spec.missing_cell.as_str())
                     .size(preview_spec.text_size)
                     .into(),
