@@ -327,6 +327,15 @@ fn xlsx_ruby_uses_left_alignment_for_omitted_cell_values_and_inherits_sheet_defa
     for row in 1..=2 {
         sheets[0].ensure_cell(row, 1).input = "東京".into();
     }
+    let created = sheets[0].ensure_cell(3, 1);
+    created.input = "東京".into();
+    created.original_input = Some(created.input.clone());
+    created.phonetic_text = Some("とうきょう".into());
+    created.phonetic_runs.push(PhoneticRun {
+        start: 0,
+        end: 2,
+        text: "とうきょう".into(),
+    });
     let mut package = write(&source).unwrap();
     let part = package
         .parts
@@ -370,10 +379,14 @@ fn xlsx_ruby_uses_left_alignment_for_omitted_cell_values_and_inherits_sheet_defa
         };
         let direct = &sheets[0].cells["A1"];
         let inherited = &sheets[0].cells["A2"];
+        let created = &sheets[0].cells["A3"];
         assert_eq!(direct.phonetic_alignment, Some(PhoneticAlignment::Left));
         assert_eq!(inherited.phonetic_alignment, Some(PhoneticAlignment::Distributed));
         assert_eq!(inherited.phonetic_type, Some(PhoneticType::Hiragana));
         assert_eq!(direct.phonetic_text, inherited.phonetic_text);
+        assert_eq!(direct.phonetic_type, Some(PhoneticType::FullWidthKatakana));
+        assert_eq!(created.phonetic_type, Some(PhoneticType::NoConversion));
+        assert_eq!(created.phonetic_text.as_deref(), Some("とうきょう"));
     }
 }
 
@@ -3104,7 +3117,10 @@ impl PhoneticProperties {
     fn read(element: &Element) -> Self {
         Self {
             font: element.attr("fontId").and_then(|value| value.trim().parse().ok()),
-            kind: element.attr("type").and_then(PhoneticType::from_xml),
+            kind: element.attr("type").map_or(
+                Some(PhoneticType::FullWidthKatakana),
+                PhoneticType::from_xml,
+            ),
             alignment: match element.attr("alignment").map(str::trim) {
                 Some("noControl") => Some(PhoneticAlignment::NoControl),
                 None | Some("left") => Some(PhoneticAlignment::Left),
@@ -12958,7 +12974,10 @@ fn write_with_print_definitions(
                         push_run(run.start, run.end, &run.text);
                     }
                     if let Some(mut properties) = source_properties {
-                        if let Some(kind) = cell.phonetic_type {
+                        if let Some(kind) = cell.phonetic_type
+                            && (kind != PhoneticType::FullWidthKatakana
+                                || properties.attr("type").is_some())
+                        {
                             properties.set("type", kind.xml());
                         }
                         let source_font = properties
@@ -13059,12 +13078,11 @@ fn write_with_print_definitions(
                     } else {
                         let font_id = append_phonetic_font(&mut styles, cell);
                         let alignment = cell.phonetic_alignment.unwrap_or(PhoneticAlignment::Center);
-                        let mut properties = Element::new("phoneticPr")
+                        let kind = cell.phonetic_type.unwrap_or(PhoneticType::NoConversion);
+                        let properties = Element::new("phoneticPr")
                             .with("fontId", &font_id.to_string())
-                            .with("alignment", alignment.xml());
-                        if let Some(kind) = cell.phonetic_type {
-                            properties.set("type", kind.xml());
-                        }
+                            .with("alignment", alignment.xml())
+                            .with("type", kind.xml());
                         is.push(properties);
                     }
                 }
