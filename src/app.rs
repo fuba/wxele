@@ -847,6 +847,40 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn formula_heading_picks_create_whole_axis_references() {
+        use crate::sheet_edit::Axis;
+
+        let mut app = app();
+        if let Content::Sheets(sheets) = &mut app.doc_mut().content {
+            sheets[0] = Sheet::new("集計");
+            for (row, col, value) in [(2, 2, "2"), (2, 3, "3"), (3, 3, "5")] {
+                sheets[0].ensure_cell(row, col).set_user_input(value.into());
+            }
+        }
+        let _ = app.update(Message::GridSelect(1, 4));
+        let _ = app.update(Message::CellInput("=SUM(".into()));
+        let _ = app.update(Message::GridSelectDimension(Axis::Column, 3));
+        assert_eq!(app.cell_input, "=SUM(C:C");
+        let _ = app.update(Message::GridDragDimension {
+            axis: Axis::Column,
+            index: 2,
+            scroll: (0, 0),
+        });
+        let _ = app.update(Message::GridFinishDrag(Some((1, 2))));
+        assert_eq!(app.cell_input, "=SUM(B:C");
+        let _ = app.update(Message::GridSelectDimension(Axis::Row, 2));
+        let _ = app.update(Message::GridFinishDrag(Some((2, 1))));
+        assert_eq!(app.cell_input, "=SUM(2:2");
+        assert_eq!(app.selected, (1, 4));
+        let _ = app.update(Message::CellInput("=SUM(2:2)".into()));
+        let _ = app.update(Message::ApplyCellDraft);
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        assert_eq!(sheets[0].cell(1, 4).unwrap().number(), Some(5.));
+    }
+
+    #[test]
     fn a_formula_draft_can_pick_references_from_another_sheet() {
         for extension in ["xlsx", "xls"] {
             let mut app = app();
@@ -35800,7 +35834,27 @@ struct FormulaReference {
     sheet: usize,
     start: (u32, u32),
     end: (u32, u32),
+    axis: Option<crate::sheet_edit::Axis>,
     dragging: bool,
+}
+
+impl FormulaReference {
+    fn region(self) -> PrintRegion {
+        use crate::sheet_edit::Axis;
+        let area = grid_rect(self.start, self.end);
+        match self.axis {
+            Some(Axis::Row) => PrintRegion::Rows(area.0, area.2),
+            Some(Axis::Column) => PrintRegion::Columns(area.1, area.3),
+            None => PrintRegion::Cells(area),
+        }
+    }
+}
+
+fn formula_heading_cell(axis: crate::sheet_edit::Axis, index: u32) -> (u32, u32) {
+    match axis {
+        crate::sheet_edit::Axis::Row => (index, 1),
+        crate::sheet_edit::Axis::Column => (1, index),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -42890,7 +42944,9 @@ impl App {
                 self.open_file(p)
             }
             Message::Select(r, c) | Message::GridSelect(r, c) => {
-                if matches!(message, Message::GridSelect(..)) && self.begin_formula_reference((r, c)) {
+                if matches!(message, Message::GridSelect(..))
+                    && self.begin_formula_reference((r, c), None)
+                {
                     return self.focus_formula_reference();
                 }
                 if let Some(task) = self.rejected_cell_input() {
@@ -42909,7 +42965,7 @@ impl App {
                     Message::Extend(..) if self.update_formula_reference((r, c)) => {
                         return Task::none();
                     }
-                    Message::GridShiftSelect(..) if self.begin_formula_reference((r, c)) => {
+                    Message::GridShiftSelect(..) if self.begin_formula_reference((r, c), None) => {
                         return self.focus_formula_reference();
                     }
                     _ => {}
@@ -43295,6 +43351,14 @@ impl App {
             }
             Message::GridSelectDimension(axis, index)
             | Message::GridExtendDimension(axis, index) => {
+                let limits = self.doc().sheet_cell_limits();
+                let (row, col) = formula_heading_cell(axis, index);
+                if (1..=limits.0).contains(&row)
+                    && (1..=limits.1).contains(&col)
+                    && self.begin_formula_reference((row, col), Some(axis))
+                {
+                    return self.focus_formula_reference();
+                }
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
                 }
@@ -43321,6 +43385,15 @@ impl App {
                 index,
                 scroll,
             } => {
+                if self.formula_reference.is_some_and(|reference| reference.axis == Some(axis))
+                    && self.update_formula_reference(formula_heading_cell(axis, index))
+                {
+                    return if scroll == (0, 0) {
+                        Task::none()
+                    } else {
+                        self.update(Message::Scroll(scroll.0, scroll.1))
+                    };
+                }
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
                 }
@@ -58284,7 +58357,11 @@ impl App {
                 }))
     }
 
-    fn begin_formula_reference(&mut self, cell: (u32, u32)) -> bool {
+    fn begin_formula_reference(
+        &mut self,
+        cell: (u32, u32),
+        axis: Option<crate::sheet_edit::Axis>,
+    ) -> bool {
         if !self.can_begin_formula_reference() {
             return false;
         }
@@ -58295,6 +58372,7 @@ impl App {
                 .map_or(self.cell_input.len(), |reference| reference.prefix_len),
             start: cell,
             end: cell,
+            axis,
             dragging: true,
         });
         self.grid_context_menu = None;
@@ -58308,7 +58386,7 @@ impl App {
             return false;
         };
         reference.end = cell;
-        let (top, left, bottom, right) = grid_rect(reference.start, reference.end);
+        let region = reference.region();
         let prefix_len = reference.prefix_len;
         let qualified = if origin.sheet != self.sheet
             && let Content::Sheets(sheets) = &self.doc().content
@@ -58321,11 +58399,13 @@ impl App {
         if let Some(qualified) = qualified {
             self.cell_input.push_str(&qualified);
         }
-        self.cell_input.push_str(&address(top, left));
-        if (top, left) != (bottom, right) {
-            self.cell_input.push(':');
-            self.cell_input.push_str(&address(bottom, right));
-        }
+        let text = match region {
+            PrintRegion::Cells((top, left, bottom, right)) if (top, left) == (bottom, right) => {
+                address(top, left)
+            }
+            _ => region.reference(false),
+        };
+        self.cell_input.push_str(&text);
         true
     }
 
@@ -59502,7 +59582,7 @@ impl App {
                     formula_outline: self
                         .formula_reference
                         .filter(|reference| reference.sheet == self.sheet)
-                        .map(|reference| grid_rect(reference.start, reference.end)),
+                        .map(|reference| reference.region().bounds((row_limit, column_limit))),
                     clipboard_outline: self.sheet_clipboard.as_ref().and_then(
                         |(origin, _, copy)| {
                             (origin == &self.tabs[self.active].id
@@ -63006,6 +63086,9 @@ impl canvas::Program<Message> for Grid<'_> {
                     let Some(position) = cursor.position() else {
                         state.edge_scroll_at = None;
                         state.edge_scroll_progress = None;
+                        if self.formula_picking && release {
+                            return Some(canvas::Action::publish(Message::GridFinishDrag(None)).and_capture());
+                        }
                         return Some(canvas::Action::capture());
                     };
                     let (coordinate, leading, trailing, headings) = match axis {
@@ -63026,6 +63109,10 @@ impl canvas::Program<Message> for Grid<'_> {
                         }
                     };
                     let heading = ui_runtime::grid_drag_heading(&headings, coordinate, true);
+                    if self.formula_picking && release {
+                        let cell = heading.map(|index| formula_heading_cell(axis, index));
+                        return Some(canvas::Action::publish(Message::GridFinishDrag(cell)).and_capture());
+                    }
                     let frozen = self
                         .sheet
                         .frozen_panes
@@ -63117,6 +63204,9 @@ impl canvas::Program<Message> for Grid<'_> {
                     state.dimension_drag = None;
                     state.edge_scroll_at = None;
                     state.edge_scroll_progress = None;
+                    if self.formula_picking {
+                        return Some(canvas::Action::publish(Message::GridFinishDrag(None)));
+                    }
                 }
                 _ => {}
             }
@@ -63476,6 +63566,7 @@ impl canvas::Program<Message> for Grid<'_> {
         }
         if matches!(event, E::Press)
             && !state.shift_down
+            && !self.formula_picking
             && let Some(point) = point
             && let Some((axis, index)) = self.dimension_boundary_at(point, bounds)
         {
@@ -65182,6 +65273,7 @@ impl canvas::Program<Message> for Grid<'_> {
                 return mouse::Interaction::Crosshair;
             }
             if !state.shift_down
+                && !self.formula_picking
                 && let Some((axis, _)) = self.dimension_boundary_at(point, bounds)
             {
                 return match axis {
