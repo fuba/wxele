@@ -3481,17 +3481,17 @@ fn shape_stacked_phonetic(
         });
     let mut base_style = style.clone();
     base_style.wrap = false;
-    let (mut draws, height, base_width, line_gap, rich_lines) = if rich_runs.is_empty() {
+    let (mut draws, height, base_width, base_lines) = if rich_runs.is_empty() {
         let left = Some(cosmic_text::Align::Left);
         let (_, _, base_width) = metrics(engine, &stacked, &base_style, 100_000., left);
-        let (draws, height, _, line_gap) = engine.shape_cell_column(
+        let (draws, height, _, lines) = engine.shape_cell_column(
             &stacked,
             &base_style,
             base_width.max(1.),
             available_height,
             cosmic_text::Align::Center,
         );
-        (draws, height, base_width, line_gap, None)
+        (draws, height, base_width, lines)
     } else {
         base_style.horizontal = "center".into();
         let scale = base_style.size / cell.style.size;
@@ -3511,9 +3511,8 @@ fn shape_stacked_phonetic(
             [width.max(1.), available_height],
             Some(cosmic_text::Align::Center),
         );
-        (draws, height, width, 0., Some(lines))
+        (draws, height, width, lines)
     };
-    let pitch = style.size * 1.2;
     let mut ruby_style = cell
         .phonetic_font
         .clone()
@@ -3536,21 +3535,14 @@ fn shape_stacked_phonetic(
             .unwrap_or(PhoneticType::NoConversion)
             .display(&run.text);
         let reading = stacked_text(&reading, |_, _| {});
-        let (top, available) = if let Some(lines) = &rich_lines {
-            let Some((first, last)) = lines
-                .get(start)
-                .zip(end.checked_sub(1).and_then(|i| lines.get(i)))
-            else {
-                continue;
-            };
-            (first.top, last.top + last.height - first.top)
-        } else {
-            let count = (end - start) as f32;
-            (
-                start as f32 * (pitch + line_gap),
-                count * pitch + (count - 1.).max(0.) * line_gap,
-            )
+        let Some((first, last)) = base_lines
+            .get(start)
+            .zip(end.checked_sub(1).and_then(|i| base_lines.get(i)))
+        else {
+            continue;
         };
+        let top = first.top;
+        let available = last.top + last.height - top;
         let (reading_draws, reading_height, width, _) = engine.shape_cell_column(
             &reading,
             &ruby_style,

@@ -501,9 +501,9 @@ fn distribute_cell_lines(
     measured: f32,
     height: f32,
     style: &Style,
-) -> (f32, f32) {
+) -> f32 {
     if !matches!(style.vertical.as_str(), "justify" | "distributed") || lines.len() < 2 {
-        return (measured, 0.);
+        return measured;
     }
     let gap = (height - measured).max(0.) / (lines.len() - 1) as f32;
     for (index, line) in lines.iter_mut().enumerate().skip(1) {
@@ -520,7 +520,7 @@ fn distribute_cell_lines(
             }
         }
     }
-    (height.max(measured), gap)
+    height.max(measured)
 }
 impl Default for TextEngine {
     fn default() -> Self {
@@ -818,7 +818,7 @@ impl TextEngine {
             None,
         );
         let height = height_for_distribution.map_or(measured, |height| {
-            distribute_cell_lines(&mut draws, &mut lines, measured, height, style).0
+            distribute_cell_lines(&mut draws, &mut lines, measured, height, style)
         });
         let top_clip = height_for_distribution.map_or(0., |available| {
             lines.first().map_or(0., |first| {
@@ -899,7 +899,7 @@ impl TextEngine {
         width: f32,
         height: f32,
         alignment: cosmic_text::Align,
-    ) -> (Vec<Draw>, f32, f32, f32) {
+    ) -> (Vec<Draw>, f32, f32, Vec<ShapedLine>) {
         let (mut draws, measured, width, mut lines) = self.shape_lines(
             text,
             style,
@@ -911,8 +911,8 @@ impl TextEngine {
             style.size * 1.2,
             false,
         );
-        let (height, gap) = distribute_cell_lines(&mut draws, &mut lines, measured, height, style);
-        (draws, height, width, gap)
+        let height = distribute_cell_lines(&mut draws, &mut lines, measured, height, style);
+        (draws, height, width, lines)
     }
 
     pub(crate) fn shape_cell_lines(
@@ -939,7 +939,7 @@ impl TextEngine {
             style.size * 1.2,
             distributed,
         );
-        let (measured, _) = distribute_cell_lines(&mut draws, &mut lines, measured, height, style);
+        let measured = distribute_cell_lines(&mut draws, &mut lines, measured, height, style);
         (draws, measured)
     }
 
@@ -1033,7 +1033,7 @@ impl TextEngine {
             distribution,
             None,
         );
-        let (measured, _) = distribute_cell_lines(&mut draws, &mut lines, measured, height, style);
+        let measured = distribute_cell_lines(&mut draws, &mut lines, measured, height, style);
         (draws, measured, width, lines)
     }
     #[allow(clippy::too_many_arguments)]
