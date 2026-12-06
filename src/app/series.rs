@@ -933,6 +933,20 @@ fn parse_legend_percentages(input: &str) -> Option<[Option<(bool, i32)>; 4]> {
 }
 
 impl App {
+    pub(super) fn set_chart_axis_label_rotation_drafts(&mut self, rotations: [String; 2]) {
+        self.chart_axis_label_rotations = rotations;
+        for (angle, stacked) in self
+            .chart_axis_label_rotations
+            .iter_mut()
+            .zip(&mut self.chart_axis_labels_stacked)
+        {
+            *stacked = parse_chart_label_rotation(angle) == Some(STACKED_AXIS_LABEL_ROTATION);
+            if *stacked {
+                angle.clear();
+            }
+        }
+    }
+
     pub(super) fn sync_plot_layout(&mut self) {
         let layout = self.selected_chart_print_target().and_then(|selection| {
             let Content::Sheets(sheets) = &self.doc().content else {
@@ -1174,7 +1188,7 @@ impl App {
         ];
         self.chart_title_position_drafts = positions;
         self.chart_axis_title_drafts = axis_titles;
-        self.chart_axis_label_rotations = rotations;
+        self.set_chart_axis_label_rotation_drafts(rotations);
         self.chart_axis_label_sizes = sizes;
         self.chart_axis_label_fonts = fonts;
         self.chart_axis_label_colors = colors;

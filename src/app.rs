@@ -30273,6 +30273,21 @@ mod format_editor_tests {
         *app.doc_mut() = doc;
         let _ = app.update(Message::ChartSelect(0));
         assert_eq!(app.chart_axis_label_rotations, ["-45", "30"]);
+        let _ = app.update(Message::ChartAxisLabelRotationDraft(0, "-15".into()));
+        let _ = app.update(Message::ChartAxisLabelStackedDraft(0, true));
+        let _ = app.update(Message::ChartAxisLabelStackedDraft(0, false));
+        assert_eq!(app.chart_axis_label_rotations[0], "-15");
+        let _ = app.update(Message::ChartAxisLabelStackedDraft(0, true));
+        let _ = app.update(Message::ApplyChartAxisLabelFormat);
+        formats::save(app.doc_mut(), &path).unwrap();
+        let reopened = formats::open(&path).unwrap();
+        let Content::Sheets(sheets) = &reopened.content else {
+            panic!()
+        };
+        assert_eq!(sheets[0].charts[0].category_labels.label_rotation, STACKED_AXIS_LABEL_ROTATION);
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.chart_axis_labels_stacked, [false; 2]);
+        assert_eq!(app.chart_axis_label_rotations, ["-45", "30"]);
         let history = app.tabs[0].undo.len();
         let _ = app.update(Message::ChartAxisLabelRotationDraft(0, "181".into()));
         let _ = app.update(Message::ApplyChartAxisLabelFormat);
@@ -35379,6 +35394,7 @@ pub enum Message {
     ChartValueAxisCrossingDraft(String),
     ApplyChartValueAxisCrossing,
     ChartAxisLabelRotationDraft(usize, String),
+    ChartAxisLabelStackedDraft(usize, bool),
     ChartAxisLabelSizeDraft(usize, String),
     ChartAxisLabelPaintDraft(usize, bool, String),
     ChartAxisLabelEmphasisDraft(usize, bool, bool),
@@ -36652,6 +36668,7 @@ pub struct App {
     chart_crossing: String,
     chart_value_axis_crossing: String,
     chart_axis_label_rotations: [String; 2],
+    chart_axis_labels_stacked: [bool; 2],
     chart_axis_label_sizes: [String; 2],
     chart_axis_label_fonts: [String; 2],
     chart_axis_label_emphasis: [[bool; 2]; 2],
@@ -37732,6 +37749,7 @@ impl App {
             chart_crossing: "自動".into(),
             chart_value_axis_crossing: String::new(),
             chart_axis_label_rotations: Default::default(),
+            chart_axis_labels_stacked: [false; 2],
             chart_axis_label_sizes: Default::default(),
             chart_axis_label_fonts: Default::default(),
             chart_axis_label_emphasis: Default::default(),
@@ -51202,7 +51220,7 @@ impl App {
                         self.chart_date_interval_drafts = date_intervals;
                         self.chart_crossing = crossing;
                         self.chart_value_axis_crossing = value_crossing;
-                        self.chart_axis_label_rotations = axis_label_rotations;
+                        self.set_chart_axis_label_rotation_drafts(axis_label_rotations);
                         self.chart_axis_label_sizes = axis_label_sizes;
                         self.chart_axis_label_fonts = axis_label_fonts;
                         self.chart_axis_label_emphasis = axis_label_emphasis;
@@ -51907,6 +51925,11 @@ impl App {
                     *draft = value;
                 }
             }
+            Message::ChartAxisLabelStackedDraft(axis, stacked) => {
+                if let Some(draft) = self.chart_axis_labels_stacked.get_mut(axis) {
+                    *draft = stacked;
+                }
+            }
             Message::ChartAxisLabelSizeDraft(axis, value) => {
                 if let Some(draft) = self.chart_axis_label_sizes.get_mut(axis) {
                     *draft = value;
@@ -51943,10 +51966,13 @@ impl App {
                 ) {
                     return Task::none();
                 }
-                let parsed = self
-                    .chart_axis_label_rotations
-                    .each_ref()
-                    .map(|input| parse_chart_label_rotation(input));
+                let parsed = std::array::from_fn(|axis| {
+                    if self.chart_axis_labels_stacked[axis] {
+                        Some(STACKED_AXIS_LABEL_ROTATION)
+                    } else {
+                        parse_chart_label_rotation(&self.chart_axis_label_rotations[axis])
+                    }
+                });
                 let [Some(category), Some(value)] = parsed else {
                     self.status = "軸ラベルは−180〜180度または「縦積み」で指定してください".into();
                     return Task::none();

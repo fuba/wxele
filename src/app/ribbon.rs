@@ -7354,7 +7354,7 @@ impl App {
         let apply = editable.then_some(Message::ApplyChartAxisLabelFormat);
         let rotation = |axis: usize, label| {
             let angle = self.chart_axis_label_rotations[axis].as_str();
-            let stacked = parse_chart_label_rotation(angle) == Some(STACKED_AXIS_LABEL_ROTATION);
+            let stacked = self.chart_axis_labels_stacked[axis];
             row![
                 text(label).size(RIBBON_FIELD_TEXT_SIZE).width(38),
                 hint(
@@ -7373,8 +7373,7 @@ impl App {
                     .size(17)
                     .text_size(RIBBON_FIELD_TEXT_SIZE)
                     .on_toggle_maybe(editable.then_some(move |enabled| {
-                        let draft = if enabled { "縦積み" } else { "0" };
-                        Message::ChartAxisLabelRotationDraft(axis, draft.into())
+                        Message::ChartAxisLabelStackedDraft(axis, enabled)
                     })),
                 text_input("pt", self.chart_axis_label_sizes[axis].as_str())
                     .on_input_maybe(
