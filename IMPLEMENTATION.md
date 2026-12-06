@@ -3531,3 +3531,5 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 
 - Windows x64 と Linux x64 のローカル配布版を展開し、同梱ファイルのハッシュと目録を照合した。両版から日本語のルビと絵文字を表示し、6形式のサンプル計7ページを PDF 出力した。配布物は `dist/current-3dda161f/`。
 - 同じソースで Apple Silicon と Intel Mac 向けに `cargo check --release --locked --tests` が通過した。両構成の Wasm UI はハッシュが一致し、インポートは0件。Windows・macOS・Linux の計6構成で依存監査が通過した。macOS SDK でのリンク、署名、実機の起動と印刷は未確認。検査後の監視対象キャッシュは4,067,932,676バイト。ログは `artifacts/macos-current-3dda161f/`。
+
+- 6形式計7ページの Windows・Linux PDF で用紙寸法が一致した。XLS、XLSX、DOCX、PPTX は PDF がバイト一致し、旧 PPT の1ページ目も144 dpiで画素一致した。残る旧 DOC と旧 PPT のページでは抽出した単語と各単語の位置が一致し、字形に差が出た。Windows の Times New Roman・Arial と Linux の Liberation Serif・Liberation Sans がそれぞれ埋め込まれていた。検証時だけ Linux から同じ Windows フォントを参照し、再出力した旧 DOC と旧 PPT の全3ページが144 dpiで画素一致した。比較画像と計測値は `dist/current-3dda161f/print-comparison/`。
