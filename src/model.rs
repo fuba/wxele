@@ -1014,6 +1014,43 @@ fn cell_normalization_preserves_phonetic_and_rich_text_ranges() {
 }
 
 #[test]
+fn replacing_one_of_two_identical_parents_keeps_the_surviving_reading() {
+    let original = "生生";
+    let mut cell = Cell {
+        input: original.into(),
+        original_input: Some(original.into()),
+        phonetic_text: Some("なませい".into()),
+        phonetic_runs: vec![
+            PhoneticRun {
+                start: 0,
+                end: 1,
+                text: "なま".into(),
+            },
+            PhoneticRun {
+                start: 1,
+                end: 2,
+                text: "せい".into(),
+            },
+        ],
+        rich_text_runs: vec![CellTextRun {
+            range: "生".len()..original.len(),
+            bold: Some(true),
+            ..Default::default()
+        }],
+        show_phonetic: true,
+        ..Cell::default()
+    };
+    let edits = [0.."生".len()];
+    cell.set_replaced_input("生".into(), &edits, "");
+    assert_eq!(cell.phonetic_text.as_deref(), Some("せい"));
+    assert_eq!(cell.phonetic_runs[0].start, 0);
+    assert_eq!(cell.phonetic_runs[0].end, 1);
+    assert_eq!(cell.rich_text_runs[0].range, 0.."生".len());
+    assert_eq!(cell.rich_text_runs[0].bold, Some(true));
+    assert!(cell.shows_current_phonetic());
+}
+
+#[test]
 fn replacing_multiple_matches_preserves_unchanged_readings_and_styles_inside_each_match() {
     let original = "東京駅👩‍💻東京駅";
     let mut cell = Cell {
@@ -1311,10 +1348,9 @@ impl Cell {
         replacement: &str,
     ) {
         use unicode_normalization::UnicodeNormalization;
-        use unicode_segmentation::UnicodeSegmentation;
 
         let quote = usize::from(self.input.starts_with('\''));
-        if edits.len() < 2
+        if edits.is_empty()
             || (self.phonetic_text.is_none() && self.rich_text_runs.is_empty())
             || self.original_input.as_deref() != Some(self.input.as_str())
             || quote != usize::from(input.starts_with('\''))
@@ -1400,16 +1436,7 @@ impl Cell {
             new_unit += replacement_units;
             old_unit += replaced_units;
         }
-        if !phonetics.is_empty() {
-            let mut boundaries = vec![0];
-            for cluster in input[quote..].graphemes(true) {
-                boundaries.push(boundaries.last().unwrap() + cluster.encode_utf16().count());
-            }
-            phonetics.retain(|run| {
-                boundaries.binary_search(&run.start).is_ok()
-                    && boundaries.binary_search(&run.end).is_ok()
-            });
-        }
+        retain_valid_phonetic_runs(&input[quote..], &mut phonetics);
         self.set_remapped_text(&input, rich, phonetics);
         self.input = input;
     }
