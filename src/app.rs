@@ -7579,6 +7579,26 @@ mod format_editor_tests {
             Some(((1, 1, 1, 1), Some((2, 1, 2, 1))))
         );
         let dwell = inside_fill.edge_scroll_at.unwrap();
+        let lateral_wheel = canvas::Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 1., y: 0. },
+        });
+        assert!(matches!(
+            canvas::Program::update(
+                &fill_grid, &mut inside_fill, &lateral_wheel, fill_bounds, inset_cursor,
+            )
+            .and_then(|action| action.into_inner().0),
+            Some(Message::Scroll(0, _))
+        ));
+        let recheck = canvas::Event::Window(iced::window::Event::RedrawRequested(
+            dwell - iced::time::Duration::from_millis(1),
+        ));
+        let (message, request, _) = canvas::Program::update(
+            &fill_grid, &mut inside_fill, &recheck, fill_bounds, inset_cursor,
+        )
+        .unwrap()
+        .into_inner();
+        assert!(message.is_none());
+        assert!(matches!(request, iced::window::RedrawRequest::At(time) if time == dwell));
         assert!(matches!(
             canvas::Program::update(
                 &fill_grid,
@@ -8548,6 +8568,26 @@ mod format_editor_tests {
             })
         ));
         let deadline = heading_edge.edge_scroll_at.unwrap();
+        let vertical_wheel = canvas::Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0., y: -1. },
+        });
+        assert!(matches!(
+            canvas::Program::update(
+                &drag_grid, &mut heading_edge, &vertical_wheel, bounds, edge_cursor,
+            )
+            .and_then(|action| action.into_inner().0),
+            Some(Message::Scroll(3, 0))
+        ));
+        let recheck = canvas::Event::Window(iced::window::Event::RedrawRequested(
+            deadline - iced::time::Duration::from_millis(1),
+        ));
+        let (message, request, _) = canvas::Program::update(
+            &drag_grid, &mut heading_edge, &recheck, bounds, edge_cursor,
+        )
+        .unwrap()
+        .into_inner();
+        assert!(message.is_none());
+        assert!(matches!(request, iced::window::RedrawRequest::At(time) if time == deadline));
         assert!(matches!(
             canvas::Program::update(
                 &drag_grid,
@@ -62120,6 +62160,12 @@ impl GridState {
             .get_or_insert_with(|| iced::time::Instant::now() + Self::EDGE_SCROLL_INTERVAL)
     }
 
+    fn capture_until_edge_scroll(&self) -> canvas::Action<Message> {
+        self.edge_scroll_at.map_or_else(canvas::Action::capture, |deadline| {
+            canvas::Action::request_redraw_at(deadline).and_capture()
+        })
+    }
+
     fn scroll_selection_at_edge(
         &mut self,
         message: Message,
@@ -62423,7 +62469,7 @@ impl canvas::Program<Message> for Grid<'_> {
                     state.fill_drag = Some((source, target));
                     if wheel_drag_recheck {
                         return Some(if target == previous {
-                            canvas::Action::capture()
+                            state.capture_until_edge_scroll()
                         } else {
                             canvas::Action::request_redraw().and_capture()
                         });
@@ -62641,9 +62687,7 @@ impl canvas::Program<Message> for Grid<'_> {
                     }
                     return Some(match message {
                         Some(message) => canvas::Action::publish(message).and_capture(),
-                        None => waiting.map_or_else(canvas::Action::capture, |deadline| {
-                            canvas::Action::request_redraw_at(deadline).and_capture()
-                        }),
+                        None => state.capture_until_edge_scroll(),
                     });
                 }
                 canvas::Event::Mouse(mouse::Event::CursorLeft)
