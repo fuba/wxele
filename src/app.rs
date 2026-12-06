@@ -1000,10 +1000,11 @@ mod format_editor_tests {
             let _ = app.update(Message::CellInput("=(".into()));
             let _ = app.update(Message::GridSelectSheet(1));
             let _ = app.update(Message::GridSelect(2, 2));
-            let _ = app.update(Message::GridFinishSelection(Some((2, 2))));
+            assert!(app.formula_reference.is_some_and(|reference| reference.dragging));
             let _ = app.update(Message::CancelCellDraft);
             assert_eq!((app.sheet, app.selected), (0, (1, 4)));
             assert_eq!(app.cell_input, result.input);
+            assert!(app.formula_reference.is_none());
             let _ = app.update(Message::CellInput("=SUM('売上 O''Brien'!".into()));
             assert_eq!(app.sheet, 1);
             let _ = app.update(Message::GridSelectSheet(0));
@@ -9185,6 +9186,21 @@ mod format_editor_tests {
                 )
                 .is_none()
             );
+        }
+        let formula_grid = Grid {
+            formula_picking: true,
+            ..drag_grid.clone()
+        };
+        for start in [first_heading, Point::new(254., 35.)] {
+            let mut drag = GridState::default();
+            let cursor = mouse::Cursor::Available(start);
+            let _ = canvas::Program::update(&formula_grid, &mut drag, &press, bounds, cursor);
+            assert!(matches!(
+                canvas::Program::update(&formula_grid, &mut drag, &cancel, bounds, cursor)
+                    .and_then(|action| action.into_inner().0),
+                Some(Message::CancelCellDraft)
+            ));
+            assert!(drag.dimension_drag.is_none() && !drag.dragging);
         }
         assert!(matches!(
             canvas::Program::update(
@@ -63659,7 +63675,12 @@ impl canvas::Program<Message> for Grid<'_> {
             state.edge_scroll_progress = None;
             state.last_drag_cell = None;
             state.cell_click = None;
-            return Some(canvas::Action::request_redraw().and_capture());
+            let action = if self.formula_picking {
+                canvas::Action::publish(Message::CancelCellDraft)
+            } else {
+                canvas::Action::request_redraw()
+            };
+            return Some(action.and_capture());
         }
         if let Some((axis, previous)) = state.dimension_drag {
             use crate::sheet_edit::Axis;
