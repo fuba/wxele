@@ -2707,7 +2707,7 @@ impl App {
                 axis.category_source_id
                     .map(|_| secondary_category_crossing_label(axis)),
                 (
-                    (f64::from(axis.display.label_rotation) / 60_000.).to_string(),
+                    chart_label_rotation_text(axis.display.label_rotation),
                     axis.display
                         .label_style
                         .as_ref()
@@ -2876,7 +2876,7 @@ impl App {
                     label_rotation: parse_chart_label_rotation(
                         &self.secondary_chart_label_rotation,
                     )
-                    .ok_or("軸ラベルの角度は−180〜180度で指定してください")?,
+                    .ok_or("軸ラベルは−180〜180度または「縦積み」で指定してください")?,
                     label_size,
                     label_color,
                     label_font: (!font.is_empty()).then_some(font),

@@ -755,6 +755,8 @@ fn xls_preserves_category_label_and_tick_intervals() {
     chart.edits.title = true;
     chart.category_labels.interval = std::num::NonZeroU32::new(2);
     chart.category_labels.tick_interval = std::num::NonZeroU32::new(31_999);
+    chart.category_labels.label_rotation = STACKED_AXIS_LABEL_ROTATION;
+    chart.edits.axis_label_rotation[0] = true;
     chart.category_labels.position = AxisLabelPosition::High;
     chart.category_labels.major_tick = Some(AxisTickMark::Cross);
     chart.category_labels.minor_tick = Some(AxisTickMark::Inside);
@@ -794,6 +796,7 @@ fn xls_preserves_category_label_and_tick_intervals() {
     let chart = &mut sheets[1].charts[0];
     assert_eq!(chart.category_labels.interval.unwrap().get(), 2);
     assert_eq!(chart.category_labels.tick_interval.unwrap().get(), 31_999);
+    assert_eq!(chart.category_labels.label_rotation, STACKED_AXIS_LABEL_ROTATION);
     assert_eq!(chart.category_labels.position, AxisLabelPosition::High);
     assert_eq!(chart.category_labels.major_tick, Some(AxisTickMark::Cross));
     assert_eq!(chart.category_labels.minor_tick, Some(AxisTickMark::Inside));

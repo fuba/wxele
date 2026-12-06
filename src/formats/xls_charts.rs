@@ -13,6 +13,7 @@ const C: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
 const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const TICK_MARKS: [&str; 4] = ["none", "in", "out", "cross"];
+const STACKED_TICK_ROTATION: i16 = 255;
 const TICK_LABELS: [&str; 4] = ["none", "low", "high", "nextTo"];
 type Records<'a> = Vec<(u16, &'a [u8])>;
 
@@ -286,8 +287,10 @@ fn tick_rotation(data: &[u8]) -> Option<i16> {
         0 => match word(data, 28).ok()? {
             angle @ 0..=90 => Some(-(angle as i16)),
             angle @ 91..=180 => Some(angle as i16 - 90),
+            255 => Some(STACKED_TICK_ROTATION),
             _ => None,
         },
+        1 => Some(STACKED_TICK_ROTATION),
         2 => Some(-90),
         3 => Some(90),
         _ => None,
@@ -303,6 +306,7 @@ fn axis_rotation_for_write(properties: Option<&Element>) -> Result<Option<i16>> 
         None | Some("horz") => 0,
         Some("vert") => 90,
         Some("vert270") => -90,
+        Some("wordArtVert") => return Ok(Some(STACKED_TICK_ROTATION)),
         _ => return Err(unsupported.into()),
     };
     let rotation = match body.attr("rot") {
@@ -2459,7 +2463,11 @@ impl BinaryChart {
                     tick[26..28].copy_from_slice(&fonts.color_index(color)?.to_le_bytes());
                 }
                 if let Some(degrees) = rotation {
-                    let angle = if degrees > 0 { degrees + 90 } else { -degrees };
+                    let angle = match degrees {
+                        STACKED_TICK_ROTATION => STACKED_TICK_ROTATION,
+                        1.. => degrees + 90,
+                        _ => -degrees,
+                    };
                     tick[24] &= !0x20;
                     tick[28..30].copy_from_slice(&(angle as u16).to_le_bytes());
                 }
@@ -4258,6 +4266,9 @@ fn chart_group_for_write(
         baseline.gridline_styles = chart.category_labels.gridline_styles.clone();
         baseline.axis_line = chart.category_labels.axis_line.clone();
         baseline.label_style = chart.category_labels.label_style.clone();
+        if chart.edits.axis_label_rotation[0] {
+            baseline.label_rotation = chart.category_labels.label_rotation;
+        }
         baseline.date_axis = chart.category_labels.date_axis;
         baseline.date_bounds = chart.category_labels.date_bounds.clone();
         baseline.date_intervals = chart.category_labels.date_intervals.clone();
@@ -4286,6 +4297,9 @@ fn chart_group_for_write(
         baseline.gridline_styles = chart.axis_display.gridline_styles.clone();
         baseline.axis_line = chart.axis_display.axis_line.clone();
         baseline.label_style = chart.axis_display.label_style.clone();
+        if chart.edits.axis_label_rotation[1] {
+            baseline.label_rotation = chart.axis_display.label_rotation;
+        }
         if baseline == chart.axis_display {
             unsupported_edits.axis_display = false;
         }

@@ -25374,6 +25374,9 @@ fn numeric_label_box(display: &ChartAxisDisplay) -> [f32; 2] {
 }
 
 fn rotated_axis_label_box([w, h]: [f32; 2], rotation: i32) -> [f32; 2] {
+    if rotation == STACKED_AXIS_LABEL_ROTATION {
+        return [h, w.max(h)];
+    }
     let (sin, cos) = rotation_trig(rotation as f32 / 60_000.);
     [w * cos.abs() + h * sin.abs(), w * sin.abs() + h * cos.abs()]
 }
@@ -25494,6 +25497,9 @@ fn fitted_category_label_draws(
     if width <= 0. || height <= 0. {
         return Vec::new();
     }
+    if rotation == STACKED_AXIS_LABEL_ROTATION {
+        return axis_label_draws(engine, label, style, bounds, align, rotation);
+    }
     let (_, _, measured) =
         engine.shape_metrics(label, style, 0., 0., 1_000_000., style.size * 1.45);
     let mut style = style.clone();
@@ -25509,6 +25515,21 @@ fn axis_label_draws(
     align: cosmic_text::Align,
     rotation: i32,
 ) -> Vec<Draw> {
+    if rotation == STACKED_AXIS_LABEL_ROTATION {
+        if w <= 0. || h <= 0. {
+            return Vec::new();
+        }
+        let label = crate::cells::stacked_text_with_positions(label, |_, _| {}, |_, _, _| {});
+        let mut style = style.clone();
+        style.wrap = false;
+        let lines = label.split('\n').count().max(1) as f32;
+        let stack_height = style.size * 1.45 * lines;
+        let (_, _, widest) = engine.shape_metrics(&label, &style, 0., 0., 10_000., stack_height);
+        style.size *= (w / widest.max(1.)).min(h / stack_height).min(1.);
+        return engine
+            .shape_metrics_aligned(&label, &style, x, y, w, h, Some(align))
+            .0;
+    }
     if rotation == 0 {
         return engine
             .shape_metrics_aligned(label, style, x, y, w, h, Some(align))
@@ -25548,6 +25569,30 @@ fn axis_label_draws(
         .into_iter()
         .filter_map(|draw| rotate_shape_draw(draw, &point, degrees).ok())
         .collect()
+}
+
+#[test]
+fn stacked_chart_axis_labels_keep_glyphs_upright() {
+    let draws = axis_label_draws(
+        &mut TextEngine::default(),
+        "東京",
+        &Style::default(),
+        [0., 0., 24., 40.],
+        cosmic_text::Align::Center,
+        STACKED_AXIS_LABEL_ROTATION,
+    );
+    let glyphs: Vec<_> = draws
+        .iter()
+        .filter_map(|draw| match draw {
+            Draw::Glyph(glyph) => Some(glyph),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(glyphs.len(), 2);
+    assert!(glyphs.iter().all(|glyph| glyph.rotation == 0.));
+    assert_eq!(glyphs[0].unicode, "東");
+    assert_eq!(glyphs[1].unicode, "京");
+    assert!(glyphs[0].y < glyphs[1].y);
 }
 
 fn category_value_axis_placement(

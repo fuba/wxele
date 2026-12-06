@@ -51948,7 +51948,7 @@ impl App {
                     .each_ref()
                     .map(|input| parse_chart_label_rotation(input));
                 let [Some(category), Some(value)] = parsed else {
-                    self.status = "軸ラベルの角度は−180〜180度で指定してください".into();
+                    self.status = "軸ラベルは−180〜180度または「縦積み」で指定してください".into();
                     return Task::none();
                 };
                 let changed = [
@@ -61067,7 +61067,7 @@ fn chart_axis_label_drafts(chart: &Chart) -> [[String; 2]; 4] {
             chart.category_labels.label_rotation,
             chart.axis_display.label_rotation,
         ]
-        .map(|angle| (f64::from(angle) / 60_000.).to_string()),
+        .map(chart_label_rotation_text),
         styles.map(|style| {
             style
                 .map_or(8., |style| f64::from(style.size_hundredths) / 100.)
@@ -61441,6 +61441,9 @@ fn parse_picture_bullet_size(input: &str) -> Option<DrawingTextMeasure> {
 
 fn parse_chart_label_rotation(input: &str) -> Option<i32> {
     let input = input.trim();
+    if input == "縦積み" {
+        return Some(STACKED_AXIS_LABEL_ROTATION);
+    }
     if input.is_empty() {
         return Some(0);
     }
@@ -61449,6 +61452,14 @@ fn parse_chart_label_rotation(input: &str) -> Option<i32> {
         .ok()
         .filter(|angle| (-180. ..=180.).contains(angle))
         .map(|angle| (angle * 60_000.).round() as i32)
+}
+
+fn chart_label_rotation_text(rotation: i32) -> String {
+    if rotation == STACKED_AXIS_LABEL_ROTATION {
+        "縦積み".into()
+    } else {
+        (f64::from(rotation) / 60_000.).to_string()
+    }
 }
 
 fn normalize_numeric_input(input: &str) -> String {
