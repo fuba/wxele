@@ -33617,6 +33617,24 @@ mod format_editor_tests {
                 );
                 let scale = &axis.scale;
                 assert_eq!((scale.minimum, scale.maximum), (Some(2.), Some(8.)));
+                let _ = app.update(Message::SecondaryChartLabelStackedDraft(true));
+                let _ = app.update(Message::SecondaryChartLabelStackedDraft(false));
+                assert_eq!(app.secondary_chart_label_rotation, "-135");
+                let _ = app.update(Message::SecondaryChartLabelStackedDraft(true));
+                let _ = app.update(Message::ApplySecondaryChartScale);
+                let stacked = formats::xlsx::read(formats::xlsx::write(app.doc()).unwrap()).unwrap();
+                let Content::Sheets(sheets) = &stacked.content else {
+                    unreachable!()
+                };
+                let chart = &sheets[0].charts[0];
+                assert_eq!(chart.axis_display.label_rotation, 0);
+                assert_eq!(
+                    chart.shared_axis_series[0].secondary_axis.as_ref().unwrap().display.label_rotation,
+                    STACKED_AXIS_LABEL_ROTATION
+                );
+                let _ = app.update(Message::Undo);
+                assert!(!app.secondary_chart_label_stacked);
+                assert_eq!(app.secondary_chart_label_rotation, "-135");
                 let _ = app.update(Message::ResetSecondaryChartLabelFormat);
                 let reset = formats::xlsx::read(formats::xlsx::write(app.doc()).unwrap()).unwrap();
                 let Content::Sheets(sheets) = &reset.content else {
@@ -35416,6 +35434,7 @@ pub enum Message {
     SecondaryChartTitleDraft(String),
     SecondaryChartCrossingDraft(String),
     SecondaryChartLabelRotationDraft(String),
+    SecondaryChartLabelStackedDraft(bool),
     SecondaryChartLabelSizeDraft(String),
     SecondaryChartLabelColorDraft(String),
     SecondaryChartLabelFontDraft(String),
@@ -36633,6 +36652,7 @@ pub struct App {
     secondary_chart_side: (bool, bool),
     secondary_chart_crossing: String,
     secondary_chart_label_rotation: String,
+    secondary_chart_label_stacked: bool,
     secondary_chart_label_size: String,
     secondary_chart_label_color: String,
     secondary_chart_label_font: String,
@@ -37714,6 +37734,7 @@ impl App {
             secondary_chart_side: (true, true),
             secondary_chart_crossing: String::new(),
             secondary_chart_label_rotation: String::new(),
+            secondary_chart_label_stacked: false,
             secondary_chart_label_size: String::new(),
             secondary_chart_label_color: String::new(),
             secondary_chart_label_font: String::new(),
@@ -51897,6 +51918,9 @@ impl App {
             Message::SecondaryChartCrossingDraft(value) => self.secondary_chart_crossing = value,
             Message::SecondaryChartLabelRotationDraft(value) => {
                 self.secondary_chart_label_rotation = value
+            }
+            Message::SecondaryChartLabelStackedDraft(stacked) => {
+                self.secondary_chart_label_stacked = stacked;
             }
             Message::SecondaryChartLabelSizeDraft(value) => self.secondary_chart_label_size = value,
             Message::SecondaryChartLabelColorDraft(value) => {

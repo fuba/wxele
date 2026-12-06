@@ -7046,64 +7046,79 @@ impl App {
                     }),
             )
             .extend(secondary.then(|| {
-                Element::from(
+                let spec = ui_runtime::chart_axis_label_ribbon();
+                let [angle, size, font, color] = &spec.inputs;
+                let [editable, angle_enabled, angle_visible] =
+                    ui_runtime::chart_axis_label_states(editable, self.secondary_chart_label_stacked);
+                let angle_value = if angle_visible {
+                    &self.secondary_chart_label_rotation
+                } else {
+                    ""
+                };
+                group(
+                    spec.title.as_str(),
                     column![
                         row![
-                            text("角度 (°)").size(10),
+                            hint(
+                                text_input(&angle.label, angle_value)
+                                    .on_input_maybe(
+                                        angle_enabled.then_some(Message::SecondaryChartLabelRotationDraft)
+                                    )
+                                    .on_submit_maybe(if angle_enabled { apply.clone() } else { None })
+                                    .size(angle.text_size)
+                                    .padding(angle.padding)
+                                    .width(angle.width),
+                                &spec.angle_hint,
+                            ),
+                            checkbox(self.secondary_chart_label_stacked)
+                                .label(spec.toggles[0].as_str())
+                                .size(spec.checkbox_size)
+                                .text_size(angle.text_size)
+                                .on_toggle_maybe(editable.then_some(Message::SecondaryChartLabelStackedDraft)),
+                            text_input(&size.label, &self.secondary_chart_label_size)
+                                .on_input_maybe(editable.then_some(Message::SecondaryChartLabelSizeDraft))
+                                .on_submit_maybe(apply.clone())
+                                .size(size.text_size)
+                                .padding(size.padding)
+                                .width(size.width),
                             checkbox(self.secondary_chart_label_emphasis[0])
-                                .label("太字")
-                                .size(12)
-                                .text_size(10)
+                                .label(spec.toggles[1].as_str())
+                                .size(spec.checkbox_size)
+                                .text_size(angle.text_size)
                                 .on_toggle_maybe(editable.then_some(|value| {
                                     Message::SecondaryChartLabelEmphasisDraft(false, value)
                                 })),
                             checkbox(self.secondary_chart_label_emphasis[1])
-                                .label("斜体")
-                                .size(12)
-                                .text_size(10)
+                                .label(spec.toggles[2].as_str())
+                                .size(spec.checkbox_size)
+                                .text_size(angle.text_size)
                                 .on_toggle_maybe(editable.then_some(|value| {
                                     Message::SecondaryChartLabelEmphasisDraft(true, value)
                                 })),
                         ]
-                        .spacing(4)
+                        .spacing(spec.spacing[0])
                         .align_y(iced::Alignment::Center),
-                        text_input("0", &self.secondary_chart_label_rotation)
-                            .on_input_maybe(
-                                editable.then_some(Message::SecondaryChartLabelRotationDraft)
-                            )
-                            .on_submit_maybe(apply.clone())
-                            .size(11)
-                            .padding(3)
-                            .width(80),
-                        text_input("文字サイズ pt", &self.secondary_chart_label_size)
-                            .on_input_maybe(
-                                editable.then_some(Message::SecondaryChartLabelSizeDraft)
-                            )
-                            .on_submit_maybe(apply.clone())
-                            .size(11)
-                            .padding(3)
-                            .width(80),
                         row![
-                            text_input("文字色 #RRGGBB", &self.secondary_chart_label_color)
+                            text_input(&color.label, &self.secondary_chart_label_color)
                                 .on_input_maybe(
                                     editable.then_some(Message::SecondaryChartLabelColorDraft)
                                 )
                                 .on_submit_maybe(apply.clone())
-                                .size(11)
-                                .padding(3)
-                                .width(80),
-                            text_input("フォント", &self.secondary_chart_label_font)
+                                .size(color.text_size)
+                                .padding(color.padding)
+                                .width(color.width),
+                            text_input(&font.label, &self.secondary_chart_label_font)
                                 .on_input_maybe(
                                     editable.then_some(Message::SecondaryChartLabelFontDraft)
                                 )
                                 .on_submit_maybe(apply.clone())
-                                .size(11)
-                                .padding(3)
-                                .width(100),
+                                .size(font.text_size)
+                                .padding(font.padding)
+                                .width(font.width),
                         ]
-                        .spacing(3),
+                        .spacing(spec.spacing[0]),
                     ]
-                    .spacing(3),
+                    .spacing(spec.spacing[1]),
                 )
             }))
             .push(command_toggle(IconKind::Save, "軸を適用", apply, false))

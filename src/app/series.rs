@@ -2670,6 +2670,7 @@ impl App {
             self.secondary_chart_category_crossing,
             (
                 self.secondary_chart_label_rotation,
+                self.secondary_chart_label_stacked,
                 self.secondary_chart_label_size,
                 self.secondary_chart_label_color,
                 self.secondary_chart_label_font,
@@ -2721,7 +2722,12 @@ impl App {
                 axis.category_source_id
                     .map(|_| secondary_category_crossing_label(axis)),
                 (
-                    chart_label_rotation_text(axis.display.label_rotation),
+                    if axis.display.label_rotation == STACKED_AXIS_LABEL_ROTATION {
+                        String::new()
+                    } else {
+                        chart_label_rotation_text(axis.display.label_rotation)
+                    },
+                    axis.display.label_rotation == STACKED_AXIS_LABEL_ROTATION,
                     axis.display
                         .label_style
                         .as_ref()
@@ -2887,10 +2893,12 @@ impl App {
                     title_reference: reference.as_deref(),
                     gridlines: self.secondary_chart_gridlines,
                     labels: self.secondary_chart_labels,
-                    label_rotation: parse_chart_label_rotation(
-                        &self.secondary_chart_label_rotation,
-                    )
-                    .ok_or("軸ラベルは−180〜180度または「縦積み」で指定してください")?,
+                    label_rotation: if self.secondary_chart_label_stacked {
+                        STACKED_AXIS_LABEL_ROTATION
+                    } else {
+                        parse_chart_label_rotation(&self.secondary_chart_label_rotation)
+                            .ok_or("軸ラベルは−180〜180度または「縦積み」で指定してください")?
+                    },
                     label_size,
                     label_color,
                     label_font: (!font.is_empty()).then_some(font),
