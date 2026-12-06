@@ -5609,6 +5609,23 @@ fn phonetic_size_uses_the_formatted_parent_even_when_the_cell_default_is_smaller
         )),
         (24., 7.)
     );
+    let rows = [(1, 0., 120.)];
+    let columns = [(1, 0., 200.)];
+    assert_eq!(
+        sizes(sheet_draws(&sheet, &rows, &columns, &mut engine, 2., false)),
+        (48., 15.)
+    );
+    assert_eq!(
+        sizes(viewport_sheet_draws(
+            &sheet,
+            &rows,
+            &columns,
+            &mut engine,
+            2.,
+            &BTreeMap::new(),
+        )),
+        (48., 14.)
+    );
 }
 
 #[test]

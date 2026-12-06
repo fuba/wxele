@@ -786,14 +786,6 @@ impl TextEngine {
             }
             spans = combined;
         }
-        if cell.phonetic_font.is_none() {
-            for span in &mut spans {
-                if let Some(ruby) = &mut span.ruby {
-                    ruby.size =
-                        Some(reading_size.min(crate::model::default_ruby_size(span.style.size)));
-                }
-            }
-        }
         if cell.phonetic_alignment == Some(PhoneticAlignment::NoControl) {
             // Group readings for alignment while keeping their original wrap boundaries.
             let mut reading = String::new();
