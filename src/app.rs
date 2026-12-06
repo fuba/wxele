@@ -9234,7 +9234,7 @@ mod format_editor_tests {
             sheets: std::slice::from_ref(&sheet),
             r1c1_headings: false,
             object_display: SheetObjectDisplay::All,
-            rows: vec![1],
+            rows: (1..=12).collect(),
             column_limit: 16_384,
             offset: 0,
             selected: (1, 1),
@@ -9288,6 +9288,26 @@ mod format_editor_tests {
             grid.drawing_at(&GridState::default(), point, 300.),
             Some(Message::DrawingGroupSelect(1))
         ));
+        let bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(300., 300.));
+        let press = canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let cursor = mouse::Cursor::Available(point);
+        let mut plain = GridState::default();
+        assert!(matches!(
+            canvas::Program::update(&grid, &mut plain, &press, bounds, cursor)
+                .and_then(|action| action.into_inner().0),
+            Some(Message::DrawingGroupSelect(1))
+        ));
+        let mut range = GridState {
+            shift_down: true,
+            ..Default::default()
+        };
+        let cell = grid.hit_position(point, bounds.width).unwrap();
+        assert!(matches!(
+            canvas::Program::update(&grid, &mut range, &press, bounds, cursor)
+                .and_then(|action| action.into_inner().0),
+            Some(Message::GridShiftSelect(row, col)) if (row, col) == cell
+        ));
+        assert!(range.dragging);
         let placeholders = Grid {
             object_display: SheetObjectDisplay::Placeholders,
             ..grid
@@ -63243,7 +63263,9 @@ impl canvas::Program<Message> for Grid<'_> {
                 if let Some(index) = self.page_guide_at(point, bounds) {
                     return Hit::PreviewPage(index);
                 }
-                if let Some(message) = self.drawing_at(state, point, bounds.width) {
+                if !state.shift_down
+                    && let Some(message) = self.drawing_at(state, point, bounds.width)
+                {
                     return Hit::Drawing(message);
                 }
             }
