@@ -56629,22 +56629,11 @@ impl App {
                     self.status = "文字列セルを選択してください".into();
                     return Task::none();
                 };
-                if !remove
-                    && (!formats::word_selection::valid_ruby_text(&reading)
-                        || reading.encode_utf16().count() > 32767)
-                {
+                if !remove && !valid_sheet_phonetic_reading(&reading) {
                     self.status = "有効な読み仮名を入力してください".into();
                     return Task::none();
                 }
                 if remove && !cell.has_current_phonetic() {
-                    return Task::none();
-                }
-                if !remove
-                    && selected_base.is_empty()
-                    && cell.has_current_phonetic()
-                    && whole_cell_phonetic(cell).is_none()
-                {
-                    self.status = "編集するふりがなの親文字を指定してください".into();
                     return Task::none();
                 }
                 let base = cell.input.strip_prefix('\'').unwrap_or(&cell.input);
@@ -56658,29 +56647,18 @@ impl App {
                 }
                 let mut runs = Vec::new();
                 if !remove || !selected_base.is_empty() {
-                    let Some((start, end)) =
-                        sheet_phonetic_range(base, &selected_base, &occurrence)
-                    else {
-                        self.status = "親文字が見つからないか、出現順の指定が必要です".into();
-                        return Task::none();
+                    let (start, end) = match sheet_phonetic_edit_range(cell, &selected_base, &occurrence) {
+                        Ok(range) => range,
+                        Err(reason) => {
+                            self.status = reason.into();
+                            return Task::none();
+                        }
                     };
                     if !selected_base.is_empty() && cell.has_current_phonetic() {
                         let old = cell.phonetic_runs_for(
                             base,
                             cell.phonetic_text.as_deref().unwrap_or_default(),
                         );
-                        if old.is_empty()
-                            || old.iter().any(|run| {
-                                run.start < end
-                                    && start < run.end
-                                    && (run.start, run.end) != (start, end)
-                            })
-                        {
-                            self.status =
-                                "既存のふりがなと重ならない範囲か、同じ親文字を指定してください"
-                                    .into();
-                            return Task::none();
-                        }
                         runs.extend_from_slice(old);
                         runs.retain(|run| (run.start, run.end) != (start, end));
                         if remove && runs.len() == old.len() {
@@ -60606,6 +60584,40 @@ fn sheet_phonetic_range(base: &str, selected: &str, occurrence: &str) -> Option<
         let number = crate::output_number::parse(occurrence, base.len() as u64)?;
         matches.nth(number as usize - 1)
     }
+}
+
+fn valid_sheet_phonetic_reading(reading: &str) -> bool {
+    formats::word_selection::valid_ruby_text(reading) && reading.encode_utf16().count() <= 32767
+}
+
+fn sheet_phonetic_edit_range(
+    cell: &Cell,
+    selected: &str,
+    occurrence: &str,
+) -> std::result::Result<(usize, usize), &'static str> {
+    if selected.is_empty() {
+        if !occurrence.trim().is_empty() {
+            return Err("出現順を指定する場合は親文字を入力してください");
+        }
+        if cell.has_current_phonetic() && whole_cell_phonetic(cell).is_none() {
+            return Err("編集するふりがなの親文字を指定してください");
+        }
+    }
+    let base = cell.input.strip_prefix('\'').unwrap_or(&cell.input);
+    let range @ (start, end) = sheet_phonetic_range(base, selected, occurrence)
+        .filter(|(start, end)| start < end)
+        .ok_or("親文字が見つからないか、出現順の指定が必要です")?;
+    if !selected.is_empty() && cell.has_current_phonetic() {
+        let runs = cell.phonetic_runs_for(base, cell.phonetic_text.as_deref().unwrap_or_default());
+        if runs.is_empty()
+            || runs.iter().any(|run| {
+                run.start < end && start < run.end && (run.start, run.end) != range
+            })
+        {
+            return Err("既存のふりがなと重ならない範囲か、同じ親文字を指定してください");
+        }
+    }
+    Ok(range)
 }
 
 fn sheet_phonetic_matches(

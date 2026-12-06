@@ -207,6 +207,9 @@ fn ruby_preview_retains_partial_parent_formatting_after_supplementary_characters
         end: 4,
         text: "にほん".into(),
     });
+    assert!(sheet_phonetic_edit_range(&cell, "本橋", "").is_err());
+    assert_eq!(sheet_phonetic_edit_range(&cell, "日本", ""), Ok((2, 4)));
+    assert_eq!(sheet_phonetic_edit_range(&cell, "橋", ""), Ok((4, 5)));
     let parent = sheet_ruby_preview_parent(&cell, 4, 5).unwrap();
     let sample = sheet_ruby_sample(&cell, &cell.style, parent, (4, 5), "はし");
     assert_eq!(sample.default_phonetic_font().size, 7.5);
@@ -932,21 +935,18 @@ impl App {
             self.sheet_phonetic_ribbon_state(sheet);
         let cell_with_reading = cell.filter(|cell| cell.has_current_phonetic());
         let text_cell = cell.filter(|cell| cell.value_type == 2 && !cell.input.starts_with('='));
-        let preview_parent = text_cell.and_then(|cell| {
-            if self.sheet_phonetic_base.is_empty()
-                && cell.has_current_phonetic()
-                && whole_cell_phonetic(cell).is_none()
-            {
-                return None;
-            }
-            let base = cell.input.strip_prefix('\'').unwrap_or(&cell.input);
-            let (start, end) = sheet_phonetic_range(
-                base,
+        let preview_range = text_cell.map(|cell| {
+            sheet_phonetic_edit_range(
+                cell,
                 &self.sheet_phonetic_base,
                 &self.sheet_phonetic_occurrence,
-            )?;
-            sheet_ruby_preview_parent(cell, start, end).map(|parent| (parent, (start, end)))
+            )
         });
+        let preview_parent = text_cell.zip(preview_range.and_then(Result::ok)).and_then(
+            |(cell, (start, end))| {
+                sheet_ruby_preview_parent(cell, start, end).map(|parent| (parent, (start, end)))
+            },
+        );
         let existing = cell_with_reading
             .filter(|cell| cell.phonetic_runs.len() > 1)
             .map(|cell| {
@@ -965,7 +965,7 @@ impl App {
             (existing.is_some(), ui_abi::SHEET_RUBY_MULTIPLE_READINGS),
             (has_phonetics, ui_abi::SHEET_RUBY_HAS_RANGE_READINGS),
             (
-                preview_parent.is_some() && !self.sheet_phonetic_draft.trim().is_empty(),
+                preview_parent.is_some() && valid_sheet_phonetic_reading(&self.sheet_phonetic_draft),
                 ui_abi::SHEET_RUBY_HAS_DRAFT,
             ),
         ]
@@ -1349,7 +1349,11 @@ impl App {
                         canvas.into()
                     }
                 }
-                (Some(_), None) => text(preview_spec.invalid_parent.as_str())
+                (Some(_), None) => text(
+                    preview_range
+                        .and_then(Result::err)
+                        .unwrap_or(preview_spec.invalid_parent.as_str()),
+                )
                     .size(preview_spec.text_size)
                     .into(),
                 (None, _) => text(preview_spec.missing_cell.as_str())
