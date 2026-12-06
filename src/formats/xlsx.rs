@@ -337,6 +337,18 @@ fn xlsx_ruby_uses_left_alignment_for_omitted_cell_values_and_inherits_sheet_defa
         text: "とうきょう".into(),
     });
     let mut package = write(&source).unwrap();
+    let mut styles = package.get("xl/styles.xml").unwrap();
+    let mut normal_font = Element::new("font");
+    normal_font.push(Element::new("name").with("val", "Fira Sans"));
+    normal_font.push(Element::new("sz").with("val", "6"));
+    let normal_font_id = append_item(&mut styles, "fonts", normal_font).to_string();
+    styles
+        .child_mut("cellStyleXfs")
+        .unwrap()
+        .child_mut("xf")
+        .unwrap()
+        .set("fontId", &normal_font_id);
+    package.put("xl/styles.xml", &styles);
     let part = package
         .parts
         .keys()
@@ -359,7 +371,7 @@ fn xlsx_ruby_uses_left_alignment_for_omitted_cell_values_and_inherits_sheet_defa
         .child_mut("sheetData")
         .unwrap()
         .elements_mut()
-        .zip([r#"<phoneticPr fontId="0"/>"#, ""])
+        .zip([r#"<phoneticPr fontId="9999"/>"#, ""])
     {
         let cell = row.child_mut("c").unwrap();
         *cell.child_mut("is").unwrap() = super::xml::parse(
@@ -385,6 +397,8 @@ fn xlsx_ruby_uses_left_alignment_for_omitted_cell_values_and_inherits_sheet_defa
         assert_eq!(inherited.phonetic_type, Some(PhoneticType::Hiragana));
         assert_eq!(direct.phonetic_text, inherited.phonetic_text);
         assert_eq!(direct.phonetic_type, Some(PhoneticType::FullWidthKatakana));
+        let font = direct.phonetic_font.as_ref().unwrap();
+        assert_eq!((font.font.as_str(), font.size), ("Fira Sans", 6.));
         assert_eq!(created.phonetic_type, Some(PhoneticType::NoConversion));
         assert_eq!(created.phonetic_text.as_deref(), Some("とうきょう"));
     }
@@ -513,6 +527,7 @@ fn xlsx_column_autofit_and_phonetic_visibility_survive_spaced_flags() {
     }
     missing_font_package.put(&part, &missing_font_root);
     let mut missing_font_book = read(missing_font_package).unwrap();
+    let expected_fallback = missing_font_book.workbook_normal_font.clone().unwrap();
     let Content::Sheets(sheets) = &mut missing_font_book.content else {
         unreachable!()
     };
@@ -520,7 +535,7 @@ fn xlsx_column_autofit_and_phonetic_visibility_survive_spaced_flags() {
     let mut expected_font_sizes = Vec::new();
     for row in 1..=2 {
         let cell = sheets[0].ensure_cell(row, 1);
-        assert!(cell.phonetic_font.is_none());
+        assert_eq!(cell.phonetic_font.as_ref(), Some(&expected_fallback));
         if row == 1 {
             cell.phonetic_font = Some(explicit_font.clone());
         }
@@ -3333,6 +3348,11 @@ pub fn read(mut p: Package) -> Result<Document> {
             style
         })
         .collect();
+    let normal_font = styles.as_ref().and_then(normal_style_font).map(|font| {
+        let mut style = Style::default();
+        read_cell_font(&mut style, font, &colors);
+        style
+    });
     let mut formula_model = ironcalc_base::Model::new_empty("Import", "en", "UTC", "en")?;
     let entries = workbook_sheets(&book).collect::<Vec<_>>();
     if !entries.is_empty() {
@@ -3707,8 +3727,14 @@ pub fn read(mut p: Package) -> Result<Document> {
                                 .insert(addr.into(), cached);
                         }
                         let phonetic_properties = phonetic_properties
-                            .or_else(|| phonetic_text.as_ref().and_then(|_| sheet_phonetics.clone()))
-                            .unwrap_or_default();
+                            .or_else(|| phonetic_text.as_ref().and_then(|_| sheet_phonetics.clone()));
+                        let phonetic_font = phonetic_properties.as_ref().and_then(|properties| {
+                            properties.font.and_then(|id| phonetic_fonts.get(id))
+                                .or(normal_font.as_ref())
+                                .or_else(|| phonetic_fonts.first())
+                                .cloned()
+                        });
+                        let phonetic_properties = phonetic_properties.unwrap_or_default();
                         sheet.cells.insert(
                             addr.into(),
                             Cell {
@@ -3731,10 +3757,7 @@ pub fn read(mut p: Package) -> Result<Document> {
                                 show_phonetic,
                                 phonetic_edited: false,
                                 phonetic_visibility,
-                                phonetic_font: phonetic_properties
-                                    .font
-                                    .and_then(|id| phonetic_fonts.get(id))
-                                    .cloned(),
+                                phonetic_font,
                                 phonetic_alignment: phonetic_properties.alignment,
                                 phonetic_type: phonetic_properties.kind,
                                 xls_phonetic_extension: None,
@@ -4167,11 +4190,7 @@ pub fn read(mut p: Package) -> Result<Document> {
         .is_some_and(|settings| settings.attr("refMode") == Some("R1C1"));
     d.content = Content::Sheets(sheets);
     d.indexed_colors = colors.indexed_palette();
-    d.workbook_normal_font = styles.as_ref().and_then(normal_style_font).map(|font| {
-        let mut style = Style::default();
-        read_cell_font(&mut style, font, &colors);
-        style
-    });
+    d.workbook_normal_font = normal_font;
     d.warnings.extend(drawing_warnings);
     d.warnings.push("図形・画像・高度な書式は元パーツを保持しますが、編集画面・印刷への再現は未対応部分があります。".into());
     d.package = Some(p.into());
