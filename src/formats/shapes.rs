@@ -6,6 +6,27 @@ use super::*;
 
 const DRAWING_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 
+pub(super) fn drawing_text_measure(spacing: &Element) -> Option<DrawingTextMeasure> {
+    let points = spacing
+        .child_ns("spcPts", DRAWING_NS)
+        .and_then(|node| node.attr("val"))
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .filter(|value| *value <= 158_400);
+    if let Some(points) = points {
+        return Some(DrawingTextMeasure::Points(points as f32 / 100.));
+    }
+    super::colors::drawing_percentage(spacing.child_ns("spcPct", DRAWING_NS)?.attr("val")?)
+        .filter(|ratio| (0. ..=132.).contains(ratio))
+        .map(|ratio| DrawingTextMeasure::Ratio(ratio as f32))
+}
+
+pub(super) fn drawing_line_spacing(spacing: &Element) -> Option<ParagraphLineSpacing> {
+    Some(match drawing_text_measure(spacing)? {
+        DrawingTextMeasure::Points(points) => ParagraphLineSpacing::Exact(points.max(0.1)),
+        DrawingTextMeasure::Ratio(ratio) => ParagraphLineSpacing::Multiple(ratio.max(0.001)),
+    })
+}
+
 pub(super) fn stroke_style(lines: &[Option<&Element>]) -> StrokeStyle {
     let cap = lines
         .iter()
@@ -534,6 +555,54 @@ fn shape_text_rotation_does_not_hide_or_rewrite_the_shape() {
             original_body.bytes()
         );
     }
+}
+
+#[test]
+fn sheet_shape_paragraph_uses_drawingml_spacing_children_only() {
+    let shape = super::xml::parse(
+        format!(r#"<sp xmlns:a="{DRAWING_NS}" xmlns:e="urn:other">
+            <nvSpPr><cNvPr id="1"/></nvSpPr><spPr><a:prstGeom prst="rect"/></spPr>
+            <txBody><a:bodyPr/><a:p><a:pPr>
+                <e:lnSpc><e:spcPts val="1200"/></e:lnSpc>
+                <a:lnSpc><e:spcPts val="1300"/><a:spcPts val=" 2400 "/></a:lnSpc>
+                <a:spcBef><a:spcPct val="25%"/></a:spcBef>
+                <a:spcAft><a:spcPts val=" 600 "/></a:spcAft>
+            </a:pPr><a:r><a:t>印刷</a:t></a:r></a:p></txBody>
+        </sp>"#).as_bytes(),
+    )
+    .unwrap();
+    let [width, height] = [100., 60.];
+    let shape = parse_shape(
+        &shape,
+        &BTreeMap::new(),
+        ShapeResources {
+            theme: None,
+            group_fill: None,
+            images: (
+                "xl/drawings/drawing1.xml",
+                &Element::new("Relationships"),
+                &Package::default(),
+            ),
+        },
+        DrawingAnchor::Absolute {
+            x: 0.,
+            y: 0.,
+            width,
+            height,
+        },
+        [width, height],
+        0,
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        shape.text[0].format.line,
+        Some(ParagraphLineSpacing::Exact(24.))
+    );
+    assert_eq!(
+        shape.text[0].format.drawing_spacing,
+        [Some(DrawingTextMeasure::Ratio(0.25)), Some(DrawingTextMeasure::Points(6.))]
+    );
 }
 
 #[test]
@@ -3034,31 +3103,14 @@ fn parse_shape(
             let line = paragraph_layers
                 .into_iter()
                 .flatten()
-                .find_map(|props| props.child("lnSpc"))
-                .and_then(|spacing| {
-                    if let Some(value) = spacing.child("spcPct").and_then(|node| node.attr("val")) {
-                        return super::colors::drawing_percentage(value)
-                            .filter(|value| (0. ..=132.).contains(value))
-                            .map(|value| {
-                                ParagraphLineSpacing::Multiple((value as f32).max(0.001))
-                            });
-                    }
-                    let points = spacing.child("spcPts")?.attr("val")?.parse::<u32>().ok()?;
-                    (points <= 158_400)
-                        .then_some(ParagraphLineSpacing::Exact((points as f32 / 100.).max(0.1)))
-                });
+                .find_map(|props| props.child_ns("lnSpc", DRAWING_NS))
+                .and_then(drawing_line_spacing);
             let drawing_spacing = ["spcBef", "spcAft"].map(|name| {
-                let spacing = paragraph_layers
+                paragraph_layers
                     .into_iter()
                     .flatten()
-                    .find_map(|props| props.child(name))?;
-                if let Some(value) = spacing.child("spcPct").and_then(|node| node.attr("val")) {
-                    return super::colors::drawing_percentage(value)
-                        .filter(|value| (0. ..=132.).contains(value))
-                        .map(|value| DrawingTextMeasure::Ratio(value as f32));
-                }
-                let points = spacing.child("spcPts")?.attr("val")?.parse::<u32>().ok()?;
-                (points <= 158_400).then_some(DrawingTextMeasure::Points(points as f32 / 100.))
+                    .find_map(|props| props.child_ns(name, DRAWING_NS))
+                    .and_then(drawing_text_measure)
             });
             let mut tabs: Vec<_> = paragraph_layers
                 .into_iter()

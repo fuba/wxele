@@ -4696,45 +4696,16 @@ fn slide_text_spacing(
     Option<DrawingTextMeasure>,
     Option<DrawingTextMeasure>,
 ) {
-    use crate::model::ParagraphLineSpacing;
     let child = |name| {
         properties
             .iter()
             .flatten()
             .find_map(|props| props.child_ns(name, A))
     };
-    let points = |spacing: &Element| {
-        spacing
-            .child_ns("spcPts", A)?
-            .attr("val")?
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|n| *n <= 158_400)
-            .map(|n| n as f32 / 100.)
-    };
-    let percent = |spacing: &Element| {
-        super::colors::drawing_percentage(spacing.child_ns("spcPct", A)?.attr("val")?)
-            .filter(|ratio| (0. ..=132.).contains(ratio))
-            .map(|ratio| ratio as f32)
-    };
-    let line = child("lnSpc").and_then(|spacing| {
-        points(spacing)
-            .map(|n| ParagraphLineSpacing::Exact(n.max(0.1)))
-            .or_else(|| {
-                percent(spacing).map(|ratio| ParagraphLineSpacing::Multiple(ratio.max(0.001)))
-            })
-    });
-    let paragraph_spacing = |name| {
-        let spacing = child(name)?;
-        points(spacing)
-            .map(DrawingTextMeasure::Points)
-            .or_else(|| percent(spacing).map(DrawingTextMeasure::Ratio))
-    };
     (
-        line,
-        paragraph_spacing("spcBef"),
-        paragraph_spacing("spcAft"),
+        child("lnSpc").and_then(super::shapes::drawing_line_spacing),
+        child("spcBef").and_then(super::shapes::drawing_text_measure),
+        child("spcAft").and_then(super::shapes::drawing_text_measure),
     )
 }
 
