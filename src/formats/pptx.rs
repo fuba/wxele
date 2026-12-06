@@ -8766,6 +8766,71 @@ fn apply_run_properties(props: &Element, style: &mut Style, colors: &ThemeColors
 }
 
 #[test]
+fn printed_speaker_notes_keep_the_saved_tab_stop_after_reopening() {
+    let mut doc = Document::new(Kind::Presentation);
+    let Content::Slides(slides) = &mut doc.content else {
+        unreachable!()
+    };
+    slides[0].notes = "A\tB".into();
+    let package = write(&doc).unwrap();
+    let part = notes_part(&package, "ppt/slides/wxele-slide1.xml")
+        .unwrap()
+        .unwrap();
+    let gap = |doc: &mut Document| {
+        doc.print.slide_handout = crate::slides::Handout::SpeakerNotes;
+        let pages = crate::layout::print_pages_for(
+            doc,
+            &mut crate::layout::TextEngine::default(),
+            crate::layout::PrintScope::Workbook,
+        )
+        .unwrap();
+        let glyph_x = |text| {
+            pages[0]
+                .draws
+                .iter()
+                .find_map(|draw| match draw {
+                    crate::layout::Draw::Glyph(glyph) if glyph.unicode == text => Some(glyph.x),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        glyph_x("B") - glyph_x("A")
+    };
+    let measure = |position| {
+        let mut package = package.clone();
+        let mut notes = package.get(&part).unwrap();
+        let paragraph = notes
+            .child_ns_mut("cSld", P)
+            .unwrap()
+            .child_ns_mut("spTree", P)
+            .unwrap()
+            .elements_mut()
+            .find(|shape| is_notes_body_shape(shape))
+            .unwrap()
+            .child_ns_mut("txBody", P)
+            .unwrap()
+            .child_ns_mut("p", A)
+            .unwrap();
+        paragraph.remove_ns("pPr", A);
+        let mut properties = paragraph.new_child("pPr");
+        let mut tabs = properties.new_child("tabLst");
+        tabs.push(tabs.new_child("tab").with("pos", position));
+        properties.push(tabs);
+        paragraph.children.insert(0, Node::Element(properties));
+        package.put(&part, &notes);
+        let mut doc = read(package).unwrap();
+        let before = gap(&mut doc);
+        let mut reopened = read(write(&doc).unwrap()).unwrap();
+        assert_eq!(gap(&mut reopened), before);
+        before
+    };
+    let first_step = measure("144pt") - measure("72pt");
+    let second_step = measure("216pt") - measure("144pt");
+    assert!(first_step > 40.);
+    assert!((first_step - second_step).abs() < 0.1);
+}
+
+#[test]
 fn slide_print_positions_text_at_the_saved_tab_stop() {
     let mut doc = Document::new(Kind::Presentation);
     let Content::Slides(slides) = &mut doc.content else {
