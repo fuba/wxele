@@ -1814,7 +1814,7 @@ mod format_editor_tests {
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
             unreachable!()
         };
-        sheets[0].legacy_phonetic_defaults = Some(LegacyPhoneticDefaults {
+        sheets[0].phonetic_defaults = Some(SheetPhoneticDefaults {
             font: Some(Style {
                 size: 6.,
                 color: [255, 0, 0],
@@ -1830,7 +1830,7 @@ mod format_editor_tests {
         let _ = app.update(Message::SheetPhoneticDraft("トウキョウ".into()));
         let _ = app.update(Message::ApplySheetPhonetic);
         formats::save(app.doc_mut(), &path).unwrap();
-        let reopened = formats::open(&path).unwrap();
+        let mut reopened = formats::open(&path).unwrap();
         std::fs::remove_file(path).unwrap();
         let Content::Sheets(sheets) = &reopened.content else {
             unreachable!()
@@ -1841,6 +1841,24 @@ mod format_editor_tests {
         assert_eq!(cell.phonetic_type, Some(PhoneticType::Hiragana));
         assert_eq!(cell.phonetic_alignment, Some(PhoneticAlignment::Left));
         assert_eq!(cell.phonetic_text.as_deref(), Some("トウキョウ"));
+
+        let path = std::env::temp_dir().join(format!("wxele-converted-ruby-{}.xlsx", new_chart_id()));
+        formats::save(&mut reopened, &path).unwrap();
+        app.tabs[0].doc = formats::open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        app.sync();
+        let _ = app.update(Message::Select(2, 1));
+        let _ = app.update(Message::CellInput("京都".into()));
+        let _ = app.update(Message::SheetPhoneticDraft("キョウト".into()));
+        let _ = app.update(Message::ApplySheetPhonetic);
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        let cell = sheets[0].cell(2, 1).unwrap();
+        let font = cell.phonetic_font.as_ref().unwrap();
+        assert_eq!((font.size, font.color), (6., [255, 0, 0]));
+        assert_eq!(cell.phonetic_type, Some(PhoneticType::Hiragana));
+        assert_eq!(cell.phonetic_alignment, Some(PhoneticAlignment::Left));
     }
 
     #[test]
@@ -56746,7 +56764,7 @@ impl App {
                 self.checkpoint_sheet_selection();
                 if let Content::Sheets(sheets) = &mut self.doc_mut().content {
                     let sheet = &mut sheets[index];
-                    let defaults = sheet.legacy_phonetic_defaults.clone();
+                    let defaults = sheet.phonetic_defaults.clone();
                     let cell = sheet.ensure_cell(row, col);
                     let had_reading = cell.has_current_phonetic();
                     cell.original_input = Some(cell.input.clone());

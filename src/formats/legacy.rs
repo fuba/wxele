@@ -3548,7 +3548,7 @@ fn write_xls_with_notes(doc: &mut Document, path: &Path) -> Result<()> {
         }
         super::xls_conditional::write(s, &mut fonts, &mut compiler, &mut b)?;
         let phonetic_font_id = s
-            .legacy_phonetic_defaults
+            .phonetic_defaults
             .as_ref()
             .and_then(|defaults| defaults.font.as_ref())
             .map(|font| fonts.note_font(font, font.cell_script as u16))

@@ -3365,6 +3365,14 @@ pub fn read(mut p: Package) -> Result<Document> {
         read_cell_font(&mut style, font, &colors);
         style
     });
+    let resolve_phonetic_font = |properties: &PhoneticProperties| {
+        properties
+            .font
+            .and_then(|id| phonetic_fonts.get(id))
+            .or(normal_font.as_ref())
+            .or_else(|| phonetic_fonts.first())
+            .cloned()
+    };
     let mut formula_model = ironcalc_base::Model::new_empty("Import", "en", "UTC", "en")?;
     let entries = workbook_sheets(&book).collect::<Vec<_>>();
     if !entries.is_empty() {
@@ -3486,6 +3494,13 @@ pub fn read(mut p: Package) -> Result<Document> {
             let sheet_phonetics = root
                 .child_ns("phoneticPr", NS)
                 .map(PhoneticProperties::read);
+            sheet.phonetic_defaults = sheet_phonetics.as_ref().and_then(|properties| {
+                Some(SheetPhoneticDefaults::from_settings(
+                    resolve_phonetic_font(properties),
+                    properties.kind?,
+                    properties.alignment?,
+                ))
+            });
             let mut phonetic_columns = std::collections::BTreeSet::new();
             if let Some(outline) = root
                 .child_ns("sheetPr", NS)
@@ -3740,12 +3755,7 @@ pub fn read(mut p: Package) -> Result<Document> {
                         }
                         let phonetic_properties = phonetic_properties
                             .or_else(|| phonetic_text.as_ref().and_then(|_| sheet_phonetics.clone()));
-                        let phonetic_font = phonetic_properties.as_ref().and_then(|properties| {
-                            properties.font.and_then(|id| phonetic_fonts.get(id))
-                                .or(normal_font.as_ref())
-                                .or_else(|| phonetic_fonts.first())
-                                .cloned()
-                        });
+                        let phonetic_font = phonetic_properties.as_ref().and_then(resolve_phonetic_font);
                         let phonetic_properties = phonetic_properties.unwrap_or_default();
                         sheet.cells.insert(
                             addr.into(),
@@ -13724,6 +13734,22 @@ fn write_with_print_definitions(
         write_legacy_notes(&mut p, &mut root, sheet, &part)?;
         super::conditional::write(&mut root, &mut styles, sheet, d.package.is_some())?;
         super::conditional::restore_extended(&mut root, sheet)?;
+        if root.child_ns("phoneticPr", NS).is_none()
+            && let Some(defaults) = &sheet.phonetic_defaults
+        {
+            let font = defaults.font.as_ref().map_or_else(
+                || normal_font_id.clone(),
+                |style| append_phonetic_font_style(&mut styles, style).to_string(),
+            );
+            let kind = super::xls_strings::phonetic_type_from_flags(defaults.flags);
+            let alignment = super::xls_strings::phonetic_alignment_from_flags(defaults.flags);
+            let properties = root
+                .new_child("phoneticPr")
+                .with("fontId", &font)
+                .with("type", kind.xml())
+                .with("alignment", alignment.xml());
+            replace_ordered(&mut root, properties);
+        }
         p.put(&part, &root);
         add_type(
             &mut p,
@@ -15223,6 +15249,10 @@ fn append_phonetic_font(styles: &mut Element, cell: &Cell) -> usize {
         default_font = cell.default_phonetic_font();
         &default_font
     };
+    append_phonetic_font_style(styles, style)
+}
+
+fn append_phonetic_font_style(styles: &mut Element, style: &Style) -> usize {
     let mut font = Element::new("font");
     font.push(Element::new("name").with("val", &style.font));
     if let Some(charset) =

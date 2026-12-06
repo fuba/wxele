@@ -1356,7 +1356,18 @@ pub(super) fn phonetic_alignment_from_flags(flags: u16) -> PhoneticAlignment {
     }
 }
 
-impl crate::model::LegacyPhoneticDefaults {
+impl crate::model::SheetPhoneticDefaults {
+    pub(super) fn from_settings(
+        font: Option<crate::model::Style>,
+        kind: PhoneticType,
+        alignment: PhoneticAlignment,
+    ) -> Self {
+        Self {
+            font,
+            flags: type_bits(kind) | (alignment_bits(alignment) << 2),
+        }
+    }
+
     pub(crate) fn apply_to_new_reading(&self, cell: &mut Cell) {
         cell.phonetic_font.clone_from(&self.font);
         cell.phonetic_type = Some(phonetic_type_from_flags(self.flags));

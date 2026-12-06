@@ -1188,8 +1188,8 @@ pub(super) fn read(b: &[u8], sheets: &mut [Sheet]) -> Result<WorkbookPrintMetada
         p.margin = p.page_margins().left;
         widths.finish(sheet);
         let phonetic_rows = index_phonetic_ranges(&phonetic_ranges);
-        sheet.legacy_phonetic_defaults = phonetic_default_flags.map(|flags| {
-            crate::model::LegacyPhoneticDefaults {
+        sheet.phonetic_defaults = phonetic_default_flags.map(|flags| {
+            crate::model::SheetPhoneticDefaults {
                 font: phonetic_default_font
                     .and_then(|index| fonts.note_font(index, 0))
                     .map(|font| font.style),
@@ -1215,7 +1215,7 @@ pub(super) fn read(b: &[u8], sheets: &mut [Sheet]) -> Result<WorkbookPrintMetada
                     .and_then(|index| fonts.note_font(index, 0))
                     .map(|font| font.style)
                     .or_else(|| {
-                        sheet.legacy_phonetic_defaults.as_ref().and_then(|defaults| defaults.font.clone())
+                        sheet.phonetic_defaults.as_ref().and_then(|defaults| defaults.font.clone())
                     });
                 if let Some(flags) = phonetic_default_flags {
                     use super::xls_strings::{
@@ -2054,13 +2054,13 @@ pub(super) fn write_phonetic_visibility(sheet: &Sheet, font_id: u16, out: &mut V
                 .collect();
         }
     }
-    if ranges.is_empty() && sheet.legacy_phonetic_defaults.is_none() {
+    if ranges.is_empty() && sheet.phonetic_defaults.is_none() {
         return Ok(());
     }
     if ranges.len() > 8192 {
         return Err("xls のふりがな表示範囲が多すぎます".into());
     }
-    let flags = sheet.legacy_phonetic_defaults.as_ref().map_or(3, |defaults| defaults.flags);
+    let flags = sheet.phonetic_defaults.as_ref().map_or(3, |defaults| defaults.flags);
     let mut data = Vec::with_capacity(6 + ranges.len() * 8);
     data.extend_from_slice(&font_id.to_le_bytes());
     data.extend_from_slice(&flags.to_le_bytes());
@@ -2727,7 +2727,7 @@ mod tests {
             read_phonetic_ranges(&records, &mut pos, payload).unwrap(),
             [(1, 1, 1, 1)]
         );
-        let defaults = sheets[0].legacy_phonetic_defaults.clone().unwrap();
+        let defaults = sheets[0].phonetic_defaults.clone().unwrap();
         sheets[0].cells.clear();
         let mut doc = crate::model::Document::new(crate::model::Kind::Spreadsheet);
         doc.content = crate::model::Content::Sheets(Vec::from(sheets));
@@ -2741,7 +2741,7 @@ mod tests {
         let crate::model::Content::Sheets(sheets) = reopened.content else {
             unreachable!()
         };
-        assert_eq!(sheets[0].legacy_phonetic_defaults.as_ref(), Some(&defaults));
+        assert_eq!(sheets[0].phonetic_defaults.as_ref(), Some(&defaults));
     }
 
     #[test]

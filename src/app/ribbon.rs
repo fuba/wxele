@@ -1306,7 +1306,7 @@ impl App {
                         &self.sheet_phonetic_draft,
                     );
                     if cell_with_reading.is_none()
-                        && let Some(defaults) = &sheet.legacy_phonetic_defaults
+                        && let Some(defaults) = &sheet.phonetic_defaults
                     {
                         defaults.apply_to_new_reading(&mut sample);
                     }
