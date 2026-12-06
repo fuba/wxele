@@ -5987,11 +5987,15 @@ pub(crate) fn viewport_sheet_draws(
     )
 }
 
-pub(crate) fn compact_phonetic_font(cell: &Cell) -> Option<Style> {
+fn compact_phonetic_font(cell: &Cell) -> Option<Style> {
+    compact_phonetic_font_for_parent(cell, cell.phonetic_parent_size())
+}
+
+pub(crate) fn compact_phonetic_font_for_parent(cell: &Cell, parent_size: f32) -> Option<Style> {
     if !cell.shows_current_phonetic() {
         return None;
     }
-    let max_size = (cell.phonetic_parent_size() * 0.38).min(7.);
+    let max_size = (parent_size * 0.38).min(7.);
     (max_size > 0. && cell.scaled_phonetic_size(cell.style.size) > max_size).then(|| Style {
         size: max_size,
         ..cell

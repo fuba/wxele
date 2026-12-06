@@ -122,9 +122,9 @@ fn sheet_ruby_sample(
     (parent, rich_text_runs): (&str, Vec<CellTextRun>),
     range: (usize, usize),
     reading: &str,
-) -> Cell {
+) -> (Cell, f32) {
     let input = format!("'{parent}");
-    let font = cell.phonetic_font.clone().or_else(|| {
+    let formatted = (|| {
         if !cell.has_current_phonetic() || reading.is_empty() {
             return None;
         }
@@ -151,9 +151,13 @@ fn sheet_ruby_sample(
                 .map(|run| run.text.as_str())
                 .collect(),
         );
-        Some(formatted.default_phonetic_font())
-    });
-    Cell {
+        Some(formatted)
+    })();
+    let font = cell
+        .phonetic_font
+        .clone()
+        .or_else(|| formatted.as_ref().map(Cell::default_phonetic_font));
+    let sample = Cell {
         original_input: Some(input.clone()),
         input,
         display: parent.into(),
@@ -174,7 +178,9 @@ fn sheet_ruby_sample(
         phonetic_alignment: cell.phonetic_alignment,
         show_phonetic: true,
         ..Cell::default()
-    }
+    };
+    let parent_size = formatted.as_ref().unwrap_or(&sample).phonetic_parent_size();
+    (sample, parent_size)
 }
 
 #[test]
@@ -210,13 +216,24 @@ fn ruby_preview_retains_partial_parent_formatting_after_supplementary_characters
     assert_eq!(sheet_phonetic_edit_range(&cell, "日本", ""), Ok((2, 4)));
     assert_eq!(sheet_phonetic_edit_range(&cell, "橋", ""), Ok((4, 5)));
     let parent = sheet_ruby_preview_parent(&cell, 4, 5).unwrap();
-    let sample = sheet_ruby_sample(&cell, &cell.style, parent, (4, 5), "はし");
+    let (sample, parent_size) = sheet_ruby_sample(&cell, &cell.style, parent, (4, 5), "はし");
     assert_eq!(sample.default_phonetic_font().size, 7.5);
     assert!(cell.default_phonetic_font().size < 3.);
     assert_eq!(
         sample.phonetic_font.as_ref().unwrap().size,
         cell.default_phonetic_font().size
     );
+    let compact = crate::cells::compact_phonetic_font_for_parent(&sample, parent_size).unwrap();
+    assert!((compact.size - 6. * 0.38).abs() < 0.001);
+    cell.phonetic_font = Some(Style {
+        size: 14.,
+        ..cell.default_phonetic_font()
+    });
+    let parent = sheet_ruby_preview_parent(&cell, 4, 5).unwrap();
+    let (sample, parent_size) = sheet_ruby_sample(&cell, &cell.style, parent, (4, 5), "はし");
+    assert_eq!(sample.phonetic_font.as_ref().unwrap().size, 14.);
+    let compact = crate::cells::compact_phonetic_font_for_parent(&sample, parent_size).unwrap();
+    assert!((compact.size - 6. * 0.38).abs() < 0.001);
 
     cell.original_input = None;
     assert!(sheet_ruby_preview_parent(&cell, 3, 5).unwrap().1.is_empty());
@@ -1305,7 +1322,7 @@ impl App {
             let sample: Element<'_, Message> = match (text_cell, preview_parent) {
                 (Some(cell), Some((parent, range))) => {
                     let displayed_cell = displayed_cell.unwrap_or(cell);
-                    let mut sample = sheet_ruby_sample(
+                    let (mut sample, parent_size) = sheet_ruby_sample(
                         cell,
                         &displayed_cell.style,
                         parent,
@@ -1351,7 +1368,9 @@ impl App {
                     }
                     let hint_text = if previewing_print_size {
                         Some(preview_spec.print_size_hint.as_str())
-                    } else if let Some(font) = crate::cells::compact_phonetic_font(&sample) {
+                    } else if let Some(font) =
+                        crate::cells::compact_phonetic_font_for_parent(&sample, parent_size)
+                    {
                         sample.phonetic_font = Some(font);
                         Some(preview_spec.compact_hint.as_str())
                     } else {
