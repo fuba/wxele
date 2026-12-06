@@ -97,6 +97,63 @@ fn sorted_legacy_notes_move_their_anchor_within_the_selected_columns() {
 }
 
 #[test]
+fn sorting_phonetics_refits_automatic_rows_and_preserves_fixed_rows() {
+    for fixed in [false, true] {
+        let mut doc = Document::new(Kind::Spreadsheet);
+        let Content::Sheets(sheets) = &mut doc.content else {
+            unreachable!()
+        };
+        let sheet = &mut sheets[0];
+        let default_height = sheet.default_row_height;
+        if fixed {
+            sheet.heights.insert(2, 13.);
+        }
+        for (row, key) in [(1, "2"), (2, "1")] {
+            sheet.ensure_cell(row, 1).input = key.into();
+        }
+        let cell = sheet.ensure_cell(1, 2);
+        cell.input = "東京".into();
+        cell.original_input = Some(cell.input.clone());
+        cell.style.size = 24.;
+        cell.phonetic_text = Some("とうきょう".into());
+        cell.phonetic_runs.push(PhoneticRun {
+            start: 0,
+            end: 2,
+            text: "とうきょう".into(),
+        });
+        cell.show_phonetic = true;
+        assert!(
+            apply(
+                &mut doc,
+                0,
+                (1, 1, 2, 2),
+                Options {
+                    column: 1,
+                    ascending: true,
+                    header: false,
+                },
+            )
+            .unwrap()
+        );
+        let reopened = formats::xlsx::read(formats::xlsx::write(&doc).unwrap()).unwrap();
+        let Content::Sheets(sheets) = &doc.content else {
+            unreachable!()
+        };
+        let height = sheets[0].row_height(2);
+        if fixed {
+            assert_eq!(height, 13.);
+        } else {
+            assert!(height > default_height);
+        }
+        let Content::Sheets(sheets) = &reopened.content else {
+            unreachable!()
+        };
+        assert!(sheets[0].cell(2, 2).unwrap().shows_current_phonetic());
+        assert!((sheets[0].row_height(2) - height).abs() < 0.01);
+    }
+}
+
+#[test]
 fn equivalent_unicode_keys_keep_input_order_and_original_text() {
     let input = ["A\u{306}\u{301}", "A", "ắ", "か\u{3099}", "が", ""];
     let mut doc = Document::new(Kind::Spreadsheet);
@@ -241,7 +298,7 @@ pub fn apply(
                 (&sheet.name, to, c),
                 true,
             )?;
-            changed.push((address(to, c), cell));
+            changed.push((to, c, cell));
         }
     }
     let mut rules = rules::replace(sheet, &[area], &mut parser)?;
@@ -310,13 +367,24 @@ pub fn apply(
         );
         sorted_sheet.legacy_notes.insert(address(target, col), note);
     }
-    for (a, c) in changed {
-        sorted_sheet.cells.insert(a, c);
-    }
-    sorted_sheet.conditional_rules = rules;
     sorted_sheet.merges = merges;
+    sorted_sheet.conditional_rules = rules;
+    let mut refit_phonetic_rows = false;
+    for (row, column, cell) in changed {
+        if cell.shows_current_phonetic() {
+            sorted_sheet.track_phonetic_row_height(row, column);
+            refit_phonetic_rows = true;
+        }
+        sorted_sheet.cells.insert(address(row, column), cell);
+    }
     next.dirty = true;
     next.recalculate();
+    if refit_phonetic_rows && let Content::Sheets(sheets) = &mut next.content {
+        crate::layout::TextEngine::default().with_document_language(
+            next.package.as_deref(),
+            |engine| crate::cells::refresh_automatic_row_heights(&mut sheets[index], engine),
+        )?;
+    }
     *doc = next;
     Ok(true)
 }
