@@ -1535,9 +1535,12 @@ pub(crate) fn print_item_page_breaks(
         if items().count() != (bottom - first + 1) as usize {
             continue;
         }
-        let mut previous = Vec::new();
+        let mut previous_row = Vec::new();
+        let mut previous_detail = Vec::new();
         for (index, item) in items().enumerate() {
-            if !matches!(item.attr("t").map(str::trim), None | Some("data")) {
+            let kind = item.attr("t").unwrap_or("data").trim();
+            if matches!(kind, "blank" | "grand") {
+                previous_row.clear();
                 continue;
             }
             let Some(repeat) = item
@@ -1546,26 +1549,31 @@ pub(crate) fn print_item_page_breaks(
                 .trim()
                 .parse::<usize>()
                 .ok()
-                .filter(|&repeat| repeat <= previous.len())
+                .filter(|&repeat| repeat <= previous_row.len())
             else {
-                previous.clear();
+                previous_row.clear();
                 continue;
             };
-            let mut path = previous[..repeat].to_vec();
             let suffix: Option<Vec<u32>> = item
                 .elements()
                 .filter(|value| value.local() == "x" && value.namespace_uri() == Some(MAIN))
                 .map(|value| value.attr("v").unwrap_or("0").trim().parse().ok())
                 .collect();
             let Some(suffix) = suffix else {
-                previous.clear();
+                previous_row.clear();
                 continue;
             };
-            path.extend(suffix);
+            // A subtotal can supply indices to the next row, but does not
+            // establish which detail group was last printed.
+            previous_row.truncate(repeat);
+            previous_row.extend(suffix);
+            if kind != "data" {
+                continue;
+            }
             if break_levels.iter().any(|&level| {
-                previous
+                previous_detail
                     .get(..level)
-                    .zip(path.get(..level))
+                    .zip(previous_row.get(..level))
                     .is_some_and(|(before, after)| {
                         before
                             .iter()
@@ -1582,10 +1590,60 @@ pub(crate) fn print_item_page_breaks(
                     last: right,
                 });
             }
-            previous = path;
+            previous_detail.clone_from(&previous_row);
         }
     }
     breaks
+}
+
+#[test]
+fn item_page_breaks_decode_subtotal_rows_before_reusing_their_indices() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("research/compatibility-fixtures/apache-poi/ExcelPivotTableSample.xlsx");
+    let mut doc = crate::formats::open(&fixture).unwrap();
+    let part = "xl/pivotTables/pivotTable2.xml";
+    let package = doc.package.as_deref().unwrap();
+    let mut table = package.get(part).unwrap();
+    table.child_mut("location").unwrap().set("ref", "A3:C8");
+    let fields = table.child_mut("rowFields").unwrap();
+    fields.push(fields.new_child("field").with("x", "2"));
+    fields.set("count", "2");
+    table
+        .child_mut("pivotFields")
+        .unwrap()
+        .elements_mut()
+        .next()
+        .unwrap()
+        .set("insertPageBreak", "1");
+    let rows = table.child_mut("rowItems").unwrap();
+    rows.children.clear();
+    rows.set("count", "5");
+    for (kind, repeat, indexes) in [
+        ("data", "0", &[0, 0][..]),
+        ("default", "0", &[1, 0][..]),
+        ("data", "1", &[1][..]),
+        ("blank", "0", &[][..]),
+        ("data", "0", &[2, 0][..]),
+    ] {
+        let mut row = rows.new_child("i").with("t", kind).with("r", repeat);
+        for index in indexes {
+            row.push(row.new_child("x").with("v", &index.to_string()));
+        }
+        rows.push(row);
+    }
+    doc.pivot_record_edits
+        .insert(part.into(), String::from_utf8(table.bytes()).unwrap());
+    let Content::Sheets(sheets) = &doc.content else {
+        unreachable!()
+    };
+    let breaks = print_item_page_breaks(package, &doc.pivot_record_edits, &sheets[2]);
+    assert_eq!(
+        breaks
+            .iter()
+            .map(|entry| (entry.position, entry.first, entry.last))
+            .collect::<Vec<_>>(),
+        [(5, 1, 3), (7, 1, 3)]
+    );
 }
 
 #[test]
