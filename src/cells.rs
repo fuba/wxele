@@ -1362,6 +1362,55 @@ fn short_fixed_rows_keep_the_parent_visible_across_vertical_alignments() {
 }
 
 #[test]
+fn uncontrolled_stacked_phonetics_run_from_the_top_right_of_the_cell() {
+    let mut cell = Cell {
+        input: "始山谷川".into(),
+        original_input: Some("始山谷川".into()),
+        display: "始山谷川".into(),
+        phonetic_text: Some("やまかわ".into()),
+        phonetic_runs: vec![
+            PhoneticRun {
+                start: 1,
+                end: 2,
+                text: "やま".into(),
+            },
+            PhoneticRun {
+                start: 3,
+                end: 4,
+                text: "かわ".into(),
+            },
+        ],
+        show_phonetic: true,
+        style: Style {
+            text_rotation: 255,
+            ..Style::default()
+        },
+        ..Cell::default()
+    };
+    let mut engine = TextEngine::default();
+    let mut positions = |cell: &Cell| {
+        let (draws, _, _) = shape_stacked_phonetic(&mut engine, cell, &cell.style, 0.).unwrap();
+        ["始", "や", "か"].map(|text| {
+            draws
+                .iter()
+                .find_map(|draw| match draw {
+                    Draw::Glyph(glyph) if glyph.unicode == text => Some((glyph.x, glyph.y)),
+                    _ => None,
+                })
+                .unwrap()
+        })
+    };
+    cell.phonetic_alignment = Some(PhoneticAlignment::Center);
+    let centered = positions(&cell);
+    cell.phonetic_alignment = Some(PhoneticAlignment::NoControl);
+    let [base, first, next] = positions(&cell);
+    assert_eq!(base, centered[0]);
+    assert!(first.0 > base.0 && next.0 > base.0);
+    assert!(first.1 < centered[1].1 && next.1 < centered[2].1);
+    assert!(first.1 < next.1);
+}
+
+#[test]
 fn stacked_phonetics_stay_to_the_right_of_upright_base_text() {
     let mut cell = Cell {
         input: "山川".into(),
@@ -3566,23 +3615,25 @@ fn shape_stacked_phonetic(
         "top".into()
     };
     let mut ruby_width: f32 = 0.;
-    for run in cell.phonetic_runs_for(base, reading) {
+    let alignment = cell.phonetic_alignment;
+    let runs = cell.phonetic_runs_for(base, reading).iter().filter_map(|run| {
         let (Some(&start), Some(&end)) = (lines.get(&run.start), lines.get(&run.end)) else {
-            continue;
+            return None;
         };
+        let (first, last) = base_lines
+            .get(start)
+            .zip(end.checked_sub(1).and_then(|i| base_lines.get(i)))?;
+        Some((&run.text, first.top, last.top + last.height - first.top))
+    });
+    let mut draw_reading = |reading: &str, top, available| {
         let reading = cell
             .phonetic_type
             .unwrap_or(PhoneticType::NoConversion)
-            .display(&run.text);
+            .display(reading);
         let reading = stacked_text(&reading, |_, _| {});
-        let Some((first, last)) = base_lines
-            .get(start)
-            .zip(end.checked_sub(1).and_then(|i| base_lines.get(i)))
-        else {
-            continue;
-        };
-        let top = first.top;
-        let available = last.top + last.height - top;
+        if reading.is_empty() {
+            return;
+        }
         let (reading_draws, reading_height, width, _) = engine.shape_cell_column(
             &reading,
             &ruby_style,
@@ -3592,8 +3643,8 @@ fn shape_stacked_phonetic(
         );
         let factor = (available / reading_height.max(0.01)).min(1.);
         let gap = (available - reading_height * factor).max(0.);
-        let offset = match cell.phonetic_alignment {
-            Some(PhoneticAlignment::Left) => 0.,
+        let offset = match alignment {
+            Some(PhoneticAlignment::Left | PhoneticAlignment::NoControl) => 0.,
             _ => gap / 2.,
         };
         ruby_width = ruby_width.max(width * factor);
@@ -3602,6 +3653,16 @@ fn shape_stacked_phonetic(
                 .into_iter()
                 .map(|draw| crate::layout::transform_draw(draw, factor, base_width, top + offset)),
         );
+    };
+    if alignment == Some(PhoneticAlignment::NoControl) {
+        let reading: String = runs.map(|(text, _, _)| text.as_str()).collect();
+        if let Some((first, last)) = base_lines.first().zip(base_lines.last()) {
+            draw_reading(&reading, first.top, last.top + last.height - first.top);
+        }
+    } else {
+        for (reading, top, available) in runs {
+            draw_reading(reading, top, available);
+        }
     }
     (ruby_width > 0.).then_some((draws, height, base_width + ruby_width))
 }
