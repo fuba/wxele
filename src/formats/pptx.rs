@@ -1283,8 +1283,8 @@ fn paragraph_text_with_breaks(paragraph: &Element) -> String {
     text
 }
 
-pub(crate) struct SpeakerNoteLine<'a> {
-    pub text: &'a str,
+pub(crate) struct SpeakerNoteLine {
+    pub text: String,
     pub spans: Vec<word_runs::Span>,
     pub alignment: Option<cosmic_text::Align>,
     pub format: crate::model::ParagraphFormat,
@@ -1294,17 +1294,28 @@ pub(crate) struct SpeakerNoteLine<'a> {
     pub paragraph_start: bool,
 }
 
-pub(crate) fn speaker_note_lines<'a>(
+pub(crate) fn speaker_note_lines(
     doc: &Document,
-    slide: &'a Slide,
+    slide: &Slide,
     style: &Style,
-) -> Option<Vec<SpeakerNoteLine<'a>>> {
+) -> Option<Vec<SpeakerNoteLine>> {
     let package = doc.package.as_deref()?;
     let (part, master_part, mut notes) = notes_for_print(package, slide)?;
     if notes_text(&notes) != slide.notes {
         check_editable_notes(&notes).ok()?;
         // Use the same XML update as Save, on a local copy for print layout.
         patch_speaker_notes(&mut notes, &slide.notes).ok()?;
+        if notes_text(&notes) != slide.notes {
+            return None;
+        }
+    }
+    if contains_slide_number_field(&notes)
+        && let Some(index) = slide_index(doc, slide)
+    {
+        let first = package
+            .get(PRESENTATION)
+            .map_or(1, |root| first_slide_number(&root));
+        refresh_slide_number_fields(&mut notes, &(i64::from(first) + index as i64).to_string());
     }
     let master = master_part.as_ref().and_then(|part| package.get(part).ok());
     let master_body_style = master
@@ -1326,7 +1337,6 @@ pub(crate) fn speaker_note_lines<'a>(
             .and_then(|map| map.child_ns("overrideClrMapping", A)),
         ..Default::default()
     };
-    let mut remaining = slide.notes.as_str();
     let mut lines = Vec::new();
     let mut numbers = [None; 9];
     let mut previous_body: Option<&Element> = None;
@@ -1336,13 +1346,8 @@ pub(crate) fn speaker_note_lines<'a>(
         decoded: BTreeMap::new(),
         colors: &colors,
     };
-    for (index, (body, paragraph)) in notes_paragraphs(&notes).into_iter().enumerate() {
-        if index > 0 {
-            remaining = remaining.strip_prefix('\n')?;
-        }
-        let text = paragraph_text_with_breaks(paragraph);
-        let original = remaining.get(..text.len())?;
-        remaining = remaining.strip_prefix(&text)?;
+    for (body, paragraph) in notes_paragraphs(&notes) {
+        let original = paragraph_text_with_breaks(paragraph);
         let properties = slide_paragraph_properties(
             paragraph,
             body.child_ns("lstStyle", A),
@@ -1364,7 +1369,7 @@ pub(crate) fn speaker_note_lines<'a>(
         let spans = slide_run_spans(
             paragraph,
             properties,
-            original,
+            &original,
             style.clone(),
             &colors,
             None,
@@ -1392,7 +1397,7 @@ pub(crate) fn speaker_note_lines<'a>(
                 format.indent.first_line = 0.;
             }
             lines.push(SpeakerNoteLine {
-                text,
+                text: text.into(),
                 spans,
                 alignment: paragraph_layout.alignment,
                 format,
@@ -1416,7 +1421,7 @@ pub(crate) fn speaker_note_lines<'a>(
             start = end + 1;
         }
     }
-    remaining.is_empty().then_some(lines)
+    Some(lines)
 }
 
 pub(crate) struct NotesPageLayout {
@@ -8500,6 +8505,21 @@ fn first_slide_number(presentation: &Element) -> i32 {
         .unwrap_or(1)
 }
 
+fn slide_index(doc: &Document, slide: &Slide) -> Option<usize> {
+    let Content::Slides(slides) = &doc.content else {
+        return None;
+    };
+    slides
+        .iter()
+        .position(|candidate| std::ptr::eq(candidate, slide))
+        .or_else(|| {
+            let part = slide.source_part.as_deref()?;
+            slides
+                .iter()
+                .position(|candidate| candidate.source_part.as_deref() == Some(part))
+        })
+}
+
 fn contains_slide_number_field(element: &Element) -> bool {
     is_slide_number_field(element) || element.elements().any(contains_slide_number_field)
 }
@@ -8575,26 +8595,14 @@ pub(crate) fn slide_text(doc: &Document, slide: &Slide, themes: &mut SlideThemeC
         };
         root = original;
     }
-    let number = if let Content::Slides(slides) = &doc.content {
-        slides
-            .iter()
-            .position(|candidate| std::ptr::eq(candidate, slide))
-            .or_else(|| {
-                slides
-                    .iter()
-                    .position(|candidate| candidate.source_part.as_deref() == Some(part))
-            })
-            .map(|index| {
-                let first = themes.first_slide_number.get_or_init(|| {
-                    package
-                        .get(PRESENTATION)
-                        .map_or(1, |root| first_slide_number(&root))
-                });
-                (i64::from(*first) + index as i64).to_string()
-            })
-    } else {
-        None
-    };
+    let number = slide_index(doc, slide).map(|index| {
+        let first = themes.first_slide_number.get_or_init(|| {
+            package
+                .get(PRESENTATION)
+                .map_or(1, |root| first_slide_number(&root))
+        });
+        (i64::from(*first) + index as i64).to_string()
+    });
     let refreshed = number
         .as_deref()
         .is_some_and(|number| edited.is_ok() && refresh_slide_number_fields(&mut root, number));
@@ -9000,6 +9008,63 @@ fn apply_run_properties(props: &Element, style: &mut Style, colors: &ThemeColors
     {
         style.color = to_rgb(color);
     }
+}
+
+#[test]
+fn printed_speaker_notes_resolve_number_fields_without_cached_text() {
+    let mut doc = Document::new(Kind::Presentation);
+    let Content::Slides(slides) = &mut doc.content else {
+        unreachable!()
+    };
+    slides[0].title.clear();
+    slides[0].body.clear();
+    slides.push(slides[0].clone());
+    slides[1].notes = "99".into();
+    let mut package = write(&doc).unwrap();
+    let mut main = package.get(PRESENTATION).unwrap();
+    main.set("firstSlideNum", "9");
+    package.put(PRESENTATION, &main);
+
+    let part = notes_part(&package, "ppt/slides/wxele-slide2.xml")
+        .unwrap()
+        .unwrap();
+    let mut notes = package.get(&part).unwrap();
+    let paragraph = notes
+        .child_ns_mut("cSld", P)
+        .unwrap()
+        .child_ns_mut("spTree", P)
+        .unwrap()
+        .elements_mut()
+        .find(|shape| is_notes_body_shape(shape))
+        .unwrap()
+        .child_ns_mut("txBody", P)
+        .unwrap()
+        .child_ns_mut("p", A)
+        .unwrap();
+    let run = paragraph.child_ns_mut("r", A).unwrap();
+    *run = run
+        .new_child("fld")
+        .with("type", "slidenum")
+        .with("id", "{19AC5400-753B-4737-ACED-B513C9D161C2}");
+    package.put(&part, &notes);
+
+    let mut doc = read(package).unwrap();
+    doc.print.slide_handout = crate::slides::Handout::SpeakerNotes;
+    let pages = crate::layout::print_pages_for(
+        &doc,
+        &mut crate::layout::TextEngine::default(),
+        crate::layout::PrintScope::Workbook,
+    )
+    .unwrap();
+    let text: String = pages[1]
+        .draws
+        .iter()
+        .filter_map(|draw| match draw {
+            crate::layout::Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "10");
 }
 
 #[test]

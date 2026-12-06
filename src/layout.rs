@@ -4225,7 +4225,12 @@ fn speaker_notes_pages(
         };
     let [notes_x, notes_top, notes_width, notes_height] = notes_box;
     let mut bottom = notes_top + notes_height;
-    if !notes.is_empty() && notes_height < line_height * notes_scale {
+    let segments = crate::formats::pptx::speaker_note_lines(document, source, &style);
+    let has_notes = !notes.is_empty()
+        || segments
+            .as_ref()
+            .is_some_and(|segments| segments.iter().any(|segment| !segment.text.is_empty()));
+    if has_notes && notes_height < line_height * notes_scale {
         return Err("発表者ノートを配置する領域が足りません".into());
     }
     let [slide_x, slide_y, slide_width, slide_height] = slide_box;
@@ -4272,14 +4277,12 @@ fn speaker_notes_pages(
             slide.height * scale,
         ));
     }
-    if notes.is_empty() {
+    if !has_notes {
         page.draws.push(Draw::EndClip);
         out.push(page);
         return Ok(());
     }
-    let (draws, lines) = if let Some(segments) =
-        crate::formats::pptx::speaker_note_lines(document, source, &style)
-    {
+    let (draws, lines) = if let Some(segments) = segments {
         let mut draws = Vec::new();
         let mut lines = Vec::new();
         let mut bullet_margin = None;
@@ -4306,7 +4309,7 @@ fn speaker_notes_pages(
             };
             let paragraph_width = (width - left - indent.right).max(1.);
             let (segment_draws, _, _, mut segment_lines) = engine.shape_rich_lines(
-                segment.text,
+                &segment.text,
                 &style,
                 &segment.spans,
                 left,
