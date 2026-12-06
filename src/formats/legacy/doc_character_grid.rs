@@ -590,7 +590,7 @@ impl RunProperties {
         if property.local() == "u" {
             return property
                 .attr("w:val")
-                .is_some_and(|value| underline_names().contains(&value))
+                .is_some_and(|value| UNDERLINES.iter().any(|&(_, style)| style == value))
                 && property
                     .attrs
                     .iter()
@@ -726,10 +726,10 @@ impl RunProperties {
             bold: toggle("b"),
             italic: toggle("i"),
             strike: toggle("strike"),
-            underline: underline_names()
+            underline: UNDERLINES
                 .iter()
                 .copied()
-                .find(|&style| value("u") == Some(style)),
+                .find_map(|(_, style)| (value("u") == Some(style)).then_some(style)),
             size: value("sz").and_then(|size| size.parse().ok()),
             color: value("color").and_then(super::super::colors::rgb),
             fonts: [None; 4],
@@ -807,11 +807,11 @@ impl RunProperties {
             }
         }
         if let Some(underline) = self.underline {
-            let index = underline_names()
+            let code = UNDERLINES
                 .iter()
-                .position(|&style| style == underline)
+                .find_map(|&(code, style)| (style == underline).then_some(code))
                 .ok_or(INVALID)?;
-            bytes.extend([0x3e, 0x2a, index as u8]);
+            bytes.extend([0x3e, 0x2a, code]);
         }
         if let Some(size) = self.size {
             bytes.extend([0x43, 0x4a]);
@@ -892,7 +892,11 @@ impl RunProperties {
                 run.effects.underline_color =
                     (record[5] == 0).then_some([record[2], record[3], record[4]]);
             }
-            0x2a3e => run.underline = underline_names().get(usize::from(record[2])).copied(),
+            0x2a3e => {
+                run.underline = UNDERLINES
+                    .iter()
+                    .find_map(|&(code, style)| (code == record[2]).then_some(style));
+            }
             0x4a43 => {
                 let half_points = u16::from_le_bytes([record[2], record[3]]);
                 run.size = (2..=818).contains(&half_points).then_some(half_points);
@@ -983,9 +987,26 @@ impl RunProperties {
     }
 }
 
-fn underline_names() -> &'static [&'static str] {
-    &["none", "single", "words", "double", "dotted"]
-}
+const UNDERLINES: [(u8, &str); 18] = [
+    (0x00, "none"),
+    (0x01, "single"),
+    (0x02, "words"),
+    (0x03, "double"),
+    (0x04, "dotted"),
+    (0x06, "heavy"),
+    (0x07, "dashed"),
+    (0x09, "dotDash"),
+    (0x0A, "dotDotDash"),
+    (0x0B, "wave"),
+    (0x14, "dottedHeavy"),
+    (0x17, "dashedHeavy"),
+    (0x19, "dashDotHeavy"),
+    (0x1A, "dashDotDotHeavy"),
+    (0x1B, "wavyHeavy"),
+    (0x27, "dashLong"),
+    (0x2B, "wavyDouble"),
+    (0x37, "dashLongHeavy"),
+];
 
 #[derive(Default)]
 pub(super) struct Runs(Vec<(Range<usize>, RunProperties)>);
@@ -1630,7 +1651,7 @@ mod tests {
         page[16] = 225;
         page[17] = 0;
         let properties = [
-            0x53, 0x2a, 1, 0x48, 0x2a, 1, 0x45, 0x48, 4, 0, 0x0c, 0x2a, 7, 0x3e, 0x2a, 1, 0x77,
+            0x53, 0x2a, 1, 0x48, 0x2a, 1, 0x45, 0x48, 4, 0, 0x0c, 0x2a, 7, 0x3e, 0x2a, 0x0b, 0x77,
             0x68, 0, 128, 0, 0, 0x40, 0x88, 60, 0,
         ];
         page[450] = properties.len() as u8;
@@ -1645,6 +1666,7 @@ mod tests {
         assert!(spans[0][0].double_strike);
         assert!(spans[0][0].baseline_shift > 5.);
         assert_eq!(spans[0][0].highlight, Some([255, 255, 0, 255]));
+        assert_eq!(spans[0][0].style.underline, "wave");
         assert_eq!(spans[0][0].underline_color, Some([0, 128, 0]));
         assert_eq!(spans[0][0].style.drawing_letter_spacing, 3.);
         let pages = crate::layout::pages(&doc, &mut crate::layout::TextEngine::default()).unwrap();
@@ -1677,10 +1699,10 @@ mod tests {
         assert!(following_x(draws) - following_x(&plain_pages[0].draws) > 2.5);
         assert!(draws.iter().any(|draw| matches!(
             draw,
-            crate::layout::Draw::Line {
-                color: [0, 128, 0],
+            crate::layout::Draw::Path {
+                stroke: Some(stroke),
                 ..
-            }
+            } if stroke.color == [0, 128, 0, 255]
         )));
         use std::io::Write;
         let path =
@@ -1702,6 +1724,7 @@ mod tests {
                     Format::Position(-4),
                     Format::CharacterSpacing(-20),
                     Format::Highlight("none"),
+                    Format::UnderlineStyle("dashLong".into()),
                     Format::UnderlineColor([150, 20, 40]),
                     Format::DoubleStrike(false),
                 ],
@@ -1715,6 +1738,7 @@ mod tests {
             assert!(spans[0][0].baseline_shift < -4.);
             assert!(!spans[0][0].double_strike);
             assert_eq!(spans[0][0].highlight, None);
+            assert_eq!(spans[0][0].style.underline, "dashLong");
             assert_eq!(spans[0][0].underline_color, Some([150, 20, 40]));
             assert_eq!(spans[0][0].style.drawing_letter_spacing, -1.);
             assert_eq!(spans[0].last().unwrap().style.drawing_letter_spacing, 0.);
