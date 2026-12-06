@@ -10616,9 +10616,9 @@ impl App {
                                         "ページ番号",
                                         row![
                                             text_input("通し番号", value)
-                                                .size(11)
-                                                .padding(3)
-                                                .width(74)
+                                                .size(RIBBON_FIELD_TEXT_SIZE)
+                                                .padding(RIBBON_FIELD_PADDING)
+                                                .width(96)
                                                 .on_input(Message::SectionPageNumberDraft)
                                                 .on_submit(Message::ApplySectionPageNumber),
                                             command(Save, "適用", Message::ApplySectionPageNumber),
@@ -10628,9 +10628,10 @@ impl App {
                                                 Message::SectionPageNumberFormat,
                                             )
                                             .placeholder("書式")
-                                            .text_size(10)
-                                            .padding(3)
-                                            .width(90),
+                                            .text_size(RIBBON_FIELD_TEXT_SIZE)
+                                            .padding(RIBBON_FIELD_PADDING)
+                                            .style(toolbar_picker)
+                                            .width(126),
                                         ]
                                         .spacing(3)
                                         .align_y(iced::Alignment::Center),
