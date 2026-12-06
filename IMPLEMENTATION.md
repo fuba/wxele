@@ -3548,3 +3548,9 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 - PDF の Type 3 フォントに幅600の `m` を未使用の字形として定義し、Poppler が絵文字の送り幅から文字の高さを推定するのを防いだ。既定エンコーディングにもう一つ `m` が残る場合は、その位置を `.notdef` で上書きする。
 - Linux x64 版から XLS・XLSX の比較用14ファイルを再出力した。Poppler 22.02.0 の通常抽出で12件あった日本語の並び替わりは解消し、全14件で元のセル内の順序になった。変更前後の全14ページは144 dpiで画素一致した。証跡は `artifacts/compound-emoji-order/`。
 - `3dda161f` と `1c80dcf4` の Linux x64 実行版を同じフォントで動かし、XLS・XLSX・DOC・DOCX・PPT・PPTX の既存サンプル計7ページを比較した。144 dpi で全ページの画素が一致した。XLS と XLSX の抽出テキストでは「🦀 日本語」の空白が元のセルどおりになり、残り4形式の抽出テキストは完全一致した。証跡は `artifacts/pdf-six-format-regression/`。
+
+## Windows x64 配布版の検証（97166678）
+
+- `dist/current-97166678/wxele-0.1.0-windows-x64.zip` の目録掲載924ファイルを SHA-256 で照合し、目録を含む ZIP 全925ファイルの CRC を検証した。ZIP の SHA-256 は `C9F0C14804A0C20F9E5993E7F6E1E4DEDD9666661C80AE4656A32ECD0067377A`。
+- 配布版を Windows で起動し、リボンとセル内の日本語・ふりがな・絵文字を画面で確認した。XLS・XLSX・DOC・DOCX・PPT・PPTX 計7ページを PDF 出力した。旗とキーキャップについて、XLS・XLSX の4件すべてで前後の日本語を含むセル内の順序どおりに PDF から抽出できた。証跡は `artifacts/windows-97166678/`。
+- 初回はキャッシュ上限で停止したため、WSL 側の再生成可能な wxele ビルド出力を整理し、同じ5 GB上限で再実行した。GitHub Actions は無効のまま。
