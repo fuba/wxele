@@ -423,9 +423,26 @@ fn xlsx_ruby_uses_left_alignment_for_omitted_cell_values_and_inherits_sheet_defa
         .unwrap();
     }
     package.put(&part, &root);
-    let doc = read(package).unwrap();
+    let mut doc = read(package).unwrap();
     let reopened = read(write(&doc).unwrap()).unwrap();
-    for doc in [doc, reopened] {
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    sheets[0].phonetic_defaults = Some(crate::model::SheetPhoneticDefaults::from_settings(
+        Some(Style { size: 8., ..Style::default() }),
+        PhoneticType::NoConversion,
+        PhoneticAlignment::Center,
+    ));
+    sheets[0].phonetic_defaults_edited = true;
+    let updated = read(write(&doc).unwrap()).unwrap();
+    let Content::Sheets(sheets) = &updated.content else {
+        unreachable!()
+    };
+    assert_eq!(
+        sheets[0].phonetic_defaults.as_ref().unwrap().font.as_ref().unwrap().size,
+        8.
+    );
+    for doc in [doc, reopened, updated] {
         let Content::Sheets(sheets) = &doc.content else {
             unreachable!()
         };
@@ -12914,9 +12931,6 @@ fn write_with_print_definitions(
             });
             let source_address = cell.source_address.as_deref().unwrap_or(addr);
             let source_row = parse_address(source_address).map(|p| p.0).unwrap_or(r);
-            let rebuild_phonetics = cell.phonetic_edited
-                || (sheet.phonetic_defaults_edited && cell.has_current_phonetic())
-                || (cell.phonetic_text.is_some() && cell.original_style.is_none());
             let cell_source_data = cell
                 .source_sheet_part
                 .as_deref()
@@ -12940,6 +12954,30 @@ fn write_with_print_definitions(
             if let Some(inline) = c.child_ns_mut("is", NS) {
                 repair_phonetic_font_id(inline, original_font_count, &normal_font_id);
             }
+            let original_text = || match c.attr("t") {
+                Some("inlineStr") => c.child_ns("is", NS),
+                Some("s") => c
+                    .child_ns("v", NS)
+                    .and_then(|v| v.text().parse::<usize>().ok())
+                    .and_then(|index| shared_items.get(index).copied()),
+                _ => None,
+            };
+            // Give inherited readings their current format before replacing the sheet default.
+            let rebuild_phonetics = cell.phonetic_edited
+                || (cell.phonetic_text.is_some() && cell.original_style.is_none())
+                || (sheet.phonetic_defaults_edited
+                    && cell.has_current_phonetic()
+                    && original_text()
+                        .is_some_and(|text| text.child_ns("phoneticPr", NS).is_none()));
+            let source_text = if rebuild_phonetics && !cell.rich_text_edited {
+                original_text()
+                    .filter(|source| {
+                        cell_string(source).0 == cell.input.strip_prefix('\'').unwrap_or(&cell.input)
+                    })
+                    .cloned()
+            } else {
+                None
+            };
             if let Some(visible) = cell.phonetic_visibility {
                 c.set("ph", if visible { "1" } else { "0" });
             } else if rebuild_phonetics || (cell.show_phonetic && !has_source) {
@@ -12983,22 +13021,6 @@ fn write_with_print_definitions(
                         .map(|value| ("inlineStr", value)),
                     _ => None,
                 }
-            } else {
-                None
-            };
-            let source_text = if rebuild_phonetics && !cell.rich_text_edited {
-                match c.attr("t") {
-                    Some("inlineStr") => c.child_ns("is", NS),
-                    Some("s") => c
-                        .child_ns("v", NS)
-                        .and_then(|v| v.text().parse::<usize>().ok())
-                        .and_then(|index| shared_items.get(index).copied()),
-                    _ => None,
-                }
-                .filter(|source| {
-                    cell_string(source).0 == cell.input.strip_prefix('\'').unwrap_or(&cell.input)
-                })
-                .cloned()
             } else {
                 None
             };
