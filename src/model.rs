@@ -6894,6 +6894,8 @@ pub struct Slide {
     /// Byte ranges with an explicit underline, for title and body respectively.
     #[serde(default)]
     pub legacy_text_underlines: [Vec<std::ops::Range<usize>>; 2],
+    #[serde(default)]
+    pub legacy_text_emphasis: [LegacySlideEmphasis; 2],
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub legacy_body_box_starts: Vec<usize>,
     #[serde(default)]
@@ -6906,14 +6908,35 @@ pub struct Slide {
     pub source_part: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegacySlideEmphasis {
+    pub bold: Vec<std::ops::Range<usize>>,
+    pub regular: Vec<std::ops::Range<usize>>,
+    pub italic: Vec<std::ops::Range<usize>>,
+}
+
+impl LegacySlideEmphasis {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.bold.is_empty() && self.regular.is_empty() && self.italic.is_empty()
+    }
+
+    fn rebase(&mut self, old: &str, new: &str) {
+        for ranges in [&mut self.bold, &mut self.regular, &mut self.italic] {
+            rebase_slide_text_ranges(old, new, ranges);
+        }
+    }
+}
+
 impl Slide {
     pub(crate) fn set_title(&mut self, value: String) {
-        rebase_slide_underlines(&self.title, &value, &mut self.legacy_text_underlines[0]);
+        rebase_slide_text_ranges(&self.title, &value, &mut self.legacy_text_underlines[0]);
+        self.legacy_text_emphasis[0].rebase(&self.title, &value);
         self.title = value;
     }
 
     pub(crate) fn set_body(&mut self, value: String) {
-        rebase_slide_underlines(&self.body, &value, &mut self.legacy_text_underlines[1]);
+        rebase_slide_text_ranges(&self.body, &value, &mut self.legacy_text_underlines[1]);
+        self.legacy_text_emphasis[1].rebase(&self.body, &value);
         let old_lines = self.body.split('\n').count();
         // A line-for-line edit keeps the existing box assignment even when
         // longer or shorter text shifts the byte offset of a separator.
@@ -7005,7 +7028,7 @@ impl Slide {
     }
 }
 
-fn rebase_slide_underlines(old: &str, new: &str, ranges: &mut Vec<std::ops::Range<usize>>) {
+fn rebase_slide_text_ranges(old: &str, new: &str, ranges: &mut Vec<std::ops::Range<usize>>) {
     if ranges.is_empty() || old == new {
         return;
     }
@@ -7238,6 +7261,7 @@ impl Document {
                     legacy_body_box_starts: Vec::new(),
                     legacy_text_font_scales: Vec::new(),
                     legacy_text_underlines: Default::default(),
+                    legacy_text_emphasis: Default::default(),
                     legacy_text_no_wrap: Vec::new(),
                     legacy_text_alignment: Vec::new(),
                     legacy_text_insets: Vec::new(),

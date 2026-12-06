@@ -112,16 +112,22 @@ fn bullet_properties(bytes: &[u8]) -> BulletProperties {
 #[derive(Clone, Copy, Default)]
 pub(in crate::formats::legacy::ppt) struct MasterTextStyle {
     pub bullets: BulletProperties,
-    pub underline: Option<bool>,
+    pub emphasis: [Option<bool>; 3],
 }
 
-fn underline_property(bytes: &[u8]) -> Option<bool> {
-    const UNDERLINE: u16 = 0x0004;
-    if u32at(bytes, 0).ok()? & u32::from(UNDERLINE) == 0 {
-        return None;
-    }
-    Some(u16at(bytes, 4).ok()? & UNDERLINE != 0)
+fn emphasis_properties(bytes: &[u8]) -> [Option<bool>; 3] {
+    let mask = u32at(bytes, 0).unwrap_or_default();
+    let flags = u16at(bytes, 4).ok();
+    [4u16, 1, 2].map(|bit| {
+        flags
+            .filter(|_| mask & u32::from(bit) != 0)
+            .map(|flags| flags & bit != 0)
+    })
 }
+
+pub(in crate::formats::legacy::ppt) const UNDERLINE: usize = 0;
+pub(in crate::formats::legacy::ppt) const BOLD: usize = 1;
+pub(in crate::formats::legacy::ppt) const ITALIC: usize = 2;
 
 pub(in crate::formats::legacy::ppt) fn master_text_styles(
     bytes: &[u8],
@@ -146,7 +152,7 @@ pub(in crate::formats::legacy::ppt) fn master_text_styles(
         let (cf, tail) = rest.split_at_checked(character_properties(rest)?)?;
         *levels.get_mut(usize::from(level))? = MasterTextStyle {
             bullets: bullet_properties(pf),
-            underline: underline_property(cf),
+            emphasis: emphasis_properties(cf),
         };
         bytes = tail;
     }
@@ -179,10 +185,12 @@ pub(in crate::formats::legacy::ppt) fn outline_paragraphs(
     )
 }
 
-pub(in crate::formats::legacy::ppt) fn outline_underlines(
+pub(in crate::formats::legacy::ppt) type EmphasisRanges = [Vec<(std::ops::Range<usize>, bool)>; 3];
+
+pub(in crate::formats::legacy::ppt) fn outline_emphasis(
     bytes: &[u8],
     text: &str,
-) -> Option<Vec<(std::ops::Range<usize>, bool)>> {
+) -> Option<EmphasisRanges> {
     let total = text.encode_utf16().count();
     let mut bytes = bytes;
     let runs = (|| {
@@ -196,7 +204,7 @@ pub(in crate::formats::legacy::ppt) fn outline_underlines(
         let characters = read_runs(&mut bytes, total, character_properties)?;
         bytes.is_empty().then_some(characters)
     })?;
-    let mut ranges: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
+    let mut ranges = EmphasisRanges::default();
     let mut cp = 0;
     let mut runs = runs.iter().peekable();
     for (start, ch) in text.char_indices() {
@@ -208,15 +216,16 @@ pub(in crate::formats::legacy::ppt) fn outline_underlines(
         if cp > run.end {
             return None;
         }
-        if let Some(underline) = underline_property(run.properties) {
+        for (ranges, property) in ranges.iter_mut().zip(emphasis_properties(run.properties)) {
+            let Some(enabled) = property else { continue };
             let end = start + ch.len_utf8();
             if let Some((last, _)) = ranges
                 .last_mut()
-                .filter(|(last, style)| last.end == start && *style == underline)
+                .filter(|(last, style)| last.end == start && *style == enabled)
             {
                 last.end = end;
             } else {
-                ranges.push((start..end, underline));
+                ranges.push((start..end, enabled));
             }
         }
     }

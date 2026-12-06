@@ -4,7 +4,8 @@ use std::io::Cursor;
 mod office_art;
 mod styles;
 pub(super) use styles::{
-    BulletProperties, MasterTextStyle, master_text_styles, outline_paragraphs, outline_underlines,
+    BOLD, BulletProperties, EmphasisRanges, ITALIC, MasterTextStyle, UNDERLINE, master_text_styles,
+    outline_emphasis, outline_paragraphs,
 };
 
 const DOCUMENT_STREAM: &str = "/PowerPoint Document";
@@ -1193,8 +1194,12 @@ fn matches_saved_slide(saved: &Slide, requested: &Slide, old: &Slide) -> bool {
     reconcile!(legacy_text_font_scales, 1_000_000);
     if title_transition {
         expected.legacy_text_flow[0] = saved.legacy_text_flow[0];
+        expected.legacy_text_underlines[0].clone_from(&saved.legacy_text_underlines[0]);
+        expected.legacy_text_emphasis[0].clone_from(&saved.legacy_text_emphasis[0]);
     }
     if body_transition {
+        expected.legacy_text_underlines[1].clone_from(&saved.legacy_text_underlines[1]);
+        expected.legacy_text_emphasis[1].clone_from(&saved.legacy_text_emphasis[1]);
         expected.legacy_text_flow[1] = saved.legacy_text_flow[1];
         expected
             .legacy_body_box_starts
@@ -1354,7 +1359,7 @@ fn expand_generated_presentation(
     };
     for (new, old) in new_slides.iter_mut().zip(self::slides(original)) {
         let mut expected = old.clone();
-        expected.title.clone_from(&new.title);
+        expected.set_title(new.title.clone());
         expected.set_body(new.body.clone());
         expected.notes.clone_from(&new.notes);
         expected.background = new.background;

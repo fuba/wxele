@@ -43602,6 +43602,7 @@ impl App {
                             legacy_body_box_starts: Vec::new(),
                             legacy_text_font_scales: Vec::new(),
                             legacy_text_underlines: Default::default(),
+                            legacy_text_emphasis: Default::default(),
                             legacy_text_no_wrap: Vec::new(),
                             legacy_text_alignment: Vec::new(),
                             legacy_text_insets: Vec::new(),

@@ -109,6 +109,7 @@ pub fn read(p: Package) -> Result<Document> {
                 legacy_body_box_starts: Vec::new(),
                 legacy_text_font_scales: Vec::new(),
                 legacy_text_underlines: Default::default(),
+                legacy_text_emphasis: Default::default(),
                 legacy_text_no_wrap: Vec::new(),
                 legacy_text_alignment: Vec::new(),
                 legacy_text_insets: Vec::new(),
@@ -1828,15 +1829,22 @@ fn text_paragraph(line: &str, title: bool) -> Element {
     p
 }
 
-fn apply_legacy_underlines(
+fn apply_legacy_emphasis(
     shape: &mut Element,
     text: &str,
-    ranges: &[std::ops::Range<usize>],
+    underlines: &[std::ops::Range<usize>],
+    emphasis: &crate::model::LegacySlideEmphasis,
     mut offset: usize,
 ) {
-    if ranges.is_empty() {
+    if underlines.is_empty() && emphasis.is_empty() {
         return;
     }
+    let styles = [
+        (underlines, "u", "sng"),
+        (emphasis.bold.as_slice(), "b", "1"),
+        (emphasis.regular.as_slice(), "b", "0"),
+        (emphasis.italic.as_slice(), "i", "1"),
+    ];
     let body = shape.child_mut("txBody").unwrap();
     for (paragraph, line) in body
         .elements_mut()
@@ -1846,39 +1854,44 @@ fn apply_legacy_underlines(
         let start = offset;
         let end = start + line.len();
         offset = end + 1;
-        let first = ranges.partition_point(|range| range.end <= start);
-        let mut matching = ranges[first..]
-            .iter()
-            .take_while(|range| range.start < end)
-            .peekable();
-        if matching.peek().is_none() {
+        let mut boundaries = vec![0, line.len()];
+        let active = styles.map(|(ranges, _, _)| {
+            let first = ranges.partition_point(|range| range.end <= start);
+            ranges[first..]
+                .iter()
+                .take_while(|range| range.start < end)
+                .filter_map(|range| {
+                    let from = range.start.max(start) - start;
+                    let to = range.end.min(end) - start;
+                    if from < to && line.is_char_boundary(from) && line.is_char_boundary(to) {
+                        boundaries.extend([from, to]);
+                        Some(from..to)
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        });
+        if boundaries.len() == 2 {
             continue;
         }
+        boundaries.sort_unstable();
+        boundaries.dedup();
         let original = paragraph.child("r").unwrap().clone();
         paragraph.remove_ns("r", A);
-        let mut push = |text: &str, underline: bool| {
-            if text.is_empty() {
-                return;
-            }
+        for segment in boundaries.windows(2) {
+            let [from, to] = [segment[0], segment[1]];
             let mut run = original.clone();
-            if underline {
-                run.child_mut("rPr").unwrap().set("u", "sng");
+            let properties = run.child_mut("rPr").unwrap();
+            for (ranges, (_, name, value)) in active.iter().zip(styles) {
+                let first = ranges.partition_point(|range| range.end <= from);
+                if ranges.get(first).is_some_and(|range| range.contains(&from)) {
+                    properties.set(name, value);
+                }
             }
-            run.child_mut("t").unwrap().children = vec![Node::Text(text.into())];
+            run.child_mut("t").unwrap().children = vec![Node::Text(line[from..to].into())];
             paragraph.push(run);
-        };
-        let mut left = 0;
-        for range in matching {
-            let from = (range.start.max(start) - start).max(left);
-            let to = range.end.min(end) - start;
-            if from >= to || !line.is_char_boundary(from) || !line.is_char_boundary(to) {
-                continue;
-            }
-            push(&line[left..from], false);
-            push(&line[from..to], true);
-            left = to;
         }
-        push(&line[left..], false);
     }
 }
 #[test]
@@ -2187,10 +2200,11 @@ fn blank_slide(slide: &Slide, size: crate::slides::SlideSize) -> Element {
         extent.set("cy", &height.to_string());
     };
     let mut title = text_shape(2, &slide.title, true, slide.legacy_text_flow[0]);
-    apply_legacy_underlines(
+    apply_legacy_emphasis(
         &mut title,
         &slide.title,
         &slide.legacy_text_underlines[0],
+        &slide.legacy_text_emphasis[0],
         0,
     );
     let rotation = |index| {
@@ -2302,10 +2316,11 @@ fn blank_slide(slide: &Slide, size: crate::slides::SlideSize) -> Element {
         .collect();
     let body_shape = |id, text: &str, flow, start: usize| {
         let mut body = text_shape(id, text, false, flow);
-        apply_legacy_underlines(
+        apply_legacy_emphasis(
             &mut body,
             text,
             &slide.legacy_text_underlines[1],
+            &slide.legacy_text_emphasis[1],
             line_offsets[start],
         );
         if !slide.legacy_outline_levels.is_empty() || !slide.legacy_outline_bullets.is_empty() {
@@ -8085,6 +8100,10 @@ pub(crate) fn slide_text(doc: &Document, slide: &Slide, themes: &mut SlideThemeC
             || !slide.legacy_text_alignment.is_empty()
             || !slide.legacy_text_no_wrap.is_empty()
             || !slide.legacy_text_font_scales.is_empty()
+            || slide
+                .legacy_text_emphasis
+                .iter()
+                .any(|style| !style.is_empty())
             || slide
                 .legacy_text_underlines
                 .iter()

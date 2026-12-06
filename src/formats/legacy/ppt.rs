@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    model::{PrintSettings, SlidePrintColor},
+    model::{LegacySlideEmphasis, PrintSettings, SlidePrintColor},
     slides::{Handout, SlideSize},
 };
 use std::collections::{HashMap, HashSet};
@@ -164,7 +164,7 @@ struct TextBodies {
     direct_properties: HashMap<usize, TextProperties>,
     outline_properties: HashMap<usize, TextProperties>,
     paragraph_formats: HashMap<usize, Vec<(u8, write::BulletProperties)>>,
-    underlines: HashMap<usize, Vec<(std::ops::Range<usize>, bool)>>,
+    emphasis: HashMap<usize, write::EmphasisRanges>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -218,10 +218,10 @@ impl TextBodies {
                     {
                         self.paragraph_formats.insert(index, paragraphs);
                     }
-                    if let Some(ranges) = write::outline_underlines(record.data, text)
-                        && !ranges.is_empty()
+                    if let Some(ranges) = write::outline_emphasis(record.data, text)
+                        && ranges.iter().any(|ranges| !ranges.is_empty())
                     {
-                        self.underlines.insert(index, ranges);
+                        self.emphasis.insert(index, ranges);
                     }
                 }
             }
@@ -230,17 +230,27 @@ impl TextBodies {
         Ok(())
     }
 
-    fn resolved_underlines(
+    fn resolved_emphasis(
         &self,
         index: usize,
         text: &str,
         master: Option<&[write::MasterTextStyle; 5]>,
+        property: usize,
+        enabled: bool,
     ) -> Vec<std::ops::Range<usize>> {
-        let mut direct = self.underlines.get(&index).into_iter().flatten().peekable();
+        let mut direct = self
+            .emphasis
+            .get(&index)
+            .into_iter()
+            .flat_map(|ranges| &ranges[property])
+            .peekable();
         let mut result: Vec<std::ops::Range<usize>> = Vec::new();
         if direct.peek().is_none()
-            && !master
-                .is_some_and(|styles| styles.iter().any(|style| style.underline == Some(true)))
+            && !master.is_some_and(|styles| {
+                styles
+                    .iter()
+                    .any(|style| style.emphasis[property] == Some(enabled))
+            })
         {
             return result;
         }
@@ -250,18 +260,18 @@ impl TextBodies {
             let level = paragraphs
                 .and_then(|paragraphs| paragraphs.get(line))
                 .map_or(0, |(level, _)| usize::from(*level));
-            let inherited = master.and_then(|styles| styles[level].underline);
+            let inherited = master.and_then(|styles| styles[level].emphasis[property]);
             for (byte, ch) in value.char_indices() {
                 let start = offset + byte;
                 while direct.peek().is_some_and(|(range, _)| range.end <= start) {
                     direct.next();
                 }
-                let underline = direct
+                let value = direct
                     .peek()
                     .filter(|(range, _)| range.contains(&start))
-                    .map(|(_, underline)| *underline)
+                    .map(|(_, value)| *value)
                     .or(inherited);
-                if underline == Some(true) {
+                if value == Some(enabled) {
                     let end = start + ch.len_utf8();
                     if let Some(last) = result.last_mut().filter(|last| last.end == start) {
                         last.end = end;
@@ -440,9 +450,9 @@ fn test_record(kind: u16, options: u16, data: &[u8]) -> Vec<u8> {
 #[test]
 fn legacy_placeholder_underlines_respect_indent_and_explicit_off() {
     let mut master = 2u16.to_le_bytes().to_vec();
-    for flags in [4u16, 0] {
+    for flags in [5u16, 2] {
         master.extend(0u32.to_le_bytes());
-        master.extend(4u32.to_le_bytes());
+        master.extend(7u32.to_le_bytes());
         master.extend(flags.to_le_bytes());
     }
     let master = write::master_text_styles(&master, false).unwrap();
@@ -481,10 +491,12 @@ fn legacy_placeholder_underlines_respect_indent_and_explicit_off() {
     let masters = MasterStyles::from([((0, 1), master)]);
     let (slide, ..) = slide(&[], bodies, &masters).unwrap();
     assert_eq!(slide.legacy_text_underlines[1], [0..3, 7..11]);
+    assert_eq!(slide.legacy_text_emphasis[1].bold, [0..11]);
+    assert_eq!(slide.legacy_text_emphasis[1].italic, [11..17]);
 }
 
 #[test]
-fn legacy_text_underlines_survive_pptx_conversion_and_keep_emoji_intact() {
+fn legacy_text_emphasis_survives_pptx_conversion_and_keeps_emoji_intact() {
     let mut text = TextBodies::default();
     for (kind, input, underlined_units) in [(0u32, "前😀後", 2u32), (1, "A字B", 1)] {
         let encoded: Vec<_> = input.encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -492,11 +504,11 @@ fn legacy_text_underlines_survive_pptx_conversion_and_keep_emoji_intact() {
         style.extend((encoded.len() as u32 / 2 + 1).to_le_bytes());
         style.extend(0u16.to_le_bytes());
         style.extend(0u32.to_le_bytes());
-        for (units, underline) in [(1u32, false), (underlined_units, true), (2, false)] {
+        for (units, mask, flags) in [(1u32, 0u32, 0u16), (underlined_units, 7, 7), (2, 1, 0)] {
             style.extend(units.to_le_bytes());
-            style.extend(if underline { 4u32 } else { 0 }.to_le_bytes());
-            if underline {
-                style.extend(4u16.to_le_bytes());
+            style.extend(mask.to_le_bytes());
+            if mask != 0 {
+                style.extend(flags.to_le_bytes());
             }
         }
         for record in [
@@ -515,7 +527,7 @@ fn legacy_text_underlines_survive_pptx_conversion_and_keep_emoji_intact() {
     doc.content = Content::Slides(vec![slide]);
     let package = crate::formats::pptx::write(&doc).unwrap();
     let root = package.get("ppt/slides/wxele-slide1.xml").unwrap();
-    let underlined: Vec<_> = root
+    let runs: Vec<_> = root
         .child("cSld")
         .unwrap()
         .child("spTree")
@@ -524,10 +536,27 @@ fn legacy_text_underlines_survive_pptx_conversion_and_keep_emoji_intact() {
         .filter_map(|e| e.child("txBody"))
         .flat_map(|body| body.elements().filter(|e| e.local() == "p"))
         .flat_map(|paragraph| paragraph.elements().filter(|e| e.local() == "r"))
-        .filter(|run| run.child("rPr").and_then(|properties| properties.attr("u")) == Some("sng"))
-        .map(|run| run.child("t").unwrap().text())
+        .map(|run| {
+            let props = run.child("rPr").unwrap();
+            (
+                run.child("t").unwrap().text(),
+                props.attr("u"),
+                props.attr("b"),
+                props.attr("i"),
+            )
+        })
         .collect();
-    assert_eq!(underlined, ["😀", "字"]);
+    assert_eq!(
+        runs.iter()
+            .filter(|(_, underline, _, _)| underline.is_some())
+            .cloned()
+            .collect::<Vec<_>>(),
+        [
+            ("😀".into(), Some("sng"), Some("1"), Some("1")),
+            ("字".into(), Some("sng"), Some("1"), Some("1")),
+        ]
+    );
+    assert!(runs.contains(&("後".into(), None, Some("0"), None)));
     let converted = crate::formats::pptx::read(package).unwrap();
     let pages =
         crate::layout::pages(&converted, &mut crate::layout::TextEngine::default()).unwrap();
@@ -1020,6 +1049,7 @@ fn slide(
     let mut title_font_scale = None;
     let mut body_font_scales = Vec::new();
     let mut legacy_text_underlines = [Vec::new(), Vec::new()];
+    let mut legacy_text_emphasis: [LegacySlideEmphasis; 2] = Default::default();
     let mut body_offset = 0;
     for (index, (text_type, value)) in text.visible().filter(|(_, (_, s))| !s.is_empty()) {
         let properties = if index < outline_count {
@@ -1040,8 +1070,24 @@ fn slide(
         let inherited = placeholder
             .then(|| master_styles.get(&(master_id, *text_type)))
             .flatten();
-        let underlines = text.resolved_underlines(index, value, inherited);
-        if matches!(text_type, 0 | 6) && title.is_empty() {
+        let resolve =
+            |property, enabled| text.resolved_emphasis(index, value, inherited, property, enabled);
+        let underlines = resolve(write::UNDERLINE, true);
+        let is_title = matches!(text_type, 0 | 6) && title.is_empty();
+        let emphasis = LegacySlideEmphasis {
+            bold: if is_title {
+                Vec::new()
+            } else {
+                resolve(write::BOLD, true)
+            },
+            regular: if is_title {
+                resolve(write::BOLD, false)
+            } else {
+                Vec::new()
+            },
+            italic: resolve(write::ITALIC, true),
+        };
+        if is_title {
             title = value.clone();
             flows[0] = flow;
             title_bounds = bounds;
@@ -1051,6 +1097,7 @@ fn slide(
             title_no_wrap = no_wrap;
             title_font_scale = font_scale;
             legacy_text_underlines[0] = underlines;
+            legacy_text_emphasis[0] = emphasis;
         } else {
             if body.is_empty() {
                 flows[1] = flow;
@@ -1058,11 +1105,19 @@ fn slide(
                 flows[1] = 0;
             }
             body.push(value.as_str());
-            legacy_text_underlines[1].extend(
-                underlines
-                    .into_iter()
-                    .map(|range| body_offset + range.start..body_offset + range.end),
-            );
+            let body_emphasis = &mut legacy_text_emphasis[1];
+            for (target, ranges) in [
+                (&mut legacy_text_underlines[1], underlines),
+                (&mut body_emphasis.bold, emphasis.bold),
+                (&mut body_emphasis.regular, emphasis.regular),
+                (&mut body_emphasis.italic, emphasis.italic),
+            ] {
+                target.extend(
+                    ranges
+                        .into_iter()
+                        .map(|range| body_offset + range.start..body_offset + range.end),
+                );
+            }
             body_offset += value.len() + 1;
             let paragraphs = text.paragraph_formats.get(&index);
             for (line, _) in value.split('\n').enumerate() {
@@ -1105,6 +1160,7 @@ fn slide(
             body: body.join("\n"),
             notes: String::new(),
             legacy_text_underlines,
+            legacy_text_emphasis,
             legacy_text_font_scales: if title_font_scale.is_some()
                 || body_font_scales.iter().any(Option::is_some)
             {
