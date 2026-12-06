@@ -817,6 +817,19 @@ mod format_editor_tests {
         let _ = app.update(Message::CellInput("=SUM(".into()));
         let _ = app.update(Message::GridSelect(3, 2));
         assert_eq!(app.cell_input, "=SUM(B3");
+        let point = iced::Point::new(40., 40.);
+        let _ = app.update(Message::OpenGridContextMenu {
+            cell: (4, 3),
+            point,
+        });
+        let _ = app.update(Message::OpenGridDimensionMenu {
+            axis: crate::sheet_edit::Axis::Column,
+            index: 3,
+            point,
+        });
+        assert!(app.grid_context_menu.is_none());
+        assert_eq!(app.selected_range(), (1, 4, 1, 4));
+        assert_eq!(app.cell_input, "=SUM(B3");
         let _ = app.update(Message::Extend(2, 2));
         assert_eq!(app.cell_input, "=SUM(B2:B3");
         let _ = app.update(Message::GridFinishDrag(Some((2, 2))));
@@ -43143,6 +43156,9 @@ impl App {
             Message::EndSheetTabDrag => self.sheet_tab_drag.set(None),
             Message::OpenGridContextMenu { cell, point } => {
                 use crate::ui_abi::{GRID_CONTEXT_COMMIT, GRID_CONTEXT_KEEP};
+                if self.can_begin_formula_reference() {
+                    return Task::none();
+                }
                 if !ui_runtime::grid_context_open_allowed(
                     self.doc().kind(),
                     self.on_chart_sheet(),
@@ -43183,6 +43199,9 @@ impl App {
             Message::OpenGridDimensionMenu { axis, index, point } => {
                 use crate::sheet_edit::Axis;
                 use crate::ui_abi::{GRID_CONTEXT_COMMIT, GRID_CONTEXT_KEEP};
+                if self.can_begin_formula_reference() {
+                    return Task::none();
+                }
                 if !ui_runtime::grid_context_open_allowed(
                     self.doc().kind(),
                     self.on_chart_sheet(),
@@ -62874,10 +62893,14 @@ impl canvas::Program<Message> for Grid<'_> {
                 state.dimension_boundary_click = None;
             }
         }
-        if matches!(
+        let right_pressed = matches!(
             event,
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right))
-        ) && let Some(point) = point
+        );
+        if right_pressed && self.formula_picking && point.is_some() {
+            return Some(canvas::Action::capture());
+        }
+        if right_pressed && let Some(point) = point
             && let Some(message) = self
                 .dimension_heading_at(point, bounds)
                 .map(|(axis, index)| Message::OpenGridDimensionMenu { axis, index, point })
