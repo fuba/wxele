@@ -811,9 +811,7 @@ impl SlideTheme {
                     )));
                 }
                 let refreshed_shape = number.and_then(|number| {
-                    let mut fields = Vec::new();
-                    shape.all("fld", &mut fields);
-                    if !fields.into_iter().any(is_slide_number_field) {
+                    if !contains_slide_number_field(shape) {
                         return None;
                     }
                     let mut refreshed = shape.clone();
@@ -845,33 +843,41 @@ impl SlideTheme {
             objects
         };
         let mut objects = Vec::new();
+        let mut append = |root: &Element,
+                          part,
+                          colors: &ThemeColors<'_>,
+                          cache: &std::cell::OnceCell<Vec<InheritedSlideObject>>| {
+            if number.is_some() && contains_slide_number_field(root) {
+                objects.extend(load(root, part, colors));
+            } else {
+                objects.extend(
+                    cache
+                        .get_or_init(|| load(root, part, colors))
+                        .iter()
+                        .cloned(),
+                );
+            }
+        };
         if !matches!(self.layout.attr("showMasterSp"), Some("0" | "false"))
             && let Some((master, part)) = self.master.as_ref().zip(self.master_part.as_deref())
         {
-            objects.extend(
-                self.master_objects
-                    .get_or_init(|| {
-                        let colors = ThemeColors {
-                            theme: self
-                                .theme
-                                .as_ref()
-                                .and_then(|theme| theme.child_ns("themeElements", A)),
-                            map: master.child_ns("clrMap", P),
-                            overrides: None,
-                            slide_override: None,
-                            format_part: self.theme_part.as_deref(),
-                        };
-                        load(master, part, &colors)
-                    })
-                    .iter()
-                    .cloned(),
-            );
+            let colors = ThemeColors {
+                theme: self
+                    .theme
+                    .as_ref()
+                    .and_then(|theme| theme.child_ns("themeElements", A)),
+                map: master.child_ns("clrMap", P),
+                overrides: None,
+                slide_override: None,
+                format_part: self.theme_part.as_deref(),
+            };
+            append(master, part, &colors, &self.master_objects);
         }
-        objects.extend(
-            self.layout_objects
-                .get_or_init(|| load(&self.layout, &self.layout_part, &self.colors(&self.layout)))
-                .iter()
-                .cloned(),
+        append(
+            &self.layout,
+            &self.layout_part,
+            &self.colors(&self.layout),
+            &self.layout_objects,
         );
         objects
     }
@@ -2232,6 +2238,56 @@ fn slide_number_fields_follow_presentation_order_and_start_number() {
         })
         .collect();
     assert_eq!(printed_number, "10印刷テスト");
+}
+
+#[test]
+fn inherited_slide_numbers_are_resolved_for_each_slide() {
+    let mut doc = Document::new(Kind::Presentation);
+    let Content::Slides(slides) = &mut doc.content else {
+        unreachable!()
+    };
+    slides.push(slides[0].clone());
+    let mut package = write(&doc).unwrap();
+    for (part, label) in [
+        ("ppt/slideMasters/wxeleBlankMaster.xml", "M"),
+        ("ppt/slideLayouts/wxeleBlankLayout.xml", "L"),
+    ] {
+        let mut root = package.get(part).unwrap();
+        let mut text_box = shape(2, label, false, doc.slide_size);
+        let mut field = Element::new("a:fld")
+            .with("type", "slidenum")
+            .with("id", "{19AC5400-753B-4737-ACED-B513C9D161C2}");
+        field.push(Element::value("a:t", "99"));
+        text_box
+            .child_mut("txBody")
+            .unwrap()
+            .child_mut("p")
+            .unwrap()
+            .push(field);
+        root.child_ns_mut("cSld", P)
+            .unwrap()
+            .child_ns_mut("spTree", P)
+            .unwrap()
+            .push(text_box);
+        package.put(part, &root);
+    }
+    let doc = read(package).unwrap();
+    let Content::Slides(slides) = &doc.content else {
+        unreachable!()
+    };
+    let mut themes = SlideThemeCache::default();
+    for (slide, expected) in slides.iter().zip([["M1", "L1"], ["M2", "L2"]]) {
+        let text = slide_text(&doc, slide, &mut themes);
+        let inherited: Vec<_> = text
+            .inherited_objects
+            .iter()
+            .filter_map(|object| match object {
+                InheritedSlideObject::Text(text) => Some(text.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(inherited, expected);
+    }
 }
 
 #[test]
@@ -8409,6 +8465,10 @@ fn is_slide_number_field(element: &Element) -> bool {
     element.local() == "fld"
         && element.namespace_uri() == Some(A)
         && element.attr("type") == Some("slidenum")
+}
+
+fn contains_slide_number_field(element: &Element) -> bool {
+    is_slide_number_field(element) || element.elements().any(contains_slide_number_field)
 }
 
 fn refresh_slide_number_fields(element: &mut Element, number: &str) -> bool {
