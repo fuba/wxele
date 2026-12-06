@@ -1233,14 +1233,19 @@ fn is_notes_body_shape(shape: &Element) -> bool {
             .is_some_and(|e| e.attr("type") == Some("body"))
 }
 fn speaker_notes(package: &Package, slide_part: &str) -> Result<String> {
+    Ok(load_speaker_notes(package, slide_part)?
+        .map_or_else(String::new, |(_, notes)| notes_text(&notes)))
+}
+
+fn load_speaker_notes(package: &Package, slide_part: &str) -> Result<Option<(String, Element)>> {
     let Some(part) = notes_part(package, slide_part)? else {
-        return Ok(String::new());
+        return Ok(None);
     };
     let notes = package.get(&part)?;
     if notes.local() != "notes" || notes.namespace_uri() != Some(P) {
         return Err("ノートの XML が不正です".into());
     }
-    Ok(notes_text(&notes))
+    Ok(Some((part, notes)))
 }
 
 fn notes_text(notes: &Element) -> String {
@@ -1567,19 +1572,25 @@ fn write_speaker_notes(
     value: &str,
     presentation: &Element,
     presentation_rels: &Element,
+    slide_number: &str,
 ) -> Result<()> {
-    match speaker_notes(package, slide_part) {
-        Ok(notes) if notes == value => return Ok(()),
+    let (part, mut notes) = match load_speaker_notes(package, slide_part) {
+        Ok(Some(notes)) => notes,
+        Ok(None) if value.is_empty() => return Ok(()),
+        Ok(None) => {
+            return create_speaker_notes(package, slide_part, value, presentation, presentation_rels);
+        }
         Err(_) if value.is_empty() => return Ok(()),
         Err(error) => return Err(error),
-        Ok(_) => {}
+    };
+    let edited = notes_text(&notes) != value;
+    if edited {
+        check_editable_notes(&notes)?;
+        patch_speaker_notes(&mut notes, value)?;
     }
-    if notes_part(package, slide_part)?.is_none() {
-        return create_speaker_notes(package, slide_part, value, presentation, presentation_rels);
+    if refresh_slide_number_fields(&mut notes, slide_number) || edited {
+        package.put(&part, &notes);
     }
-    let (part, mut notes) = editable_notes(package, slide_part)?;
-    patch_speaker_notes(&mut notes, value)?;
-    package.put(&part, &notes);
     Ok(())
 }
 
@@ -9065,6 +9076,23 @@ fn printed_speaker_notes_resolve_number_fields_without_cached_text() {
         })
         .collect();
     assert_eq!(text, "10");
+
+    let saved = write(&doc).unwrap();
+    let mut reopened = read(saved).unwrap();
+    let Content::Slides(slides) = &mut reopened.content else {
+        unreachable!()
+    };
+    assert_eq!(slides[1].notes, "10");
+    slides.swap(0, 1);
+    let saved = write(&reopened).unwrap();
+    let mut fields = Vec::new();
+    let notes = saved.get(&part).unwrap();
+    notes.all("fld", &mut fields);
+    let field = fields
+        .into_iter()
+        .find(|field| is_slide_number_field(field))
+        .unwrap();
+    assert_eq!(field.child_ns("t", A).unwrap().text(), "9");
 }
 
 #[test]
@@ -10190,9 +10218,10 @@ pub fn write(d: &Document) -> Result<Package> {
         if s.hidden != matches!(slide.attr("show"), Some("0" | "false")) {
             slide.set("show", if s.hidden { "0" } else { "1" });
         }
-        refresh_slide_number_fields(&mut slide, &(first_slide_number + i as i64).to_string());
+        let slide_number = (first_slide_number + i as i64).to_string();
+        refresh_slide_number_fields(&mut slide, &slide_number);
         p.put(&part, &slide);
-        write_speaker_notes(&mut p, &part, &s.notes, &root, &rels)?;
+        write_speaker_notes(&mut p, &part, &s.notes, &root, &rels, &slide_number)?;
         add_type(
             &mut p,
             &format!("/{part}"),
