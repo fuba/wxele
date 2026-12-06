@@ -11047,6 +11047,12 @@ fn sheet_area_pages(
                 edge
             }));
         }
+        let first_body_row = mapped_rows
+            .iter()
+            .find(|&&(row, _, _)| row >= row_start && row < row_end);
+        let repeated_labels = first_body_row.and_then(|&(row, _, _)| {
+            item_labels.get(&row).map(|labels| (row, labels.as_slice()))
+        });
         let cell_print = crate::cells::CellPrintOptions {
             errors: settings.errors,
             black_and_white: settings.black_and_white,
@@ -11056,6 +11062,7 @@ fn sheet_area_pages(
             whole_repeats: true,
             gridline_extent,
             print_bounds: Some([m.left, m.top, m.left + clip_width, m.top + clip_height]),
+            repeated_pivot_labels: repeated_labels,
             ..Default::default()
         };
         page.draws
@@ -11068,10 +11075,8 @@ fn sheet_area_pages(
                 settings.grid && !settings.draft,
                 cell_print,
             ));
-        if let Some(&(row, top, height)) = mapped_rows
-            .iter()
-            .find(|&&(row, _, _)| row >= row_start && row < row_end)
-            && let Some(labels) = item_labels.get(&row)
+        if let Some(&(_, top, height)) = first_body_row
+            && let Some((row, labels)) = repeated_labels
         {
             for &(column, source) in labels {
                 if merges

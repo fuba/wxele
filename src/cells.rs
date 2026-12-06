@@ -1109,7 +1109,7 @@ fn measured_cell_width(
     cell: &Cell,
     addr: &str,
     height: f32,
-    options: CellPrintOptions,
+    options: CellPrintOptions<'_>,
     engine: &mut TextEngine,
 ) -> crate::Result<Option<f32>> {
     let shows_value = options.shows_value(cell);
@@ -5826,7 +5826,7 @@ pub(crate) fn compact_phonetic_font(cell: &Cell) -> Option<Style> {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(crate) struct CellPrintOptions {
+pub(crate) struct CellPrintOptions<'a> {
     pub errors: PrintErrors,
     pub black_and_white: bool,
     pub suppress_fills: bool,
@@ -5837,8 +5837,9 @@ pub(crate) struct CellPrintOptions {
     pub gridline_extent: Option<(u32, u32)>,
     pub print_bounds: Option<[f32; 4]>,
     pub compact_phonetics: bool,
+    pub repeated_pivot_labels: Option<(u32, &'a [(u32, u32)])>,
 }
-impl CellPrintOptions {
+impl CellPrintOptions<'_> {
     fn editing(sheet: &Sheet) -> Self {
         Self {
             hide_zeros: !sheet.show_zeros,
@@ -6200,7 +6201,7 @@ pub(crate) fn sheet_draws_with_print_options(
     engine: &mut TextEngine,
     scale: f32,
     grid: bool,
-    options: CellPrintOptions,
+    options: CellPrintOptions<'_>,
 ) -> Vec<Draw> {
     sheet_draws_with_options(
         (sheet, merges_by_row),
@@ -6222,7 +6223,7 @@ fn sheet_draws_with_options(
     engine: &mut TextEngine,
     scale: f32,
     grid: bool,
-    options: CellPrintOptions,
+    options: CellPrintOptions<'_>,
     overflow_sources: Option<&BTreeMap<u32, [Option<u32>; 2]>>,
 ) -> Vec<Draw> {
     let normal_spaces = normal_indent_spaces(sheet, engine).map(|width| width * scale);
@@ -6861,8 +6862,16 @@ fn sheet_draws_with_options(
                         && icon.is_none_or(|icon| icon.show_value);
                     let printed = options.display_cell(owner);
                     let owner = printed.as_ref();
+                    let repeat_merged_label = b == d
+                        && a < r
+                        && options.repeated_pivot_labels.is_some_and(|(row, labels)| {
+                            row == r && labels.contains(&(c, a))
+                        })
+                        && !rows[..ri].iter().any(|&(row, _, _)| (a..r).contains(&row));
                     let rect = if merged.is_none() {
                         [x, y, w, h]
+                    } else if repeat_merged_label {
+                        [origin_x, y, width * scale, h]
                     } else {
                         [origin_x, origin_y, width * scale, height * scale]
                     };

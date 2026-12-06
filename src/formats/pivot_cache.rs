@@ -1706,6 +1706,23 @@ fn row_measures_do_not_prevent_printing_the_parent_label_after_a_break() {
     assert!(printed.contains("東京"), "{printed}");
     assert!(!printed.contains("売上"), "{printed}");
 
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    sheets[2].merges.push("A4:A5".into());
+    sheets[2].ensure_cell(4, 1).style.vertical = "top".into();
+    let pages = layout::pages_for(&doc, &mut TextEngine::default(), PrintScope::Sheet(2)).unwrap();
+    assert_eq!(pages.len(), 2);
+    let printed = pages[1]
+        .draws
+        .iter()
+        .filter_map(|draw| match draw {
+            Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+            _ => None,
+        })
+        .collect::<String>();
+    assert_eq!(printed.matches("東京").count(), 1, "{printed}");
+
     // A blank row breaks the item chain. Its successor must not borrow labels
     // from an earlier group even when it declares repeated items.
     let mut table =
@@ -1726,6 +1743,7 @@ fn row_measures_do_not_prevent_printing_the_parent_label_after_a_break() {
         unreachable!()
     };
     let sheet = &mut sheets[2];
+    sheet.merges.clear();
     sheet.print.row_breaks = vec![5];
     sheet.ensure_cell(6, 3).input = "30".into();
     sheet.cells.remove("A6");
