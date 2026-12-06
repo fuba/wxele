@@ -3574,3 +3574,8 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 ## セル内挿入と書式・ふりがなの再読込（fbf5bc53）
 
 - Linux x64 のアプリで XLS・XLSX の「見出し後」を「見出👩‍💻し後」に編集して保存した。再読込後も「出👩‍💻し」の30 ptと文字色が維持され、「後」のふりがな「あと」の範囲が UTF-16 の8〜9へ移った。両形式の印刷 PDF から元の絵文字列と読みを抽出した。証跡は `artifacts/inline-insertion-roundtrip/`。
+
+## セル内部分書式を含む配布版（1fab171c）
+
+- Windows・Linux x64 の配布アーカイブを `dist/inline-formatting/` に作成し、目録を含む各925件・1,045件のサイズとハッシュを照合した。両版を起動し、6形式のサンプルから各7ページを PDF 出力した。
+- Windows 版では Microsoft Print to PDF とアプリの PDF 保存を比較し、全7ページで描画範囲が96 dpiの1 px以内で一致した。Linux 版では数式バーで「出」を選び上付きに、「し」を選び下付きにした。XLS・XLSX とも、再読込後に選んだ文字だけの書式と「後」のふりがなを確認した。証跡は `artifacts/inline-formatting-release/`。
