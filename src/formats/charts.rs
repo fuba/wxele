@@ -118,13 +118,13 @@ fn chart_numeric_format_literals_round_trip_and_format_labels() {
 #[test]
 fn chart_numeric_cache_normalizes_xml_spacing_around_values_and_errors() {
     let cache = super::xml::parse(
-        b"<numLit><ptCount val='5'/><pt idx='0'><v>\n 12.5\t</v></pt>\
+        b"<numLit><ptCount val=' 6 '/><pt idx='0'><v>\n 12.5\t</v></pt>\
           <pt idx='1'><v> #N/A </v></pt><pt idx='2'><v> \n </v></pt>\
-          <pt idx='3'/><pt idx='4'><v>23</v></pt></numLit>",
+          <pt idx='3'/><pt idx=' 4 '><v>23</v></pt><pt idx='9'><v>99</v></pt></numLit>",
     )
     .unwrap();
     let values = chart_numeric_points(&cache, None).unwrap();
-    assert_eq!(values.count, 5);
+    assert_eq!(values.count, 6);
     assert_eq!(
         values.points,
         BTreeMap::from([
@@ -136,9 +136,13 @@ fn chart_numeric_cache_normalizes_xml_spacing_around_values_and_errors() {
         ])
     );
     let (labels, _) =
-        chart_category_points(&cache, 5, crate::date_format::DateSystem::default()).unwrap();
+        chart_category_points(&cache, 6, crate::date_format::DateSystem::default()).unwrap();
     assert_eq!(labels[&3], "");
     assert_eq!(labels[&4], "23");
+    assert!(!labels.contains_key(&9));
+    let referenced = chart_numeric_points(&cache, Some(10)).unwrap();
+    assert_eq!(referenced.count, 10);
+    assert_eq!(referenced.points[&9], "99");
 }
 
 #[test]
@@ -3701,7 +3705,7 @@ fn chart_category_points(
     });
     let mut labels = BTreeMap::new();
     for point in node.elements().filter(|point| point.local() == "pt") {
-        let index = point.attr("idx")?.parse::<u32>().ok()?;
+        let index = point.attr("idx")?.trim_ascii().parse::<u32>().ok()?;
         if index >= count.min(10_000) {
             continue;
         }
@@ -3736,18 +3740,18 @@ fn chart_numeric_points(
     node: &Element,
     reference_count: Option<u32>,
 ) -> Option<ChartLiteralValues> {
+    let count = reference_count
+        .or_else(|| node.child("ptCount")?.attr("val")?.trim_ascii().parse().ok())
+        .map(|count| count.min(10_000));
     let mut points = BTreeMap::new();
     for point in node.elements().filter(|point| point.local() == "pt") {
-        let index = point.attr("idx")?.parse::<u32>().ok()?;
-        if index < reference_count.unwrap_or(10_000).min(10_000) {
+        let index = point.attr("idx")?.trim_ascii().parse::<u32>().ok()?;
+        if index < count.unwrap_or(10_000) {
             let value = point.child("v").map_or_else(String::new, chart_value);
             points.insert(index, value.trim_ascii().to_owned());
         }
     }
-    let count = reference_count
-        .or_else(|| node.child("ptCount")?.attr("val")?.parse().ok())
-        .unwrap_or_else(|| points.last_key_value().map_or(0, |(&index, _)| index + 1))
-        .min(10_000);
+    let count = count.unwrap_or_else(|| points.last_key_value().map_or(0, |(&index, _)| index + 1));
     let format = node
         .child("formatCode")
         .map_or_else(|| "General".into(), chart_value);
