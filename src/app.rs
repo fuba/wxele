@@ -8999,6 +8999,15 @@ mod format_editor_tests {
         let jitter_cursor = mouse::Cursor::Available(jitter);
         assert!(
             send(
+                mouse::Event::WheelScrolled {
+                    delta: mouse::ScrollDelta::Pixels { x: 0., y: 0.25 },
+                },
+                jitter_cursor,
+            )
+            .is_none()
+        );
+        assert!(
+            send(
                 mouse::Event::CursorMoved { position: jitter },
                 jitter_cursor
             )
@@ -65213,9 +65222,6 @@ impl canvas::Program<Message> for Grid<'_> {
             canvas::Event::Mouse(mouse::Event::WheelScrolled { delta })
                 if cursor.is_over(bounds) =>
             {
-                state.cell_click = None;
-                state.fill_click = None;
-                state.dimension_boundary_click = None;
                 let selecting =
                     state.dragging || state.dimension_drag.is_some() || state.fill_drag.is_some();
                 if state.zoom_down && selecting {
@@ -65234,7 +65240,14 @@ impl canvas::Program<Message> for Grid<'_> {
                     mode,
                     self.sheet.right_to_left,
                 );
-                if rows == 0 && columns == 0 {
+                let has_step = rows != 0 || columns != 0;
+                // Keep the press origin during a gesture until the viewport moves.
+                if !selecting || has_step {
+                    state.cell_click = None;
+                    state.fill_click = None;
+                    state.dimension_boundary_click = None;
+                }
+                if !has_step {
                     return Some(canvas::Action::capture());
                 }
                 let message = if state.zoom_down {
