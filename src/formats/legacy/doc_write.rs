@@ -3739,7 +3739,7 @@ fn matches_generated_doc_without_marker(bytes: &[u8], doc: &Document, path: &Pat
     }) {
         return Ok(false);
     }
-    let Ok((_, rebuilt)) = generated_table_edit_document(doc).and_then(|mut doc| {
+    let Ok((_, rebuilt)) = generated_edit_document(doc).and_then(|mut doc| {
         doc.path = Some(path.to_path_buf());
         build_generated_document(&doc)
     }) else {
@@ -3785,7 +3785,7 @@ fn generated_table_shape(doc: &Document) -> Result<Vec<Vec<Vec<(usize, usize, us
         .collect())
 }
 
-fn generated_table_edit_document(doc: &Document) -> Result<Document> {
+fn generated_edit_document(doc: &Document) -> Result<Document> {
     const PART: &str = "word/document.xml";
     const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
     let mut source = docx::write(doc)?;
@@ -4585,6 +4585,15 @@ fn save_generated_document(doc: &mut Document, path: &Path) -> Result<()> {
         }
         result => result?,
     };
+    write_generated_document(doc, path, saved, &bytes)
+}
+
+fn write_generated_document(
+    doc: &mut Document,
+    path: &Path,
+    saved: Document,
+    bytes: &[u8],
+) -> Result<()> {
     if let Some(source) = doc.path.as_deref().filter(|source| {
         source
             .extension()
@@ -4593,7 +4602,7 @@ fn save_generated_document(doc: &mut Document, path: &Path) -> Result<()> {
     {
         return Err("保存中に元の DOC ファイルが変更されました。".into());
     }
-    atomic_write(path, &bytes)?;
+    atomic_write(path, bytes)?;
     doc.content = saved.content;
     doc.package = saved.package;
     doc.word_parts = saved.word_parts;
@@ -4619,9 +4628,8 @@ fn generated_doc_roundtrips_docx_body_ruby_as_an_eq_field() {
     let mut original = docx::read(package).unwrap();
     let ruby = docx::body_ruby_readings(&original).unwrap();
     crate::formats::save(&mut original, &path).unwrap();
-    let reopened = crate::formats::open(&path).unwrap();
+    let mut reopened = crate::formats::open(&path).unwrap();
     let bytes = std::fs::read(&path).unwrap();
-    std::fs::remove_file(path).unwrap();
     assert_eq!(reopened.text(), "前😀東京後");
     assert_eq!(docx::body_ruby_readings(&reopened).unwrap(), ruby);
     let mut file = cfb::CompoundFile::open(Cursor::new(bytes)).unwrap();
@@ -4636,6 +4644,31 @@ fn generated_doc_roundtrips_docx_body_ruby_as_an_eq_field() {
         &table[start + 16..start + len],
         &[0x13, 0x31, 0x14, 0, 0x15, 0x80]
     );
+
+    super::super::word_selection::edit_ruby_reading(
+        &mut reopened,
+        "前😀".len().."前😀東京".len(),
+        Some("とうきょうとしんぶ"),
+    )
+    .unwrap();
+    let edited = docx::body_ruby_readings(&reopened).unwrap();
+    assert_eq!(edited[0].reading, "とうきょうとしんぶ");
+    crate::formats::save(&mut reopened, &path).unwrap();
+    let mut saved = crate::formats::open(&path).unwrap();
+    assert_eq!(saved.text(), "前😀東京後");
+    assert_eq!(docx::body_ruby_readings(&saved).unwrap(), edited);
+
+    super::super::word_selection::edit_ruby_reading(
+        &mut saved,
+        "前😀".len().."前😀東京".len(),
+        None,
+    )
+    .unwrap();
+    crate::formats::save(&mut saved, &path).unwrap();
+    let removed = crate::formats::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(removed.text(), "前😀東京後");
+    assert!(docx::body_ruby_readings(&removed).unwrap().is_empty());
 }
 
 #[test]
@@ -6285,7 +6318,7 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
     if generated_table_shape(&original)? != generated_table_shape(doc)?
         && (generated || matches_generated_doc_without_marker(&bytes, &original, source)?)
     {
-        let mut rebuilt = generated_table_edit_document(doc)?;
+        let mut rebuilt = generated_edit_document(doc)?;
         save_generated_document(&mut rebuilt, path)?;
         *doc = rebuilt;
         return Ok(());
@@ -6299,6 +6332,16 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
         (Some(original), Some(edited)) => header_ruby_edits(&original, &edited)?,
         _ => BTreeMap::new(),
     };
+    if generated
+        && body_ruby_changed
+        && header_edits.is_empty()
+        && let Ok(mut rebuilt) = generated_edit_document(doc)
+        && let Ok((saved, bytes)) = build_generated_document(&rebuilt)
+    {
+        write_generated_document(&mut rebuilt, path, saved, &bytes)?;
+        *doc = rebuilt;
+        return Ok(());
+    }
     let ruby_changed = body_ruby_changed || !header_edits.is_empty();
     let ruby_error = "このルビの編集内容を保持するには DOCX 形式で保存してください";
     if ruby_changed {
