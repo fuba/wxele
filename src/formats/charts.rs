@@ -6992,11 +6992,24 @@ fn write_axis_display_unit(
             .children
             .insert(0, Node::Element(units.new_child(name).with("val", unit)));
         if let Some(source) = &display.display_unit_label {
-            let mut label = units
+            let existing = units
                 .child_ns("dispUnitsLbl", C)
                 .cloned()
-                .or_else(|| hidden_display_unit_label(units))
-                .unwrap_or_else(|| units.new_child("dispUnitsLbl"));
+                .or_else(|| hidden_display_unit_label(units));
+            let mut label = existing.unwrap_or_else(|| {
+                let mut label = units.new_child("dispUnitsLbl");
+                write_chart_text_position(&mut label, source.position, &[]);
+                if let Some(style) = &source.style {
+                    let mut properties = label.new_child("txPr");
+                    write_chart_text_properties(
+                        &mut properties,
+                        &style.style(),
+                        LegendTextEdits::all(),
+                    );
+                    label.push(properties);
+                }
+                label
+            });
             if text_edited {
                 if let Some(reference) = &source.reference {
                     replace_linked_title(&mut label, reference, &source.text);
@@ -17017,63 +17030,71 @@ fn update_title_layout(
     }
     if let Some(position) = position {
         super::xls_charts::remove_axis_title_offset(title);
-        if position.iter().any(Option::is_some) {
-            if title.child_ns("layout", C).is_none() {
-                let layout = title.new_child("layout");
-                let at = title.children.iter().position(|node| {
-                    matches!(node, Node::Element(e) if matches!(e.local(), "overlay" | "spPr" | "txPr" | "extLst"))
-                }).unwrap_or(title.children.len());
-                title.children.insert(at, Node::Element(layout));
-            }
-            let layout = title.child_ns_mut("layout", C).unwrap();
-            if layout.child_ns("manualLayout", C).is_none() {
-                layout
-                    .children
-                    .insert(0, Node::Element(layout.new_child("manualLayout")));
-            }
+        write_chart_text_position(title, position, &["overlay", "spPr", "txPr", "extLst"]);
+    }
+    position.is_some() || overlay.is_some()
+}
+
+fn write_chart_text_position(
+    text: &mut Element,
+    position: [Option<ChartTitleCoordinate>; 2],
+    before: &[&str],
+) {
+    if position.iter().any(Option::is_some) {
+        if text.child_ns("layout", C).is_none() {
+            let layout = text.new_child("layout");
+            let at = text.children.iter().position(|node| {
+                matches!(node, Node::Element(e) if before.contains(&e.local()))
+            }).unwrap_or(text.children.len());
+            text.children.insert(at, Node::Element(layout));
         }
-        if let Some(manual) = title
-            .child_ns_mut("layout", C)
-            .and_then(|e| e.child_ns_mut("manualLayout", C))
+        let layout = text.child_ns_mut("layout", C).unwrap();
+        if layout.child_ns("manualLayout", C).is_none() {
+            layout
+                .children
+                .insert(0, Node::Element(layout.new_child("manualLayout")));
+        }
+    }
+    if let Some(manual) = text
+        .child_ns_mut("layout", C)
+        .and_then(|e| e.child_ns_mut("manualLayout", C))
+    {
+        for (index, (mode, coordinate, before_mode, before_coordinate)) in [
+            (
+                "xMode",
+                "x",
+                &["yMode", "wMode", "hMode", "x", "y", "w", "h", "extLst"][..],
+                &["y", "w", "h", "extLst"][..],
+            ),
+            (
+                "yMode",
+                "y",
+                &["wMode", "hMode", "x", "y", "w", "h", "extLst"][..],
+                &["w", "h", "extLst"][..],
+            ),
+        ]
+        .into_iter()
+        .enumerate()
         {
-            for (index, (mode, coordinate, before_mode, before_coordinate)) in [
-                (
-                    "xMode",
-                    "x",
-                    &["yMode", "wMode", "hMode", "x", "y", "w", "h", "extLst"][..],
-                    &["y", "w", "h", "extLst"][..],
-                ),
-                (
-                    "yMode",
-                    "y",
-                    &["wMode", "hMode", "x", "y", "w", "h", "extLst"][..],
-                    &["w", "h", "extLst"][..],
-                ),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if let Some(value) = position[index] {
-                    set_axis_value(
-                        manual,
-                        mode,
-                        if value.edge { "edge" } else { "factor" },
-                        before_mode,
-                    );
-                    set_axis_value(
-                        manual,
-                        coordinate,
-                        &(f64::from(value.millionths) / 1_000_000.).to_string(),
-                        before_coordinate,
-                    );
-                } else {
-                    manual.remove_ns(mode, C);
-                    manual.remove_ns(coordinate, C);
-                }
+            if let Some(value) = position[index] {
+                set_axis_value(
+                    manual,
+                    mode,
+                    if value.edge { "edge" } else { "factor" },
+                    before_mode,
+                );
+                set_axis_value(
+                    manual,
+                    coordinate,
+                    &(f64::from(value.millionths) / 1_000_000.).to_string(),
+                    before_coordinate,
+                );
+            } else {
+                manual.remove_ns(mode, C);
+                manual.remove_ns(coordinate, C);
             }
         }
     }
-    position.is_some() || overlay.is_some()
 }
 
 pub(super) fn replace_linked_title(title: &mut Element, formula: &str, text: &str) {

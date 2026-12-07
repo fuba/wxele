@@ -1045,6 +1045,18 @@ fn xy_title_layout_and_y_axis_settings_survive_creation_and_edits() {
         chart.axis_display.display_unit = Some("thousands".into());
         chart.axis_display.display_unit_label = Some(ChartDisplayUnitLabel {
             text: "千単位".into(),
+            position: [
+                Some(ChartTitleCoordinate {
+                    edge: true,
+                    millionths: 200_000,
+                }),
+                None,
+            ],
+            style: Some(PieLabelTextStyle {
+                bold: true,
+                size_hundredths: 1250,
+                ..Default::default()
+            }),
             ..Default::default()
         });
         chart.scatter_x_display = Some(ChartAxisDisplay {
@@ -1077,6 +1089,10 @@ fn xy_title_layout_and_y_axis_settings_survive_creation_and_edits() {
         assert_eq!(chart.category_crossing, ChartCrossing::Value(3.), "{kind}");
         let y_label = chart.axis_display.display_unit_label.as_ref().unwrap();
         assert_eq!(y_label.text, "千単位", "{kind}");
+        assert_eq!(y_label.position[0].unwrap().millionths, 200_000, "{kind}");
+        assert!(y_label.position[0].unwrap().edge, "{kind}");
+        assert!(y_label.style.as_ref().unwrap().bold, "{kind}");
+        assert_eq!(y_label.style.as_ref().unwrap().size_hundredths, 1250, "{kind}");
         let x_label = chart
             .scatter_x_display
             .as_ref()
