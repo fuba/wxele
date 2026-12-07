@@ -565,6 +565,39 @@ fn legacy_doc_hyphens_keep_visible_text_and_original_codes() {
 }
 
 #[test]
+fn legacy_doc_ruby_distinguishes_both_distribution_styles() {
+    use crate::formats::word_runs::RubyAlignment;
+
+    let original = "前😀\u{13} EQ \\* jc1 \\* hps10 \\o\\ad(\\s\\up 9(ねこ),猫)\u{14}猫\u{15}後";
+    let paragraphs = [Paragraph {
+        text: original.into(),
+        style: Style::default(),
+        format: ParagraphFormat::default(),
+        page_break_before: false,
+    }];
+    let (mut word, table) = initial_document_streams(&paragraphs, &PrintSettings::default()).unwrap();
+    let before = read_doc_streams(&word, &table, &[]).unwrap();
+    let mut readings = docx::body_ruby_readings(&before).unwrap();
+    assert_eq!(readings[0].alignment, RubyAlignment::DistributeLetter);
+    assert_eq!(before.text(), "前😀猫後");
+    readings[0].alignment = RubyAlignment::DistributeSpace;
+    readings[0].size = Some(12);
+    let units: Vec<_> = format!("{original}\r").encode_utf16().collect();
+    let piece = Piece {
+        text: 0..units.len(),
+        bytes: 1024..1024 + 2 * units.len(),
+        compressed: false,
+    };
+    update_ruby_instructions(&mut word, &[piece], &units, 0..units.len(), &readings).unwrap();
+
+    let saved = read_doc_streams(&word, &table, &[]).unwrap();
+    assert_eq!(docx::body_ruby_readings(&saved).unwrap(), readings);
+    assert_eq!(saved.text(), before.text());
+    let modern = docx::read(docx::write(&saved).unwrap()).unwrap();
+    assert_eq!(docx::body_ruby_readings(&modern).unwrap(), readings);
+}
+
+#[test]
 fn doc_appends_unicode_paragraphs_to_an_external_word_document() {
     let source = include_bytes!("../../../research/compatibility-fixtures/apache-poi/simple.doc");
     let path = std::env::temp_dir().join(format!("wxele-doc-append-{}.doc", std::process::id()));
@@ -1589,13 +1622,17 @@ fn update_ruby_instructions(
         let first_operand_edit = edits.len();
         if before.alignment != after.alignment.word_value() {
             use super::super::word_runs::RubyAlignment as A;
-            let switch = match after.alignment {
-                A::Center => r"\ac",
-                A::Left | A::Start => r"\al",
-                A::End => r"\ar",
-                A::DistributeLetter => r"\ad",
+            let (switch, justification) = match after.alignment {
+                A::Center => (r"\ac", 0),
+                A::DistributeLetter => (r"\ad", 1),
+                A::DistributeSpace if before.justification_region.is_some() => (r"\ad", 2),
+                A::Left | A::Start => (r"\al", 3),
+                A::End => (r"\ar", 4),
                 A::DistributeSpace | A::RightVertical | A::LineLeft => return Err(FALLBACK.into()),
             };
+            if let Some(region) = before.justification_region {
+                edits.push((region, ruby_number(region, justification)?));
+            }
             let region = before.alignment_region;
             let mut replacement: Vec<_> = region.encode_utf16().collect();
             let offset = region
@@ -1724,6 +1761,7 @@ fn update_ruby_instructions(
             edits.extend(cached_edit);
         }
     }
+    edits.sort_unstable_by_key(|(original, _)| original.as_ptr().addr());
     for (original, replacement) in edits {
         // Each region borrows the original story and the edits are ordered.
         let byte = original

@@ -277,6 +277,7 @@ struct EqRuby<'a> {
     font: Option<&'a str>,
     alignment: &'static str,
     alignment_region: &'a str,
+    justification_region: Option<&'a str>,
     overlay_region: &'a str,
 }
 
@@ -392,12 +393,23 @@ fn eq_ruby_reading<'a>(instruction: &'a str, cached: &'a str) -> Option<EqRuby<'
     }
     let alignment_start = operands;
     let operands = operands.trim_start();
+    let justification_region = options.split(r"\*").skip(1).find_map(|switch| {
+        let number = switch.trim_start().strip_prefix("jc")?.trim();
+        matches!(number, "0" | "1" | "2" | "3" | "4").then_some(number)
+    });
     let (alignment, operands) = if let Some(rest) = operands.strip_prefix(r"\al") {
         ("left", rest)
     } else if let Some(rest) = operands.strip_prefix(r"\ar") {
         ("right", rest)
     } else if let Some(rest) = operands.strip_prefix(r"\ad") {
-        ("distributeLetter", rest)
+        (
+            if justification_region == Some("2") {
+                "distributeSpace"
+            } else {
+                "distributeLetter"
+            },
+            rest,
+        )
     } else {
         ("center", operands.strip_prefix(r"\ac").unwrap_or(operands))
     };
@@ -467,6 +479,7 @@ fn eq_ruby_reading<'a>(instruction: &'a str, cached: &'a str) -> Option<EqRuby<'
         font,
         alignment,
         alignment_region,
+        justification_region,
         overlay_region,
     })
 }
@@ -524,6 +537,7 @@ fn legacy_ruby_field_uses_visible_utf8_offsets() {
                 font: Some(r"Test\o"),
                 alignment: "distributeLetter",
                 alignment_region: r" \ad ",
+                justification_region: None,
                 overlay_region: r" \ad ( \s \up 10 (とう きょう) , 東京 ",
             }
         )]
