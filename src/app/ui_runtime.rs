@@ -4600,6 +4600,8 @@ pub(super) fn chart_scatter_styles() -> &'static [(String, String); 5] {
 pub(super) struct ChartFilledPointSpec {
     pub fields: [RibbonInput; 5],
     pub headings: [String; 2],
+    pub apply: RibbonButton,
+    pub dash_picker: RibbonInput,
 }
 
 pub(super) fn chart_filled_point_spec(bubble: bool) -> &'static ChartFilledPointSpec {
@@ -4611,15 +4613,19 @@ pub(super) fn chart_filled_point_spec(bubble: bool) -> &'static ChartFilledPoint
                     .call(&mut ui.store, (u32::from(bubble), index, part))
                     .expect("read chart point styles from Wasm")
             };
+            let input = |ui: &mut UiRuntime, index| {
+                let [label, metrics, hint] = [0, 1, 2].map(|part| read(ui, index, part));
+                ribbon_input(ui, label, metrics, hint)
+            };
+            let [label, metrics, icon] = [0, 1, 2].map(|part| read(ui, 7, part));
             ChartFilledPointSpec {
-                fields: std::array::from_fn(|index| {
-                    let [label, metrics, hint] = [0, 1, 2].map(|part| read(ui, index as u32, part));
-                    ribbon_input(ui, label, metrics, hint)
-                }),
+                fields: std::array::from_fn(|index| input(ui, index as u32)),
                 headings: [5, 6].map(|index| {
                     let label = read(ui, index, 0);
                     ui.text(label)
                 }),
+                apply: ui.ribbon_button(label, metrics, icon),
+                dash_picker: input(ui, 8),
             }
         })
     })
@@ -4642,6 +4648,8 @@ fn filled_point_controls_keep_chart_specific_labels_and_shared_dimensions() {
         ("棒番号", "点番号"),
     );
     for spec in [bars, bubbles] {
+        assert_eq!(spec.apply.label, "適用");
+        assert_eq!(spec.dash_picker.width, 105);
         assert_eq!(
             spec.fields.each_ref().map(|field| field.width),
             [49, 94, 94, 49, 116],

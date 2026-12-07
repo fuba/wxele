@@ -4889,10 +4889,16 @@ impl App {
     }
 
     fn chart_bar_point_controls(&self, bubble: bool) -> [Element<'_, Message>; 2] {
-        use IconKind::Save;
         let spec = ui_runtime::chart_filled_point_spec(bubble);
         let [index, fill, stroke, width, dash] = &spec.fields;
         let editable = !self.doc().read_only;
+        let apply = || {
+            hint(
+                described_command(&spec.apply, editable.then_some(Message::ApplyChartBarPointFill))
+                    .style(|_, status| command_style(status, false)),
+                &spec.apply.label,
+            )
+        };
         [
             {
                 group(
@@ -4912,7 +4918,7 @@ impl App {
                     gradient_series_field(0, &self.chart_bar_point_gradient[0], |value| Message::ChartBarPointGradient(0, value), editable.then_some(Message::ApplyChartBarPointFill)),
                     gradient_series_field(1, &self.chart_bar_point_gradient[1], |value| Message::ChartBarPointGradient(1, value), editable.then_some(Message::ApplyChartBarPointFill)),
                     gradient_series_field(2, &self.chart_bar_point_gradient[2], |value| Message::ChartBarPointGradient(2, value), editable.then_some(Message::ApplyChartBarPointFill)),
-                    compact_toggle(Save, "適用", editable.then_some(Message::ApplyChartBarPointFill), false),
+                    apply(),
                 ].spacing(4).align_y(iced::Alignment::Center),
             )
             },
@@ -4934,7 +4940,9 @@ impl App {
                             .chain(series::MARKER_DASHES.iter().map(|&(label, _)| label)).collect::<Vec<_>>(),
                         Some(self.chart_bar_point_dash),
                         Message::ChartBarPointDash,
-                    ).text_size(11).padding(3).width(105),
+                    ).text_size(spec.dash_picker.text_size)
+                        .padding(spec.dash_picker.padding)
+                        .width(spec.dash_picker.width),
                 ].spacing(4).align_y(iced::Alignment::Center)
                     .extend((self.chart_bar_point_dash == series::CUSTOM_MARKER_DASH).then(|| {
                         described_print_input(dash, &dash.label, &self.chart_bar_point_outline[2])
@@ -4942,7 +4950,7 @@ impl App {
                             .on_submit_maybe(editable.then_some(Message::ApplyChartBarPointFill))
                             .into()
                     }))
-                    .push(compact_toggle(Save, "適用", editable.then_some(Message::ApplyChartBarPointFill), false)),
+                    .push(apply()),
             )
             },
         ]

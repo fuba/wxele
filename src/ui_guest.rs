@@ -152,6 +152,15 @@ pub extern "C" fn chart_bubble_states(editable: u32, by_area: u32, negative: u32
 
 #[unsafe(no_mangle)]
 pub extern "C" fn chart_filled_point_spec(bubble: u32, index: u32, part: u32) -> u64 {
+    if index == 7 {
+        let label = "適用";
+        return match part {
+            0 => word_decoration_string(label),
+            1 => u64::from_le_bytes(compact_command_metrics(label, 48)),
+            2 => file_button_icon(FileCommand::Save as i32),
+            _ => 0,
+        };
+    }
     let (label, width, hint) = match index {
         0 => (
             if bubble != 0 { "点番号" } else { "棒番号" },
@@ -174,6 +183,7 @@ pub extern "C" fn chart_filled_point_spec(bubble: u32, index: u32, part: u32) ->
         5 => ("棒ごとの塗り", 0, ""),
         6 if bubble != 0 => ("選択したバブルの輪郭線", 0, ""),
         6 => ("選択した棒の輪郭線", 0, ""),
+        8 => ("", 105, ""),
         _ => return 0,
     };
     match part {
