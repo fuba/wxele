@@ -3684,6 +3684,9 @@ fn chart_for_write(
     }
     let mut xml = editable_chart_xml(chart, sheet, sheets)?;
     if super::charts::axis_label_format_changed(&chart.edits)
+        || chart.title_style.is_some()
+        || chart.category_labels.title_style.is_some()
+        || chart.axis_display.title_style.is_some()
         || chart.edits.legend_text.any()
         || chart.edits.pie_label_fields != 0
         || chart.edits.pie_leader_fields != 0
