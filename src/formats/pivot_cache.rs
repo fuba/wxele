@@ -7216,7 +7216,13 @@ mod tests {
             prepare_refresh_scheduled(&filter_collision),
             Err(error) if error == "拡張したピボットの出力範囲がほかの表と重なります"
         ));
-        for (area, blocked) in [("E8:E9", true), ("I7:I8", true), ("K7:K8", false)] {
+        let expansion_collision = "拡張したピボットの出力範囲がほかの表と重なります";
+        for (area, error) in [
+            ("E8:E9", Some(expansion_collision)),
+            ("I7:I8", Some(expansion_collision)),
+            ("E6:E7", Some("ピボットの出力範囲が既存のテーブルと重なっています")),
+            ("K7:K8", None),
+        ] {
             let mut workbook = new_category.clone();
             let package = std::sync::Arc::make_mut(workbook.package.as_mut().unwrap());
             let sheet_path = "xl/worksheets/wxele-sheet1.xml";
@@ -7239,15 +7245,12 @@ mod tests {
                 &Element::new("table").with("ref", area).with("headerRowCount", "0"),
             );
             let result = prepare_refresh_scheduled(&workbook);
-            if blocked {
-                assert_eq!(
-                    result.err().as_deref(),
-                    Some("拡張したピボットの出力範囲がほかの表と重なります"),
-                    "{area}",
-                );
-            } else {
-                assert!(result.is_ok(), "{area}");
-            }
+            assert_eq!(result.err().as_deref(), error, "{area}");
+            assert_eq!(
+                prepare_refresh(&workbook, 0, (5, 4)).err().as_deref(),
+                error,
+                "{area}",
+            );
         }
         prepare_refresh_scheduled(&new_category)
             .unwrap()

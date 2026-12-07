@@ -2485,6 +2485,9 @@ fn prepare_refresh_with_edit(
                 return Err("共有キャッシュを使うピボットの数が上限を超えています".into());
             }
             let area = crate::model::range(&info.location).ok_or(UNSUPPORTED)?;
+            if overlaps_worksheet_table(package, part, &doc.pivot_record_edits, area)? {
+                return Err("ピボットの出力範囲が既存のテーブルと重なっています".into());
+            }
             if (source.name == sheet.name && overlaps(cache.area, area))
                 || source_caches
                     .iter()
