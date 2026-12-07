@@ -16475,13 +16475,9 @@ impl App {
             let editable = !self.doc().read_only && !self.on_chart_sheet();
             let (has_readings, readings_visible, visibility_mixed) =
                 self.sheet_phonetic_visibility(s);
-            let legacy = self.is_legacy_xls();
             let mut sizes = self.selected_phonetic_cells(s).map(|cell| {
                 cell.phonetic_font.as_ref().map_or_else(
-                    || {
-                        let size = cell.default_phonetic_font().size;
-                        if legacy { size.max(1.) } else { size }
-                    },
+                    || self.sheet_phonetic_font_for(cell, false).size,
                     |style| style.size,
                 )
             });
