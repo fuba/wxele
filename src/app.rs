@@ -15994,11 +15994,17 @@ mod format_editor_tests {
         let _ = app.update(Message::Editor(text_editor::Action::Edit(
             text_editor::Edit::Paste(std::sync::Arc::new("A\nB".into())),
         )));
+        app.print_pages_draft = "1".into();
+        assert!(app.build_preview());
+        assert_eq!(app.preview_page_selection, [0]);
         let start = app.tabs[app.active].undo.len();
         let _ = app.update(Message::ParagraphPagination(2, true));
         let _ = app.update(Message::ParagraphPagination(9, true));
         assert_eq!(app.tabs[app.active].undo.len(), start);
+        assert_eq!(app.print_pages_draft, "1");
         let _ = app.update(Message::ParagraphPagination(0, true));
+        assert!(app.print_pages_draft.is_empty());
+        assert!(app.pages.is_empty());
         let _ = app.update(Message::ParagraphPagination(1, true));
         let _ = app.update(Message::ParagraphPagination(2, false));
         let Content::Text(p) = &app.doc().content else {
@@ -40529,7 +40535,7 @@ impl App {
                     set(paragraph, value);
                 }
             }
-            self.preview = false;
+            self.clear_output_pagination();
             self.persist();
         }
     }
@@ -48553,7 +48559,7 @@ impl App {
                             paragraphs[index].page_break_before = value;
                         }
                     }
-                    self.preview = false;
+                    self.clear_output_pagination();
                     self.persist();
                 }
             }
