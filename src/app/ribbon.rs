@@ -140,7 +140,8 @@ fn sheet_ruby_sample(
     (parent, rich_text_runs): (&str, Vec<CellTextRun>),
     range: (usize, usize),
     reading: &str,
-) -> (Cell, f32) {
+    defaults: Option<&SheetPhoneticDefaults>,
+) -> (Cell, f32, bool) {
     let input = format!("'{parent}");
     let formatted = (|| {
         if !cell.has_current_phonetic() || reading.is_empty() {
@@ -175,7 +176,7 @@ fn sheet_ruby_sample(
         .phonetic_font
         .clone()
         .or_else(|| formatted.as_ref().map(Cell::default_phonetic_font));
-    let sample = Cell {
+    let mut sample = Cell {
         original_input: Some(input.clone()),
         input,
         display: parent.into(),
@@ -198,7 +199,12 @@ fn sheet_ruby_sample(
         ..Cell::default()
     };
     let parent_size = formatted.as_ref().unwrap_or(&sample).phonetic_parent_size();
-    (sample, parent_size)
+    let mut previewing_print_size = cell.phonetic_font.is_some();
+    if !cell.has_current_phonetic() && let Some(defaults) = defaults {
+        defaults.apply_to_new_reading(&mut sample);
+        previewing_print_size = sample.phonetic_font.is_some();
+    }
+    (sample, parent_size, previewing_print_size)
 }
 
 #[test]
@@ -234,7 +240,9 @@ fn ruby_preview_retains_partial_parent_formatting_after_supplementary_characters
     assert_eq!(sheet_phonetic_edit_range(&cell, "日本", ""), Ok((2, 4)));
     assert_eq!(sheet_phonetic_edit_range(&cell, "橋", ""), Ok((4, 5)));
     let parent = sheet_ruby_preview_parent(&cell, 4, 5).unwrap();
-    let (sample, parent_size) = sheet_ruby_sample(&cell, &cell.style, parent, (4, 5), "はし");
+    let (sample, parent_size, print_size) =
+        sheet_ruby_sample(&cell, &cell.style, parent, (4, 5), "はし", None);
+    assert!(!print_size);
     assert_eq!(sample.default_phonetic_font().size, 7.5);
     assert!(cell.default_phonetic_font().size < 3.);
     assert_eq!(
@@ -248,10 +256,27 @@ fn ruby_preview_retains_partial_parent_formatting_after_supplementary_characters
         ..cell.default_phonetic_font()
     });
     let parent = sheet_ruby_preview_parent(&cell, 4, 5).unwrap();
-    let (sample, parent_size) = sheet_ruby_sample(&cell, &cell.style, parent, (4, 5), "はし");
+    let (sample, parent_size, print_size) =
+        sheet_ruby_sample(&cell, &cell.style, parent, (4, 5), "はし", None);
+    assert!(print_size);
     assert_eq!(sample.phonetic_font.as_ref().unwrap().size, 14.);
     let compact = crate::cells::compact_phonetic_font_for_parent(&sample, parent_size).unwrap();
     assert!((compact.size - 6. * 0.38).abs() < 0.001);
+
+    cell.phonetic_text = None;
+    cell.phonetic_font = None;
+    let defaults = SheetPhoneticDefaults {
+        font: Some(Style {
+            size: 11.,
+            ..Style::default()
+        }),
+        flags: 6,
+    };
+    let parent = sheet_ruby_preview_parent(&cell, 4, 5).unwrap();
+    let (sample, _, print_size) =
+        sheet_ruby_sample(&cell, &cell.style, parent, (4, 5), "はし", Some(&defaults));
+    assert!(print_size);
+    assert_eq!(sample.phonetic_font.as_ref().unwrap().size, 11.);
 
     cell.original_input = None;
     assert!(sheet_ruby_preview_parent(&cell, 3, 5).unwrap().1.is_empty());
@@ -1340,19 +1365,14 @@ impl App {
             let sample: Element<'_, Message> = match (text_cell, preview_parent) {
                 (Some(cell), Some((parent, range))) => {
                     let displayed_cell = displayed_cell.unwrap_or(cell);
-                    let (mut sample, parent_size) = sheet_ruby_sample(
+                    let (mut sample, parent_size, mut previewing_print_size) = sheet_ruby_sample(
                         cell,
                         &displayed_cell.style,
                         parent,
                         range,
                         &self.sheet_phonetic_draft,
+                        sheet.phonetic_defaults.as_ref(),
                     );
-                    if cell_with_reading.is_none()
-                        && let Some(defaults) = &sheet.phonetic_defaults
-                    {
-                        defaults.apply_to_new_reading(&mut sample);
-                    }
-                    let mut previewing_print_size = cell.phonetic_font.is_some();
                     if cell_with_reading.is_some()
                         && self
                             .sheet_phonetic_font_drafts_dirty
