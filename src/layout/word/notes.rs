@@ -1152,7 +1152,9 @@ mod tests {
             r#"<w:p><w:r><w:t>Anchor</w:t><w:footnoteReference w:id="7"/></w:r></w:p>"#,
             r#"<w:p><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteRef/></w:r>
             <w:r><w:rPr><w:rStyle w:val="NoteAccent"/></w:rPr><w:t>Accent</w:t></w:r>
-            <w:r><w:ruby><w:rt><w:r><w:t>やま</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>山</w:t></w:r></w:rubyBase></w:ruby></w:r>
+            <w:r><w:ruby><w:rt><w:r><w:t>や</w:t></w:r>
+            <w:r><w:rPr><w:vanish/></w:rPr><w:t>かくし</w:t></w:r>
+            <w:r><w:t>ま</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>山</w:t></w:r></w:rubyBase></w:ruby></w:r>
             <w:r><w:rPr><w:vanish/></w:rPr><w:t>Invisible</w:t></w:r></w:p>"#,
         );
         Arc::make_mut(doc.package.as_mut().unwrap()).parts.insert("word/styles.xml".into(),
@@ -1167,6 +1169,12 @@ mod tests {
         );
         assert!(pages[0].draws.iter().any(|draw| matches!(draw, Draw::Glyph(glyph)
             if glyph.unicode == "A" && glyph.color == [0xA0, 0, 0x30] && (glyph.size - 17.).abs() < 0.1)));
+        Arc::make_mut(doc.package.as_mut().unwrap()).parts.insert(
+            "word/settings.xml".into(),
+            br#"<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:printHiddenText/></w:settings>"#.to_vec(),
+        );
+        let pages = crate::layout::pages(&doc, &mut TextEngine::default()).unwrap();
+        assert!(glyphs(&pages[0]).contains("やかくしま"));
     }
 
     #[test]

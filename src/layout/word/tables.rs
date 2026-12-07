@@ -24,6 +24,20 @@ fn omit_nonprinting_text(
     footnotes: &mut [(usize, notes::Footnote)],
     hide_formatted: bool,
 ) {
+    if hide_formatted {
+        for span in spans.iter_mut() {
+            if let Some(ruby) = &mut span.ruby {
+                ruby.omit_hidden_reading(
+                    paragraph
+                        .text
+                        .get(span.range.start..span.range.start + ruby.base_bytes),
+                );
+                if ruby.reading.is_empty() {
+                    span.ruby = None;
+                }
+            }
+        }
+    }
     // Old DOC comment references are retained in the editable text for source
     // offsets. They have no glyph in the printed main story.
     let mut ranges: Vec<_> = paragraph
@@ -223,21 +237,14 @@ impl<'a> DocumentBlocks<'a> {
             settings.print_hidden_text,
             page_numbers,
         )?;
-        if !settings.print_hidden_text {
-            for (paragraph, spans) in paragraphs.iter().zip(&mut rich) {
-                for span in spans {
-                    if let Some(ruby) = &mut span.ruby {
-                        ruby.omit_hidden_reading(paragraph.text.get(
-                            span.range.start..span.range.start + ruby.base_bytes,
-                        ));
-                        if ruby.reading.is_empty() {
-                            span.ruby = None;
-                        }
-                    }
-                }
-            }
-        }
-        if (!settings.print_hidden_text && rich.iter().flatten().any(|span| span.hidden))
+        if (!settings.print_hidden_text
+            && rich.iter().flatten().any(|span| {
+                span.hidden
+                    || span
+                        .ruby
+                        .as_ref()
+                        .is_some_and(|ruby| ruby.reading_styles.iter().any(|run| run.hidden))
+            }))
             || paragraphs
                 .iter()
                 .any(|paragraph| paragraph.text.contains('\u{5}'))
