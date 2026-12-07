@@ -22,6 +22,8 @@ pub(super) fn split(
         .collect();
     protected.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
     protected.dedup();
+    let mut line_ends: Vec<_> = protected.iter().map(|&(_, end)| end).collect();
+    line_ends.sort_by(f32::total_cmp);
     let mut candidates = vec![0.];
     let mut y = 0.;
     for (row, height) in rows.iter().zip(heights) {
@@ -29,17 +31,14 @@ pub(super) fn split(
         if !row.exact && (!row.cant_split || *height > capacity + EPSILON) {
             // Attach leading/trailing cell space to actual text. An internal
             // cut must leave visible text on both sides, not a blank page tail.
-            for &(a, b) in &protected {
-                if a < end
-                    && b > y
-                    && y + EPSILON < b
-                    && b < end - EPSILON
-                    && protected
-                        .get(protected.partition_point(|(next, _)| *next < b - EPSILON))
-                        .is_some_and(|(next, _)| *next < end)
-                {
-                    candidates.push(b);
-                }
+            let first = line_ends.partition_point(|&bottom| bottom <= y + EPSILON);
+            let after_last = protected.partition_point(|&(top, _)| top < end);
+            if let Some(&(last_start, _)) = protected[..after_last].last() {
+                candidates.extend(
+                    line_ends[first..].iter().copied().take_while(|&bottom| {
+                        bottom < end - EPSILON && bottom - EPSILON <= last_start
+                    }),
+                );
             }
         }
         y = end;
