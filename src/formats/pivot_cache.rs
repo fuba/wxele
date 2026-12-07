@@ -1724,6 +1724,13 @@ fn row_measures_do_not_prevent_printing_the_parent_label_after_a_break() {
     sheet.print.fit_width = false;
     sheet.print.row_breaks = vec![4];
     doc.recalculate();
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let sheet = &mut sheets[2];
+    let parent = sheet.cells.get_mut("A4").unwrap();
+    std::sync::Arc::make_mut(&mut sheet.conditional_cells).insert("A4".into(), parent.clone());
+    parent.display.clear();
     let pages = layout::pages_for(&doc, &mut TextEngine::default(), PrintScope::Sheet(2)).unwrap();
     assert_eq!(pages.len(), 2);
     let printed = pages[1]
@@ -1740,6 +1747,10 @@ fn row_measures_do_not_prevent_printing_the_parent_label_after_a_break() {
     let Content::Sheets(sheets) = &mut doc.content else {
         unreachable!()
     };
+    let printed_parent = std::sync::Arc::make_mut(&mut sheets[2].conditional_cells)
+        .remove("A4")
+        .unwrap();
+    sheets[2].cells.insert("A4".into(), printed_parent);
     sheets[2].merges.push("A4:A5".into());
     sheets[2].ensure_cell(4, 1).style.vertical = "top".into();
     let pages = layout::pages_for(&doc, &mut TextEngine::default(), PrintScope::Sheet(2)).unwrap();
@@ -1871,7 +1882,7 @@ pub(crate) fn print_item_labels(
             for (offset, origin) in origins.iter_mut().enumerate().filter(|(i, _)| fields[*i]) {
                 let col = left + offset as u32;
                 if sheet
-                    .cell(row, col)
+                    .display_cell(row, col)
                     .is_some_and(|cell| !cell.display.is_empty())
                 {
                     *origin = Some(row);
