@@ -5644,7 +5644,12 @@ fn overflow_rects(
         return (rect, rect, None);
     }
     let angle = cell_angle(style.text_rotation);
-    let (_, height, width) = if angle != 0.
+    let (_, height, width) = if angle == 0.
+        && cell.phonetic_alignment == Some(PhoneticAlignment::NoControl)
+        && let Some((width, height)) = natural_horizontal_phonetic_size(cell, engine, &style)
+    {
+        (Vec::new(), height, width)
+    } else if angle != 0.
         && cell.show_phonetic
         && let Some(layout) =
             shape_rotated_phonetic(engine, cell, &style, 1_000_000., text_alignment(align))
@@ -5894,6 +5899,53 @@ fn sideways_cell_overflow_reserves_room_for_phonetics() {
     assert!(span(&sheet, &mut engine).is_some());
     sheet.ensure_cell(1, 2).input = "隣接セル".into();
     assert!(span(&sheet, &mut engine).is_none());
+}
+
+#[test]
+fn unaligned_horizontal_phonetic_can_extend_into_a_blank_neighbor() {
+    let mut sheet = Sheet::new("Sheet");
+    let cell = sheet.ensure_cell(1, 1);
+    cell.input = "東京".into();
+    cell.display = cell.input.clone();
+    cell.original_input = Some(cell.input.clone());
+    cell.phonetic_text = Some("とうきょうとちよだく".into());
+    cell.phonetic_runs = vec![PhoneticRun {
+        start: 0,
+        end: 2,
+        text: "とうきょうとちよだく".into(),
+    }];
+    cell.show_phonetic = true;
+    cell.phonetic_alignment = Some(PhoneticAlignment::NoControl);
+    cell.phonetic_font = Some(Style {
+        size: 10.,
+        ..Style::default()
+    });
+    let mut engine = TextEngine::default();
+    let columns = [(1, 0., 32.), (2, 32., 140.)];
+    let rows = [(1, 0., 60.)];
+    let clip = |sheet: &Sheet, engine: &mut TextEngine| {
+        overflow_rects(
+            sheet,
+            sheet.cell(1, 1).unwrap(),
+            1,
+            0,
+            &columns,
+            &[],
+            engine,
+            [0., 0., 32., 60.],
+            (1., None),
+        )
+        .1
+    };
+    assert_eq!(clip(&sheet, &mut engine), [0., 0., 172., 60.]);
+    let draws = sheet_draws(&sheet, &rows, &columns, &mut engine, 1., false);
+    assert!(
+        draws.iter().any(
+            |draw| matches!(draw, Draw::Glyph(glyph) if glyph.unicode == "く" && glyph.x > 32.)
+        )
+    );
+    sheet.ensure_cell(1, 2).input = "右隣".into();
+    assert_eq!(clip(&sheet, &mut engine), [0., 0., 32., 60.]);
 }
 
 #[test]
