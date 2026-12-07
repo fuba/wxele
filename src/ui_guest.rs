@@ -509,7 +509,7 @@ pub extern "C" fn sheet_ruby_controls(state: u32) -> u64 {
             control(Emphasis, range_enabled),
             control(ResetFormat, range_enabled),
         ];
-        if enabled && has(SHEET_RUBY_MULTIPLE_READINGS) {
+        if has(SHEET_RUBY_HAS_READING) && has(SHEET_RUBY_MULTIPLE_READINGS) {
             controls[0] = control(ChooseReading, true);
         } else {
             controls.rotate_left(1);

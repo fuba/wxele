@@ -5757,7 +5757,7 @@ mod tests {
             let first =
                 sheet_ruby_controls(state | SHEET_RUBY_FORMATTING | SHEET_RUBY_MULTIPLE_READINGS)
                     .next();
-            let expected_first = if expected {
+            let expected_first = if state & SHEET_RUBY_HAS_READING != 0 {
                 (ChooseReading, true)
             } else {
                 (Alignment, false)

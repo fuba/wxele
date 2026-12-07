@@ -629,6 +629,35 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn read_only_cell_menu_can_inspect_each_partial_reading() {
+        let mut app = app();
+        let _ = app.update(Message::CellInput("東京大阪".into()));
+        for (base, reading) in [("東京", "とうきょう"), ("大阪", "おおさか")] {
+            let _ = app.update(Message::SheetPhoneticBaseDraft(base.into()));
+            let _ = app.update(Message::SheetPhoneticDraft(reading.into()));
+            let _ = app.update(Message::ApplySheetPhonetic);
+        }
+        let _ = app.update(Message::Select(1, 2));
+        app.doc_mut().read_only = true;
+        let history = app.tabs[0].undo.len();
+        let _ = app.update(Message::OpenGridContextMenu {
+            cell: (1, 1),
+            point: Point::new(60., 35.),
+        });
+        let _ = app.update(Message::GridContextCommand(
+            crate::ui_abi::GridContextCommand::Phonetics,
+        ));
+        assert!(app.sheet_phonetics_open);
+        assert_eq!(app.sheet_phonetic_draft, "とうきょう");
+        let before = serde_json::to_vec(app.doc()).unwrap();
+        let _ = app.update(Message::SelectSheetPhonetic(2, 4));
+        assert_eq!(app.sheet_phonetic_base, "大阪");
+        assert_eq!(app.sheet_phonetic_draft, "おおさか");
+        assert_eq!(serde_json::to_vec(app.doc()).unwrap(), before);
+        assert_eq!(app.tabs[0].undo.len(), history);
+    }
+
+    #[test]
     fn phonetic_toolbar_selects_the_only_partial_reading() {
         let mut app = app();
         let _ = app.update(Message::CellInput("が👩‍💻か\u{3099}".into()));
@@ -57571,12 +57600,12 @@ impl App {
                 self.reset_ribbon_commands = true;
             }
             Message::SelectSheetPhonetic(start, end) => {
-                if !self.doc().read_only && !self.preview && !self.browser {
+                if !self.preview && !self.browser {
                     if let Some(task) = self.rejected_cell_input() {
                         return task;
                     }
                     self.commit();
-                    if self.select_sheet_phonetic(start, end) {
+                    if self.select_sheet_phonetic(start, end) && !self.doc().read_only {
                         return Task::batch([
                             widget::operation::focus("ribbon-phonetic-reading"),
                             widget::operation::select_all("ribbon-phonetic-reading"),
