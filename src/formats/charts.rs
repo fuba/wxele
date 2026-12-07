@@ -10407,8 +10407,7 @@ pub(super) fn patch_chart_xml(
             let text_changed = refresh_chart_text_caches(root, sheets);
             let series_changed = root
                 .child_mut("plotArea")
-                .and_then(|plot| plot.child_mut("bubbleChart"))
-                .is_some_and(|group| refresh_chart_caches(group, sheet, sheets));
+                .is_some_and(|plot| refresh_plot_caches(plot, sheet, sheets, false));
             text_changed || series_changed
         });
         let legend_changed = legend_changed(&chart.edits) || rebound;
@@ -10523,12 +10522,6 @@ pub(super) fn patch_chart_xml(
         if chart.kind == "ドーナツ" {
             changed |= pie_option(group, "holeSize", chart.pie.hole_size as u16, 10);
         }
-        changed |= refresh_chart_caches_with_date_axis(
-            group,
-            sheet,
-            sheets,
-            chart.category_labels.date_axis,
-        );
     } else if chart.edits.range {
         return Err("編集するグラフ系列がありません".into());
     }
@@ -10575,6 +10568,9 @@ pub(super) fn patch_chart_xml(
     }
     if let Some(root) = xml.child_mut("chart") {
         changed |= refresh_chart_text_caches(root, sheets);
+        if let Some(plot) = root.child_mut("plotArea") {
+            changed |= refresh_plot_caches(plot, sheet, sheets, false);
+        }
     }
     if legend_changed(&chart.edits) || rebound {
         update_legend(xml, chart, rebound)?;

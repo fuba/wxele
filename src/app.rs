@@ -33926,6 +33926,28 @@ mod format_editor_tests {
                 if linked == Some("元セル") {
                     assert!(pages.iter().any(|page| page.draws.iter().any(|draw| matches!(draw,
                         layout::Draw::Glyph(glyph) if glyph.unicode == "元" && glyph.x < page.width / 2.))));
+                    let mut edited = saved.clone();
+                    let Content::Sheets(sheets) = &mut edited.content else {
+                        unreachable!()
+                    };
+                    sheets[0].ensure_cell(2, 4).input = "9".into();
+                    let part = sheets[0].charts[0].source_part.clone().unwrap();
+                    edited.recalculate();
+                    let package = formats::xlsx::write(&edited).unwrap();
+                    let xml = package.get(&part).unwrap();
+                    let cache = xml
+                        .child("chart").unwrap()
+                        .child("plotArea").unwrap()
+                        .child("areaChart").unwrap()
+                        .child("ser").unwrap()
+                        .child("val").unwrap()
+                        .child("numRef").unwrap()
+                        .child("numCache").unwrap();
+                    let values = cache.elements().filter(|node| node.local() == "pt")
+                        .map(|point| point.child("v").unwrap().text())
+                        .collect::<Vec<_>>();
+                    assert_eq!(values, ["3", "9"]);
+                    assert_eq!(cache.child("formatCode").unwrap().text(), "0\" 履歴\"");
                 }
                 if linked == Some("キャッシュ") {
                     assert!(pages.iter().any(|page| page.draws.iter().any(|draw| matches!(draw,
