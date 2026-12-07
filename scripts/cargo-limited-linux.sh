@@ -41,9 +41,18 @@ else
     [[ "$cargo_root" == /* ]] || cargo_root="$workspace/$cargo_root"
     requested_caches=("$cargo_root/registry" "$cargo_root/git")
 fi
-for cache in "${requested_caches[@]}"; do
-    [[ "$cache" == /* && ( -d "$cache" || ( -z "${WXELE_CARGO_CACHE_DIRS:-}" && ! -e "$cache" && ! -L "$cache" ) ) ]] ||
-        { printf '%s\n' 'WXELE_CARGO_CACHE_DIRS requires existing absolute directories.' >&2; exit 2; }
+default_cache_count=0
+if [[ -z "${WXELE_CARGO_CACHE_DIRS:-}" ]]; then
+    default_cache_count=${#requested_caches[@]}
+fi
+if [[ -n "${WXELE_CARGO_EXTRA_CACHE_DIRS:-}" ]]; then
+    IFS=: read -r -a extra_caches <<< "$WXELE_CARGO_EXTRA_CACHE_DIRS"
+    requested_caches+=("${extra_caches[@]}")
+fi
+for index in "${!requested_caches[@]}"; do
+    cache=${requested_caches[index]}
+    [[ "$cache" == /* && ( -d "$cache" || ( "$index" -lt "$default_cache_count" && ! -e "$cache" && ! -L "$cache" ) ) ]] ||
+        { printf '%s\n' 'Cargo cache overrides and extra cache paths require existing absolute directories.' >&2; exit 2; }
     cache=$(realpath -m -- "$cache")
     for directory in "$target" "$other" "${cache_dirs[@]}"; do
         [[ -z "$directory" || ( "$cache" != / && "$cache" != "$directory" && "$cache" != "$directory/"* && "$directory" != "$cache/"* ) ]] ||

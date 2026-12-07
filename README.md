@@ -409,7 +409,7 @@ PowerShell がない Linux / WSL では、Bash と GNU coreutils・flock・setsi
 
 Windows から WSL の共有キャッシュも計測する場合は、`WXELE_CARGO_WSL_TARGET` と一緒に `WXELE_CARGO_WSL_CACHE_DIRS` を指定します。WSL 内の絶対パスをコロンで区切って並べます（例 `/home/user/.cargo/registry:/home/user/.cargo/git`）。登録したディレクトリはビルド中も計測されるので、同じ容量を固定の予約枠に含める必要はありません。
 
-WSL から Windows 側も計測する場合は、`WXELE_CARGO_OTHER_TARGET` と `WXELE_CARGO_CACHE_DIRS` に `/mnt/c/...` から始まるマウント先のパスを指定できます。Windows 側のワークスペースが存在すれば、まだ作成されていない `target` も登録できます。最初のビルドで作成された時点から容量を計測します。
+WSL から Windows 側も計測する場合は、`WXELE_CARGO_OTHER_TARGET` と `WXELE_CARGO_CACHE_DIRS` に `/mnt/c/...` から始まるマウント先のパスを指定できます。Linux 側の Cargo キャッシュの自動計測に Windows 側などのキャッシュを追加するには、`WXELE_CARGO_EXTRA_CACHE_DIRS` に既存の絶対パスをコロン区切りで指定します。Windows 側のワークスペースが存在すれば、まだ作成されていない `target` も登録できます。最初のビルドで作成された時点から容量を計測します。
 
 依存監査は対象 OS の通常・ビルド・開発依存と有効な機能を確認します。Cargo のネイティブリンク宣言も検査し、macOS の OS バインディング以外の未審査の宣言を拒否します。ルート直下、アプリ・ビルド用ディレクトリ、テスト、実装例に置かれた JavaScript・Node.js 関連ファイルも検出します。
 JS/Node、Web バックエンド、C/C++ の文書・フォント・圧縮エンジン等を拒否します。

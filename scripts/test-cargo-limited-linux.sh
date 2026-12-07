@@ -141,6 +141,7 @@ run_case() {
 }
 runner=(bash "$project/scripts/cargo-limited-linux.sh")
 export WXELE_CARGO_RESERVED_BYTES=0 WXELE_CARGO_OTHER_TARGET= WXELE_CARGO_CACHE_DIRS= WXELE_FAKE_MODE=ok
+export WXELE_CARGO_EXTRA_CACHE_DIRS=
 run_case 0 "${runner[@]}" test --locked -- --target-dir runner-dir
 arguments=$(cat "$WXELE_FAKE_LOG")
 [[ "$arguments" == *"$project/target"* && "$arguments" == *$'--\n--target-dir\nrunner-dir'* ]]
@@ -213,6 +214,11 @@ WXELE_CARGO_CACHE_DIRS="$test_root/cache one" WXELE_CARGO_RESERVED_BYTES=4998500
 WXELE_CARGO_RESERVED_BYTES=4999000000 WXELE_FAKE_MODE=create_default_cache \
     run_case 75 "${runner[@]}" check
 [[ "$(stat -c %s "$CARGO_HOME/registry/probe")" == 2000000 ]]
+before=$(wc -l <"$WXELE_FAKE_LOG")
+WXELE_CARGO_EXTRA_CACHE_DIRS="$test_root/cache two" WXELE_CARGO_RESERVED_BYTES=4997500000 \
+    run_case 75 "${runner[@]}" check
+[[ "$(wc -l <"$WXELE_FAKE_LOG")" == "$before" ]]
+WXELE_CARGO_EXTRA_CACHE_DIRS="$CARGO_HOME/registry" run_case 2 "${runner[@]}" check
 rmdir -- "$project/target"
 ln -s -- "$test_root/other" "$project/target"
 run_case 2 "${runner[@]}" check
@@ -244,4 +250,4 @@ WXELE_CARGO_CACHE_DIRS="$test_root/empty-cache" WXELE_CARGO_RESERVED_BYTES=49999
 sleep 8
 [[ ! -e "$test_root/late1" && ! -e "$test_root/late2" && ! -e "$test_root/late_cache" && ! -e "$test_root/late_measurement" ]]
 [[ "$(cat "$project/source-sentinel")" == keep && "$(cat "$test_root/other/sentinel")" == other ]]
-printf '%s\n' '25 Linux build-budget checks passed (arguments, validation, exit status, pre-build headroom, scoped and full cleanup, process groups, combined budget, newly created targets and Cargo caches, allocated bytes, unreclaimed files, symlinks, hard links, measurement retries and failures, slow external measurement and build completion during measurement).'
+printf '%s\n' '27 Linux build-budget checks passed (arguments, validation, exit status, pre-build headroom, scoped and full cleanup, process groups, combined budget, newly created targets and Cargo caches, allocated bytes, unreclaimed files, symlinks, hard links, measurement retries and failures, slow external measurement and build completion during measurement).'
