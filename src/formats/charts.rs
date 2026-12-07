@@ -11037,6 +11037,7 @@ pub(crate) fn scatter_chart_xml(sheet: &Sheet, sheets: &[Sheet], chart: &Chart) 
     update_plot_paint(&mut xml, chart, true)?;
     update_chart_area_paint(&mut xml, chart, true)?;
     update_axis_titles(&mut xml, chart, true)?;
+    refresh_chart_text_caches(xml.child_mut("chart").unwrap(), sheets);
     update_legend(&mut xml, chart, true)?;
     set_chart_identity(&mut xml, &chart.id);
     Ok(xml)

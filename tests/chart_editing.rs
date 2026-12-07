@@ -1029,6 +1029,10 @@ fn check_xy_error_bars(kind: &str, group: &str, range: &str) {
         sheet.ensure_cell(row, 3).input = (row * 10).to_string();
         sheet.ensure_cell(row, 4).input = row.to_string();
     }
+    let chart = &mut sheet.charts[0];
+    chart.title_reference = Some("'O''Brien 日本語'!$A$1".into());
+    chart.category_labels.title_reference = Some("'O''Brien 日本語'!$A$2".into());
+    chart.axis_display.title_reference = Some("'O''Brien 日本語'!$A$3".into());
     formats::save(&mut document, &file).unwrap();
     let part = self::sheet(&document).charts[0]
         .source_part
@@ -1036,6 +1040,22 @@ fn check_xy_error_bars(kind: &str, group: &str, range: &str) {
         .unwrap();
     let mut package = Package::read(&file).unwrap();
     let mut xml = package.get(&part).unwrap();
+    let root = xml.child("chart").unwrap();
+    let cached_title = |parent: &Element| {
+        parent.child("title").unwrap()
+            .child("tx").unwrap()
+            .child("strRef").unwrap()
+            .child("strCache").unwrap()
+            .child("pt").unwrap()
+            .child("v").unwrap()
+            .text()
+    };
+    assert_eq!(cached_title(root), "Item 1");
+    let axis_titles = root.child("plotArea").unwrap().elements()
+        .filter(|node| node.local() == "valAx")
+        .map(cached_title)
+        .collect::<Vec<_>>();
+    assert_eq!(axis_titles, ["Item 2", "Item 3"]);
     let series = xml
         .child_mut("chart")
         .unwrap()
