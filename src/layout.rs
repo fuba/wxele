@@ -24101,7 +24101,7 @@ fn horizontal_legend_height(
     let limit = (h * 0.4)
         .max(legend_line_height(chart) + 4.)
         .min((h - 32.).max(0.));
-    (legend_entries(chart, engine, items, w, limit, true).1 + 6.).min(limit)
+    (legend_entries(chart, engine, items, w, limit, true).used_height + 6.).min(limit)
 }
 
 fn vertical_legend_width(
@@ -24214,8 +24214,14 @@ fn draw_legend_with_trendlines(
         chart.legend_side(),
         LegendPosition::Top | LegendPosition::Bottom | LegendPosition::Auto
     );
-    let (entries, used_height, cell, inset, gap) =
-        legend_entries(chart, engine, items, w, h, horizontal);
+    let LegendLayout {
+        entries,
+        used_height,
+        cell,
+        inset,
+        gap,
+        overflow,
+    } = legend_entries(chart, engine, items, w, h, horizontal);
     let label_offset = legend_entry_label_offset(chart, gap, cell, style.size);
     let shown = entries.len();
     let start = if !horizontal && chart.legend_side() != LegendPosition::TopRight {
@@ -24226,7 +24232,7 @@ fn draw_legend_with_trendlines(
     for (i, (&(offset_x, offset_y, height), (label, color))) in
         entries.iter().zip(items).enumerate()
     {
-        let overflow = i + 1 == shown && items.len() > shown;
+        let overflow = overflow && i + 1 == shown;
         let xx = x + inset + offset_x;
         let yy = start + offset_y;
         let line = line.min(height);
@@ -24379,7 +24385,15 @@ fn draw_legend_with_trendlines(
     page.draws.push(Draw::EndClip);
 }
 
-/// Computes entry positions, occupied height and column width inside a legend.
+struct LegendLayout {
+    entries: Vec<(f32, f32, f32)>,
+    used_height: f32,
+    cell: f32,
+    inset: f32,
+    gap: f32,
+    overflow: bool,
+}
+
 fn legend_entries(
     chart: &Chart,
     engine: &mut TextEngine,
@@ -24387,7 +24401,7 @@ fn legend_entries(
     width: f32,
     height: f32,
     horizontal: bool,
-) -> (Vec<(f32, f32, f32)>, f32, f32, f32, f32) {
+) -> LegendLayout {
     let mut style = chart.legend_style();
     style.wrap = true;
     let line = legend_line_height(chart);
@@ -24467,17 +24481,36 @@ fn legend_entries(
             used = used.max(top);
         }
     }
-    // If one long label consumes the whole frame, keep part of the label
-    // visible above the overflow count whenever two entries can fit.
-    if let [(_, _, first_height)] = entries.as_mut_slice()
-        && items.len() > 1
-        && available >= 2. * line
-    {
-        *first_height = (*first_height).min(available - line);
-        used = *first_height + line;
-        entries.push((0., used - line, line));
+    let overflow = items.len() > entries.len();
+    if overflow {
+        let (x, y) = if horizontal {
+            (0., used)
+        } else {
+            entries
+                .last()
+                .map_or((0., 0.), |&(x, y, height)| (x, y + height))
+        };
+        if y + line <= available {
+            // The count can fit even when the next full label cannot.
+            entries.push((x, y, line));
+            used = used.max(y + line);
+        } else if let [(_, _, first_height)] = entries.as_mut_slice()
+            && available >= 2. * line
+        {
+            // Keep part of the first label visible above the count.
+            *first_height = (*first_height).min(available - line);
+            used = *first_height + line;
+            entries.push((0., used - line, line));
+        }
     }
-    (entries, used, cell, inset, gap)
+    LegendLayout {
+        entries,
+        used_height: used,
+        cell,
+        inset,
+        gap,
+        overflow,
+    }
 }
 // Bound width measurement work even when a pie chart contains thousands of points.
 fn legend_item_width(
@@ -32926,6 +32959,47 @@ mod glyph_image_tests {
                 })
                 .collect();
             assert_eq!(labels, "東京大阪", "{side:?}");
+        }
+    }
+
+    #[test]
+    fn legend_count_uses_free_space_before_replacing_a_fitted_label() {
+        let mut chart: Chart = serde_json::from_value(serde_json::json!({
+            "kind": "棒", "range": "A1:B4", "title": "比較"
+        }))
+        .unwrap();
+        let items = [
+            ("甲".into(), [20, 130, 120, 255]),
+            ("乙".into(), [120, 20, 130, 255]),
+            ("長い系列名".repeat(30), [130, 120, 20, 255]),
+        ];
+        let mut engine = TextEngine::default();
+        for side in [LegendPosition::Bottom, LegendPosition::Right] {
+            chart.legend_position = side;
+            let mut page = Page {
+                width: 100.,
+                height: 66.,
+                label: String::new(),
+                draws: vec![],
+            };
+            draw_legend(
+                &mut page,
+                &chart,
+                &mut engine,
+                [0., 0., 100., 66.],
+                &items,
+                &[],
+                None,
+            );
+            let labels: String = page
+                .draws
+                .iter()
+                .filter_map(|draw| match draw {
+                    Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(labels, "甲乙+1 系列", "{side:?}");
         }
     }
 
