@@ -2693,9 +2693,27 @@ fn prepare_refresh_with_edit(
                 .ok_or("レポートフィルターの選択を変更できません")?;
             let sheet = &sheets[index];
             let filter_cell = (row, col, row, col);
-            let part = sheet.source_part.as_deref().ok_or(UNSUPPORTED)?;
-            if overlaps_worksheet_table(package, part, &doc.pivot_record_edits, filter_cell)? {
+            let sheet_part = sheet.source_part.as_deref().ok_or(UNSUPPORTED)?;
+            if overlaps_worksheet_table(package, sheet_part, &doc.pivot_record_edits, filter_cell)? {
                 return Err("レポートフィルターの表示セルが既存のテーブルと重なっています".into());
+            }
+            if (source.name == sheet.name && overlaps(cache.area, filter_cell))
+                || source_caches
+                    .iter()
+                    .any(|cache| cache.sheet == sheet.name && overlaps(cache.area, filter_cell))
+                || sheet_tables(package, sheet_part, &doc.pivot_record_edits)?
+                    .iter()
+                    .filter(|other| other.part != *part)
+                    .any(|other| {
+                        crate::model::range(&other.location)
+                            .is_some_and(|area| overlaps(area, filter_cell))
+                            || other
+                                .filter_layout
+                                .as_ref()
+                                .is_some_and(|layout| layout.intersects(filter_cell))
+                    })
+            {
+                return Err("レポートフィルターの表示セルが元データまたは別のピボットと重なっています".into());
             }
             if super::super::xlsx::has_cell_annotations(package, sheet, filter_cell)? {
                 return Err("レポートフィルターの表示セルにメモまたはリンクがあります".into());

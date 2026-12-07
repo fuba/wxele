@@ -1197,6 +1197,26 @@ mod tests {
                 Some(expected),
             );
         }
+        let mut overlapping = doc.clone();
+        let package = std::sync::Arc::make_mut(overlapping.package.as_mut().unwrap());
+        let rel_part = relpath(&sheet_part);
+        let mut rels = package.get(&rel_part).unwrap();
+        rels.push(
+            rels.new_child("Relationship")
+                .with("Id", "rIdOtherPivot")
+                .with("Type", &format!("{REL}/pivotTable"))
+                .with("Target", "../pivotTables/filter-overlap.xml"),
+        );
+        package.put(&rel_part, &rels);
+        let mut other = Element::new("pivotTableDefinition").with("name", "別のピボット");
+        other.push(other.new_child("location").with("ref", "B1:B2"));
+        package.put("xl/pivotTables/filter-overlap.xml", &other);
+        assert_eq!(
+            pivot_cache::prepare_page_filter_change(&overlapping, 1, (top, 1), 2, Some(1))
+                .err()
+                .as_deref(),
+            Some("レポートフィルターの表示セルが元データまたは別のピボットと重なっています"),
+        );
         pivot_cache::prepare_page_filter_change(&doc, 1, (top, 1), 2, Some(1))
             .unwrap()
             .apply(&mut doc);
