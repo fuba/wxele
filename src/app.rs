@@ -7559,6 +7559,13 @@ mod format_editor_tests {
             app.sheet_selection_summary(&sheets[0]).as_deref(),
             Some("平均 4  件数 3  合計 8")
         );
+        let before = [app.selected, app.end];
+        let _ = app.update(Message::GridSelect(5, 2));
+        let _ = app.update(Message::GridDragCell(6, 3));
+        let _ = app.update(Message::GridCancelSelectionDrag(Some(before)));
+        assert_eq!([app.selected, app.end], before);
+        assert_eq!(app.cell_address, "A1:A3");
+        assert!(!app.grid_selection_dragging);
         let _ = app.update(Message::Scroll(1, 0));
         assert!(app.selection_summary_cache.borrow().is_some());
         app.filter = "6".into();
@@ -9662,9 +9669,12 @@ mod format_editor_tests {
                 origin: (Some(1), 0),
                 step: (1, 0),
             });
-            assert!(
-                canvas::Program::update(&drag_grid, &mut drag, &cancel, bounds, cursor).is_some()
-            );
+            assert!(matches!(
+                canvas::Program::update(&drag_grid, &mut drag, &cancel, bounds, cursor)
+                    .and_then(|action| action.into_inner().0),
+                Some(Message::GridCancelSelectionDrag(Some([anchor, end])))
+                    if anchor == drag_grid.selected && end == drag_grid.end
+            ));
             assert!(drag.dimension_drag.is_none());
             assert!(!drag.dragging);
             assert!(drag.edge_scroll_at.is_none());
@@ -35625,7 +35635,7 @@ pub enum Message {
     GridExtendDimension(crate::sheet_edit::Axis, u32),
     GridBeginDimensionDrag(crate::sheet_edit::Axis, u32, bool),
     GridFinishDimensionDrag(Option<(crate::sheet_edit::Axis, u32)>),
-    GridCancelSelectionDrag,
+    GridCancelSelectionDrag(Option<[(u32, u32); 2]>),
     GridDragDimension {
         axis: crate::sheet_edit::Axis,
         index: u32,
@@ -43735,7 +43745,7 @@ impl App {
                 | Message::GridFinishSelection(..)
                 | Message::GridFinishDrag(..)
                 | Message::GridFinishDimensionDrag(..)
-                | Message::GridCancelSelectionDrag
+                | Message::GridCancelSelectionDrag(..)
                 | Message::Scroll(..)
                 | Message::ScrollSheetTo(..)
                 | Message::ScrollRibbon(_)
@@ -44793,7 +44803,14 @@ impl App {
                     });
                 }
             }
-            Message::GridCancelSelectionDrag => self.grid_selection_dragging = false,
+            Message::GridCancelSelectionDrag(selection) => {
+                self.grid_selection_dragging = false;
+                if let Some([start, end]) = selection
+                    && (self.selected, self.end) != (start, end)
+                {
+                    self.select_cells(start, end);
+                }
+            }
             Message::GridSelectDimension(axis, index)
             | Message::GridExtendDimension(axis, index) => {
                 let limits = self.doc().sheet_cell_limits();
@@ -63124,6 +63141,7 @@ struct GridState {
     pending_pointer: Option<Point>,
     dragging: bool,
     drag_scroll_recheck: bool,
+    selection_before_drag: Option<[(u32, u32); 2]>,
     fill_drag: Option<(PrintArea, Option<PrintArea>)>,
     fill_copy_only: bool,
     fill_click: Option<(PrintArea, iced::advanced::mouse::Click)>,
@@ -64719,6 +64737,7 @@ impl canvas::Program<Message> for Grid<'_> {
             state.dimension_drag = None;
             state.dimension_resize = None;
             state.break_drag = None;
+            state.selection_before_drag = None;
             state.drag_scroll_recheck = false;
             state.edge_scroll_at = None;
             state.edge_scroll_progress = None;
@@ -64972,10 +64991,11 @@ impl canvas::Program<Message> for Grid<'_> {
             state.edge_scroll_progress = None;
             state.last_drag_cell = None;
             state.cell_click = None;
+            let selection = state.selection_before_drag.take();
             let action = if self.formula_picking {
                 canvas::Action::publish(Message::CancelCellDraft)
             } else {
-                canvas::Action::publish(Message::GridCancelSelectionDrag)
+                canvas::Action::publish(Message::GridCancelSelectionDrag(selection))
             };
             return Some(action.and_capture());
         }
@@ -64991,6 +65011,7 @@ impl canvas::Program<Message> for Grid<'_> {
                 | canvas::Event::Window(iced::window::Event::RedrawRequested(_)) => {
                     if release {
                         state.dimension_drag = None;
+                        state.selection_before_drag = None;
                         state.drag_scroll_recheck = false;
                         state.edge_scroll_at = None;
                         state.edge_scroll_progress = None;
@@ -65124,6 +65145,7 @@ impl canvas::Program<Message> for Grid<'_> {
                 canvas::Event::Mouse(mouse::Event::CursorLeft)
                 | canvas::Event::Window(iced::window::Event::Unfocused) => {
                     state.dimension_drag = None;
+                    state.selection_before_drag = None;
                     state.edge_scroll_at = None;
                     state.edge_scroll_progress = None;
                     if self.formula_picking {
@@ -65303,6 +65325,7 @@ impl canvas::Program<Message> for Grid<'_> {
                 state.edge_scroll_at = None;
                 state.edge_scroll_progress = None;
                 let was_dragging = std::mem::take(&mut state.dragging);
+                state.selection_before_drag = None;
                 state.last_drag_cell = None;
                 state.drag_scroll_recheck = false;
                 state.cell_click = None;
@@ -65582,6 +65605,7 @@ impl canvas::Program<Message> for Grid<'_> {
             state.dragging = false;
             state.edge_scroll_at = None;
             state.dimension_drag = Some((axis, Some(index)));
+            state.selection_before_drag = Some([self.selected, self.end]);
             state.edge_scroll_progress = None;
             state.drag_scroll_recheck = false;
             let message = Message::GridBeginDimensionDrag(axis, index, state.shift_down);
@@ -65649,6 +65673,11 @@ impl canvas::Program<Message> for Grid<'_> {
         let was_dragging = state.dragging;
         let (action, dragging) = ui_runtime::grid_pointer(event, target, was_dragging);
         state.dragging = dragging;
+        if dragging && !was_dragging {
+            state.selection_before_drag = Some([self.selected, self.end]);
+        } else if !dragging {
+            state.selection_before_drag = None;
+        }
         let message = match (action, hit) {
             (A::ToggleOutline, Hit::Outline(axis, index)) => {
                 Some(Message::ToggleDimensionGroup(axis, Some(index)))
