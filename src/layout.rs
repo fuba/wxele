@@ -26437,6 +26437,53 @@ fn horizontal_rotated_category_labels_use_their_projected_width() {
 }
 
 #[test]
+fn short_horizontal_date_axis_keeps_endpoint_labels_separate_in_both_orders() {
+    let mut sheet = Sheet::new("Dates");
+    for (row, date) in [(1, "45000"), (2, "45001"), (3, "45002"), (4, "45003")] {
+        sheet.ensure_cell(row, 1).value = date.into();
+        sheet.ensure_cell(row, 2).value = row.to_string();
+    }
+    let mut chart = Chart::new("", "横棒", "A1:B4");
+    chart.category_labels.date_axis = true;
+    chart.category_labels.date_number_format = Some("\"D\"dd".into());
+    chart.category_labels.date_intervals[0] = Some(("1".into(), "days".into()));
+    chart.category_labels.label_style = Some(PieLabelTextStyle {
+        size_hundredths: 1200,
+        ..Default::default()
+    });
+    let mut order = Vec::new();
+    for reversed in [false, true] {
+        chart.axes.category_reversed = reversed;
+        let mut engine = TextEngine::default();
+        let page = chart_surface_in_workbook(
+            &sheet,
+            std::slice::from_ref(&sheet),
+            &chart,
+            &mut engine,
+            320.,
+            145.,
+        );
+        let mut labels: Vec<_> = page.draws.iter().filter_map(|draw| match draw {
+            Draw::Glyph(glyph) if glyph.unicode == "D" => engine.glyph_ink_bounds(glyph, 4.),
+            _ => None,
+        }).collect();
+        assert!(labels.len() >= 2, "{labels:?}");
+        assert!(labels.iter().all(|bounds| bounds[1] >= 0 && bounds[3] <= 580));
+        let positions: Vec<_> = labels.iter().map(|bounds| bounds[1]).collect();
+        labels.sort_by_key(|bounds| bounds[1]);
+        assert!(labels.windows(2).all(|pair| pair[0][3] <= pair[1][1]), "{labels:?}");
+        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{positions:?}");
+        let digits: String = page.draws.iter().filter_map(|draw| match draw {
+            Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+            _ => None,
+        }).collect();
+        let endpoints: Vec<_> = digits.match_indices('D').map(|(index, _)| &digits[index + 1..index + 3]).collect();
+        order.push([endpoints[0].to_owned(), endpoints.last().unwrap().to_string()]);
+    }
+    assert_eq!(order[0], [order[1][1].clone(), order[1][0].clone()]);
+}
+
+#[test]
 fn horizontal_date_axis_reserves_room_for_formatted_bounds() {
     let mut chart = Chart::new("", "横棒", "A1:B2");
     chart.category_labels.date_base_unit = DateAxisBaseUnit::Automatic;
