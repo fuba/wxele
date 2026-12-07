@@ -115,6 +115,7 @@ measure() {
     return 1
 }
 measure_targets() {
+    validate_target || return $?
     own_bytes=$(measure "$target") || return $?
     other_bytes=0
     if [[ -n "$other" ]]; then
@@ -127,6 +128,10 @@ measure_targets() {
     cache_bytes=0
     local cache bytes
     for cache in "${cache_dirs[@]}"; do
+        if [[ -L "$cache" || ( -e "$cache" && ! -d "$cache" ) ]]; then
+            printf 'Unexpected Cargo cache path: %s\n' "$cache" >&2
+            return 2
+        fi
         bytes=$(measure "$cache" --count-links) || return $?
         cache_bytes=$((cache_bytes + bytes))
     done

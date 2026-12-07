@@ -81,6 +81,11 @@ case "${WXELE_FAKE_MODE:-ok}" in
         truncate -s 2000000 "$CARGO_HOME/registry/probe"
         sleep 12
         ;;
+    redirect_default_cache)
+        mv -- "$CARGO_HOME/registry" "$CARGO_HOME/registry-original"
+        ln -s -- "$WXELE_FAKE_TARGET" "$CARGO_HOME/registry"
+        sleep 12
+        ;;
 esac
 FAKE
 chmod +x "$test_root/bin/cargo"
@@ -214,6 +219,11 @@ WXELE_CARGO_CACHE_DIRS="$test_root/cache one" WXELE_CARGO_RESERVED_BYTES=4998500
 WXELE_CARGO_RESERVED_BYTES=4999000000 WXELE_FAKE_MODE=create_default_cache \
     run_case 75 "${runner[@]}" check
 [[ "$(stat -c %s "$CARGO_HOME/registry/probe")" == 2000000 ]]
+WXELE_FAKE_MODE=redirect_default_cache run_case 1 "${runner[@]}" check
+[[ "$(cat "$test_root/output")" == *'Unexpected Cargo cache path:'* ]]
+[[ -L "$CARGO_HOME/registry" && -f "$CARGO_HOME/registry-original/probe" ]]
+rm -- "$CARGO_HOME/registry"
+mv -- "$CARGO_HOME/registry-original" "$CARGO_HOME/registry"
 before=$(wc -l <"$WXELE_FAKE_LOG")
 WXELE_CARGO_EXTRA_CACHE_DIRS="$test_root/cache two" WXELE_CARGO_RESERVED_BYTES=4997500000 \
     run_case 75 "${runner[@]}" check
@@ -250,4 +260,4 @@ WXELE_CARGO_CACHE_DIRS="$test_root/empty-cache" WXELE_CARGO_RESERVED_BYTES=49999
 sleep 8
 [[ ! -e "$test_root/late1" && ! -e "$test_root/late2" && ! -e "$test_root/late_cache" && ! -e "$test_root/late_measurement" ]]
 [[ "$(cat "$project/source-sentinel")" == keep && "$(cat "$test_root/other/sentinel")" == other ]]
-printf '%s\n' '27 Linux build-budget checks passed (arguments, validation, exit status, pre-build headroom, scoped and full cleanup, process groups, combined budget, newly created targets and Cargo caches, allocated bytes, unreclaimed files, symlinks, hard links, measurement retries and failures, slow external measurement and build completion during measurement).'
+printf '%s\n' '28 Linux build-budget checks passed (arguments, validation, exit status, pre-build headroom, scoped and full cleanup, process groups, combined budget, newly created targets and Cargo caches, allocated bytes, unreclaimed files, symlinks, hard links, measurement retries and failures, slow external measurement and build completion during measurement).'
