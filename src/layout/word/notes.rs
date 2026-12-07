@@ -1349,6 +1349,38 @@ mod tests {
     }
 
     #[test]
+    fn table_cell_widow_control_keeps_a_three_line_paragraph_together() {
+        let render = |lines, widow| {
+            let filler = r#"<w:p><w:r><w:t>Row line</w:t></w:r></w:p>"#.repeat(lines);
+            let body = format!(
+                r#"<w:tbl><w:tblPr><w:tblW w:type="dxa" w:w="4000"/><w:tblLayout w:type="fixed"/></w:tblPr>
+                <w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>
+                <w:tcPr><w:tcW w:type="dxa" w:w="4000"/></w:tcPr>
+                {filler}<w:p><w:pPr><w:widowControl w:val="{widow}"/></w:pPr>
+                <w:r><w:t>First</w:t><w:br/><w:t>Middle</w:t><w:br/><w:t>Last</w:t></w:r></w:p>
+                </w:tc></w:tr></w:tbl>"#
+            );
+            crate::layout::pages(&fixture(&body, ""), &mut TextEngine::default())
+                .unwrap()
+                .iter()
+                .map(glyphs)
+                .collect::<Vec<_>>()
+        };
+        let lines = (1..=10)
+            .find(|&lines| {
+                let pages = render(lines, 0);
+                matches!(
+                    (pages.iter().position(|text| text.contains("First")),
+                     pages.iter().position(|text| text.contains("Last"))),
+                    (Some(first), Some(last)) if first < last
+                )
+            })
+            .expect("the control table splits the paragraph");
+        let pages = render(lines, 1);
+        assert!(pages.iter().any(|text| text.contains("FirstMiddleLast")));
+    }
+
+    #[test]
     fn table_cell_keep_next_moves_linked_paragraphs_to_the_same_page() {
         let render = |lines, keep| {
             let filler = r#"<w:p><w:r><w:t>Row line</w:t></w:r></w:p>"#.repeat(lines);

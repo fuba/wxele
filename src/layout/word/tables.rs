@@ -1127,6 +1127,7 @@ fn body_cell(
         let mut references = block.notes.into_iter().peekable();
         let mut source = block.draws.into_iter();
         let line_count = block.lines.len();
+        let first_line = text_lines.len();
         let mut lines = block.lines.into_iter().enumerate().peekable();
         while let Some((index, line)) = lines.next() {
             measured_width = measured_width.max(line.width);
@@ -1224,6 +1225,14 @@ fn body_cell(
         if cell.text_direction == CellTextDirection::Horizontal {
             if block.rules.keep_lines {
                 keep_lines.push((paragraph_top, y));
+            } else if block.rules.widow_control {
+                let paragraph_lines = &text_lines[first_line..];
+                if let [first, second, ..] = paragraph_lines {
+                    keep_lines.push((first.top, second.bottom));
+                }
+                if let [_, .., penultimate, last] = paragraph_lines {
+                    keep_lines.push((penultimate.top, last.bottom));
+                }
             }
             if block.rules.keep_next {
                 keep_group_start.get_or_insert(paragraph_top);
