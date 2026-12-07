@@ -1708,6 +1708,9 @@ mod format_editor_tests {
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
             unreachable!()
         };
+        sheets[0].merges.push("A1:B2".into());
+        sheets[0].hidden_rows.insert(1);
+        sheets[0].hidden_columns.insert(1);
         let cell = sheets[0].ensure_cell(1, 1);
         cell.original_input = Some(cell.input.clone());
         cell.phonetic_text = Some("とうきょうおおさか".into());
@@ -1730,7 +1733,8 @@ mod format_editor_tests {
         });
         cell.show_phonetic = true;
         app.sync_cell();
-        let _ = app.update(Message::GridEditVisibleCell(1, 1));
+        let _ = app.update(Message::GridEditCell(2, 2));
+        assert_eq!(app.selected, (1, 1));
         let _ = app.update(Message::CellInput("新横浜・大阪".into()));
         assert!(app.grid_inline_edit);
         let history = app.tabs[0].undo.len();
@@ -44371,10 +44375,10 @@ impl App {
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
                 }
-                let (row, column) = match &self.doc().content {
+                let (row, column, bottom, right) = match &self.doc().content {
                     Content::Sheets(sheets) => sheets[self.sheet]
                         .merged_area_at(row, column)
-                        .map_or((row, column), |(top, left, _, _)| (top, left)),
+                        .unwrap_or((row, column, row, column)),
                     _ => return Task::none(),
                 };
                 if double_click
@@ -44398,8 +44402,14 @@ impl App {
                 }
                 self.grid_inline_edit = already_visible
                     || matches!(&self.doc().content, Content::Sheets(sheets)
-                        if sheets[self.sheet].row_height(row) > 0.
-                            && sheets[self.sheet].column_width(column) > 0.);
+                        if {
+                            let sheet = &sheets[self.sheet];
+                            let has_row = self.filtered_sheet_rows(sheet).map_or_else(
+                                || sheet.visible_row_bounds(row, bottom).is_some(),
+                                |rows| rows.range(row..=bottom).next().is_some(),
+                            );
+                            has_row && (column..=right).any(|col| sheet.column_width(col) > 0.)
+                        });
                 return widget::operation::focus("cell-input")
                     .chain(widget::operation::move_cursor_to_end("cell-input"));
             }
