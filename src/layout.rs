@@ -24362,7 +24362,15 @@ fn draw_legend_with_trendlines(
         let draws = engine.with_text_language(language, |engine| {
             if !overflow {
                 return engine
-                    .shape(label, &style, label_x, yy, label_width, label_height)
+                    .shape_metrics_aligned(
+                        label,
+                        &style,
+                        label_x,
+                        yy,
+                        label_width,
+                        label_height,
+                        Some(cosmic_text::Align::Left),
+                    )
                     .0;
             }
             let single_line = Style {
@@ -24372,13 +24380,14 @@ fn draw_legend_with_trendlines(
             let count = format!("+{}", items.len() - i);
             let full = format!("{count} {}", if pie { "項目" } else { "系列" });
             for caption in [&full, &count] {
-                let (draws, _, width) = engine.shape_metrics(
+                let (draws, _, width) = engine.shape_metrics_aligned(
                     caption,
                     &single_line,
                     label_x,
                     yy,
                     label_width,
                     label_height,
+                    Some(cosmic_text::Align::Left),
                 );
                 if width <= label_width {
                     return draws;
@@ -24457,8 +24466,16 @@ fn legend_entries(
     let label_width = (cell - legend_entry_label_offset(chart, gap, cell, style.size) - 2.).max(1.);
     let language = engine.chart_text_languages.legend.clone();
     let mut measure = |label: &str| {
-        let (_, measured) = engine.with_text_language(language.clone(), |engine| {
-            engine.shape(label, &style, 0., 0., label_width, available)
+        let (_, measured, _) = engine.with_text_language(language.clone(), |engine| {
+            engine.shape_metrics_aligned(
+                label,
+                &style,
+                0.,
+                0.,
+                label_width,
+                available,
+                Some(cosmic_text::Align::Left),
+            )
         });
         // A single oversized label can occupy the frame, but cannot expand it.
         (measured + gap).max(line).min(available)
@@ -33112,6 +33129,54 @@ mod glyph_image_tests {
                 assert!(height > first_line);
             }
         }
+    }
+
+    #[test]
+    fn bidirectional_legend_text_stays_beside_its_swatch() {
+        let chart: Chart = serde_json::from_value(serde_json::json!({
+            "kind": "棒", "range": "A1:B4", "title": "比較"
+        }))
+        .unwrap();
+        let items = [("שלום 東京".into(), [20, 130, 120, 255])];
+        let mut page = Page {
+            width: 180.,
+            height: 50.,
+            label: String::new(),
+            draws: vec![],
+        };
+        draw_legend(
+            &mut page,
+            &chart,
+            &mut TextEngine::default(),
+            [0., 0., 180., 50.],
+            &items,
+            &[],
+            None,
+        );
+        let label_x = page
+            .draws
+            .iter()
+            .find_map(|draw| match draw {
+                Draw::Clip { x, .. } if *x > 0. => Some(*x),
+                _ => None,
+            })
+            .unwrap();
+        let glyphs: Vec<_> = page
+            .draws
+            .iter()
+            .filter_map(|draw| match draw {
+                Draw::Glyph(glyph) => Some(glyph),
+                _ => None,
+            })
+            .collect();
+        let left = glyphs
+            .iter()
+            .map(|glyph| glyph.x)
+            .fold(f32::INFINITY, f32::min);
+        assert!((left - label_x).abs() < 2.);
+        let x_of = |text| glyphs.iter().find(|glyph| glyph.unicode == text).unwrap().x;
+        assert!(x_of("ש") > x_of("ם"));
+        assert!(x_of("東") < x_of("京"));
     }
 
     #[test]
