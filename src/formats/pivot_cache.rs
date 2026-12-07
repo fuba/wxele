@@ -4412,6 +4412,14 @@ impl TableResize {
     }
 }
 
+fn has_table_cell_data(cell: &Cell) -> bool {
+    !cell.input.is_empty()
+        || !cell.value.is_empty()
+        || !cell.rich_text_runs.is_empty()
+        || cell.phonetic_text.is_some()
+        || !cell.phonetic_runs.is_empty()
+}
+
 pub(crate) fn resize_table_rows(
     doc: &Document,
     sheet_index: usize,
@@ -4528,7 +4536,7 @@ pub(crate) fn resize_table_rows(
             if (left..=right).any(|col| {
                 sheet
                     .cell(bottom, col)
-                    .is_some_and(|cell| !cell.input.is_empty() || !cell.value.is_empty())
+                    .is_some_and(has_table_cell_data)
             }) {
                 return Err("移動先の集計行にデータがあります".into());
             }
@@ -4615,12 +4623,7 @@ pub(crate) fn resize_table_rows(
                     translated = translated.replace(placeholder, reference);
                 }
                 if !(totals_move.is_some() && row == old.2)
-                    && let Some(cell) = sheet.cell(row, col).filter(|cell| {
-                        !cell.input.is_empty()
-                            || !cell.value.is_empty()
-                            || !cell.rich_text_runs.is_empty()
-                            || cell.phonetic_text.is_some()
-                    })
+                    && let Some(cell) = sheet.cell(row, col).filter(|cell| has_table_cell_data(cell))
                 {
                     if cell.input == translated {
                         continue;
@@ -7664,6 +7667,21 @@ mod tests {
         sheets[0].ensure_cell(4, 2).input = "=SUBTOTAL(109,$B$2:$B$3)".into();
         sheets[0].ensure_cell(4, 3).input = "=SUBTOTAL(109,sALES[rEGION])".into();
         let totals_sheet_part = sheets[0].source_part.clone().unwrap();
+        let mut phonetic_destination = subtotal.clone();
+        let Content::Sheets(sheets) = &mut phonetic_destination.content else {
+            panic!()
+        };
+        sheets[0].ensure_cell(5, 2).phonetic_runs.push(crate::model::PhoneticRun {
+            start: 0,
+            end: 1,
+            text: "よみ".into(),
+        });
+        assert_eq!(
+            resize_table_rows(&phonetic_destination, 0, (1, 1, 5, 3))
+                .err()
+                .as_deref(),
+            Some("移動先の集計行にデータがあります"),
+        );
         for cell in ["B4", "B5"] {
             let mut annotated = subtotal.clone();
             let package = std::sync::Arc::make_mut(annotated.package.as_mut().unwrap());
