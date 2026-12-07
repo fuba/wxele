@@ -135,6 +135,13 @@ target=${1%/}
 shift
 test ! -L "$target"
 target=$(realpath -m -- "$target")
+optional=false
+if (( $# == 0 )); then
+    cargo_root=${CARGO_HOME:-"$HOME/.cargo"}
+    [[ "$cargo_root" == /* ]] || cargo_root="${target%/*}/$cargo_root"
+    set -- "$cargo_root/registry" "$cargo_root/git"
+    optional=true
+fi
 measure() {
     local apparent allocated
     apparent=$(du --count-links --bytes --summarize -- "$1") || return 1
@@ -152,6 +159,9 @@ fi
 cache_bytes=0
 directories=("$target")
 for path do
+    if "$optional" && [[ ! -e "$path" && ! -L "$path" ]]; then
+        continue
+    fi
     cache=$(realpath -e -- "$path")
     test -d "$cache" && test "$cache" != / || exit 1
     for directory in "${directories[@]}"; do
@@ -246,9 +256,8 @@ function Clear-OverBudgetTarget {
     return $true
 }
 
-function Invoke-MonitoredCargo {
+function Assert-ManagedCargoArguments {
     param([string[]]$Arguments)
-
     # Only Cargo's arguments control output directories. Preserve application
     # and test-runner arguments after the separator as written.
     $separator = [Array]::IndexOf($Arguments, '--')
@@ -258,6 +267,13 @@ function Invoke-MonitoredCargo {
             throw "$($Arguments[$i]) conflicts with the managed Cargo target directory: $target"
         }
     }
+}
+
+function Invoke-MonitoredCargo {
+    param([string[]]$Arguments)
+
+    $separator = [Array]::IndexOf($Arguments, '--')
+    if ($separator -lt 0) { $separator = $Arguments.Length }
     Prepare-TargetCapacity -Arguments $Arguments
 
     $start = [Diagnostics.ProcessStartInfo]::new()
@@ -458,6 +474,7 @@ $lockAcquired = $false
 $wslLock = $null
 Push-Location -LiteralPath $workspace
 try {
+    Assert-ManagedCargoArguments -Arguments (@($Command) + $CargoArguments)
     try {
         if (-not $buildLock.WaitOne(0)) {
             Write-Host 'Waiting for the other workspace Cargo command to finish.'

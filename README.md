@@ -407,7 +407,7 @@ PowerShell がない Linux / WSL では、Bash と GNU coreutils・flock・setsi
 
 通常は `CARGO_HOME`（未指定ならユーザーの `.cargo`）の `registry` と `git` も自動で計測します。ビルド中に作成された場合も対象になります。Linux / WSL 側で計測するディレクトリは、ファイルサイズの合計とディスク使用量のうち大きい方を上限計算に使います。計測するキャッシュの一覧を指定する場合は、`WXELE_CARGO_CACHE_DIRS` に絶対パスを渡します。複数のパスは Windows ではセミコロン、Linux / WSL ではコロンで区切ります。指定分を実測して5 GBから差し引き、容量超過時に整理する対象はプロジェクトの `target` だけです。別の `target` と同じディレクトリを重ねて指定する必要はありません。
 
-Windows から WSL の共有キャッシュも計測する場合は、`WXELE_CARGO_WSL_TARGET` と一緒に `WXELE_CARGO_WSL_CACHE_DIRS` を指定します。WSL 内の絶対パスをコロンで区切って並べます（例 `/home/user/.cargo/registry:/home/user/.cargo/git`）。登録したディレクトリはビルド中も計測されるので、同じ容量を固定の予約枠に含める必要はありません。
+Windows で `WXELE_CARGO_WSL_TARGET` を指定すると、WSL の `target` と Cargo の共有キャッシュ `registry`・`git` を合算します。既定では WSL 内の `CARGO_HOME`（未設定なら `~/.cargo`）から共有キャッシュを探します。別の場所を計測する場合は `WXELE_CARGO_WSL_CACHE_DIRS` に WSL 内の絶対パスをコロン区切りで指定できます。計測対象の容量を固定の予約枠に重ねて含める必要はありません。
 
 通常の計測対象にキャッシュを追加するには、`WXELE_CARGO_EXTRA_CACHE_DIRS` に既存の絶対パスを指定します。複数のパスは Windows ではセミコロン、Linux / WSL ではコロンで区切ります。
 

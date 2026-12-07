@@ -24,12 +24,21 @@ try {
         $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
         $start.UseShellExecute = $false
         $start.RedirectStandardError = $true
-        foreach ($arg in @('-NoProfile', '-File', $guard, 'check', '--target-dir=outside')) {
+        $flag = if ($Expected -like '*conflicts with the managed Cargo target directory*') {
+            '--target-dir=outside'
+        } else {
+            '--wxele-invalid-check-option'
+        }
+        foreach ($arg in @('-NoProfile', '-File', $guard, 'check', $flag)) {
             $start.ArgumentList.Add($arg)
         }
         $start.Environment['WXELE_CARGO_RESERVED_BYTES'] = $Reserved
         $start.Environment['WXELE_CARGO_WSL_TARGET'] = $WslTarget
         $start.Environment['WXELE_CARGO_WSL_CACHE_DIRS'] = $WslCaches
+        if ($WslTarget) {
+            $start.Environment['BASH_ENV'] = "$wslScratch/cargo-environment"
+            $start.Environment['WSLENV'] = (@($env:WSLENV, 'BASH_ENV') -ne '') -join ':'
+        }
         $start.Environment['WXELE_CARGO_WSL_DISTRO'] = if ($WslTarget -and !$Distribution) {
             $WslDistribution
         } else {
@@ -80,6 +89,12 @@ try {
         if ($LASTEXITCODE -ne 0 -or $wslScratch -cnotmatch '^/tmp/wxele-budget\.[A-Za-z0-9]+$') {
             throw 'Could not create a WSL test directory.'
         }
+        $setupWslCargoHome = @'
+mkdir -p -- "$1/cargo"
+printf '%s\n' 'export CARGO_HOME="${BASH_ENV%/*}/cargo"' > "$1/cargo-environment"
+'@
+        wsl.exe @wslArguments bash -ec $setupWslCargoHome wxele $wslScratch
+        if ($LASTEXITCODE -ne 0) { throw 'Could not configure the isolated WSL Cargo home.' }
         $wslTarget = "$wslScratch/target"
         wsl.exe @wslArguments bash -ec 'mkdir -- "$1"; truncate -s 600000 -- "$1/first"' wxele $wslTarget
         if ($LASTEXITCODE -ne 0) { throw 'Could not create the WSL test file.' }
@@ -90,6 +105,11 @@ try {
         wsl.exe @wslArguments bash -ec 'mkdir -- "$1"; truncate -s 500000 -- "$1/cache"' wxele $wslCache
         if ($LASTEXITCODE -ne 0) { throw 'Could not create the WSL test cache.' }
         Assert-GuardError -Expected 'entire 5 GB budget' -Reserved '4999000000' -WslTarget $wslTarget -WslCaches $wslCache
+        wsl.exe @wslArguments bash -ec 'mkdir -- "$1/registry"; truncate -s 500000 -- "$1/registry/probe"' wxele "$wslScratch/cargo"
+        if ($LASTEXITCODE -ne 0) { throw 'Could not create the default WSL cache probe.' }
+        Assert-GuardError -Expected 'entire 5 GB budget' -Reserved '4999000000' -WslTarget $wslTarget
+        wsl.exe @wslArguments rm -- "$wslScratch/cargo/registry/probe"
+        if ($LASTEXITCODE -ne 0) { throw 'Could not remove the default WSL cache probe.' }
         Assert-GuardError -Expected 'must be disjoint' -Reserved '0' -WslTarget $wslTarget -WslCaches $wslTarget
         wsl.exe @wslArguments test -f "$wslCache/cache"
         if ($LASTEXITCODE -ne 0) { throw 'The shared WSL cache file was modified.' }
@@ -177,13 +197,17 @@ edition = "2024"
     $targetBytes = (Get-ChildItem -LiteralPath $targetDir.FullName -Recurse -Force -File |
         Measure-Object -Property Length -Sum).Sum
     $start.Environment['WXELE_CARGO_RESERVED_BYTES'] = [string][long](5000000000 - $targetBytes + 1)
-    $start.ArgumentList.Add('--target-dir=outside')
+    Assert-GuardError -Expected 'conflicts with the managed Cargo target directory' -Reserved $start.Environment['WXELE_CARGO_RESERVED_BYTES']
+    $remainingTargetBytes = (Get-ChildItem -LiteralPath $targetDir.FullName -Recurse -Force -File |
+        Measure-Object -Property Length -Sum).Sum
+    if ($remainingTargetBytes -ne $targetBytes) { throw 'A rejected output override changed the target.' }
+    $start.ArgumentList.Add('--wxele-invalid-check-option')
     $start.RedirectStandardError = $true
     $process = [Diagnostics.Process]::Start($start)
     try {
         $errorText = $process.StandardError.ReadToEnd()
         $process.WaitForExit()
-        if ($process.ExitCode -eq 0 -or !$errorText.Contains('conflicts with the managed Cargo target directory') -or
+        if ($process.ExitCode -eq 0 -or !$errorText.Contains('--wxele-invalid-check-option') -or
             !(Test-Path -LiteralPath $probe) -or !(Test-Path -LiteralPath $activeProbe)) {
             throw "Hard-limit cleanup did not preserve reusable files: $errorText"
         }
@@ -210,12 +234,12 @@ edition = "2024"
     $targetBytes = (Get-ChildItem -LiteralPath $targetDir.FullName -Recurse -Force -File |
         Measure-Object -Property Length -Sum).Sum
     $start.Environment['WXELE_CARGO_RESERVED_BYTES'] = [string][long](5000000000 - $targetBytes + 1)
-    $start.ArgumentList.Add('--target-dir=outside')
+    $start.ArgumentList.Add('--wxele-invalid-check-option')
     $process = [Diagnostics.Process]::Start($start)
     try {
         $errorText = $process.StandardError.ReadToEnd()
         $process.WaitForExit()
-        if ($process.ExitCode -eq 0 -or !$errorText.Contains('conflicts with the managed Cargo target directory') -or
+        if ($process.ExitCode -eq 0 -or !$errorText.Contains('--wxele-invalid-check-option') -or
             (Get-ChildItem -LiteralPath $release -Filter 'libwxele-*.rmeta' -ErrorAction SilentlyContinue) -or
             !(Test-Path -LiteralPath $probe) -or !(Test-Path -LiteralPath $activeProbe)) {
             throw "Release cleanup failed to reclaim project output while preserving reusable files: $errorText"
@@ -310,6 +334,8 @@ edition = "2024"
     Write-Host 'PowerShell build-budget checks passed.'
 } finally {
     if ($wslScratch -cmatch '^/tmp/wxele-budget\.[A-Za-z0-9]+$') {
+        wsl.exe @wslArguments rm -f -- "$wslScratch/cargo/registry/probe" "$wslScratch/cargo-environment"
+        wsl.exe @wslArguments bash -c 'for path do if test -d "$path"; then rmdir -- "$path" || exit 1; fi; done' wxele "$wslScratch/cargo/registry" "$wslScratch/cargo"
         wsl.exe @wslArguments rm -f -- "$wslScratch/registry test/cache"
         wsl.exe @wslArguments bash -c 'if test -d "$1"; then rmdir -- "$1"; fi' wxele "$wslScratch/registry test"
         wsl.exe @wslArguments rm -f -- "$wslScratch/target/first" "$wslScratch/target/second" "$wslScratch/.wxele-cargo-build.lock"
