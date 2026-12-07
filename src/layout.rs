@@ -17509,10 +17509,15 @@ fn draw_radar_chart(
             .then(linked_format)
             .flatten()
             .unwrap_or((&axis.number_format, sheet.date_system));
-        for index in axis_label_indices(ticks.len(), tick_budget + 1) {
+        for (index, label) in numeric_tick_labels(
+            &ticks,
+            tick_budget + 1,
+            axis.display_divisor(),
+            format,
+            date_system,
+        ) {
             let value = ticks[index];
             let [lx, ly] = point([0., -1.], fraction(value));
-            let label = chart_tick_label_in(value / axis.display_divisor(), format, date_system);
             page.draws.extend(draw_label(
                 engine,
                 &label,
@@ -24531,6 +24536,42 @@ fn chart_tick_label_in(value: f64, format: &str, system: DateSystem) -> String {
         label
     }
 }
+
+fn numeric_tick_labels(
+    ticks: &[f64],
+    budget: usize,
+    divisor: f64,
+    format: &str,
+    system: DateSystem,
+) -> Vec<(usize, String)> {
+    let mut labels: Vec<_> = axis_label_indices(ticks.len(), budget)
+        .map(|index| (index, chart_tick_label_in(ticks[index] / divisor, format, system)))
+        .collect();
+    if format == "General" && labels.windows(2).any(|pair| pair[0].1 == pair[1].1) {
+        // Increase precision only when the default labels collapse distinct ticks.
+        for precision in 6..=16 {
+            for (index, label) in &mut labels {
+                let value = ticks[*index] / divisor;
+                *label = format!("{value:.precision$E}");
+            }
+            if labels.windows(2).all(|pair| pair[0].1 != pair[1].1) {
+                break;
+            }
+        }
+    }
+    labels
+}
+
+#[test]
+fn narrow_numeric_axis_distinguishes_general_ticks_and_keeps_explicit_formats() {
+    let ticks = [1e12, 1e12 + 1., 1e12 + 2.];
+    let general = numeric_tick_labels(&ticks, 3, 1_000., "General", DateSystem::Excel1900);
+    for ((index, label), value) in general.iter().zip(ticks) {
+        assert_eq!(label.parse::<f64>().unwrap(), value / 1_000., "tick {index}");
+    }
+    let rounded = numeric_tick_labels(&ticks, 3, 1., "0E+00", DateSystem::Excel1900);
+    assert!(rounded.windows(2).all(|pair| pair[0].1 == pair[1].1));
+}
 enum NumericAxisSide {
     Left,
     Right,
@@ -26187,11 +26228,13 @@ fn draw_numeric_axis(
     if display.labels_visible() && !ticks.is_empty() {
         let mut max_width: f32 = 0.;
         let line_height = style.size * 1.45;
-        let divisor = display.display_divisor();
-        for index in axis_label_indices(ticks.len(), budget.saturating_add(1)) {
-            let label = chart_tick_label_in(ticks[index] / divisor, format, system);
-            labels.push((index, label));
-        }
+        labels = numeric_tick_labels(
+            &ticks,
+            budget.saturating_add(1),
+            display.display_divisor(),
+            format,
+            system,
+        );
         // Bound labels by the closest selected ticks along the axis.
         let (available, axis_length) = if vertical {
             (&mut label_height, h)
@@ -26230,16 +26273,6 @@ fn draw_numeric_axis(
                     false
                 }
             });
-        }
-        if format == "General" && labels.windows(2).any(|pair| pair[0].1 == pair[1].1) {
-            for (index, label) in &mut labels {
-                let value = ticks[*index];
-                *label = if value.abs() >= 1e7 || (value != 0. && value.abs() < 1e-5) {
-                    format!("{value:E}")
-                } else {
-                    value.to_string()
-                };
-            }
         }
         for pair in labels.windows(2) {
             let gap = label_position(pair[1].0) - label_position(pair[0].0);
