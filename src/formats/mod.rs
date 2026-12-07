@@ -705,30 +705,42 @@ pub fn refresh_scheduled_pivots_for_output(
     doc: &mut Document,
     engine: &mut crate::layout::TextEngine,
 ) -> Result<()> {
-    if doc.kind() == Kind::Spreadsheet && doc.package.is_some() && !doc.read_only {
-        let plan = pivot_cache::prepare_refresh_scheduled(doc)
-            .map_err(|error| format!("ピボットの自動再集計を中止しました: {error}"))?;
-        if plan.has_changes() {
-            let mut updated = doc.clone();
-            plan.apply(&mut updated);
-            if let Content::Sheets(sheets) = &mut updated.content {
-                engine
-                    .with_document_language(updated.package.as_deref(), |engine| {
-                        xlsx::refresh_dynamic_print_titles(sheets, updated.package.as_deref())?;
-                        for sheet in sheets {
-                            crate::cells::grow_automatic_column_widths(sheet, engine)?;
-                            crate::cells::refresh_automatic_row_heights(sheet, engine)?;
-                        }
-                        Ok(())
-                    })
-                    .map_err(|error: String| {
-                        format!("再集計後のセル寸法を調整できません: {error}")
-                    })?;
-            }
-            *doc = updated;
-        }
+    if let Some(updated) = prepare_scheduled_pivot_refresh(doc, engine)? {
+        *doc = updated;
     }
     Ok(())
+}
+
+pub(crate) fn prepare_scheduled_pivot_refresh(
+    doc: &Document,
+    engine: &mut crate::layout::TextEngine,
+) -> Result<Option<Document>> {
+    if doc.kind() != Kind::Spreadsheet || doc.package.is_none() || doc.read_only {
+        return Ok(None);
+    }
+    let plan = pivot_cache::prepare_refresh_scheduled(doc)
+        .map_err(|error| format!("ピボットの自動再集計を中止しました: {error}"))?;
+    if !plan.has_changes() {
+        return Ok(None);
+    }
+    let mut updated = doc.clone();
+    plan.apply(&mut updated);
+    let Content::Sheets(sheets) = &mut updated.content else {
+        unreachable!("a pivot refresh preserves the document kind");
+    };
+    let package = updated.package.as_deref();
+    xlsx::refresh_dynamic_print_titles(sheets, package)
+        .map_err(|error| format!("再集計後の印刷見出しを更新できません: {error}"))?;
+    engine
+        .with_document_language(package, |engine| {
+            for sheet in sheets {
+                crate::cells::grow_automatic_column_widths(sheet, engine)?;
+                crate::cells::refresh_automatic_row_heights(sheet, engine)?;
+            }
+            Ok(())
+        })
+        .map_err(|error: String| format!("再集計後のセル寸法を調整できません: {error}"))?;
+    Ok(Some(updated))
 }
 
 pub fn save(doc: &mut Document, path: &Path) -> Result<()> {

@@ -39520,22 +39520,18 @@ impl App {
                     self.tabs.push(Tab::new(d));
                     self.active = self.tabs.len() - 1;
                 }
-                let refresh_status = if self.doc().kind() == Kind::Spreadsheet
-                    && self.doc().package.is_some()
-                    && !self.doc().read_only
-                {
-                    match formats::pivot_cache::prepare_refresh_scheduled(self.doc()) {
-                        Ok(plan) if plan.has_changes() => {
-                            self.checkpoint(false);
-                            plan.apply(self.doc_mut());
-                            self.refresh_automatic_sheet_dimensions();
-                            Some("ピボットを自動再集計しました".to_owned())
-                        }
-                        Ok(_) => None,
-                        Err(error) => Some(format!("ピボットの自動再集計を中止しました: {error}")),
+                let refresh_status = match formats::prepare_scheduled_pivot_refresh(
+                    &self.tabs[self.active].doc,
+                    &mut self.engine,
+                ) {
+                    Ok(Some(mut updated)) => {
+                        self.checkpoint(false);
+                        updated.dirty = true;
+                        *self.doc_mut() = updated;
+                        Some("ピボットを自動再集計しました".to_owned())
                     }
-                } else {
-                    None
+                    Ok(None) => None,
+                    Err(error) => Some(error),
                 };
                 self.sync();
                 self.browser = false;
