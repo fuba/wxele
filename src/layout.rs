@@ -9762,6 +9762,57 @@ fn oversized_body_prints_beside_repeated_rows_and_columns() {
 }
 
 #[test]
+fn oversized_print_columns_clip_borders_at_the_trailing_edge_in_both_directions() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let sheet = &mut sheets[0];
+    sheet.print.custom_paper = Some([120., 110.]);
+    sheet.print.margin = 10.;
+    sheet.print.range = "A1".into();
+    sheet.print.fit_width = false;
+    sheet.widths.insert(1, 180.);
+    sheet.heights.insert(1, 24.);
+    let top = [15, 65, 115];
+    let left = [120, 20, 40];
+    let right = [20, 115, 50];
+    let border = |color| {
+        Some(CellBorder {
+            style: "thick".into(),
+            color,
+        })
+    };
+    let borders = &mut sheet.ensure_cell(1, 1).style.borders;
+    borders.top = border(top);
+    borders.left = border(left);
+    borders.right = border(right);
+    let mut engine = TextEngine::default();
+    for rtl in [false, true] {
+        let Content::Sheets(sheets) = &mut doc.content else {
+            unreachable!()
+        };
+        sheets[0].right_to_left = rtl;
+        let printed = pages(&doc, &mut engine).unwrap();
+        assert_eq!(printed.len(), 1);
+        let (width, _, pixels) = engine.raster(&printed[0], 2.);
+        let contains = |color| pixels.chunks_exact(4).any(|pixel| pixel[..3] == color);
+        assert!(contains(top), "rtl={rtl}");
+        assert!(contains(left));
+        assert!(!contains(right));
+        for (index, pixel) in pixels.chunks_exact(4).enumerate() {
+            let x = index % width as usize;
+            if pixel[..3] == left {
+                assert_eq!(x >= width as usize / 2, rtl);
+            }
+            if !(20..220).contains(&x) {
+                assert_eq!(pixel, [255; 4], "rtl={rtl}, x={x}");
+            }
+        }
+    }
+}
+
+#[test]
 fn print_axis_checks_titles_only_for_bands_that_can_print() {
     let breaks = [2].into_iter().collect();
     assert_eq!(
