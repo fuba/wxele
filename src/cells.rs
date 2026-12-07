@@ -4251,7 +4251,13 @@ fn cell_text_draws_clipped(
         let (_, height, width) = metrics(engine, &text, style, local_width, None);
         (None, height, width)
     };
-    let (mut phonetic_draws, mut th, mut tw) = measure(engine, &style);
+    // Unrotated wrapped text is laid out below at the cell width. Its
+    // natural dimensions are unnecessary for alignment or shrink-to-fit.
+    let (mut phonetic_draws, mut th, mut tw) = if angle == 0. && style.wrap {
+        (None, 0., 0.)
+    } else {
+        measure(engine, &style)
+    };
     let original_size = style.size;
     if style.shrink_to_fit && !style.wrap {
         let projected = |width: f32, height: f32| {
