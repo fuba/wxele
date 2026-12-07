@@ -934,7 +934,7 @@ impl App {
                 .padding(spec.padding)
                 .on_input_maybe(enabled.then_some(Message::SheetPhoneticSizeDraft))
                 .on_submit_maybe(enabled.then_some(Message::ApplySheetPhoneticSize)),
-            "読みの文字サイズ（pt）。Enter で適用",
+            "印刷・PDF で使う読みのサイズ（pt）。セル上では小さめに表示します。Enter で適用",
         );
         if caption {
             column![text(spec.label.as_str()).size(spec.text_size), input]
@@ -1352,7 +1352,7 @@ impl App {
                     {
                         defaults.apply_to_new_reading(&mut sample);
                     }
-                    let mut previewing_print_size = false;
+                    let mut previewing_print_size = cell.phonetic_font.is_some();
                     if cell_with_reading.is_some()
                         && self
                             .sheet_phonetic_font_drafts_dirty
