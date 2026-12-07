@@ -3386,6 +3386,48 @@ fn generated_doc_streams_keep_header_ruby_outside_the_main_story() {
     assert_eq!(docx::paragraph_text(footer.child("p").unwrap()), "末尾");
 }
 
+#[test]
+fn saves_docx_header_and_footer_ruby_to_doc() {
+    use word_headers::{Edit, Target, Variant};
+    let mut doc = Document::new(Kind::Document);
+    let Content::Text(body) = &mut doc.content else {
+        panic!("expected a Word document");
+    };
+    body[0].text = "本文".into();
+    for (footer, base, reading) in [(false, "東京", "とうきょう"), (true, "京都", "きょうと")]
+    {
+        let target = Target {
+            footer,
+            variant: Variant::Default,
+        };
+        word_headers::edit(&mut doc, target, 0, Edit::Text(base.into())).unwrap();
+        word_headers::edit(
+            &mut doc,
+            target,
+            0,
+            Edit::RubyReading {
+                selection: 0..base.len(),
+                reading: reading.into(),
+                base: None,
+            },
+        )
+        .unwrap();
+    }
+    let path = std::env::temp_dir().join(format!("wxele-header-ruby-{}.doc", std::process::id()));
+    let modern_path = path.with_extension("docx");
+    crate::formats::save(&mut doc, &modern_path).unwrap();
+    let mut doc = crate::formats::open(&modern_path).unwrap();
+    std::fs::remove_file(modern_path).unwrap();
+    crate::formats::save(&mut doc, &path).unwrap();
+    let saved = crate::formats::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let package = docx::write(&saved).unwrap();
+    for (slot, kind, reading) in [(7, "header", "とうきょう"), (9, "footer", "きょうと")] {
+        let part = package.get(&doc_header_part(slot, kind)).unwrap();
+        assert_eq!(docx::ruby_readings(&part)[0].reading, reading);
+    }
+}
+
 fn page_border_operands(borders: &Element) -> Result<Vec<u8>> {
     const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
     if borders
@@ -4087,6 +4129,17 @@ fn generated_ruby_projection(package: &mut Package) -> Result<Vec<GeneratedRuby>
     let styles = super::super::docx_styles::Styles::read(package)?;
     let mut root = package.get(PART)?;
     let body = root.child_ns_mut("body", WORD_NS).ok_or(FALLBACK)?;
+    let fields = project_generated_ruby(body, &styles)?;
+    if !fields.is_empty() {
+        package.put(PART, &root);
+    }
+    Ok(fields)
+}
+
+fn project_generated_ruby(
+    story: &mut Element,
+    styles: &super::super::docx_styles::Styles,
+) -> Result<Vec<GeneratedRuby>> {
     fn paragraphs_mut<'a>(element: &'a mut Element, paragraphs: &mut Vec<&'a mut Element>) {
         if element.namespace_uri() == Some(WORD_NS) && element.local() == "p" {
             paragraphs.push(element);
@@ -4097,7 +4150,7 @@ fn generated_ruby_projection(package: &mut Package) -> Result<Vec<GeneratedRuby>
         }
     }
     let mut paragraphs = Vec::new();
-    paragraphs_mut(body, &mut paragraphs);
+    paragraphs_mut(story, &mut paragraphs);
     let mut fields = Vec::new();
     for (index, paragraph) in paragraphs.into_iter().enumerate() {
         let mut offset = 0;
@@ -4177,7 +4230,7 @@ fn generated_ruby_projection(package: &mut Package) -> Result<Vec<GeneratedRuby>
                     &mut parent,
                     outer,
                     base_size,
-                    &styles,
+                    styles,
                 )?;
                 children.extend(parent.children);
                 offset = end;
@@ -4185,9 +4238,6 @@ fn generated_ruby_projection(package: &mut Package) -> Result<Vec<GeneratedRuby>
             flush(&mut ordinary, &mut children);
         }
         paragraph.children = children;
-    }
-    if !fields.is_empty() {
-        package.put(PART, &root);
     }
     Ok(fields)
 }
@@ -4258,6 +4308,167 @@ fn generated_ruby_instruction(ruby: &Element, reading: &docx::RubyReadingValue) 
     Ok(format!(
         r#" EQ \* jc{justification}{font} \* hps{size} \o{overlay}(\s\up {raise}({reading_text}),{base})"#
     ))
+}
+
+fn generated_header_text(
+    package: &Package,
+    mut part: Element,
+    strict: bool,
+) -> Result<Vec<String>> {
+    let base_size = ((Style::default().size * 2.).round() as u16).to_string();
+    if strict
+        && part.elements().flat_map(Element::elements).any(|run| {
+            run.elements()
+                .filter(|node| node.local() == "ruby")
+                .any(|ruby| {
+                    ruby.child_ns("rubyPr", WORD_NS)
+                        .and_then(|props| props.child_ns("hpsBaseText", WORD_NS))
+                        .and_then(|size| size.attr("w:val"))
+                        .is_some_and(|size| size != base_size)
+                })
+        })
+    {
+        return Err(FALLBACK.into());
+    }
+    let styles = super::super::docx_styles::Styles::read(package)?;
+    let fields = project_generated_ruby(&mut part, &styles)?;
+    let mut fields = fields.into_iter().peekable();
+    let mut story = Vec::new();
+    for (index, paragraph) in part.elements().enumerate() {
+        if paragraph.namespace_uri() != Some(WORD_NS) || paragraph.local() != "p" {
+            return Err(FALLBACK.into());
+        }
+        if strict
+            && paragraph.elements().any(|run| {
+                if run.namespace_uri() != Some(WORD_NS) {
+                    return true;
+                }
+                match run.local() {
+                    "pPr" => run.elements().next().is_some(),
+                    "r" => run.elements().any(|node| {
+                        node.namespace_uri() != Some(WORD_NS)
+                            || match node.local() {
+                                "t" | "tab" | "br" => {
+                                    node.elements().next().is_some()
+                                        || (node.local() == "br" && !node.attrs.is_empty())
+                                }
+                                "rPr" => node.elements().any(|property| {
+                                    property.namespace_uri() != Some(WORD_NS)
+                                        || !matches!(property.local(), "sz" | "szCs")
+                                        || property.attr("w:val") != Some(base_size.as_str())
+                                }),
+                                _ => true,
+                            }
+                    }),
+                    _ => true,
+                }
+            })
+        {
+            return Err(FALLBACK.into());
+        }
+        let text = docx::paragraph_text(paragraph);
+        if text
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\t' | '\n'))
+        {
+            return Err(FALLBACK.into());
+        }
+        let mut encoded = String::new();
+        let mut cursor = 0;
+        while fields.peek().is_some_and(|field| field.paragraph == index) {
+            let field = fields.next().unwrap();
+            encoded.push_str(text.get(cursor..field.base.start).ok_or(FALLBACK)?);
+            encoded.push('\u{13}');
+            encoded.push_str(&field.instruction);
+            encoded.push('\u{14}');
+            encoded.push_str(text.get(field.base.clone()).ok_or(FALLBACK)?);
+            encoded.push('\u{15}');
+            cursor = field.base.end;
+        }
+        encoded.push_str(text.get(cursor..).ok_or(FALLBACK)?);
+        story.push(encoded);
+    }
+    if story.is_empty() || fields.peek().is_some() {
+        return Err(FALLBACK.into());
+    }
+    Ok(story)
+}
+
+fn take_generated_headers(package: &mut Package) -> Result<Option<[Vec<String>; 6]>> {
+    const DOCUMENT: &str = "word/document.xml";
+    const RELS: &str = "word/_rels/document.xml.rels";
+    const TYPES: &str = "[Content_Types].xml";
+    let mut root = package.get(DOCUMENT)?;
+    let refs = |node: &Element| {
+        node.namespace_uri() == Some(WORD_NS)
+            && matches!(node.local(), "headerReference" | "footerReference")
+    };
+    let sections = docx::page_sections(&root);
+    if !sections
+        .iter()
+        .any(|(_, section)| section.elements().any(refs))
+    {
+        return Ok(None);
+    }
+    let [(_, section)] = sections.as_slice() else {
+        return Err(FALLBACK.into());
+    };
+    let mut rels = word_headers::relationships(package)?;
+    let mut types = package.get(TYPES)?;
+    let mut stories: [Vec<String>; 6] = Default::default();
+    let mut paths = BTreeSet::new();
+    let mut ids = BTreeSet::new();
+    for reference in section.elements().filter(|node| refs(node)) {
+        let kind = reference
+            .local()
+            .strip_suffix("Reference")
+            .ok_or(FALLBACK)?;
+        if reference.attr("w:type") != Some("default")
+            || reference.attrs.iter().any(|(name, _)| {
+                !matches!(name.as_str(), "w:type" | "r:id") && !name.starts_with("xmlns:")
+            })
+            || reference.elements().next().is_some()
+        {
+            return Err(FALLBACK.into());
+        }
+        let index = if kind == "header" { 1 } else { 3 };
+        let id = reference.attr("r:id").ok_or(FALLBACK)?;
+        let mut matches = rels.elements().filter(|rel| rel.attr("Id") == Some(id));
+        let rel = matches.next().ok_or(FALLBACK)?;
+        if matches.next().is_some()
+            || rel.attr("TargetMode").is_some()
+            || rel.attr("Type")
+                != Some(&format!(
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}"
+                ))
+            || !stories[index].is_empty()
+        {
+            return Err(FALLBACK.into());
+        }
+        let path = super::super::resolve_part(DOCUMENT, rel.attr("Target").ok_or(FALLBACK)?)?;
+        let part = package.get(&path).map_err(|_| FALLBACK)?;
+        let tag = if kind == "header" { "hdr" } else { "ftr" };
+        if part.namespace_uri() != Some(WORD_NS) || part.local() != tag {
+            return Err(FALLBACK.into());
+        }
+        stories[index] = generated_header_text(package, part, true)?;
+        ids.insert(id.to_owned());
+        paths.insert(path);
+    }
+    rels.children.retain(|node| !matches!(node, Node::Element(rel) if rel.attr("Id").is_some_and(|id| ids.contains(id))));
+    types.children.retain(|node| !matches!(node, Node::Element(entry) if entry.attr("PartName").and_then(|name| name.strip_prefix('/')).is_some_and(|path| paths.contains(path))));
+    for path in paths {
+        package.parts.remove(&path);
+    }
+    let body = root.child_ns_mut("body", WORD_NS).ok_or(FALLBACK)?;
+    let section = body.child_ns_mut("sectPr", WORD_NS).ok_or(FALLBACK)?;
+    section
+        .children
+        .retain(|node| !matches!(node, Node::Element(reference) if refs(reference)));
+    package.put(DOCUMENT, &root);
+    package.put(RELS, &rels);
+    package.put(TYPES, &types);
+    Ok(Some(stories))
 }
 
 fn expand_generated_ruby(
@@ -4416,6 +4627,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
     let gutter = u16::try_from(gutter).map_err(|_| FALLBACK)?;
     let mut mixed_runs = None;
     let mut ruby_fields = Vec::new();
+    let mut headers = None;
     let mut table_marks = Vec::new();
     let mut table_target = None;
     if doc.package.is_some() || doc.word_document_xml.is_some() || !doc.word_parts.is_empty() {
@@ -4472,9 +4684,12 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
         }
         let mut plain = docx::write(&plain)?;
         let mut target = docx::write(doc)?;
+        headers = take_generated_headers(&mut target)?;
         if docx::document_has_ruby(doc)? {
             ruby_fields = generated_ruby_projection(&mut target)?;
-            if ruby_fields.is_empty() || ruby_fields.len() != docx::body_ruby_markup(doc)?.len() {
+            if (ruby_fields.is_empty() && headers.is_none())
+                || ruby_fields.len() != docx::body_ruby_markup(doc)?.len()
+            {
                 return Err(FALLBACK.into());
             }
         }
@@ -4490,11 +4705,12 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
             .and_then(Path::extension)
             .is_some_and(|ext| ext.eq_ignore_ascii_case("doc"))
             || !ruby_fields.is_empty()
+            || headers.is_some()
         {
             normalize_generated_doc_projection(&mut plain)?;
             normalize_generated_doc_projection(&mut target)?;
         }
-        if !ruby_fields.is_empty() {
+        if !ruby_fields.is_empty() || headers.is_some() {
             normalize_ruby_projection_geometry(&mut plain)?;
             normalize_ruby_projection_geometry(&mut target)?;
         }
@@ -4559,7 +4775,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
             section_edits: &section_edits,
             page_borders: &page_borders,
             ruby_fields: !ruby_fields.is_empty(),
-            headers: None,
+            headers: headers.as_ref(),
         },
         encoded_runs,
         default_font.as_deref(),
@@ -4567,6 +4783,19 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
         &mut data,
     )?;
     let saved = read_doc_streams(&word, &table, &data)?;
+    if let Some(headers) = &headers {
+        let projected = docx::write(&saved)?;
+        for (index, story) in headers
+            .iter()
+            .enumerate()
+            .filter(|(_, story)| !story.is_empty())
+        {
+            let path = doc_header_part(6 + index, DOC_HEADER_VARIANTS[index].0);
+            if generated_header_text(&projected, projected.get(&path)?, false)? != *story {
+                return Err(FALLBACK.into());
+            }
+        }
+    }
     if let Some(target) = &table_target {
         let mut projected = docx::write(&saved)?;
         let target_document = target.get("word/document.xml")?;
