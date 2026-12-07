@@ -8324,6 +8324,22 @@ mod format_editor_tests {
             .and_then(|action| action.into_inner().0),
             Some(Message::Scroll(1, 0))
         ));
+        let next_scroll = inside_fill.edge_scroll_at.unwrap();
+        let after_scroll = Grid {
+            rows: vec![2, 3],
+            ..fill_grid.clone()
+        };
+        let early_redraw = canvas::Event::Window(iced::window::Event::RedrawRequested(
+            next_scroll - iced::time::Duration::from_millis(1),
+        ));
+        let _ = canvas::Program::update(
+            &after_scroll, &mut inside_fill, &early_redraw, fill_bounds, inset_cursor,
+        );
+        assert_eq!(
+            inside_fill.fill_drag,
+            Some(((1, 1, 1, 1), Some((2, 1, 3, 1))))
+        );
+        assert_eq!(inside_fill.edge_scroll_at, Some(next_scroll));
         let mut edge_fill = GridState {
             fill_drag: Some(((1, 1, 1, 1), None)),
             ..Default::default()
@@ -8342,6 +8358,15 @@ mod format_editor_tests {
             Some(Message::Scroll(1, 0))
         ));
         let deadline = edge_fill.edge_scroll_at.unwrap();
+        let _ = canvas::Program::update(
+            &fill_grid,
+            &mut edge_fill,
+            &canvas::Event::Window(iced::window::Event::RedrawRequested(
+                deadline - iced::time::Duration::from_millis(1),
+            )),
+            fill_bounds,
+            cursor,
+        );
         assert!(
             canvas::Program::update(
                 &fill_grid,
@@ -9166,7 +9191,7 @@ mod format_editor_tests {
                 origin: (Some(1), 0),
                 step: (0, 1),
             }),
-            wheel_drag_recheck: true,
+            drag_scroll_recheck: true,
             ..Default::default()
         };
         assert!(matches!(
@@ -9180,7 +9205,7 @@ mod format_editor_tests {
             .and_then(|action| action.into_inner().0),
             Some(Message::GridFinishDrag(None))
         ));
-        assert!(!interrupted.dragging && !interrupted.wheel_drag_recheck);
+        assert!(!interrupted.dragging && !interrupted.drag_scroll_recheck);
         assert!(interrupted.edge_scroll_at.is_none());
         assert!(interrupted.edge_scroll_progress.is_none());
         assert!(interrupted.last_drag_cell.is_none());
@@ -9360,7 +9385,7 @@ mod format_editor_tests {
                 Some(Message::GridDragDimension { axis: actual, index: 4, scroll: (0, 0) })
                     if actual == axis
             ));
-            assert!(!drag.wheel_drag_recheck);
+            assert!(!drag.drag_scroll_recheck);
         }
         let last_column = Grid {
             column_limit: 256,
@@ -62941,7 +62966,7 @@ struct GridState {
     wheel_remainder: ui_runtime::GridWheelState,
     pending_pointer: Option<Point>,
     dragging: bool,
-    wheel_drag_recheck: bool,
+    drag_scroll_recheck: bool,
     fill_drag: Option<(PrintArea, Option<PrintArea>)>,
     fill_copy_only: bool,
     fill_click: Option<(PrintArea, iced::advanced::mouse::Click)>,
@@ -64403,11 +64428,10 @@ impl GridState {
         }
         let now = redraw.unwrap_or_else(iced::time::Instant::now);
         self.edge_scroll_at = Some(now + Self::EDGE_SCROLL_INTERVAL);
-        if matches!(
-            message,
-            Message::GridExtendAtEdge { .. } | Message::GridDragDimension { .. }
-        ) {
-            self.wheel_drag_recheck = true;
+        if self.fill_drag.is_some()
+            || matches!(message, Message::GridExtendAtEdge { .. } | Message::GridDragDimension { .. })
+        {
+            self.drag_scroll_recheck = true;
         }
         canvas::Action::publish(message).and_capture()
     }
@@ -64522,7 +64546,7 @@ impl canvas::Program<Message> for Grid<'_> {
             state.dimension_drag = None;
             state.dimension_resize = None;
             state.break_drag = None;
-            state.wheel_drag_recheck = false;
+            state.drag_scroll_recheck = false;
             state.edge_scroll_at = None;
             state.edge_scroll_progress = None;
             state.last_drag_cell = None;
@@ -64594,11 +64618,11 @@ impl canvas::Program<Message> for Grid<'_> {
                 _ => {}
             }
         }
-        let wheel_drag_recheck = matches!(
+        let drag_scroll_recheck = matches!(
             event,
             canvas::Event::Window(iced::window::Event::RedrawRequested(_))
-        ) && std::mem::take(&mut state.wheel_drag_recheck);
-        if wheel_drag_recheck
+        ) && std::mem::take(&mut state.drag_scroll_recheck);
+        if drag_scroll_recheck
             && state.dragging
             && let Some(cell) = cursor
                 .position()
@@ -64610,7 +64634,7 @@ impl canvas::Program<Message> for Grid<'_> {
         }
         let redraw = match event {
             canvas::Event::Window(iced::window::Event::RedrawRequested(now))
-                if (!wheel_drag_recheck || state.dragging)
+                if (!drag_scroll_recheck || state.dragging)
                     && (state.dragging
                         || state.dimension_drag.is_some()
                         || state.fill_drag.is_some()
@@ -64629,7 +64653,7 @@ impl canvas::Program<Message> for Grid<'_> {
                 canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                     state.fill_drag = None;
                     state.edge_scroll_progress = None;
-                    state.wheel_drag_recheck = false;
+                    state.drag_scroll_recheck = false;
                     state.edge_scroll_at = None;
                     let release = cursor
                         .position()
@@ -64677,7 +64701,7 @@ impl canvas::Program<Message> for Grid<'_> {
                         state.fill_click = None;
                     }
                     state.fill_drag = Some((source, target));
-                    if wheel_drag_recheck {
+                    if drag_scroll_recheck {
                         return Some(if target == previous {
                             state.capture_until_edge_scroll()
                         } else {
@@ -64721,7 +64745,7 @@ impl canvas::Program<Message> for Grid<'_> {
                 }) => {
                     state.fill_drag = None;
                     state.edge_scroll_progress = None;
-                    state.wheel_drag_recheck = false;
+                    state.drag_scroll_recheck = false;
                     state.fill_click = None;
                     state.edge_scroll_at = None;
                     return Some(canvas::Action::request_redraw().and_capture());
@@ -64750,7 +64774,7 @@ impl canvas::Program<Message> for Grid<'_> {
             state.fill_click = Some((source, click));
             state.fill_drag = Some((source, None));
             state.edge_scroll_progress = None;
-            state.wheel_drag_recheck = false;
+            state.drag_scroll_recheck = false;
             return Some(canvas::Action::request_redraw().and_capture());
         }
         if matches!(
@@ -64770,7 +64794,7 @@ impl canvas::Program<Message> for Grid<'_> {
         {
             state.dimension_drag = None;
             state.dragging = false;
-            state.wheel_drag_recheck = false;
+            state.drag_scroll_recheck = false;
             state.edge_scroll_at = None;
             state.edge_scroll_progress = None;
             state.last_drag_cell = None;
@@ -64794,7 +64818,7 @@ impl canvas::Program<Message> for Grid<'_> {
                 | canvas::Event::Window(iced::window::Event::RedrawRequested(_)) => {
                     if release {
                         state.dimension_drag = None;
-                        state.wheel_drag_recheck = false;
+                        state.drag_scroll_recheck = false;
                         state.edge_scroll_at = None;
                         state.edge_scroll_progress = None;
                     }
@@ -64840,7 +64864,7 @@ impl canvas::Program<Message> for Grid<'_> {
                         });
                     let over_frozen_heading = (leading..trailing).contains(&coordinate)
                         && heading.is_some_and(|index| index <= frozen);
-                    let step = if wheel_drag_recheck || release {
+                    let step = if drag_scroll_recheck || release {
                         0
                     } else {
                         let step = ui_runtime::grid_drag_edge(
@@ -64912,7 +64936,7 @@ impl canvas::Program<Message> for Grid<'_> {
                     {
                         return Some(state.scroll_selection_at_edge(message, redraw));
                     }
-                    if !wheel_drag_recheck && waiting.is_none() {
+                    if !drag_scroll_recheck && waiting.is_none() {
                         state.edge_scroll_at = None;
                         state.edge_scroll_progress = None;
                     }
@@ -65102,7 +65126,7 @@ impl canvas::Program<Message> for Grid<'_> {
                 state.edge_scroll_progress = None;
                 let was_dragging = std::mem::take(&mut state.dragging);
                 state.last_drag_cell = None;
-                state.wheel_drag_recheck = false;
+                state.drag_scroll_recheck = false;
                 state.cell_click = None;
                 state.fill_click = None;
                 state.dimension_boundary_click = None;
@@ -65119,11 +65143,11 @@ impl canvas::Program<Message> for Grid<'_> {
         }
         let event = match event {
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                state.wheel_drag_recheck = false;
+                state.drag_scroll_recheck = false;
                 E::Press
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                state.wheel_drag_recheck = false;
+                state.drag_scroll_recheck = false;
                 if state.dragging
                     && let Some(clamped) = cursor
                         .position()
@@ -65167,7 +65191,7 @@ impl canvas::Program<Message> for Grid<'_> {
                 let message = if state.zoom_down {
                     Message::StepUiScale(rows.saturating_neg())
                 } else {
-                    state.wheel_drag_recheck = selecting;
+                    state.drag_scroll_recheck = selecting;
                     Message::Scroll(rows, columns)
                 };
                 return Some(canvas::Action::publish(message).and_capture());
@@ -65377,7 +65401,7 @@ impl canvas::Program<Message> for Grid<'_> {
             state.edge_scroll_at = None;
             state.dimension_drag = Some((axis, Some(index)));
             state.edge_scroll_progress = None;
-            state.wheel_drag_recheck = false;
+            state.drag_scroll_recheck = false;
             let message = Message::GridBeginDimensionDrag(axis, index, state.shift_down);
             return Some(canvas::Action::publish(message).and_capture());
         }
