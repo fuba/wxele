@@ -3148,7 +3148,7 @@ pub(crate) fn set_paragraph_line_breaking(
     Ok(true)
 }
 
-fn patch_paragraph_tab(
+pub(super) fn patch_paragraph_tab(
     paragraph: &mut Element,
     position: i32,
     kind: Option<(TabAlignment, Option<TabLeader>)>,

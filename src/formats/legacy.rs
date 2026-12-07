@@ -2519,6 +2519,13 @@ impl<'a> DocHeaderStories<'a> {
                         format.alignment = paragraph.format.alignment;
                         docx::patch_paragraph_format(element, &format);
                     }
+                    for tab in paragraph.format.tabs {
+                        docx::patch_paragraph_tab(
+                            element,
+                            (tab.position * 20.).round() as i32,
+                            Some((tab.alignment, tab.leader)),
+                        );
+                    }
                 }
                 let path = doc_header_part(slot, kind);
                 package.put(&path, &part);

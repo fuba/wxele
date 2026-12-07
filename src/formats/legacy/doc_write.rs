@@ -3476,6 +3476,11 @@ fn saves_docx_header_and_footer_ruby_to_doc() {
     let mut source = docx::write(&doc).unwrap();
     let mut header = source.get("word/header1.xml").unwrap();
     let paragraph = header.child_ns_mut("p", WORD_NS).unwrap();
+    docx::patch_paragraph_tab(
+        paragraph,
+        2880,
+        Some((TabAlignment::End, Some(TabLeader::Dot))),
+    );
     let page = paragraph.children.iter().position(|node| matches!(node,
         Node::Element(field) if field.attr("w:instr").is_some_and(|text| text.trim() == "PAGE")
     )).unwrap();
@@ -3499,9 +3504,16 @@ fn saves_docx_header_and_footer_ruby_to_doc() {
     );
     result.push(result.value_child("t", "1"));
     result.push(result.new_child("fldChar").with("w:fldCharType", "end"));
-    paragraph
-        .children
-        .splice(page..=page, [Node::Element(start), Node::Element(result)]);
+    let mut tab = paragraph.new_child("r");
+    tab.push(tab.new_child("tab"));
+    paragraph.children.splice(
+        page..=page,
+        [
+            Node::Element(tab),
+            Node::Element(start),
+            Node::Element(result),
+        ],
+    );
     source.put("word/header1.xml", &header);
     let mut doc = docx::read(source).unwrap();
     let path = std::env::temp_dir().join(format!("wxele-header-ruby-{}.doc", std::process::id()));
@@ -3528,7 +3540,10 @@ fn saves_docx_header_and_footer_ruby_to_doc() {
     let saved = crate::formats::open(&path).unwrap();
     std::fs::remove_file(path).unwrap();
     for (actual, expected) in printed_x(&saved).into_iter().zip(expected_x) {
-        assert!((actual - expected).abs() < 1., "print x: {actual} versus {expected}");
+        assert!(
+            (actual - expected).abs() < 1.,
+            "print x: {actual} versus {expected}"
+        );
     }
     let package = docx::write(&saved).unwrap();
     for (slot, kind, reading, fields) in [
@@ -3537,6 +3552,18 @@ fn saves_docx_header_and_footer_ruby_to_doc() {
     ] {
         let part = package.get(&doc_header_part(slot, kind)).unwrap();
         assert_eq!(docx::ruby_readings(&part)[0].reading, reading);
+        if kind == "header" {
+            let paragraph = part.child("p").unwrap();
+            assert_eq!(
+                docx::paragraph_format(paragraph).tabs,
+                vec![TabStop {
+                    position: 144.,
+                    alignment: TabAlignment::End,
+                    leader: Some(TabLeader::Dot),
+                }]
+            );
+            assert!(docx::paragraph_text(paragraph).contains('\t'));
+        }
         assert_eq!(
             docx::paragraph_format(part.child("p").unwrap()).alignment,
             if kind == "header" {
@@ -4338,6 +4365,10 @@ fn project_generated_ruby(
                 children.push(node);
                 continue;
             };
+            if run.namespace_uri() == Some(WORD_NS) && run.local() == "pPr" {
+                children.push(node);
+                continue;
+            }
             if run.child_ns("ruby", WORD_NS).is_none() {
                 offset += docx::paragraph_text(run).len();
                 children.push(node);
@@ -4588,6 +4619,72 @@ fn simplify_generated_header_fields(
     Ok(())
 }
 
+fn generated_header_properties_supported(properties: &Element) -> bool {
+    let mut seen = BTreeSet::new();
+    properties.elements().all(|property| {
+        property.namespace_uri() == Some(WORD_NS)
+            && seen.insert(property.local())
+            && match property.local() {
+                "jc" => {
+                    property.children.is_empty()
+                        && property.attrs.len() == 1
+                        && matches!(
+                            property.attr("w:val"),
+                            Some(
+                                "left"
+                                    | "start"
+                                    | "center"
+                                    | "right"
+                                    | "end"
+                                    | "both"
+                                    | "distribute"
+                            )
+                        )
+                }
+                "tabs" => {
+                    let mut positions = BTreeSet::new();
+                    property.attrs.is_empty()
+                        && property.elements().all(|tab| {
+                            tab.namespace_uri() == Some(WORD_NS)
+                                && tab.local() == "tab"
+                                && tab.children.is_empty()
+                                && tab.attrs.iter().all(|(name, _)| {
+                                    matches!(name.as_str(), "w:pos" | "w:val" | "w:leader")
+                                })
+                                && tab
+                                    .attr("w:pos")
+                                    .and_then(docx::measure_twips)
+                                    .is_some_and(|pos| positions.insert(pos))
+                                && matches!(
+                                    tab.attr("w:val"),
+                                    Some(
+                                        "left"
+                                            | "start"
+                                            | "center"
+                                            | "right"
+                                            | "end"
+                                            | "decimal"
+                                            | "bar"
+                                    )
+                                )
+                                && matches!(
+                                    tab.attr("w:leader"),
+                                    None | Some(
+                                        "none"
+                                            | "dot"
+                                            | "hyphen"
+                                            | "underscore"
+                                            | "heavy"
+                                            | "middleDot"
+                                    )
+                                )
+                        })
+                }
+                _ => false,
+            }
+    })
+}
+
 fn generated_header_text(
     package: &Package,
     mut part: Element,
@@ -4644,28 +4741,7 @@ fn generated_header_text(
                     return true;
                 }
                 match run.local() {
-                    "pPr" => {
-                        let mut properties = run.elements();
-                        properties.next().is_some_and(|property| {
-                            properties.next().is_some()
-                                || property.namespace_uri() != Some(WORD_NS)
-                                || property.local() != "jc"
-                                || !property.children.is_empty()
-                                || property.attrs.len() != 1
-                                || !matches!(
-                                    property.attr("w:val"),
-                                    Some(
-                                        "left"
-                                            | "start"
-                                            | "center"
-                                            | "right"
-                                            | "end"
-                                            | "both"
-                                            | "distribute"
-                                    )
-                                )
-                        })
-                    }
+                    "pPr" => !generated_header_properties_supported(run),
                     "r" => !valid_run(run),
                     "fldSimple" => !run.elements().all(valid_run),
                     _ => true,
@@ -4720,7 +4796,9 @@ fn generated_header_text(
         }
         encoded.push_str(text.get(cursor..).ok_or(FALLBACK)?);
         let mut output = initial_header_paragraph(&encoded);
-        output.format.alignment = docx::paragraph_format(paragraph).alignment;
+        let format = docx::paragraph_format(paragraph);
+        output.format.alignment = format.alignment;
+        output.format.tabs = format.tabs;
         story.push(output);
     }
     if story.is_empty() || fields.peek().is_some() {
