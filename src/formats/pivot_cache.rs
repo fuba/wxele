@@ -213,13 +213,20 @@ fn group_styles(
         let level = if depth == 1 { 0 } else { 1 + depth % 2 };
         let style = match kind {
             "data" => PivotGroupStyle::Heading(level),
-            "default" | "sum" | "countA" | "avg" | "max" | "min" | "product" | "count"
-            | "stdDev" | "stdDevP" | "var" | "varP" => PivotGroupStyle::Subtotal(level),
+            kind if is_subtotal_item(kind) => PivotGroupStyle::Subtotal(level),
             _ => continue,
         };
         result.insert(position, style);
     }
     Some(result)
+}
+
+fn is_subtotal_item(kind: &str) -> bool {
+    matches!(
+        kind,
+        "default" | "sum" | "countA" | "avg" | "max" | "min" | "product" | "count"
+            | "stdDev" | "stdDevP" | "var" | "varP"
+    )
 }
 
 fn pivot_blank_rows(pivot: &Element, start: u32, end: u32) -> BTreeSet<u32> {
@@ -1748,6 +1755,39 @@ fn row_measures_do_not_prevent_printing_the_parent_label_after_a_break() {
     assert!(printed.contains("東京"), "{printed}");
     assert!(!printed.contains("売上"), "{printed}");
 
+    let mut subtotal = doc.clone();
+    let mut subtotal_table = table.clone();
+    let subtotal_item = subtotal_table
+        .child_mut("rowItems")
+        .unwrap()
+        .elements_mut()
+        .nth(1)
+        .unwrap();
+    subtotal_item.set("t", "sum");
+    subtotal_item.set("r", "1");
+    subtotal.pivot_record_edits.insert(
+        part.into(),
+        String::from_utf8(subtotal_table.bytes()).unwrap(),
+    );
+    let Content::Sheets(sheets) = &mut subtotal.content else {
+        unreachable!()
+    };
+    sheets[2].ensure_cell(5, 2).input = "小計".into();
+    subtotal.recalculate();
+    let pages = layout::pages_for(&subtotal, &mut TextEngine::default(), PrintScope::Sheet(2))
+        .unwrap();
+    assert_eq!(pages.len(), 2);
+    let printed = pages[1]
+        .draws
+        .iter()
+        .filter_map(|draw| match draw {
+            Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+            _ => None,
+        })
+        .collect::<String>();
+    assert!(printed.contains("東京"), "{printed}");
+    assert!(printed.contains("小計"), "{printed}");
+
     let Content::Sheets(sheets) = &mut doc.content else {
         unreachable!()
     };
@@ -1877,10 +1917,22 @@ pub(crate) fn print_item_labels(
                 origins.fill(None);
                 continue;
             };
-            if !matches!(item.attr("t").map(str::trim), None | Some("data")) {
-                // The next item's repeat count refers to this row. Only an
-                // inherited prefix can still refer to earlier data labels.
-                origins[repeated..].fill(None);
+            let kind = item.attr("t").unwrap_or("data").trim();
+            if kind != "data" {
+                let inherited = if is_subtotal_item(kind) { repeated } else { 0 };
+                for (offset, origin) in origins[..inherited].iter().enumerate() {
+                    let col = left + offset as u32;
+                    if let Some(source) = *origin
+                        && sheet
+                            .display_cell(row, col)
+                            .is_none_or(|cell| cell.display.is_empty())
+                    {
+                        labels.entry(row).or_default().push((col, source));
+                    }
+                }
+                // A subtotal can reuse earlier parent labels, but its own
+                // caption must never become the label of a later detail row.
+                origins[inherited..].fill(None);
                 continue;
             }
             for (offset, origin) in origins.iter_mut().enumerate().filter(|(i, _)| fields[*i]) {
