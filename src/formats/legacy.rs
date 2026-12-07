@@ -2389,8 +2389,41 @@ fn add_doc_header_story(part: &mut Element, story: &[u16]) -> Result<()> {
         for paragraph in doc_paragraphs(story, true)? {
             part.push(docx::paragraph(&paragraph));
         }
+        project_doc_rubies(part, doc_ruby_fields(&text), |_, _, _, _| {
+            Ok(Some((Style::default().size * 2.).round() as u16))
+        })?;
     }
     Ok(())
+}
+
+#[test]
+fn retains_header_ruby_after_multiline_field() {
+    let mut header = Element::new("w:hdr");
+    let story: Vec<u16> = concat!(
+        "\u{13}IF\r condition\u{14}結果\u{15}\r",
+        "😀 \u{13}EQ \\o(\\s\\up(とうきょう),東京)\u{14}東京\u{15}\r",
+    )
+    .encode_utf16()
+    .collect();
+    add_doc_header_story(&mut header, &story).unwrap();
+    let mut paragraphs = header.elements();
+    assert_eq!(docx::paragraph_text(paragraphs.next().unwrap()), "結果");
+    let paragraph = paragraphs.next().unwrap();
+    assert_eq!(docx::paragraph_text(paragraph), "😀 東京");
+    let ruby = paragraph
+        .elements()
+        .find_map(|run| run.child("ruby"))
+        .unwrap();
+    assert_eq!(
+        ruby.child("rt")
+            .unwrap()
+            .child("r")
+            .unwrap()
+            .child("t")
+            .unwrap()
+            .text(),
+        "とうきょう"
+    );
 }
 
 impl<'a> DocHeaderStories<'a> {
