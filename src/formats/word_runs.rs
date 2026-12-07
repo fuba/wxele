@@ -59,7 +59,10 @@ impl Ruby {
     pub(crate) fn omit_hidden_reading(&mut self) {
         if self.reading_styles.iter().any(|span| span.hidden) {
             let mut reading = String::new();
+            let mut cursor = 0;
             self.reading_styles.retain_mut(|span| {
+                reading.push_str(&self.reading[cursor..span.range.start]);
+                cursor = span.range.end;
                 if span.hidden {
                     return false;
                 }
@@ -68,9 +71,46 @@ impl Ruby {
                 span.range = start..reading.len();
                 true
             });
+            reading.push_str(&self.reading[cursor..]);
             self.reading = reading;
         }
     }
+}
+
+#[test]
+fn omitting_hidden_ruby_preserves_reading_between_formatted_runs() {
+    let text = "か\u{3099}く👩‍💻ご";
+    let hidden_start = "か\u{3099}".len();
+    let hidden_end = "か\u{3099}く".len();
+    let last = text.len() - "ご".len();
+    let formatted = |range, hidden| RubyReadingStyle {
+        range,
+        style: Style::default(),
+        size: Some(6.),
+        double_strike: false,
+        underline_color: None,
+        highlight: None,
+        baseline_shift: 0.,
+        script: 0,
+        hidden,
+    };
+    let mut ruby = Ruby {
+        reflow_breaks: None,
+        reading_styles: vec![
+            formatted(hidden_start..hidden_end, true),
+            formatted(last..text.len(), false),
+        ],
+        base_bytes: "学".len(),
+        reading: text.into(),
+        size: None,
+        style: None,
+        gap: 0.,
+        alignment: RubyAlignment::Center,
+    };
+    ruby.omit_hidden_reading();
+    assert_eq!(ruby.reading, "か\u{3099}👩‍💻ご");
+    assert_eq!(ruby.reading_styles.len(), 1);
+    assert_eq!(&ruby.reading[ruby.reading_styles[0].range.clone()], "ご");
 }
 
 pub(super) fn ruby_reading_styles(
