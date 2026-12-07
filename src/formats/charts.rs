@@ -11021,6 +11021,12 @@ pub(crate) fn scatter_chart_xml(sheet: &Sheet, sheets: &[Sheet], chart: &Chart) 
     group.children.splice(at..at, nodes);
     refresh_chart_caches(group, sheet, sheets);
     update_title(&mut xml, chart)?;
+    update_chart_title_layout(
+        &mut xml,
+        chart,
+        chart.title_position.iter().any(Option::is_some),
+        chart.title_overlay,
+    );
     update_plot_visibility(&mut xml, chart.pie.visible_only)?;
     update_axes(&mut xml, chart, true, true, true)?;
     update_major_unit(&mut xml, chart)?;

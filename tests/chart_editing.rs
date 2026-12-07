@@ -991,7 +991,7 @@ fn area_charts_roundtrip_with_filled_series_and_print_layout() {
 }
 
 #[test]
-fn xy_y_axis_spacing_and_crossing_survive_creation_and_edits() {
+fn xy_title_layout_and_y_axis_settings_survive_creation_and_edits() {
     let chart_page = |document: &Document, engine: &mut TextEngine| {
         let pages = layout::pages_for(
             document,
@@ -1024,6 +1024,18 @@ fn xy_y_axis_spacing_and_crossing_survive_creation_and_edits() {
         );
         chart.major_unit = Some(2.);
         chart.category_crossing = ChartCrossing::Value(3.);
+        let title_position = [
+            Some(ChartTitleCoordinate {
+                edge: true,
+                millionths: 180_000,
+            }),
+            Some(ChartTitleCoordinate {
+                edge: false,
+                millionths: 90_000,
+            }),
+        ];
+        chart.title_position = title_position;
+        chart.title_overlay = true;
         document.recalculate();
         formats::save(&mut document, &file).unwrap();
 
@@ -1031,6 +1043,8 @@ fn xy_y_axis_spacing_and_crossing_survive_creation_and_edits() {
         let chart = &mut sheet_mut(&mut reopened).charts[0];
         assert_eq!(chart.major_unit, Some(2.), "{kind}");
         assert_eq!(chart.category_crossing, ChartCrossing::Value(3.), "{kind}");
+        assert_eq!(chart.title_position, title_position, "{kind}");
+        assert!(chart.title_overlay, "{kind}");
         let original_page = chart_page(&reopened, &mut engine);
         let chart = &mut sheet_mut(&mut reopened).charts[0];
         chart.major_unit = Some(4.);
@@ -1046,6 +1060,8 @@ fn xy_y_axis_spacing_and_crossing_survive_creation_and_edits() {
         let chart = &self::sheet(&reopened).charts[0];
         assert_eq!(chart.major_unit, Some(4.), "{kind}");
         assert_eq!(chart.category_crossing, ChartCrossing::Maximum, "{kind}");
+        assert_eq!(chart.title_position, title_position, "{kind}");
+        assert!(chart.title_overlay, "{kind}");
         let reloaded_page = chart_page(&reopened, &mut engine);
         assert!(reloaded_page == edited_page, "{kind} print pixels changed on reload");
     }
