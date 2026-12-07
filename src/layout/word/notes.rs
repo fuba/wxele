@@ -1349,6 +1349,40 @@ mod tests {
     }
 
     #[test]
+    fn table_cell_keep_next_moves_linked_paragraphs_to_the_same_page() {
+        let render = |lines, keep| {
+            let filler = r#"<w:p><w:r><w:t>Row line</w:t></w:r></w:p>"#.repeat(lines);
+            let body = format!(
+                r#"<w:tbl><w:tblPr><w:tblW w:type="dxa" w:w="4000"/><w:tblLayout w:type="fixed"/></w:tblPr>
+                <w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>
+                <w:tcPr><w:tcW w:type="dxa" w:w="4000"/></w:tcPr>
+                {filler}<w:p><w:pPr><w:keepNext w:val="{keep}"/></w:pPr><w:r><w:t>First</w:t></w:r></w:p>
+                <w:p><w:r><w:t>Second</w:t></w:r></w:p>
+                </w:tc></w:tr></w:tbl>"#
+            );
+            crate::layout::pages(&fixture(&body, ""), &mut TextEngine::default())
+                .unwrap()
+                .iter()
+                .map(glyphs)
+                .collect::<Vec<_>>()
+        };
+        let lines = (1..=10)
+            .find(|&lines| {
+                let pages = render(lines, 0);
+                pages.iter().position(|text| text.contains("First"))
+                    < pages.iter().position(|text| text.contains("Second"))
+            })
+            .expect("the control table separates the two paragraphs");
+        let pages = render(lines, 1);
+        assert!(
+            pages
+                .iter()
+                .skip(1)
+                .any(|text| text.contains("First") && text.contains("Second"))
+        );
+    }
+
+    #[test]
     fn keeps_a_table_footnote_with_its_line_when_a_row_spans_pages() {
         let filler = r#"<w:p><w:r><w:t>Row line</w:t></w:r></w:p>"#.repeat(12);
         let body = format!(

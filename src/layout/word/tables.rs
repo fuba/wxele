@@ -1094,6 +1094,7 @@ fn body_cell(
     let mut measured_width = 0_f32;
     let mut notes = Vec::new();
     let mut keep_lines = Vec::new();
+    let mut keep_group_start = None;
     let page_break_before = blocks
         .first()
         .is_some_and(|block| block.break_before == BreakBefore::Paragraph);
@@ -1220,10 +1221,20 @@ fn body_cell(
             y += line.height;
         }
         y = y.max(paragraph_top + wrap_bottom);
-        if block.rules.keep_lines && cell.text_direction == CellTextDirection::Horizontal {
-            keep_lines.push((paragraph_top, y));
+        if cell.text_direction == CellTextDirection::Horizontal {
+            if block.rules.keep_lines {
+                keep_lines.push((paragraph_top, y));
+            }
+            if block.rules.keep_next {
+                keep_group_start.get_or_insert(paragraph_top);
+            } else if let Some(start) = keep_group_start.take() {
+                keep_lines.push((start, y));
+            }
         }
         after = block.after;
+    }
+    if let Some(start) = keep_group_start {
+        keep_lines.push((start, y));
     }
     y += after;
     Ok(CellContent {
