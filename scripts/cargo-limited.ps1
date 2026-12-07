@@ -35,23 +35,28 @@ if ($env:WXELE_CARGO_WSL_CACHE_DIRS) {
     }
 }
 $cacheDirs = @()
-$explicitCaches = ![string]::IsNullOrEmpty($env:WXELE_CARGO_CACHE_DIRS)
 $cargoRoot = if ($env:CARGO_HOME) {
     [IO.Path]::GetFullPath($env:CARGO_HOME, $workspace)
 } else {
     Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)) '.cargo'
 }
-if ($explicitCaches) {
+$optionalCacheCount = 0
+if ($env:WXELE_CARGO_CACHE_DIRS) {
     $requestedCaches = $env:WXELE_CARGO_CACHE_DIRS.Split([IO.Path]::PathSeparator)
 } else {
     $requestedCaches = @((Join-Path $cargoRoot 'registry'), (Join-Path $cargoRoot 'git'))
+    $optionalCacheCount = $requestedCaches.Count
 }
-foreach ($path in $requestedCaches) {
+if ($env:WXELE_CARGO_EXTRA_CACHE_DIRS) {
+    $requestedCaches += $env:WXELE_CARGO_EXTRA_CACHE_DIRS.Split([IO.Path]::PathSeparator)
+}
+for ($index = 0; $index -lt $requestedCaches.Count; $index++) {
+    $path = $requestedCaches[$index]
     if (![IO.Path]::IsPathFullyQualified($path)) {
-        throw 'WXELE_CARGO_CACHE_DIRS requires existing absolute directories.'
+        throw 'WXELE_CARGO_CACHE_DIRS and WXELE_CARGO_EXTRA_CACHE_DIRS require existing absolute directories.'
     }
     $directory = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
-    if (($explicitCaches -and !$directory) -or
+    if (($index -ge $optionalCacheCount -and !$directory) -or
         ($directory -and (!$directory.PSIsContainer -or $directory.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
         throw "Unexpected Cargo cache directory: $path"
     }

@@ -19,7 +19,7 @@ try {
 
     function Assert-GuardError {
         param([string]$Expected, [string]$Reserved, [string]$WslTarget = '', [string]$WslCaches = '',
-            [string]$Distribution = '')
+            [string]$Distribution = '', [string]$ExtraCaches = '')
 
         $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
         $start.UseShellExecute = $false
@@ -37,6 +37,7 @@ try {
         }
         $start.Environment['CARGO_HOME'] = $cargoRoot.FullName
         $null = $start.Environment.Remove('WXELE_CARGO_CACHE_DIRS')
+        $start.Environment['WXELE_CARGO_EXTRA_CACHE_DIRS'] = $ExtraCaches
         $process = [Diagnostics.Process]::Start($start)
         try {
             $errorText = $process.StandardError.ReadToEnd()
@@ -58,6 +59,16 @@ try {
         [IO.File]::WriteAllBytes((Join-Path $cache.FullName 'probe'), [byte[]]::new(600000))
     }
     Assert-GuardError -Expected 'entire 5 GB budget' -Reserved '4999000000'
+    $extraCache = $scratch.CreateSubdirectory('extra cache')
+    $extraProbe = Join-Path $extraCache.FullName 'probe'
+    [IO.File]::WriteAllBytes($extraProbe, [byte[]]::new(600000))
+    Assert-GuardError -Expected 'conflicts with the managed Cargo target directory' -Reserved '4998500000'
+    Assert-GuardError -Expected 'entire 5 GB budget' -Reserved '4998500000' -ExtraCaches $extraCache.FullName
+    Assert-GuardError -Expected 'must be disjoint' -Reserved '0' -ExtraCaches $registry.FullName
+    Assert-GuardError -Expected 'Unexpected Cargo cache directory' -Reserved '0' -ExtraCaches (Join-Path $scratch.FullName 'missing')
+    if ((Get-Item -LiteralPath $extraProbe).Length -ne 600000) { throw 'The extra Cargo cache was modified.' }
+    Remove-Item -LiteralPath $extraProbe
+    [IO.Directory]::Delete($extraCache.FullName)
     foreach ($cache in $registry, $git) {
         $probe = Join-Path $cache.FullName 'probe'
         if ((Get-Item -LiteralPath $probe).Length -ne 600000) { throw 'The Cargo cache was modified.' }
@@ -127,6 +138,7 @@ edition = "2024"
     }
     $start.Environment['WXELE_CARGO_RESERVED_BYTES'] = '4995000000'
     $start.Environment['WXELE_CARGO_CACHE_DIRS'] = $cargoRoot.FullName
+    $null = $start.Environment.Remove('WXELE_CARGO_EXTRA_CACHE_DIRS')
     $null = $start.Environment.Remove('WXELE_CARGO_WSL_TARGET')
     $null = $start.Environment.Remove('WXELE_CARGO_WSL_CACHE_DIRS')
     $null = $start.Environment.Remove('WXELE_CARGO_WSL_DISTRO')
