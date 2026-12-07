@@ -2698,7 +2698,7 @@ fn write_bar_points<'a>(
     styles: impl IntoIterator<Item = (u32, Option<Element>, Option<&'a ChartGridline>)>,
 ) {
     let at = series.children.iter().position(|node| {
-        matches!(node, Node::Element(e) if matches!(e.local(), "dLbls" | "trendline" | "errBars" | "cat" | "val" | "shape" | "extLst"))
+        matches!(node, Node::Element(e) if matches!(e.local(), "dLbls" | "trendline" | "errBars" | "cat" | "val" | "xVal" | "yVal" | "bubbleSize" | "shape" | "extLst"))
     }).unwrap_or(series.children.len());
     let points = styles
         .into_iter()
@@ -11002,11 +11002,16 @@ pub(crate) fn scatter_chart_xml(sheet: &Sheet, sheets: &[Sheet], chart: &Chart) 
                 ..Default::default()
             },
         )?;
-        if let Some(marker) = &meta.marker {
-            write_marker(&mut series, marker);
-        }
-        write_point_markers(&mut series, &meta.point_markers);
-        if !bubble {
+        if bubble {
+            if let Some(outline) = &meta.fill_outline {
+                write_filled_series_outline(&mut series, outline);
+            }
+            write_bar_points(&mut series, bar_point_styles(meta));
+        } else {
+            if let Some(marker) = &meta.marker {
+                write_marker(&mut series, marker);
+            }
+            write_point_markers(&mut series, &meta.point_markers);
             for trendline in &meta.trendlines {
                 append_series_trendline(&mut series, trendline)?;
             }

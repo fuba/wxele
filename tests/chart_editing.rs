@@ -1027,9 +1027,18 @@ fn xy_title_layout_and_y_axis_settings_survive_creation_and_edits() {
             preset_dash: Some("dash".into()),
             custom_dash: None,
         };
+        let bubble_outline = ChartGridline {
+            color: Some([180, 10, 50, 255]),
+            outline: scatter_line.clone(),
+        };
+        let bubble_fill = [45, 120, 210, 255];
         if kind == "散布図" {
             chart.series[0].line_style = scatter_line.clone();
             chart.series[0].smooth = Some(true);
+        } else {
+            chart.series[0].fill_outline = Some(bubble_outline.clone());
+            chart.series[0].point_fills.insert(1, bubble_fill);
+            chart.series[0].point_outlines.insert(2, bubble_outline.clone());
         }
         chart.major_unit = Some(2.);
         chart.category_crossing = ChartCrossing::Value(3.);
@@ -1057,6 +1066,10 @@ fn xy_title_layout_and_y_axis_settings_survive_creation_and_edits() {
         if kind == "散布図" {
             assert_eq!(chart.series[0].line_style, scatter_line);
             assert_eq!(chart.series[0].smooth, Some(true));
+        } else {
+            assert_eq!(chart.series[0].fill_outline.as_ref(), Some(&bubble_outline));
+            assert_eq!(chart.series[0].point_fills.get(&1), Some(&bubble_fill));
+            assert_eq!(chart.series[0].point_outlines.get(&2), Some(&bubble_outline));
         }
         let original_page = chart_page(&reopened, &mut engine);
         let chart = &mut sheet_mut(&mut reopened).charts[0];
