@@ -4403,7 +4403,9 @@ fn speaker_notes_pages(
         top += (notes_height - text_height).max(0.) * notes_anchor;
     }
     for line in lines {
-        let height_used = line.height.max(line.ink_height) * notes_scale;
+        let line_height = line.height.max(line.ink_height);
+        let line_scale = notes_scale.min(body_height / line_height);
+        let height_used = line_height * line_scale;
         if top + height_used > bottom {
             let label = if page.label.ends_with("（続き）") {
                 page.label.clone()
@@ -4426,7 +4428,7 @@ fn speaker_notes_pages(
         }
         page.draws.extend(
             draws[line.range].iter().cloned().map(|draw| {
-                transform_draw(draw, notes_scale, notes_x, top - line.top * notes_scale)
+                transform_draw(draw, line_scale, notes_x, top - line.top * line_scale)
             }),
         );
         top += height_used;

@@ -9134,6 +9134,62 @@ fn printed_speaker_notes_resolve_number_fields_without_cached_text() {
 }
 
 #[test]
+fn printed_speaker_notes_fit_an_oversized_line_on_a_continuation_page() {
+    use crate::layout::{Draw, PrintScope, TextEngine, print_pages_for};
+    let mut doc = Document::new(Kind::Presentation);
+    let Content::Slides(slides) = &mut doc.content else {
+        unreachable!()
+    };
+    slides[0].notes = "I\n次".into();
+    let mut package = write(&doc).unwrap();
+    let part = notes_part(&package, "ppt/slides/wxele-slide1.xml")
+        .unwrap()
+        .unwrap();
+    let mut notes = package.get(&part).unwrap();
+    let run = notes
+        .child_ns_mut("cSld", P)
+        .unwrap()
+        .child_ns_mut("spTree", P)
+        .unwrap()
+        .elements_mut()
+        .find(|shape| is_notes_body_shape(shape))
+        .unwrap()
+        .child_ns_mut("txBody", P)
+        .unwrap()
+        .child_ns_mut("p", A)
+        .unwrap()
+        .child_ns_mut("r", A)
+        .unwrap();
+    run.remove_ns("rPr", A);
+    let properties = run.new_child("rPr").with("sz", "400000");
+    run.children.insert(0, Node::Element(properties));
+    package.put(&part, &notes);
+
+    let mut doc = read(package).unwrap();
+    doc.print.slide_handout = crate::slides::Handout::SpeakerNotes;
+    let pages = print_pages_for(&doc, &mut TextEngine::default(), PrintScope::Workbook).unwrap();
+    assert_eq!(pages.len(), 3);
+    assert!(
+        pages
+            .iter()
+            .all(|page| (page.width, page.height) == doc.print.size())
+    );
+    let page = &pages[1];
+    let (top, height) = page
+        .draws
+        .iter()
+        .find_map(|draw| match draw {
+            Draw::Clip { y, h, .. } => Some((*y, *h)),
+            _ => None,
+        })
+        .unwrap();
+    assert!(page.draws.iter().any(|draw| matches!(draw, Draw::Glyph(glyph)
+        if glyph.unicode == "I" && glyph.y > top && glyph.y < top + height && glyph.size < height)));
+    assert!(pages[2].draws.iter().any(|draw| matches!(draw, Draw::Glyph(glyph)
+        if glyph.unicode == "次")));
+}
+
+#[test]
 fn printed_speaker_notes_keep_the_saved_tab_stop_after_reopening() {
     let mut doc = Document::new(Kind::Presentation);
     let Content::Slides(slides) = &mut doc.content else {
