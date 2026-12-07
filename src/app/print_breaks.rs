@@ -338,7 +338,7 @@ impl BreakGuide {
         let Some((first, last)) = self.span else {
             return true;
         };
-        if !self.automatic || areas.len() <= 1 {
+        if !self.automatic || areas.is_empty() {
             return true;
         }
         areas.iter().any(|&area| {
@@ -399,6 +399,9 @@ fn automatic_break_cannot_move_into_a_separate_print_area() {
         assert!(guide.can_move_within(&areas, 3));
         assert!(!guide.can_move_within(&areas, 4));
         assert!(!guide.can_move_within(&areas, 7));
+        assert!(guide.can_move_within(&areas[..1], 3));
+        assert!(!guide.can_move_within(&areas[..1], 4));
+        assert!(guide.can_move_within(&[], 7));
     }
 }
 
