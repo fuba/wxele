@@ -8185,6 +8185,20 @@ mod format_editor_tests {
             rows: vec![1, 2],
             ..grid.clone()
         };
+        let scrolled_merge = Grid {
+            rows: vec![2],
+            offset: 1,
+            ..merged_grid.clone()
+        };
+        let scrolled_columns = scrolled_merge.columns(viewport.width);
+        assert!(scrolled_merge.active_cell_visible(viewport.height, &scrolled_columns));
+        let past_merge = Grid {
+            offset: 2,
+            ..scrolled_merge
+        };
+        assert!(
+            !past_merge.active_cell_visible(viewport.height, &past_merge.columns(viewport.width))
+        );
         let edit = merged_grid.inline_edit_bounds(
             viewport.size(),
             24.,
@@ -61436,12 +61450,7 @@ impl App {
                         (size.width - grid.heading_width()).max(0.),
                         height.max(0.),
                     )));
-                    let selected_visible = grid.visible_rows(size.height)
-                        .iter()
-                        .any(|&(row, _, _)| row == self.selected.0)
-                        && visible_columns
-                            .iter()
-                            .any(|&(column, _, _)| column == self.selected.1);
+                    let selected_visible = grid.active_cell_visible(size.height, &visible_columns);
                     if let Some((previous_size, true)) =
                         self.grid_visibility.replace(Some((size, selected_visible)))
                         && (size.width < previous_size.width || size.height < previous_size.height)
@@ -63671,6 +63680,22 @@ impl Grid<'_> {
         }
     }
 
+    fn active_cell_area(&self) -> PrintArea {
+        let (row, column) = self.selected;
+        self.sheet
+            .merged_area_at(row, column)
+            .unwrap_or((row, column, row, column))
+    }
+
+    fn active_cell_visible(&self, height: f32, columns: &[(u32, f32, f32)]) -> bool {
+        let (top, left, bottom, right) = self.active_cell_area();
+        columns.iter().any(|(col, _, _)| (left..=right).contains(col))
+            && self
+                .visible_rows(height)
+                .iter()
+                .any(|(row, _, _)| (top..=bottom).contains(row))
+    }
+
     fn inline_edit_bounds(
         &self,
         size: iced::Size,
@@ -63681,11 +63706,7 @@ impl Grid<'_> {
         let left = self.body_left();
         let right = left + size.width - self.heading_width();
         let top = self.body_top();
-        let (row, column) = self.selected;
-        let (last_row, last_column) = self
-            .sheet
-            .merged_area_at(row, column)
-            .map_or(self.selected, |(_, _, z, d)| (z, d));
+        let (row, column, last_row, last_column) = self.active_cell_area();
         let cols = self.columns(size.width);
         let rows = self.visible_rows(size.height);
         let mut selected_cols = cols
