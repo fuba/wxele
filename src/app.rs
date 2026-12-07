@@ -8098,6 +8098,11 @@ mod format_editor_tests {
         let covered = Point::new(columns[1].1 + 2., grid.body_top() + grid.height(1) + 2.);
         assert_eq!(merged_grid.hit(covered, 300.), Some((1, 1)));
         assert_eq!(merged_grid.drag_cell_at(covered, viewport), Some((2, 2)));
+        let shorter = Rectangle {
+            height: covered.y,
+            ..viewport
+        };
+        assert_eq!(merged_grid.drag_cell_at(covered, shorter), None);
         assert_eq!(merged_grid.heading_selection((1, 1, 1, 1)), (1, 1, 2, 2));
         let sparse_grid = Grid {
             rows: vec![1, 500_000],
@@ -63392,14 +63397,14 @@ impl Grid<'_> {
         Some((row, col))
     }
     fn drag_cell_at(&self, point: Point, bounds: Rectangle) -> Option<(u32, u32)> {
-        if let Some(cell) = self.hit_position(point, bounds.width) {
-            return Some(cell);
-        }
-        let left = self.body_left();
-        let right = left + bounds.width - self.heading_width();
-        if !(left..right).contains(&point.x) || !(self.body_top()..bounds.height).contains(&point.y)
+        let body = self.grid_body(bounds);
+        if !(body.x..body.x + body.width).contains(&point.x)
+            || !(body.y..body.y + body.height).contains(&point.y)
         {
             return None;
+        }
+        if let Some(cell) = self.hit_position(point, bounds.width) {
+            return Some(cell);
         }
         let (x, width) = visible_grid_span(&self.columns(bounds.width), 1, u32::MAX)?;
         let (y, height) = visible_grid_span(&self.visible_rows(bounds.height), 1, u32::MAX)?;
