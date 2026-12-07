@@ -17783,6 +17783,11 @@ fn clipped_bubbles_do_not_shrink_visible_bubbles() {
         largest_visible_bubble(&sizes, &points, &scale, &scale),
         Some(4.)
     );
+    let clipped = [vec![None, Some([3., 2.]), Some([1., 3.])]];
+    assert_eq!(
+        largest_visible_bubble(&sizes, &clipped, &scale, &scale),
+        None
+    );
 }
 
 fn draw_scatter_chart(
@@ -17879,7 +17884,11 @@ fn draw_scatter_chart(
     let (Some(x_scale), Some(y_scale)) = (axis_scale(0), axis_scale(1)) else {
         return;
     };
-    let (layout_x_scale, layout_y_scale) = if let Some((_, scale, _)) = &data.bubbles {
+    let bubble_padding = data.bubbles.as_ref().and_then(|(sizes, scale, _)| {
+        (*scale > 0. && largest_visible_bubble(sizes, &data.points, &x_scale, &y_scale).is_some())
+            .then_some((sizes, *scale))
+    });
+    let (layout_x_scale, layout_y_scale) = if let Some((_, scale)) = bubble_padding {
         let padding = 0.125 * scale;
         (
             x_scale.pad_automatic_bounds(&data.x_scale, padding),
@@ -18008,9 +18017,7 @@ fn draw_scatter_chart(
         stroke: None,
         outline: Default::default(),
     });
-    let (x_scale, y_scale) = if let Some((sizes, scale, _)) = &data.bubbles
-        && *scale > 0.
-    {
+    let (x_scale, y_scale) = if let Some((sizes, scale)) = bubble_padding {
         let outline = max_visible_bubble_outline(chart, sizes, &data.points, &x_scale, &y_scale);
         let radius = f64::from(width.min(height)) * 0.125 * scale + outline / 2.;
         // Both axes reserve the same physical radius.
