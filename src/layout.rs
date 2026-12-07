@@ -5181,6 +5181,59 @@ fn rtl_picture_print_range_uses_the_opaque_side_of_the_image() {
 }
 
 #[test]
+fn absolute_picture_stays_on_its_side_of_a_fractional_page_break() {
+    use image::ImageEncoder;
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(&[255, 0, 0, 255], 1, 1, image::ExtendedColorType::Rgba8)
+        .unwrap();
+    for (grouped, right_to_left) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut doc = Document::new(Kind::Spreadsheet);
+        let Content::Sheets(sheets) = &mut doc.content else {
+            unreachable!()
+        };
+        let sheet = &mut sheets[0];
+        let row = 1_048_575;
+        sheet.right_to_left = right_to_left;
+        sheet.default_row_height = 16.;
+        sheet.heights.insert(row, 0.25);
+        sheet.print.range = "A1048575:A1048576".into();
+        sheet.print.row_breaks.push(row);
+        let anchor = DrawingAnchor::Absolute {
+            x: 0.,
+            y: sheet.row_span_height_precise(1, row) as f32,
+            width: 12.,
+            height: 0.25,
+        };
+        let picture: Picture = serde_json::from_value(serde_json::json!({
+            "name": "Boundary", "anchor": anchor, "data": png,
+        }))
+        .unwrap();
+        if grouped {
+            sheet.grouped_pictures.push(GroupedSheetPicture {
+                group_anchor: anchor,
+                relative: [0., 0., 1., 1.],
+                picture,
+                shear: None,
+                order: 0,
+            });
+        } else {
+            sheet.pictures.push(picture);
+        }
+        let output =
+            print_pages_for(&doc, &mut TextEngine::default(), PrintScope::Workbook).unwrap();
+        assert_eq!(output.len(), 2);
+        let has_image = |page: &Page| {
+            page.draws
+                .iter()
+                .any(|draw| matches!(draw, Draw::Image { .. } | Draw::AffineImage { .. }))
+        };
+        assert!(has_image(&output[0]));
+        assert!(!has_image(&output[1]));
+    }
+}
+
+#[test]
 fn picture_print_bounds_include_bilinear_alpha_fringe() {
     let image = crate::pictures::RasterImage {
         width: 3,
