@@ -2766,8 +2766,13 @@ pub(super) fn ruby_breaks(base: &str, reading: &str) -> Vec<(usize, usize)> {
     let base: Vec<_> = base
         .grapheme_indices(true)
         .filter(|(_, cluster)| {
-            !matches!(*cluster, "\u{200e}" | "\u{200f}")
-                && !cluster.contains(['\r', '\n', '\u{c}', '\u{e}'])
+            !cluster.chars().all(|ch| {
+                matches!(
+                    ch,
+                    '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+                        | '\u{2066}'..='\u{2069}'
+                )
+            }) && !cluster.contains(['\r', '\n', '\u{c}', '\u{e}'])
         })
         .map(|(offset, _)| offset)
         .chain([base.len()])
@@ -2796,6 +2801,21 @@ fn ruby_reading_range(
 ) -> std::ops::Range<usize> {
     let split = |byte| breaks[breaks.partition_point(|&(base, _)| base < byte)].1;
     split(range.start)..split(range.end)
+}
+
+#[test]
+fn wrapped_ruby_does_not_assign_reading_to_bidirectional_controls() {
+    let reading = "がっこう";
+    for controls in ["\u{2068}\u{2069}", "\u{202b}\u{202c}", "\u{061c}"] {
+        let base = format!("学{controls}校");
+        let second = "学".len() + controls.len();
+        let breaks = ruby_breaks(&base, reading);
+        assert_eq!(&reading[ruby_reading_range(&breaks, 0.."学".len())], "がっ");
+        assert_eq!(
+            &reading[ruby_reading_range(&breaks, second..base.len())],
+            "こう"
+        );
+    }
 }
 
 #[test]
