@@ -734,8 +734,7 @@ pub(crate) fn prepare_scheduled_pivot_refresh(
     engine
         .with_document_language(package, |engine| {
             for sheet in sheets {
-                crate::cells::grow_automatic_column_widths(sheet, engine)?;
-                crate::cells::refresh_automatic_row_heights(sheet, engine)?;
+                crate::cells::refresh_automatic_dimensions(sheet, engine)?;
             }
             Ok(())
         })

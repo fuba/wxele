@@ -693,6 +693,46 @@ pub(crate) fn refresh_automatic_row_heights(
     fit_row_heights(sheet, engine, rows, false, true)
 }
 
+pub(crate) fn refresh_automatic_dimensions(
+    sheet: &mut Sheet,
+    engine: &mut TextEngine,
+) -> crate::Result<()> {
+    grow_automatic_column_widths(sheet, engine)?;
+    refresh_automatic_row_heights(sheet, engine)?;
+    reconcile_rotated_wrap_dimensions(sheet, engine, refresh_automatic_row_heights)
+}
+
+fn reconcile_rotated_wrap_dimensions(
+    sheet: &mut Sheet,
+    engine: &mut TextEngine,
+    mut fit_rows: impl FnMut(&mut Sheet, &mut TextEngine) -> crate::Result<()>,
+) -> crate::Result<()> {
+    if sheet.automatic_column_widths.is_empty() || sheet.automatic_row_heights.is_empty() {
+        return Ok(());
+    }
+    let coupled = |cell: &Cell| {
+        cell.style.wrap && !matches!(cell.style.text_rotation, 0 | 255) && can_grow_column(cell)
+    };
+    if !sheet
+        .cells
+        .values()
+        .chain(sheet.pivot_missing_cells.values())
+        .chain(sheet.conditional_cells.values())
+        .any(coupled)
+    {
+        return Ok(());
+    }
+    // Shorter rows can introduce more lines in rotated text, requiring more
+    // columns of glyphs. Refit automatic widths against the updated height.
+    for _ in 0..4 {
+        if !grow_columns(sheet, engine, coupled)? {
+            break;
+        }
+        fit_rows(sheet, engine)?;
+    }
+    Ok(())
+}
+
 fn conditional_alignment_autofit_rows(sheet: &Sheet) -> BTreeSet<u32> {
     sheet
         .conditional_cells
@@ -758,16 +798,48 @@ pub(crate) fn fit_loaded_cell_layout(
             sheet.first_autofit_row_for_cell(row, col)
         }));
         if !rows.is_empty() {
-            fit_row_heights(
-                sheet,
-                engine.get_or_insert_with(new_engine),
-                rows,
-                true,
-                true,
-            )?;
+            let engine = engine.get_or_insert_with(new_engine);
+            let fit = |sheet: &mut Sheet, engine: &mut TextEngine| {
+                fit_row_heights(sheet, engine, rows.iter().copied(), true, true)
+            };
+            fit(sheet, engine)?;
+            reconcile_rotated_wrap_dimensions(sheet, engine, fit)?;
         }
     }
     Ok(())
+}
+
+#[test]
+fn automatic_columns_refit_after_rotated_wrapped_rows_change_height() {
+    let mut sheet = Sheet::new("Sheet");
+    sheet.heights.insert(1, 200.);
+    sheet.automatic_row_heights.insert(1, 200.);
+    sheet.widths.extend([(1, 27.), (2, 27.)]);
+    sheet.automatic_column_widths.insert(1, 27.);
+    let cell = sheet.ensure_cell(1, 1);
+    cell.input = "東京 日本橋 大阪 京都 横浜".into();
+    cell.display = cell.input.clone();
+    cell.original_input = Some(cell.input.clone());
+    cell.style.wrap = true;
+    cell.style.text_rotation = 90;
+    cell.show_phonetic = true;
+    cell.phonetic_text = Some("とうきょう".into());
+    cell.phonetic_runs = vec![PhoneticRun {
+        start: 0,
+        end: 2,
+        text: "とうきょう".into(),
+    }];
+    let mut engine = TextEngine::default();
+    let mut single_pass = sheet.clone();
+    grow_automatic_column_widths(&mut single_pass, &mut engine).unwrap();
+    refresh_automatic_row_heights(&mut single_pass, &mut engine).unwrap();
+    refresh_automatic_dimensions(&mut sheet, &mut engine).unwrap();
+    assert!(sheet.row_height(1) < 200.);
+    assert!(sheet.column_width(1) > single_pass.column_width(1));
+    assert_eq!(sheet.column_width(2), 27.);
+    let column = sheet.column_width(1);
+    grow_automatic_column_widths(&mut sheet, &mut engine).unwrap();
+    assert_eq!(sheet.column_width(1), column);
 }
 
 #[test]
@@ -1037,16 +1109,16 @@ pub(crate) fn grow_automatic_column_widths(
     sheet: &mut Sheet,
     engine: &mut TextEngine,
 ) -> crate::Result<()> {
-    grow_columns(sheet, engine, can_grow_column)
+    grow_columns(sheet, engine, can_grow_column).map(|_| ())
 }
 
 fn grow_columns(
     sheet: &mut Sheet,
     engine: &mut TextEngine,
     includes_cell: impl Fn(&Cell) -> bool,
-) -> crate::Result<()> {
+) -> crate::Result<bool> {
     if sheet.automatic_column_widths.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let columns: Vec<_> = sheet
         .automatic_column_widths
@@ -1065,13 +1137,15 @@ fn grow_columns(
         false,
     )?;
     fit_merged_column_widths(sheet, engine, &columns, true, includes_cell, &mut widths)?;
+    let mut grew = false;
     for (col, width) in widths {
         if width > sheet.widths[&col] {
             sheet.widths.insert(col, width);
             sheet.automatic_column_widths.insert(col, width);
+            grew = true;
         }
     }
-    Ok(())
+    Ok(grew)
 }
 
 fn can_grow_column(cell: &Cell) -> bool {

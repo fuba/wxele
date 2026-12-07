@@ -39588,11 +39588,10 @@ impl App {
             }
             self.clear_preview_pages();
         }
-        self.refresh_automatic_column_widths(None);
-        self.refresh_automatic_row_heights(None);
+        self.refresh_sheet_dimensions(None);
     }
 
-    fn refresh_automatic_column_widths(&mut self, only_sheet: Option<usize>) {
+    fn refresh_sheet_dimensions(&mut self, only_sheet: Option<usize>) {
         let doc = &mut self.tabs[self.active].doc;
         if let Content::Sheets(sheets) = &mut doc.content {
             self.engine
@@ -39602,7 +39601,7 @@ impl App {
                             continue;
                         }
                         if let Err(error) =
-                            crate::cells::grow_automatic_column_widths(sheet, engine)
+                            crate::cells::refresh_automatic_dimensions(sheet, engine)
                         {
                             self.status = error;
                         }
@@ -39999,8 +39998,7 @@ impl App {
                 }
             }
         }
-        self.refresh_automatic_column_widths(Some(index));
-        self.refresh_automatic_row_heights(Some(index));
+        self.refresh_sheet_dimensions(Some(index));
         self.clear_output_pagination();
         self.persist();
     }
@@ -58057,8 +58055,7 @@ impl App {
                     self.sheet_phonetic_occurrence = occurrence;
                     self.sync_sheet_phonetic_reading();
                 }
-                self.refresh_automatic_column_widths(Some(index));
-                self.refresh_automatic_row_heights(Some(index));
+                self.refresh_sheet_dimensions(Some(index));
                 self.clear_output_pagination();
                 self.persist();
             }
@@ -58289,8 +58286,7 @@ impl App {
                         }
                     }
                 }
-                self.refresh_automatic_column_widths(Some(index));
-                self.refresh_automatic_row_heights(Some(index));
+                self.refresh_sheet_dimensions(Some(index));
                 self.clear_output_pagination();
                 self.persist();
             }
@@ -58336,8 +58332,7 @@ impl App {
                         }
                     }
                 }
-                self.refresh_automatic_column_widths(Some(index));
-                self.refresh_automatic_row_heights(Some(index));
+                self.refresh_sheet_dimensions(Some(index));
                 self.clear_output_pagination();
                 self.persist();
             }
