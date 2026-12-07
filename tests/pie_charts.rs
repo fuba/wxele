@@ -498,7 +498,8 @@ fn check_imported_pie_labels(cross_sheet: bool) {
             assert!(compact.contains("Revenue/Item1/1.00/4%"), "{content}");
             assert!(content.contains("Revenue / Item 3 / 28.0%"), "{content}");
             assert!(content.contains("Custom label"), "{content}");
-            assert!(content.contains("Cached label"), "{content}");
+            assert_eq!(content.contains("Cached label"), !cross_sheet, "{content}");
+            assert_eq!(content.contains("#REF!"), cross_sheet, "{content}");
             assert_eq!(
                 content.contains("Initial linked label"),
                 label.starts_with("Initial")

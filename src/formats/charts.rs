@@ -18757,10 +18757,10 @@ fn write_chart_series_name(
     let mut tx = ser
         .child("tx")
         .cloned()
-        .unwrap_or_else(|| Element::new(&qualified(ser, "tx")));
+        .unwrap_or_else(|| ser.new_child("tx"));
     tx.remove("strRef");
     tx.remove("v");
-    let value = Element::value(&qualified(ser, "v"), &encode_xstring(name));
+    let text = encode_xstring(name);
     let child = if let Some(cell) = name_cell {
         let (name, (a, b, z, d)) = if cell.contains('!') {
             qualified_chart_area(cell).filter(|(name, _)| !name.contains(['[', ']']))
@@ -18772,20 +18772,20 @@ fn write_chart_series_name(
             return Err("系列名は1セルで指定してください".into());
         }
         let col = address(1, b).trim_end_matches('1').to_string();
-        let mut reference = Element::new(&qualified(ser, "strRef"));
-        reference.push(Element::value(
-            &qualified(ser, "f"),
+        let mut reference = tx.new_child("strRef");
+        reference.push(reference.value_child(
+            "f",
             &format!("'{}'!${col}${a}", name.replace("'", "''")),
         ));
-        let mut cache = Element::new(&qualified(ser, "strCache"));
-        cache.push(Element::new(&qualified(ser, "ptCount")).with("val", "1"));
-        let mut point = Element::new(&qualified(ser, "pt")).with("idx", "0");
-        point.push(value);
+        let mut cache = reference.new_child("strCache");
+        cache.push(cache.new_child("ptCount").with("val", "1"));
+        let mut point = cache.new_child("pt").with("idx", "0");
+        point.push(point.value_child("v", &text));
         cache.push(point);
         reference.push(cache);
         reference
     } else {
-        value
+        tx.value_child("v", &text)
     };
     tx.children.insert(0, Node::Element(child));
     if let Some(old) = ser.child_mut("tx") {
