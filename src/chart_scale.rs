@@ -259,7 +259,10 @@ impl ValueScale {
                 }
             }
         }
-        if ticks.is_empty() {
+        // Very narrow linear ranges can round several grid positions to one
+        // floating-point value. Label both bounds when the grid cannot span it.
+        if ticks.is_empty() || (!self.logarithmic && ticks.len() == 1) {
+            ticks.clear();
             for (explicit, bound) in self
                 .explicit_bounds
                 .into_iter()
@@ -1306,6 +1309,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.ticks(3), vec![1., 10., 100., 1000.]);
+    }
+
+    #[test]
+    fn automatic_linear_ticks_span_adjacent_representable_bounds() {
+        for minimum in [0.1_f64, 1e12, 1e300] {
+            let maximum = minimum.next_up();
+            let scale = ValueScale::new(
+                std::iter::empty(),
+                &ChartScale {
+                    minimum: Some(minimum),
+                    maximum: Some(maximum),
+                    log_base: None,
+                },
+            )
+            .unwrap();
+            assert_eq!(scale.ticks(6), [minimum, maximum]);
+            assert_eq!(scale.ticks_with_unit(6, Some(f64::MAX)), [minimum]);
+        }
     }
     #[test]
     fn logarithmic_positions_are_even_for_powers_and_nearby_huge_values() {
