@@ -11074,17 +11074,19 @@ type SheetAreaPrintContext<'a> = (
 
 fn pivot_labels_on_page(
     tables: &[crate::formats::pivot_cache::PivotPrintItemLabels],
-    (row_start, row_end): (u32, u32),
+    (body_rows, body_columns): (std::ops::Range<u32>, std::ops::Range<u32>),
     rows: &[(u32, f32, f32)],
     columns: &[(u32, f32, f32)],
 ) -> std::collections::BTreeMap<u32, Vec<(u32, u32)>> {
     let mut repeated = std::collections::BTreeMap::<_, Vec<_>>::new();
     for table in tables {
         let (first, left, bottom, right) = table.area;
-        let start = row_start.max(first);
-        let end = row_end.min(bottom.saturating_add(1));
+        let start = body_rows.start.max(first);
+        let end = body_rows.end.min(bottom.saturating_add(1));
         if start >= end
-            || !columns.iter().any(|&(column, _, _)| (left..=right).contains(&column))
+            || !columns.iter().any(|&(column, _, _)| {
+                body_columns.contains(&column) && (left..=right).contains(&column)
+            })
         {
             continue;
         }
@@ -11124,13 +11126,34 @@ fn each_pivot_uses_its_first_visible_body_row_on_the_printed_page() {
     let rows = [1, 2, 4, 5, 6, 8, 9].map(|row| (row, 0., 10.));
     let columns = [(1, 0., 10.), (2, 10., 10.)];
     assert_eq!(
-        pivot_labels_on_page(&tables, (2, 10), &rows, &columns),
+        pivot_labels_on_page(&tables, (2..10, 1..3), &rows, &columns),
         BTreeMap::from([(4, vec![(1, 3)]), (8, vec![(1, 7)])])
     );
     let rows = [1, 2, 3, 4, 5, 6, 8, 9].map(|row| (row, 0., 10.));
     assert_eq!(
-        pivot_labels_on_page(&tables, (2, 10), &rows, &columns),
+        pivot_labels_on_page(&tables, (2..10, 1..3), &rows, &columns),
         BTreeMap::from([(8, vec![(1, 7)])])
+    );
+}
+
+#[test]
+fn repeated_columns_show_parent_labels_only_when_the_page_contains_pivot_data() {
+    use crate::formats::pivot_cache::PivotPrintItemLabels;
+    use std::collections::BTreeMap;
+
+    let tables = [PivotPrintItemLabels {
+        area: (3, 1, 7, 3),
+        rows: BTreeMap::from([(5, vec![(1, 3)])]),
+        blank_rows: Default::default(),
+    }];
+    let rows = [(5, 0., 10.)];
+    assert_eq!(
+        pivot_labels_on_page(&tables, (5..6, 3..4), &rows, &[(1, 0., 10.), (3, 10., 10.)]),
+        BTreeMap::from([(5, vec![(1, 3)])])
+    );
+    assert!(
+        pivot_labels_on_page(&tables, (5..6, 4..5), &rows, &[(1, 0., 10.), (4, 10., 10.)])
+            .is_empty()
     );
 }
 
@@ -11341,7 +11364,7 @@ fn sheet_area_pages(
         }
         let repeated_labels = pivot_labels_on_page(
             item_labels,
-            (row_start, row_end),
+            (row_start..row_end, col_start..col_end),
             &mapped_rows,
             &mapped_columns,
         );
