@@ -935,6 +935,54 @@ fn filesystem_readonly(path: &Path) -> bool {
 }
 
 #[test]
+fn merged_cell_perimeter_borders_survive_spreadsheet_save_and_reopen() {
+    use crate::cells::{BorderPreset, apply_borders};
+
+    let dir = std::env::temp_dir().join(format!("wxele-merged-borders-{}", new_chart_id()));
+    std::fs::create_dir(&dir).unwrap();
+    let line = CellBorder {
+        style: "thin".into(),
+        color: [0, 0, 0],
+    };
+    for extension in ["xlsx", "xls"] {
+        let path = dir.join(format!("borders.{extension}"));
+        let mut document = Document::new(Kind::Spreadsheet);
+        let Content::Sheets(sheets) = &mut document.content else {
+            unreachable!();
+        };
+        let sheet = &mut sheets[0];
+        sheet.merges.push("B2:C3".into());
+        apply_borders(sheet, (2, 3, 3, 4), BorderPreset::All, line.clone()).unwrap();
+        save(&mut document, &path).unwrap();
+
+        let reopened = open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let Content::Sheets(sheets) = &reopened.content else {
+            unreachable!();
+        };
+        let sheet = &sheets[0];
+        assert_eq!(sheet.merges, ["B2:C3"], "{extension}");
+        for (row, col, expected) in [
+            (2, 2, [true, false, true, false]),
+            (2, 3, [false, true, true, false]),
+            (3, 2, [true, false, false, true]),
+            (3, 3, [false, true, false, true]),
+            (2, 4, [true; 4]),
+            (3, 4, [true; 4]),
+        ] {
+            let borders = &sheet.cell_style(row, col).unwrap().borders;
+            assert_eq!(
+                [&borders.left, &borders.right, &borders.top, &borders.bottom]
+                    .map(Option::as_ref),
+                expected.map(|present| present.then_some(&line)),
+                "{extension}, row {row}, column {col}"
+            );
+        }
+    }
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
 fn readonly_workbook_can_be_saved_as_an_editable_copy() {
     let dir = std::env::temp_dir().join(format!("wxele-readonly-{}", new_chart_id()));
     std::fs::create_dir(&dir).unwrap();
