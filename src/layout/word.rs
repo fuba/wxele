@@ -804,7 +804,12 @@ impl Output<'_> {
         if !self.pending_footnotes.is_empty() {
             self.place_footnotes(self.current.top + 14.);
             if self.current.footnotes.is_empty() {
-                return Err("脚注を配置できる高さがありません".into());
+                // A continuation can occupy the full text area if leaving
+                // room for body text would prevent any note from fitting.
+                self.place_footnotes(self.current.top);
+                if self.current.footnotes.is_empty() {
+                    return Err("脚注を配置できる高さがありません".into());
+                }
             }
         }
         Ok(())

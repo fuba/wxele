@@ -1051,6 +1051,23 @@ mod tests {
     }
 
     #[test]
+    fn tall_footnote_line_can_use_the_full_continuation_page() {
+        let doc = fixture(
+            r#"<w:p><w:r><w:t>Anchor</w:t><w:footnoteReference w:id="7"/></w:r></w:p>"#,
+            r#"<w:p><w:r><w:t>First line</w:t></w:r></w:p>
+               <w:p><w:pPr><w:spacing w:line="1800" w:lineRule="exact"/></w:pPr>
+               <w:r><w:t>Continuation</w:t></w:r></w:p>"#,
+        );
+        let pages = crate::layout::pages(&doc, &mut TextEngine::default()).unwrap();
+        assert_eq!(pages.len(), 2);
+        assert!(glyphs(&pages[0]).contains("First line"));
+        assert!(glyphs(&pages[1]).contains("Continuation"));
+        assert!(pages[1].draws.iter().all(|draw| {
+            !matches!(draw, Draw::Glyph(glyph) if glyph.y > pages[1].height - 18.)
+        }));
+    }
+
+    #[test]
     fn renders_document_separators_on_their_respective_pages() {
         let mut doc = fixture(
             r#"<w:p><w:r><w:t>Anchor</w:t><w:footnoteReference w:id="7"/></w:r></w:p>"#,
