@@ -7137,6 +7137,38 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn search_filter_keeps_visible_merged_cells_editable_at_their_anchor() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!();
+        };
+        let sheet = &mut sheets[0];
+        sheet.merges.push("A1:A2".into());
+        sheet.ensure_cell(1, 1).set_user_input("元の値".into());
+        sheet.ensure_cell(2, 2).set_user_input("検索語".into());
+        let covered_input = sheet.cell(2, 1).map_or("", |cell| &cell.input).to_owned();
+        app.recalculate_with_sheet_dimensions();
+        let _ = app.update(Message::Select(4, 1));
+        let _ = app.update(Message::Filter("検索語".into()));
+        let _ = app.update(Message::ApplyFilter);
+        assert_eq!(app.selected, (1, 1));
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!();
+        };
+        assert!(app.selected_cell_editable(&sheets[0]));
+
+        let _ = app.update(Message::GridEditCell(1, 1));
+        assert!(app.grid_inline_edit);
+        let _ = app.update(Message::CellInput("新しい値".into()));
+        let _ = app.update(Message::ApplyCellDraft);
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!();
+        };
+        assert_eq!(sheets[0].cell(1, 1).unwrap().input, "新しい値");
+        assert_eq!(sheets[0].cell(2, 1).map_or("", |cell| &cell.input), covered_input);
+    }
+
+    #[test]
     fn applying_search_filter_reveals_matches_above_the_viewport() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -59441,6 +59473,13 @@ impl App {
         let Some(rows) = self.filtered_sheet_rows(sheet) else {
             return;
         };
+        let (row, column) = self.selected;
+        let keep_selection = self.active_cell_passes_filter(sheet, Some(&rows));
+        let target = rows
+            .range(row..)
+            .next()
+            .or_else(|| rows.last())
+            .map(|&visible| grid_navigation_destination(sheet, (visible, column), false));
         let frozen = sheet.frozen_panes.map_or(0, |(rows, _)| rows);
         if let Some(&last) = rows.last()
             && last > frozen
@@ -59448,14 +59487,12 @@ impl App {
         {
             self.row_offset = last - 1;
         }
-        let (row, column) = self.selected;
-        if rows.contains(&row) {
+        if keep_selection {
             self.reveal_grid_cell((row, column));
             return;
         }
         self.grid_quick_entry = false;
-        if let Some(&visible) = rows.range(row..).next().or_else(|| rows.last()) {
-            let target = (visible, column);
+        if let Some(target) = target {
             self.select_cells(target, target);
             self.reveal_grid_cell(target);
         }
@@ -59502,11 +59539,22 @@ impl App {
     }
 
     fn selected_cell_editable(&self, sheet: &Sheet) -> bool {
-        let row = self.selected.0;
         !self.doc().read_only
-            && self
-                .filtered_sheet_rows(sheet)
-                .is_none_or(|rows| rows.contains(&row))
+            && self.active_cell_passes_filter(sheet, self.filtered_sheet_rows(sheet).as_deref())
+    }
+
+    fn active_cell_passes_filter(
+        &self,
+        sheet: &Sheet,
+        filtered: Option<&std::collections::BTreeSet<u32>>,
+    ) -> bool {
+        filtered.is_none_or(|rows| {
+            let (row, column) = self.selected;
+            let (top, bottom) = sheet
+                .merged_area_at(row, column)
+                .map_or((row, row), |(top, _, bottom, _)| (top, bottom));
+            rows.range(top..=bottom).next().is_some()
+        })
     }
 
     fn sheet_selection_summary(&self, sheet: &Sheet) -> Option<String> {
@@ -61138,11 +61186,10 @@ impl App {
                 }
                 let (row_limit, column_limit) = self.doc().sheet_cell_limits();
                 let filtered_rows = self.filtered_sheet_rows(sheet);
-                let active_row_visible = filtered_rows
-                    .as_ref()
-                    .is_none_or(|rows| rows.contains(&self.selected.0));
-                let editable = active_row_visible && !self.doc().read_only;
-                let (formula_hint, formula_value) = if active_row_visible {
+                let active_cell_in_filter =
+                    self.active_cell_passes_filter(sheet, filtered_rows.as_deref());
+                let editable = active_cell_in_filter && !self.doc().read_only;
+                let (formula_hint, formula_value) = if active_cell_in_filter {
                     ("値または =数式", self.cell_input.as_str())
                 } else {
                     ("表示中のセルを選択", "")
@@ -61162,7 +61209,7 @@ impl App {
                             .padding([2, 5])
                     });
                 let notes = self.sheet_notes(sheet, ss);
-                let note_body = active_row_visible
+                let note_body = active_cell_in_filter
                     .then(|| notes.get(&self.selected).map(String::as_str))
                     .flatten();
                 let note_preview = note_body.map(|body| -> Element<'_, Message> {
@@ -61274,7 +61321,7 @@ impl App {
                     selected_group_child: self.selected_group_child.as_deref(),
                 };
                 let inline = self.grid_inline_edit && editable;
-                let text_cell = active_row_visible
+                let text_cell = active_cell_in_filter
                     .then(|| self.formula_ruby_cell(sheet))
                     .flatten();
                 let ruby_preview = text_cell.as_deref().and_then(|cell| {
