@@ -71,6 +71,8 @@ struct UiRuntime {
     word_decorations: TypedFunc<(i32, i32, i32), u64>,
     word_decoration_text: TypedFunc<i32, u64>,
     home_number_format: TypedFunc<(u32, i32), u64>,
+    sheet_home_format_state: TypedFunc<(u32, u32, u32), u32>,
+    sheet_home_format_spec: TypedFunc<u32, u64>,
     cell_appearance_order: TypedFunc<(), u64>,
     cell_appearance_label: TypedFunc<u32, u64>,
     cell_underline_label: TypedFunc<u32, u64>,
@@ -345,6 +347,8 @@ impl UiRuntime {
             word_decorations: instance.get_typed_func(&store, "ribbon_word_decorations")?,
             word_decoration_text: instance.get_typed_func(&store, "word_decoration_text")?,
             home_number_format: instance.get_typed_func(&store, "home_number_format")?,
+            sheet_home_format_state: instance.get_typed_func(&store, "sheet_home_format_state")?,
+            sheet_home_format_spec: instance.get_typed_func(&store, "sheet_home_format_spec")?,
             cell_appearance_order: instance.get_typed_func(&store, "cell_appearance_order")?,
             cell_appearance_label: instance.get_typed_func(&store, "cell_appearance_label")?,
             cell_underline_label: instance.get_typed_func(&store, "cell_underline_label")?,
@@ -5114,6 +5118,75 @@ pub(super) fn home_number_formats() -> &'static [HomeNumberFormat] {
     })
 }
 
+pub(super) struct SheetHomeFormatSpec {
+    pub field: RibbonInput,
+    pub mixed: String,
+    pub custom: String,
+    pub appearance: String,
+    pub appearance_hint: String,
+    pub details: String,
+    pub group: String,
+    pub clear: String,
+    pub clear_hint: String,
+}
+
+pub(super) fn sheet_home_format_spec() -> &'static SheetHomeFormatSpec {
+    static SPEC: OnceLock<SheetHomeFormatSpec> = OnceLock::new();
+    SPEC.get_or_init(|| {
+        UI.with_borrow_mut(|ui| {
+            let [
+                metrics,
+                label,
+                mixed,
+                custom,
+                appearance,
+                hint,
+                details,
+                group,
+                clear,
+                clear_hint,
+            ] = std::array::from_fn(|part| {
+                ui.sheet_home_format_spec
+                    .call(&mut ui.store, part as u32)
+                    .expect("read sheet Home controls from Wasm")
+            });
+            SheetHomeFormatSpec {
+                field: ribbon_input(ui, label, metrics, 0),
+                mixed: ui.text(mixed),
+                custom: ui.text(custom),
+                appearance: ui.text(appearance),
+                appearance_hint: ui.text(hint),
+                details: ui.text(details),
+                group: ui.text(group),
+                clear: ui.text(clear),
+                clear_hint: ui.text(clear_hint),
+            }
+        })
+    })
+}
+
+pub(super) fn sheet_home_format_state(
+    read_only: bool,
+    chart_sheet: bool,
+    has_range: bool,
+    has_format: bool,
+) -> (bool, bool) {
+    use crate::ui_abi::*;
+    let flags = u32::from(read_only) * HOME_READ_ONLY | u32::from(has_range) * HOME_CELL_RANGE;
+    let state = UI.with_borrow_mut(|ui| {
+        ui.sheet_home_format_state
+            .call(
+                &mut ui.store,
+                (flags, u32::from(chart_sheet), u32::from(has_format)),
+            )
+            .expect("read sheet Home control state from Wasm")
+    });
+    (
+        state & SHEET_HOME_FORMAT_EDITABLE != 0,
+        state & SHEET_HOME_FORMAT_MIXED != 0,
+    )
+}
+
 pub(super) fn cell_appearance_samples() -> &'static [(crate::ui_abi::CellAppearance, String)] {
     use crate::ui_abi::CellAppearance;
     static SAMPLES: OnceLock<Vec<(CellAppearance, String)>> = OnceLock::new();
@@ -7277,6 +7350,27 @@ mod tests {
 
     #[test]
     fn bundled_home_number_formats_separate_labels_from_valid_saved_codes() {
+        let spec = sheet_home_format_spec();
+        assert_eq!(
+            (spec.field.label.as_str(), spec.field.width),
+            ("表示形式", 196)
+        );
+        assert_eq!(
+            (spec.mixed.as_str(), spec.custom.as_str()),
+            ("混在", "ユーザー定義")
+        );
+        for read_only in [false, true] {
+            for chart_sheet in [false, true] {
+                for has_range in [false, true] {
+                    for has_format in [false, true] {
+                        assert_eq!(
+                            sheet_home_format_state(read_only, chart_sheet, has_range, has_format),
+                            (!read_only && !chart_sheet, has_range && !has_format),
+                        );
+                    }
+                }
+            }
+        }
         let formats = home_number_formats();
         let mut codes = std::collections::BTreeSet::new();
         let mut labels = std::collections::BTreeSet::new();

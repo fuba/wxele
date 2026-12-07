@@ -821,6 +821,35 @@ pub extern "C" fn home_number_format(index: u32, code: i32) -> u64 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sheet_home_format_state(flags: u32, chart_sheet: u32, has_format: u32) -> u32 {
+    use ui_abi::*;
+    let editable = flags & HOME_READ_ONLY == 0 && chart_sheet == 0;
+    let mixed = flags & HOME_CELL_RANGE != 0 && has_format == 0;
+    u32::from(editable) * SHEET_HOME_FORMAT_EDITABLE | u32::from(mixed) * SHEET_HOME_FORMAT_MIXED
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sheet_home_format_spec(part: u32) -> u64 {
+    if part == 0 {
+        let [top, side] = ui_abi::RIBBON_FIELD_PADDING;
+        return u64::from_le_bytes([196, 0, 0, ui_abi::RIBBON_FIELD_TEXT_SIZE, top, side, 0, 0]);
+    }
+    [
+        "表示形式",
+        "混在",
+        "ユーザー定義",
+        "スタイル",
+        "セルスタイルを選ぶ",
+        "詳細書式",
+        "表示形式・スタイル",
+        "内容を消去",
+        "セルの内容を消去します。入力欄のフォーカスを外すと Delete キーでも消去できます。",
+    ]
+    .get((part - 1) as usize)
+    .map_or(0, |label| word_decoration_string(label))
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn cell_appearance_order() -> u64 {
     use ui_abi::CellAppearance::*;
     u64::from_le_bytes([

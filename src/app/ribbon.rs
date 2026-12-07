@@ -16548,10 +16548,17 @@ impl App {
                 .align_y(iced::Alignment::Center),
             ));
             let format = formatting.and_then(|range| range.number_format);
-            let format_placeholder = if formatting.is_some() {
-                "混在"
+            let spec = ui_runtime::sheet_home_format_spec();
+            let (format_editable, mixed) = ui_runtime::sheet_home_format_state(
+                self.doc().read_only,
+                self.on_chart_sheet(),
+                formatting.is_some(),
+                format.is_some(),
+            );
+            let format_placeholder = if mixed {
+                spec.mixed.as_str()
             } else {
-                "表示形式"
+                spec.field.label.as_str()
             };
             let number_formats = ui_runtime::home_number_formats();
             let selected_format = format.map(|code| {
@@ -16561,7 +16568,7 @@ impl App {
                     .cloned()
                     .unwrap_or_else(|| ui_runtime::HomeNumberFormat {
                         code: code.to_owned(),
-                        label: "ユーザー定義".into(),
+                        label: spec.custom.clone(),
                     })
             });
             let format_label = selected_format.as_ref().map(|choice| choice.label.as_str());
@@ -16569,22 +16576,21 @@ impl App {
                 .as_ref()
                 .filter(|choice| !number_formats.iter().any(|known| known.code == choice.code))
                 .map(|choice| choice.code.clone());
-            let format_width = 196;
-            let format_control: Element<'_, Message> = if editable {
+            let format_control: Element<'_, Message> = if format_editable {
                 pick_list(number_formats, selected_format.clone(), |choice| {
                     Message::NumberFormat(choice.code)
                 })
                 .placeholder(format_placeholder)
-                .text_size(RIBBON_FIELD_TEXT_SIZE)
-                .padding(RIBBON_FIELD_PADDING)
+                .text_size(spec.field.text_size)
+                .padding(spec.field.padding)
                 .style(toolbar_picker)
-                .width(format_width)
+                .width(spec.field.width)
                 .into()
             } else {
                 text_input(format_placeholder, format_label.unwrap_or(""))
-                    .size(RIBBON_FIELD_TEXT_SIZE)
-                    .padding(RIBBON_FIELD_PADDING)
-                    .width(format_width)
+                    .size(spec.field.text_size)
+                    .padding(spec.field.padding)
+                    .width(spec.field.width)
                     .into()
             };
             let format_control = if let Some(code) = custom_format {
@@ -16604,7 +16610,7 @@ impl App {
             let appearance_label = ui_runtime::cell_appearance_samples()
                 .iter()
                 .find(|(preset, _)| Some(*preset) == appearance)
-                .map_or("スタイル", |(_, label)| label.as_str());
+                .map_or(spec.appearance.as_str(), |(_, label)| label.as_str());
             let appearance_swatch = appearance.map(|preset| preset.colors().1);
             let appearance_open = self.cell_palette == Some(CellPalette::Appearance);
             let caption_size = f32::from(crate::ui_abi::RIBBON_COMMAND_TEXT_SIZE);
@@ -16620,19 +16626,19 @@ impl App {
                 .height(u32::from(crate::ui_abi::RIBBON_COMMAND_HEIGHT))
                 .padding([2, 3])
                 .on_press_maybe(
-                    editable.then_some(Message::ToggleCellPalette(CellPalette::Appearance)),
+                    format_editable.then_some(Message::ToggleCellPalette(CellPalette::Appearance)),
                 )
                 .style(move |_, status| command_style(status, appearance_open)),
-                "セルスタイルを選ぶ",
+                &spec.appearance_hint,
             );
             let details = command_toggle(
                 Expand,
-                "詳細書式",
-                editable.then_some(Message::RibbonTab("セルの書式")),
+                &spec.details,
+                format_editable.then_some(Message::RibbonTab("セルの書式")),
                 false,
             );
             groups = groups.push(separator()).push(home_group(
-                "表示形式・スタイル",
+                &spec.group,
                 row![format_control, style_picker, details]
                     .spacing(2)
                     .align_y(iced::Alignment::Center),
@@ -16664,8 +16670,8 @@ impl App {
                     row![
                         self.home_format_command(merge_item, states, [None; 2]),
                         hint(
-                            command(Erase, "内容を消去", Message::Clear),
-                            "セルの内容を消去します。入力欄のフォーカスを外すと Delete キーでも消去できます。",
+                            command_toggle(Erase, &spec.clear, format_editable.then_some(Message::Clear), false),
+                            &spec.clear_hint,
                         ),
                     ]
                     .spacing(4),

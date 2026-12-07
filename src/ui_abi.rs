@@ -658,6 +658,8 @@ pub enum HomeFormatGroup {
 pub const HOME_READ_ONLY: u32 = 1;
 pub const HOME_WORD_SELECTION: u32 = 1 << 1;
 pub const HOME_CELL_RANGE: u32 = 1 << 2;
+pub const SHEET_HOME_FORMAT_EDITABLE: u32 = 1;
+pub const SHEET_HOME_FORMAT_MIXED: u32 = 1 << 1;
 pub const HOME_BOLD: u32 = 1 << 3;
 pub const HOME_ITALIC: u32 = 1 << 4;
 pub const HOME_UNDERLINE: u32 = 1 << 5;
