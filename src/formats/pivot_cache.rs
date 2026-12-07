@@ -7216,6 +7216,39 @@ mod tests {
             prepare_refresh_scheduled(&filter_collision),
             Err(error) if error == "拡張したピボットの出力範囲がほかの表と重なります"
         ));
+        for (area, blocked) in [("E8:E9", true), ("I7:I8", true), ("K7:K8", false)] {
+            let mut workbook = new_category.clone();
+            let package = std::sync::Arc::make_mut(workbook.package.as_mut().unwrap());
+            let sheet_path = "xl/worksheets/wxele-sheet1.xml";
+            let rel_path = relpath(sheet_path);
+            let mut sheet = package.get(sheet_path).unwrap();
+            let mut tables = sheet.new_child("tableParts").with("count", "1");
+            tables.push(tables.new_child("tablePart").with("r:id", "rIdOrdinaryTable"));
+            sheet.push(tables);
+            package.put(sheet_path, &sheet);
+            let mut rels = package.get(&rel_path).unwrap();
+            rels.push(
+                rels.new_child("Relationship")
+                    .with("Id", "rIdOrdinaryTable")
+                    .with("Type", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/table")
+                    .with("Target", "../tables/ordinary.xml"),
+            );
+            package.put(&rel_path, &rels);
+            package.put(
+                "xl/tables/ordinary.xml",
+                &Element::new("table").with("ref", area).with("headerRowCount", "0"),
+            );
+            let result = prepare_refresh_scheduled(&workbook);
+            if blocked {
+                assert_eq!(
+                    result.err().as_deref(),
+                    Some("拡張したピボットの出力範囲がほかの表と重なります"),
+                    "{area}",
+                );
+            } else {
+                assert!(result.is_ok(), "{area}");
+            }
+        }
         prepare_refresh_scheduled(&new_category)
             .unwrap()
             .apply(&mut new_category);

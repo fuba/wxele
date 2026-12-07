@@ -2813,7 +2813,8 @@ fn prepare_refresh_with_edit(
                                 .as_ref()
                                 .is_some_and(|layout| layout.intersects(extension))
                     });
-                if occupied
+                if overlaps_worksheet_table(package, sheet_part, &doc.pivot_record_edits, extension)?
+                    || occupied
                     || expansions
                         .iter()
                         .any(|other| other.sheet == index && overlaps(extension, other.area))
@@ -3010,7 +3011,8 @@ fn prepare_refresh_with_edit(
                             .as_ref()
                             .is_some_and(|layout| layout.intersects(expansion));
                 }
-                if occupied
+                if overlaps_worksheet_table(package, sheet_part, &doc.pivot_record_edits, expansion)?
+                    || occupied
                     || expansions
                         .iter()
                         .any(|other| other.sheet == index && overlaps(expansion, other.area))
@@ -3516,6 +3518,24 @@ fn prepare_refresh_with_edit(
 
 fn overlaps(a: PrintArea, b: PrintArea) -> bool {
     a.0 <= b.2 && b.0 <= a.2 && a.1 <= b.3 && b.1 <= a.3
+}
+
+fn overlaps_worksheet_table(
+    package: &Package,
+    sheet_part: &str,
+    edits: &BTreeMap<String, String>,
+    expansion: PrintArea,
+) -> Result<bool> {
+    for (_, table) in worksheet_tables(package, sheet_part, edits)? {
+        let area = table
+            .attr("ref")
+            .and_then(crate::model::range)
+            .ok_or("テーブルの範囲が不正です")?;
+        if overlaps(expansion, area) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(super) fn update_shared_scalar_types(shared: &mut Element) {
