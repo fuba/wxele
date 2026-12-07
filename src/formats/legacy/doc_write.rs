@@ -3453,6 +3453,39 @@ fn saves_docx_header_and_footer_ruby_to_doc() {
         )
         .unwrap();
     }
+    // Word also represents page numbers as a sequence of run-level markers
+    // and may split the instruction into multiple runs.
+    let mut source = docx::write(&doc).unwrap();
+    let mut header = source.get("word/header1.xml").unwrap();
+    let paragraph = header.child_ns_mut("p", WORD_NS).unwrap();
+    let page = paragraph.children.iter().position(|node| matches!(node,
+        Node::Element(field) if field.attr("w:instr").is_some_and(|text| text.trim() == "PAGE")
+    )).unwrap();
+    let mut start = paragraph.new_child("r");
+    start.push(start.new_child("fldChar").with("w:fldCharType", "begin"));
+    start.push(
+        start
+            .value_child("instrText", " PA")
+            .with("xml:space", "preserve"),
+    );
+    let mut result = paragraph.new_child("r");
+    result.push(
+        result
+            .value_child("instrText", "GE ")
+            .with("xml:space", "preserve"),
+    );
+    result.push(
+        result
+            .new_child("fldChar")
+            .with("w:fldCharType", "separate"),
+    );
+    result.push(result.value_child("t", "1"));
+    result.push(result.new_child("fldChar").with("w:fldCharType", "end"));
+    paragraph
+        .children
+        .splice(page..=page, [Node::Element(start), Node::Element(result)]);
+    source.put("word/header1.xml", &header);
+    let mut doc = docx::read(source).unwrap();
     let path = std::env::temp_dir().join(format!("wxele-header-ruby-{}.doc", std::process::id()));
     let modern_path = path.with_extension("docx");
     crate::formats::save(&mut doc, &modern_path).unwrap();
@@ -4411,6 +4444,106 @@ fn generated_ruby_instruction(ruby: &Element, reading: &docx::RubyReadingValue) 
     ))
 }
 
+fn simplify_generated_header_fields(
+    paragraph: &mut Element,
+    valid_run: impl Fn(&Element) -> bool,
+) -> Result<()> {
+    let is =
+        |node: &Element, name: &str| node.namespace_uri() == Some(WORD_NS) && node.local() == name;
+    if !paragraph
+        .elements()
+        .any(|run| is(run, "r") && run.elements().any(|node| is(node, "fldChar")))
+    {
+        return Ok(());
+    }
+    let mut output = Vec::new();
+    let mut field: Option<(Element, String, bool)> = None;
+    for node in std::mem::take(&mut paragraph.children) {
+        let Node::Element(run) = &node else {
+            if matches!(&node, Node::Text(text) if text.trim().is_empty()) {
+                continue;
+            }
+            return Err(FALLBACK.into());
+        };
+        if !is(run, "r") {
+            if field.is_some() {
+                return Err(FALLBACK.into());
+            }
+            output.push(node);
+            continue;
+        }
+        let properties = run.child_ns("rPr", WORD_NS).cloned().map(Node::Element);
+        for item in &run.children {
+            let Node::Element(child) = item else {
+                if matches!(item, Node::Text(text) if text.trim().is_empty()) {
+                    continue;
+                }
+                return Err(FALLBACK.into());
+            };
+            if is(child, "rPr") {
+                continue;
+            }
+            if is(child, "fldChar") {
+                if !child.children.is_empty()
+                    || !valid_run(
+                        &run.clone_with_children(properties.clone().into_iter().collect()),
+                    )
+                    || child.attrs.iter().any(|(name, value)| match name.as_str() {
+                        "w:fldCharType" => false,
+                        "w:dirty" => !matches!(value.as_str(), "1" | "0" | "true" | "false"),
+                        "w:fldLock" => !matches!(value.as_str(), "0" | "false"),
+                        _ => !name.starts_with("xmlns:"),
+                    })
+                {
+                    return Err(FALLBACK.into());
+                }
+                match child.attr("w:fldCharType") {
+                    Some("begin") if field.is_none() => {
+                        field = Some((paragraph.new_child("fldSimple"), String::new(), false));
+                    }
+                    Some("separate") => {
+                        let (_, _, separated) = field.as_mut().ok_or(FALLBACK)?;
+                        if std::mem::replace(separated, true) {
+                            return Err(FALLBACK.into());
+                        }
+                    }
+                    Some("end") => {
+                        let (element, instruction, _) = field.take().ok_or(FALLBACK)?;
+                        output.push(Node::Element(element.with("w:instr", &instruction)));
+                    }
+                    _ => return Err(FALLBACK.into()),
+                }
+            } else if is(child, "instrText") {
+                let (_, instruction, false) = field.as_mut().ok_or(FALLBACK)? else {
+                    return Err(FALLBACK.into());
+                };
+                if child.elements().next().is_some() {
+                    return Err(FALLBACK.into());
+                }
+                instruction.push_str(&child.text());
+            } else {
+                let fragment = run.clone_with_children(
+                    properties
+                        .clone()
+                        .into_iter()
+                        .chain([item.clone()])
+                        .collect(),
+                );
+                match field.as_mut() {
+                    Some((element, _, true)) => element.push(fragment),
+                    Some(_) => return Err(FALLBACK.into()),
+                    None => output.push(Node::Element(fragment)),
+                }
+            }
+        }
+    }
+    if field.is_some() {
+        return Err(FALLBACK.into());
+    }
+    paragraph.children = output;
+    Ok(())
+}
+
 fn generated_header_text(
     package: &Package,
     mut part: Element,
@@ -4431,9 +4564,6 @@ fn generated_header_text(
     {
         return Err(FALLBACK.into());
     }
-    let styles = super::super::docx_styles::Styles::read(package)?;
-    let fields = project_generated_ruby(&mut part, &styles)?;
-    let mut fields = fields.into_iter().peekable();
     let valid_run = |run: &Element| {
         run.namespace_uri() == Some(WORD_NS)
             && run.local() == "r"
@@ -4453,6 +4583,12 @@ fn generated_header_text(
                     }
             })
     };
+    for paragraph in part.elements_mut() {
+        simplify_generated_header_fields(paragraph, valid_run)?;
+    }
+    let styles = super::super::docx_styles::Styles::read(package)?;
+    let fields = project_generated_ruby(&mut part, &styles)?;
+    let mut fields = fields.into_iter().peekable();
     let mut story = Vec::new();
     for (index, paragraph) in part.elements().enumerate() {
         if paragraph.namespace_uri() != Some(WORD_NS) || paragraph.local() != "p" {
