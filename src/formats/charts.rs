@@ -10997,6 +10997,8 @@ pub(crate) fn scatter_chart_xml(sheet: &Sheet, sheets: &[Sheet], chart: &Chart) 
             ChartSeriesEdits {
                 name: true,
                 color: true,
+                line_width: !bubble,
+                line_dash: !bubble,
                 ..Default::default()
             },
         )?;
@@ -11011,6 +11013,9 @@ pub(crate) fn scatter_chart_xml(sheet: &Sheet, sheets: &[Sheet], chart: &Chart) 
         }
         write_series_error_bars(&mut series, meta.x_error_bars.as_ref(), Some("x"), true);
         write_series_error_bars(&mut series, meta.error_bars.as_ref(), Some("y"), true);
+        if !bubble {
+            write_series_smoothing(&mut series, meta.smooth);
+        }
         nodes.push(Node::Element(series));
     }
     let at = group

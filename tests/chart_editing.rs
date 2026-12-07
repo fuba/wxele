@@ -1022,6 +1022,15 @@ fn xy_title_layout_and_y_axis_settings_survive_creation_and_edits() {
             }))
             .unwrap(),
         );
+        let scatter_line = ChartMarkerOutline {
+            width_emu: Some(38_100),
+            preset_dash: Some("dash".into()),
+            custom_dash: None,
+        };
+        if kind == "散布図" {
+            chart.series[0].line_style = scatter_line.clone();
+            chart.series[0].smooth = Some(true);
+        }
         chart.major_unit = Some(2.);
         chart.category_crossing = ChartCrossing::Value(3.);
         let title_position = [
@@ -1045,6 +1054,10 @@ fn xy_title_layout_and_y_axis_settings_survive_creation_and_edits() {
         assert_eq!(chart.category_crossing, ChartCrossing::Value(3.), "{kind}");
         assert_eq!(chart.title_position, title_position, "{kind}");
         assert!(chart.title_overlay, "{kind}");
+        if kind == "散布図" {
+            assert_eq!(chart.series[0].line_style, scatter_line);
+            assert_eq!(chart.series[0].smooth, Some(true));
+        }
         let original_page = chart_page(&reopened, &mut engine);
         let chart = &mut sheet_mut(&mut reopened).charts[0];
         chart.major_unit = Some(4.);
@@ -1062,6 +1075,10 @@ fn xy_title_layout_and_y_axis_settings_survive_creation_and_edits() {
         assert_eq!(chart.category_crossing, ChartCrossing::Maximum, "{kind}");
         assert_eq!(chart.title_position, title_position, "{kind}");
         assert!(chart.title_overlay, "{kind}");
+        if kind == "散布図" {
+            assert_eq!(chart.series[0].line_style, scatter_line);
+            assert_eq!(chart.series[0].smooth, Some(true));
+        }
         let reloaded_page = chart_page(&reopened, &mut engine);
         assert!(reloaded_page == edited_page, "{kind} print pixels changed on reload");
     }
