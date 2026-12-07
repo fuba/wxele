@@ -3935,8 +3935,11 @@ fn outline_print_uses_paper_and_paginates_text_without_slide_artwork() {
     hidden.body.clear();
     hidden.hidden = true;
     slides.push(hidden);
-    let mut document =
-        crate::formats::pptx::read(crate::formats::pptx::write(&document).unwrap()).unwrap();
+    let mut package = crate::formats::pptx::write(&document).unwrap();
+    let mut presentation = package.get("ppt/presentation.xml").unwrap();
+    presentation.set("firstSlideNum", "9");
+    package.put("ppt/presentation.xml", &presentation);
+    let mut document = crate::formats::pptx::read(package).unwrap();
     assert_eq!(document.print.slide_handout, Handout::Outline);
     let mut engine = TextEngine::default();
     let output = print_pages_for(&document, &mut engine, PrintScope::Workbook).unwrap();
@@ -3951,7 +3954,7 @@ fn outline_print_uses_paper_and_paginates_text_without_slide_artwork() {
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(headings(&output), ["1. 東京 👩‍💻"]);
+    assert_eq!(headings(&output), ["9. 東京 👩‍💻"]);
     assert!(
         output
             .iter()
@@ -3984,7 +3987,7 @@ fn outline_print_uses_paper_and_paginates_text_without_slide_artwork() {
     assert_eq!(pages(&document, &mut engine).unwrap().len(), 1);
     document.print.slide_print_hidden = true;
     let output = print_pages_for(&document, &mut engine, PrintScope::Workbook).unwrap();
-    assert_eq!(headings(&output), ["1. 東京 👩‍💻", "2. HIDDEN"]);
+    assert_eq!(headings(&output), ["9. 東京 👩‍💻", "10. HIDDEN"]);
 }
 
 fn slide_outline_pages(
@@ -4032,6 +4035,9 @@ fn slide_outline_pages(
     let mut y = margins.top;
     let mut any_slide = false;
     let mut themes = crate::formats::pptx::SlideThemeCache::default();
+    let first_number = i64::from(crate::formats::pptx::presentation_first_slide_number(
+        doc.package.as_deref(),
+    ));
     for i in selected {
         any_slide = true;
         let slide = &slides[i];
@@ -4040,10 +4046,11 @@ fn slide_outline_pages(
             .as_ref()
             .map_or(slide.title.as_str(), |(title, _)| title.as_str())
             .trim();
+        let number = first_number + i as i64;
         let title = if slide_title.is_empty() {
-            format!("スライド {}", i + 1)
+            format!("スライド {number}")
         } else {
-            format!("{}. {}", i + 1, slide_title)
+            format!("{number}. {slide_title}")
         };
         let mut bookmark = Some(title.split_whitespace().collect::<Vec<_>>().join(" "));
         let body = outline.map(|(_, body)| body).or_else(|| {

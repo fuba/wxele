@@ -664,11 +664,9 @@ fn cached_slide_image(
 impl SlideThemeCache {
     fn slide_number(&self, package: &Package, doc: &Document, slide: &Slide) -> Option<String> {
         let index = slide_index(doc, slide)?;
-        let first = self.first_slide_number.get_or_init(|| {
-            package
-                .get(PRESENTATION)
-                .map_or(1, |root| first_slide_number(&root))
-        });
+        let first = self
+            .first_slide_number
+            .get_or_init(|| presentation_first_slide_number(Some(package)));
         Some((i64::from(*first) + index as i64).to_string())
     }
 
@@ -2306,7 +2304,7 @@ fn slide_number_fields_follow_presentation_order_and_start_number() {
             _ => None,
         })
         .collect();
-    assert_eq!(headings, ["1. 9", "2. 10"]);
+    assert_eq!(headings, ["9. 9", "10. 10"]);
 }
 
 #[test]
@@ -8539,6 +8537,12 @@ fn is_slide_number_field(element: &Element) -> bool {
     element.local() == "fld"
         && element.namespace_uri() == Some(A)
         && element.attr("type") == Some("slidenum")
+}
+
+pub(crate) fn presentation_first_slide_number(package: Option<&Package>) -> i32 {
+    package
+        .and_then(|package| package.get(PRESENTATION).ok())
+        .map_or(1, |root| first_slide_number(&root))
 }
 
 fn first_slide_number(presentation: &Element) -> i32 {
