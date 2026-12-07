@@ -11088,7 +11088,9 @@ fn pivot_labels_on_page(
         {
             continue;
         }
-        if let Some(&(row, _, _)) = rows.iter().find(|&&(row, _, _)| (start..end).contains(&row))
+        if let Some(&(row, _, _)) = rows.iter().find(|&&(row, _, _)| {
+            (start..end).contains(&row) && !table.blank_rows.contains(&row)
+        })
             && let Some(labels) = table.rows.get(&row)
         {
             repeated.entry(row).or_default().extend_from_slice(labels);
@@ -11106,14 +11108,17 @@ fn each_pivot_uses_its_first_visible_body_row_on_the_printed_page() {
         PivotPrintItemLabels {
             area: (3, 1, 5, 3),
             rows: BTreeMap::from([(4, vec![(1, 3)]), (5, vec![(1, 3)])]),
+            blank_rows: Default::default(),
         },
         PivotPrintItemLabels {
-            area: (7, 1, 10, 3),
+            area: (6, 1, 10, 3),
             rows: BTreeMap::from([(8, vec![(1, 7)]), (9, vec![(1, 7)])]),
+            blank_rows: [6].into(),
         },
         PivotPrintItemLabels {
             area: (7, 5, 10, 7),
             rows: BTreeMap::from([(8, vec![(5, 7)])]),
+            blank_rows: Default::default(),
         },
     ];
     let rows = [1, 2, 4, 5, 6, 8, 9].map(|row| (row, 0., 10.));

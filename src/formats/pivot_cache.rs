@@ -1852,6 +1852,7 @@ fn row_measures_do_not_prevent_printing_the_parent_label_after_a_break() {
 pub(crate) struct PivotPrintItemLabels {
     pub area: PrintArea,
     pub rows: BTreeMap<u32, Vec<(u32, u32)>>,
+    pub blank_rows: BTreeSet<u32>,
 }
 
 pub(crate) fn print_item_labels(
@@ -1910,8 +1911,15 @@ pub(crate) fn print_item_labels(
             continue;
         };
         let mut labels = BTreeMap::<_, Vec<_>>::new();
+        let mut blank_rows = BTreeSet::new();
         let mut origins = vec![None; fields.len()];
         for (row, item) in (first..=bottom).zip(items) {
+            let kind = item.attr("t").unwrap_or("data").trim();
+            if kind == "blank" {
+                blank_rows.insert(row);
+                origins.fill(None);
+                continue;
+            }
             let Some(repeated) = item
                 .attr("r")
                 .unwrap_or("0")
@@ -1923,7 +1931,6 @@ pub(crate) fn print_item_labels(
                 origins.fill(None);
                 continue;
             };
-            let kind = item.attr("t").unwrap_or("data").trim();
             if kind != "data" {
                 let inherited = if is_subtotal_item(kind) { repeated } else { 0 };
                 for (offset, origin) in origins[..inherited].iter().enumerate() {
@@ -1959,6 +1966,7 @@ pub(crate) fn print_item_labels(
             tables.push(PivotPrintItemLabels {
                 area: (first, left, bottom, right),
                 rows: labels,
+                blank_rows,
             });
         }
     }
