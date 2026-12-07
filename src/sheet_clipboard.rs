@@ -1054,14 +1054,13 @@ impl CopyBuffer {
             }
 
             let base = &cell.display;
-            let runs = cell
-                .phonetic_text
-                .as_deref()
-                .filter(|_| {
-                    cell.shows_current_phonetic()
-                        && base == cell.input.strip_prefix('\'').unwrap_or(&cell.input)
-                })
-                .map_or(&[][..], |reading| cell.phonetic_runs_for(base, reading));
+            if !cell.shows_current_phonetic()
+                || base != cell.input.strip_prefix('\'').unwrap_or(&cell.input)
+            {
+                write_text(html, base);
+                return;
+            }
+            let runs = cell.phonetic_runs_for_edit(base);
             if runs.is_empty() {
                 write_text(html, base);
                 return;
@@ -1077,7 +1076,7 @@ impl CopyBuffer {
             let size = cell.scaled_phonetic_size(cell.style.size);
             let reading_type = cell.phonetic_type.unwrap_or(PhoneticType::NoConversion);
             let mut cursor = 0;
-            for run in runs {
+            for run in runs.iter() {
                 let (Some(&start), Some(&end)) = (offsets.get(&run.start), offsets.get(&run.end))
                 else {
                     continue;
@@ -1226,15 +1225,14 @@ impl CopyBuffer {
                     let encoded = serde_json::to_string(runs).expect("serialize cell text runs");
                     let _ = write!(html, " data-wxele-rich-text=\"{}\"", escape(&encoded));
                 }
-                if let Some(reading) = cell.phonetic_text.as_deref()
-                    && cell.has_current_phonetic()
+                if cell.has_current_phonetic()
                     && !cell.shows_current_phonetic()
                     && cell.display == cell.input.strip_prefix('\'').unwrap_or(&cell.input)
                 {
-                    let runs = cell.phonetic_runs_for(&cell.display, reading);
+                    let runs = cell.phonetic_runs_for_edit(&cell.display);
                     if !runs.is_empty() {
                         let hidden = ClipboardHiddenRuby {
-                            runs: runs.to_vec(),
+                            runs: runs.into_owned(),
                             font: cell
                                 .phonetic_font
                                 .as_ref()
@@ -2964,6 +2962,51 @@ mod tests {
             assert_eq!(styled.size, run.size);
             assert_eq!(styled.bold, run.bold);
             assert_eq!(styled.script, run.script);
+        }
+    }
+
+    #[test]
+    fn clipboard_html_round_trips_implicit_whole_cell_readings() {
+        let mut doc = Document::new(Kind::Spreadsheet);
+        let Content::Sheets(sheets) = &mut doc.content else {
+            unreachable!()
+        };
+        let base = "👩‍💻か\u{3099}山";
+        let cell = Cell {
+            input: base.into(),
+            original_input: Some(base.into()),
+            display: base.into(),
+            phonetic_text: Some("がやま".into()),
+            show_phonetic: true,
+            ..Cell::default()
+        };
+        *sheets[0].ensure_cell(1, 1) = cell.clone();
+        *sheets[0].ensure_cell(1, 2) = Cell {
+            show_phonetic: false,
+            ..cell
+        };
+        let copy = CopyBuffer::copy(&doc, 0, (1, 1, 1, 2)).unwrap();
+        let html = copy.html("whole-cell-reading");
+        assert_eq!(html.matches("<ruby>").count(), 1);
+        assert_eq!(html.matches("data-wxele-hidden-ruby=").count(), 1);
+
+        let mut pasted = Document::new(Kind::Spreadsheet);
+        paste_text_with_html(&mut pasted, 0, (1, 1), copy.text(), Some(&html), None).unwrap();
+        let Content::Sheets(sheets) = &pasted.content else {
+            unreachable!()
+        };
+        for (column, visible) in [(1, true), (2, false)] {
+            let cell = sheets[0].cell(1, column).unwrap();
+            assert_eq!(cell.input, base);
+            assert_eq!(cell.shows_current_phonetic(), visible);
+            assert_eq!(
+                cell.phonetic_runs,
+                [PhoneticRun {
+                    start: 0,
+                    end: base.encode_utf16().count(),
+                    text: "がやま".into(),
+                }]
+            );
         }
     }
 
