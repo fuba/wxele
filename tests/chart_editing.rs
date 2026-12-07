@@ -991,6 +991,50 @@ fn area_charts_roundtrip_with_filled_series_and_print_layout() {
 }
 
 #[test]
+fn xy_y_axis_spacing_and_crossing_survive_creation_and_edits() {
+    for kind in ["散布図", "バブル"] {
+        let file = path(&format!("{kind}-axis-settings"));
+        let mut document = doc(kind);
+        let sheet = sheet_mut(&mut document);
+        for row in 1..=4 {
+            for col in 2..=4 {
+                sheet.ensure_cell(row, col).input = (row * col).to_string();
+            }
+        }
+        let chart = &mut sheet.charts[0];
+        chart.range = if kind == "バブル" { "B1:D4" } else { "B1:C4" }.into();
+        chart.series.push(
+            serde_json::from_value(serde_json::json!({
+                "name": "測定値",
+                "range": chart.range,
+                "color": [20, 130, 120, 255],
+            }))
+            .unwrap(),
+        );
+        chart.major_unit = Some(2.);
+        chart.category_crossing = ChartCrossing::Value(3.);
+        document.recalculate();
+        formats::save(&mut document, &file).unwrap();
+
+        let mut reopened = formats::open(&file).unwrap();
+        let chart = &mut sheet_mut(&mut reopened).charts[0];
+        assert_eq!(chart.major_unit, Some(2.), "{kind}");
+        assert_eq!(chart.category_crossing, ChartCrossing::Value(3.), "{kind}");
+        chart.major_unit = Some(4.);
+        chart.category_crossing = ChartCrossing::Maximum;
+        chart.edits.major_unit = true;
+        chart.edits.crossing = true;
+        formats::save(&mut reopened, &file).unwrap();
+
+        let reopened = formats::open(&file).unwrap();
+        std::fs::remove_file(file).unwrap();
+        let chart = &self::sheet(&reopened).charts[0];
+        assert_eq!(chart.major_unit, Some(4.), "{kind}");
+        assert_eq!(chart.category_crossing, ChartCrossing::Maximum, "{kind}");
+    }
+}
+
+#[test]
 fn scatter_error_bars_extend_both_axes_and_survive_saving() {
     for (kind, group, range) in [
         ("散布図", "scatterChart", "B1:C4"),

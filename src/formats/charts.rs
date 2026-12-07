@@ -5796,6 +5796,7 @@ fn update_crossing(xml: &mut Element, chart: &Chart) -> Result<()> {
             "面" => "areaChart",
             "レーダー" => "radarChart",
             "散布図" => "scatterChart",
+            "バブル" => "bubbleChart",
             _ => "barChart",
         })
         .ok_or("グラフ系列がありません")?;
@@ -10386,6 +10387,9 @@ pub(super) fn patch_chart_xml(
         if chart.edits.major_unit {
             update_major_unit(xml, chart)?;
         }
+        if chart.edits.crossing {
+            update_crossing(xml, chart)?;
+        }
         if chart.edits.title || rebound {
             update_title(xml, chart)?;
         }
@@ -10420,6 +10424,7 @@ pub(super) fn patch_chart_xml(
             || axes_changed
             || x_axis_changed
             || chart.edits.major_unit
+            || chart.edits.crossing
             || chart.edits.title
             || rebound
             || layout_changed
@@ -11018,6 +11023,8 @@ pub(crate) fn scatter_chart_xml(sheet: &Sheet, sheets: &[Sheet], chart: &Chart) 
     update_title(&mut xml, chart)?;
     update_plot_visibility(&mut xml, chart.pie.visible_only)?;
     update_axes(&mut xml, chart, true, true, true)?;
+    update_major_unit(&mut xml, chart)?;
+    update_crossing(&mut xml, chart)?;
     if chart.blank_mode != ChartBlankMode::Gap {
         update_blank_mode(&mut xml, chart.blank_mode)?;
     }
