@@ -373,6 +373,58 @@ fn project_doc_rubies(
     Ok(changed)
 }
 
+fn project_doc_body_rubies(package: &mut Package, root: &mut Element, units: &[u16]) -> Result<()> {
+    if !units.contains(&0x13) {
+        return Ok(());
+    }
+    let raw = String::from_utf16_lossy(units);
+    let rubies = doc_ruby_fields(&raw);
+    if rubies.is_empty() {
+        return Ok(());
+    }
+    // The legacy text still has one paragraph for each table marker. Locate
+    // fields before grouping cells and dropping the extra row paragraphs.
+    package.put("word/document.xml", root);
+    let flat = docx::read(package.clone())?;
+    let starts = rubies.iter().map(|(range, _)| range.start);
+    let sizes = super::word_selection::ruby_base_sizes(&flat, starts.clone())?;
+    let sizes: BTreeMap<_, _> = starts.zip(sizes).collect();
+    let body = root.child_mut("body").ok_or("文書本文がありません")?;
+    project_doc_rubies(body, rubies, |_, _, start, _| {
+        Ok(sizes.get(&start).copied().flatten())
+    })?;
+    Ok(())
+}
+
+fn doc_table_fields_are_inline_ruby(units: &[u16]) -> bool {
+    let mut inside = false;
+    let mut fields = 0;
+    for &unit in units {
+        match unit {
+            0x13 if !inside => inside = true,
+            0x15 if inside => {
+                inside = false;
+                fields += 1;
+            }
+            0x13 | 0x15 => return false,
+            0x07 | 0x0c | 0x0d if inside => return false,
+            _ => {}
+        }
+    }
+    !inside && (fields == 0 || fields == doc_ruby_fields(&String::from_utf16_lossy(units)).len())
+}
+
+#[test]
+fn doc_table_ruby_fields_must_stay_inside_a_single_cell_paragraph() {
+    for (story, inline) in [
+        ("\u{13} EQ \\o(\\s\\up 10(かわ),川)\u{14}川\u{15}\u{7}", true),
+        ("\u{13} EQ \\o(\\s\\up 10(かわ),川)\u{14}川\u{7}\u{15}", false),
+        ("\u{13} PAGE \u{14}1\u{15}\u{7}", false),
+    ] {
+        assert_eq!(doc_table_fields_are_inline_ruby(&story.encode_utf16().collect::<Vec<_>>()), inline);
+    }
+}
+
 fn eq_ruby_reading<'a>(instruction: &'a str, cached: &'a str) -> Option<EqRuby<'a>> {
     let instruction = instruction.trim();
     let (name, switches) = instruction.split_once(char::is_whitespace)?;
@@ -2759,7 +2811,7 @@ fn read_doc_streams_with_table_rows(
         };
     let mut sections = doc_sections(word, table, lcb_pos + 2, main, &mut warnings)?;
     if table_rows.len() != table_mark_count
-        || main.contains(&0x13)
+        || (!table_rows.is_empty() && main.contains(&0x13) && !doc_table_fields_are_inline_ruby(main))
         || comments.is_some()
         || note_markers.iter().any(Option::is_some)
         || table_rows
@@ -2826,6 +2878,7 @@ fn read_doc_streams_with_table_rows(
         if !projected_rows.is_empty()
             || settings.is_some()
             || !character_runs.is_empty()
+            || main.contains(&0x13)
             || fonts.has_defaults()
             || paragraph_properties
                 .as_ref()
@@ -2845,11 +2898,13 @@ fn read_doc_streams_with_table_rows(
             if let Some(properties) = paragraph_properties.as_ref().filter(|p| p.has_styles()) {
                 properties.project_styles(&mut package, body, &d, &fonts)?;
             }
-            project_doc_table_rows(body, &projected_rows)?;
-            package.put("word/document.xml", &root);
             if let Some(settings) = &settings {
                 add_doc_settings(&mut package, settings)?;
             }
+            project_doc_body_rubies(&mut package, &mut root, main)?;
+            let body = root.child_mut("body").ok_or("文書本文がありません")?;
+            project_doc_table_rows(body, &projected_rows)?;
+            package.put("word/document.xml", &root);
             d = docx::read(package)?;
         }
     } else {
@@ -2904,30 +2959,14 @@ fn read_doc_streams_with_table_rows(
             .ok_or("doc の末尾セクションがありません")?;
         body.remove_ns("sectPr", W);
         body.push(final_properties);
-        project_doc_table_rows(body, &projected_rows)?;
-        package.put("word/document.xml", &root);
         if let Some(settings) = &settings {
             add_doc_settings(&mut package, settings)?;
         }
+        project_doc_body_rubies(&mut package, &mut root, main)?;
+        let body = root.child_ns_mut("body", W).ok_or("文書本文がありません")?;
+        project_doc_table_rows(body, &projected_rows)?;
+        package.put("word/document.xml", &root);
         d = docx::read(package)?;
-    }
-    if main.contains(&0x13) {
-        let raw = String::from_utf16_lossy(main);
-        let rubies = doc_ruby_fields(&raw);
-        if !rubies.is_empty() {
-            let mut package = docx::write(&d)?;
-            let mut root = package.get("word/document.xml")?;
-            let body = root.child_mut("body").ok_or("文書本文がありません")?;
-            let starts = rubies.iter().map(|(range, _)| range.start);
-            let sizes = super::word_selection::ruby_base_sizes(&d, starts.clone())?;
-            let sizes: BTreeMap<_, _> = starts.zip(sizes).collect();
-            if project_doc_rubies(body, rubies, |_, _, start, _| {
-                Ok(sizes.get(&start).copied().flatten())
-            })? {
-                package.put("word/document.xml", &root);
-                d = docx::read(package)?;
-            }
-        }
     }
     let format_story_runs = |units: &[u16], story: &mut Element, range, count| {
         doc_character_grid::apply(

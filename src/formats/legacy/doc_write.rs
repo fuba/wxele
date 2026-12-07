@@ -3979,12 +3979,19 @@ fn generated_ruby_projection(package: &mut Package) -> Result<Vec<GeneratedRuby>
     let styles = super::super::docx_styles::Styles::read(package)?;
     let mut root = package.get(PART)?;
     let body = root.child_ns_mut("body", WORD_NS).ok_or(FALLBACK)?;
+    fn paragraphs_mut<'a>(element: &'a mut Element, paragraphs: &mut Vec<&'a mut Element>) {
+        if element.namespace_uri() == Some(WORD_NS) && element.local() == "p" {
+            paragraphs.push(element);
+            return;
+        }
+        for child in element.elements_mut() {
+            paragraphs_mut(child, paragraphs);
+        }
+    }
+    let mut paragraphs = Vec::new();
+    paragraphs_mut(body, &mut paragraphs);
     let mut fields = Vec::new();
-    for (index, paragraph) in body
-        .elements_mut()
-        .filter(|element| element.namespace_uri() == Some(WORD_NS) && element.local() == "p")
-        .enumerate()
-    {
+    for (index, paragraph) in paragraphs.into_iter().enumerate() {
         let mut offset = 0;
         let mut children = Vec::new();
         for node in std::mem::take(&mut paragraph.children) {
@@ -4669,6 +4676,73 @@ fn generated_doc_roundtrips_docx_body_ruby_as_an_eq_field() {
     std::fs::remove_file(path).unwrap();
     assert_eq!(removed.text(), "前😀東京後");
     assert!(docx::body_ruby_readings(&removed).unwrap().is_empty());
+}
+
+#[test]
+fn generated_doc_preserves_ruby_in_table_cells_and_after_the_table() {
+    let path = std::env::temp_dir().join(format!("wxele-table-ruby-{}.doc", new_chart_id()));
+    let mut doc = Document::new(Kind::Document);
+    doc.set_text("表の前\n東京");
+    let first = crate::formats::insert_word_table(&mut doc, 0, 2, 2).unwrap();
+    let Content::Text(paragraphs) = &mut doc.content else {
+        unreachable!();
+    };
+    paragraphs[first].text = "😀東京".into();
+    paragraphs[first + 3].text = "東京".into();
+    let positions = [first, first + 3, paragraphs.len() - 1].map(|index| {
+        let paragraph = &paragraphs[index].text;
+        let end = paragraphs[..index]
+            .iter()
+            .map(|p| p.text.len() + 1)
+            .sum::<usize>()
+            + paragraph.len();
+        end - "東京".len()..end
+    });
+    for (position, reading) in positions.into_iter().zip(["とうきょう", "ひがしきょう", "とうけい"]) {
+        assert!(
+            super::super::word_selection::edit_ruby_reading(&mut doc, position, Some(reading))
+                .unwrap()
+        );
+    }
+    let modern_path = path.with_extension("docx");
+    crate::formats::save(&mut doc, &modern_path).unwrap();
+    let mut doc = crate::formats::open(&modern_path).unwrap();
+    std::fs::remove_file(modern_path).unwrap();
+    let text = doc.text();
+    let readings = docx::body_ruby_readings(&doc).unwrap();
+    let positions = |doc: &Document| {
+        docx::body_ruby_markup(doc)
+            .unwrap()
+            .into_iter()
+            .map(|(paragraph, offset, _)| (paragraph, offset))
+            .collect::<Vec<_>>()
+    };
+    let source_positions = positions(&doc);
+    let printed = |doc: &Document| {
+        use crate::layout::{Draw, TextEngine, pages};
+        let pages = pages(doc, &mut TextEngine::default()).unwrap();
+        assert_eq!(pages.len(), 1);
+        let mut glyphs: Vec<_> = pages
+            .into_iter()
+            .flat_map(|page| page.draws)
+            .filter_map(|draw| match draw {
+                Draw::Glyph(glyph) => Some(glyph.unicode),
+                _ => None,
+            })
+            .collect();
+        glyphs.sort();
+        glyphs
+    };
+    let source_glyphs = printed(&doc);
+    assert!(source_glyphs.iter().any(|glyph| glyph == "ひ"));
+    crate::formats::save(&mut doc, &path).unwrap();
+    let reopened = crate::formats::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(reopened.text(), text);
+    assert_eq!(docx::body_ruby_readings(&reopened).unwrap(), readings);
+    assert_eq!(positions(&reopened), source_positions);
+    assert_eq!(generated_table_shape(&reopened).unwrap()[0].len(), 2);
+    assert_eq!(printed(&reopened), source_glyphs);
 }
 
 #[test]
