@@ -795,7 +795,7 @@ impl TextEngine {
                 let start = span.range.start;
                 let base = &text[start..start + ruby.base_bytes];
                 breaks.extend(
-                    word_text::ruby_breaks(base, &ruby.reading)
+                    crate::formats::word_runs::ruby_breaks(base, &ruby.reading)
                         .into_iter()
                         .map(|(parent, offset)| (start + parent, reading.len() + offset)),
                 );

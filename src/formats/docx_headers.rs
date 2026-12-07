@@ -1299,7 +1299,7 @@ impl Parser<'_> {
                             alignment: super::word_runs::RubyAlignment::read(properties),
                         };
                         if !self.print_hidden_text {
-                            ruby.omit_hidden_reading();
+                            ruby.omit_hidden_reading(Some(&base));
                             if ruby.reading.is_empty() {
                                 for span in base_runs {
                                     self.push(span);

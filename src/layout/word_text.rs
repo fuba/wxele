@@ -1,6 +1,6 @@
 use super::*;
 use crate::formats::docx_headers::CharacterGrid;
-use crate::formats::word_runs::{RubyAlignment, Span};
+use crate::formats::word_runs::{RubyAlignment, Span, ruby_breaks};
 use unicode_script::{Script, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -2760,39 +2760,6 @@ pub(super) fn slice_with_ruby(
         }
     }
     sliced
-}
-
-pub(super) fn ruby_breaks(base: &str, reading: &str) -> Vec<(usize, usize)> {
-    let base: Vec<_> = base
-        .grapheme_indices(true)
-        .filter(|(_, cluster)| {
-            !cluster.chars().all(|ch| {
-                matches!(
-                    ch,
-                    '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
-                        | '\u{2066}'..='\u{2069}'
-                )
-            }) && !cluster.contains(['\r', '\n', '\u{c}', '\u{e}'])
-        })
-        .map(|(offset, _)| offset)
-        .chain([base.len()])
-        .collect();
-    let reading: Vec<_> = reading
-        .grapheme_indices(true)
-        .map(|(offset, _)| offset)
-        .chain([reading.len()])
-        .collect();
-    let base_count = (base.len() - 1).max(1) as u64;
-    let reading_count = (reading.len() - 1) as u64;
-    base.into_iter()
-        .enumerate()
-        .map(|(index, offset)| {
-            (
-                offset,
-                reading[(index as u64 * reading_count / base_count) as usize],
-            )
-        })
-        .collect()
 }
 
 fn ruby_reading_range(

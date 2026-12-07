@@ -55,9 +55,69 @@ pub(crate) struct RubyReadingStyle {
     pub hidden: bool,
 }
 
+pub(crate) fn ruby_breaks(base: &str, reading: &str) -> Vec<(usize, usize)> {
+    let base: Vec<_> = base
+        .grapheme_indices(true)
+        .filter(|(_, cluster)| {
+            !cluster.chars().all(|ch| {
+                matches!(
+                    ch,
+                    '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+                        | '\u{2066}'..='\u{2069}'
+                )
+            }) && !cluster.contains(['\r', '\n', '\u{c}', '\u{e}'])
+        })
+        .map(|(offset, _)| offset)
+        .chain([base.len()])
+        .collect();
+    let reading: Vec<_> = reading
+        .grapheme_indices(true)
+        .map(|(offset, _)| offset)
+        .chain([reading.len()])
+        .collect();
+    let base_count = (base.len() - 1).max(1) as u64;
+    let reading_count = (reading.len() - 1) as u64;
+    base.into_iter()
+        .enumerate()
+        .map(|(index, offset)| {
+            (
+                offset,
+                reading[(index as u64 * reading_count / base_count) as usize],
+            )
+        })
+        .collect()
+}
+
 impl Ruby {
-    pub(crate) fn omit_hidden_reading(&mut self) {
+    pub(crate) fn omit_hidden_reading(&mut self, base: Option<&str>) {
         if self.reading_styles.iter().any(|span| span.hidden) {
+            if let Some(breaks) = self
+                .reflow_breaks
+                .take()
+                .or_else(|| base.map(|base| ruby_breaks(base, &self.reading).into()))
+            {
+                let mut cuts = self
+                    .reading_styles
+                    .iter()
+                    .filter(|span| span.hidden)
+                    .map(|span| &span.range)
+                    .peekable();
+                let mut removed = 0;
+                self.reflow_breaks = Some(
+                    breaks
+                        .iter()
+                        .map(|&(parent, offset)| {
+                            while cuts.peek().is_some_and(|range| range.end <= offset) {
+                                removed += cuts.next().unwrap().len();
+                            }
+                            let partial = cuts.peek().map_or(0, |range| {
+                                offset.saturating_sub(range.start)
+                            });
+                            (parent, offset - removed - partial)
+                        })
+                        .collect(),
+                );
+            }
             let mut reading = String::new();
             let mut cursor = 0;
             self.reading_styles.retain_mut(|span| {
@@ -100,17 +160,21 @@ fn omitting_hidden_ruby_preserves_reading_between_formatted_runs() {
             formatted(hidden_start..hidden_end, true),
             formatted(last..text.len(), false),
         ],
-        base_bytes: "学".len(),
+        base_bytes: "学校".len(),
         reading: text.into(),
         size: None,
         style: None,
         gap: 0.,
         alignment: RubyAlignment::Center,
     };
-    ruby.omit_hidden_reading();
+    ruby.omit_hidden_reading(Some("学校"));
     assert_eq!(ruby.reading, "か\u{3099}👩‍💻ご");
     assert_eq!(ruby.reading_styles.len(), 1);
     assert_eq!(&ruby.reading[ruby.reading_styles[0].range.clone()], "ご");
+    assert_eq!(
+        ruby.reflow_breaks.as_deref(),
+        Some(&[(0, 0), ("学".len(), hidden_start), ("学校".len(), ruby.reading.len())][..])
+    );
 }
 
 pub(super) fn ruby_reading_styles(

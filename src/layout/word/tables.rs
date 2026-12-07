@@ -224,11 +224,15 @@ impl<'a> DocumentBlocks<'a> {
             page_numbers,
         )?;
         if !settings.print_hidden_text {
-            for span in rich.iter_mut().flatten() {
-                if let Some(ruby) = &mut span.ruby {
-                    ruby.omit_hidden_reading();
-                    if ruby.reading.is_empty() {
-                        span.ruby = None;
+            for (paragraph, spans) in paragraphs.iter().zip(&mut rich) {
+                for span in spans {
+                    if let Some(ruby) = &mut span.ruby {
+                        ruby.omit_hidden_reading(paragraph.text.get(
+                            span.range.start..span.range.start + ruby.base_bytes,
+                        ));
+                        if ruby.reading.is_empty() {
+                            span.ruby = None;
+                        }
                     }
                 }
             }
