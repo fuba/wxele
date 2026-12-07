@@ -1388,6 +1388,19 @@ fn pivot_field_print_titles_repeat_within_the_table_after_saving() {
     reopened.recalculate();
     assert_eq!(texts(&reopened, sheet_scope), before);
     assert_eq!(texts(&reopened, selection), before);
+    let mut surrounding = reopened.clone();
+    let Content::Sheets(sheets) = &mut surrounding.content else {
+        unreachable!()
+    };
+    let (_, _, bottom, right) = area;
+    let sheet = &mut sheets[1];
+    sheet.ensure_cell(bottom + 1, right).input = "追記".into();
+    sheet.print.range = format!("{}:{}", address(top, left), address(bottom + 1, right));
+    surrounding.recalculate();
+    let pages = texts(&surrounding, sheet_scope);
+    assert_eq!(pages.len(), before.len(), "{pages:?}");
+    assert!(pages.iter().all(|page| page.contains("反復見出し")), "{pages:?}");
+    assert!(pages.iter().any(|page| page.contains("追記")), "{pages:?}");
     let mut with_note = reopened.clone();
     let Content::Sheets(sheets) = &mut with_note.content else {
         unreachable!()
@@ -1859,7 +1872,7 @@ pub(crate) fn print_field_titles(
     package: &Package,
     edits: &BTreeMap<String, String>,
     sheet: &Sheet,
-) -> Vec<(PrintArea, [u32; 2])> {
+) -> Vec<(PrintArea, Option<[u32; 2]>)> {
     const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     sheet
         .source_part
@@ -1869,17 +1882,20 @@ pub(crate) fn print_field_titles(
         .flatten()
         .filter_map(|part| {
             let table = cache_xml(package, edits, &part).ok()?;
-            if table.namespace_uri() != Some(MAIN)
-                || table.local() != "pivotTableDefinition"
-                || !field_titles_enabled(&table)
-            {
+            if table.namespace_uri() != Some(MAIN) || table.local() != "pivotTableDefinition" {
                 return None;
             }
             let location = table.child_ns("location", MAIN)?;
             let area @ (top, left, bottom, right) = crate::model::range(location.attr("ref")?)?;
-            let rows = location.attr("firstDataRow")?.trim().parse::<u32>().ok()?;
-            let columns = location.attr("firstDataCol")?.trim().parse::<u32>().ok()?;
-            (rows <= bottom - top && columns <= right - left).then_some((area, [rows, columns]))
+            let titles = (|| {
+                if !field_titles_enabled(&table) {
+                    return None;
+                }
+                let rows = location.attr("firstDataRow")?.trim().parse::<u32>().ok()?;
+                let columns = location.attr("firstDataCol")?.trim().parse::<u32>().ok()?;
+                (rows <= bottom - top && columns <= right - left).then_some([rows, columns])
+            })();
+            Some((area, titles))
         })
         .collect()
 }

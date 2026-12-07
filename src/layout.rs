@@ -7968,7 +7968,7 @@ pub(crate) fn selection_area(
         }
     }
 }
-type PivotFieldTitles = (PrintArea, [u32; 2]);
+type PivotFieldTitles = (PrintArea, Option<[u32; 2]>);
 
 fn pivot_field_titles(
     package: Option<&crate::formats::Package>,
@@ -7989,9 +7989,15 @@ fn pivot_area_settings<'a>(
     let mut titles = field_titles
         .iter()
         .filter(|((top, left, bottom, right), _)| {
-            area.0 >= *top && area.1 >= *left && area.2 <= *bottom && area.3 <= *right
+            area.0 <= *bottom && area.1 <= *right && area.2 >= *top && area.3 >= *left
         });
-    let (Some(((top, left, _, _), [rows, columns])), None) = (titles.next(), titles.next()) else {
+    let contains = |outer: PrintArea, inner: PrintArea| {
+        outer.0 <= inner.0 && outer.1 <= inner.1 && outer.2 >= inner.2 && outer.3 >= inner.3
+    };
+    let matching = titles.next().filter(|(pivot, _)| {
+        titles.next().is_none() && (contains(area, *pivot) || contains(*pivot, area))
+    });
+    let Some(((top, left, _, _), Some([rows, columns]))) = matching else {
         return if settings.unsupported_print_titles.is_empty() {
             Ok(Cow::Borrowed(settings))
         } else {
@@ -8011,6 +8017,21 @@ fn pivot_area_settings<'a>(
         settings.repeat_columns = format!("{first}:{last}");
     }
     Ok(Cow::Owned(settings))
+}
+
+#[test]
+fn multiple_pivots_in_a_print_area_keep_the_sheet_titles() {
+    let settings = PrintSettings {
+        repeat_rows: "1:1".into(),
+        ..Default::default()
+    };
+    let pivots = [((3, 1, 8, 3), Some([1, 1])), ((3, 5, 8, 7), None)];
+    let single = pivot_area_settings(&settings, (2, 1, 9, 4), &pivots).unwrap();
+    assert_eq!(single.repeat_rows, "3:3");
+    assert_eq!(single.repeat_columns, "A:A");
+    let mixed = pivot_area_settings(&settings, (2, 1, 9, 7), &pivots).unwrap();
+    assert_eq!(mixed.repeat_rows, "1:1");
+    assert!(mixed.repeat_columns.is_empty());
 }
 
 fn sheet_pages(
