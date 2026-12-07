@@ -7000,15 +7000,7 @@ fn write_axis_display_unit(
             let mut label = existing.unwrap_or_else(|| {
                 let mut label = units.new_child("dispUnitsLbl");
                 write_chart_text_position(&mut label, source.position, &[]);
-                if let Some(style) = &source.style {
-                    let mut properties = label.new_child("txPr");
-                    write_chart_text_properties(
-                        &mut properties,
-                        &style.style(),
-                        LegendTextEdits::all(),
-                    );
-                    label.push(properties);
-                }
+                write_new_chart_title_style(&mut label, source.style.as_ref());
                 label
             });
             if text_edited {
@@ -16948,6 +16940,7 @@ fn update_title(xml: &mut Element, chart: &Chart) -> Result<()> {
     if let Some(old) = root.child_ns_mut("title", C) {
         *old = title;
     } else {
+        write_new_chart_title_style(&mut title, chart.title_style.as_ref());
         root.children.insert(0, Node::Element(title));
     }
     let option = root.new_child("autoTitleDeleted").with("val", "0");
@@ -17188,6 +17181,14 @@ fn replace_chart_title_text(title: &mut Element, text: &str, fresh: String) {
     }
 }
 
+fn write_new_chart_title_style(title: &mut Element, style: Option<&PieLabelTextStyle>) {
+    if let Some(style) = style {
+        let mut properties = title.new_child("txPr");
+        write_chart_text_properties(&mut properties, &style.style(), LegendTextEdits::all());
+        title.push(properties);
+    }
+}
+
 fn update_axis_titles(xml: &mut Element, chart: &Chart, all: bool) -> Result<()> {
     let group_name = match chart.kind.as_str() {
         "棒" | "横棒" => "barChart",
@@ -17203,13 +17204,14 @@ fn update_axis_titles(xml: &mut Element, chart: &Chart, all: bool) -> Result<()>
         .child_mut("chart")
         .and_then(|chart| chart.child_mut("plotArea"))
         .ok_or("グラフの軸領域がありません")?;
-    for (index, (text, runs, reference, position, overlay)) in [
+    for (index, (text, runs, reference, position, overlay, style)) in [
         (
             &chart.category_labels.title,
             &chart.category_labels.title_runs,
             &chart.category_labels.title_reference,
             chart.category_labels.title_position,
             chart.category_labels.title_overlay,
+            chart.category_labels.title_style.as_ref(),
         ),
         (
             &chart.axis_display.title,
@@ -17217,6 +17219,7 @@ fn update_axis_titles(xml: &mut Element, chart: &Chart, all: bool) -> Result<()>
             &chart.axis_display.title_reference,
             chart.axis_display.title_position,
             chart.axis_display.title_overlay,
+            chart.axis_display.title_style.as_ref(),
         ),
     ]
     .into_iter()
@@ -17246,7 +17249,11 @@ fn update_axis_titles(xml: &mut Element, chart: &Chart, all: bool) -> Result<()>
             update_title_layout(axis, position, overlay);
             continue;
         }
+        let new_title = axis.child_ns("title", C).is_none();
         write_axis_title(axis, text, runs, reference.as_deref(), &prefix)?;
+        if new_title && let Some(title) = axis.child_ns_mut("title", C) {
+            write_new_chart_title_style(title, style);
+        }
         update_title_layout(axis, position, overlay);
     }
     Ok(())

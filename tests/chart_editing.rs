@@ -1043,6 +1043,11 @@ fn xy_title_layout_and_y_axis_settings_survive_creation_and_edits() {
         chart.major_unit = Some(2.);
         chart.category_crossing = ChartCrossing::Value(3.);
         chart.title = "売上 🦀".into();
+        chart.title_style = Some(PieLabelTextStyle {
+            font: "Noto Sans CJK JP".into(),
+            size_hundredths: 1600,
+            ..Default::default()
+        });
         chart.title_runs = vec![PieLabelRun {
             range: 0.."売上".len(),
             style: PieLabelRunStyle {
@@ -1051,6 +1056,11 @@ fn xy_title_layout_and_y_axis_settings_survive_creation_and_edits() {
             },
         }];
         chart.category_labels.title = "日本語\nTiếng Việt".into();
+        chart.category_labels.title_style = Some(PieLabelTextStyle {
+            font: "Noto Sans CJK KR".into(),
+            size_hundredths: 1350,
+            ..Default::default()
+        });
         chart.category_labels.title_runs = vec![PieLabelRun {
             range: "日本語\n".len().."日本語\nTiếng Việt".len(),
             style: PieLabelRunStyle {
@@ -1122,8 +1132,12 @@ fn xy_title_layout_and_y_axis_settings_survive_creation_and_edits() {
         assert_eq!(chart.major_unit, Some(2.), "{kind}");
         assert_eq!(chart.category_crossing, ChartCrossing::Value(3.), "{kind}");
         assert_eq!(chart.title, "売上 🦀", "{kind}");
+        let title_style = chart.title_style.as_ref().unwrap();
+        assert_eq!((&*title_style.font, title_style.size_hundredths), ("Noto Sans CJK JP", 1600));
         assert_eq!(chart.title_runs[0].style.bold, Some(true), "{kind}");
         assert_eq!(chart.category_labels.title, "日本語\nTiếng Việt", "{kind}");
+        let axis_style = chart.category_labels.title_style.as_ref().unwrap();
+        assert_eq!((&*axis_style.font, axis_style.size_hundredths), ("Noto Sans CJK KR", 1350));
         let axis_run = chart.category_labels.title_runs.last().unwrap();
         assert_eq!(axis_run.range, "日本語\n".len().."日本語\nTiếng Việt".len(), "{kind}");
         assert_eq!(axis_run.style.text_language.as_deref(), Some("vi-VN"), "{kind}");
