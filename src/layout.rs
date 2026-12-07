@@ -8111,11 +8111,14 @@ fn pivot_area_settings<'a>(
         .filter(|((top, left, bottom, right), _)| {
             area.0 <= *bottom && area.1 <= *right && area.2 >= *top && area.3 >= *left
         });
-    let contains = |outer: PrintArea, inner: PrintArea| {
-        outer.0 <= inner.0 && outer.1 <= inner.1 && outer.2 >= inner.2 && outer.3 >= inner.3
+    let nested = |start, end, pivot_start, pivot_end| {
+        (start <= pivot_start && end >= pivot_end)
+            || (pivot_start <= start && pivot_end >= end)
     };
-    let matching = titles.next().filter(|(pivot, _)| {
-        titles.next().is_none() && (contains(area, *pivot) || contains(*pivot, area))
+    let matching = titles.next().filter(|((top, left, bottom, right), _)| {
+        titles.next().is_none()
+            && nested(area.0, area.2, *top, *bottom)
+            && nested(area.1, area.3, *left, *right)
     });
     let Some(((top, left, _, _), Some([rows, columns]))) = matching else {
         return if settings.unsupported_print_titles.is_empty() {
@@ -8152,6 +8155,22 @@ fn multiple_pivots_in_a_print_area_keep_the_sheet_titles() {
     let mixed = pivot_area_settings(&settings, (2, 1, 9, 7), &pivots).unwrap();
     assert_eq!(mixed.repeat_rows, "1:1");
     assert!(mixed.repeat_columns.is_empty());
+}
+
+#[test]
+fn pivot_titles_apply_to_a_cropped_band_with_adjacent_cells() {
+    let settings = PrintSettings {
+        repeat_rows: "1:1".into(),
+        ..Default::default()
+    };
+    let pivots = [((3, 3, 8, 7), Some([1, 2]))];
+    for area in [(5, 2, 8, 9), (2, 5, 10, 7)] {
+        let cropped = pivot_area_settings(&settings, area, &pivots).unwrap();
+        assert_eq!(cropped.repeat_rows, "3:3");
+        assert_eq!(cropped.repeat_columns, "C:D");
+    }
+    let edge = pivot_area_settings(&settings, (5, 5, 10, 9), &pivots).unwrap();
+    assert_eq!(edge.repeat_rows, "1:1");
 }
 
 fn sheet_pages(
