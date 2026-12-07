@@ -31012,6 +31012,59 @@ fn print_chart_shadow_does_not_occupy_the_gap_next_to_the_chart() {
 }
 
 #[test]
+fn drawing_clips_share_rounded_edges_at_repeated_print_titles() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let sheet = &mut sheets[0];
+    sheet.default_row_height = 8.;
+    sheet.default_column_width = 8.;
+    sheet.print.range = "B2:B2".into();
+    sheet.print.repeat_rows = "1:1".into();
+    sheet.print.repeat_columns = "A:A".into();
+    sheet.print.scale = 0.97;
+    let mut shape = Shape::new(
+        "Across titles",
+        "rect",
+        DrawingAnchor::Absolute {
+            x: 4.,
+            y: 4.,
+            width: 8.,
+            height: 8.,
+        },
+        0,
+    );
+    shape.fill = Some([31, 62, 93, 255]);
+    shape.stroke = None;
+    sheet.shapes.push(shape);
+
+    let output = print_pages_for(&doc, &mut TextEngine::default(), PrintScope::Workbook).unwrap();
+    assert_eq!(output.len(), 1);
+    let clips: Vec<_> = output[0]
+        .draws
+        .iter()
+        .filter_map(|draw| match draw {
+            Draw::Clip { x, y, w, h } if (7. ..9.).contains(w) && (7. ..9.).contains(h) => {
+                Some([*x, *y, x + w, y + h])
+            }
+            _ => None,
+        })
+        .collect();
+    let [start, edge, end] =
+        [0., 8., 16.].map(|distance| (36. + distance * f64::from(0.97_f32)) as f32);
+    assert_eq!(
+        clips,
+        [
+            [start, start, edge, edge],
+            [edge, start, end, edge],
+            [start, edge, edge, end],
+            [edge, edge, end, end],
+        ]
+    );
+}
+
+#[test]
 fn grouped_chart_at_fractional_row_boundary_stays_on_first_page() {
     let mut doc = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut doc.content else {
