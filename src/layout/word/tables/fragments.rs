@@ -48,11 +48,17 @@ pub(super) fn split(
     candidates.sort_by(f32::total_cmp);
     candidates.dedup_by(|a, b| (*a - *b).abs() < EPSILON);
     let mut edges = Vec::new();
+    let mut lines = protected.iter().peekable();
+    let mut farthest_end = f32::NEG_INFINITY;
     for y in candidates {
-        if !protected
-            .iter()
-            .any(|(a, b)| *a + EPSILON < y && y < *b - EPSILON)
-        {
+        while let Some(&&(start, end)) = lines.peek() {
+            if start + EPSILON >= y {
+                break;
+            }
+            farthest_end = farthest_end.max(end);
+            lines.next();
+        }
+        if y >= farthest_end - EPSILON {
             edges.push(y);
         }
     }
