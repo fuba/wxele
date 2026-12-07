@@ -2688,6 +2688,33 @@ fn prepare_refresh_with_edit(
         } else {
             None
         };
+        if let Some((field, _)) = page_edit {
+            let (_, row, col) = page_filter_cell(&table, field)
+                .ok_or("レポートフィルターの選択を変更できません")?;
+            let sheet = &sheets[index];
+            let filter_cell = (row, col, row, col);
+            let part = sheet.source_part.as_deref().ok_or(UNSUPPORTED)?;
+            if overlaps_worksheet_table(package, part, &doc.pivot_record_edits, filter_cell)? {
+                return Err("レポートフィルターの表示セルが既存のテーブルと重なっています".into());
+            }
+            if super::super::xlsx::has_cell_annotations(package, sheet, filter_cell)? {
+                return Err("レポートフィルターの表示セルにメモまたはリンクがあります".into());
+            }
+            if sheet
+                .cell(row, col)
+                .is_some_and(|cell| cell.input.starts_with('='))
+            {
+                return Err("レポートフィルターの表示セルに数式があります".into());
+            }
+            if sheet
+                .merges
+                .iter()
+                .filter_map(|merge| crate::model::range(merge))
+                .any(|merge| overlaps(merge, filter_cell))
+            {
+                return Err("レポートフィルターが結合セルと重なっています".into());
+            }
+        }
         let mut updated_records = records.clone();
         let mut update = update_records(
             source,
@@ -2864,20 +2891,6 @@ fn prepare_refresh_with_edit(
                     doc.date_system,
                 )
                 .ok_or("レポートフィルターの選択を変更できません")?;
-                if sheets[index]
-                    .cell(row, col)
-                    .is_some_and(|cell| cell.input.starts_with('='))
-                {
-                    return Err("レポートフィルターの表示セルに数式があります".into());
-                }
-                if sheets[index]
-                    .merges
-                    .iter()
-                    .filter_map(|merge| crate::model::range(merge))
-                    .any(|merge| overlaps(merge, (row, col, row, col)))
-                {
-                    return Err("レポートフィルターが結合セルと重なっています".into());
-                }
                 labels.push((index, row, col, label));
                 changed = true;
             }
@@ -5352,14 +5365,7 @@ fn append_page_items(
     Some(())
 }
 
-fn write_page_filter_selection(
-    table: &mut Element,
-    definition: &Element,
-    source_area: PrintArea,
-    field_index: usize,
-    selection: &[usize],
-    system: DateSystem,
-) -> Option<(u32, u32, OutputLabel)> {
+fn page_filter_cell(table: &Element, field_index: usize) -> Option<(u32, u32, u32)> {
     let pages = table.child("pageFields")?;
     let slot = pages.elements().position(|page| {
         page.attr("fld").and_then(|field| field.trim().parse().ok()) == Some(field_index)
@@ -5368,6 +5374,18 @@ fn write_page_filter_selection(
     let layout = super::PageFilterLayout::from_table(table, location, pages.elements().count())?;
     let slot = u32::try_from(slot).ok()?;
     let (row, caption) = layout.label_position(slot);
+    Some((slot, row, caption + 1))
+}
+
+fn write_page_filter_selection(
+    table: &mut Element,
+    definition: &Element,
+    source_area: PrintArea,
+    field_index: usize,
+    selection: &[usize],
+    system: DateSystem,
+) -> Option<(u32, u32, OutputLabel)> {
+    let (slot, row, column) = page_filter_cell(table, field_index)?;
     let label = if let [index] = selection {
         let shared = shared_fields(definition, (source_area.3 - source_area.1 + 1) as usize)?;
         OutputLabel::category(
@@ -5433,7 +5451,7 @@ fn write_page_filter_selection(
     } else {
         page.remove_attribute("item");
     }
-    Some((row, caption + 1, label))
+    Some((row, column, label))
 }
 
 fn pivot_item_subtotal(kind: &str) -> Option<Aggregate> {

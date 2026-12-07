@@ -1147,6 +1147,56 @@ mod tests {
             Aggregate::Sum,
         )
         .unwrap();
+        let Content::Sheets(sheets) = &doc.content else {
+            unreachable!()
+        };
+        let sheet_part = sheets[1].source_part.clone().unwrap();
+        for (table_overlap, expected) in [
+            (false, "レポートフィルターの表示セルにメモまたはリンクがあります"),
+            (true, "レポートフィルターの表示セルが既存のテーブルと重なっています"),
+        ] {
+            let mut protected = doc.clone();
+            let package = std::sync::Arc::make_mut(protected.package.as_mut().unwrap());
+            let mut sheet = package.get(&sheet_part).unwrap();
+            if table_overlap {
+                let mut tables = sheet.new_child("tableParts").with("count", "1");
+                tables.push(
+                    tables.new_child("tablePart")
+                        .with("xmlns:r", REL)
+                        .with("r:id", "rIdFilterTable"),
+                );
+                sheet.push(tables);
+                let rel_part = relpath(&sheet_part);
+                let mut rels = package.get(&rel_part).unwrap();
+                rels.push(
+                    rels.new_child("Relationship")
+                        .with("Id", "rIdFilterTable")
+                        .with("Type", &format!("{REL}/table"))
+                        .with("Target", "../tables/filter-overlap.xml"),
+                );
+                package.put(&rel_part, &rels);
+                package.put(
+                    "xl/tables/filter-overlap.xml",
+                    &Element::new("table").with("ref", "B1:B2").with("headerRowCount", "0"),
+                );
+            } else {
+                let mut links = sheet.new_child("hyperlinks");
+                links.push(
+                    links
+                        .new_child("hyperlink")
+                        .with("ref", "B1")
+                        .with("location", "A1"),
+                );
+                sheet.push(links);
+            }
+            package.put(&sheet_part, &sheet);
+            assert_eq!(
+                pivot_cache::prepare_page_filter_change(&protected, 1, (top, 1), 2, Some(1))
+                    .err()
+                    .as_deref(),
+                Some(expected),
+            );
+        }
         pivot_cache::prepare_page_filter_change(&doc, 1, (top, 1), 2, Some(1))
             .unwrap()
             .apply(&mut doc);
