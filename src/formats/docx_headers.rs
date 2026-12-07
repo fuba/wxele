@@ -1185,6 +1185,7 @@ impl Parser<'_> {
                         let mut base_runs = Vec::new();
                         let mut combined = String::new();
                         let mut has_hidden_base = false;
+                        let mut visible_groups: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
                         let base_size = super::word_runs::ruby_base_size(properties);
                         let mut pending = vec![base_element.elements()];
                         while let Some(children) = pending.last_mut() {
@@ -1207,6 +1208,7 @@ impl Parser<'_> {
                             }
                             let text = docx::paragraph_text(run);
                             if !text.is_empty() {
+                                let start = combined.len();
                                 combined.push_str(&text);
                                 let mut inherited;
                                 let run = if outer.is_some() || base_size.is_some() {
@@ -1244,6 +1246,13 @@ impl Parser<'_> {
                                     has_hidden_base = true;
                                     continue;
                                 }
+                                if let Some((range, _)) = visible_groups.last_mut()
+                                    && range.end == start
+                                {
+                                    range.end = combined.len();
+                                } else {
+                                    visible_groups.push((start..combined.len(), base_runs.len()));
+                                }
                                 let script = run.map_or(0, run_script);
                                 let fonts = properties.and_then(|p| child(p, "rFonts"));
                                 super::word_runs::font_spans(
@@ -1267,16 +1276,7 @@ impl Parser<'_> {
                                 );
                             }
                         }
-                        if has_hidden_base {
-                            if base_runs.is_empty() {
-                                self.omit_field_result();
-                            }
-                            for span in base_runs {
-                                self.push(span);
-                            }
-                            return Ok(());
-                        }
-                        if combined != base {
+                        if combined != base && !has_hidden_base {
                             base_runs = vec![Span {
                                 value: Value::Text(base.clone()),
                                 style: style.clone(),
@@ -1285,6 +1285,10 @@ impl Parser<'_> {
                                 horizontal_in_vertical: None,
                                 decorations: None,
                             }];
+                        }
+                        if has_hidden_base && base_runs.is_empty() {
+                            self.omit_field_result();
+                            return Ok(());
                         }
                         let mut ruby = crate::formats::word_runs::Ruby {
                             reflow_breaks: None,
@@ -1306,6 +1310,55 @@ impl Parser<'_> {
                                 }
                                 return Ok(());
                             }
+                        }
+                        if has_hidden_base {
+                            use unicode_segmentation::UnicodeSegmentation;
+                            let visible: String = visible_groups
+                                .iter()
+                                .map(|(range, _)| &combined[range.clone()])
+                                .collect();
+                            let boundaries = |text: &str| {
+                                text.grapheme_indices(true)
+                                    .map(|(offset, _)| offset)
+                                    .chain([text.len()])
+                                    .collect::<Vec<_>>()
+                            };
+                            let original_boundaries = boundaries(&combined);
+                            let visible_boundaries = boundaries(&visible);
+                            let run_count = base_runs.len();
+                            let mut runs = base_runs.into_iter();
+                            let mut groups = visible_groups.into_iter().peekable();
+                            let mut visible_start = 0;
+                            while let Some((range, first)) = groups.next() {
+                                let end = groups.peek().map_or(run_count, |(_, index)| *index);
+                                let group = runs.by_ref().take(end - first);
+                                let visible_end = visible_start + range.len();
+                                let whole_graphemes = [range.start, range.end]
+                                    .iter()
+                                    .all(|at| original_boundaries.binary_search(at).is_ok())
+                                    && [visible_start, visible_end]
+                                        .iter()
+                                        .all(|at| visible_boundaries.binary_search(at).is_ok());
+                                visible_start = visible_end;
+                                if combined == base
+                                    && whole_graphemes
+                                    && let Some(reading) = ruby.fragment(&base, range)
+                                {
+                                    self.push(Span {
+                                        value: Value::Ruby(group.collect(), Box::new(reading)),
+                                        style: style.clone(),
+                                        script,
+                                        baseline_shift,
+                                        horizontal_in_vertical: None,
+                                        decorations: None,
+                                    });
+                                } else {
+                                    for span in group {
+                                        self.push(span);
+                                    }
+                                }
+                            }
+                            return Ok(());
                         }
                         Value::Ruby(base_runs, Box::new(ruby))
                     };
@@ -1450,6 +1503,45 @@ mod tests {
         layout,
         model::{Document, Kind},
     };
+
+    #[test]
+    fn header_ruby_keeps_readings_for_visible_groups_of_parent_text() {
+        let package = docx::write(&Document::new(Kind::Document)).unwrap();
+        let header = super::super::xml::parse(
+            format!(
+                r#"<w:hdr xmlns:w="{W}"><w:p><w:r><w:ruby>
+                  <w:rt><w:r><w:t>はるなつあき</w:t></w:r></w:rt>
+                  <w:rubyBase><w:r><w:t>春</w:t></w:r>
+                    <w:r><w:rPr><w:vanish/></w:rPr><w:t>夏</w:t></w:r>
+                    <w:r><w:t>秋</w:t></w:r>
+                  </w:rubyBase></w:ruby></w:r></w:p></w:hdr>"#
+            ).as_bytes(),
+        ).unwrap();
+        let styles = Styles::read(&package).unwrap();
+        let paragraph = read_paragraph(
+            child(&header, "p").unwrap(),
+            &styles,
+            &[],
+            &ImageSource {
+                package: &package,
+                part: "word/header1.xml",
+                colors: &styles.theme.drawing_colors(),
+            },
+            false,
+            &mut vec![],
+        )
+        .unwrap();
+        let readings: Vec<_> = paragraph.spans.iter().map(|span| {
+            let Value::Ruby(base, ruby) = &span.value else {
+                panic!("missing ruby");
+            };
+            let Value::Text(text) = &base[0].value else {
+                panic!("missing base text");
+            };
+            (text.as_str(), ruby.reading.as_str())
+        }).collect();
+        assert_eq!(readings, [("春", "はる"), ("秋", "あき")]);
+    }
 
     #[test]
     fn mixed_header_ruby_uses_separate_fonts_for_base_text() {

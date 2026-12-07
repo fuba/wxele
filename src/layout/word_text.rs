@@ -1,6 +1,6 @@
 use super::*;
 use crate::formats::docx_headers::CharacterGrid;
-use crate::formats::word_runs::{RubyAlignment, Span, ruby_breaks};
+use crate::formats::word_runs::{RubyAlignment, Span, ruby_breaks, ruby_reading_range};
 use unicode_script::{Script, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -2715,59 +2715,15 @@ pub(super) fn slice_with_ruby(
         if span.range.start != anchor {
             continue;
         }
-        let breaks = ruby
-            .reflow_breaks
-            .clone()
-            .unwrap_or_else(|| ruby_breaks(base, &ruby.reading).into());
-        let parent = from - start..to - start;
-        let reading_range = ruby_reading_range(&breaks, parent.clone());
-        let reading = &ruby.reading[reading_range.clone()];
-        if !reading.is_empty() {
-            span.ruby = Some(crate::formats::word_runs::Ruby {
-                reflow_breaks: Some(
-                    breaks
-                        .iter()
-                        .filter(|&&(base, _)| parent.contains(&base))
-                        .map(|&(base, reading)| {
-                            (base - parent.start, reading - reading_range.start)
-                        })
-                        .chain([(parent.len(), reading.len())])
-                        .collect(),
-                ),
-                reading_styles: ruby
-                    .reading_styles
-                    .iter()
-                    .filter_map(|style| {
-                        let from = style.range.start.max(reading_range.start);
-                        let to = style.range.end.min(reading_range.end);
-                        (from < to).then(|| crate::formats::word_runs::RubyReadingStyle {
-                            range: from - reading_range.start..to - reading_range.start,
-                            ..style.clone()
-                        })
-                    })
-                    .collect(),
-                reading: reading.into(),
-                base_bytes: parent.len(),
-                // The continuation can begin in a differently formatted
-                // base run. Resolve defaults against the original anchor.
-                size: Some(
-                    ruby.size
-                        .unwrap_or_else(|| crate::model::default_ruby_size(original.style.size)),
-                ),
-                style: Some(ruby_reading_style(ruby, &original.style)),
-                ..ruby.clone()
-            });
+        if let Some(mut fragment) = ruby.fragment(base, from - start..to - start) {
+            // Resolve defaults against the original anchor, not the continuation.
+            let style = ruby_reading_style(ruby, &original.style);
+            fragment.size = Some(style.size);
+            fragment.style = Some(style);
+            span.ruby = Some(fragment);
         }
     }
     sliced
-}
-
-fn ruby_reading_range(
-    breaks: &[(usize, usize)],
-    range: std::ops::Range<usize>,
-) -> std::ops::Range<usize> {
-    let split = |byte| breaks[breaks.partition_point(|&(base, _)| base < byte)].1;
-    split(range.start)..split(range.end)
 }
 
 #[test]

@@ -88,7 +88,49 @@ pub(crate) fn ruby_breaks(base: &str, reading: &str) -> Vec<(usize, usize)> {
         .collect()
 }
 
+pub(crate) fn ruby_reading_range(
+    breaks: &[(usize, usize)],
+    range: std::ops::Range<usize>,
+) -> std::ops::Range<usize> {
+    let split = |byte| breaks[breaks.partition_point(|&(base, _)| base < byte)].1;
+    split(range.start)..split(range.end)
+}
+
 impl Ruby {
+    pub(crate) fn fragment(&self, base: &str, parent: Range<usize>) -> Option<Self> {
+        let breaks = self
+            .reflow_breaks
+            .clone()
+            .unwrap_or_else(|| ruby_breaks(base, &self.reading).into());
+        let range = ruby_reading_range(&breaks, parent.clone());
+        let reading = &self.reading[range.clone()];
+        (!reading.is_empty()).then(|| Self {
+            reflow_breaks: Some(
+                breaks
+                    .iter()
+                    .filter(|&&(base, _)| parent.contains(&base))
+                    .map(|&(base, reading)| (base - parent.start, reading - range.start))
+                    .chain([(parent.len(), reading.len())])
+                    .collect(),
+            ),
+            reading_styles: self
+                .reading_styles
+                .iter()
+                .filter_map(|style| {
+                    let from = style.range.start.max(range.start);
+                    let to = style.range.end.min(range.end);
+                    (from < to).then(|| RubyReadingStyle {
+                        range: from - range.start..to - range.start,
+                        ..style.clone()
+                    })
+                })
+                .collect(),
+            reading: reading.into(),
+            base_bytes: parent.len(),
+            ..self.clone()
+        })
+    }
+
     pub(crate) fn omit_hidden_reading(&mut self, base: Option<&str>) {
         if self.reading_styles.iter().any(|span| span.hidden) {
             if let Some(breaks) = self
