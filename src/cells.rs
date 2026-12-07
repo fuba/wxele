@@ -2739,6 +2739,24 @@ fn shrink_to_fit_rechecks_a_compressed_phonetic_reading() {
         .unwrap();
     assert!(fitted.size < proportional.size);
     assert!(fitted_height <= target + 0.01);
+
+    let mut rotated = cell.clone();
+    rotated.style.text_rotation = 90;
+    let width = target + 4.;
+    let row_height = required_height(&rotated, &mut engine, width);
+    let draws = text_draws(&rotated, &mut engine, [0., 0., width, row_height], 1.);
+    let mut drawn_style = rotated.style.clone();
+    drawn_style.size = draws
+        .iter()
+        .find_map(|draw| match draw {
+            Draw::Glyph(glyph) if glyph.unicode == "山" => Some(glyph.size),
+            _ => None,
+        })
+        .unwrap();
+    let (_, final_width, final_height) =
+        shape_rotated_phonetic(&mut engine, &rotated, &drawn_style, 1_000_000., alignment).unwrap();
+    assert!(final_width <= target + 0.01);
+    assert!((row_height - 2. - final_height).abs() < 0.02);
 }
 
 #[test]
@@ -4112,6 +4130,43 @@ fn rotated_wrap_width(width: f32, height: f32, sine: f32, cosine: f32) -> f32 {
     width * cosine.abs() + height * sine.abs()
 }
 
+fn fit_cell_font<T>(
+    style: &mut Style,
+    minimum: f32,
+    factor: f32,
+    initial: (T, f32, f32),
+    mut measure: impl FnMut(&Style) -> (T, f32, f32),
+    fits: impl Fn(f32, f32) -> bool,
+) -> (T, f32, f32) {
+    let previous = style.size;
+    style.size = (previous * factor.min(1.)).max(minimum);
+    if style.size == previous {
+        return initial;
+    }
+    let estimated = measure(style);
+    if style.size <= minimum || fits(estimated.2, estimated.1) {
+        return estimated;
+    }
+    // A proportional estimate can let a reading decompress, so confirm the
+    // dimensions of the shaped text at the actual size.
+    let mut upper = style.size;
+    let mut lower = minimum;
+    style.size = lower;
+    let mut fitted = measure(style);
+    for _ in 0..7 {
+        style.size = (lower + upper) * 0.5;
+        let candidate = measure(style);
+        if fits(candidate.2, candidate.1) {
+            lower = style.size;
+            fitted = candidate;
+        } else {
+            upper = style.size;
+        }
+    }
+    style.size = lower;
+    fitted
+}
+
 fn phonetic_base_width(engine: &mut TextEngine, cell: &Cell, style: &Style, width: f32) -> f32 {
     let text = &cell.display;
     let runs = cell_layout_runs(cell, text);
@@ -4567,38 +4622,20 @@ fn cell_text_draws_clipped(
             ]
         };
         let [bw, bh] = projected(tw, th);
-        let factor = (cw / bw.max(0.01))
-            .min(if angle != 0. || phonetic_draws.is_some() {
-                ch / bh.max(0.01)
-            } else {
-                1.
-            })
-            .min(1.);
-        style.size = (style.size * factor).max(scale);
-        (phonetic_draws, th, tw) = measure(engine, &style);
+        let fit_height = angle != 0. || phonetic_draws.is_some();
+        let factor = (cw / bw.max(0.01)).min(if fit_height { ch / bh.max(0.01) } else { 1. });
         let fits = |width, height| {
             let [width, height] = projected(width, height);
-            width <= cw + 0.01 && height <= ch + 0.01
+            width <= cw + 0.01 && (!fit_height || height <= ch + 0.01)
         };
-        if phonetic_draws.is_some() && !fits(tw, th) && style.size > scale {
-            // A wider reading relative to its newly reduced size can uncompress,
-            // so the first proportional estimate may still exceed the cell.
-            let mut upper = style.size;
-            let mut lower = scale;
-            style.size = lower;
-            (phonetic_draws, th, tw) = measure(engine, &style);
-            for _ in 0..7 {
-                style.size = (lower + upper) * 0.5;
-                let (draws, height, width) = measure(engine, &style);
-                if fits(width, height) {
-                    lower = style.size;
-                    (phonetic_draws, th, tw) = (draws, height, width);
-                } else {
-                    upper = style.size;
-                }
-            }
-            style.size = lower;
-        }
+        (phonetic_draws, th, tw) = fit_cell_font(
+            &mut style,
+            scale,
+            factor,
+            (phonetic_draws, th, tw),
+            |style| measure(engine, style),
+            fits,
+        );
     }
     let width_tolerance = 0.1 * scale;
     if angle == 0.
@@ -4992,11 +5029,18 @@ fn required_height_in(
     let (mut w, mut h) = measure(engine, &style, layout_width);
     if style.shrink_to_fit && !style.wrap {
         let available = (width - 4. - indent).max(0.);
-        let projected = w * c.abs() + h * s.abs();
-        if projected > available {
-            style.size = (style.size * (available / projected.max(0.01))).max(1.);
-            (w, h) = measure(engine, &style, layout_width);
-        }
+        let projected = |width: f32, height: f32| width * c.abs() + height * s.abs();
+        ((), h, w) = fit_cell_font(
+            &mut style,
+            1.,
+            available / projected(w, h).max(0.01),
+            ((), h, w),
+            |style| {
+                let (w, h) = measure(engine, style, layout_width);
+                ((), h, w)
+            },
+            |width, height| projected(width, height) <= available + 0.01,
+        );
     }
     let projected_height = |width: f32, height: f32| height * c.abs() + width * s.abs();
     let mut height = projected_height(w, h);
