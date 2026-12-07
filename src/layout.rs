@@ -655,11 +655,8 @@ impl TextEngine {
             index += cluster.encode_utf16().count();
         }
         offsets.insert(index, base.len());
-        let reading_size = cell.scaled_phonetic_size(style.size);
-        let reading_style = cell
-            .phonetic_font
-            .clone()
-            .unwrap_or_else(|| cell.default_phonetic_font());
+        let reading_style = cell.scaled_phonetic_font(style.size);
+        let reading_size = reading_style.size;
         let span = |range, ruby| {
             let mut span = Span {
                 range,

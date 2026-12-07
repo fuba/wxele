@@ -3717,11 +3717,7 @@ fn shape_stacked_phonetic(
         );
         (draws, height, width, lines)
     };
-    let mut ruby_style = cell
-        .phonetic_font
-        .clone()
-        .unwrap_or_else(|| cell.default_phonetic_font());
-    ruby_style.size = cell.scaled_phonetic_size(style.size);
+    let mut ruby_style = cell.scaled_phonetic_font(style.size);
     ruby_style.wrap = false;
     ruby_style.reading_order = CellReadingOrder::Context;
     ruby_style.vertical = if cell.phonetic_alignment == Some(PhoneticAlignment::Distributed) {

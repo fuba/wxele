@@ -1300,7 +1300,21 @@ impl Cell {
         let size = self.phonetic_font.as_ref().map_or_else(
             || default_ruby_size(self.phonetic_parent_size()),
             |font| font.size,
-        ) * (base_size / self.style.size);
+        );
+        self.scale_phonetic_size(size, base_size)
+    }
+
+    pub(crate) fn scaled_phonetic_font(&self, base_size: f32) -> Style {
+        let mut font = self
+            .phonetic_font
+            .clone()
+            .unwrap_or_else(|| self.default_phonetic_font());
+        font.size = self.scale_phonetic_size(font.size, base_size);
+        font
+    }
+
+    fn scale_phonetic_size(&self, size: f32, base_size: f32) -> f32 {
+        let size = size * (base_size / self.style.size);
         if size.is_finite() && size > 0. {
             size
         } else {
