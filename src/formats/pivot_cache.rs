@@ -1849,25 +1849,30 @@ fn row_measures_do_not_prevent_printing_the_parent_label_after_a_break() {
     assert!(!printed.contains("東京"), "{printed}");
 }
 
+pub(crate) struct PivotPrintItemLabels {
+    pub area: PrintArea,
+    pub rows: BTreeMap<u32, Vec<(u32, u32)>>,
+}
+
 pub(crate) fn print_item_labels(
     package: &Package,
     edits: &BTreeMap<String, String>,
     sheet: &Sheet,
-) -> BTreeMap<u32, Vec<(u32, u32)>> {
+) -> Vec<PivotPrintItemLabels> {
     const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-    let mut labels = BTreeMap::<_, Vec<_>>::new();
+    let mut tables = Vec::new();
     let Some(parts) = sheet
         .source_part
         .as_deref()
         .and_then(|part| sheet_table_parts(package, part).ok())
     else {
-        return labels;
+        return tables;
     };
     for part in parts {
         let Ok(table) = cache_xml(package, edits, &part) else {
             continue;
         };
-        let Some((first, left, bottom, fields, items)) = (|| {
+        let Some(((first, left, bottom, right), fields, items)) = (|| {
             if item_print_titles_setting(&table) != Some(true) {
                 return None;
             }
@@ -1900,10 +1905,11 @@ pub(crate) fn print_item_labels(
                 && fields.iter().any(|field| *field)
                 && fields.iter().filter(|field| !**field).count() <= 1
                 && items.len() == (bottom - first + 1) as usize)
-                .then_some((first, left, bottom, fields, items))
+                .then_some(((first, left, bottom, right), fields, items))
         })() else {
             continue;
         };
+        let mut labels = BTreeMap::<_, Vec<_>>::new();
         let mut origins = vec![None; fields.len()];
         for (row, item) in (first..=bottom).zip(items) {
             let Some(repeated) = item
@@ -1949,8 +1955,14 @@ pub(crate) fn print_item_labels(
                 }
             }
         }
+        if !labels.is_empty() {
+            tables.push(PivotPrintItemLabels {
+                area: (first, left, bottom, right),
+                rows: labels,
+            });
+        }
     }
-    labels
+    tables
 }
 
 pub(crate) fn print_field_titles(

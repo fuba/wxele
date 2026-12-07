@@ -2998,7 +2998,7 @@ fn repeated_merged_pivot_label_clips_to_the_first_body_row_after_hidden_dimensio
         1.,
         false,
         CellPrintOptions {
-            repeated_pivot_labels: Some((3, &[(1, 1)])),
+            repeated_pivot_labels: Some(&BTreeMap::from([(3, vec![(1, 1)])])),
             ..CellPrintOptions::default()
         },
     );
@@ -3023,7 +3023,7 @@ fn repeated_merged_pivot_label_clips_to_the_first_body_row_after_hidden_dimensio
             1.,
             false,
             CellPrintOptions {
-                repeated_pivot_labels: Some((4, &[(1, 1)])),
+                repeated_pivot_labels: Some(&BTreeMap::from([(4, vec![(1, 1)])])),
                 ..CellPrintOptions::default()
             },
         );
@@ -6324,7 +6324,7 @@ pub(crate) struct CellPrintOptions<'a> {
     pub gridline_extent: Option<(u32, u32)>,
     pub print_bounds: Option<[f32; 4]>,
     pub compact_phonetics: bool,
-    pub repeated_pivot_labels: Option<(u32, &'a [(u32, u32)])>,
+    pub repeated_pivot_labels: Option<&'a BTreeMap<u32, Vec<(u32, u32)>>>,
 }
 impl CellPrintOptions<'_> {
     fn editing(sheet: &Sheet) -> Self {
@@ -7349,9 +7349,9 @@ fn sheet_draws_with_options(
                     let owner = printed.as_ref();
                     let repeat_merged_label = merged.is_some()
                         && a < r
-                        && options.repeated_pivot_labels.is_some_and(|(row, labels)| {
-                            row == r && labels.contains(&(b, a))
-                        })
+                        && options.repeated_pivot_labels
+                            .and_then(|labels| labels.get(&r))
+                            .is_some_and(|labels| labels.contains(&(b, a)))
                         && !rows[..ri].iter().any(|&(row, _, height)| row == a && height > 0.);
                     let rect = if merged.is_none() {
                         [x, y, w, h]

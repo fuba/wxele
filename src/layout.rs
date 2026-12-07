@@ -10919,7 +10919,7 @@ fn displayed_note_keeps_fractional_page_position_at_the_last_row() {
             &drawings,
             false,
             &mut crate::cells::MergeRows::new(&[]),
-            &Default::default(),
+            &[],
         ),
         (row, 1, row, 1),
         &mut Vec::new(),
@@ -10999,7 +10999,7 @@ fn diagonal_note_connector_does_not_keep_a_blank_trailing_print_tile() {
                 &drawings,
                 false,
                 &mut crate::cells::MergeRows::new(&[]),
-                &Default::default(),
+                &[],
             ),
             (1, 1, 6, 3),
             &mut Vec::new(),
@@ -11069,8 +11069,65 @@ type SheetAreaPrintContext<'a> = (
     &'a SheetDrawings,
     bool,
     &'a mut crate::cells::MergeRows,
-    &'a std::collections::BTreeMap<u32, Vec<(u32, u32)>>,
+    &'a [crate::formats::pivot_cache::PivotPrintItemLabels],
 );
+
+fn pivot_labels_on_page(
+    tables: &[crate::formats::pivot_cache::PivotPrintItemLabels],
+    (row_start, row_end): (u32, u32),
+    rows: &[(u32, f32, f32)],
+    columns: &[(u32, f32, f32)],
+) -> std::collections::BTreeMap<u32, Vec<(u32, u32)>> {
+    let mut repeated = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for table in tables {
+        let (first, left, bottom, right) = table.area;
+        let start = row_start.max(first);
+        let end = row_end.min(bottom.saturating_add(1));
+        if start >= end
+            || !columns.iter().any(|&(column, _, _)| (left..=right).contains(&column))
+        {
+            continue;
+        }
+        if let Some(&(row, _, _)) = rows.iter().find(|&&(row, _, _)| (start..end).contains(&row))
+            && let Some(labels) = table.rows.get(&row)
+        {
+            repeated.entry(row).or_default().extend_from_slice(labels);
+        }
+    }
+    repeated
+}
+
+#[test]
+fn each_pivot_uses_its_first_visible_body_row_on_the_printed_page() {
+    use crate::formats::pivot_cache::PivotPrintItemLabels;
+    use std::collections::BTreeMap;
+
+    let tables = [
+        PivotPrintItemLabels {
+            area: (3, 1, 5, 3),
+            rows: BTreeMap::from([(4, vec![(1, 3)]), (5, vec![(1, 3)])]),
+        },
+        PivotPrintItemLabels {
+            area: (7, 1, 10, 3),
+            rows: BTreeMap::from([(8, vec![(1, 7)]), (9, vec![(1, 7)])]),
+        },
+        PivotPrintItemLabels {
+            area: (7, 5, 10, 7),
+            rows: BTreeMap::from([(8, vec![(5, 7)])]),
+        },
+    ];
+    let rows = [1, 2, 4, 5, 6, 8, 9].map(|row| (row, 0., 10.));
+    let columns = [(1, 0., 10.), (2, 10., 10.)];
+    assert_eq!(
+        pivot_labels_on_page(&tables, (2, 10), &rows, &columns),
+        BTreeMap::from([(4, vec![(1, 3)]), (8, vec![(1, 7)])])
+    );
+    let rows = [1, 2, 3, 4, 5, 6, 8, 9].map(|row| (row, 0., 10.));
+    assert_eq!(
+        pivot_labels_on_page(&tables, (2, 10), &rows, &columns),
+        BTreeMap::from([(8, vec![(1, 7)])])
+    );
+}
 
 fn sheet_area_pages(
     (sheet, settings): (&Sheet, &PrintSettings),
@@ -11277,12 +11334,12 @@ fn sheet_area_pages(
                 edge
             }));
         }
-        let first_body_row = mapped_rows
-            .iter()
-            .find(|&&(row, _, _)| row >= row_start && row < row_end);
-        let repeated_labels = first_body_row.and_then(|&(row, _, _)| {
-            item_labels.get(&row).map(|labels| (row, labels.as_slice()))
-        });
+        let repeated_labels = pivot_labels_on_page(
+            item_labels,
+            (row_start, row_end),
+            &mapped_rows,
+            &mapped_columns,
+        );
         let cell_print = crate::cells::CellPrintOptions {
             errors: settings.errors,
             black_and_white: settings.black_and_white,
@@ -11292,7 +11349,7 @@ fn sheet_area_pages(
             whole_repeats: true,
             gridline_extent,
             print_bounds: Some([m.left, m.top, m.left + clip_width, m.top + clip_height]),
-            repeated_pivot_labels: repeated_labels,
+            repeated_pivot_labels: (!repeated_labels.is_empty()).then_some(&repeated_labels),
             ..Default::default()
         };
         page.draws
@@ -11305,9 +11362,10 @@ fn sheet_area_pages(
                 settings.grid && !settings.draft,
                 cell_print,
             ));
-        if let Some(&(_, top, height)) = first_body_row
-            && let Some((row, labels)) = repeated_labels
-        {
+        for (&row, labels) in &repeated_labels {
+            let Some(&(_, top, height)) = mapped_rows.iter().find(|&&(r, _, _)| r == row) else {
+                continue;
+            };
             for &(column, source) in labels {
                 if merges
                     .at(row)
