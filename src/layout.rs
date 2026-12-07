@@ -4670,6 +4670,24 @@ enum CachedPicture {
 }
 
 impl PictureCache {
+    fn visible_bounds(&mut self, picture: &Picture) -> Result<Option<[f32; 4]>> {
+        use std::collections::hash_map::Entry;
+        let entry = match self.images.entry(picture_key(picture)) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let raster = crate::pictures::decode(picture)?;
+                entry.insert(match picture_visible_rectangle(&raster) {
+                    Some(bounds) => CachedPicture::Visible { bounds, image: None },
+                    None => CachedPicture::Transparent,
+                })
+            }
+        };
+        Ok(match entry {
+            CachedPicture::Transparent => None,
+            CachedPicture::Visible { bounds, .. } => Some(*bounds),
+        })
+    }
+
     fn get(
         &mut self,
         picture: &Picture,
@@ -6616,7 +6634,7 @@ fn prepare_sheet_drawings(
     settings: &PrintSettings,
     areas: &[PrintRegion],
     object_display: SheetObjectDisplay,
-    mut renderer: Option<(&mut TextEngine, &mut PictureCache)>,
+    (mut renderer, pictures): (Option<&mut TextEngine>, &mut PictureCache),
 ) -> Result<SheetDrawings> {
     let mut diagonals = Vec::new();
     let mut occupied = if needs_print_extent(areas) {
@@ -6704,15 +6722,6 @@ fn prepare_sheet_drawings(
     };
     let mut charts = vec![];
     let mut effect_renderer = None;
-    let mut guide_images = std::collections::HashMap::new();
-    let mut visible_in_guide = |picture: &Picture| {
-        guide_images
-            .entry(picture_key(picture))
-            .or_insert_with(|| {
-                crate::pictures::decode(picture).map(|image| picture_visible_rectangle(&image))
-            })
-            .clone()
-    };
     for (index, chart) in sheet
         .charts
         .iter()
@@ -6743,8 +6752,8 @@ fn prepare_sheet_drawings(
         let mut shadow_draws = Vec::new();
         let [left, top, ..] = chart_visual_bounds(chart, [0., 0., anchor[2], anchor[3]]);
         if visual_bounds != anchor {
-            let engine = if let Some((engine, _)) = renderer.as_mut() {
-                &mut **engine
+            let engine = if let Some(engine) = renderer.as_deref_mut() {
+                engine
             } else {
                 effect_renderer.get_or_insert_with(TextEngine::default)
             };
@@ -6780,7 +6789,7 @@ fn prepare_sheet_drawings(
         charts.push((
             chart.z_order,
             bounds,
-            if let Some((engine, _)) = renderer.as_mut() {
+            if let Some(engine) = renderer.as_deref_mut() {
                 if visual_bounds == anchor {
                     embedded_chart_surface(sheet, sheets, chart, engine, anchor[2], anchor[3])
                 } else {
@@ -6824,8 +6833,8 @@ fn prepare_sheet_drawings(
         if !intersects_at(bounds, origins_at([0., 0., 1., 1.])?.map(|o| o.surface)) {
             continue;
         }
-        let (image, visible) = if let Some((_, cache)) = renderer.as_mut() {
-            let Some((image, visible)) = cache.get(picture, |visible| {
+        let (image, visible) = if renderer.is_some() {
+            let Some((image, visible)) = pictures.get(picture, |visible| {
                 Ok(intersects_at(
                     picture_print_bounds(sheet, picture, None, visible)?,
                     origins_at(visible)?.map(|o| o.painted),
@@ -6836,7 +6845,7 @@ fn prepare_sheet_drawings(
             };
             (Some(image), visible)
         } else {
-            let Some(visible) = visible_in_guide(picture)? else {
+            let Some(visible) = pictures.visible_bounds(picture)? else {
                 continue;
             };
             (None, visible)
@@ -6878,7 +6887,7 @@ fn prepare_sheet_drawings(
             sheet,
             shape,
             drawing_anchor_origin(sheet, &shape.anchor),
-            renderer.as_mut().map(|(engine, _)| &mut **engine),
+            renderer.as_deref_mut(),
             &mut effect_renderer,
             intersects_at,
         )?
@@ -6918,7 +6927,7 @@ fn prepare_sheet_drawings(
             sheet,
             &shape,
             origin,
-            renderer.as_mut().map(|(engine, _)| &mut **engine),
+            renderer.as_deref_mut(),
             &mut effect_renderer,
             intersects_at,
         )?
@@ -6963,8 +6972,8 @@ fn prepare_sheet_drawings(
         if !intersects_at(bounds, origins_at([0., 0., 1., 1.])?.map(|o| o.surface)) {
             continue;
         }
-        let (image, visible) = if let Some((_, cache)) = renderer.as_mut() {
-            let Some((image, visible)) = cache.get(&picture, |visible| {
+        let (image, visible) = if renderer.is_some() {
+            let Some((image, visible)) = pictures.get(&picture, |visible| {
                 Ok(intersects_at(
                     picture_print_bounds(sheet, &picture, member.shear, visible)?,
                     origins_at(visible)?.map(|o| o.painted),
@@ -6975,7 +6984,7 @@ fn prepare_sheet_drawings(
             };
             (Some(image), visible)
         } else {
-            let Some(visible) = visible_in_guide(&picture)? else {
+            let Some(visible) = pictures.visible_bounds(&picture)? else {
                 continue;
             };
             (None, visible)
@@ -7030,8 +7039,8 @@ fn prepare_sheet_drawings(
         let frame = grouped_chart_frame_bounds(member, anchor);
         let measure_shadow = bounds != frame;
         let (visual_bounds, page) = if renderer.is_some() || measure_shadow {
-            let engine = if let Some((engine, _)) = renderer.as_mut() {
-                &mut **engine
+            let engine = if let Some(engine) = renderer.as_deref_mut() {
+                engine
             } else {
                 effect_renderer.get_or_insert_with(TextEngine::default)
             };
@@ -8172,7 +8181,7 @@ fn sheet_pages(
         (sheet, sheets, package, settings),
         areas,
         object_display,
-        Some((engine, picture_cache)),
+        (Some(engine), picture_cache),
     )?;
     let mut merges = crate::cells::MergeRows::new(&sheet.merges);
     let item_labels = package.map_or_else(Default::default, |package| {
@@ -8195,7 +8204,7 @@ fn sheet_pages(
                     (sheet, sheets, package, &settings),
                     &[PrintRegion::Cells(area)],
                     object_display,
-                    Some((engine, picture_cache)),
+                    (Some(engine), picture_cache),
                 )?)
             } else {
                 None
@@ -8223,7 +8232,7 @@ fn prepare_sheet_print_drawings(
     ),
     areas: &[PrintRegion],
     object_display: SheetObjectDisplay,
-    mut renderer: Option<(&mut TextEngine, &mut PictureCache)>,
+    (mut renderer, pictures): (Option<&mut TextEngine>, &mut PictureCache),
 ) -> Result<SheetDrawings> {
     let mut drawings = prepare_sheet_drawings(
         sheet,
@@ -8231,9 +8240,7 @@ fn prepare_sheet_print_drawings(
         settings,
         areas,
         object_display,
-        renderer
-            .as_mut()
-            .map(|(engine, cache)| (&mut **engine, &mut **cache)),
+        (renderer.as_deref_mut(), pictures),
     )?;
     if settings.print_notes == PrintNotes::AsDisplayed
         && !settings.draft
@@ -8282,7 +8289,7 @@ fn prepare_sheet_print_drawings(
                 height: h,
                 draws: Vec::new(),
             };
-            let Some((engine, _)) = renderer.as_mut() else {
+            let Some(engine) = renderer.as_deref_mut() else {
                 drawings.notes.push(note_drawing(
                     sheet,
                     note.cell,
@@ -8811,11 +8818,12 @@ pub(crate) fn print_guide_layout(
     let settings = crate::formats::xlsx::worksheet_print_settings(sheet, sheets, package, edits)?;
     let (w, h) = settings.size();
     let margins = sheet_page_margins(sheet, &settings, w, h)?;
+    let mut pictures = PictureCache::default();
     let drawings = prepare_sheet_print_drawings(
         (sheet, sheets, package, &settings),
         areas,
         object_display,
-        None,
+        (None, &mut pictures),
     )?;
     let content = [
         w - margins.left - margins.right,
@@ -8837,7 +8845,7 @@ pub(crate) fn print_guide_layout(
                 (sheet, sheets, package, &settings),
                 &[PrintRegion::Cells(area)],
                 object_display,
-                None,
+                (None, &mut pictures),
             )?)
         } else {
             None
@@ -10601,7 +10609,7 @@ fn inferred_print_trims_a_trailing_tile_that_a_merge_diagonal_misses() {
             (sheet, std::slice::from_ref(sheet), None, &sheet.print),
             if inferred { &[] } else { &areas },
             SheetObjectDisplay::All,
-            None,
+            (None, &mut PictureCache::default()),
         )
         .unwrap();
         plan_sheet_print_tiles(
@@ -10646,7 +10654,7 @@ fn inferred_print_ignores_diagonal_beyond_the_visible_part_of_an_oversized_colum
         (&sheet, std::slice::from_ref(&sheet), None, &sheet.print),
         &[],
         SheetObjectDisplay::All,
-        None,
+        (None, &mut PictureCache::default()),
     )
     .unwrap();
     let plan = |inferred| {
@@ -29002,14 +29010,14 @@ fn automatic_print_guides_match_preview_for_transparent_images() {
                     bytes: 256 * 1024 * 1024,
                     ..Default::default()
                 };
-                for renderer in [None, Some((&mut engine, &mut cache))] {
+                for renderer in [None, Some(&mut engine)] {
                     let drawings = prepare_sheet_drawings(
                         &sheets[0],
                         sheets,
                         &sheets[0].print,
                         &[PrintRegion::Columns(8, 10)],
                         SheetObjectDisplay::All,
-                        renderer,
+                        (renderer, &mut cache),
                     )
                     .unwrap();
                     assert!(drawings.items.is_empty());
@@ -29033,7 +29041,7 @@ fn automatic_print_guides_match_preview_for_transparent_images() {
                         &sheets[0].print,
                         &[PrintRegion::Columns(1, 2)],
                         SheetObjectDisplay::All,
-                        Some((&mut engine, &mut cache)),
+                        (Some(&mut engine), &mut cache),
                     )
                     .unwrap();
                     assert_eq!(drawings.items.len(), 1);
@@ -29251,7 +29259,7 @@ fn whole_axis_print_extent_uses_only_dashes_in_the_selected_band() {
             (sheet, sheets, None, &sheet.print),
             &[region],
             SheetObjectDisplay::All,
-            None,
+            (None, &mut PictureCache::default()),
         )
         .unwrap();
         assert_eq!(
@@ -30973,14 +30981,14 @@ fn rtl_print_includes_chart_shadow_when_only_the_shadow_intersects() {
         }
         for rtl in [false, true] {
             sheet.right_to_left = rtl;
-            for renderer in [None, Some((&mut engine, &mut pictures))] {
+            for renderer in [None, Some(&mut engine)] {
                 let drawings = prepare_sheet_drawings(
                     &sheet,
                     std::slice::from_ref(&sheet),
                     &sheet.print,
                     &[PrintRegion::Columns(1, 1)],
                     SheetObjectDisplay::All,
-                    renderer,
+                    (renderer, &mut pictures),
                 )
                 .unwrap();
                 assert_eq!(drawings.items.len(), usize::from(rtl));
@@ -31044,14 +31052,14 @@ fn print_chart_shadow_does_not_occupy_the_gap_next_to_the_chart() {
             sheet.charts.push(chart.clone());
         }
         for (column, expected) in [(1, true), (2, false), (3, true)] {
-            for renderer in [None, Some((&mut engine, &mut pictures))] {
+            for renderer in [None, Some(&mut engine)] {
                 let drawings = prepare_sheet_drawings(
                     &sheet,
                     std::slice::from_ref(&sheet),
                     &sheet.print,
                     &[PrintRegion::Columns(column, column)],
                     SheetObjectDisplay::All,
-                    renderer,
+                    (renderer, &mut pictures),
                 )
                 .unwrap();
                 assert_eq!(
