@@ -1000,6 +1000,39 @@ mod tests {
     }
 
     #[test]
+    fn continuation_separators_keep_note_lines_out_of_top_spacing_suppression() {
+        let mut doc = fixture(
+            r#"<w:p><w:r><w:t>Anchor</w:t><w:footnoteReference w:id="7"/></w:r></w:p>"#,
+            &(0..9)
+                .map(|index| format!(r#"<w:p><w:pPr><w:spacing w:line="600" w:lineRule="exact"/></w:pPr><w:r><w:t>Entry-{index}</w:t></w:r></w:p>"#))
+                .collect::<String>(),
+        );
+        let settings = |compat| format!(r#"<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:footnotePr><w:pos w:val="sectEnd"/></w:footnotePr>{compat}</w:settings>"#).into_bytes();
+        let print = |doc: &Document| {
+            crate::layout::pages(doc, &mut TextEngine::default()).unwrap()
+        };
+        let set_settings = |doc: &mut Document, compat| {
+            Arc::make_mut(doc.package.as_mut().unwrap())
+                .parts
+                .insert("word/settings.xml".into(), settings(compat));
+        };
+        set_settings(&mut doc, "");
+        let ordinary = print(&doc);
+        assert!(ordinary.len() > 1);
+        set_settings(&mut doc, "<w:compat><w:suppressTopSpacing/></w:compat>");
+        let suppress_top = print(&doc);
+        let positions = |pages: &[Page]| {
+            pages.iter().map(|page| {
+                page.draws.iter().filter_map(|draw| match draw {
+                    Draw::Glyph(glyph) if glyph.unicode == "E" => Some(glyph.y),
+                    _ => None,
+                }).collect::<Vec<_>>()
+            }).collect::<Vec<_>>()
+        };
+        assert_eq!(positions(&ordinary), positions(&suppress_top));
+    }
+
+    #[test]
     fn endnotes_use_their_own_first_and_continuation_separators() {
         let mut doc = fixture(
             r#"<w:p><w:r><w:t>Anchor</w:t><w:endnoteReference w:id="7"/></w:r></w:p>"#,

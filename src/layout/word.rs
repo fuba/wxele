@@ -2649,6 +2649,7 @@ fn paginate(
                 .transpose()?;
             let continuation_height = continuation.as_ref().map_or(0., |rule| rule.height);
             let natural_first = block.natural_first_line
+                && continuation_height <= EPSILON
                 && output.column == 0
                 && !output.current.has_body
                 && output.column_top <= output.current.top + EPSILON
