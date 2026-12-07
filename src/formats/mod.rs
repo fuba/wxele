@@ -709,10 +709,12 @@ pub fn refresh_scheduled_pivots_for_output(
         let plan = pivot_cache::prepare_refresh_scheduled(doc)
             .map_err(|error| format!("ピボットの自動再集計を中止しました: {error}"))?;
         if plan.has_changes() {
-            plan.apply(doc);
-            if let Content::Sheets(sheets) = &mut doc.content {
+            let mut updated = doc.clone();
+            plan.apply(&mut updated);
+            if let Content::Sheets(sheets) = &mut updated.content {
                 engine
-                    .with_document_language(doc.package.as_deref(), |engine| {
+                    .with_document_language(updated.package.as_deref(), |engine| {
+                        xlsx::refresh_dynamic_print_titles(sheets, updated.package.as_deref())?;
                         for sheet in sheets {
                             crate::cells::grow_automatic_column_widths(sheet, engine)?;
                             crate::cells::refresh_automatic_row_heights(sheet, engine)?;
@@ -723,6 +725,7 @@ pub fn refresh_scheduled_pivots_for_output(
                         format!("再集計後のセル寸法を調整できません: {error}")
                     })?;
             }
+            *doc = updated;
         }
     }
     Ok(())

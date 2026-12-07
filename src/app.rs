@@ -28303,6 +28303,18 @@ mod format_editor_tests {
         sheets[1].widths.extend([(7, 8.), (8, 8.)]);
         sheets[1].automatic_column_widths.insert(8, 8.);
         let mut engine = TextEngine::default();
+        let mut failed_output = output.clone();
+        let Content::Sheets(sheets) = &mut failed_output.content else {
+            unreachable!()
+        };
+        sheets[0].widths.insert(7, 8.);
+        sheets[0].automatic_column_widths.insert(7, 8.);
+        sheets[0].merges.push("invalid".into());
+        let error = formats::refresh_scheduled_pivots_for_output(&mut failed_output, &mut engine)
+            .unwrap_err();
+        assert!(error.contains("再集計後のセル寸法を調整できません"), "{error}");
+        assert_eq!(totals(&failed_output), totals(&output));
+        assert_eq!(failed_output.pivot_record_edits, output.pivot_record_edits);
         formats::refresh_scheduled_pivots_for_output(&mut output, &mut engine).unwrap();
         assert_eq!(totals(&output), totals(app.doc()));
         let Content::Sheets(sheets) = &output.content else {
