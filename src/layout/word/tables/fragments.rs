@@ -192,20 +192,27 @@ fn keep_paragraph_edges(edges: Vec<f32>, keep_lines: &[(f32, f32)], capacity: f3
         .copied()
         .filter(|&(start, end)| end > start && end - start <= capacity + EPSILON)
         .collect();
-    if ranges.is_empty() {
+    if ranges.is_empty() || edges.len() < 3 {
         return edges;
     }
     ranges.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-    let kept = unobstructed_edges(&edges, &ranges);
-    // Overlapping paragraphs in different cells may jointly be taller than a page.
-    if kept.first() == edges.first()
-        && kept.last() == edges.last()
-        && kept.windows(2).all(|band| band[1] - band[0] <= capacity + EPSILON)
-    {
-        kept
-    } else {
-        edges
+    let last = edges.len() - 1;
+    let kept = std::iter::once(edges[0])
+        .chain(unobstructed_edges(&edges[1..last], &ranges))
+        .chain([edges[last]])
+        .collect::<Vec<_>>();
+    let mut result = vec![edges[0]];
+    for band in kept.windows(2) {
+        let (start, end) = (band[0], band[1]);
+        // Relax paragraph keeps only within a band that cannot fit a page.
+        if end - start > capacity + EPSILON {
+            let first = edges.partition_point(|&edge| edge <= start);
+            let last = edges.partition_point(|&edge| edge < end);
+            result.extend_from_slice(&edges[first..last]);
+        }
+        result.push(end);
     }
+    result
 }
 
 #[test]
@@ -218,5 +225,13 @@ fn paragraph_keeps_protect_breaks_only_when_the_table_can_still_fit() {
     assert_eq!(
         keep_paragraph_edges(edges.clone(), &[(0., 20.), (10., 30.)], 20.),
         edges
+    );
+    assert_eq!(
+        keep_paragraph_edges(
+            vec![0., 10., 20., 30., 40., 50., 60.],
+            &[(0., 20.), (10., 30.), (40., 60.)],
+            20.,
+        ),
+        [0., 10., 20., 30., 40., 60.]
     );
 }
