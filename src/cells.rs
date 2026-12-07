@@ -4973,6 +4973,66 @@ fn dashed_merge_edge_preserves_its_fractional_phase_on_a_distant_page() {
     }
 }
 
+#[test]
+fn merged_print_borders_skip_hidden_dimensions_at_page_edges() {
+    let color = [24, 50, 75];
+    let mut engine = TextEngine::default();
+    for rtl in [false, true] {
+        let mut sheet = Sheet::new("印刷");
+        sheet.right_to_left = rtl;
+        sheet.merges.push("A1:D4".into());
+        sheet.hidden_rows.extend([1, 3]);
+        sheet.hidden_columns.extend([1, 3]);
+        sheet.heights.insert(2, 19.3);
+        sheet.widths.insert(2, 41.6);
+        sheet.widths.insert(4, 46.7);
+        let border = CellBorder {
+            style: "dashed".into(),
+            color,
+        };
+        let borders = &mut sheet.ensure_cell(1, 1).style.borders;
+        borders.left = Some(border.clone());
+        borders.right = Some(border.clone());
+        borders.top = Some(border.clone());
+        borders.bottom = Some(border);
+
+        // Only the final visible column is on this horizontal page tile.
+        let width = sheet.column_width(4);
+        let height = sheet.row_height(2);
+        let draws = sheet_draws(
+            &sheet,
+            &[(2, 0., height), (4, height, sheet.row_height(4))],
+            &[(4, 0., width)],
+            &mut engine,
+            1.,
+            false,
+        );
+        let phase = |a, b| {
+            draws
+                .iter()
+                .find_map(|draw| match draw {
+                    Draw::Path {
+                        commands,
+                        stroke: Some(stroke),
+                        ..
+                    } if commands == &[PathCommand::Move(a), PathCommand::Line(b)]
+                        && stroke.color == [24, 50, 75, 255] =>
+                    {
+                        stroke.style.dash_offset
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let horizontal_offset = if rtl { 0. } else { sheet.column_width(2) };
+        let perimeter = if rtl { 0. } else { width };
+        let top = phase([0., 0.], [width, 0.]);
+        let side = phase([perimeter, height], [perimeter, height + sheet.row_height(4)]);
+        assert!((top - horizontal_offset.rem_euclid(3.5)).abs() < 0.001);
+        assert!((side - height.rem_euclid(3.5)).abs() < 0.001);
+    }
+}
+
 pub(crate) fn border_draws(
     line: &CellBorder,
     [x, y]: [f32; 2],
