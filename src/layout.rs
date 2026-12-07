@@ -24243,6 +24243,7 @@ fn draw_legend_with_trendlines(
         let radar_line = kind == "レーダー" && chart.radar_style != RadarStyle::Filled;
         let line_chart = kind == "折れ線" || radar_line || scatter.is_some();
         if !overflow && label_offset > 0. {
+            let swatch_start = page.draws.len();
             if let Some(trendline) = i
                 .checked_sub(series_indices.len())
                 .and_then(|index| trendlines.get(index))
@@ -24341,6 +24342,17 @@ fn draw_legend_with_trendlines(
                 *color,
             ) {
                 page.draws.push(swatch);
+            }
+            for draw in &mut page.draws[swatch_start..] {
+                if let Draw::Path { stroke: Some(stroke), .. } = draw
+                    && stroke.width > 1.5
+                {
+                    let factor = 1.5 / stroke.width;
+                    stroke.width = 1.5;
+                    for length in &mut stroke.dash {
+                        *length *= factor;
+                    }
+                }
             }
         }
         let inset = if overflow { 0. } else { label_offset };
@@ -24541,7 +24553,11 @@ fn legend_label_offset(chart: &Chart, gap: f32) -> f32 {
     } else {
         12.
     };
-    if gap < 3. { offset - 3. } else { offset }
+    if gap < 3. && !matches!(chart.kind.as_str(), "円" | "ドーナツ") {
+        offset - 3.
+    } else {
+        offset
+    }
 }
 
 fn legend_entry_label_offset(chart: &Chart, gap: f32, cell: f32, font_size: f32) -> f32 {
@@ -32920,6 +32936,64 @@ mod glyph_image_tests {
             assert_eq!(position(&chart, Some(&dates), false), expected);
             assert_eq!(position(&chart, Some(&dates), true), 1. - expected);
             assert_eq!(numeric_labels_high(&chart), expected == 1.);
+        }
+    }
+
+    #[test]
+    fn thick_pie_outlines_stay_inside_their_legend_swatch_space() {
+        let mut chart: Chart = serde_json::from_value(serde_json::json!({
+            "kind": "円", "range": "A1:B4", "title": "比較"
+        }))
+        .unwrap();
+        let color = [30, 75, 130, 255];
+        chart.pie.outlines.series = Some(ChartGridline {
+            color: Some(color),
+            outline: ChartMarkerOutline {
+                width_emu: Some(12 * 12_700),
+                preset_dash: Some("dash".into()),
+                ..Default::default()
+            },
+        });
+        let items = [
+            ("東京".into(), [20, 130, 120, 255]),
+            ("大阪".into(), [120, 20, 130, 255]),
+        ];
+        let mut page = Page {
+            width: 100.,
+            height: 34.,
+            label: String::new(),
+            draws: vec![],
+        };
+        draw_legend(
+            &mut page,
+            &chart,
+            &mut TextEngine::default(),
+            [0., 0., 100., 34.],
+            &items,
+            &[],
+            None,
+        );
+        let outlines = page.draws.iter().filter_map(|draw| match draw {
+            Draw::Path {
+                commands,
+                stroke: Some(stroke),
+                ..
+            } if stroke.color == color => Some((commands, stroke)),
+            _ => None,
+        });
+        let labels = page.draws.iter().filter_map(|draw| match draw {
+            Draw::Clip { x, .. } if *x > 0. => Some(*x),
+            _ => None,
+        });
+        let pairs = outlines.zip(labels).collect::<Vec<_>>();
+        assert_eq!(pairs.len(), 2);
+        for ((commands, stroke), label_x) in pairs {
+            let [_, PathCommand::Line([right, _]), ..] = commands.as_slice() else {
+                panic!("missing legend swatch edge");
+            };
+            assert_eq!(stroke.width, 1.5);
+            assert!(!stroke.dash.is_empty());
+            assert!(right + stroke.width / 2. < label_x);
         }
     }
 
