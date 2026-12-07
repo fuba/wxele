@@ -518,6 +518,50 @@ fn double_borders_keep_both_strokes_inside_the_print_margin() {
 }
 
 #[test]
+fn short_double_border_segments_keep_both_strokes_separate_at_the_margin() {
+    let mut sheet = Sheet::new("印刷");
+    let border = CellBorder {
+        style: "double".into(),
+        color: [145, 22, 96],
+    };
+    let borders = &mut sheet.ensure_cell(1, 1).style.borders;
+    borders.top = Some(border.clone());
+    borders.left = Some(border);
+    let extent = 0.005;
+    let draws = sheet_draws_with_print_options(
+        (&sheet, &mut MergeRows::new(&sheet.merges)),
+        &[(1, 0., extent)],
+        &[(1, 0., extent)],
+        &mut TextEngine::default(),
+        1.,
+        false,
+        CellPrintOptions {
+            print_bounds: Some([0., 0., 20., 20.]),
+            ..CellPrintOptions::editing(&sheet)
+        },
+    );
+    for axis in 0..2 {
+        let mut positions: Vec<_> = draws
+            .iter()
+            .filter_map(|draw| match draw {
+                Draw::Path {
+                    commands,
+                    stroke: Some(stroke),
+                    ..
+                } if stroke.color == [145, 22, 96, 255] => match commands.as_slice() {
+                    [PathCommand::Move(start), PathCommand::Line(end)]
+                        if start[axis] == end[axis] => Some(start[axis]),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        positions.sort_by(f32::total_cmp);
+        assert_eq!(positions, [0.25, 1.75]);
+    }
+}
+
+#[test]
 fn clearing_a_shared_inherited_border_removes_it_from_the_correct_print_page() {
     let mut book = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut book.content else {
@@ -5059,10 +5103,15 @@ pub(crate) fn border_draws(
         }),
     };
     if line.style == "double" {
-        let len = ((x2 - x).powi(2) + (y2 - y).powi(2)).sqrt().max(0.01);
+        let dx = x2 - x;
+        let dy = y2 - y;
+        let len = dx.hypot(dy);
+        if len == 0. {
+            return Vec::new();
+        }
         let (ox, oy) = (
-            -(y2 - y) / len * 0.75 * scale,
-            (x2 - x) / len * 0.75 * scale,
+            -dy / len * 0.75 * scale,
+            dx / len * 0.75 * scale,
         );
         return vec![
             path(x + ox, y + oy, x2 + ox, y2 + oy, 0.5 * scale, vec![]),
