@@ -1473,7 +1473,10 @@ impl Cell {
         }
     }
 
-    fn phonetic_runs_for_edit<'a>(&'a self, base: &str) -> std::borrow::Cow<'a, [PhoneticRun]> {
+    pub(crate) fn phonetic_runs_for_edit<'a>(
+        &'a self,
+        base: &str,
+    ) -> std::borrow::Cow<'a, [PhoneticRun]> {
         use std::borrow::Cow;
         let Some(reading) = self.phonetic_text.as_deref() else {
             return Cow::Borrowed(&[]);

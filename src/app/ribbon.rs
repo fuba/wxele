@@ -148,7 +148,7 @@ fn sheet_ruby_sample(
             return None;
         }
         let base = cell.input.strip_prefix('\'').unwrap_or(&cell.input);
-        let runs = cell.phonetic_runs_for(base, cell.phonetic_text.as_deref()?);
+        let runs = cell.phonetic_runs_for_edit(base);
         let (start, end) = range;
         let mut formatted = cell.clone();
         formatted.style = style.clone();

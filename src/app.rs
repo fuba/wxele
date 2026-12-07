@@ -736,6 +736,29 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn explicitly_selecting_the_entire_parent_edits_an_implicit_reading() {
+        let mut app = app();
+        let base = "👩‍💻か\u{3099}山";
+        let _ = app.update(Message::CellInput(base.into()));
+        let _ = app.update(Message::SheetPhoneticDraft("がやま".into()));
+        let _ = app.update(Message::ApplySheetPhonetic);
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            panic!()
+        };
+        sheets[0].ensure_cell(1, 1).phonetic_runs.clear();
+        let _ = app.update(Message::SheetPhoneticBaseDraft("👩‍💻が山".into()));
+        assert_eq!(app.sheet_phonetic_draft, "がやま");
+        let _ = app.update(Message::SheetPhoneticDraft("ガヤマ".into()));
+        let _ = app.update(Message::ApplySheetPhonetic);
+        let Content::Sheets(sheets) = &app.doc().content else {
+            panic!()
+        };
+        let cell = sheets[0].cell(1, 1).unwrap();
+        assert_eq!(cell.phonetic_text.as_deref(), Some("ガヤマ"));
+        assert_eq!(cell.phonetic_runs[0].end, base.encode_utf16().count());
+    }
+
+    #[test]
     fn phonetic_occurrence_targets_only_the_requested_match() {
         assert_eq!(sheet_phonetic_range("👩‍💻か\u{3099}", "が", ""), Some((5, 7)));
         assert_eq!(sheet_phonetic_range("がか\u{3099}", "が", ""), None);
@@ -39714,7 +39737,6 @@ impl App {
             if !cell.has_current_phonetic() {
                 return None;
             }
-            let reading = cell.phonetic_text.as_deref()?;
             if self.sheet_phonetic_base.is_empty()
                 && self.sheet_phonetic_occurrence.trim().is_empty()
             {
@@ -39726,7 +39748,7 @@ impl App {
                 &self.sheet_phonetic_base,
                 &self.sheet_phonetic_occurrence,
             )?;
-            cell.phonetic_runs_for(base, reading)
+            cell.phonetic_runs_for_edit(base)
                 .iter()
                 .find(|run| (run.start, run.end) == (start, end))
                 .map(|run| run.text.clone())
@@ -57864,11 +57886,8 @@ impl App {
                         }
                     };
                     if !selected_base.is_empty() && cell.has_current_phonetic() {
-                        let old = cell.phonetic_runs_for(
-                            base,
-                            cell.phonetic_text.as_deref().unwrap_or_default(),
-                        );
-                        runs.extend_from_slice(old);
+                        let old = cell.phonetic_runs_for_edit(base);
+                        runs.extend_from_slice(&old);
                         runs.retain(|run| (run.start, run.end) != (start, end));
                         if remove && runs.len() == old.len() {
                             self.status = "ふりがなを外す親文字全体を指定してください".into();
@@ -61930,7 +61949,7 @@ fn sheet_phonetic_edit_range(
         .filter(|(start, end)| start < end)
         .ok_or("親文字が見つからないか、出現順の指定が必要です")?;
     if !selected.is_empty() && cell.has_current_phonetic() {
-        let runs = cell.phonetic_runs_for(base, cell.phonetic_text.as_deref().unwrap_or_default());
+        let runs = cell.phonetic_runs_for_edit(base);
         if runs.is_empty()
             || runs.iter().any(|run| {
                 run.start < end && start < run.end && (run.start, run.end) != range
