@@ -2970,10 +2970,12 @@ fn repeated_print_labels_follow_the_sheet_direction() {
 }
 
 #[test]
-fn repeated_merged_pivot_label_clips_to_the_first_body_row() {
+fn repeated_merged_pivot_label_clips_to_the_first_body_row_after_hidden_dimensions() {
     let mut sheet = Sheet::new("印刷");
     sheet.default_row_height = 20.;
-    sheet.merges.push("A1:A3".into());
+    sheet.merges.push("A1:B4".into());
+    sheet.hidden_columns.insert(1);
+    sheet.hidden_rows.insert(2);
     let cell = sheet.ensure_cell(1, 1);
     cell.input = "東京".into();
     cell.display.clone_from(&cell.input);
@@ -2989,13 +2991,13 @@ fn repeated_merged_pivot_label_clips_to_the_first_body_row() {
     );
     let draws = sheet_draws_with_print_options(
         (&sheet, &mut MergeRows::new(&sheet.merges)),
-        &[(2, 0., 20.), (3, 20., 20.)],
-        &[(1, 0., sheet.column_width(1))],
+        &[(3, 0., 20.), (4, 20., 20.)],
+        &[(2, 0., sheet.column_width(2))],
         &mut TextEngine::default(),
         1.,
         false,
         CellPrintOptions {
-            repeated_pivot_labels: Some((2, &[(1, 1)])),
+            repeated_pivot_labels: Some((3, &[(1, 1)])),
             ..CellPrintOptions::default()
         },
     );
@@ -7321,10 +7323,10 @@ fn sheet_draws_with_options(
                         && icon.is_none_or(|icon| icon.show_value);
                     let printed = options.display_cell(owner);
                     let owner = printed.as_ref();
-                    let repeat_merged_label = b == d
+                    let repeat_merged_label = merged.is_some()
                         && a < r
                         && options.repeated_pivot_labels.is_some_and(|(row, labels)| {
-                            row == r && labels.contains(&(c, a))
+                            row == r && labels.contains(&(b, a))
                         })
                         && !rows[..ri].iter().any(|&(row, _, _)| (a..r).contains(&row));
                     let rect = if merged.is_none() {
