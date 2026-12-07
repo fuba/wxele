@@ -14,6 +14,7 @@ const DOCUMENT_TEXT_INFO: u16 = 0x03f2;
 const FONT_COLLECTION: u16 = 0x07d5;
 const FONT_ENTITY: u16 = 0x0fb7;
 const DOCUMENT_RIGHT_TO_LEFT: usize = 38;
+const DOCUMENT_FIRST_SLIDE_NUMBER: std::ops::Range<usize> = 32..34;
 const END_DOCUMENT: u16 = 1002;
 const ROUND_TRIP_TABLE_STYLES: u16 = 0x0428;
 const PRINT_OPTIONS: u16 = 0x1770;
@@ -1542,6 +1543,7 @@ fn parse(bytes: &[u8], current_user: &[u8]) -> Result<Presentation> {
     let mut children = resolve(document_id, DOCUMENT)?.data;
     let mut size = None;
     let mut right_to_left = false;
+    let mut first_slide_number = None;
     let mut print = None;
     let mut slides = Vec::new();
     let mut slide_objects = Vec::new();
@@ -1572,6 +1574,12 @@ fn parse(bytes: &[u8], current_user: &[u8]) -> Result<Presentation> {
                     height: master_units_to_emu(height),
                 });
                 right_to_left = record.data.get(DOCUMENT_RIGHT_TO_LEFT) == Some(&1);
+                first_slide_number = record
+                    .data
+                    .get(DOCUMENT_FIRST_SLIDE_NUMBER)
+                    .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
+                    .filter(|&number| number < 10_000)
+                    .map(i32::from);
             }
             PRINT_OPTIONS => {
                 if print.replace(print_option_bytes(record)?).is_some() {
@@ -1658,6 +1666,7 @@ fn parse(bytes: &[u8], current_user: &[u8]) -> Result<Presentation> {
     document.slide_size = size.ok_or("ppt にスライド寸法がありません")?;
     document.legacy_ppt_generated = generated_current_user(current_user);
     document.slide_right_to_left = right_to_left;
+    document.slide_first_number = first_slide_number;
     if let Some([mode, color, hidden, fit, frame]) = print {
         document.print.slide_handout = PRINT_MODES
             .get(usize::from(mode))

@@ -7406,6 +7406,8 @@ pub struct Document {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub slide_right_to_left: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slide_first_number: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legacy_ppt_shows: Option<crate::slides::LegacyPptShows>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) legacy_ppt_generated: bool,
@@ -7573,6 +7575,7 @@ impl Document {
             date_system: Default::default(),
             slide_size: Default::default(),
             slide_right_to_left: false,
+            slide_first_number: None,
             legacy_ppt_shows: None,
             legacy_ppt_generated: false,
             word_document_xml: None,

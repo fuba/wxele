@@ -130,6 +130,7 @@ pub fn read(p: Package) -> Result<Document> {
     }
     let mut d = Document::new(Kind::Presentation);
     d.slide_right_to_left = matches!(root.attr("rtl"), Some("1" | "true"));
+    d.slide_first_number = explicit_first_slide_number(&root);
     d.content = Content::Slides(slides);
     d.warnings.extend(warnings);
     let sizes = root
@@ -8546,10 +8547,13 @@ pub(crate) fn presentation_first_slide_number(package: Option<&Package>) -> i32 
 }
 
 fn first_slide_number(presentation: &Element) -> i32 {
+    explicit_first_slide_number(presentation).unwrap_or(1)
+}
+
+fn explicit_first_slide_number(presentation: &Element) -> Option<i32> {
     presentation
         .attr("firstSlideNum")
         .and_then(|number| number.parse().ok())
-        .unwrap_or(1)
 }
 
 fn slide_index(doc: &Document, slide: &Slide) -> Option<usize> {
@@ -10173,6 +10177,9 @@ pub fn write(d: &Document) -> Result<Package> {
     );
     if slides.iter().any(|s| s.source_part.is_none()) {
         super::pptx_templates::ensure(&mut p, &mut root, &mut rels)?;
+    }
+    if let Some(number) = d.slide_first_number {
+        root.set("firstSlideNum", &number.to_string());
     }
     let first_slide_number = i64::from(first_slide_number(&root));
     let mut ids = root.new_child("sldIdLst");

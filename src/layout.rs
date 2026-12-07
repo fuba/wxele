@@ -4035,9 +4035,9 @@ fn slide_outline_pages(
     let mut y = margins.top;
     let mut any_slide = false;
     let mut themes = crate::formats::pptx::SlideThemeCache::default();
-    let first_number = i64::from(crate::formats::pptx::presentation_first_slide_number(
-        doc.package.as_deref(),
-    ));
+    let first_number = i64::from(doc.slide_first_number.unwrap_or_else(|| {
+        crate::formats::pptx::presentation_first_slide_number(doc.package.as_deref())
+    }));
     for i in selected {
         any_slide = true;
         let slide = &slides[i];

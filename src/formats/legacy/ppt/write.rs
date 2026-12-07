@@ -74,7 +74,7 @@ fn document_atom(existing: Option<&[u8]>, units: [u32; 2]) -> Result<Vec<u8>> {
         for (field, value) in data[8..24].chunks_exact_mut(4).zip([4896u32, 6336, 1, 1]) {
             field.copy_from_slice(&value.to_le_bytes());
         }
-        data[32..34].copy_from_slice(&1u16.to_le_bytes());
+        data[DOCUMENT_FIRST_SLIDE_NUMBER].copy_from_slice(&1u16.to_le_bytes());
         data
     };
     data[..4].copy_from_slice(&units[0].to_le_bytes());
@@ -674,9 +674,20 @@ fn rewrite_named_shows(mut records: &[u8], removed: &HashSet<u32>) -> Result<Vec
     Ok(output)
 }
 
+fn set_first_slide_number(data: &mut [u8], number: i32) -> Result<()> {
+    let number = u16::try_from(number)
+        .ok()
+        .filter(|&number| number < 10_000)
+        .ok_or("旧 ppt のスライド開始番号が範囲外です")?;
+    data.get_mut(DOCUMENT_FIRST_SLIDE_NUMBER)
+        .ok_or("PPT の DocumentAtom にスライド開始番号がありません")?
+        .copy_from_slice(&number.to_le_bytes());
+    Ok(())
+}
+
 fn rewrite_document(
     mut records: &[u8],
-    (units, right_to_left): (Option<[u32; 2]>, Option<bool>),
+    (units, right_to_left, first_number): (Option<[u32; 2]>, Option<bool>, Option<i32>),
     order: Option<&[u32]>,
     text: &mut HashMap<u32, TextChanges>,
     print: Option<&PrintSettings>,
@@ -702,7 +713,9 @@ fn rewrite_document(
         {
             print_insertion = Some(output.len());
         }
-        if record.kind == DOCUMENT_ATOM && (units.is_some() || right_to_left.is_some()) {
+        if record.kind == DOCUMENT_ATOM
+            && (units.is_some() || right_to_left.is_some() || first_number.is_some())
+        {
             let mut data = match units {
                 Some(units) => document_atom(Some(record.data), units)?,
                 None => record.data.to_vec(),
@@ -711,6 +724,9 @@ fn rewrite_document(
                 *data
                     .get_mut(DOCUMENT_RIGHT_TO_LEFT)
                     .ok_or("PPT の DocumentAtom に並び方向がありません")? = u8::from(right_to_left);
+            }
+            if let Some(number) = first_number {
+                set_first_slide_number(&mut data, number)?;
             }
             append(&mut output, record.kind, record.options, &data)?;
         } else if record.kind == SLIDE_LIST
@@ -1055,7 +1071,15 @@ fn update_streams(
     }
     let changed_direction = (doc.slide_right_to_left != original.document.slide_right_to_left)
         .then_some(doc.slide_right_to_left);
-    if changed_units.is_some() || changed_direction.is_some() || rewrite_list || print_changed {
+    let changed_number = doc
+        .slide_first_number
+        .filter(|&number| Some(number) != original.document.slide_first_number);
+    if changed_units.is_some()
+        || changed_direction.is_some()
+        || changed_number.is_some()
+        || rewrite_list
+        || print_changed
+    {
         append_object(
             bytes,
             &mut entries,
@@ -1064,7 +1088,7 @@ fn update_streams(
             |data| {
                 rewrite_document(
                     data,
-                    (changed_units, changed_direction),
+                    (changed_units, changed_direction, changed_number),
                     rewrite_list.then_some(order.as_slice()),
                     &mut text,
                     print_changed.then_some(&doc.print),
@@ -1131,6 +1155,8 @@ fn update_streams(
     let reopened = parse(bytes, user)?.document;
     if reopened.slide_size != saved_size
         || reopened.slide_right_to_left != doc.slide_right_to_left
+        || reopened.slide_first_number
+            != doc.slide_first_number.or(original.document.slide_first_number)
         || slides(&reopened).iter().zip(new_slides).zip(&matches).any(
             |((saved, requested), &old)| !matches_saved_slide(saved, requested, &old_slides[old]),
         )
@@ -1263,6 +1289,7 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
         atomic_write(path, &bytes)?;
         doc.content = reopened.content;
         doc.slide_size = reopened.slide_size;
+        doc.slide_first_number = reopened.slide_first_number;
         doc.legacy_ppt_generated = reopened.legacy_ppt_generated;
         doc.package = None;
         return Ok(());
@@ -1283,6 +1310,7 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
     atomic_write(path, &file.into_inner().into_inner())?;
     doc.content = reopened.content;
     doc.slide_size = reopened.slide_size;
+    doc.slide_first_number = reopened.slide_first_number;
     doc.legacy_ppt_shows = reopened.legacy_ppt_shows;
     doc.legacy_ppt_generated = reopened.legacy_ppt_generated;
     Ok(())
@@ -1355,6 +1383,7 @@ fn expand_generated_presentation(
         }
     }
     let mut expanded = requested.clone();
+    expanded.slide_first_number = requested.slide_first_number.or(original.slide_first_number);
     let Content::Slides(new_slides) = &mut expanded.content else {
         unreachable!()
     };
@@ -1620,6 +1649,9 @@ fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
     let mut atom = document_atom(None, units)?;
     atom[24..28].copy_from_slice(&notes_master_persist.to_le_bytes());
     atom[DOCUMENT_RIGHT_TO_LEFT] = u8::from(doc.slide_right_to_left);
+    if let Some(number) = doc.slide_first_number {
+        set_first_slide_number(&mut atom, number)?;
+    }
     append(&mut document, DOCUMENT_ATOM, 1, &atom)?;
     let mut text_defaults = Vec::new();
     append_fonts(&mut text_defaults, &fonts)?;
@@ -1722,6 +1754,7 @@ fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
     let reopened = parse(&bytes, &user)?.document;
     if reopened.slide_size != saved_size
         || reopened.slide_right_to_left != doc.slide_right_to_left
+        || reopened.slide_first_number != Some(doc.slide_first_number.unwrap_or(1))
         || reopened.print != doc.print
         || slides(&reopened).len() != input.len()
         || slides(&reopened)
@@ -1789,8 +1822,10 @@ mod tests {
 
     #[test]
     fn plain_pptx_can_be_saved_as_ppt_without_overwriting_source() {
+        use crate::layout::{Draw, PrintScope, print_pages_for};
         use crate::model::Kind;
         let mut document = Document::new(Kind::Presentation);
+        document.slide_first_number = Some(9);
         let Content::Slides(slides) = &mut document.content else {
             unreachable!()
         };
@@ -1804,6 +1839,7 @@ mod tests {
             crate::formats::save(&mut document, &source)?;
             let original = std::fs::read(&source).map_err(|error| error.to_string())?;
             let mut reopened = crate::formats::open(&source)?;
+            assert_eq!(reopened.slide_first_number, Some(9));
             let mut unsupported = reopened.clone();
             std::sync::Arc::make_mut(unsupported.package.as_mut().unwrap())
                 .parts
@@ -1822,12 +1858,25 @@ mod tests {
             let expected = slides[0].clone();
             crate::formats::save(&mut reopened, &destination)?;
             assert!(reopened.package.is_none());
-            let saved = crate::formats::open(&destination)?;
-            let saved = &super::slides(&saved)[0];
+            let mut legacy = crate::formats::open(&destination)?;
+            assert_eq!(legacy.slide_first_number, Some(9));
+            let saved = &super::slides(&legacy)[0];
             assert_eq!(
                 (&saved.title, &saved.body, &saved.notes),
                 (&expected.title, &expected.body, &expected.notes)
             );
+            legacy.slide_first_number = Some(0);
+            crate::formats::save(&mut legacy, &destination)?;
+            let mut legacy = crate::formats::open(&destination)?;
+            assert_eq!(legacy.slide_first_number, Some(0));
+            legacy.print.slide_handout = crate::slides::Handout::Outline;
+            let pages = print_pages_for(&legacy, &mut Default::default(), PrintScope::Workbook)?;
+            let heading = format!("0. {}", expected.title);
+            assert!(pages.iter().flat_map(|page| &page.draws).any(|draw| {
+                matches!(draw, Draw::OutlineHeading { title, .. } if title == &heading)
+            }));
+            let package = crate::formats::pptx::write(&legacy)?;
+            assert_eq!(crate::formats::pptx::read(package)?.slide_first_number, Some(0));
             assert_eq!(std::fs::read(&source).unwrap(), original);
             Ok(())
         })();
@@ -2313,7 +2362,7 @@ mod tests {
             append(&mut input, END_DOCUMENT, 0, &[]).unwrap();
             let output = rewrite_document(
                 &input,
-                (None, None),
+                (None, None, None),
                 Some(&[256, 258, 257]),
                 &mut HashMap::new(),
                 None,
@@ -2382,7 +2431,7 @@ mod tests {
             append(&mut input, END_DOCUMENT, 0, &[]).unwrap();
             let output = rewrite_document(
                 &input,
-                (None, None),
+                (None, None, None),
                 None,
                 &mut HashMap::new(),
                 Some(&settings),
