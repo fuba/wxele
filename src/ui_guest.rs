@@ -2200,45 +2200,17 @@ pub extern "C" fn grid_context_vertical_bounds(
     menu_height: f32,
 ) -> u64 {
     let viewport_height = viewport_height.max(0.);
-    let fits_viewport = menu_height <= viewport_height;
     let menu_height = menu_height.clamp(0., viewport_height);
     let available_below = viewport_height - anchor_bottom.clamp(0., viewport_height);
     let available_above = anchor_top.clamp(0., viewport_height);
-    let minimum = (f32::from(GRID_CONTEXT_ITEM_HEIGHT) + 2. * f32::from(GRID_CONTEXT_PADDING))
-        .min(menu_height);
-    let (y, height) = if menu_height <= available_below {
-        (anchor_bottom, menu_height)
-    } else if menu_height <= available_above {
-        (anchor_top - menu_height, menu_height)
-    } else if fits_viewport
-        && menu_height - available_above.max(available_below)
-            <= 2. * f32::from(GRID_CONTEXT_PADDING)
-    {
-        // Slide the menu by its padding before clipping any command.
-        if available_above >= available_below {
-            (0., menu_height)
-        } else {
-            (viewport_height - menu_height, menu_height)
-        }
-    } else if available_above >= available_below && available_above >= minimum {
-        (0., available_above)
-    } else if available_below >= minimum {
-        (anchor_bottom, available_below)
+    let y = if menu_height <= available_below || available_below > available_above {
+        anchor_bottom
     } else {
-        (anchor_bottom, menu_height)
+        anchor_top - menu_height
     };
-    // Keep the first five commands visible in tall menus even when the
-    // anchor splits the grid into two short regions.
-    let useful_height = (5. * f32::from(GRID_CONTEXT_ITEM_HEIGHT)
-        + 2. * f32::from(GRID_CONTEXT_PADDING))
-    .min(viewport_height);
-    let height = if menu_height >= useful_height {
-        height.max(useful_height)
-    } else {
-        height
-    };
-    let y = y.clamp(0., viewport_height - height);
-    u64::from(y.to_bits()) | (u64::from(height.to_bits()) << 32)
+    // Let the menu cross the anchor when neither side can show all its commands.
+    let y = y.clamp(0., viewport_height - menu_height);
+    u64::from(y.to_bits()) | (u64::from(menu_height.to_bits()) << 32)
 }
 
 #[unsafe(no_mangle)]

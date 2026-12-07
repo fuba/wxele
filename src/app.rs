@@ -163,7 +163,7 @@ mod format_editor_tests {
         );
         assert_eq!(
             grid_context_position(None, || cell(148.), viewport, menu),
-            (Point::new(268., 0.), iced::Size::new(menu.width, 178.))
+            (Point::new(268., 0.), menu)
         );
         assert_eq!(
             grid_context_position(
@@ -181,15 +181,15 @@ mod format_editor_tests {
                 viewport,
                 menu
             ),
-            (Point::new(42., 0.), iced::Size::new(menu.width, 178.))
+            (Point::new(42., 0.), menu)
         );
     }
 
     #[test]
-    fn grid_context_menu_shifts_when_its_padding_would_cause_scrolling() {
+    fn grid_context_menu_shifts_to_avoid_unnecessary_scrolling() {
         let viewport = iced::Size::new(480., 400.);
         let menu = iced::Size::new(176., 314.);
-        for (anchor, top) in [(89., 86.), (311., 0.)] {
+        for (anchor, top) in [(89., 86.), (170., 86.), (230., 0.), (311., 0.)] {
             assert_eq!(
                 grid_context_position(
                     Some(Point::new(42., anchor)),
@@ -203,7 +203,7 @@ mod format_editor_tests {
     }
 
     #[test]
-    fn long_grid_context_menu_uses_both_sides_when_the_grid_is_short() {
+    fn long_grid_context_menu_can_use_the_entire_short_grid() {
         let viewport = iced::Size::new(960., 230.);
         assert_eq!(
             grid_context_position(
@@ -212,7 +212,7 @@ mod format_editor_tests {
                 viewport,
                 iced::Size::new(320., 290.),
             ),
-            (Point::new(100., 52.), iced::Size::new(320., 178.))
+            (Point::new(100., 0.), iced::Size::new(320., 230.))
         );
         let narrow = iced::Size::new(180., 80.);
         assert_eq!(
