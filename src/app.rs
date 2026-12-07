@@ -4395,7 +4395,7 @@ mod format_editor_tests {
         let _ = app.update(Message::RepeatTitlesFromSelection(true));
         assert_eq!(app.repeat_title_drafts, ["3:6", "B:D"]);
         assert_eq!(
-            layout::print_title_regions(app.settings(), None).collect::<Vec<_>>(),
+            layout::print_title_regions(app.settings(), [None; 2]).collect::<Vec<_>>(),
             [PrintRegion::Rows(3, 6), PrintRegion::Columns(2, 4)]
         );
         let _ = app.update(Message::Undo);
@@ -41439,7 +41439,7 @@ impl App {
                 self.effective_print_title_settings()
                     .ok()
                     .map_or_else(Vec::new, |settings| {
-                        layout::print_title_regions(&settings, None).collect()
+                        layout::print_title_regions(&settings, [None; 2]).collect()
                     })
             } else {
                 titles

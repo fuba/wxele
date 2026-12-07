@@ -8101,7 +8101,7 @@ fn pivot_area_settings<'a>(
     settings: &'a PrintSettings,
     area: PrintArea,
     field_titles: &[PivotFieldTitles],
-) -> Result<std::borrow::Cow<'a, PrintSettings>> {
+) -> Result<(std::borrow::Cow<'a, PrintSettings>, [bool; 2])> {
     use std::borrow::Cow;
     let mut titles = field_titles
         .iter()
@@ -8112,31 +8112,55 @@ fn pivot_area_settings<'a>(
         (start <= pivot_start && end >= pivot_end)
             || (pivot_start <= start && pivot_end >= end)
     };
-    let matching = titles.next().filter(|((top, left, bottom, right), _)| {
-        titles.next().is_none()
-            && nested(area.0, area.2, *top, *bottom)
-            && nested(area.1, area.3, *left, *right)
-    });
-    let Some(((top, left, _, _), Some([rows, columns]))) = matching else {
-        return if settings.unsupported_print_titles.is_empty() {
-            Ok(Cow::Borrowed(settings))
+    let title_axes = |&((top, left, bottom, right), counts): &PivotFieldTitles| {
+        let [rows, columns] = counts?;
+        (nested(area.0, area.2, top, bottom) && nested(area.1, area.3, left, right))
+            .then_some([(top, rows), (left, columns)])
+    };
+    let sheet_titles = || {
+        if settings.unsupported_print_titles.is_empty() {
+            Ok((Cow::Borrowed(settings), [false; 2]))
         } else {
             Err(crate::formats::xlsx::UNRESOLVED_PRINT_TITLES.into())
-        };
+        }
     };
+    let Some(axes) = titles.next().and_then(title_axes) else {
+        return sheet_titles();
+    };
+    let mut matching = [true; 2];
+    for table in titles {
+        let Some(other) = title_axes(table) else {
+            return sheet_titles();
+        };
+        for axis in 0..2 {
+            matching[axis] &= axes[axis].1 > 0 && axes[axis] == other[axis];
+        }
+    }
+    if matching == [false; 2]
+        || (matching != [true; 2] && !settings.unsupported_print_titles.is_empty())
+    {
+        return sheet_titles();
+    }
+    let [(top, rows), (left, columns)] = axes;
     let mut settings = settings.clone();
-    settings.repeat_rows.clear();
-    settings.repeat_columns.clear();
     settings.unsupported_print_titles.clear();
-    if *rows > 0 {
-        settings.repeat_rows = format!("{top}:{}", top + rows - 1);
+    if matching[0] {
+        settings.repeat_rows = if rows > 0 {
+            format!("{top}:{}", top + rows - 1)
+        } else {
+            String::new()
+        };
     }
-    if *columns > 0 {
-        let first = column_heading(*left, false);
-        let last = column_heading(left + columns - 1, false);
-        settings.repeat_columns = format!("{first}:{last}");
+    if matching[1] {
+        settings.repeat_columns = if columns > 0 {
+            let first = column_heading(left, false);
+            let last = column_heading(left + columns - 1, false);
+            format!("{first}:{last}")
+        } else {
+            String::new()
+        };
     }
-    Ok(Cow::Owned(settings))
+    Ok((Cow::Owned(settings), matching))
 }
 
 #[test]
@@ -8146,12 +8170,37 @@ fn multiple_pivots_in_a_print_area_keep_the_sheet_titles() {
         ..Default::default()
     };
     let pivots = [((3, 1, 8, 3), Some([1, 1])), ((3, 5, 8, 7), None)];
-    let single = pivot_area_settings(&settings, (2, 1, 9, 4), &pivots).unwrap();
+    let (single, _) = pivot_area_settings(&settings, (2, 1, 9, 4), &pivots).unwrap();
     assert_eq!(single.repeat_rows, "3:3");
     assert_eq!(single.repeat_columns, "A:A");
-    let mixed = pivot_area_settings(&settings, (2, 1, 9, 7), &pivots).unwrap();
+    let (mixed, _) = pivot_area_settings(&settings, (2, 1, 9, 7), &pivots).unwrap();
     assert_eq!(mixed.repeat_rows, "1:1");
     assert!(mixed.repeat_columns.is_empty());
+}
+
+#[test]
+fn multiple_pivots_can_share_print_titles_on_one_axis() {
+    let settings = PrintSettings {
+        repeat_rows: "1:1".into(),
+        repeat_columns: "A:A".into(),
+        ..Default::default()
+    };
+    let area = (2, 1, 16, 9);
+    let side_by_side = [((3, 2, 8, 4), Some([2, 1])), ((3, 6, 10, 9), Some([2, 1]))];
+    let (titles, matching) = pivot_area_settings(&settings, area, &side_by_side).unwrap();
+    assert_eq!(matching, [true, false]);
+    assert_eq!(
+        print_title_regions(&titles, matching.map(|axis| axis.then_some(area))).collect::<Vec<_>>(),
+        [PrintRegion::Cells((3, 1, 4, 9)), PrintRegion::Columns(1, 1)]
+    );
+
+    let stacked = [((3, 2, 8, 4), Some([2, 1])), ((10, 2, 16, 4), Some([2, 1]))];
+    let (titles, matching) = pivot_area_settings(&settings, area, &stacked).unwrap();
+    assert_eq!(matching, [false, true]);
+    assert_eq!(
+        print_title_regions(&titles, matching.map(|axis| axis.then_some(area))).collect::<Vec<_>>(),
+        [PrintRegion::Rows(1, 1), PrintRegion::Cells((2, 2, 16, 2))]
+    );
 }
 
 #[test]
@@ -8162,11 +8211,11 @@ fn pivot_titles_apply_to_a_cropped_band_with_adjacent_cells() {
     };
     let pivots = [((3, 3, 8, 7), Some([1, 2]))];
     for area in [(5, 2, 8, 9), (2, 5, 10, 7)] {
-        let cropped = pivot_area_settings(&settings, area, &pivots).unwrap();
+        let (cropped, _) = pivot_area_settings(&settings, area, &pivots).unwrap();
         assert_eq!(cropped.repeat_rows, "3:3");
         assert_eq!(cropped.repeat_columns, "C:D");
     }
-    let edge = pivot_area_settings(&settings, (5, 5, 10, 9), &pivots).unwrap();
+    let (edge, _) = pivot_area_settings(&settings, (5, 5, 10, 9), &pivots).unwrap();
     assert_eq!(edge.repeat_rows, "1:1");
 }
 
@@ -8216,7 +8265,7 @@ fn sheet_pages(
         if area != original && !inferred {
             expanded_selection = Some(area);
         }
-        let settings = pivot_area_settings(settings, area, field_titles)?;
+        let (settings, _) = pivot_area_settings(settings, area, field_titles)?;
         let area_drawings =
             if !inferred && (area != original || matches!(settings, std::borrow::Cow::Owned(_))) {
                 Some(prepare_sheet_print_drawings(
@@ -8837,7 +8886,7 @@ pub(crate) fn print_guide_layout(
     let field_titles = pivot_field_titles(package, edits, sheet);
     if !show_auto_breaks && field_titles.iter().all(|(_, titles)| titles.is_none()) {
         let titles = crate::formats::xlsx::print_title_settings(sheet, sheets, package)
-            .map_or_else(|_| Vec::new(), |settings| print_title_regions(&settings, None).collect());
+            .map_or_else(|_| Vec::new(), |settings| print_title_regions(&settings, [None; 2]).collect());
         return Ok((Vec::new(), titles));
     }
     let settings = crate::formats::xlsx::worksheet_print_settings(sheet, sheets, package, edits)?;
@@ -8857,9 +8906,8 @@ pub(crate) fn print_guide_layout(
     let mut pages = Vec::new();
     let mut titles = Vec::new();
     for area in sheet_print_rectangles(sheet, &settings, &drawings, areas, has_dynamic_range)? {
-        let settings = pivot_area_settings(&settings, area, &field_titles)?;
-        let pivot_area = matches!(settings, std::borrow::Cow::Owned(_)).then_some(area);
-        for title in print_title_regions(&settings, pivot_area) {
+        let (settings, matching) = pivot_area_settings(&settings, area, &field_titles)?;
+        for title in print_title_regions(&settings, matching.map(|axis| axis.then_some(area))) {
             if !titles.contains(&title) {
                 titles.push(title);
             }
@@ -8896,12 +8944,12 @@ pub(crate) fn print_guide_layout(
 
 pub(crate) fn print_title_regions(
     settings: &PrintSettings,
-    area: Option<PrintArea>,
+    [row_area, column_area]: [Option<PrintArea>; 2],
 ) -> impl Iterator<Item = PrintRegion> {
     print_title_ranges(&settings.repeat_rows, false)
         .unwrap_or_default()
         .into_iter()
-        .map(move |(first, last)| match area {
+        .map(move |(first, last)| match row_area {
             Some((_, left, _, right)) => PrintRegion::Cells((first, left, last, right)),
             None => PrintRegion::Rows(first, last),
         })
@@ -8909,7 +8957,7 @@ pub(crate) fn print_title_regions(
             print_title_ranges(&settings.repeat_columns, true)
                 .unwrap_or_default()
                 .into_iter()
-                .map(move |(first, last)| match area {
+                .map(move |(first, last)| match column_area {
                     Some((top, _, bottom, _)) => PrintRegion::Cells((top, first, bottom, last)),
                     None => PrintRegion::Columns(first, last),
                 }),
