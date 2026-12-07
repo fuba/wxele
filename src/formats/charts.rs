@@ -16939,7 +16939,8 @@ fn update_title(xml: &mut Element, chart: &Chart) -> Result<()> {
         {
             replace_linked_title(&mut title, reference, text);
         }
-    } else if !replace_multiline_title(&mut title, text)
+    } else if !write_new_title_runs(&mut title, text, &chart.title_runs)
+        && !replace_multiline_title(&mut title, text)
         && !replace_title_runs(&mut title, text, &chart.title_runs)
     {
         replace_chart_title_text(&mut title, text, fresh);
@@ -17277,7 +17278,7 @@ fn write_axis_title(
         let title = axis.child_mut("title").unwrap();
         if let Some(reference) = reference {
             replace_linked_title(title, reference, text);
-        } else if !replace_title_runs(title, text, runs) {
+        } else if !write_new_title_runs(title, text, runs) && !replace_title_runs(title, text, runs) {
             replace_chart_title_text(title, text, prefix.to_owned());
         }
     }
@@ -17435,6 +17436,17 @@ fn replace_title_line(paragraph: &mut Element, line: &str) {
         .unwrap_or(paragraph.children.len());
     paragraph.remove("r");
     paragraph.children.splice(start..start, replacements);
+}
+
+fn write_new_title_runs(title: &mut Element, text: &str, runs: &[PieLabelRun]) -> bool {
+    if title.child_ns("tx", C).is_some() {
+        return false;
+    }
+    let Some(tx) = new_chart_rich_text(title, text, runs) else {
+        return false;
+    };
+    title.children.insert(0, Node::Element(tx));
+    true
 }
 
 fn new_chart_rich_text(parent: &Element, text: &str, runs: &[PieLabelRun]) -> Option<Element> {

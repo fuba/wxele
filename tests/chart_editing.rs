@@ -1042,6 +1042,23 @@ fn xy_title_layout_and_y_axis_settings_survive_creation_and_edits() {
         }
         chart.major_unit = Some(2.);
         chart.category_crossing = ChartCrossing::Value(3.);
+        chart.title = "売上 🦀".into();
+        chart.title_runs = vec![PieLabelRun {
+            range: 0.."売上".len(),
+            style: PieLabelRunStyle {
+                bold: Some(true),
+                ..Default::default()
+            },
+        }];
+        chart.category_labels.title = "日本語\nTiếng Việt".into();
+        chart.category_labels.title_runs = vec![PieLabelRun {
+            range: "日本語\n".len().."日本語\nTiếng Việt".len(),
+            style: PieLabelRunStyle {
+                text_language: Some("vi-VN".into()),
+                color: Some([28, 73, 130]),
+                ..Default::default()
+            },
+        }];
         chart.axis_display.display_unit = Some("thousands".into());
         chart.axis_display.display_unit_label = Some(ChartDisplayUnitLabel {
             text: "千単位 🦀".into(),
@@ -1104,6 +1121,13 @@ fn xy_title_layout_and_y_axis_settings_survive_creation_and_edits() {
         let chart = &mut sheet_mut(&mut reopened).charts[0];
         assert_eq!(chart.major_unit, Some(2.), "{kind}");
         assert_eq!(chart.category_crossing, ChartCrossing::Value(3.), "{kind}");
+        assert_eq!(chart.title, "売上 🦀", "{kind}");
+        assert_eq!(chart.title_runs[0].style.bold, Some(true), "{kind}");
+        assert_eq!(chart.category_labels.title, "日本語\nTiếng Việt", "{kind}");
+        let axis_run = chart.category_labels.title_runs.last().unwrap();
+        assert_eq!(axis_run.range, "日本語\n".len().."日本語\nTiếng Việt".len(), "{kind}");
+        assert_eq!(axis_run.style.text_language.as_deref(), Some("vi-VN"), "{kind}");
+        assert_eq!(axis_run.style.color, Some([28, 73, 130]), "{kind}");
         let y_label = chart.axis_display.display_unit_label.as_ref().unwrap();
         assert_eq!(y_label.text, "千単位 🦀", "{kind}");
         assert_eq!(y_label.runs[0].range, 0.."千".len(), "{kind}");
