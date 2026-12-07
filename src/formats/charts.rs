@@ -118,16 +118,27 @@ fn chart_numeric_format_literals_round_trip_and_format_labels() {
 #[test]
 fn chart_numeric_cache_normalizes_xml_spacing_around_values_and_errors() {
     let cache = super::xml::parse(
-        b"<numLit><ptCount val='3'/><pt idx='0'><v>\n 12.5\t</v></pt>\
-          <pt idx='1'><v> #N/A </v></pt><pt idx='2'><v> \n </v></pt></numLit>",
+        b"<numLit><ptCount val='5'/><pt idx='0'><v>\n 12.5\t</v></pt>\
+          <pt idx='1'><v> #N/A </v></pt><pt idx='2'><v> \n </v></pt>\
+          <pt idx='3'/><pt idx='4'><v>23</v></pt></numLit>",
     )
     .unwrap();
     let values = chart_numeric_points(&cache, None).unwrap();
-    assert_eq!(values.count, 3);
+    assert_eq!(values.count, 5);
     assert_eq!(
         values.points,
-        BTreeMap::from([(0, "12.5".into()), (1, "#N/A".into()), (2, String::new())])
+        BTreeMap::from([
+            (0, "12.5".into()),
+            (1, "#N/A".into()),
+            (2, String::new()),
+            (3, String::new()),
+            (4, "23".into()),
+        ])
     );
+    let (labels, _) =
+        chart_category_points(&cache, 5, crate::date_format::DateSystem::default()).unwrap();
+    assert_eq!(labels[&3], "");
+    assert_eq!(labels[&4], "23");
 }
 
 #[test]
@@ -3694,7 +3705,7 @@ fn chart_category_points(
         if index >= count.min(10_000) {
             continue;
         }
-        let raw = chart_value(point.child("v")?);
+        let raw = point.child("v").map_or_else(String::new, chart_value);
         let label = if let Some(numbers) = &mut numbers {
             let raw = raw.trim_ascii();
             let label = crate::number_format::numeric_in(raw, &numbers.format, date_system);
@@ -3729,7 +3740,7 @@ fn chart_numeric_points(
     for point in node.elements().filter(|point| point.local() == "pt") {
         let index = point.attr("idx")?.parse::<u32>().ok()?;
         if index < reference_count.unwrap_or(10_000).min(10_000) {
-            let value = chart_value(point.child("v")?);
+            let value = point.child("v").map_or_else(String::new, chart_value);
             points.insert(index, value.trim_ascii().to_owned());
         }
     }
