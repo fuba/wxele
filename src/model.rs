@@ -1079,6 +1079,34 @@ fn cell_normalization_preserves_phonetic_and_rich_text_ranges() {
 }
 
 #[test]
+fn editing_a_cell_with_an_implicit_reading_preserves_its_unchanged_parent() {
+    let old = "'か\u{3099}山";
+    let mut cell = Cell {
+        input: old.into(),
+        original_input: Some(old.into()),
+        phonetic_text: Some("がやま".into()),
+        show_phonetic: true,
+        ..Cell::default()
+    };
+    let mut replaced = cell.clone();
+    let edited = "'👩‍💻が山";
+    cell.set_user_input(edited.into());
+    replaced.set_replaced_input(edited.into(), &[1..old.len()], &edited[1..]);
+    assert!(cell.shows_current_phonetic());
+    assert_eq!(
+        cell.phonetic_runs,
+        [PhoneticRun {
+            start: 5,
+            end: 7,
+            text: "がやま".into(),
+        }]
+    );
+    assert_eq!(replaced.phonetic_runs, cell.phonetic_runs);
+    cell.set_user_input("'👩‍💻が川".into());
+    assert!(cell.phonetic_text.is_none());
+}
+
+#[test]
 fn replacing_one_of_two_identical_parents_keeps_the_surviving_reading() {
     let original = "生生";
     let mut cell = Cell {
@@ -1445,6 +1473,22 @@ impl Cell {
         }
     }
 
+    fn phonetic_runs_for_edit<'a>(&'a self, base: &str) -> std::borrow::Cow<'a, [PhoneticRun]> {
+        use std::borrow::Cow;
+        let Some(reading) = self.phonetic_text.as_deref() else {
+            return Cow::Borrowed(&[]);
+        };
+        if self.phonetic_runs.is_empty() && !base.is_empty() && !reading.is_empty() {
+            // A reading with no stored ranges applies to the whole cell.
+            return Cow::Owned(vec![PhoneticRun {
+                start: 0,
+                end: base.encode_utf16().count(),
+                text: reading.into(),
+            }]);
+        }
+        Cow::Borrowed(self.phonetic_runs_for(base, reading))
+    }
+
     fn quote_text_input(&self, input: &str) -> bool {
         self.style.number_format == "@"
             && !input.is_empty()
@@ -1486,9 +1530,7 @@ impl Cell {
                 && (input.starts_with('\'') || !Self::needs_text_prefix(&input))
             {
                 remapped = remap_cell_rich_text(old, new, &self.rich_text_runs);
-                if let Some(reading) = &self.phonetic_text {
-                    readings = remap_phonetic_runs(old, new, self.phonetic_runs_for(old, reading));
-                }
+                readings = remap_phonetic_runs(old, new, &self.phonetic_runs_for_edit(old));
             }
             self.set_remapped_text(&input, remapped, readings);
         }
@@ -1516,10 +1558,7 @@ impl Cell {
             return;
         }
         let base = &self.input[quote..];
-        let readings = self
-            .phonetic_text
-            .as_deref()
-            .map_or(&[][..], |reading| self.phonetic_runs_for(base, reading));
+        let readings = self.phonetic_runs_for_edit(base);
         let mut phonetics = Vec::new();
         let mut rich = Vec::new();
         let (mut old_byte, mut new_byte, mut old_unit, mut new_unit) = (0, 0, 0, 0);
