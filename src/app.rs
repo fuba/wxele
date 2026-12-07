@@ -759,7 +759,7 @@ mod format_editor_tests {
         assert_eq!(app.tabs[0].undo.len(), history);
         let _ = app.update(Message::SheetPhoneticBaseDraft("東京".into()));
         let _ = app.update(Message::SheetPhoneticOccurrenceDraft("２".into()));
-        let _ = app.update(Message::SheetPhoneticDraft("とうきょう".into()));
+        assert_eq!(app.sheet_phonetic_draft, "とうきょう");
         let _ = app.update(Message::ApplySheetPhonetic);
         let Content::Sheets(sheets) = &app.doc().content else {
             panic!()
@@ -39734,11 +39734,14 @@ impl App {
         self.sheet_phonetic_draft = reading.unwrap_or_default();
     }
 
-    fn sheet_phonetic_draft_range(&self) -> Option<(usize, usize)> {
+    fn existing_phonetic_draft_range(&self) -> Option<(usize, usize)> {
         let Content::Sheets(sheets) = &self.doc().content else {
             return None;
         };
-        let cell = sheets.get(self.sheet)?.cell(self.selected.0, self.selected.1)?;
+        let cell = sheets
+            .get(self.sheet)?
+            .cell(self.selected.0, self.selected.1)
+            .filter(|cell| cell.has_current_phonetic())?;
         let base = cell.input.strip_prefix('\'').unwrap_or(&cell.input);
         sheet_phonetic_range(base, &self.sheet_phonetic_base, &self.sheet_phonetic_occurrence)
     }
@@ -57798,13 +57801,13 @@ impl App {
                 match message {
                     Message::SheetPhoneticDraft(_) => self.sheet_phonetic_draft.clone_from(value),
                     Message::SheetPhoneticBaseDraft(_) | Message::SheetPhoneticOccurrenceDraft(_) => {
-                        let previous = self.sheet_phonetic_draft_range();
+                        let previous = self.existing_phonetic_draft_range();
                         if matches!(message, Message::SheetPhoneticBaseDraft(_)) {
                             self.sheet_phonetic_base.clone_from(value);
                         } else {
                             self.sheet_phonetic_occurrence.clone_from(value);
                         }
-                        if self.sheet_phonetic_draft_range() != previous {
+                        if self.existing_phonetic_draft_range() != previous {
                             self.sync_sheet_phonetic_reading();
                         }
                     }
