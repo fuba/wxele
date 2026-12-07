@@ -1044,7 +1044,24 @@ fn xy_title_layout_and_y_axis_settings_survive_creation_and_edits() {
         chart.category_crossing = ChartCrossing::Value(3.);
         chart.axis_display.display_unit = Some("thousands".into());
         chart.axis_display.display_unit_label = Some(ChartDisplayUnitLabel {
-            text: "千単位".into(),
+            text: "千単位 🦀".into(),
+            runs: vec![
+                PieLabelRun {
+                    range: 0.."千".len(),
+                    style: PieLabelRunStyle {
+                        text_language: Some("ja-JP".into()),
+                        color: Some([30, 70, 120]),
+                        ..Default::default()
+                    },
+                },
+                PieLabelRun {
+                    range: "千単位 ".len().."千単位 🦀".len(),
+                    style: PieLabelRunStyle {
+                        italic: Some(true),
+                        ..Default::default()
+                    },
+                },
+            ],
             position: [
                 Some(ChartTitleCoordinate {
                     edge: true,
@@ -1088,7 +1105,11 @@ fn xy_title_layout_and_y_axis_settings_survive_creation_and_edits() {
         assert_eq!(chart.major_unit, Some(2.), "{kind}");
         assert_eq!(chart.category_crossing, ChartCrossing::Value(3.), "{kind}");
         let y_label = chart.axis_display.display_unit_label.as_ref().unwrap();
-        assert_eq!(y_label.text, "千単位", "{kind}");
+        assert_eq!(y_label.text, "千単位 🦀", "{kind}");
+        assert_eq!(y_label.runs[0].range, 0.."千".len(), "{kind}");
+        assert_eq!(y_label.runs[0].style.text_language.as_deref(), Some("ja-JP"), "{kind}");
+        assert_eq!(y_label.runs[0].style.color, Some([30, 70, 120]), "{kind}");
+        assert_eq!(y_label.runs.last().unwrap().style.italic, Some(true), "{kind}");
         assert_eq!(y_label.position[0].unwrap().millionths, 200_000, "{kind}");
         assert!(y_label.position[0].unwrap().edge, "{kind}");
         assert!(y_label.style.as_ref().unwrap().bold, "{kind}");

@@ -6996,6 +6996,7 @@ fn write_axis_display_unit(
                 .child_ns("dispUnitsLbl", C)
                 .cloned()
                 .or_else(|| hidden_display_unit_label(units));
+            let fresh = existing.is_none();
             let mut label = existing.unwrap_or_else(|| {
                 let mut label = units.new_child("dispUnitsLbl");
                 write_chart_text_position(&mut label, source.position, &[]);
@@ -7023,6 +7024,10 @@ fn write_axis_display_unit(
                     }
                 } else if source.text.is_empty() {
                     label.remove("tx");
+                } else if fresh
+                    && let Some(tx) = new_chart_rich_text(&label, &source.text, &source.runs)
+                {
+                    insert_pie_point_text(&mut label, tx);
                 } else if !replace_title_runs(&mut label, &source.text, &source.runs) {
                     if label.child("tx").is_none() {
                         let index = label
@@ -17430,6 +17435,77 @@ fn replace_title_line(paragraph: &mut Element, line: &str) {
         .unwrap_or(paragraph.children.len());
     paragraph.remove("r");
     paragraph.children.splice(start..start, replacements);
+}
+
+fn new_chart_rich_text(parent: &Element, text: &str, runs: &[PieLabelRun]) -> Option<Element> {
+    let mut end = 0;
+    if runs.is_empty()
+        || runs.iter().any(|run| {
+            let invalid = run.range.start < end
+                || text.get(run.range.clone()).is_none_or(str::is_empty);
+            end = run.range.end;
+            invalid
+        })
+    {
+        return None;
+    }
+
+    let mut tx = parent.new_child("tx");
+    let mut rich = tx.new_child("rich");
+    let prefix = rich.ensure_namespace("a", A);
+    let drawing_name = |name: &str| format!("{prefix}:{name}");
+    rich.push(Element::new(&drawing_name("bodyPr")));
+    rich.push(Element::new(&drawing_name("lstStyle")));
+    let mut start = 0;
+    for raw in text.split('\n') {
+        let line_end = start + raw.trim_end_matches('\r').len();
+        let mut paragraph = Element::new(&drawing_name("p"));
+        let mut push = |segment: &str, style: Option<&PieLabelRunStyle>| {
+            if segment.is_empty() {
+                return;
+            }
+            let mut run = Element::new(&drawing_name("r"));
+            if let Some(style) = style {
+                let mut props = Element::new(&drawing_name("rPr"));
+                for (name, value) in [
+                    ("sz", style.size_hundredths.map(|v| v.to_string())),
+                    ("b", style.bold.map(|v| u8::from(v).to_string())),
+                    ("i", style.italic.map(|v| u8::from(v).to_string())),
+                    ("lang", style.text_language.clone()),
+                ] {
+                    if let Some(value) = value {
+                        props.set(name, &value);
+                    }
+                }
+                if let Some([r, g, b]) = style.color {
+                    let mut fill = Element::new(&drawing_name("solidFill"));
+                    fill.push(Element::new(&drawing_name("srgbClr")).with("val", &format!("{r:02X}{g:02X}{b:02X}")));
+                    props.push(fill);
+                }
+                for (tag, family) in [("latin", &style.font), ("ea", &style.east_asian_font)] {
+                    if let Some(family) = family {
+                        props.push(Element::new(&drawing_name(tag)).with("typeface", family));
+                    }
+                }
+                run.push(props);
+            }
+            run.push(Element::value(&drawing_name("t"), segment));
+            paragraph.push(run);
+        };
+        let mut cursor = start;
+        for run in runs.iter().filter(|run| run.range.start < line_end && run.range.end > start) {
+            let from = run.range.start.max(start);
+            let to = run.range.end.min(line_end);
+            push(&text[cursor..from], None);
+            push(&text[from..to], Some(&run.style));
+            cursor = to;
+        }
+        push(&text[cursor..line_end], None);
+        rich.push(paragraph);
+        start += raw.len() + 1;
+    }
+    tx.push(rich);
+    Some(tx)
 }
 
 fn replace_title_runs(title: &mut Element, text: &str, runs: &[PieLabelRun]) -> bool {
