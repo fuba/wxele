@@ -4536,6 +4536,13 @@ pub(crate) fn resize_table_rows(
         }
         _ => return Err("集計行を含むテーブルには1行以上のデータ行が必要です".into()),
     };
+    if let Some((from, to, _, _)) = totals_move {
+        for row in [from, to] {
+            if super::xlsx::has_cell_annotations(package, sheet, (row, left, row, right))? {
+                return Err("移動する集計行または移動先にメモやリンクがあります".into());
+            }
+        }
+    }
     let overlaps = |(a, b, z, d): PrintArea| {
         overlaps((a, b, z, d))
             || totals_move
@@ -7634,6 +7641,28 @@ mod tests {
         };
         sheets[0].ensure_cell(4, 2).input = "=SUBTOTAL(109,$B$2:$B$3)".into();
         sheets[0].ensure_cell(4, 3).input = "=SUBTOTAL(109,sALES[rEGION])".into();
+        let totals_sheet_part = sheets[0].source_part.clone().unwrap();
+        for cell in ["B4", "B5"] {
+            let mut annotated = subtotal.clone();
+            let package = std::sync::Arc::make_mut(annotated.package.as_mut().unwrap());
+            let mut sheet = package.get(&totals_sheet_part).unwrap();
+            let mut links = sheet.new_child("hyperlinks");
+            links.push(
+                links
+                    .new_child("hyperlink")
+                    .with("ref", cell)
+                    .with("location", "A1"),
+            );
+            sheet.push(links);
+            package.put(&totals_sheet_part, &sheet);
+            assert_eq!(
+                resize_table_rows(&annotated, 0, (1, 1, 5, 3))
+                    .err()
+                    .as_deref(),
+                Some("移動する集計行または移動先にメモやリンクがあります"),
+                "{cell}",
+            );
+        }
         let mut conflicting = subtotal.clone();
         let Content::Sheets(sheets) = &mut conflicting.content else {
             panic!()
