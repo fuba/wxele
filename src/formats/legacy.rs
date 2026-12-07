@@ -2272,6 +2272,23 @@ fn doc_header_part(slot: usize, kind: &str) -> String {
     format!("word/{kind}{}.xml", slot - 5)
 }
 
+fn doc_pagination_field_type(name: &str) -> Option<u8> {
+    [("PAGE", 0x21), ("NUMPAGES", 0x1A), ("SECTIONPAGES", 0x42)]
+        .into_iter()
+        .find_map(|(field, code)| name.eq_ignore_ascii_case(field).then_some(code))
+}
+
+fn doc_pagination_instruction(instruction: &str) -> bool {
+    let mut words = instruction.split_whitespace();
+    words.next().and_then(doc_pagination_field_type).is_some()
+        && std::iter::from_fn(|| words.next().map(|option| (option, words.next()))).all(
+            |(option, value)| {
+                option == "\\*"
+                    && value.is_some_and(|value| value.bytes().all(|c| c.is_ascii_alphanumeric()))
+            },
+        )
+}
+
 fn header_field_paragraph(part: &Element, text: &str) -> Option<Element> {
     fn push_text(parent: &mut Element, text: &str) {
         if text.is_empty() {
@@ -2309,23 +2326,7 @@ fn header_field_paragraph(part: &Element, text: &str) -> Option<Element> {
                     let mut cached = text[field_start..plain_start].to_string();
                     retain_doc_field_results(&mut cached).ok()?;
                     let instruction = text[field_start + 1..separator.unwrap_or(index)].trim();
-                    let mut words = instruction.split_whitespace();
-                    let supported = words.next().is_some_and(|name| {
-                        ["PAGE", "NUMPAGES", "SECTIONPAGES"]
-                            .iter()
-                            .any(|field| name.eq_ignore_ascii_case(field))
-                    });
-                    // Only emit pagination fields and their formatting switches.
-                    // Supported EQ instructions are projected as native ruby.
-                    let safe =
-                        std::iter::from_fn(|| words.next().map(|option| (option, words.next())))
-                            .all(|(option, value)| {
-                                option == "\\*"
-                                    && value.is_some_and(|value| {
-                                        value.bytes().all(|c| c.is_ascii_alphanumeric())
-                                    })
-                            });
-                    if supported && safe {
+                    if doc_pagination_instruction(instruction) {
                         let mut field = paragraph
                             .new_child("fldSimple")
                             .with("w:instr", instruction);

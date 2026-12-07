@@ -3296,11 +3296,28 @@ fn initial_document_streams_with_runs(
         }
         let mut positions = Vec::new();
         let mut fields = Vec::new();
+        let mut end_flags = 0x80; // fHasSep
         for (cp, &unit) in story.iter().enumerate() {
             let field = match unit {
-                0x13 => [0x13, 0x31], // EQ
+                0x13 => {
+                    let name: String = story[cp + 1..]
+                        .iter()
+                        .copied()
+                        .map(|unit| char::from_u32(u32::from(unit)).unwrap_or('\u{fffd}'))
+                        .skip_while(char::is_ascii_whitespace)
+                        .take_while(char::is_ascii_alphabetic)
+                        .collect();
+                    let kind = if name.eq_ignore_ascii_case("EQ") {
+                        end_flags = 0x80;
+                        0x31
+                    } else {
+                        end_flags = 0x84; // fHasSep | fResultsDirty
+                        doc_pagination_field_type(&name).ok_or(FALLBACK)?
+                    };
+                    [0x13, kind]
+                }
                 0x14 => [0x14, 0],
-                0x15 => [0x15, 0x80], // fHasSep
+                0x15 => [0x15, end_flags],
                 _ => continue,
             };
             positions.extend((cp as u32).to_le_bytes());
@@ -3351,7 +3368,7 @@ fn generated_doc_streams_keep_header_ruby_outside_the_main_story() {
         vec![],
         vec!["😀 \u{13}EQ \\o(\\s\\up(とうきょう),東京)\u{14}東京\u{15}".into()],
         vec![],
-        vec!["末尾".into()],
+        vec!["末尾 \u{13}PAGE\u{14}1\u{15}".into()],
         vec![],
         vec![],
     ];
@@ -3373,8 +3390,14 @@ fn generated_doc_streams_keep_header_ruby_outside_the_main_story() {
     let (_, _, fib, _) = doc_fib(&word).unwrap();
     let field_pair = fib + 2 + 17 * 8;
     let field_offset = u32at(&word, field_pair).unwrap() as usize;
-    assert_eq!(u32at(&word, field_pair + 4).unwrap(), 22);
+    assert_eq!(u32at(&word, field_pair + 4).unwrap(), 40);
     assert_eq!(u32at(&table, field_offset).unwrap(), 3); // Emoji plus space.
+    assert_eq!(
+        &table[field_offset + 28..field_offset + 40],
+        &[
+            0x13, 0x31, 0x14, 0, 0x15, 0x80, 0x13, 0x21, 0x14, 0, 0x15, 0x84
+        ]
+    );
     let saved = read_doc_streams(&word, &table, &data).unwrap();
     let Content::Text(body) = &saved.content else {
         panic!("expected a Word document");
@@ -3386,12 +3409,12 @@ fn generated_doc_streams_keep_header_ruby_outside_the_main_story() {
     assert_eq!(docx::ruby_readings(&header)[0].reading, "とうきょう");
     assert_eq!(docx::paragraph_text(header.child("p").unwrap()), "😀 東京");
     let footer = projected.get(&doc_header_part(9, "footer")).unwrap();
-    assert_eq!(docx::paragraph_text(footer.child("p").unwrap()), "末尾");
+    assert_eq!(docx::paragraph_text(footer.child("p").unwrap()), "末尾 1");
 }
 
 #[test]
 fn saves_docx_header_and_footer_ruby_to_doc() {
-    use word_headers::{Edit, Target, Variant};
+    use word_headers::{Edit, Field, Target, Variant};
     let mut doc = Document::new(Kind::Document);
     let Content::Text(body) = &mut doc.content else {
         panic!("expected a Word document");
@@ -3415,6 +3438,20 @@ fn saves_docx_header_and_footer_ruby_to_doc() {
             },
         )
         .unwrap();
+        word_headers::edit(
+            &mut doc,
+            target,
+            0,
+            Edit::InsertField {
+                selection: base.len()..base.len(),
+                field: if footer {
+                    Field::SectionTotal
+                } else {
+                    Field::PageAndTotal
+                },
+            },
+        )
+        .unwrap();
     }
     let path = std::env::temp_dir().join(format!("wxele-header-ruby-{}.doc", std::process::id()));
     let modern_path = path.with_extension("docx");
@@ -3425,9 +3462,20 @@ fn saves_docx_header_and_footer_ruby_to_doc() {
     let saved = crate::formats::open(&path).unwrap();
     std::fs::remove_file(path).unwrap();
     let package = docx::write(&saved).unwrap();
-    for (slot, kind, reading) in [(7, "header", "とうきょう"), (9, "footer", "きょうと")] {
+    for (slot, kind, reading, fields) in [
+        (7, "header", "とうきょう", &["PAGE", "NUMPAGES"][..]),
+        (9, "footer", "きょうと", &["SECTIONPAGES"][..]),
+    ] {
         let part = package.get(&doc_header_part(slot, kind)).unwrap();
         assert_eq!(docx::ruby_readings(&part)[0].reading, reading);
+        assert_eq!(
+            part.child("p")
+                .unwrap()
+                .elements()
+                .filter_map(|node| node.attr("w:instr"))
+                .collect::<Vec<_>>(),
+            fields
+        );
     }
 }
 
@@ -4386,6 +4434,25 @@ fn generated_header_text(
     let styles = super::super::docx_styles::Styles::read(package)?;
     let fields = project_generated_ruby(&mut part, &styles)?;
     let mut fields = fields.into_iter().peekable();
+    let valid_run = |run: &Element| {
+        run.namespace_uri() == Some(WORD_NS)
+            && run.local() == "r"
+            && run.elements().all(|node| {
+                node.namespace_uri() == Some(WORD_NS)
+                    && match node.local() {
+                        "t" | "tab" | "br" => {
+                            node.elements().next().is_none()
+                                && (node.local() != "br" || node.attrs.is_empty())
+                        }
+                        "rPr" => node.elements().all(|property| {
+                            property.namespace_uri() == Some(WORD_NS)
+                                && matches!(property.local(), "sz" | "szCs")
+                                && property.attr("w:val") == Some(base_size.as_str())
+                        }),
+                        _ => false,
+                    }
+            })
+    };
     let mut story = Vec::new();
     for (index, paragraph) in part.elements().enumerate() {
         if paragraph.namespace_uri() != Some(WORD_NS) || paragraph.local() != "p" {
@@ -4398,21 +4465,8 @@ fn generated_header_text(
                 }
                 match run.local() {
                     "pPr" => run.elements().next().is_some(),
-                    "r" => run.elements().any(|node| {
-                        node.namespace_uri() != Some(WORD_NS)
-                            || match node.local() {
-                                "t" | "tab" | "br" => {
-                                    node.elements().next().is_some()
-                                        || (node.local() == "br" && !node.attrs.is_empty())
-                                }
-                                "rPr" => node.elements().any(|property| {
-                                    property.namespace_uri() != Some(WORD_NS)
-                                        || !matches!(property.local(), "sz" | "szCs")
-                                        || property.attr("w:val") != Some(base_size.as_str())
-                                }),
-                                _ => true,
-                            }
-                    }),
+                    "r" => !valid_run(run),
+                    "fldSimple" => !run.elements().all(valid_run),
                     _ => true,
                 }
             })
@@ -4428,15 +4482,40 @@ fn generated_header_text(
         }
         let mut encoded = String::new();
         let mut cursor = 0;
+        let mut paragraph_fields = Vec::new();
         while fields.peek().is_some_and(|field| field.paragraph == index) {
             let field = fields.next().unwrap();
-            encoded.push_str(text.get(cursor..field.base.start).ok_or(FALLBACK)?);
+            paragraph_fields.push((field.base, std::borrow::Cow::Owned(field.instruction)));
+        }
+        let mut offset = 0;
+        for child in paragraph.elements().filter(|child| child.local() != "pPr") {
+            let end = offset + docx::paragraph_text(child).len();
+            if child.namespace_uri() == Some(WORD_NS) && child.local() == "fldSimple" {
+                let instruction = child.attr("w:instr").ok_or(FALLBACK)?.trim();
+                if !doc_pagination_instruction(instruction)
+                    || instruction.chars().any(char::is_control)
+                    || child.attrs.iter().any(|(name, value)| {
+                        name != "w:instr"
+                            && !name.starts_with("xmlns:")
+                            && !(name == "w:dirty"
+                                && matches!(value.as_str(), "true" | "1" | "false" | "0"))
+                    })
+                {
+                    return Err(FALLBACK.into());
+                }
+                paragraph_fields.push((offset..end, std::borrow::Cow::Borrowed(instruction)));
+            }
+            offset = end;
+        }
+        paragraph_fields.sort_by_key(|(range, _)| (range.start, range.end));
+        for (range, instruction) in paragraph_fields {
+            encoded.push_str(text.get(cursor..range.start).ok_or(FALLBACK)?);
             encoded.push('\u{13}');
-            encoded.push_str(&field.instruction);
+            encoded.push_str(&instruction);
             encoded.push('\u{14}');
-            encoded.push_str(text.get(field.base.clone()).ok_or(FALLBACK)?);
+            encoded.push_str(text.get(range.clone()).ok_or(FALLBACK)?);
             encoded.push('\u{15}');
-            cursor = field.base.end;
+            cursor = range.end;
         }
         encoded.push_str(text.get(cursor..).ok_or(FALLBACK)?);
         story.push(encoded);
