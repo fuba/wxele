@@ -3891,6 +3891,69 @@ mod tests {
     }
 
     #[test]
+    fn xls_to_xlsx_preserves_page_order_and_numbered_headers() {
+        let mut document = Document::new(Kind::Spreadsheet);
+        let Content::Sheets(sheets) = &mut document.content else {
+            unreachable!();
+        };
+        let sheet = &mut sheets[0];
+        sheet.print.paper = "A4".into();
+        sheet.print.range = "A1:B2".into();
+        sheet.print.first_page_number = Some(7);
+        sheet.print.header = "&LPage &P of &N".into();
+        sheet.default_column_width = 300.;
+        sheet.default_row_height = 400.;
+        for (row, column, text) in [(1, 1, "NW"), (1, 2, "NE"), (2, 1, "SW"), (2, 2, "SE")] {
+            sheet.ensure_cell(row, column).input = text.into();
+        }
+        let xls = std::env::temp_dir().join(format!("wxele-page-order-{}.xls", std::process::id()));
+        let xlsx = xls.with_extension("xlsx");
+        let page_text = |document: &Document| -> Result<Vec<String>> {
+            use crate::layout::{Draw, TextEngine, pages};
+            Ok(pages(document, &mut TextEngine::default())?
+                .into_iter()
+                .map(|page| {
+                    page.draws
+                        .into_iter()
+                        .filter_map(|draw| match draw {
+                            Draw::Glyph(glyph) => Some(glyph.unicode),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .collect())
+        };
+        let checked = (|| -> Result<()> {
+            for (across_first, cells) in [
+                (true, ["NW", "NE", "SW", "SE"]),
+                (false, ["NW", "SW", "NE", "SE"]),
+            ] {
+                let Content::Sheets(sheets) = &mut document.content else {
+                    unreachable!();
+                };
+                sheets[0].print.over_then_down = across_first;
+                crate::formats::save(&mut document, &xls)?;
+                let mut original = crate::formats::open(&xls)?;
+                let expected = page_text(&original)?;
+                assert_eq!(expected.len(), 4);
+                for (offset, (page, cell)) in expected.iter().zip(cells).enumerate() {
+                    assert!(page.contains(cell), "{page:?}");
+                    assert!(
+                        page.replace(' ', "").contains(&format!("Page{}of4", offset + 7)),
+                        "{page:?}"
+                    );
+                }
+                crate::formats::save(&mut original, &xlsx)?;
+                assert_eq!(page_text(&crate::formats::open(&xlsx)?)?, expected);
+            }
+            Ok(())
+        })();
+        let _ = std::fs::remove_file(xls);
+        let _ = std::fs::remove_file(xlsx);
+        checked.unwrap();
+    }
+
+    #[test]
     fn xls_fit_width_with_unlimited_height_survives_xlsx_conversion() {
         let mut doc = Document::new(Kind::Spreadsheet);
         let Content::Sheets(sheets) = &mut doc.content else {
