@@ -1539,10 +1539,12 @@ pub enum PrintToggle {
     IncludeHiddenSlides,
     SheetScreenGrid,
     SheetPrintGrid,
+    FixedTopMargin,
+    FixedBottomMargin,
 }
 
 impl PrintToggle {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 17] = [
         Self::Landscape,
         Self::Monochrome,
         Self::Draft,
@@ -1558,6 +1560,8 @@ impl PrintToggle {
         Self::IncludeHiddenSlides,
         Self::SheetScreenGrid,
         Self::SheetPrintGrid,
+        Self::FixedTopMargin,
+        Self::FixedBottomMargin,
     ];
 }
 

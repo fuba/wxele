@@ -11558,10 +11558,10 @@ impl App {
                                 formats::docx::section_fixed_vertical_margins(self.doc(), index).ok()
                             }) {
                                 controls = controls.push(column![
-                                    checkbox(top).label("上余白を固定").size(11).on_toggle_maybe(
+                                    print_checkbox(PrintToggle::FixedTopMargin, top).on_toggle_maybe(
                                         editable.then_some(|fixed| Message::SectionFixedVerticalMargin { bottom: false, fixed })
                                     ),
-                                    checkbox(bottom).label("下余白を固定").size(11).on_toggle_maybe(
+                                    print_checkbox(PrintToggle::FixedBottomMargin, bottom).on_toggle_maybe(
                                         editable.then_some(|fixed| Message::SectionFixedVerticalMargin { bottom: true, fixed })
                                     )
                                 ].spacing(4));

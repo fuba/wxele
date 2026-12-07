@@ -4551,6 +4551,8 @@ pub extern "C" fn print_toggle(index: u32, part: u32) -> u64 {
         IncludeHiddenSlides => ("非表示を含める", 16, 14),
         SheetScreenGrid => ("画面に表示", 18, ui_abi::RIBBON_FIELD_TEXT_SIZE),
         SheetPrintGrid => ("印刷に含める", 18, ui_abi::RIBBON_FIELD_TEXT_SIZE),
+        FixedTopMargin => ("上余白を固定", 16, 14),
+        FixedBottomMargin => ("下余白を固定", 16, 14),
     };
     match part {
         0 => word_decoration_string(label),
