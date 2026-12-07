@@ -663,11 +663,11 @@ fn cached_slide_image(
 }
 
 impl SlideThemeCache {
-    fn slide_number(&self, package: &Package, doc: &Document, slide: &Slide) -> Option<String> {
+    fn slide_number(&self, doc: &Document, slide: &Slide) -> Option<String> {
         let index = slide_index(doc, slide)?;
         let first = self
             .first_slide_number
-            .get_or_init(|| presentation_first_slide_number(Some(package)));
+            .get_or_init(|| presentation_first_slide_number(doc));
         Some((i64::from(*first) + index as i64).to_string())
     }
 
@@ -1326,9 +1326,7 @@ pub(crate) fn speaker_note_lines(
     if contains_slide_number_field(&notes)
         && let Some(index) = slide_index(doc, slide)
     {
-        let first = package
-            .get(PRESENTATION)
-            .map_or(1, |root| first_slide_number(&root));
+        let first = presentation_first_slide_number(doc);
         refresh_slide_number_fields(&mut notes, &(i64::from(first) + index as i64).to_string());
     }
     let master = master_part.as_ref().and_then(|part| package.get(part).ok());
@@ -2254,6 +2252,8 @@ fn slide_number_fields_follow_presentation_order_and_start_number() {
     assert_eq!(text.rendered_text.unwrap().0, "10");
     assert_eq!(slides[1].title, "9");
     let pages = crate::layout::pages(&doc, &mut crate::layout::TextEngine::default()).unwrap();
+    assert_eq!(pages[0].label, "スライド 9");
+    assert_eq!(pages[1].label, "スライド 10");
     let printed_number: String = pages[1]
         .draws
         .iter()
@@ -2979,7 +2979,7 @@ pub(crate) fn outline_text(
         return None;
     }
     let refreshed = themes
-        .slide_number(package, doc, slide)
+        .slide_number(doc, slide)
         .is_some_and(|number| refresh_slide_number_fields(&mut root, &number));
     let (title, body) = slide_text_paragraphs(&root, part);
     let context = themes.get(package, part);
@@ -8540,10 +8540,13 @@ fn is_slide_number_field(element: &Element) -> bool {
         && element.attr("type") == Some("slidenum")
 }
 
-pub(crate) fn presentation_first_slide_number(package: Option<&Package>) -> i32 {
-    package
-        .and_then(|package| package.get(PRESENTATION).ok())
-        .map_or(1, |root| first_slide_number(&root))
+pub(crate) fn presentation_first_slide_number(doc: &Document) -> i32 {
+    doc.slide_first_number.unwrap_or_else(|| {
+        doc.package
+            .as_deref()
+            .and_then(|package| package.get(PRESENTATION).ok())
+            .map_or(1, |root| first_slide_number(&root))
+    })
 }
 
 fn first_slide_number(presentation: &Element) -> i32 {
@@ -8646,7 +8649,7 @@ pub(crate) fn slide_text(doc: &Document, slide: &Slide, themes: &mut SlideThemeC
         };
         root = original;
     }
-    let number = themes.slide_number(package, doc, slide);
+    let number = themes.slide_number(doc, slide);
     let refreshed = number
         .as_deref()
         .is_some_and(|number| edited.is_ok() && refresh_slide_number_fields(&mut root, number));
@@ -9094,6 +9097,7 @@ fn printed_speaker_notes_resolve_number_fields_without_cached_text() {
 
     let mut doc = read(package).unwrap();
     doc.print.slide_handout = crate::slides::Handout::SpeakerNotes;
+    doc.slide_first_number = Some(12);
     let pages = crate::layout::print_pages_for(
         &doc,
         &mut crate::layout::TextEngine::default(),
@@ -9108,14 +9112,15 @@ fn printed_speaker_notes_resolve_number_fields_without_cached_text() {
             _ => None,
         })
         .collect();
-    assert_eq!(text, "10");
+    assert_eq!(pages[1].label, "スライド 13");
+    assert_eq!(text, "13");
 
     let saved = write(&doc).unwrap();
     let mut reopened = read(saved).unwrap();
     let Content::Slides(slides) = &mut reopened.content else {
         unreachable!()
     };
-    assert_eq!(slides[1].notes, "10");
+    assert_eq!(slides[1].notes, "13");
     slides.swap(0, 1);
     let saved = write(&reopened).unwrap();
     let mut fields = Vec::new();
@@ -9125,7 +9130,7 @@ fn printed_speaker_notes_resolve_number_fields_without_cached_text() {
         .into_iter()
         .find(|field| is_slide_number_field(field))
         .unwrap();
-    assert_eq!(field.child_ns("t", A).unwrap().text(), "9");
+    assert_eq!(field.child_ns("t", A).unwrap().text(), "12");
 }
 
 #[test]
