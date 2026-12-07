@@ -4888,16 +4888,16 @@ impl App {
         )
     }
 
-    fn chart_bar_point_controls(&self) -> [Element<'_, Message>; 2] {
+    fn chart_bar_point_controls(&self, bubble: bool) -> [Element<'_, Message>; 2] {
         use IconKind::Save;
         [
             {
                 let editable = !self.doc().read_only;
                 group(
-                "棒ごとの塗り",
+                if bubble { "バブルごとの塗り" } else { "棒ごとの塗り" },
                 row![
                     hint(
-                        text_input("棒番号", &self.chart_bar_point_index)
+                        text_input(if bubble { "点番号" } else { "棒番号" }, &self.chart_bar_point_index)
                             .on_input_maybe(editable.then_some(Message::ChartBarPointIndex))
                             .size(11).padding(3).width(49),
                         "系列の元データの先頭を1とする番号です。非表示行も数えます。",
@@ -4919,14 +4919,14 @@ impl App {
             {
                 let editable = !self.doc().read_only;
                 group(
-                "選択した棒の輪郭線",
+                if bubble { "選択したバブルの輪郭線" } else { "選択した棒の輪郭線" },
                 row![
                     hint(
                         text_input("線色（系列）", &self.chart_bar_point_outline[0])
                             .on_input_maybe(editable.then_some(|value| Message::ChartBarPointOutline(0, value)))
                             .on_submit_maybe(editable.then_some(Message::ApplyChartBarPointFill))
                             .size(11).padding(3).width(94),
-                        "棒ごとの塗りと同じ番号が対象です。空欄は系列の色、透明度 00 は線なしです。",
+                        "塗りと同じ番号が対象です。空欄は系列の色、透明度 00 は線なしです。",
                     ),
                     text_input("幅 pt", &self.chart_bar_point_outline[1])
                         .on_input_maybe(editable.then_some(|value| Message::ChartBarPointOutline(1, value)))
@@ -8450,7 +8450,7 @@ impl App {
                                 ].spacing(4).align_y(iced::Alignment::Center),
                             )
                         }))
-                        .extend(matches!(chart.kind.as_str(), "棒" | "横棒").then(|| self.chart_bar_point_controls()).into_iter().flatten())
+                        .extend(matches!(chart.kind.as_str(), "棒" | "横棒" | "バブル").then(|| self.chart_bar_point_controls(chart.kind == "バブル")).into_iter().flatten())
                         .extend((matches!(chart.kind.as_str(), "面" | "棒" | "横棒" | "バブル")
                             || chart.kind == "レーダー" && chart.radar_style == RadarStyle::Filled).then(|| {
                             let editable = !self.doc().read_only;
@@ -12848,6 +12848,9 @@ impl App {
                                         self.scatter_display_picker(false),
                                     ));
                                 }
+                                if chart.kind == "バブル" && self.current_chart_series().is_some() {
+                                    groups = groups.extend(self.chart_bar_point_controls(true));
+                                }
                                 if !self.doc().read_only {
                                     groups = groups
                                         .push(self.scatter_axis_line_controls(0, "X軸線の書式"))
@@ -12922,7 +12925,7 @@ impl App {
                                     .extend(self.chart_error_bar_controls(chart))
                                     .extend(self.chart_trendline_controls(chart));
                                 if matches!(chart.kind.as_str(), "棒" | "横棒") {
-                                    groups = groups.extend(self.chart_bar_point_controls());
+                                    groups = groups.extend(self.chart_bar_point_controls(false));
                                 }
                                 if formats::referenced_series_ranges(
                                     chart,

@@ -18921,10 +18921,10 @@ fn update_chart_series_edits(
         let line_series = matches!(chart.kind.as_str(), "折れ線" | "散布図")
             || chart.kind == "レーダー" && chart.radar_style != RadarStyle::Filled;
         update_series_details(ser, sheet, meta, line_series, edits.clone())?;
-        if matches!(chart.kind.as_str(), "棒" | "横棒") {
-            if edits.negative_fill {
-                update_negative_bar_fill(ser, meta.negative_fill);
-            }
+        if matches!(chart.kind.as_str(), "棒" | "横棒") && edits.negative_fill {
+            update_negative_bar_fill(ser, meta.negative_fill);
+        }
+        if matches!(chart.kind.as_str(), "棒" | "横棒" | "バブル") {
             for &point in &edits.point_fills {
                 update_bar_point_fill(ser, point, bar_point_paint(meta, point));
             }

@@ -3987,7 +3987,7 @@ impl App {
         let Some(chart) = sheets[self.sheet].chart_for_print(selection) else {
             return;
         };
-        if !matches!(chart.kind.as_str(), "棒" | "横棒") {
+        if !matches!(chart.kind.as_str(), "棒" | "横棒" | "バブル") {
             return;
         }
         let Some(mut series) = self.current_chart_series() else {
@@ -3997,16 +3997,21 @@ impl App {
         let source = grouped
             .then(|| &sheets[self.sheet].grouped_charts[chart_index])
             .and_then(|member| member.series_sources.get(series_index)?.as_ref());
-        let count = source
-            .and_then(|source| {
-                source
-                    .values
-                    .as_ref()
-                    .map(|reference| {
-                        let (row, col, last_row, last_col) = reference.area;
-                        (last_row - row).max(last_col - col) + 1
-                    })
-                    .or_else(|| source.literal_values.as_ref().map(|values| values.count))
+        let count = (chart.kind == "バブル")
+            .then(|| formats::scatter_chart_data(chart, sheets))
+            .flatten()
+            .and_then(|data| u32::try_from(data.points.get(series_index)?.len()).ok())
+            .or_else(|| {
+                source.and_then(|source| {
+                    source
+                        .values
+                        .as_ref()
+                        .map(|reference| {
+                            let (row, col, last_row, last_col) = reference.area;
+                            (last_row - row).max(last_col - col) + 1
+                        })
+                        .or_else(|| source.literal_values.as_ref().map(|values| values.count))
+                })
             })
             .or_else(|| {
                 series
@@ -4019,7 +4024,7 @@ impl App {
             .bar_point_index()
             .filter(|index| count.is_some_and(|count| *index < count))
         else {
-            self.status = "棒の番号は系列範囲内の1から始まる整数で指定してください".into();
+            self.status = "データ点の番号は系列範囲内の1から始まる整数で指定してください".into();
             return;
         };
         let previous = series.point_fills.get(&index).copied();
@@ -7440,6 +7445,36 @@ mod tests {
         formats::save(app.doc_mut(), &path).unwrap();
         assert_eq!(app.current_chart_series().unwrap().trendlines[0], line);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn bubble_point_formatting_can_be_edited_and_saved() {
+        let mut app = named_input_fixture("バブル");
+        let path = std::env::temp_dir().join(format!(
+            "wxele-bubble-point-ui-{}.xlsx",
+            std::process::id()
+        ));
+        formats::save(app.doc_mut(), &path).unwrap();
+        let _ = app.update(Message::ChartBarPointIndex("2".into()));
+        let _ = app.update(Message::ChartBarPointColor("#34567880".into()));
+        let _ = app.update(Message::ChartBarPointOutline(0, "#801020".into()));
+        let _ = app.update(Message::ChartBarPointOutline(1, "2".into()));
+        let _ = app.update(Message::ApplyChartBarPointFill);
+        let edited = app.current_chart_series().unwrap();
+        assert_eq!(edited.point_fills[&1], [52, 86, 120, 128]);
+        assert_eq!(edited.point_outlines[&1].outline.width_emu, Some(25_400));
+        let _ = app.update(Message::Undo);
+        assert!(app.current_chart_series().unwrap().point_fills.is_empty());
+        let _ = app.update(Message::Redo);
+        formats::save(app.doc_mut(), &path).unwrap();
+        let reopened = formats::open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let Content::Sheets(sheets) = reopened.content else {
+            panic!()
+        };
+        let series = &sheets[0].charts[0].series[0];
+        assert_eq!(series.point_fills, edited.point_fills);
+        assert_eq!(series.point_outlines, edited.point_outlines);
     }
 
     #[test]
