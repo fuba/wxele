@@ -6975,6 +6975,11 @@ mod format_editor_tests {
     fn scrolling_keeps_cell_input_pending_until_explicit_confirmation() {
         use crate::sheet_edit::Axis;
         let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!();
+        };
+        sheets[0].merges.push("A1:B3".into());
+        app.grid_body_size.set(Some(iced::Size::new(500., 300.)));
         let _ = app.update(Message::CellInput("東京".into()));
         app.commit();
         let _ = app.update(Message::GridEditVisibleCell(1, 1));
@@ -6982,6 +6987,9 @@ mod format_editor_tests {
         let history = app.tabs[0].undo.len();
 
         let _ = app.update(Message::Scroll(-1, 0));
+        assert!(app.grid_inline_edit);
+        let _ = app.update(Message::Scroll(1, 1));
+        assert_eq!((app.row_offset, app.col_offset), (1, 1));
         assert!(app.grid_inline_edit);
         let _ = app.update(Message::Scroll(30, 0));
         assert!(!app.grid_inline_edit);
@@ -59653,7 +59661,7 @@ impl App {
 
     fn keep_scrolled_cell_draft(&mut self, origin: (u32, u32)) -> Task<Message> {
         if self.grid_inline_edit {
-            if origin == (self.row_offset, self.col_offset) {
+            if origin == (self.row_offset, self.col_offset) || self.scrolled_edit_is_visible() {
                 return Task::none();
             }
             // The cell editor can leave the viewport. Continue the same edit in the formula bar.
@@ -59677,6 +59685,37 @@ impl App {
             });
         }
         Task::none()
+    }
+
+    fn scrolled_edit_is_visible(&self) -> bool {
+        let (Some(body), Content::Sheets(sheets)) = (self.grid_body_size.get(), &self.doc().content)
+        else {
+            return false;
+        };
+        let sheet = &sheets[self.sheet];
+        let (row, column) = self.selected;
+        let (top, left, bottom, right) = sheet
+            .merged_area_at(row, column)
+            .unwrap_or((row, column, row, column));
+        let filtered = self.filtered_sheet_rows(sheet);
+        if !self
+            .sheet_view_rows(sheet, filtered.as_deref(), body.height)
+            .into_iter()
+            .any(|row| (top..=bottom).contains(&row) && sheet.row_height(row) > 0.)
+        {
+            return false;
+        }
+        let (_, limit) = self.doc().sheet_cell_limits();
+        ui_runtime::grid_axis(
+            grid_column_indices(sheet, self.col_offset, limit)
+                .map(|col| (col, sheet.column_width(col) * (4. / 3.))),
+            0.,
+            body.width,
+            0.,
+            false,
+        )
+        .into_iter()
+        .any(|(col, _, _)| (left..=right).contains(&col))
     }
 
     fn scroll_sheet_to(&mut self, axis: crate::sheet_edit::Axis, offset: u32) {
@@ -63620,13 +63659,7 @@ impl Grid<'_> {
         )
     }
     fn grid_columns(&self) -> impl Iterator<Item = u32> {
-        let frozen = self
-            .sheet
-            .frozen_panes
-            .map_or(0, |(_, columns)| columns)
-            .min(self.column_limit - 1);
-        let first = (self.offset + 1).max(frozen + 1);
-        (1..=frozen).chain(first..=self.column_limit)
+        grid_column_indices(self.sheet, self.offset, self.column_limit)
     }
     fn heading_selection(&self, range: PrintArea) -> PrintArea {
         if self.selected == self.end {
@@ -64322,6 +64355,15 @@ fn indexed_scrollbar_position(
         });
     let current = visible.partition_point(|&row| row <= offset).min(maximum);
     (current as u32, maximum as u32, first)
+}
+
+fn grid_column_indices(sheet: &Sheet, offset: u32, limit: u32) -> impl Iterator<Item = u32> + use<> {
+    let frozen = sheet
+        .frozen_panes
+        .map_or(0, |(_, columns)| columns)
+        .min(limit - 1);
+    let first = (offset + 1).max(frozen + 1);
+    (1..=frozen).chain(first..=limit)
 }
 
 fn scroll_visible_axis(
