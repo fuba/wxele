@@ -9173,7 +9173,7 @@ mod format_editor_tests {
             position: inside_edge,
         });
         assert!(matches!(
-            canvas::Program::update(&grid, &mut dwell, &into_edge, bounds, other_edge)
+            canvas::Program::update(&grid, &mut dwell, &into_edge, bounds, mouse::Cursor::Unavailable)
                 .and_then(|action| action.into_inner().0),
             Some(Message::GridDragCell(1, 1))
         ));
@@ -9185,7 +9185,7 @@ mod format_editor_tests {
                 &mut dwell,
                 &canvas::Event::Window(iced::window::Event::RedrawRequested(dwell_end)),
                 bounds,
-                other_edge,
+                mouse::Cursor::Unavailable,
             )
             .and_then(|action| action.into_inner().0),
             Some(Message::GridExtendAtEdge {
@@ -62516,6 +62516,11 @@ fn canvas_event_cursor(
         }
         (canvas::Event::Mouse(Event::ButtonReleased(Button::Left)), Cursor::Unavailable) => {
             pending.take().map_or(cursor, Cursor::Available)
+        }
+        (canvas::Event::Window(iced::window::Event::RedrawRequested(_)), Cursor::Unavailable)
+            if dragging =>
+        {
+            pending.map_or(cursor, Cursor::Available)
         }
         (
             canvas::Event::Mouse(
