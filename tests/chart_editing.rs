@@ -992,6 +992,17 @@ fn area_charts_roundtrip_with_filled_series_and_print_layout() {
 
 #[test]
 fn xy_y_axis_spacing_and_crossing_survive_creation_and_edits() {
+    let chart_page = |document: &Document, engine: &mut TextEngine| {
+        let pages = layout::pages_for(
+            document,
+            engine,
+            layout::PrintScope::Chart { sheet: 0, chart: 0 },
+        )
+        .unwrap();
+        assert_eq!(pages.len(), 1);
+        engine.raster(&pages[0], 1.)
+    };
+    let mut engine = TextEngine::default();
     for kind in ["散布図", "バブル"] {
         let file = path(&format!("{kind}-axis-settings"));
         let mut document = doc(kind);
@@ -1020,10 +1031,14 @@ fn xy_y_axis_spacing_and_crossing_survive_creation_and_edits() {
         let chart = &mut sheet_mut(&mut reopened).charts[0];
         assert_eq!(chart.major_unit, Some(2.), "{kind}");
         assert_eq!(chart.category_crossing, ChartCrossing::Value(3.), "{kind}");
+        let original_page = chart_page(&reopened, &mut engine);
+        let chart = &mut sheet_mut(&mut reopened).charts[0];
         chart.major_unit = Some(4.);
         chart.category_crossing = ChartCrossing::Maximum;
         chart.edits.major_unit = true;
         chart.edits.crossing = true;
+        let edited_page = chart_page(&reopened, &mut engine);
+        assert!(edited_page != original_page, "{kind} print pixels did not change");
         formats::save(&mut reopened, &file).unwrap();
 
         let reopened = formats::open(&file).unwrap();
@@ -1031,6 +1046,8 @@ fn xy_y_axis_spacing_and_crossing_survive_creation_and_edits() {
         let chart = &self::sheet(&reopened).charts[0];
         assert_eq!(chart.major_unit, Some(4.), "{kind}");
         assert_eq!(chart.category_crossing, ChartCrossing::Maximum, "{kind}");
+        let reloaded_page = chart_page(&reopened, &mut engine);
+        assert!(reloaded_page == edited_page, "{kind} print pixels changed on reload");
     }
 }
 
