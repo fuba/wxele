@@ -79,15 +79,47 @@ fn omit_nonprinting_text(
             .map_or(offset, |(range, _)| offset.min(range.start));
         boundary - removed
     };
+    let mut remaining_rubies = Vec::new();
+    for (index, span) in spans.iter().enumerate() {
+        let Some(ruby) = &span.ruby else { continue };
+        let base_end = span.range.start + ruby.base_bytes;
+        if ruby.base_bytes == 0 {
+            continue;
+        }
+        let first_cut = cuts.partition_point(|(range, _)| range.end <= span.range.start);
+        if !cuts.get(first_cut).is_some_and(|(range, _)| range.start < base_end) {
+            continue;
+        }
+        let end_index = spans.partition_point(|span| span.range.start < base_end);
+        let mut start = span.range.start;
+        for end in cuts[first_cut..]
+            .iter()
+            .map(|(range, _)| range)
+            .take_while(|range| range.start < base_end)
+            .cloned()
+            .chain([base_end..base_end])
+        {
+            if start < end.start {
+                let fragment = super::super::word_text::slice_with_ruby(
+                    &spans[index..end_index],
+                    &paragraph.text,
+                    start..end.start,
+                );
+                if let Some(reading) = fragment.into_iter().next().and_then(|span| span.ruby) {
+                    remaining_rubies.push((rebase(start), reading));
+                }
+            }
+            start = end.end;
+        }
+    }
     spans.retain_mut(|span| {
         if hide_formatted && span.hidden {
             return false;
         }
         if let Some(ruby) = &span.ruby {
             let base_end = span.range.start + ruby.base_bytes;
-            if cuts
-                .iter()
-                .any(|(range, _)| range.start < base_end && range.end > span.range.start)
+            let first_cut = cuts.partition_point(|(range, _)| range.end <= span.range.start);
+            if cuts.get(first_cut).is_some_and(|(range, _)| range.start < base_end)
             {
                 span.ruby = None;
             }
@@ -98,6 +130,15 @@ fn omit_nonprinting_text(
         span.horizontal_in_vertical = span.horizontal_in_vertical.map(rebase);
         was_empty || !span.range.is_empty()
     });
+    for (start, ruby) in remaining_rubies {
+        let index = spans.partition_point(|span| span.range.end <= start);
+        if let Some(span) = spans.get_mut(index)
+            && span.range.start == start
+            && span.ruby.is_none()
+        {
+            span.ruby = Some(ruby);
+        }
+    }
     // References already include any inline object placeholders before them.
     let placeholder = '\u{fffc}'.len_utf8();
     for (offset, _) in footnotes {
@@ -152,6 +193,39 @@ fn omit_nonprinting_text(
             }
         }
     }
+}
+
+#[test]
+fn hiding_part_of_a_word_ruby_base_keeps_the_visible_readings() {
+    use crate::formats::docx;
+    let mut package = docx::write(&Document::new(Kind::Document)).unwrap();
+    package.parts.insert(
+        "word/document.xml".into(),
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body><w:p><w:r><w:ruby><w:rt><w:r><w:t>はるなつあき</w:t></w:r></w:rt>
+          <w:rubyBase><w:r><w:t>春</w:t></w:r>
+          <w:r><w:rPr><w:vanish/></w:rPr><w:t>夏</w:t></w:r>
+          <w:r><w:t>秋</w:t></w:r></w:rubyBase></w:ruby></w:r></w:p>
+        <w:sectPr/></w:body></w:document>"#
+            .as_bytes()
+            .to_vec(),
+    );
+    let doc = docx::read(package).unwrap();
+    let Content::Text(mut paragraphs) = doc.content.clone() else {
+        panic!("expected text document");
+    };
+    let mut spans = crate::formats::word_runs::read(&doc, &paragraphs).unwrap();
+    omit_hidden_text(&mut paragraphs[0], &mut spans[0], None, &mut []);
+    assert_eq!(paragraphs[0].text, "春秋");
+    let readings: Vec<_> = spans[0]
+        .iter()
+        .filter_map(|span| {
+            let ruby = span.ruby.as_ref()?;
+            let base = &paragraphs[0].text[span.range.start..span.range.start + ruby.base_bytes];
+            Some((base, ruby.reading.as_str()))
+        })
+        .collect();
+    assert_eq!(readings, [("春", "はる"), ("秋", "あき")]);
 }
 
 #[test]
