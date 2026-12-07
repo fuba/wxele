@@ -5,6 +5,7 @@ use crate::ui_abi::{
     HomeFormat, HomeFormatGroup, RUBY_APPLY, RUBY_EDIT_BASE, RUBY_EDIT_READING, RUBY_NEXT,
     RUBY_PREVIOUS,
 };
+use iced::advanced::{Clipboard, Layout, Shell, Widget, layout as widget_layout, renderer, widget::Tree};
 use iced::widget::{column, row, tooltip};
 
 const RIBBON_FIELD_TEXT_SIZE: u32 = crate::ui_abi::RIBBON_FIELD_TEXT_SIZE as u32;
@@ -2572,6 +2573,7 @@ impl App {
         let appearance = ui_runtime::ribbon_tab_appearance(active_tab, self.ribbon_collapsed);
         let strip = ui_runtime::ribbon_strip();
         let tab_strip = move |size: iced::Size| {
+            let overflow = ui_runtime::ribbon_tab_viewport(visible, size.width);
             let mut tabs = row![]
                 .spacing(strip.spacing)
                 .align_y(iced::Alignment::Center);
@@ -2582,8 +2584,7 @@ impl App {
                 let tinted = appearance.tinted & tab_bit != 0;
                 let surface = appearance.surface & tab_bit != 0;
                 let width = u32::from(spec.width);
-                tabs =
-                    tabs.push(hint(
+                let tab = hint(
                         column![
                             button(raster_icon_caption(
                                 ui_runtime::ribbon_tab_raster(index, tinted.then_some(kind)),
@@ -2616,11 +2617,14 @@ impl App {
                         ]
                         .width(width),
                         &spec.name,
-                    ));
+                    );
+                tabs = tabs.push(if overflow.is_some() {
+                    Element::new(WholeRibbonTab(tab))
+                } else {
+                    tab
+                });
             }
-            let Some((scrollbar_width, children)) =
-                ui_runtime::ribbon_tab_viewport(visible, size.width)
-            else {
+            let Some((scrollbar_width, children)) = overflow else {
                 return tabs.into();
             };
             use crate::ui_abi::{RIBBON_TAB_LIST, RIBBON_TAB_NEXT, RIBBON_TAB_PREVIOUS};
@@ -17888,6 +17892,108 @@ impl iced::advanced::widget::Operation<Message> for ScrollRibbonTabs {
                 y: None,
             });
         }
+    }
+}
+
+// Keep each label readable while preserving its place in the scrollable strip.
+struct WholeRibbonTab<'a>(Element<'a, Message>);
+
+impl WholeRibbonTab<'_> {
+    fn visible(bounds: Rectangle, viewport: Rectangle) -> bool {
+        let tolerance = 0.25;
+        bounds.x + tolerance >= viewport.x
+            && bounds.x + bounds.width <= viewport.x + viewport.width + tolerance
+    }
+}
+
+impl Widget<Message, Theme, Renderer> for WholeRibbonTab<'_> {
+    fn size(&self) -> iced::Size<Length> {
+        self.0.as_widget().size()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.0)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.0));
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &widget_layout::Limits,
+    ) -> widget_layout::Node {
+        self.0
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        if Self::visible(layout.bounds(), *viewport) {
+            self.0.as_widget().draw(
+                &tree.children[0], renderer, theme, style, layout, cursor, viewport,
+            );
+        }
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &iced::Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        let cursor = if Self::visible(layout.bounds(), *viewport) {
+            cursor
+        } else {
+            mouse::Cursor::Unavailable
+        };
+        self.0.as_widget_mut().update(
+            &mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        if !Self::visible(layout.bounds(), *viewport) {
+            return mouse::Interaction::None;
+        }
+        self.0.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+    }
+
+    fn overlay<'a>(
+        &'a mut self,
+        tree: &'a mut Tree,
+        layout: Layout<'a>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: iced::Vector,
+    ) -> Option<iced::advanced::overlay::Element<'a, Message, Theme, Renderer>> {
+        if !Self::visible(layout.bounds() + translation, *viewport) {
+            return None;
+        }
+        self.0.as_widget_mut().overlay(&mut tree.children[0], layout, renderer, viewport, translation)
     }
 }
 
