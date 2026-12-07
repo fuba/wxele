@@ -5608,17 +5608,30 @@ fn cropped_alignment_depends_on_both_offscreen_edges() {
 /// Rows/columns contain cell index, mapped page position, and mapped size.
 /// Non-contiguous lists represent repeated print titles or a filtered editing view.
 #[allow(clippy::too_many_arguments)]
-fn overflow_rects(
+struct OverflowText<'a> {
+    align: &'a str,
+    width: f32,
+    indent: f32,
+    inset: f32,
+}
+
+impl OverflowText<'_> {
+    fn bounds(&self, x: f32, width: f32) -> (f32, f32) {
+        let left = match self.align {
+            "right" => x + width - self.inset - self.indent - self.width,
+            "center" => x + (width - self.width) / 2.,
+            _ => x + self.inset + self.indent,
+        };
+        (left, left + self.width)
+    }
+}
+
+fn measure_overflow_text<'a>(
     sheet: &Sheet,
-    cell: &Cell,
-    row: u32,
-    ci: usize,
-    columns: &[(u32, f32, f32)],
-    merges: &[(u32, u32, u32, u32)],
+    cell: &'a Cell,
     engine: &mut TextEngine,
-    rect: [f32; 4],
     (scale, normal_spaces): (f32, Option<f32>),
-) -> ([f32; 4], [f32; 4], Option<(f32, f32)>) {
+) -> Option<OverflowText<'a>> {
     let align = horizontal(cell);
     if cell.display.is_empty()
         || !matches!(cell.value_type, 0 | 2)
@@ -5636,12 +5649,12 @@ fn overflow_rects(
         )
         .is_some()
     {
-        return (rect, rect, None);
+        return None;
     }
     let mut style = cell.style.clone();
     style.size *= scale;
     if !style.size.is_finite() || style.size <= 0. {
-        return (rect, rect, None);
+        return None;
     }
     let angle = cell_angle(style.text_rotation);
     let (_, height, width) = if angle == 0.
@@ -5681,7 +5694,42 @@ fn overflow_rects(
     } else {
         0.
     };
-    let extra = (width + 4. * scale + indent - rect[2]).max(0.);
+    Some(OverflowText {
+        align,
+        width,
+        indent,
+        inset: 2. * scale,
+    })
+}
+
+fn overflow_rects(
+    sheet: &Sheet,
+    cell: &Cell,
+    row: u32,
+    ci: usize,
+    columns: &[(u32, f32, f32)],
+    merges: &[(u32, u32, u32, u32)],
+    engine: &mut TextEngine,
+    rect: [f32; 4],
+    scale_and_spaces: (f32, Option<f32>),
+) -> ([f32; 4], [f32; 4], Option<(f32, f32)>) {
+    let Some(text) = measure_overflow_text(sheet, cell, engine, scale_and_spaces) else {
+        return (rect, rect, None);
+    };
+    overflow_rects_for_text(sheet, text, row, ci, columns, merges, rect)
+}
+
+fn overflow_rects_for_text(
+    sheet: &Sheet,
+    text: OverflowText<'_>,
+    row: u32,
+    ci: usize,
+    columns: &[(u32, f32, f32)],
+    merges: &[(u32, u32, u32, u32)],
+    rect: [f32; 4],
+) -> ([f32; 4], [f32; 4], Option<(f32, f32)>) {
+    let align = text.align;
+    let extra = (text.width + 2. * text.inset + text.indent - rect[2]).max(0.);
     if extra <= 0.1 {
         return (rect, rect, None);
     }
@@ -5740,11 +5788,7 @@ fn overflow_rects(
     } else {
         (left, right)
     };
-    let text_x = match align {
-        "right" => rect[0] + rect[2] - 2. * scale - indent - width,
-        "center" => rect[0] + (rect[2] - width) / 2.,
-        _ => rect[0] + 2. * scale + indent,
-    };
+    let (text_left, text_right) = text.bounds(rect[0], rect[2]);
     (
         [
             rect[0] - layout_left,
@@ -5754,7 +5798,7 @@ fn overflow_rects(
         ],
         clip,
         (left > 0. || right > 0.)
-            .then_some((text_x.max(clip[0]), (text_x + width).min(clip[0] + clip[2]))),
+            .then_some((text_left.max(clip[0]), text_right.min(clip[0] + clip[2]))),
     )
 }
 
@@ -5904,6 +5948,8 @@ fn sideways_cell_overflow_reserves_room_for_phonetics() {
 #[test]
 fn unaligned_horizontal_phonetic_can_extend_into_a_blank_neighbor() {
     let mut sheet = Sheet::new("Sheet");
+    sheet.default_column_width = 32.;
+    sheet.widths.insert(2, 140.);
     let cell = sheet.ensure_cell(1, 1);
     cell.input = "東京".into();
     cell.display = cell.input.clone();
@@ -5943,6 +5989,22 @@ fn unaligned_horizontal_phonetic_can_extend_into_a_blank_neighbor() {
         draws.iter().any(
             |draw| matches!(draw, Draw::Glyph(glyph) if glyph.unicode == "く" && glyph.x > 32.)
         )
+    );
+    let viewport = |sheet: &Sheet, columns: &[_], engine: &mut TextEngine| {
+        let sources = ViewportOverflowIndex::new(sheet).sources(sheet, &rows, columns);
+        viewport_sheet_draws(sheet, &rows, columns, engine, 1., &sources)
+    };
+    let visible =
+        |draw: &Draw| matches!(draw, Draw::Glyph(glyph) if glyph.unicode == "く" && glyph.x > 0.);
+    assert!(
+        viewport(&sheet, &[(2, 0., 140.)], &mut engine)
+            .iter()
+            .any(visible)
+    );
+    assert!(
+        !viewport(&sheet, &[(16_384, 0., 32.)], &mut engine)
+            .iter()
+            .any(visible)
     );
     sheet.ensure_cell(1, 2).input = "右隣".into();
     assert_eq!(clip(&sheet, &mut engine), [0., 0., 32., 60.]);
@@ -6865,6 +6927,35 @@ fn sheet_draws_with_options(
                 } else {
                     columns.last().unwrap()
                 };
+                let owner = options.display_cell(owner);
+                let Some(text) =
+                    measure_overflow_text(sheet, &owner, engine, (scale, normal_spaces))
+                else {
+                    continue;
+                };
+                let owner_width = sheet.column_width(source) * scale;
+                let owner_x = match (side, sheet.right_to_left) {
+                    (0, false) => edge_x - sheet.column_span_width(source, edge) * scale,
+                    (0, true) => {
+                        edge_x + edge_width + sheet.column_span_width(source + 1, edge) * scale
+                    }
+                    (1, false) => {
+                        edge_x + edge_width + sheet.column_span_width(edge + 1, source) * scale
+                    }
+                    _ => edge_x - sheet.column_span_width(edge + 1, source + 1) * scale,
+                };
+                let (text_left, text_right) = text.bounds(owner_x, owner_width);
+                let visible_edge = if (side == 0) == sheet.right_to_left {
+                    edge_x + edge_width
+                } else {
+                    edge_x
+                };
+                // Avoid visiting the gap columns when the source cannot reach the viewport.
+                if ((side == 0) == sheet.right_to_left && text_left >= visible_edge)
+                    || ((side == 0) != sheet.right_to_left && text_right <= visible_edge)
+                {
+                    continue;
+                }
                 let mut mapped = Vec::new();
                 let gap = if side == 0 {
                     source..edge
@@ -6897,17 +6988,14 @@ fn sheet_draws_with_options(
                 }
                 let index = if side == 0 { 0 } else { mapped.len() - 1 };
                 let (_, x, width) = mapped[index];
-                let owner = options.display_cell(owner);
-                let (rect, clip, ink) = overflow_rects(
+                let (rect, clip, ink) = overflow_rects_for_text(
                     sheet,
-                    &owner,
+                    text,
                     r,
                     index,
                     &mapped,
                     &merges,
-                    engine,
                     [x, y, width, h],
-                    (scale, normal_spaces),
                 );
                 if let Some((left, right)) = ink {
                     let (_, first_x, first_width) = columns[0];
