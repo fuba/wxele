@@ -2724,6 +2724,15 @@ fn prepare_refresh_with_edit(
             {
                 return Err("レポートフィルターの表示セルに数式があります".into());
             }
+            if sheet.cell(row, col).is_some_and(|cell| {
+                !cell.rich_text_runs.is_empty()
+                    || cell.phonetic_text.is_some()
+                    || !cell.phonetic_runs.is_empty()
+            }) {
+                return Err(
+                    "レポートフィルターの表示セルに部分書式またはルビがあります".into(),
+                );
+            }
             if sheet
                 .merges
                 .iter()

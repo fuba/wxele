@@ -1197,6 +1197,24 @@ mod tests {
                 Some(expected),
             );
         }
+        let mut annotated = doc.clone();
+        let Content::Sheets(sheets) = &mut annotated.content else {
+            unreachable!()
+        };
+        sheets[1]
+            .ensure_cell(1, 2)
+            .phonetic_runs
+            .push(crate::model::PhoneticRun {
+                start: 0,
+                end: 1,
+                text: "ひがし".into(),
+            });
+        assert_eq!(
+            pivot_cache::prepare_page_filter_change(&annotated, 1, (top, 1), 2, Some(1))
+                .err()
+                .as_deref(),
+            Some("レポートフィルターの表示セルに部分書式またはルビがあります"),
+        );
         let mut overlapping = doc.clone();
         let package = std::sync::Arc::make_mut(overlapping.package.as_mut().unwrap());
         let rel_part = relpath(&sheet_part);
