@@ -24216,7 +24216,7 @@ fn draw_legend_with_trendlines(
     );
     let (entries, used_height, cell, inset, gap) =
         legend_entries(chart, engine, items, w, h, horizontal);
-    let label_offset = legend_label_offset(chart, gap);
+    let label_offset = legend_entry_label_offset(chart, gap, cell, style.size);
     let shown = entries.len();
     let start = if !horizontal && chart.legend_side() != LegendPosition::TopRight {
         y + (h - used_height).max(0.) / 2.
@@ -24233,7 +24233,7 @@ fn draw_legend_with_trendlines(
         let kind = series_kinds.get(i).copied().unwrap_or(&chart.kind);
         let radar_line = kind == "レーダー" && chart.radar_style != RadarStyle::Filled;
         let line_chart = kind == "折れ線" || radar_line || scatter.is_some();
-        if !overflow {
+        if !overflow && label_offset > 0. {
             if let Some(trendline) = i
                 .checked_sub(series_indices.len())
                 .and_then(|index| trendlines.get(index))
@@ -24406,7 +24406,7 @@ fn legend_entries(
     } else {
         3.
     };
-    let inset = if horizontal {
+    let inset: f32 = if horizontal {
         12.
     } else if gap < 3. {
         1.
@@ -24415,6 +24415,7 @@ fn legend_entries(
     } else {
         8.
     };
+    let inset = inset.min(((width - 2. * style.size - 2.) / 2.).max(0.));
     let inner_width = (width - 2. * inset).max(1.);
     let columns = ((inner_width / legend_item_width(chart, engine, items, inner_width))
         .floor()
@@ -24426,7 +24427,7 @@ fn legend_entries(
             items.len().div_ceil(rows).max(1)
         });
     let cell = inner_width / columns as f32;
-    let label_width = (cell - legend_label_offset(chart, gap) - 2.).max(1.);
+    let label_width = (cell - legend_entry_label_offset(chart, gap, cell, style.size) - 2.).max(1.);
     let language = engine.chart_text_languages.legend.clone();
     let mut measure = |label: &str| {
         let (_, measured) = engine.with_text_language(language.clone(), |engine| {
@@ -24507,6 +24508,15 @@ fn legend_label_offset(chart: &Chart, gap: f32) -> f32 {
         12.
     };
     if gap < 3. { offset - 3. } else { offset }
+}
+
+fn legend_entry_label_offset(chart: &Chart, gap: f32, cell: f32, font_size: f32) -> f32 {
+    let offset = legend_label_offset(chart, gap);
+    if cell >= offset + font_size + 2. {
+        offset
+    } else {
+        0.
+    }
 }
 fn legend_line_height(chart: &Chart) -> f32 {
     (chart.legend_style().size * 1.4 + 4.).max(18.)
@@ -32876,6 +32886,46 @@ mod glyph_image_tests {
             assert_eq!(position(&chart, Some(&dates), false), expected);
             assert_eq!(position(&chart, Some(&dates), true), 1. - expected);
             assert_eq!(numeric_labels_high(&chart), expected == 1.);
+        }
+    }
+
+    #[test]
+    fn very_narrow_chart_legends_keep_cjk_series_labels_inside_the_frame() {
+        let mut chart: Chart = serde_json::from_value(serde_json::json!({
+            "kind": "棒", "range": "A1:B4", "title": "比較"
+        }))
+        .unwrap();
+        let items = [
+            ("東京".into(), [20, 130, 120, 255]),
+            ("大阪".into(), [120, 20, 130, 255]),
+        ];
+        let mut engine = TextEngine::default();
+        for side in [LegendPosition::Bottom, LegendPosition::Right] {
+            chart.legend_position = side;
+            let mut page = Page {
+                width: 24.,
+                height: 100.,
+                label: String::new(),
+                draws: vec![],
+            };
+            draw_legend(
+                &mut page,
+                &chart,
+                &mut engine,
+                [0., 0., 24., 100.],
+                &items,
+                &[],
+                None,
+            );
+            let labels: String = page
+                .draws
+                .iter()
+                .filter_map(|draw| match draw {
+                    Draw::Glyph(glyph) if glyph.x < page.width => Some(glyph.unicode.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(labels, "東京大阪", "{side:?}");
         }
     }
 
