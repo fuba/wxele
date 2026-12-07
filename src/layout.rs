@@ -10611,6 +10611,51 @@ fn repeated_row_and_column_titles_print_their_shared_background_once() {
 }
 
 #[test]
+fn suppressed_backgrounds_shorten_only_an_inferred_print_range() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let sheet = &mut sheets[0];
+    sheet.default_row_height = 20.;
+    sheet.default_column_width = 45.;
+    sheet.print.custom_paper = Some([100., 100.]);
+    sheet.print.margin = 10.;
+    sheet.print.fit_width = false;
+    sheet.ensure_cell(1, 1).input = "本文".into();
+    sheet.ensure_cell(9, 1).style.borders.bottom = Some(CellBorder {
+        color: [20, 80, 140],
+        style: "thin".into(),
+    });
+    sheet.ensure_cell(30, 1).style.fill = Some([170, 200, 235]);
+    doc.recalculate();
+
+    let mut engine = TextEngine::default();
+    let color_pages = pages(&doc, &mut engine).unwrap();
+    assert_eq!(color_pages.len(), 8);
+    for (monochrome, draft) in [(true, false), (false, true)] {
+        let mut variant = doc.clone();
+        let Content::Sheets(sheets) = &mut variant.content else {
+            unreachable!()
+        };
+        sheets[0].print.black_and_white = monochrome;
+        sheets[0].print.draft = draft;
+        let inferred = pages(&variant, &mut engine).unwrap();
+        assert_eq!(inferred.len(), 3);
+        let expected_border = if monochrome { [0, 0, 0, 255] } else { [20, 80, 140, 255] };
+        assert!(inferred[2].draws.iter().any(|draw| {
+            matches!(draw, Draw::Path { stroke: Some(stroke), .. } if stroke.color == expected_border)
+        }));
+
+        let Content::Sheets(sheets) = &mut variant.content else {
+            unreachable!()
+        };
+        sheets[0].print.range = "A1:A30".into();
+        assert_eq!(pages(&variant, &mut engine).unwrap().len(), color_pages.len());
+    }
+}
+
+#[test]
 fn inferred_print_drops_tail_when_conditional_format_clears_a_merge_edge() {
     let mut sheet = Sheet::new("印刷");
     sheet.default_column_width = 50.;
