@@ -8243,24 +8243,31 @@ pub(crate) fn expand_grid_selection(
     if (area.0 == 1 && area.2 == limits.0) || (area.1 == 1 && area.3 == limits.1) {
         return area;
     }
-    let merges: Vec<_> = sheet
+    let mut merges: Vec<_> = sheet
         .merges
         .iter()
         .filter_map(|value| range(value))
-        .filter(|&(_, _, bottom, right)| bottom <= limits.0 && right <= limits.1)
+        .filter(|&(top, left, bottom, right)| {
+            bottom <= limits.0
+                && right <= limits.1
+                && !(top >= area.0 && left >= area.1 && bottom <= area.2 && right <= area.3)
+        })
         .collect();
     loop {
         let previous = area;
-        for &(top, left, bottom, right) in &merges {
-            if top <= area.2 && bottom >= area.0 && left <= area.3 && right >= area.1 {
-                area = (
-                    top.min(area.0),
-                    left.min(area.1),
-                    bottom.max(area.2),
-                    right.max(area.3),
-                );
+        merges.retain(|&(top, left, bottom, right)| {
+            if top > area.2 || bottom < area.0 || left > area.3 || right < area.1 {
+                return true;
             }
-        }
+            area = (
+                top.min(area.0),
+                left.min(area.1),
+                bottom.max(area.2),
+                right.max(area.3),
+            );
+            // Expansion is monotonic, so a captured merge cannot grow it again.
+            false
+        });
         if area == previous {
             return area;
         }
