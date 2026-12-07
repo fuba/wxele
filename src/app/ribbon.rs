@@ -11719,14 +11719,25 @@ impl App {
                                 ].spacing(6),
                                 print_item_row(
                                     crate::ui_abi::PrintItem::Errors,
-                                    [PrintErrors::Displayed, PrintErrors::Blank, PrintErrors::Dash, PrintErrors::NotAvailable],
+                                    |choice| match choice {
+                                        crate::ui_abi::PrintItemChoice::ErrorDisplayed => PrintErrors::Displayed,
+                                        crate::ui_abi::PrintItemChoice::ErrorBlank => PrintErrors::Blank,
+                                        crate::ui_abi::PrintItemChoice::ErrorDash => PrintErrors::Dash,
+                                        crate::ui_abi::PrintItemChoice::ErrorNotAvailable => PrintErrors::NotAvailable,
+                                        _ => unreachable!("non-error option in print errors"),
+                                    },
                                     s.errors,
                                     Message::PrintErrors,
                                     editable,
                                 ),
                                 print_item_row(
                                     crate::ui_abi::PrintItem::Notes,
-                                    [PrintNotes::None, PrintNotes::AsDisplayed, PrintNotes::AtEnd],
+                                    |choice| match choice {
+                                        crate::ui_abi::PrintItemChoice::NoteNone => PrintNotes::None,
+                                        crate::ui_abi::PrintItemChoice::NoteAsDisplayed => PrintNotes::AsDisplayed,
+                                        crate::ui_abi::PrintItemChoice::NoteAtEnd => PrintNotes::AtEnd,
+                                        _ => unreachable!("non-note option in print notes"),
+                                    },
                                     s.print_notes,
                                     Message::PrintNotes,
                                     editable,
@@ -16764,9 +16775,9 @@ fn all_margins_field(
     .into()
 }
 
-fn print_item_row<T: Copy + PartialEq + 'static, const N: usize>(
+fn print_item_row<T: Copy + PartialEq + 'static>(
     item: crate::ui_abi::PrintItem,
-    values: [T; N],
+    value: fn(crate::ui_abi::PrintItemChoice) -> T,
     current: T,
     message: fn(T) -> Message,
     editable: bool,
@@ -16785,8 +16796,10 @@ fn print_item_row<T: Copy + PartialEq + 'static, const N: usize>(
     let (spec, choices) = ui_runtime::print_item(item);
     let options: Vec<_> = choices
         .iter()
-        .zip(values)
-        .map(|(label, value)| OptionLabel { label, value })
+        .map(|(choice, label)| OptionLabel {
+            label,
+            value: value(*choice),
+        })
         .collect();
     let selected = options
         .iter()

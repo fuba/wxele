@@ -4512,20 +4512,41 @@ pub extern "C" fn print_field(index: u32, part: u32) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn print_item(kind: u32, part: u32) -> u64 {
-    use ui_abi::PrintItem;
-    let (label, width, choices): (&str, u8, &[&str]) = match kind {
-        k if k == PrintItem::Errors as u32 => ("エラー", 112, &["そのまま", "空欄", "--", "#N/A"]),
-        k if k == PrintItem::Notes as u32 => {
-            ("注釈", 145, &["印刷しない", "画面どおり", "シートの末尾"])
-        }
+    use ui_abi::{PrintItem, PrintItemChoice, PrintItemChoice::*};
+    let (label, width, choices): (&str, u8, &[(PrintItemChoice, &str)]) = match kind {
+        k if k == PrintItem::Errors as u32 => (
+            "エラー",
+            112,
+            &[
+                (ErrorDisplayed, "そのまま"),
+                (ErrorBlank, "空欄"),
+                (ErrorDash, "--"),
+                (ErrorNotAvailable, "#N/A"),
+            ],
+        ),
+        k if k == PrintItem::Notes as u32 => (
+            "注釈",
+            145,
+            &[
+                (NoteNone, "印刷しない"),
+                (NoteAsDisplayed, "画面どおり"),
+                (NoteAtEnd, "シートの末尾"),
+            ],
+        ),
         _ => return 0,
     };
     match part {
         0 => word_decoration_string(label),
         1 => u64::from_le_bytes([width, 0, 0, 15, 5, 6, 0, 0]),
         n => choices
-            .get((n - 2) as usize)
-            .map_or(0, |label| word_decoration_string(label)),
+            .get(((n - 2) / 2) as usize)
+            .map_or(0, |&(choice, label)| {
+                if n.is_multiple_of(2) {
+                    choice as u64
+                } else {
+                    word_decoration_string(label)
+                }
+            }),
     }
 }
 

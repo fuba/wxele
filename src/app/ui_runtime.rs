@@ -3949,8 +3949,10 @@ pub(super) fn print_field(item: PrintField) -> &'static RibbonInput {
     })
 }
 
-pub(super) fn print_item(item: crate::ui_abi::PrintItem) -> &'static (RibbonInput, Vec<String>) {
-    static ITEMS: [OnceLock<(RibbonInput, Vec<String>)>; 2] = [const { OnceLock::new() }; 2];
+type PrintItemOptions = (RibbonInput, Vec<(crate::ui_abi::PrintItemChoice, String)>);
+
+pub(super) fn print_item(item: crate::ui_abi::PrintItem) -> &'static PrintItemOptions {
+    static ITEMS: [OnceLock<PrintItemOptions>; 2] = [const { OnceLock::new() }; 2];
     ITEMS[item as usize].get_or_init(|| {
         UI.with_borrow_mut(|ui| {
             let mut part = |part| {
@@ -3960,10 +3962,21 @@ pub(super) fn print_item(item: crate::ui_abi::PrintItem) -> &'static (RibbonInpu
             };
             let label = part(0);
             let metrics = part(1);
-            let choices: Vec<_> = (2..).map(part).take_while(|&value| value != 0).collect();
+            let choices: Vec<_> = (2..)
+                .step_by(2)
+                .map_while(|index| {
+                    let code = part(index);
+                    (code != 0).then(|| {
+                        (crate::ui_abi::PrintItemChoice::from_code(code), part(index + 1))
+                    })
+                })
+                .collect();
             (
                 ribbon_input(ui, label, metrics, 0),
-                choices.into_iter().map(|choice| ui.text(choice)).collect(),
+                choices
+                    .into_iter()
+                    .map(|(choice, label)| (choice, ui.text(label)))
+                    .collect(),
             )
         })
     })
@@ -5747,15 +5760,24 @@ mod tests {
 
     #[test]
     fn bundled_guest_defines_print_error_and_note_options() {
-        use crate::ui_abi::PrintItem;
+        use crate::ui_abi::{PrintItem, PrintItemChoice::*};
         let (errors, error_choices) = print_item(PrintItem::Errors);
         assert_eq!((&*errors.label, errors.width), ("エラー", 112));
         assert_eq!(errors.text_size, 15.);
-        assert_eq!(error_choices, &["そのまま", "空欄", "--", "#N/A"]);
+        assert!(error_choices.iter().map(|(id, label)| (*id, label.as_str())).eq([
+            (ErrorDisplayed, "そのまま"),
+            (ErrorBlank, "空欄"),
+            (ErrorDash, "--"),
+            (ErrorNotAvailable, "#N/A"),
+        ]));
         let (notes, note_choices) = print_item(PrintItem::Notes);
         assert_eq!((&*notes.label, notes.width), ("注釈", 145));
         assert_eq!(notes.text_size, 15.);
-        assert_eq!(note_choices, &["印刷しない", "画面どおり", "シートの末尾"]);
+        assert!(note_choices.iter().map(|(id, label)| (*id, label.as_str())).eq([
+            (NoteNone, "印刷しない"),
+            (NoteAsDisplayed, "画面どおり"),
+            (NoteAtEnd, "シートの末尾"),
+        ]));
     }
 
     #[test]

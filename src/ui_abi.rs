@@ -1445,6 +1445,33 @@ pub enum PrintItem {
     Notes,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum PrintItemChoice {
+    ErrorDisplayed = 1,
+    ErrorBlank,
+    ErrorDash,
+    ErrorNotAvailable,
+    NoteNone,
+    NoteAsDisplayed,
+    NoteAtEnd,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PrintItemChoice {
+    pub fn from_code(code: u64) -> Self {
+        [
+            Self::ErrorDisplayed,
+            Self::ErrorBlank,
+            Self::ErrorDash,
+            Self::ErrorNotAvailable,
+            Self::NoteNone,
+            Self::NoteAsDisplayed,
+            Self::NoteAtEnd,
+        ][(code - 1) as usize]
+    }
+}
+
 impl PrintField {
     pub const ALL: [Self; 34] = [
         Self::Range,
