@@ -228,6 +228,9 @@ pub(crate) fn border_changes(
         .into_iter()
         .flatten()
         .flat_map(move |r| (b..=d).map(move |c| (r, c)));
+    let mut merges = MergeRows::new(&sheet.merges);
+    let mut merge_row = 0;
+    let mut row_merges = Vec::new();
     for (r, c) in perimeter.chain(interior) {
         let sides = [
             left && (all || c == b),
@@ -243,15 +246,32 @@ pub(crate) fn border_changes(
         {
             continue;
         }
+        // All adds edges between logical cells, including merged cells.
+        if preset == All && r != merge_row {
+            merge_row = r;
+            row_merges.clear();
+            row_merges.extend(merges.at(r));
+            row_merges.sort_unstable_by_key(|&(_, left, _, _)| left);
+            row_merges.reverse();
+        }
+        while row_merges.last().is_some_and(|&(_, _, _, right)| right < c) {
+            row_merges.pop();
+        }
+        let visible = match row_merges.last() {
+            Some(&(top, left, bottom, right)) if left <= c => {
+                [c == left, c == right, r == top, r == bottom]
+            }
+            _ => [true; 4],
+        };
         let edges = pending_borders(sheet, &mut changes, r, c);
-        for (set, edge) in sides.into_iter().zip([
+        for ((set, visible), edge) in sides.into_iter().zip(visible).zip([
             &mut edges.left,
             &mut edges.right,
             &mut edges.top,
             &mut edges.bottom,
         ]) {
             if set {
-                *edge = value.clone();
+                *edge = if visible { value.clone() } else { None };
             }
         }
         if preset == NoBorder {
@@ -399,6 +419,35 @@ fn large_outline_borders_only_create_cells_on_the_affected_edges() {
         Some(line.clone())
     );
     assert!(apply_borders(&mut column, (1, 3, 1_048_576, 3), BorderPreset::Left, line).is_err());
+}
+
+#[test]
+fn all_borders_follow_merged_perimeters() {
+    let mut sheet = Sheet::new("Sheet1");
+    sheet.merges.push("B2:C3".into());
+    let line = CellBorder {
+        style: "thin".into(),
+        color: [0, 0, 0],
+    };
+    sheet.ensure_cell(2, 2).style.borders.bottom = Some(line.clone());
+
+    apply_borders(&mut sheet, (2, 3, 3, 4), BorderPreset::All, line.clone()).unwrap();
+
+    for (row, col, expected) in [
+        (2, 2, [true, false, true, false]),
+        (2, 3, [false, true, true, false]),
+        (3, 2, [true, false, false, true]),
+        (3, 3, [false, true, false, true]),
+        (2, 4, [true; 4]),
+        (3, 4, [true; 4]),
+    ] {
+        let borders = &sheet.cell_style(row, col).unwrap().borders;
+        assert_eq!(
+            [&borders.left, &borders.right, &borders.top, &borders.bottom]
+                .map(Option::as_ref),
+            expected.map(|present| present.then_some(&line))
+        );
+    }
 }
 
 #[test]
