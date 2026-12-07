@@ -3731,7 +3731,26 @@ mod format_editor_tests {
                 );
                 assert!(state.break_drag.is_some());
                 let deadline = state.edge_scroll_at.unwrap();
+                let before_scroll = state.break_drag.as_ref().unwrap().target;
                 let old_rows = std::mem::replace(&mut grid.rows, vec![8, 9, 10, 11]);
+                let refresh_preview = |state: &mut GridState, deadline| {
+                    let early = deadline - iced::time::Duration::from_millis(1);
+                    let (message, request, _) = canvas::Program::update(
+                        &grid,
+                        state,
+                        &canvas::Event::Window(iced::window::Event::RedrawRequested(early)),
+                        bounds,
+                        mouse::Cursor::Available(edge),
+                    )
+                    .unwrap()
+                    .into_inner();
+                    assert!(message.is_none());
+                    assert!(matches!(request, iced::window::RedrawRequest::At(time) if time == deadline));
+                };
+                refresh_preview(&mut state, deadline);
+                let after_scroll = state.break_drag.as_ref().unwrap().target;
+                assert!(after_scroll.is_some());
+                assert_ne!(before_scroll, after_scroll);
                 let action = canvas::Program::update(
                     &grid,
                     &mut state,
@@ -3746,6 +3765,7 @@ mod format_editor_tests {
                 let next_deadline = state.edge_scroll_at.unwrap();
                 assert!(next_deadline > deadline);
                 let progress = state.edge_scroll_progress;
+                refresh_preview(&mut state, next_deadline);
                 let reverse = Point::new(start.x, grid.grid_body(bounds).y - 2.);
                 let action = canvas::Program::update(
                     &grid,
@@ -3760,6 +3780,7 @@ mod format_editor_tests {
                 );
                 state.edge_scroll_progress = progress;
                 state.edge_scroll_at = Some(next_deadline);
+                refresh_preview(&mut state, next_deadline);
                 let stopped = canvas::Program::update(
                     &grid,
                     &mut state,
@@ -64429,6 +64450,7 @@ impl GridState {
         let now = redraw.unwrap_or_else(iced::time::Instant::now);
         self.edge_scroll_at = Some(now + Self::EDGE_SCROLL_INTERVAL);
         if self.fill_drag.is_some()
+            || self.break_drag.is_some()
             || matches!(message, Message::GridExtendAtEdge { .. } | Message::GridDragDimension { .. })
         {
             self.drag_scroll_recheck = true;
@@ -64968,7 +64990,7 @@ impl canvas::Program<Message> for Grid<'_> {
             });
             let event = match event {
                 canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => E::Move,
-                _ if redraw.is_some() => E::Move,
+                _ if redraw.is_some() || drag_scroll_recheck => E::Move,
                 canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                     E::Release
                 }
@@ -64987,6 +65009,9 @@ impl canvas::Program<Message> for Grid<'_> {
                 A::UpdatePageBreakDrag => {
                     drag.target =
                         drag_point.and_then(|point| self.break_drag_target(drag, point, bounds));
+                    if drag_scroll_recheck {
+                        return Some(state.capture_until_edge_scroll());
+                    }
                     if let Some(position) = position
                         && !self.sheet.print.fit_width
                         && self
@@ -65041,6 +65066,7 @@ impl canvas::Program<Message> for Grid<'_> {
                         GRID_BREAK_PIN_WHOLE,
                     };
                     state.edge_scroll_at = None;
+                    state.drag_scroll_recheck = false;
                     state.edge_scroll_progress = None;
                     let drag = state.break_drag.take().unwrap();
                     let to = drag_point
@@ -65111,6 +65137,7 @@ impl canvas::Program<Message> for Grid<'_> {
                 }
                 A::CancelPageBreakDrag => {
                     state.edge_scroll_at = None;
+                    state.drag_scroll_recheck = false;
                     state.edge_scroll_progress = None;
                     state.break_drag = None;
                     return Some(canvas::Action::request_redraw().and_capture());
