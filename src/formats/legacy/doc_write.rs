@@ -2982,6 +2982,7 @@ impl Default for InitialWordOptions<'_> {
             page_borders: &[],
             ruby_fields: false,
             headers: None,
+            even_headers: false,
         }
     }
 }
@@ -2999,6 +3000,7 @@ struct InitialWordOptions<'a> {
     page_borders: &'a [u8],
     ruby_fields: bool,
     headers: Option<&'a [Vec<String>; 6]>,
+    even_headers: bool,
 }
 
 fn doc_page_alignment_code(alignment: PageAlignment) -> u8 {
@@ -3159,6 +3161,7 @@ fn initial_document_streams_with_runs(
 
     append_table_entry(&mut word, &mut table, FIB_PAIRS, 1, &initial_stylesheet())?;
     let mut dop = [0; 500]; // Dop97
+    dop[0] = u8::from(options.even_headers); // fFacingPages
     dop[10..12].copy_from_slice(&options.tab_twips.to_le_bytes());
     set_dop_binding(&mut dop, options.binding);
     append_table_entry(&mut word, &mut table, FIB_PAIRS, 31, &dop)?;
@@ -3425,6 +3428,56 @@ fn saves_docx_header_and_footer_ruby_to_doc() {
     for (slot, kind, reading) in [(7, "header", "とうきょう"), (9, "footer", "きょうと")] {
         let part = package.get(&doc_header_part(slot, kind)).unwrap();
         assert_eq!(docx::ruby_readings(&part)[0].reading, reading);
+    }
+}
+
+#[test]
+fn keeps_first_and_even_header_ruby_and_blank_variants_in_doc() {
+    use word_headers::{Edit, Target, Variant};
+    let mut doc = Document::new(Kind::Document);
+    doc.set_text("本文");
+    for (footer, variant, base, reading) in [
+        (false, Variant::Default, "東京", "とうきょう"),
+        (false, Variant::First, "京都", "きょうと"),
+        (true, Variant::Even, "大阪", "おおさか"),
+    ] {
+        let target = Target { footer, variant };
+        word_headers::edit(&mut doc, target, 0, Edit::Text(base.into())).unwrap();
+        word_headers::edit(
+            &mut doc,
+            target,
+            0,
+            Edit::RubyReading {
+                selection: 0..base.len(),
+                reading: reading.into(),
+                base: None,
+            },
+        )
+        .unwrap();
+    }
+    word_headers::set_flags(&mut doc, true, true).unwrap();
+    let path =
+        std::env::temp_dir().join(format!("wxele-header-variants-{}.doc", std::process::id()));
+    crate::formats::save(&mut doc, &path).unwrap();
+    let saved = crate::formats::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let package = docx::write(&saved).unwrap();
+    let root = package.get("word/document.xml").unwrap();
+    assert_eq!(
+        word_headers::flags(&package, &root, 0).unwrap(),
+        (true, true)
+    );
+    for (slot, kind, reading) in [
+        (7, "header", "とうきょう"),
+        (10, "header", "きょうと"),
+        (8, "footer", "おおさか"),
+    ] {
+        let part = package.get(&doc_header_part(slot, kind)).unwrap();
+        assert_eq!(docx::ruby_readings(&part)[0].reading, reading);
+    }
+    for (slot, kind) in [(6, "header"), (11, "footer")] {
+        let part = package.get(&doc_header_part(slot, kind)).unwrap();
+        assert!(docx::paragraph_text(part.child("p").unwrap()).is_empty());
     }
 }
 
@@ -4394,7 +4447,13 @@ fn generated_header_text(
     Ok(story)
 }
 
-fn take_generated_headers(package: &mut Package) -> Result<Option<[Vec<String>; 6]>> {
+struct GeneratedHeaders {
+    stories: [Vec<String>; 6],
+    first: bool,
+    even: bool,
+}
+
+fn take_generated_headers(package: &mut Package) -> Result<Option<GeneratedHeaders>> {
     const DOCUMENT: &str = "word/document.xml";
     const RELS: &str = "word/_rels/document.xml.rels";
     const TYPES: &str = "[Content_Types].xml";
@@ -4413,6 +4472,7 @@ fn take_generated_headers(package: &mut Package) -> Result<Option<[Vec<String>; 
     let [(_, section)] = sections.as_slice() else {
         return Err(FALLBACK.into());
     };
+    let (first, even) = word_headers::flags(package, &root, 0)?;
     let mut rels = word_headers::relationships(package)?;
     let mut types = package.get(TYPES)?;
     let mut stories: [Vec<String>; 6] = Default::default();
@@ -4423,15 +4483,17 @@ fn take_generated_headers(package: &mut Package) -> Result<Option<[Vec<String>; 
             .local()
             .strip_suffix("Reference")
             .ok_or(FALLBACK)?;
-        if reference.attr("w:type") != Some("default")
-            || reference.attrs.iter().any(|(name, _)| {
-                !matches!(name.as_str(), "w:type" | "r:id") && !name.starts_with("xmlns:")
-            })
-            || reference.elements().next().is_some()
+        if reference.attrs.iter().any(|(name, _)| {
+            !matches!(name.as_str(), "w:type" | "r:id") && !name.starts_with("xmlns:")
+        }) || reference.elements().next().is_some()
         {
             return Err(FALLBACK.into());
         }
-        let index = if kind == "header" { 1 } else { 3 };
+        let variant = reference.attr("w:type").unwrap_or("default");
+        let index = DOC_HEADER_VARIANTS
+            .iter()
+            .position(|&slot| slot == (kind, variant))
+            .ok_or(FALLBACK)?;
         let id = reference.attr("r:id").ok_or(FALLBACK)?;
         let mut matches = rels.elements().filter(|rel| rel.attr("Id") == Some(id));
         let rel = matches.next().ok_or(FALLBACK)?;
@@ -4465,10 +4527,53 @@ fn take_generated_headers(package: &mut Package) -> Result<Option<[Vec<String>; 
     section
         .children
         .retain(|node| !matches!(node, Node::Element(reference) if refs(reference)));
+    remove_generated_header_flag(section, "titlePg")?;
     package.put(DOCUMENT, &root);
     package.put(RELS, &rels);
     package.put(TYPES, &types);
-    Ok(Some(stories))
+    if let Some(path) =
+        super::super::docx_theme::related_part(package, "settings", "word/settings.xml")?
+    {
+        let mut settings = package.get(&path)?;
+        remove_generated_header_flag(&mut settings, "evenAndOddHeaders")?;
+        package.put(&path, &settings);
+    }
+    // Active first/even slots require guard paragraphs even when OOXML
+    // represents an empty header or footer by omitting its reference.
+    for index in [0, 2]
+        .into_iter()
+        .filter(|_| even)
+        .chain([4, 5].into_iter().filter(|_| first))
+    {
+        if stories[index].is_empty() {
+            stories[index].push(String::new());
+        }
+    }
+    Ok(Some(GeneratedHeaders {
+        stories,
+        first,
+        even,
+    }))
+}
+
+fn remove_generated_header_flag(parent: &mut Element, name: &str) -> Result<()> {
+    let mut flags = parent
+        .elements()
+        .filter(|element| element.namespace_uri() == Some(WORD_NS) && element.local() == name);
+    if let Some(flag) = flags.next() {
+        if flags.next().is_some()
+            || !flag.children.is_empty()
+            || flag.attrs.iter().any(|(key, value)| {
+                key != "w:val"
+                    || !matches!(value.as_str(), "1" | "0" | "true" | "false" | "on" | "off")
+            })
+        {
+            return Err(FALLBACK.into());
+        }
+        drop(flags);
+        parent.remove_ns(name, WORD_NS);
+    }
+    Ok(())
 }
 
 fn expand_generated_ruby(
@@ -4685,6 +4790,9 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
         let mut plain = docx::write(&plain)?;
         let mut target = docx::write(doc)?;
         headers = take_generated_headers(&mut target)?;
+        if headers.as_ref().is_some_and(|headers| headers.first) {
+            section_edits.push((0x300A, 1)); // sprmSFTitlePage
+        }
         if docx::document_has_ruby(doc)? {
             ruby_fields = generated_ruby_projection(&mut target)?;
             if (ruby_fields.is_empty() && headers.is_none())
@@ -4775,7 +4883,8 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
             section_edits: &section_edits,
             page_borders: &page_borders,
             ruby_fields: !ruby_fields.is_empty(),
-            headers: headers.as_ref(),
+            headers: headers.as_ref().map(|headers| &headers.stories),
+            even_headers: headers.as_ref().is_some_and(|headers| headers.even),
         },
         encoded_runs,
         default_font.as_deref(),
@@ -4785,7 +4894,12 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
     let saved = read_doc_streams(&word, &table, &data)?;
     if let Some(headers) = &headers {
         let projected = docx::write(&saved)?;
+        let root = projected.get("word/document.xml")?;
+        if word_headers::flags(&projected, &root, 0)? != (headers.first, headers.even) {
+            return Err(FALLBACK.into());
+        }
         for (index, story) in headers
+            .stories
             .iter()
             .enumerate()
             .filter(|(_, story)| !story.is_empty())

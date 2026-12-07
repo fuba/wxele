@@ -342,7 +342,7 @@ fn at_mut<'a>(e: &'a mut Element, path: &[usize]) -> Result<&'a mut Element> {
         Ok(e)
     }
 }
-fn flags(p: &Package, root: &Element, section_index: usize) -> Result<(bool, bool)> {
+pub(super) fn flags(p: &Package, root: &Element, section_index: usize) -> Result<(bool, bool)> {
     let first = selected_section(root, section_index)
         .and_then(|s| child(s, "titlePg"))
         .is_some_and(super::docx_styles::on);
