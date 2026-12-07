@@ -635,17 +635,19 @@ fn spool_batches_for(
     let mut report = PrintReport::default();
     let input_slots = listed_options
         .map(|listing| listed_spool_choices(listing, "InputSlot").unwrap_or_default());
-    let duplex_option = listed_options.and_then(|listing| {
-        [
-            "Duplex",
-            "JCLDuplex",
-            "EFDuplex",
-            "EFDuplexing",
-            "KD03Duplex",
-        ]
-        .into_iter()
-        .find_map(|key| listed_spool_choices(listing, key).map(|choices| (key, choices)))
-    });
+    let duplex_options = [
+        "Duplex",
+        "JCLDuplex",
+        "EFDuplex",
+        "EFDuplexing",
+        "KD03Duplex",
+    ]
+    .into_iter()
+    .filter_map(|key| {
+        let choices = listed_spool_choices(listed_options?, key)?;
+        Some((key, choices))
+    })
+    .collect::<Vec<_>>();
     let gray_model = listed_options
         .and_then(|listing| listed_spool_choices(listing, "ColorModel"))
         .and_then(|choices| {
@@ -710,8 +712,8 @@ fn spool_batches_for(
             };
             options.push(format!("sides={ipp}"));
             // A saved PPD option takes precedence over sides in CUPS.
-            if let Some((key, choices)) = duplex_option
-                && let Some(choice) = choices
+            for (key, choices) in &duplex_options {
+                if let Some(choice) = choices
                     .split_ascii_whitespace()
                     .map(|choice| choice.trim_start_matches('*'))
                     .find(|choice| {
@@ -719,8 +721,9 @@ fn spool_batches_for(
                             .iter()
                             .any(|expected| choice.eq_ignore_ascii_case(expected))
                     })
-            {
-                options.push(format!("{key}={choice}"));
+                {
+                    options.push(format!("{key}={choice}"));
+                }
             }
         }
         if page_is_draft(page) {
@@ -1535,7 +1538,13 @@ mod tests {
             None,
             spool_queue_settings(&refs, |list| {
                 assert!(list);
-                Some("JCLDuplex/Two-sided: *LongEdge False ShortEdge".into())
+                Some(
+                    concat!(
+                        "Duplex/Two-sided: *None DuplexNoTumble\n",
+                        "JCLDuplex/Two-sided: *LongEdge False ShortEdge",
+                    )
+                    .into(),
+                )
             })
             .1
             .as_deref(),
@@ -1543,7 +1552,9 @@ mod tests {
         .unwrap();
         assert_eq!(batches[0].options.last().unwrap(), "JCLDuplex=ShortEdge");
         assert_eq!(batches[1].options.len(), 1);
+        assert!(batches[2].options.contains(&"Duplex=None".into()));
         assert_eq!(batches[2].options.last().unwrap(), "JCLDuplex=False");
+        assert!(batches[3].options.contains(&"Duplex=DuplexNoTumble".into()));
         assert_eq!(batches[3].options.last().unwrap(), "JCLDuplex=LongEdge");
     }
 
