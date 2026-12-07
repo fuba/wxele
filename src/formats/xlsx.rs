@@ -4967,18 +4967,35 @@ pub(crate) fn has_cell_annotations(
     sheet: &Sheet,
     area: PrintArea,
 ) -> Result<bool> {
-    Ok(has_cell_hyperlinks(package, sheet, area)? || has_cell_notes(package, sheet, area)?)
+    has_cell_annotations_matching(package, sheet, |other| annotation_ranges_overlap(area, other))
 }
 
 pub(crate) fn has_cell_notes(package: &Package, sheet: &Sheet, area: PrintArea) -> Result<bool> {
+    has_cell_notes_matching(package, sheet, |other| annotation_ranges_overlap(area, other))
+}
+
+pub(crate) fn has_cell_annotations_matching(
+    package: &Package,
+    sheet: &Sheet,
+    intersects: impl Fn(PrintArea) -> bool,
+) -> Result<bool> {
+    Ok(has_cell_hyperlinks_matching(package, sheet, &intersects)?
+        || has_cell_notes_matching(package, sheet, intersects)?)
+}
+
+fn annotation_ranges_overlap(area: PrintArea, (top, left, bottom, right): PrintArea) -> bool {
+    top <= area.2 && area.0 <= bottom && left <= area.3 && area.1 <= right
+}
+
+fn has_cell_notes_matching(
+    package: &Package,
+    sheet: &Sheet,
+    intersects: impl Fn(PrintArea) -> bool,
+) -> Result<bool> {
     let Some(part) = sheet.source_part.as_deref() else {
         return Ok(false);
     };
-    let intersects = |reference: &str| {
-        crate::model::range(reference).is_some_and(|(top, left, bottom, right)| {
-            top <= area.2 && area.0 <= bottom && left <= area.3 && area.1 <= right
-        })
-    };
+    let intersects = |reference: &str| crate::model::range(reference).is_some_and(&intersects);
     let relationships = super::charts::relpath(part);
     if package.parts.contains_key(&relationships) {
         let links = package.get(&relationships)?;
@@ -5011,10 +5028,10 @@ pub(crate) fn has_cell_notes(package: &Package, sheet: &Sheet, area: PrintArea) 
     }))
 }
 
-pub(crate) fn has_cell_hyperlinks(
+fn has_cell_hyperlinks_matching(
     package: &Package,
     sheet: &Sheet,
-    area: PrintArea,
+    intersects: impl Fn(PrintArea) -> bool,
 ) -> Result<bool> {
     let Some(part) = sheet.source_part.as_deref() else {
         return Ok(false);
@@ -5022,11 +5039,9 @@ pub(crate) fn has_cell_hyperlinks(
     let root = package.get(part)?;
     Ok(root.child_ns("hyperlinks", NS).is_some_and(|links| {
         links.elements().any(|link| {
-            link.attr("ref").and_then(crate::model::range).is_some_and(
-                |(top, left, bottom, right)| {
-                    top <= area.2 && area.0 <= bottom && left <= area.3 && area.1 <= right
-                },
-            )
+            link.attr("ref")
+                .and_then(crate::model::range)
+                .is_some_and(&intersects)
         })
     }))
 }

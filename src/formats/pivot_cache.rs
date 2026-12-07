@@ -4629,6 +4629,23 @@ pub(crate) fn resize_table_rows(
             }
         }
     }
+    if !calculated_cells.is_empty() {
+        let mut writes = BTreeMap::<u32, BTreeSet<u32>>::new();
+        for &(row, col, _) in &calculated_cells {
+            writes.entry(col).or_default().insert(row);
+        }
+        if super::xlsx::has_cell_annotations_matching(
+            package,
+            sheet,
+            |(top, left, bottom, right)| {
+                writes
+                    .range(left..=right)
+                    .any(|(_, rows)| rows.range(top..=bottom).next().is_some())
+            },
+        )? {
+            return Err("計算列の展開先にメモまたはリンクがあります".into());
+        }
+    }
     let reference = format!("{}:{}", address(top, left), address(bottom, right));
     if let Some(filter) = table.child_mut("autoFilter") {
         let old_filter = (old.0, old.1, old.2 - totals, old.3);
@@ -7663,6 +7680,22 @@ mod tests {
                 "{cell}",
             );
         }
+        let mut annotated = subtotal.clone();
+        let package = std::sync::Arc::make_mut(annotated.package.as_mut().unwrap());
+        let mut sheet = package.get(&totals_sheet_part).unwrap();
+        let mut links = sheet.new_child("hyperlinks");
+        links.push(
+            links
+                .new_child("hyperlink")
+                .with("ref", "C5")
+                .with("location", "A1"),
+        );
+        sheet.push(links);
+        package.put(&totals_sheet_part, &sheet);
+        assert_eq!(
+            resize_table_rows(&annotated, 0, (1, 1, 6, 3)).err().as_deref(),
+            Some("計算列の展開先にメモまたはリンクがあります"),
+        );
         let mut conflicting = subtotal.clone();
         let Content::Sheets(sheets) = &mut conflicting.content else {
             panic!()
