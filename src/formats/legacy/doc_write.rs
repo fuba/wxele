@@ -3476,6 +3476,14 @@ fn saves_docx_header_and_footer_ruby_to_doc() {
     let mut source = docx::write(&doc).unwrap();
     let mut header = source.get("word/header1.xml").unwrap();
     let paragraph = header.child_ns_mut("p", WORD_NS).unwrap();
+    let mut format = docx::paragraph_format(paragraph);
+    format.indent.left = 36.;
+    format.indent.right = 8.;
+    format.indent.first_line = 4.;
+    format.before = 5.;
+    format.after = Some(3.);
+    format.line = Some(ParagraphLineSpacing::Exact(18.));
+    docx::patch_paragraph_format(paragraph, &format);
     docx::patch_paragraph_tab(
         paragraph,
         2880,
@@ -3521,7 +3529,7 @@ fn saves_docx_header_and_footer_ruby_to_doc() {
     crate::formats::save(&mut doc, &modern_path).unwrap();
     let mut doc = crate::formats::open(&modern_path).unwrap();
     std::fs::remove_file(modern_path).unwrap();
-    let printed_x = |document: &Document| {
+    let print_positions = |document: &Document| {
         let pages =
             crate::layout::pages(document, &mut crate::layout::TextEngine::default()).unwrap();
         ["東", "都"].map(|text| {
@@ -3529,21 +3537,25 @@ fn saves_docx_header_and_footer_ruby_to_doc() {
                 .draws
                 .iter()
                 .find_map(|draw| match draw {
-                    crate::layout::Draw::Glyph(glyph) if glyph.unicode == text => Some(glyph.x),
+                    crate::layout::Draw::Glyph(glyph) if glyph.unicode == text => {
+                        Some([glyph.x, glyph.y])
+                    }
                     _ => None,
                 })
                 .unwrap()
         })
     };
-    let expected_x = printed_x(&doc);
+    let expected = print_positions(&doc);
     crate::formats::save(&mut doc, &path).unwrap();
     let saved = crate::formats::open(&path).unwrap();
     std::fs::remove_file(path).unwrap();
-    for (actual, expected) in printed_x(&saved).into_iter().zip(expected_x) {
-        assert!(
-            (actual - expected).abs() < 1.,
-            "print x: {actual} versus {expected}"
-        );
+    for (actual, expected) in print_positions(&saved).into_iter().zip(expected) {
+        for (actual, expected) in actual.into_iter().zip(expected) {
+            assert!(
+                (actual - expected).abs() < 1.,
+                "print position: {actual} versus {expected}"
+            );
+        }
     }
     let package = docx::write(&saved).unwrap();
     for (slot, kind, reading, fields) in [
@@ -3554,8 +3566,21 @@ fn saves_docx_header_and_footer_ruby_to_doc() {
         assert_eq!(docx::ruby_readings(&part)[0].reading, reading);
         if kind == "header" {
             let paragraph = part.child("p").unwrap();
+            let format = docx::paragraph_format(paragraph);
             assert_eq!(
-                docx::paragraph_format(paragraph).tabs,
+                (
+                    format.indent.left,
+                    format.indent.right,
+                    format.indent.first_line
+                ),
+                (36., 8., 4.)
+            );
+            assert_eq!(
+                (format.before, format.after, format.line),
+                (5., Some(3.), Some(ParagraphLineSpacing::Exact(18.)))
+            );
+            assert_eq!(
+                format.tabs,
                 vec![TabStop {
                     position: 144.,
                     alignment: TabAlignment::End,
@@ -4680,6 +4705,49 @@ fn generated_header_properties_supported(properties: &Element) -> bool {
                                 )
                         })
                 }
+                "ind" => {
+                    property.children.is_empty()
+                        && property.attrs.iter().all(|(name, value)| {
+                            matches!(
+                                name.as_str(),
+                                "w:left"
+                                    | "w:right"
+                                    | "w:start"
+                                    | "w:end"
+                                    | "w:firstLine"
+                                    | "w:hanging"
+                            ) && docx::page_measure_points(value).is_some()
+                        })
+                }
+                "spacing" => {
+                    property.children.is_empty()
+                        && property
+                            .attrs
+                            .iter()
+                            .all(|(name, value)| match name.as_str() {
+                                "w:before" | "w:after" => docx::page_measure_points(value)
+                                    .is_some_and(|points| points >= 0.),
+                                "w:lineRule" => {
+                                    matches!(value.as_str(), "auto" | "exact" | "atLeast")
+                                }
+                                "w:line"
+                                    if matches!(
+                                        property.attr("w:lineRule"),
+                                        Some("exact" | "atLeast")
+                                    ) =>
+                                {
+                                    docx::page_measure_points(value)
+                                        .is_some_and(|points| points >= 0.)
+                                }
+                                "w:line" => value.parse::<u16>().is_ok(),
+                                "w:beforeAutospacing" | "w:afterAutospacing" => matches!(
+                                    value.as_str(),
+                                    "0" | "false" | "off" | "1" | "true" | "on"
+                                ),
+                                "w:beforeLines" | "w:afterLines" => value.parse::<u32>().is_ok(),
+                                _ => false,
+                            })
+                }
                 _ => false,
             }
     })
@@ -4799,6 +4867,16 @@ fn generated_header_text(
         let format = docx::paragraph_format(paragraph);
         output.format.alignment = format.alignment;
         output.format.tabs = format.tabs;
+        output.format.indent = format.indent;
+        output.format.before = format.before;
+        output.format.after = format.after.filter(|&value| value != 0.);
+        output.format.before_lines = format.before_lines;
+        output.format.after_lines = format.after_lines;
+        output.format.before_auto = format.before_auto;
+        output.format.after_auto = format.after_auto;
+        output.format.line = format
+            .line
+            .filter(|&line| line != ParagraphLineSpacing::Multiple(1.));
         story.push(output);
     }
     if story.is_empty() || fields.peek().is_some() {

@@ -2514,12 +2514,25 @@ impl<'a> DocHeaderStories<'a> {
                 let story_start = self.start as usize + start;
                 apply_paragraph_properties(story_start..story_start + story.len(), &mut paragraphs);
                 for (element, paragraph) in part.elements_mut().zip(paragraphs) {
-                    if paragraph.format.alignment != ParagraphAlignment::Left {
-                        let mut format = docx::paragraph_format(element);
-                        format.alignment = paragraph.format.alignment;
-                        docx::patch_paragraph_format(element, &format);
-                    }
-                    for tab in paragraph.format.tabs {
+                    let properties = paragraph.format;
+                    let mut format = docx::paragraph_format(element);
+                    format.alignment = properties.alignment;
+                    format.indent = properties.indent;
+                    format.before = properties.before;
+                    format.after = properties
+                        .after
+                        .filter(|&value| value != 0.)
+                        .or(format.after);
+                    format.before_lines = properties.before_lines;
+                    format.after_lines = properties.after_lines;
+                    format.before_auto = properties.before_auto;
+                    format.after_auto = properties.after_auto;
+                    format.line = properties
+                        .line
+                        .filter(|&line| line != ParagraphLineSpacing::Multiple(1.))
+                        .or(format.line);
+                    docx::patch_paragraph_format(element, &format);
+                    for tab in properties.tabs {
                         docx::patch_paragraph_tab(
                             element,
                             (tab.position * 20.).round() as i32,

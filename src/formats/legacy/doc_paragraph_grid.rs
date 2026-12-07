@@ -1418,13 +1418,11 @@ pub(super) fn append_initial_paragraph_table(
         };
         set_options(&mut base, DEFAULT_OPTIONS);
         let changes = stage_options(&mut base, paragraph)?;
-        let tabs = tab_records(&[], &paragraph.format.tabs)?;
         let mut properties = Vec::new();
         let mark = marks.get(index);
-        if !changes.is_empty() || !tabs.is_empty() || mark.is_some_and(|mark| mark.in_table) {
+        if !changes.is_empty() || mark.is_some_and(|mark| mark.in_table) {
             properties.extend([0, 0]); // Normal style index.
             replace_options(&[], &changes, &mut properties)?;
-            properties.extend(tabs);
             if mark.is_some_and(|mark| mark.in_table) {
                 properties.extend([0x16, 0x24, 1]);
             }
