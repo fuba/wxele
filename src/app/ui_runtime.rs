@@ -96,6 +96,7 @@ struct UiRuntime {
     chart_bubble_spec: TypedFunc<(u32, u32), u64>,
     chart_bubble_states: TypedFunc<(u32, u32, u32), u32>,
     chart_scatter_spec: TypedFunc<(u32, u32), u64>,
+    chart_filled_point_spec: TypedFunc<(u32, u32, u32), u64>,
     chart_axis_label_spec: TypedFunc<(u32, u32), u64>,
     word_insert_states: TypedFunc<(i32, i32, u32), u64>,
     word_insert_label: TypedFunc<(u32, i32), u64>,
@@ -373,6 +374,7 @@ impl UiRuntime {
             chart_bubble_spec: instance.get_typed_func(&store, "chart_bubble_spec")?,
             chart_bubble_states: instance.get_typed_func(&store, "chart_bubble_states")?,
             chart_scatter_spec: instance.get_typed_func(&store, "chart_scatter_spec")?,
+            chart_filled_point_spec: instance.get_typed_func(&store, "chart_filled_point_spec")?,
             chart_axis_label_spec: instance.get_typed_func(&store, "chart_axis_label_spec")?,
             word_insert_states: instance.get_typed_func(&store, "word_insert_states")?,
             word_insert_label: instance.get_typed_func(&store, "word_insert_label")?,
@@ -4593,6 +4595,62 @@ pub(super) fn chart_scatter_styles() -> &'static [(String, String); 5] {
             })
         })
     })
+}
+
+pub(super) struct ChartFilledPointSpec {
+    pub fields: [RibbonInput; 5],
+    pub headings: [String; 2],
+}
+
+pub(super) fn chart_filled_point_spec(bubble: bool) -> &'static ChartFilledPointSpec {
+    static SPECS: [OnceLock<ChartFilledPointSpec>; 2] = [const { OnceLock::new() }; 2];
+    SPECS[usize::from(bubble)].get_or_init(|| {
+        UI.with_borrow_mut(|ui| {
+            let read = |ui: &mut UiRuntime, index, part| {
+                ui.chart_filled_point_spec
+                    .call(&mut ui.store, (u32::from(bubble), index, part))
+                    .expect("read chart point styles from Wasm")
+            };
+            ChartFilledPointSpec {
+                fields: std::array::from_fn(|index| {
+                    let [label, metrics, hint] = [0, 1, 2].map(|part| read(ui, index as u32, part));
+                    ribbon_input(ui, label, metrics, hint)
+                }),
+                headings: [5, 6].map(|index| {
+                    let label = read(ui, index, 0);
+                    ui.text(label)
+                }),
+            }
+        })
+    })
+}
+
+#[test]
+fn filled_point_controls_keep_chart_specific_labels_and_shared_dimensions() {
+    let bars = chart_filled_point_spec(false);
+    let bubbles = chart_filled_point_spec(true);
+    assert_eq!(
+        bars.headings.each_ref().map(String::as_str),
+        ["棒ごとの塗り", "選択した棒の輪郭線"],
+    );
+    assert_eq!(
+        bubbles.headings.each_ref().map(String::as_str),
+        ["バブルごとの塗り", "選択したバブルの輪郭線"],
+    );
+    assert_eq!(
+        (&*bars.fields[0].label, &*bubbles.fields[0].label),
+        ("棒番号", "点番号"),
+    );
+    for spec in [bars, bubbles] {
+        assert_eq!(
+            spec.fields.each_ref().map(|field| field.width),
+            [49, 94, 94, 49, 116],
+        );
+        assert!(spec
+            .fields
+            .iter()
+            .all(|field| field.text_size == 11. && field.padding == [3, 3]));
+    }
 }
 
 pub(super) fn chart_scatter_field() -> &'static RibbonInput {

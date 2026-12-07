@@ -151,6 +151,40 @@ pub extern "C" fn chart_bubble_states(editable: u32, by_area: u32, negative: u32
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn chart_filled_point_spec(bubble: u32, index: u32, part: u32) -> u64 {
+    let (label, width, hint) = match index {
+        0 => (
+            if bubble != 0 { "点番号" } else { "棒番号" },
+            49,
+            "系列の元データの先頭を1とする番号です。非表示行も数えます。",
+        ),
+        1 => (
+            "色（系列）",
+            94,
+            "#RRGGBB または #RRGGBBAA。透明度 00 は塗りなし、空欄は系列の塗りです。",
+        ),
+        2 => (
+            "線色（系列）",
+            94,
+            "塗りと同じ番号が対象です。空欄は系列の色、透明度 00 は線なしです。",
+        ),
+        3 => ("幅 pt", 49, ""),
+        4 => ("400:300,100:200", 116, ""),
+        5 if bubble != 0 => ("バブルごとの塗り", 0, ""),
+        5 => ("棒ごとの塗り", 0, ""),
+        6 if bubble != 0 => ("選択したバブルの輪郭線", 0, ""),
+        6 => ("選択した棒の輪郭線", 0, ""),
+        _ => return 0,
+    };
+    match part {
+        0 => word_decoration_string(label),
+        1 => u64::from_le_bytes([width, 0, 0, 11, 3, 3, 0, 0]),
+        2 => word_decoration_string(hint),
+        _ => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn chart_scatter_spec(index: u32, part: u32) -> u64 {
     let options = [
         ("点のみ", "marker"),

@@ -4890,24 +4890,24 @@ impl App {
 
     fn chart_bar_point_controls(&self, bubble: bool) -> [Element<'_, Message>; 2] {
         use IconKind::Save;
+        let spec = ui_runtime::chart_filled_point_spec(bubble);
+        let [index, fill, stroke, width, dash] = &spec.fields;
+        let editable = !self.doc().read_only;
         [
             {
-                let editable = !self.doc().read_only;
                 group(
-                if bubble { "バブルごとの塗り" } else { "棒ごとの塗り" },
+                &spec.headings[0],
                 row![
                     hint(
-                        text_input(if bubble { "点番号" } else { "棒番号" }, &self.chart_bar_point_index)
-                            .on_input_maybe(editable.then_some(Message::ChartBarPointIndex))
-                            .size(11).padding(3).width(49),
-                        "系列の元データの先頭を1とする番号です。非表示行も数えます。",
+                        described_print_input(index, &index.label, &self.chart_bar_point_index)
+                            .on_input_maybe(editable.then_some(Message::ChartBarPointIndex)),
+                        &index.hint,
                     ),
                     hint(
-                        text_input("色（系列）", &self.chart_bar_point_color)
+                        described_print_input(fill, &fill.label, &self.chart_bar_point_color)
                             .on_input_maybe(editable.then_some(Message::ChartBarPointColor))
-                            .on_submit_maybe(editable.then_some(Message::ApplyChartBarPointFill))
-                            .size(11).padding(3).width(94),
-                        "#RRGGBB または #RRGGBBAA。透明度 00 は塗りなし、空欄は系列の塗りです。",
+                            .on_submit_maybe(editable.then_some(Message::ApplyChartBarPointFill)),
+                        &fill.hint,
                     ),
                     gradient_series_field(0, &self.chart_bar_point_gradient[0], |value| Message::ChartBarPointGradient(0, value), editable.then_some(Message::ApplyChartBarPointFill)),
                     gradient_series_field(1, &self.chart_bar_point_gradient[1], |value| Message::ChartBarPointGradient(1, value), editable.then_some(Message::ApplyChartBarPointFill)),
@@ -4917,21 +4917,18 @@ impl App {
             )
             },
             {
-                let editable = !self.doc().read_only;
                 group(
-                if bubble { "選択したバブルの輪郭線" } else { "選択した棒の輪郭線" },
+                &spec.headings[1],
                 row![
                     hint(
-                        text_input("線色（系列）", &self.chart_bar_point_outline[0])
+                        described_print_input(stroke, &stroke.label, &self.chart_bar_point_outline[0])
                             .on_input_maybe(editable.then_some(|value| Message::ChartBarPointOutline(0, value)))
-                            .on_submit_maybe(editable.then_some(Message::ApplyChartBarPointFill))
-                            .size(11).padding(3).width(94),
-                        "塗りと同じ番号が対象です。空欄は系列の色、透明度 00 は線なしです。",
+                            .on_submit_maybe(editable.then_some(Message::ApplyChartBarPointFill)),
+                        &stroke.hint,
                     ),
-                    text_input("幅 pt", &self.chart_bar_point_outline[1])
+                    described_print_input(width, &width.label, &self.chart_bar_point_outline[1])
                         .on_input_maybe(editable.then_some(|value| Message::ChartBarPointOutline(1, value)))
-                        .on_submit_maybe(editable.then_some(Message::ApplyChartBarPointFill))
-                        .size(11).padding(3).width(49),
+                        .on_submit_maybe(editable.then_some(Message::ApplyChartBarPointFill)),
                     pick_list(
                         std::iter::once(series::INHERIT_POINT_DASH)
                             .chain(series::MARKER_DASHES.iter().map(|&(label, _)| label)).collect::<Vec<_>>(),
@@ -4940,10 +4937,10 @@ impl App {
                     ).text_size(11).padding(3).width(105),
                 ].spacing(4).align_y(iced::Alignment::Center)
                     .extend((self.chart_bar_point_dash == series::CUSTOM_MARKER_DASH).then(|| {
-                        text_input("400:300,100:200", &self.chart_bar_point_outline[2])
+                        described_print_input(dash, &dash.label, &self.chart_bar_point_outline[2])
                             .on_input_maybe(editable.then_some(|value| Message::ChartBarPointOutline(2, value)))
                             .on_submit_maybe(editable.then_some(Message::ApplyChartBarPointFill))
-                            .size(11).padding(3).width(116).into()
+                            .into()
                     }))
                     .push(compact_toggle(Save, "適用", editable.then_some(Message::ApplyChartBarPointFill), false)),
             )
