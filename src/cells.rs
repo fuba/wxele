@@ -2980,6 +2980,7 @@ fn repeated_merged_pivot_label_clips_to_the_first_body_row_after_hidden_dimensio
     cell.input = "東京".into();
     cell.display.clone_from(&cell.input);
     cell.style.size = 27.;
+    cell.style.vertical = "top".into();
     std::sync::Arc::make_mut(&mut sheet.conditional_bars).insert(
         "A1".into(),
         crate::model::ConditionalBar {
@@ -3008,6 +3009,29 @@ fn repeated_merged_pivot_label_clips_to_the_first_body_row_after_hidden_dimensio
         Draw::GradientRect { y: -18., h: 56., start: [30, 75, 130], .. }
     )));
     assert!(draws.iter().any(|draw| matches!(draw, Draw::Glyph(glyph) if glyph.unicode == "東")));
+
+    // A worksheet print-title row can contain another fragment of the same
+    // merge without containing the parent label's anchor.
+    sheet.hidden_rows.remove(&2);
+    sheet.merges[0] = "A1:B5".into();
+    for (title, repeats_label) in [(1, false), (2, true)] {
+        let draws = sheet_draws_with_print_options(
+            (&sheet, &mut MergeRows::new(&sheet.merges)),
+            &[(title, 0., 20.), (4, 20., 20.), (5, 40., 20.)],
+            &[(2, 0., sheet.column_width(2))],
+            &mut TextEngine::default(),
+            1.,
+            false,
+            CellPrintOptions {
+                repeated_pivot_labels: Some((4, &[(1, 1)])),
+                ..CellPrintOptions::default()
+            },
+        );
+        let clipped_to_first_body_row = draws
+            .iter()
+            .any(|draw| matches!(draw, Draw::Clip { y: 20., h: 20., .. }));
+        assert_eq!(clipped_to_first_body_row, repeats_label);
+    }
 }
 
 #[test]
@@ -7328,7 +7352,7 @@ fn sheet_draws_with_options(
                         && options.repeated_pivot_labels.is_some_and(|(row, labels)| {
                             row == r && labels.contains(&(b, a))
                         })
-                        && !rows[..ri].iter().any(|&(row, _, _)| (a..r).contains(&row));
+                        && !rows[..ri].iter().any(|&(row, _, height)| row == a && height > 0.);
                     let rect = if merged.is_none() {
                         [x, y, w, h]
                     } else {
