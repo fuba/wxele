@@ -25686,6 +25686,10 @@ fn date_label_slot_shifts_only_the_labels_that_would_clip() {
         fit_date_label_slot(60., 30., 60., [20., 100.]),
         Some([60., 32.])
     );
+    // A vertical endpoint may have less room than a full label once the
+    // neighboring date claims the other half of the space between the ticks.
+    assert_eq!(fit_date_label_slot(0., 14., 14., [0., 9.]), Some([4.5, 9.]));
+    assert_eq!(fit_date_label_slot(18., 14., 14., [9., 27.]), Some([18., 14.]));
 }
 
 #[test]
@@ -26762,20 +26766,43 @@ fn draw_horizontal_bars(
             let spacing = date_label_height + gap;
             let budget = (axis_height / spacing).floor().max(1.) as usize;
             let format = dates.label_format(&chart.category_labels);
-            for index in date_label_indices(&ticks, dates.bounds, axis_height, spacing, budget) {
-                let date = ticks[index];
-                let center = date_tick_position(
-                    date,
-                    dates.bounds,
-                    !axes.category_reversed,
-                    [top, bottom - top],
-                );
+            let mut labels: Vec<_> =
+                date_label_indices(&ticks, dates.bounds, axis_height, spacing, budget)
+                    .map(|index| {
+                        let date = ticks[index];
+                        let center = date_tick_position(
+                            date,
+                            dates.bounds,
+                            !axes.category_reversed,
+                            [top, axis_height],
+                        );
+                        (center, date)
+                    })
+                    .collect();
+            if !axes.category_reversed {
+                labels.reverse();
+            }
+            for (index, &(position, date)) in labels.iter().enumerate() {
+                let upper = index
+                    .checked_sub(1)
+                    .map_or(top, |prior| (labels[prior].0 + position) / 2.);
+                let lower = labels
+                    .get(index + 1)
+                    .map_or(bottom, |(next, _)| (position + next) / 2.);
+                let Some([center, height]) = fit_date_label_slot(
+                    position,
+                    date_label_height,
+                    date_label_height,
+                    [upper, lower],
+                ) else {
+                    continue;
+                };
                 draw_label(
                     axis_labels.as_deref_mut().unwrap_or(&mut page.draws),
                     engine,
                     &crate::number_format::numeric_in(&date.to_string(), format, dates.system),
                     center,
-                    date_label_height,
+                    height,
                 );
             }
         }
