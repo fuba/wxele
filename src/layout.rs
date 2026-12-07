@@ -11276,6 +11276,11 @@ fn sheet_area_pages(
                     precise_sx + precise_tw,
                     precise_sy + precise_th,
                 ];
+                let (clip_x, clip_y) = (px as f32, py as f32);
+                // Round shared page edges before taking their difference, as
+                // for the mapped cells, so adjacent bands use the same edge.
+                let clip_width = (px + precise_tw * precise_scale) as f32 - clip_x;
+                let clip_height = (py + precise_th * precise_scale) as f32 - clip_y;
                 for (bounds, drawing, painted_bounds, correction, edges, note) in objects.clone() {
                     if note.is_some_and(|note| !note.intersects(tile)) {
                         continue;
@@ -11304,10 +11309,10 @@ fn sheet_area_pages(
                             continue;
                         }
                         page.draws.push(Draw::Clip {
-                            x: px as f32,
-                            y: py as f32,
-                            w: (precise_tw * precise_scale) as f32,
-                            h: (precise_th * precise_scale) as f32,
+                            x: clip_x,
+                            y: clip_y,
+                            w: clip_width,
+                            h: clip_height,
                         });
                         page.draws.extend(drawing.draws.iter().cloned().map(|d| {
                             transform_draw(
