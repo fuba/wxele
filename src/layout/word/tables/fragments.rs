@@ -6,8 +6,7 @@ pub(super) fn split(
     block: Block,
     heights: &[f32],
     rows: &[crate::formats::docx_tables::Row],
-    owners: &[Option<(f32, f32)>],
-    notes: &[CellNote],
+    (owners, notes, keep_lines): (&[Option<(f32, f32)>], &[CellNote], &[(f32, f32)]),
     capacity: f32,
     (x, width): (f32, f32),
 ) -> Result<Vec<Block>> {
@@ -47,21 +46,8 @@ pub(super) fn split(
     }
     candidates.sort_by(f32::total_cmp);
     candidates.dedup_by(|a, b| (*a - *b).abs() < EPSILON);
-    let mut edges = Vec::new();
-    let mut lines = protected.iter().peekable();
-    let mut farthest_end = f32::NEG_INFINITY;
-    for y in candidates {
-        while let Some(&&(start, end)) = lines.peek() {
-            if start + EPSILON >= y {
-                break;
-            }
-            farthest_end = farthest_end.max(end);
-            lines.next();
-        }
-        if y >= farthest_end - EPSILON {
-            edges.push(y);
-        }
-    }
+    let edges = unobstructed_edges(&candidates, &protected);
+    let edges = keep_paragraph_edges(edges, keep_lines, capacity);
     if edges.last().is_none_or(|last| (*last - y).abs() > EPSILON) {
         return Err("縦結合の終端に収まらない文字行があります".into());
     }
@@ -179,4 +165,58 @@ pub(super) fn split(
         });
     }
     Ok(result)
+}
+
+fn unobstructed_edges(candidates: &[f32], sorted_ranges: &[(f32, f32)]) -> Vec<f32> {
+    let mut edges = Vec::new();
+    let mut ranges = sorted_ranges.iter().peekable();
+    let mut farthest_end = f32::NEG_INFINITY;
+    for &y in candidates {
+        while let Some(&&(start, end)) = ranges.peek() {
+            if start + EPSILON >= y {
+                break;
+            }
+            farthest_end = farthest_end.max(end);
+            ranges.next();
+        }
+        if y >= farthest_end - EPSILON {
+            edges.push(y);
+        }
+    }
+    edges
+}
+
+fn keep_paragraph_edges(edges: Vec<f32>, keep_lines: &[(f32, f32)], capacity: f32) -> Vec<f32> {
+    let mut ranges: Vec<_> = keep_lines
+        .iter()
+        .copied()
+        .filter(|&(start, end)| end > start && end - start <= capacity + EPSILON)
+        .collect();
+    if ranges.is_empty() {
+        return edges;
+    }
+    ranges.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let kept = unobstructed_edges(&edges, &ranges);
+    // Overlapping paragraphs in different cells may jointly be taller than a page.
+    if kept.first() == edges.first()
+        && kept.last() == edges.last()
+        && kept.windows(2).all(|band| band[1] - band[0] <= capacity + EPSILON)
+    {
+        kept
+    } else {
+        edges
+    }
+}
+
+#[test]
+fn paragraph_keeps_protect_breaks_only_when_the_table_can_still_fit() {
+    let edges = vec![0., 10., 20., 30., 40.];
+    assert_eq!(
+        keep_paragraph_edges(edges.clone(), &[(10., 30.)], 20.),
+        [0., 10., 30., 40.]
+    );
+    assert_eq!(
+        keep_paragraph_edges(edges.clone(), &[(0., 20.), (10., 30.)], 20.),
+        edges
+    );
 }

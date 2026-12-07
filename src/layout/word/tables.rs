@@ -955,6 +955,7 @@ struct CellContent {
     floating: Vec<CellFloating>,
     measured_width: f32,
     notes: Vec<CellNote>,
+    keep_lines: Vec<(f32, f32)>,
     page_break_before: bool,
     keep_next_row: bool,
 }
@@ -1092,6 +1093,7 @@ fn body_cell(
     let mut after: f32 = 0.;
     let mut measured_width = 0_f32;
     let mut notes = Vec::new();
+    let mut keep_lines = Vec::new();
     let page_break_before = blocks
         .first()
         .is_some_and(|block| block.break_before == BreakBefore::Paragraph);
@@ -1218,6 +1220,9 @@ fn body_cell(
             y += line.height;
         }
         y = y.max(paragraph_top + wrap_bottom);
+        if block.rules.keep_lines && cell.text_direction == CellTextDirection::Horizontal {
+            keep_lines.push((paragraph_top, y));
+        }
         after = block.after;
     }
     y += after;
@@ -1229,6 +1234,7 @@ fn body_cell(
         floating,
         measured_width,
         notes,
+        keep_lines,
         page_break_before,
         keep_next_row,
     })
@@ -1986,6 +1992,7 @@ fn table_blocks(
     let mut count = 0;
     let mut group_owners = Vec::new();
     let mut group_notes = Vec::new();
+    let mut group_keep_lines = Vec::new();
     let mut row_top = 0.;
     let pattern_unit = 1.25_f32.max(width / 96.);
     for (ri, (row, content)) in table.rows.iter().zip(contents).enumerate() {
@@ -2003,6 +2010,7 @@ fn table_blocks(
             group_page_break = page_break;
             group_owners.clear();
             group_notes.clear();
+            group_keep_lines.clear();
         }
         group_end = group_end.max(group_ends[ri]);
         let mut draws = Vec::new();
@@ -2290,6 +2298,12 @@ fn table_blocks(
                     (note.bottom + shift).clamp(top_gap, height - bottom_gap) + note_offset;
                 (note.bottom > note.top).then_some(note)
             }));
+            group_keep_lines.extend(content.keep_lines.into_iter().map(|(start, end)| {
+                (
+                    (start + shift).clamp(top_gap, height - bottom_gap) + note_offset,
+                    (end + shift).clamp(top_gap, height - bottom_gap) + note_offset,
+                )
+            }));
             draws.extend(front);
             draws.push(Draw::EndClip);
             let adjacent = |current: usize, other: Option<usize>| {
@@ -2418,8 +2432,7 @@ fn table_blocks(
                     block,
                     &heights[group_start..group_end],
                     &table.rows[group_start..group_end],
-                    &group_owners,
-                    &group_notes,
+                    (&group_owners, &group_notes, &group_keep_lines),
                     capacity,
                     (origin - pad, width + pad * 2.),
                 )?;
@@ -2541,6 +2554,7 @@ pub(super) fn furniture_table(
                 floating,
                 measured_width,
                 notes: Vec::new(),
+                keep_lines: Vec::new(),
                 page_break_before: false,
                 keep_next_row: false,
             })
