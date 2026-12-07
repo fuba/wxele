@@ -2834,7 +2834,12 @@ fn build_pages(
                         let has_text = !value.is_empty()
                             && crate::header_footer::parse(value, &fields, header_theme())?
                                 .iter()
-                                .any(|runs| !runs.is_empty());
+                                .flatten()
+                                .any(|run| {
+                                    !run.text.trim().is_empty()
+                                        || (run.style.underline != "none" || run.style.strike)
+                                            && run.text.chars().any(|ch| ch != '\n' && ch != '\r')
+                                });
                         let has_picture = !has_text
                             && !print.draft
                             && header_images
@@ -7883,6 +7888,28 @@ fn printing_whole_rows_or_columns_uses_only_the_occupied_extent() {
             assert!(!has_shape([220, 40, 80, 255]));
         }
     }
+}
+
+#[test]
+fn workbook_print_omits_blank_headers_and_keeps_decorated_spaces() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let mut blank = Sheet::new("空白");
+    blank.print.header = "&C \u{3000} \n ".into();
+    let mut underlined = Sheet::new("罫線付き");
+    underlined.print.header = "&C&U   &U".into();
+    let mut text = Sheet::new("文字付き");
+    text.print.header = "&C帳票".into();
+    *sheets = vec![blank, underlined, text];
+
+    let output = print_pages_for(&doc, &mut TextEngine::default(), PrintScope::Workbook).unwrap();
+    assert_eq!(
+        output.iter().map(|page| page.label.as_str()).collect::<Vec<_>>(),
+        ["罫線付き", "文字付き"]
+    );
+    assert!(output[0].draws.iter().any(|draw| matches!(draw, Draw::Line { x, x2, .. } if x < x2)));
 }
 
 #[test]
