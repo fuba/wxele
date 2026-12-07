@@ -1268,8 +1268,9 @@ fn measured_cell_width(
         } else {
             None
         };
-        required_width(&cell, engine, sheet.date_system, normal_spaces)
-            + size.map_or(0., |size| icons::inset(size, 1.))
+        let width = required_width(&cell, engine, sheet.date_system, normal_spaces);
+        let width = fit_wrapped_rotated_column(&cell, engine, width, height, normal_spaces);
+        width + size.map_or(0., |size| icons::inset(size, 1.))
     } else {
         size.map_or(0., icons::minimum_width)
     };
@@ -1329,6 +1330,58 @@ fn required_width(
     };
     let (sin, cos) = crate::layout::rotation_trig(cell_angle(style.text_rotation));
     w * cos.abs() + h * sin.abs() + indent + 4.
+}
+
+fn fit_wrapped_rotated_column(
+    cell: &Cell,
+    engine: &mut TextEngine,
+    mut width: f32,
+    height: f32,
+    normal_spaces: Option<f32>,
+) -> f32 {
+    let style = &cell.style;
+    let angle = cell_angle(style.text_rotation);
+    if !style.wrap || style.text_rotation == 255 || angle == 0. {
+        return width;
+    }
+    let align = horizontal(cell);
+    let padding = 4.
+        + match align {
+            "left" | "right" => indent_width(cell, style, engine, normal_spaces),
+            "distributed" => 2. * indent_width(cell, style, engine, normal_spaces),
+            _ => 0.,
+        };
+    let (sine, cosine) = crate::layout::rotation_trig(angle);
+    let natural = Style {
+        horizontal: "left".into(),
+        ..style.clone()
+    };
+    let rows = cell_layout_runs(cell, &cell.display);
+    for _ in 0..8 {
+        // The proposed column width can change the breaks in rotated text.
+        let wrap = rotated_wrap_width(
+            (width - padding).max(0.),
+            (height - 2.).max(0.),
+            sine,
+            cosine,
+        )
+        .max(1.);
+        let (_, h, w) = if let Some(layout) =
+            shape_rotated_phonetic(engine, cell, &natural, wrap, Some(cosmic_text::Align::Left))
+        {
+            layout
+        } else if rows.is_empty() {
+            metrics(engine, &cell.display, &natural, wrap, None)
+        } else {
+            engine.shape_rich_cell_lines(&cell.display, &natural, &rows, 1., [wrap, 0.], None)
+        };
+        let needed = w * cosine.abs() + h * sine.abs() + padding;
+        if needed <= width + 0.01 || width >= MAX_COLUMN_WIDTH {
+            break;
+        }
+        width = needed.min(MAX_COLUMN_WIDTH);
+    }
+    width
 }
 
 fn natural_horizontal_phonetic_size(
@@ -2082,6 +2135,45 @@ fn rotated_phonetics_contribute_to_autofit_width() {
     std::sync::Arc::make_mut(&mut sheet.conditional_cells).insert("A1".into(), shown);
     grow_automatic_column_widths(&mut sheet, &mut engine).unwrap();
     assert!(sheet.widths[&1] > before);
+}
+
+#[test]
+fn autofit_column_reserves_space_for_wrapped_vertical_phonetics() {
+    let mut sheet = Sheet::new("Sheet");
+    sheet.heights.insert(1, 50.);
+    let cell = sheet.ensure_cell(1, 1);
+    cell.input = "東京 日本橋 大阪 京都 横浜".into();
+    cell.display = cell.input.clone();
+    cell.original_input = Some(cell.input.clone());
+    cell.style.wrap = true;
+    cell.style.text_rotation = 90;
+    cell.show_phonetic = true;
+    cell.phonetic_text = Some("とうきょう".into());
+    cell.phonetic_runs = vec![PhoneticRun {
+        start: 0,
+        end: 2,
+        text: "とうきょう".into(),
+    }];
+    let mut engine = TextEngine::default();
+    let unwrapped = required_width(cell, &mut engine, DateSystem::default(), None);
+    autofit_columns(&mut sheet, 1, 1, &mut engine).unwrap();
+    let width = sheet.column_width(1);
+    assert!(width > unwrapped + 10.);
+    let (draws, needed, _) = shape_rotated_phonetic(
+        &mut engine,
+        sheet.cell(1, 1).unwrap(),
+        &sheet.cell(1, 1).unwrap().style,
+        48.,
+        text_alignment("left"),
+    )
+    .unwrap();
+    assert!(
+        draws
+            .iter()
+            .any(|draw| matches!(draw, Draw::Glyph(glyph) if glyph.unicode == "と"))
+    );
+    assert!(width >= needed + 4. - 0.01);
+    assert_eq!(sheet.row_height(1), 50.);
 }
 
 #[test]
