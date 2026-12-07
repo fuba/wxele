@@ -4687,6 +4687,33 @@ fn scatter_axis_calendar_comes_from_the_first_plottable_series() {
 }
 
 #[test]
+fn scatter_cache_keeps_declared_blanks_without_plotting_extra_points() {
+    let mut chart: Chart = serde_json::from_value(serde_json::json!({
+        "kind": "散布図", "title": "", "range": "#REF!"
+    }))
+    .unwrap();
+    chart.source_xml = Some(
+        format!(
+            r#"<c:chartSpace xmlns:c="{C}"><c:chart><c:plotArea><c:scatterChart>
+              <c:ser><c:yVal><c:numLit><c:ptCount val=" 3 "/>
+                <c:pt idx="0"><c:v>10</c:v></c:pt>
+                <c:pt idx="3"><c:v>900</c:v></c:pt>
+              </c:numLit></c:yVal></c:ser>
+              <c:ser><c:yVal><c:numLit><c:pt idx="2"><c:v>25</c:v></c:pt>
+              </c:numLit></c:yVal></c:ser>
+            </c:scatterChart></c:plotArea></c:chart></c:chartSpace>"#
+        )
+        .into_bytes()
+        .into(),
+    );
+    let data = scatter_chart_data(&chart, &[]).unwrap();
+    assert_eq!(
+        data.points,
+        [vec![Some([1., 10.]), None, None], vec![None, None, Some([3., 25.])]]
+    );
+}
+
+#[test]
 fn cached_scatter_points_follow_the_unavailable_reference_extent() {
     for (kind, tag, multi_level) in [
         ("散布図", "scatterChart", false),
@@ -4989,19 +5016,17 @@ pub(crate) fn scatter_chart_data(chart: &Chart, sheets: &[Sheet]) -> Option<Scat
         else {
             return Vec::new();
         };
-        let count_from_reference = reference
+        let count = reference
             .and_then(reference_range)
-            .map(|(_, (a, b, z, d))| ((z - a).max(d - b) + 1) as usize);
-        let count = count_from_reference
+            .map(|(_, (a, b, z, d))| ((z - a).max(d - b) + 1) as usize)
             .or_else(|| {
                 cache
                     .child_ns("ptCount", C)
                     .and_then(|node| node.attr("val"))
                     .and_then(|value| value.trim().parse::<usize>().ok())
             })
-            .unwrap_or(0)
-            .min(10_000);
-        let mut values = vec![ScatterValue::Blank; count];
+            .map(|count| count.min(10_000));
+        let mut values = vec![ScatterValue::Blank; count.unwrap_or(0)];
         for point in cache
             .elements()
             .filter(|point| point.local() == "pt" && point.namespace_uri() == Some(C))
@@ -5009,7 +5034,7 @@ pub(crate) fn scatter_chart_data(chart: &Chart, sheets: &[Sheet]) -> Option<Scat
             if let Some(index) = point
                 .attr("idx")
                 .and_then(|value| value.trim().parse::<usize>().ok())
-                .filter(|&index| index < count_from_reference.unwrap_or(10_000))
+                .filter(|&index| index < count.unwrap_or(10_000))
             {
                 if index >= values.len() {
                     values.resize(index + 1, ScatterValue::Blank);
