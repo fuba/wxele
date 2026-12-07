@@ -5781,10 +5781,10 @@ fn chart_print_edges(sheet: &Sheet, width: f32, edges: &mut [[f32; 4]]) {
     }
 }
 
-fn cell_anchor_origin(sheet: &Sheet, anchor: &DrawingAnchor) -> Option<[f64; 2]> {
+fn drawing_anchor_origin(sheet: &Sheet, anchor: &DrawingAnchor) -> Option<[f64; 2]> {
     let from = match anchor {
         DrawingAnchor::OneCell { from, .. } | DrawingAnchor::TwoCell { from, .. } => from,
-        DrawingAnchor::Absolute { .. } => return None,
+        DrawingAnchor::Absolute { x, y, .. } => return Some([f64::from(*x), f64::from(*y)]),
     };
     if !(1..=16_384).contains(&from.column) || !(1..=1_048_576).contains(&from.row) {
         return None;
@@ -5800,7 +5800,7 @@ fn group_member_origin(
     anchor: &DrawingAnchor,
     relative: [f32; 4],
 ) -> Option<[f64; 2]> {
-    let [x, y] = cell_anchor_origin(sheet, anchor)?;
+    let [x, y] = drawing_anchor_origin(sheet, anchor)?;
     let [_, _, width, height] = anchor.bounds(sheet)?;
     let [left, top] = group_member_offset(relative, [width, height]);
     Some([x + left, y + top])
@@ -5859,7 +5859,7 @@ fn picture_origins(
     visible: [f32; 4],
     [_, _, width, height]: [f32; 4],
 ) -> Result<Option<DrawingOrigins>> {
-    let Some([x, y]) = cell_anchor_origin(sheet, anchor) else {
+    let Some([x, y]) = drawing_anchor_origin(sheet, anchor) else {
         return Ok(None);
     };
     let [_, _, w, h] = picture.anchor.bounds(sheet).ok_or("画像の配置が不正です")?;
@@ -6672,7 +6672,7 @@ fn prepare_sheet_drawings(
             .ok_or("グラフの配置またはサイズが不正です")?;
         let visual_bounds = chart_visual_bounds(chart, anchor);
         let bounds = drawing_sheet_bounds(sheet, anchor, visual_bounds);
-        let mut origins = cell_anchor_origin(sheet, &placement).map(|[x, y]| {
+        let mut origins = drawing_anchor_origin(sheet, &placement).map(|[x, y]| {
             let local = [0., 0., anchor[2], anchor[3]];
             let [left, top, ..] =
                 drawing_sheet_bounds(sheet, local, chart_visual_bounds(chart, local));
@@ -6824,7 +6824,7 @@ fn prepare_sheet_drawings(
         )) = placed_print_shape(
             sheet,
             shape,
-            cell_anchor_origin(sheet, &shape.anchor),
+            drawing_anchor_origin(sheet, &shape.anchor),
             renderer.as_mut().map(|(engine, _)| &mut **engine),
             &mut effect_renderer,
             intersects_at,
@@ -8200,7 +8200,7 @@ fn prepare_sheet_print_drawings(
             }
             let anchor = note.drawing_anchor(row, column);
             let mut bounds = anchor.bounds(sheet)?.map(f64::from);
-            if let Some([x, y]) = cell_anchor_origin(sheet, &anchor) {
+            if let Some([x, y]) = drawing_anchor_origin(sheet, &anchor) {
                 [bounds[0], bounds[1]] = [x, y];
             }
             Some(VisibleNote {
@@ -31138,6 +31138,17 @@ fn grouped_shape_keeps_fractional_offset_at_print_break() {
     shape.fill = Some([31, 62, 93, 255]);
     shape.stroke = None;
     shape.text.clear();
+    let y = sheet.row_span_height_precise(1, 1_048_575) as f32;
+    let mut absolute = Shape::new(
+        "Absolute edge",
+        "rect",
+        DrawingAnchor::Absolute { x: 0., y, width: 10., height: 0.25 },
+        1,
+    );
+    absolute.fill = Some([93, 62, 31, 255]);
+    absolute.stroke = None;
+    absolute.text.clear();
+    sheet.shapes.push(absolute);
     sheet.grouped_shapes.push(GroupedSheetShape {
         group_anchor: anchor,
         relative: [0., 0.5, 1., 0.5],
@@ -31147,20 +31158,22 @@ fn grouped_shape_keeps_fractional_offset_at_print_break() {
         order: 0,
     });
     let output = pages(&doc, &mut TextEngine::default()).unwrap();
-    let has_shape = |page: &Page| {
+    let has_shape = |page: &Page, color| {
         page.draws.iter().any(|draw| {
             matches!(
                 draw,
                 Draw::Path {
-                    fill: Some([31, 62, 93, 255]),
+                    fill: Some(fill),
                     ..
-                }
+                } if *fill == color
             )
         })
     };
     assert_eq!(output.len(), 2);
-    assert!(has_shape(&output[0]));
-    assert!(!has_shape(&output[1]));
+    for color in [[31, 62, 93, 255], [93, 62, 31, 255]] {
+        assert!(has_shape(&output[0], color));
+        assert!(!has_shape(&output[1], color));
+    }
 }
 
 #[test]
