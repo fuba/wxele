@@ -24203,7 +24203,6 @@ fn draw_legend_with_trendlines(
     }
     let mut style = chart.legend_style();
     style.wrap = true;
-    let line = legend_line_height(chart);
     page.draws.push(Draw::Clip { x, y, w, h });
     let pie = matches!(chart.kind.as_str(), "円" | "ドーナツ");
     let bubble_circle = (chart.kind == "バブル")
@@ -24235,7 +24234,9 @@ fn draw_legend_with_trendlines(
         let overflow = overflow && i + 1 == shown;
         let xx = x + inset + offset_x;
         let yy = start + offset_y;
-        let line = line.min(height);
+        let label_height = height - gap;
+        let first_line = (style.size * 1.45).max(10.).min(label_height);
+        let center_y = yy + first_line / 2.;
         let kind = series_kinds.get(i).copied().unwrap_or(&chart.kind);
         let radar_line = kind == "レーダー" && chart.radar_style != RadarStyle::Filled;
         let line_chart = kind == "折れ線" || radar_line || scatter.is_some();
@@ -24244,19 +24245,18 @@ fn draw_legend_with_trendlines(
                 .checked_sub(series_indices.len())
                 .and_then(|index| trendlines.get(index))
             {
-                let center = yy + line / 2. - 2.;
                 let sample_width = (label_offset - 4.).min(16.);
                 page.draws.extend(styled_trendline(
-                    std::iter::once(Some([[xx, center], [xx + sample_width, center]])),
+                    std::iter::once(Some([[xx, center_y], [xx + sample_width, center_y]])),
                     trendline,
                     *color,
                 ));
             } else if pie {
                 let commands = vec![
-                    PathCommand::Move([xx, yy + 3.]),
-                    PathCommand::Line([xx + 9., yy + 3.]),
-                    PathCommand::Line([xx + 9., yy + 12.]),
-                    PathCommand::Line([xx, yy + 12.]),
+                    PathCommand::Move([xx, center_y - 4.5]),
+                    PathCommand::Line([xx + 9., center_y - 4.5]),
+                    PathCommand::Line([xx + 9., center_y + 4.5]),
+                    PathCommand::Line([xx, center_y + 4.5]),
                     PathCommand::Close,
                 ];
                 let point = series_indices.get(i).copied().unwrap_or(i) as u32;
@@ -24276,12 +24276,11 @@ fn draw_legend_with_trendlines(
                 draw_series_shape(
                     &mut page.draws,
                     series,
-                    crate::shapes::map_path(circle, 8., 8., xx, yy + 3.),
+                    crate::shapes::map_path(circle, 8., 8., xx, center_y - 4.),
                     true,
                     None,
                 );
             } else if line_chart {
-                let center_y = yy + line / 2. - 2.;
                 let series_index = series_indices.get(i).copied().unwrap_or(i);
                 let series = chart.series.get(series_index);
                 if scatter.is_none_or(|(connect, _)| connect)
@@ -24327,11 +24326,11 @@ fn draw_legend_with_trendlines(
                 .get(series_indices.get(i).copied().unwrap_or(i))
                 && (kind == "面" || series.fill_gradient.is_some() || series.fill_outline.is_some())
             {
-                draw_series_rectangle(&mut page.draws, series, [xx, yy + 3., 8., 8.], None);
+                draw_series_rectangle(&mut page.draws, series, [xx, center_y - 4., 8., 8.], None);
             } else if let Some(swatch) = colored_series_draw(
                 &Draw::Rect {
                     x: xx,
-                    y: yy + 3.,
+                    y: center_y - 4.,
                     w: 8.,
                     h: 8.,
                     color: [20, 130, 120],
@@ -24344,7 +24343,6 @@ fn draw_legend_with_trendlines(
         let inset = if overflow { 0. } else { label_offset };
         let label_x = xx + inset;
         let label_width = (cell - inset - 2.).max(1.);
-        let label_height = height - gap;
         let language = engine.chart_text_languages.legend.clone();
         let draws = engine.with_text_language(language, |engine| {
             if !overflow {
@@ -32919,6 +32917,58 @@ mod glyph_image_tests {
             assert_eq!(position(&chart, Some(&dates), false), expected);
             assert_eq!(position(&chart, Some(&dates), true), 1. - expected);
             assert_eq!(numeric_labels_high(&chart), expected == 1.);
+        }
+    }
+
+    #[test]
+    fn legend_swatches_follow_the_first_line_at_different_font_sizes() {
+        let mut chart: Chart = serde_json::from_value(serde_json::json!({
+            "kind": "棒", "range": "A1:B4", "title": "比較"
+        }))
+        .unwrap();
+        let items = [("地域ごとの月別売上".repeat(3), [20, 130, 120, 255])];
+        let mut engine = TextEngine::default();
+        for size in [4., 24.] {
+            chart.legend_text = Some(Style {
+                size,
+                ..Style::default()
+            });
+            let mut page = Page {
+                width: 140.,
+                height: 160.,
+                label: String::new(),
+                draws: vec![],
+            };
+            draw_legend(
+                &mut page,
+                &chart,
+                &mut engine,
+                [0., 0., 140., 160.],
+                &items,
+                &[],
+                None,
+            );
+            let (top, height) = page
+                .draws
+                .iter()
+                .find_map(|draw| match draw {
+                    Draw::Clip { x, y, h, .. } if *x > 0. => Some((*y, *h)),
+                    _ => None,
+                })
+                .unwrap();
+            let center = page
+                .draws
+                .iter()
+                .find_map(|draw| match draw {
+                    Draw::Rect { y, h, color: [20, 130, 120], .. } => Some(*y + *h / 2.),
+                    _ => None,
+                })
+                .unwrap();
+            let first_line = (size * 1.45).max(10.);
+            assert!((center - top - first_line / 2.).abs() < 0.001);
+            if size == 24. {
+                assert!(height > first_line);
+            }
         }
     }
 
