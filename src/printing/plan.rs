@@ -40,9 +40,14 @@ pub(super) fn cups_hundredths_mm(points: f32) -> u32 {
     (f64::from(points) * 2540. / 72.).round() as u32
 }
 
-pub(crate) fn preview_stock_name(page: &Page) -> Option<&'static str> {
+pub(crate) fn preview_stock_name(page: &Page, windows_printer: bool) -> Option<&'static str> {
     let sides = [page.width.min(page.height), page.width.max(page.height)];
-    named_stock(sides, preferred_stock(page), cups_hundredths_mm).map(|stock| stock.0)
+    let units = if windows_printer {
+        windows_tenths_mm
+    } else {
+        cups_hundredths_mm
+    };
+    named_stock(sides, preferred_stock(page), units).map(|stock| stock.0)
 }
 
 #[cfg(any(test, not(windows)))]
@@ -769,6 +774,24 @@ fn print_plan_preserves_explicit_stock_with_the_same_dimensions() {
         draws: vec![crate::layout::Draw::PrintPaper(2)],
     };
     assert_eq!(PaperRequest::for_page(&mismatched).unwrap().code, 9);
+}
+
+#[test]
+fn preview_uses_windows_printer_paper_precision_only_for_physical_output() {
+    let mut page = Page {
+        label: String::new(),
+        width: 595.33,
+        height: 841.89,
+        draws: Vec::new(),
+    };
+    assert_eq!(PaperRequest::for_page(&page).unwrap().code, 9);
+    assert_eq!(preview_stock_name(&page, true), Some("A4"));
+    assert_eq!(preview_stock_name(&page, false), None);
+
+    page.draws.push(crate::layout::Draw::PrintPaper(0));
+    assert_eq!(PaperRequest::for_page(&page).unwrap().code, 0);
+    assert_eq!(preview_stock_name(&page, true), None);
+    assert_eq!(preview_stock_name(&page, false), None);
 }
 
 #[cfg(test)]

@@ -43350,7 +43350,8 @@ impl App {
             std::cmp::Ordering::Less => "縦",
             std::cmp::Ordering::Equal => "正方形",
         };
-        let stock = crate::printing::plan::preview_stock_name(page);
+        let stock =
+            crate::printing::plan::preview_stock_name(page, cfg!(windows) && self.preview_physical);
         let label = format!("{} {orientation}", stock.unwrap_or(&dimensions));
         let detail = stock.map_or_else(|| label.clone(), |_| format!("{label}  {dimensions}"));
         Some((label, detail))
