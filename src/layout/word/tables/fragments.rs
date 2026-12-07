@@ -18,6 +18,7 @@ pub(super) fn split(
         .iter()
         .flatten()
         .copied()
+        .chain(notes.iter().map(|note| (note.top, note.bottom)))
         .filter(|(a, b)| b > a)
         .collect();
     protected.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
@@ -64,8 +65,17 @@ pub(super) fn split(
     if edges.last().is_none_or(|last| (*last - y).abs() > EPSILON) {
         return Err("縦結合の終端に収まらない文字行があります".into());
     }
+    let mut notes_by_band = vec![Vec::new(); edges.len().saturating_sub(1)];
+    for note in notes {
+        let index = edges[1..].partition_point(|&end| end + EPSILON < note.bottom);
+        if let Some(band) = notes_by_band.get_mut(index)
+            && note.top >= edges[index] - EPSILON
+        {
+            band.push((0, note.note.clone()));
+        }
+    }
     let mut result = Vec::new();
-    for band in edges.windows(2) {
+    for (band, notes) in edges.windows(2).zip(notes_by_band) {
         let (start, end) = (band[0], band[1]);
         let height = end - start;
         if height > capacity + EPSILON {
@@ -136,11 +146,7 @@ pub(super) fn split(
         result.push(Block {
             trailing_note: None,
             note_source: None,
-            notes: notes
-                .iter()
-                .filter(|note| note.top >= start - EPSILON && note.bottom <= end + EPSILON)
-                .map(|note| (0, note.note.clone()))
-                .collect(),
+            notes,
             starts_paragraph: false,
             heading: None,
             floating: Vec::new(),
