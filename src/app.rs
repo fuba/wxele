@@ -1475,6 +1475,10 @@ mod format_editor_tests {
     #[test]
     fn xls_phonetic_size_matches_the_reopened_workbook() {
         let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        sheets[0].ensure_cell(1, 1).style.size = 12.;
         let _ = app.update(Message::CellInput("東京".into()));
         let _ = app.update(Message::SheetPhoneticDraft("とうきょう".into()));
         let _ = app.update(Message::ApplySheetPhonetic);
@@ -1506,9 +1510,17 @@ mod format_editor_tests {
         let _ = app.update(Message::Save);
         assert!(!app.doc().dirty, "{}", app.status);
         let reopened = formats::open(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
         assert_eq!(size(&reopened), size(app.doc()));
         assert_eq!(sheet_phonetic_font_size("9.53", false), Some(9.53));
+
+        let _ = app.update(Message::ResetSheetPhoneticFont);
+        assert_eq!(size(app.doc()), 5.05);
+        assert_eq!(app.sheet_phonetic_size, "5.05");
+        let _ = app.update(Message::Save);
+        assert!(!app.doc().dirty, "{}", app.status);
+        let reopened = formats::open(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(size(&reopened.unwrap()), size(app.doc()));
     }
 
     #[test]
@@ -39771,7 +39783,7 @@ impl App {
             .unwrap_or_else(|| {
                 let mut style = cell.default_phonetic_font();
                 if self.is_legacy_xls() {
-                    style.size = style.size.max(1.);
+                    style.size = xls_phonetic_size(style.size.max(sheet_phonetic_min_size(true)));
                 }
                 style
             })
@@ -61707,11 +61719,15 @@ fn sheet_phonetic_min_size(legacy: bool) -> f32 {
     if legacy { 1. } else { 0.1 }
 }
 
+fn xls_phonetic_size(size: f32) -> f32 {
+    (size * 20.).round() / 20.
+}
+
 fn sheet_phonetic_font_size(input: &str, legacy: bool) -> Option<f32> {
     let size = crate::output_number::decimal(input)
         .filter(|size| (sheet_phonetic_min_size(legacy)..=409.).contains(size))?;
     Some(if legacy {
-        (size * 20.).round() / 20.
+        xls_phonetic_size(size)
     } else {
         size
     })
