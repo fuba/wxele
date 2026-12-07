@@ -2,6 +2,7 @@ use crate::{
     Result,
     model::{
         Picture, PictureAlphaEffect, PictureColorEffect, PictureColorPipeline, PictureEffectStage,
+        ShapePictureFill,
     },
 };
 use std::{io::Cursor, sync::Arc};
@@ -575,38 +576,54 @@ pub(crate) fn apply_alpha_effects(raster: &mut Arc<RasterImage>, effects: &[Pict
 
 pub(crate) fn fully_transparent_picture(picture: &Picture) -> bool {
     if let Some(pipeline) = &picture.color_pipeline {
-        let pipeline = pipeline.with_picture_edits(picture);
-        let mut limits = [0., 255.];
-        for (stage, effect) in &pipeline.changes {
-            limits = limits.map(|alpha| alpha_after_effects(alpha, &stage.alpha).round());
-            if let PictureColorEffect::Duotone { dark, light } = effect {
-                let lo = limits[0].min(limits[1]);
-                let hi = limits[0].max(limits[1]);
-                limits = [
-                    (lo * f64::from(dark[3].min(light[3])) / 255.).round(),
-                    (hi * f64::from(dark[3].max(light[3])) / 255.).round(),
-                ];
-            } else if let PictureColorEffect::Replace(change) = effect
-                && change.use_alpha
-            {
-                // A matching pixel may acquire a different alpha. RGB matching
-                // is unknown until decode, so retain both possibilities.
-                let [lo, hi] = [limits[0].min(limits[1]), limits[0].max(limits[1])];
-                if (lo..=hi).contains(&f64::from(change.from[3])) {
-                    let replacement = f64::from(change.to[3]);
-                    limits = [lo.min(replacement), hi.max(replacement)];
-                }
+        return pipeline_is_transparent(&pipeline.with_picture_edits(picture));
+    }
+    effects_are_transparent(&picture_alpha_effects(picture))
+}
+
+pub(crate) fn fully_transparent_picture_fill(fill: &ShapePictureFill) -> bool {
+    if let Some(pipeline) = &fill.color_pipeline {
+        return pipeline_is_transparent(pipeline);
+    }
+    if fill.alpha_effects.is_empty() {
+        return fill.alpha_multipliers.contains(&0);
+    }
+    effects_are_transparent(&fill.alpha_effects)
+}
+
+fn pipeline_is_transparent(pipeline: &PictureColorPipeline) -> bool {
+    let mut limits = [0., 255.];
+    for (stage, effect) in &pipeline.changes {
+        limits = limits.map(|alpha| alpha_after_effects(alpha, &stage.alpha).round());
+        if let PictureColorEffect::Duotone { dark, light } = effect {
+            let lo = limits[0].min(limits[1]);
+            let hi = limits[0].max(limits[1]);
+            limits = [
+                (lo * f64::from(dark[3].min(light[3])) / 255.).round(),
+                (hi * f64::from(dark[3].max(light[3])) / 255.).round(),
+            ];
+        } else if let PictureColorEffect::Replace(change) = effect
+            && change.use_alpha
+        {
+            // A matching pixel may acquire a different alpha. RGB matching
+            // is unknown until decode, so retain both possibilities.
+            let [lo, hi] = [limits[0].min(limits[1]), limits[0].max(limits[1])];
+            if (lo..=hi).contains(&f64::from(change.from[3])) {
+                let replacement = f64::from(change.to[3]);
+                limits = [lo.min(replacement), hi.max(replacement)];
             }
         }
-        return limits
-            .into_iter()
-            .all(|alpha| alpha_after_effects(alpha, &pipeline.final_stage.alpha).round() == 0.);
     }
-    let effects = picture_alpha_effects(picture);
+    limits
+        .into_iter()
+        .all(|alpha| alpha_after_effects(alpha, &pipeline.final_stage.alpha).round() == 0.)
+}
+
+fn effects_are_transparent(effects: &[PictureAlphaEffect]) -> bool {
     // Every operation is monotonic, so the endpoints bound every input alpha.
     [0., 255.]
         .into_iter()
-        .all(|alpha| alpha_after_effects(alpha, &effects).round() == 0.)
+        .all(|alpha| alpha_after_effects(alpha, effects).round() == 0.)
 }
 
 fn alpha_after_effects(value: f64, effects: &[PictureAlphaEffect]) -> f64 {

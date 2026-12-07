@@ -6365,7 +6365,10 @@ fn print_shape_geometry(
         .stroke
         .as_ref()
         .is_some_and(|stroke| stroke.color[3] != 0);
-    let mut has_picture = shape.picture_fill.is_some();
+    let mut has_picture = shape
+        .picture_fill
+        .as_ref()
+        .is_some_and(|fill| !crate::pictures::fully_transparent_picture_fill(fill));
     let mut has_text = shape.has_text();
     if matches!(&shape.geometry, ShapeGeometry::Preset(name) | ShapeGeometry::AdjustedPreset { name, .. }
         if crate::shapes::is_connector_preset(name))
@@ -14543,6 +14546,7 @@ fn unskewed_shape_surface(
     let paths = crate::formats::sheet_shape_paths(shape, w, h)?;
     if let Some(fill) = &shape.picture_fill
         && paths.iter().any(|path| path.fill)
+        && !crate::pictures::fully_transparent_picture_fill(fill)
     {
         let mut image = crate::pictures::decode_with_effects(
             &fill.data,
@@ -28728,6 +28732,9 @@ fn picture_fill_effects_use_the_image_alpha() {
 
     shape.geometry = ShapeGeometry::Preset("ellipse".into());
     shape.picture_fill.as_mut().unwrap().alpha_multipliers = vec![0];
+    // A fully transparent fill contributes no ink even when its image data
+    // cannot be decoded.
+    shape.picture_fill.as_mut().unwrap().data = vec![0, 1, 2].into();
     shape.glow = Some(ShapeGlow {
         radius: 8.,
         color: [0, 0, 240, 200],
