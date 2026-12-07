@@ -1042,6 +1042,20 @@ fn xy_title_layout_and_y_axis_settings_survive_creation_and_edits() {
         }
         chart.major_unit = Some(2.);
         chart.category_crossing = ChartCrossing::Value(3.);
+        chart.axis_display.display_unit = Some("thousands".into());
+        chart.axis_display.display_unit_label = Some(ChartDisplayUnitLabel {
+            text: "千単位".into(),
+            ..Default::default()
+        });
+        chart.scatter_x_display = Some(ChartAxisDisplay {
+            display_unit: Some("hundreds".into()),
+            display_unit_label: Some(ChartDisplayUnitLabel {
+                reference: Some("'O''Brien 日本語'!$A$1".into()),
+                text: "Item 1".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
         let title_position = [
             Some(ChartTitleCoordinate {
                 edge: true,
@@ -1061,6 +1075,19 @@ fn xy_title_layout_and_y_axis_settings_survive_creation_and_edits() {
         let chart = &mut sheet_mut(&mut reopened).charts[0];
         assert_eq!(chart.major_unit, Some(2.), "{kind}");
         assert_eq!(chart.category_crossing, ChartCrossing::Value(3.), "{kind}");
+        let y_label = chart.axis_display.display_unit_label.as_ref().unwrap();
+        assert_eq!(y_label.text, "千単位", "{kind}");
+        let x_label = chart
+            .scatter_x_display
+            .as_ref()
+            .and_then(|axis| axis.display_unit_label.as_ref())
+            .unwrap();
+        assert_eq!(
+            x_label.reference.as_deref(),
+            Some("'O''Brien 日本語'!$A$1"),
+            "{kind}"
+        );
+        assert_eq!(x_label.text, "Item 1", "{kind}");
         assert_eq!(chart.title_position, title_position, "{kind}");
         assert!(chart.title_overlay, "{kind}");
         if kind == "散布図" {

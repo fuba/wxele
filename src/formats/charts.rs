@@ -7354,7 +7354,7 @@ fn update_axes(
                 axis,
                 display,
                 chart.edits.axis_display_units[usize::from(value)],
-                chart.edits.axis_display_unit_text[usize::from(value)],
+                fresh || chart.edits.axis_display_unit_text[usize::from(value)],
             );
         }
         if value && write_display {
