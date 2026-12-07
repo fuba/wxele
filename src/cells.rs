@@ -4935,6 +4935,50 @@ fn merged_pattern_keeps_its_fractional_phase_on_a_distant_page() {
 }
 
 #[test]
+fn hidden_dimensions_do_not_change_merged_background_patterns() {
+    let mut sheet = Sheet::new("印刷");
+    sheet.merges.push("A1:D4".into());
+    sheet.hidden_columns.insert(2);
+    sheet.hidden_rows.insert(2);
+    let width = sheet.column_width(4);
+    let height = sheet.row_height(4);
+    let mut engine = TextEngine::default();
+    let render_tile = |sheet: &Sheet, engine: &mut TextEngine| {
+        let draws = sheet_draws(
+            sheet,
+            &[(4, 0., height)],
+            &[(4, 0., width)],
+            engine,
+            1.,
+            false,
+        );
+        let page = crate::layout::Page {
+            width,
+            height,
+            draws,
+            label: String::new(),
+        };
+        engine.raster(&page, 2.).2
+    };
+    for code in [6, 9] {
+        sheet.ensure_cell(1, 1).style.stripe_fill =
+            StripeFill::from_code(code, [15, 60, 120], [240, 245, 250]);
+        let before = render_tile(&sheet, &mut engine);
+        let mut enlarged = sheet.clone();
+        enlarged.widths.insert(2, 1300.);
+        enlarged.heights.insert(2, 400.);
+        assert!(
+            before.chunks_exact(4).any(|pixel| pixel[..3] == [15, 60, 120]),
+            "pattern {code} must produce foreground pixels"
+        );
+        assert!(
+            before == render_tile(&enlarged, &mut engine),
+            "pattern {code} changed when hidden dimensions grew"
+        );
+    }
+}
+
+#[test]
 fn diagonal_merge_border_clips_to_the_last_row_with_its_dash_phase() {
     let mut sheet = Sheet::new("印刷");
     sheet.default_row_height = 19.1;
@@ -5304,6 +5348,26 @@ fn connected_columns(sheet: &Sheet, left: (u32, f32, f32), right: (u32, f32, f32
 
 fn column_span_offset(sheet: &Sheet, current: u32, first: u32, last: u32) -> f32 {
     column_span_offset_precise(sheet, current, first, last) as f32
+}
+
+fn largest_visible_dimension(
+    sizes: &BTreeMap<u32, f32>,
+    hidden: &BTreeSet<u32>,
+    (first, last): (u32, u32),
+    default: f32,
+) -> f32 {
+    let mut covered = hidden.range(first..=last).count();
+    let mut largest: f32 = 0.;
+    for (index, &size) in sizes.range(first..=last) {
+        if !hidden.contains(index) {
+            covered += 1;
+            largest = largest.max(size);
+        }
+    }
+    if covered < (last - first + 1) as usize {
+        largest = largest.max(default);
+    }
+    largest
 }
 
 fn column_span_offset_precise(sheet: &Sheet, current: u32, first: u32, last: u32) -> f64 {
@@ -6786,6 +6850,25 @@ fn sheet_draws_with_options(
                     };
                     fills.extend(cell_gradient([x, y, w, h], extent, gradient));
                 } else if let CellFill::Stripe(stripe) = fill {
+                    let merged_pattern_extents = || {
+                        let width = largest_visible_dimension(
+                            &sheet.widths,
+                            &sheet.hidden_columns,
+                            (b, d),
+                            sheet.default_column_width,
+                        ) * sheet.column_view_scale();
+                        let height = largest_visible_dimension(
+                            &sheet.heights,
+                            &sheet.hidden_rows,
+                            (a, z),
+                            if sheet.rows_hidden_by_default() {
+                                0.
+                            } else {
+                                sheet.default_row_height
+                            },
+                        );
+                        (width, height)
+                    };
                     fills.push(Draw::Rect {
                         x,
                         y,
@@ -6796,16 +6879,7 @@ fn sheet_draws_with_options(
                     if let Some(tile) = stripe.tile() {
                         let (unit, offset) = if merged.is_some() {
                             let unit = *merged_stripe_steps.entry((a, b)).or_insert_with(|| {
-                                let width = sheet
-                                    .widths
-                                    .range(b..=d)
-                                    .map(|(_, v)| *v)
-                                    .fold(sheet.default_column_width, f32::max);
-                                let height = sheet
-                                    .heights
-                                    .range(a..=z)
-                                    .map(|(_, v)| *v)
-                                    .fold(sheet.default_row_height, f32::max);
+                                let (width, height) = merged_pattern_extents();
                                 scale * 1.25f32.max(width.max(height) / 48.)
                             });
                             let period = tile.len() as f64 * f64::from(unit);
@@ -6847,26 +6921,13 @@ fn sheet_draws_with_options(
                         let slope = if stripe.vertical { 1. } else { -1. };
                         let (step, position) = if merged.is_some() {
                             let step = *merged_stripe_steps.entry((a, b)).or_insert_with(|| {
-                                let max_width = || {
-                                    sheet
-                                        .widths
-                                        .range(b..=d)
-                                        .map(|(_, v)| *v)
-                                        .fold(sheet.default_column_width, f32::max)
-                                };
-                                let max_height = || {
-                                    sheet
-                                        .heights
-                                        .range(a..=z)
-                                        .map(|(_, v)| *v)
-                                        .fold(sheet.default_row_height, f32::max)
-                                };
+                                let (width, height) = merged_pattern_extents();
                                 let max_extent = if stripe.diagonal {
-                                    max_width() + max_height()
+                                    width + height
                                 } else if stripe.vertical {
-                                    max_width()
+                                    width
                                 } else {
-                                    max_height()
+                                    height
                                 };
                                 pitch.max(max_extent * scale / 256.)
                             });
