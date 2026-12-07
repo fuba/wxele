@@ -9774,7 +9774,8 @@ fn sheet_note_pages(
                 1.
             }
         };
-        let fitted_height = |line: &ShapedLine| line.height * width_scale(line);
+        let occupied_height = |line: &ShapedLine| line.height.max(line.ink_height);
+        let fitted_height = |line: &ShapedLine| occupied_height(line) * width_scale(line);
         let opening_height = lines
             .iter()
             .take(opening_lines)
@@ -9829,8 +9830,8 @@ fn sheet_note_pages(
             } else {
                 body_height
             };
-            let line_height = fitted_height(&line).min(available);
-            let scale = line_height / line.height;
+            let scale = width_scale(&line).min(available / occupied_height(&line));
+            let line_height = occupied_height(&line) * scale;
             let needed = if index == 0 && (shrink_opening || opening_height <= body_height) {
                 author_opening
                     .as_ref()
