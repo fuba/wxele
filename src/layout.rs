@@ -10558,6 +10558,59 @@ fn last_occupied_print_tile(
 }
 
 #[test]
+fn repeated_row_and_column_titles_print_their_shared_background_once() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let sheet = &mut sheets[0];
+    sheet.print.range = "A1:C3".into();
+    sheet.print.fit_width = false;
+    sheet.print.repeat_rows = "1:1".into();
+    sheet.print.repeat_columns = "A:A".into();
+    sheet.print.row_breaks = vec![1];
+    sheet.print.column_breaks = vec![1];
+    let foreground = [20, 80, 140];
+    let background = [230, 240, 250];
+    let title = sheet.ensure_cell(1, 1);
+    title.input = "見出し".into();
+    title.style.stripe_fill = StripeFill::from_code(9, foreground, background);
+    sheet.ensure_cell(3, 3).input = "本文".into();
+    doc.recalculate();
+
+    let mut engine = TextEngine::default();
+    let background_count = |page: &Page| {
+        page.draws
+            .iter()
+            .filter(|draw| matches!(draw, Draw::Rect { color, .. } if *color == background))
+            .count()
+    };
+    let foreground_count = |page: &Page| {
+        page.draws
+            .iter()
+            .filter(|draw| matches!(draw, Draw::Path { fill: Some([20, 80, 140, 255]), .. }))
+            .count()
+    };
+    let pages = pages(&doc, &mut engine).unwrap();
+    assert_eq!(pages.len(), 4);
+    for page in &pages {
+        assert_eq!(background_count(page), 1);
+        assert_eq!(foreground_count(page), 1);
+    }
+
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    sheets[0].print.black_and_white = true;
+    let monochrome = self::pages(&doc, &mut engine).unwrap();
+    assert_eq!(monochrome.len(), 4);
+    for page in &monochrome {
+        assert_eq!(background_count(page), 0);
+        assert_eq!(foreground_count(page), 0);
+    }
+}
+
+#[test]
 fn inferred_print_drops_tail_when_conditional_format_clears_a_merge_edge() {
     let mut sheet = Sheet::new("印刷");
     sheet.default_column_width = 50.;
