@@ -12391,8 +12391,12 @@ mod format_editor_tests {
             scrollable::RelativeOffset::START,
         ));
         assert_eq!(app.preview_scroll_offset, position);
+        let _ = app.update(zoom_wheel());
+        assert_ne!(app.preview_zoom_wheel_remainder, 0.);
         let _ = app.update(Message::Page(-1));
         assert_eq!(app.preview_scroll_offset, scrollable::RelativeOffset::START);
+        let _ = app.update(zoom_wheel());
+        assert_eq!(app.preview_zoom, PreviewZoom(150));
         let _ = app.update(Message::Page(1));
         let _ = app.update(Message::PreviewZoom(PreviewZoom::FIT));
         let _ = app.update(Message::PreviewPageDraft("2".into()));
@@ -43037,6 +43041,8 @@ impl App {
 
     fn clear_preview_pages(&mut self) {
         self.preview_wheel_remainder = 0.;
+        self.preview_zoom_wheel_remainder = 0.;
+        self.preview_scroll_offset = scrollable::RelativeOffset::START;
         self.pages.clear();
         self.preview_page_selection.clear();
         self.preview_image = None;
@@ -43297,6 +43303,7 @@ impl App {
 
     fn render_page(&mut self) {
         self.preview_wheel_remainder = 0.;
+        self.preview_zoom_wheel_remainder = 0.;
         self.preview_scroll_offset = scrollable::RelativeOffset::START;
         if self.pages.get(self.page_index).is_some() {
             self.preview_page_draft = (self.page_index + 1).to_string();
