@@ -2085,6 +2085,51 @@ fn rotated_phonetics_contribute_to_autofit_width() {
 }
 
 #[test]
+fn wrapped_rotated_phonetics_fit_the_autofitted_row_height() {
+    let mut cell = Cell::default();
+    cell.input = "東京 日本橋 大阪 京都 横浜".into();
+    cell.display = cell.input.clone();
+    cell.original_input = Some(cell.input.clone());
+    cell.style.wrap = true;
+    cell.show_phonetic = true;
+    cell.phonetic_text = Some("とうきょう".into());
+    cell.phonetic_runs = vec![PhoneticRun {
+        start: 0,
+        end: 2,
+        text: "とうきょう".into(),
+    }];
+    let mut engine = TextEngine::default();
+    let mut grew_after_reflow = false;
+    for rotation in [15, 30, 45, 73, 90, 135] {
+        cell.style.text_rotation = rotation;
+        let (sine, cosine) = crate::layout::rotation_trig(cell_angle(rotation));
+        for content_width in [23., 36., 47., 58., 73., 96., 122.] {
+            let project = |engine: &mut TextEngine, width| {
+                let (_, height, width) = shape_rotated_phonetic(
+                    engine,
+                    &cell,
+                    &cell.style,
+                    width,
+                    text_alignment("left"),
+                )
+                .unwrap();
+                height * cosine.abs() + width * sine.abs()
+            };
+            let old = project(&mut engine, content_width);
+            let height = required_height(&cell, &mut engine, content_width + 4.) - 2.;
+            grew_after_reflow |= height > old + 0.01;
+            let wrap = rotated_wrap_width(content_width, height, sine, cosine);
+            let needed = project(&mut engine, wrap);
+            assert!(
+                needed <= height + 0.02,
+                "rotation {rotation}, width {content_width}: {needed} > {height}"
+            );
+        }
+    }
+    assert!(grew_after_reflow);
+}
+
+#[test]
 fn rotated_uncontrolled_phonetics_use_reading_width_when_the_column_is_autofitted() {
     let mut cell = Cell {
         input: "山".into(),
@@ -3971,6 +4016,10 @@ fn shape_rotated_phonetic(
     engine.shape_cell_phonetic(cell, style, base_width.max(1.), align, None)
 }
 
+fn rotated_wrap_width(width: f32, height: f32, sine: f32, cosine: f32) -> f32 {
+    width * cosine.abs() + height * sine.abs()
+}
+
 fn phonetic_base_width(engine: &mut TextEngine, cell: &Cell, style: &Style, width: f32) -> f32 {
     let text = &cell.display;
     let runs = cell_layout_runs(cell, text);
@@ -4349,7 +4398,7 @@ fn cell_text_draws_clipped(
         if angle == 0. {
             cw
         } else {
-            cw * cosine.abs() + ch * sine.abs()
+            rotated_wrap_width(cw, ch, sine, cosine)
         }
     } else {
         1_000_000.
@@ -4784,14 +4833,28 @@ fn required_height_in(
         return height * factor + 2.;
     }
     let (text, rich_runs) = cell_text_for_layout(cell);
-    let measure = |engine: &mut TextEngine, style: &Style| {
-        let available = (width - 4. - indent).max(1.);
-        let layout_width = if style.wrap { available } else { 1_000_000. };
+    let available = (width - 4. - indent).max(1.);
+    let angle = cell_angle(style.text_rotation);
+    let measure = |engine: &mut TextEngine, style: &Style, layout_width: f32| {
         let repeat_readings = align == "fill" && style.text_rotation == 0 && !style.wrap;
         if style.text_rotation != 255
             && cell.show_phonetic
-            && let Some((_, height, measured_width)) = if cell_angle(style.text_rotation) != 0. {
-                shape_rotated_phonetic(engine, cell, style, layout_width, text_alignment(align))
+            && let Some((_, height, measured_width)) = if angle != 0. {
+                if matches!(align, "justify" | "distributed") {
+                    let natural = Style {
+                        horizontal: "left".into(),
+                        ..style.clone()
+                    };
+                    shape_rotated_phonetic(
+                        engine,
+                        cell,
+                        &natural,
+                        layout_width,
+                        Some(cosmic_text::Align::Left),
+                    )
+                } else {
+                    shape_rotated_phonetic(engine, cell, style, layout_width, text_alignment(align))
+                }
             } else {
                 let ruby_width = if style.wrap {
                     available
@@ -4832,17 +4895,33 @@ fn required_height_in(
         let (_, h, w) = metrics(engine, &text, style, layout_width, None);
         (w, h)
     };
-    let (s, c) = crate::layout::rotation_trig(cell_angle(style.text_rotation));
-    let (mut w, mut h) = measure(engine, &style);
+    let (s, c) = crate::layout::rotation_trig(angle);
+    let layout_width = if style.wrap { available } else { 1_000_000. };
+    let (mut w, mut h) = measure(engine, &style, layout_width);
     if style.shrink_to_fit && !style.wrap {
         let available = (width - 4. - indent).max(0.);
         let projected = w * c.abs() + h * s.abs();
         if projected > available {
             style.size = (style.size * (available / projected.max(0.01))).max(1.);
-            (w, h) = measure(engine, &style);
+            (w, h) = measure(engine, &style, layout_width);
         }
     }
-    h * c.abs() + w * s.abs() + 2.
+    let projected_height = |width: f32, height: f32| height * c.abs() + width * s.abs();
+    let mut height = projected_height(w, h);
+    if angle != 0. && style.wrap {
+        // Wrapping on screen and in print uses the cell's height as well as its
+        // width. Recheck using the proposed row height before returning it.
+        for _ in 0..8 {
+            let wrap = rotated_wrap_width(available, height, s, c).max(1.);
+            let (width, needed) = measure(engine, &style, wrap);
+            let needed = projected_height(width, needed);
+            if needed <= height + 0.01 {
+                break;
+            }
+            height = needed;
+        }
+    }
+    height + 2.
 }
 pub(crate) fn data_bar_paints(bar: &ConditionalBar, w: f32, h: f32, scale: f32) -> bool {
     w > 4. * scale
