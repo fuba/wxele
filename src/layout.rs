@@ -9527,8 +9527,19 @@ fn partial_breaks_at_the_same_print_coordinate_form_one_page_boundary() {
         unreachable!()
     };
     let sheet = &mut sheets[0];
+    sheet.default_column_width = 110.;
     sheet.hidden_rows.extend([2, 3]);
     sheet.hidden_columns.extend([2, 3]);
+    for (row, col, text) in [
+        (1, 1, "TopLeft"),
+        (1, 4, "TopRight"),
+        (4, 1, "BottomLeft"),
+        (4, 4, "BottomRight"),
+        (2, 1, "HiddenRow"),
+        (4, 3, "HiddenColumn"),
+    ] {
+        sheet.ensure_cell(row, col).input = text.into();
+    }
     sheet.print.range = "A1:D4".into();
     sheet.print.partial_row_breaks = vec![
         PartialPageBreak {
@@ -9548,14 +9559,34 @@ fn partial_breaks_at_the_same_print_coordinate_form_one_page_boundary() {
     ));
     crate::formats::save(&mut doc, &path).unwrap();
     let reopened = crate::formats::open(&path);
-    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(&path).unwrap();
     let reopened = reopened.unwrap();
-    let Content::Sheets(sheets) = &reopened.content else {
-        unreachable!()
-    };
-    let sheet = &sheets[0];
-    let (pages, _) = plan_sheet_area(sheet, &sheet.print, (1, 1, 4, 4), [500., 700.], 2).unwrap();
-    assert_eq!(pages, [(1, 1, 4, 5), (4, 1, 5, 5)]);
+    let converted = path.with_extension("xlsx");
+    crate::formats::save(&mut reopened.clone(), &converted).unwrap();
+    let converted_doc = crate::formats::open(&converted);
+    std::fs::remove_file(converted).unwrap();
+    for doc in [&reopened, &converted_doc.unwrap()] {
+        let Content::Sheets(sheets) = &doc.content else {
+            unreachable!();
+        };
+        let sheet = &sheets[0];
+        let (tiles, _) =
+            plan_sheet_area(sheet, &sheet.print, (1, 1, 4, 4), [500., 700.], 2).unwrap();
+        assert_eq!(tiles, [(1, 1, 4, 5), (4, 1, 5, 5)]);
+        let printed = pages(doc, &mut TextEngine::default()).unwrap();
+        assert_eq!(printed.len(), 2);
+        for (page, expected) in printed.iter().zip(["TopLeftTopRight", "BottomLeftBottomRight"]) {
+            let text: String = page
+                .draws
+                .iter()
+                .filter_map(|draw| match draw {
+                    Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(text, expected);
+        }
+    }
 }
 
 fn area_breaks(
