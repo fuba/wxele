@@ -146,6 +146,30 @@ fn chart_numeric_cache_normalizes_xml_spacing_around_values_and_errors() {
 }
 
 #[test]
+fn multilevel_chart_cache_preserves_point_positions_and_ignores_foreign_nodes() {
+    let xml = format!(
+        r#"<c:multiLvlStrRef xmlns:c="{C}" xmlns:x="urn:example">
+          <c:f>'参照先'!$A$1:$B$3</c:f>
+          <c:multiLvlStrCache>
+            <c:lvl>
+              <c:pt idx=" 0 "><x:v>foreign</x:v><c:v>東京</c:v></c:pt>
+              <x:pt idx="1"><c:v>foreign</c:v></x:pt>
+              <c:pt idx="2"><c:v>大阪</c:v></c:pt>
+            </c:lvl>
+            <x:lvl><c:pt idx="0"><c:v>foreign</c:v></c:pt></x:lvl>
+            <c:lvl><c:pt idx="0"><c:v>日本</c:v></c:pt></c:lvl>
+          </c:multiLvlStrCache>
+        </c:multiLvlStrRef>"#
+    );
+    let reference = super::xml::parse(xml.as_bytes()).unwrap();
+    let levels = chart_category_levels(&reference, 3, None, None).unwrap();
+    assert_eq!(
+        levels.labels_for_workbook(&[], true),
+        [vec!["日本", "東京"], vec!["", ""], vec!["", "大阪"]]
+    );
+}
+
+#[test]
 fn chart_series_and_category_cache_round_trip_escaped_text() {
     let sheet = Sheet::new("売上");
     let mut series = super::xml::parse(format!(r#"<c:ser xmlns:c="{C}"><c:tx><c:v>東京_x000D__xD83D__xDE42__x005F_x0041_</c:v></c:tx></c:ser>"#).as_bytes()).unwrap();
@@ -3691,6 +3715,14 @@ fn chart_group_series_sources(
         .collect()
 }
 
+fn chart_cache_children<'a>(
+    node: &'a Element,
+    name: &'static str,
+) -> impl Iterator<Item = &'a Element> {
+    node.elements()
+        .filter(move |child| child.local() == name && child.namespace_uri() == node.namespace_uri())
+}
+
 fn chart_category_points(
     node: &Element,
     count: u32,
@@ -3699,17 +3731,19 @@ fn chart_category_points(
     let mut numbers = matches!(node.local(), "numLit" | "numCache").then(|| ChartLiteralValues {
         count,
         points: BTreeMap::new(),
-        format: node
-            .child("formatCode")
+        format: chart_cache_children(node, "formatCode")
+            .next()
             .map_or_else(|| "General".into(), chart_value),
     });
     let mut labels = BTreeMap::new();
-    for point in node.elements().filter(|point| point.local() == "pt") {
+    for point in chart_cache_children(node, "pt") {
         let index = point.attr("idx")?.trim_ascii().parse::<u32>().ok()?;
         if index >= count.min(10_000) {
             continue;
         }
-        let raw = point.child("v").map_or_else(String::new, chart_value);
+        let raw = chart_cache_children(point, "v")
+            .next()
+            .map_or_else(String::new, chart_value);
         let label = if let Some(numbers) = &mut numbers {
             let raw = raw.trim_ascii();
             let label = crate::number_format::numeric_in(raw, &numbers.format, date_system);
@@ -3741,19 +3775,28 @@ fn chart_numeric_points(
     reference_count: Option<u32>,
 ) -> Option<ChartLiteralValues> {
     let count = reference_count
-        .or_else(|| node.child("ptCount")?.attr("val")?.trim_ascii().parse().ok())
+        .or_else(|| {
+            chart_cache_children(node, "ptCount")
+                .next()?
+                .attr("val")?
+                .trim_ascii()
+                .parse()
+                .ok()
+        })
         .map(|count| count.min(10_000));
     let mut points = BTreeMap::new();
-    for point in node.elements().filter(|point| point.local() == "pt") {
+    for point in chart_cache_children(node, "pt") {
         let index = point.attr("idx")?.trim_ascii().parse::<u32>().ok()?;
         if index < count.unwrap_or(10_000) {
-            let value = point.child("v").map_or_else(String::new, chart_value);
+            let value = chart_cache_children(point, "v")
+                .next()
+                .map_or_else(String::new, chart_value);
             points.insert(index, value.trim_ascii().to_owned());
         }
     }
     let count = count.unwrap_or_else(|| points.last_key_value().map_or(0, |(&index, _)| index + 1));
-    let format = node
-        .child("formatCode")
+    let format = chart_cache_children(node, "formatCode")
+        .next()
         .map_or_else(|| "General".into(), chart_value);
     Some(ChartLiteralValues {
         count,
@@ -3777,23 +3820,21 @@ fn chart_category_levels(
         value_count,
         prefer_rows.unwrap_or_else(|| values.is_none_or(|values| values.area.1 == values.area.3)),
     )?;
-    let cached_levels = reference
-        .child("multiLvlStrCache")
+    let cached_levels = chart_cache_children(reference, "multiLvlStrCache")
+        .next()
         .map(|cache| {
-            let mut levels: Vec<_> = cache
-                .elements()
-                .filter(|node| node.local() == "lvl")
+            let mut levels: Vec<_> = chart_cache_children(cache, "lvl")
                 .take(33)
                 .map(|level| {
-                    level
-                        .elements()
-                        .filter(|point| point.local() == "pt")
+                    chart_cache_children(level, "pt")
                         .filter_map(|point| {
-                            let index = point.attr("idx")?.parse::<u32>().ok()?;
+                            let index = point.attr("idx")?.trim_ascii().parse::<u32>().ok()?;
                             (index < value_count && index < 10_000).then(|| {
                                 (
                                     index,
-                                    point.child("v").map_or_else(String::new, chart_value),
+                                    chart_cache_children(point, "v")
+                                        .next()
+                                        .map_or_else(String::new, chart_value),
                                 )
                             })
                         })
