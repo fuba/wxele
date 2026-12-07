@@ -9626,6 +9626,25 @@ mod format_editor_tests {
             offset: drag_grid.offset + 1,
             ..drag_grid.clone()
         };
+        let recheck = canvas::Event::Window(iced::window::Event::RedrawRequested(
+            deadline - iced::time::Duration::from_millis(1),
+        ));
+        assert!(matches!(
+            canvas::Program::update(
+                &scrolled,
+                &mut state,
+                &recheck,
+                bounds,
+                mouse::Cursor::Available(outside),
+            )
+            .and_then(|action| action.into_inner().0),
+            Some(Message::GridDragDimension {
+                axis: crate::sheet_edit::Axis::Column,
+                index,
+                scroll: (0, 0),
+            }) if Some(index) == scrolled.columns(bounds.width).last().map(|column| column.0)
+        ));
+        assert_eq!(state.edge_scroll_at, Some(deadline));
         assert!(matches!(
             canvas::Program::update(
                 &scrolled,
@@ -9642,7 +9661,16 @@ mod format_editor_tests {
             })
         ));
         let deadline = state.edge_scroll_at.unwrap();
-        assert!(matches!(
+        let _ = canvas::Program::update(
+            &scrolled,
+            &mut state,
+            &canvas::Event::Window(iced::window::Event::RedrawRequested(
+                deadline - iced::time::Duration::from_millis(1),
+            )),
+            bounds,
+            mouse::Cursor::Available(outside),
+        );
+        assert!(
             canvas::Program::update(
                 &scrolled,
                 &mut state,
@@ -9650,9 +9678,9 @@ mod format_editor_tests {
                 bounds,
                 mouse::Cursor::Available(outside),
             )
-            .and_then(|action| action.into_inner().0),
-            Some(Message::GridDragDimension { scroll: (0, 0), .. })
-        ));
+            .and_then(|action| action.into_inner().0)
+            .is_none()
+        );
         assert!(state.edge_scroll_at.is_none());
         assert!(state.dimension_drag.is_some());
         assert!(matches!(
@@ -64375,7 +64403,10 @@ impl GridState {
         }
         let now = redraw.unwrap_or_else(iced::time::Instant::now);
         self.edge_scroll_at = Some(now + Self::EDGE_SCROLL_INTERVAL);
-        if matches!(message, Message::GridExtendAtEdge { .. }) {
+        if matches!(
+            message,
+            Message::GridExtendAtEdge { .. } | Message::GridDragDimension { .. }
+        ) {
             self.wheel_drag_recheck = true;
         }
         canvas::Action::publish(message).and_capture()
