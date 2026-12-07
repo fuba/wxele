@@ -4323,21 +4323,34 @@ pub extern "C" fn print_button_states(
     scale: f32,
     append_range: i32,
     has_range: i32,
+    breaks: u32,
 ) -> u64 {
     use ui_abi::PrintButton::*;
     let bit = |item: ui_abi::PrintButton| 1_u64 << item as u32;
-    let enabled = if editable != 0 {
+    let mut enabled = if editable != 0 {
         let all = (1 << ui_abi::PrintButton::ALL.len()) - 1;
         all & !(if append_range == 0 { bit(AddSelectionRange) } else { 0 })
             & !(if has_range == 0 { bit(ClearSelectionRange) } else { 0 })
     } else {
         bit(Preview) | bit(Print) | bit(Pdf) | bit(HeaderFormat)
     };
-    let selected = if fit_pages == 0 && scale == 1. {
+    let mut selected = if fit_pages == 0 && scale == 1. {
         bit(ActualSize)
     } else {
         0
     };
+    for (index, item) in ui_abi::PrintButton::BREAK_SELECTIONS.into_iter().enumerate() {
+        let state = (breaks >> (index * 2)) & 3;
+        if state == 0 {
+            enabled &= !bit(item);
+        }
+        if state == 2 {
+            selected |= bit(item);
+        }
+    }
+    if breaks & ui_abi::PrintButton::HAS_BREAKS_FLAG == 0 {
+        enabled &= !bit(ResetBreaks);
+    }
     enabled | (selected << 32)
 }
 
@@ -4389,6 +4402,9 @@ pub extern "C" fn print_button(index: u32, part: u32) -> u64 {
         SelectionRange => "選択を指定",
         AddSelectionRange => "選択を追加",
         ClearSelectionRange => "範囲を解除",
+        BreakBeforeRow | PartialBreakBeforeRow => "行の前",
+        BreakBeforeColumn | PartialBreakBeforeColumn => "列の前",
+        ResetBreaks => "全解除",
         ApplyFitPages => "ページ適用",
         DefaultSlideShow => "既定",
     };
@@ -4407,6 +4423,10 @@ pub extern "C" fn print_button(index: u32, part: u32) -> u64 {
             SelectionRange => return icon_descriptor(&RANGE_ICON),
             AddSelectionRange => return icon_descriptor(&ADD_RANGE_ICON),
             ClearSelectionRange => FileCommand::Close,
+            BreakBeforeRow | BreakBeforeColumn | PartialBreakBeforeRow | PartialBreakBeforeColumn => {
+                FileCommand::NewBook
+            }
+            ResetBreaks => FileCommand::Close,
             ApplyFitPages => return icon_descriptor(&FIT_ICON),
             DefaultSlideShow => return icon_descriptor(&DEFAULT_SHOW_ICON),
         } as i32),

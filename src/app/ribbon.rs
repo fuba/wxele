@@ -11328,21 +11328,40 @@ impl App {
                 let unsupported_titles = effective_titles.is_err();
                 let title_settings = effective_titles.as_deref().unwrap_or(s);
                 let title_editable = editable && !unsupported_titles;
+                let whole_break = |column| {
+                    let positions = if column { &s.column_breaks } else { &s.row_breaks };
+                    self.whole_break_position(column)
+                        .map(|position| positions.contains(&position))
+                };
+                let partial_break = |column| {
+                    let spans = if column { &s.partial_column_breaks } else { &s.partial_row_breaks };
+                    self.partial_break_at_selection(column).map(|span| {
+                        spans.iter().any(|&stored| {
+                            stored == span
+                                || (!self.is_legacy_xls()
+                                    && print_breaks::contains_span(stored, span))
+                        })
+                    })
+                };
                 let print_state = ui_runtime::print_button_states(
                     editable,
                     s.fit_width,
                     s.scale,
                     s.unsupported_legacy_print_range.is_none() && s.range != "#REF!",
                     !s.range.is_empty() || s.unsupported_legacy_print_range.is_some(),
+                    (
+                        [whole_break(false), whole_break(true), partial_break(false), partial_break(true)],
+                        s.has_manual_breaks(),
+                    ),
                 );
-                let print_command = |item, message| {
+                let print_control = |item, message| {
                     let spec = ui_runtime::print_button(item);
                     let (enabled, selected) = print_state(item);
-                    hint(
-                        described_command(spec, enabled.then_some(message))
-                            .style(move |_, status| command_style(status, selected)),
-                        &spec.label,
-                    )
+                    described_command(spec, enabled.then_some(message))
+                        .style(move |_, status| command_style(status, selected))
+                };
+                let print_command = |item, message| {
+                    hint(print_control(item, message), &ui_runtime::print_button(item).label)
                 };
                 let fit_field = |item, value: &str, message: fn(String) -> Message| {
                     let spec = ui_runtime::print_field(item);
@@ -11359,43 +11378,19 @@ impl App {
                     )
                 };
                 let break_at_selection = |column| {
-                    let position = self.whole_break_position(column);
-                    let positions = if column {
-                        &s.column_breaks
-                    } else {
-                        &s.row_breaks
-                    };
                     hint(
-                        command_toggle(
-                            FileNew,
-                            if column { "列の前" } else { "行の前" },
-                            (editable && position.is_some())
-                                .then_some(Message::ToggleWholeBreakAtSelection(column)),
-                            position.is_some_and(|position| positions.contains(&position)),
+                        print_control(
+                            if column { PrintButton::BreakBeforeColumn } else { PrintButton::BreakBeforeRow },
+                            Message::ToggleWholeBreakAtSelection(column),
                         ),
                         "選択範囲の先頭の直前に、手動改ページを追加または解除します。",
                     )
                 };
                 let partial_at_selection = |column| {
-                    let span = self.partial_break_at_selection(column);
-                    let spans = if column {
-                        &s.partial_column_breaks
-                    } else {
-                        &s.partial_row_breaks
-                    };
                     hint(
-                        command_toggle(
-                            FileNew,
-                            if column { "列の前" } else { "行の前" },
-                            (editable && span.is_some())
-                                .then_some(Message::TogglePartialBreakAtSelection(column)),
-                            span.is_some_and(|span| {
-                                spans.iter().any(|&stored| {
-                                    stored == span
-                                        || (!self.is_legacy_xls()
-                                            && print_breaks::contains_span(stored, span))
-                                })
-                            }),
+                        print_control(
+                            if column { PrintButton::PartialBreakBeforeColumn } else { PrintButton::PartialBreakBeforeRow },
+                            Message::TogglePartialBreakAtSelection(column),
                         ),
                         if column {
                             "選択範囲の先頭列の直前を、選択した行の間だけ区切ります。同じ範囲でもう一度押すと解除します。"
@@ -11636,7 +11631,7 @@ impl App {
                                     print_command(PrintButton::ApplyBreaks, Message::ApplyWholeBreaks(false)),
                                     break_at_selection(false),
                                     hint(
-                                        command_toggle(Erase, "全解除", (editable && s.has_manual_breaks()).then_some(Message::ResetManualPageBreaks), false),
+                                        print_control(PrintButton::ResetBreaks, Message::ResetManualPageBreaks),
                                         "このシートの手動改ページをすべて解除します。",
                                     ),
                                 ].spacing(3).align_y(iced::Alignment::Center))

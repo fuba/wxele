@@ -111,7 +111,7 @@ struct UiRuntime {
     print: TypedFunc<(i32, i32, i32), u64>,
     print_group: TypedFunc<(u32, u32), u64>,
     print_button: TypedFunc<(u32, u32), u64>,
-    print_button_states: TypedFunc<(i32, i32, f32, i32, i32), u64>,
+    print_button_states: TypedFunc<(i32, i32, f32, i32, i32, u32), u64>,
     print_field: TypedFunc<(u32, u32), u64>,
     print_toggle: TypedFunc<(u32, u32), u64>,
     chart_print_size_plan: TypedFunc<(u32, i32), u32>,
@@ -3092,7 +3092,15 @@ pub(super) fn print_button_states(
     scale: f32,
     append_range: bool,
     has_range: bool,
+    (break_selections, has_breaks): ([Option<bool>; PrintButton::BREAK_SELECTIONS.len()], bool),
 ) -> impl Fn(PrintButton) -> (bool, bool) {
+    let breaks = break_selections.into_iter().enumerate().fold(
+        u32::from(has_breaks) * PrintButton::HAS_BREAKS_FLAG,
+        |packed, (i, selection)| {
+            let state = selection.map_or(0, |selected| 1 + u32::from(selected));
+            packed | (state << (i * 2))
+        },
+    );
     let states = UI.with_borrow_mut(|ui| {
         ui.print_button_states
             .call(
@@ -3103,6 +3111,7 @@ pub(super) fn print_button_states(
                     scale,
                     append_range.into(),
                     has_range.into(),
+                    breaks,
                 ),
             )
             .expect("project print button states in Wasm")
@@ -7091,27 +7100,34 @@ mod tests {
     #[test]
     fn bundled_guest_supplies_print_button_states() {
         use PrintButton::*;
-        let read_only = print_button_states(false, false, 1., true, true);
+        let breaks = ([Some(true), None, Some(false), Some(true)], true);
+        let read_only = print_button_states(false, false, 1., true, true, breaks);
         for item in PrintButton::ALL {
             assert_eq!(
                 read_only(item),
                 (
                     matches!(item, Preview | Print | Pdf | HeaderFormat),
-                    matches!(item, ActualSize),
+                    matches!(item, ActualSize | BreakBeforeRow | PartialBreakBeforeColumn),
                 )
             );
         }
-        let invalid_range = print_button_states(true, false, 1., false, true);
+        let invalid_range = print_button_states(true, false, 1., false, true, breaks);
+        assert_eq!(invalid_range(BreakBeforeRow), (true, true));
+        assert_eq!(invalid_range(BreakBeforeColumn), (false, false));
+        assert_eq!(invalid_range(PartialBreakBeforeRow), (true, false));
+        assert_eq!(invalid_range(PartialBreakBeforeColumn), (true, true));
+        assert_eq!(invalid_range(ResetBreaks), (true, false));
         assert_eq!(invalid_range(AddSelectionRange), (false, false));
         assert_eq!(invalid_range(SelectionRange), (true, false));
         assert_eq!(invalid_range(ActualSize), (true, true));
         assert_eq!(invalid_range(ClearSelectionRange), (true, false));
-        let fit_pages = print_button_states(true, true, 1., true, false);
+        let fit_pages = print_button_states(true, true, 1., true, false, ([None; 4], false));
+        assert_eq!(fit_pages(ResetBreaks), (false, false));
         assert_eq!(fit_pages(ActualSize), (true, false));
         assert_eq!(fit_pages(AddSelectionRange), (true, false));
         assert_eq!(fit_pages(ClearSelectionRange), (false, false));
         assert_eq!(
-            print_button_states(true, false, 0.9, true, true)(ActualSize),
+            print_button_states(true, false, 0.9, true, true, breaks)(ActualSize),
             (true, false)
         );
     }

@@ -1350,10 +1350,22 @@ pub enum PrintButton {
     ApplyBreaks,
     DefaultSlideShow,
     ClearSelectionRange,
+    BreakBeforeRow,
+    BreakBeforeColumn,
+    PartialBreakBeforeRow,
+    PartialBreakBeforeColumn,
+    ResetBreaks,
 }
 
 impl PrintButton {
-    pub const ALL: [Self; 17] = [
+    pub const BREAK_SELECTIONS: [Self; 4] = [
+        Self::BreakBeforeRow,
+        Self::BreakBeforeColumn,
+        Self::PartialBreakBeforeRow,
+        Self::PartialBreakBeforeColumn,
+    ];
+    pub const HAS_BREAKS_FLAG: u32 = 1 << (2 * Self::BREAK_SELECTIONS.len());
+    pub const ALL: [Self; 22] = [
         Self::Scale,
         Self::ActualSize,
         Self::PaperDimensions,
@@ -1371,6 +1383,11 @@ impl PrintButton {
         Self::ApplyBreaks,
         Self::DefaultSlideShow,
         Self::ClearSelectionRange,
+        Self::BreakBeforeRow,
+        Self::BreakBeforeColumn,
+        Self::PartialBreakBeforeRow,
+        Self::PartialBreakBeforeColumn,
+        Self::ResetBreaks,
     ];
 }
 
