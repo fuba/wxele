@@ -3409,7 +3409,7 @@ pub(super) fn order_table_properties(properties: &mut Element) {
         ],
     );
 }
-fn patch_paragraph_format(e: &mut Element, format: &ParagraphFormat) {
+pub(super) fn patch_paragraph_format(e: &mut Element, format: &ParagraphFormat) {
     let original = paragraph_format(e);
     patch_paragraph_format_from(e, format, &original, None, None);
 }

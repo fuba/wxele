@@ -2999,7 +2999,7 @@ struct InitialWordOptions<'a> {
     section_edits: &'a [(u16, u32)],
     page_borders: &'a [u8],
     ruby_fields: bool,
-    headers: Option<&'a [Vec<String>; 6]>,
+    headers: Option<&'a [Vec<Paragraph>; 6]>,
     even_headers: bool,
 }
 
@@ -3071,14 +3071,19 @@ fn initial_document_streams_with_runs(
     if let Some(headers) = options.headers {
         for story in headers {
             header_offsets.extend(((units.len() - main_end) as u32).to_le_bytes());
-            for text in story
-                .iter()
-                .map(String::as_str)
-                .chain((!story.is_empty()).then_some(""))
-            {
-                units.extend(text.encode_utf16().map(|unit| if unit == 10 { 11 } else { unit }));
+            for paragraph in story {
+                units.extend(
+                    paragraph
+                        .text
+                        .encode_utf16()
+                        .map(|unit| if unit == 10 { 11 } else { unit }),
+                );
                 units.push(13);
-                header_paragraphs.push(initial_header_paragraph(text));
+                header_paragraphs.push(paragraph.clone());
+            }
+            if !story.is_empty() {
+                units.push(13);
+                header_paragraphs.push(initial_header_paragraph(""));
             }
         }
         header_offsets.extend(((units.len() - main_end) as u32).to_le_bytes());
@@ -3366,9 +3371,11 @@ fn initial_header_paragraph(text: &str) -> Paragraph {
 fn generated_doc_streams_keep_header_ruby_outside_the_main_story() {
     let headers = [
         vec![],
-        vec!["😀 \u{13}EQ \\o(\\s\\up(とうきょう),東京)\u{14}東京\u{15}".into()],
+        vec![initial_header_paragraph(
+            "😀 \u{13}EQ \\o(\\s\\up(とうきょう),東京)\u{14}東京\u{15}",
+        )],
         vec![],
-        vec!["末尾 \u{13}PAGE\u{14}1\u{15}".into()],
+        vec![initial_header_paragraph("末尾 \u{13}PAGE\u{14}1\u{15}")],
         vec![],
         vec![],
     ];
@@ -3427,6 +3434,17 @@ fn saves_docx_header_and_footer_ruby_to_doc() {
             variant: Variant::Default,
         };
         word_headers::edit(&mut doc, target, 0, Edit::Text(base.into())).unwrap();
+        word_headers::edit(
+            &mut doc,
+            target,
+            0,
+            Edit::Align(if footer {
+                ParagraphAlignment::Right
+            } else {
+                ParagraphAlignment::Center
+            }),
+        )
+        .unwrap();
         word_headers::edit(
             &mut doc,
             target,
@@ -3491,9 +3509,27 @@ fn saves_docx_header_and_footer_ruby_to_doc() {
     crate::formats::save(&mut doc, &modern_path).unwrap();
     let mut doc = crate::formats::open(&modern_path).unwrap();
     std::fs::remove_file(modern_path).unwrap();
+    let printed_x = |document: &Document| {
+        let pages =
+            crate::layout::pages(document, &mut crate::layout::TextEngine::default()).unwrap();
+        ["東", "都"].map(|text| {
+            pages[0]
+                .draws
+                .iter()
+                .find_map(|draw| match draw {
+                    crate::layout::Draw::Glyph(glyph) if glyph.unicode == text => Some(glyph.x),
+                    _ => None,
+                })
+                .unwrap()
+        })
+    };
+    let expected_x = printed_x(&doc);
     crate::formats::save(&mut doc, &path).unwrap();
     let saved = crate::formats::open(&path).unwrap();
     std::fs::remove_file(path).unwrap();
+    for (actual, expected) in printed_x(&saved).into_iter().zip(expected_x) {
+        assert!((actual - expected).abs() < 1., "print x: {actual} versus {expected}");
+    }
     let package = docx::write(&saved).unwrap();
     for (slot, kind, reading, fields) in [
         (7, "header", "とうきょう", &["PAGE", "NUMPAGES"][..]),
@@ -3501,6 +3537,14 @@ fn saves_docx_header_and_footer_ruby_to_doc() {
     ] {
         let part = package.get(&doc_header_part(slot, kind)).unwrap();
         assert_eq!(docx::ruby_readings(&part)[0].reading, reading);
+        assert_eq!(
+            docx::paragraph_format(part.child("p").unwrap()).alignment,
+            if kind == "header" {
+                ParagraphAlignment::Center
+            } else {
+                ParagraphAlignment::Right
+            }
+        );
         assert_eq!(
             part.child("p")
                 .unwrap()
@@ -4548,7 +4592,7 @@ fn generated_header_text(
     package: &Package,
     mut part: Element,
     strict: bool,
-) -> Result<Vec<String>> {
+) -> Result<Vec<Paragraph>> {
     let base_size = ((Style::default().size * 2.).round() as u16).to_string();
     if strict
         && part.elements().flat_map(Element::elements).any(|run| {
@@ -4600,7 +4644,28 @@ fn generated_header_text(
                     return true;
                 }
                 match run.local() {
-                    "pPr" => run.elements().next().is_some(),
+                    "pPr" => {
+                        let mut properties = run.elements();
+                        properties.next().is_some_and(|property| {
+                            properties.next().is_some()
+                                || property.namespace_uri() != Some(WORD_NS)
+                                || property.local() != "jc"
+                                || !property.children.is_empty()
+                                || property.attrs.len() != 1
+                                || !matches!(
+                                    property.attr("w:val"),
+                                    Some(
+                                        "left"
+                                            | "start"
+                                            | "center"
+                                            | "right"
+                                            | "end"
+                                            | "both"
+                                            | "distribute"
+                                    )
+                                )
+                        })
+                    }
                     "r" => !valid_run(run),
                     "fldSimple" => !run.elements().all(valid_run),
                     _ => true,
@@ -4654,7 +4719,9 @@ fn generated_header_text(
             cursor = range.end;
         }
         encoded.push_str(text.get(cursor..).ok_or(FALLBACK)?);
-        story.push(encoded);
+        let mut output = initial_header_paragraph(&encoded);
+        output.format.alignment = docx::paragraph_format(paragraph).alignment;
+        story.push(output);
     }
     if story.is_empty() || fields.peek().is_some() {
         return Err(FALLBACK.into());
@@ -4663,7 +4730,7 @@ fn generated_header_text(
 }
 
 struct GeneratedHeaders {
-    stories: [Vec<String>; 6],
+    stories: [Vec<Paragraph>; 6],
     first: bool,
     even: bool,
 }
@@ -4690,7 +4757,7 @@ fn take_generated_headers(package: &mut Package) -> Result<Option<GeneratedHeade
     let (first, even) = word_headers::flags(package, &root, 0)?;
     let mut rels = word_headers::relationships(package)?;
     let mut types = package.get(TYPES)?;
-    let mut stories: [Vec<String>; 6] = Default::default();
+    let mut stories: [Vec<Paragraph>; 6] = Default::default();
     let mut paths = BTreeSet::new();
     let mut ids = BTreeSet::new();
     for reference in section.elements().filter(|node| refs(node)) {
@@ -4761,7 +4828,7 @@ fn take_generated_headers(package: &mut Package) -> Result<Option<GeneratedHeade
         .chain([4, 5].into_iter().filter(|_| first))
     {
         if stories[index].is_empty() {
-            stories[index].push(String::new());
+            stories[index].push(initial_header_paragraph(""));
         }
     }
     Ok(Some(GeneratedHeaders {

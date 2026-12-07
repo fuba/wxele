@@ -2482,6 +2482,7 @@ impl<'a> DocHeaderStories<'a> {
         package: &mut Package,
         units: &[u16],
         sections: &mut [(std::ops::Range<usize>, Element)],
+        apply_paragraph_properties: impl Fn(std::ops::Range<usize>, &mut [Paragraph]),
     ) -> Result<()> {
         use super::word_headers::{add_relation, content_type, relationships};
         if (self.offsets.len() - 32) / 24 != sections.len() {
@@ -2509,6 +2510,16 @@ impl<'a> DocHeaderStories<'a> {
                     "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
                 );
                 add_doc_header_story(&mut part, story)?;
+                let mut paragraphs = doc_paragraphs(story, true)?;
+                let story_start = self.start as usize + start;
+                apply_paragraph_properties(story_start..story_start + story.len(), &mut paragraphs);
+                for (element, paragraph) in part.elements_mut().zip(paragraphs) {
+                    if paragraph.format.alignment != ParagraphAlignment::Left {
+                        let mut format = docx::paragraph_format(element);
+                        format.alignment = paragraph.format.alignment;
+                        docx::patch_paragraph_format(element, &format);
+                    }
+                }
                 let path = doc_header_part(slot, kind);
                 package.put(&path, &part);
                 content_type(package, &path, kind)?;
@@ -2954,7 +2965,9 @@ fn read_doc_streams_with_table_rows(
         d.content = Content::Text(paragraphs);
         let mut package = docx::write(&d)?;
         if let Some(headers) = &headers {
-            headers.add_parts(&mut package, &units, &mut sections)?;
+            headers.add_parts(&mut package, &units, &mut sections, |range, paragraphs| {
+                apply_paragraph_properties(&units, paragraphs, range, true);
+            })?;
         }
         let mut root = package.get("word/document.xml")?;
         const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
