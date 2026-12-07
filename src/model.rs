@@ -3952,6 +3952,11 @@ pub struct ChartScale {
     pub maximum: Option<f64>,
 }
 impl ChartScale {
+    pub(crate) fn within_explicit_bounds(&self, value: f64) -> bool {
+        self.minimum.is_none_or(|minimum| value >= minimum)
+            && self.maximum.is_none_or(|maximum| value <= maximum)
+    }
+
     pub fn validate(&self) -> crate::Result<()> {
         if self
             .log_base

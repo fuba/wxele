@@ -17849,6 +17849,8 @@ fn draw_scatter_chart(
         })
         .collect();
     let axis_scale = |axis| {
+        let cross_axis = 1 - axis;
+        let cross_scale = scale_settings[cross_axis];
         let extents = chart
             .series
             .iter()
@@ -17860,7 +17862,9 @@ fn draw_scatter_chart(
                     .filter_map(move |(index, point)| {
                         let bars = series.scatter_error_bars(axis)?;
                         let point = (*point)?;
-                        if !crate::chart_scale::valid_scatter_coordinates(point, scale_settings) {
+                        if !crate::chart_scale::valid_scatter_coordinates(point, scale_settings)
+                            || !cross_scale.within_explicit_bounds(point[cross_axis])
+                        {
                             return None;
                         }
                         bars.endpoints(point[axis], index as u32, sheets, statistics[axis])
