@@ -492,8 +492,8 @@ pub extern "C" fn sheet_ruby_controls(state: u32) -> u64 {
     let control = |item, enabled| (item as u8 + 1) | (u8::from(enabled) * RIBBON_CONTROL_ENABLED);
     if has(SHEET_RUBY_NAVIGATION) {
         return u64::from(u16::from_le_bytes([
-            control(PreviousCell, editable && has(SHEET_RUBY_CAN_MOVE_PREVIOUS)),
-            control(NextCell, editable && has(SHEET_RUBY_CAN_MOVE_NEXT)),
+            control(PreviousCell, has(SHEET_RUBY_CAN_MOVE_PREVIOUS)),
+            control(NextCell, has(SHEET_RUBY_CAN_MOVE_NEXT)),
         ]));
     }
     if has(SHEET_RUBY_FORMATTING) {

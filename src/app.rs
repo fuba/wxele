@@ -638,6 +638,9 @@ mod format_editor_tests {
             let _ = app.update(Message::ApplySheetPhonetic);
         }
         let _ = app.update(Message::Select(1, 2));
+        let _ = app.update(Message::CellInput("京都".into()));
+        let _ = app.update(Message::SheetPhoneticDraft("きょうと".into()));
+        let _ = app.update(Message::ApplySheetPhonetic);
         app.doc_mut().read_only = true;
         let history = app.tabs[0].undo.len();
         let _ = app.update(Message::OpenGridContextMenu {
@@ -652,6 +655,12 @@ mod format_editor_tests {
         let before = serde_json::to_vec(app.doc()).unwrap();
         let _ = app.update(Message::SelectSheetPhonetic(2, 4));
         assert_eq!(app.sheet_phonetic_base, "大阪");
+        assert_eq!(app.sheet_phonetic_draft, "おおさか");
+        let _ = app.update(Message::NavigateSheetPhonetic(true));
+        assert_eq!(app.selected, (1, 2));
+        assert_eq!(app.sheet_phonetic_draft, "きょうと");
+        let _ = app.update(Message::NavigateSheetPhonetic(false));
+        assert_eq!(app.selected, (1, 1));
         assert_eq!(app.sheet_phonetic_draft, "おおさか");
         assert_eq!(serde_json::to_vec(app.doc()).unwrap(), before);
         assert_eq!(app.tabs[0].undo.len(), history);
@@ -57614,7 +57623,7 @@ impl App {
                 }
             }
             Message::NavigateSheetPhonetic(forward) => {
-                if self.doc().read_only {
+                if self.preview || self.browser {
                     return Task::none();
                 }
                 if let Some(task) = self.rejected_cell_input() {
@@ -57627,7 +57636,11 @@ impl App {
                 let Some(sheet) = sheets.get(self.sheet) else {
                     return Task::none();
                 };
+                let read_only = self.doc().read_only;
                 let focus_reading = || {
+                    if read_only {
+                        return Task::none();
+                    }
                     Task::batch([
                         widget::operation::focus("ribbon-phonetic-reading"),
                         widget::operation::select_all("ribbon-phonetic-reading"),

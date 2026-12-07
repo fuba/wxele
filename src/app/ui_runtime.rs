@@ -5884,15 +5884,15 @@ mod tests {
                 .map(|(item, _)| item as u8)
                 .collect::<Vec<_>>()
         };
-        assert!(
+        assert_eq!(
             controls(
                 SHEET_RUBY_TEXT_CELL
                     | SHEET_RUBY_HAS_READING
                     | SHEET_RUBY_HAS_RANGE_READINGS
                     | SHEET_RUBY_CAN_MOVE_PREVIOUS
                     | SHEET_RUBY_CAN_MOVE_NEXT
-            )
-            .is_empty()
+            ),
+            [PreviousCell, NextCell].map(|item| item as u8)
         );
         assert_eq!(
             controls(SHEET_RUBY_EDITABLE | SHEET_RUBY_TEXT_CELL),
