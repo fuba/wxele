@@ -11363,6 +11363,14 @@ impl App {
                 let print_command = |item, message| {
                     hint(print_control(item, message), &ui_runtime::print_button(item).label)
                 };
+                let title_command = |item, message, enabled: bool, tooltip: Option<&'static str>| {
+                    let spec = ui_runtime::print_button(item);
+                    hint(
+                        described_command(spec, enabled.then_some(message))
+                            .style(|_, status| command_style(status, false)),
+                        tooltip.unwrap_or(&spec.label),
+                    )
+                };
                 let fit_field = |item, value: &str, message: fn(String) -> Message| {
                     let spec = ui_runtime::print_field(item);
                     hint(
@@ -11423,7 +11431,7 @@ impl App {
                                         "指定した行の下／列の右で区切る"
                                     }).size(12)
                                 ].spacing(3),
-                                command_toggle(Save, "適用", editable.then_some(Message::ApplyPartialBreaks), false),
+                                print_command(PrintButton::ApplyBreaks, Message::ApplyPartialBreaks),
                                 partial_at_selection(false),
                                 partial_at_selection(true),
                             ].spacing(3).align_y(iced::Alignment::Center).into(),
@@ -11610,18 +11618,22 @@ impl App {
                             ]
                             .spacing(5).into(),
                         PrintGroup::RowHeadings => column![]
-                            .extend(unsupported_titles.then(|| hint(
-                                command_toggle(Erase, "未対応見出しを解除", editable.then_some(Message::ClearUnsupportedPrintTitles), false),
-                                "未対応の定義を解除し、このシートの行全体・列全体の指定を残します。元に戻す操作で復元できます。",
+                            .extend(unsupported_titles.then(|| title_command(
+                                PrintButton::ClearUnsupportedTitles,
+                                Message::ClearUnsupportedPrintTitles,
+                                editable,
+                                Some("未対応の定義を解除し、このシートの行全体・列全体の指定を残します。元に戻す操作で復元できます。"),
                             )))
                             .push(row![
                                     print_input(PrintField::RepeatRows, self.repeat_title_input(0, title_settings))
                                         .on_input_maybe(title_editable.then_some(Message::RepeatRows))
                                         .on_submit_maybe(title_editable.then_some(Message::ApplyRepeatTitles(false))),
-                                    command_toggle(Save, "適用", title_editable.then_some(Message::ApplyRepeatTitles(false)), false),
-                                    hint(
-                                        command_toggle(SheetHeadings, "選択行", title_editable.then_some(Message::RepeatTitlesFromSelection(false)), false),
-                                        "選択範囲の行を、印刷ページごとに繰り返す見出しにします。",
+                                    title_command(PrintButton::ApplyRepeatTitles, Message::ApplyRepeatTitles(false), title_editable, None),
+                                    title_command(
+                                        PrintButton::RepeatSelectedRows,
+                                        Message::RepeatTitlesFromSelection(false),
+                                        title_editable,
+                                        Some("選択範囲の行を、印刷ページごとに繰り返す見出しにします。"),
                                     ),
                                 ].spacing(3).align_y(iced::Alignment::Center))
                             .push(row![
@@ -11641,10 +11653,12 @@ impl App {
                                     print_input(PrintField::RepeatColumns, self.repeat_title_input(1, title_settings))
                                         .on_input_maybe(title_editable.then_some(Message::RepeatColumns))
                                         .on_submit_maybe(title_editable.then_some(Message::ApplyRepeatTitles(true))),
-                                    command_toggle(Save, "適用", title_editable.then_some(Message::ApplyRepeatTitles(true)), false),
-                                    hint(
-                                        command_toggle(SheetHeadings, "選択列", title_editable.then_some(Message::RepeatTitlesFromSelection(true)), false),
-                                        "選択範囲の列を、印刷ページごとに繰り返す見出しにします。",
+                                    title_command(PrintButton::ApplyRepeatTitles, Message::ApplyRepeatTitles(true), title_editable, None),
+                                    title_command(
+                                        PrintButton::RepeatSelectedColumns,
+                                        Message::RepeatTitlesFromSelection(true),
+                                        title_editable,
+                                        Some("選択範囲の列を、印刷ページごとに繰り返す見出しにします。"),
                                     ),
                                 ].spacing(3).align_y(iced::Alignment::Center),
                                 row![

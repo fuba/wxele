@@ -7133,6 +7133,22 @@ mod tests {
     }
 
     #[test]
+    fn bundled_guest_describes_print_title_buttons() {
+        use PrintButton::*;
+        let rows = print_button(RepeatSelectedRows);
+        let columns = print_button(RepeatSelectedColumns);
+        let apply = print_button(ApplyRepeatTitles);
+        let clear = print_button(ClearUnsupportedTitles);
+        assert_eq!(rows.label, "選択行");
+        assert_eq!(columns.label, "選択列");
+        assert_eq!(apply.label, "適用");
+        assert_eq!(clear.label, "未対応見出しを解除");
+        assert_eq!(rows.icon, columns.icon);
+        assert_ne!(clear.icon, rows.icon);
+        assert_eq!(apply.icon, print_button(ApplyBreaks).icon);
+    }
+
+    #[test]
     fn bundled_guest_supplies_file_button_labels_and_dimensions() {
         let save_as = file_button(FileCommand::SaveAs);
         assert_eq!(

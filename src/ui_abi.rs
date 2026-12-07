@@ -1355,6 +1355,10 @@ pub enum PrintButton {
     PartialBreakBeforeRow,
     PartialBreakBeforeColumn,
     ResetBreaks,
+    ApplyRepeatTitles,
+    RepeatSelectedRows,
+    RepeatSelectedColumns,
+    ClearUnsupportedTitles,
 }
 
 impl PrintButton {
@@ -1365,7 +1369,7 @@ impl PrintButton {
         Self::PartialBreakBeforeColumn,
     ];
     pub const HAS_BREAKS_FLAG: u32 = 1 << (2 * Self::BREAK_SELECTIONS.len());
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 26] = [
         Self::Scale,
         Self::ActualSize,
         Self::PaperDimensions,
@@ -1388,6 +1392,10 @@ impl PrintButton {
         Self::PartialBreakBeforeRow,
         Self::PartialBreakBeforeColumn,
         Self::ResetBreaks,
+        Self::ApplyRepeatTitles,
+        Self::RepeatSelectedRows,
+        Self::RepeatSelectedColumns,
+        Self::ClearUnsupportedTitles,
     ];
 }
 

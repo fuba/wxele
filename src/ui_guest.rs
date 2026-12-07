@@ -3794,6 +3794,22 @@ pub extern "C" fn file_button_icon(command: i32) -> u64 {
     icon_descriptor(file_icon_commands(command))
 }
 
+const SHEET_HEADINGS_ICON: [[u8; 5]; 5] = [
+    [7, 3, 3, 20, 5],
+    [7, 3, 8, 5, 15],
+    rectangle(3, 3, 20, 20),
+    line(8, 3, 8, 23),
+    line(3, 8, 23, 8),
+];
+const ERASE_ICON: [[u8; 5]; 6] = [
+    line(3, 16, 15, 3),
+    line(15, 3, 24, 12),
+    line(24, 12, 14, 23),
+    line(14, 23, 9, 23),
+    line(9, 23, 3, 16),
+    line(3, 24, 24, 24),
+];
+
 #[unsafe(no_mangle)]
 pub extern "C" fn toolbar_icon_raster(code: u32) -> u64 {
     use ui_abi::ToolbarIcon::*;
@@ -3862,13 +3878,7 @@ pub extern "C" fn toolbar_icon_raster(code: u32) -> u64 {
             line(3, 13, 23, 13),
         ],
         NoBorders => &[rectangle(3, 3, 20, 20), line(2, 24, 24, 2)],
-        SheetHeadings => &[
-            [7, 3, 3, 20, 5],
-            [7, 3, 8, 5, 15],
-            rectangle(3, 3, 20, 20),
-            line(8, 3, 8, 23),
-            line(3, 8, 23, 8),
-        ],
+        SheetHeadings => &SHEET_HEADINGS_ICON,
         TextFormat => &[
             line(4, 22, 11, 4),
             line(11, 4, 18, 22),
@@ -3947,14 +3957,7 @@ pub extern "C" fn toolbar_icon_raster(code: u32) -> u64 {
             line(13, 21, 5, 13),
             [8, 3, 23, 21, 3],
         ],
-        Erase => &[
-            line(3, 16, 15, 3),
-            line(15, 3, 24, 12),
-            line(24, 12, 14, 23),
-            line(14, 23, 9, 23),
-            line(9, 23, 3, 16),
-            line(3, 24, 24, 24),
-        ],
+        Erase => &ERASE_ICON,
         SortUp => &[
             line(2, 11, 6, 3),
             line(6, 3, 10, 11),
@@ -4398,13 +4401,16 @@ pub extern "C" fn print_button(index: u32, part: u32) -> u64 {
         ChartFillPage => "用紙いっぱい",
         ChartProportional => "縦横比を維持",
         ChartActualSize => "実寸",
-        ApplySettings | ApplyBreaks => "適用",
+        ApplySettings | ApplyBreaks | ApplyRepeatTitles => "適用",
         SelectionRange => "選択を指定",
         AddSelectionRange => "選択を追加",
         ClearSelectionRange => "範囲を解除",
         BreakBeforeRow | PartialBreakBeforeRow => "行の前",
         BreakBeforeColumn | PartialBreakBeforeColumn => "列の前",
         ResetBreaks => "全解除",
+        RepeatSelectedRows => "選択行",
+        RepeatSelectedColumns => "選択列",
+        ClearUnsupportedTitles => "未対応見出しを解除",
         ApplyFitPages => "ページ適用",
         DefaultSlideShow => "既定",
     };
@@ -4412,7 +4418,9 @@ pub extern "C" fn print_button(index: u32, part: u32) -> u64 {
         0 => word_decoration_string(label),
         1 => u64::from_le_bytes(compact_command_metrics(label, 40)),
         2 => file_button_icon(match item {
-            Scale | PaperDimensions | ApplySettings | ApplyBreaks => FileCommand::Save,
+            Scale | PaperDimensions | ApplySettings | ApplyBreaks | ApplyRepeatTitles => {
+                FileCommand::Save
+            }
             ActualSize | Preview => FileCommand::Preview,
             Print => FileCommand::Print,
             Pdf => FileCommand::Pdf,
@@ -4427,6 +4435,10 @@ pub extern "C" fn print_button(index: u32, part: u32) -> u64 {
                 FileCommand::NewBook
             }
             ResetBreaks => FileCommand::Close,
+            RepeatSelectedRows | RepeatSelectedColumns => {
+                return icon_descriptor(&SHEET_HEADINGS_ICON);
+            }
+            ClearUnsupportedTitles => return icon_descriptor(&ERASE_ICON),
             ApplyFitPages => return icon_descriptor(&FIT_ICON),
             DefaultSlideShow => return icon_descriptor(&DEFAULT_SHOW_ICON),
         } as i32),
