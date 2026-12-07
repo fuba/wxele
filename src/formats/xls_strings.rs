@@ -1415,6 +1415,64 @@ fn phonetic_runs(extension: &[u8]) -> Option<Vec<PhoneticRun>> {
     phonetic_records(&units, records).into_iter().collect()
 }
 
+#[test]
+fn implicit_biff_phonetics_survive_conversion_to_xlsx_and_back() {
+    use crate::model::{Content, Document, Kind};
+
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let base = "👩‍💻か\u{3099}山";
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    for (column, visible) in [(1, true), (2, false)] {
+        let cell = sheets[0].ensure_cell(1, column);
+        cell.input = base.into();
+        cell.original_input = Some(base.into());
+        cell.phonetic_text = Some("がやま".into());
+        cell.show_phonetic = visible;
+        cell.phonetic_alignment = Some(PhoneticAlignment::Distributed);
+        cell.phonetic_type = Some(PhoneticType::NoConversion);
+        cell.phonetic_font = Some(crate::model::Style {
+            size: 6.5,
+            color: [21, 84, 136],
+            ..cell.default_phonetic_font()
+        });
+    }
+
+    let path = std::env::temp_dir().join(format!(
+        "wxele-implicit-ruby-{}.xls",
+        crate::model::new_chart_id()
+    ));
+    super::legacy::write_xls(&mut doc, &path).unwrap();
+    let original = super::open(&path).unwrap();
+    let mut modern = super::xlsx::read(super::xlsx::write(&original).unwrap()).unwrap();
+    super::legacy::write_xls(&mut modern, &path).unwrap();
+    let reopened = super::open(&path);
+    std::fs::remove_file(path).unwrap();
+    let reopened = reopened.unwrap();
+    for (book, implicit) in [(&original, true), (&modern, false), (&reopened, false)] {
+        let Content::Sheets(sheets) = &book.content else {
+            unreachable!()
+        };
+        for (column, visible) in [(1, true), (2, false)] {
+            let cell = sheets[0].cell(1, column).unwrap();
+            assert_eq!(cell.input, base);
+            assert_eq!(cell.shows_current_phonetic(), visible);
+            assert_eq!(cell.phonetic_text.as_deref(), Some("がやま"));
+            assert_eq!(cell.phonetic_runs.is_empty(), implicit);
+            assert_eq!(
+                cell.phonetic_runs_for_edit(base)[0].end,
+                base.encode_utf16().count()
+            );
+            assert_eq!(cell.phonetic_alignment, Some(PhoneticAlignment::Distributed));
+            assert_eq!(cell.phonetic_type, Some(PhoneticType::NoConversion));
+            let font = cell.phonetic_font.as_ref().unwrap();
+            assert_eq!(font.size, 6.5);
+            assert_eq!(font.color, [21, 84, 136]);
+        }
+    }
+}
+
 fn phonetic_records(units: &[u16], records: &[u8]) -> Vec<Option<PhoneticRun>> {
     let mut runs = Vec::new();
     let mut records = records.chunks_exact(6).peekable();
