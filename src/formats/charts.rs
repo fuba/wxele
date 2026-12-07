@@ -108,10 +108,26 @@ fn chart_numeric_format_literals_round_trip_and_format_labels() {
     write_axis_number_format(&mut axis, expected, false);
     let axis = super::xml::parse(&axis.bytes()).unwrap();
     assert_eq!(axis_number_format(&axis).as_deref(), Some(expected));
-    let cache = super::xml::parse(br#"<numCache><formatCode>0" _xD83D__xDE42_ _x005F_x0041_"</formatCode><pt idx="0"><v>7</v></pt></numCache>"#).unwrap();
-    let (labels, _) =
+    let cache = super::xml::parse(br#"<numCache><formatCode>0" _xD83D__xDE42_ _x005F_x0041_"</formatCode><pt idx="0"><v> 7 </v></pt></numCache>"#).unwrap();
+    let (labels, numbers) =
         chart_category_points(&cache, 1, crate::date_format::DateSystem::default()).unwrap();
     assert_eq!(labels[&0], "7 🙂 _x0041_");
+    assert_eq!(numbers.unwrap().points[&0], "7");
+}
+
+#[test]
+fn chart_numeric_cache_normalizes_xml_spacing_around_values_and_errors() {
+    let cache = super::xml::parse(
+        b"<numLit><ptCount val='3'/><pt idx='0'><v>\n 12.5\t</v></pt>\
+          <pt idx='1'><v> #N/A </v></pt><pt idx='2'><v> \n </v></pt></numLit>",
+    )
+    .unwrap();
+    let values = chart_numeric_points(&cache, None).unwrap();
+    assert_eq!(values.count, 3);
+    assert_eq!(
+        values.points,
+        BTreeMap::from([(0, "12.5".into()), (1, "#N/A".into()), (2, String::new())])
+    );
 }
 
 #[test]
@@ -138,7 +154,7 @@ fn chart_series_and_category_cache_round_trip_escaped_text() {
         false,
         Element::new
     ));
-    let category = "東日本\rか\u{3099} _x000D_";
+    let category = " 東日本\rか\u{3099} _x000D_ ";
     assert!(rewrite_chart_cache(
         &mut cache,
         values(category),
@@ -3680,8 +3696,9 @@ fn chart_category_points(
         }
         let raw = chart_value(point.child("v")?);
         let label = if let Some(numbers) = &mut numbers {
-            let label = crate::number_format::numeric_in(&raw, &numbers.format, date_system);
-            numbers.points.insert(index, raw);
+            let raw = raw.trim_ascii();
+            let label = crate::number_format::numeric_in(raw, &numbers.format, date_system);
+            numbers.points.insert(index, raw.to_owned());
             label
         } else {
             raw
@@ -3712,7 +3729,8 @@ fn chart_numeric_points(
     for point in node.elements().filter(|point| point.local() == "pt") {
         let index = point.attr("idx")?.parse::<u32>().ok()?;
         if index < reference_count.unwrap_or(10_000).min(10_000) {
-            points.insert(index, chart_value(point.child("v")?));
+            let value = chart_value(point.child("v")?);
+            points.insert(index, value.trim_ascii().to_owned());
         }
     }
     let count = reference_count
