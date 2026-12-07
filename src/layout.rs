@@ -18587,6 +18587,7 @@ fn styled_trendline(
     segments: impl Iterator<Item = Option<[[f32; 2]; 2]>>,
     trendline: &ChartTrendline,
     color: [u8; 4],
+    legend: bool,
 ) -> Option<Draw> {
     let mut commands = Vec::new();
     let mut previous = None;
@@ -18620,6 +18621,7 @@ fn styled_trendline(
         .and_then(|line| line.color)
         .unwrap_or(color);
     let width = outline.width_emu.map_or(1., |width| width as f32 / 12_700.);
+    let width = if legend { width.min(1.5) } else { width };
     Some(Draw::Path {
         commands,
         fill: None,
@@ -18649,7 +18651,7 @@ fn draw_fitted_trendline(
             anchor = Some(if a[1] < b[1] { *a } else { *b });
         }
     });
-    draws.extend(styled_trendline(segments, trendline, color));
+    draws.extend(styled_trendline(segments, trendline, color, false));
     let Some([x, y]) = anchor else { return };
     let mut labels = fit
         .equation
@@ -24250,6 +24252,7 @@ fn draw_legend_with_trendlines(
                     std::iter::once(Some([[xx, center_y], [xx + sample_width, center_y]])),
                     trendline,
                     *color,
+                    true,
                 ));
             } else if pie {
                 let commands = vec![
@@ -32918,6 +32921,71 @@ mod glyph_image_tests {
             assert_eq!(position(&chart, Some(&dates), true), 1. - expected);
             assert_eq!(numeric_labels_high(&chart), expected == 1.);
         }
+    }
+
+    #[test]
+    fn thick_trendlines_keep_their_dash_pattern_in_a_compact_legend_swatch() {
+        let chart: Chart = serde_json::from_value(serde_json::json!({
+            "kind": "棒", "range": "A1:B4", "title": "比較"
+        }))
+        .unwrap();
+        let color = [30, 75, 130, 255];
+        let trendline = ChartTrendline {
+            line: Some(ChartGridline {
+                color: Some(color),
+                outline: ChartMarkerOutline {
+                    width_emu: Some(12 * 12_700),
+                    preset_dash: Some("dash".into()),
+                    ..Default::default()
+                },
+            }),
+            ..Default::default()
+        };
+        let Some(Draw::Path {
+            stroke: Some(plot_stroke),
+            ..
+        }) = styled_trendline(
+            std::iter::once(Some([[0., 0.], [100., 10.]])),
+            &trendline,
+            color,
+            false,
+        ) else {
+            panic!("missing trendline");
+        };
+        assert_eq!(plot_stroke.width, 12.);
+        let items = [
+            ("売上".into(), [20, 130, 120, 255]),
+            ("近似曲線".into(), color),
+        ];
+        let mut page = Page {
+            width: 160.,
+            height: 60.,
+            label: String::new(),
+            draws: vec![],
+        };
+        draw_legend_with_trendlines(
+            &mut page,
+            &chart,
+            &mut TextEngine::default(),
+            [0., 0., 160., 60.],
+            &items,
+            (&[0], &[]),
+            None,
+            &[&trendline],
+        );
+        let stroke = page
+            .draws
+            .iter()
+            .find_map(|draw| match draw {
+                Draw::Path {
+                    stroke: Some(stroke),
+                    ..
+                } if stroke.color == color => Some(stroke),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(stroke.width, 1.5);
+        assert!(!stroke.dash.is_empty());
     }
 
     #[test]
