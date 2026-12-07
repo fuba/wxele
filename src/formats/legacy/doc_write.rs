@@ -2959,7 +2959,17 @@ fn initial_document_streams(
     initial_document_streams_with_runs(
         paragraphs,
         settings,
-        InitialWordOptions {
+        InitialWordOptions::default(),
+        None,
+        None,
+        &[],
+        &mut Vec::new(),
+    )
+}
+
+impl Default for InitialWordOptions<'_> {
+    fn default() -> Self {
+        Self {
             tab_twips: 720,
             binding: word_headers::BindingLayout::Standard,
             gutter: 0,
@@ -2971,12 +2981,9 @@ fn initial_document_streams(
             section_edits: &[],
             page_borders: &[],
             ruby_fields: false,
-        },
-        None,
-        None,
-        &[],
-        &mut Vec::new(),
-    )
+            headers: None,
+        }
+    }
 }
 
 struct InitialWordOptions<'a> {
@@ -2991,6 +2998,7 @@ struct InitialWordOptions<'a> {
     section_edits: &'a [(u16, u32)],
     page_borders: &'a [u8],
     ruby_fields: bool,
+    headers: Option<&'a [Vec<String>; 6]>,
 }
 
 fn doc_page_alignment_code(alignment: PageAlignment) -> u8 {
@@ -3038,7 +3046,7 @@ fn initial_document_streams_with_runs(
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     const FIB_PAIRS: usize = 64 + 22 * 4;
     const TEXT_OFFSET: usize = 1024;
-    let units: Vec<_> = paragraphs
+    let mut units: Vec<_> = paragraphs
         .iter()
         .enumerate()
         .flat_map(|(index, paragraph)| {
@@ -3055,7 +3063,35 @@ fn initial_document_streams_with_runs(
                 .chain(mark.and_then(|mark| mark.row.as_ref()).map(|_| 7))
         })
         .collect();
-    if units.is_empty() || units.len() > (LEGACY_STREAM_LIMIT as usize - TEXT_OFFSET) / 2 {
+    let main_end = units.len();
+    let mut header_offsets = vec![0; 6 * 4]; // Empty note separators.
+    let mut header_paragraphs = Vec::new();
+    if let Some(headers) = options.headers {
+        for story in headers {
+            header_offsets.extend(((units.len() - main_end) as u32).to_le_bytes());
+            for text in story
+                .iter()
+                .map(String::as_str)
+                .chain((!story.is_empty()).then_some(""))
+            {
+                units.extend(text.encode_utf16().map(|unit| if unit == 10 { 11 } else { unit }));
+                units.push(13);
+                header_paragraphs.push(initial_header_paragraph(text));
+            }
+        }
+        header_offsets.extend(((units.len() - main_end) as u32).to_le_bytes());
+        units.push(13);
+        header_paragraphs.push(initial_header_paragraph(""));
+        header_offsets.extend(((units.len() - main_end) as u32).to_le_bytes());
+    }
+    let header_end = units.len();
+    if options.headers.is_some() {
+        // The piece table includes one additional paragraph mark when a
+        // secondary subdocument exists (MS-DOC PlcPcd).
+        units.push(13);
+        header_paragraphs.push(initial_header_paragraph(""));
+    }
+    if main_end == 0 || units.len() > (LEGACY_STREAM_LIMIT as usize - TEXT_OFFSET) / 2 {
         return Err(FALLBACK.into());
     }
     let cp_end = units.len() as u32;
@@ -3067,7 +3103,8 @@ fn initial_document_streams_with_runs(
     word[12..14].copy_from_slice(&0x00BFu16.to_le_bytes());
     word[32..34].copy_from_slice(&14u16.to_le_bytes());
     word[62..64].copy_from_slice(&22u16.to_le_bytes());
-    word[76..80].copy_from_slice(&cp_end.to_le_bytes());
+    word[76..80].copy_from_slice(&(main_end as u32).to_le_bytes());
+    word[84..88].copy_from_slice(&((header_end - main_end) as u32).to_le_bytes());
     word[FIB_PAIRS..FIB_PAIRS + 2].copy_from_slice(&93u16.to_le_bytes());
     word.extend(units.iter().copied().flat_map(u16::to_le_bytes));
     let text_end = word.len() as u32;
@@ -3115,7 +3152,7 @@ fn initial_document_streams_with_runs(
     word[section_pair + 4..section_pair + 8].copy_from_slice(&20u32.to_le_bytes());
     // One section spanning the entire UTF-16 main story.
     table.extend(0u32.to_le_bytes());
-    table.extend(cp_end.to_le_bytes());
+    table.extend((main_end as u32).to_le_bytes());
     table.extend([0; 2]);
     table.extend(text_end.to_le_bytes());
     table.extend([0; 6]);
@@ -3128,8 +3165,11 @@ fn initial_document_streams_with_runs(
     let mut association = [0; 42];
     association[..4].copy_from_slice(&[0xff, 0xff, 18, 0]);
     append_table_entry(&mut word, &mut table, FIB_PAIRS, 32, &association)?;
+    if options.headers.is_some() {
+        append_table_entry(&mut word, &mut table, FIB_PAIRS, 11, &header_offsets)?;
+    }
 
-    // An unformatted character run covers the whole main story.
+    // An unformatted character run covers the entire piece before edits.
     const FKP_SIZE: usize = 512;
     let page_offset = word.len().next_multiple_of(FKP_SIZE);
     word.resize(page_offset + FKP_SIZE, 0);
@@ -3148,12 +3188,17 @@ fn initial_document_streams_with_runs(
         .into_iter()
         .flat_map(u32::to_le_bytes),
     );
+    let all_paragraphs = if header_paragraphs.is_empty() {
+        std::borrow::Cow::Borrowed(paragraphs)
+    } else {
+        std::borrow::Cow::Owned(paragraphs.iter().cloned().chain(header_paragraphs).collect())
+    };
     doc_paragraph_grid::append_initial_paragraph_table(
         &mut word,
         &mut table,
         FIB_PAIRS + 2 + 13 * 8,
         TEXT_OFFSET,
-        paragraphs,
+        &all_paragraphs,
         marks,
         data,
     )?;
@@ -3238,11 +3283,17 @@ fn initial_document_streams_with_runs(
         &character_edits,
         TEXT_OFFSET..text_end as usize,
     )?;
-    if options.ruby_fields {
+    let mut special_runs = Vec::new();
+    for (pair, offset, story) in [
+        (16, 0, &units[..main_end]),
+        (17, main_end, &units[main_end..header_end]),
+    ] {
+        if pair == 16 && !options.ruby_fields {
+            continue;
+        }
         let mut positions = Vec::new();
         let mut fields = Vec::new();
-        let mut special_runs = Vec::new();
-        for (cp, &unit) in units.iter().enumerate() {
+        for (cp, &unit) in story.iter().enumerate() {
             let field = match unit {
                 0x13 => [0x13, 0x31], // EQ
                 0x14 => [0x14, 0],
@@ -3251,15 +3302,19 @@ fn initial_document_streams_with_runs(
             };
             positions.extend((cp as u32).to_le_bytes());
             fields.extend(field);
-            let fc = TEXT_OFFSET + cp * 2;
+            let fc = TEXT_OFFSET + (offset + cp) * 2;
             special_runs.push((
                 fc..fc + 2,
                 doc_character_grid::RunProperties::field_character(),
             ));
         }
-        positions.extend(cp_end.to_le_bytes());
-        positions.extend(fields);
-        append_table_entry(&mut word, &mut table, FIB_PAIRS, 16, &positions)?;
+        if !fields.is_empty() {
+            positions.extend((story.len() as u32).to_le_bytes());
+            positions.extend(fields);
+            append_table_entry(&mut word, &mut table, FIB_PAIRS, pair, &positions)?;
+        }
+    }
+    if !special_runs.is_empty() {
         doc_character_grid::rewrite(
             &mut word,
             &mut table,
@@ -3276,6 +3331,59 @@ fn initial_document_streams_with_runs(
     let clx = encode_clx(Vec::new(), &[], vec![0, cp_end], descriptor)?;
     append_clx(&mut word, &mut table, FIB_PAIRS, clx)?;
     Ok((word, table))
+}
+
+fn initial_header_paragraph(text: &str) -> Paragraph {
+    Paragraph {
+        text: text.to_owned(),
+        style: Style::default(),
+        format: ParagraphFormat::default(),
+        page_break_before: false,
+    }
+}
+
+#[test]
+fn generated_doc_streams_keep_header_ruby_outside_the_main_story() {
+    let headers = [
+        vec![],
+        vec!["😀 \u{13}EQ \\o(\\s\\up(とうきょう),東京)\u{14}東京\u{15}".into()],
+        vec![],
+        vec!["末尾".into()],
+        vec![],
+        vec![],
+    ];
+    let mut data = Vec::new();
+    let (word, table) = initial_document_streams_with_runs(
+        &[initial_header_paragraph("本文")],
+        &PrintSettings::default(),
+        InitialWordOptions {
+            headers: Some(&headers),
+            ..InitialWordOptions::default()
+        },
+        None,
+        None,
+        &[],
+        &mut data,
+    )
+    .unwrap();
+    assert_eq!(u32at(&word, 76).unwrap(), 3);
+    let (_, _, fib, _) = doc_fib(&word).unwrap();
+    let field_pair = fib + 2 + 17 * 8;
+    let field_offset = u32at(&word, field_pair).unwrap() as usize;
+    assert_eq!(u32at(&word, field_pair + 4).unwrap(), 22);
+    assert_eq!(u32at(&table, field_offset).unwrap(), 3); // Emoji plus space.
+    let saved = read_doc_streams(&word, &table, &data).unwrap();
+    let Content::Text(body) = &saved.content else {
+        panic!("expected a Word document");
+    };
+    assert_eq!(body.len(), 1);
+    assert_eq!(body[0].text, "本文");
+    let projected = docx::write(&saved).unwrap();
+    let header = projected.get(&doc_header_part(7, "header")).unwrap();
+    assert_eq!(docx::ruby_readings(&header)[0].reading, "とうきょう");
+    assert_eq!(docx::paragraph_text(header.child("p").unwrap()), "😀 東京");
+    let footer = projected.get(&doc_header_part(9, "footer")).unwrap();
+    assert_eq!(docx::paragraph_text(footer.child("p").unwrap()), "末尾");
 }
 
 fn page_border_operands(borders: &Element) -> Result<Vec<u8>> {
@@ -4451,6 +4559,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
             section_edits: &section_edits,
             page_borders: &page_borders,
             ruby_fields: !ruby_fields.is_empty(),
+            headers: None,
         },
         encoded_runs,
         default_font.as_deref(),
