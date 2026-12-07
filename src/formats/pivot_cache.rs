@@ -4615,13 +4615,18 @@ pub(crate) fn resize_table_rows(
                     translated = translated.replace(placeholder, reference);
                 }
                 if !(totals_move.is_some() && row == old.2)
-                    && let Some(cell) = sheet.cell(row, col).filter(|cell| !cell.input.is_empty())
+                    && let Some(cell) = sheet.cell(row, col).filter(|cell| {
+                        !cell.input.is_empty()
+                            || !cell.value.is_empty()
+                            || !cell.rich_text_runs.is_empty()
+                            || cell.phonetic_text.is_some()
+                    })
                 {
                     if cell.input == translated {
                         continue;
                     }
                     return Err(format!(
-                        "計算列の展開先 {} に既存の入力があります",
+                        "計算列の展開先 {} に既存データがあります",
                         address(row, col)
                     ));
                 }
@@ -7697,11 +7702,18 @@ mod tests {
             Some("計算列の展開先にメモまたはリンクがあります"),
         );
         let mut conflicting = subtotal.clone();
-        let Content::Sheets(sheets) = &mut conflicting.content else {
-            panic!()
-        };
-        sheets[0].ensure_cell(5, 3).input = "keep".into();
-        assert!(resize_table_rows(&conflicting, 0, (1, 1, 6, 3)).is_err());
+        for (input, value) in [("keep", ""), ("", "保存済みの値")] {
+            let Content::Sheets(sheets) = &mut conflicting.content else {
+                panic!()
+            };
+            let cell = sheets[0].ensure_cell(5, 3);
+            cell.input = input.into();
+            cell.value = value.into();
+            assert_eq!(
+                resize_table_rows(&conflicting, 0, (1, 1, 6, 3)).err().as_deref(),
+                Some("計算列の展開先 C5 に既存データがあります"),
+            );
+        }
         resize_table_rows(&subtotal, 0, (1, 1, 5, 3))
             .unwrap()
             .unwrap()
