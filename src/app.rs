@@ -41312,19 +41312,15 @@ impl App {
         };
         let (areas, pages, titles, error) = match resolved {
             Ok(resolved) => {
-                let pages = if sheet.show_auto_page_breaks {
-                    layout::print_guide_layout(
-                        sheet,
-                        sheets,
-                        package,
-                        &self.doc().pivot_record_edits,
-                        &resolved.areas,
-                        resolved.has_dynamic_range,
-                        self.doc().sheet_object_display,
-                    )
-                } else {
-                    Ok((Vec::new(), Vec::new()))
-                };
+                let pages = layout::print_guide_layout(
+                    sheet,
+                    sheets,
+                    package,
+                    &self.doc().pivot_record_edits,
+                    &resolved.areas,
+                    resolved.has_dynamic_range,
+                    (self.doc().sheet_object_display, sheet.show_auto_page_breaks),
+                );
                 match pages {
                     Ok((pages, titles)) => (resolved.areas, pages, titles, None),
                     Err(error) => (resolved.areas, Vec::new(), Vec::new(), Some(error)),
@@ -41340,7 +41336,7 @@ impl App {
         let plan = std::rc::Rc::new(PrintGuidePlan {
             key,
             areas,
-            titles: if pages.is_empty() {
+            titles: if pages.is_empty() && titles.is_empty() {
                 self.effective_print_title_settings()
                     .ok()
                     .map_or_else(Vec::new, |settings| {

@@ -8823,7 +8823,7 @@ pub(crate) fn print_guide_pages(
         &Default::default(),
         areas,
         has_dynamic_range,
-        object_display,
+        (object_display, true),
     )
     .map(|(pages, _)| pages)
 }
@@ -8835,8 +8835,14 @@ pub(crate) fn print_guide_layout(
     edits: &std::collections::BTreeMap<String, String>,
     areas: &[PrintRegion],
     has_dynamic_range: bool,
-    object_display: SheetObjectDisplay,
+    (object_display, show_auto_breaks): (SheetObjectDisplay, bool),
 ) -> Result<(Vec<PrintRegion>, Vec<PrintRegion>)> {
+    let field_titles = pivot_field_titles(package, edits, sheet);
+    if !show_auto_breaks && field_titles.iter().all(|(_, titles)| titles.is_none()) {
+        let titles = crate::formats::xlsx::print_title_settings(sheet, sheets, package)
+            .map_or_else(|_| Vec::new(), |settings| print_title_regions(&settings, None).collect());
+        return Ok((Vec::new(), titles));
+    }
     let settings = crate::formats::xlsx::worksheet_print_settings(sheet, sheets, package, edits)?;
     let (w, h) = settings.size();
     let margins = sheet_page_margins(sheet, &settings, w, h)?;
@@ -8853,7 +8859,6 @@ pub(crate) fn print_guide_layout(
     ];
     let mut pages = Vec::new();
     let mut titles = Vec::new();
-    let field_titles = pivot_field_titles(package, edits, sheet);
     for area in sheet_print_rectangles(sheet, &settings, &drawings, areas, has_dynamic_range)? {
         let settings = pivot_area_settings(&settings, area, &field_titles)?;
         let pivot_area = matches!(settings, std::borrow::Cow::Owned(_)).then_some(area);
@@ -8861,6 +8866,9 @@ pub(crate) fn print_guide_layout(
             if !titles.contains(&title) {
                 titles.push(title);
             }
+        }
+        if !show_auto_breaks {
+            continue;
         }
         let area_drawings = if !areas.is_empty() && matches!(settings, std::borrow::Cow::Owned(_)) {
             Some(prepare_sheet_print_drawings(

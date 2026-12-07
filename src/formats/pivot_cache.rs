@@ -1404,21 +1404,25 @@ fn pivot_field_print_titles_repeat_within_the_table_after_saving() {
     let Content::Sheets(sheets) = &surrounding.content else {
         unreachable!()
     };
-    let (tiles, titles) = layout::print_guide_layout(
-        &sheets[1],
-        sheets,
-        surrounding.package.as_deref(),
-        &surrounding.pivot_record_edits,
-        &[crate::model::PrintRegion::Cells((top, left, bottom + 1, right))],
-        false,
-        surrounding.sheet_object_display,
-    )
-    .unwrap();
+    let guides = |show_auto_breaks| {
+        layout::print_guide_layout(
+            &sheets[1],
+            sheets,
+            surrounding.package.as_deref(),
+            &surrounding.pivot_record_edits,
+            &[crate::model::PrintRegion::Cells((top, left, bottom + 1, right))],
+            false,
+            (surrounding.sheet_object_display, show_auto_breaks),
+        )
+        .unwrap()
+    };
+    let (tiles, titles) = guides(true);
     assert_eq!(tiles.len(), pages.len());
     assert!(titles.iter().any(|title| {
         matches!(title, crate::model::PrintRegion::Cells((r, c, _, end))
             if (*r, *c, *end) == (top, left, right))
     }), "{titles:?}");
+    assert_eq!(guides(false), (Vec::new(), titles));
     let mut with_note = reopened.clone();
     let Content::Sheets(sheets) = &mut with_note.content else {
         unreachable!()
