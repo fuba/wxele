@@ -8495,12 +8495,19 @@ mod format_editor_tests {
                 .and_then(|action| action.into_inner().0)
                 .is_none()
         );
+        assert!(double_click.cell_click.is_none());
         assert!(matches!(
             canvas::Program::update(&grid, &mut double_click, &press, bounds, cell_cursor)
                 .and_then(|action| action.into_inner().0),
             Some(Message::GridSelect(1, 1))
         ));
         let release = canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        assert!(matches!(
+            canvas::Program::update(&grid, &mut double_click, &release, bounds, cell_cursor)
+                .and_then(|action| action.into_inner().0),
+            Some(Message::GridFinishSelection(Some((1, 1))))
+        ));
+        let _ = canvas::Program::update(&grid, &mut double_click, &press, bounds, cell_cursor);
         let first_book = Grid {
             workbook_id: Some("first"),
             ..grid.clone()
@@ -8934,7 +8941,7 @@ mod format_editor_tests {
         ));
         assert!(matches!(
             send(release, first),
-            Some(Message::GridDoubleClick(1, 1))
+            Some(Message::GridFinishSelection(Some((1, 1))))
         ));
         assert!(matches!(
             send(click, first),
@@ -8942,7 +8949,7 @@ mod format_editor_tests {
         ));
         assert!(matches!(
             send(release, first),
-            Some(Message::GridFinishSelection(Some((1, 1))))
+            Some(Message::GridDoubleClick(1, 1))
         ));
         let above_grid = Point::new(bounds.x + 10., bounds.y - 1.);
         let _ = send(
@@ -64991,6 +64998,9 @@ impl canvas::Program<Message> for Grid<'_> {
             canvas::Event::Mouse(mouse::Event::WheelScrolled { delta })
                 if cursor.is_over(bounds) =>
             {
+                state.cell_click = None;
+                state.fill_click = None;
+                state.dimension_boundary_click = None;
                 let selecting =
                     state.dragging || state.dimension_drag.is_some() || state.fill_drag.is_some();
                 if state.zoom_down && selecting {
@@ -65012,9 +65022,6 @@ impl canvas::Program<Message> for Grid<'_> {
                 if rows == 0 && columns == 0 {
                     return Some(canvas::Action::capture());
                 }
-                state.cell_click = None;
-                state.fill_click = None;
-                state.dimension_boundary_click = None;
                 let message = if state.zoom_down {
                     Message::StepUiScale(rows.saturating_neg())
                 } else {
