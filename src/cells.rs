@@ -2970,6 +2970,45 @@ fn repeated_print_labels_follow_the_sheet_direction() {
 }
 
 #[test]
+fn repeated_merged_pivot_label_clips_to_the_first_body_row() {
+    let mut sheet = Sheet::new("印刷");
+    sheet.default_row_height = 20.;
+    sheet.merges.push("A1:A3".into());
+    let cell = sheet.ensure_cell(1, 1);
+    cell.input = "東京".into();
+    cell.display.clone_from(&cell.input);
+    cell.style.size = 27.;
+    std::sync::Arc::make_mut(&mut sheet.conditional_bars).insert(
+        "A1".into(),
+        crate::model::ConditionalBar {
+            length: 0.5,
+            color: [30, 75, 130],
+            show_value: true,
+            layout: None,
+        },
+    );
+    let draws = sheet_draws_with_print_options(
+        (&sheet, &mut MergeRows::new(&sheet.merges)),
+        &[(2, 0., 20.), (3, 20., 20.)],
+        &[(1, 0., sheet.column_width(1))],
+        &mut TextEngine::default(),
+        1.,
+        false,
+        CellPrintOptions {
+            repeated_pivot_labels: Some((2, &[(1, 1)])),
+            ..CellPrintOptions::default()
+        },
+    );
+    assert!(draws.iter().any(|draw| matches!(draw, Draw::Clip { y: 0., h: 20., .. })));
+    assert!(draws.iter().any(|draw| matches!(draw, Draw::Clip { y: 0., h: 40., .. })));
+    assert!(draws.iter().any(|draw| matches!(
+        draw,
+        Draw::GradientRect { y: -18., h: 56., start: [30, 75, 130], .. }
+    )));
+    assert!(draws.iter().any(|draw| matches!(draw, Draw::Glyph(glyph) if glyph.unicode == "東")));
+}
+
+#[test]
 fn invalid_phonetic_spans_do_not_change_how_plain_repetitions_are_clipped() {
     let text = "か\u{3099}山";
     let cell = Cell {
@@ -7290,10 +7329,13 @@ fn sheet_draws_with_options(
                         && !rows[..ri].iter().any(|&(row, _, _)| (a..r).contains(&row));
                     let rect = if merged.is_none() {
                         [x, y, w, h]
-                    } else if repeat_merged_label {
-                        [origin_x, y, width * scale, h]
                     } else {
                         [origin_x, origin_y, width * scale, height * scale]
+                    };
+                    let label_rect = if repeat_merged_label {
+                        [origin_x, y, width * scale, h]
+                    } else {
+                        rect
                     };
                     let (mut text_rect, text_clip, text_span) =
                         if draws_text && merged.is_none() && icon.is_none() {
@@ -7309,7 +7351,8 @@ fn sheet_draws_with_options(
                                 (scale, normal_spaces),
                             )
                         } else {
-                            (rect, [clip_x, y, clip_w, clip_h], None)
+                            let text_height = if repeat_merged_label { h } else { clip_h };
+                            (label_rect, [clip_x, y, clip_w, text_height], None)
                         };
                     if let Some((left, right)) = text_span {
                         for &(_, cx, cw) in columns {
@@ -7320,12 +7363,12 @@ fn sheet_draws_with_options(
                             }
                         }
                     }
-                    texts.push(Draw::Clip {
-                        x: text_clip[0],
-                        y: text_clip[1],
-                        w: text_clip[2],
-                        h: text_clip[3],
-                    });
+                    let [x, y, w, h] = if repeat_merged_label {
+                        [clip_x, y, clip_w, clip_h]
+                    } else {
+                        text_clip
+                    };
+                    texts.push(Draw::Clip { x, y, w, h });
                     if let Some(bar) = bar.filter(|bar| shows_value || bar.layout.is_some()) {
                         texts.extend(data_bar_draws(bar, rect, scale, sheet.right_to_left));
                     }
@@ -7345,7 +7388,7 @@ fn sheet_draws_with_options(
                             text_clip,
                             (scale, sheet.date_system, normal_spaces),
                             (false, sheet.right_to_left),
-                            rect,
+                            label_rect,
                         )));
                     }
                     texts.push(Draw::EndClip);
