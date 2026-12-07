@@ -73,6 +73,8 @@ struct UiRuntime {
     home_number_format: TypedFunc<(u32, i32), u64>,
     sheet_home_format_state: TypedFunc<(u32, u32, u32), u32>,
     sheet_home_format_spec: TypedFunc<u32, u64>,
+    cell_layout_picker_spec: TypedFunc<(u32, u32), u64>,
+    cell_layout_rotation_degrees: TypedFunc<u32, i32>,
     cell_appearance_order: TypedFunc<(), u64>,
     cell_appearance_label: TypedFunc<u32, u64>,
     cell_underline_label: TypedFunc<u32, u64>,
@@ -349,6 +351,8 @@ impl UiRuntime {
             home_number_format: instance.get_typed_func(&store, "home_number_format")?,
             sheet_home_format_state: instance.get_typed_func(&store, "sheet_home_format_state")?,
             sheet_home_format_spec: instance.get_typed_func(&store, "sheet_home_format_spec")?,
+            cell_layout_picker_spec: instance.get_typed_func(&store, "cell_layout_picker_spec")?,
+            cell_layout_rotation_degrees: instance.get_typed_func(&store, "cell_layout_rotation_degrees")?,
             cell_appearance_order: instance.get_typed_func(&store, "cell_appearance_order")?,
             cell_appearance_label: instance.get_typed_func(&store, "cell_appearance_label")?,
             cell_underline_label: instance.get_typed_func(&store, "cell_underline_label")?,
@@ -5187,6 +5191,39 @@ pub(super) fn sheet_home_format_state(
     )
 }
 
+pub(super) fn cell_layout_picker(
+    item: crate::ui_abi::CellLayoutPicker,
+) -> &'static (RibbonInput, Vec<String>) {
+    static PICKERS: [OnceLock<(RibbonInput, Vec<String>)>; 4] = [const { OnceLock::new() }; 4];
+    PICKERS[item as usize].get_or_init(|| {
+        UI.with_borrow_mut(|ui| {
+            let mut part = |part| {
+                ui.cell_layout_picker_spec
+                    .call(&mut ui.store, (item as u32, part))
+                    .expect("read cell layout picker from Wasm")
+            };
+            let [label, metrics] = [0, 1].map(&mut part);
+            let choices = (2..)
+                .map(part)
+                .take_while(|&label| label != 0)
+                .collect::<Vec<_>>();
+            (
+                ribbon_input(ui, label, metrics, 0),
+                choices.into_iter().map(|label| ui.text(label)).collect(),
+            )
+        })
+    })
+}
+
+pub(super) fn cell_layout_rotation_degrees(rotation: u16) -> Option<i32> {
+    let angle = UI.with_borrow_mut(|ui| {
+        ui.cell_layout_rotation_degrees
+            .call(&mut ui.store, u32::from(rotation))
+            .expect("read cell rotation angle from Wasm")
+    });
+    (angle != i32::MIN).then_some(angle)
+}
+
 pub(super) fn cell_appearance_samples() -> &'static [(crate::ui_abi::CellAppearance, String)] {
     use crate::ui_abi::CellAppearance;
     static SAMPLES: OnceLock<Vec<(CellAppearance, String)>> = OnceLock::new();
@@ -7389,6 +7426,31 @@ mod tests {
         ] {
             let format = formats.iter().find(|choice| choice.label == label).unwrap();
             assert_eq!(crate::model::format_number(input, &format.code), expected);
+        }
+    }
+
+    #[test]
+    fn bundled_cell_layout_pickers_keep_display_angles_and_reading_order() {
+        use crate::ui_abi::CellLayoutPicker::*;
+        let (field, labels) = cell_layout_picker(Vertical);
+        assert_eq!((field.label.as_str(), field.width), ("縦位置", 116));
+        assert_eq!(
+            labels,
+            &["上揃え", "上下中央", "下揃え", "上下両端", "上下均等"]
+        );
+        let (_, labels) = cell_layout_picker(ReadingOrder);
+        assert_eq!(labels, &["自動", "左から右", "右から左"]);
+        let (_, labels) = cell_layout_picker(Rotation);
+        assert_eq!(labels.last().unwrap(), "積み重ね");
+        for (rotation, angle) in [
+            (0, Some(0)),
+            (90, Some(90)),
+            (91, Some(-1)),
+            (180, Some(-90)),
+            (181, None),
+            (255, None),
+        ] {
+            assert_eq!(cell_layout_rotation_degrees(rotation), angle);
         }
     }
 

@@ -9223,6 +9223,7 @@ impl App {
             "セルの書式" => {
                 if let Content::Sheets(ss) = &self.doc().content {
                     use crate::sheet_edit::Axis;
+                    use crate::ui_abi::CellLayoutPicker;
                     let default_size_field = |index: usize, axis, label| {
                         let mut field = text_input("", &self.default_size_drafts[index])
                             .size(RIBBON_FIELD_TEXT_SIZE)
@@ -9263,7 +9264,7 @@ impl App {
                     let (top, left, bottom, right) = self.selected_range();
                     let default = Cell::default().style;
                     let format = range_formatting(sheet, (top, left, bottom, right), &default);
-                    let editable = format.is_some() && !self.doc().read_only;
+                    let editable = format.is_some() && !self.doc().read_only && !self.on_chart_sheet();
                     let common_code = format.and_then(|format| format.number_format);
                     let mixed_code = format.is_some() && common_code.is_none();
                     let number_code = if self.number_format_draft_dirty {
@@ -9328,24 +9329,17 @@ impl App {
                             .into()
                     };
                     let rotation = format.and_then(|format| format.rotation);
-                    let degrees = rotation
-                        .filter(|&rotation| rotation <= 180)
-                        .map(|rotation| {
-                            if rotation <= 90 {
-                                rotation as i16
-                            } else {
-                                90 - rotation as i16
-                            }
-                        });
+                    let degrees = rotation.and_then(ui_runtime::cell_layout_rotation_degrees);
                     let current_angle = degrees.map(|angle| angle.to_string()).unwrap_or_default();
                     let angle = self
                         .cell_rotation_draft
                         .as_deref()
                         .unwrap_or(&current_angle);
-                    let mut angle_input = text_input("角度", angle)
-                        .size(RIBBON_FIELD_TEXT_SIZE)
-                        .padding(RIBBON_FIELD_PADDING)
-                        .width(62);
+                    let angle_spec = &ui_runtime::cell_layout_picker(CellLayoutPicker::Angle).0;
+                    let mut angle_input = text_input(&angle_spec.label, angle)
+                        .size(angle_spec.text_size)
+                        .padding(angle_spec.padding)
+                        .width(angle_spec.width);
                     if editable {
                         angle_input = angle_input
                             .on_input(Message::CellRotationDraft)
@@ -9426,6 +9420,29 @@ impl App {
                     })
                     .width(144)
                     .height(44);
+                    let vertical = ui_runtime::cell_layout_picker(CellLayoutPicker::Vertical);
+                    let reading = ui_runtime::cell_layout_picker(CellLayoutPicker::ReadingOrder);
+                    let rotation_picker =
+                        ui_runtime::cell_layout_picker(CellLayoutPicker::Rotation);
+                    let vertical_selection =
+                        format.and_then(|format| format.vertical).map(|value| {
+                            let index = match value {
+                                "top" => 0,
+                                "center" => 1,
+                                "justify" => 3,
+                                "distributed" => 4,
+                                _ => 2,
+                            };
+                            vertical.1[index].clone()
+                        });
+                    let reading_selection = format
+                        .and_then(|format| format.reading_order)
+                        .map(|order| reading.1[order as usize].clone());
+                    let rotation_selection = if rotation == Some(255) {
+                        rotation_picker.1.last().cloned()
+                    } else {
+                        degrees.map(|angle| format!("{angle}°"))
+                    };
                     groups = groups
                         .push(group(
                             "アクティブセル",
@@ -9520,48 +9537,23 @@ impl App {
                         ))
                         .push(separator())
                         .push(group(
-                            "縦位置",
-                            pick_list(
-                                vec![
-                                    "上揃え".to_string(),
-                                    "上下中央".into(),
-                                    "下揃え".into(),
-                                    "上下両端".into(),
-                                    "上下均等".into(),
-                                ],
-                                format.and_then(|format| format.vertical).map(|vertical| {
-                                    match vertical {
-                                        "top" => "上揃え",
-                                        "center" => "上下中央",
-                                        "justify" => "上下両端",
-                                        "distributed" => "上下均等",
-                                        _ => "下揃え",
-                                    }
-                                    .to_string()
-                                }),
+                            &vertical.0.label,
+                            cell_layout_picker_control(
+                                vertical, vertical_selection, placeholder, editable,
                                 Message::CellVertical,
-                            )
-                            .placeholder(placeholder)
-                            .width(116)
-                            .text_size(RIBBON_FIELD_TEXT_SIZE)
-                            .padding(RIBBON_FIELD_PADDING),
+                            ),
                         ))
                         .push(separator())
                         .push(group(
-                            "読み方向",
-                            pick_list(
-                                [
-                                    CellReadingOrder::Context,
-                                    CellReadingOrder::LeftToRight,
-                                    CellReadingOrder::RightToLeft,
-                                ],
-                                format.and_then(|format| format.reading_order),
-                                Message::CellReadingOrder,
-                            )
-                            .placeholder(placeholder)
-                            .width(132)
-                            .text_size(RIBBON_FIELD_TEXT_SIZE)
-                            .padding(RIBBON_FIELD_PADDING),
+                            &reading.0.label,
+                            cell_layout_picker_control(
+                                reading, reading_selection, placeholder, editable,
+                                |label| {
+                                    let index = reading.1.iter().position(|choice| choice == &label)
+                                        .expect("selected a listed reading order");
+                                    Message::CellReadingOrder(CellReadingOrder::from_code(index as u8))
+                                },
+                            ),
                         ))
                         .push(separator())
                         .push(group(
@@ -9626,28 +9618,12 @@ impl App {
                         ))
                         .push(separator())
                         .push(group(
-                            "文字の方向",
+                            &rotation_picker.0.label,
                             row![
-                                pick_list(
-                                    vec![
-                                        "0°".to_string(),
-                                        "45°".into(),
-                                        "90°".into(),
-                                        "-45°".into(),
-                                        "-90°".into(),
-                                        "積み重ね".into()
-                                    ],
-                                    if rotation == Some(255) {
-                                        Some("積み重ね".into())
-                                    } else {
-                                        degrees.map(|angle| format!("{angle}°"))
-                                    },
-                                    Message::CellRotation
-                                )
-                                .placeholder(placeholder)
-                                .width(116)
-                                .text_size(RIBBON_FIELD_TEXT_SIZE)
-                                .padding(RIBBON_FIELD_PADDING),
+                                cell_layout_picker_control(
+                                    rotation_picker, rotation_selection, placeholder, editable,
+                                    Message::CellRotation,
+                                ),
                                 angle_input,
                                 text("°").size(RIBBON_FIELD_TEXT_SIZE)
                             ]
@@ -16960,6 +16936,29 @@ fn header_variant_commands(
     .spacing(2)
     .align_y(iced::Alignment::Center)
 }
+fn cell_layout_picker_control<'a>(
+    (spec, choices): &'a (ui_runtime::RibbonInput, Vec<String>),
+    selected: Option<String>,
+    placeholder: &'a str,
+    editable: bool,
+    on_select: impl Fn(String) -> Message + 'a,
+) -> Element<'a, Message> {
+    if editable {
+        pick_list(choices.as_slice(), selected, on_select)
+            .placeholder(placeholder)
+            .width(spec.width)
+            .text_size(spec.text_size)
+            .padding(spec.padding)
+            .into()
+    } else {
+        text_input(placeholder, selected.as_deref().unwrap_or(""))
+            .width(spec.width)
+            .size(spec.text_size)
+            .padding(spec.padding)
+            .into()
+    }
+}
+
 fn home_group<'a>(label: &'a str, body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     captioned_group(
         label,

@@ -850,6 +850,46 @@ pub extern "C" fn sheet_home_format_spec(part: u32) -> u64 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn cell_layout_picker_spec(index: u32, part: u32) -> u64 {
+    let Some(&(label, width, choices)) = [
+        (
+            "縦位置",
+            116,
+            &["上揃え", "上下中央", "下揃え", "上下両端", "上下均等"][..],
+        ),
+        ("読み方向", 132, &["自動", "左から右", "右から左"][..]),
+        (
+            "文字の方向",
+            116,
+            &["0°", "45°", "90°", "-45°", "-90°", "積み重ね"][..],
+        ),
+        ("角度", 62, &[][..]),
+    ]
+    .get(index as usize) else {
+        return 0;
+    };
+    match part {
+        0 => word_decoration_string(label),
+        1 => {
+            let [top, side] = ui_abi::RIBBON_FIELD_PADDING;
+            u64::from_le_bytes([width, 0, 0, ui_abi::RIBBON_FIELD_TEXT_SIZE, top, side, 0, 0])
+        }
+        _ => choices
+            .get((part - 2) as usize)
+            .map_or(0, |choice| word_decoration_string(choice)),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cell_layout_rotation_degrees(rotation: u32) -> i32 {
+    match rotation {
+        0..=90 => rotation as i32,
+        91..=180 => 90 - rotation as i32,
+        _ => i32::MIN,
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn cell_appearance_order() -> u64 {
     use ui_abi::CellAppearance::*;
     u64::from_le_bytes([
