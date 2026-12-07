@@ -1874,9 +1874,13 @@ mod tests {
         let mut legacy = doc.clone();
         let path = std::env::temp_dir().join(format!("wxele-ruby-{}.doc", std::process::id()));
         assert!(!path.exists());
-        let error = crate::formats::save(&mut legacy, &path).unwrap_err();
-        assert!(error.contains("ルビを保持するには DOCX"));
-        assert!(!path.exists());
+        crate::formats::save(&mut legacy, &path).unwrap();
+        let reopened = crate::formats::open(&path).unwrap();
+        assert_eq!(
+            docx::body_ruby_readings(&reopened).unwrap(),
+            docx::body_ruby_readings(&doc).unwrap()
+        );
+        std::fs::remove_file(&path).unwrap();
         let mut header = Document::new(Kind::Document);
         header.word_parts.insert(
             "word/_rels/document.xml.rels".into(),

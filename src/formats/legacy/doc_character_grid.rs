@@ -535,6 +535,7 @@ pub(super) fn rewrite(
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(super) struct RunProperties {
+    field_character: bool,
     snap: Option<bool>,
     bold: Option<bool>,
     italic: Option<bool>,
@@ -661,6 +662,7 @@ impl RunProperties {
 
     fn affects(self, opcode: u16) -> bool {
         match opcode {
+            0x0855 => self.field_character,
             GRID => self.snap.is_some(),
             0x0835 => self.bold.is_some(),
             0x0836 => self.italic.is_some(),
@@ -683,6 +685,7 @@ impl RunProperties {
 
     fn overlay(self, piece: Self) -> Self {
         Self {
+            field_character: piece.field_character || self.field_character,
             snap: piece.snap.or(self.snap),
             bold: piece.bold.or(self.bold),
             italic: piece.italic.or(self.italic),
@@ -711,6 +714,20 @@ impl RunProperties {
         self.set_font_indices([Some(index); 4]);
     }
 
+    pub(super) fn field_character() -> Self {
+        Self {
+            field_character: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn with_default_text_format(mut self) -> Self {
+        let default = Style::default();
+        self.size.get_or_insert((default.size * 2.) as u16);
+        self.color.get_or_insert(default.color);
+        self
+    }
+
     pub(super) fn set_font_indices(&mut self, indices: [Option<u16>; 4]) {
         self.fonts = indices;
     }
@@ -722,6 +739,7 @@ impl RunProperties {
         let toggle = |name| props.child_ns(name, W).map(super::super::docx_styles::on);
         let value = |name| props.child_ns(name, W).and_then(|p| p.attr("w:val"));
         Self {
+            field_character: false,
             snap: toggle("snapToGrid"),
             bold: toggle("b"),
             italic: toggle("i"),
@@ -762,6 +780,7 @@ impl RunProperties {
             (new != old).then_some(new).flatten()
         }
         Self {
+            field_character: false,
             snap: field(self.snap, before.snap),
             bold: field(self.bold, before.bold),
             italic: field(self.italic, before.italic),
@@ -795,6 +814,7 @@ impl RunProperties {
             }
         })?;
         for (opcode, toggle) in [
+            (0x0855, self.field_character.then_some(true)),
             (GRID, self.snap),
             (0x0835, self.bold),
             (0x0836, self.italic),

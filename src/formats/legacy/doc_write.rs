@@ -1,5 +1,6 @@
 use super::*;
 use docx::{LineNumberDetails, LineNumberMode};
+use std::collections::BTreeSet;
 use std::io::{Cursor, Read, Write};
 use std::ops::Range;
 
@@ -1876,7 +1877,7 @@ fn update_story_rubies(
 
 type CharacterRanges = Vec<(Range<usize>, doc_character_grid::RunProperties)>;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct ProjectedRun {
     properties: doc_character_grid::RunProperties,
     fonts: [Option<String>; 4],
@@ -2969,6 +2970,7 @@ fn initial_document_streams(
             fixed_vertical_margins: [false; 2],
             section_edits: &[],
             page_borders: &[],
+            ruby_fields: false,
         },
         None,
         None,
@@ -2988,6 +2990,7 @@ struct InitialWordOptions<'a> {
     fixed_vertical_margins: [bool; 2],
     section_edits: &'a [(u16, u32)],
     page_borders: &'a [u8],
+    ruby_fields: bool,
 }
 
 fn doc_page_alignment_code(alignment: PageAlignment) -> u8 {
@@ -3235,6 +3238,36 @@ fn initial_document_streams_with_runs(
         &character_edits,
         TEXT_OFFSET..text_end as usize,
     )?;
+    if options.ruby_fields {
+        let mut positions = Vec::new();
+        let mut fields = Vec::new();
+        let mut special_runs = Vec::new();
+        for (cp, &unit) in units.iter().enumerate() {
+            let field = match unit {
+                0x13 => [0x13, 0x31], // EQ
+                0x14 => [0x14, 0],
+                0x15 => [0x15, 0x80], // fHasSep
+                _ => continue,
+            };
+            positions.extend((cp as u32).to_le_bytes());
+            fields.extend(field);
+            let fc = TEXT_OFFSET + cp * 2;
+            special_runs.push((
+                fc..fc + 2,
+                doc_character_grid::RunProperties::field_character(),
+            ));
+        }
+        positions.extend(cp_end.to_le_bytes());
+        positions.extend(fields);
+        append_table_entry(&mut word, &mut table, FIB_PAIRS, 16, &positions)?;
+        doc_character_grid::rewrite(
+            &mut word,
+            &mut table,
+            FIB_PAIRS + 2,
+            &special_runs,
+            TEXT_OFFSET..text_end as usize,
+        )?;
+    }
     if word.len() > LEGACY_STREAM_LIMIT as usize || table.len() > LEGACY_STREAM_LIMIT as usize {
         return Err(FALLBACK.into());
     }
@@ -3934,6 +3967,269 @@ fn normalize_generated_doc_projection(package: &mut Package) -> Result<()> {
     Ok(())
 }
 
+#[derive(PartialEq, Eq)]
+struct GeneratedRuby {
+    paragraph: usize,
+    base: Range<usize>,
+    instruction: String,
+}
+
+fn generated_ruby_projection(package: &mut Package) -> Result<Vec<GeneratedRuby>> {
+    const PART: &str = "word/document.xml";
+    let styles = super::super::docx_styles::Styles::read(package)?;
+    let mut root = package.get(PART)?;
+    let body = root.child_ns_mut("body", WORD_NS).ok_or(FALLBACK)?;
+    let mut fields = Vec::new();
+    for (index, paragraph) in body
+        .elements_mut()
+        .filter(|element| element.namespace_uri() == Some(WORD_NS) && element.local() == "p")
+        .enumerate()
+    {
+        let mut offset = 0;
+        let mut children = Vec::new();
+        for node in std::mem::take(&mut paragraph.children) {
+            let Node::Element(run) = &node else {
+                children.push(node);
+                continue;
+            };
+            if run.child_ns("ruby", WORD_NS).is_none() {
+                offset += docx::paragraph_text(run).len();
+                children.push(node);
+                continue;
+            }
+            if run.namespace_uri() != Some(WORD_NS)
+                || run.local() != "r"
+                || run.attrs.iter().any(|(name, _)| !name.starts_with("xmlns:"))
+            {
+                return Err(FALLBACK.into());
+            }
+            let outer = run.child_ns("rPr", WORD_NS);
+            let mut ordinary = Vec::new();
+            let flush = |ordinary: &mut Vec<Node>, children: &mut Vec<Node>| {
+                if !ordinary.is_empty() {
+                    let mut parts = std::mem::take(ordinary);
+                    if let Some(properties) = outer {
+                        parts.insert(0, Node::Element(properties.clone()));
+                    }
+                    children.push(Node::Element(run.clone_with_children(parts)));
+                }
+            };
+            for part in &run.children {
+                let Node::Element(ruby) = part else {
+                    if matches!(part, Node::Text(text) if text.trim().is_empty()) {
+                        continue;
+                    }
+                    return Err(FALLBACK.into());
+                };
+                if ruby.namespace_uri() != Some(WORD_NS) || ruby.local() != "ruby" {
+                    if ruby.namespace_uri() != Some(WORD_NS) || ruby.local() != "rPr" {
+                        offset += docx::paragraph_text(ruby).len();
+                        ordinary.push(part.clone());
+                    }
+                    continue;
+                }
+                flush(&mut ordinary, &mut children);
+                if ruby.attrs.iter().any(|(name, _)| !name.starts_with("xmlns:"))
+                    || ruby.elements().count() != 3
+                {
+                    return Err(FALLBACK.into());
+                }
+                let properties = ruby.child_ns("rubyPr", WORD_NS).ok_or(FALLBACK)?;
+                if properties.elements().any(|property| {
+                    property.namespace_uri() != Some(WORD_NS)
+                        || !matches!(
+                            property.local(),
+                            "rubyAlign" | "hps" | "hpsRaise" | "hpsBaseText" | "lid"
+                        )
+                        || property.attrs.iter().any(|(name, _)| name != "w:val")
+                        || property.elements().next().is_some()
+                        || property.local() == "lid" && property.attr("w:val") != Some("ja-JP")
+                }) {
+                    return Err(FALLBACK.into());
+                }
+                let mut readings = docx::ruby_readings(ruby);
+                let reading = readings.pop().ok_or(FALLBACK)?;
+                let instruction = generated_ruby_instruction(ruby, &reading)?;
+                let end = offset + reading.base.len();
+                fields.push(GeneratedRuby {
+                    paragraph: index,
+                    base: offset..end,
+                    instruction,
+                });
+                let mut parent = ruby.child_ns("rubyBase", WORD_NS).ok_or(FALLBACK)?.clone();
+                let base_size = super::super::word_runs::ruby_base_size(Some(properties));
+                super::super::word_selection::apply_ruby_base_properties(
+                    &mut parent,
+                    outer,
+                    base_size,
+                    &styles,
+                )?;
+                children.extend(parent.children);
+                offset = end;
+            }
+            flush(&mut ordinary, &mut children);
+        }
+        paragraph.children = children;
+    }
+    if !fields.is_empty() {
+        package.put(PART, &root);
+    }
+    Ok(fields)
+}
+
+fn generated_ruby_instruction(ruby: &Element, reading: &docx::RubyReadingValue) -> Result<String> {
+    use super::super::{word_runs::RubyAlignment as A, word_selection::valid_ruby_text};
+    if !valid_ruby_text(&reading.reading)
+        || !valid_ruby_text(&reading.base)
+        || reading.base.trim() != reading.base
+    {
+        return Err(FALLBACK.into());
+    }
+    let (justification, overlay) = match reading.alignment {
+        A::Center => (0, r"\ac"),
+        A::DistributeLetter => (1, r"\ad"),
+        A::DistributeSpace => (2, r"\ad"),
+        A::Start | A::Left => (3, r"\al"),
+        A::End => (4, r"\ar"),
+        _ => return Err(FALLBACK.into()),
+    };
+    let size = reading
+        .size
+        .filter(|size| (1..=200).contains(size))
+        .ok_or(FALLBACK)?;
+    let raise = reading
+        .raise_half_points
+        .filter(|raise| raise % 2 == 0)
+        .ok_or(FALLBACK)? / 2;
+    let rt = ruby.child_ns("rt", WORD_NS).ok_or(FALLBACK)?;
+    let run = rt.child_ns("r", WORD_NS).ok_or(FALLBACK)?;
+    if rt.elements().count() != 1
+        || run.attrs.iter().any(|(name, _)| !name.starts_with("xmlns:"))
+        || run.elements().any(|element| {
+            element.namespace_uri() != Some(WORD_NS) || !matches!(element.local(), "t" | "rPr")
+        })
+    {
+        return Err(FALLBACK.into());
+    }
+    let mut font = None;
+    if let Some(properties) = run.child_ns("rPr", WORD_NS) {
+        for property in properties.elements() {
+            match property.local() {
+                "sz" if property.attr("w:val").and_then(|value| value.parse().ok()) == Some(size) => {
+                }
+                "rFonts" => {
+                    for (name, value) in &property.attrs {
+                        if name == "w:hint" && value == "eastAsia" {
+                            continue;
+                        }
+                        if !matches!(name.as_str(), "w:eastAsia" | "w:ascii" | "w:hAnsi" | "w:cs")
+                            || !valid_ruby_text(value)
+                            || value.len() > 128
+                            || value.contains(['"', '\\'])
+                            || font.is_some_and(|previous| previous != value)
+                        {
+                            return Err(FALLBACK.into());
+                        }
+                        font = Some(value);
+                    }
+                }
+                _ => return Err(FALLBACK.into()),
+            }
+        }
+    }
+    let font = font.map_or_else(String::new, |font| format!(r#" \* "Font:{font}""#));
+    let reading_text = String::from_utf16(&ruby_units(&reading.reading, true)).map_err(|_| FALLBACK)?;
+    let base = String::from_utf16(&ruby_units(&reading.base, true)).map_err(|_| FALLBACK)?;
+    Ok(format!(
+        r#" EQ \* jc{justification}{font} \* hps{size} \o{overlay}(\s\up {raise}({reading_text}),{base})"#
+    ))
+}
+
+fn expand_generated_ruby(
+    paragraphs: &mut [Paragraph],
+    runs: &mut [(Range<usize>, ProjectedRun)],
+    fields: &[GeneratedRuby],
+) -> Result<()> {
+    let mut fields = fields.iter().peekable();
+    let mut insertions = Vec::new();
+    let mut extra = 0;
+    let mut start = 0;
+    let mut paragraph_starts = BTreeSet::new();
+    for (index, paragraph) in paragraphs.iter_mut().enumerate() {
+        paragraph_starts.insert(start);
+        let original = &paragraph.text;
+        let mut text = String::new();
+        let mut end = 0;
+        while let Some(field) = fields.next_if(|field| field.paragraph == index) {
+            text.push_str(original.get(end..field.base.start).ok_or(FALLBACK)?);
+            text.push('\u{13}');
+            text.push_str(&field.instruction);
+            text.push('\u{14}');
+            extra += field.instruction.len() + 2;
+            insertions.push((start + field.base.start, extra));
+            text.push_str(original.get(field.base.clone()).ok_or(FALLBACK)?);
+            text.push('\u{15}');
+            extra += 1;
+            insertions.push((start + field.base.end, extra));
+            end = field.base.end;
+        }
+        start += original.len() + 1;
+        if end > 0 {
+            text.push_str(&original[end..]);
+            paragraph.text = text;
+        }
+    }
+    if fields.peek().is_some() {
+        return Err(FALLBACK.into());
+    }
+    let expanded = |offset, include_boundary| {
+        let count = insertions.partition_point(|&(position, _)| {
+            position < offset || (include_boundary && position == offset)
+        });
+        offset + count.checked_sub(1).map_or(0, |index| insertions[index].1)
+    };
+    for (range, _) in runs {
+        range.start = expanded(range.start, !paragraph_starts.contains(&range.start));
+        range.end = expanded(range.end, true);
+    }
+    Ok(())
+}
+
+fn normalize_ruby_projection_geometry(package: &mut Package) -> Result<()> {
+    // The saved DOC is separately checked for the effective paper and margins.
+    const PART: &str = "word/document.xml";
+    let mut root = package.get(PART)?;
+    root.ensure_namespace(
+        "r",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+    );
+    root.children.retain(|node| {
+        !matches!(node, Node::Text(text) if text.trim().is_empty())
+    });
+    let body = root.child_ns_mut("body", WORD_NS).ok_or(FALLBACK)?;
+    body.children.retain(|node| {
+        !matches!(node, Node::Text(text) if text.trim().is_empty())
+    });
+    if let Some(section) = body.child_ns_mut("sectPr", WORD_NS) {
+        section.children.retain(|node| {
+            !matches!(node, Node::Element(element)
+                if element.namespace_uri() == Some(WORD_NS) && element.children.is_empty()
+                && match element.local() {
+                    "pgSz" => element.attrs.iter().all(|(name, _)| {
+                        matches!(name.as_str(), "w:w" | "w:h" | "w:orient")
+                    }),
+                    "pgMar" => element.attrs.iter().all(|(name, _)| {
+                        matches!(name.as_str(), "w:top" | "w:right" | "w:bottom" | "w:left"
+                            | "w:header" | "w:footer" | "w:gutter")
+                    }),
+                    _ => false,
+                })
+        });
+    }
+    package.put(PART, &root);
+    Ok(())
+}
+
 fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
     let Content::Text(paragraphs) = &doc.content else {
         return Err(FALLBACK.into());
@@ -4004,6 +4300,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
     let (_, gutter, rtl_gutter) = docx::section_gutter(doc, 0)?;
     let gutter = u16::try_from(gutter).map_err(|_| FALLBACK)?;
     let mut mixed_runs = None;
+    let mut ruby_fields = Vec::new();
     let mut table_marks = Vec::new();
     let mut table_target = None;
     if doc.package.is_some() || doc.word_document_xml.is_some() || !doc.word_parts.is_empty() {
@@ -4060,6 +4357,12 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
         }
         let mut plain = docx::write(&plain)?;
         let mut target = docx::write(doc)?;
+        if docx::document_has_ruby(doc)? {
+            ruby_fields = generated_ruby_projection(&mut target)?;
+            if ruby_fields.is_empty() || ruby_fields.len() != docx::body_ruby_markup(doc)?.len() {
+                return Err(FALLBACK.into());
+            }
+        }
         let original_target = target.clone();
         table_marks = generated_table_marks(&mut target, paragraphs.len())?;
         if !table_marks.is_empty() {
@@ -4071,9 +4374,14 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
             .as_deref()
             .and_then(Path::extension)
             .is_some_and(|ext| ext.eq_ignore_ascii_case("doc"))
+            || !ruby_fields.is_empty()
         {
             normalize_generated_doc_projection(&mut plain)?;
             normalize_generated_doc_projection(&mut target)?;
+        }
+        if !ruby_fields.is_empty() {
+            normalize_ruby_projection_geometry(&mut plain)?;
+            normalize_ruby_projection_geometry(&mut target)?;
         }
         if !same_legacy_projection(&plain, &target)? {
             let plain = plain_run_projection(&plain)?.ok_or(FALLBACK)?;
@@ -4082,7 +4390,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
                 return Err(FALLBACK.into());
             }
             mixed_runs = Some(normalized_characters(&target)?);
-        } else if has_named_font {
+        } else if has_named_font || !ruby_fields.is_empty() {
             mixed_runs = Some(normalized_characters(&target)?);
         }
     } else if has_named_font {
@@ -4108,9 +4416,21 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
         default_font = Some(family);
     }
     let expected = initial_paragraphs(paragraphs);
+    let encoded = if ruby_fields.is_empty() {
+        None
+    } else {
+        let mut paragraphs = expected.clone();
+        let mut runs = mixed_runs.clone().ok_or(FALLBACK)?;
+        expand_generated_ruby(&mut paragraphs, &mut runs, &ruby_fields)?;
+        Some((paragraphs, runs))
+    };
+    let (encoded_paragraphs, encoded_runs) = encoded.as_ref().map_or(
+        (expected.as_slice(), mixed_runs.as_deref()),
+        |(paragraphs, runs)| (paragraphs.as_slice(), Some(runs.as_slice())),
+    );
     let mut data = Vec::new();
     let (word, table) = initial_document_streams_with_runs(
-        &expected,
+        encoded_paragraphs,
         &geometry,
         InitialWordOptions {
             tab_twips: tab_twips as u16,
@@ -4123,8 +4443,9 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
             fixed_vertical_margins,
             section_edits: &section_edits,
             page_borders: &page_borders,
+            ruby_fields: !ruby_fields.is_empty(),
         },
-        mixed_runs.as_deref(),
+        encoded_runs,
         default_font.as_deref(),
         &table_marks,
         &mut data,
@@ -4173,6 +4494,11 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
     let matches = reopened.len() == expected.len()
         && reopened.iter().zip(expected).all(|(actual, mut expected)| {
             expected.format.paragraph_style_id = Some(normal.clone());
+            if !ruby_fields.is_empty() && !expected.text.is_empty() {
+                // The DOC reader exposes the first visible run as the paragraph
+                // style. Character formatting on these runs is verified below.
+                expected.style = actual.style.clone();
+            }
             if expected.style.font == "sans-serif"
                 && let Some(family) = &default_font
                 && actual.style.font == *family
@@ -4205,10 +4531,19 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
     {
         return Err(FALLBACK.into());
     }
-    if let Some(runs) = mixed_runs
-        && normalized_characters(&docx::write(&saved)?)? != runs
-    {
-        return Err(FALLBACK.into());
+    if let Some(runs) = mixed_runs {
+        let mut projected = docx::write(&saved)?;
+        if !ruby_fields.is_empty() && generated_ruby_projection(&mut projected)? != ruby_fields {
+            return Err(FALLBACK.into());
+        }
+        let expected_runs = normalized_generated_ruby_runs(runs, !ruby_fields.is_empty());
+        let saved_runs = normalized_generated_ruby_runs(
+            normalized_characters(&projected)?,
+            !ruby_fields.is_empty(),
+        );
+        if saved_runs != expected_runs {
+            return Err(FALLBACK.into());
+        }
     }
     let mut file =
         cfb::CompoundFile::create_with_version(cfb::Version::V3, Cursor::new(Vec::new()))
@@ -4230,8 +4565,26 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
     Ok((saved, file.into_inner().into_inner()))
 }
 
+fn normalized_generated_ruby_runs(
+    mut runs: Vec<(Range<usize>, ProjectedRun)>,
+    has_ruby: bool,
+) -> Vec<(Range<usize>, ProjectedRun)> {
+    if !has_ruby {
+        return runs;
+    }
+    for (_, run) in &mut runs {
+        run.properties = run.properties.with_default_text_format();
+    }
+    merge_character_ranges(runs)
+}
+
 fn save_generated_document(doc: &mut Document, path: &Path) -> Result<()> {
-    let (saved, bytes) = build_generated_document(doc)?;
+    let (saved, bytes) = match build_generated_document(doc) {
+        Err(error) if error == FALLBACK && docx::document_has_ruby(doc)? => {
+            return Err("このルビを保持するには DOCX 形式で保存してください".into());
+        }
+        result => result?,
+    };
     if let Some(source) = doc.path.as_deref().filter(|source| {
         source
             .extension()
@@ -4247,6 +4600,42 @@ fn save_generated_document(doc: &mut Document, path: &Path) -> Result<()> {
     doc.word_document_xml = saved.word_document_xml;
     doc.print = saved.print;
     Ok(())
+}
+
+#[test]
+fn generated_doc_roundtrips_docx_body_ruby_as_an_eq_field() {
+    let path = std::env::temp_dir().join(format!("wxele-body-ruby-{}.doc", new_chart_id()));
+    let mut package = docx::write(&Document::new(Kind::Document)).unwrap();
+    package.parts.insert(
+        "word/document.xml".into(),
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+        <w:p><w:r><w:t>前😀</w:t></w:r><w:r><w:ruby>
+          <w:rubyPr><w:rubyAlign w:val="distributeSpace"/><w:hps w:val="12"/><w:hpsRaise w:val="20"/><w:hpsBaseText w:val="22"/><w:lid w:val="ja-JP"/></w:rubyPr>
+          <w:rt><w:r><w:rPr><w:rFonts w:eastAsia="Noto Sans CJK JP"/><w:sz w:val="12"/></w:rPr><w:t>とうきょう</w:t></w:r></w:rt>
+          <w:rubyBase><w:r><w:t>東京</w:t></w:r></w:rubyBase>
+        </w:ruby></w:r><w:r><w:t>後</w:t></w:r></w:p><w:sectPr/>
+        </w:body></w:document>"#.as_bytes().to_vec(),
+    );
+    let mut original = docx::read(package).unwrap();
+    let ruby = docx::body_ruby_readings(&original).unwrap();
+    crate::formats::save(&mut original, &path).unwrap();
+    let reopened = crate::formats::open(&path).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(reopened.text(), "前😀東京後");
+    assert_eq!(docx::body_ruby_readings(&reopened).unwrap(), ruby);
+    let mut file = cfb::CompoundFile::open(Cursor::new(bytes)).unwrap();
+    let word = compound_stream(&mut file, "WordDocument").unwrap();
+    let table = compound_stream(&mut file, "0Table").unwrap();
+    let (_, _, fib, _) = doc_fib(&word).unwrap();
+    let pair = fib + 2 + 16 * 8;
+    let start = u32at(&word, pair).unwrap() as usize;
+    let len = u32at(&word, pair + 4).unwrap() as usize;
+    assert_eq!(len, 22);
+    assert_eq!(
+        &table[start + 16..start + len],
+        &[0x13, 0x31, 0x14, 0, 0x15, 0x80]
+    );
 }
 
 #[test]

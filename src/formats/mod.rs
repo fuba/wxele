@@ -856,14 +856,6 @@ fn save_with_replacement(doc: &mut Document, path: &Path, replace: bool) -> Resu
             return Ok(());
         }
         (Kind::Document, "doc") => {
-            let from_legacy_doc = doc
-                .path
-                .as_ref()
-                .and_then(|path| path.extension())
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("doc"));
-            if !from_legacy_doc && docx::document_has_ruby(doc)? {
-                return Err("ルビを保持するには DOCX 形式で保存してください".into());
-            }
             legacy::write_doc(doc, path)?;
             update_saved_file(doc, path);
             return Ok(());
