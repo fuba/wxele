@@ -6140,10 +6140,15 @@ impl Sheet {
         let (first, last) = self.visible_row_bounds(row, bottom)?;
         (first..=last).find(|row| {
             let height = self.row_height(*row);
-            height > 0.
-                && height < 409.5
-                && self.heights.get(row) == self.automatic_row_heights.get(row)
+            height > 0. && height < 409.5 && self.row_height_is_automatic(*row)
         })
+    }
+
+    pub(crate) fn row_height_is_automatic(&self, row: u32) -> bool {
+        match self.heights.get(&row) {
+            Some(height) => self.automatic_row_heights.get(&row) == Some(height),
+            None => self.default_row_height_custom != Some(true),
+        }
     }
 
     pub(crate) fn track_cell_autofit_row(&mut self, row: u32, col: u32) {

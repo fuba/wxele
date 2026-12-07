@@ -620,9 +620,7 @@ fn conditional_alignment_autofit_rows(sheet: &Sheet) -> BTreeSet<u32> {
             if !changes_height || cell.display.is_empty() {
                 return None;
             }
-            sheet.first_autofit_row_for_cell(row, col).filter(|row| {
-                sheet.default_row_height_custom != Some(true) || sheet.heights.contains_key(row)
-            })
+            sheet.first_autofit_row_for_cell(row, col)
         })
         .collect()
 }
@@ -664,9 +662,7 @@ pub(crate) fn fit_loaded_cell_layout(
                 return None;
             }
             let (row, col) = parse_address(address)?;
-            sheet.first_autofit_row_for_cell(row, col).filter(|row| {
-                sheet.default_row_height_custom != Some(true) || sheet.heights.contains_key(row)
-            })
+            sheet.first_autofit_row_for_cell(row, col)
         }));
         if !rows.is_empty() {
             fit_row_heights(
@@ -851,7 +847,7 @@ fn fit_row_heights(
         if expand && deficit > 0. {
             for row in first..=last {
                 if rows.binary_search(&row).is_ok()
-                    || sheet.heights.get(&row) != sheet.automatic_row_heights.get(&row)
+                    || !sheet.row_height_is_automatic(row)
                 {
                     continue;
                 }
@@ -1583,6 +1579,7 @@ fn opening_a_workbook_fits_visible_phonetics_in_automatic_rows() {
         unreachable!()
     };
     let sheet = &mut sheets[0];
+    sheet.default_row_height_custom = Some(false);
     let default = sheet.default_row_height;
     sheet.show_formulas = true;
     sheet.widths.extend([(1, 24.), (2, 32.)]);
@@ -1704,7 +1701,12 @@ fn imported_phonetics_can_grow_a_later_row_in_a_vertical_merge() {
         text: "やま".into(),
     });
     cell.style.text_rotation = 255;
+    let mut custom = sheet.clone();
+    custom.default_row_height_custom = Some(true);
+    custom.heights.insert(3, 15.);
+    custom.automatic_row_heights.insert(3, 15.);
     fit_loaded_cell_layout(std::slice::from_mut(&mut sheet), None).unwrap();
+    fit_loaded_cell_layout(std::slice::from_mut(&mut custom), None).unwrap();
     assert_eq!(sheet.row_height(1), 409.5);
     assert_eq!(sheet.row_height(2), 0.);
     assert_eq!(sheet.row_height(3), 409.5);
@@ -1712,6 +1714,9 @@ fn imported_phonetics_can_grow_a_later_row_in_a_vertical_merge() {
     assert!(sheet.row_height(5) > sheet.default_row_height);
     assert_eq!(sheet.automatic_row_heights[&3], sheet.row_height(3));
     assert_eq!(sheet.automatic_row_heights[&5], sheet.row_height(5));
+    assert_eq!(custom.row_height(3), 409.5);
+    assert_eq!(custom.row_height(5), custom.default_row_height);
+    assert!(!custom.heights.contains_key(&5));
 }
 
 #[test]
