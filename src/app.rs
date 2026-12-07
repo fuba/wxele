@@ -4301,7 +4301,7 @@ mod format_editor_tests {
         let _ = app.update(Message::RepeatTitlesFromSelection(true));
         assert_eq!(app.repeat_title_drafts, ["3:6", "B:D"]);
         assert_eq!(
-            print_breaks::title_regions(app.settings()).collect::<Vec<_>>(),
+            layout::print_title_regions(app.settings(), None).collect::<Vec<_>>(),
             [PrintRegion::Rows(3, 6), PrintRegion::Columns(2, 4)]
         );
         let _ = app.update(Message::Undo);
@@ -41215,10 +41215,10 @@ impl App {
         } else {
             formats::xlsx::print_regions(package, self.sheet, sheet, sheets)
         };
-        let (areas, pages, error) = match resolved {
+        let (areas, pages, titles, error) = match resolved {
             Ok(resolved) => {
                 let pages = if sheet.show_auto_page_breaks {
-                    layout::print_guide_pages_with_edits(
+                    layout::print_guide_layout(
                         sheet,
                         sheets,
                         package,
@@ -41228,14 +41228,14 @@ impl App {
                         self.doc().sheet_object_display,
                     )
                 } else {
-                    Ok(Vec::new())
+                    Ok((Vec::new(), Vec::new()))
                 };
                 match pages {
-                    Ok(pages) => (resolved.areas, pages, None),
-                    Err(error) => (resolved.areas, Vec::new(), Some(error)),
+                    Ok((pages, titles)) => (resolved.areas, pages, titles, None),
+                    Err(error) => (resolved.areas, Vec::new(), Vec::new(), Some(error)),
                 }
             }
-            Err(error) => (Vec::new(), Vec::new(), Some(error)),
+            Err(error) => (Vec::new(), Vec::new(), Vec::new(), Some(error)),
         };
         let automatic = if !self.doc().read_only && !sheet.print.fit_width {
             print_breaks::automatic_guides(sheet, &pages, &areas)
@@ -41245,13 +41245,16 @@ impl App {
         let plan = std::rc::Rc::new(PrintGuidePlan {
             key,
             areas,
+            titles: if pages.is_empty() {
+                self.effective_print_title_settings()
+                    .ok()
+                    .map_or_else(Vec::new, |settings| {
+                        layout::print_title_regions(&settings, None).collect()
+                    })
+            } else {
+                titles
+            },
             pages,
-            titles: self
-                .effective_print_title_settings()
-                .ok()
-                .map_or_else(Vec::new, |settings| {
-                    print_breaks::title_regions(&settings).collect()
-                }),
             automatic,
             error,
             editable: !self.doc().read_only,

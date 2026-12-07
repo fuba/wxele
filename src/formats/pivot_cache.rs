@@ -1401,6 +1401,24 @@ fn pivot_field_print_titles_repeat_within_the_table_after_saving() {
     assert_eq!(pages.len(), before.len(), "{pages:?}");
     assert!(pages.iter().all(|page| page.contains("反復見出し")), "{pages:?}");
     assert!(pages.iter().any(|page| page.contains("追記")), "{pages:?}");
+    let Content::Sheets(sheets) = &surrounding.content else {
+        unreachable!()
+    };
+    let (tiles, titles) = layout::print_guide_layout(
+        &sheets[1],
+        sheets,
+        surrounding.package.as_deref(),
+        &surrounding.pivot_record_edits,
+        &[crate::model::PrintRegion::Cells((top, left, bottom + 1, right))],
+        false,
+        surrounding.sheet_object_display,
+    )
+    .unwrap();
+    assert_eq!(tiles.len(), pages.len());
+    assert!(titles.iter().any(|title| {
+        matches!(title, crate::model::PrintRegion::Cells((r, c, _, end))
+            if (*r, *c, *end) == (top, left, right))
+    }), "{titles:?}");
     let mut with_note = reopened.clone();
     let Content::Sheets(sheets) = &mut with_note.content else {
         unreachable!()

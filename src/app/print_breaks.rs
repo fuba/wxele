@@ -1,6 +1,6 @@
 use crate::model::{
     PartialPageBreak, PrintRegion, PrintSettings, Sheet, address, column_heading, parse_address,
-    print_title_ranges, range,
+    range,
 };
 
 type GridLine = [[f32; 2]; 2];
@@ -62,19 +62,6 @@ pub(super) fn normalize_reference_input(value: &str) -> std::borrow::Cow<'_, str
             .into();
     }
     value
-}
-
-pub(super) fn title_regions(settings: &PrintSettings) -> impl Iterator<Item = PrintRegion> {
-    print_title_ranges(&settings.repeat_rows, false)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(first, last)| PrintRegion::Rows(first, last))
-        .chain(
-            print_title_ranges(&settings.repeat_columns, true)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(first, last)| PrintRegion::Columns(first, last)),
-        )
 }
 
 pub(super) struct PageGuideLabel {

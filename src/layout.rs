@@ -8679,7 +8679,7 @@ pub(crate) fn print_guide_pages(
     has_dynamic_range: bool,
     object_display: SheetObjectDisplay,
 ) -> Result<Vec<PrintRegion>> {
-    print_guide_pages_with_edits(
+    print_guide_layout(
         sheet,
         sheets,
         package,
@@ -8688,9 +8688,10 @@ pub(crate) fn print_guide_pages(
         has_dynamic_range,
         object_display,
     )
+    .map(|(pages, _)| pages)
 }
 
-pub(crate) fn print_guide_pages_with_edits(
+pub(crate) fn print_guide_layout(
     sheet: &Sheet,
     sheets: &[Sheet],
     package: Option<&crate::formats::Package>,
@@ -8698,7 +8699,7 @@ pub(crate) fn print_guide_pages_with_edits(
     areas: &[PrintRegion],
     has_dynamic_range: bool,
     object_display: SheetObjectDisplay,
-) -> Result<Vec<PrintRegion>> {
+) -> Result<(Vec<PrintRegion>, Vec<PrintRegion>)> {
     let settings = crate::formats::xlsx::worksheet_print_settings(sheet, sheets, package, edits)?;
     let (w, h) = settings.size();
     let margins = sheet_page_margins(sheet, &settings, w, h)?;
@@ -8713,9 +8714,16 @@ pub(crate) fn print_guide_pages_with_edits(
         h - margins.top - margins.bottom,
     ];
     let mut pages = Vec::new();
+    let mut titles = Vec::new();
     let field_titles = pivot_field_titles(package, edits, sheet);
     for area in sheet_print_rectangles(sheet, &settings, &drawings, areas, has_dynamic_range)? {
         let settings = pivot_area_settings(&settings, area, &field_titles)?;
+        let pivot_area = matches!(settings, std::borrow::Cow::Owned(_)).then_some(area);
+        for title in print_title_regions(&settings, pivot_area) {
+            if !titles.contains(&title) {
+                titles.push(title);
+            }
+        }
         let area_drawings = if !areas.is_empty() && matches!(settings, std::borrow::Cow::Owned(_)) {
             Some(prepare_sheet_print_drawings(
                 (sheet, sheets, package, &settings),
@@ -8740,7 +8748,29 @@ pub(crate) fn print_guide_pages_with_edits(
             }),
         );
     }
-    Ok(pages)
+    Ok((pages, titles))
+}
+
+pub(crate) fn print_title_regions(
+    settings: &PrintSettings,
+    area: Option<PrintArea>,
+) -> impl Iterator<Item = PrintRegion> {
+    print_title_ranges(&settings.repeat_rows, false)
+        .unwrap_or_default()
+        .into_iter()
+        .map(move |(first, last)| match area {
+            Some((_, left, _, right)) => PrintRegion::Cells((first, left, last, right)),
+            None => PrintRegion::Rows(first, last),
+        })
+        .chain(
+            print_title_ranges(&settings.repeat_columns, true)
+                .unwrap_or_default()
+                .into_iter()
+                .map(move |(first, last)| match area {
+                    Some((top, _, bottom, _)) => PrintRegion::Cells((top, first, bottom, last)),
+                    None => PrintRegion::Columns(first, last),
+                }),
+        )
 }
 
 fn print_band_overlaps((origin, span): (f64, f64), start: f64, length: f32, precise: bool) -> bool {
