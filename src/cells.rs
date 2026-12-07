@@ -4979,6 +4979,51 @@ fn hidden_dimensions_do_not_change_merged_background_patterns() {
 }
 
 #[test]
+fn diagonal_background_continues_across_right_to_left_print_tiles() {
+    let mut sheet = Sheet::new("印刷");
+    sheet.right_to_left = true;
+    sheet.merges.push("A1:C3".into());
+    sheet.hidden_columns.insert(2);
+    sheet.hidden_rows.insert(2);
+    sheet.default_column_width = 19.;
+    sheet.default_row_height = 13.;
+    let mut engine = TextEngine::default();
+    let step = 4. * std::f32::consts::SQRT_2;
+    for (code, slope) in [(7, 1.), (8, -1.)] {
+        sheet.ensure_cell(1, 1).style.stripe_fill =
+            StripeFill::from_code(code, [15, 60, 120], [240, 245, 250]);
+        for (col, x) in [(3, 0.), (1, 19.)] {
+            for (row, y) in [(1, 0.), (3, 13.)] {
+                let draws = sheet_draws(
+                    &sheet,
+                    &[(row, 0., 13.)],
+                    &[(col, 0., 19.)],
+                    &mut engine,
+                    1.,
+                    false,
+                );
+                let start = draws
+                    .iter()
+                    .find_map(|draw| match draw {
+                        Draw::Path {
+                            commands,
+                            fill: Some([15, 60, 120, 255]),
+                            ..
+                        } => match commands.first() {
+                            Some(PathCommand::Move([x, _])) => Some(*x),
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                    .unwrap();
+                let intercept = x + start - slope * y;
+                assert!((intercept / step - (intercept / step).round()).abs() < 0.000_01);
+            }
+        }
+    }
+}
+
+#[test]
 fn diagonal_merge_border_clips_to_the_last_row_with_its_dash_phase() {
     let mut sheet = Sheet::new("印刷");
     sheet.default_row_height = 19.1;
@@ -6918,7 +6963,7 @@ fn sheet_draws_with_options(
                             } else {
                                 1.
                             };
-                        let slope = if stripe.vertical { 1. } else { -1. };
+                        let slope = if stripe.vertical { -1. } else { 1. };
                         let (step, position) = if merged.is_some() {
                             let step = *merged_stripe_steps.entry((a, b)).or_insert_with(|| {
                                 let (width, height) = merged_pattern_extents();
@@ -6932,8 +6977,9 @@ fn sheet_draws_with_options(
                                 pitch.max(max_extent * scale / 256.)
                             });
                             let position = if stripe.diagonal {
+                                // Project the cell origin onto the stripe's x-intercept.
                                 column_span_offset_precise(sheet, c, b, d)
-                                    + f64::from(slope) * sheet.row_span_height_precise(a, r)
+                                    - f64::from(slope) * sheet.row_span_height_precise(a, r)
                             } else if stripe.vertical {
                                 column_span_offset_precise(sheet, c, b, d)
                             } else {
@@ -6949,14 +6995,14 @@ fn sheet_draws_with_options(
                         let thickness = step * if stripe.light { 0.25 } else { 0.5 };
                         if stripe.diagonal {
                             use crate::model::PathCommand::{Close, Line, Move};
-                            let min = (slope * h).min(0.);
+                            let shift = slope * h;
+                            let min = (-shift).min(0.);
                             let first = min - (position + min).rem_euclid(step);
                             let mut commands = Vec::new();
                             for index in 0..((min + length - first) / step).ceil() as usize {
                                 let offset = first + index as f32 * step;
                                 let left = x + offset;
                                 let right = left + thickness;
-                                let shift = -slope * h;
                                 commands.extend([
                                     Move([left, y]),
                                     Line([right, y]),
