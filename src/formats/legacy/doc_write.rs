@@ -4246,6 +4246,36 @@ fn generated_doc_preserves_tables_and_unicode_cells() {
 }
 
 #[test]
+fn reopened_doc_preserves_table_when_a_unicode_cell_grows() {
+    let path = std::env::temp_dir().join(format!("wxele-doc-table-text-{}.doc", new_chart_id()));
+    let mut doc = Document::new(Kind::Document);
+    doc.set_text("表の前\n表の後");
+    let first = crate::formats::insert_word_table(&mut doc, 0, 2, 2).unwrap();
+    let Content::Text(paragraphs) = &mut doc.content else {
+        panic!();
+    };
+    paragraphs[first].text = "旧".into();
+    paragraphs[first + 1].text = "隣".into();
+    crate::formats::save(&mut doc, &path).unwrap();
+
+    let mut reopened = crate::formats::open(&path).unwrap();
+    let mut before = docx::write(&reopened).unwrap();
+    let Content::Text(paragraphs) = &mut reopened.content else {
+        panic!();
+    };
+    let replacement = "日本語・中文・한국어・Tiếng Việt 🦀";
+    paragraphs[first].text = replacement.into();
+    let expected = reopened.text();
+    crate::formats::save(&mut reopened, &path).unwrap();
+    let reopened = crate::formats::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+
+    assert_eq!(reopened.text(), expected);
+    let after = docx::write(&reopened).unwrap();
+    assert!(stage_table_layouts(&mut before, &after).unwrap().is_empty());
+}
+
+#[test]
 fn generated_doc_saves_structural_table_edits_after_reopening() {
     use crate::formats::{
         docx_tables, edit_word_table_column, edit_word_table_row, insert_word_table,
