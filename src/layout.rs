@@ -7931,23 +7931,36 @@ fn printing_a_cell_selection_uses_the_workbook_formats_limits() {
     );
 }
 
+#[test]
+fn print_selection_counts_visible_cells_after_expanding_all_merges() {
+    let mut sheet = Sheet::new("選択範囲");
+    let right = address(1001, 1000);
+    sheet.merges = vec![format!("B2:{right}"), "A1:B1".into()];
+    let selected = (1, 1, 2, 1);
+    let limits = (1_048_576, 16_384);
+    assert_eq!(
+        selection_area(&sheet, selected, limits).unwrap_err(),
+        "結合セルを含む選択範囲が印刷上限を超えています",
+    );
+    sheet.hidden_rows.insert(1001);
+    assert_eq!(
+        selection_area(&sheet, selected, limits).unwrap(),
+        (1, 1, 1001, 1000),
+    );
+}
+
 pub(crate) fn selection_area(
     sheet: &Sheet,
     mut area: PrintArea,
     (row_limit, column_limit): (u32, u32),
 ) -> Result<PrintArea> {
-    let valid = |area @ (a, b, z, d): PrintArea| {
-        a > 0
-            && b > 0
-            && a <= z
-            && b <= d
-            && z <= row_limit
-            && d <= column_limit
-            && sheet.print_cell_count(area) <= 1_000_000
+    let within_sheet = |(a, b, z, d): PrintArea| {
+        a > 0 && b > 0 && a <= z && b <= d && z <= row_limit && d <= column_limit
     };
-    if !valid(area) {
+    if !within_sheet(area) || sheet.print_cell_count(area) > 1_000_000 {
         return Err("印刷する選択範囲が不正か、100万セルを超えています".into());
     }
+    let selected = area;
     let merges = sheet
         .merges
         .iter()
@@ -7958,15 +7971,21 @@ pub(crate) fn selection_area(
         for &(a, b, z, d) in &merges {
             if a <= area.2 && z >= area.0 && b <= area.3 && d >= area.1 {
                 area = (area.0.min(a), area.1.min(b), area.2.max(z), area.3.max(d));
-                if !valid(area) {
+                if !within_sheet(area) {
                     return Err("結合セルを含む選択範囲が印刷上限を超えています".into());
                 }
             }
         }
         if area == before {
-            return Ok(area);
+            break;
         }
     }
+    // Expansion only adds cells, so the visible-cell budget can be checked
+    // once after all intersecting merges have been included.
+    if area != selected && sheet.print_cell_count(area) > 1_000_000 {
+        return Err("結合セルを含む選択範囲が印刷上限を超えています".into());
+    }
+    Ok(area)
 }
 type PivotFieldTitles = (PrintArea, Option<[u32; 2]>);
 
