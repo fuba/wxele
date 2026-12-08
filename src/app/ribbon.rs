@@ -1984,6 +1984,7 @@ impl App {
         &self,
         targets: ui_runtime::PrintTargetControls,
         compact: bool,
+        scope_width: u32,
     ) -> widget::Row<'_, Message> {
         #[derive(Clone, PartialEq)]
         struct Choice {
@@ -2046,7 +2047,7 @@ impl App {
                     RIBBON_FIELD_PADDING
                 })
                 .style(toolbar_picker)
-                .width(if compact { 176 } else { 192 })
+                .width(scope_width)
         ]
         .extend(sheet_menu)
         .spacing(4)
@@ -2057,7 +2058,7 @@ impl App {
         let targets = self.sheet_print_targets();
         let can_ignore_area = targets.ignore_area;
         column![
-            self.sheet_print_scope_picker(targets, false),
+            self.sheet_print_scope_picker(targets, false, 192),
             self.print_copy_controls()
                 .push(self.ignore_print_area_checkbox(can_ignore_area))
         ]
@@ -2565,8 +2566,9 @@ impl App {
 
     pub(super) fn ribbon_view(&self, pane: crate::ui_abi::WorkspacePane) -> Element<'_, Message> {
         use crate::ui_abi::{
-            HeaderItem, RIBBON_HEADER_SHEET_SCOPE, RIBBON_HEADER_SPLIT_TABS, RIBBON_HEADER_WRAP,
-            RIBBON_REGION_COMMANDS, RIBBON_REGION_DIVIDER, RIBBON_REGION_HEADER, WorkspacePane,
+            HeaderItem, RIBBON_HEADER_COMPACT_PREVIEW, RIBBON_HEADER_SHEET_SCOPE,
+            RIBBON_HEADER_SPLIT_TABS, RIBBON_HEADER_WRAP, RIBBON_REGION_COMMANDS,
+            RIBBON_REGION_DIVIDER, RIBBON_REGION_HEADER, WorkspacePane,
         };
         let preview = pane == WorkspacePane::PrintPreview;
         let kind = self.doc().kind();
@@ -2579,6 +2581,8 @@ impl App {
             multiple_documents,
         );
         let split_tabs = header_flags & RIBBON_HEADER_SPLIT_TABS != 0;
+        let compact = (header_flags & RIBBON_HEADER_COMPACT_PREVIEW != 0)
+            .then(ui_runtime::preview_compact_widths);
         let chart_sheet = self.on_chart_sheet();
         let accent = match kind {
             Kind::Spreadsheet => Color::from_rgb8(24, 104, 69),
@@ -2706,6 +2710,34 @@ impl App {
             )
         };
         let mut header = row![].spacing(2).align_y(iced::Alignment::Center);
+        let preview_navigation = |item, action| {
+            if let Some(widths) = &compact {
+                use crate::ui_abi::PreviewLabel;
+                let spec = ui_runtime::header_button(item);
+                let caption = match item {
+                    HeaderItem::PreviousPage => PreviewLabel::CompactPrevious,
+                    HeaderItem::NextPage => PreviewLabel::CompactNext,
+                    HeaderItem::Edit => PreviewLabel::CompactEdit,
+                    _ => unreachable!("preview navigation command"),
+                };
+                hint(
+                    button(raster_icon_caption(
+                        &spec.raster,
+                        ui_runtime::preview_label(kind, caption),
+                        spec.icon_size.into(),
+                        12.,
+                    ))
+                    .width(widths.navigation)
+                    .height(u32::from(spec.height))
+                    .padding(spec.padding.map(u16::from))
+                    .on_press_maybe(action)
+                    .style(|_, status| command_style(status, false)),
+                    &spec.tooltip,
+                )
+            } else {
+                header_command(item, action)
+            }
+        };
         for (item, enabled) in ui_runtime::ribbon_header(
             preview,
             slides.is_some(),
@@ -2805,7 +2837,7 @@ impl App {
                     .into()
                 }
                 HeaderItem::PreviousPage => {
-                    header_command(item, enabled.then_some(Message::Page(-1)))
+                    preview_navigation(item, enabled.then_some(Message::Page(-1)))
                 }
                 HeaderItem::PageCounter if page_count == 1 => text("1 / 1")
                     .size(ui_runtime::preview_toolbar(self.doc().kind(), 0).counter_size)
@@ -2826,7 +2858,9 @@ impl App {
                             .on_submit(Message::ApplyPreviewPage)
                             .size(toolbar.text_size)
                             .padding([4, 6])
-                            .width(toolbar.page_width),
+                            .width(compact.as_ref().map_or(toolbar.page_width, |widths| {
+                                widths.page_number
+                            })),
                             ui_runtime::preview_label(kind, PreviewLabel::PageHint),
                         ),
                         text(counter).size(toolbar.counter_size),
@@ -2864,7 +2898,9 @@ impl App {
                 ))
                 .size(ui_runtime::preview_toolbar(self.doc().kind(), 0).counter_size)
                 .into(),
-                HeaderItem::NextPage => header_command(item, enabled.then_some(Message::Page(1))),
+                HeaderItem::NextPage => {
+                    preview_navigation(item, enabled.then_some(Message::Page(1)))
+                }
                 HeaderItem::PreviewZoom => {
                     let kind = self.doc().kind();
                     let toolbar = ui_runtime::preview_toolbar(kind, 0);
@@ -2876,10 +2912,10 @@ impl App {
                     .text_size(toolbar.text_size)
                     .padding([4, 6])
                     .style(toolbar_picker)
-                    .width(toolbar.zoom_width)
+                    .width(compact.as_ref().map_or(toolbar.zoom_width, |widths| widths.zoom))
                     .into()
                 }
-                HeaderItem::Edit => header_command(item, Some(Message::Preview)),
+                HeaderItem::Edit => preview_navigation(item, Some(Message::Preview)),
                 HeaderItem::Slides => {
                     let choices = slides
                         .expect("presentation header")
@@ -2947,10 +2983,22 @@ impl App {
                     ]
                     .spacing(2)
                     .align_y(iced::Alignment::Center);
+                    let preview_input = |field, value: &str, width: Option<u32>| {
+                        let input = print_input(field, value);
+                        if let Some(width) = width {
+                            input.width(width)
+                        } else {
+                            input
+                        }
+                    };
                     actions = actions.push(hint(
-                        print_input(PrintField::OutputLocale, &self.output_locale_draft)
-                            .on_input(Message::OutputLocaleDraft)
-                            .on_submit(Message::ApplyOutputLocale),
+                        preview_input(
+                            PrintField::OutputLocale,
+                            &self.output_locale_draft,
+                            compact.as_ref().map(|widths| widths.locale),
+                        )
+                        .on_input(Message::OutputLocaleDraft)
+                        .on_submit(Message::ApplyOutputLocale),
                         &ui_runtime::print_field(PrintField::OutputLocale).hint,
                     ));
                     if show_page_range {
@@ -2958,24 +3006,31 @@ impl App {
                         let label = ui_runtime::preview_label(kind, PreviewLabel::OutputPages);
                         let output_pages = column![
                             hint(
-                                print_input(PrintField::OutputPages, &self.print_pages_draft)
-                                    .on_input(Message::PrintPagesDraft)
-                                    .on_submit(Message::ApplyPrintPages),
+                                preview_input(
+                                    PrintField::OutputPages,
+                                    &self.print_pages_draft,
+                                    compact.as_ref().map(|widths| widths.output_pages),
+                                )
+                                .on_input(Message::PrintPagesDraft)
+                                .on_submit(Message::ApplyPrintPages),
                                 ui_runtime::preview_label(kind, PreviewLabel::OutputPagesHint),
                             ),
                             text(label).size(ui_runtime::preview_toolbar(kind, 0).counter_size),
                         ]
                         .spacing(2)
                         .align_x(iced::Alignment::Center);
-                        actions = actions.push(output_pages).push(hint(
-                            command_toggle(
-                                IconKind::Erase,
-                                "解除",
-                                can_clear_page_range.then_some(Message::ClearPrintPages),
-                                false,
-                            ),
-                            ui_runtime::preview_label(kind, PreviewLabel::ClearOutputPagesHint),
-                        ));
+                        actions = actions.push(output_pages);
+                        if compact.is_none() || can_clear_page_range {
+                            actions = actions.push(hint(
+                                command_toggle(
+                                    IconKind::Erase,
+                                    "解除",
+                                    can_clear_page_range.then_some(Message::ClearPrintPages),
+                                    false,
+                                ),
+                                ui_runtime::preview_label(kind, PreviewLabel::ClearOutputPagesHint),
+                            ));
+                        }
                     }
                     actions.into()
                 }
@@ -2985,7 +3040,8 @@ impl App {
         if header_flags & RIBBON_HEADER_SHEET_SCOPE != 0 {
             let targets = self.sheet_print_targets();
             let can_ignore_area = targets.ignore_area;
-            let mut scope = row![self.sheet_print_scope_picker(targets, true)]
+            let width = compact.as_ref().map_or(176, |widths| widths.sheet_scope);
+            let mut scope = row![self.sheet_print_scope_picker(targets, true, width)]
                 .spacing(4)
                 .align_y(iced::Alignment::Center);
             if can_ignore_area {

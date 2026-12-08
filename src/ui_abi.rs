@@ -191,9 +191,12 @@ pub enum PreviewLabel {
     OutputPages,
     OutputPagesHint,
     ClearOutputPagesHint,
+    CompactPrevious,
+    CompactNext,
+    CompactEdit,
 }
 impl PreviewLabel {
-    pub const COUNT: usize = Self::ClearOutputPagesHint as usize + 1;
+    pub const COUNT: usize = Self::CompactEdit as usize + 1;
 }
 pub const PREVIEW_CAN_OUTPUT: u32 = 1;
 pub const PREVIEW_SHOW_PAGE_RANGE: u32 = 2;
@@ -428,6 +431,7 @@ pub const RIBBON_REGION_DIVIDER: u8 = 3;
 pub const RIBBON_HEADER_WRAP: u8 = 1;
 pub const RIBBON_HEADER_SHEET_SCOPE: u8 = 2;
 pub const RIBBON_HEADER_SPLIT_TABS: u8 = 4;
+pub const RIBBON_HEADER_COMPACT_PREVIEW: u8 = 8;
 pub const WORKSPACE_PRINT_WARNING: u32 = 1;
 pub const WORKSPACE_PRINT_SETTINGS: u32 = 2;
 pub const WORKSPACE_CELL_PALETTE: u32 = 4;

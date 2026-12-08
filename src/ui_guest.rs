@@ -1483,6 +1483,12 @@ pub extern "C" fn preview_toolbar(kind: i32, locations: u32) -> u64 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn preview_compact_widths() -> u64 {
+    // Navigation, page number, zoom, locale, output pages, and sheet scope.
+    u64::from_le_bytes([32, 48, 104, 88, 88, 138, 0, 0])
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn preview_output_state(pages: u32, has_range: u32) -> u32 {
     use ui_abi::{PREVIEW_CAN_CLEAR_PAGE_RANGE, PREVIEW_CAN_OUTPUT, PREVIEW_SHOW_PAGE_RANGE};
     (u32::from(pages > 0) * PREVIEW_CAN_OUTPUT)
@@ -1508,6 +1514,9 @@ pub extern "C" fn preview_label(kind: i32, label: u32) -> u64 {
         id if id == OutputPages as u32 => "出力ページ",
         id if id == OutputPagesHint as u32 => "出力ページを指定して Enter。例 2,4:。空欄で全ページ。",
         id if id == ClearOutputPagesHint as u32 => "ページ指定を解除して全ページに戻します",
+        id if id == CompactPrevious as u32 => "前",
+        id if id == CompactNext as u32 => "次",
+        id if id == CompactEdit as u32 => "戻る",
         _ => "",
     })
 }
@@ -3575,6 +3584,11 @@ pub extern "C" fn ribbon_regions(
     };
     let flags = if preview != 0 {
         RIBBON_HEADER_WRAP
+            | if width > 0. && width < 1200. {
+                RIBBON_HEADER_COMPACT_PREVIEW
+            } else {
+                0
+            }
             | if kind == 0 {
                 RIBBON_HEADER_SHEET_SCOPE
             } else {

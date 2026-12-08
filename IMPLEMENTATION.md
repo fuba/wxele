@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- Linux x64 の960×750の印刷プレビューで、旧 XLS の字形指定・ページ指定・印刷対象を1段に表示した。比較元の配布版では印刷対象が2段目にあり、用紙の描画開始位置はウィンドウ上端から101 pxだった。変更後は69 pxになった。前後ページの操作と `ja-JP`・第2ページの指定を確認し、GUI PDF が同じ条件の CLI PDF とバイト一致した。リリーステストは2,011件成功、3件スキップ。証跡は `artifacts/compact-print-preview/`。
+
 - `80d78527` の Windows x64 配布版で927ファイルとフォント・ライセンス29件を照合し、旧 XLS の印刷プレビューに字形設定欄が表示されることを確認した。CLI の `ja-JP` と `en-US` の旧 XLS PDF は8ページずつで、異なる字形選択が出力に反映された。同じフォントと `ja-JP` を指定した Linux の対照では6形式の全 PDF がバイト一致した。Windows の Microsoft Print to PDF でも6形式・計16ページを検証し、直接出力との差は用紙寸法0.1 pt以内、描画境界は96 dpiで最大1 pxだった。3 OS の x64／Arm64 の依存監査を通過し、Windows の Wasm UI の外部インポートは0件だった。再ビルド後の Windows・WSL のキャッシュ合計は4,551,145,975バイト。GitHub Actions の実行は0件。配布 ZIP は `dist/windows-80d78527/`、証跡は `artifacts/windows-80d78527/`。
 
 - Linux x64 の印刷プレビューから旧 XLS に `ja-JP` を指定し、8ページの GUI 出力と `--export --locale ja-JP` の PDF がバイト一致することを確認した。空欄で確定した後の GUI 出力は自動選択の CLI 出力とバイト一致し、`ja-JP` の PDF とは異なった。リリーステストは2,011件成功、3件スキップ。証跡は `artifacts/output-locale-gui/roundtrip/`。

@@ -233,6 +233,7 @@ struct UiRuntime {
     preview_layout: TypedFunc<(f32, f32, f32, f32, u32), u64>,
     chart_sheet_layout: TypedFunc<(f32, f32, f32, f32, f32, f32), u64>,
     preview_toolbar: TypedFunc<(i32, u32), u64>,
+    preview_compact_widths: TypedFunc<(), u64>,
     preview_output_state: TypedFunc<(u32, u32), u32>,
     preview_label: TypedFunc<(i32, u32), u64>,
     preview_zoom_options: TypedFunc<(), u64>,
@@ -539,6 +540,7 @@ impl UiRuntime {
             preview_layout: instance.get_typed_func(&store, "preview_layout")?,
             chart_sheet_layout: instance.get_typed_func(&store, "chart_sheet_layout")?,
             preview_toolbar: instance.get_typed_func(&store, "preview_toolbar")?,
+            preview_compact_widths: instance.get_typed_func(&store, "preview_compact_widths")?,
             preview_output_state: instance.get_typed_func(&store, "preview_output_state")?,
             preview_label: instance.get_typed_func(&store, "preview_label")?,
             preview_zoom_options: instance.get_typed_func(&store, "preview_zoom_options")?,
@@ -664,6 +666,33 @@ pub(super) struct PreviewToolbar {
     pub zoom_width: u32,
     pub show_locations: bool,
     pub location_limit: u32,
+}
+
+pub(super) struct PreviewCompactWidths {
+    pub navigation: u32,
+    pub page_number: u32,
+    pub zoom: u32,
+    pub locale: u32,
+    pub output_pages: u32,
+    pub sheet_scope: u32,
+}
+
+pub(super) fn preview_compact_widths() -> PreviewCompactWidths {
+    UI.with_borrow_mut(|ui| {
+        let [navigation, page_number, zoom, locale, output_pages, sheet_scope, _, _] = ui
+            .preview_compact_widths
+            .call(&mut ui.store, ())
+            .expect("read compact preview widths in Wasm")
+            .to_le_bytes();
+        PreviewCompactWidths {
+            navigation: navigation.into(),
+            page_number: page_number.into(),
+            zoom: zoom.into(),
+            locale: locale.into(),
+            output_pages: output_pages.into(),
+            sheet_scope: sheet_scope.into(),
+        }
+    })
 }
 
 pub(super) fn preview_toolbar(kind: Kind, locations: usize) -> PreviewToolbar {
@@ -8203,11 +8232,18 @@ mod tests {
         );
         assert_eq!(
             ribbon_regions(true, false, Kind::Spreadsheet, 960., false),
+            (
+                RIBBON_HEADER_WRAP | RIBBON_HEADER_SHEET_SCOPE | RIBBON_HEADER_COMPACT_PREVIEW,
+                compact,
+            )
+        );
+        assert_eq!(
+            ribbon_regions(true, false, Kind::Spreadsheet, 1200., false),
             (RIBBON_HEADER_WRAP | RIBBON_HEADER_SHEET_SCOPE, compact)
         );
         assert_eq!(
             ribbon_regions(true, true, Kind::Document, 640., false),
-            (RIBBON_HEADER_WRAP, compact)
+            (RIBBON_HEADER_WRAP | RIBBON_HEADER_COMPACT_PREVIEW, compact)
         );
     }
 
