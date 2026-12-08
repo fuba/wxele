@@ -231,8 +231,16 @@ fn separator(
         };
     if let Some(story) = story {
         let mut after: f32 = 0.;
+        let mut previous_format = None;
         for (paragraph, spans, mark) in &story.paragraphs {
-            height += after.max(paragraph.format.before_points(paragraph.style.size, story.fixed_auto_spacing));
+            let before = paragraph
+                .format
+                .before_points(paragraph.style.size, story.fixed_auto_spacing);
+            let discount = previous_format.map_or(0., |previous| {
+                contextual_spacing_discount(previous, &paragraph.format, after, before)
+            });
+            height += (after.max(before) - discount).max(0.);
+            previous_format = Some(&paragraph.format);
             if let Some(long) = mark {
                 let indent = paragraph.format.indent.points(paragraph.style.size);
                 let rtl = paragraph.format.word_right_to_left;
@@ -850,6 +858,35 @@ mod tests {
         assert!((result.height - line_height - SEPARATOR_HEIGHT).abs() < 0.01);
         assert!(matches!(result.draws.as_slice(), [Draw::Line { y, .. }]
             if (*y - line_height - 3.).abs() < 0.01));
+    }
+
+    #[test]
+    fn footnote_separator_collapses_spacing_between_same_style_paragraphs() {
+        let body = r#"<w:p><w:r><w:t>Anchor</w:t><w:footnoteReference w:id="7"/></w:r></w:p>"#;
+        let note = r#"<w:p><w:r><w:footnoteRef/><w:t>Note</w:t></w:r></w:p>"#;
+        let gap = |setting: &str| {
+            let mut doc = fixture(body, note);
+            let parts = &mut Arc::make_mut(doc.package.as_mut().unwrap()).parts;
+            let xml = std::str::from_utf8(&parts["word/footnotes.xml"]).unwrap();
+            let separator = format!(
+                r#"<w:footnote w:type="separator" w:id="-1">
+                <w:p><w:r><w:t>Q</w:t></w:r></w:p>
+                <w:p><w:pPr><w:spacing w:before="240"/>{setting}</w:pPr>
+                <w:r><w:t>V</w:t></w:r></w:p></w:footnote></w:footnotes>"#,
+            );
+            let xml = xml.replace("</w:footnotes>", &separator);
+            parts.insert("word/footnotes.xml".into(), xml.into_bytes());
+            let pages = crate::layout::pages(&doc, &mut TextEngine::default()).unwrap();
+            assert_eq!(pages.len(), 1);
+            let [q, v] = ["Q", "V"].map(|text| {
+                pages[0].draws.iter().find_map(|draw| match draw {
+                    Draw::Glyph(glyph) if glyph.unicode == text => Some(glyph.y),
+                    _ => None,
+                }).unwrap()
+            });
+            v - q
+        };
+        assert!((gap("") - gap("<w:contextualSpacing/>") - 12.).abs() < 0.1);
     }
 
     fn fixture(body: &str, note: &str) -> Document {
