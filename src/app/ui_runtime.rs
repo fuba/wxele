@@ -5967,7 +5967,11 @@ mod tests {
             assert!(!button.icon.is_empty());
             assert_eq!(
                 (button.height, button.icon_size, button.text_size),
-                (45, 20., 13.)
+                (
+                    52,
+                    f32::from(crate::ui_abi::RIBBON_COMMAND_ICON_SIZE),
+                    f32::from(crate::ui_abi::RIBBON_COMMAND_TEXT_SIZE)
+                )
             );
         }
         assert_eq!(dimension_enabled(false, [7, 0, 1], [2, 0, 1]), 0);
