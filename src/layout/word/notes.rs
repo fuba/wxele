@@ -39,7 +39,7 @@ pub(super) struct NoteLine {
     pub separator: Arc<Separator>,
     pub notice_after: Option<Arc<Separator>>,
     pub borders: Option<NoteLineBorders>,
-    pub preferred_page_break_after: bool,
+    pub preferred_break_after: bool,
     pub keep_with_next_line: bool,
 }
 
@@ -73,33 +73,54 @@ pub(super) fn column_height(
     lines: &[&NoteLine],
     columns: usize,
     available: f32,
+    split: impl FnMut(usize),
+) -> Option<f32> {
+    measure_columns(lines, columns, available, false, split)
+}
+
+fn measure_columns(
+    lines: &[&NoteLine],
+    columns: usize,
+    available: f32,
+    respect_paragraphs: bool,
     mut split: impl FnMut(usize),
 ) -> Option<f32> {
-    let mut column = 1;
-    let mut used = 0.;
+    let mut start = 0;
     let mut peak = 0_f32;
-    for (index, line) in lines.iter().enumerate() {
-        let height = line.height
-            + if index + 1 == lines.len() {
-                notice_height(line)
-            } else {
-                0.
-            };
-        if height > available + EPSILON {
+    for _ in 0..columns {
+        if start == lines.len() {
+            return Some(peak);
+        }
+        let mut used = 0.;
+        let mut end = start;
+        let mut preferred = None;
+        for (index, line) in lines.iter().enumerate().skip(start) {
+            let last = index + 1 == lines.len();
+            let height = line.height + if last { notice_height(line) } else { 0. };
+            if used + height > available + EPSILON {
+                break;
+            }
+            used += height;
+            end = index + 1;
+            if last || line.preferred_break_after {
+                preferred = Some((end, used));
+            }
+        }
+        let (end, height) = if respect_paragraphs {
+            preferred?
+        } else {
+            (end, used)
+        };
+        if end == start {
             return None;
         }
-        if used + height > available + EPSILON {
-            column += 1;
-            if column > columns {
-                return None;
-            }
-            split(index);
-            used = 0.;
+        if start != 0 {
+            split(start);
         }
-        used += height;
-        peak = peak.max(used);
+        peak = peak.max(height);
+        start = end;
     }
-    Some(peak)
+    (start == lines.len()).then_some(peak)
 }
 
 pub(super) fn fit_columns(
@@ -127,7 +148,7 @@ pub(super) fn fit_columns(
             || (column < columns && line.height + notice_height(line) <= available + EPSILON)
         {
             count = index + 1;
-            if line.preferred_page_break_after {
+            if line.preferred_break_after {
                 preferred_count = count;
             }
         }
@@ -138,17 +159,22 @@ pub(super) fn fit_columns(
     if preferred_count > 0 {
         count = preferred_count;
     }
-    let partition = |height| {
+    let partition = |height, respect_paragraphs| {
         let mut breaks = Vec::new();
-        let peak = column_height(&lines[..count], columns, height, |index| breaks.push(index))?;
+        let peak = measure_columns(&lines[..count], columns, height, respect_paragraphs, |index| {
+            breaks.push(index)
+        })?;
         Some((peak, breaks))
     };
-    let mut best = partition(available)?;
+    // Balance only among column layouts that keep paragraphs intact, when one fits.
+    let strict = partition(available, true);
+    let respect_paragraphs = strict.is_some();
+    let mut best = strict.or_else(|| partition(available, false))?;
     let mut low = 0.;
     let mut high = available;
     for _ in 0..12 {
         let mid = (low + high) / 2.;
-        if let Some(candidate) = partition(mid) {
+        if let Some(candidate) = partition(mid, respect_paragraphs) {
             best = candidate;
             high = mid;
         } else {
@@ -337,7 +363,7 @@ impl Footnote {
                     draws: line_draws,
                     beneath_text: self.beneath_text,
                     notice_after: notice.clone(),
-                    preferred_page_break_after: !keep_with_next_line
+                    preferred_break_after: !keep_with_next_line
                         && (last || !rules.widow_control || (index >= 1 && index + 3 <= line_count)),
                     keep_with_next_line,
                     borders: borders.as_ref().map(|fragment| NoteLineBorders {
@@ -775,6 +801,25 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn footnote_column_balancing_prefers_an_intact_paragraph() {
+        let separator = Arc::new(Separator { height: 6., draws: vec![] });
+        let lines = [true, true, false, false, true, true].map(|preferred_break_after| NoteLine {
+            height: 10.,
+            draws: vec![],
+            beneath_text: false,
+            separator: Arc::clone(&separator),
+            notice_after: None,
+            borders: None,
+            preferred_break_after,
+            keep_with_next_line: !preferred_break_after,
+        });
+        let lines = lines.iter().collect::<Vec<_>>();
+        assert_eq!(fit_columns(&lines, 2, 40.), Some((6, 40., vec![2])));
+        // An extra column split is still allowed when no legal partition fits.
+        assert_eq!(fit_columns(&lines, 2, 30.), Some((6, 30., vec![3])));
     }
 
     #[test]

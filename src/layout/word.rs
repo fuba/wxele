@@ -647,7 +647,7 @@ impl Output<'_> {
                     .map_or(0., |notice| notice.height);
             if with_notice + EPSILON >= body_end {
                 fit = Some((index + 1, with_notice));
-                if line.preferred_page_break_after {
+                if line.preferred_break_after {
                     preferred_fit = fit;
                 }
             }
