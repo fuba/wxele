@@ -6,6 +6,12 @@ pub(crate) fn default_ruby_size(base_points: f32) -> f32 {
     (base_points * 0.42).min(7.5)
 }
 
+fn default_cell_phonetic_size(base_points: f32) -> f32 {
+    // BIFF stores the font height in twentieths of a point. Use that same
+    // precision for generated spreadsheet readings before either format saves.
+    (default_ruby_size(base_points).max(1.) * 20.).round() / 20.
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum CellReadingOrder {
@@ -1220,7 +1226,7 @@ impl Cell {
     pub(crate) fn default_phonetic_font(&self) -> Style {
         let (size, first_parent_run) = self.phonetic_parent_format();
         let mut style = Style {
-            size: default_ruby_size(size),
+            size: default_cell_phonetic_size(size),
             cell_script: CellTextScript::Baseline,
             underline: "none".into(),
             strike: false,
@@ -1235,12 +1241,6 @@ impl Cell {
                 style.font_charset = run.font_charset;
             }
         }
-        style
-    }
-
-    pub(crate) fn default_xls_phonetic_font(&self) -> Style {
-        let mut style = self.default_phonetic_font();
-        style.size = (style.size.max(1.) * 20.).round() / 20.;
         style
     }
 
@@ -1332,7 +1332,7 @@ impl Cell {
 
     pub(crate) fn scaled_phonetic_size(&self, base_size: f32) -> f32 {
         let size = self.phonetic_font.as_ref().map_or_else(
-            || default_ruby_size(self.phonetic_parent_size()),
+            || default_cell_phonetic_size(self.phonetic_parent_size()),
             |font| font.size,
         );
         self.scale_phonetic_size(size, base_size)

@@ -1110,6 +1110,13 @@ fn partially_edited_phonetics_survive_biff_roundtrip() {
         let mut hidden_reading = cell.clone();
         hidden_reading.show_phonetic = false;
         *sheets[0].ensure_cell(2, 1) = hidden_reading;
+        let xlsx = super::xlsx::read(super::xlsx::write(&document)?)?;
+        let Content::Sheets(sheets) = &xlsx.content else {
+            unreachable!()
+        };
+        let xlsx_cell = &sheets[0].cells["A1"];
+        assert_eq!(xlsx_cell.phonetic_font.as_ref().unwrap().size, 6.7);
+        assert_eq!(xlsx_cell.scaled_phonetic_size(16.), 6.7);
         super::legacy::write_xls(&mut document, &path)?;
         let mut document = super::open(&path)?;
         let Content::Sheets(sheets) = &mut document.content else {
@@ -1157,7 +1164,8 @@ fn partially_edited_phonetics_survive_biff_roundtrip() {
     );
     assert!(cell.show_phonetic);
     let saved_size = cell.phonetic_font.as_ref().unwrap().size;
-    assert!((saved_size - cell.default_phonetic_font().size).abs() < 0.03);
+    assert_eq!(saved_size, 6.7);
+    assert_eq!(saved_size, cell.default_phonetic_font().size);
 
     let pages = layout::pages(&reopened, &mut TextEngine::default()).unwrap();
     let glyph = |text| {

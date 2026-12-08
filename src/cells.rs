@@ -6471,7 +6471,7 @@ fn phonetic_size_accounts_for_script_on_parent_text_between_inline_runs() {
     cell.phonetic_runs[0].text = "やまかわ".into();
     assert!((compact_phonetic_font(cell).unwrap().size - 16. * 0.65 * 0.38).abs() < 0.001);
     let default_font = cell.default_phonetic_font();
-    assert!((default_font.size - 16. * 0.65 * 0.42).abs() < 0.001);
+    assert_eq!(default_font.size, 4.35);
     assert_eq!(default_font.font, "Noto Sans CJK TC");
     assert_eq!(default_font.text_language.as_deref(), Some("zh-TW"));
     assert_eq!(default_font.font_charset, Some(136));
@@ -6621,9 +6621,9 @@ fn viewport_limits_large_readings_without_changing_printed_size() {
         cell.style.size = 16.;
         cell.style.cell_script = script;
         let parent_size = 16. * 0.65;
-        assert!((cell.default_phonetic_font().size - parent_size * 0.42).abs() < 0.001);
+        assert_eq!(cell.default_phonetic_font().size, 4.35);
         let printed = reading_size(sheet_draws(&sheet, &rows, &columns, &mut engine, 1., false));
-        assert!((printed.unwrap() - parent_size * 0.42).abs() < 0.001);
+        assert_eq!(printed, Some(4.35));
         let shown = reading_size(viewport_sheet_draws(
             &sheet,
             &rows,

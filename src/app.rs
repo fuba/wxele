@@ -2680,7 +2680,7 @@ mod format_editor_tests {
                 font.size
             })
         };
-        let default_sizes = [6.72, 7.5, 7.5];
+        let default_sizes = [6.7, 7.5, 7.5];
         assert_eq!(reading_fonts(&app), default_sizes);
         assert!(app.sheet_phonetic_size.is_empty());
         let _ = app.update(Message::Undo);
@@ -40380,13 +40380,7 @@ impl App {
         cell.phonetic_font
             .clone()
             .filter(|_| !reset)
-            .unwrap_or_else(|| {
-                if self.is_legacy_xls() {
-                    cell.default_xls_phonetic_font()
-                } else {
-                    cell.default_phonetic_font()
-                }
-            })
+            .unwrap_or_else(|| cell.default_phonetic_font())
     }
 
     fn new_sheet_phonetic_font(
@@ -58595,7 +58589,7 @@ impl App {
                             cell.phonetic_alignment = alignment_draft.or(cell.phonetic_alignment);
                             cell.phonetic_type = type_draft.or(cell.phonetic_type);
                             if legacy && cell.phonetic_font.is_none() {
-                                cell.phonetic_font = Some(cell.default_xls_phonetic_font());
+                                cell.phonetic_font = Some(cell.default_phonetic_font());
                             }
                             if let Some(draft) = draft_font {
                                 let default = cell.default_phonetic_font();
