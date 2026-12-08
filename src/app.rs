@@ -19505,6 +19505,49 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn individual_visibility_edits_take_effect_when_the_outline_expands() {
+        use crate::sheet_edit::Axis;
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        let sheet = &mut sheets[0];
+        sheet.outline_summary_below = true;
+        sheet.outline_summary_right = true;
+        sheet.row_outline_levels.extend([(2, 1), (3, 1)]);
+        sheet.column_outline_levels.extend([(2, 1), (3, 1)]);
+        sheet.hidden_rows.insert(2);
+        sheet.hidden_columns.insert(2);
+
+        for axis in [Axis::Row, Axis::Column] {
+            let _ = app.update(Message::ToggleDimensionGroup(axis, Some(4)));
+            let (first, second) = match axis {
+                Axis::Row => ((2, 1), (3, 1)),
+                Axis::Column => ((1, 2), (1, 3)),
+            };
+            app.select_cells(first, first);
+            let _ = app.update(Message::SetDimensionHidden(axis, false));
+            app.select_cells(second, second);
+            let _ = app.update(Message::SetDimensionHidden(axis, true));
+        }
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        assert_eq!(sheets[0].hidden_rows, [2, 3].into());
+        assert_eq!(sheets[0].hidden_columns, [2, 3].into());
+        assert_eq!(sheets[0].individually_hidden_outline_rows, [3].into());
+        assert_eq!(sheets[0].individually_hidden_outline_columns, [3].into());
+        for axis in [Axis::Row, Axis::Column] {
+            let _ = app.update(Message::ToggleDimensionGroup(axis, Some(4)));
+        }
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        assert_eq!(sheets[0].hidden_rows, [3].into());
+        assert_eq!(sheets[0].hidden_columns, [3].into());
+    }
+
+    #[test]
     fn collapsing_and_expanding_row_groups_updates_subtotals_immediately() {
         use crate::sheet_edit::Axis;
         let mut app = app();
@@ -47250,12 +47293,13 @@ impl App {
                 self.persist();
             }
             Message::SetDimensionHidden(axis, hidden) => {
+                use crate::sheet_edit::{Axis, outline_details};
                 if self.doc().read_only {
                     return Task::none();
                 }
                 self.commit();
                 let (a, b, z, d) = self.selected_range();
-                let rows = matches!(axis, crate::sheet_edit::Axis::Row);
+                let rows = axis == Axis::Row;
                 let (first, last) = if rows { (a, z) } else { (b, d) };
                 if last - first >= 100_000 {
                     self.status = "一度に変更できるのは10万行または10万列までです".into();
@@ -47265,8 +47309,32 @@ impl App {
                     return Task::none();
                 };
                 let sheet = &sheets[self.sheet];
+                let (row_limit, column_limit) = self.doc().sheet_cell_limits();
+                let (levels, collapsed, individual, after, limit) = match axis {
+                    Axis::Row => (
+                        &sheet.row_outline_levels,
+                        &sheet.collapsed_rows,
+                        &sheet.individually_hidden_outline_rows,
+                        sheet.outline_summary_below,
+                        row_limit,
+                    ),
+                    Axis::Column => (
+                        &sheet.column_outline_levels,
+                        &sheet.collapsed_columns,
+                        &sheet.individually_hidden_outline_columns,
+                        sheet.outline_summary_right,
+                        column_limit,
+                    ),
+                };
+                let covered: std::collections::BTreeSet<_> = collapsed
+                    .iter()
+                    .filter_map(|&summary| outline_details(levels, summary, after, limit))
+                    .flat_map(|details| first.max(*details.start())..=last.min(*details.end()))
+                    .collect();
                 if !(first..=last).any(|index| {
-                    let current = if rows {
+                    let current = if covered.contains(&index) {
+                        individual.contains(&index)
+                    } else if rows {
                         sheet.row_hidden(index)
                     } else {
                         sheet.stored_column_width(index) <= 0.
@@ -47287,6 +47355,19 @@ impl App {
                         crate::model::default_row_height()
                     };
                     for i in first..=last {
+                        if covered.contains(&i) {
+                            let individual = if rows {
+                                &mut sheet.individually_hidden_outline_rows
+                            } else {
+                                &mut sheet.individually_hidden_outline_columns
+                            };
+                            if hidden {
+                                individual.insert(i);
+                            } else {
+                                individual.remove(&i);
+                            }
+                            continue;
+                        }
                         if rows {
                             if hidden {
                                 if !sheet.row_hidden(i) {
@@ -47342,6 +47423,9 @@ impl App {
                     if rows { "行" } else { "列" },
                     if hidden { "非表示" } else { "表示" }
                 );
+                if !covered.is_empty() {
+                    self.status.push_str("。折りたたみ中のグループには展開時に反映します");
+                }
                 if let Some(error) = fit_error {
                     self.status =
                         format!("{}。ふりがなの行高を調整できません: {error}", self.status);

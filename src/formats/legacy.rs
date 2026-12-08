@@ -180,6 +180,12 @@ pub fn read_xls(path: &Path) -> Result<Document> {
 }
 const LEGACY_STREAM_LIMIT: u64 = 128 * 1024 * 1024;
 
+#[cfg(test)]
+fn stream(path: &Path, name: &str) -> Result<Vec<u8>> {
+    let mut compound = cfb::open(path).map_err(|error| error.to_string())?;
+    compound_stream(&mut compound, name)
+}
+
 fn compound_stream<F: Read + std::io::Seek>(
     c: &mut cfb::CompoundFile<F>,
     name: &str,
