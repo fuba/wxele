@@ -1328,7 +1328,7 @@ fn update_presentation(
     set_vertical_handout_order(file, owned_order, vertical)?;
     let has_paper = write_print_paper(file, &doc.print)?;
     let native = native_print_document(doc);
-    if slides(doc).len() > slides(&original.document).len()
+    if slides(doc).iter().any(|slide| slide.legacy_ppt_id.is_none())
         && file.walk().count() == 3 + usize::from(vertical) + usize::from(has_paper)
         && let Some((bytes, user, reopened)) =
             expand_generated_presentation(&bytes, &user, &original.document, &native)?
@@ -1356,11 +1356,18 @@ fn expand_generated_presentation(
         slide.legacy_body_box_starts.clear();
     };
     let mut clean = original.clone();
+    let Some(original_ids) = slides(original)
+        .iter()
+        .map(|slide| slide.legacy_ppt_id)
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(None);
+    };
     let Content::Slides(slides) = &mut clean.content else {
         unreachable!()
     };
     slides.iter_mut().for_each(strip_positions);
-    let Ok((baseline, baseline_user, _)) = new_streams(&clean) else {
+    let Ok((baseline, baseline_user, _)) = new_streams_for_ids(&clean, &original_ids) else {
         return Ok(None);
     };
     let (document_id, entries) = current_document(bytes, user)?;
@@ -1387,7 +1394,24 @@ fn expand_generated_presentation(
     let Content::Slides(new_slides) = &mut expanded.content else {
         unreachable!()
     };
-    for (new, old) in new_slides.iter_mut().zip(self::slides(original)) {
+    let mut remaining: HashMap<_, _> = original_ids
+        .iter()
+        .copied()
+        .zip(self::slides(original))
+        .collect();
+    let used_ids: HashSet<_> = original_ids.into_iter().collect();
+    let mut unused_ids = (256..=0x7fff_ffff).filter(|id| !used_ids.contains(id));
+    let mut slide_ids = Vec::with_capacity(new_slides.len());
+    for new in new_slides {
+        let Some(id) = new.legacy_ppt_id else {
+            slide_ids.push(
+                unused_ids.next().ok_or("旧 PPT のスライドIDを割り当てられません")?,
+            );
+            continue;
+        };
+        let Some(old) = remaining.remove(&id) else {
+            return Ok(None);
+        };
         let mut expected = old.clone();
         expected.set_title(new.title.clone());
         expected.set_body(new.body.clone());
@@ -1398,8 +1422,9 @@ fn expand_generated_presentation(
             return Ok(None);
         }
         strip_positions(new);
+        slide_ids.push(id);
     }
-    new_streams(&expanded).map(Some)
+    new_streams_for_ids(&expanded, &slide_ids).map(Some)
 }
 
 fn prepare_modern_export(doc: &Document) -> Result<Document> {
@@ -1567,11 +1592,22 @@ fn append_fonts(output: &mut Vec<u8>, fonts: &BTreeMap<&str, u16>) -> Result<()>
 }
 
 fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
+    let ids: Vec<_> = (256..).take(slides(doc).len()).collect();
+    new_streams_for_ids(doc, &ids)
+}
+
+fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Vec<u8>, Document)> {
     use office_art::{Drawing, NOTES_SIZE, master_placeholders, notes_placeholders, title_box};
     const MASTER_ID: u32 = 0x8000_0000;
     let input = slides(doc);
     let unsupported = "このプレゼンテーションには旧 ppt の新規保存に未対応の内容があります。PPTX で保存してください";
-    if input.is_empty() || input.len() > (0xffe - 2) / 2 || doc.legacy_ppt_shows.is_some() {
+    if input.is_empty()
+        || input.len() > (0xffe - 2) / 2
+        || doc.legacy_ppt_shows.is_some()
+        || input.len() != slide_ids.len()
+        || slide_ids.iter().any(|id| !(256..=0x7fff_ffff).contains(id))
+        || slide_ids.iter().copied().collect::<HashSet<_>>().len() != slide_ids.len()
+    {
         return Err(unsupported.into());
     }
     let default_print = Document::new(Kind::Presentation).print;
@@ -1664,16 +1700,16 @@ fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
     append_slide_reference(&mut masters, 2, MASTER_ID, 0, false)?;
     append(&mut document, SLIDE_LIST, 0x1f, &masters)?;
     let mut list = Vec::new();
-    for index in 0..input.len() as u32 {
-        append_slide_reference(&mut list, index + 3, index + 256, 0, true)?;
+    for (index, &id) in slide_ids.iter().enumerate() {
+        append_slide_reference(&mut list, index as u32 + 3, id, 0, true)?;
     }
     append(&mut document, SLIDE_LIST, 0xf, &list)?;
     let mut notes_list = Vec::new();
-    for index in 0..input.len() as u32 {
+    for (index, &id) in slide_ids.iter().enumerate() {
         append_slide_reference(
             &mut notes_list,
-            notes_master_persist + 1 + index,
-            index + 256,
+            notes_master_persist + 1 + index as u32,
+            id,
             0,
             false,
         )?;
@@ -1706,7 +1742,7 @@ fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
             let owner = if index == notes_start {
                 0
             } else {
-                (index - notes_start) as u32 + 255
+                slide_ids[index - notes_start - 1]
             };
             let mut atom = [0; 8];
             atom[..4].copy_from_slice(&owner.to_le_bytes());
@@ -1723,7 +1759,7 @@ fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
         } else {
             atom[0] = 0x10; // SL_Blank, with independent text boxes.
             atom[12..16].copy_from_slice(&MASTER_ID.to_le_bytes());
-            atom[16..20].copy_from_slice(&(index as u32 + 255).to_le_bytes());
+            atom[16..20].copy_from_slice(&slide_ids[index - 1].to_le_bytes());
             atom[20] = if input[index - 1].background.is_none() {
                 6
             } else {
@@ -1745,7 +1781,7 @@ fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
         )?;
     }
     let mut edit = [0; 28];
-    edit[..4].copy_from_slice(&256u32.to_le_bytes());
+    edit[..4].copy_from_slice(&slide_ids[0].to_le_bytes());
     edit[7] = 3;
     edit[16..20].copy_from_slice(&1u32.to_le_bytes());
     edit[20..24].copy_from_slice(&(drawings.len() as u32 + 2).to_le_bytes());
@@ -1759,9 +1795,10 @@ fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
         || slides(&reopened).len() != input.len()
         || slides(&reopened)
             .iter()
-            .zip(input)
-            .any(|(saved, original)| {
-                saved.title != original.title
+            .zip(input.iter().zip(slide_ids))
+            .any(|(saved, (original, &id))| {
+                saved.legacy_ppt_id != Some(id)
+                    || saved.title != original.title
                     || saved.body != original.body
                     || saved.notes != original.notes
                     || saved.legacy_outline_levels != original.legacy_outline_levels
@@ -1814,6 +1851,36 @@ mod tests {
             assert_eq!(slides[0], first);
             assert_eq!(slides[1].legacy_ppt_id, Some(257));
             assert_eq!(slides[1].notes, "追加したノート 👩‍💻");
+            let Content::Slides(slides) = &mut document.content else {
+                unreachable!()
+            };
+            let blank = self::slides(&Document::new(Kind::Presentation))[0].clone();
+            let mut inserted = blank.clone();
+            inserted.title = "先頭へ挿入したスライド".into();
+            inserted.notes = "挿入したノート".into();
+            slides.insert(0, inserted);
+            slides.swap(1, 2);
+            crate::formats::validate_presentation_update(&document)?;
+            crate::formats::save(&mut document, &path)?;
+            let mut reopened = crate::formats::open(&path)?;
+            let Content::Slides(slides) = &mut reopened.content else {
+                unreachable!()
+            };
+            assert_eq!(slides[0].legacy_ppt_id, Some(258));
+            assert_eq!(slides[0].notes, "挿入したノート");
+            assert_eq!(slides[1].legacy_ppt_id, Some(257));
+            assert_eq!(slides[1].notes, "追加したノート 👩‍💻");
+            assert_eq!(slides[2], first);
+            slides.insert(1, blank);
+            crate::formats::save(&mut reopened, &path)?;
+            let reopened = crate::formats::open(&path)?;
+            assert_eq!(
+                self::slides(&reopened)
+                    .iter()
+                    .map(|slide| slide.legacy_ppt_id.unwrap())
+                    .collect::<Vec<_>>(),
+                [258, 259, 257, 256]
+            );
             Ok(())
         })();
         let _ = std::fs::remove_file(path);
