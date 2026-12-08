@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- `7bc1f35a` の Windows x64 配布版をローカルでビルドし、展開後の927ファイルと同梱フォント・ライセンス29件を照合した。旧 XLS の8ページの印刷プレビューを起動して操作欄が1段に収まることを確認した。同じフォントと `ja-JP` を指定した Windows・Linux の直接出力 PDF は6形式ともバイト一致した。Microsoft Print to PDF と直接出力では、6形式・計16ページの用紙寸法が0.1 pt以内、描画境界の差が96 dpiで最大1 pxだった。Windows と WSL のビルドキャッシュ合計は4,550,904,431バイト。GitHub Actions は無効、実行履歴は0件。配布 ZIP は `dist/windows-7bc1f35a/`、証跡は `artifacts/windows-7bc1f35a/`。
+
 - `7bc1f35a` の Linux x64 配布版をローカルでビルドし、展開後の1,047ファイルと同梱フォント・ライセンス29件を照合した。配布版で XLSX・XLS・DOCX・DOC・PPTX・PPT を開き、計16ページの印刷 PDF を出力した。配布版の GUI からふりがな付き XLSX を XLS に変換し、再読込後も「にほんご」、Noto Sans CJK JP と Calibri、右から左のシート、先頭行・列の固定、数式の計算値10、印刷範囲 A1:D4 を確認した。配布物は `dist/linux-7bc1f35a/`、証跡は `artifacts/linux-7bc1f35a/`。
 
 - XLSX から XLS への変換検査で、既定書式のセルには既定の書式レコードを使う。Linux x64 の実画面で、既定の Calibri の数値セルと Noto Sans CJK JP のふりがな付きセルが混在した検証ファイルを XLS に保存し、開き直して両書体、ふりがな「にほんご」、右から左の表示、固定枠、`=SUM(A3:C3)` の値10を照合した。変換後の印刷 PDF は、同じ内容で書式表を再生成した対照から作った XLS の PDF とバイト一致した。リリーステストは2,015件成功、3件スキップ。証跡は `artifacts/rtl-frozen-print/default-styles-*`。
