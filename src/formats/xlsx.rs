@@ -2314,6 +2314,62 @@ fn restore_implicit_worksheet_metadata(original: &Element, candidate: &mut Eleme
 }
 
 #[test]
+fn xls_conversion_uses_the_workbook_active_tab_when_view_flags_are_omitted() {
+    let mut original = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut original.content else {
+        unreachable!()
+    };
+    sheets[0].show_gridlines = false;
+    let mut active = Sheet::new("後半");
+    active.right_to_left = true;
+    active.frozen_panes = Some((1, 1));
+    active.ensure_cell(2, 2).input = "日本語".into();
+    sheets.push(active);
+    original.active_sheet_name = Some("後半".into());
+    let canonical = write(&original).unwrap();
+    let mut source = canonical.clone();
+    let first = "xl/worksheets/wxele-sheet1.xml";
+    let second = "xl/worksheets/wxele-sheet2.xml";
+    let only_view = |worksheet: &mut Element, tab_selected: Option<&str>| {
+        let view = worksheet
+            .child_mut("sheetViews")
+            .unwrap()
+            .child_mut("sheetView")
+            .unwrap();
+        if let Some(value) = tab_selected {
+            view.set("tabSelected", value);
+        } else {
+            view.remove_attribute("tabSelected");
+        }
+    };
+    for part in [first, second] {
+        let mut sheet = source.get(part).unwrap();
+        only_view(&mut sheet, None);
+        source.put(part, &sheet);
+    }
+    assert_eq!(xls_conversion_difference(&source, canonical.clone()), None);
+
+    let path = std::env::temp_dir().join(format!("wxele-implicit-active-tab-{}.xls", new_chart_id()));
+    super::save(&mut read(source.clone()).unwrap(), &path).unwrap();
+    let reopened = super::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(reopened.active_sheet_name.as_deref(), Some("後半"));
+    let Content::Sheets(sheets) = &reopened.content else {
+        unreachable!()
+    };
+    assert!(sheets[1].right_to_left);
+    assert_eq!(sheets[1].frozen_panes, Some((1, 1)));
+
+    let mut sheet = source.get(first).unwrap();
+    only_view(&mut sheet, Some("1"));
+    source.put(first, &sheet);
+    assert_eq!(
+        xls_conversion_difference(&source, canonical).as_deref(),
+        Some(first)
+    );
+}
+
+#[test]
 fn xls_conversion_ignores_only_implicit_worksheet_metadata() {
     let sheet = |metadata: &str, row: &str| {
         super::xml::parse(
@@ -2470,6 +2526,21 @@ pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) 
     let styles = source.get("xl/styles.xml").ok();
     let colors = super::colors::WorkbookColors::read(source, styles.as_ref());
     let digit_width = column_digit_width(&colors, styles.as_ref());
+    let active_worksheet = (|| {
+        let book = source.get("xl/workbook.xml").ok()?;
+        let view_id = primary_workbook_view(&book);
+        let active = workbook_view(&book, view_id)?
+            .attr("activeTab")?
+            .parse::<usize>()
+            .ok()?;
+        let sheet = workbook_sheets(&book).nth(active)?;
+        let part = super::pivot_cache::linked_worksheet_part(
+            source,
+            "xl/workbook.xml",
+            sheet.attr("r:id")?,
+        )?;
+        Some((part, view_id))
+    })();
     if source.parts.contains_key("xl/sharedStrings.xml") {
         let mut with_shared_strings = rebuilt.clone();
         if restore_shared_string_storage(source, &mut with_shared_strings, &colors).is_some() {
@@ -2531,6 +2602,7 @@ pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) 
                         ("showRowColHeaders", "1"),
                         ("showZeros", "1"),
                         ("showFormulas", "0"),
+                        ("tabSelected", "0"),
                     ] {
                         if source.attr(attribute).is_none()
                             && view
@@ -2540,6 +2612,17 @@ pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) 
                             view.remove_attribute(attribute);
                             changed = true;
                         }
+                    }
+                    // The independently compared workbook already records the
+                    // active sheet. Regeneration can also select its tab.
+                    if source.attr("tabSelected").is_none()
+                        && view.attr("tabSelected") == Some("1")
+                        && active_worksheet.as_ref().is_some_and(|(active, id)| {
+                            active == part && matches_sheet_view(view, *id)
+                        })
+                    {
+                        view.remove_attribute("tabSelected");
+                        changed = true;
                     }
                 }
             }
