@@ -11,6 +11,8 @@ const NOTE_SIZE: f32 = 9.;
 struct SeparatorStory {
     paragraphs: Vec<(Paragraph, Vec<Span>, Option<bool>)>,
     tab_interval: f32,
+    fixed_auto_spacing: bool,
+    expand_soft_break: bool,
 }
 
 #[derive(Clone)]
@@ -18,7 +20,6 @@ pub(super) struct Footnote {
     body: Arc<NoteBody>,
     beneath_text: bool,
     separators: Arc<[Option<SeparatorStory>; 3]>,
-    tab_interval: f32,
     pub restart: Option<PageRestart>,
 }
 
@@ -231,7 +232,7 @@ fn separator(
     if let Some(story) = story {
         let mut after: f32 = 0.;
         for (paragraph, spans, mark) in &story.paragraphs {
-            height += after.max(paragraph.format.before_points(paragraph.style.size, false));
+            height += after.max(paragraph.format.before_points(paragraph.style.size, story.fixed_auto_spacing));
             if let Some(long) = mark {
                 let indent = paragraph.format.indent.points(paragraph.style.size);
                 let rtl = paragraph.format.word_right_to_left;
@@ -262,7 +263,7 @@ fn separator(
                     0.,
                     width,
                     true,
-                    (story.tab_interval, None, None, false, false),
+                    (story.tab_interval, None, None, story.expand_soft_break, false),
                 )?;
                 draws.extend(
                     content
@@ -273,7 +274,7 @@ fn separator(
             }
             after = paragraph
                 .format
-                .after_points(paragraph.style.size, 0., false);
+                .after_points(paragraph.style.size, 0., story.fixed_auto_spacing);
         }
         height += after;
     } else {
@@ -357,11 +358,12 @@ impl Footnote {
                     continue;
                 }
             }
-            let before =
-                previous_after.max(paragraph.format.before_points(paragraph.style.size, false));
+            let before = previous_after.max(
+                paragraph.format.before_points(paragraph.style.size, settings.fixed_auto_spacing)
+            );
             previous_after = paragraph
                 .format
-                .after_points(paragraph.style.size, 0., false);
+                .after_points(paragraph.style.size, 0., settings.fixed_auto_spacing);
             let (draws, lines) = shape_segment(
                 engine,
                 &paragraph.text,
@@ -370,7 +372,7 @@ impl Footnote {
                 0.,
                 width,
                 true,
-                (self.tab_interval, None, None, false, false),
+                (settings.tab_interval, None, None, !settings.keep_soft_break_ragged, false),
             )?;
             let borders = paragraph.format.word_borders.as_ref().map(|borders| {
                 let joined_before = index.checked_sub(1).is_some_and(|previous| {
@@ -541,7 +543,6 @@ pub(super) fn prepare(
     }
     let paragraphs_len = paragraphs.len();
     let print_hidden_text = layout_settings.print_hidden_text;
-    let tab_interval = layout_settings.tab_interval;
     let mut by_paragraph = vec![Vec::new(); paragraphs_len];
     let mut trailing = std::collections::BTreeMap::<usize, [NoteBody; 2]>::new();
     let styles = word_runs::NoteStyles::read(doc)?;
@@ -570,7 +571,12 @@ pub(super) fn prepare(
                         (paragraph, spans, mark)
                     })
                     .collect();
-                Ok(SeparatorStory { paragraphs, tab_interval })
+                Ok(SeparatorStory {
+                    paragraphs,
+                    tab_interval: layout_settings.tab_interval,
+                    fixed_auto_spacing: layout_settings.fixed_auto_spacing,
+                    expand_soft_break: !layout_settings.keep_soft_break_ragged,
+                })
             })
             .transpose()
     };
@@ -695,7 +701,6 @@ pub(super) fn prepare(
                 body: Arc::new(body),
                 beneath_text: options.beneath_text,
                 separators: Arc::clone(&separators[kind]),
-                tab_interval,
                 restart,
             })
         } else {
@@ -727,7 +732,6 @@ pub(super) fn prepare(
                 body: Arc::new(NoteBody::default()),
                 beneath_text: false,
                 separators: Arc::clone(&separators[kind]),
-                tab_interval,
                 restart: Some(restart),
             })
         };
@@ -832,6 +836,8 @@ mod tests {
                 (blank, Vec::new(), Some(false)),
             ],
             tab_interval: crate::formats::docx_headers::DEFAULT_TAB_INTERVAL,
+            fixed_auto_spacing: false,
+            expand_soft_break: true,
         };
         let result = separator(&mut TextEngine::default(), Some(&story), 200., false).unwrap();
         assert!((result.height - line_height - SEPARATOR_HEIGHT).abs() < 0.01);
@@ -1059,6 +1065,38 @@ mod tests {
             assert!(matches!(draws.get(index + 2), Some(Draw::Glyph(_))));
         }
         assert!((shading[0].2 + shading[0].4 - shading[1].2).abs() < 0.01);
+    }
+
+    #[test]
+    fn footnotes_apply_word_compatibility_settings_to_justification_and_spacing() {
+        let mut doc = fixture(
+            r#"<w:p><w:r><w:t>Anchor</w:t><w:footnoteReference w:id="7"/></w:r></w:p>"#,
+            r#"<w:p><w:pPr><w:jc w:val="both"/></w:pPr>
+               <w:r><w:footnoteRef/><w:t>Alpha middle Z</w:t><w:br/><w:t>Last line</w:t></w:r></w:p>
+               <w:p><w:r><w:t>Q</w:t></w:r></w:p>
+               <w:p><w:pPr><w:spacing w:beforeAutospacing="1"/></w:pPr><w:r><w:t>V</w:t></w:r></w:p>"#,
+        );
+        let positions = |doc: &Document| {
+            let pages = crate::layout::pages(doc, &mut TextEngine::default()).unwrap();
+            assert_eq!(pages.len(), 1);
+            ["Z", "Q", "V"].map(|text| {
+                pages[0].draws.iter().find_map(|draw| match draw {
+                    Draw::Glyph(glyph) if glyph.unicode == text => Some((glyph.x, glyph.y)),
+                    _ => None,
+                }).unwrap()
+            })
+        };
+        let normal = positions(&doc);
+        Arc::make_mut(doc.package.as_mut().unwrap()).parts.insert(
+            "word/settings.xml".into(),
+            br#"<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:compat>
+                <w:doNotExpandShiftReturn/><w:doNotUseHTMLParagraphAutoSpacing/>
+                </w:compat></w:settings>"#.to_vec(),
+        );
+        let compatibility = positions(&doc);
+        assert!(normal[0].0 > compatibility[0].0 + 50.);
+        let gap = |points: [(f32, f32); 3]| points[2].1 - points[1].1;
+        assert!((gap(normal) - gap(compatibility) - 4.).abs() < 0.1);
     }
 
     #[test]
