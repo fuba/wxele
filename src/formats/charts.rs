@@ -2890,7 +2890,29 @@ fn patch_marker_paint(
     }
 }
 fn replace_paint(element: &mut Element, color: Option<[u8; 4]>, after_geometry: bool) {
-    replace_paint_element(element, color.map(marker_paint), after_geometry);
+    let fill = color.map(|color| {
+        let mut fill = marker_paint(color);
+        if let Some(rgb) = fill.child_mut("srgbClr")
+            && let Some(alpha) = preserved_srgb_alpha(element, color[3])
+        {
+            rgb.remove("alpha");
+            rgb.push(Element::new("a:alpha").with("val", alpha));
+        }
+        fill
+    });
+    replace_paint_element(element, fill, after_geometry);
+}
+
+// Chart color edits use 8-bit alpha. Keep the source precision when only RGB changes.
+fn preserved_srgb_alpha(target: &Element, opacity: u8) -> Option<&str> {
+    let rgb = target.child("solidFill")?.child("srgbClr")?;
+    let alpha = rgb.child_ns("alpha", A)?;
+    let raw = alpha.attr("val")?;
+    let value = super::colors::drawing_percentage(raw)?;
+    (rgb.elements().count() == 1
+        && (0. ..=1.).contains(&value)
+        && (value * 255.).round() as u8 == opacity)
+        .then_some(raw)
 }
 fn replace_paint_element(element: &mut Element, fill: Option<Element>, after_geometry: bool) {
     for name in [
@@ -19227,7 +19249,9 @@ fn update_series_details(
         }
         let [r, g, b, a] = meta.color;
         let mut color = Element::new("a:srgbClr").with("val", &format!("{r:02X}{g:02X}{b:02X}"));
-        if a != 255 {
+        if let Some(alpha) = preserved_srgb_alpha(target, a) {
+            color.push(Element::new("a:alpha").with("val", alpha));
+        } else if a != 255 {
             color.push(
                 Element::new("a:alpha").with("val", &((a as u32 * 100000 + 127) / 255).to_string()),
             );

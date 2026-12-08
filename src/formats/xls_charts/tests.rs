@@ -68,6 +68,18 @@ fn xls_patterned_series_keep_opacity_in_pdf_after_format_conversion() {
             }), "{path:?}: missing the stroke opacity in the PDF");
             std::fs::remove_file(&pdf_path).unwrap();
         }
+        let Content::Sheets(sheets) = &mut doc.content else {
+            panic!()
+        };
+        let chart = &mut sheets[1].charts[0];
+        chart.series[0].color = [0, 0, 255, alpha];
+        chart.edits.series.entry(0).or_default().color = true;
+        formats::save(&mut doc, &restored).unwrap();
+        let reopened = formats::open(&restored).unwrap();
+        let Content::Sheets(sheets) = &reopened.content else {
+            panic!()
+        };
+        assert_eq!(sheets[1].charts[0].series[0].color, [0, 0, 255, alpha]);
         for path in [source, modern, restored] {
             std::fs::remove_file(path).unwrap();
         }
