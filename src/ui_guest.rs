@@ -5148,16 +5148,7 @@ fn structure_button(index: u32, part: u32, sheet: bool) -> u64 {
         };
     match part {
         0 => word_decoration_string(label),
-        1 => u64::from_le_bytes([
-            if index == Add as u32 { 57 } else { 42 },
-            29,
-            17,
-            8,
-            1,
-            2,
-            0,
-            0,
-        ]),
+        1 => u64::from_le_bytes(compact_command_metrics(label, 48)),
         2 => icon_descriptor(icon),
         _ => 0,
     }
