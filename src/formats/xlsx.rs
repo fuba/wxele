@@ -1865,6 +1865,56 @@ fn same_styles_with_defaults(original: &[u8], candidate: &[u8]) -> bool {
 }
 
 #[test]
+fn xls_conversion_preserves_default_cells_beside_phonetic_styles() {
+    let mut original = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut original.content else {
+        unreachable!()
+    };
+    let ruby = sheets[0].ensure_cell(1, 1);
+    ruby.input = "東京".into();
+    ruby.original_input = Some(ruby.input.clone());
+    ruby.style.font = "Noto Sans CJK JP".into();
+    ruby.style.size = 16.;
+    ruby.phonetic_text = Some("とうきょう".into());
+    ruby.phonetic_runs.push(PhoneticRun {
+        start: 0,
+        end: 2,
+        text: "とうきょう".into(),
+    });
+    ruby.show_phonetic = true;
+    sheets[0].ensure_cell(2, 2).input = "=B1*2".into();
+    let mut package = write(&original).unwrap();
+    let part = "xl/worksheets/wxele-sheet1.xml";
+    let mut sheet = package.get(part).unwrap();
+    {
+        let data = sheet.child_mut("sheetData").unwrap();
+        let mut rows = data.elements_mut();
+        let mut implicit = Element::new("c").with("r", "B1").with("t", "n");
+        implicit.push(Element::value("v", "5"));
+        rows.next().unwrap().push(implicit);
+        let second = rows.next().unwrap();
+        let mut explicit = Element::new("c").with("r", "A2").with("s", "0");
+        explicit.push(Element::value("v", "3"));
+        second.children.insert(0, Node::Element(explicit));
+    }
+    package.put(part, &sheet);
+
+    let path = std::env::temp_dir().join(format!("wxele-default-with-ruby-{}.xls", new_chart_id()));
+    super::save(&mut read(package).unwrap(), &path).unwrap();
+    let mut reopened = super::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    reopened.recalculate();
+    let Content::Sheets(sheets) = reopened.content else {
+        unreachable!()
+    };
+    let cells = &sheets[0].cells;
+    assert_eq!(cells["A1"].phonetic_text.as_deref(), Some("とうきょう"));
+    assert_eq!(cells["A2"].style.font, "Calibri");
+    assert_eq!(cells["B1"].style.font, "Calibri");
+    assert_eq!(cells["B2"].display, "10");
+}
+
+#[test]
 fn xls_conversion_accepts_an_explicit_numeric_cell_type() {
     let mut original = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut original.content else {
@@ -3396,17 +3446,18 @@ fn restore_cell_storage(
                 continue;
             };
             if original.namespace_uri() == Some(NS) && cell.namespace_uri() == Some(NS) {
-                match (original.attr("t"), cell.attr("t")) {
-                    // Numeric storage is the default when the cell type is omitted.
-                    (Some("n"), None) => {
-                        cell.set("t", "n");
-                        changed = true;
+                for (attribute, default) in [("t", "n"), ("s", "0")] {
+                    match (original.attr(attribute), cell.attr(attribute)) {
+                        (Some(value), None) if value == default => {
+                            cell.set(attribute, default);
+                            changed = true;
+                        }
+                        (None, Some(value)) if value == default => {
+                            cell.remove_attribute(attribute);
+                            changed = true;
+                        }
+                        _ => {}
                     }
-                    (None, Some("n")) => {
-                        cell.remove_attribute("t");
-                        changed = true;
-                    }
-                    _ => {}
                 }
             }
             if cell.attr("t") != Some("inlineStr") {
@@ -13050,7 +13101,10 @@ fn write_with_print_definitions(
     let digit_width = column_digit_width(&default_colors, Some(&styles));
     let styleless_source =
         rebuild_source.is_some_and(|source| !source.parts.contains_key("xl/styles.xml"));
-    let implicit_cell_style = styleless_source.then(|| read_style(None, None, &default_colors));
+    let implicit_cell_style = rebuild_source.map(|_| {
+        let stylesheet = (!styleless_source).then_some(&styles);
+        read_style(stylesheet, None, &default_colors)
+    });
     let mut binding_parser = ironcalc_base::expressions::parser::new_parser_english(
         sheets.iter().map(|sheet| sheet.name.clone()).collect(),
         crate::defined_names::list(d)
@@ -13454,9 +13508,13 @@ fn write_with_print_definitions(
             c.remove_ns("v", NS);
             c.remove_ns("is", NS);
             c.attrs.retain(|(k, _)| k != "t");
-            if implicit_cell_style.as_ref() != Some(&cell.style)
-                || !matches!(cell.source_style.as_deref(), None | Some("0"))
+            if implicit_cell_style.as_ref() == Some(&cell.style)
+                && matches!(cell.source_style.as_deref(), None | Some("0"))
             {
+                if !styleless_source {
+                    c.set("s", "0");
+                }
+            } else {
                 // Inherited blanks can reuse an XF without reusing any source cell XML.
                 let has_style_source = d.package.is_some() && cell.source_style.is_some();
                 let key =
