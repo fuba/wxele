@@ -2342,6 +2342,41 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn new_sheet_reading_and_print_size_are_saved_together() {
+        for extension in ["xls", "xlsx"] {
+            let mut app = app();
+            let _ = app.update(Message::CellInput("東京".into()));
+            app.commit();
+            let path = std::env::temp_dir().join(format!(
+                "wxele-new-reading-size-{}.{extension}",
+                new_chart_id()
+            ));
+            formats::save(app.doc_mut(), &path).unwrap();
+            app.tabs[app.active].doc = formats::open(&path).unwrap();
+            app.sync_cell();
+
+            let _ = app.update(Message::SheetPhoneticDraft("とうきょう".into()));
+            let _ = app.update(Message::SheetPhoneticSizeDraft("999".into()));
+            let _ = app.update(Message::SubmitSheetPhonetic);
+            let Content::Sheets(sheets) = &app.doc().content else {
+                unreachable!()
+            };
+            assert!(!sheets[0].cell(1, 1).unwrap().has_current_phonetic());
+            let _ = app.update(Message::SheetPhoneticSizeDraft("8.5".into()));
+            let _ = app.update(Message::SubmitSheetPhonetic);
+            formats::save(app.doc_mut(), &path).unwrap();
+            let reopened = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let Content::Sheets(sheets) = reopened.content else {
+                unreachable!()
+            };
+            let cell = sheets[0].cell(1, 1).unwrap();
+            assert_eq!(cell.phonetic_text.as_deref(), Some("とうきょう"));
+            assert_eq!(cell.phonetic_font.as_ref().unwrap().size, 8.5);
+        }
+    }
+
+    #[test]
     fn showing_phonetics_grows_default_rows_and_preserves_manual_heights() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -58137,6 +58172,24 @@ impl App {
                     }
                 }
                 let legacy = self.is_legacy_xls();
+                let new_reading_size = if !remove
+                    && !cell.has_current_phonetic()
+                    && self.sheet_phonetic_font_drafts_dirty[0]
+                    && !self.sheet_phonetic_size.trim().is_empty()
+                    && self.selected_phonetic_items(&sheets[index]).next().is_none()
+                {
+                    let Some(size) = sheet_phonetic_font_size(&self.sheet_phonetic_size, legacy)
+                    else {
+                        let minimum = sheet_phonetic_min_size(legacy);
+                        self.status = format!(
+                            "読み仮名の文字サイズを {minimum}〜409 pt で入力してください"
+                        );
+                        return Task::none();
+                    };
+                    Some(size)
+                } else {
+                    None
+                };
                 if legacy
                     && 10
                         + runs
@@ -58168,6 +58221,10 @@ impl App {
                             }
                             if legacy && cell.phonetic_font.is_none() {
                                 cell.phonetic_font = Some(cell.default_xls_phonetic_font());
+                            }
+                            if let Some(size) = new_reading_size {
+                                let default = cell.default_phonetic_font();
+                                cell.phonetic_font.get_or_insert(default).size = size;
                             }
                             cell.show_phonetic = true;
                             cell.phonetic_visibility = Some(true);

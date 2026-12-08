@@ -914,6 +914,7 @@ impl App {
         has_readings: bool,
         enabled: bool,
         caption: bool,
+        on_submit: Option<Message>,
     ) -> Element<'static, Message> {
         let spec = ui_runtime::sheet_ruby_field(crate::ui_abi::SheetRubyControl::Size);
         let dirty = self.sheet_phonetic_font_drafts_dirty[0];
@@ -935,7 +936,7 @@ impl App {
                 .size(spec.text_size)
                 .padding(spec.padding)
                 .on_input_maybe(enabled.then_some(Message::SheetPhoneticSizeDraft))
-                .on_submit_maybe(enabled.then_some(Message::ApplySheetPhoneticSize)),
+                .on_submit_maybe(on_submit),
             "印刷・PDF で使う読みのサイズ（pt）。セル上では小さめに表示します。Enter で適用",
         );
         if caption {
@@ -1188,7 +1189,17 @@ impl App {
                         .style(toolbar_picker)
                         .into()
                     }
-                    R::Size => self.sheet_phonetic_size_field(common_size, has_phonetics, enabled, false),
+                    R::Size => self.sheet_phonetic_size_field(
+                        common_size,
+                        has_phonetics,
+                        enabled,
+                        false,
+                        if enabled && has_phonetics {
+                            Some(Message::ApplySheetPhoneticSize)
+                        } else {
+                            apply.clone()
+                        },
+                    ),
                     R::Font | R::Color => {
                         let spec = ui_runtime::sheet_ruby_field(item);
                         let (index, on_input, on_submit): (usize, fn(String) -> Message, Message) =
@@ -1353,9 +1364,8 @@ impl App {
                         &self.sheet_phonetic_draft,
                         sheet.phonetic_defaults.as_ref(),
                     );
-                    if cell_with_reading.is_some()
-                        && self
-                            .sheet_phonetic_font_drafts_dirty
+                    if (cell_with_reading.is_some() || !has_phonetics)
+                        && self.sheet_phonetic_font_drafts_dirty
                             .iter()
                             .any(|&dirty| dirty)
                     {
@@ -16508,6 +16518,7 @@ impl App {
                         has_readings,
                         has_readings && editable,
                         true,
+                        (has_readings && editable).then_some(Message::ApplySheetPhoneticSize),
                     ),
                 ]
                 .spacing(4)

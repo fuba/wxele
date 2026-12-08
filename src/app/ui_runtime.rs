@@ -6039,7 +6039,7 @@ mod tests {
     fn bundled_guest_defines_spreadsheet_ruby_formatting_choices() {
         use crate::ui_abi::{
             SHEET_RUBY_EDITABLE, SHEET_RUBY_FORMATTING, SHEET_RUBY_HAS_RANGE_READINGS,
-            SHEET_RUBY_HAS_READING, SHEET_RUBY_MULTIPLE_READINGS,
+            SHEET_RUBY_HAS_READING, SHEET_RUBY_MULTIPLE_READINGS, SHEET_RUBY_TEXT_CELL,
         };
         use SheetRubyControl::*;
         let fields = [
@@ -6075,6 +6075,13 @@ mod tests {
             );
         }
         assert_eq!(sheet_ruby_field(ChooseReading).label, "既存の読み");
+        assert_eq!(
+            sheet_ruby_controls(SHEET_RUBY_EDITABLE | SHEET_RUBY_FORMATTING | SHEET_RUBY_TEXT_CELL)
+                .filter(|(_, enabled)| *enabled)
+                .map(|(item, _)| item as u8)
+                .collect::<Vec<_>>(),
+            [Size as u8]
+        );
         assert_eq!(sheet_ruby_field(ChooseReading).text_size, 15.);
         let preview = sheet_ruby_preview();
         assert_eq!(
