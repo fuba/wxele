@@ -315,6 +315,7 @@ impl Footnote {
             .map(|story| separator(engine, Some(story), width, false).map(Arc::new))
             .transpose()?;
         let mut previous_after: f32 = 0.;
+        let mut previous_format = None;
         let tables = tables::DocumentBlocks::from_note(&self.body, settings);
         let mut table_index = 0;
         let mut skip_until = 0;
@@ -355,12 +356,18 @@ impl Footnote {
                         previous_after = block.after;
                     }
                     skip_until = table.paragraphs.end;
+                    previous_format = None;
                     continue;
                 }
             }
-            let before = previous_after.max(
-                paragraph.format.before_points(paragraph.style.size, settings.fixed_auto_spacing)
-            );
+            let before = paragraph
+                .format
+                .before_points(paragraph.style.size, settings.fixed_auto_spacing);
+            let discount = previous_format.map_or(0., |previous| {
+                contextual_spacing_discount(previous, &paragraph.format, previous_after, before)
+            });
+            let before = (previous_after.max(before) - discount).max(0.);
+            previous_format = Some(&paragraph.format);
             previous_after = paragraph
                 .format
                 .after_points(paragraph.style.size, 0., settings.fixed_auto_spacing);
@@ -1065,6 +1072,28 @@ mod tests {
             assert!(matches!(draws.get(index + 2), Some(Draw::Glyph(_))));
         }
         assert!((shading[0].2 + shading[0].4 - shading[1].2).abs() < 0.01);
+    }
+
+    #[test]
+    fn footnote_contextual_spacing_collapses_gaps_between_same_style_paragraphs() {
+        let body = r#"<w:p><w:r><w:t>Anchor</w:t><w:footnoteReference w:id="7"/></w:r></w:p>"#;
+        let note = r#"<w:p><w:r><w:footnoteRef/><w:t>Q</w:t></w:r></w:p>
+            <w:p><w:pPr><w:spacing w:before="240"/><w:contextualSpacing w:val="0"/></w:pPr>
+            <w:r><w:t>V</w:t></w:r></w:p>"#;
+        let gap = |note| {
+            let pages = crate::layout::pages(&fixture(body, note), &mut TextEngine::default())
+                .unwrap();
+            assert_eq!(pages.len(), 1);
+            let [q, v] = ["Q", "V"].map(|text| {
+                pages[0].draws.iter().find_map(|draw| match draw {
+                    Draw::Glyph(glyph) if glyph.unicode == text => Some(glyph.y),
+                    _ => None,
+                }).unwrap()
+            });
+            v - q
+        };
+        let contextual = note.replace(r#"<w:contextualSpacing w:val="0"/>"#, "<w:contextualSpacing/>");
+        assert!((gap(note) - gap(&contextual) - 12.).abs() < 0.1);
     }
 
     #[test]
