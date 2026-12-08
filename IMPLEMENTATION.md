@@ -120,6 +120,8 @@
 
 ### 検証・実装の記録
 
+- `3d9f597c` の Linux x64 配布版で、6 形式をデスクトップから同じ形式に別名保存した。再読込後の印刷 PDF は、保存前と全 10 ページでバイト単位に一致した。別の 6 形式のサンプルを隔離 CUPS キューへ送信し、6 ジョブ・7 ページの受信 PDF が直接出力と一致することを確認した。A4 縦と Letter 横を含む XLSX は 2 部を A4・Letter・A4・Letter の順に、拡大縮小なしで送信し、4 ジョブすべての PDF が直接出力と一致した。物理プリンターは使用していない。証跡は `artifacts/linux-3d9f597c-save-print/` と `artifacts/linux-3d9f597c-cups/`。
+
 - `3d9f597c` は Apple Silicon と Intel Mac 向けにテストコードを含むリリース設定のコンパイル検査を通過した。Wasm UI は Windows 配布版と一致し、Linux 配布版との差は診断用ソースパスの区切りだけだった。外部インポートは 0 件。Windows・macOS・Linux の x64／Arm64 計 6 構成で依存監査が通過した。Windows 上で最小の ARM64 Mach-O オブジェクトをリンクする検査は macOS SDK の `libSystem` が見つからず終了した。macOS 配布物のリンク・署名・起動・印刷は未検証。終了時の Windows と WSL の Cargo レジストリ・target は計 4,793,480,880 バイト。証跡は `artifacts/macos-3d9f597c/`。
 
 - `3d9f597c` の Linux x64 配布版をローカルで作成した。tar.gz から展開した 1,047 ファイルを目録とハッシュで検証し、Noto Sans CJK・Noto Serif CJK・カラー絵文字を含むフォントとライセンス 29 件を照合した。展開した実行ファイルで 6 形式を計 7 ページの PDF に出力し、XLSX の太字・二重下線付きふりがなを画面と印刷レイアウトで確認した。アーカイブは `dist/linux-3d9f597c/`、証跡は `artifacts/linux-3d9f597c/`。終了時の Windows と WSL の Cargo レジストリ・target は計 4,486,656,367 バイトだった。
