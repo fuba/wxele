@@ -38,6 +38,16 @@ pub(super) struct NoteLine {
     pub beneath_text: bool,
     pub separator: Arc<Separator>,
     pub notice_after: Option<Arc<Separator>>,
+    pub borders: Option<NoteLineBorders>,
+}
+
+#[derive(Clone)]
+pub(super) struct NoteLineBorders {
+    pub fragment: Arc<ParagraphBorderFragment>,
+    pub first: bool,
+    pub last: bool,
+    pub before: f32,
+    pub height: f32,
 }
 
 pub(super) struct Separator {
@@ -246,7 +256,7 @@ impl Footnote {
             .map(|story| separator(engine, Some(story), width, false).map(Arc::new))
             .transpose()?;
         let mut previous_after: f32 = 0.;
-        for (paragraph, spans) in self.paragraphs.iter() {
+        for (index, (paragraph, spans)) in self.paragraphs.iter().enumerate() {
             let before =
                 previous_after.max(paragraph.format.before_points(paragraph.style.size, false));
             previous_after = paragraph
@@ -262,7 +272,25 @@ impl Footnote {
                 true,
                 (self.tab_interval, None, None, false, false),
             )?;
-            let mut push_line = |gap: f32, top: f32, height: f32, content: &[Draw]| {
+            let borders = paragraph.format.word_borders.as_ref().map(|borders| {
+                let joined_before = index.checked_sub(1).is_some_and(|previous| {
+                    paragraph_borders_join(&self.paragraphs[previous].0, paragraph)
+                });
+                let joined_after = self.paragraphs.get(index + 1).is_some_and(|(next, _)| {
+                    paragraph_borders_join(paragraph, next)
+                });
+                Arc::new(ParagraphBorderFragment {
+                    borders: borders.clone(),
+                    indent: paragraph.format.indent.points(paragraph.style.size),
+                    top: !joined_before,
+                    bottom: !joined_after,
+                    between: joined_after,
+                    joined_before,
+                })
+            });
+            let line_count = lines.len().max(1);
+            let mut push_line = |index: usize, top: f32, height: f32, content: &[Draw]| {
+                let gap = if index == 0 { before } else { 0. };
                 let mut line_draws = Vec::new();
                 if let Some((fill, indent)) = paragraph_shading(paragraph) {
                     let active_width = width - indent.left - indent.right;
@@ -284,6 +312,13 @@ impl Footnote {
                     draws: line_draws,
                     beneath_text: self.beneath_text,
                     notice_after: notice.clone(),
+                    borders: borders.as_ref().map(|fragment| NoteLineBorders {
+                        fragment: Arc::clone(fragment),
+                        first: index == 0,
+                        last: index + 1 == line_count,
+                        before: gap,
+                        height,
+                    }),
                     separator: Arc::clone(if output.is_empty() {
                         &first
                     } else {
@@ -292,11 +327,10 @@ impl Footnote {
                 });
             };
             if lines.is_empty() {
-                push_line(before, 0., paragraph.format.line_height(paragraph.style.size), &[]);
+                push_line(0, 0., paragraph.format.line_height(paragraph.style.size), &[]);
             }
             for (index, line) in lines.into_iter().enumerate() {
-                let gap = if index == 0 { before } else { 0. };
-                push_line(gap, line.top, line.height, &draws[line.range]);
+                push_line(index, line.top, line.height, &draws[line.range]);
             }
         }
         if let Some(last) = output.last_mut() {
@@ -713,6 +747,36 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn footnote_borders_join_paragraphs_without_extra_rules_between_lines() {
+        let format = r#"<w:pPr><w:ind w:left="240" w:right="360"/><w:pBdr>
+            <w:top w:val="single" w:sz="8" w:space="1" w:color="008000"/>
+            <w:bottom w:val="single" w:sz="8" w:space="1" w:color="FF0000"/>
+            <w:left w:val="single" w:sz="8" w:space="2" w:color="7030A0"/>
+            <w:right w:val="single" w:sz="8" w:space="2" w:color="7030A0"/>
+            <w:between w:val="single" w:sz="8" w:color="0000FF"/>
+            </w:pBdr></w:pPr>"#;
+        let doc = fixture(
+            r#"<w:p><w:r><w:t>Anchor</w:t><w:footnoteReference w:id="7"/></w:r></w:p>"#,
+            &format!(r#"<w:p>{format}<w:r><w:footnoteRef/><w:t>Alpha</w:t><w:br/><w:t>Beta</w:t></w:r></w:p>
+                 <w:p>{format}<w:r><w:t>Gamma</w:t></w:r></w:p>"#),
+        );
+        let pages = crate::layout::pages(&doc, &mut TextEngine::default()).unwrap();
+        assert_eq!(pages.len(), 1);
+        let rules: Vec<_> = pages[0].draws.iter().filter_map(|draw| match draw {
+            Draw::Line { x, y, x2, y2, width, color } if *width == 1. => {
+                Some((*x, *y, *x2, *y2, *color))
+            }
+            _ => None,
+        }).collect();
+        let horizontal: Vec<_> = rules.iter().filter(|(_, y, _, y2, _)| y == y2).collect();
+        assert_eq!(horizontal.iter().map(|rule| rule.4).collect::<Vec<_>>(),
+            [[0, 128, 0], [0, 0, 255], [255, 0, 0]]);
+        assert!(horizontal.windows(2).all(|pair| pair[0].1 < pair[1].1));
+        assert!(horizontal.iter().all(|rule| (rule.0, rule.2) == (28., 216.)));
+        assert_eq!(rules.iter().filter(|rule| rule.4 == [112, 48, 160]).count(), 6);
     }
 
     #[test]

@@ -273,6 +273,7 @@ fn contextual_spacing_discount(
 struct OpenPage {
     page: Page,
     vertical: bool,
+    inside_left: Option<bool>,
     physical_body: [f32; 2],
     y: f32,
     top: f32,
@@ -432,6 +433,16 @@ impl OpenPage {
                         .into_iter()
                         .map(|draw| transform_draw(draw, 1., column_x, y)),
                 );
+                if let Some(borders) = line.borders {
+                    borders.fragment.draw(
+                        &mut self.page.draws,
+                        [column_x, y + borders.before, self.footnote_width, borders.height],
+                        borders.first,
+                        borders.last,
+                        borders.before,
+                        self.inside_left,
+                    );
+                }
                 y += line.height;
             }
             if let Some(notice) = notice {
@@ -764,6 +775,9 @@ impl Output<'_> {
         let decoration = self.furniture.page(self.pages.len() + 1, engine)?;
         let next = OpenPage {
             vertical: self.furniture.vertical,
+            inside_left: self.furniture.definitions.mirror_margins.then_some(
+                (self.furniture.page_offset + self.pages.len() + 1).is_multiple_of(2),
+            ),
             physical_body: decoration.physical_body,
             body_start: decoration.draws.len(),
             alignment: self.furniture.definitions.page_alignment,
@@ -1575,6 +1589,15 @@ fn paragraph_shading(
     })
 }
 
+fn paragraph_borders_join(previous: &Paragraph, next: &Paragraph) -> bool {
+    !next.page_break_before
+        && !previous.text.ends_with(['\u{c}', '\u{e}'])
+        && !next.text.starts_with(['\u{c}', '\u{e}'])
+        && previous.format.word_borders == next.format.word_borders
+        && previous.format.indent.points(previous.style.size)
+            == next.format.indent.points(next.style.size)
+}
+
 fn paragraph_blocks(
     paragraphs: &[Paragraph],
     rich: &[Vec<crate::formats::word_runs::Span>],
@@ -1614,20 +1637,12 @@ fn paragraph_blocks(
                 (paragraph, spans.as_slice())
             });
         let indent = paragraph.format.indent.points(paragraph.style.size);
-        let joins = |previous: &Paragraph, next: &Paragraph| {
-            !next.page_break_before
-                && !previous.text.ends_with(['\u{c}', '\u{e}'])
-                && !next.text.starts_with(['\u{c}', '\u{e}'])
-                && previous.format.word_borders == next.format.word_borders
-                && previous.format.indent.points(previous.style.size)
-                    == next.format.indent.points(next.style.size)
-        };
         let joined_before = paragraph_index
             .checked_sub(1)
-            .is_some_and(|index| joins(&paragraphs[index], paragraph));
+            .is_some_and(|index| paragraph_borders_join(&paragraphs[index], paragraph));
         let joined_after = paragraphs
             .get(paragraph_index + 1)
-            .is_some_and(|next| joins(paragraph, next));
+            .is_some_and(|next| paragraph_borders_join(paragraph, next));
         paragraph.format.validate()?;
         if !paragraph.style.size.is_finite() || !(0.1..=1000.).contains(&paragraph.style.size) {
             return Err("文書の文字サイズが不正です".into());
@@ -2504,6 +2519,8 @@ fn paginate(
         let decoration = furniture.page(0, engine)?;
         OpenPage {
             vertical: furniture.vertical,
+            inside_left: furniture.definitions.mirror_margins
+                .then_some(furniture.page_offset.is_multiple_of(2)),
             physical_body: decoration.physical_body,
             body_start: decoration.draws.len(),
             alignment: furniture.definitions.page_alignment,
