@@ -4095,10 +4095,14 @@ pub fn read(mut p: Package) -> Result<Document> {
                         if pane != active_pane(view)
                             && let Some(index) = FROZEN_PANE_NAMES.iter().position(|name| *name == pane)
                             && let Some(cell) = selection.attr("activeCell").and_then(parse_address)
-                            && selection.attr("sqref").and_then(parse_address) == Some(cell)
+                            && let Some(area) = rectangular_selection_area(selection)
+                            && (PaneSelection { active: cell, area }).fits(XLSX_VIEW_LIMITS)
                             && usize::from(frozen_pane_index(splits, cell)) == index
                         {
-                            sheet.inactive_pane_cells.insert(index as u8, cell);
+                            sheet.inactive_pane_selections.insert(index as u8, PaneSelection {
+                                active: cell,
+                                area,
+                            });
                         }
                     }
                 }
@@ -13442,8 +13446,11 @@ fn write_with_print_definitions(
                 patch_frozen_panes(view, splits);
                 let active = sheet.active_cell.unwrap_or((1, 1));
                 let active_index = frozen_pane_index(splits, active);
-                for (&index, &cell) in &sheet.inactive_pane_cells {
-                    if index == active_index || index != frozen_pane_index(splits, cell) {
+                for (&index, &saved) in &sheet.inactive_pane_selections {
+                    let cell = saved.active;
+                    if index == active_index || index != frozen_pane_index(splits, cell)
+                        || !saved.fits(XLSX_VIEW_LIMITS)
+                    {
                         continue;
                     }
                     let pane = FROZEN_PANE_NAMES[usize::from(index)];
@@ -13457,7 +13464,12 @@ fn write_with_print_definitions(
                             selection.set("pane", pane);
                         }
                         selection.set("activeCell", &address);
-                        selection.set("sqref", &address);
+                        let reference = if saved.area == grid_rect(cell, cell) {
+                            address
+                        } else {
+                            PrintRegion::Cells(saved.area).reference(false)
+                        };
+                        selection.set("sqref", &reference);
                         insert_pane_selection(view, selection);
                     }
                 }

@@ -15,6 +15,38 @@ pub(crate) fn frozen_pane_index((rows, columns): (u32, u32), (row, column): (u32
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "SavedPaneSelection")]
+pub(crate) struct PaneSelection {
+    pub active: (u32, u32),
+    pub area: PrintArea,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SavedPaneSelection {
+    Range { active: (u32, u32), area: PrintArea },
+    Cell((u32, u32)),
+}
+
+impl From<SavedPaneSelection> for PaneSelection {
+    fn from(saved: SavedPaneSelection) -> Self {
+        match saved {
+            SavedPaneSelection::Range { active, area } => Self { active, area },
+            SavedPaneSelection::Cell(active) => Self { active, area: grid_rect(active, active) },
+        }
+    }
+}
+
+impl PaneSelection {
+    pub(crate) fn fits(self, limits: (u32, u32)) -> bool {
+        let (row, col) = self.active;
+        let (top, left, bottom, right) = self.area;
+        top > 0 && left > 0 && bottom <= limits.0 && right <= limits.1
+            && (top..=bottom).contains(&row) && (left..=right).contains(&col)
+    }
+}
+
 fn default_cell_phonetic_size(base_points: f32) -> f32 {
     // BIFF stores the font height in twentieths of a point. Use that same
     // precision for generated spreadsheet readings before either format saves.
@@ -1750,9 +1782,9 @@ pub struct Sheet {
     pub(crate) frozen_panes: Option<(u32, u32)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) selection_end: Option<(u32, u32)>,
-    /// Last single-cell selection in each inactive frozen pane, in BIFF pane order.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) inactive_pane_cells: BTreeMap<u8, (u32, u32)>,
+    /// Last rectangular selection in each inactive frozen pane, in BIFF pane order.
+    #[serde(default, alias = "inactive_pane_cells", skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) inactive_pane_selections: BTreeMap<u8, PaneSelection>,
     pub name: String,
     #[serde(default)]
     pub visibility: SheetVisibility,
@@ -2110,7 +2142,7 @@ impl Sheet {
             view_origin: None,
             frozen_panes: None,
             selection_end: None,
-            inactive_pane_cells: BTreeMap::new(),
+            inactive_pane_selections: BTreeMap::new(),
             name: name.into(),
             visibility: SheetVisibility::Visible,
             cells: BTreeMap::new(),

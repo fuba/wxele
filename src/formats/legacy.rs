@@ -3148,7 +3148,11 @@ fn xlsx_conversion_preserves_both_selections_of_a_frozen_view() {
     sheet.active_cell = Some((1, 1));
     sheet.selection_end = Some((2, 1));
     sheet.view_origin = Some((2, 2));
-    sheet.inactive_pane_cells.insert(0, (4, 4));
+    let inactive = BTreeMap::from([
+        (0, PaneSelection { active: (4, 4), area: (4, 4, 4, 4) }),
+        (1, PaneSelection { active: (1, 5), area: (1, 4, 2, 5) }),
+    ]);
+    sheet.inactive_pane_selections = inactive.clone();
     sheet.ensure_cell(1, 1).input = "日本語".into();
     let mut package = super::xlsx::write(&doc).unwrap();
     let part = "xl/worksheets/wxele-sheet1.xml";
@@ -3171,7 +3175,7 @@ fn xlsx_conversion_preserves_both_selections_of_a_frozen_view() {
     assert_eq!(sheet.frozen_panes, Some((1, 1)));
     assert_eq!(sheet.active_cell, Some((1, 1)));
     assert_eq!(sheet.selection_end, Some((2, 1)));
-    assert_eq!(sheet.inactive_pane_cells.get(&0), Some(&(4, 4)));
+    assert_eq!(sheet.inactive_pane_selections, inactive);
     assert!(sheet.right_to_left);
 }
 
@@ -3684,17 +3688,20 @@ fn write_xls_with_notes(doc: &mut Document, path: &Path) -> Result<()> {
             }
             pane.extend([active_pane, 0]);
             record(0x0041, &pane, &mut b);
-            for (&index, &(row, col)) in &s.inactive_pane_cells {
+            for (&index, saved) in &s.inactive_pane_selections {
                 if index != active_pane
-                    && (1..=65_536).contains(&row)
-                    && (1..=256).contains(&col)
-                    && index == frozen_pane_index(splits, (row, col))
+                    && index == frozen_pane_index(splits, saved.active)
                 {
+                    if !saved.fits((65_536, 256)) {
+                        return Err("固定ペインの選択範囲が旧 XLS のシート範囲を超えています。".into());
+                    }
+                    let (row, col) = saved.active;
+                    let (top, left, bottom, right) = saved.area;
                     let mut selection = vec![index];
-                    for value in [row - 1, col - 1, 0, 1, row - 1, row - 1] {
+                    for value in [row - 1, col - 1, 0, 1, top - 1, bottom - 1] {
                         selection.extend((value as u16).to_le_bytes());
                     }
-                    selection.extend([(col - 1) as u8; 2]);
+                    selection.extend([(left - 1) as u8, (right - 1) as u8]);
                     record(0x001d, &selection, &mut b);
                 }
             }
