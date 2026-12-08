@@ -399,31 +399,44 @@ fn border_only_styles(root: &Element) -> bool {
     )
 }
 
-fn without_unused_fonts(mut styles: Element) -> Option<Element> {
+fn without_unused_fonts(
+    mut styles: Element,
+    phonetic_ids: BTreeSet<usize>,
+) -> Option<(Element, Vec<usize>)> {
     let tables = ["cellStyleXfs", "cellXfs"];
     // Font zero remains the implicit default when an XF omits fontId.
-    let mut used = BTreeSet::from([0]);
+    let mut used = vec![0];
+    let mut seen = BTreeSet::from([0]);
     for table in tables {
         for xf in styles.child_ns(table, NS)?.elements() {
             if let Some(id) = xf.attr("fontId") {
-                used.insert(id.parse::<usize>().ok()?);
+                let id = id.parse::<usize>().ok()?;
+                if seen.insert(id) {
+                    used.push(id);
+                }
             }
         }
     }
+    used.extend(phonetic_ids.difference(&seen).copied());
     let fonts = styles.child_ns_mut("fonts", NS)?;
-    let kept: Vec<_> = fonts
-        .elements()
-        .enumerate()
-        .filter(|(id, _)| used.contains(id))
-        .map(|(_, font)| Node::Element(font.clone()))
-        .collect();
-    if kept.len() != used.len() {
-        return None;
-    }
+    let entries: Vec<_> = fonts.elements().collect();
+    let kept = used
+        .iter()
+        .map(|id| {
+            let mut font = (*entries.get(*id)?).clone();
+            font.children.retain(|child| matches!(child, Node::Element(_)));
+            font.children.sort_by(|a, b| match (a, b) {
+                (Node::Element(a), Node::Element(b)) => a.local().cmp(b.local()),
+                _ => std::cmp::Ordering::Equal,
+            });
+            Some(Node::Element(font))
+        })
+        .collect::<Option<Vec<_>>>()?;
     fonts.children = kept;
     fonts.set("count", &used.len().to_string());
     let remap: std::collections::BTreeMap<_, _> = used
-        .into_iter()
+        .iter()
+        .copied()
         .enumerate()
         .map(|(new, old)| (old, new))
         .collect();
@@ -437,32 +450,37 @@ fn without_unused_fonts(mut styles: Element) -> Option<Element> {
             }
         }
     }
-    Some(styles)
+    Some((styles, used))
 }
 
-fn fonts_only_referenced_in_styles(package: &Package) -> bool {
-    // Worksheet and shared-string phonetic settings can reference a font
-    // by index without going through a cell XF. Leave these packages on
-    // the existing full comparison path.
-    package
-        .parts
-        .keys()
-        .filter(|name| {
-            name.as_str() == "xl/sharedStrings.xml"
-                || (name.starts_with("xl/worksheets/") && name.ends_with(".xml"))
-        })
-        .all(|name| {
-            package.get(name).is_ok_and(|root| {
-                let mut pending = vec![&root];
-                while let Some(element) = pending.pop() {
-                    if element.local() == "phoneticPr" || element.attr("fontId").is_some() {
-                        return false;
-                    }
-                    pending.extend(element.elements());
+fn phonetic_font_parts(package: &Package) -> Option<(Vec<(&str, Element)>, BTreeSet<usize>)> {
+    let mut parts = Vec::new();
+    let mut used = BTreeSet::new();
+    for name in package.parts.keys().filter(|name| {
+        name.as_str() == "xl/sharedStrings.xml"
+            || (name.starts_with("xl/worksheets/") && name.ends_with(".xml"))
+    }) {
+        let root = package.get(name).ok()?;
+        let mut has_font = false;
+        let mut pending = vec![&root];
+        while let Some(element) = pending.pop() {
+            if let Some(id) = element.attr("fontId") {
+                if element.local() != "phoneticPr"
+                    || element.namespace_uri() != Some(NS)
+                    || super::plain_phonetic_properties(element).is_none()
+                {
+                    return None;
                 }
-                true
-            })
-        })
+                used.insert(id.trim().parse().ok()?);
+                has_font = true;
+            }
+            pending.extend(element.elements());
+        }
+        if has_font {
+            parts.push((name.as_str(), root));
+        }
+    }
+    Some((parts, used))
 }
 
 pub(super) fn restore_equivalent_references(
@@ -481,15 +499,27 @@ pub(super) fn restore_equivalent_references(
         return None;
     }
     if !(inherited || border_only_styles(&original)) {
-        let old = without_unused_fonts(original)?;
-        let new = without_unused_fonts(generated)?;
-        if !super::same_styles_with_defaults(&old.bytes(), &new.bytes())
-            || !fonts_only_referenced_in_styles(source)
-            || !fonts_only_referenced_in_styles(rebuilt)
-        {
+        let (_, original_fonts) = phonetic_font_parts(source)?;
+        let (parts, generated_fonts) = phonetic_font_parts(rebuilt)?;
+        let (old, original_ids) = without_unused_fonts(original, original_fonts)?;
+        let (new, generated_ids) = without_unused_fonts(generated, generated_fonts)?;
+        if !super::same_styles_with_defaults(&old.bytes(), &new.bytes()) {
             return None;
         }
+        let remap: std::collections::BTreeMap<_, _> =
+            generated_ids.into_iter().zip(original_ids).collect();
         let mut candidate = rebuilt.clone();
+        for (name, mut root) in parts {
+            let mut pending = vec![&mut root];
+            while let Some(element) = pending.pop() {
+                if let Some(id) = element.attr("fontId") {
+                    let id = id.trim().parse::<usize>().ok()?;
+                    element.set("fontId", &remap.get(&id)?.to_string());
+                }
+                pending.extend(element.elements_mut());
+            }
+            candidate.put(name, &root);
+        }
         candidate
             .parts
             .insert(part.into(), source.parts.get(part)?.clone());
@@ -652,7 +682,57 @@ fn xls_conversion_ignores_an_unused_font_between_referenced_fonts() {
             .unwrap();
     sheet.children.push(Node::Element(properties));
     with_phonetics.put(sheet_part, &sheet);
-    assert!(!fonts_only_referenced_in_styles(&with_phonetics));
+    assert_eq!(
+        phonetic_font_parts(&with_phonetics).unwrap().1,
+        BTreeSet::from([1])
+    );
+}
+
+#[test]
+fn xls_conversion_accepts_an_unused_font_after_changing_a_reading_style() {
+    use crate::model::{Content, Document, Kind, new_chart_id};
+    let mut document = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut document.content else {
+        unreachable!()
+    };
+    let cell = sheets[0].ensure_cell(1, 1);
+    cell.input = "日本語".into();
+    cell.style.size = 16.;
+    cell.style.font = "Noto Sans CJK JP".into();
+    cell.original_input = Some(cell.input.clone());
+    cell.phonetic_text = Some("にほんご".into());
+    cell.show_phonetic = true;
+    let mut font = cell.default_phonetic_font();
+    font.size = 6.72;
+    cell.phonetic_font = Some(font);
+    let other = sheets[0].ensure_cell(1, 2);
+    other.input = "集計".into();
+    other.style.bold = true;
+    let mut document = super::read(super::write(&document).unwrap()).unwrap();
+    let Content::Sheets(sheets) = &mut document.content else {
+        unreachable!()
+    };
+    let cell = sheets[0].ensure_cell(1, 1);
+    cell.phonetic_font = Some(cell.default_phonetic_font());
+    cell.phonetic_edited = true;
+    let updated = super::write(&document).unwrap();
+    let styles = updated.get("xl/styles.xml").unwrap();
+    assert!(styles.child_ns("fonts", NS).unwrap().elements().any(|font| {
+        font.child_ns("sz", NS).and_then(|size| size.attr("val")) == Some("6.72")
+    }));
+    let path = std::env::temp_dir().join(format!("wxele-replaced-ruby-font-{}.xls", new_chart_id()));
+    let mut document = super::read(updated).unwrap();
+    super::super::save(&mut document, &path).unwrap();
+    let reopened = super::super::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let Content::Sheets(sheets) = reopened.content else {
+        unreachable!()
+    };
+    let cell = &sheets[0].cells["A1"];
+    assert_eq!(cell.phonetic_text.as_deref(), Some("にほんご"));
+    let font = cell.phonetic_font.as_ref().unwrap();
+    assert_eq!((font.font.as_str(), font.size), ("Noto Sans CJK JP", 6.7));
+    assert!(sheets[0].cells["B1"].style.bold);
 }
 
 #[test]
