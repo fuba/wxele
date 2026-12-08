@@ -5026,7 +5026,11 @@ fn chart_group_for_write(
             .and_then(|text| text.parse().ok())
             .unwrap_or(0),
         hole: if kind == "doughnutChart" {
-            u16::from(super::charts::read_doughnut_hole_size(group))
+            let size = super::charts::read_doughnut_hole_size(group);
+            if size < 10 {
+                return Err("ドーナツグラフの穴が10%未満の場合は XLSX で保存してください".into());
+            }
+            u16::from(size)
         } else {
             0
         },
@@ -5062,6 +5066,8 @@ fn xls_doughnut_conversion_preserves_effective_hole_size() {
         ("omitted", None, 10),
         ("empty", Some(""), 10),
         ("explicit", Some("65"), 65),
+        ("percent", Some("65%"), 65),
+        ("office-only", Some("5"), 5),
     ] {
         let mut source = xml.clone();
         let plot = source
@@ -5081,9 +5087,28 @@ fn xls_doughnut_conversion_preserves_effective_hole_size() {
         chart.pie.hole_size = super::charts::read_doughnut_hole_size(group);
         assert_eq!(u16::from(chart.pie.hole_size), expected, "{case}");
         chart.source_xml = Some(source.bytes().into());
-        let binary = chart_for_write(&chart, sheet, std::slice::from_ref(sheet), None)
-            .unwrap_or_else(|error| panic!("{case}: {error}"));
-        assert_eq!(binary.hole, expected, "{case}");
+        let patched = editable_chart_xml(&chart, sheet, std::slice::from_ref(sheet)).unwrap();
+        let patched_hole = patched
+            .child("chart")
+            .and_then(|body| body.child("plotArea"))
+            .and_then(|plot| plot.child("doughnutChart"))
+            .and_then(|group| group.child("holeSize"));
+        assert_eq!(patched_hole.is_some(), value.is_some(), "{case}");
+        assert_eq!(
+            patched_hole.and_then(|hole| hole.attr("val")),
+            value.filter(|value| !value.is_empty()),
+            "{case}"
+        );
+        let binary = chart_for_write(&chart, sheet, std::slice::from_ref(sheet), None);
+        if expected < 10 {
+            assert!(binary.err().unwrap().contains("10%未満"), "{case}");
+        } else {
+            assert_eq!(
+                binary.unwrap_or_else(|error| panic!("{case}: {error}")).hole,
+                expected,
+                "{case}"
+            );
+        }
     }
 }
 

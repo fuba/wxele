@@ -5395,9 +5395,18 @@ pub(super) fn read_doughnut_hole_size(group: &Element) -> u8 {
     group
         .child("holeSize")
         .and_then(|element| element.attr("val"))
-        .and_then(|value| value.parse::<u8>().ok())
-        .filter(|value| (10..=90).contains(value))
+        .and_then(parse_doughnut_hole_size)
         .unwrap_or(10)
+}
+
+fn parse_doughnut_hole_size(value: &str) -> Option<u8> {
+    let value = value.trim();
+    value
+        .strip_suffix('%')
+        .unwrap_or(value)
+        .parse::<u8>()
+        .ok()
+        .filter(|value| (1..=90).contains(value))
 }
 
 pub(super) fn read_chart(
@@ -10185,7 +10194,7 @@ pub(super) fn write_with_part_names(
     // Existing imported chart anchors remain untouched. Newly added charts get stable wxele part names.
     for (i, chart) in sheet.charts.iter().enumerate() {
         if matches!(chart.kind.as_str(), "円" | "ドーナツ")
-            && (chart.pie.first_angle > 360 || !(10..=90).contains(&chart.pie.hole_size))
+            && (chart.pie.first_angle > 360 || !(1..=90).contains(&chart.pie.hole_size))
         {
             return Err("円グラフの角度または穴の大きさが不正です".into());
         }
@@ -13637,16 +13646,23 @@ fn set_pie_explosion(parent: &mut Element, value: Option<u32>) {
 }
 
 fn pie_option(group: &mut Element, name: &str, value: u16, default: u16) -> bool {
-    let old = group
-        .child(name)
-        .and_then(|e| e.attr("val"))
-        .and_then(|v| v.parse::<u16>().ok())
-        .unwrap_or(default);
+    let previous = group.child(name).and_then(|element| element.attr("val"));
+    let old = if name == "holeSize" {
+        previous.and_then(parse_doughnut_hole_size).map(u16::from)
+    } else {
+        previous.and_then(|value| value.parse::<u16>().ok())
+    }
+    .unwrap_or(default);
     if old == value {
         return false;
     }
+    let value = if name == "holeSize" && previous.is_some_and(|value| value.trim().ends_with('%')) {
+        format!("{value}%")
+    } else {
+        value.to_string()
+    };
     if let Some(option) = group.child_mut(name) {
-        option.set("val", &value.to_string());
+        option.set("val", &value);
         return true;
     }
     let prefix = group
@@ -13654,7 +13670,7 @@ fn pie_option(group: &mut Element, name: &str, value: u16, default: u16) -> bool
         .rsplit_once(':')
         .map(|(p, _)| format!("{p}:"))
         .unwrap_or_default();
-    let option = Element::new(&format!("{prefix}{name}")).with("val", &value.to_string());
+    let option = Element::new(&format!("{prefix}{name}")).with("val", &value);
     let index=group.children.iter().position(|n|matches!(n,Node::Element(e) if e.local()=="extLst" || (name=="firstSliceAng" && e.local()=="holeSize"))).unwrap_or(group.children.len());
     group.children.insert(index, Node::Element(option));
     true

@@ -27728,7 +27728,7 @@ fn draw_pie_chart(
         .unwrap_or(0);
     let outer_radius = extent / (1. + max_explosion as f32 / 100.);
     let hole = if chart.kind == "ドーナツ" {
-        outer_radius * f32::from(chart.pie.hole_size.clamp(10, 90)) / 100.
+        outer_radius * f32::from(chart.pie.hole_size.clamp(1, 90)) / 100.
     } else {
         0.
     };

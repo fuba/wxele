@@ -55298,7 +55298,7 @@ impl App {
                     && (if angle {
                         value <= 360
                     } else {
-                        (10..=90).contains(&value)
+                        (1..=90).contains(&value)
                     })
                     && let Content::Sheets(ss) = &self.doc().content
                     && ss[self.sheet].chart_for_print(selection).is_some_and(|c| {
