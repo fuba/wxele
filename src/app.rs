@@ -12262,9 +12262,11 @@ mod format_editor_tests {
         let _ = app.update(Message::ApplyPrintPages);
         assert_eq!(app.preview_page_selection, [1]);
         app.export_pdf(true, |_| Err(crate::dialogs::Unavailable));
+        let second_handout = folder.join(format!("{stem}-配布資料 (2).pdf"));
         assert!(app.print_pages_draft.is_empty());
         assert_eq!(app.pages.len(), 1);
         assert_eq!(std::fs::read(&handout_pdf).unwrap(), handout);
+        assert_eq!(std::fs::read(&second_handout).unwrap(), handout);
         assert!(app.build_preview_for(false));
         let _ = app.update(Message::PrintPagesDraft("2".into()));
         let _ = app.update(Message::ApplyPrintPages);
@@ -12280,6 +12282,7 @@ mod format_editor_tests {
         assert_eq!(std::fs::read(&handout_pdf).unwrap(), handout);
         std::fs::remove_file(slide_pdf).unwrap();
         std::fs::remove_file(handout_pdf).unwrap();
+        std::fs::remove_file(second_handout).unwrap();
     }
     #[test]
     fn changing_saved_hidden_slide_print_setting_clears_sheet_page_selection() {
@@ -23944,9 +23947,14 @@ mod format_editor_tests {
         let default_pdf = std::fs::read(&pdf).unwrap();
         let _ = app.update(Message::PrintPagesDraft(String::new()));
         let _ = app.update(Message::ApplyPrintPages);
+        let second_pdf = root.join("unchanged (2).pdf");
+        std::fs::write(&second_pdf, b"existing second output").unwrap();
         app.export_pdf(false, |_| Err(crate::dialogs::Unavailable));
-        assert!(app.status.contains("上書きできません"));
+        let third_pdf = root.join("unchanged (3).pdf");
+        assert!(app.status.contains("unchanged (3).pdf"));
+        assert!(std::fs::read(&third_pdf).unwrap().starts_with(b"%PDF-"));
         assert_eq!(std::fs::read(&pdf).unwrap(), default_pdf);
+        assert_eq!(std::fs::read(&second_pdf).unwrap(), b"existing second output");
         app.export_pdf(false, |_| Ok(None));
         assert_eq!(app.page_index, 1);
         assert_eq!(app.preview_page_label(), Some("Second"));
@@ -37647,6 +37655,32 @@ fn save_as_suggestion(path: &str, extension: &str) -> String {
     suggested.to_string_lossy().into_owned()
 }
 
+fn available_pdf_output(path: PathBuf) -> std::io::Result<PathBuf> {
+    use std::io::ErrorKind;
+
+    let vacant = |path: &std::path::Path| match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error),
+    };
+    if vacant(&path)? {
+        return Ok(path);
+    }
+    let stem = path.file_stem().unwrap_or_default();
+    for number in 2..=u32::MAX {
+        let mut name = stem.to_os_string();
+        name.push(format!(" ({number}).pdf"));
+        let candidate = path.with_file_name(name);
+        if vacant(&candidate)? {
+            return Ok(candidate);
+        }
+    }
+    Err(std::io::Error::new(
+        ErrorKind::AlreadyExists,
+        "空いている PDF ファイル名がありません",
+    ))
+}
+
 fn startup_files(args: &[String]) -> impl Iterator<Item = &str> {
     let first_option = args
         .iter()
@@ -41326,7 +41360,16 @@ impl App {
                 true
             }
             Ok(None) => return,
-            Err(crate::dialogs::Unavailable) => false,
+            Err(crate::dialogs::Unavailable) => match available_pdf_output(path) {
+                Ok(available) => {
+                    path = available;
+                    false
+                }
+                Err(error) => {
+                    self.status = format!("PDF 出力失敗: {error}");
+                    return;
+                }
+            },
         };
         if path.extension().is_none() {
             path.set_extension("pdf");
@@ -41343,13 +41386,6 @@ impl App {
             .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
         {
             self.status = "PDF 出力失敗: 保存先の拡張子には .pdf を指定してください".into();
-            return;
-        }
-        if !replace && !matches!(path.try_exists(), Ok(false)) {
-            self.status = format!(
-                "PDF 出力失敗: 保存先を選べないため既定のファイルを上書きできません（{}）",
-                path.display()
-            );
             return;
         }
         match pdf::export_page_range_with_replacement(
