@@ -314,11 +314,26 @@ edition = "2024"
         throw "Cold package build skipped scoped cleanup: $output"
     }
     $built = (Get-Item -LiteralPath $executable).LastWriteTimeUtc
+    $targetBytes = (Get-ChildItem -LiteralPath $targetDir.FullName -Recurse -Force -File |
+        Measure-Object -Property Length -Sum).Sum
+    # Exercise reuse between the general cleanup threshold and the link reserve.
+    $start.Environment['WXELE_CARGO_RESERVED_BYTES'] = [string][long](5000000000 - $targetBytes / 0.77)
     $output = Invoke-GuardedCargo
     if ($output -match 'Cleaning wxele release artifacts' -or
         (Get-Item -LiteralPath $executable).LastWriteTimeUtc -ne $built) {
         throw "Warm package build discarded the release executable: $output"
     }
+    # A stale release file must not bypass preflight under a tight shared budget.
+    $targetBytes = (Get-ChildItem -LiteralPath $targetDir.FullName -Recurse -Force -File |
+        Measure-Object -Property Length -Sum).Sum
+    $start.Environment['WXELE_CARGO_RESERVED_BYTES'] = [string][long](5000000000 - $targetBytes - 1000000)
+    'fn main() { println!("rebuilt package"); }' | Set-Content -LiteralPath (Join-Path $sourceDir.FullName 'main.rs')
+    $output = Invoke-GuardedCargo
+    if ($output -notmatch 'Cleaning wxele release artifacts' -or
+        !(Test-Path -LiteralPath $probe) -or (& $executable) -cne 'rebuilt package') {
+        throw "Tight package rebuild did not reclaim scoped output before rebuilding: $output"
+    }
+    $built = (Get-Item -LiteralPath $executable).LastWriteTimeUtc
     # A cross-target cache below the usual cleanup threshold can still
     # prevent the next full host release from fitting alongside WSL.
     $idle = $targetDir.CreateSubdirectory($idleTriple)

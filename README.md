@@ -404,7 +404,7 @@ Windows と WSL で別々の `target` を使う場合は、Windows 側のラッ�
 
 PowerShell 側の容量管理は `./scripts/test-cargo-limited.ps1` で検証できます。Windows と WSL の合算も検証する場合は `-WithWsl` を付けます。対象を指定する場合は `-WithWsl -WslDistribution Ubuntu` のように実行します。テストには一時フォルダを使います。
 
-配布物の生成では実行ファイルをビルドします。実行ファイルのリンクに必要なライブラリは Cargo の依存先としてビルドされます。ホストのリリース実行ファイルが既にある場合は Cargo のキャッシュを再利用します。実行ファイルがまだない場合は、通常のリリースビルドと同じ事前整理を行い、リンク時の一時ファイルに備えます。
+配布物の生成では実行ファイルをビルドします。ホストのリリース実行ファイルがあり、割り当ての20%（最大256 MB）が空いている場合は、`-ReuseHostBuildCache` で事前整理を省略できます。空きが少ない場合や実行ファイルがまだない場合は、通常のリリースビルドと同じ事前整理を行い、更新時のリンクに備えます。
 
 PowerShell がない Linux / WSL では、Bash と GNU coreutils・flock・setsid があれば `bash scripts/cargo-limited-linux.sh test --release --locked -j 2 --lib` を使えます。Cargo の対象・実行引数をそのまま渡し、出力先をワークスペースの `target` に固定します。空きが割り当ての20%かつ256 MB未満のときは、ビルド前に対象プロファイルの Wxele 生成物を整理し、リンク時の一時ファイルに備えます。通常の `test` は上限内の生成物を再利用できるよう、開始前の余裕確保を省略します。コンパイルのみを行う `test --no-run` では余裕を確保します。他のキャッシュと予約枠だけで5 GBに達している場合は、ローカルの生成物を保持したままビルド開始前に停止します。実行中はローカルの `target` を約1秒ごと、他の計測先を約5秒ごとに確認します。上限超過時は Cargo のプロセスグループを停止して、この `target` だけを `cargo clean` で整理します。他の `target` の計測先は `WXELE_CARGO_OTHER_TARGET`、固定の予約枠は `WXELE_CARGO_RESERVED_BYTES` に指定します。WSL から Windows 側も数える例は `WXELE_CARGO_OTHER_TARGET=/mnt/c/path/to/wxele/target bash scripts/cargo-limited-linux.sh check --release --locked` です。他方の `target` はハードリンクごとのサイズも含めて保守的に計測します。監視間隔の間は一時的に上限を超える場合があります。`bash scripts/test-cargo-limited-linux.sh` で停止・容量計測・他方のキャッシュ保持などの検証を実行できます。
 

@@ -422,7 +422,10 @@ function Prepare-TargetCapacity {
         Clear-UnusedCrossTargets
         $bytes = Get-TargetBytes
     }
-    if ($PreferCachedBuild -and $hostRelease -and $bytes -le $limitBytes) {
+    # An existing executable can be stale. Leave room for Cargo to relink it
+    # when the host and another target share a tight budget.
+    $linkHeadroom = [Math]::Min(256000000L, [long]($limitBytes * 0.20))
+    if ($PreferCachedBuild -and $hostRelease -and ($limitBytes - $bytes) -ge $linkHeadroom) {
         $hostBinary = if ($IsWindows) { 'wxele.exe' } else { 'wxele' }
         if (Test-Path -LiteralPath (Join-Path $target "release/$hostBinary") -PathType Leaf) {
             return
