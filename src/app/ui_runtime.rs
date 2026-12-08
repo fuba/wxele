@@ -233,6 +233,7 @@ struct UiRuntime {
     preview_layout: TypedFunc<(f32, f32, f32, f32, u32), u64>,
     chart_sheet_layout: TypedFunc<(f32, f32, f32, f32, f32, f32), u64>,
     preview_toolbar: TypedFunc<(i32, u32), u64>,
+    preview_output_state: TypedFunc<(u32, u32), u32>,
     preview_label: TypedFunc<(i32, u32), u64>,
     preview_zoom_options: TypedFunc<(), u64>,
     preview_zoom_step: TypedFunc<(u32, f32, i32), u32>,
@@ -538,6 +539,7 @@ impl UiRuntime {
             preview_layout: instance.get_typed_func(&store, "preview_layout")?,
             chart_sheet_layout: instance.get_typed_func(&store, "chart_sheet_layout")?,
             preview_toolbar: instance.get_typed_func(&store, "preview_toolbar")?,
+            preview_output_state: instance.get_typed_func(&store, "preview_output_state")?,
             preview_label: instance.get_typed_func(&store, "preview_label")?,
             preview_zoom_options: instance.get_typed_func(&store, "preview_zoom_options")?,
             preview_zoom_step: instance.get_typed_func(&store, "preview_zoom_step")?,
@@ -687,6 +689,24 @@ pub(super) fn preview_toolbar(kind: Kind, locations: usize) -> PreviewToolbar {
             location_limit: u16::from_le_bytes([low, high]).into(),
         }
     })
+}
+
+pub(super) fn preview_output_state(pages: usize, has_range: bool) -> [bool; 3] {
+    use crate::ui_abi::{PREVIEW_CAN_CLEAR_PAGE_RANGE, PREVIEW_CAN_OUTPUT, PREVIEW_SHOW_PAGE_RANGE};
+    let state = UI.with_borrow_mut(|ui| {
+        ui.preview_output_state
+            .call(
+                &mut ui.store,
+                (pages.try_into().unwrap_or(u32::MAX), u32::from(has_range)),
+            )
+            .expect("read preview output state in Wasm")
+    });
+    [
+        PREVIEW_CAN_OUTPUT,
+        PREVIEW_SHOW_PAGE_RANGE,
+        PREVIEW_CAN_CLEAR_PAGE_RANGE,
+    ]
+    .map(|flag| state & flag != 0)
 }
 
 pub(super) fn preview_label(kind: Kind, label: PreviewLabel) -> &'static str {
@@ -5819,6 +5839,15 @@ pub(super) fn ribbon_header(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_preview_gates_output_range_controls() {
+        assert_eq!(preview_output_state(0, true), [false; 3]);
+        assert_eq!(preview_output_state(1, false), [true, false, false]);
+        assert_eq!(preview_output_state(1, true), [true; 3]);
+        assert_eq!(preview_output_state(3, false), [true, true, false]);
+        assert_eq!(preview_output_state(3, true), [true; 3]);
+    }
 
     #[test]
     fn bundled_guest_builds_compact_dimension_commands() {

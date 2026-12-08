@@ -189,10 +189,15 @@ pub enum PreviewLabel {
     FitPage,
     FitWidth,
     OutputPages,
+    OutputPagesHint,
+    ClearOutputPagesHint,
 }
 impl PreviewLabel {
-    pub const COUNT: usize = Self::OutputPages as usize + 1;
+    pub const COUNT: usize = Self::ClearOutputPagesHint as usize + 1;
 }
+pub const PREVIEW_CAN_OUTPUT: u32 = 1;
+pub const PREVIEW_SHOW_PAGE_RANGE: u32 = 2;
+pub const PREVIEW_CAN_CLEAR_PAGE_RANGE: u32 = 4;
 pub const RUBY_EDIT_READING: u32 = 1;
 pub const RUBY_EDIT_BASE: u32 = 2;
 pub const RUBY_APPLY: u32 = 4;

@@ -1464,6 +1464,14 @@ pub extern "C" fn preview_toolbar(kind: i32, locations: u32) -> u64 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn preview_output_state(pages: u32, has_range: u32) -> u32 {
+    use ui_abi::{PREVIEW_CAN_CLEAR_PAGE_RANGE, PREVIEW_CAN_OUTPUT, PREVIEW_SHOW_PAGE_RANGE};
+    (u32::from(pages > 0) * PREVIEW_CAN_OUTPUT)
+        | (u32::from(pages > 1 || pages == 1 && has_range != 0) * PREVIEW_SHOW_PAGE_RANGE)
+        | (u32::from(pages > 0 && has_range != 0) * PREVIEW_CAN_CLEAR_PAGE_RANGE)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn preview_label(kind: i32, label: u32) -> u64 {
     use ui_abi::PreviewLabel::*;
     word_decoration_string(match label {
@@ -1479,6 +1487,8 @@ pub extern "C" fn preview_label(kind: i32, label: u32) -> u64 {
         id if id == FitPage as u32 => "全体表示",
         id if id == FitWidth as u32 => "幅に合わせる",
         id if id == OutputPages as u32 => "出力ページ",
+        id if id == OutputPagesHint as u32 => "出力ページを指定して Enter。例 2,4:。空欄で全ページ。",
+        id if id == ClearOutputPagesHint as u32 => "ページ指定を解除して全ページに戻します",
         _ => "",
     })
 }

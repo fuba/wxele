@@ -2899,17 +2899,24 @@ impl App {
                     header_command(item, Some(Message::ToggleRibbon))
                 }
                 HeaderItem::PreviewActions => {
+                    use crate::ui_abi::PreviewLabel;
+                    let [can_output, show_page_range, can_clear_page_range] =
+                        ui_runtime::preview_output_state(
+                            page_count,
+                            !self.print_pages_draft.is_empty()
+                                || !self.preview_page_selection.is_empty(),
+                        );
                     let mut actions = row![
                         command_toggle(
                             IconKind::Print,
                             "印刷",
-                            (page_count > 0).then_some(Message::Print),
+                            can_output.then_some(Message::Print),
                             false
                         ),
                         command_toggle(
                             IconKind::Pdf,
                             "PDF 出力",
-                            (page_count > 0).then_some(if self.preview_pdf_is_handout() {
+                            can_output.then_some(if self.preview_pdf_is_handout() {
                                 Message::ExportHandout
                             } else {
                                 Message::Export
@@ -2919,23 +2926,15 @@ impl App {
                     ]
                     .spacing(2)
                     .align_y(iced::Alignment::Center);
-                    if preview
-                        && (page_count > 1
-                            || page_count == 1
-                                && (!self.print_pages_draft.is_empty()
-                                    || !self.preview_page_selection.is_empty()))
-                    {
+                    if show_page_range {
                         let kind = self.doc().kind();
-                        let label = ui_runtime::preview_label(
-                            kind,
-                            crate::ui_abi::PreviewLabel::OutputPages,
-                        );
+                        let label = ui_runtime::preview_label(kind, PreviewLabel::OutputPages);
                         let output_pages = column![
                             hint(
                                 print_input(PrintField::OutputPages, &self.print_pages_draft)
                                     .on_input(Message::PrintPagesDraft)
                                     .on_submit(Message::ApplyPrintPages),
-                                "出力ページを指定して Enter。例 2,4:。空欄で全ページ。",
+                                ui_runtime::preview_label(kind, PreviewLabel::OutputPagesHint),
                             ),
                             text(label).size(ui_runtime::preview_toolbar(kind, 0).counter_size),
                         ]
@@ -2945,12 +2944,10 @@ impl App {
                             command_toggle(
                                 IconKind::Erase,
                                 "解除",
-                                (!self.print_pages_draft.is_empty()
-                                    || !self.preview_page_selection.is_empty())
-                                .then_some(Message::ClearPrintPages),
+                                can_clear_page_range.then_some(Message::ClearPrintPages),
                                 false,
                             ),
-                            "ページ指定を解除して全ページに戻します",
+                            ui_runtime::preview_label(kind, PreviewLabel::ClearOutputPagesHint),
                         ));
                     }
                     actions.into()
