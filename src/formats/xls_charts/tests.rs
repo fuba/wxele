@@ -2,6 +2,25 @@ use super::*;
 use crate::formats::{self, legacy::record};
 use std::io::{Read, Write};
 
+#[test]
+fn xls_patterned_chart_lines_round_trip_through_drawingml() {
+    for (style, opacity) in [(6, "75000"), (7, "50000"), (8, "25000")] {
+        let mut data = vec![20, 80, 140, 0];
+        data.extend(words(&[style, 1, 0, 0]));
+        let line = LineFormat::read(&data).unwrap().xml();
+        let color = line.child("solidFill").unwrap().child("srgbClr").unwrap();
+        assert_eq!(color.attr("val"), Some("14508C"));
+        assert_eq!(color.child("alpha").unwrap().attr("val"), Some(opacity));
+        let rebuilt = line_format_for_write(&line, false, None).unwrap();
+        assert_eq!(rebuilt.style, style);
+        assert_eq!(rebuilt.weight, 1);
+        assert_eq!(rebuilt.color, [20, 80, 140]);
+        let mut dashed = line;
+        dashed.child_mut("prstDash").unwrap().set("val", "dash");
+        assert!(line_format_for_write(&dashed, false, None).is_none());
+    }
+}
+
 fn save_xls_with_comparison_details(doc: &mut Document, path: &std::path::Path) {
     formats::save(doc, path).unwrap_or_else(|error| {
         use super::super::xlsx;

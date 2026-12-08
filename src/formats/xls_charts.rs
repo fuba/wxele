@@ -2113,6 +2113,8 @@ struct LineFormat {
 }
 
 const LINE_DASHES: [&str; 5] = ["solid", "dash", "dot", "dashDot", "lgDashDotDot"];
+// BIFF dark, medium and light gray line patterns as DrawingML opacity.
+const LINE_PATTERN_OPACITIES: [(u16, u32); 3] = [(6, 75000), (7, 50000), (8, 25000)];
 // Approximate BIFF's hairline, single, double and triple weights in EMUs.
 const LINE_WEIGHTS: [(u16, u32); 4] = [(0xffff, 3175), (0, 9525), (1, 19050), (2, 28575)];
 
@@ -2136,7 +2138,10 @@ impl LineFormat {
         let weight = word(data, 6).ok()?;
         let flags = word(data, 8).ok()?;
         (flags & 1 == 0
-            && usize::from(style) < LINE_DASHES.len()
+            && (usize::from(style) < LINE_DASHES.len()
+                || LINE_PATTERN_OPACITIES
+                    .iter()
+                    .any(|(code, _)| *code == style))
             && LINE_WEIGHTS.iter().any(|(code, _)| *code == weight))
         .then_some(Self {
             color,
@@ -2154,9 +2159,20 @@ impl LineFormat {
         let [r, g, b] = self.color;
         let mut line = Element::new("a:ln").with("w", &width.to_string());
         let mut fill = Element::new("a:solidFill");
-        fill.push(Element::new("a:srgbClr").with("val", &format!("{r:02X}{g:02X}{b:02X}")));
+        let mut color = Element::new("a:srgbClr").with("val", &format!("{r:02X}{g:02X}{b:02X}"));
+        if let Some((_, opacity)) = LINE_PATTERN_OPACITIES
+            .iter()
+            .find(|(code, _)| *code == self.style)
+        {
+            color.push(Element::new("a:alpha").with("val", &opacity.to_string()));
+        }
+        fill.push(color);
         line.push(fill);
-        line.push(Element::new("a:prstDash").with("val", LINE_DASHES[usize::from(self.style)]));
+        let dash = LINE_DASHES
+            .get(usize::from(self.style))
+            .copied()
+            .unwrap_or("solid");
+        line.push(Element::new("a:prstDash").with("val", dash));
         line
     }
 }
@@ -3416,13 +3432,30 @@ fn manual_legend_geometry(
 }
 
 fn opaque_rgb(fill: &Element) -> Option<[u8; 3]> {
+    let (rgb, opacity) = rgb_with_opacity(fill)?;
+    opacity.is_none().then_some(rgb)
+}
+
+fn rgb_with_opacity(fill: &Element) -> Option<([u8; 3], Option<u32>)> {
     let rgb = fill.child("srgbClr")?;
     let value = rgb.attr("val")?;
-    if fill.elements().count() != 1 || rgb.elements().next().is_some() || value.len() != 6 {
+    if fill.elements().count() != 1 || value.len() != 6 {
         return None;
     }
+    let mut transforms = rgb.elements();
+    let opacity = match transforms.next() {
+        None => None,
+        Some(alpha)
+            if alpha.local() == "alpha"
+                && alpha.elements().next().is_none()
+                && transforms.next().is_none() =>
+        {
+            Some(alpha.attr("val")?.parse().ok()?)
+        }
+        Some(_) => return None,
+    };
     let [_, r, g, b] = u32::from_str_radix(value, 16).ok()?.to_be_bytes();
-    Some([r, g, b])
+    Some(([r, g, b], opacity))
 }
 
 fn filled_series(kind: &str) -> bool {
@@ -3455,9 +3488,9 @@ fn line_format_for_write(
     {
         return None;
     }
-    let color = match line.child("solidFill") {
-        Some(fill) => opaque_rgb(fill)?,
-        None => inherited_color?,
+    let (color, opacity) = match line.child("solidFill") {
+        Some(fill) => rgb_with_opacity(fill)?,
+        None => (inherited_color?, None),
     };
     let width = line.attr("w").unwrap_or("9525").parse::<u32>().ok()?;
     let weight = LINE_WEIGHTS
@@ -3469,7 +3502,16 @@ fn line_format_for_write(
         .child("prstDash")
         .and_then(|node| node.attr("val"))
         .unwrap_or("solid");
-    let style = LINE_DASHES.iter().position(|value| *value == dash)? as u16;
+    let style = match opacity {
+        None | Some(100000) => LINE_DASHES.iter().position(|value| *value == dash)? as u16,
+        Some(opacity) if dash == "solid" => {
+            LINE_PATTERN_OPACITIES
+                .iter()
+                .find(|(_, value)| *value == opacity)?
+                .0
+        }
+        Some(_) => return None,
+    };
     Some(LineFormat {
         color,
         style,
@@ -4711,7 +4753,15 @@ fn chart_group_for_write(
                             if line.attr("w").is_none() {
                                 format.weight = inherited.weight;
                             }
-                            if line.child("prstDash").is_none() {
+                            if line.child("prstDash").is_none()
+                                && usize::from(inherited.style) < LINE_DASHES.len()
+                                && usize::from(format.style) < LINE_DASHES.len()
+                            {
+                                format.style = inherited.style;
+                            }
+                            if line.elements().all(|child| {
+                                !matches!(child.local(), "solidFill" | "prstDash")
+                            }) {
                                 format.style = inherited.style;
                             }
                         }
