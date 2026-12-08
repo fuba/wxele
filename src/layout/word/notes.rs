@@ -262,10 +262,26 @@ impl Footnote {
                 true,
                 (self.tab_interval, None, None, false, false),
             )?;
-            if lines.is_empty() {
+            let mut push_line = |gap: f32, top: f32, height: f32, content: &[Draw]| {
+                let mut line_draws = Vec::new();
+                if let Some((fill, indent)) = paragraph_shading(paragraph) {
+                    let active_width = width - indent.left - indent.right;
+                    if active_width > 0. {
+                        tables::shade(
+                            &mut line_draws,
+                            [indent.left, gap, active_width, height],
+                            [0., top],
+                            1.25_f32.max(active_width / 96.),
+                            fill,
+                        );
+                    }
+                }
+                line_draws.extend(content.iter().map(|draw| {
+                    transform_draw(draw.clone(), 1., 0., gap - top)
+                }));
                 output.push(NoteLine {
-                    height: before + paragraph.format.line_height(paragraph.style.size),
-                    draws: Vec::new(),
+                    height: gap + height,
+                    draws: line_draws,
                     beneath_text: self.beneath_text,
                     notice_after: notice.clone(),
                     separator: Arc::clone(if output.is_empty() {
@@ -274,24 +290,13 @@ impl Footnote {
                         &continuation
                     }),
                 });
-            } else {
-                for (index, line) in lines.into_iter().enumerate() {
-                    let gap = if index == 0 { before } else { 0. };
-                    output.push(NoteLine {
-                        height: gap + line.height,
-                        beneath_text: self.beneath_text,
-                        notice_after: notice.clone(),
-                        separator: Arc::clone(if output.is_empty() {
-                            &first
-                        } else {
-                            &continuation
-                        }),
-                        draws: draws[line.range]
-                            .iter()
-                            .map(|draw| transform_draw(draw.clone(), 1., 0., gap - line.top))
-                            .collect(),
-                    });
-                }
+            };
+            if lines.is_empty() {
+                push_line(before, 0., paragraph.format.line_height(paragraph.style.size), &[]);
+            }
+            for (index, line) in lines.into_iter().enumerate() {
+                let gap = if index == 0 { before } else { 0. };
+                push_line(gap, line.top, line.height, &draws[line.range]);
             }
         }
         if let Some(last) = output.last_mut() {
@@ -708,6 +713,30 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn footnote_shading_follows_the_paragraph_indents_and_lines() {
+        let doc = fixture(
+            r#"<w:p><w:r><w:t>Anchor</w:t><w:footnoteReference w:id="7"/></w:r></w:p>"#,
+            r#"<w:p><w:pPr><w:shd w:val="pct25" w:fill="FFF2CC" w:color="4472C4"/>
+                <w:ind w:left="240" w:right="360"/></w:pPr>
+                <w:r><w:footnoteRef/><w:t>Note</w:t><w:br/><w:t>Continuation</w:t></w:r></w:p>"#,
+        );
+        let pages = crate::layout::pages(&doc, &mut TextEngine::default()).unwrap();
+        assert_eq!(pages.len(), 1);
+        let draws = &pages[0].draws;
+        let shading: Vec<_> = draws.iter().enumerate().filter_map(|(index, draw)| match draw {
+            Draw::Rect { x, y, w, h, color: [255, 242, 204] } => Some((index, *x, *y, *w, *h)),
+            _ => None,
+        }).collect();
+        assert_eq!(shading.len(), 2);
+        for &(index, x, _, width, _) in &shading {
+            assert_eq!((x, width), (30., 184.));
+            assert!(matches!(draws.get(index + 1), Some(Draw::Path { fill: Some([68, 114, 196, 255]), .. })));
+            assert!(matches!(draws.get(index + 2), Some(Draw::Glyph(_))));
+        }
+        assert!((shading[0].2 + shading[0].4 - shading[1].2).abs() < 0.01);
     }
 
     #[test]

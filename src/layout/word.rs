@@ -1560,6 +1560,21 @@ fn fit_table_text_lines(
     output
 }
 
+fn paragraph_shading(
+    paragraph: &Paragraph,
+) -> Option<(crate::formats::docx_tables::Shading, ParagraphIndent)> {
+    let format = &paragraph.format;
+    (format.word_shading.is_some() || format.word_shading_pattern.is_some()).then(|| {
+        (
+            crate::formats::docx_tables::Shading {
+                background: format.word_shading,
+                pattern: format.word_shading_pattern,
+            },
+            format.indent.points(paragraph.style.size),
+        )
+    })
+}
+
 fn paragraph_blocks(
     paragraphs: &[Paragraph],
     rich: &[Vec<crate::formats::word_runs::Span>],
@@ -1814,17 +1829,7 @@ fn paragraph_blocks(
                 spacing_discount,
                 draws,
                 facing_draws: None,
-                shading: (paragraph.format.word_shading.is_some()
-                    || paragraph.format.word_shading_pattern.is_some())
-                .then(|| {
-                    (
-                        crate::formats::docx_tables::Shading {
-                            background: paragraph.format.word_shading,
-                            pattern: paragraph.format.word_shading_pattern,
-                        },
-                        paragraph.format.indent.points(paragraph.style.size),
-                    )
-                }),
+                shading: paragraph_shading(paragraph),
                 borders: paragraph.format.word_borders.clone().map(|borders| {
                     let at_end = source_offset + segment.len() == last_border_offset;
                     ParagraphBorderFragment {
