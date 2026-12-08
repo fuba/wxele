@@ -7706,6 +7706,12 @@ impl App {
                     )))
                 ],
             ));
+            if editable && matches!(kind, K::Pie | K::Doughnut) {
+                groups = groups.push(separator()).push(group(
+                    "円グラフの形状",
+                    self.pie_geometry_controls(matches!(kind, K::Doughnut)),
+                ));
+            }
             grouped_chart_series = grouped_series.then_some(chart);
         }
         if matches!(self.ribbon_tab, "グラフの書式" | "グラフの系列")
@@ -12873,10 +12879,6 @@ impl App {
                                     .and_then(|index| chart.pie.doughnut_rings.get(index))
                                     .map_or(&chart.pie.labels, |ring| &ring.labels);
                                 groups = groups
-                                    .push(group(
-                                        "円グラフの形状",
-                                        self.pie_geometry_controls(chart.kind == "ドーナツ"),
-                                    ))
                                     .push(self.grouped_pie_explosion_controls(chart))
                                     .extend(self.pie_legend_control(chart))
                                     .push(self.pie_ring_name_controls(chart))
@@ -13798,7 +13800,6 @@ impl App {
                             .and_then(|i| ss[self.sheet].charts.get(i))
                         && matches!(chart.kind.as_str(), "円" | "ドーナツ")
                     {
-                        let controls = self.pie_geometry_controls(chart.kind == "ドーナツ");
                         let ring = self
                             .pie_edit_ring
                             .checked_sub(1)
@@ -13858,11 +13859,19 @@ impl App {
                                     explosion_options.push(self.pie_ring_order_controls(chart));
                             }
                         }
+                        if self.ribbon_tab == "挿入" && !self.doc().read_only {
+                            groups = groups.push(separator()).push(group(
+                                "円グラフの形状",
+                                self.pie_geometry_controls(chart.kind == "ドーナツ"),
+                            ));
+                        }
                         groups = groups.push(separator()).push(group(
-                            "円グラフ",
-                            row![controls, explosion_options,]
-                                .spacing(6)
-                                .align_y(iced::Alignment::Center),
+                            if chart.kind == "ドーナツ" {
+                                "リングと切り離し"
+                            } else {
+                                "扇形の切り離し"
+                            },
+                            explosion_options,
                         ));
                         groups = groups
                             .push(separator())
