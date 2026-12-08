@@ -16159,6 +16159,16 @@ impl App {
             _ => None,
         };
         let home_states = if matches!(self.doc().content, Content::Slides(_)) {
+            let labels = ui_runtime::slide_workspace_labels();
+            groups = groups.push(separator()).push(command(
+                TextFormat,
+                if self.show_slide_canvas {
+                    &labels.edit_text
+                } else {
+                    &labels.canvas
+                },
+                Message::ToggleSlideCanvas,
+            ));
             groups = groups.push(separator()).push(home_group(
                 "スライドの背景",
                 row![

@@ -2599,6 +2599,8 @@ pub(super) struct SlideWorkspaceLabels {
     pub read_only_notes: String,
     pub empty_notes: String,
     pub empty_slide: String,
+    pub canvas: String,
+    pub edit_text: String,
 }
 
 pub(super) fn slide_notes_portions() -> (u16, u16) {
@@ -2630,20 +2632,29 @@ pub(super) fn slide_workspace_labels() -> &'static SlideWorkspaceLabels {
     static LABELS: OnceLock<SlideWorkspaceLabels> = OnceLock::new();
     LABELS.get_or_init(|| {
         UI.with_borrow_mut(|ui| {
-            let [title, notes, read_only_notes, empty_notes, empty_slide] =
-                [0, 1, 2, 3, 4].map(|part| {
-                    let label = ui
-                        .slide_workspace_label
-                        .call(&mut ui.store, part)
-                        .expect("read slide workspace label from Wasm");
-                    ui.text(label)
-                });
+            let [
+                title,
+                notes,
+                read_only_notes,
+                empty_notes,
+                empty_slide,
+                canvas,
+                edit_text,
+            ] = [0, 1, 2, 3, 4, 5, 6].map(|part| {
+                let label = ui
+                    .slide_workspace_label
+                    .call(&mut ui.store, part)
+                    .expect("read slide workspace label from Wasm");
+                ui.text(label)
+            });
             SlideWorkspaceLabels {
                 title,
                 notes,
                 read_only_notes,
                 empty_notes,
                 empty_slide,
+                canvas,
+                edit_text,
             }
         })
     })

@@ -12173,6 +12173,39 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn opened_presentations_start_on_the_canvas_and_remember_the_editor() {
+        for extension in ["ppt", "pptx"] {
+            let mut author = app();
+            let _ = author.update(Message::New(Kind::Presentation));
+            assert!(!author.show_slide_canvas);
+            let _ = author.update(Message::SlideTitle("日本語のスライド".into()));
+            let path = std::env::temp_dir().join(format!(
+                "wxele-slide-canvas-{}.{}",
+                new_chart_id(),
+                extension
+            ));
+            formats::save(author.doc_mut(), &path).unwrap();
+
+            let mut reopened = app();
+            reopened.open_file(path.clone());
+            assert!(reopened.show_slide_canvas, "{}", reopened.status);
+            assert!(reopened.slide_preview_image().is_some());
+            let presentation = reopened.active;
+            let _ = reopened.update(Message::ToggleSlideCanvas);
+            let _ = reopened.update(Message::New(Kind::Spreadsheet));
+            let _ = reopened.update(Message::Switch(presentation));
+            assert!(!reopened.show_slide_canvas);
+            let _ = reopened.update(Message::SlideTitle("編集済み".into()));
+            let _ = reopened.update(Message::ToggleSlideCanvas);
+            assert_eq!(
+                reopened.slide_preview.as_ref().unwrap().slide.title,
+                "編集済み"
+            );
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
     fn speaker_notes_can_be_created_on_a_new_slide_and_reopened() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Presentation));
@@ -36659,6 +36692,7 @@ struct Snapshot {
 struct Tab {
     id: String,
     doc: Document,
+    show_slide_canvas: bool,
     source_chart: Option<ChartSourceOrigin>,
     pivot_page_draft: Option<(PivotPageTarget, Vec<usize>)>,
     undo: Vec<Snapshot>,
@@ -36667,9 +36701,11 @@ struct Tab {
 }
 impl Tab {
     fn new(doc: Document) -> Self {
+        let show_slide_canvas = doc.kind() == Kind::Presentation && doc.path.is_some();
         Self {
             id: new_chart_id(),
             doc,
+            show_slide_canvas,
             source_chart: None,
             pivot_page_draft: None,
             undo: vec![],
@@ -38830,7 +38866,7 @@ impl App {
             self.print_target = PrintTarget::CurrentSheet;
         }
         self.show_slide_notes = false;
-        self.show_slide_canvas = false;
+        self.show_slide_canvas = self.tabs[self.active].show_slide_canvas;
         self.include_hidden_slides = false;
         self.slide_print_target = SlidePrintTarget::All;
         self.slide_print_range.clear();
@@ -58635,6 +58671,7 @@ impl App {
                 if self.doc().kind() == Kind::Presentation {
                     self.show_slide_notes = !self.show_slide_notes;
                     self.show_slide_canvas = false;
+                    self.tabs[self.active].show_slide_canvas = false;
                     self.preview = false;
                     self.browser = false;
                     self.refresh_slide_preview();
@@ -58643,6 +58680,7 @@ impl App {
             Message::ToggleSlideCanvas => {
                 if self.doc().kind() == Kind::Presentation {
                     self.show_slide_canvas = !self.show_slide_canvas;
+                    self.tabs[self.active].show_slide_canvas = self.show_slide_canvas;
                     self.show_slide_notes = false;
                     self.preview = false;
                     self.browser = false;
