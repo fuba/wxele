@@ -4,6 +4,14 @@ use std::collections::BTreeSet;
 pub(crate) const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const CHART_SHEET_PRINT_SIZE_NS: &str = "urn:wxele:chart-sheet-print-size:1";
 const CHART_SHEET_PAGE_NUMBER_NS: &str = "urn:wxele:chart-sheet-page-number:1";
+const WORKSHEET_PRINT_MARGINS: PageMargins = PageMargins {
+    left: 50.4,
+    right: 50.4,
+    top: 54.,
+    bottom: 54.,
+    header: 21.6,
+    footer: 21.6,
+};
 
 fn chart_sheet_page_number(root: &Element) -> Option<i32> {
     let extension = root.child_ns("extLst", NS)?.elements().find(|entry| {
@@ -876,6 +884,35 @@ fn missing_or_invalid_worksheet_margins_use_normal_print_margins() {
             book.warnings.iter().any(|warning| warning.contains("印刷余白（header）")),
             partial,
         );
+    }
+}
+
+#[test]
+fn xls_conversion_accepts_only_default_materialized_worksheet_margins() {
+    let package = |markup: &str| {
+        let mut package = Package::default();
+        let sheet = super::xml::parse(
+            format!(r#"<worksheet xmlns="{NS}">{markup}</worksheet>"#).as_bytes(),
+        )
+        .unwrap();
+        package.put("xl/worksheets/sheet1.xml", &sheet);
+        package
+    };
+    let absent = package("");
+    let partial = package(r#"<pageMargins left="0.70"/>"#);
+    let defaults = package(
+        r#"<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>"#,
+    );
+    for source in [&absent, &partial] {
+        assert!(equivalent_for_xls(source, defaults.clone()));
+        for changed in [
+            r#"<pageMargins left="0.7" right="0.2"/>"#,
+            r#"<pageMargins left="0.7" header="0"/>"#,
+            r#"<pageMargins left="0.7" footer="-1"/>"#,
+            r#"<pageMargins left="0.7" vendor="retain"/>"#,
+        ] {
+            assert!(!equivalent_for_xls(source, package(changed)), "{changed}");
+        }
     }
 }
 
@@ -2963,14 +3000,25 @@ pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) 
                 }
             }
             if let Some(margins) = candidate.child_ns_mut("pageMargins", NS) {
+                let defaults = WORKSHEET_PRINT_MARGINS;
+                let points = [
+                    ("left", defaults.left),
+                    ("right", defaults.right),
+                    ("top", defaults.top),
+                    ("bottom", defaults.bottom),
+                    ("header", defaults.header),
+                    ("footer", defaults.footer),
+                ];
                 if let Some(original_margins) = original.child_ns("pageMargins", NS) {
-                    for attribute in ["left", "right", "top", "bottom", "header", "footer"] {
+                    for (attribute, default) in points {
                         let same_points =
                             margin_points(original_margins, attribute).is_some_and(|points| {
                                 margin_points(margins, attribute) == Some(points)
                             });
                         match (original_margins.attr(attribute), margins.attr(attribute)) {
-                            (None, Some(_)) => margins.remove_attribute(attribute),
+                            (None, Some(_)) if margin_points(margins, attribute) == Some(default) => {
+                                margins.remove_attribute(attribute);
+                            }
                             (Some(value), Some(rebuilt)) if value != rebuilt && same_points => {
                                 margins.set(attribute, value);
                             }
@@ -2978,7 +3026,14 @@ pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) 
                         }
                         changed = true;
                     }
-                } else {
+                } else if margins.children.is_empty()
+                    && margins.attrs.iter().all(|(name, _)| {
+                        points.iter().any(|(attribute, default)| {
+                            name.as_str() == *attribute
+                                && margin_points(margins, attribute) == Some(*default)
+                        })
+                    })
+                {
                     candidate.remove_ns("pageMargins", NS);
                     changed = true;
                 }
@@ -4613,14 +4668,7 @@ pub fn read(mut p: Package) -> Result<Document> {
                 let defaults = if chart_sheet {
                     sheet.print.page_margins()
                 } else {
-                    PageMargins {
-                        left: 50.4,
-                        right: 50.4,
-                        top: 54.,
-                        bottom: 54.,
-                        header: 21.6,
-                        footer: 21.6,
-                    }
+                    WORKSHEET_PRINT_MARGINS
                 };
                 let mut get = |key, default| {
                     margin_element.and_then(|e| margin_points(e, key)).unwrap_or_else(|| {
