@@ -458,6 +458,67 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     atomic_write_with_replacement(path, bytes, true)
 }
 
+#[cfg(windows)]
+fn publish_new_file(temp: &Path, path: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+    let source = std::fs::canonicalize(temp)?;
+    let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+    if name.encode_wide().any(|unit| unit == 0) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let target = source.with_file_name(name);
+    let encode = |path: &Path| {
+        path.as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>()
+    };
+    let source = encode(&source);
+    let target = encode(&target);
+    // Both buffers are terminated UTF-16 paths. Zero flags prohibit replacement and copying.
+    if unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), 0) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn publish_new_file(temp: &Path, path: &Path) -> std::io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+    let source = CString::new(temp.as_os_str().as_bytes())?;
+    let target = CString::new(path.as_os_str().as_bytes())?;
+    // Both path buffers are terminated and live throughout the call.
+    #[cfg(target_os = "linux")]
+    let result = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            source.as_ptr(),
+            libc::AT_FDCWD,
+            target.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    #[cfg(target_os = "macos")]
+    let result = unsafe { libc::renamex_np(source.as_ptr(), target.as_ptr(), libc::RENAME_EXCL) };
+    if result == 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        // Older kernels and some filesystem drivers reject exclusive rename.
+        Some(libc::ENOSYS | libc::EOPNOTSUPP | libc::EINVAL) => std::fs::hard_link(temp, path),
+        _ => Err(error),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn publish_new_file(temp: &Path, path: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(temp, path)
+}
+
 pub(crate) fn atomic_write_with_replacement(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
     reject_readonly_destination(path)?;
     static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -506,10 +567,9 @@ pub(crate) fn atomic_write_with_replacement(path: &Path, bytes: &[u8], replace: 
         return Err(error.to_string());
     }
     if !replace {
-        // Publishing a hard link succeeds only if the destination does not exist.
-        let linked = std::fs::hard_link(&tmp, path);
+        let published = publish_new_file(&tmp, path);
         let _ = std::fs::remove_file(&tmp);
-        return linked.map_err(|error| {
+        return published.map_err(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
                 "保存先にファイルが作成されたため、上書きを中止しました。別の名前を指定してください。".into()
             } else {
