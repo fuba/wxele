@@ -10,6 +10,7 @@ const NOTE_SIZE: f32 = 9.;
 
 struct SeparatorStory {
     paragraphs: Vec<(Paragraph, Vec<Span>, Option<bool>)>,
+    tab_interval: f32,
 }
 
 #[derive(Clone)]
@@ -17,6 +18,7 @@ pub(super) struct Footnote {
     paragraphs: Arc<[(Paragraph, Vec<Span>)]>,
     beneath_text: bool,
     separators: Arc<[Option<SeparatorStory>; 3]>,
+    tab_interval: f32,
     pub restart: Option<PageRestart>,
 }
 
@@ -199,7 +201,7 @@ fn separator(
                     0.,
                     width,
                     true,
-                    (36., None, None, false, false),
+                    (story.tab_interval, None, None, false, false),
                 )?;
                 draws.extend(
                     content
@@ -258,7 +260,7 @@ impl Footnote {
                 0.,
                 width,
                 true,
-                (36., None, None, false, false),
+                (self.tab_interval, None, None, false, false),
             )?;
             if lines.is_empty() {
                 output.push(NoteLine {
@@ -378,7 +380,7 @@ pub(super) fn prepare(
     paragraphs: &mut std::borrow::Cow<'_, [Paragraph]>,
     spans: &mut [Vec<Span>],
     pictures: &mut [crate::formats::docx_headers::BodyPictures],
-    print_hidden_text: bool,
+    layout_settings: &Headers,
     page_numbers: &PageNumbers,
 ) -> Result<PreparedNotes> {
     let source = word_notes::read(doc)?;
@@ -386,6 +388,8 @@ pub(super) fn prepare(
         return Ok(PreparedNotes::default());
     }
     let paragraphs_len = paragraphs.len();
+    let print_hidden_text = layout_settings.print_hidden_text;
+    let tab_interval = layout_settings.tab_interval;
     let mut by_paragraph = vec![Vec::new(); paragraphs_len];
     let mut trailing = std::collections::BTreeMap::<usize, [TrailingNoteBody; 2]>::new();
     let styles = word_runs::NoteStyles::read(doc)?;
@@ -414,7 +418,7 @@ pub(super) fn prepare(
                         (paragraph, spans, mark)
                     })
                     .collect();
-                Ok(SeparatorStory { paragraphs })
+                Ok(SeparatorStory { paragraphs, tab_interval })
             })
             .transpose()
     };
@@ -535,6 +539,7 @@ pub(super) fn prepare(
                 paragraphs: paragraphs.into(),
                 beneath_text: options.beneath_text,
                 separators: Arc::clone(&separators[kind]),
+                tab_interval,
                 restart,
             })
         } else {
@@ -558,6 +563,7 @@ pub(super) fn prepare(
                 paragraphs: Arc::from([]),
                 beneath_text: false,
                 separators: Arc::clone(&separators[kind]),
+                tab_interval,
                 restart: Some(restart),
             })
         };
@@ -661,6 +667,7 @@ mod tests {
                 (blank.clone(), Vec::new(), None),
                 (blank, Vec::new(), Some(false)),
             ],
+            tab_interval: crate::formats::docx_headers::DEFAULT_TAB_INTERVAL,
         };
         let result = separator(&mut TextEngine::default(), Some(&story), 200., false).unwrap();
         assert!((result.height - line_height - SEPARATOR_HEIGHT).abs() < 0.01);
@@ -701,6 +708,37 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn footnote_and_separator_follow_the_document_tab_interval() {
+        let mut doc = fixture(
+            r#"<w:p><w:r><w:t>Text</w:t><w:footnoteReference w:id="7"/><w:tab/><w:t>Q</w:t></w:r></w:p>"#,
+            r#"<w:p><w:r><w:footnoteRef/><w:tab/><w:t>R</w:t></w:r></w:p>"#,
+        );
+        let package = Arc::make_mut(doc.package.as_mut().unwrap());
+        let original = String::from_utf8(package.parts["word/footnotes.xml"].clone()).unwrap();
+        package.parts.insert("word/footnotes.xml".into(), original.replace("</w:footnotes>",
+            r#"<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:t>Line</w:t><w:tab/><w:t>V</w:t></w:r></w:p></w:footnote></w:footnotes>"#).into_bytes());
+        let positions = |doc: &Document| {
+            let pages = crate::layout::pages(doc, &mut TextEngine::default()).unwrap();
+            assert_eq!(pages.len(), 1);
+            ["Q", "R", "V"].map(|text| {
+                pages[0].draws.iter().find_map(|draw| match draw {
+                    Draw::Glyph(glyph) if glyph.unicode == text => Some(glyph.x),
+                    _ => None,
+                }).unwrap()
+            })
+        };
+        let before = positions(&doc);
+        Arc::make_mut(doc.package.as_mut().unwrap()).parts.insert(
+            "word/settings.xml".into(),
+            br#"<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:defaultTabStop w:val="1800"/></w:settings>"#.to_vec(),
+        );
+        let after = positions(&doc);
+        for (before, after) in before.into_iter().zip(after) {
+            assert!((after - before - 54.).abs() < 0.1, "{before} → {after}");
+        }
     }
 
     #[test]

@@ -308,7 +308,7 @@ impl<'a> DocumentBlocks<'a> {
             &mut paragraphs,
             &mut rich,
             &mut pictures,
-            settings.print_hidden_text,
+            settings,
             page_numbers,
         )?;
         if (!settings.print_hidden_text
