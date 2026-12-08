@@ -22,7 +22,7 @@ use std::cell::RefCell;
 use std::sync::OnceLock;
 use wasmi::{Engine, Linker, Memory, Module, Store, TypedFunc};
 
-type GridWheelArgs = (f32, f32, f32, f32, i32, i32, i32);
+type GridWheelArgs = (f32, f32, f32, f32, i32, i32, i32, f32);
 
 type GridBreakInput = (u32, i32, f32, f32, f32, u32, u64);
 type GridDrawingHitInput = (f32, f32, f32, f32, f32, f32, f32, f32, f32, f32);
@@ -1950,6 +1950,7 @@ pub(super) fn sheet_scroll_seek(
 pub(super) struct GridWheelState {
     remainder: [f32; 2],
     mode: Option<(i32, i32, bool)>,
+    last_event: Option<std::time::Instant>,
 }
 
 #[derive(Clone, Copy)]
@@ -1983,6 +1984,11 @@ pub(super) fn grid_wheel_axes(
         state.remainder = [0.; 2];
         state.mode = mode;
     }
+    let now = std::time::Instant::now();
+    let idle_ms = state
+        .last_event
+        .replace(now)
+        .map_or(0., |last| now.duration_since(last).as_secs_f32() * 1000.);
     UI.with_borrow_mut(|ui| {
         let result = ui
             .grid_wheel_axes
@@ -1996,6 +2002,7 @@ pub(super) fn grid_wheel_axes(
                     pixels,
                     wheel_mode,
                     rtl.into(),
+                    idle_ms,
                 ),
             )
             .expect("handle grid wheel in Wasm");
@@ -2287,6 +2294,34 @@ fn grid_zoom_wheel_accumulates_small_vertical_deltas() {
     assert_eq!(axes(Pixels { x: 0., y: -16. }), [0, 0]);
     assert_eq!(axes(Pixels { x: 0., y: -24. }), [0, 1]);
     assert_eq!(axes(Lines { x: 0., y: -1. }), [0, 1]);
+}
+
+#[test]
+fn a_new_grid_wheel_gesture_discards_leftover_movement() {
+    use iced::mouse::ScrollDelta::Pixels;
+    use std::time::{Duration, Instant};
+
+    let mut state = GridWheelState::default();
+    assert_eq!(
+        grid_wheel_axes(
+            Pixels { x: 31., y: -9. },
+            &mut state,
+            GridWheelMode::Scroll,
+            false,
+        ),
+        [0, 0]
+    );
+    state.last_event = Some(Instant::now() - Duration::from_secs(1));
+    assert_eq!(
+        grid_wheel_axes(
+            Pixels { x: 2., y: -2. },
+            &mut state,
+            GridWheelMode::Scroll,
+            false,
+        ),
+        [0, 0]
+    );
+    assert_eq!(state.remainder, [2., -2.]);
 }
 
 pub(super) fn grid_axis(

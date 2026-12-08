@@ -2941,8 +2941,15 @@ pub extern "C" fn grid_wheel_axes(
     pixels: i32,
     mode: i32,
     rtl: i32,
+    idle_ms: f32,
 ) -> u64 {
     static mut WHEEL: [u32; 4] = [0; 4];
+    const GESTURE_IDLE_MS: f32 = 400.;
+    let (horizontal, vertical) = if idle_ms >= GESTURE_IDLE_MS {
+        (0., 0.)
+    } else {
+        (horizontal, vertical)
+    };
     let zoom = mode == ui_abi::GRID_WHEEL_ZOOM;
     let (x, y) = match mode {
         ui_abi::GRID_WHEEL_ZOOM => (0., if y.abs() > x.abs() { y } else { 0. }),
