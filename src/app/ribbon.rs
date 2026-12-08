@@ -7714,20 +7714,6 @@ impl App {
             }
             grouped_chart_series = grouped_series.then_some(chart);
         }
-        if matches!(self.ribbon_tab, "グラフの書式" | "グラフの系列")
-            && self.selected_chart_print_target().is_some()
-            && !self.on_chart_sheet()
-        {
-            groups = groups.push(separator()).push(group(
-                "選択したグラフ",
-                command_toggle(
-                    Remove,
-                    "グラフ削除",
-                    (!self.doc().read_only).then_some(Message::RemoveChart),
-                    false,
-                ),
-            ));
-        }
         let chart_print_ribbon = ui_runtime::embedded_chart_print_ribbon(
             active_tab,
             self.selected_chart_print_target().is_some(),
@@ -7754,28 +7740,25 @@ impl App {
             ));
             groups = groups.push(separator()).push(group(
                 &labels.paper_group,
-                row![
-                    column![
-                        print_paper_picker(
-                            if print.automatic_paper {
-                                labels.inherited_paper.clone()
-                            } else if print.custom_paper.is_some() {
-                                labels.custom_paper.clone()
-                            } else {
-                                print.paper.clone()
-                            },
-                            None,
-                            editable,
-                            |paper| Message::ChartPrintSetup(ChartPrintOption::Paper(paper))
-                        ),
+                column![
+                    print_paper_picker(
+                        if print.automatic_paper {
+                            labels.inherited_paper.clone()
+                        } else if print.custom_paper.is_some() {
+                            labels.custom_paper.clone()
+                        } else {
+                            print.paper.clone()
+                        },
+                        None,
+                        editable,
+                        |paper| Message::ChartPrintSetup(ChartPrintOption::Paper(paper))
+                    ),
+                    row![
                         print_checkbox(PrintToggle::Landscape, print.landscape).on_toggle_maybe(
                             editable.then_some(|value| {
                                 Message::ChartPrintSetup(ChartPrintOption::Landscape(value))
                             })
                         ),
-                    ]
-                    .spacing(3),
-                    column![
                         print_checkbox(PrintToggle::Monochrome, print.black_and_white)
                             .on_toggle_maybe(editable.then_some(|value| {
                                 Message::ChartPrintSetup(ChartPrintOption::Monochrome(value))
@@ -7786,7 +7769,7 @@ impl App {
                             })
                         ),
                     ]
-                    .spacing(3),
+                    .spacing(7),
                 ]
                 .spacing(5),
             ));
@@ -7834,6 +7817,20 @@ impl App {
                     .align_y(iced::Alignment::Center),
                 ));
             }
+        }
+        if matches!(self.ribbon_tab, "グラフの書式" | "グラフの系列")
+            && self.selected_chart_print_target().is_some()
+            && !self.on_chart_sheet()
+        {
+            groups = groups.push(separator()).push(group(
+                "選択したグラフ",
+                command_toggle(
+                    Remove,
+                    "グラフ削除",
+                    (!self.doc().read_only).then_some(Message::RemoveChart),
+                    false,
+                ),
+            ));
         }
         if let Some(chart) = grouped_chart_series {
             groups = groups
