@@ -307,6 +307,16 @@ pub extern "C" fn chart_source_plan(kind: u32, grouped: i32, read_only: i32) -> 
     let mut plan = range as u32;
     if read_only == 0 {
         plan |= ui_abi::CHART_SOURCE_EDIT;
+        plan |= match kind {
+            k if k == K::Pie as u32 => ui_abi::CHART_SOURCE_FIRST_SLICE_ANGLE,
+            k if k == K::Doughnut as u32 => {
+                ui_abi::CHART_SOURCE_FIRST_SLICE_ANGLE | ui_abi::CHART_SOURCE_HOLE_SIZE
+            }
+            k if [K::Scatter, K::Bubble, K::Cartesian].iter().any(|item| *item as u32 == k) => {
+                ui_abi::CHART_SOURCE_AXIS_LABELS
+            }
+            _ => 0,
+        };
     }
     if grouped != 0 && matches!(range, C::ScatterRange | C::BubbleRange) {
         plan |= ui_abi::CHART_SOURCE_GROUPED_SERIES;
@@ -330,10 +340,16 @@ pub extern "C" fn chart_source_spec(index: u32, part: u32) -> u64 {
         i if i == ApplyRange as u32 => "範囲を適用",
         i if i == Reset as u32 => "入力を戻す",
         i if i == AxisLabels as u32 => "軸ラベル",
+        i if i == PieGeometry as u32 => "円グラフの形状",
+        i if i == FirstSliceAngle as u32 => "先頭角度",
+        i if i == HoleSize as u32 => "穴 %",
         _ => return 0,
     };
     match part {
         0 => word_decoration_string(text),
+        1 if index == FirstSliceAngle as u32 || index == HoleSize as u32 => {
+            u64::from_le_bytes([48, 0, 0, 14, 4, 4, 0, 0])
+        }
         1 => u64::from_le_bytes([
             250,
             if index == Title as u32 { 32 } else { 0 },

@@ -533,10 +533,13 @@ pub enum ChartSourceControl {
     ApplyRange,
     Reset,
     AxisLabels,
+    PieGeometry,
+    FirstSliceAngle,
+    HoleSize,
 }
 
 impl ChartSourceControl {
-    pub const COUNT: usize = Self::AxisLabels as usize + 1;
+    pub const COUNT: usize = Self::HoleSize as usize + 1;
 }
 
 #[derive(Clone, Copy)]
@@ -547,10 +550,14 @@ pub enum ChartSourceKind {
     Bubble,
     Pie,
     Doughnut,
+    Cartesian,
 }
 
 pub const CHART_SOURCE_EDIT: u32 = 1 << 8;
 pub const CHART_SOURCE_GROUPED_SERIES: u32 = 1 << 9;
+pub const CHART_SOURCE_AXIS_LABELS: u32 = 1 << 10;
+pub const CHART_SOURCE_FIRST_SLICE_ANGLE: u32 = 1 << 11;
+pub const CHART_SOURCE_HOLE_SIZE: u32 = 1 << 12;
 
 #[derive(Clone, Copy)]
 #[repr(u8)]

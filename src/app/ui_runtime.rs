@@ -4348,12 +4348,24 @@ pub(super) fn chart_display_unit_spec(item: ChartDisplayUnitControl) -> &'static
     })
 }
 
+pub(super) struct ChartSourcePlan {
+    pub range: &'static RibbonInput,
+    pub editable: bool,
+    pub grouped_series: bool,
+    pub axis_labels: bool,
+    // Present when editable, with a second input for the hole of a doughnut chart.
+    pub pie_geometry: Option<bool>,
+}
+
 pub(super) fn chart_source_plan(
     kind: ChartSourceKind,
     grouped: bool,
     read_only: bool,
-) -> (&'static RibbonInput, bool, bool) {
-    use crate::ui_abi::{CHART_SOURCE_EDIT, CHART_SOURCE_GROUPED_SERIES};
+) -> ChartSourcePlan {
+    use crate::ui_abi::{
+        CHART_SOURCE_AXIS_LABELS, CHART_SOURCE_EDIT, CHART_SOURCE_FIRST_SLICE_ANGLE,
+        CHART_SOURCE_GROUPED_SERIES, CHART_SOURCE_HOLE_SIZE,
+    };
     use ChartSourceControl as C;
     let plan = UI.with_borrow_mut(|ui| {
         ui.chart_source_plan
@@ -4374,11 +4386,14 @@ pub(super) fn chart_source_plan(
     .into_iter()
     .find(|item| *item as u32 == plan & 0xff)
     .expect("Wasm returned a chart source field");
-    (
-        chart_source_spec(range),
-        plan & CHART_SOURCE_EDIT != 0,
-        plan & CHART_SOURCE_GROUPED_SERIES != 0,
-    )
+    ChartSourcePlan {
+        range: chart_source_spec(range),
+        editable: plan & CHART_SOURCE_EDIT != 0,
+        grouped_series: plan & CHART_SOURCE_GROUPED_SERIES != 0,
+        axis_labels: plan & CHART_SOURCE_AXIS_LABELS != 0,
+        pie_geometry: (plan & CHART_SOURCE_FIRST_SLICE_ANGLE != 0)
+            .then_some(plan & CHART_SOURCE_HOLE_SIZE != 0),
+    }
 }
 
 pub(super) fn chart_source_spec(item: ChartSourceControl) -> &'static RibbonInput {
@@ -4405,10 +4420,18 @@ fn wasm_chart_source_fields_keep_the_ribbon_dimensions_and_range_hints() {
         (250, 32., 14.)
     );
     assert_eq!(title.padding, [5, 7]);
+    for control in [FirstSliceAngle, HoleSize] {
+        let field = chart_source_spec(control);
+        assert_eq!(
+            (field.width, field.text_size, field.padding),
+            (48, 14., [4, 4])
+        );
+    }
     use ChartSourceKind as K;
     for (kind, grouped, expected_series, label) in [
         (K::Other, false, false, "A3:B6 または名前"),
         (K::Other, true, false, "項目・各系列の値列を含む名前"),
+        (K::Cartesian, false, false, "A3:B6 または名前"),
         (K::Scatter, false, false, "X列・Y列を含む名前"),
         (K::Scatter, true, true, "X列・Y列を含む名前"),
         (K::Bubble, true, true, "X列・Yとサイズの組を含む名前"),
@@ -4421,14 +4444,24 @@ fn wasm_chart_source_fields_keep_the_ribbon_dimensions_and_range_hints() {
         ),
     ] {
         for read_only in [false, true] {
-            let (field, editable, grouped_series) = chart_source_plan(kind, grouped, read_only);
+            let plan = chart_source_plan(kind, grouped, read_only);
+            let field = plan.range;
             assert_eq!(field.label, label);
             assert_eq!(
                 (field.width, field.text_size, field.padding),
                 (250, 14., [5, 7])
             );
-            assert_eq!(editable, !read_only);
-            assert_eq!(grouped_series, expected_series);
+            assert_eq!(plan.editable, !read_only);
+            assert_eq!(plan.grouped_series, expected_series);
+            assert_eq!(
+                plan.axis_labels,
+                !read_only && matches!(kind, K::Scatter | K::Bubble | K::Cartesian)
+            );
+            assert_eq!(
+                plan.pie_geometry,
+                (!read_only && matches!(kind, K::Pie | K::Doughnut))
+                    .then_some(matches!(kind, K::Doughnut))
+            );
         }
     }
 }

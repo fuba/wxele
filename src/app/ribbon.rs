@@ -5617,15 +5617,31 @@ impl App {
         )
     }
 
-    fn pie_geometry_controls(&self, doughnut: bool) -> widget::Column<'_, Message> {
-        column![small_field(
-            "先頭角度",
-            &self.chart_pie_angle,
-            Message::ChartPieAngle,
-            48.
-        )]
-        .spacing(5)
-        .extend(doughnut.then(|| small_field("穴 %", &self.chart_hole, Message::ChartHole, 48.)))
+    fn pie_geometry_group(&self, doughnut: bool) -> Element<'_, Message> {
+        use crate::ui_abi::ChartSourceControl as C;
+        let field = |control, value: &str, message: fn(String) -> Message| {
+            let spec = ui_runtime::chart_source_spec(control);
+            row![
+                text(&spec.label).size(13),
+                text_input("", value)
+                    .on_input(message)
+                    .size(spec.text_size)
+                    .padding(spec.padding)
+                    .width(spec.width),
+            ]
+            .spacing(5)
+            .align_y(iced::Alignment::Center)
+        };
+        group(
+            &ui_runtime::chart_source_spec(C::PieGeometry).label,
+            column![field(
+                C::FirstSliceAngle,
+                &self.chart_pie_angle,
+                Message::ChartPieAngle,
+            )]
+            .spacing(5)
+            .extend(doughnut.then(|| field(C::HoleSize, &self.chart_hole, Message::ChartHole).into())),
+        )
     }
 
     fn grouped_category_series_ranges(&self) -> Element<'_, Message> {
@@ -7657,20 +7673,17 @@ impl App {
             && let Some(selection) = self.selected_chart_print_target()
             && let Some(chart) = sheets[self.sheet].chart_for_print(selection)
         {
-            let axis_labels = !self.doc().read_only
-                && matches!(
-                    chart.kind.as_str(),
-                    "棒" | "横棒" | "折れ線" | "面" | "散布図" | "バブル" | "レーダー"
-                );
             let kind = match chart.kind.as_str() {
                 "散布図" => K::Scatter,
                 "バブル" => K::Bubble,
                 "円" => K::Pie,
                 "ドーナツ" => K::Doughnut,
+                "棒" | "横棒" | "折れ線" | "面" | "レーダー" => K::Cartesian,
                 _ => K::Other,
             };
-            let (range_field, editable, grouped_series) =
-                ui_runtime::chart_source_plan(kind, selection.1, self.doc().read_only);
+            let plan = ui_runtime::chart_source_plan(kind, selection.1, self.doc().read_only);
+            let range_field = plan.range;
+            let editable = plan.editable;
             groups = groups.push(group(
                 &ui_runtime::chart_source_spec(C::Group).label,
                 row![
@@ -7698,7 +7711,7 @@ impl App {
                         &ui_runtime::chart_source_spec(C::Reset).label,
                         Message::ResetChartDrafts
                     )]
-                    .extend(axis_labels.then(|| compact_toggle(
+                    .extend(plan.axis_labels.then(|| compact_toggle(
                         Chart,
                         &ui_runtime::chart_source_spec(C::AxisLabels).label,
                         Some(Message::RevealChartAxisLabels),
@@ -7706,13 +7719,10 @@ impl App {
                     )))
                 ],
             ));
-            if editable && matches!(kind, K::Pie | K::Doughnut) {
-                groups = groups.push(separator()).push(group(
-                    "円グラフの形状",
-                    self.pie_geometry_controls(matches!(kind, K::Doughnut)),
-                ));
+            if let Some(doughnut) = plan.pie_geometry {
+                groups = groups.push(separator()).push(self.pie_geometry_group(doughnut));
             }
-            grouped_chart_series = grouped_series.then_some(chart);
+            grouped_chart_series = plan.grouped_series.then_some(chart);
         }
         let chart_print_ribbon = ui_runtime::embedded_chart_print_ribbon(
             active_tab,
@@ -13822,11 +13832,18 @@ impl App {
                                     explosion_options.push(self.pie_ring_order_controls(chart));
                             }
                         }
-                        if self.ribbon_tab == "挿入" && !self.doc().read_only {
-                            groups = groups.push(separator()).push(group(
-                                "円グラフの形状",
-                                self.pie_geometry_controls(chart.kind == "ドーナツ"),
-                            ));
+                        if self.ribbon_tab == "挿入" {
+                            let kind = if chart.kind == "ドーナツ" {
+                                K::Doughnut
+                            } else {
+                                K::Pie
+                            };
+                            let plan =
+                                ui_runtime::chart_source_plan(kind, false, self.doc().read_only);
+                            if let Some(doughnut) = plan.pie_geometry {
+                                groups =
+                                    groups.push(separator()).push(self.pie_geometry_group(doughnut));
+                            }
                         }
                         groups = groups.push(separator()).push(group(
                             if chart.kind == "ドーナツ" {
