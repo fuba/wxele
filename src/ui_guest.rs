@@ -4411,6 +4411,10 @@ pub extern "C" fn embedded_chart_print_ribbon(tab: i32, context: u32, part: u32)
         7 => "適用",
         8 => "シート用紙設定に戻す",
         9 => "自動",
+        12 => "単独印刷の給紙・両面",
+        13 => "給紙は連動中",
+        14 => "給紙を連動",
+        15 => "両面は連動中",
         16..=27 => [
             "左",
             "右",
@@ -4425,6 +4429,8 @@ pub extern "C" fn embedded_chart_print_ribbon(tab: i32, context: u32, part: u32)
             "幅 mm",
             "高さ mm",
         ][(part - 16) as usize],
+        28 => "両面を連動",
+        29 => "シートに戻す",
         _ => "",
     })
 }

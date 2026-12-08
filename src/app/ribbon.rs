@@ -7689,7 +7689,7 @@ impl App {
             self.doc().read_only,
         );
         let chart_print = chart_print_ribbon.and_then(|_| self.selected_chart_print_state());
-        if let (Some((labels, editable)), Some((print, _, print_size))) =
+        if let (Some((labels, editable)), Some((print, [tray_linked, duplex_linked], print_size))) =
             (chart_print_ribbon, &chart_print)
         {
             groups = groups.push(separator()).push(group(
@@ -7744,6 +7744,50 @@ impl App {
                 ]
                 .spacing(5),
             ));
+            if editable {
+                groups = groups.push(separator()).push(group(
+                    &labels.feed_group,
+                    row![
+                        Self::print_feed_controls(print, true),
+                        column![
+                            command_toggle(
+                                IconKind::Sheet,
+                                if *tray_linked {
+                                    &labels.tray_linked
+                                } else {
+                                    &labels.link_tray
+                                },
+                                (!*tray_linked).then_some(Message::ChartPrintSetup(
+                                    ChartPrintOption::InheritSheetPaperSource
+                                )),
+                                *tray_linked,
+                            ),
+                            command_toggle(
+                                IconKind::Sheet,
+                                if *duplex_linked {
+                                    &labels.duplex_linked
+                                } else {
+                                    &labels.link_duplex
+                                },
+                                (!*duplex_linked).then_some(Message::ChartPrintSetup(
+                                    ChartPrintOption::InheritSheetDuplex
+                                )),
+                                *duplex_linked,
+                            )
+                        ]
+                        .spacing(2),
+                        compact(
+                            IconKind::Sheet,
+                            &labels.reset_feed,
+                            Message::ChartPrintSetup(
+                                ChartPrintOption::InheritSheetFeed
+                            ),
+                        )
+                    ]
+                    .spacing(4)
+                    .align_y(iced::Alignment::Center),
+                ));
+            }
         }
         if let Some(chart) = grouped_chart_series {
             groups = groups
@@ -13339,7 +13383,7 @@ impl App {
                     }
                     if let (
                         Some((ribbon, editable)),
-                        Some((print, [tray_linked, duplex_linked], _)),
+                        Some((print, _, _)),
                     ) = (chart_print_ribbon, chart_print)
                     {
                         groups = groups.push(separator()).push(command_toggle(
@@ -13348,50 +13392,6 @@ impl App {
                             editable.then_some(Message::MoveChartToSheet),
                             false,
                         ));
-                        if editable {
-                            groups = groups.push(group(
-                                "単独印刷の給紙・両面",
-                                row![
-                                    Self::print_feed_controls(&print, true),
-                                    column![
-                                        command_toggle(
-                                            IconKind::Sheet,
-                                            if tray_linked {
-                                                "給紙は連動中"
-                                            } else {
-                                                "給紙を連動"
-                                            },
-                                            (!tray_linked).then_some(Message::ChartPrintSetup(
-                                                ChartPrintOption::InheritSheetPaperSource
-                                            )),
-                                            tray_linked,
-                                        ),
-                                        command_toggle(
-                                            IconKind::Sheet,
-                                            if duplex_linked {
-                                                "両面は連動中"
-                                            } else {
-                                                "両面を連動"
-                                            },
-                                            (!duplex_linked).then_some(Message::ChartPrintSetup(
-                                                ChartPrintOption::InheritSheetDuplex
-                                            )),
-                                            duplex_linked,
-                                        )
-                                    ]
-                                    .spacing(2),
-                                    compact(
-                                        IconKind::Sheet,
-                                        "シートに戻す",
-                                        Message::ChartPrintSetup(
-                                            ChartPrintOption::InheritSheetFeed
-                                        ),
-                                    )
-                                ]
-                                .spacing(4)
-                                .align_y(iced::Alignment::Center),
-                            ));
-                        }
                         let field = |field: &'static ui_runtime::ChartPrintDetailField| {
                             let index = field.index;
                             row![

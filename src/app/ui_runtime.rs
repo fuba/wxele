@@ -2977,6 +2977,12 @@ pub(super) struct EmbeddedChartPrintRibbon {
     pub apply_details: String,
     pub reset_page_setup: String,
     pub automatic: String,
+    pub feed_group: String,
+    pub tray_linked: String,
+    pub link_tray: String,
+    pub duplex_linked: String,
+    pub link_duplex: String,
+    pub reset_feed: String,
     pub detail_width: u32,
     pub detail_fields: [ChartPrintDetailField; 12],
 }
@@ -3052,6 +3058,12 @@ pub(super) fn embedded_chart_print_ribbon(
                 apply_details,
                 reset_page_setup,
                 automatic,
+                feed_group: label(ui, 12),
+                tray_linked: label(ui, 13),
+                link_tray: label(ui, 14),
+                duplex_linked: label(ui, 15),
+                link_duplex: label(ui, 28),
+                reset_feed: label(ui, 29),
                 detail_width: spec(ui, 11) as u32,
                 detail_fields,
             }
@@ -3070,6 +3082,7 @@ fn wasm_embedded_chart_print_ribbon_keeps_preview_available_in_read_only_documen
                 embedded_chart_print_ribbon(tab, true, false, read_only).unwrap();
             assert_eq!(labels.size_group, "単独印刷のサイズ");
             assert_eq!(labels.paper_group, "単独印刷の用紙");
+            assert_eq!(labels.feed_group, "単独印刷の給紙・両面");
             assert_eq!(labels.preview, "印刷確認");
             assert_eq!(labels.inherited_paper, "シートと同じ");
             assert_eq!(labels.custom_paper, "カスタム");
