@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- Linux x64 の印刷プレビューから旧 XLS に `ja-JP` を指定し、8ページの GUI 出力と `--export --locale ja-JP` の PDF がバイト一致することを確認した。空欄で確定した後の GUI 出力は自動選択の CLI 出力とバイト一致し、`ja-JP` の PDF とは異なった。リリーステストは2,011件成功、3件スキップ。証跡は `artifacts/output-locale-gui/roundtrip/`。
+
 - `242a1afa` の Windows・Linux 印刷比較で、Linux に検証機の Windows フォントを参照させると5ページの差が解消した。残る4ページはすべて XLS の同じ日本語の範囲で、さらに `--locale ja-JP` で揃えると6形式の全 PDF がバイト一致した。両 OS の通常のフォントとロケールで出力すると同一の用紙寸法でも描画差が生じる。比較結果は `artifacts/linux-242a1afa/matched-fonts-locale/windows-linux-comparison.json`。
 
 - `242a1afa` の Windows・Linux x64 配布版をローカルビルドし、展開後に Windows 927件・Linux 1,047件のファイル一覧と SHA256、および各29件のフォント・ライセンスを検証した。同一の6形式の入力を各16ページに出力し、Windows と Linux でページ数と用紙寸法が一致した。96 dpi で7ページが画素一致し、残り9ページには描画差があった。Windows の直接出力と Microsoft Print to PDF は用紙寸法が0.1 pt以内、描画境界が最大1 px差だった。Windows と WSL のビルドキャッシュ合計は4,773,062,028バイト。GitHub Actions の実行は0件。配布物は `dist/windows-242a1afa/` と `dist/linux-242a1afa/`、各 PDF と比較結果は対応する `artifacts/` 内にある。

@@ -2947,6 +2947,12 @@ impl App {
                     ]
                     .spacing(2)
                     .align_y(iced::Alignment::Center);
+                    actions = actions.push(hint(
+                        print_input(PrintField::OutputLocale, &self.output_locale_draft)
+                            .on_input(Message::OutputLocaleDraft)
+                            .on_submit(Message::ApplyOutputLocale),
+                        &ui_runtime::print_field(PrintField::OutputLocale).hint,
+                    ));
                     if show_page_range {
                         let kind = self.doc().kind();
                         let label = ui_runtime::preview_label(kind, PreviewLabel::OutputPages);

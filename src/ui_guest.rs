@@ -4688,6 +4688,11 @@ pub extern "C" fn print_field(index: u32, part: u32) -> u64 {
         HeaderVariant => ("ページ種別", 130, ""),
         HeaderColor => ("#RRGGBB", 100, ""),
         OutputPages => ("全ページ", 112, "例 :2,4:"),
+        OutputLocale => (
+            "字形は自動",
+            112,
+            "印刷と PDF の言語タグを入力して Enter（例 ja-JP）。空欄で自動に戻ります。",
+        ),
         SlideRange => ("例 1,3-5", 128, ""),
         SlideScope => ("出力対象", 128, ""),
         SlideShow => ("文書の再生設定", 128, ""),

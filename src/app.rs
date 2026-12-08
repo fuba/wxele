@@ -24120,6 +24120,49 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn preview_output_locale_matches_explicit_pdf_and_can_return_to_automatic() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            panic!();
+        };
+        sheets[0].ensure_cell(1, 1).input = "日本語 🦀".into();
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        app.doc_mut().dirty = false;
+        assert!(app.build_preview());
+        assert!(!app.doc().dirty);
+        let _ = app.update(Message::OutputLocaleDraft("ja-JP".into()));
+        let _ = app.update(Message::ApplyOutputLocale);
+        assert!(app.preview);
+        assert_eq!(app.output_locale_engine.as_ref().unwrap().0, "ja-JP");
+
+        let mut explicit = TextEngine::with_locale("ja-JP".into());
+        let direct_pages =
+            layout::pages_for(app.doc(), &mut explicit, layout::PrintScope::Sheet(0)).unwrap();
+        let id = new_chart_id();
+        let selected = std::env::temp_dir().join(format!("wxele-output-locale-{id}.pdf"));
+        let direct = std::env::temp_dir().join(format!("wxele-direct-locale-{id}.pdf"));
+        pdf::export(&direct_pages, &mut explicit, &direct).unwrap();
+        app.export_pdf(false, |_| Ok(Some(selected.clone())));
+        let bytes = std::fs::read(&selected).unwrap();
+        let direct_bytes = std::fs::read(&direct).unwrap();
+        std::fs::remove_file(selected).unwrap();
+        std::fs::remove_file(direct).unwrap();
+        assert!(bytes == direct_bytes);
+
+        let _ = app.update(Message::OutputLocaleDraft("ja_JP".into()));
+        let _ = app.update(Message::ApplyOutputLocale);
+        assert!(app.status.contains("言語タグ"));
+        assert_eq!(app.output_locale_engine.as_ref().unwrap().0, "ja-JP");
+        let _ = app.update(Message::OutputLocaleDraft(String::new()));
+        let _ = app.update(Message::ApplyOutputLocale);
+        assert!(app.output_locale_engine.is_none());
+        assert!(app.preview);
+        assert!(!app.doc().dirty);
+        assert!(app.tabs[0].undo.is_empty());
+    }
+
+    #[test]
     fn print_target_changes_are_transient_and_failed_preview_cannot_export_stale_pages() {
         let mut app = app();
         if let Content::Sheets(ss) = &mut app.doc_mut().content {
@@ -36334,6 +36377,8 @@ pub enum Message {
     SheetPrintPaperSource(Option<i16>),
     SheetPrintDuplex(Option<PrintDuplex>),
     PrintPagesDraft(String),
+    OutputLocaleDraft(String),
+    ApplyOutputLocale,
     ClearPrintPages,
     ApplyPrintPages,
     #[cfg(not(windows))]
@@ -37541,6 +37586,8 @@ pub struct App {
     print_copies_draft: String,
     print_dpi_draft: [String; 2],
     print_pages_draft: String,
+    output_locale_draft: String,
+    output_locale_engine: Option<(String, TextEngine)>,
     preview_page_selection: Vec<usize>,
     #[cfg(not(windows))]
     print_destinations: Vec<String>,
@@ -38647,6 +38694,8 @@ impl App {
             print_copies_draft: "1".into(),
             print_dpi_draft: Default::default(),
             print_pages_draft: String::new(),
+            output_locale_draft: String::new(),
+            output_locale_engine: None,
             preview_page_selection: Vec::new(),
             #[cfg(not(windows))]
             print_destinations: vec![DEFAULT_PRINT_DESTINATION.into()],
@@ -41727,7 +41776,9 @@ impl App {
         }
         match pdf::export_page_range_with_replacement(
             &self.pages,
-            &mut self.engine,
+            self.output_locale_engine
+                .as_mut()
+                .map_or(&mut self.engine, |(_, engine)| engine),
             &path,
             &self.print_pages_draft,
             replace,
@@ -43785,7 +43836,9 @@ impl App {
         let doc = &self.tabs[self.active].doc;
         match layout::pages_with_slide_selection(
             doc,
-            &mut self.engine,
+            self.output_locale_engine
+                .as_mut()
+                .map_or(&mut self.engine, |(_, engine)| engine),
             scope,
             slide_selection,
             self.include_hidden_slides,
@@ -43987,7 +44040,11 @@ impl App {
             {
                 image
             } else {
-                let (w, h, rgba) = self.engine.raster(p, scale);
+                let engine = self
+                    .output_locale_engine
+                    .as_mut()
+                    .map_or(&mut self.engine, |(_, engine)| engine);
+                let (w, h, rgba) = engine.raster(p, scale);
                 image::Handle::from_rgba(w, h, rgba)
             };
             self.previous_preview_image = self
@@ -48772,7 +48829,9 @@ impl App {
                         .and_then(|ranges| {
                             crate::printing::print_job(
                                 &self.pages,
-                                &mut self.engine,
+                                self.output_locale_engine
+                                    .as_mut()
+                                    .map_or(&mut self.engine, |(_, engine)| engine),
                                 copies,
                                 &ranges,
                                 destination,
@@ -52106,6 +52165,29 @@ impl App {
                 }
             }
             Message::PrintPagesDraft(value) => self.print_pages_draft = value,
+            Message::OutputLocaleDraft(value) => self.output_locale_draft = value,
+            Message::ApplyOutputLocale => {
+                let locale = self.output_locale_draft.trim();
+                if !locale.is_empty() && !TextEngine::valid_locale(locale) {
+                    self.status = "印刷の字形に使う言語タグを指定してください（例 ja-JP）".into();
+                    return Task::none();
+                }
+                let current = self
+                    .output_locale_engine
+                    .as_ref()
+                    .map_or("", |(locale, _)| locale);
+                if !current.eq_ignore_ascii_case(locale) {
+                    if let Err(error) = self.check_cell_input() {
+                        self.status = error;
+                        return Task::none();
+                    }
+                    self.output_locale_engine = (!locale.is_empty())
+                        .then(|| (locale.to_owned(), TextEngine::with_locale(locale.to_owned())));
+                    if self.preview {
+                        self.build_preview_at(self.preview_physical, self.page_index);
+                    }
+                }
+            }
             Message::ClearPrintPages => {
                 self.print_pages_draft.clear();
                 return self.update(Message::ApplyPrintPages);

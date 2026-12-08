@@ -536,6 +536,17 @@ impl Default for TextEngine {
     }
 }
 impl TextEngine {
+    pub fn valid_locale(locale: &str) -> bool {
+        let mut tags = locale.split('-');
+        let language = tags.next().unwrap_or_default();
+        (2..=8).contains(&language.len())
+            && language.bytes().all(|byte| byte.is_ascii_alphabetic())
+            && tags.all(|tag| {
+                (1..=8).contains(&tag.len())
+                    && tag.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            })
+    }
+
     pub(crate) fn with_document_language<T>(
         &mut self,
         package: Option<&crate::formats::Package>,

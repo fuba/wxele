@@ -197,15 +197,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             layout::PrintScope::Workbook
         };
         let mut engine = if let Some(locale) = locale {
-            let mut tags = locale.split('-');
-            let language = tags.next().unwrap_or_default();
-            if !(2..=8).contains(&language.len())
-                || !language.bytes().all(|byte| byte.is_ascii_alphabetic())
-                || !tags.all(|tag| {
-                    (1..=8).contains(&tag.len())
-                        && tag.bytes().all(|byte| byte.is_ascii_alphanumeric())
-                })
-            {
+            if !TextEngine::valid_locale(locale) {
                 return Err("--locale に ja-JP などの言語タグを指定してください".into());
             }
             TextEngine::with_locale(locale.to_owned())
