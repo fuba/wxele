@@ -1865,6 +1865,55 @@ fn same_styles_with_defaults(original: &[u8], candidate: &[u8]) -> bool {
 }
 
 #[test]
+fn xls_conversion_accepts_an_explicit_numeric_cell_type() {
+    let mut original = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut original.content else {
+        unreachable!()
+    };
+    sheets[0].ensure_cell(1, 1).input = "5".into();
+    sheets[0].ensure_cell(1, 2).input = "=A1*2".into();
+    original.recalculate();
+    let canonical = write(&original).unwrap();
+    let part = "xl/worksheets/wxele-sheet1.xml";
+    let mut modified = canonical.clone();
+    let mut sheet = modified.get(part).unwrap();
+    let row = sheet
+        .child_mut("sheetData")
+        .unwrap()
+        .child_mut("row")
+        .unwrap();
+    for cell in row.elements_mut() {
+        cell.set("t", "n");
+    }
+    modified.put(part, &sheet);
+    assert_eq!(xls_conversion_difference(&modified, canonical.clone()), None);
+    let path = std::env::temp_dir().join(format!("wxele-explicit-numeric-{}.xls", new_chart_id()));
+    super::save(&mut read(modified.clone()).unwrap(), &path).unwrap();
+    let mut reopened = super::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    reopened.recalculate();
+    let Content::Sheets(sheets) = reopened.content else {
+        unreachable!()
+    };
+    assert_eq!(sheets[0].cells["B1"].input, "=(A1*2)");
+    assert_eq!(sheets[0].cells["B1"].display, "10");
+
+    sheet
+        .child_mut("sheetData")
+        .unwrap()
+        .child_mut("row")
+        .unwrap()
+        .child_mut("c")
+        .unwrap()
+        .set("t", "b");
+    modified.put(part, &sheet);
+    assert_eq!(
+        xls_conversion_difference(&modified, canonical).as_deref(),
+        Some(part)
+    );
+}
+
+#[test]
 fn xls_conversion_keeps_conditional_borders_with_repeated_style_namespaces() {
     let sample =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/条件付き罫線.xlsx");
@@ -2443,7 +2492,7 @@ pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) 
             let mut changed = false;
             if !source.parts.contains_key("xl/sharedStrings.xml") {
                 changed =
-                    restore_cell_string_storage(&original, &mut candidate, &[], &mut [], &colors)
+                    restore_cell_storage(&original, &mut candidate, &[], &mut [], &colors)
                         .unwrap_or(false);
             }
             changed |= restore_equivalent_sheet_dimensions(&original, &mut candidate, digit_width);
@@ -3224,7 +3273,7 @@ fn restore_shared_string_storage(
     for part in parts {
         let original = source.get(&part).ok()?;
         let mut candidate = rebuilt.get(&part).ok()?;
-        if restore_cell_string_storage(&original, &mut candidate, &shared, &mut used, colors)? {
+        if restore_cell_storage(&original, &mut candidate, &shared, &mut used, colors)? {
             rebuilt.put(&part, &candidate);
         }
     }
@@ -3237,7 +3286,7 @@ fn restore_shared_string_storage(
     Some(())
 }
 
-fn restore_cell_string_storage(
+fn restore_cell_storage(
     original: &Element,
     candidate: &mut Element,
     shared: &[&Element],
@@ -3263,6 +3312,20 @@ fn restore_cell_string_storage(
             let Some(original) = cell.attr("r").and_then(|addr| cells.get(addr)) else {
                 continue;
             };
+            if original.namespace_uri() == Some(NS) && cell.namespace_uri() == Some(NS) {
+                match (original.attr("t"), cell.attr("t")) {
+                    // Numeric storage is the default when the cell type is omitted.
+                    (Some("n"), None) => {
+                        cell.set("t", "n");
+                        changed = true;
+                    }
+                    (None, Some("n")) => {
+                        cell.remove_attribute("t");
+                        changed = true;
+                    }
+                    _ => {}
+                }
+            }
             if cell.attr("t") != Some("inlineStr") {
                 continue;
             }
