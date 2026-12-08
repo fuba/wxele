@@ -63,6 +63,14 @@ pub(super) struct NoteLineBorders {
 pub(super) struct Separator {
     pub height: f32,
     pub draws: Vec<Draw>,
+    bar_draws: [Vec<Draw>; 2],
+}
+
+impl Separator {
+    pub fn draws_for_page(&self, inside_left: Option<bool>) -> impl Iterator<Item = &Draw> {
+        let bars = inside_left.map(|left| &self.bar_draws[usize::from(!left)]);
+        self.draws.iter().chain(bars.into_iter().flatten())
+    }
 }
 
 fn notice_height(line: &NoteLine) -> f32 {
@@ -204,6 +212,7 @@ fn separator(
     }
     let mut height = 0.;
     let mut draws = Vec::new();
+    let mut bar_draws = [Vec::new(), Vec::new()];
     let draw_rule =
         |draws: &mut Vec<Draw>, height: &mut f32, left: f32, right: f32, long, alignment| {
             let length = if long {
@@ -304,15 +313,28 @@ fn separator(
                 let joined_after = story.paragraphs.get(index + 1).is_some_and(|next| {
                     paragraph_borders_join(paragraph, &next.0)
                 });
-                ParagraphBorderFragment {
+                let mut fragment = ParagraphBorderFragment {
                     borders: borders.clone(),
                     indent: paragraph.format.indent.points(paragraph.style.size),
                     top: !joined_before,
                     bottom: !joined_after,
                     between: joined_after,
                     joined_before,
+                };
+                let bounds = [0., top, width, height - top];
+                fragment.draw(&mut draws, bounds, true, true, gap, None);
+                if fragment.borders.bar.is_some() {
+                    let [top, _, bottom, _, _] = &fragment.borders.edges;
+                    // The bar follows the top and bottom border offsets even when
+                    // the other edges are emitted through the page-independent path.
+                    let top_space = top.as_ref().filter(|_| fragment.top).map_or(0., |(_, space)| *space);
+                    let bottom_space = bottom.as_ref().filter(|_| fragment.bottom).map_or(0., |(_, space)| *space);
+                    fragment.borders.edges = Default::default();
+                    let bounds = [0., bounds[1] - top_space, width, bounds[3] + top_space + bottom_space];
+                    for (left, bars) in [true, false].into_iter().zip(&mut bar_draws) {
+                        fragment.draw(bars, bounds, true, true, gap, Some(left));
+                    }
                 }
-                .draw(&mut draws, [0., top, width, height - top], true, true, gap, None);
             }
             after = paragraph
                 .format
@@ -329,7 +351,7 @@ fn separator(
             ParagraphAlignment::Left,
         );
     }
-    Ok(Separator { height, draws })
+    Ok(Separator { height, draws, bar_draws })
 }
 
 impl Footnote {
@@ -550,6 +572,7 @@ impl PreparedNotes {
         left: f32,
         width: f32,
         kind: NoteKind,
+        mirror_margins: bool,
     ) -> Result<Option<Block>> {
         let separator = separator(
             engine,
@@ -560,12 +583,12 @@ impl PreparedNotes {
         if separator.height == 0. {
             return Ok(None);
         }
-        let draws = separator
-            .draws
-            .into_iter()
-            .map(|draw| transform_draw(draw, 1., left, 0.))
-            .collect();
-        let mut block = Block::fixed_line(draws, separator.height);
+        let draws = |inside_left| separator.draws_for_page(inside_left).cloned()
+            .map(|draw| transform_draw(draw, 1., left, 0.)).collect();
+        let mut block = Block::fixed_line(draws(mirror_margins.then_some(true)), separator.height);
+        if mirror_margins && !separator.bar_draws[1].is_empty() {
+            block.facing_draws = Some(draws(Some(false)));
+        }
         block.rules.keep_next = true;
         Ok(Some(block))
     }
@@ -895,6 +918,36 @@ mod tests {
     }
 
     #[test]
+    fn separator_bar_follows_the_inside_edge_of_facing_pages() {
+        let mut doc = fixture(
+            r#"<w:p><w:r><w:t>First</w:t><w:footnoteReference w:id="7"/></w:r></w:p>
+               <w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r>
+               <w:t>Second</w:t><w:footnoteReference w:id="7"/></w:r></w:p>"#,
+            r#"<w:p><w:r><w:t>Note</w:t></w:r></w:p>"#,
+        );
+        let parts = &mut Arc::make_mut(doc.package.as_mut().unwrap()).parts;
+        let xml = std::str::from_utf8(&parts["word/footnotes.xml"]).unwrap();
+        let xml = xml.replace("</w:footnotes>", r#"<w:footnote w:type="separator" w:id="-1">
+            <w:p><w:pPr><w:pBdr><w:bar w:val="single" w:sz="8" w:color="008000" w:space="2"/>
+            </w:pBdr><w:ind w:left="240" w:right="360"/></w:pPr>
+            <w:r><w:separator/></w:r></w:p></w:footnote></w:footnotes>"#);
+        parts.insert("word/footnotes.xml".into(), xml.into_bytes());
+        let bars = |doc: &Document| {
+            let pages = crate::layout::pages(doc, &mut TextEngine::default()).unwrap();
+            assert_eq!(pages.len(), 2);
+            pages.iter().map(|page| page.draws.iter().find_map(|draw| match draw {
+                Draw::Line { x, x2, color: [0, 128, 0], .. } if x == x2 => Some(*x),
+                _ => None,
+            })).collect::<Vec<_>>()
+        };
+        assert_eq!(bars(&doc), [None, None]);
+        Arc::make_mut(doc.package.as_mut().unwrap()).parts.insert("word/settings.xml".into(),
+            br#"<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                <w:mirrorMargins/></w:settings>"#.to_vec());
+        assert_eq!(bars(&doc), [Some(28.), Some(216.)]);
+    }
+
+    #[test]
     fn separator_draws_shared_borders_between_same_format_paragraphs() {
         let body = r#"<w:p><w:r><w:t>Anchor</w:t><w:footnoteReference w:id="7"/></w:r></w:p>"#;
         let note = r#"<w:p><w:r><w:footnoteRef/><w:t>Note</w:t></w:r></w:p>"#;
@@ -1076,7 +1129,7 @@ mod tests {
 
     #[test]
     fn footnote_column_balancing_prefers_an_intact_paragraph() {
-        let separator = Arc::new(Separator { height: 6., draws: vec![] });
+        let separator = Arc::new(Separator { height: 6., draws: vec![], bar_draws: Default::default() });
         let lines = [true, true, false, false, true, true].map(|preferred_break_after| NoteLine {
             height: 10.,
             draws: vec![],

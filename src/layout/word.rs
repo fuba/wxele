@@ -409,8 +409,7 @@ impl OpenPage {
             let separator = &self.footnotes[0].separator;
             self.page.draws.extend(
                 separator
-                    .draws
-                    .iter()
+                    .draws_for_page(self.inside_left)
                     .cloned()
                     .map(|draw| transform_draw(draw, 1., x, note_top)),
             );
@@ -458,8 +457,7 @@ impl OpenPage {
             if let Some(notice) = notice {
                 self.page.draws.extend(
                     notice
-                        .draws
-                        .iter()
+                        .draws_for_page(self.inside_left)
                         .cloned()
                         .map(|draw| transform_draw(draw, 1., column_x, y)),
                 );
@@ -2894,8 +2892,8 @@ fn paginate(
                 let x = inline_start + output.body_offset();
                 let y = output.current.y;
                 output.current.page.draws.extend(
-                    rule.draws
-                        .into_iter()
+                    rule.draws_for_page(output.current.inside_left)
+                        .cloned()
                         .map(|draw| transform_draw(draw, 1., x, y)),
                 );
                 output.current.y += rule.height;

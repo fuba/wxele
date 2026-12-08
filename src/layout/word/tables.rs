@@ -574,7 +574,7 @@ impl<'a> DocumentBlocks<'a> {
             };
             if let Some(separator) =
                 self.notes
-                    .trailing_separator(engine, left, widths.initial, kind)?
+                    .trailing_separator(engine, left, widths.initial, kind, self.settings.mirror_margins)?
             {
                 result.push(separator);
             } else if let Some(first) = notes.first_mut() {
