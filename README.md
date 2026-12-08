@@ -1082,7 +1082,7 @@ PDFは元のデコード画像と透明度マスクを再利用し、回転行�
 コードの参照仕様: [Microsoftの書式コード](https://learn.microsoft.com/en-us/office/vba/excel/concepts/workbooks-and-worksheets/formatting-and-vba-codes-for-headers-and-footers)、[SpreadsheetMLの構文](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.evenheader?view=openxml-3.0.1)。
 
 ### ヘッダーの拡縮と余白への追従
-XLSX ワークシートで印刷余白が省略されている場合は、Excel の「標準」に合わせ、左右 0.7 インチ、上下 0.75 インチ、ヘッダーとフッター 0.3 インチを使います。個別の余白が明示されている場合は、0 を含めてその値を使います。 [XlsxWriter の余白設定資料](https://xlsxwriter.readthedocs.io/page_setup.html#set-margins)
+XLSX ワークシートで印刷余白が省略されている場合は、Excel の「標準」に合わせ、左右 0.7 インチ、上下 0.75 インチ、ヘッダーとフッター 0.3 インチを使います。個別の余白が明示されている場合は、0 を含めてその値を使います。ページ設定そのものがないワークシートの出力には、用紙を特定できない場合の既定値として Letter を使います。 [XlsxWriter の余白設定資料](https://xlsxwriter.readthedocs.io/page_setup.html#set-margins) [SpreadsheetML のページ設定](https://schemas.liquid-technologies.com/OfficeOpenXML/2006/ct_pagesetup1.html)
 
 「ヘッダー/フッター」リボンの「印刷時の追従」で、文書と同じ倍率で拡縮するか、本文の左右余白へ合わせるかを切り替えます。既定は両方オンです。文字・装飾線・上付き下付きが本文と同じ倍率になり、オフなら指定したポイントサイズを維持します。Fit時は設定欄の通常倍率ではなく、印刷範囲/用紙/見出しから実際に計算した倍率を使用します。複数の印刷範囲では範囲ごとに計算し、選択範囲印刷でも同じ経路を使います。
 

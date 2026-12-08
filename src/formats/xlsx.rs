@@ -862,6 +862,39 @@ fn missing_or_invalid_worksheet_margins_use_normal_print_margins() {
 }
 
 #[test]
+fn missing_worksheet_page_setup_uses_implicit_letter_stock() {
+    let book = crate::model::Document::new(crate::model::Kind::Spreadsheet);
+    let package = write(&book).unwrap();
+    let part = "xl/worksheets/wxele-sheet1.xml";
+    let pages = |doc: &Document| {
+        crate::layout::pages(doc, &mut crate::layout::TextEngine::default()).unwrap()
+    };
+    let explicit = pages(&read(package.clone()).unwrap());
+    assert_eq!((explicit[0].width, explicit[0].height), (595.28, 841.89));
+
+    for empty_setup in [false, true] {
+        let mut package = package.clone();
+        let mut sheet = package.get(part).unwrap();
+        sheet.remove_ns("pageSetup", NS);
+        if empty_setup {
+            sheet.push(sheet.new_child("pageSetup"));
+        }
+        package.put(part, &sheet);
+        let book = read(package).unwrap();
+        let reopened = read(write(&book).unwrap()).unwrap();
+        for book in [book, reopened] {
+            let Content::Sheets(sheets) = &book.content else {
+                unreachable!()
+            };
+            assert!(sheets[0].print.automatic_paper);
+            assert_eq!(sheets[0].print.paper, "Letter");
+            let printed = pages(&book);
+            assert_eq!((printed[0].width, printed[0].height), (612., 792.));
+        }
+    }
+}
+
+#[test]
 fn xls_conversion_accepts_an_implicit_explicit_start_page_of_one() {
     let package = |setup: &str| {
         let mut package = Package::default();
@@ -4281,6 +4314,11 @@ pub fn read(mut p: Package) -> Result<Document> {
                         1
                     })
                 });
+            } else if !chart_sheet {
+                // Match an empty worksheet pageSetup when there is no saved
+                // printer relationship from which to resolve the stock.
+                sheet.print.paper = "Letter".into();
+                sheet.print.automatic_paper = true;
             }
             if chart_sheet && sheet.print.first_page_number.is_none() {
                 sheet.print.first_page_number = chart_sheet_page_number(&root);
