@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- `8f9ade85` の Windows・Linux x64 配布版をローカルビルドし、展開後に Windows 927件、Linux 1,047件のファイルと、各29件のフォント・ライセンスを照合した。同じフォントと `ja-JP` を指定した XLSX・XLS・DOCX・DOC・PPTX・PPT の直接出力 PDF は全6件が Windows・Linux 間でバイト一致した。Windows の Microsoft Print to PDF は計16ページで、用紙寸法差は0.1 pt以内、描画境界の差は96 dpiで最大1 pxだった。Linux 配布版の GUI から XLS に別名保存し、両配布版で固定ペインの選択 C3:D4、ふりがな6.70 pt、数式の値10を再読込した。3 OS の x64・Arm64 の依存監査を通過。キャッシュ合計4,626,728,668バイト。GitHub Actions は無効で実行0件。配布物は `dist/windows-8f9ade85/` と `dist/linux-8f9ade85/`、証跡は対応する `artifacts/` 内。macOS 実機は未検証。
+
 - 固定ペインを移動する直前のアクティブセルと選択範囲を記録し、XLSX・XLS の保存に反映する。Linux x64 GUI の右から左のシートで D3 から C4 へドラッグして C3:D4 を選択し、固定領域の A1 をクリックして保存した。両形式の再読込で右下ペインの選択 C3:D4、カーソル D3、別ペインの D1:E2、先頭行・列の固定、数式の値10を確認した。各形式で編集前後の印刷 PDF はバイト一致。リリース版ライブラリテストは2,020件成功、3件スキップ。証跡は `artifacts/pane-navigation-state/`。
 
 - 非アクティブな固定ペインの長方形選択を XLSX・XLS に保存する。右から左のワークシートを XLSX → XLS → XLSX と往復し、右上の選択 D1:E2 とカーソル E1、右下の D4、アクティブな A1:A2、固定枠と表示起点 B2 を照合した。旧 XLS の印刷 PDF は対照とバイト一致。Linux x64 のリリース版ライブラリテストは2,019件成功、3件スキップ。証跡は `artifacts/frozen-inactive-range/`。
