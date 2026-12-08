@@ -4455,7 +4455,7 @@ pub extern "C" fn print_button_states(
     scale: f32,
     append_range: i32,
     has_range: i32,
-    breaks: u32,
+    flags: u32,
 ) -> u64 {
     use ui_abi::PrintButton::*;
     let bit = |item: ui_abi::PrintButton| 1_u64 << item as u32;
@@ -4472,7 +4472,7 @@ pub extern "C" fn print_button_states(
         0
     };
     for (index, item) in ui_abi::PrintButton::BREAK_SELECTIONS.into_iter().enumerate() {
-        let state = (breaks >> (index * 2)) & 3;
+        let state = (flags >> (index * 2)) & 3;
         if state == 0 {
             enabled &= !bit(item);
         }
@@ -4480,8 +4480,13 @@ pub extern "C" fn print_button_states(
             selected |= bit(item);
         }
     }
-    if breaks & ui_abi::PrintButton::HAS_BREAKS_FLAG == 0 {
+    if flags & ui_abi::PrintButton::HAS_BREAKS_FLAG == 0 {
         enabled &= !bit(ResetBreaks);
+    }
+    if flags & ui_abi::PrintButton::UNSUPPORTED_TITLES_FLAG != 0 {
+        enabled &= !(bit(ApplyRepeatTitles) | bit(RepeatSelectedRows) | bit(RepeatSelectedColumns));
+    } else {
+        enabled &= !bit(ClearUnsupportedTitles);
     }
     enabled | (selected << 32)
 }

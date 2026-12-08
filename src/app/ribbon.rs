@@ -11338,7 +11338,6 @@ impl App {
                 let effective_titles = self.effective_print_title_settings();
                 let unsupported_titles = effective_titles.is_err();
                 let title_settings = effective_titles.as_deref().unwrap_or(s);
-                let title_editable = editable && !unsupported_titles;
                 let whole_break = |column| {
                     let positions = if column { &s.column_breaks } else { &s.row_breaks };
                     self.whole_break_position(column)
@@ -11364,7 +11363,9 @@ impl App {
                         [whole_break(false), whole_break(true), partial_break(false), partial_break(true)],
                         s.has_manual_breaks(),
                     ),
+                    unsupported_titles,
                 );
+                let title_editable = print_state(PrintButton::ApplyRepeatTitles).0;
                 let print_control = |item, message| {
                     let spec = ui_runtime::print_button(item);
                     let (enabled, selected) = print_state(item);
@@ -11373,14 +11374,6 @@ impl App {
                 };
                 let print_command = |item, message| {
                     hint(print_control(item, message), &ui_runtime::print_button(item).label)
-                };
-                let title_command = |item, message, enabled: bool, tooltip: Option<&'static str>| {
-                    let spec = ui_runtime::print_button(item);
-                    hint(
-                        described_command(spec, enabled.then_some(message))
-                            .style(|_, status| command_style(status, false)),
-                        tooltip.unwrap_or(&spec.label),
-                    )
                 };
                 let fit_field = |item, value: &str, message: fn(String) -> Message| {
                     let spec = ui_runtime::print_field(item);
@@ -11629,22 +11622,18 @@ impl App {
                             ]
                             .spacing(5).into(),
                         PrintGroup::RowHeadings => column![]
-                            .extend(unsupported_titles.then(|| title_command(
-                                PrintButton::ClearUnsupportedTitles,
-                                Message::ClearUnsupportedPrintTitles,
-                                editable,
-                                Some("未対応の定義を解除し、このシートの行全体・列全体の指定を残します。元に戻す操作で復元できます。"),
+                            .extend(unsupported_titles.then(|| hint(
+                                print_control(PrintButton::ClearUnsupportedTitles, Message::ClearUnsupportedPrintTitles),
+                                "未対応の定義を解除し、このシートの行全体・列全体の指定を残します。元に戻す操作で復元できます。",
                             )))
                             .push(row![
                                     print_input(PrintField::RepeatRows, self.repeat_title_input(0, title_settings))
                                         .on_input_maybe(title_editable.then_some(Message::RepeatRows))
                                         .on_submit_maybe(title_editable.then_some(Message::ApplyRepeatTitles(false))),
-                                    title_command(PrintButton::ApplyRepeatTitles, Message::ApplyRepeatTitles(false), title_editable, None),
-                                    title_command(
-                                        PrintButton::RepeatSelectedRows,
-                                        Message::RepeatTitlesFromSelection(false),
-                                        title_editable,
-                                        Some("選択範囲の行を、印刷ページごとに繰り返す見出しにします。"),
+                                    print_command(PrintButton::ApplyRepeatTitles, Message::ApplyRepeatTitles(false)),
+                                    hint(
+                                        print_control(PrintButton::RepeatSelectedRows, Message::RepeatTitlesFromSelection(false)),
+                                        "選択範囲の行を、印刷ページごとに繰り返す見出しにします。",
                                     ),
                                 ].spacing(3).align_y(iced::Alignment::Center))
                             .push(row![
@@ -11664,12 +11653,10 @@ impl App {
                                     print_input(PrintField::RepeatColumns, self.repeat_title_input(1, title_settings))
                                         .on_input_maybe(title_editable.then_some(Message::RepeatColumns))
                                         .on_submit_maybe(title_editable.then_some(Message::ApplyRepeatTitles(true))),
-                                    title_command(PrintButton::ApplyRepeatTitles, Message::ApplyRepeatTitles(true), title_editable, None),
-                                    title_command(
-                                        PrintButton::RepeatSelectedColumns,
-                                        Message::RepeatTitlesFromSelection(true),
-                                        title_editable,
-                                        Some("選択範囲の列を、印刷ページごとに繰り返す見出しにします。"),
+                                    print_command(PrintButton::ApplyRepeatTitles, Message::ApplyRepeatTitles(true)),
+                                    hint(
+                                        print_control(PrintButton::RepeatSelectedColumns, Message::RepeatTitlesFromSelection(true)),
+                                        "選択範囲の列を、印刷ページごとに繰り返す見出しにします。",
                                     ),
                                 ].spacing(3).align_y(iced::Alignment::Center),
                                 row![

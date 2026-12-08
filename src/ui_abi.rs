@@ -1389,6 +1389,7 @@ impl PrintButton {
         Self::PartialBreakBeforeColumn,
     ];
     pub const HAS_BREAKS_FLAG: u32 = 1 << (2 * Self::BREAK_SELECTIONS.len());
+    pub const UNSUPPORTED_TITLES_FLAG: u32 = Self::HAS_BREAKS_FLAG << 1;
     pub const ALL: [Self; 26] = [
         Self::Scale,
         Self::ActualSize,

@@ -3129,9 +3129,11 @@ pub(super) fn print_button_states(
     append_range: bool,
     has_range: bool,
     (break_selections, has_breaks): ([Option<bool>; PrintButton::BREAK_SELECTIONS.len()], bool),
+    unsupported_titles: bool,
 ) -> impl Fn(PrintButton) -> (bool, bool) {
-    let breaks = break_selections.into_iter().enumerate().fold(
-        u32::from(has_breaks) * PrintButton::HAS_BREAKS_FLAG,
+    let flags = break_selections.into_iter().enumerate().fold(
+        (u32::from(has_breaks) * PrintButton::HAS_BREAKS_FLAG)
+            | (u32::from(unsupported_titles) * PrintButton::UNSUPPORTED_TITLES_FLAG),
         |packed, (i, selection)| {
             let state = selection.map_or(0, |selected| 1 + u32::from(selected));
             packed | (state << (i * 2))
@@ -3147,7 +3149,7 @@ pub(super) fn print_button_states(
                     scale,
                     append_range.into(),
                     has_range.into(),
-                    breaks,
+                    flags,
                 ),
             )
             .expect("project print button states in Wasm")
@@ -7392,7 +7394,7 @@ mod tests {
     fn bundled_guest_supplies_print_button_states() {
         use PrintButton::*;
         let breaks = ([Some(true), None, Some(false), Some(true)], true);
-        let read_only = print_button_states(false, false, 1., true, true, breaks);
+        let read_only = print_button_states(false, false, 1., true, true, breaks, true);
         for item in PrintButton::ALL {
             assert_eq!(
                 read_only(item),
@@ -7402,7 +7404,7 @@ mod tests {
                 )
             );
         }
-        let invalid_range = print_button_states(true, false, 1., false, true, breaks);
+        let invalid_range = print_button_states(true, false, 1., false, true, breaks, true);
         assert_eq!(invalid_range(BreakBeforeRow), (true, true));
         assert_eq!(invalid_range(BreakBeforeColumn), (false, false));
         assert_eq!(invalid_range(PartialBreakBeforeRow), (true, false));
@@ -7412,13 +7414,19 @@ mod tests {
         assert_eq!(invalid_range(SelectionRange), (true, false));
         assert_eq!(invalid_range(ActualSize), (true, true));
         assert_eq!(invalid_range(ClearSelectionRange), (true, false));
-        let fit_pages = print_button_states(true, true, 1., true, false, ([None; 4], false));
+        assert_eq!(invalid_range(ClearUnsupportedTitles), (true, false));
+        for item in [ApplyRepeatTitles, RepeatSelectedRows, RepeatSelectedColumns] {
+            assert_eq!(invalid_range(item), (false, false));
+        }
+        let fit_pages = print_button_states(true, true, 1., true, false, ([None; 4], false), false);
         assert_eq!(fit_pages(ResetBreaks), (false, false));
         assert_eq!(fit_pages(ActualSize), (true, false));
         assert_eq!(fit_pages(AddSelectionRange), (true, false));
         assert_eq!(fit_pages(ClearSelectionRange), (false, false));
+        assert_eq!(fit_pages(ApplyRepeatTitles), (true, false));
+        assert_eq!(fit_pages(ClearUnsupportedTitles), (false, false));
         assert_eq!(
-            print_button_states(true, false, 0.9, true, true, breaks)(ActualSize),
+            print_button_states(true, false, 0.9, true, true, breaks, false)(ActualSize),
             (true, false)
         );
     }
