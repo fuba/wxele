@@ -836,8 +836,7 @@ impl<'a> NoteStyles<'a> {
         story: &super::word_notes::NoteStory,
         label: &str,
     ) -> Result<Vec<(Paragraph, Vec<Span>, super::docx_headers::BodyPictures)>> {
-        let mut elements = Vec::new();
-        docx::body_paragraphs(&story.markup, &mut elements);
+        let elements = self.styles.body_styles(&story.markup)?;
         let mut marked = false;
         fn has_mark(element: &Element) -> bool {
             (element.namespace_uri() == Some(W)
@@ -855,10 +854,10 @@ impl<'a> NoteStyles<'a> {
                 replace_marks(child, label);
             }
         }
-        let mark_in_story = elements.iter().any(|paragraph| has_mark(paragraph));
+        let mark_in_story = elements.iter().any(|(paragraph, _)| has_mark(paragraph));
         elements
             .into_iter()
-            .map(|source| {
+            .map(|(source, table_styles)| {
                 let mut paragraph = source.clone();
                 replace_marks(&mut paragraph, label);
                 if !marked && !mark_in_story && !label.is_empty() {
@@ -871,7 +870,11 @@ impl<'a> NoteStyles<'a> {
                     paragraph.children.insert(at, super::Node::Element(run));
                 }
                 marked = true;
-                let effective = self.styles.resolve(&paragraph)?;
+                let effective = self.styles.resolve_table_run(
+                    &paragraph,
+                    super::docx_styles::first_run(&paragraph),
+                    &table_styles,
+                )?;
                 let text = docx::paragraph_text(&paragraph);
                 let model = Paragraph {
                     style: docx::style(&effective, &text),
@@ -879,7 +882,7 @@ impl<'a> NoteStyles<'a> {
                     page_break_before: false,
                     format: docx::effective_paragraph_format(&effective, &self.styles.theme),
                 };
-                let spans = read_paragraph(&paragraph, &[], &self.styles, &model)?;
+                let spans = read_paragraph(&paragraph, &table_styles, &self.styles, &model)?;
                 let pictures = self
                     .package
                     .as_deref()
@@ -894,6 +897,10 @@ impl<'a> NoteStyles<'a> {
                 Ok((model, spans, pictures))
             })
             .collect()
+    }
+
+    pub fn tables(&self, story: &super::word_notes::NoteStory) -> Result<super::docx_tables::Tables> {
+        super::docx_tables::read_styled(&story.markup, &self.styles)
     }
 }
 

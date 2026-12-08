@@ -15,7 +15,7 @@ struct SeparatorStory {
 
 #[derive(Clone)]
 pub(super) struct Footnote {
-    paragraphs: Arc<[(Paragraph, Vec<Span>)]>,
+    body: Arc<NoteBody>,
     beneath_text: bool,
     separators: Arc<[Option<SeparatorStory>; 3]>,
     tab_interval: f32,
@@ -282,8 +282,15 @@ fn separator(
 }
 
 impl Footnote {
-    pub fn shape(&self, engine: &mut TextEngine, width: f32) -> Result<Vec<NoteLine>> {
-        if self.paragraphs.is_empty() {
+    pub fn shape(
+        &self,
+        engine: &mut TextEngine,
+        width: f32,
+        body_height: f32,
+        settings: &Headers,
+    ) -> Result<Vec<NoteLine>> {
+        let paragraphs = &self.body.paragraphs;
+        if paragraphs.is_empty() {
             return Ok(Vec::new());
         }
         let mut output = Vec::new();
@@ -299,7 +306,48 @@ impl Footnote {
             .map(|story| separator(engine, Some(story), width, false).map(Arc::new))
             .transpose()?;
         let mut previous_after: f32 = 0.;
-        for (index, (paragraph, spans)) in self.paragraphs.iter().enumerate() {
+        let tables = tables::DocumentBlocks::from_note(&self.body, settings);
+        let mut table_index = 0;
+        let mut skip_until = 0;
+        for (index, (paragraph, spans)) in paragraphs.iter().zip(&self.body.spans).enumerate() {
+            if index < skip_until {
+                continue;
+            }
+            if let Some(table) = self.body.tables.get(table_index)
+                && table.paragraphs.start == index
+            {
+                table_index += 1;
+                let capacity = body_height - first.height.max(continuation.height);
+                if capacity > 1.
+                    && let Ok(blocks) = tables.section(
+                        engine,
+                        0.,
+                        SectionWidths { initial: width, narrowest: width, variable: false },
+                        capacity,
+                        table.paragraphs.clone(),
+                    )
+                    && !blocks.is_empty()
+                {
+                    for block in blocks {
+                        let gap = std::mem::take(&mut previous_after).max(block.before);
+                        output.push(NoteLine {
+                            height: gap + block.height(),
+                            draws: block.draws.into_iter().map(|draw| {
+                                transform_draw(draw, 1., 0., gap)
+                            }).collect(),
+                            beneath_text: self.beneath_text,
+                            separator: Arc::clone(if output.is_empty() { &first } else { &continuation }),
+                            notice_after: notice.clone(),
+                            borders: None,
+                            preferred_break_after: !block.rules.keep_next,
+                            keep_with_next_line: block.rules.keep_next,
+                        });
+                        previous_after = block.after;
+                    }
+                    skip_until = table.paragraphs.end;
+                    continue;
+                }
+            }
             let before =
                 previous_after.max(paragraph.format.before_points(paragraph.style.size, false));
             previous_after = paragraph
@@ -317,9 +365,9 @@ impl Footnote {
             )?;
             let borders = paragraph.format.word_borders.as_ref().map(|borders| {
                 let joined_before = index.checked_sub(1).is_some_and(|previous| {
-                    paragraph_borders_join(&self.paragraphs[previous].0, paragraph)
+                    paragraph_borders_join(&paragraphs[previous], paragraph)
                 });
-                let joined_after = self.paragraphs.get(index + 1).is_some_and(|(next, _)| {
+                let joined_after = paragraphs.get(index + 1).is_some_and(|next| {
                     paragraph_borders_join(paragraph, next)
                 });
                 Arc::new(ParagraphBorderFragment {
@@ -333,7 +381,7 @@ impl Footnote {
             });
             let line_count = lines.len().max(1);
             let rules = paragraph.format.pagination;
-            let has_next_paragraph = index + 1 < self.paragraphs.len();
+            let has_next_paragraph = index + 1 < paragraphs.len();
             let mut push_line = |index: usize, top: f32, height: f32, content: &[Draw]| {
                 let gap = if index == 0 { before } else { 0. };
                 let last = index + 1 == line_count;
@@ -416,7 +464,7 @@ fn marker_span(range: std::ops::Range<usize>, style: Style) -> Span {
 #[derive(Default)]
 pub(super) struct PreparedNotes {
     pub footnotes: Vec<Vec<(usize, Footnote)>>,
-    pub trailing: std::collections::BTreeMap<usize, [TrailingNoteBody; 2]>,
+    pub trailing: std::collections::BTreeMap<usize, [NoteBody; 2]>,
     separators: [Arc<[Option<SeparatorStory>; 3]>; 2],
 }
 
@@ -463,9 +511,10 @@ impl PreparedNotes {
 }
 
 #[derive(Default)]
-pub(super) struct TrailingNoteBody {
+pub(super) struct NoteBody {
     pub paragraphs: Vec<Paragraph>,
     pub spans: Vec<Vec<Span>>,
+    pub tables: Vec<crate::formats::docx_tables::Table>,
 }
 
 pub(super) fn prepare(
@@ -484,7 +533,7 @@ pub(super) fn prepare(
     let print_hidden_text = layout_settings.print_hidden_text;
     let tab_interval = layout_settings.tab_interval;
     let mut by_paragraph = vec![Vec::new(); paragraphs_len];
-    let mut trailing = std::collections::BTreeMap::<usize, [TrailingNoteBody; 2]>::new();
+    let mut trailing = std::collections::BTreeMap::<usize, [NoteBody; 2]>::new();
     let styles = word_runs::NoteStyles::read(doc)?;
     let prepare_separator = |story: Option<word_notes::NoteStory>| -> Result<_> {
         story
@@ -617,7 +666,10 @@ pub(super) fn prepare(
                 tables::omit_hidden_text(paragraph, spans, Some(pictures), &mut []);
             }
         }
-        let paragraphs = paragraphs
+        let tables = styles.tables(story).ok()
+            .filter(|plan| plan.paragraphs == paragraphs.len())
+            .map_or_else(Vec::new, |plan| plan.tables);
+        let (paragraphs, spans) = paragraphs
             .into_iter()
             .map(|(paragraph, spans, pictures)| {
                 if pictures.inline.is_empty() {
@@ -626,10 +678,11 @@ pub(super) fn prepare(
                     paragraph_with_pictures(&paragraph, &spans, &pictures.inline)
                 }
             })
-            .collect::<Vec<_>>();
+            .unzip();
+        let body = NoteBody { paragraphs, spans, tables };
         let inline_note = if footnote && !options.section_end {
             Some(Footnote {
-                paragraphs: paragraphs.into(),
+                body: Arc::new(body),
                 beneath_text: options.beneath_text,
                 separators: Arc::clone(&separators[kind]),
                 tab_interval,
@@ -647,13 +700,21 @@ pub(super) fn prepare(
                 paragraphs_len
             };
             let target = &mut trailing.entry(end).or_default()[kind];
-            for (paragraph, spans) in paragraphs {
-                target.paragraphs.push(paragraph);
-                target.spans.push(spans);
-            }
+            let first = target.paragraphs.len();
+            target.paragraphs.extend(body.paragraphs);
+            target.spans.extend(body.spans);
+            target.tables.extend(body.tables.into_iter().map(|mut table| {
+                table.paragraphs.start += first;
+                table.paragraphs.end += first;
+                for cell in table.rows.iter_mut().flat_map(|row| &mut row.cells) {
+                    cell.paragraphs.start += first;
+                    cell.paragraphs.end += first;
+                }
+                table
+            }));
             // Page-based numbering follows the page bearing the reference.
             restart.map(|restart| Footnote {
-                paragraphs: Arc::from([]),
+                body: Arc::new(NoteBody::default()),
                 beneath_text: false,
                 separators: Arc::clone(&separators[kind]),
                 tab_interval,
@@ -801,6 +862,39 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn table_cells_print_side_by_side_in_footnotes_and_endnotes() {
+        let table = r#"<w:tbl><w:tblPr><w:tblW w:w="2880" w:type="dxa"/><w:tblLayout w:type="fixed"/>
+            <w:tblBorders><w:insideV w:val="single" w:sz="8" w:color="008000"/></w:tblBorders></w:tblPr>
+            <w:tblGrid><w:gridCol w:w="1440"/><w:gridCol w:w="1440"/></w:tblGrid>
+            <w:tr><w:tc><w:p><w:r><w:t>Left</w:t></w:r></w:p></w:tc>
+            <w:tc><w:p><w:r><w:t>Right</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+        for kind in ["footnote", "endnote"] {
+            let mut doc = fixture(
+                r#"<w:p><w:r><w:t>Anchor</w:t><w:footnoteReference w:id="7"/></w:r></w:p>"#,
+                &format!(r#"<w:p><w:r><w:footnoteRef/><w:t>Table note</w:t></w:r></w:p>{table}"#),
+            );
+            if kind == "endnote" {
+                let package = Arc::make_mut(doc.package.as_mut().unwrap());
+                for part in ["word/document.xml", "word/_rels/document.xml.rels", "word/footnotes.xml"] {
+                    let xml = String::from_utf8(package.parts.remove(part).unwrap()).unwrap();
+                    package.parts.insert(part.replace("footnote", "endnote"), xml.replace("footnote", "endnote").into_bytes());
+                }
+            }
+            let pages = crate::layout::pages(&doc, &mut TextEngine::default()).unwrap();
+            let draws = &pages.last().unwrap().draws;
+            let position = |text| draws.iter().find_map(|draw| match draw {
+                Draw::Glyph(glyph) if glyph.unicode == text => Some((glyph.x, glyph.y)),
+                _ => None,
+            }).unwrap();
+            let left = position("L");
+            let right = position("R");
+            assert!((left.1 - right.1).abs() < 0.1 && right.0 - left.0 > 60., "{kind}");
+            assert!(draws.iter().any(|draw| matches!(draw, Draw::Line { x, y, x2, y2,
+                color: [0, 128, 0], .. } if x == x2 && y < y2)), "{kind}");
+        }
     }
 
     #[test]

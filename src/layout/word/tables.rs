@@ -267,8 +267,8 @@ fn hidden_text_cannot_leave_ruby_on_part_of_a_grapheme() {
 
 pub(super) struct DocumentBlocks<'a> {
     paragraphs: Cow<'a, [Paragraph]>,
-    rich: Vec<Vec<crate::formats::word_runs::Span>>,
-    tables: Vec<Table>,
+    rich: Cow<'a, [Vec<crate::formats::word_runs::Span>]>,
+    tables: Cow<'a, [Table]>,
     pictures: Vec<crate::formats::docx_headers::BodyPictures>,
     settings: &'a Headers,
     notes: notes::PreparedNotes,
@@ -340,12 +340,23 @@ impl<'a> DocumentBlocks<'a> {
         }
         Ok(Self {
             paragraphs,
-            rich,
-            tables,
+            rich: Cow::Owned(rich),
+            tables: Cow::Owned(tables),
             pictures,
             settings,
             notes,
         })
+    }
+
+    pub(super) fn from_note(body: &'a notes::NoteBody, settings: &'a Headers) -> Self {
+        Self {
+            paragraphs: Cow::Borrowed(&body.paragraphs),
+            rich: Cow::Borrowed(&body.spans),
+            tables: Cow::Borrowed(&body.tables),
+            pictures: vec![],
+            settings,
+            notes: notes::PreparedNotes::default(),
+        }
     }
 
     fn pictures(
@@ -530,6 +541,7 @@ impl<'a> DocumentBlocks<'a> {
         )?;
         self.attach_notes(&mut text, cursor);
         result.extend(text);
+        let body_height = body;
         let bodies = self.notes.trailing.get(&range.end).into_iter().flatten();
         for (kind, body) in [NoteKind::Footnote, NoteKind::Endnote]
             .into_iter()
@@ -538,7 +550,19 @@ impl<'a> DocumentBlocks<'a> {
             if body.paragraphs.is_empty() {
                 continue;
             }
-            let mut notes = paragraph_blocks(
+            let table_notes = (!body.tables.is_empty()).then(|| {
+                DocumentBlocks::from_note(body, self.settings).section(
+                    engine,
+                    left,
+                    SectionWidths { initial: widths.initial, narrowest: widths.narrowest, variable: widths.variable },
+                    body_height,
+                    0..body.paragraphs.len(),
+                )
+            });
+            let mut notes = if let Some(Ok(blocks)) = table_notes {
+                blocks
+            } else {
+                paragraph_blocks(
                 &body.paragraphs,
                 &body.spans,
                 engine,
@@ -546,7 +570,8 @@ impl<'a> DocumentBlocks<'a> {
                 widths.initial,
                 widths.variable,
                 (self.settings, false, &[], false),
-            )?;
+                )?
+            };
             if let Some(separator) =
                 self.notes
                     .trailing_separator(engine, left, widths.initial, kind)?

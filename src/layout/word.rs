@@ -2590,7 +2590,13 @@ fn paginate(
                 std::mem::take(&mut block.notes)
                     .into_iter()
                     .map(|(offset, note)| {
-                        let lines = note.shape(engine, output.current.footnote_width)?;
+                        let physical = output.current.physical_body;
+                        let lines = note.shape(
+                            engine,
+                            output.current.footnote_width,
+                            physical[1] - physical[0],
+                            output.furniture.definitions,
+                        )?;
                         let height = lines.iter().map(|line| line.height).sum::<f32>();
                         Ok::<_, String>((offset, lines, height, note.restart))
                     })

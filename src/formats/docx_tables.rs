@@ -1595,6 +1595,7 @@ pub(crate) struct Tables {
     pub paragraphs: usize,
     pub tables: Vec<Table>,
 }
+#[derive(Clone)]
 pub(crate) struct Table {
     pub paragraphs: Range<usize>,
     pub grid: Vec<f32>,
@@ -1665,6 +1666,7 @@ impl Table {
         Ok((width, grid))
     }
 }
+#[derive(Clone)]
 pub(crate) struct Row {
     pub cells: Vec<Cell>,
     pub grid_after: usize,
@@ -1740,6 +1742,7 @@ fn set_ordered_cell_property(props: &mut Element, name: &str, value: &str) {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Cell {
     pub paragraphs: Range<usize>,
     pub column: usize,
