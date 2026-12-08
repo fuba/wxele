@@ -5864,6 +5864,43 @@ fn generated_doc_without_marker_can_save_a_new_table_row() {
 }
 
 #[test]
+fn doc_ruby_rebuild_requires_a_lossless_match_without_the_marker() {
+    use super::super::word_selection::edit_ruby_reading;
+
+    for opaque_stream in [false, true] {
+        let path = std::env::temp_dir().join(format!("wxele-unmarked-ruby-{}.doc", new_chart_id()));
+        let mut doc = Document::new(Kind::Document);
+        doc.set_text("😀東京");
+        crate::formats::save(&mut doc, &path).unwrap();
+        {
+            let mut file = cfb::open_rw(&path).unwrap();
+            file.remove_stream(GENERATED_DOC_MARKER).unwrap();
+            if opaque_stream {
+                file.create_stream("/Unrecognized")
+                    .unwrap()
+                    .write_all(b"keep this data")
+                    .unwrap();
+            }
+            file.flush().unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+        let mut doc = crate::formats::open(&path).unwrap();
+        edit_ruby_reading(&mut doc, "😀".len().."😀東京".len(), Some("とうきょう")).unwrap();
+        let result = crate::formats::save(&mut doc, &path);
+        if opaque_stream {
+            assert!(result.unwrap_err().contains("DOCX"));
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        } else {
+            result.unwrap();
+            let reopened = crate::formats::open(&path).unwrap();
+            assert_eq!(reopened.text(), "😀東京");
+            assert_eq!(docx::body_ruby_readings(&reopened).unwrap()[0].reading, "とうきょう");
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
 fn generated_doc_writes_wide_styled_table_rows_to_the_data_stream() {
     use super::super::docx_tables::{self, CellBorderTarget, CellTextDirection, TableLayoutEdit};
 
@@ -7374,8 +7411,8 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
         _ => BTreeMap::new(),
     };
     let ruby_changed = body_ruby_changed || !header_edits.is_empty();
-    if generated
-        && ruby_changed
+    if ruby_changed
+        && (generated || matches_generated_doc_without_marker(&bytes, &original, source)?)
         && let Ok(mut rebuilt) = generated_edit_document(doc)
         && let Ok((saved, bytes)) = build_generated_document(&rebuilt)
     {
