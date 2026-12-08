@@ -120,6 +120,8 @@
 
 ### 検証・実装の記録
 
+- `3d9f597c` は Apple Silicon と Intel Mac 向けにテストコードを含むリリース設定のコンパイル検査を通過した。Wasm UI は Windows 配布版と一致し、Linux 配布版との差は診断用ソースパスの区切りだけだった。外部インポートは 0 件。Windows・macOS・Linux の x64／Arm64 計 6 構成で依存監査が通過した。Windows 上で最小の ARM64 Mach-O オブジェクトをリンクする検査は macOS SDK の `libSystem` が見つからず終了した。macOS 配布物のリンク・署名・起動・印刷は未検証。終了時の Windows と WSL の Cargo レジストリ・target は計 4,793,480,880 バイト。証跡は `artifacts/macos-3d9f597c/`。
+
 - `3d9f597c` の Linux x64 配布版をローカルで作成した。tar.gz から展開した 1,047 ファイルを目録とハッシュで検証し、Noto Sans CJK・Noto Serif CJK・カラー絵文字を含むフォントとライセンス 29 件を照合した。展開した実行ファイルで 6 形式を計 7 ページの PDF に出力し、XLSX の太字・二重下線付きふりがなを画面と印刷レイアウトで確認した。アーカイブは `dist/linux-3d9f597c/`、証跡は `artifacts/linux-3d9f597c/`。終了時の Windows と WSL の Cargo レジストリ・target は計 4,486,656,367 バイトだった。
 
 - `3d9f597c` の Windows x64 配布版をローカルで作成した。ZIP の 899 件を目録とハッシュで照合し、同梱実行ファイルで XLSX・XLS・DOCX・DOC・PPTX・PPT を計 7 ページの PDF に出力した。内蔵の画面検証コマンドで、ふりがなを付ける前の書式欄と、保存済みの左寄せ・全角カタカナ・太字・二重下線の表示を確認した。新規ふりがなの保存・再読込も確認した。出力先は `dist/windows-3d9f597c/`、証跡は `artifacts/windows-3d9f597c/`。終了時の Windows と WSL の Cargo レジストリ・target は計 4,784,477,575 バイトで、GitHub Actions の実行は 0 件だった。
