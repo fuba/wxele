@@ -917,6 +917,41 @@ fn xls_conversion_accepts_an_implicit_explicit_start_page_of_one() {
 }
 
 #[test]
+fn xls_conversion_distinguishes_print_defaults_from_changed_settings() {
+    let package = |setup: &str| {
+        let mut package = Package::default();
+        let worksheet = super::xml::parse(
+            format!(r#"<worksheet xmlns="{NS}"><pageSetup {setup}/></worksheet>"#).as_bytes(),
+        )
+        .unwrap();
+        package.put("xl/worksheets/sheet1.xml", &worksheet);
+        package
+    };
+    let source = package("");
+    assert!(equivalent_for_xls(
+        &source,
+        package(concat!(
+            r#"scale="100" fitToWidth="1" fitToHeight="1" pageOrder="downThenOver" "#,
+            r#"errors="displayed" cellComments="none" blackAndWhite="0" draft="false" "#,
+            r#"useFirstPageNumber="0""#,
+        )),
+    ));
+    for setup in [
+        r#"scale="90""#,
+        r#"fitToWidth="2""#,
+        r#"fitToHeight="0""#,
+        r#"pageOrder="overThenDown""#,
+        r#"errors="blank""#,
+        r#"cellComments="atEnd""#,
+        r#"blackAndWhite="1""#,
+        r#"draft="true""#,
+        r#"useFirstPageNumber="1""#,
+    ] {
+        assert!(!equivalent_for_xls(&source, package(setup)), "{setup}");
+    }
+}
+
+#[test]
 fn xls_conversion_accepts_a_group_containing_only_automatic_breaks() {
     let package = |markup: &str| {
         let root = super::xml::parse(
@@ -2748,11 +2783,23 @@ pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) 
                     "firstPageNumber",
                 ] {
                     match (original_setup.attr(attribute), setup.attr(attribute)) {
-                        (None, Some(_))
-                            if !matches!(
-                                attribute,
-                                "copies" | "horizontalDpi" | "verticalDpi" | "firstPageNumber"
-                            ) =>
+                        (None, Some(rebuilt))
+                            if match attribute {
+                                // The regenerated stock and orientation can come from the
+                                // printer relationship or the sheet's automatic paper mode.
+                                "orientation" | "paperSize" => true,
+                                "scale" => rebuilt.trim().parse::<u32>() == Ok(100),
+                                "fitToWidth" | "fitToHeight" => {
+                                    rebuilt.trim().parse::<u32>() == Ok(1)
+                                }
+                                "pageOrder" => rebuilt.trim() == "downThenOver",
+                                "errors" => rebuilt.trim() == "displayed",
+                                "cellComments" => rebuilt.trim() == "none",
+                                "blackAndWhite" | "draft" | "useFirstPageNumber" => {
+                                    same_print_boolean(rebuilt, "0")
+                                }
+                                _ => false,
+                            } =>
                         {
                             setup.remove_attribute(attribute)
                         }
