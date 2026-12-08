@@ -3987,6 +3987,34 @@ pub(super) fn print_field(item: PrintField) -> &'static RibbonInput {
     })
 }
 
+pub(super) fn print_feed_options(item: PrintField) -> &'static [(u16, String)] {
+    type Choices = Vec<(u16, String)>;
+    static TRAYS: OnceLock<Choices> = OnceLock::new();
+    static DUPLEX: OnceLock<Choices> = OnceLock::new();
+    let choices = match item {
+        PrintField::PaperSource => &TRAYS,
+        PrintField::Duplex => &DUPLEX,
+        _ => unreachable!("print feed field"),
+    };
+    choices.get_or_init(|| {
+        UI.with_borrow_mut(|ui| {
+            (4..)
+                .step_by(2)
+                .map_while(|part| {
+                    let mut read = |part| {
+                        ui.print_field
+                            .call(&mut ui.store, (item as u32, part))
+                            .expect("read print feed choice in Wasm")
+                    };
+                    let code = read(part).checked_sub(1)?;
+                    let label = read(part + 1);
+                    Some((u16::try_from(code).expect("print feed code"), ui.text(label)))
+                })
+                .collect()
+        })
+    })
+}
+
 type PrintItemOptions = (RibbonInput, Vec<(crate::ui_abi::PrintItemChoice, String)>);
 
 pub(super) fn print_item(item: crate::ui_abi::PrintItem) -> &'static PrintItemOptions {
@@ -6027,6 +6055,33 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn bundled_guest_defines_print_feed_choices() {
+        let options = |field| {
+            print_feed_options(field)
+                .iter()
+                .map(|(code, label)| (*code, label.as_str()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            options(PrintField::PaperSource),
+            [
+                (0, "既定のトレイ"),
+                (1, "上段"),
+                (2, "下段"),
+                (3, "中段"),
+                (4, "手差し"),
+                (5, "封筒"),
+                (7, "自動給紙"),
+                (11, "大容量"),
+            ]
+        );
+        assert_eq!(
+            options(PrintField::Duplex),
+            [(0, "既定の印刷面"), (1, "片面"), (2, "長辺とじ"), (3, "短辺とじ")]
+        );
     }
 
     #[test]

@@ -4640,6 +4640,29 @@ pub extern "C" fn print_field(index: u32, part: u32) -> u64 {
             u64::from_le_bytes([width, caption, 0, text_size, vertical, horizontal, 0, 0])
         }
         3 => word_decoration_string(hint),
+        n if n >= 4 => {
+            let choices: &[(u16, &str)] = match item {
+                PaperSource => &[
+                    (0, "既定のトレイ"),
+                    (1, "上段"),
+                    (2, "下段"),
+                    (3, "中段"),
+                    (4, "手差し"),
+                    (5, "封筒"),
+                    (7, "自動給紙"),
+                    (11, "大容量"),
+                ],
+                Duplex => &[(0, "既定の印刷面"), (1, "片面"), (2, "長辺とじ"), (3, "短辺とじ")],
+                _ => return 0,
+            };
+            choices.get(((n - 4) / 2) as usize).map_or(0, |&(code, label)| {
+                if n.is_multiple_of(2) {
+                    u64::from(code) + 1
+                } else {
+                    word_decoration_string(label)
+                }
+            })
+        }
         _ => 0,
     }
 }

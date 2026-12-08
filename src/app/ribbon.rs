@@ -294,36 +294,12 @@ struct CellBorderWidth(u8);
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct CategoryAlignmentChoice(Option<ChartCategoryAlignment>);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct PaperSourceChoice(Option<i16>);
+#[derive(Clone, PartialEq, Eq)]
+struct PrintFeedChoice<T>(T, String);
 
-impl std::fmt::Display for PaperSourceChoice {
+impl<T> std::fmt::Display for PrintFeedChoice<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self.0 {
-            None => "既定のトレイ",
-            Some(1) => "上段",
-            Some(2) => "下段",
-            Some(3) => "中段",
-            Some(4) => "手差し",
-            Some(5) => "封筒",
-            Some(7) => "自動給紙",
-            Some(11) => "大容量",
-            Some(id) => return write!(f, "トレイ {id}"),
-        })
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct DuplexChoice(Option<PrintDuplex>);
-
-impl std::fmt::Display for DuplexChoice {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self.0 {
-            None => "既定の印刷面",
-            Some(PrintDuplex::SingleSided) => "片面",
-            Some(PrintDuplex::LongEdge) => "長辺とじ",
-            Some(PrintDuplex::ShortEdge) => "短辺とじ",
-        })
+        f.write_str(&self.1)
     }
 }
 
@@ -2101,29 +2077,34 @@ impl App {
     fn print_feed_controls(settings: &PrintSettings, chart: bool) -> Element<'static, Message> {
         let source_style = ui_runtime::print_field(PrintField::PaperSource);
         let duplex_style = ui_runtime::print_field(PrintField::Duplex);
-        let source = PaperSourceChoice(settings.paper_source);
-        let mut sources = [
-            None,
-            Some(1),
-            Some(2),
-            Some(3),
-            Some(4),
-            Some(5),
-            Some(7),
-            Some(11),
-        ]
-        .map(PaperSourceChoice)
-        .to_vec();
-        if !sources.contains(&source) {
-            sources.push(source);
-        }
-        let duplex = [
-            None,
-            Some(PrintDuplex::SingleSided),
-            Some(PrintDuplex::LongEdge),
-            Some(PrintDuplex::ShortEdge),
-        ]
-        .map(DuplexChoice);
+        let mut sources: Vec<_> = ui_runtime::print_feed_options(PrintField::PaperSource)
+            .iter()
+            .map(|(id, label)| PrintFeedChoice((*id != 0).then_some(*id as i16), label.clone()))
+            .collect();
+        let source = sources
+            .iter()
+            .find(|choice| choice.0 == settings.paper_source)
+            .cloned()
+            .unwrap_or_else(|| {
+                let id = settings.paper_source.expect("default tray in Wasm");
+                let source = PrintFeedChoice(Some(id), format!("トレイ {id}"));
+                sources.push(source.clone());
+                source
+            });
+        let duplex: Vec<_> = ui_runtime::print_feed_options(PrintField::Duplex)
+            .iter()
+            .map(|(code, label)| {
+                let value = match code {
+                    0 => None,
+                    1 => Some(PrintDuplex::SingleSided),
+                    2 => Some(PrintDuplex::LongEdge),
+                    3 => Some(PrintDuplex::ShortEdge),
+                    _ => unreachable!("print duplex code"),
+                };
+                PrintFeedChoice(value, label.clone())
+            })
+            .collect();
+        let selected_duplex = duplex.iter().find(|choice| choice.0 == settings.duplex).cloned();
         column![
             pick_list(sources, Some(source), move |choice| {
                 if chart {
@@ -2136,7 +2117,7 @@ impl App {
             .padding(source_style.padding)
             .width(source_style.width)
             .style(toolbar_picker),
-            pick_list(duplex, Some(DuplexChoice(settings.duplex)), move |choice| {
+            pick_list(duplex, selected_duplex, move |choice| {
                 if chart {
                     Message::ChartPrintSetup(ChartPrintOption::Duplex(choice.0))
                 } else {
