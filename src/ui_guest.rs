@@ -619,6 +619,9 @@ pub extern "C" fn sheet_ruby_spec(index: u32, part: u32) -> u64 {
         4..=7 if index == TextKind as u32 => word_decoration_string(
             ["変換なし", "ひらがな", "全角カタカナ", "半角カタカナ"][(part - 4) as usize],
         ),
+        4..=8 if index == Emphasis as u32 => {
+            word_decoration_string(["太字", "斜体", "下線", "二重下線", "取消線"][(part - 4) as usize])
+        }
         _ => 0,
     }
 }

@@ -1227,15 +1227,17 @@ impl App {
                     R::Emphasis => {
                         use PhoneticEmphasis::*;
                         let commands = [
-                            (Bold, IconKind::Bold, "太字"),
-                            (Italic, IconKind::Italic, "斜体"),
-                            (Underline, IconKind::Underline, "下線"),
-                            (Strike, IconKind::Strike, "取消線"),
+                            (Bold, IconKind::Bold),
+                            (Italic, IconKind::Italic),
+                            (Underline, IconKind::Underline),
+                            (DoubleUnderline, IconKind::DoubleUnderline),
+                            (Strike, IconKind::Strike),
                         ];
-                        let mut active = [has_phonetics; 4];
-                        let mut any_active = [false; 4];
+                        let mut active = commands.map(|_| has_phonetics);
+                        let mut any_active = commands.map(|_| false);
+                        let labels = ui_runtime::sheet_ruby_emphasis_labels();
                         for cell in self.selected_phonetic_cells(sheet) {
-                            for (index, &(emphasis, _, _)) in commands.iter().enumerate() {
+                            for (index, &(emphasis, _)) in commands.iter().enumerate() {
                                 let on = emphasis.active(cell);
                                 active[index] &= on;
                                 any_active[index] |= on;
@@ -1244,7 +1246,8 @@ impl App {
                         row![]
                             .spacing(2)
                             .extend(commands.into_iter().enumerate().map(
-                                |(index, (emphasis, icon, label))| {
+                                |(index, (emphasis, icon))| {
+                                    let label = labels[index].as_str();
                                     let selected = active[index];
                                     let mixed = enabled && any_active[index] && !selected;
                                     hint(

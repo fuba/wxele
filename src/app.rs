@@ -2157,6 +2157,7 @@ mod format_editor_tests {
         let _ = app.update(Message::ToggleSheetPhonetic(PhoneticEmphasis::Bold));
         let _ = app.update(Message::ToggleSheetPhonetic(PhoneticEmphasis::Italic));
         let _ = app.update(Message::ToggleSheetPhonetic(PhoneticEmphasis::Underline));
+        let _ = app.update(Message::ToggleSheetPhonetic(PhoneticEmphasis::DoubleUnderline));
         let _ = app.update(Message::ToggleSheetPhonetic(PhoneticEmphasis::Strike));
         formats::save(app.doc_mut(), &path).unwrap();
         let saved = formats::open(&path).unwrap();
@@ -2166,7 +2167,7 @@ mod format_editor_tests {
         let cell = sheets[0].cell(1, 1).unwrap();
         let font = cell.phonetic_font.as_ref().unwrap();
         assert!(font.bold && font.italic);
-        assert_eq!(font.underline, "single");
+        assert_eq!(font.underline, "double");
         assert!(font.strike);
         assert!(!cell.style.bold && !cell.style.italic);
         assert_eq!(
@@ -2695,6 +2696,7 @@ mod format_editor_tests {
         let _ = app.update(Message::ToggleSheetPhonetic(PhoneticEmphasis::Bold));
         let _ = app.update(Message::ToggleSheetPhonetic(PhoneticEmphasis::Italic));
         let _ = app.update(Message::ToggleSheetPhonetic(PhoneticEmphasis::Underline));
+        let _ = app.update(Message::ToggleSheetPhonetic(PhoneticEmphasis::DoubleUnderline));
         let _ = app.update(Message::ToggleSheetPhonetic(PhoneticEmphasis::Strike));
         formats::save(app.doc_mut(), &path).unwrap();
         app.tabs[0].doc = formats::open(&path).unwrap();
@@ -2716,7 +2718,7 @@ mod format_editor_tests {
             ("Yu Gothic", 8.5, [18, 52, 86])
         );
         assert!(font.bold && font.italic);
-        assert_eq!(font.underline, "single");
+        assert_eq!(font.underline, "double");
         assert!(font.strike);
         let parent = &sheets[0].cell(1, 1).unwrap().style;
         assert!(!parent.bold && !parent.italic);
@@ -35561,6 +35563,7 @@ pub enum PhoneticEmphasis {
     Bold,
     Italic,
     Underline,
+    DoubleUnderline,
     Strike,
 }
 
@@ -35570,9 +35573,11 @@ impl PhoneticEmphasis {
         match self {
             Self::Bold => style.unwrap_or(&cell.style).bold,
             Self::Italic => style.unwrap_or(&cell.style).italic,
-            Self::Underline => {
-                style.is_some_and(|font| !matches!(font.underline.as_str(), "" | "none"))
-            }
+            Self::Underline => style.is_some_and(|font| {
+                !matches!(font.underline.as_str(), "" | "none" | "double" | "doubleAccounting")
+            }),
+            Self::DoubleUnderline => style
+                .is_some_and(|font| matches!(font.underline.as_str(), "double" | "doubleAccounting")),
             Self::Strike => style.is_some_and(|font| font.strike),
         }
     }
@@ -35582,6 +35587,7 @@ impl PhoneticEmphasis {
             Self::Bold => font.bold = enabled,
             Self::Italic => font.italic = enabled,
             Self::Underline => font.underline = if enabled { "single" } else { "none" }.into(),
+            Self::DoubleUnderline => font.underline = if enabled { "double" } else { "none" }.into(),
             Self::Strike => font.strike = enabled,
         }
     }

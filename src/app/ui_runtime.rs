@@ -4902,6 +4902,21 @@ pub(super) fn ruby_range_neighbor(
     ruby_neighbor(candidates, cursor, forward).map(|(start, end)| (start as usize, end as usize))
 }
 
+pub(super) fn sheet_ruby_emphasis_labels() -> &'static [String; 5] {
+    static LABELS: OnceLock<[String; 5]> = OnceLock::new();
+    LABELS.get_or_init(|| {
+        UI.with_borrow_mut(|ui| {
+            [4, 5, 6, 7, 8].map(|part| {
+                let label = ui
+                    .sheet_ruby_spec
+                    .call(&mut ui.store, (SheetRubyControl::Emphasis as u32, part))
+                    .expect("read spreadsheet ruby emphasis label in Wasm");
+                ui.text(label)
+            })
+        })
+    })
+}
+
 pub(super) fn sheet_ruby_button(item: SheetRubyControl) -> &'static RibbonButton {
     static BUTTONS: [OnceLock<RibbonButton>; SheetRubyControl::ALL.len()] =
         [const { OnceLock::new() }; SheetRubyControl::ALL.len()];
@@ -6201,6 +6216,7 @@ mod tests {
         assert_eq!(sheet_ruby_field(Reading).label, "読み仮名");
         assert!(sheet_ruby_field(Reading).hint.contains("Enter"));
         assert!(!sheet_ruby_button(Show).icon.is_empty());
+        assert_eq!(sheet_ruby_emphasis_labels()[3], "二重下線");
     }
 
     #[test]
