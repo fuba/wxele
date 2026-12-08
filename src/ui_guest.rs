@@ -3397,8 +3397,11 @@ pub extern "C" fn ribbon_command_page(
     direction: f32,
 ) -> f32 {
     let overlap = f32::from(RIBBON_HEADER_BUTTON_HEIGHT).min(width / 2.);
-    let end = (content - width).max(0.);
-    (offset + direction * (width - overlap)).clamp(0., end)
+    ribbon_scroll_limit(offset + direction * (width - overlap), width, content)
+}
+
+fn ribbon_scroll_limit(offset: f32, width: f32, content: f32) -> f32 {
+    offset.clamp(0., (content - width).max(0.))
 }
 
 #[unsafe(no_mangle)]
@@ -3415,8 +3418,7 @@ pub extern "C" fn ribbon_wheel_scroll(
         return offset;
     }
     let delta = if line_units != 0 { -60. * y } else { -y };
-    let end = (content - width).max(0.);
-    (offset + delta).clamp(0., end)
+    ribbon_scroll_limit(offset + delta, width, content)
 }
 
 #[unsafe(no_mangle)]
@@ -3441,14 +3443,20 @@ pub extern "C" fn ribbon_tab_viewport(visible: u32, width: f32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ribbon_tab_page(visible: u32, offset: f32, width: f32, forward: i32) -> f32 {
+pub extern "C" fn ribbon_tab_page(
+    visible: u32, offset: f32, width: f32, content: f32, forward: i32,
+) -> f32 {
+    ribbon_scroll_limit(ribbon_tab_page_offset(visible, offset, width, forward != 0), width, content)
+}
+
+fn ribbon_tab_page_offset(visible: u32, offset: f32, width: f32, forward: bool) -> f32 {
     if width <= 0. {
         return offset;
     }
     let mut start = 0.;
     for (_, label) in visible_ribbon_tabs(visible) {
         let end = start + f32::from(ribbon_tab_width(label));
-        if forward != 0 {
+        if forward {
             // Start the next page with the first tab that was not fully visible.
             if start > offset && end > offset + width {
                 return start.min(offset + width);
@@ -3458,7 +3466,7 @@ pub extern "C" fn ribbon_tab_page(visible: u32, offset: f32, width: f32, forward
         }
         start = end + f32::from(RIBBON_TAB_SPACING);
     }
-    if forward != 0 {
+    if forward {
         let end = start - f32::from(RIBBON_TAB_SPACING);
         (offset + width).min(end - width).max(offset)
     } else {
@@ -3476,21 +3484,25 @@ pub extern "C" fn ribbon_tab_text(index: i32, caption: i32) -> u64 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ribbon_tab_reveal(visible: u32, target: u32, offset: f32, width: f32) -> f32 {
+pub extern "C" fn ribbon_tab_reveal(
+    visible: u32, target: u32, offset: f32, width: f32, content: f32,
+) -> f32 {
     let mut start = 0.;
     for (index, label) in visible_ribbon_tabs(visible) {
         let end = start + f32::from(ribbon_tab_width(label));
         if index as u32 == target {
-            return ribbon_range_reveal(start, end, offset, width);
+            return ribbon_range_reveal(start, end, offset, width, content);
         }
         start = end + f32::from(RIBBON_TAB_SPACING);
     }
-    offset
+    ribbon_scroll_limit(offset, width, content)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ribbon_range_reveal(start: f32, end: f32, offset: f32, width: f32) -> f32 {
-    offset.clamp((end - width).min(start), start)
+pub extern "C" fn ribbon_range_reveal(
+    start: f32, end: f32, offset: f32, width: f32, content: f32,
+) -> f32 {
+    ribbon_scroll_limit(offset.clamp((end - width).min(start), start), width, content)
 }
 
 #[unsafe(no_mangle)]

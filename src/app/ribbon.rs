@@ -17810,9 +17810,9 @@ impl iced::advanced::widget::Operation<Message> for RevealRibbonItem {
             return Outcome::None;
         };
         let start = item.x - content.x;
-        let target =
-            ui_runtime::ribbon_range_reveal(start, start + item.width, offset, viewport.width)
-                .clamp(0., (content.width - viewport.width).max(0.));
+        let target = ui_runtime::ribbon_range_reveal(
+            start, start + item.width, offset, viewport.width, content.width,
+        );
         if target == offset {
             return Outcome::None;
         }
@@ -17892,28 +17892,30 @@ fn revealing_a_ribbon_tab_scrolls_only_as_far_as_needed() {
     let width = f32::from(target.width) + 10.;
     let visible = (1 << 0) | (1 << 6);
     assert_eq!(
-        ui_runtime::ribbon_tab_reveal(visible, &target.name, 0., width),
+        ui_runtime::ribbon_tab_reveal(visible, &target.name, 0., width, 2000.),
         start - 10.
     );
     assert_eq!(
-        ui_runtime::ribbon_tab_reveal(visible, &target.name, start - 5., width),
+        ui_runtime::ribbon_tab_reveal(visible, &target.name, start - 5., width, 2000.),
         start - 5.
     );
     assert_eq!(
-        ui_runtime::ribbon_tab_reveal(visible, &target.name, start + 5., width),
+        ui_runtime::ribbon_tab_reveal(visible, &target.name, start + 5., width, 2000.),
         start
     );
     assert_eq!(
-        ui_runtime::ribbon_tab_reveal(visible, &target.name, 0., 30.),
+        ui_runtime::ribbon_tab_reveal(visible, &target.name, 0., 30., 2000.),
         start
     );
-    assert_eq!(ui_runtime::ribbon_tab_reveal(1, &target.name, 0., 30.), 0.);
-    assert_eq!(ui_runtime::ribbon_range_reveal(900., 1700., 0., 960.), 740.);
+    assert_eq!(ui_runtime::ribbon_tab_reveal(1, &target.name, 0., 30., 2000.), 0.);
+    assert_eq!(ui_runtime::ribbon_range_reveal(900., 1700., 0., 960., 2000.), 740.);
     assert_eq!(
-        ui_runtime::ribbon_range_reveal(900., 1700., 800., 960.),
+        ui_runtime::ribbon_range_reveal(900., 1700., 800., 960., 2000.),
         800.
     );
-    assert_eq!(ui_runtime::ribbon_range_reveal(900., 1700., 0., 600.), 900.);
+    assert_eq!(ui_runtime::ribbon_range_reveal(900., 1700., 0., 600., 2000.), 900.);
+    assert_eq!(ui_runtime::ribbon_range_reveal(900., 1700., 0., 960., 1600.), 640.);
+    assert_eq!(ui_runtime::ribbon_range_reveal(10., 40., 0., 80., 60.), 0.);
 }
 
 impl iced::advanced::widget::Operation<Message> for ScrollRibbonTabs {
@@ -17935,19 +17937,17 @@ impl iced::advanced::widget::Operation<Message> for ScrollRibbonTabs {
         if id != Some(&iced::advanced::widget::Id::new(RIBBON_TABS_SCROLL)) {
             return;
         }
-        let end = (content_bounds.width - bounds.width).max(0.);
         let offset = match self.action {
             RibbonTabScroll::Page(forward) => {
-                ui_runtime::ribbon_tab_page(self.visible, translation.x, bounds.width, forward)
+                ui_runtime::ribbon_tab_page(self.visible, translation.x, bounds.width, content_bounds.width, forward)
             }
             RibbonTabScroll::Reveal(name) => {
-                ui_runtime::ribbon_tab_reveal(self.visible, name, translation.x, bounds.width)
+                ui_runtime::ribbon_tab_reveal(self.visible, name, translation.x, bounds.width, content_bounds.width)
             }
             RibbonTabScroll::Wheel(delta) => ui_runtime::ribbon_wheel_scroll(
                 translation.x, bounds.width, content_bounds.width, delta, 0.,
             ),
-        }
-        .clamp(0., end);
+        };
         if offset != translation.x {
             state.scroll_to(scrollable::AbsoluteOffset {
                 x: Some(offset),

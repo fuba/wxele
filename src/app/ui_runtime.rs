@@ -42,11 +42,11 @@ struct UiRuntime {
     #[cfg(test)]
     tab_icon: TypedFunc<i32, u64>,
     tab_viewport: TypedFunc<(u32, f32), u32>,
-    tab_page: TypedFunc<(u32, f32, f32, i32), f32>,
+    tab_page: TypedFunc<(u32, f32, f32, f32, i32), f32>,
     command_page: TypedFunc<(f32, f32, f32, f32), f32>,
     ribbon_wheel: TypedFunc<(f32, f32, f32, f32, f32, i32, f32), f32>,
-    tab_reveal: TypedFunc<(u32, u32, f32, f32), f32>,
-    range_reveal: TypedFunc<(f32, f32, f32, f32), f32>,
+    tab_reveal: TypedFunc<(u32, u32, f32, f32, f32), f32>,
+    range_reveal: TypedFunc<(f32, f32, f32, f32, f32), f32>,
     ribbon_strip: RibbonStrip,
     collapsed: TypedFunc<(i32, i32), i32>,
     command_layout: TypedFunc<(i32, i32, i32), u64>,
@@ -2868,10 +2868,10 @@ pub(super) fn ribbon_tab_viewport(visible: u32, width: f32) -> Option<(u32, [u8;
     (layout != 0).then_some((scrollbar_width.into(), [previous, list, next]))
 }
 
-pub(super) fn ribbon_tab_page(visible: u32, offset: f32, width: f32, forward: bool) -> f32 {
+pub(super) fn ribbon_tab_page(visible: u32, offset: f32, width: f32, content: f32, forward: bool) -> f32 {
     UI.with_borrow_mut(|ui| {
         ui.tab_page
-            .call(&mut ui.store, (visible, offset, width, i32::from(forward)))
+            .call(&mut ui.store, (visible, offset, width, content, i32::from(forward)))
             .expect("page ribbon tabs in Wasm")
     })
 }
@@ -2925,13 +2925,11 @@ fn bundled_ribbon_wheel_keeps_native_horizontal_and_vertical_gestures() {
     assert_eq!(scroll(Lines { x: 0., y: -1. }, 1.), 20.);
 }
 
-pub(super) fn ribbon_tab_reveal(visible: u32, name: &str, offset: f32, width: f32) -> f32 {
-    let Some(index) = ribbon_tab_index(name).filter(|&index| visible & (1 << index) != 0) else {
-        return offset;
-    };
+pub(super) fn ribbon_tab_reveal(visible: u32, name: &str, offset: f32, width: f32, content: f32) -> f32 {
+    let index = ribbon_tab_index(name).map_or(u32::MAX, |index| index as u32);
     UI.with_borrow_mut(|ui| {
         ui.tab_reveal
-            .call(&mut ui.store, (visible, index as u32, offset, width))
+            .call(&mut ui.store, (visible, index, offset, width, content))
             .expect("reveal ribbon tab in Wasm")
     })
 }
@@ -5142,10 +5140,10 @@ pub(super) struct SheetRubyPreview {
     pub label: String,
 }
 
-pub(super) fn ribbon_range_reveal(start: f32, end: f32, offset: f32, width: f32) -> f32 {
+pub(super) fn ribbon_range_reveal(start: f32, end: f32, offset: f32, width: f32, content: f32) -> f32 {
     UI.with_borrow_mut(|ui| {
         ui.range_reveal
-            .call(&mut ui.store, (start, end, offset, width))
+            .call(&mut ui.store, (start, end, offset, width, content))
             .expect("reveal a ribbon group in Wasm")
     })
 }
@@ -8400,31 +8398,34 @@ mod tests {
         let third = second + f32::from(ribbon_tab(2).width) + spacing;
         let visible = 0b1101;
         let width = third + 12.;
-        assert_eq!(ribbon_tab_page(visible, 0., width, true), third);
-        assert_eq!(ribbon_tab_page(visible, third, width, false), 0.);
-        assert_eq!(ribbon_tab_page(visible, 0., width, false), 0.);
-        assert_eq!(ribbon_tab_page(visible, third, width, true), third);
+        let content = third + f32::from(ribbon_tab(3).width);
+        let end = content - width;
+        assert_eq!(ribbon_tab_page(visible, 0., width, content, true), end);
+        assert_eq!(ribbon_tab_page(visible, end, width, content, true), end);
+        assert_eq!(ribbon_tab_page(visible, end, width, content, false), 0.);
+        assert_eq!(ribbon_tab_page(visible, 0., width, content, false), 0.);
     }
 
     #[test]
     fn bundled_guest_pages_through_a_tab_wider_than_its_viewport() {
         let visible = 1 << 6;
         let width = 16.;
-        let end = f32::from(ribbon_tab(6).width) - width;
-        assert_eq!(ribbon_tab_page(visible, 0., width, true), width);
-        assert_eq!(ribbon_tab_page(visible, width, width, true), 2. * width);
+        let content = f32::from(ribbon_tab(6).width);
+        let end = content - width;
+        assert_eq!(ribbon_tab_page(visible, 0., width, content, true), width);
+        assert_eq!(ribbon_tab_page(visible, width, width, content, true), 2. * width);
         assert_eq!(
-            ribbon_tab_page(visible, 2. * width, width, true),
+            ribbon_tab_page(visible, 2. * width, width, content, true),
             3. * width
         );
         assert_eq!(
-            ribbon_tab_page(visible, 3. * width, width, true),
+            ribbon_tab_page(visible, 3. * width, width, content, true),
             4. * width
         );
-        assert_eq!(ribbon_tab_page(visible, 4. * width, width, true), end);
-        assert_eq!(ribbon_tab_page(visible, end, width, true), end);
-        assert_eq!(ribbon_tab_page(visible, end, width, false), end - width);
-        assert_eq!(ribbon_tab_page(visible, width, width, false), 0.);
+        assert_eq!(ribbon_tab_page(visible, 4. * width, width, content, true), end);
+        assert_eq!(ribbon_tab_page(visible, end, width, content, true), end);
+        assert_eq!(ribbon_tab_page(visible, end, width, content, false), end - width);
+        assert_eq!(ribbon_tab_page(visible, width, width, content, false), 0.);
     }
 
     #[test]
