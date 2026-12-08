@@ -39,6 +39,7 @@ pub(super) struct NoteLine {
     pub separator: Arc<Separator>,
     pub notice_after: Option<Arc<Separator>>,
     pub borders: Option<NoteLineBorders>,
+    pub preferred_page_break_after: bool,
 }
 
 #[derive(Clone)]
@@ -98,6 +99,7 @@ pub(super) fn fit_columns(
     available: f32,
 ) -> Option<(usize, f32, Vec<usize>)> {
     let mut count = 0;
+    let mut preferred_count = 0;
     let mut column = 1;
     let mut used = 0.;
     for (index, line) in lines.iter().enumerate() {
@@ -116,10 +118,16 @@ pub(super) fn fit_columns(
             || (column < columns && line.height + notice_height(line) <= available + EPSILON)
         {
             count = index + 1;
+            if line.preferred_page_break_after {
+                preferred_count = count;
+            }
         }
     }
     if count == 0 {
         return None;
+    }
+    if preferred_count > 0 {
+        count = preferred_count;
     }
     let partition = |height| {
         let mut breaks = Vec::new();
@@ -312,6 +320,9 @@ impl Footnote {
                     draws: line_draws,
                     beneath_text: self.beneath_text,
                     notice_after: notice.clone(),
+                    preferred_page_break_after: index + 1 == line_count
+                        || !paragraph.format.pagination.widow_control
+                        || (index >= 1 && index + 3 <= line_count),
                     borders: borders.as_ref().map(|fragment| NoteLineBorders {
                         fragment: Arc::clone(fragment),
                         first: index == 0,
@@ -747,6 +758,30 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn footnote_widow_control_keeps_the_last_two_lines_together() {
+        let paginate = |enabled| {
+            let doc = fixture(
+                r#"<w:p><w:r><w:t>Anchor</w:t><w:footnoteReference w:id="7"/></w:r></w:p>"#,
+                &format!(r#"<w:p><w:pPr><w:widowControl w:val="{enabled}"/>
+                    <w:spacing w:line="480" w:lineRule="exact"/></w:pPr>
+                    <w:r><w:footnoteRef/><w:t>NoteOne</w:t><w:br/><w:t>NoteTwo</w:t>
+                    <w:br/><w:t>NoteThree</w:t><w:br/><w:t>NoteFour</w:t></w:r></w:p>"#),
+            );
+            crate::layout::pages(&doc, &mut TextEngine::default()).unwrap()
+                .iter().map(glyphs).collect::<Vec<_>>()
+        };
+        let unprotected = paginate(0);
+        assert_eq!(unprotected.len(), 2, "{unprotected:?}");
+        assert!(unprotected[0].contains("NoteThree"), "{unprotected:?}");
+        assert!(unprotected[1].contains("NoteFour"), "{unprotected:?}");
+        let protected = paginate(1);
+        assert_eq!(protected.len(), 2, "{protected:?}");
+        assert!(protected[0].contains("Anchor1") && protected[0].contains("NoteTwo"));
+        assert!(!protected[0].contains("NoteThree"));
+        assert!(protected[1].contains("NoteThree") && protected[1].contains("NoteFour"));
     }
 
     #[test]

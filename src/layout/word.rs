@@ -634,6 +634,7 @@ impl Output<'_> {
             bottom += notice.height;
         }
         let mut fit = None;
+        let mut preferred_fit = None;
         for (index, line) in self.pending_footnotes.iter().enumerate() {
             bottom -= line.height;
             if bottom + EPSILON < body_end {
@@ -646,9 +647,12 @@ impl Output<'_> {
                     .map_or(0., |notice| notice.height);
             if with_notice + EPSILON >= body_end {
                 fit = Some((index + 1, with_notice));
+                if line.preferred_page_break_after {
+                    preferred_fit = fit;
+                }
             }
         }
-        if let Some((count, bottom)) = fit {
+        if let Some((count, bottom)) = preferred_fit.or(fit) {
             self.current.footnotes_height += self.current.bottom - bottom;
             self.current.bottom = bottom;
             self.current
