@@ -4117,6 +4117,7 @@ pub fn read(mut p: Package) -> Result<Document> {
                 }
             }
             drawing_warnings.extend(warnings);
+            super::outline_hidden::read_xlsx(&root, NS, &mut sheet);
             sheet.print.grid = root.child_ns("printOptions", NS).is_some_and(print_grid);
             let page_setup_properties = root
                 .child_ns("sheetPr", NS)
@@ -14123,6 +14124,7 @@ fn write_with_print_definitions(
                 .with("alignment", alignment.xml());
             replace_ordered(&mut root, properties);
         }
+        super::outline_hidden::write_xlsx(&mut root, NS, sheet)?;
         p.put(&part, &root);
         add_type(
             &mut p,

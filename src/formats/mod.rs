@@ -30,6 +30,7 @@ pub(crate) mod docx_tables;
 pub(crate) mod docx_text_edit;
 mod docx_theme;
 mod legacy;
+mod outline_hidden;
 pub mod word_notes;
 pub(crate) fn validate_presentation_update(doc: &Document) -> Result<()> {
     if doc
@@ -979,17 +980,7 @@ fn save_with_replacement(doc: &mut Document, path: &Path, replace: bool) -> Resu
     package.write_with_replacement(path, replace)?;
     match doc.kind() {
         Kind::Spreadsheet => {
-            let mut saved_doc = xlsx::read(package.clone())?;
-            if let (Content::Sheets(old), Content::Sheets(saved)) =
-                (&mut doc.content, &mut saved_doc.content)
-            {
-                for (old, saved) in old.iter_mut().zip(saved) {
-                    saved.individually_hidden_outline_rows =
-                        std::mem::take(&mut old.individually_hidden_outline_rows);
-                    saved.individually_hidden_outline_columns =
-                        std::mem::take(&mut old.individually_hidden_outline_columns);
-                }
-            }
+            let saved_doc = xlsx::read(package.clone())?;
             doc.content = saved_doc.content;
             doc.xls_header_picture_groups.clear();
             doc.workbook_normal_font = saved_doc.workbook_normal_font;

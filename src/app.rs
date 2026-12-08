@@ -19460,6 +19460,12 @@ mod format_editor_tests {
     }
     #[test]
     fn expanding_an_outline_keeps_nested_groups_collapsed_after_save() {
+        for extension in ["xlsx", "xls"] {
+            check_expanding_saved_outline(extension);
+        }
+    }
+
+    fn check_expanding_saved_outline(extension: &str) {
         use crate::sheet_edit::Axis;
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -19478,9 +19484,12 @@ mod format_editor_tests {
             let _ = app.update(Message::ToggleDimensionGroup(Axis::Row, None));
         }
         let _ = app.update(Message::ToggleDimensionGroup(Axis::Column, None));
-        let path =
-            std::env::temp_dir().join(format!("wxele-collapse-group-{}.xlsx", new_chart_id()));
+        let path = std::env::temp_dir().join(format!(
+            "wxele-collapse-group-{}.{extension}",
+            new_chart_id()
+        ));
         formats::save(app.doc_mut(), &path).unwrap();
+        *app.doc_mut() = formats::open(&path).unwrap();
         let _ = app.update(Message::ToggleDimensionGroup(Axis::Row, None));
         let _ = app.update(Message::ToggleDimensionGroup(Axis::Column, Some(1)));
         formats::save(app.doc_mut(), &path).unwrap();

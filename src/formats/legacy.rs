@@ -83,7 +83,9 @@ pub fn read_xls(path: &Path) -> Result<Document> {
     if !sheets.iter().any(|s| s.visibility.visible()) {
         return Err("表示シートがありません".into());
     }
-    let workbook = stream(path, "/Workbook").or_else(|_| stream(path, "/Book"))?;
+    let mut compound = cfb::open(path).map_err(|error| error.to_string())?;
+    let workbook = compound_stream(&mut compound, "/Workbook")
+        .or_else(|_| compound_stream(&mut compound, "/Book"))?;
     let (
         indexed_colors,
         r1c1_headings,
@@ -159,6 +161,9 @@ pub fn read_xls(path: &Path) -> Result<Document> {
                 sheet.name
             )
     }));
+    if let Ok(metadata) = compound_stream(&mut compound, super::outline_hidden::XLS_STREAM) {
+        super::outline_hidden::restore_book(&mut sheets, &metadata);
+    }
     d.content = Content::Sheets(sheets);
     d.indexed_colors = indexed_colors;
     d.workbook_normal_font = normal_font;
@@ -3785,6 +3790,17 @@ fn write_xls_with_notes(doc: &mut Document, path: &Path) -> Result<()> {
             .create_stream("/Workbook")
             .map_err(|e| e.to_string())?;
         stream.write_all(&global).map_err(|e| e.to_string())?;
+    }
+    let outline = super::outline_hidden::capture_book(sheets);
+    if !outline.is_empty() {
+        let bytes = serde_json::to_vec(&outline).map_err(|error| error.to_string())?;
+        if bytes.len() as u64 >= LEGACY_STREAM_LIMIT {
+            return Err("旧 XLS のアウトライン設定が大きすぎます".into());
+        }
+        compound
+            .create_stream(super::outline_hidden::XLS_STREAM)
+            .and_then(|mut stream| stream.write_all(&bytes))
+            .map_err(|error| error.to_string())?;
     }
     let cursor = compound.into_inner();
     atomic_write(path, &cursor.into_inner())?;
