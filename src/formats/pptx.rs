@@ -8983,9 +8983,8 @@ pub(crate) fn east_asian_script(
         0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x323af => {
             Some(language.unwrap_or("Hans"))
         }
-        0x3000..=0x303f | 0xff01..=0xff0f | 0xff1a..=0xff20 | 0xff3b..=0xff40 | 0xff5b..=0xff65 => {
-            language
-        }
+        // Fullwidth letters, digits and symbols use the East Asian face just like CJK punctuation.
+        0x3000..=0x303f | 0xff01..=0xff65 | 0xffe0..=0xffe6 => Some(language.unwrap_or("Hans")),
         _ => None,
     })
 }
@@ -10555,7 +10554,7 @@ mod tests {
         let Content::Slides(slides) = &mut doc.content else {
             panic!()
         };
-        slides[0].title = "A東京、B".into();
+        slides[0].title = "A東京、Ａ１￥B".into();
         let mut package = write(&doc).unwrap();
         let part = "ppt/slides/wxele-slide1.xml";
         let mut slide = package.get(part).unwrap();
@@ -10599,10 +10598,10 @@ mod tests {
             if let Some(font) = font {
                 assert_eq!(
                     spans,
-                    [("A", "sans-serif"), ("東京、", font), ("B", "sans-serif")]
+                    [("A", "sans-serif"), ("東京、Ａ１￥", font), ("B", "sans-serif")]
                 );
             } else {
-                assert_eq!(spans, [("A東京、B", "sans-serif")]);
+                assert_eq!(spans, [("A東京、Ａ１￥B", "sans-serif")]);
             }
         }
     }
