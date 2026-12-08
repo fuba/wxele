@@ -5391,6 +5391,15 @@ pub(crate) fn scatter_chart_data(chart: &Chart, sheets: &[Sheet]) -> Option<Scat
     })
 }
 
+pub(super) fn read_doughnut_hole_size(group: &Element) -> u8 {
+    group
+        .child("holeSize")
+        .and_then(|element| element.attr("val"))
+        .and_then(|value| value.parse::<u8>().ok())
+        .filter(|value| (10..=90).contains(value))
+        .unwrap_or(10)
+}
+
 pub(super) fn read_chart(
     chart: &Element,
     (drawing, drels, p): (&str, &Element, &Package),
@@ -5498,12 +5507,7 @@ pub(super) fn read_chart(
             .and_then(|v| v.parse::<u16>().ok())
             .filter(|v| *v <= 360)
             .unwrap_or(0),
-        hole_size: group
-            .child("holeSize")
-            .and_then(|e| e.attr("val"))
-            .and_then(|v| v.parse::<u8>().ok())
-            .filter(|v| (10..=90).contains(v))
-            .unwrap_or(10),
+        hole_size: read_doughnut_hole_size(group),
     };
     let (title, title_style, title_runs) =
         read_chart_title(xml.child("chart"), font_theme, theme, 12., true);

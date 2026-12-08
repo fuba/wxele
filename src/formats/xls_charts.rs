@@ -5026,9 +5026,7 @@ fn chart_group_for_write(
             .and_then(|text| text.parse().ok())
             .unwrap_or(0),
         hole: if kind == "doughnutChart" {
-            option("holeSize")
-                .and_then(|text| text.parse().ok())
-                .unwrap_or(50)
+            u16::from(super::charts::read_doughnut_hole_size(group))
         } else {
             0
         },
@@ -5041,6 +5039,52 @@ fn chart_group_for_write(
                 .map(str::trim)
                 == Some("none"),
     })
+}
+
+#[test]
+fn xls_doughnut_conversion_preserves_effective_hole_size() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let sheet = &mut sheets[0];
+    for (row, label, value) in [(1, "東京", "10"), (2, "大阪", "24")] {
+        sheet.ensure_cell(row, 1).input = label.into();
+        sheet.ensure_cell(row, 2).input = value.into();
+    }
+    let mut chart = Chart::new("", "ドーナツ", "A1:B2");
+    chart.series_legend = false;
+    let mut xml = super::charts::chart_xml(sheet, std::slice::from_ref(sheet), &chart).unwrap();
+    let body = xml.child_mut("chart").unwrap();
+    body.remove("title");
+    body.remove("legend");
+    for (case, value, expected) in [
+        ("omitted", None, 10),
+        ("empty", Some(""), 10),
+        ("explicit", Some("65"), 65),
+    ] {
+        let mut source = xml.clone();
+        let plot = source
+            .child_mut("chart")
+            .unwrap()
+            .child_mut("plotArea")
+            .unwrap();
+        let group = plot.child_mut("doughnutChart").unwrap();
+        group.remove("holeSize");
+        if let Some(value) = value {
+            let mut hole = group.new_child("holeSize");
+            if !value.is_empty() {
+                hole.set("val", value);
+            }
+            group.push(hole);
+        }
+        chart.pie.hole_size = super::charts::read_doughnut_hole_size(group);
+        assert_eq!(u16::from(chart.pie.hole_size), expected, "{case}");
+        chart.source_xml = Some(source.bytes().into());
+        let binary = chart_for_write(&chart, sheet, std::slice::from_ref(sheet), None)
+            .unwrap_or_else(|error| panic!("{case}: {error}"));
+        assert_eq!(binary.hole, expected, "{case}");
+    }
 }
 
 #[test]
