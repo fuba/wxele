@@ -513,6 +513,24 @@ fn same_print_boolean(left: &str, right: &str) -> bool {
     )
 }
 
+fn implicit_print_attribute(name: &str, value: &str, has_page_setup: bool) -> bool {
+    let value = value.trim();
+    match name {
+        // An existing setup may resolve stock and orientation through its printer.
+        "orientation" => has_page_setup || matches!(value, "default" | "portrait"),
+        "paperSize" => has_page_setup || value.parse::<u32>() == Ok(0),
+        "scale" => value.parse::<u32>() == Ok(100),
+        "fitToWidth" => value.parse::<u32>() == Ok(1),
+        // Without a page setup the writer materializes width-only fitting.
+        "fitToHeight" => value.parse::<u32>() == Ok(u32::from(has_page_setup)),
+        "pageOrder" => value == "downThenOver",
+        "errors" => value == "displayed",
+        "cellComments" => value == "none",
+        "blackAndWhite" | "draft" | "useFirstPageNumber" => same_print_boolean(value, "0"),
+        _ => false,
+    }
+}
+
 fn phonetic_flag(value: Option<&str>) -> Option<bool> {
     match value?.trim() {
         "1" | "true" => Some(true),
@@ -918,23 +936,24 @@ fn xls_conversion_accepts_an_implicit_explicit_start_page_of_one() {
 
 #[test]
 fn xls_conversion_distinguishes_print_defaults_from_changed_settings() {
-    let package = |setup: &str| {
+    let package = |setup: Option<&str>| {
         let mut package = Package::default();
+        let setup = setup.map_or_else(String::new, |attrs| format!("<pageSetup {attrs}/>"));
         let worksheet = super::xml::parse(
-            format!(r#"<worksheet xmlns="{NS}"><pageSetup {setup}/></worksheet>"#).as_bytes(),
+            format!(r#"<worksheet xmlns="{NS}">{setup}</worksheet>"#).as_bytes(),
         )
         .unwrap();
         package.put("xl/worksheets/sheet1.xml", &worksheet);
         package
     };
-    let source = package("");
+    let source = package(Some(""));
     assert!(equivalent_for_xls(
         &source,
-        package(concat!(
+        package(Some(concat!(
             r#"scale="100" fitToWidth="1" fitToHeight="1" pageOrder="downThenOver" "#,
             r#"errors="displayed" cellComments="none" blackAndWhite="0" draft="false" "#,
             r#"useFirstPageNumber="0""#,
-        )),
+        ))),
     ));
     for setup in [
         r#"scale="90""#,
@@ -947,7 +966,23 @@ fn xls_conversion_distinguishes_print_defaults_from_changed_settings() {
         r#"draft="true""#,
         r#"useFirstPageNumber="1""#,
     ] {
-        assert!(!equivalent_for_xls(&source, package(setup)), "{setup}");
+        assert!(!equivalent_for_xls(&source, package(Some(setup))), "{setup}");
+    }
+
+    let source = package(None);
+    assert!(equivalent_for_xls(
+        &source,
+        package(Some(r#"orientation="portrait" paperSize="0" fitToWidth="1" fitToHeight="0""#)),
+    ));
+    for setup in [
+        r#"orientation="landscape""#,
+        r#"paperSize="9""#,
+        r#"fitToWidth="2""#,
+        r#"scale="90""#,
+        r#"copies="2""#,
+        r#"vendorSetting="keep""#,
+    ] {
+        assert!(!equivalent_for_xls(&source, package(Some(setup))), "{setup}");
     }
 }
 
@@ -2753,7 +2788,12 @@ pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) 
                 }
             }
             if original.child_ns("pageSetup", NS).is_none()
-                && candidate.child_ns("pageSetup", NS).is_some()
+                && candidate.child_ns("pageSetup", NS).is_some_and(|setup| {
+                    setup.children.is_empty()
+                        && setup.attrs.iter().all(|(name, value)| {
+                            implicit_print_attribute(name, value, false)
+                        })
+                })
             {
                 candidate.remove_ns("pageSetup", NS);
                 changed = true;
@@ -2784,22 +2824,7 @@ pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) 
                 ] {
                     match (original_setup.attr(attribute), setup.attr(attribute)) {
                         (None, Some(rebuilt))
-                            if match attribute {
-                                // The regenerated stock and orientation can come from the
-                                // printer relationship or the sheet's automatic paper mode.
-                                "orientation" | "paperSize" => true,
-                                "scale" => rebuilt.trim().parse::<u32>() == Ok(100),
-                                "fitToWidth" | "fitToHeight" => {
-                                    rebuilt.trim().parse::<u32>() == Ok(1)
-                                }
-                                "pageOrder" => rebuilt.trim() == "downThenOver",
-                                "errors" => rebuilt.trim() == "displayed",
-                                "cellComments" => rebuilt.trim() == "none",
-                                "blackAndWhite" | "draft" | "useFirstPageNumber" => {
-                                    same_print_boolean(rebuilt, "0")
-                                }
-                                _ => false,
-                            } =>
+                            if implicit_print_attribute(attribute, rebuilt, true) =>
                         {
                             setup.remove_attribute(attribute)
                         }
