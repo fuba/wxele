@@ -3729,3 +3729,9 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 
 - Windows 上で Apple Silicon と Intel Mac 向けの `cargo check --release --tests --locked --offline` が通過した。macOS 向けの Wasm UI は Windows の配布版とバイト単位で一致し、Linux の配布版との差は診断用ソースパスの区切りだけだった。外部インポートは 0 件。Windows・macOS・Linux の x64／Arm64 計 6 構成で依存監査が通過した。
 - 5 GB のキャッシュ上限を適用し、終了時の Windows と WSL の Cargo レジストリ・target の合計は 3,617,851,853 バイトだった。macOS のリンク・署名・実機での起動・IME・印刷の検証は残っている。証跡は `artifacts/macos-desktop-ee0abbe0/`。
+
+## プレゼンを開いたときのスライド表示（bc0c617b）
+
+- Linux のリリース版を新しいセッションで起動し、PPT・PPTX がスライド表示で開くことを確認した。ホームの「テキスト編集」で入力欄へ移り、「スライド表示」で戻ると作業領域の描画は初期表示とピクセル単位で一致した。
+- PPTX のタイトルに文字を追加し、スライド表示と保存したファイルに反映されることを確認した。本文には日中韓の文字、結合文字を含むベトナム語、絵文字が残った。証跡は `artifacts/slide-default-bc0c617b/`。
+- Linux リリース版のライブラリテストは 2,002 件成功、3 件スキップ。5 GB 上限を適用してローカルでビルドし、GitHub Actions の実行件数は 0 件だった。
