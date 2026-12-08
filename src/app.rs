@@ -65733,8 +65733,13 @@ impl canvas::Program<Message> for Grid<'_> {
                 | canvas::Event::Window(iced::window::Event::Unfocused) => E::Cancel,
                 _ => E::Other,
             };
-            let (action, dragging) =
-                ui_runtime::grid_pointer(event, GridTarget::ActivePageBreak, state.dragging);
+            let (action, dragging) = ui_runtime::grid_pointer(
+                event,
+                GridTarget::ActivePageBreak,
+                state.dragging,
+                false,
+                false,
+            );
             state.dragging = dragging;
             match action {
                 A::UpdatePageBreakDrag => {
@@ -66232,7 +66237,13 @@ impl canvas::Program<Message> for Grid<'_> {
             Hit::Cell(..) => GridTarget::Cell,
         };
         let was_dragging = state.dragging;
-        let (action, dragging) = ui_runtime::grid_pointer(event, target, was_dragging);
+        let (action, dragging) = ui_runtime::grid_pointer(
+            event,
+            target,
+            was_dragging,
+            state.shift_down,
+            self.formula_picking,
+        );
         state.dragging = dragging;
         if dragging && !was_dragging {
             state.selection_before_drag = Some(GridDragOrigin {
@@ -66256,10 +66267,15 @@ impl canvas::Program<Message> for Grid<'_> {
                 return Some(canvas::Action::capture());
             }
             (A::SelectDrawing, Hit::Drawing(message)) => Some(message),
-            (A::SelectCell, Hit::Cell(row, col)) if state.shift_down => {
+            (A::ShiftSelectCell, Hit::Cell(row, col)) => {
                 state.cell_click = None;
                 state.last_drag_cell = Some((row, col));
                 Some(Message::GridShiftSelect(row, col))
+            }
+            (A::SelectFormulaCell, Hit::Cell(row, col)) => {
+                state.cell_click = None;
+                state.last_drag_cell = Some((row, col));
+                Some(Message::GridSelect(row, col))
             }
             (A::SelectCell, Hit::Cell(row, col)) => {
                 let cell = (row, col);

@@ -1677,12 +1677,18 @@ pub(super) fn grid_pointer(
     event: GridPointerEvent,
     target: GridTarget,
     dragging: bool,
+    shift: bool,
+    formula: bool,
 ) -> (GridPointerAction, bool) {
+    use crate::ui_abi::{GRID_POINTER_DRAGGING, GRID_POINTER_FORMULA, GRID_POINTER_SHIFT};
+    let context = i32::from(dragging) * GRID_POINTER_DRAGGING
+        | i32::from(shift) * GRID_POINTER_SHIFT
+        | i32::from(formula) * GRID_POINTER_FORMULA;
     let [action, dragging, _, _] = UI.with_borrow_mut(|ui| {
         ui.grid_pointer
             .call(
                 &mut ui.store,
-                (event as i32, target as i32, dragging.into()),
+                (event as i32, target as i32, context),
             )
             .expect("handle grid pointer event in Wasm")
             .to_le_bytes()
@@ -1702,6 +1708,8 @@ pub(super) fn grid_pointer(
             FinishPageBreakDrag,
             CancelPageBreakDrag,
             CapturePageBreakDrag,
+            ShiftSelectCell,
+            SelectFormulaCell,
         ][usize::from(action)],
         dragging != 0,
     )
@@ -6646,28 +6654,45 @@ mod tests {
         use GridPointerAction as A;
         use GridPointerEvent as E;
         use GridTarget as T;
-        let (action, dragging) = grid_pointer(E::Press, T::Drawing, false);
+        let ordinary_pointer = |event, target, dragging| {
+            grid_pointer(event, target, dragging, false, false)
+        };
+        let (action, dragging) = ordinary_pointer(E::Press, T::Drawing, false);
         assert_eq!((action, dragging), (A::SelectDrawing, false));
-        let (action, dragging) = grid_pointer(E::Press, T::Cell, dragging);
+        let (action, dragging) = ordinary_pointer(E::Press, T::Cell, dragging);
         assert_eq!((action, dragging), (A::SelectCell, true));
-        let (action, dragging) = grid_pointer(E::Move, T::None, dragging);
+        let (action, dragging) = ordinary_pointer(E::Move, T::None, dragging);
         assert_eq!((action, dragging), (A::None, true));
-        let (action, dragging) = grid_pointer(E::Move, T::Cell, dragging);
+        let (action, dragging) = ordinary_pointer(E::Move, T::Cell, dragging);
         assert_eq!((action, dragging), (A::ExtendSelection, true));
-        let (action, dragging) = grid_pointer(E::Release, T::None, dragging);
+        let (action, dragging) = ordinary_pointer(E::Release, T::None, dragging);
         assert_eq!((action, dragging), (A::FinishSelection, false));
         assert_eq!(
-            grid_pointer(E::Release, T::None, dragging),
+            ordinary_pointer(E::Release, T::None, dragging),
             (A::None, false)
         );
-        assert_eq!(grid_pointer(E::Move, T::Cell, dragging), (A::None, false));
+        assert_eq!(ordinary_pointer(E::Move, T::Cell, dragging), (A::None, false));
+        assert_eq!(
+            grid_pointer(E::Press, T::Cell, false, false, true),
+            (A::SelectFormulaCell, true)
+        );
+        for formula in [false, true] {
+            assert_eq!(
+                grid_pointer(E::Press, T::Cell, false, true, formula),
+                (A::ShiftSelectCell, true)
+            );
+        }
+        assert_eq!(
+            grid_pointer(E::Release, T::Cell, true, false, true),
+            (A::FinishSelection, false)
+        );
         for (target, action) in [
             (T::Outline, A::ToggleOutline),
             (T::PreviewPage, A::SelectPreviewPage),
             (T::PageBreak, A::BeginPageBreakDrag),
         ] {
-            assert_eq!(grid_pointer(E::Press, target, true), (action, false));
-            assert_eq!(grid_pointer(E::Move, target, true), (A::None, true));
+            assert_eq!(ordinary_pointer(E::Press, target, true), (action, false));
+            assert_eq!(ordinary_pointer(E::Move, target, true), (A::None, true));
         }
         use iced::mouse::ScrollDelta::{Lines, Pixels};
         let mut remainder = GridWheelState::default();
@@ -6802,7 +6827,7 @@ mod tests {
             (E::Press, A::CapturePageBreakDrag),
         ] {
             assert_eq!(
-                grid_pointer(event, T::ActivePageBreak, false),
+                grid_pointer(event, T::ActivePageBreak, false, false, false),
                 (action, false)
             );
         }

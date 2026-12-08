@@ -2667,8 +2667,11 @@ pub extern "C" fn grid_cell_release(same_cell: i32, edit_on_release: i32) -> u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn grid_pointer(event: i32, target: i32, dragging: i32) -> u32 {
-    use ui_abi::{GridPointerAction as A, GridPointerEvent as E, GridTarget as T};
+pub extern "C" fn grid_pointer(event: i32, target: i32, context: i32) -> u32 {
+    use ui_abi::{
+        GRID_POINTER_DRAGGING, GRID_POINTER_FORMULA, GRID_POINTER_SHIFT, GridPointerAction as A,
+        GridPointerEvent as E, GridTarget as T,
+    };
     if target == T::ActivePageBreak as i32 {
         let action = match event {
             id if id == E::Move as i32 => A::UpdatePageBreakDrag,
@@ -2678,7 +2681,7 @@ pub extern "C" fn grid_pointer(event: i32, target: i32, dragging: i32) -> u32 {
         };
         return u32::from(action as u8);
     }
-    let dragging = dragging != 0;
+    let dragging = context & GRID_POINTER_DRAGGING != 0;
     let (action, dragging) = match event {
         id if id == E::Release as i32 => (
             if dragging {
@@ -2693,7 +2696,16 @@ pub extern "C" fn grid_pointer(event: i32, target: i32, dragging: i32) -> u32 {
             id if id == T::PreviewPage as i32 => (A::SelectPreviewPage, false),
             id if id == T::PageBreak as i32 => (A::BeginPageBreakDrag, false),
             id if id == T::Drawing as i32 => (A::SelectDrawing, dragging),
-            id if id == T::Cell as i32 => (A::SelectCell, true),
+            id if id == T::Cell as i32 => {
+                let action = if context & GRID_POINTER_SHIFT != 0 {
+                    A::ShiftSelectCell
+                } else if context & GRID_POINTER_FORMULA != 0 {
+                    A::SelectFormulaCell
+                } else {
+                    A::SelectCell
+                };
+                (action, true)
+            }
             _ => (A::None, dragging),
         },
         id if id == E::Move as i32 && dragging && target == T::Cell as i32 => {
