@@ -21,6 +21,59 @@ fn xls_patterned_chart_lines_round_trip_through_drawingml() {
     }
 }
 
+#[test]
+fn xls_patterned_series_keep_opacity_in_pdf_after_format_conversion() {
+    for (style, alpha) in [(6, 191), (7, 128), (8, 64)] {
+        let source = chart_fixture(
+            0x1018,
+            true,
+            false,
+            0,
+            None,
+            Some(LineFormat {
+                color: [255, 0, 0],
+                style,
+                weight: 1,
+            }),
+        );
+        let modern = source.with_extension("xlsx");
+        let restored = source.with_extension("restored.xls");
+        let pdf_path = source.with_extension("pdf");
+        let mut doc = formats::open(&source).unwrap();
+        let mut engine = crate::layout::TextEngine::default();
+        for path in [&source, &modern, &restored] {
+            if path != &source {
+                save_xls_with_comparison_details(&mut doc, path);
+                doc = formats::open(path).unwrap();
+            }
+            let pages = crate::layout::print_pages_for(
+                &doc,
+                &mut engine,
+                crate::layout::PrintScope::Chart { sheet: 1, chart: 0 },
+            )
+            .unwrap();
+            assert!(pages.iter().flat_map(|page| &page.draws).any(|draw| {
+                matches!(draw, crate::layout::Draw::Path { stroke: Some(stroke), .. }
+                    if stroke.color == [255, 0, 0, alpha] && stroke.dash.is_empty())
+            }), "{path:?}: missing the patterned series stroke");
+
+            assert_eq!(pages.len(), 1);
+            crate::pdf::export(&pages, &mut engine, &pdf_path).unwrap();
+            let bytes = std::fs::read(&pdf_path).unwrap();
+            let pdf = String::from_utf8_lossy(&bytes);
+            assert!(pdf.lines().any(|line| {
+                line.trim().strip_prefix("/CA ")
+                    .and_then(|value| value.parse::<f32>().ok())
+                    .is_some_and(|value| (value - f32::from(alpha) / 255.).abs() < 0.00001)
+            }), "{path:?}: missing the stroke opacity in the PDF");
+            std::fs::remove_file(&pdf_path).unwrap();
+        }
+        for path in [source, modern, restored] {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+}
+
 fn save_xls_with_comparison_details(doc: &mut Document, path: &std::path::Path) {
     formats::save(doc, path).unwrap_or_else(|error| {
         use super::super::xlsx;
@@ -2696,7 +2749,7 @@ fn series_text(text: &str) -> Vec<u8> {
 }
 
 fn fixture(kind: u16, linked: bool, corrupt: bool, option: u16) -> std::path::PathBuf {
-    chart_fixture(kind, linked, corrupt, option, None)
+    chart_fixture(kind, linked, corrupt, option, None, None)
 }
 
 fn chart_fixture(
@@ -2705,6 +2758,7 @@ fn chart_fixture(
     corrupt: bool,
     option: u16,
     combination_axis: Option<u16>,
+    line: Option<LineFormat>,
 ) -> std::path::PathBuf {
     let point_count = if matches!(kind, 0x103e | 0x1040) && option == 1 {
         3
@@ -2752,6 +2806,7 @@ fn chart_fixture(
             (linked && bubble).then(|| "'入力'!$C$1:$C$2".to_owned()),
         ],
         name: "売上・Tiếng Việt".into(),
+        line,
         ..Default::default()
     }
     .write(
@@ -2927,7 +2982,7 @@ fn chart_fixture(
 
 #[test]
 fn xls_combination_keeps_secondary_axis_scale_through_native_and_xlsx_saves() {
-    let xls = chart_fixture(0x1017, true, false, 0, Some(1));
+    let xls = chart_fixture(0x1017, true, false, 0, Some(1), None);
     let xlsx = xls.with_extension("xlsx");
     let mut doc = formats::open(&xls).unwrap();
     let inspect = |doc: &Document| {
@@ -3023,7 +3078,7 @@ fn xls_combination_keeps_secondary_axis_scale_through_native_and_xlsx_saves() {
 
 #[test]
 fn linked_combination_import_survives_xlsx_save_and_print() {
-    let xls = chart_fixture(0x1017, true, false, 0, Some(0));
+    let xls = chart_fixture(0x1017, true, false, 0, Some(0), None);
     let xlsx = xls.with_extension("xlsx");
     let mut doc = formats::open(&xls).unwrap();
     let mut engine = crate::layout::TextEngine::default();
