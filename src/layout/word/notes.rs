@@ -40,6 +40,7 @@ pub(super) struct NoteLine {
     pub notice_after: Option<Arc<Separator>>,
     pub borders: Option<NoteLineBorders>,
     pub preferred_page_break_after: bool,
+    pub keep_with_next_line: bool,
 }
 
 #[derive(Clone)]
@@ -58,6 +59,14 @@ pub(super) struct Separator {
 
 fn notice_height(line: &NoteLine) -> f32 {
     line.notice_after.as_ref().map_or(0., |note| note.height)
+}
+
+pub(super) fn initial_keep_group(lines: &[NoteLine]) -> usize {
+    lines.iter().take_while(|line| line.keep_with_next_line).count() + 1
+}
+
+pub(super) fn page_fragment_height(lines: &[NoteLine]) -> f32 {
+    lines.iter().map(|line| line.height).sum::<f32>() + lines.last().map_or(0., notice_height)
 }
 
 pub(super) fn column_height(
@@ -297,8 +306,16 @@ impl Footnote {
                 })
             });
             let line_count = lines.len().max(1);
+            let rules = paragraph.format.pagination;
+            let has_next_paragraph = index + 1 < self.paragraphs.len();
             let mut push_line = |index: usize, top: f32, height: f32, content: &[Draw]| {
                 let gap = if index == 0 { before } else { 0. };
+                let last = index + 1 == line_count;
+                let keep_with_next_line = if last {
+                    rules.keep_next && has_next_paragraph
+                } else {
+                    rules.keep_lines
+                };
                 let mut line_draws = Vec::new();
                 if let Some((fill, indent)) = paragraph_shading(paragraph) {
                     let active_width = width - indent.left - indent.right;
@@ -320,9 +337,9 @@ impl Footnote {
                     draws: line_draws,
                     beneath_text: self.beneath_text,
                     notice_after: notice.clone(),
-                    preferred_page_break_after: index + 1 == line_count
-                        || !paragraph.format.pagination.widow_control
-                        || (index >= 1 && index + 3 <= line_count),
+                    preferred_page_break_after: !keep_with_next_line
+                        && (last || !rules.widow_control || (index >= 1 && index + 3 <= line_count)),
+                    keep_with_next_line,
                     borders: borders.as_ref().map(|fragment| NoteLineBorders {
                         fragment: Arc::clone(fragment),
                         first: index == 0,
@@ -758,6 +775,32 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn footnote_keep_lines_and_keep_next_control_page_breaks() {
+        let body = r#"<w:p><w:r><w:t>Anchor</w:t><w:footnoteReference w:id="7"/></w:r></w:p>"#;
+        let properties = r#"<w:widowControl w:val="0"/><w:spacing w:line="480" w:lineRule="exact"/>"#;
+        let paragraph = |rule: &str, runs: &str| {
+            format!("<w:p><w:pPr>{properties}{rule}</w:pPr><w:r>{runs}</w:r></w:p>")
+        };
+        let pages = |note: String| {
+            crate::layout::pages(&fixture(body, &note), &mut TextEngine::default())
+                .unwrap().iter().map(glyphs).collect::<Vec<_>>()
+        };
+        let one = paragraph("", "<w:footnoteRef/><w:t>One</w:t>");
+        let rest = "<w:t>Two</w:t><w:br/><w:t>Three</w:t><w:br/><w:t>Four</w:t>";
+        let control = pages(one.clone() + &paragraph("", rest));
+        assert!(control[0].contains("Three") && control[1].contains("Four"), "{control:?}");
+        let together = pages(one.clone() + &paragraph("<w:keepLines/>", rest));
+        assert_eq!(together.len(), 2, "{together:?}");
+        assert!(!together[0].contains("Two") && together[1].contains("TwoThreeFour"));
+        let linked = pages(one
+            + &paragraph("", "<w:t>Two</w:t>")
+            + &paragraph("<w:keepNext/>", "<w:t>Three</w:t>")
+            + &paragraph("", "<w:t>Four</w:t>"));
+        assert_eq!(linked.len(), 2, "{linked:?}");
+        assert!(!linked[0].contains("Three") && linked[1].contains("ThreeFour"));
     }
 
     #[test]

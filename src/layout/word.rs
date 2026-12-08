@@ -2729,15 +2729,24 @@ fn paginate(
                         output.current.physical_body[1] - output.current.physical_body[0]
                     };
                     let separator = lines.first().map_or(0., |line| line.separator.height);
+                    let initial_group = notes::initial_keep_group(lines).min(lines.len());
                     if output.current.footnote_columns > 1 || !output.pending_footnotes.is_empty() {
                         let note_lines = lines.iter().collect::<Vec<_>>();
+                        let available = whole_page - height - separator;
                         let whole_note_fits = notes::column_height(
                             &note_lines,
                             output.current.footnote_columns,
-                            whole_page - height - separator,
+                            available,
                             |_| {},
                         )
                         .is_some();
+                        let initial_group_fits = initial_group > 1
+                            && notes::column_height(
+                                &note_lines[..initial_group],
+                                output.current.footnote_columns,
+                                available,
+                                |_| {},
+                            ).is_some();
                         let trial = column_lines.get_or_insert_with(|| {
                             output
                                 .current
@@ -2748,19 +2757,20 @@ fn paginate(
                         });
                         trial.extend(note_lines.into_iter().take(if whole_note_fits {
                             lines.len()
+                        } else if initial_group_fits {
+                            initial_group
                         } else {
                             1
                         }));
                         continue;
                     }
                     let demand = if *note_height + height + separator > whole_page {
-                        lines.first().map_or(0., |line| {
-                            line.height
-                                + line
-                                    .notice_after
-                                    .as_ref()
-                                    .map_or(0., |notice| notice.height)
-                        })
+                        let group_height = notes::page_fragment_height(&lines[..initial_group]);
+                        if group_height + height + separator <= whole_page {
+                            group_height
+                        } else {
+                            notes::page_fragment_height(&lines[..1])
+                        }
                     } else {
                         *note_height
                     };
