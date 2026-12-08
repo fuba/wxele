@@ -5101,7 +5101,10 @@ impl CaptionFilter {
         };
         if text.is_empty()
             || value.len() > 1024
-            || !caption_attribute_matches(filter, "stringValue1", text)
+            || !(caption_attribute_matches(filter, "stringValue1", text)
+                || literal_caption_pattern(text).is_some_and(|literal| {
+                    caption_attribute_matches(filter, "stringValue1", &literal)
+                }))
         {
             return None;
         }
@@ -5151,6 +5154,19 @@ fn caption_attribute_matches(filter: &Element, attribute: &str, condition: &str)
         .is_none_or(|caption| ordered_caption(&cache_text(caption)) == ordered_caption(condition))
 }
 
+fn literal_caption_pattern(pattern: &str) -> Option<String> {
+    let mut chars = pattern.chars().peekable();
+    let mut literal = String::with_capacity(pattern.len());
+    while let Some(ch) = chars.next() {
+        match ch {
+            '*' | '?' => return None,
+            '~' if matches!(chars.peek(), Some('*' | '?' | '~')) => literal.push(chars.next()?),
+            _ => literal.push(ch),
+        }
+    }
+    Some(literal)
+}
+
 #[test]
 fn pivot_caption_wildcards_match_normalized_labels_and_preserve_escapes() {
     let filter = crate::formats::xml::parse(
@@ -5160,6 +5176,13 @@ fn pivot_caption_wildcards_match_normalized_labels_and_preserve_escapes() {
     assert!(filter.includes("日本語が*🦀"));
     assert!(filter.includes("日本語か\u{3099}*🦀"));
     assert!(!filter.includes("日本語が🦀"));
+
+    let xml = crate::formats::xml::parse(
+        r#"<filter type="captionContains" stringValue1="表*?~"><autoFilter ref="A1"><filterColumn colId="0"><customFilters><customFilter val="*表~*~?~~*"/></customFilters></filterColumn></autoFilter></filter>"#.as_bytes(),
+    ).unwrap();
+    let escaped = CaptionFilter::read(&xml).unwrap();
+    assert!(escaped.includes("集計表*?~🦀"));
+    assert!(!escaped.includes("集計表あい~🦀"));
 
     let xml = crate::formats::xml::parse(
         r#"<filter type="captionContains" stringValue1="🦀_x005F_x0041_"><autoFilter ref="A1"><filterColumn colId="0"><customFilters><customFilter val="*_xD83E__xDD80__x005F_x0041_*"/></customFilters></filterColumn></autoFilter></filter>"#.as_bytes(),

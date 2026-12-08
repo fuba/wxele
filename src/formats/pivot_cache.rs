@@ -10896,6 +10896,7 @@ mod tests {
             ("captionBetween", "greaterThanOrEqual", "日本語", "日本語"),
             ("captionNotBetween", "lessThan", "非表示", "非表示"),
             ("captionNotContains", "notEqual", "~*", "*~**"),
+            ("captionNotContains", "notEqual", "*", "*~**"),
         ] {
             let mut captions = hidden_rows.clone();
             let package = std::sync::Arc::make_mut(captions.package.as_mut().unwrap());
