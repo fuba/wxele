@@ -37943,6 +37943,9 @@ impl App {
                         }
                     }
                     Kind::Presentation => {
+                        if app.show_slide_canvas {
+                            let _ = app.update(Message::ToggleSlideCanvas);
+                        }
                         let _ = app.update(Message::SlideTitle(edit[1].clone()));
                         let _ = app.update(Message::Save);
                     }
