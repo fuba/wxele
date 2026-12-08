@@ -2781,6 +2781,14 @@ pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) 
                         view.remove_attribute("tabSelected");
                         changed = true;
                     }
+                    if source.child_ns("pane", NS).and_then(|pane| pane.attr("activePane"))
+                        == Some("topLeft")
+                        && let Some(pane) = view.child_ns_mut("pane", NS)
+                        && pane.attr("activePane").is_none()
+                    {
+                        pane.set("activePane", "topLeft");
+                        changed = true;
+                    }
                 }
             }
             if let Some(properties) = candidate.child_ns_mut("sheetPr", NS)
@@ -4081,6 +4089,19 @@ pub fn read(mut p: Package) -> Result<Document> {
                 }
                 sheet.show_formulas = matches!(flag("showFormulas"), Some("1" | "true"));
                 sheet.frozen_panes = frozen_pane_splits(view);
+                if let Some(splits) = sheet.frozen_panes {
+                    for selection in view.elements().filter(|e| is_sheet_element(e, "selection")) {
+                        let pane = selection.attr("pane").unwrap_or("topLeft");
+                        if pane != active_pane(view)
+                            && let Some(index) = FROZEN_PANE_NAMES.iter().position(|name| *name == pane)
+                            && let Some(cell) = selection.attr("activeCell").and_then(parse_address)
+                            && selection.attr("sqref").and_then(parse_address) == Some(cell)
+                            && usize::from(frozen_pane_index(splits, cell)) == index
+                        {
+                            sheet.inactive_pane_cells.insert(index as u8, cell);
+                        }
+                    }
+                }
                 if let Some(selection) = active_selection(view) {
                     sheet.active_cell = selection.attr("activeCell").and_then(parse_address);
                     sheet.selection_end = rectangular_selection_end(
@@ -13419,6 +13440,27 @@ fn write_with_print_definitions(
             }
             if let Some(splits) = sheet.frozen_panes {
                 patch_frozen_panes(view, splits);
+                let active = sheet.active_cell.unwrap_or((1, 1));
+                let active_index = frozen_pane_index(splits, active);
+                for (&index, &cell) in &sheet.inactive_pane_cells {
+                    if index == active_index || index != frozen_pane_index(splits, cell) {
+                        continue;
+                    }
+                    let pane = FROZEN_PANE_NAMES[usize::from(index)];
+                    if !view.elements().any(|element| {
+                        is_sheet_element(element, "selection")
+                            && element.attr("pane").unwrap_or("topLeft") == pane
+                    }) {
+                        let address = address(cell.0, cell.1);
+                        let mut selection = view.new_child("selection");
+                        if pane != "topLeft" {
+                            selection.set("pane", pane);
+                        }
+                        selection.set("activeCell", &address);
+                        selection.set("sqref", &address);
+                        insert_pane_selection(view, selection);
+                    }
+                }
             }
             if let Some(cell) = sheet.active_cell.or(sheet.selection_end.map(|_| (1, 1))) {
                 patch_active_selection(view, sheet, cell, sheet.selection_end);
@@ -14786,6 +14828,8 @@ fn active_pane(view: &Element) -> &str {
         .unwrap_or("topLeft")
 }
 
+const FROZEN_PANE_NAMES: [&str; 4] = ["bottomRight", "topRight", "bottomLeft", "topLeft"];
+
 fn frozen_pane_splits(view: &Element) -> Option<(u32, u32)> {
     let pane = view.child("pane")?;
     if !matches!(pane.attr("state"), Some("frozen" | "frozenSplit")) {
@@ -14982,12 +15026,7 @@ fn patch_active_selection(
         |area| PrintRegion::Cells(area).reference(false),
     );
     let pane = if let Some((top, left)) = frozen_pane_splits(view) {
-        let pane = match (top > 0 && row > top, left > 0 && column > left) {
-            (false, false) => "topLeft",
-            (false, true) => "topRight",
-            (true, false) => "bottomLeft",
-            (true, true) => "bottomRight",
-        };
+        let pane = FROZEN_PANE_NAMES[usize::from(frozen_pane_index((top, left), active))];
         let element = view.child_mut("pane").unwrap();
         if element.attr("activePane").unwrap_or("topLeft") != pane {
             element.set("activePane", pane);
@@ -15019,6 +15058,10 @@ fn patch_active_selection(
         selection.set("pane", &pane);
     }
     update(&mut selection);
+    insert_pane_selection(view, selection);
+}
+
+fn insert_pane_selection(view: &mut Element, selection: Element) {
     let at = view.children.iter().position(|node| {
         matches!(node, Node::Element(e) if matches!(e.local(), "pivotSelection" | "extLst"))
     }).unwrap_or(view.children.len());

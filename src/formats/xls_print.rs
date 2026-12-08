@@ -1013,6 +1013,22 @@ pub(super) fn read(b: &[u8], sheets: &mut [Sheet]) -> Result<WorkbookPrintMetada
                         }
                     }
                 }
+                0x001d if window_index == selected_window + 1 && data.len() == 15 => {
+                    let row = u32::from(word(data, 1)?) + 1;
+                    let col = u32::from(word(data, 3)?) + 1;
+                    if let Some(splits) = sheet.frozen_panes
+                        && col <= 256
+                        && data[0] == frozen_pane_index(splits, (row, col))
+                        && word(data, 5)? == 0
+                        && word(data, 7)? == 1
+                        && word(data, 9)? == word(data, 1)?
+                        && word(data, 11)? == word(data, 1)?
+                        && data[13] == (col - 1) as u8
+                        && data[14] == (col - 1) as u8
+                    {
+                        sheet.inactive_pane_cells.insert(data[0], (row, col));
+                    }
+                }
                 0x0055 | 0x007d | 0x0099 => {
                     widths.read(id, data, sheet)?;
                     if id == 0x007d {

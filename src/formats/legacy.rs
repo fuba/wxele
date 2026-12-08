@@ -3136,6 +3136,46 @@ pub(super) fn bof(kind: u16, out: &mut Vec<u8>) {
     record(0x0809, &d, out)
 }
 #[test]
+fn xlsx_conversion_preserves_both_selections_of_a_frozen_view() {
+    let path = std::env::temp_dir().join(format!("wxele-frozen-selection-{}.xls", new_chart_id()));
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let sheet = &mut sheets[0];
+    sheet.frozen_panes = Some((1, 1));
+    sheet.right_to_left = true;
+    sheet.active_cell = Some((1, 1));
+    sheet.selection_end = Some((2, 1));
+    sheet.view_origin = Some((2, 2));
+    sheet.inactive_pane_cells.insert(0, (4, 4));
+    sheet.ensure_cell(1, 1).input = "日本語".into();
+    let mut package = super::xlsx::write(&doc).unwrap();
+    let part = "xl/worksheets/wxele-sheet1.xml";
+    let mut tree = package.get(part).unwrap();
+    tree.child_mut("sheetViews")
+        .unwrap()
+        .child_mut("sheetView")
+        .unwrap()
+        .child_mut("pane")
+        .unwrap()
+        .set("activePane", "topLeft");
+    package.put(part, &tree);
+    super::save(&mut super::xlsx::read(package).unwrap(), &path).unwrap();
+    let reopened = super::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let Content::Sheets(sheets) = &reopened.content else {
+        unreachable!()
+    };
+    let sheet = &sheets[0];
+    assert_eq!(sheet.frozen_panes, Some((1, 1)));
+    assert_eq!(sheet.active_cell, Some((1, 1)));
+    assert_eq!(sheet.selection_end, Some((2, 1)));
+    assert_eq!(sheet.inactive_pane_cells.get(&0), Some(&(4, 4)));
+    assert!(sheet.right_to_left);
+}
+
+#[test]
 fn xls_frozen_panes_keep_origin_and_active_cell_through_round_trip() {
     let path = std::env::temp_dir().join(format!("wxele-frozen-panes-{}.xls", new_chart_id()));
     let mut doc = Document::new(Kind::Spreadsheet);
@@ -3596,16 +3636,8 @@ fn write_xls_with_notes(doc: &mut Document, path: &Path) -> Result<()> {
             .active_cell
             .or(s.selection_end.map(|_| (1, 1)))
             .filter(|&(row, col)| (1..=65_536).contains(&row) && (1..=256).contains(&col));
-        let (active_row, active_col) = active.unwrap_or((1, 1));
-        let active_pane = match (
-            frozen_rows != 0 && active_row > frozen_rows,
-            frozen_columns != 0 && active_col > frozen_columns,
-        ) {
-            (true, true) => 0,
-            (false, true) => 1,
-            (true, false) => 2,
-            (false, false) => 3,
-        };
+        let splits = (frozen_rows, frozen_columns);
+        let active_pane = frozen_pane_index(splits, active.unwrap_or((1, 1)));
         let gridline_index = s
             .gridline_color
             .map(|color| fonts.color_index(color))
@@ -3652,6 +3684,20 @@ fn write_xls_with_notes(doc: &mut Document, path: &Path) -> Result<()> {
             }
             pane.extend([active_pane, 0]);
             record(0x0041, &pane, &mut b);
+            for (&index, &(row, col)) in &s.inactive_pane_cells {
+                if index != active_pane
+                    && (1..=65_536).contains(&row)
+                    && (1..=256).contains(&col)
+                    && index == frozen_pane_index(splits, (row, col))
+                {
+                    let mut selection = vec![index];
+                    for value in [row - 1, col - 1, 0, 1, row - 1, row - 1] {
+                        selection.extend((value as u16).to_le_bytes());
+                    }
+                    selection.extend([(col - 1) as u8; 2]);
+                    record(0x001d, &selection, &mut b);
+                }
+            }
         }
         if let Some(active @ (row, col)) = active {
             let mut selection = vec![active_pane];

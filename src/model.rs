@@ -6,6 +6,15 @@ pub(crate) fn default_ruby_size(base_points: f32) -> f32 {
     (base_points * 0.42).min(7.5)
 }
 
+pub(crate) fn frozen_pane_index((rows, columns): (u32, u32), (row, column): (u32, u32)) -> u8 {
+    match (rows != 0 && row > rows, columns != 0 && column > columns) {
+        (true, true) => 0,
+        (false, true) => 1,
+        (true, false) => 2,
+        (false, false) => 3,
+    }
+}
+
 fn default_cell_phonetic_size(base_points: f32) -> f32 {
     // BIFF stores the font height in twentieths of a point. Use that same
     // precision for generated spreadsheet readings before either format saves.
@@ -1741,6 +1750,9 @@ pub struct Sheet {
     pub(crate) frozen_panes: Option<(u32, u32)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) selection_end: Option<(u32, u32)>,
+    /// Last single-cell selection in each inactive frozen pane, in BIFF pane order.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) inactive_pane_cells: BTreeMap<u8, (u32, u32)>,
     pub name: String,
     #[serde(default)]
     pub visibility: SheetVisibility,
@@ -2098,6 +2110,7 @@ impl Sheet {
             view_origin: None,
             frozen_panes: None,
             selection_end: None,
+            inactive_pane_cells: BTreeMap::new(),
             name: name.into(),
             visibility: SheetVisibility::Visible,
             cells: BTreeMap::new(),
