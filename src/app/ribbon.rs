@@ -9224,40 +9224,40 @@ impl App {
                 if let Content::Sheets(ss) = &self.doc().content {
                     use crate::sheet_edit::Axis;
                     use crate::ui_abi::CellLayoutPicker;
-                    let default_size_field = |index: usize, axis, label| {
-                        let mut field = text_input("", &self.default_size_drafts[index])
-                            .size(RIBBON_FIELD_TEXT_SIZE)
-                            .padding(RIBBON_FIELD_PADDING)
-                            .width(74);
-                        if !self.doc().read_only {
-                            field = field
-                                .on_input(move |value| Message::DefaultSizeDraft(axis, value))
-                                .on_submit(Message::ApplyDefaultSize(axis));
-                        }
-                        row![text(label).size(14), field]
-                            .spacing(5)
-                            .align_y(iced::Alignment::Center)
-                    };
-                    let size_field = |label: &'static str, points: f32, axis: Axis| {
-                        let draft =
-                            self.cell_size_drafts[usize::from(axis == Axis::Column)].as_deref();
-                        let points = points.to_string();
-                        let editable = !self.doc().read_only;
+                    let dimensions = ui_runtime::sheet_dimension_spec();
+                    let (can_resize, can_apply) = ui_runtime::sheet_dimension_state(
+                        self.doc().read_only,
+                        self.on_chart_sheet(),
+                        self.cell_size_drafts.each_ref().map(Option::is_some),
+                    );
+                    let size_field = |axis: Axis, points: Option<f32>| {
+                        let index = usize::from(axis == Axis::Column);
+                        let value = points.map(|points| points.to_string());
+                        let draft = if let Some(value) = &value {
+                            self.cell_size_drafts[index].as_deref().unwrap_or(value)
+                        } else {
+                            &self.default_size_drafts[index]
+                        };
                         row![
-                            text(label).size(14),
-                            text_input("", draft.unwrap_or(&points))
-                                .size(RIBBON_FIELD_TEXT_SIZE)
-                                .padding(RIBBON_FIELD_PADDING)
-                                .width(74)
-                                .on_input_maybe(editable.then_some(move |value| {
-                                    Message::CellSizeDraft(axis, value)
+                            text(&dimensions.labels[index]).size(dimensions.label_size),
+                            text_input("", draft)
+                                .size(dimensions.field.text_size)
+                                .padding(dimensions.field.padding)
+                                .width(dimensions.field.width)
+                                .on_input_maybe(can_resize.then_some(move |value| {
+                                    if points.is_some() {
+                                        Message::CellSizeDraft(axis, value)
+                                    } else {
+                                        Message::DefaultSizeDraft(axis, value)
+                                    }
                                 }))
-                                .on_submit_maybe(
-                                    (editable && draft.is_some())
-                                        .then_some(Message::ApplyCellSize(axis))
-                                )
+                                .on_submit_maybe(if points.is_some() {
+                                    can_apply[index].then_some(Message::ApplyCellSize(axis))
+                                } else {
+                                    can_resize.then_some(Message::ApplyDefaultSize(axis))
+                                })
                         ]
-                        .spacing(5)
+                        .spacing(dimensions.spacing)
                         .align_y(iced::Alignment::Center)
                     };
                     let sheet = &ss[self.sheet];
@@ -9632,43 +9632,52 @@ impl App {
                         ))
                         .push(separator())
                         .push(group(
-                            "サイズ",
+                            &dimensions.group,
                             row![
                                 column![
                                     size_field(
-                                        "列幅",
-                                        sheet
-                                            .widths
-                                            .get(&self.selected.1)
-                                            .copied()
-                                            .unwrap_or(sheet.default_column_width),
-                                        Axis::Column
+                                        Axis::Column,
+                                        Some(
+                                            sheet
+                                                .widths
+                                                .get(&self.selected.1)
+                                                .copied()
+                                                .unwrap_or(sheet.default_column_width)
+                                        ),
                                     ),
                                     size_field(
-                                        "行高",
-                                        sheet
-                                            .heights
-                                            .get(&self.selected.0)
-                                            .copied()
-                                            .unwrap_or(sheet.default_row_height),
-                                        Axis::Row
+                                        Axis::Row,
+                                        Some(
+                                            sheet
+                                                .heights
+                                                .get(&self.selected.0)
+                                                .copied()
+                                                .unwrap_or(sheet.default_row_height)
+                                        ),
                                     )
                                 ]
                                 .spacing(2),
-                                command(AutoFit, "行高を調整", Message::AutoFitRows),
-                                command(AutoFitWidth, "列幅を調整", Message::AutoFitColumns)
+                                command_toggle(
+                                    AutoFit,
+                                    &dimensions.autofit[0],
+                                    can_resize.then_some(Message::AutoFitRows),
+                                    false
+                                ),
+                                command_toggle(
+                                    AutoFitWidth,
+                                    &dimensions.autofit[1],
+                                    can_resize.then_some(Message::AutoFitColumns),
+                                    false
+                                )
                             ]
                             .spacing(4)
                             .align_y(iced::Alignment::Center),
                         ))
                         .push(separator())
                         .push(group(
-                            "シートの既定サイズ (pt)",
-                            column![
-                                default_size_field(0, Axis::Row, "行高"),
-                                default_size_field(1, Axis::Column, "列幅"),
-                            ]
-                            .spacing(2),
+                            &dimensions.defaults,
+                            column![size_field(Axis::Row, None), size_field(Axis::Column, None),]
+                                .spacing(2),
                         ))
                         .push(separator())
                         .push(group(

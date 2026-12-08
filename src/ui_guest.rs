@@ -890,6 +890,35 @@ pub extern "C" fn cell_layout_rotation_degrees(rotation: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sheet_dimension_spec(part: u32) -> u64 {
+    if part == 0 {
+        let [top, side] = ui_abi::RIBBON_FIELD_PADDING;
+        return u64::from_le_bytes([74, 0, 14, ui_abi::RIBBON_FIELD_TEXT_SIZE, top, side, 5, 0]);
+    }
+    [
+        "行高",
+        "列幅",
+        "サイズ",
+        "シートの既定サイズ (pt)",
+        "行高を調整",
+        "列幅を調整",
+    ]
+    .get((part - 1) as usize)
+    .map_or(0, |label| word_decoration_string(label))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sheet_dimension_state(read_only: u32, chart_sheet: u32, drafts: u32) -> u32 {
+    use ui_abi::*;
+    if read_only != 0 || chart_sheet != 0 {
+        return 0;
+    }
+    SHEET_DIMENSION_EDIT
+        | u32::from(drafts & 1 != 0) * SHEET_DIMENSION_APPLY_ROW
+        | u32::from(drafts & 2 != 0) * SHEET_DIMENSION_APPLY_COLUMN
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn cell_appearance_order() -> u64 {
     use ui_abi::CellAppearance::*;
     u64::from_le_bytes([

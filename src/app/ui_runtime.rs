@@ -75,6 +75,8 @@ struct UiRuntime {
     sheet_home_format_spec: TypedFunc<u32, u64>,
     cell_layout_picker_spec: TypedFunc<(u32, u32), u64>,
     cell_layout_rotation_degrees: TypedFunc<u32, i32>,
+    sheet_dimension_spec: TypedFunc<u32, u64>,
+    sheet_dimension_state: TypedFunc<(u32, u32, u32), u32>,
     cell_appearance_order: TypedFunc<(), u64>,
     cell_appearance_label: TypedFunc<u32, u64>,
     cell_underline_label: TypedFunc<u32, u64>,
@@ -353,6 +355,8 @@ impl UiRuntime {
             sheet_home_format_spec: instance.get_typed_func(&store, "sheet_home_format_spec")?,
             cell_layout_picker_spec: instance.get_typed_func(&store, "cell_layout_picker_spec")?,
             cell_layout_rotation_degrees: instance.get_typed_func(&store, "cell_layout_rotation_degrees")?,
+            sheet_dimension_spec: instance.get_typed_func(&store, "sheet_dimension_spec")?,
+            sheet_dimension_state: instance.get_typed_func(&store, "sheet_dimension_state")?,
             cell_appearance_order: instance.get_typed_func(&store, "cell_appearance_order")?,
             cell_appearance_label: instance.get_typed_func(&store, "cell_appearance_label")?,
             cell_underline_label: instance.get_typed_func(&store, "cell_underline_label")?,
@@ -5224,6 +5228,61 @@ pub(super) fn cell_layout_rotation_degrees(rotation: u16) -> Option<i32> {
     (angle != i32::MIN).then_some(angle)
 }
 
+pub(super) struct SheetDimensionSpec {
+    pub labels: [String; 2],
+    pub group: String,
+    pub defaults: String,
+    pub autofit: [String; 2],
+    pub field: RibbonInput,
+    pub label_size: f32,
+    pub spacing: f32,
+}
+
+pub(super) fn sheet_dimension_spec() -> &'static SheetDimensionSpec {
+    static SPEC: OnceLock<SheetDimensionSpec> = OnceLock::new();
+    SPEC.get_or_init(|| {
+        UI.with_borrow_mut(|ui| {
+            let [metrics, row, column, group, defaults, fit_row, fit_column] =
+                std::array::from_fn(|part| {
+                    ui.sheet_dimension_spec
+                        .call(&mut ui.store, part as u32)
+                        .expect("read sheet dimensions from Wasm")
+                });
+            let [_, _, label_size, _, _, _, spacing, _] = metrics.to_le_bytes();
+            SheetDimensionSpec {
+                labels: [ui.text(row), ui.text(column)],
+                group: ui.text(group),
+                defaults: ui.text(defaults),
+                autofit: [ui.text(fit_row), ui.text(fit_column)],
+                field: ribbon_input(ui, 0, metrics, 0),
+                label_size: f32::from(label_size),
+                spacing: f32::from(spacing),
+            }
+        })
+    })
+}
+
+pub(super) fn sheet_dimension_state(
+    read_only: bool,
+    chart_sheet: bool,
+    drafts: [bool; 2],
+) -> (bool, [bool; 2]) {
+    use crate::ui_abi::*;
+    let drafts = u32::from(drafts[0]) | (u32::from(drafts[1]) << 1);
+    let state = UI.with_borrow_mut(|ui| {
+        ui.sheet_dimension_state
+            .call(
+                &mut ui.store,
+                (u32::from(read_only), u32::from(chart_sheet), drafts),
+            )
+            .expect("read sheet dimension state from Wasm")
+    });
+    (
+        state & SHEET_DIMENSION_EDIT != 0,
+        [SHEET_DIMENSION_APPLY_ROW, SHEET_DIMENSION_APPLY_COLUMN].map(|bit| state & bit != 0),
+    )
+}
+
 pub(super) fn cell_appearance_samples() -> &'static [(crate::ui_abi::CellAppearance, String)] {
     use crate::ui_abi::CellAppearance;
     static SAMPLES: OnceLock<Vec<(CellAppearance, String)>> = OnceLock::new();
@@ -7427,6 +7486,36 @@ mod tests {
             let format = formats.iter().find(|choice| choice.label == label).unwrap();
             assert_eq!(crate::model::format_number(input, &format.code), expected);
         }
+    }
+
+    #[test]
+    fn bundled_sheet_dimension_controls_gate_edits_and_draft_submission() {
+        let spec = sheet_dimension_spec();
+        assert_eq!(spec.labels, ["行高", "列幅"]);
+        assert_eq!(
+            (spec.field.width, spec.label_size, spec.spacing),
+            (74, 14., 5.)
+        );
+        assert_eq!(
+            sheet_dimension_state(false, false, [true, false]),
+            (true, [true, false])
+        );
+        assert_eq!(
+            sheet_dimension_state(false, false, [false, true]),
+            (true, [false, true])
+        );
+        assert_eq!(
+            sheet_dimension_state(false, false, [false; 2]),
+            (true, [false; 2])
+        );
+        assert_eq!(
+            sheet_dimension_state(true, false, [true; 2]),
+            (false, [false; 2])
+        );
+        assert_eq!(
+            sheet_dimension_state(false, true, [true; 2]),
+            (false, [false; 2])
+        );
     }
 
     #[test]
