@@ -4845,16 +4845,20 @@ pub extern "C" fn dimension_button(index: u32, part: u32) -> u64 {
     };
     match part {
         0 => word_decoration_string(label),
-        1 => u64::from_le_bytes([
-            (label.chars().count() * 8 + 8).max(29) as u8,
-            25,
-            14,
-            8,
-            1,
-            3,
-            0,
-            0,
-        ]),
+        1 => {
+            let text_size = ui_abi::RIBBON_COMMAND_TEXT_SIZE - 2;
+            let width = (label.chars().count() * usize::from(text_size) + 10).max(56);
+            u64::from_le_bytes([
+                width as u8,
+                45,
+                ui_abi::RIBBON_COMMAND_ICON_SIZE - 4,
+                text_size,
+                3,
+                5,
+                0,
+                0,
+            ])
+        }
         2 => icon_descriptor(icon),
         _ => 0,
     }

@@ -5832,7 +5832,10 @@ mod tests {
             let button = dimension_button(item);
             assert!(!button.label.is_empty());
             assert!(!button.icon.is_empty());
-            assert_eq!(button.height, 25);
+            assert_eq!(
+                (button.height, button.icon_size, button.text_size),
+                (45, 20., 13.)
+            );
         }
         assert_eq!(dimension_enabled(false, [7, 0, 1], [2, 0, 1]), 0);
         let mask = dimension_enabled(true, [7, 1, 2], [0, 0, 0]);
