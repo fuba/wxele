@@ -6080,7 +6080,7 @@ mod tests {
                 .filter(|(_, enabled)| *enabled)
                 .map(|(item, _)| item as u8)
                 .collect::<Vec<_>>(),
-            [Size as u8]
+            [Size as u8, Font as u8, Color as u8]
         );
         assert_eq!(sheet_ruby_field(ChooseReading).text_size, 15.);
         let preview = sheet_ruby_preview();

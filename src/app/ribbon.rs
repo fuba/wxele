@@ -1231,7 +1231,15 @@ impl App {
                                 .size(spec.text_size)
                                 .padding(spec.padding)
                                 .on_input_maybe(enabled.then_some(on_input))
-                                .on_submit_maybe((enabled && dirty).then_some(on_submit)),
+                                .on_submit_maybe(if enabled && dirty {
+                                    if has_phonetics {
+                                        Some(on_submit)
+                                    } else {
+                                        apply.clone()
+                                    }
+                                } else {
+                                    None
+                                }),
                             label,
                         )
                     }

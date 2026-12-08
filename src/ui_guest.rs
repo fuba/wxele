@@ -504,8 +504,8 @@ pub extern "C" fn sheet_ruby_controls(state: u32) -> u64 {
             control(Alignment, range_enabled),
             control(TextKind, range_enabled),
             control(Size, range_enabled || text),
-            control(Font, range_enabled),
-            control(Color, range_enabled),
+            control(Font, range_enabled || text),
+            control(Color, range_enabled || text),
             control(Emphasis, range_enabled),
             control(ResetFormat, range_enabled),
         ];

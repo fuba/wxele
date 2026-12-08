@@ -2342,7 +2342,7 @@ mod format_editor_tests {
     }
 
     #[test]
-    fn new_sheet_reading_and_print_size_are_saved_together() {
+    fn new_sheet_reading_and_font_are_saved_together() {
         for extension in ["xls", "xlsx"] {
             let mut app = app();
             let _ = app.update(Message::CellInput("東京".into()));
@@ -2363,6 +2363,14 @@ mod format_editor_tests {
             };
             assert!(!sheets[0].cell(1, 1).unwrap().has_current_phonetic());
             let _ = app.update(Message::SheetPhoneticSizeDraft("8.5".into()));
+            let _ = app.update(Message::SheetPhoneticFontDraft("Yu Gothic".into()));
+            let _ = app.update(Message::SheetPhoneticColorDraft("none".into()));
+            let _ = app.update(Message::SubmitSheetPhonetic);
+            let Content::Sheets(sheets) = &app.doc().content else {
+                unreachable!()
+            };
+            assert!(!sheets[0].cell(1, 1).unwrap().has_current_phonetic());
+            let _ = app.update(Message::SheetPhoneticColorDraft("#123456".into()));
             let _ = app.update(Message::SubmitSheetPhonetic);
             formats::save(app.doc_mut(), &path).unwrap();
             let reopened = formats::open(&path).unwrap();
@@ -2372,7 +2380,10 @@ mod format_editor_tests {
             };
             let cell = sheets[0].cell(1, 1).unwrap();
             assert_eq!(cell.phonetic_text.as_deref(), Some("とうきょう"));
-            assert_eq!(cell.phonetic_font.as_ref().unwrap().size, 8.5);
+            let font = cell.phonetic_font.as_ref().unwrap();
+            assert_eq!(font.size, 8.5);
+            assert_eq!(font.font, "Yu Gothic");
+            assert_eq!(font.color, [0x12, 0x34, 0x56]);
         }
     }
 
@@ -40128,6 +40139,42 @@ impl App {
             })
     }
 
+    fn new_sheet_phonetic_font(
+        &self,
+        legacy: bool,
+    ) -> Result<Option<SheetPhoneticFontDraft>, String> {
+        let [size, family, color] = self.sheet_phonetic_font_drafts_dirty;
+        let mut draft = SheetPhoneticFontDraft::default();
+        if size && !self.sheet_phonetic_size.trim().is_empty() {
+            draft.size = Some(sheet_phonetic_font_size(&self.sheet_phonetic_size, legacy).ok_or_else(
+                || {
+                    let minimum = sheet_phonetic_min_size(legacy);
+                    format!("読み仮名の文字サイズを {minimum}〜409 pt で入力してください")
+                },
+            )?);
+        }
+        if family && !self.sheet_phonetic_font.trim().is_empty() {
+            let family = sheet_phonetic_font_family(&self.sheet_phonetic_font, legacy)
+                .ok_or_else(|| {
+                    if legacy {
+                        "XLS の読み仮名のフォント名は UTF-16 で 1〜31 文字です"
+                    } else {
+                        "有効な読み仮名のフォント名を入力してください"
+                    }
+                    .to_owned()
+                })?;
+            draft.family = Some(family.to_owned());
+        }
+        if color && !self.sheet_phonetic_color.trim().is_empty() {
+            draft.color = Some(
+                parse_shape_color(&self.sheet_phonetic_color)
+                    .flatten()
+                    .ok_or_else(|| "読み仮名の色を #RRGGBB で入力してください".to_owned())?,
+            );
+        }
+        Ok((draft.size.is_some() || draft.family.is_some() || draft.color.is_some()).then_some(draft))
+    }
+
     fn apply_sheet_phonetic_fonts(&mut self, changes: Vec<((u32, u32), Style)>) {
         if changes.is_empty() {
             return;
@@ -58172,21 +58219,18 @@ impl App {
                     }
                 }
                 let legacy = self.is_legacy_xls();
-                let new_reading_size = if !remove
+                let draft_font = if !remove
                     && !cell.has_current_phonetic()
-                    && self.sheet_phonetic_font_drafts_dirty[0]
-                    && !self.sheet_phonetic_size.trim().is_empty()
+                    && self.sheet_phonetic_font_drafts_dirty.contains(&true)
                     && self.selected_phonetic_items(&sheets[index]).next().is_none()
                 {
-                    let Some(size) = sheet_phonetic_font_size(&self.sheet_phonetic_size, legacy)
-                    else {
-                        let minimum = sheet_phonetic_min_size(legacy);
-                        self.status = format!(
-                            "読み仮名の文字サイズを {minimum}〜409 pt で入力してください"
-                        );
-                        return Task::none();
-                    };
-                    Some(size)
+                    match self.new_sheet_phonetic_font(legacy) {
+                        Ok(font) => font,
+                        Err(error) => {
+                            self.status = error;
+                            return Task::none();
+                        }
+                    }
                 } else {
                     None
                 };
@@ -58222,9 +58266,18 @@ impl App {
                             if legacy && cell.phonetic_font.is_none() {
                                 cell.phonetic_font = Some(cell.default_xls_phonetic_font());
                             }
-                            if let Some(size) = new_reading_size {
+                            if let Some(draft) = draft_font {
                                 let default = cell.default_phonetic_font();
-                                cell.phonetic_font.get_or_insert(default).size = size;
+                                let font = cell.phonetic_font.get_or_insert(default);
+                                if let Some(size) = draft.size {
+                                    font.size = size;
+                                }
+                                if let Some(family) = draft.family {
+                                    font.font = family;
+                                }
+                                if let Some(color) = draft.color {
+                                    font.color = color;
+                                }
                             }
                             cell.show_phonetic = true;
                             cell.phonetic_visibility = Some(true);
@@ -62145,6 +62198,13 @@ impl App {
         }
     }
 }
+#[derive(Default)]
+struct SheetPhoneticFontDraft {
+    size: Option<f32>,
+    family: Option<String>,
+    color: Option<[u8; 3]>,
+}
+
 fn sheet_phonetic_min_size(legacy: bool) -> f32 {
     if legacy { 1. } else { 0.1 }
 }
