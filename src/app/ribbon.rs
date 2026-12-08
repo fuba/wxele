@@ -3036,7 +3036,7 @@ impl App {
                     .height(Length::Shrink)
                     .direction(direction);
                     use crate::ui_abi::{RIBBON_TAB_LIST, RIBBON_TAB_NEXT, RIBBON_TAB_PREVIOUS};
-                    let controls: Element<'_, Message> = if layout.vertical[0] == 0 {
+                    let controls: Element<'_, Message> = if layout.horizontal_wheel {
                         widget::mouse_area(controls)
                             .on_scroll(Message::ScrollRibbonWheel)
                             .into()
@@ -17794,6 +17794,10 @@ impl iced::advanced::widget::Operation<Message> for ScrollRibbonCommands {
         let (delta, pixels) = match *self {
             Self::Page(direction) => (direction, false),
             Self::Wheel(delta) => {
+                // Keep the vertical wheel assigned to vertically overflowing ribbons.
+                if content_bounds.height > bounds.height {
+                    return;
+                }
                 let Some(delta) = ribbon_wheel_delta(delta) else {
                     return;
                 };

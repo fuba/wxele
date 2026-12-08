@@ -3457,6 +3457,11 @@ pub extern "C" fn ribbon_command_layout(tab: i32, document_kind: i32, grouped_ch
     let order = ui_abi::RIBBON_TAB_PREVIOUS
         | (ui_abi::RIBBON_TAB_LIST << 2)
         | (ui_abi::RIBBON_TAB_NEXT << 4);
+    let wheel = if matches!(name, Some("ホーム" | "セルの書式")) {
+        ui_abi::RIBBON_COMMAND_WHEEL
+    } else {
+        0
+    };
     let (layout, vertical, vertical_thumb, right, bottom) = if name == Some("ホーム") {
         (
             order | ui_abi::RIBBON_COMMAND_HOME,
@@ -3471,7 +3476,7 @@ pub extern "C" fn ribbon_command_layout(tab: i32, document_kind: i32, grouped_ch
     };
     u64::from_le_bytes([
         height,
-        layout,
+        layout | wheel,
         5,
         3,
         vertical,

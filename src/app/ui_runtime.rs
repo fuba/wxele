@@ -574,6 +574,7 @@ impl UiRuntime {
 pub(super) struct RibbonCommandLayout {
     pub(super) height: u32,
     pub(super) home: bool,
+    pub(super) horizontal_wheel: bool,
     pub(super) children: [u8; 3],
     pub(super) horizontal: [u32; 2],
     pub(super) vertical: [u32; 2],
@@ -607,6 +608,7 @@ pub(super) fn ribbon_command_layout(
     RibbonCommandLayout {
         height: height.into(),
         home: flags & crate::ui_abi::RIBBON_COMMAND_HOME != 0,
+        horizontal_wheel: flags & crate::ui_abi::RIBBON_COMMAND_WHEEL != 0,
         children: [flags & 3, (flags >> 2) & 3, (flags >> 4) & 3],
         horizontal: [horizontal.into(), horizontal_thumb.into()],
         vertical: [vertical.into(), vertical_thumb.into()],
@@ -8020,12 +8022,14 @@ mod tests {
         let sheet = Kind::Spreadsheet;
         let home = ribbon_command_layout("ホーム", sheet, false);
         assert_eq!((home.height, home.home), (136, true));
+        assert!(home.horizontal_wheel);
         assert_eq!(home.children, [1, 2, 3]);
         assert_eq!(
             (home.horizontal, home.vertical, home.padding),
             ([5, 3], [0, 0], [0, 7])
         );
         let page = ribbon_command_layout("ページ レイアウト", sheet, false);
+        assert!(!page.horizontal_wheel);
         assert_eq!((page.height, page.home), (160, false));
         assert_eq!(
             (page.horizontal, page.vertical, page.padding),
@@ -8049,6 +8053,7 @@ mod tests {
             144
         );
         let view = ribbon_command_layout("表示", sheet, false);
+        assert!(ribbon_command_layout("セルの書式", sheet, false).horizontal_wheel);
         assert_eq!((view.height, view.padding), (160, [7, 7]));
         assert_eq!(ribbon_command_layout("", sheet, false).height, 144);
     }
