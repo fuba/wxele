@@ -3736,3 +3736,4 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 - PPTX のタイトルに文字を追加し、スライド表示と保存したファイルに反映されることを確認した。本文には日中韓の文字、結合文字を含むベトナム語、絵文字が残った。証跡は `artifacts/slide-default-bc0c617b/`。
 - Linux リリース版のライブラリテストは 2,002 件成功、3 件スキップ。5 GB 上限を適用してローカルでビルドし、GitHub Actions の実行件数は 0 件だった。
 - Windows x64 のリリース版でも、PPT・PPTX を開いたときの初期表示を画面で確認した。内蔵の画面検証コマンドはタイトル編集前に入力欄へ切り替えるよう修正し、両形式で変更したタイトルを保存して開き直した。証跡は `artifacts/windows-slide-default/`。ビルド後の Windows と WSL の Cargo レジストリ・target は計 4,752,806,888 バイトだった。
+- Windows 上で、Apple Silicon と Intel Mac 向けのリリース設定でテストコードを含むコンパイル検査が通った。両ターゲットの Wasm UI は Windows x64 版に埋め込まれたものとバイト単位で一致し、外部インポートは 0 件だった。Windows・macOS・Linux の x64／Arm64 計 6 構成で依存監査が通過した。5 GB 上限を適用してローカルで検査した。macOS 実機での起動・操作・印刷は未検証。証跡は `artifacts/macos-slide-default-d51e6834/`。
