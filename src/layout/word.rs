@@ -423,10 +423,20 @@ impl OpenPage {
                 .last()
                 .and_then(|line| line.notice_after.clone());
             for (index, line) in self.footnotes.into_iter().enumerate() {
-                if breaks.peek() == Some(&index) {
+                let new_column = breaks.peek() == Some(&index);
+                if new_column {
                     breaks.next();
                     column_x += self.footnote_stride;
                     y = column_top;
+                }
+                if (index == 0 || new_column)
+                    && let Some(header) = &line.repeat_header
+                {
+                    let page = usize::from(self.inside_left == Some(false));
+                    self.page.draws.extend(header.draws_for_page(page).iter().cloned().map(|draw| {
+                        transform_draw(draw, 1., column_x, y)
+                    }));
+                    y += header.height;
                 }
                 self.page.draws.extend(
                     line.draws
@@ -624,7 +634,7 @@ impl Output<'_> {
         let mut bottom = self.current.bottom;
         if self.current.footnotes.is_empty() {
             self.current.footnotes_left = self.page_left();
-            bottom -= first.separator.height;
+            bottom -= first.separator.height + first.repeated_header_height();
         } else if let Some(notice) = self
             .current
             .footnotes

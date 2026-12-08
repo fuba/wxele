@@ -39,8 +39,15 @@ pub(super) struct NoteLine {
     pub separator: Arc<Separator>,
     pub notice_after: Option<Arc<Separator>>,
     pub borders: Option<NoteLineBorders>,
+    pub repeat_header: Option<Arc<RepeatedHeader>>,
     pub preferred_break_after: bool,
     pub keep_with_next_line: bool,
+}
+
+impl NoteLine {
+    pub(super) fn repeated_header_height(&self) -> f32 {
+        self.repeat_header.as_ref().map_or(0., |header| header.height)
+    }
 }
 
 #[derive(Clone)]
@@ -66,7 +73,9 @@ pub(super) fn initial_keep_group(lines: &[NoteLine]) -> usize {
 }
 
 pub(super) fn page_fragment_height(lines: &[NoteLine]) -> f32 {
-    lines.iter().map(|line| line.height).sum::<f32>() + lines.last().map_or(0., notice_height)
+    lines.iter().map(|line| line.height).sum::<f32>()
+        + lines.first().map_or(0., NoteLine::repeated_header_height)
+        + lines.last().map_or(0., notice_height)
 }
 
 pub(super) fn column_height(
@@ -91,7 +100,7 @@ fn measure_columns(
         if start == lines.len() {
             return Some(peak);
         }
-        let mut used = 0.;
+        let mut used = lines[start].repeated_header_height();
         let mut end = start;
         let mut preferred = None;
         for (index, line) in lines.iter().enumerate().skip(start) {
@@ -131,21 +140,20 @@ pub(super) fn fit_columns(
     let mut count = 0;
     let mut preferred_count = 0;
     let mut column = 1;
-    let mut used = 0.;
+    let mut used = lines.first().map_or(0., |line| line.repeated_header_height());
     for (index, line) in lines.iter().enumerate() {
-        if line.height > available + EPSILON {
-            break;
-        }
         if used + line.height > available + EPSILON {
             column += 1;
-            used = 0.;
+            used = line.repeated_header_height();
         }
-        if column > columns {
+        if column > columns || used + line.height > available + EPSILON {
             break;
         }
         used += line.height;
         if used + notice_height(line) <= available + EPSILON
-            || (column < columns && line.height + notice_height(line) <= available + EPSILON)
+            || (column < columns
+                && line.repeated_header_height() + line.height + notice_height(line)
+                    <= available + EPSILON)
         {
             count = index + 1;
             if line.preferred_break_after {
@@ -339,6 +347,7 @@ impl Footnote {
                             separator: Arc::clone(if output.is_empty() { &first } else { &continuation }),
                             notice_after: notice.clone(),
                             borders: None,
+                            repeat_header: block.repeat_header,
                             preferred_break_after: !block.rules.keep_next,
                             keep_with_next_line: block.rules.keep_next,
                         });
@@ -421,6 +430,7 @@ impl Footnote {
                         before: gap,
                         height,
                     }),
+                    repeat_header: None,
                     separator: Arc::clone(if output.is_empty() {
                         &first
                     } else {
@@ -865,6 +875,36 @@ mod tests {
     }
 
     #[test]
+    fn footnote_table_repeats_its_header_on_each_continuation_page() {
+        let cell = |text: &str| format!("<w:tc><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>");
+        let rows = (1..=16).map(|row| {
+            format!("<w:tr>{}{}</w:tr>", cell(&format!("Left-{row:02}")), cell(&format!("Right-{row:02}")))
+        }).collect::<String>();
+        let note = format!(r#"<w:p><w:r><w:footnoteRef/><w:t>Rows</w:t></w:r></w:p>
+            <w:tbl><w:tblPr><w:tblW w:w="2880" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr>
+            <w:tblGrid><w:gridCol w:w="1440"/><w:gridCol w:w="1440"/></w:tblGrid>
+            <w:tr><w:trPr><w:tblHeader/></w:trPr>{}{}</w:tr>{rows}</w:tbl>"#,
+            cell("HeaderA"), cell("HeaderB"));
+        let doc = fixture(
+            r#"<w:p><w:r><w:t>Anchor</w:t><w:footnoteReference w:id="7"/></w:r></w:p>"#,
+            &note,
+        );
+        let pages = crate::layout::pages(&doc, &mut TextEngine::default()).unwrap();
+        assert!(pages.len() > 1);
+        let printed = pages.iter().map(glyphs).collect::<Vec<_>>();
+        for page in &printed {
+            assert_eq!(page.matches("HeaderA").count(), 1, "{printed:?}");
+            assert_eq!(page.matches("HeaderB").count(), 1, "{printed:?}");
+            assert!(page.contains("Left-") && page.contains("Right-"), "{printed:?}");
+        }
+        let content = printed.join("");
+        for row in 1..=16 {
+            assert_eq!(content.matches(&format!("Left-{row:02}")).count(), 1);
+            assert_eq!(content.matches(&format!("Right-{row:02}")).count(), 1);
+        }
+    }
+
+    #[test]
     fn table_cells_print_side_by_side_in_footnotes_and_endnotes() {
         let table = r#"<w:tbl><w:tblPr><w:tblW w:w="2880" w:type="dxa"/><w:tblLayout w:type="fixed"/>
             <w:tblBorders><w:insideV w:val="single" w:sz="8" w:color="008000"/></w:tblBorders></w:tblPr>
@@ -907,6 +947,7 @@ mod tests {
             separator: Arc::clone(&separator),
             notice_after: None,
             borders: None,
+            repeat_header: None,
             preferred_break_after,
             keep_with_next_line: !preferred_break_after,
         });
