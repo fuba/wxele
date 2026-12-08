@@ -9201,7 +9201,16 @@ mod format_editor_tests {
         assert!(send(trackpad, first).is_none());
         assert!(matches!(
             send(trackpad, first),
-            Some(Message::Scroll(1, -1))
+            Some(Message::Scroll(1, 0))
+        ));
+        assert!(matches!(
+            send(
+                mouse::Event::WheelScrolled {
+                    delta: mouse::ScrollDelta::Pixels { x: -20., y: 0. },
+                },
+                first,
+            ),
+            Some(Message::Scroll(0, -1))
         ));
         assert!(send(mouse::Event::CursorLeft, mouse::Cursor::Unavailable).is_none());
         assert!(

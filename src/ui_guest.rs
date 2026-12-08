@@ -2952,17 +2952,17 @@ pub extern "C" fn grid_wheel_axes(
         _ => (x, y),
     };
     let x = if rtl != 0 { -x } else { x };
-    let axis = |delta: f32, remainder: f32| {
+    let axis = |delta: f32, remainder: f32, pixels_per_step: f32| {
         let delta = if zoom {
             const PIXELS_PER_ZOOM_STEP: f32 = 40.;
             delta
                 * if pixels == 0 {
-                    GRID_WHEEL_PIXELS_PER_STEP
+                    pixels_per_step
                 } else {
-                    GRID_WHEEL_PIXELS_PER_STEP / PIXELS_PER_ZOOM_STEP
+                    pixels_per_step / PIXELS_PER_ZOOM_STEP
                 }
         } else if pixels == 0 {
-            delta * (3. * GRID_WHEEL_PIXELS_PER_STEP)
+            delta * (3. * pixels_per_step)
         } else {
             delta
         };
@@ -2970,10 +2970,13 @@ pub extern "C" fn grid_wheel_axes(
         if !total.is_finite() {
             return (0, remainder);
         }
-        (grid_wheel(total, 1), total % GRID_WHEEL_PIXELS_PER_STEP)
+        ((-total / pixels_per_step) as i32, total % pixels_per_step)
     };
-    let (columns, horizontal) = axis(x, horizontal);
-    let (rows, vertical) = axis(y, vertical);
+    // Default sheet columns are 64 logical units wide and rows are 20 units high.
+    // Apply that ratio to pixel input so a small diagonal gesture does not leap sideways.
+    const PIXELS_PER_COLUMN: f32 = 32.;
+    let (columns, horizontal) = axis(x, horizontal, PIXELS_PER_COLUMN);
+    let (rows, vertical) = axis(y, vertical, GRID_WHEEL_PIXELS_PER_STEP);
     let report = [
         columns as u32,
         rows as u32,

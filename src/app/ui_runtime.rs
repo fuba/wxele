@@ -6572,17 +6572,17 @@ mod tests {
                 GridWheelMode::Scroll,
                 false
             ),
-            [-1, 1]
+            [0, 1]
         );
-        assert_eq!(remainder.remainder, [1., -1.]);
+        assert_eq!(remainder.remainder, [11., -1.]);
         assert_eq!(
             grid_wheel_axes(
-                Pixels { x: -11., y: 11. },
+                Pixels { x: 21., y: 11. },
                 &mut remainder,
                 GridWheelMode::Scroll,
                 false
             ),
-            [1, -1]
+            [-1, -1]
         );
         assert_eq!(remainder.remainder, [0.; 2]);
         let _ = grid_wheel_axes(

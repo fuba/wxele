@@ -354,14 +354,14 @@ fn scrollbar_control_wheel_zooms_on_both_axes_and_resets_on_focus_loss() {
         send(canvas::Event::Window(iced::window::Event::Unfocused));
         let expected = match axis {
             Axis::Row => (-3, 0),
-            Axis::Column => (0, -3),
+            Axis::Column => (0, -1),
         };
         assert!(matches!(
-            send(wheel(0., 30.)),
+            send(wheel(0., if axis == Axis::Column { 32. } else { 30. })),
             Some(Message::Scroll(rows, columns)) if (rows, columns) == expected
         ));
-        assert!(send(wheel(5., 0.)).is_none());
-        let second = send(wheel(5., 0.));
+        assert!(send(wheel(16., 0.)).is_none());
+        let second = send(wheel(16., 0.));
         match axis {
             Axis::Row => assert!(second.is_none()),
             Axis::Column => assert!(matches!(second, Some(Message::Scroll(0, 1)))),
