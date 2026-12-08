@@ -120,6 +120,8 @@
 
 ### 検証・実装の記録
 
+- `62c7345e` を Windows 上から macOS の Apple Silicon・Intel 向けに `cargo check --release --locked --offline --tests` で検証した。両方でアプリとテストコードの型検査が通過した。生成された Rust Wasm はバイト一致し、外部インポート0件・エクスポート208件で、印刷プレビューの出力状態を含む。Windows と WSL の合計5 GB監視下で、検査の切り替え時に生成済みキャッシュを整理した。macOS 実機でのリンク、起動、印刷は未検証。証跡は `artifacts/macos-current-62c7345e/`。
+
 - `e4c6f390` の Linux x64 版で XLSX・XLS・DOCX・DOC・PPTX・PPT を別名保存して開き直した。各形式の印刷用 PDF は全10ページで保存前とバイト一致し、再保存後のファイルを CUPS に送った8ジョブの受信 PDF も対応する直接出力と一致した。同じファイルを現行 Windows x64 版で印刷すると、Microsoft Print to PDF と直接出力のページ数・順序・用紙寸法が許容差1 pt以内で一致し、96 dpiで測った描画範囲の境界差は最大2ピクセルだった。6ターゲットの依存監査が通過し、Windows・Linux の Rust Wasm は両方とも外部インポート0件でエクスポート一覧が一致した。Windows ビルドは WSL の中間生成物を整理して合計5 GBの制限内で完了した。証跡は `artifacts/save-print-current-20261208/`。
 
 - `b34fafcc` の Linux x64 版を X11 で検証した。Zenity がない状態で XLSX の1・3ページを既定の名前に出力し、範囲を2ページ目だけに変えて再出力すると、ステータス欄に上書きできない旨が表示され、先の PDF がバイト単位で保持された。別の起動では検証環境に展開した Zenity の保存画面で名前を入力し、ページラベル2の1ページ PDF を指定先に保存できた。証跡は `artifacts/pdf-fallback-no-overwrite-20261208/`。
