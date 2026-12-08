@@ -2342,7 +2342,7 @@ mod format_editor_tests {
     }
 
     #[test]
-    fn new_sheet_reading_and_font_are_saved_together() {
+    fn new_sheet_reading_and_format_are_saved_together() {
         for extension in ["xls", "xlsx"] {
             let mut app = app();
             let _ = app.update(Message::CellInput("東京".into()));
@@ -2356,6 +2356,9 @@ mod format_editor_tests {
             app.sync_cell();
 
             let _ = app.update(Message::SheetPhoneticDraft("とうきょう".into()));
+            let _ = app.update(Message::SheetPhoneticAlignment(PhoneticAlignment::Left));
+            let _ = app.update(Message::SheetPhoneticType(PhoneticType::FullWidthKatakana));
+            assert!(!app.doc().dirty);
             let _ = app.update(Message::SheetPhoneticSizeDraft("999".into()));
             let _ = app.update(Message::SubmitSheetPhonetic);
             let Content::Sheets(sheets) = &app.doc().content else {
@@ -2380,6 +2383,8 @@ mod format_editor_tests {
             };
             let cell = sheets[0].cell(1, 1).unwrap();
             assert_eq!(cell.phonetic_text.as_deref(), Some("とうきょう"));
+            assert_eq!(cell.phonetic_alignment, Some(PhoneticAlignment::Left));
+            assert_eq!(cell.phonetic_type, Some(PhoneticType::FullWidthKatakana));
             let font = cell.phonetic_font.as_ref().unwrap();
             assert_eq!(font.size, 8.5);
             assert_eq!(font.font, "Yu Gothic");
@@ -37714,6 +37719,8 @@ pub struct App {
     sheet_phonetic_occurrence: String,
     sheet_phonetic_size: String,
     sheet_phonetic_font_drafts_dirty: [bool; 3],
+    sheet_phonetic_alignment_draft: Option<PhoneticAlignment>,
+    sheet_phonetic_type_draft: Option<PhoneticType>,
     sheet_phonetic_font: String,
     sheet_phonetic_color: String,
     word_header_ruby_base: String,
@@ -38841,6 +38848,8 @@ impl App {
             sheet_phonetic_occurrence: String::new(),
             sheet_phonetic_size: String::new(),
             sheet_phonetic_font_drafts_dirty: [false; 3],
+            sheet_phonetic_alignment_draft: None,
+            sheet_phonetic_type_draft: None,
             sheet_phonetic_font: String::new(),
             sheet_phonetic_color: String::new(),
             word_header_ruby_base: String::new(),
@@ -39132,6 +39141,8 @@ impl App {
         self.sheet_phonetic_occurrence.clear();
         self.sheet_phonetic_size.clear();
         self.sheet_phonetic_font_drafts_dirty = [false; 3];
+        self.sheet_phonetic_alignment_draft = None;
+        self.sheet_phonetic_type_draft = None;
         self.sheet_phonetic_font.clear();
         self.sheet_phonetic_color.clear();
     }
@@ -58219,6 +58230,8 @@ impl App {
                     }
                 }
                 let legacy = self.is_legacy_xls();
+                let alignment_draft = self.sheet_phonetic_alignment_draft;
+                let type_draft = self.sheet_phonetic_type_draft;
                 let draft_font = if !remove
                     && !cell.has_current_phonetic()
                     && self.sheet_phonetic_font_drafts_dirty.contains(&true)
@@ -58263,6 +58276,8 @@ impl App {
                             if let Some(defaults) = defaults {
                                 defaults.apply_to_new_reading(cell);
                             }
+                            cell.phonetic_alignment = alignment_draft.or(cell.phonetic_alignment);
+                            cell.phonetic_type = type_draft.or(cell.phonetic_type);
                             if legacy && cell.phonetic_font.is_none() {
                                 cell.phonetic_font = Some(cell.default_xls_phonetic_font());
                             }
@@ -58492,8 +58507,26 @@ impl App {
                     return Task::none();
                 };
                 let index = self.sheet;
-                let changed = self
-                    .selected_phonetic_items(&sheets[index])
+                let sheet = &sheets[index];
+                let mut selected = self.selected_phonetic_items(sheet).peekable();
+                if selected.peek().is_none()
+                    && sheet.cell(self.selected.0, self.selected.1).is_some_and(|cell| {
+                        cell.value_type == 2 && !cell.input.starts_with('=')
+                    })
+                {
+                    drop(selected);
+                    match message {
+                        Message::SheetPhoneticAlignment(alignment) => {
+                            self.sheet_phonetic_alignment_draft = Some(alignment);
+                        }
+                        Message::SheetPhoneticType(kind) => {
+                            self.sheet_phonetic_type_draft = Some(kind);
+                        }
+                        _ => unreachable!(),
+                    }
+                    return Task::none();
+                }
+                let changed = selected
                     .filter_map(|(position, cell)| {
                         let differs = match message {
                             Message::SheetPhoneticAlignment(alignment) => {

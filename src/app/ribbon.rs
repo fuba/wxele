@@ -1138,7 +1138,7 @@ impl App {
                         ];
                         let labels = ui_runtime::sheet_ruby_options(item);
                         let spec = ui_runtime::sheet_ruby_field(item);
-                        let selected = common_alignment.map(|value| {
+                        let selected = common_alignment.or(self.sheet_phonetic_alignment_draft).map(|value| {
                             labels[values
                                 .iter()
                                 .position(|&option| option == value)
@@ -1168,7 +1168,7 @@ impl App {
                         ];
                         let labels = ui_runtime::sheet_ruby_options(item);
                         let spec = ui_runtime::sheet_ruby_field(item);
-                        let selected = common_type.map(|value| {
+                        let selected = common_type.or(self.sheet_phonetic_type_draft).map(|value| {
                             labels[values
                                 .iter()
                                 .position(|&option| option == value)
@@ -1372,6 +1372,11 @@ impl App {
                         &self.sheet_phonetic_draft,
                         sheet.phonetic_defaults.as_ref(),
                     );
+                    if !has_phonetics {
+                        sample.phonetic_alignment =
+                            self.sheet_phonetic_alignment_draft.or(sample.phonetic_alignment);
+                        sample.phonetic_type = self.sheet_phonetic_type_draft.or(sample.phonetic_type);
+                    }
                     if (cell_with_reading.is_some() || !has_phonetics)
                         && self.sheet_phonetic_font_drafts_dirty
                             .iter()

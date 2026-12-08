@@ -501,8 +501,8 @@ pub extern "C" fn sheet_ruby_controls(state: u32) -> u64 {
         let range_enabled = enabled || editable && has(SHEET_RUBY_HAS_RANGE_READINGS);
         let mut controls = [
             0,
-            control(Alignment, range_enabled),
-            control(TextKind, range_enabled),
+            control(Alignment, range_enabled || text),
+            control(TextKind, range_enabled || text),
             control(Size, range_enabled || text),
             control(Font, range_enabled || text),
             control(Color, range_enabled || text),
