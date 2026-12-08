@@ -818,6 +818,50 @@ fn xlsx_column_autofit_and_phonetic_visibility_survive_spaced_flags() {
 }
 
 #[test]
+fn missing_or_invalid_worksheet_margins_use_normal_print_margins() {
+    let book = crate::model::Document::new(crate::model::Kind::Spreadsheet);
+    let source = write(&book).unwrap();
+    let part = "xl/worksheets/wxele-sheet1.xml";
+    let expected = PageMargins {
+        left: 50.4,
+        right: 50.4,
+        top: 54.,
+        bottom: 54.,
+        header: 21.6,
+        footer: 21.6,
+    };
+
+    for partial in [false, true] {
+        let mut package = source.clone();
+        let mut sheet = package.get(part).unwrap();
+        sheet.remove_ns("pageMargins", NS);
+        if partial {
+            sheet.push(
+                sheet
+                    .new_child("pageMargins")
+                    .with("left", "0")
+                    .with("header", "-1"),
+            );
+        }
+        package.put(part, &sheet);
+        let book = read(package).unwrap();
+        let Content::Sheets(sheets) = &book.content else {
+            unreachable!()
+        };
+        let margins = PageMargins {
+            left: if partial { 0. } else { expected.left },
+            ..expected
+        };
+        assert_eq!(sheets[0].print.page_margins(), margins);
+        assert_eq!(sheets[0].print.margin, margins.left);
+        assert_eq!(
+            book.warnings.iter().any(|warning| warning.contains("印刷余白（header）")),
+            partial,
+        );
+    }
+}
+
+#[test]
 fn xls_conversion_accepts_an_implicit_explicit_start_page_of_one() {
     let package = |setup: &str| {
         let mut package = Package::default();
@@ -4256,10 +4300,23 @@ pub fn read(mut p: Package) -> Result<Document> {
                     Some("1" | "true")
                 );
             }
-            if let Some(e) = root.child_ns("pageMargins", NS) {
+            let margin_element = root.child_ns("pageMargins", NS);
+            if margin_element.is_some() || !chart_sheet {
+                let defaults = if chart_sheet {
+                    sheet.print.page_margins()
+                } else {
+                    PageMargins {
+                        left: 50.4,
+                        right: 50.4,
+                        top: 54.,
+                        bottom: 54.,
+                        header: 21.6,
+                        footer: 21.6,
+                    }
+                };
                 let mut get = |key, default| {
-                    margin_points(e, key).unwrap_or_else(|| {
-                        if e.attr(key).is_some() {
+                    margin_element.and_then(|e| margin_points(e, key)).unwrap_or_else(|| {
+                        if margin_element.is_some_and(|e| e.attr(key).is_some()) {
                             drawing_warnings.push(format!(
                                 "{}: 不正な印刷余白（{key}）を既定値として読み込みました",
                                 sheet.name
@@ -4269,12 +4326,12 @@ pub fn read(mut p: Package) -> Result<Document> {
                     })
                 };
                 let margins = PageMargins {
-                    left: get("left", 36.),
-                    right: get("right", 36.),
-                    top: get("top", 36.),
-                    bottom: get("bottom", 36.),
-                    header: get("header", 14.4),
-                    footer: get("footer", 14.4),
+                    left: get("left", defaults.left),
+                    right: get("right", defaults.right),
+                    top: get("top", defaults.top),
+                    bottom: get("bottom", defaults.bottom),
+                    header: get("header", defaults.header),
+                    footer: get("footer", defaults.footer),
                 };
                 sheet.print.margin = margins.left;
                 sheet.print.margins = Some(margins);

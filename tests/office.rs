@@ -4622,7 +4622,7 @@ fn automatic_xlsx_paper_without_a_printer_has_a_printable_default() {
         };
         assert_eq!(sheets[0].print.scale, 1.);
         assert_eq!(sheets[0].print.fit_pages, Some([1, 0]));
-        assert_eq!(sheets[0].print.page_margins().left, 36.);
+        assert_eq!(sheets[0].print.page_margins().left, 50.4);
         assert_eq!(sheets[0].print.first_page_number, Some(1));
         assert_eq!(sheets[0].print.print_dpi, [None; 2]);
         let pages = layout::pages(&doc, &mut TextEngine::default()).unwrap();
