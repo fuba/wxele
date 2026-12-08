@@ -232,14 +232,15 @@ fn separator(
     if let Some(story) = story {
         let mut after: f32 = 0.;
         let mut previous_format = None;
-        for (paragraph, spans, mark) in &story.paragraphs {
+        for (index, (paragraph, spans, mark)) in story.paragraphs.iter().enumerate() {
             let before = paragraph
                 .format
                 .before_points(paragraph.style.size, story.fixed_auto_spacing);
             let discount = previous_format.map_or(0., |previous| {
                 contextual_spacing_discount(previous, &paragraph.format, after, before)
             });
-            height += (after.max(before) - discount).max(0.);
+            let gap = (after.max(before) - discount).max(0.);
+            height += gap;
             previous_format = Some(&paragraph.format);
             let top = height;
             let first_draw = draws.len();
@@ -295,6 +296,23 @@ fn separator(
                     );
                     draws.splice(first_draw..first_draw, background);
                 }
+            }
+            if let Some(borders) = &paragraph.format.word_borders {
+                let joined_before = index.checked_sub(1).is_some_and(|previous| {
+                    paragraph_borders_join(&story.paragraphs[previous].0, paragraph)
+                });
+                let joined_after = story.paragraphs.get(index + 1).is_some_and(|next| {
+                    paragraph_borders_join(paragraph, &next.0)
+                });
+                ParagraphBorderFragment {
+                    borders: borders.clone(),
+                    indent: paragraph.format.indent.points(paragraph.style.size),
+                    top: !joined_before,
+                    bottom: !joined_after,
+                    between: joined_after,
+                    joined_before,
+                }
+                .draw(&mut draws, [0., top, width, height - top], true, true, gap, None);
             }
             after = paragraph
                 .format
@@ -874,6 +892,36 @@ mod tests {
         assert!((result.height - line_height - SEPARATOR_HEIGHT).abs() < 0.01);
         assert!(matches!(result.draws.as_slice(), [Draw::Line { y, .. }]
             if (*y - line_height - 3.).abs() < 0.01));
+    }
+
+    #[test]
+    fn separator_draws_shared_borders_between_same_format_paragraphs() {
+        let body = r#"<w:p><w:r><w:t>Anchor</w:t><w:footnoteReference w:id="7"/></w:r></w:p>"#;
+        let note = r#"<w:p><w:r><w:footnoteRef/><w:t>Note</w:t></w:r></w:p>"#;
+        let mut doc = fixture(body, note);
+        let parts = &mut Arc::make_mut(doc.package.as_mut().unwrap()).parts;
+        let xml = std::str::from_utf8(&parts["word/footnotes.xml"]).unwrap();
+        let format = r#"<w:pPr><w:pBdr>
+            <w:top w:val="single" w:sz="8" w:color="008000"/>
+            <w:bottom w:val="single" w:sz="8" w:color="FF0000"/>
+            <w:between w:val="single" w:sz="8" w:color="0000FF"/>
+            </w:pBdr><w:ind w:left="240" w:right="360"/></w:pPr>"#;
+        let separator = format!(r#"<w:footnote w:type="separator" w:id="-1">
+            <w:p>{format}<w:r><w:separator/></w:r></w:p>
+            <w:p>{format}<w:r><w:t>Divider</w:t></w:r></w:p>
+            </w:footnote></w:footnotes>"#);
+        let xml = xml.replace("</w:footnotes>", &separator);
+        parts.insert("word/footnotes.xml".into(), xml.into_bytes());
+        let pages = crate::layout::pages(&doc, &mut TextEngine::default()).unwrap();
+        assert_eq!(pages.len(), 1);
+        let rules: Vec<_> = pages[0].draws.iter().filter_map(|draw| match draw {
+            Draw::Line { x, y, x2, y2, width: 1., color } if y == y2 => Some((*x, *y, *x2, *color)),
+            _ => None,
+        }).collect();
+        assert_eq!(rules.iter().map(|rule| rule.3).collect::<Vec<_>>(),
+            [[0, 128, 0], [0, 0, 255], [255, 0, 0]]);
+        assert!(rules.windows(2).all(|pair| pair[0].1 < pair[1].1));
+        assert!(rules.iter().all(|rule| (rule.0, rule.2) == (30., 214.)));
     }
 
     #[test]
