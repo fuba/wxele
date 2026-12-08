@@ -407,6 +407,13 @@ function Prepare-TargetCapacity {
     $cleanupBytes = [Math]::Min(3700000000L, [long]($limitBytes * 0.74))
     $bytes = Get-TargetBytes
     if ($limitBytes -eq 0) { throw 'Other reserved build output has used the entire 5 GB budget.' }
+    # A cached test does not need linker headroom. Keep the hard limit for
+    # any work Cargo chooses to do, including rebuilding a stale test.
+    if ($Arguments[0] -eq 'test' -and $bytes -le $limitBytes) {
+        $separator = [Array]::IndexOf($Arguments, '--')
+        if ($separator -lt 0) { $separator = $Arguments.Length }
+        if ($Arguments[0..($separator - 1)] -cnotcontains '--no-run') { return }
+    }
     $hostRelease = $Arguments[0] -eq 'build' -and $Arguments -contains '--release' -and
         !($Arguments -match '^--target(?:=|$)') -and (Test-ImplicitHostTarget -Arguments $Arguments)
     if ($hostRelease -and ($limitBytes -lt 3700000000L -or $bytes -ge $cleanupBytes)) {

@@ -295,18 +295,18 @@ edition = "2024"
     $start.ArgumentList[3] = 'build'
     $start.ArgumentList.Insert(4, '-PreferCachedBuild')
     $start.RedirectStandardOutput = $true
-    function Invoke-PackageBuild {
+    function Invoke-GuardedCargo {
         $process = [Diagnostics.Process]::Start($start)
         try {
             $output = $process.StandardOutput.ReadToEnd()
             $process.WaitForExit()
-            if ($process.ExitCode -ne 0) { throw "Package build failed: $output" }
+            if ($process.ExitCode -ne 0) { throw "Guarded Cargo command failed: $output" }
             return $output
         } finally {
             $process.Dispose()
         }
     }
-    $output = Invoke-PackageBuild
+    $output = Invoke-GuardedCargo
     $hostBinary = if ($IsWindows) { 'wxele.exe' } else { 'wxele' }
     $executable = Join-Path $targetDir.FullName "release/$hostBinary"
     if ($output -notmatch 'Cleaning wxele release artifacts' -or
@@ -314,7 +314,7 @@ edition = "2024"
         throw "Cold package build skipped scoped cleanup: $output"
     }
     $built = (Get-Item -LiteralPath $executable).LastWriteTimeUtc
-    $output = Invoke-PackageBuild
+    $output = Invoke-GuardedCargo
     if ($output -match 'Cleaning wxele release artifacts' -or
         (Get-Item -LiteralPath $executable).LastWriteTimeUtc -ne $built) {
         throw "Warm package build discarded the release executable: $output"
@@ -326,10 +326,36 @@ edition = "2024"
     $targetBytes = (Get-ChildItem -LiteralPath $targetDir.FullName -Recurse -Force -File |
         Measure-Object -Property Length -Sum).Sum
     $start.Environment['WXELE_CARGO_RESERVED_BYTES'] = [string][long](5000000000 - 2 * $targetBytes)
-    $output = Invoke-PackageBuild
+    $output = Invoke-GuardedCargo
     if ((Test-Path -LiteralPath $idle.FullName) -or !(Test-Path -LiteralPath $probe) -or
         (Get-Item -LiteralPath $executable).LastWriteTimeUtc -ne $built) {
         throw "Constrained host release did not reclaim only the idle cross-target output: $output"
+    }
+    $start.ArgumentList[3] = 'test'
+    $start.ArgumentList.RemoveAt(4)
+    $start.ArgumentList.Add('--lib')
+    $start.ArgumentList.Add('--no-run')
+    $start.Environment['WXELE_CARGO_RESERVED_BYTES'] = '0'
+    $null = Invoke-GuardedCargo
+    $testExtension = if ($IsWindows) { '.exe' } else { '' }
+    $testDeps = Join-Path $targetDir.FullName 'release/deps'
+    $testBinary = Get-ChildItem -LiteralPath $testDeps -File -Filter 'wxele-*' |
+        Where-Object Extension -EQ $testExtension | Select-Object -First 1
+    if (!$testBinary) { throw 'Expected a compiled test executable.' }
+    $testBuilt = $testBinary.LastWriteTimeUtc
+    $targetBytes = (Get-ChildItem -LiteralPath $targetDir.FullName -Recurse -Force -File |
+        Measure-Object -Property Length -Sum).Sum
+    $start.Environment['WXELE_CARGO_RESERVED_BYTES'] = [string][long](5000000000 - $targetBytes - 3000000)
+    $start.ArgumentList.RemoveAt($start.ArgumentList.Count - 1)
+    $output = Invoke-GuardedCargo
+    if ($output -match 'Cleaning wxele release artifacts' -or
+        (Get-Item -LiteralPath $testBinary.FullName).LastWriteTimeUtc -ne $testBuilt) {
+        throw "Warm tests discarded their compiled executable: $output"
+    }
+    $start.ArgumentList.Add('--no-run')
+    $output = Invoke-GuardedCargo
+    if ($output -notmatch 'Cleaning wxele release artifacts') {
+        throw "Explicit test compilation skipped preflight cleanup: $output"
     }
     Write-Host 'PowerShell build-budget checks passed.'
 } finally {
