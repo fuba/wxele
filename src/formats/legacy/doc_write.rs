@@ -1814,14 +1814,18 @@ fn header_ruby_edits(
     edited: &Package,
 ) -> Result<BTreeMap<String, Vec<docx::RubyReadingValue>>> {
     let mut edits = BTreeMap::new();
-    for (path, bytes) in &original.parts {
+    for (path, bytes) in &edited.parts {
         if !(path.starts_with("word/header") || path.starts_with("word/footer"))
             || !path.ends_with(".xml")
-            || edited.parts.get(path).is_none_or(|next| next == bytes)
+            || original.parts.get(path) == Some(bytes)
         {
             continue;
         }
-        let before = docx::ruby_readings(&original.get(path)?);
+        let before = if original.parts.contains_key(path) {
+            docx::ruby_readings(&original.get(path)?)
+        } else {
+            Vec::new()
+        };
         let after = docx::ruby_readings(&edited.get(path)?);
         if before != after {
             edits.insert(path.clone(), after);
@@ -3606,6 +3610,79 @@ fn saves_docx_header_and_footer_ruby_to_doc() {
             fields
         );
     }
+}
+
+#[test]
+fn generated_doc_can_add_and_remove_header_and_footer_ruby() {
+    use word_headers::{Edit, Field, Target, Variant};
+
+    let path = std::env::temp_dir().join(format!("wxele-add-header-ruby-{}.doc", new_chart_id()));
+    let mut doc = Document::new(Kind::Document);
+    doc.set_text("本文😀");
+    crate::formats::save(&mut doc, &path).unwrap();
+    let mut doc = crate::formats::open(&path).unwrap();
+    let cases = [(false, "東京", "とうきょう"), (true, "京都", "きょうと")];
+    let target = |footer| Target {
+        footer,
+        variant: Variant::Default,
+    };
+    for (footer, base, reading) in cases {
+        let story = target(footer);
+        word_headers::edit(&mut doc, story, 0, Edit::Text(base.into())).unwrap();
+        word_headers::edit(
+            &mut doc,
+            story,
+            0,
+            Edit::RubyReading {
+                selection: 0..base.len(),
+                reading: reading.into(),
+                base: None,
+            },
+        )
+        .unwrap();
+        word_headers::edit(
+            &mut doc,
+            story,
+            0,
+            Edit::InsertField {
+                selection: base.len()..base.len(),
+                field: Field::Page,
+            },
+        )
+        .unwrap();
+    }
+    crate::formats::save(&mut doc, &path).unwrap();
+    let mut doc = crate::formats::open(&path).unwrap();
+    for remove in [false, true] {
+        let package = docx::write(&doc).unwrap();
+        assert_eq!(doc.text(), "本文😀");
+        for ((footer, base, reading), (slot, kind)) in
+            cases.into_iter().zip([(7, "header"), (9, "footer")])
+        {
+            let part = package.get(&doc_header_part(slot, kind)).unwrap();
+            assert_eq!(
+                docx::ruby_readings(&part).first().map(|ruby| ruby.reading.as_str()),
+                (!remove).then_some(reading)
+            );
+            let paragraph = part.child("p").unwrap();
+            assert!(docx::paragraph_text(paragraph).starts_with(base));
+            assert!(paragraph.elements().any(|node| node.attr("w:instr") == Some("PAGE")));
+            if !remove {
+                word_headers::edit(
+                    &mut doc,
+                    target(footer),
+                    0,
+                    Edit::RemoveRuby { selection: 0..base.len() },
+                )
+                .unwrap();
+            }
+        }
+        if !remove {
+            crate::formats::save(&mut doc, &path).unwrap();
+            doc = crate::formats::open(&path).unwrap();
+        }
+    }
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -7296,9 +7373,9 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
         (Some(original), Some(edited)) => header_ruby_edits(&original, &edited)?,
         _ => BTreeMap::new(),
     };
+    let ruby_changed = body_ruby_changed || !header_edits.is_empty();
     if generated
-        && body_ruby_changed
-        && header_edits.is_empty()
+        && ruby_changed
         && let Ok(mut rebuilt) = generated_edit_document(doc)
         && let Ok((saved, bytes)) = build_generated_document(&rebuilt)
     {
@@ -7306,7 +7383,6 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
         *doc = rebuilt;
         return Ok(());
     }
-    let ruby_changed = body_ruby_changed || !header_edits.is_empty();
     let ruby_error = "このルビの編集内容を保持するには DOCX 形式で保存してください";
     if ruby_changed {
         let readings = if body_ruby_changed {
