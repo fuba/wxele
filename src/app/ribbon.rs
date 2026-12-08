@@ -11621,12 +11621,8 @@ impl App {
                                 print_command(PrintButton::ApplyFitPages, Message::ApplyFitPages)
                             ]
                             .spacing(5).into(),
-                        PrintGroup::RowHeadings => column![]
-                            .extend(unsupported_titles.then(|| hint(
-                                print_control(PrintButton::ClearUnsupportedTitles, Message::ClearUnsupportedPrintTitles),
-                                "未対応の定義を解除し、このシートの行全体・列全体の指定を残します。元に戻す操作で復元できます。",
-                            )))
-                            .push(row![
+                        PrintGroup::RowHeadings => column![
+                                row![
                                     print_input(PrintField::RepeatRows, self.repeat_title_input(0, title_settings))
                                         .on_input_maybe(title_editable.then_some(Message::RepeatRows))
                                         .on_submit_maybe(title_editable.then_some(Message::ApplyRepeatTitles(false))),
@@ -11635,8 +11631,14 @@ impl App {
                                         print_control(PrintButton::RepeatSelectedRows, Message::RepeatTitlesFromSelection(false)),
                                         "選択範囲の行を、印刷ページごとに繰り返す見出しにします。",
                                     ),
-                                ].spacing(3).align_y(iced::Alignment::Center))
-                            .push(row![
+                                ]
+                                .extend(unsupported_titles.then(|| hint(
+                                    print_control(PrintButton::ClearUnsupportedTitles, Message::ClearUnsupportedPrintTitles),
+                                    "未対応の定義を解除し、このシートの行全体・列全体の指定を残します。元に戻す操作で復元できます。",
+                                )))
+                                .spacing(3)
+                                .align_y(iced::Alignment::Center),
+                                row![
                                     print_input(PrintField::RowBreaks, &self.break_input)
                                         .on_input_maybe(editable.then_some(Message::RowBreaks))
                                         .on_submit_maybe(editable.then_some(Message::ApplyWholeBreaks(false))),
@@ -11646,7 +11648,8 @@ impl App {
                                         print_control(PrintButton::ResetBreaks, Message::ResetManualPageBreaks),
                                         "このシートの手動改ページをすべて解除します。",
                                     ),
-                                ].spacing(3).align_y(iced::Alignment::Center))
+                                ].spacing(3).align_y(iced::Alignment::Center),
+                            ]
                             .spacing(4).into(),
                         PrintGroup::ColumnHeadings => column![
                                 row![
