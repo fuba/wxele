@@ -3536,9 +3536,7 @@ fn write_xls_with_notes(doc: &mut Document, path: &Path) -> Result<()> {
                                     format!("{}!{}: 読み仮名の書式: {error}", s.name, address(r, c))
                                 })?
                             } else {
-                                let mut style = v.default_phonetic_font();
-                                style.size = style.size.max(1.);
-                                fonts.note_font(&style, 0)?
+                                fonts.note_font(&v.default_xls_phonetic_font(), 0)?
                             }
                         } else {
                             0

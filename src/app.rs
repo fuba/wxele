@@ -1503,15 +1503,13 @@ mod format_editor_tests {
         };
         sheets[0].ensure_cell(1, 1).style.size = 12.;
         let _ = app.update(Message::CellInput("東京".into()));
-        let _ = app.update(Message::SheetPhoneticDraft("とうきょう".into()));
-        let _ = app.update(Message::ApplySheetPhonetic);
         let path = std::env::temp_dir().join(format!("wxele-ruby-twips-{}.xls", new_chart_id()));
         app.path = path.display().to_string();
         let _ = app.update(Message::Save);
         assert!(app.is_legacy_xls(), "{}", app.status);
 
-        let _ = app.update(Message::SheetPhoneticSizeDraft("９．５３".into()));
-        let _ = app.update(Message::ApplySheetPhoneticSize);
+        let _ = app.update(Message::SheetPhoneticDraft("とうきょう".into()));
+        let _ = app.update(Message::ApplySheetPhonetic);
         let size = |doc: &Document| {
             let Content::Sheets(sheets) = &doc.content else {
                 unreachable!()
@@ -1524,6 +1522,29 @@ mod format_editor_tests {
                 .unwrap()
                 .size
         };
+        assert_eq!(size(app.doc()), 5.05);
+        let printed_reading = |doc: &Document| {
+            layout::pages(doc, &mut TextEngine::default())
+                .unwrap()
+                .iter()
+                .flat_map(|page| &page.draws)
+                .find_map(|draw| match draw {
+                    layout::Draw::Glyph(glyph) if glyph.unicode == "と" => {
+                        Some([glyph.size, glyph.x, glyph.y])
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let before = printed_reading(app.doc());
+        let _ = app.update(Message::Save);
+        assert!(!app.doc().dirty, "{}", app.status);
+        let reopened = formats::open(&path).unwrap();
+        assert_eq!(size(&reopened), size(app.doc()));
+        assert_eq!(printed_reading(&reopened), before);
+
+        let _ = app.update(Message::SheetPhoneticSizeDraft("９．５３".into()));
+        let _ = app.update(Message::ApplySheetPhoneticSize);
         assert_eq!(size(app.doc()), 9.55);
         let history = app.tabs[app.active].undo.len();
         let _ = app.update(Message::SheetPhoneticSizeDraft("9.54".into()));
@@ -39976,11 +39997,11 @@ impl App {
             .clone()
             .filter(|_| !reset)
             .unwrap_or_else(|| {
-                let mut style = cell.default_phonetic_font();
                 if self.is_legacy_xls() {
-                    style.size = xls_phonetic_size(style.size.max(sheet_phonetic_min_size(true)));
+                    cell.default_xls_phonetic_font()
+                } else {
+                    cell.default_phonetic_font()
                 }
-                style
             })
     }
 
@@ -58025,7 +58046,8 @@ impl App {
                         return Task::none();
                     }
                 }
-                if self.is_legacy_xls()
+                let legacy = self.is_legacy_xls();
+                if legacy
                     && 10
                         + runs
                             .iter()
@@ -58053,6 +58075,9 @@ impl App {
                         if !had_reading {
                             if let Some(defaults) = defaults {
                                 defaults.apply_to_new_reading(cell);
+                            }
+                            if legacy && cell.phonetic_font.is_none() {
+                                cell.phonetic_font = Some(cell.default_xls_phonetic_font());
                             }
                             cell.show_phonetic = true;
                             cell.phonetic_visibility = Some(true);

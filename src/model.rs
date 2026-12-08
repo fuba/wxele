@@ -1238,6 +1238,12 @@ impl Cell {
         style
     }
 
+    pub(crate) fn default_xls_phonetic_font(&self) -> Style {
+        let mut style = self.default_phonetic_font();
+        style.size = (style.size.max(1.) * 20.).round() / 20.;
+        style
+    }
+
     pub(crate) fn phonetic_parent_size(&self) -> f32 {
         self.phonetic_parent_format().0
     }
