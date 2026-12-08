@@ -43,7 +43,8 @@ struct UiRuntime {
     tab_icon: TypedFunc<i32, u64>,
     tab_viewport: TypedFunc<(u32, f32), u32>,
     tab_page: TypedFunc<(u32, f32, f32, i32), f32>,
-    command_page: TypedFunc<(f32, f32, f32, f32, i32), f32>,
+    command_page: TypedFunc<(f32, f32, f32, f32), f32>,
+    ribbon_wheel: TypedFunc<(f32, f32, f32, f32, f32, i32, f32), f32>,
     tab_reveal: TypedFunc<(u32, u32, f32, f32), f32>,
     range_reveal: TypedFunc<(f32, f32, f32, f32), f32>,
     ribbon_strip: RibbonStrip,
@@ -322,6 +323,7 @@ impl UiRuntime {
             tab_viewport: instance.get_typed_func(&store, "ribbon_tab_viewport")?,
             tab_page: instance.get_typed_func(&store, "ribbon_tab_page")?,
             command_page: instance.get_typed_func(&store, "ribbon_command_page")?,
+            ribbon_wheel: instance.get_typed_func(&store, "ribbon_wheel_scroll")?,
             tab_reveal: instance.get_typed_func(&store, "ribbon_tab_reveal")?,
             range_reveal: instance.get_typed_func(&store, "ribbon_range_reveal")?,
             ribbon_strip,
@@ -2874,23 +2876,30 @@ pub(super) fn ribbon_tab_page(visible: u32, offset: f32, width: f32, forward: bo
     })
 }
 
-#[cfg(test)]
-fn ribbon_command_page(offset: f32, width: f32, content: f32, direction: f32) -> f32 {
-    ribbon_command_scroll(offset, width, content, direction, false)
+pub(super) fn ribbon_command_page(offset: f32, width: f32, content: f32, direction: f32) -> f32 {
+    UI.with_borrow_mut(|ui| {
+        ui.command_page
+            .call(&mut ui.store, (offset, width, content, direction))
+            .expect("page ribbon commands in Wasm")
+    })
 }
 
-pub(super) fn ribbon_command_scroll(
+pub(super) fn ribbon_wheel_scroll(
     offset: f32,
     width: f32,
     content: f32,
-    delta: f32,
-    pixels: bool,
+    delta: iced::mouse::ScrollDelta,
+    vertical_overflow: f32,
 ) -> f32 {
+    let (x, y, lines) = match delta {
+        iced::mouse::ScrollDelta::Lines { x, y } => (x, y, 1),
+        iced::mouse::ScrollDelta::Pixels { x, y } => (x, y, 0),
+    };
     UI.with_borrow_mut(|ui| {
-        ui.command_page
+        ui.ribbon_wheel
             .call(
                 &mut ui.store,
-                (offset, width, content, delta, pixels.into()),
+                (offset, width, content, x, y, lines, vertical_overflow),
             )
             .expect("scroll ribbon commands in Wasm")
     })
@@ -2903,8 +2912,17 @@ fn bundled_ribbon_command_paging_keeps_overlap_and_clamps_edges() {
     assert_eq!(ribbon_command_page(10., 300., 900., -1.), 0.);
     assert_eq!(ribbon_command_page(0., 300., 200., 1.), 0.);
     assert_eq!(ribbon_command_page(10., 80., 900., 1.), 50.);
-    assert_eq!(ribbon_command_scroll(20., 300., 900., 60., true), 80.);
-    assert_eq!(ribbon_command_scroll(20., 300., 900., -60., true), 0.);
+}
+
+#[test]
+fn bundled_ribbon_wheel_keeps_native_horizontal_and_vertical_gestures() {
+    use iced::mouse::ScrollDelta::{Lines, Pixels};
+    let scroll = |delta, overflow| ribbon_wheel_scroll(20., 300., 900., delta, overflow);
+    assert_eq!(scroll(Lines { x: 0., y: -1. }, 0.), 80.);
+    assert_eq!(scroll(Pixels { x: 0., y: -12.5 }, 0.), 32.5);
+    assert_eq!(scroll(Pixels { x: 0., y: 60. }, 0.), 0.);
+    assert_eq!(scroll(Lines { x: 1., y: -1. }, 0.), 20.);
+    assert_eq!(scroll(Lines { x: 0., y: -1. }, 1.), 20.);
 }
 
 pub(super) fn ribbon_tab_reveal(visible: u32, name: &str, offset: f32, width: f32) -> f32 {

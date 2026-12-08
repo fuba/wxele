@@ -17833,15 +17833,6 @@ pub(super) enum ScrollRibbonCommands {
     Wheel(mouse::ScrollDelta),
 }
 
-fn ribbon_wheel_delta(delta: mouse::ScrollDelta) -> Option<f32> {
-    // The child scrollable handles horizontal gestures and Shift-wheel first.
-    match delta {
-        mouse::ScrollDelta::Lines { x: 0., y } => Some(-60. * y),
-        mouse::ScrollDelta::Pixels { x: 0., y } => Some(-y),
-        _ => None,
-    }
-}
-
 impl iced::advanced::widget::Operation<Message> for ScrollRibbonCommands {
     fn traverse(
         &mut self,
@@ -17861,26 +17852,18 @@ impl iced::advanced::widget::Operation<Message> for ScrollRibbonCommands {
         if id != Some(&iced::advanced::widget::Id::new(RIBBON_COMMANDS_SCROLL)) {
             return;
         }
-        let (delta, pixels) = match *self {
-            Self::Page(direction) => (direction, false),
-            Self::Wheel(delta) => {
-                // Keep the vertical wheel assigned to vertically overflowing ribbons.
-                if content_bounds.height > bounds.height {
-                    return;
-                }
-                let Some(delta) = ribbon_wheel_delta(delta) else {
-                    return;
-                };
-                (delta, true)
-            }
+        let offset = match *self {
+            Self::Page(direction) => ui_runtime::ribbon_command_page(
+                translation.x, bounds.width, content_bounds.width, direction,
+            ),
+            Self::Wheel(delta) => ui_runtime::ribbon_wheel_scroll(
+                translation.x,
+                bounds.width,
+                content_bounds.width,
+                delta,
+                content_bounds.height - bounds.height,
+            ),
         };
-        let offset = ui_runtime::ribbon_command_scroll(
-            translation.x,
-            bounds.width,
-            content_bounds.width,
-            delta,
-            pixels,
-        );
         if offset != translation.x {
             state.scroll_to(scrollable::AbsoluteOffset {
                 x: Some(offset),
@@ -17960,18 +17943,9 @@ impl iced::advanced::widget::Operation<Message> for ScrollRibbonTabs {
             RibbonTabScroll::Reveal(name) => {
                 ui_runtime::ribbon_tab_reveal(self.visible, name, translation.x, bounds.width)
             }
-            RibbonTabScroll::Wheel(delta) => {
-                let Some(delta) = ribbon_wheel_delta(delta) else {
-                    return;
-                };
-                ui_runtime::ribbon_command_scroll(
-                    translation.x,
-                    bounds.width,
-                    content_bounds.width,
-                    delta,
-                    true,
-                )
-            }
+            RibbonTabScroll::Wheel(delta) => ui_runtime::ribbon_wheel_scroll(
+                translation.x, bounds.width, content_bounds.width, delta, 0.,
+            ),
         }
         .clamp(0., end);
         if offset != translation.x {

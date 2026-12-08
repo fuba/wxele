@@ -3395,15 +3395,27 @@ pub extern "C" fn ribbon_command_page(
     width: f32,
     content: f32,
     direction: f32,
-    pixels: i32,
 ) -> f32 {
     let overlap = f32::from(RIBBON_HEADER_BUTTON_HEIGHT).min(width / 2.);
     let end = (content - width).max(0.);
-    let delta = if pixels != 0 {
-        direction
-    } else {
-        direction * (width - overlap)
-    };
+    (offset + direction * (width - overlap)).clamp(0., end)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ribbon_wheel_scroll(
+    offset: f32,
+    width: f32,
+    content: f32,
+    x: f32,
+    y: f32,
+    line_units: i32,
+    vertical_overflow: f32,
+) -> f32 {
+    if x != 0. || !y.is_finite() || vertical_overflow > 0. {
+        return offset;
+    }
+    let delta = if line_units != 0 { -60. * y } else { -y };
+    let end = (content - width).max(0.);
     (offset + delta).clamp(0., end)
 }
 
