@@ -241,6 +241,8 @@ fn separator(
             });
             height += (after.max(before) - discount).max(0.);
             previous_format = Some(&paragraph.format);
+            let top = height;
+            let first_draw = draws.len();
             if let Some(long) = mark {
                 let indent = paragraph.format.indent.points(paragraph.style.size);
                 let rtl = paragraph.format.word_right_to_left;
@@ -279,6 +281,20 @@ fn separator(
                         .map(|draw| transform_draw(draw, 1., 0., height)),
                 );
                 height += lines.last().map_or(0., |line| line.top + line.height);
+            }
+            if let Some((fill, indent)) = paragraph_shading(paragraph) {
+                let active_width = width - indent.left - indent.right;
+                if active_width > 0. && height > top {
+                    let mut background = Vec::new();
+                    tables::shade(
+                        &mut background,
+                        [indent.left, top, active_width, height - top],
+                        [0., top],
+                        1.25_f32.max(active_width / 96.),
+                        fill,
+                    );
+                    draws.splice(first_draw..first_draw, background);
+                }
             }
             after = paragraph
                 .format
@@ -858,6 +874,29 @@ mod tests {
         assert!((result.height - line_height - SEPARATOR_HEIGHT).abs() < 0.01);
         assert!(matches!(result.draws.as_slice(), [Draw::Line { y, .. }]
             if (*y - line_height - 3.).abs() < 0.01));
+    }
+
+    #[test]
+    fn separator_shading_uses_paragraph_indents_and_precedes_the_rule() {
+        let mut paragraph = Paragraph {
+            format: Default::default(),
+            page_break_before: false,
+            text: String::new(),
+            style: Default::default(),
+        };
+        paragraph.format.word_shading = Some([255, 242, 204]);
+        paragraph.format.indent.left = 12.;
+        paragraph.format.indent.right = 18.;
+        let story = SeparatorStory {
+            paragraphs: vec![(paragraph, Vec::new(), Some(false))],
+            tab_interval: crate::formats::docx_headers::DEFAULT_TAB_INTERVAL,
+            fixed_auto_spacing: false,
+            expand_soft_break: true,
+        };
+        let result = separator(&mut TextEngine::default(), Some(&story), 200., false).unwrap();
+        assert!(matches!(result.draws.as_slice(),
+            [Draw::Rect { x: 12., y: 0., w: 170., h, color: [255, 242, 204] }, Draw::Line { .. }]
+            if *h == SEPARATOR_HEIGHT));
     }
 
     #[test]
