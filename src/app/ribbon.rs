@@ -1255,6 +1255,17 @@ impl App {
                         let mut active = commands.map(|_| has_phonetics);
                         let mut any_active = commands.map(|_| false);
                         let labels = ui_runtime::sheet_ruby_emphasis_labels();
+                        if !has_phonetics && let Some(cell) = text_cell {
+                            let font = self.sheet_phonetic_emphasis_draft.as_ref().or_else(|| {
+                                sheet.phonetic_defaults.as_ref()?.font.as_ref()
+                            });
+                            active = commands.map(|(emphasis, _)| {
+                                font.map_or_else(
+                                    || emphasis.active(cell),
+                                    |font| emphasis.active_font(font),
+                                )
+                            });
+                        }
                         for cell in self.selected_phonetic_cells(sheet) {
                             for (index, &(emphasis, _)) in commands.iter().enumerate() {
                                 let on = emphasis.active(cell);
@@ -1376,6 +1387,9 @@ impl App {
                         sample.phonetic_alignment =
                             self.sheet_phonetic_alignment_draft.or(sample.phonetic_alignment);
                         sample.phonetic_type = self.sheet_phonetic_type_draft.or(sample.phonetic_type);
+                        if let Some(draft) = &self.sheet_phonetic_emphasis_draft {
+                            apply_phonetic_emphasis_draft(&mut sample, draft);
+                        }
                     }
                     if (cell_with_reading.is_some() || !has_phonetics)
                         && self.sheet_phonetic_font_drafts_dirty

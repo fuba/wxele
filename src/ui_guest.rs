@@ -506,7 +506,7 @@ pub extern "C" fn sheet_ruby_controls(state: u32) -> u64 {
             control(Size, range_enabled || text),
             control(Font, range_enabled || text),
             control(Color, range_enabled || text),
-            control(Emphasis, range_enabled),
+            control(Emphasis, range_enabled || text),
             control(ResetFormat, range_enabled),
         ];
         if has(SHEET_RUBY_HAS_READING) && has(SHEET_RUBY_MULTIPLE_READINGS) {

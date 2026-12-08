@@ -2358,6 +2358,11 @@ mod format_editor_tests {
             let _ = app.update(Message::SheetPhoneticDraft("とうきょう".into()));
             let _ = app.update(Message::SheetPhoneticAlignment(PhoneticAlignment::Left));
             let _ = app.update(Message::SheetPhoneticType(PhoneticType::FullWidthKatakana));
+            let _ = app.update(Message::ToggleSheetPhonetic(PhoneticEmphasis::Bold));
+            let _ = app.update(Message::ToggleSheetPhonetic(PhoneticEmphasis::Italic));
+            let _ = app.update(Message::ToggleSheetPhonetic(PhoneticEmphasis::Underline));
+            let _ = app.update(Message::ToggleSheetPhonetic(PhoneticEmphasis::DoubleUnderline));
+            let _ = app.update(Message::ToggleSheetPhonetic(PhoneticEmphasis::Strike));
             assert!(!app.doc().dirty);
             let _ = app.update(Message::SheetPhoneticSizeDraft("999".into()));
             let _ = app.update(Message::SubmitSheetPhonetic);
@@ -2389,6 +2394,10 @@ mod format_editor_tests {
             assert_eq!(font.size, 8.5);
             assert_eq!(font.font, "Yu Gothic");
             assert_eq!(font.color, [0x12, 0x34, 0x56]);
+            assert!(font.bold && font.italic && font.strike);
+            assert_eq!(font.underline, "double");
+            assert!(!cell.style.bold && !cell.style.italic && !cell.style.strike);
+            assert_eq!(cell.style.underline, "none");
         }
     }
 
@@ -35653,16 +35662,25 @@ pub enum PhoneticEmphasis {
 
 impl PhoneticEmphasis {
     fn active(self, cell: &Cell) -> bool {
-        let style = cell.phonetic_font.as_ref();
+        if let Some(font) = &cell.phonetic_font {
+            return self.active_font(font);
+        }
         match self {
-            Self::Bold => style.unwrap_or(&cell.style).bold,
-            Self::Italic => style.unwrap_or(&cell.style).italic,
-            Self::Underline => style.is_some_and(|font| {
+            Self::Bold => cell.style.bold,
+            Self::Italic => cell.style.italic,
+            _ => false,
+        }
+    }
+
+    fn active_font(self, font: &Style) -> bool {
+        match self {
+            Self::Bold => font.bold,
+            Self::Italic => font.italic,
+            Self::Underline => {
                 !matches!(font.underline.as_str(), "" | "none" | "double" | "doubleAccounting")
-            }),
-            Self::DoubleUnderline => style
-                .is_some_and(|font| matches!(font.underline.as_str(), "double" | "doubleAccounting")),
-            Self::Strike => style.is_some_and(|font| font.strike),
+            }
+            Self::DoubleUnderline => matches!(font.underline.as_str(), "double" | "doubleAccounting"),
+            Self::Strike => font.strike,
         }
     }
 
@@ -37721,6 +37739,7 @@ pub struct App {
     sheet_phonetic_font_drafts_dirty: [bool; 3],
     sheet_phonetic_alignment_draft: Option<PhoneticAlignment>,
     sheet_phonetic_type_draft: Option<PhoneticType>,
+    sheet_phonetic_emphasis_draft: Option<Style>,
     sheet_phonetic_font: String,
     sheet_phonetic_color: String,
     word_header_ruby_base: String,
@@ -38850,6 +38869,7 @@ impl App {
             sheet_phonetic_font_drafts_dirty: [false; 3],
             sheet_phonetic_alignment_draft: None,
             sheet_phonetic_type_draft: None,
+            sheet_phonetic_emphasis_draft: None,
             sheet_phonetic_font: String::new(),
             sheet_phonetic_color: String::new(),
             word_header_ruby_base: String::new(),
@@ -39143,6 +39163,7 @@ impl App {
         self.sheet_phonetic_font_drafts_dirty = [false; 3];
         self.sheet_phonetic_alignment_draft = None;
         self.sheet_phonetic_type_draft = None;
+        self.sheet_phonetic_emphasis_draft = None;
         self.sheet_phonetic_font.clear();
         self.sheet_phonetic_color.clear();
     }
@@ -58232,6 +58253,7 @@ impl App {
                 let legacy = self.is_legacy_xls();
                 let alignment_draft = self.sheet_phonetic_alignment_draft;
                 let type_draft = self.sheet_phonetic_type_draft;
+                let emphasis_draft = self.sheet_phonetic_emphasis_draft.clone();
                 let draft_font = if !remove
                     && !cell.has_current_phonetic()
                     && self.sheet_phonetic_font_drafts_dirty.contains(&true)
@@ -58294,6 +58316,9 @@ impl App {
                                     font.color = color;
                                 }
                             }
+                            if let Some(draft) = emphasis_draft.as_ref() {
+                                apply_phonetic_emphasis_draft(cell, draft);
+                            }
                             cell.show_phonetic = true;
                             cell.phonetic_visibility = Some(true);
                         }
@@ -58342,6 +58367,20 @@ impl App {
                     .selected_phonetic_items(&sheets[index])
                     .collect::<Vec<_>>();
                 if cells.is_empty() {
+                    if let Some(cell) = sheets[index]
+                        .cell(self.selected.0, self.selected.1)
+                        .filter(|cell| cell.value_type == 2 && !cell.input.starts_with('='))
+                    {
+                        let font = self
+                            .sheet_phonetic_emphasis_draft
+                            .clone()
+                            .or_else(|| sheets[index].phonetic_defaults.as_ref()?.font.clone())
+                            .unwrap_or_else(|| cell.default_phonetic_font());
+                        let enabled = !emphasis.active_font(&font);
+                        let mut draft = font;
+                        emphasis.set(&mut draft, enabled);
+                        self.sheet_phonetic_emphasis_draft = Some(draft);
+                    }
                     return Task::none();
                 }
                 let enabled = !cells.iter().all(|(_, cell)| emphasis.active(cell));
@@ -62236,6 +62275,15 @@ struct SheetPhoneticFontDraft {
     size: Option<f32>,
     family: Option<String>,
     color: Option<[u8; 3]>,
+}
+
+fn apply_phonetic_emphasis_draft(cell: &mut Cell, draft: &Style) {
+    let font = cell.default_phonetic_font();
+    let font = cell.phonetic_font.get_or_insert(font);
+    font.bold = draft.bold;
+    font.italic = draft.italic;
+    font.underline.clone_from(&draft.underline);
+    font.strike = draft.strike;
 }
 
 fn sheet_phonetic_min_size(legacy: bool) -> f32 {
