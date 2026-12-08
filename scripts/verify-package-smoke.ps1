@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][string]$Bundle,
     [Parameter(Mandatory)][string[]]$InputFiles,
-    [Parameter(Mandatory)][string]$OutputDirectory
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [string]$Locale
 )
 
 $ErrorActionPreference = 'Stop'
@@ -70,9 +71,10 @@ function Assert-FileHeader([string]$Path, [string]$Header) {
     }
 }
 
+$localeArguments = @(if ($Locale) { '--locale'; $Locale })
 foreach ($format in $formats) {
     $pdf = Join-Path $output "$format.pdf"
-    $summary = Invoke-PackagedWxele @('--export-print', $fixtures[$format], $pdf)
+    $summary = Invoke-PackagedWxele (@('--export-print', $fixtures[$format], $pdf) + $localeArguments)
     if ($summary.Trim() -notmatch '^[1-9]\d* pages, \d+ raster pages$') {
         throw "Missing print export summary for $format."
     }

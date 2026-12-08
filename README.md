@@ -696,7 +696,7 @@ OS のファイルダイアログが使えない場合は、アプリ内のフ�
 
 生成時に現在のOSの禁止依存監査を行い、dependency-audit.txt と、全同梱ファイルの相対パス・サイズ・SHA256、Cargo.lockのSHA256を package-manifest.json に記録します。アーカイブ作成前に一覧とハッシュを検証します。展開後は `pwsh -NoProfile -File scripts/verify-package.ps1 -Bundle <展開先>` で検証できます。未記載ファイル・欠落・変更・重複パス・相対パスの逸脱・リンクを拒否します。macOS 配布物の実行ファイル名・CPU アーキテクチャ・6形式の関連付けは Windows・Linux からも検証できます。Unix 上では、macOS・Linux 用の配布物の実行権限も確認します。署名の確認と起動テストは macOS 上で行います。
 
-展開した配布物の起動と PDF 出力をまとめて確認するには、配布対象 OS のデスクトップで `scripts/verify-package-smoke.ps1` を実行します。`-Bundle` に展開先、`-InputFiles` に XLSX・XLS・DOCX・DOC・PPTX・PPT を各1件、`-OutputDirectory` に出力先を渡します。配布物の検証後、6形式の印刷 PDF と表計算の起動画面を出力します。
+展開した配布物の起動と PDF 出力をまとめて確認するには、配布対象 OS のデスクトップで `scripts/verify-package-smoke.ps1` を実行します。`-Bundle` に展開先、`-InputFiles` に XLSX・XLS・DOCX・DOC・PPTX・PPT を各1件、`-OutputDirectory` に出力先を渡します。配布物の検証後、6形式の印刷 PDF と表計算の起動画面を出力します。OS 間で印刷 PDF を比較する場合は、文書が参照するフォントの版を揃え、両方で `-Locale ja-JP` のように同じロケールを指定できます。
 
 ## ページ数を指定した自動縮小
 
