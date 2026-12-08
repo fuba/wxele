@@ -458,7 +458,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     atomic_write_with_replacement(path, bytes, true)
 }
 
-fn atomic_write_with_replacement(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
+pub(crate) fn atomic_write_with_replacement(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
     reject_readonly_destination(path)?;
     static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let parent = path

@@ -695,13 +695,23 @@ pub fn export_page_range(
     path: &Path,
     range: &str,
 ) -> Result<(usize, usize)> {
+    export_page_range_with_replacement(pages, engine, path, range, true)
+}
+
+pub(crate) fn export_page_range_with_replacement(
+    pages: &[Page],
+    engine: &mut TextEngine,
+    path: &Path,
+    range: &str,
+    replace: bool,
+) -> Result<(usize, usize)> {
     let ranges = crate::printing::page_ranges(range, pages.len())?;
     if ranges.is_empty() {
-        return Ok((pages.len(), export_borrowed(pages, engine, path)?));
+        return Ok((pages.len(), export_pdf(pages, engine, path, &[], None, replace)?));
     }
     let indices = crate::printing::plan::page_indices(pages.len(), &ranges)?;
     let selected: Vec<_> = indices.iter().map(|&index| &pages[index]).collect();
-    let raster = export_pdf(&selected, engine, path, &indices, Some(pages))?;
+    let raster = export_pdf(&selected, engine, path, &indices, Some(pages), replace)?;
     Ok((selected.len(), raster))
 }
 
@@ -719,7 +729,7 @@ pub(crate) fn export_with_labels(
     path: &Path,
     original_indices: &[usize],
 ) -> Result<usize> {
-    export_pdf(pages, engine, path, original_indices, None)
+    export_pdf(pages, engine, path, original_indices, None, true)
 }
 
 fn export_pdf(
@@ -728,6 +738,7 @@ fn export_pdf(
     path: &Path,
     original_indices: &[usize],
     original_pages: Option<&[Page]>,
+    replace: bool,
 ) -> Result<usize> {
     if !original_indices.is_empty()
         && (original_indices.len() != pages.len()
@@ -1806,6 +1817,6 @@ fn export_pdf(
     pdf.pages(Ref::new(2))
         .kids(page_ids)
         .count(pages.len() as i32);
-    crate::formats::atomic_write(path, &pdf.finish())?;
+    crate::formats::atomic_write_with_replacement(path, &pdf.finish(), replace)?;
     Ok(0)
 }

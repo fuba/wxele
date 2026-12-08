@@ -23923,6 +23923,9 @@ mod format_editor_tests {
         let default_pdf = std::fs::read(&pdf).unwrap();
         let _ = app.update(Message::PrintPagesDraft(String::new()));
         let _ = app.update(Message::ApplyPrintPages);
+        app.export_pdf(false, |_| Err(crate::dialogs::Unavailable));
+        assert!(app.status.contains("上書きできません"));
+        assert_eq!(std::fs::read(&pdf).unwrap(), default_pdf);
         app.export_pdf(false, |_| Ok(None));
         assert_eq!(app.page_index, 1);
         assert_eq!(app.preview_page_label(), Some("Second"));
@@ -41296,11 +41299,14 @@ impl App {
             name.push("-配布資料.pdf");
             path.set_file_name(name);
         }
-        match choose(&path) {
-            Ok(Some(selected)) => path = selected,
+        let mut replace = match choose(&path) {
+            Ok(Some(selected)) => {
+                path = selected;
+                true
+            }
             Ok(None) => return,
-            Err(crate::dialogs::Unavailable) => {}
-        }
+            Err(crate::dialogs::Unavailable) => false,
+        };
         if path.extension().is_none() {
             path.set_extension("pdf");
             if !matches!(path.try_exists(), Ok(false)) {
@@ -41309,6 +41315,7 @@ impl App {
                         .into();
                 return;
             }
+            replace = false;
         }
         if !path
             .extension()
@@ -41317,11 +41324,19 @@ impl App {
             self.status = "PDF 出力失敗: 保存先の拡張子には .pdf を指定してください".into();
             return;
         }
-        match pdf::export_page_range(
+        if !replace && !matches!(path.try_exists(), Ok(false)) {
+            self.status = format!(
+                "PDF 出力失敗: 保存先を選べないため既定のファイルを上書きできません（{}）",
+                path.display()
+            );
+            return;
+        }
+        match pdf::export_page_range_with_replacement(
             &self.pages,
             &mut self.engine,
             &path,
             &self.print_pages_draft,
+            replace,
         ) {
             Ok((pages, raster)) => {
                 self.status = format!(
