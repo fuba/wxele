@@ -249,6 +249,7 @@ pub(super) fn embedded_chart_page_setup(
     let mut headers = None;
     let mut pictures = Vec::new();
     let mut setup_stock = None;
+    let mut setup_has_copies = false;
     let mut margins = sheet.print.page_margins();
     let mut has_margins = false;
     for (index, (kind, data)) in records
@@ -301,6 +302,7 @@ pub(super) fn embedded_chart_page_setup(
                 print.first_page_number =
                     (flags & 128 != 0).then_some(i32::from(word(data, 4)? as i16));
                 setup_stock = None;
+                setup_has_copies = false;
                 if flags & 4 == 0 {
                     let paper = word(data, 0)?;
                     setup_stock = Some(paper);
@@ -310,7 +312,9 @@ pub(super) fn embedded_chart_page_setup(
                         print.automatic_paper = false;
                     }
                     print.landscape = setup_is_landscape(flags);
-                    print.copies = setup_copies(word(data, 32)?, &sheet.name, warnings);
+                    let copies = word(data, 32)?;
+                    setup_has_copies = copies != 0;
+                    print.copies = setup_copies(copies, &sheet.name, warnings);
                     print.print_dpi = [word(data, 12)?, word(data, 14)?]
                         .map(|dpi| (dpi != 0).then_some(u32::from(dpi)));
                 }
@@ -350,9 +354,9 @@ pub(super) fn embedded_chart_page_setup(
                     *dpi = resolved;
                 }
             }
-            if let Some(copies) = printer.copies {
-                print.copies = copies.clamp(1, 32767);
-            }
+        }
+        if !setup_has_copies && let Some(copies) = printer.copies {
+            print.copies = copies.clamp(1, 32767);
         }
         let stock = printer.paper_code;
         let use_device_stock = matches!(setup_stock, None | Some(0));
@@ -867,6 +871,7 @@ pub(super) fn read(b: &[u8], sheets: &mut [Sheet]) -> Result<WorkbookPrintMetada
         let mut widths = super::xls_columns::WidthRecords::new(digit_width);
         let mut printer_setup = None;
         let mut setup_has_printer_fields = false;
+        let mut setup_has_copies = false;
         let mut substream_depth = 0_u32;
         let mut custom_view = false;
         let mut phonetic_ranges = Vec::new();
@@ -1108,6 +1113,7 @@ pub(super) fn read(b: &[u8], sheets: &mut [Sheet]) -> Result<WorkbookPrintMetada
                         _ => PrintNotes::None,
                     };
                     setup_has_printer_fields = flags & 4 == 0;
+                    setup_has_copies = false;
                     if setup_has_printer_fields {
                         p.paper = crate::paper::name(&word(data, 0)?.to_string());
                         let scale = word(data, 2)?;
@@ -1122,7 +1128,9 @@ pub(super) fn read(b: &[u8], sheets: &mut [Sheet]) -> Result<WorkbookPrintMetada
                                 1.
                             }
                         };
-                        p.copies = setup_copies(word(data, 32)?, &sheet.name, &mut warnings);
+                        let copies = word(data, 32)?;
+                        setup_has_copies = copies != 0;
+                        p.copies = setup_copies(copies, &sheet.name, &mut warnings);
                         p.print_dpi = [word(data, 12)?, word(data, 14)?]
                             .map(|dpi| (dpi != 0).then_some(u32::from(dpi)));
                         p.landscape = setup_is_landscape(flags);
@@ -1179,6 +1187,8 @@ pub(super) fn read(b: &[u8], sheets: &mut [Sheet]) -> Result<WorkbookPrintMetada
             if !setup_has_printer_fields {
                 p.landscape = printer.landscape.unwrap_or(false);
                 p.print_dpi = printer.resolution;
+            }
+            if !setup_has_copies {
                 p.copies = printer.copies.unwrap_or(1);
             }
             if !setup_has_printer_fields || crate::paper::code(&p.paper) == Some(0) {
@@ -2908,6 +2918,75 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn missing_setup_copies_use_linked_printer_without_changing_sheet_stock() {
+        let printer_settings = PrintSettings {
+            paper: "Letter".into(),
+            landscape: true,
+            copies: 5,
+            print_dpi: [Some(600); 2],
+            ..Default::default()
+        };
+        let printer = encode_printer(&portable_printer_mode(&printer_settings).unwrap());
+        for (stored, expected) in [(0u16, 5), (1, 1), (32_768, 1)] {
+            let mut setup = [0; 34];
+            setup[..2].copy_from_slice(&9u16.to_le_bytes());
+            setup[2..4].copy_from_slice(&100u16.to_le_bytes());
+            setup[10..12].copy_from_slice(&2u16.to_le_bytes());
+            setup[12..14].copy_from_slice(&300u16.to_le_bytes());
+            setup[32..34].copy_from_slice(&stored.to_le_bytes());
+            let sheet = Sheet::new("S");
+            let chart = embedded_chart_page_setup(
+                &[(PLS, &printer[4..]), (0x00a1, &setup)],
+                &sheet,
+                &mut Vec::new(),
+            )
+            .unwrap()
+            .setup
+            .unwrap();
+
+            let mut book = Vec::new();
+            rec(&mut book, 0x0809, &[0, 6, 5, 0]);
+            let pointer = book.len() + 4;
+            rec(&mut book, 0x0085, &[0, 0, 0, 0, 0, 0, 1, 0, b'S']);
+            rec(&mut book, 0x000a, &[]);
+            let offset = book.len() as u32;
+            book[pointer..pointer + 4].copy_from_slice(&offset.to_le_bytes());
+            rec(&mut book, 0x0809, &[0, 6, 16, 0]);
+            book.extend_from_slice(&printer);
+            rec(&mut book, 0x00a1, &setup);
+            rec(&mut book, 0x000a, &[]);
+            let mut sheets = [sheet];
+            let (_, _, _, _, warnings, _, _, _, _) = read(&book, &mut sheets).unwrap();
+            assert_eq!(warnings.len(), usize::from(stored > 32_767));
+            for settings in [&sheets[0].print, &chart] {
+                assert_eq!(settings.copies, expected);
+                assert_eq!(settings.paper, "A4");
+                assert!(!settings.landscape);
+                assert_eq!(settings.print_dpi, [Some(300), None]);
+            }
+
+            let mut doc = Document::new(Kind::Spreadsheet);
+            sheets[0].ensure_cell(1, 1).input = "印刷対象".into();
+            doc.content = Content::Sheets(sheets.into());
+            doc.recalculate();
+            let path = std::env::temp_dir().join(format!("wxele-linked-copies-{}.xls", new_chart_id()));
+            crate::formats::save(&mut doc, &path).unwrap();
+            let reopened = crate::formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let pages = crate::layout::print_pages_for(
+                &reopened,
+                &mut crate::layout::TextEngine::default(),
+                crate::layout::PrintScope::Sheet(0),
+            )
+            .unwrap();
+            assert_eq!(pages.len(), 1);
+            assert!(pages[0].draws.iter().any(|draw| {
+                matches!(draw, crate::layout::Draw::SheetPrintCopies(count) if *count == expected)
+            }));
+        }
+    }
     #[test]
     fn header_strings_ignore_reserved_flags_and_preserve_unicode() {
         assert_eq!(text(&[1, 0, 0xfe, 0xe9]).unwrap(), "é");
@@ -3114,7 +3193,7 @@ mod tests {
             read(&build(256, Some(0), &device), &mut sheet).unwrap();
             assert!(sheet[0].print.landscape);
             assert_eq!(sheet[0].print.print_dpi, [None; 2]);
-            assert_eq!(sheet[0].print.copies, 1);
+            assert_eq!(sheet[0].print.copies, 4);
             assert_eq!(
                 sheet[0].print.size(),
                 (3100. * 72. / 254., 1900. * 72. / 254.)
@@ -3123,7 +3202,7 @@ mod tests {
             assert!(!sheet[0].print.landscape);
             assert_eq!(sheet[0].print.paper, "OOXML:256");
             assert_eq!(sheet[0].print.print_dpi, [None; 2]);
-            assert_eq!(sheet[0].print.copies, 1);
+            assert_eq!(sheet[0].print.copies, 4);
             let mut doc = Document::new(Kind::Spreadsheet);
             doc.content = Content::Sheets(Vec::from(sheet));
             let pages =
