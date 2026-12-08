@@ -333,6 +333,44 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn heading_menu_groups_rows_and_toggles_the_clicked_summary() {
+        use crate::sheet_edit::Axis;
+        use crate::ui_abi::GridContextCommand as C;
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        sheets[0].outline_summary_below = true;
+        let (_, columns) = app.doc().sheet_cell_limits();
+        let open_menu = |app: &mut App, index| {
+            let _ = app.update(Message::OpenGridDimensionMenu {
+                axis: Axis::Row,
+                index,
+                point: iced::Point::new(40., 40.),
+            });
+        };
+        app.select_cells((2, 1), (3, columns));
+        open_menu(&mut app, 2);
+        let _ = app.update(Message::GridContextCommand(C::Group));
+        app.select_cells((2, 1), (4, columns));
+        open_menu(&mut app, 4);
+        assert_eq!(app.selected_range(), (2, 1, 4, columns));
+        let _ = app.update(Message::GridContextCommand(C::ToggleGroup));
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        assert_eq!(sheets[0].row_outline_levels.get(&2), Some(&1));
+        assert_eq!(sheets[0].row_outline_levels.get(&3), Some(&1));
+        assert!(sheets[0].collapsed_rows.contains(&4));
+        open_menu(&mut app, 4);
+        let _ = app.update(Message::GridContextCommand(C::ToggleGroup));
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        assert!(!sheets[0].collapsed_rows.contains(&4));
+    }
+
+    #[test]
     fn grid_context_menu_preserves_the_range_and_edits_the_clicked_cell() {
         use crate::ui_abi::GridContextCommand;
 
@@ -366,7 +404,7 @@ mod format_editor_tests {
         use crate::ui_abi::GridContextCommand::*;
 
         let items = |editable, text, visible| {
-            ui_runtime::grid_context_commands(editable, text, false, visible, false)
+            ui_runtime::grid_context_commands(editable, text, None, visible, false)
                 .map(|(command, enabled)| {
                     assert!(enabled);
                     command
@@ -2701,7 +2739,7 @@ mod format_editor_tests {
         });
         assert!(app.grid_context_menu.is_some());
         let (command, enabled) =
-            ui_runtime::grid_context_commands(true, true, false, Some(false), false)
+            ui_runtime::grid_context_commands(true, true, None, Some(false), false)
                 .find(|&(command, _)| command == crate::ui_abi::GridContextCommand::ShowPhonetics)
                 .unwrap();
         assert!(enabled);
@@ -2709,7 +2747,7 @@ mod format_editor_tests {
         assert_eq!(visible(&app), [true, true, false]);
         assert_eq!(ribbon(&app), (true, true, [false, true], false));
         assert!(
-            ui_runtime::grid_context_commands(true, true, false, Some(true), false)
+            ui_runtime::grid_context_commands(true, true, None, Some(true), false)
                 .any(|item| item == (crate::ui_abi::GridContextCommand::HidePhonetics, true))
         );
         let _ = app.update(Message::SlideSelect(1));
@@ -6807,11 +6845,11 @@ mod format_editor_tests {
         });
         let clear = crate::ui_abi::GridContextCommand::ClearFormatting;
         assert!(
-            ui_runtime::grid_context_commands(true, false, false, Some(true), false)
+            ui_runtime::grid_context_commands(true, false, None, Some(true), false)
                 .any(|command| command == (clear, true))
         );
         assert!(
-            !ui_runtime::grid_context_commands(false, false, false, Some(true), false)
+            !ui_runtime::grid_context_commands(false, false, None, Some(true), false)
                 .any(|(command, _)| command == clear)
         );
         let _ = app.update(Message::GridContextCommand(clear));
@@ -36962,7 +37000,7 @@ type PivotNumberFormatDraft = ((usize, usize, (u32, u32), usize), String);
 #[derive(Clone, Copy)]
 enum GridContextTarget {
     Cell((u32, u32)),
-    Dimension(crate::sheet_edit::Axis),
+    Dimension(crate::sheet_edit::Axis, u32),
 }
 
 #[derive(Clone, Copy)]
@@ -39515,22 +39553,70 @@ impl App {
                     pivot_value,
                 )
             }
-            GridContextTarget::Dimension(axis) => {
-                (Some(axis), false, None, !self.doc().read_only, false)
+            GridContextTarget::Dimension(axis, index) => {
+                let cursor = match axis {
+                    crate::sheet_edit::Axis::Row => (index, self.selected.1),
+                    crate::sheet_edit::Axis::Column => (self.selected.0, index),
+                };
+                (
+                    Some((axis, self.dimension_command_mask(sheet, cursor))),
+                    false,
+                    None,
+                    !self.doc().read_only,
+                    false,
+                )
             }
         };
         GridContextCommands {
-            axis,
+            axis: axis.map(|(axis, _)| axis),
             editable,
             commands: ui_runtime::grid_context_commands(
                 editable,
                 text_cell,
-                axis.is_some(),
+                axis,
                 phonetics_visible,
                 pivot_value,
             )
             .collect(),
         }
+    }
+
+    fn dimension_command_mask(&self, sheet: &Sheet, cursor: (u32, u32)) -> u32 {
+        let (top, left, bottom, right) = self.selected_range();
+        let outline_selection =
+            |levels: &std::collections::BTreeMap<u32, u8>, start, end, selected: u32, summary_after| {
+                let adjacent = if summary_after {
+                    selected.saturating_sub(1)
+                } else {
+                    selected + 1
+                };
+                [
+                    levels
+                        .range(start..=end)
+                        .map(|(_, &level)| level)
+                        .max()
+                        .unwrap_or(0),
+                    levels.get(&selected).copied().unwrap_or(0),
+                    levels.get(&adjacent).copied().unwrap_or(0),
+                ]
+            };
+        ui_runtime::dimension_enabled(
+            !self.doc().read_only,
+            outline_selection(
+                &sheet.row_outline_levels,
+                top,
+                bottom,
+                cursor.0,
+                sheet.outline_summary_below,
+            ),
+            outline_selection(
+                &sheet.column_outline_levels,
+                left,
+                right,
+                cursor.1,
+                sheet.outline_summary_right,
+            ),
+        )
     }
 
     fn paste_sheet(&mut self, text: &str, html: Option<&str>) {
@@ -44837,7 +44923,7 @@ impl App {
                 self.grid_quick_entry = false;
                 self.grid_context_menu = Some(GridContextMenu {
                     point: Some(point),
-                    target: GridContextTarget::Dimension(axis),
+                    target: GridContextTarget::Dimension(axis, index),
                     active: None,
                 });
                 return task;
@@ -44889,18 +44975,24 @@ impl App {
                     (C::ShowPhonetics | C::HidePhonetics, GridContextTarget::Cell(_)) => {
                         Message::SheetShowPhonetics(command == C::ShowPhonetics)
                     }
-                    (C::Insert | C::Delete, GridContextTarget::Dimension(Axis::Row)) => {
+                    (C::Insert | C::Delete, GridContextTarget::Dimension(Axis::Row, _)) => {
                         Message::EditRows(command == C::Delete)
                     }
-                    (C::Insert | C::Delete, GridContextTarget::Dimension(Axis::Column)) => {
+                    (C::Insert | C::Delete, GridContextTarget::Dimension(Axis::Column, _)) => {
                         Message::EditColumns(command == C::Delete)
                     }
-                    (C::AutoFit, GridContextTarget::Dimension(Axis::Row)) => Message::AutoFitRows,
-                    (C::AutoFit, GridContextTarget::Dimension(Axis::Column)) => {
+                    (C::AutoFit, GridContextTarget::Dimension(Axis::Row, _)) => Message::AutoFitRows,
+                    (C::AutoFit, GridContextTarget::Dimension(Axis::Column, _)) => {
                         Message::AutoFitColumns
                     }
-                    (C::Hide | C::Show, GridContextTarget::Dimension(axis)) => {
+                    (C::Hide | C::Show, GridContextTarget::Dimension(axis, _)) => {
                         Message::SetDimensionHidden(axis, command == C::Hide)
+                    }
+                    (C::Group | C::Ungroup, GridContextTarget::Dimension(axis, _)) => {
+                        Message::SetDimensionGroup(axis, command == C::Group)
+                    }
+                    (C::ToggleGroup, GridContextTarget::Dimension(axis, index)) => {
+                        Message::ToggleDimensionGroup(axis, Some(index))
                     }
                     _ => return Task::none(),
                 };

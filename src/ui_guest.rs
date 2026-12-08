@@ -2163,12 +2163,25 @@ pub extern "C" fn grid_context_commands(
     };
     let editable = editable != 0;
     if heading != 0 {
+        use ui_abi::DimensionCommand as D;
+        let row = heading & ui_abi::GRID_CONTEXT_ROW_HEADING != 0;
+        let available = heading as u32 >> ui_abi::GRID_CONTEXT_HEADING_MASK_SHIFT;
+        let enabled = |item| editable && available & (1 << item as u8) != 0;
         return pack(&[
             command(Insert, editable),
             command(Delete, editable),
             command(AutoFit, editable),
             command(Hide, editable),
             command(Show, editable),
+            command(Group, enabled(if row { D::GroupRows } else { D::GroupColumns })),
+            command(
+                Ungroup,
+                enabled(if row { D::UngroupRows } else { D::UngroupColumns }),
+            ),
+            command(
+                ToggleGroup,
+                enabled(if row { D::ToggleRows } else { D::ToggleColumns }),
+            ),
         ]);
     }
     if !editable {
@@ -2231,11 +2244,16 @@ pub extern "C" fn grid_context_label(command: u32, row: i32, editable: i32) -> u
         AutoFit if row != 0 => "行高を自動調整",
         Hide if row != 0 => "行を隠す",
         Show if row != 0 => "行を表示",
+        Group if row != 0 => "行をグループ化",
+        Ungroup if row != 0 => "行グループ解除",
         Insert => "列を挿入",
         Delete => "列を削除",
         AutoFit => "列幅を自動調整",
         Hide => "列を隠す",
         Show => "列を表示",
+        Group => "列をグループ化",
+        Ungroup => "列グループ解除",
+        ToggleGroup => "折りたたむ／展開",
     })
 }
 

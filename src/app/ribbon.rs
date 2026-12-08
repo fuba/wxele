@@ -9414,41 +9414,7 @@ impl App {
                         (Some(_), None) => format!("{label}（混在）"),
                         _ => label.to_string(),
                     };
-                    let outline_selection =
-                        |levels: &std::collections::BTreeMap<u32, u8>,
-                         (start, end),
-                         selected: u32,
-                         summary_after| {
-                            let adjacent = if summary_after {
-                                selected.saturating_sub(1)
-                            } else {
-                                selected + 1
-                            };
-                            [
-                                levels
-                                    .range(start..=end)
-                                    .map(|(_, &level)| level)
-                                    .max()
-                                    .unwrap_or(0),
-                                levels.get(&selected).copied().unwrap_or(0),
-                                levels.get(&adjacent).copied().unwrap_or(0),
-                            ]
-                        };
-                    let dimension_commands = ui_runtime::dimension_enabled(
-                        !self.doc().read_only,
-                        outline_selection(
-                            &sheet.row_outline_levels,
-                            (top, bottom),
-                            self.selected.0,
-                            sheet.outline_summary_below,
-                        ),
-                        outline_selection(
-                            &sheet.column_outline_levels,
-                            (left, right),
-                            self.selected.1,
-                            sheet.outline_summary_right,
-                        ),
-                    );
+                    let dimension_commands = self.dimension_command_mask(sheet, self.selected);
                     let (row, column) = self.selected;
                     let (row, column, last_row, last_column) = sheet
                         .merged_area_at(row, column)

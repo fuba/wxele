@@ -807,13 +807,16 @@ pub enum GridContextCommand {
     HidePhonetics,
     ClearFormatting,
     PivotDetails,
+    Group,
+    Ungroup,
+    ToggleGroup,
 }
 
 impl GridContextCommand {
     pub const CODE_BITS: u32 = 6;
     pub const ENABLED: u64 = 1 << (Self::CODE_BITS - 1);
     pub const INDEX_MASK: u64 = Self::ENABLED - 1;
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 19] = [
         Self::Edit,
         Self::Cut,
         Self::Copy,
@@ -830,8 +833,15 @@ impl GridContextCommand {
         Self::HidePhonetics,
         Self::ClearFormatting,
         Self::PivotDetails,
+        Self::Group,
+        Self::Ungroup,
+        Self::ToggleGroup,
     ];
 }
+
+pub const GRID_CONTEXT_ROW_HEADING: i32 = 1;
+pub const GRID_CONTEXT_COLUMN_HEADING: i32 = 2;
+pub const GRID_CONTEXT_HEADING_MASK_SHIFT: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]

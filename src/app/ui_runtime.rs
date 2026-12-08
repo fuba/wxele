@@ -1297,11 +1297,22 @@ fn fill_range_uses_the_dominant_axis_and_excludes_the_source() {
 pub(super) fn grid_context_commands(
     editable: bool,
     text_cell: bool,
-    heading: bool,
+    heading: Option<(crate::sheet_edit::Axis, u32)>,
     phonetics_visible: Option<bool>,
     pivot_value: bool,
 ) -> impl Iterator<Item = (crate::ui_abi::GridContextCommand, bool)> {
     use crate::ui_abi::GridContextCommand as C;
+    let heading = heading.map_or(0, |(axis, commands)| {
+        use crate::sheet_edit::Axis;
+        use crate::ui_abi::{
+            GRID_CONTEXT_COLUMN_HEADING, GRID_CONTEXT_HEADING_MASK_SHIFT, GRID_CONTEXT_ROW_HEADING,
+        };
+        let kind = match axis {
+            Axis::Row => GRID_CONTEXT_ROW_HEADING,
+            Axis::Column => GRID_CONTEXT_COLUMN_HEADING,
+        };
+        kind | ((commands << GRID_CONTEXT_HEADING_MASK_SHIFT) as i32)
+    });
     let mut plan = UI.with_borrow_mut(|ui| {
         ui.grid_context_commands
             .call(
@@ -1309,7 +1320,7 @@ pub(super) fn grid_context_commands(
                 (
                     editable as i32,
                     text_cell as i32,
-                    heading as i32,
+                    heading,
                     phonetics_visible.map_or(-1, i32::from),
                     i32::from(pivot_value),
                 ),
