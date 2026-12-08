@@ -13454,21 +13454,30 @@ fn write_with_print_definitions(
                         continue;
                     }
                     let pane = FROZEN_PANE_NAMES[usize::from(index)];
-                    if !view.elements().any(|element| {
+                    let address = address(cell.0, cell.1);
+                    let reference = if saved.area == grid_rect(cell, cell) {
+                        address.clone()
+                    } else {
+                        PrintRegion::Cells(saved.area).reference(false)
+                    };
+                    let existing = view.elements_mut().find(|element| {
                         is_sheet_element(element, "selection")
                             && element.attr("pane").unwrap_or("topLeft") == pane
-                    }) {
-                        let address = address(cell.0, cell.1);
+                    });
+                    if let Some(selection) = existing {
+                        if selection.attr("activeCell").and_then(parse_address) != Some(cell)
+                            || rectangular_selection_area(selection) != Some(saved.area)
+                        {
+                            selection.set("activeCell", &address);
+                            selection.set("sqref", &reference);
+                            selection.remove_attribute("activeCellId");
+                        }
+                    } else {
                         let mut selection = view.new_child("selection");
                         if pane != "topLeft" {
                             selection.set("pane", pane);
                         }
                         selection.set("activeCell", &address);
-                        let reference = if saved.area == grid_rect(cell, cell) {
-                            address
-                        } else {
-                            PrintRegion::Cells(saved.area).reference(false)
-                        };
                         selection.set("sqref", &reference);
                         insert_pane_selection(view, selection);
                     }

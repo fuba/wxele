@@ -3355,6 +3355,39 @@ mod format_editor_tests {
         assert!(print_breaks::display(app.settings()).is_empty());
     }
     #[test]
+    fn changing_frozen_panes_saves_the_selection_left_behind() {
+        let mut app = app();
+        let _ = app.update(Message::SetFrozenPanes((1, 1)));
+        app.select_cells((4, 4), (4, 4));
+        app.extend_cell_selection((6, 5));
+        app.select_cells((1, 1), (2, 1));
+
+        let expected = PaneSelection {
+            active: (4, 4),
+            area: (4, 4, 6, 5),
+        };
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        assert_eq!(sheets[0].inactive_pane_selections.get(&0), Some(&expected));
+
+        for extension in ["xlsx", "xls"] {
+            let path = std::env::temp_dir().join(format!(
+                "wxele-pane-navigation-{}.{extension}", new_chart_id()
+            ));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let read = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let Content::Sheets(sheets) = &read.content else {
+                unreachable!()
+            };
+            assert_eq!(sheets[0].inactive_pane_selections.get(&0), Some(&expected));
+            assert_eq!(sheets[0].active_cell, Some((1, 1)));
+            assert_eq!(sheets[0].selection_end, Some((2, 1)));
+        }
+    }
+
+    #[test]
     fn spreadsheet_open_and_save_keep_the_active_sheet_cell_and_viewport() {
         for extension in ["xls", "xlsx"] {
             let path = std::env::temp_dir()
@@ -39379,6 +39412,7 @@ impl App {
         {
             self.show_ribbon_tab("ホーム");
         }
+        let limits = self.doc().sheet_cell_limits();
         let doc = &mut self.tabs[self.active].doc;
         if let Content::Sheets(s) = &mut doc.content {
             self.sheet = self.sheet.min(s.len().saturating_sub(1));
@@ -39402,6 +39436,27 @@ impl App {
                 }
                 if s.chart_sheet_print.is_some() {
                     self.print_target = ui_runtime::effective_print_target(true, self.print_target);
+                }
+                if let Some(splits) = s.frozen_panes.filter(|&splits| splits != (0, 0)) {
+                    let active_pane = frozen_pane_index(splits, self.selected);
+                    let previous = s.active_cell.unwrap_or((1, 1));
+                    let previous_pane = frozen_pane_index(splits, previous);
+                    if previous_pane != active_pane {
+                        let area = grid_rect(previous, s.selection_end.unwrap_or(previous));
+                        let area = if s.selection_end.is_some() {
+                            expand_grid_selection(s, area, limits)
+                        } else {
+                            area
+                        };
+                        let saved = PaneSelection {
+                            active: previous,
+                            area,
+                        };
+                        if saved.fits(limits) {
+                            s.inactive_pane_selections.insert(previous_pane, saved);
+                        }
+                    }
+                    s.inactive_pane_selections.remove(&active_pane);
                 }
                 if self.selected != (1, 1) || s.active_cell.is_some() {
                     s.active_cell = Some(self.selected);
@@ -58248,6 +58303,7 @@ impl App {
                 let index = self.sheet;
                 if let Content::Sheets(sheets) = &mut self.doc_mut().content {
                     sheets[index].frozen_panes = Some(splits);
+                    sheets[index].inactive_pane_selections.clear();
                 }
                 let (row, column) = self.selected;
                 if row <= current.0 && row > splits.0 {
