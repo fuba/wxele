@@ -2,7 +2,8 @@
 # Linux/WSL alternative when PowerShell 7 is unavailable.
 set -euo pipefail
 
-case "${1:-}" in
+command=${1:-}
+case "$command" in
     build|check|test|clippy|run) ;;
     *) printf '%s\n' 'Usage: bash scripts/cargo-limited-linux.sh build|check|test|clippy|run [Cargo arguments]' >&2; exit 2 ;;
 esac
@@ -71,12 +72,14 @@ managed_target=${target//\\/\\\\}
 managed_target=${managed_target//\"/\\\"}
 managed=(--target-dir "$target" --config "build.build-dir=\"$managed_target\"")
 separator=false
+test_no_run=false
 for arg in "$@"; do
     if ! "$separator"; then
         case "$arg" in
             --) args+=("${managed[@]}"); separator=true ;;
             --target-dir|--target-dir=*|--build-dir|--build-dir=*|--out-dir|--out-dir=*|--artifact-dir|--artifact-dir=*)
                 printf '%s\n' 'Cargo output directories are managed by this wrapper.' >&2; exit 2 ;;
+            --no-run) test_no_run=true ;;
         esac
         if "$scope_value"; then
             clean_scope+=("$arg")
@@ -231,7 +234,11 @@ if (( limit <= 0 )); then
     exit 75
 fi
 if (( own_bytes > limit )); then clean_target; measure_targets; fi
-prepare_target_capacity
+# A test run can reuse its executable without linking. Keep under-budget
+# output in that case and rely on the same live limit if Cargo does rebuild.
+if [[ "$command" != test ]] || "$test_no_run"; then
+    prepare_target_capacity
+fi
 if (( limit <= 0 )); then exit 75; fi
 if (( own_bytes > limit )); then
     printf '%s\n' 'Cargo target still exceeds its budget after cleanup.' >&2

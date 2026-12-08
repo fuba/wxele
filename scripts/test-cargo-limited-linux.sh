@@ -165,6 +165,13 @@ WXELE_CARGO_RESERVED_BYTES=4999000000 run_case 0 "${runner[@]}" check --release
 [[ "$(cat "$WXELE_FAKE_LOG")" == *$'--package\nwxele\n--release'* ]]
 truncate -s 750000 "$project/target/probe"
 truncate -s 100000 "$project/target/dependency"
+WXELE_CARGO_RESERVED_BYTES=4999000000 run_case 0 "${runner[@]}" test --release -- --no-run
+[[ -f "$project/target/probe" && -f "$project/target/dependency" ]]
+[[ "$(cat "$test_root/output")" != *'Reclaiming wxele output'* ]]
+WXELE_CARGO_RESERVED_BYTES=4999000000 run_case 0 "${runner[@]}" test --release --no-run
+[[ ! -e "$project/target/probe" && -f "$project/target/dependency" ]]
+[[ "$(cat "$test_root/output")" == *'Reclaiming wxele output'* ]]
+truncate -s 750000 "$project/target/probe"
 WXELE_CARGO_RESERVED_BYTES=4999000000 WXELE_FAKE_MODE=replace \
     run_case 0 "${runner[@]}" build --release
 [[ ! -e "$project/target/probe" && -f "$project/target/dependency" && -f "$project/target/replacement" ]]
@@ -174,7 +181,7 @@ truncate -s 2000000 "$project/target/dependency"
 WXELE_CARGO_RESERVED_BYTES=4999000000 run_case 0 "${runner[@]}" check
 [[ ! -e "$project/target/dependency" && -f "$project/source-sentinel" ]]
 WXELE_CARGO_RESERVED_BYTES=4999000000 WXELE_FAKE_MODE=grow WXELE_FAKE_LATE="$test_root/late1" \
-    run_case 75 "${runner[@]}" check
+    run_case 75 "${runner[@]}" test
 [[ "$(cat "$test_root/output")" == *'Cargo was stopped at the combined 5 GB limit: target '* ]]
 [[ ! -e "$project/target/probe" ]]
 rm -- "$WXELE_FAKE_DU_MARKER"
@@ -260,4 +267,4 @@ WXELE_CARGO_CACHE_DIRS="$test_root/empty-cache" WXELE_CARGO_RESERVED_BYTES=49999
 sleep 8
 [[ ! -e "$test_root/late1" && ! -e "$test_root/late2" && ! -e "$test_root/late_cache" && ! -e "$test_root/late_measurement" ]]
 [[ "$(cat "$project/source-sentinel")" == keep && "$(cat "$test_root/other/sentinel")" == other ]]
-printf '%s\n' '28 Linux build-budget checks passed (arguments, validation, exit status, pre-build headroom, scoped and full cleanup, process groups, combined budget, newly created targets and Cargo caches, allocated bytes, unreclaimed files, symlinks, hard links, measurement retries and failures, slow external measurement and build completion during measurement).'
+printf '%s\n' '30 Linux build-budget checks passed (arguments, validation, exit status, test cache reuse, pre-build headroom, scoped and full cleanup, process groups, combined budget, newly created targets and Cargo caches, allocated bytes, unreclaimed files, symlinks, hard links, measurement retries and failures, slow external measurement and build completion during measurement).'
