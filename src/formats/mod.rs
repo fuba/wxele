@@ -673,6 +673,38 @@ fn restore_replace_backup(path: &Path, backup: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn atomic_new_save_keeps_the_first_writer() {
+    let dir = std::env::temp_dir().join(format!("wxele-new-save-{}", new_chart_id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("帳票😀.pdf");
+    let gate = std::sync::Barrier::new(2);
+    let payloads = [b"first PDF".as_slice(), b"second PDF".as_slice()];
+    let outcomes = std::thread::scope(|scope| {
+        payloads
+            .map(|bytes| {
+                let (gate, path) = (&gate, &path);
+                scope.spawn(move || {
+                    gate.wait();
+                    atomic_write_with_replacement(path, bytes, false)
+                })
+            })
+            .map(|writer| writer.join().unwrap())
+    });
+    let winner = match &outcomes {
+        [Ok(()), Err(_)] => 0,
+        [Err(_), Ok(())] => 1,
+        _ => panic!("expected exactly one save to succeed: {outcomes:?}"),
+    };
+    assert_eq!(std::fs::read(&path).unwrap(), payloads[winner]);
+    let error = atomic_write_with_replacement(&path, b"another PDF", false).unwrap_err();
+    assert!(error.contains("上書きを中止"), "{error}");
+    assert_eq!(std::fs::read(&path).unwrap(), payloads[winner]);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
 #[cfg(all(test, unix))]
 #[test]
 fn atomic_save_preserves_unix_file_permissions() {
