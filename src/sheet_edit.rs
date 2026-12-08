@@ -43,6 +43,67 @@ pub(crate) fn outline_details(
         None
     }
 }
+
+pub(crate) fn change_outline_levels(
+    sheet: &mut Sheet,
+    axis: Axis,
+    selection: std::ops::RangeInclusive<u32>,
+    limit: u32,
+    group: bool,
+) -> bool {
+    let (levels, collapsed, hidden, individual, summary_after) = match axis {
+        Axis::Row => (
+            &mut sheet.row_outline_levels,
+            &mut sheet.collapsed_rows,
+            &mut sheet.hidden_rows,
+            &mut sheet.individually_hidden_outline_rows,
+            sheet.outline_summary_below,
+        ),
+        Axis::Column => (
+            &mut sheet.column_outline_levels,
+            &mut sheet.collapsed_columns,
+            &mut sheet.hidden_columns,
+            &mut sheet.individually_hidden_outline_columns,
+            sheet.outline_summary_right,
+        ),
+    };
+    let covered = |levels: &BTreeMap<u32, u8>| -> BTreeSet<u32> {
+        collapsed
+            .iter()
+            .filter_map(|&summary| outline_details(levels, summary, summary_after, limit))
+            .flatten()
+            .collect()
+    };
+    let previous = covered(levels);
+    if group {
+        for index in selection {
+            *levels.entry(index).or_default() += 1;
+        }
+    } else {
+        // Keep explicit zeroes until save to override source XML.
+        for (_, level) in levels.range_mut(selection) {
+            *level = level.saturating_sub(1);
+        }
+    }
+    let current = covered(levels);
+    collapsed.retain(|&summary| outline_details(levels, summary, summary_after, limit).is_some());
+
+    let mut visibility_changed = false;
+    for index in previous.difference(&current) {
+        if !individual.remove(index) {
+            visibility_changed |= hidden.remove(index);
+        }
+    }
+    for &index in current.difference(&previous) {
+        if hidden.insert(index) {
+            visibility_changed = true;
+        } else {
+            individual.insert(index);
+        }
+    }
+    visibility_changed
+}
+
 #[derive(Clone, Copy)]
 struct Edit {
     axis: Axis,

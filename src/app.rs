@@ -19634,6 +19634,37 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn ungrouping_a_collapsed_outline_releases_only_its_own_hidden_rows() {
+        use crate::sheet_edit::Axis;
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        let sheet = &mut sheets[0];
+        sheet.outline_summary_below = true;
+        sheet.row_outline_levels.extend([(2, 1), (3, 2), (4, 2), (5, 1), (6, 1)]);
+        sheet.hidden_rows.insert(2);
+        for summary in [5, 7] {
+            let _ = app.update(Message::ToggleDimensionGroup(Axis::Row, Some(summary)));
+        }
+        app.select_cells((2, 1), (6, 1));
+        let _ = app.update(Message::SetDimensionGroup(Axis::Row, false));
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        assert_eq!(sheets[0].collapsed_rows, [5].into());
+        assert_eq!(sheets[0].hidden_rows, [2, 3, 4].into());
+        assert!(sheets[0].individually_hidden_outline_rows.is_empty());
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        assert_eq!(sheets[0].collapsed_rows, [5, 7].into());
+        assert_eq!(sheets[0].hidden_rows, [2, 3, 4, 5, 6].into());
+        assert_eq!(sheets[0].individually_hidden_outline_rows, [2].into());
+    }
+
+    #[test]
     fn show_columns_restores_zero_width_and_preserves_custom_width() {
         use crate::sheet_edit::Axis;
         let mut app = app();
@@ -47245,6 +47276,7 @@ impl App {
                 self.persist();
             }
             Message::SetDimensionGroup(axis, group) => {
+                use crate::sheet_edit::{Axis, change_outline_levels};
                 if self.doc().read_only {
                     return Task::none();
                 }
@@ -47255,8 +47287,8 @@ impl App {
                 };
                 let sheet = &sheets[self.sheet];
                 let (first, last, levels) = match axis {
-                    crate::sheet_edit::Axis::Row => (top, bottom, &sheet.row_outline_levels),
-                    crate::sheet_edit::Axis::Column => (left, right, &sheet.column_outline_levels),
+                    Axis::Row => (top, bottom, &sheet.row_outline_levels),
+                    Axis::Column => (left, right, &sheet.column_outline_levels),
                 };
                 if group && levels.range(first..=last).any(|(_, level)| *level >= 7) {
                     self.status = "グループの入れ子は7階層までです".into();
@@ -47265,24 +47297,19 @@ impl App {
                 if !group && !levels.range(first..=last).any(|(_, level)| *level > 0) {
                     return Task::none();
                 }
+                let (rows, columns) = self.doc().sheet_cell_limits();
+                let limit = if axis == Axis::Row { rows } else { columns };
                 self.checkpoint(false);
                 let index = self.sheet;
-                if let Content::Sheets(sheets) = &mut self.doc_mut().content {
-                    let sheet = &mut sheets[index];
-                    let levels = match axis {
-                        crate::sheet_edit::Axis::Row => &mut sheet.row_outline_levels,
-                        crate::sheet_edit::Axis::Column => &mut sheet.column_outline_levels,
-                    };
-                    if group {
-                        for index in first..=last {
-                            *levels.entry(index).or_default() += 1;
-                        }
+                if let Content::Sheets(sheets) = &mut self.doc_mut().content
+                    && change_outline_levels(&mut sheets[index], axis, first..=last, limit, group)
+                {
+                    if axis == Axis::Row {
+                        self.recalculate_with_sheet_dimensions();
                     } else {
-                        // Keep explicit zeroes until save to override source XML.
-                        for (_, level) in levels.range_mut(first..=last) {
-                            *level = level.saturating_sub(1);
-                        }
+                        self.refresh_automatic_row_heights(Some(index));
                     }
+                    self.clear_output_pagination();
                 }
                 self.status = if group {
                     "グループを作成しました"
