@@ -666,7 +666,7 @@ mod format_editor_tests {
         assert!(app.sheet_phonetics_open);
         let _ = app.update(Message::CloseSheetPhonetics);
         assert!(!app.sheet_phonetics_open);
-        assert!(!app.reveal_sheet_phonetics);
+        assert!(app.reset_ribbon_commands);
         assert_eq!(app.sheet_phonetic_draft, "とうきょう");
         assert_eq!(app.tabs[0].undo.len(), history);
     }
@@ -38017,7 +38017,6 @@ pub struct App {
     reveal_active_ribbon_tab: bool,
     reveal_active_sheet_tab: bool,
     reset_ribbon_commands: bool,
-    reveal_sheet_phonetics: bool,
     sheet_phonetics_open: bool,
     document_picker_open: bool,
     cell_palette: Option<CellPalette>,
@@ -39155,7 +39154,6 @@ impl App {
             reveal_active_ribbon_tab: false,
             reveal_active_sheet_tab: false,
             reset_ribbon_commands: false,
-            reveal_sheet_phonetics: false,
             sheet_phonetics_open: false,
             document_picker_open: false,
             cell_palette: None,
@@ -39179,9 +39177,6 @@ impl App {
         let changed = self.ribbon_tab != name;
         self.reveal_active_ribbon_tab |= changed;
         self.reset_ribbon_commands |= changed;
-        if name != "表示" {
-            self.reveal_sheet_phonetics = false;
-        }
         self.ribbon_tab = name;
     }
 
@@ -44313,7 +44308,6 @@ impl App {
         } else if self.reveal_active_ribbon_tab
             || self.reveal_active_sheet_tab
             || self.reset_ribbon_commands
-            || self.reveal_sheet_phonetics
         {
             Subscription::batch([
                 events,
@@ -44553,12 +44547,7 @@ impl App {
                 } else {
                     Task::none()
                 };
-                let reset_requested = std::mem::take(&mut self.reset_ribbon_commands);
-                let reset = if std::mem::take(&mut self.reveal_sheet_phonetics) {
-                    iced::advanced::widget::operate(ribbon::RevealScrollableItem::new(
-                        ribbon::RIBBON_SHEET_PHONETICS,
-                    ))
-                } else if reset_requested {
+                let reset = if std::mem::take(&mut self.reset_ribbon_commands) {
                     widget::operation::scroll_to(
                         ribbon::RIBBON_COMMANDS_SCROLL,
                         scrollable::AbsoluteOffset { x: 0., y: 0. },
@@ -44626,7 +44615,6 @@ impl App {
                 if self.reveal_active_ribbon_tab
                     || self.reveal_active_sheet_tab
                     || self.reset_ribbon_commands
-                    || self.reveal_sheet_phonetics
                 {
                     return self.update(Message::RevealNavigation);
                 }
@@ -58538,18 +58526,21 @@ impl App {
                 }
                 self.show_ribbon_tab("表示");
                 self.sheet_phonetics_open = true;
-                self.reveal_sheet_phonetics = true;
+                self.reset_ribbon_commands = true;
                 self.ribbon_collapsed = ui_runtime::ribbon_collapsed(self.ribbon_collapsed, false);
+                let reset = widget::operation::scroll_to(
+                    ribbon::RIBBON_COMMANDS_SCROLL,
+                    scrollable::AbsoluteOffset { x: 0., y: 0. },
+                );
                 if !self.doc().read_only && !self.preview && !self.browser {
-                    return Task::batch([
-                        widget::operation::focus("ribbon-phonetic-reading"),
-                        widget::operation::select_all("ribbon-phonetic-reading"),
-                    ]);
+                    return reset
+                        .chain(widget::operation::focus("ribbon-phonetic-reading"))
+                        .chain(widget::operation::select_all("ribbon-phonetic-reading"));
                 }
+                return reset;
             }
             Message::CloseSheetPhonetics => {
                 self.sheet_phonetics_open = false;
-                self.reveal_sheet_phonetics = false;
                 self.reset_ribbon_commands = true;
             }
             Message::SelectSheetPhonetic(start, end) => {

@@ -1472,7 +1472,7 @@ impl App {
                     style
                 })
         };
-        container(group(
+        group(
             preview_spec.label.as_str(),
             row![
                 command(IconKind::MoveUp, "閉じる", Message::CloseSheetPhonetics),
@@ -1481,9 +1481,7 @@ impl App {
             ]
             .align_y(iced::Alignment::Center)
             .spacing(preview_spec.preview_gap),
-        ))
-        .id(RIBBON_SHEET_PHONETICS)
-        .into()
+        )
     }
 
     fn word_ruby_group(&self) -> Option<Element<'_, Message>> {
@@ -15776,6 +15774,14 @@ impl App {
             "表示" => {
                 use crate::ui_abi::ViewButton as V;
                 use crate::ui_abi::view_flags::*;
+                if self.sheet_phonetics_open
+                    && let Content::Sheets(sheets) = &self.doc().content
+                    && !self.on_chart_sheet()
+                {
+                    groups = groups
+                        .push(self.sheet_phonetic_group(&sheets[self.sheet]))
+                        .push(separator());
+                }
                 groups = groups
                     .push(group(
                         "画面の倍率",
@@ -15785,15 +15791,13 @@ impl App {
                             .width(100),
                     ))
                     .push(separator());
-                if let Content::Sheets(sheets) = &self.doc().content
+                if matches!(&self.doc().content, Content::Sheets(_))
                     && !self.on_chart_sheet()
+                    && !self.sheet_phonetics_open
                 {
-                    let phonetics = if self.sheet_phonetics_open {
-                        self.sheet_phonetic_group(&sheets[self.sheet])
-                    } else {
-                        command(IconKind::Ruby, "ふりがな", Message::OpenSheetPhonetics).into()
-                    };
-                    groups = groups.push(phonetics).push(separator());
+                    groups = groups
+                        .push(command(IconKind::Ruby, "ふりがな", Message::OpenSheetPhonetics))
+                        .push(separator());
                 }
                 let commands = |window| {
                     let (frozen, auto_page_breaks) = match &self.doc().content {
@@ -17764,7 +17768,6 @@ fn header_command(
 }
 const RIBBON_TABS_SCROLL: &str = "ribbon-tabs";
 pub(super) const RIBBON_COMMANDS_SCROLL: &str = "ribbon-commands";
-pub(super) const RIBBON_SHEET_PHONETICS: &str = "ribbon-sheet-phonetics";
 pub(super) const RIBBON_CHART_AXIS_LABELS: &str = "ribbon-chart-axis-labels";
 
 pub(super) struct RevealScrollableItem {
