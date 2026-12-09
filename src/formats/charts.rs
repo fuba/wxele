@@ -6762,16 +6762,23 @@ fn read_gridline_styles(
 
 fn read_axis_line(node: &Element, theme: &BTreeMap<String, [u8; 3]>) -> Option<ChartGridline> {
     let line = node.child("spPr")?.child("ln")?;
-    let color = if line.child("noFill").is_some() {
+    Some(read_chart_outline(line, theme, |name| line.child(name)))
+}
+
+fn read_chart_outline<'a>(
+    line: &Element,
+    theme: &BTreeMap<String, [u8; 3]>,
+    child: impl Fn(&str) -> Option<&'a Element>,
+) -> ChartGridline {
+    let color = if child("noFill").is_some() {
         Some([0; 4])
     } else {
-        line.child("solidFill")
-            .and_then(|fill| super::shapes::color(fill, theme))
+        child("solidFill").and_then(|fill| super::shapes::color(fill, theme))
     };
-    Some(ChartGridline {
+    ChartGridline {
         color,
         outline: read_chart_line_style(Some(line)),
-    })
+    }
 }
 
 fn read_pie_slice_outlines(
@@ -15938,6 +15945,36 @@ fn chart_label_options_ignore_and_preserve_foreign_elements() {
 }
 
 #[test]
+fn chart_label_box_uses_standard_fill_and_outline_elements() {
+    let xml = format!(
+        r#"<c:barChart xmlns:c="{C}" xmlns:a="{A}" xmlns:v="urn:test:chart-extension">
+          <c:dLbls>
+            <v:spPr><a:noFill/><a:ln w="9"/></v:spPr>
+            <c:spPr>
+              <v:noFill/>
+              <a:solidFill><a:srgbClr val="FFEEDD"/></a:solidFill>
+              <v:ln w="99"/>
+              <a:ln w="12700">
+                <v:noFill/>
+                <a:solidFill><a:srgbClr val="225588"/></a:solidFill>
+              </a:ln>
+            </c:spPr>
+            <c:dLbl><c:idx val="0"/><v:spPr><a:noFill/></v:spPr></c:dLbl>
+            <c:showVal val="1"/>
+          </c:dLbls>
+        </c:barChart>"#
+    );
+    let group = super::xml::parse(xml.as_bytes()).unwrap();
+    let labels = read_styled_pie_labels(&group, None, None, None, &BTreeMap::new());
+    for label in [&labels.default, &labels.points[&0]] {
+        assert_eq!(label.fill, Some([255, 238, 221, 255]));
+        let outline = label.outline.as_ref().unwrap();
+        assert_eq!(outline.color, Some([34, 85, 136, 255]));
+        assert_eq!(outline.outline.width_emu, Some(12_700));
+    }
+}
+
+#[test]
 fn chart_format_booleans_ignore_surrounding_whitespace() {
     let xml = format!(
         r#"<c:lineChart xmlns:c="{C}">
@@ -16765,17 +16802,18 @@ fn apply_pie_label(
     theme: Option<&BTreeMap<String, [u8; 3]>>,
 ) {
     if let Some(theme) = theme
-        && let Some(props) = node.child("spPr")
+        && let Some(props) = node.child_ns("spPr", C)
     {
-        if props.child("noFill").is_some() {
+        if props.child_ns("noFill", A).is_some() {
             label.fill = Some([0; 4]);
         } else if let Some(fill) = props
-            .child("solidFill")
+            .child_ns("solidFill", A)
             .and_then(|fill| super::shapes::color(fill, theme))
         {
             label.fill = Some(fill);
         }
-        if let Some(outline) = read_axis_line(node, theme) {
+        if let Some(line) = props.child_ns("ln", A) {
+            let outline = read_chart_outline(line, theme, |name| line.child_ns(name, A));
             let current = label.outline.get_or_insert_with(|| outline.clone());
             if outline.color.is_some() {
                 current.color = outline.color;
