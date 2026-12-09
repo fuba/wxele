@@ -4105,3 +4105,6 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 - Linux・macOSの `&T` で、主要なロケールの時刻書式から秒を除く。Linux x64で日本語、簡体字・繁体字中国語、韓国語、ベトナム語、米国英語、CロケールのXLS・XLSX計14件を各2ページ出力し、時分の区切りや米国英語のAM表記を保持したことを抽出テキストで確認した。Linuxのライブラリテスト2,052件通過、3件スキップ。出力は `artifacts/print-header-variants-ccd68a27/short-time-*.pdf`。macOSでの実行確認は未実施。
 - macOSの印刷日・時刻は、既存のFoundationバインディングを使い、同じ時刻のスナップショットから現在の地域設定の短い日付と時刻を生成する。Apple SiliconとIntel Mac向けの `cargo check --release --tests --locked --offline` が5 GB監視下で通過した。Windows・macOS・Linuxのx64／Arm64全6構成で依存監査が通過した。証跡は `artifacts/macos-print-short-time-66b3609c/`。実機での出力は未確認。
 - Windows x64配布版 `ccd68a27` の実ウィンドウで、非表示行・列を含むXLS・XLSXのA1にマウス入力を送った。クリック間隔850 msでは選択状態を維持し、380 msではセル内に編集カーソルが出た。元の日本語文字列の末尾に文字を追加して上書き保存し、保存した両形式を開き直してPDFに出力すると追記を抽出できた。配布版以降の `src/app`、`src/app.rs`、`src/wasm_ui.rs`、`vendor` に差分なし。画面と保存物は `artifacts/windows-grid-double-click-current/`。
+- 「セルの書式」に0〜15の字下げを追加し、設定が異なるセルを選択すると「混在」を表示する。ラベル・選択肢・寸法はWasmから取得する。Linux x64のX11でXLSX・XLSの見出しに3を設定して保存し、再読込で内容と非表示行列を保持すること、PDFでは見出しが両形式とも約22.38 pt右へ移動することを確認した。5 GB上限下でローカルビルドし、Wasmの外部インポートは0件。画面とPDFは `artifacts/linux-cell-indent/`。
+- 960×600 pxのウィンドウでも、リボンを右へ1回送ると字下げ欄を操作できた。0〜15がメニュー内に収まり、最後の15を選択して保存したXLSXを再読込して値を確認した。
+- Linuxライブラリテスト2,053件通過、3件スキップ。値と数式のある混在範囲に字下げを適用し、取り消し・やり直し、両形式への保存と再読込で、字下げ・太字・入力値・数式の計算結果を確認した。

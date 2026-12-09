@@ -6392,6 +6392,49 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn cell_indent_updates_a_mixed_range_and_survives_both_formats() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        let first = sheets[0].ensure_cell(1, 1);
+        first.style.indent = 1;
+        first.style.bold = true;
+        app.select_cells((1, 1), (2, 1));
+        let indents = |doc: &Document| {
+            let Content::Sheets(sheets) = &doc.content else {
+                unreachable!()
+            };
+            [1, 2].map(|row| sheets[0].cell_style(row, 1).map_or(0, |style| style.indent))
+        };
+        let history = app.tabs[app.active].undo.len();
+        let _ = app.update(Message::CellIndent(15));
+        let _ = app.update(Message::CellIndent(16));
+        let _ = app.update(Message::CellIndent(15));
+        assert_eq!(indents(app.doc()), [15, 15]);
+        assert_eq!(app.tabs[app.active].undo.len(), history + 1);
+        let _ = app.update(Message::Undo);
+        assert_eq!(indents(app.doc()), [1, 0]);
+        let _ = app.update(Message::Redo);
+        for ext in ["xlsx", "xls"] {
+            let path = std::env::temp_dir().join(format!("wxele-indent-{}.{ext}", new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let reopened = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(indents(&reopened), [15, 15]);
+            let Content::Sheets(sheets) = reopened.content else {
+                unreachable!()
+            };
+            let first = sheets[0].cell(1, 1).unwrap();
+            assert_eq!(first.input, "-1250.5");
+            let formula = sheets[0].cell(2, 1).unwrap();
+            assert!(formula.input.starts_with('='));
+            assert_eq!(formula.number(), Some(5.));
+            assert!(first.style.bold);
+        }
+    }
+
+    #[test]
     fn custom_cell_rotation_updates_only_after_valid_submission() {
         let mut app = app();
         app.select_cells((1, 1), (2, 1));
@@ -36310,6 +36353,7 @@ pub enum Message {
     Replace,
     ReplaceWordSelection,
     CellHorizontal(String),
+    CellIndent(u8),
     CellUnderline(usize),
     CellJustifyLastLine(bool),
     CellReadingOrder(CellReadingOrder),
@@ -47452,6 +47496,11 @@ impl App {
                     s.justify_last_line = value;
                 }
             }),
+            Message::CellIndent(level) => {
+                if level <= 15 {
+                    self.format_cells(|style| style.indent = level);
+                }
+            }
             Message::CellReadingOrder(value) => self.format_cells(|s| s.reading_order = value),
             Message::CellVertical(v) => self.format_cells(|s| {
                 s.vertical = match v.as_str() {

@@ -390,6 +390,7 @@ pub(super) struct RangeFormatting<'a> {
     justify_last_line: Option<bool>,
     reading_order: Option<CellReadingOrder>,
     rotation: Option<u16>,
+    indent: Option<u8>,
     fill: Option<CellFillChoice>,
     fill_colors: [Option<[u8; 3]>; 2],
     font: [Option<bool>; 4],
@@ -456,6 +457,7 @@ pub(super) fn range_formatting<'a>(
         justify_last_line: Some(anchor.justify_last_line),
         reading_order: Some(anchor.reading_order),
         rotation: Some(anchor.text_rotation),
+        indent: Some(anchor.indent),
         fill: Some(CellFillChoice::from_style(anchor)),
         fill_colors: cell_fill_colors(anchor).map(Some),
         font: font_toggles(anchor).map(Some),
@@ -490,6 +492,7 @@ pub(super) fn range_formatting<'a>(
         formatting.rotation = formatting
             .rotation
             .filter(|value| *value == style.text_rotation);
+        formatting.indent = formatting.indent.filter(|value| *value == style.indent);
         formatting.fill = formatting
             .fill
             .filter(|fill| *fill == CellFillChoice::from_style(style));
@@ -522,6 +525,7 @@ pub(super) fn range_formatting<'a>(
             || formatting.justify_last_line.is_some()
             || formatting.reading_order.is_some()
             || formatting.rotation.is_some()
+            || formatting.indent.is_some()
             || formatting.fill.is_some()
             || formatting.fill_colors.iter().any(Option::is_some)
             || formatting.font.iter().any(Option::is_some)
@@ -9556,6 +9560,10 @@ impl App {
                     .width(144)
                     .height(44);
                     let vertical = ui_runtime::cell_layout_picker(CellLayoutPicker::Vertical);
+                    let indent = ui_runtime::cell_layout_picker(CellLayoutPicker::Indent);
+                    let indent_selection = format
+                        .and_then(|format| format.indent)
+                        .map(|level| level.to_string());
                     let reading = ui_runtime::cell_layout_picker(CellLayoutPicker::ReadingOrder);
                     let rotation_picker =
                         ui_runtime::cell_layout_picker(CellLayoutPicker::Rotation);
@@ -9672,6 +9680,17 @@ impl App {
                                 horizontal_button(Copy, "繰り返し", "fill")
                             ]
                             .spacing(2),
+                        ))
+                        .push(separator())
+                        .push(group(
+                            &indent.0.label,
+                            cell_layout_picker_control(
+                                indent,
+                                indent_selection,
+                                placeholder,
+                                editable,
+                                |label| Message::CellIndent(label.parse().expect("listed indent")),
+                            ),
                         ))
                         .push(separator())
                         .push(group(

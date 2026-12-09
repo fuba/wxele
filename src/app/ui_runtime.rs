@@ -5484,7 +5484,7 @@ pub(super) fn sheet_home_format_state(
 pub(super) fn cell_layout_picker(
     item: crate::ui_abi::CellLayoutPicker,
 ) -> &'static (RibbonInput, Vec<String>) {
-    static PICKERS: [OnceLock<(RibbonInput, Vec<String>)>; 4] = [const { OnceLock::new() }; 4];
+    static PICKERS: [OnceLock<(RibbonInput, Vec<String>)>; 5] = [const { OnceLock::new() }; 5];
     PICKERS[item as usize].get_or_init(|| {
         UI.with_borrow_mut(|ui| {
             let mut part = |part| {
@@ -7962,6 +7962,12 @@ mod tests {
         assert_eq!(labels, &["自動", "左から右", "右から左"]);
         let (_, labels) = cell_layout_picker(Rotation);
         assert_eq!(labels.last().unwrap(), "積み重ね");
+        let (field, labels) = cell_layout_picker(Indent);
+        assert_eq!(field.label, "字下げ");
+        assert_eq!(
+            *labels,
+            (0..=15).map(|level| level.to_string()).collect::<Vec<_>>()
+        );
         for (rotation, angle) in [
             (0, Some(0)),
             (90, Some(90)),

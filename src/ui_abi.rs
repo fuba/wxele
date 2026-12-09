@@ -703,6 +703,7 @@ pub enum CellLayoutPicker {
     ReadingOrder,
     Rotation,
     Angle,
+    Indent,
 }
 pub const HOME_BOLD: u32 = 1 << 3;
 pub const HOME_ITALIC: u32 = 1 << 4;
