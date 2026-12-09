@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- `bf6e72da` で標準のデータラベル背景と枠線を Chart／DrawingML 名前空間で識別するようにした。旧版では拡張要素が先行する XLSX の印刷で標準の背景と枠線が消えた。修正版の Windows x64 では、標準要素のみ・拡張要素あり・別セルを編集して再保存した拡張要素ありの単独印刷 PDF が、旧版の標準要素のみの対照とすべてバイト一致した。再保存したグラフ XML は標準要素と拡張要素を保持した。ライブラリテスト2,053件成功、6件スキップ。証跡は `artifacts/chart-label-box-namespace/`、Windows と WSL のキャッシュは計4,650,082,544バイト。
+
 - `02f2882c` のアプリとテストコードは Apple Silicon・Intel Mac 向けの `cargo check --release --locked --offline --tests` を通過した。両ターゲットの UI Wasm は Windows x64 実行ファイルの組み込み版とバイト一致し、Linux x64 版との差は診断用ソースパスの区切り1バイトだった。外部インポート0件、エクスポート211件。Windows・macOS・Linux の x64／Arm64 各構成で依存監査に通過した。Windows と WSL のキャッシュは計4,531,881,157バイト。macOS 実機でのリンク・起動・入力・印刷は未検証。証跡は `artifacts/macos-02f2882c/`。
 
 - Windows x64 の「グラフの系列」で旧 XLS の散布図の「Y 値」をオンにし、同じ XLS 形式で保存した。開き直した画面で `0.5` と `1.5` を確認した。Windows・Linux x64 のグラフ単独 PDF は、両環境とも用紙寸法と既存の抽出テキストを保持し、この2ラベルが増えた。両環境の既存の画素差は72 dpiで197 pxあり、ラベル追加後も差分画像は同一だった。証跡は `artifacts/series-label-xls/`。
