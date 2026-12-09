@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- `1de0f515` の Windows x64 版で、標準のセルフォント名に先行する拡張要素を含む XLSX を印刷した。旧版では対照と96 dpiで142,763画素の差があり、修正版ではPDFが対照とバイト一致した。リボンからB2をArialに変更して保存すると、拡張のフォント名を保持しながら標準の指定にArialが入り、印刷の差はB2の文字に限られた。証跡は `artifacts/xlsx-font-extension/`。
+
 - 外部 XLSX `ExcelPivotTableSample.xlsx` の Windows／Linux 印刷差を、同じブックのフォント指定だけを変えた3つのコピーで切り分けた。元ブックとセル書式のみ Carlito に変更したコピーは96 dpiで3ページに3,229・4,354・3,414画素の差があった。テーマの Calibri／Calibri Light を同梱 Carlito に変更したコピーは、セル書式の変更有無にかかわらず3ページの PDF が両 OS でバイト一致した。すべての条件でページ寸法と抽出テキストは一致した。証跡は `artifacts/print-font-parity-b5d0b470/`。
 
 - `ba05596f` の Linux x64 ローカルビルドで、6形式・計17ページの単独出力が前版 Linux の出力とバイト一致した。Windows 配布版との比較でも XLS・DOCX・PPTX はバイト一致し、XLSX・DOC・PPT は既存の差が残ったが、ページ寸法と抽出テキストは全ページで一致した。拡張 XML 付きのデータラベル背景・枠線と、Windows で保存したドーナツグラフの個別ラベルの PDF は Windows とバイト一致し、ドーナツの再読込画面も確認した。証跡は `artifacts/linux-six-format-ba05596f/`。キャッシュは計4,450,077,269バイト。
