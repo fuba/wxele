@@ -836,18 +836,20 @@ impl TextEngine {
             }
             _ => align,
         };
-        let (mut draws, measured, measured_width, mut lines) = self.shape_rich_lines(
-            text,
-            style,
-            &spans,
-            0.,
-            0.,
-            width,
-            align,
-            &cell_rich_line_format(style, &spans),
-            distribution,
-            None,
-        );
+        let (mut draws, measured, measured_width, mut lines) = self
+            .shape_rich_lines_with_ruby_placement(
+                text,
+                style,
+                &spans,
+                0.,
+                0.,
+                width,
+                align,
+                &cell_rich_line_format(style, &spans),
+                distribution,
+                None,
+                true,
+            );
         let height = height_for_distribution.map_or(measured, |height| {
             distribute_cell_lines(&mut draws, &mut lines, measured, height, style)
         });

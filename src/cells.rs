@@ -6547,6 +6547,68 @@ fn phonetic_size_uses_the_formatted_parent_even_when_the_cell_default_is_smaller
 }
 
 #[test]
+fn small_phonetics_sit_above_the_tallest_ink_in_a_mixed_size_cell() {
+    let mut sheet = Sheet::new("Sheet");
+    let cell = sheet.ensure_cell(1, 1);
+    cell.input = "東京大阪".into();
+    cell.original_input = Some(cell.input.clone());
+    cell.display = cell.input.clone();
+    cell.rich_text_runs = vec![
+        CellTextRun {
+            range: 0.."東京".len(),
+            size: Some(30.),
+            ..Default::default()
+        },
+        CellTextRun {
+            range: "東京".len()..cell.input.len(),
+            size: Some(6.),
+            ..Default::default()
+        },
+    ];
+    cell.phonetic_text = Some("とうきょうおおさか".into());
+    cell.phonetic_runs = vec![
+        PhoneticRun {
+            start: 0,
+            end: 2,
+            text: "とうきょう".into(),
+        },
+        PhoneticRun {
+            start: 2,
+            end: 4,
+            text: "おおさか".into(),
+        },
+    ];
+    cell.phonetic_font = Some(Style {
+        size: 2.5,
+        ..Default::default()
+    });
+    cell.show_phonetic = true;
+    let mut engine = TextEngine::default();
+    let draws = sheet_draws(
+        &sheet,
+        &[(1, 0., 80.)],
+        &[(1, 0., 130.)],
+        &mut engine,
+        1.,
+        false,
+    );
+    let (mut parent_top, mut reading_bottom) = (f32::INFINITY, f32::NEG_INFINITY);
+    for draw in &draws {
+        let Draw::Glyph(glyph) = draw else { continue };
+        let Some(corners) = engine.transformed_glyph_ink_corners(glyph, 8.) else {
+            continue;
+        };
+        if glyph.size >= 6. {
+            parent_top = parent_top.min(corners[0][1]);
+        } else {
+            reading_bottom = reading_bottom.max(corners[2][1]);
+        }
+    }
+    let gap = parent_top - reading_bottom;
+    assert!((0. ..=2.).contains(&gap), "ink gap is {gap} pt");
+}
+
+#[test]
 fn viewport_limits_large_readings_without_changing_printed_size() {
     let mut sheet = Sheet::new("Sheet");
     let cell = sheet.ensure_cell(1, 1);

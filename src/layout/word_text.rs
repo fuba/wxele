@@ -12,6 +12,23 @@ fn word_family<'a>(fonts: &'a FontSystem, name: &'a str) -> Family<'a> {
     }
 }
 
+fn glyph_vertical_ink(
+    fonts: &FontSystem,
+    font: fontdb::ID,
+    glyph: u16,
+    size: f32,
+) -> Option<(f32, f32)> {
+    fonts.db().with_face_data(font, |data, index| {
+        let face = ttf_parser::Face::parse(data, index).ok()?;
+        let bounds = face.glyph_bounding_box(ttf_parser::GlyphId(glyph))?;
+        let unit = size / f32::from(face.units_per_em());
+        Some((
+            -f32::from(bounds.y_max) * unit,
+            -f32::from(bounds.y_min) * unit,
+        ))
+    })?
+}
+
 fn discretionary_hyphen<'a>(
     fonts: &FontSystem,
     text: &str,
@@ -1471,6 +1488,36 @@ impl TextEngine {
         distribution: LineDistribution,
         tabs: Option<WordTabs>,
     ) -> (Vec<Draw>, f32, f32, Vec<ShapedLine>) {
+        self.shape_rich_lines_with_ruby_placement(
+            text,
+            style,
+            spans,
+            x,
+            y,
+            width,
+            align,
+            format,
+            distribution,
+            tabs,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn shape_rich_lines_with_ruby_placement(
+        &mut self,
+        text: &str,
+        style: &Style,
+        spans: &[Span],
+        x: f32,
+        y: f32,
+        width: f32,
+        align: Option<cosmic_text::Align>,
+        format: &ParagraphFormat,
+        distribution: LineDistribution,
+        tabs: Option<WordTabs>,
+        fit_ruby_to_cell_ink: bool,
+    ) -> (Vec<Draw>, f32, f32, Vec<ShapedLine>) {
         let implicit = tabs.as_ref().is_some_and(|tabs| tabs.implicit_decimal)
             && uses_implicit_decimal_tab(format, text);
         let virtual_text = implicit.then(|| format!("\t{text}"));
@@ -2158,6 +2205,34 @@ impl TextEngine {
             let start = draws.len();
             let mut ruby_draws = Vec::new();
             let mut side_draws = Vec::new();
+            // Keep the existing line spacing for uniform text. With mixed sizes,
+            // the largest run can introduce extra leading above every reading.
+            let cell_parent_top = if fit_ruby_to_cell_ink
+                && !readings.is_empty()
+                && glyphs.first().is_some_and(|first| {
+                    glyphs.iter().any(|glyph| glyph.font_size != first.font_size)
+                })
+            {
+                glyphs
+                    .iter()
+                    .filter_map(|glyph| {
+                        glyph_vertical_ink(
+                            &self.fonts,
+                            glyph.font_id,
+                            glyph.glyph_id,
+                            glyph.font_size,
+                        )
+                        .map(|(top, _)| {
+                            run.line_y - run.line_top + glyph.y
+                                - glyph.y_offset * glyph.font_size
+                                - spans[glyph.metadata].baseline_shift
+                                + top
+                        })
+                    })
+                    .reduce(f32::min)
+            } else {
+                None
+            };
             readings.sort_by(|a, b| a.0.total_cmp(&b.0));
             for (index, (left, right, style, ruby, range, shift, alignment)) in
                 readings.iter().enumerate()
@@ -2317,9 +2392,26 @@ impl TextEngine {
                     .iter()
                     .map(|span| -span.baseline_shift)
                     .fold(0., f32::max);
-                let dy = -(size * 1.45 + below) * scale - ruby.gap - shift;
-                reading_height = reading_height
-                    .max((size * 1.45 + above + below) * scale + ruby.gap + shift.max(0.));
+                let vertical_placement = |fonts: &FontSystem, draws: &[Draw]| {
+                    let bounds = cell_parent_top.and_then(|parent_top| {
+                        let (top, bottom) = draws
+                            .iter()
+                            .filter_map(|draw| match draw {
+                                Draw::Glyph(glyph) => {
+                                    glyph_vertical_ink(fonts, glyph.font, glyph.id, glyph.size)
+                                        .map(|(top, bottom)| (glyph.y + top, glyph.y + bottom))
+                                }
+                                _ => None,
+                            })
+                            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
+                        let dy = parent_top - bottom * scale - ruby.gap - 0.5;
+                        Some((dy, (-dy - top * scale).max(0.)))
+                    });
+                    bounds.unwrap_or((
+                        -(size * 1.45 + below) * scale - ruby.gap - shift,
+                        (size * 1.45 + above + below) * scale + ruby.gap + shift.max(0.),
+                    ))
+                };
                 let distribution_width = right_anchor - left_anchor;
                 if matches!(
                     alignment,
@@ -2340,14 +2432,20 @@ impl TextEngine {
                             style,
                             if spans.is_empty() { &fallback } else { &spans },
                             x + left_anchor + padding,
-                            dy,
+                            0.,
                             distribution_width - 2. * padding,
                             Some(cosmic_text::Align::Left),
                             &ParagraphFormat::default(),
                             LineDistribution::Distributed,
                             None,
                         );
-                        ruby_draws.extend(distributed);
+                        let (dy, reserve) = vertical_placement(&self.fonts, &distributed);
+                        reading_height = reading_height.max(reserve);
+                        ruby_draws.extend(
+                            distributed
+                                .into_iter()
+                                .map(|draw| transform_draw(draw, 1., 0., dy)),
+                        );
                         continue;
                     }
                 }
@@ -2364,6 +2462,8 @@ impl TextEngine {
                     RubyAlignment::End => right_anchor - reading_width,
                     RubyAlignment::RightVertical => unreachable!(),
                 };
+                let (dy, reserve) = vertical_placement(&self.fonts, &reading_draws);
+                reading_height = reading_height.max(reserve);
                 ruby_draws.extend(
                     reading_draws
                         .into_iter()
