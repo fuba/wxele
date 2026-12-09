@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- `9fae532f` の Windows x64 を幅960論理ピクセル・表示倍率125%で起動し、XLSX・XLS の両形式でリボンのふりがなサイズ欄を空にして Enter を押した。A1 は16 ptから6.7 ptへ戻り、保存後に開き直した画面とファイルでも値を確認した。A1 の読みとその他の書式、A2 のふりがなを保持し、両形式の印刷用 PDF は拡大前とバイト一致した。証跡は `artifacts/sheet-ruby-reset-windows-current/`。
+
 - `9fae532f` の Windows x64 で DOCX と旧 DOC の本文ルビのサイズ一覧から「既定」を選び、リボンの保存ボタンで元の形式に保存した。親文字はどちらも「山」で、DOCX は12 ptから7.5 pt、DOC は9 ptから7.5 ptになった。保存と再読込後のリボンとファイルでサイズを確認し、元の読みを保持した。再読込後の PDF は各形式で7.5 ptを明示した対照とバイト一致した。証跡は `artifacts/word-ruby-reset-windows-current/` と `artifacts/word-ruby-reset-windows-legacy/`。
 
 - ヒラギノの書体が見つからない場合の代替を追加した。Linux x64 で、ヒラギノ角ゴ・明朝・Hiragino Sans GB／TC を指定した DOCX 4件と、テーマに Hiragino Sans を指定した XLSX 1件を印刷用 PDF に出力した。旧版では各指定で同梱 Noto CJK を明示した対照と差があり、新版では計15ページの PDF がそれぞれ対照とバイト一致した。対照の PDF 自体も新旧で一致した。証跡は `artifacts/hiragino-print/`。
