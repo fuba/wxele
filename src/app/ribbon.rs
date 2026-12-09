@@ -8261,36 +8261,52 @@ impl App {
                                 .width(110),
                         ));
                     }
-                    if chart.kind == "レーダー"
-                        && let Some(series) = chart.series.get(self.chart_label_series_index(chart))
-                    {
-                        let options = series.data_labels.as_ref().map(|labels| &labels.default);
+                    if let Some((series, kind)) = self.cartesian_label_series(chart) {
+                        use crate::ui_abi::ChartSourceControl as C;
+                        use SeriesLabelChange as Change;
+                        let options = series
+                            .data_labels
+                            .as_ref()
+                            .map(|labels| &labels.default)
+                            .filter(|label| !label.hidden);
                         let editable = !self.doc().read_only;
+                        let numeric_x = matches!(kind, "散布図" | "バブル");
+                        let toggle = |field, active, change: fn(bool) -> Change| {
+                            checkbox(active)
+                                .label(ui_runtime::chart_source_spec(field).label.as_str())
+                                .size(15)
+                                .text_size(13)
+                                .on_toggle_maybe(
+                                    editable.then_some(move |show| Message::ChartSeriesLabel(change(show))),
+                                )
+                        };
                         groups = groups.push(group(
-                            "データラベル",
+                            &ui_runtime::chart_source_spec(C::SeriesLabels).label,
                             column![
-                                checkbox(options.is_some_and(|label| label.value))
-                                    .label("値")
-                                    .size(13)
-                                    .text_size(10)
-                                    .on_toggle_maybe(editable.then_some(|show| {
-                                        Message::ChartRadarLabel(PieLabelChange::Value(show))
-                                    })),
-                                checkbox(options.is_some_and(|label| label.category))
-                                    .label("項目名")
-                                    .size(13)
-                                    .text_size(10)
-                                    .on_toggle_maybe(editable.then_some(|show| {
-                                        Message::ChartRadarLabel(PieLabelChange::Category(show))
-                                    })),
-                                checkbox(options.is_some_and(|label| label.series_name))
-                                    .label("系列名")
-                                    .size(13)
-                                    .text_size(10)
-                                    .on_toggle_maybe(editable.then_some(|show| {
-                                        Message::ChartRadarLabel(PieLabelChange::SeriesName(show))
-                                    })),
+                                toggle(
+                                    if numeric_x { C::LabelYValue } else { C::LabelValue },
+                                    options.is_some_and(|label| label.value),
+                                    Change::Value,
+                                ),
+                                toggle(
+                                    if numeric_x { C::LabelXValue } else { C::LabelCategory },
+                                    options.is_some_and(|label| label.category),
+                                    Change::Category,
+                                ),
+                                toggle(
+                                    C::LabelSeriesName,
+                                    options.is_some_and(|label| label.series_name),
+                                    Change::SeriesName,
+                                ),
                             ]
+                            .extend((kind == "バブル").then(|| {
+                                toggle(
+                                    C::LabelBubbleSize,
+                                    options.is_some_and(|label| label.bubble_size),
+                                    Change::BubbleSize,
+                                )
+                                .into()
+                            }))
                             .spacing(2),
                         ));
                     }

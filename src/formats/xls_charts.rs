@@ -470,6 +470,7 @@ fn pie_label_flags(labels: &Element, mut flags: u16, kind: &str) -> Result<u16> 
             }
             flags = (flags & !mask) | if enabled { *mask } else { 0 };
         } else if !(option.local() == "showLegendKey"
+            || option.namespace_uri() == Some(C) && option.local() == "delete" && !enabled
             || option.local() == "showLeaderLines" && !enabled
             || labels.local() == "dLbls"
                 && matches!(kind, "pieChart" | "doughnutChart")

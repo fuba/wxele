@@ -543,10 +543,17 @@ pub enum ChartSourceControl {
     PieGeometry,
     FirstSliceAngle,
     HoleSize,
+    SeriesLabels,
+    LabelValue,
+    LabelCategory,
+    LabelSeriesName,
+    LabelXValue,
+    LabelYValue,
+    LabelBubbleSize,
 }
 
 impl ChartSourceControl {
-    pub const COUNT: usize = Self::HoleSize as usize + 1;
+    pub const COUNT: usize = Self::LabelBubbleSize as usize + 1;
 }
 
 #[derive(Clone, Copy)]

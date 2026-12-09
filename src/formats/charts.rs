@@ -15284,9 +15284,15 @@ fn pie_label_has_index(point: &Element, index: u32) -> bool {
 
 fn ensure_series_labels(series: &mut Element) -> &mut Element {
     if series.child_ns("dLbls", C).is_none() {
-        let at = series.children.iter().position(|node| {
-            matches!(node, Node::Element(e) if matches!(e.local(), "cat" | "val" | "extLst"))
-        }).unwrap_or(series.children.len());
+        let at = series
+            .children
+            .iter()
+            .position(|node| {
+                matches!(node, Node::Element(e) if e.namespace_uri() == Some(C)
+                    && matches!(e.local(), "trendline" | "errBars" | "cat" | "val"
+                        | "xVal" | "yVal" | "bubbleSize" | "smooth" | "extLst"))
+            })
+            .unwrap_or(series.children.len());
         let labels = series.new_child("dLbls");
         series.children.insert(at, Node::Element(labels));
     }
@@ -16089,25 +16095,25 @@ pub(crate) fn edit_chart_label_range(
     )
 }
 
-pub(crate) fn edit_radar_label(
+pub(crate) fn edit_series_label(
     doc: &Document,
     sheet_index: usize,
     selection: (usize, bool),
-    index: usize,
-    change: PieLabelChange,
+    series: (usize, Option<u32>),
+    change: SeriesLabelChange,
 ) -> Result<Option<Document>> {
     edit_chart_series_labels(
         doc,
         sheet_index,
         selection,
-        (index, None),
-        SeriesLabelEdit::Radar(change),
+        series,
+        SeriesLabelEdit::Display(change),
     )
 }
 
 enum SeriesLabelEdit<'a> {
     Range(&'a str),
-    Radar(PieLabelChange),
+    Display(SeriesLabelChange),
 }
 
 fn edit_chart_series_labels(
@@ -16121,7 +16127,7 @@ fn edit_chart_series_labels(
     let Content::Sheets(sheets) = &staged.content else {
         return Err("表計算ではありません".into());
     };
-    let sheet = &sheets[sheet_index];
+    let sheet = sheets.get(sheet_index).ok_or("編集するシートがありません")?;
     let chart = sheet
         .chart_for_print(selection)
         .ok_or("編集するグラフがありません")?;
@@ -16176,10 +16182,21 @@ fn edit_chart_series_labels(
             index,
         )
     };
-    let series = plot
-        .elements_mut()
-        .nth(group_index)
-        .unwrap()
+    let group = plot.elements_mut().nth(group_index).unwrap();
+    let bubble = group.local() == "bubbleChart";
+    if matches!(edit, SeriesLabelEdit::Display(_))
+        && !matches!(
+            group.local(),
+            "barChart" | "lineChart" | "areaChart" | "radarChart" | "scatterChart" | "bubbleChart"
+        )
+    {
+        return Ok(None);
+    }
+    let inherited_hidden = group
+        .child_ns("dLbls", C)
+        .and_then(|labels| labels.child_ns("delete", C))
+        .is_some_and(chart_boolean_enabled);
+    let series = group
         .elements_mut()
         .filter(|node| is_series(node))
         .nth(index)
@@ -16195,26 +16212,23 @@ fn edit_chart_series_labels(
             };
             patch_series_label_range(series, formula.as_deref(), sheet, sheets)?;
         }
-        SeriesLabelEdit::Radar(change) if chart.kind == "レーダー" => {
-            let mut defaults = PieLabel::default();
-            let fields = match change {
-                PieLabelChange::Value(show) => {
-                    defaults.value = show;
-                    PIE_VALUE
-                }
-                PieLabelChange::Category(show) => {
-                    defaults.category = show;
-                    PIE_CATEGORY
-                }
-                PieLabelChange::SeriesName(show) => {
-                    defaults.series_name = show;
-                    PIE_SERIES_NAME
-                }
-                _ => return Err("このレーダーチャートのラベル設定には対応していません".into()),
+        SeriesLabelEdit::Display(change) => {
+            let (field, show) = match change {
+                SeriesLabelChange::Value(show) => ("showVal", show),
+                SeriesLabelChange::Category(show) => ("showCatName", show),
+                SeriesLabelChange::SeriesName(show) => ("showSerName", show),
+                SeriesLabelChange::BubbleSize(show) if bubble => ("showBubbleSize", show),
+                SeriesLabelChange::BubbleSize(_) => return Ok(None),
             };
-            write_pie_label_options(ensure_series_labels(series), &defaults, fields, false);
+            let labels = ensure_series_labels(series);
+            let hidden = labels
+                .child_ns("delete", C)
+                .map_or(inherited_hidden, chart_boolean_enabled);
+            if show && hidden {
+                set_pie_label_option(labels, "delete", "0");
+            }
+            set_pie_label_option(labels, field, if show { "1" } else { "0" });
         }
-        SeriesLabelEdit::Radar(_) => return Ok(None),
     }
     if series.bytes() == original {
         return Ok(None);

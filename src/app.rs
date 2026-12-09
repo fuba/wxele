@@ -20933,6 +20933,51 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn series_label_toggles_survive_reopen_for_cartesian_and_numeric_charts() {
+        for kind in ["棒", "横棒", "折れ線", "面", "散布図", "バブル"] {
+            let mut app = app();
+            let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+                unreachable!()
+            };
+            for row in 1..=4 {
+                for column in 1..=3 {
+                    sheets[0].ensure_cell(row, column).input = (row * column).to_string();
+                }
+            }
+            app.doc_mut().recalculate();
+            let _ = app.update(Message::Range("A1:C4".into()));
+            let _ = app.update(Message::ChartKind(kind.into()));
+            let _ = app.update(Message::Chart);
+            let is_bubble = kind == "バブル";
+            let target = usize::from(matches!(kind, "棒" | "横棒" | "折れ線" | "面"));
+            let _ = app.update(Message::ChartLabelSeriesTarget(Some(
+                ChartLabelTarget::Primary(target),
+            )));
+            let _ = app.update(Message::ChartSeriesLabel(SeriesLabelChange::Category(true)));
+            let _ = app.update(Message::ChartSeriesLabel(SeriesLabelChange::Value(true)));
+            let _ = app.update(Message::ChartSeriesLabel(SeriesLabelChange::SeriesName(true)));
+            if is_bubble {
+                let _ = app.update(Message::ChartSeriesLabel(SeriesLabelChange::BubbleSize(true)));
+            }
+            let _ = app.update(Message::ChartSeriesLabel(SeriesLabelChange::Value(false)));
+            let _ = app.update(Message::Undo);
+            let _ = app.update(Message::Redo);
+            let opened = formats::xlsx::read(formats::xlsx::write(app.doc()).unwrap()).unwrap();
+            let Content::Sheets(sheets) = &opened.content else {
+                unreachable!()
+            };
+            let chart = &sheets[0].charts[0];
+            assert_eq!(chart.kind, kind);
+            let label = &chart.series[target].data_labels.as_ref().unwrap().default;
+            assert!(!label.value && label.category && label.series_name, "{kind}");
+            assert_eq!(label.bubble_size, is_bubble);
+            if target != 0 {
+                assert!(chart.series[0].data_labels.is_none(), "{kind}");
+            }
+        }
+    }
+
+    #[test]
     fn ribbon_inserts_each_radar_style_as_an_xlsx_radar_chart() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -20953,9 +20998,9 @@ mod format_editor_tests {
             let _ = app.update(Message::ChartKind(label.into()));
             let _ = app.update(Message::Chart);
         }
-        let _ = app.update(Message::ChartRadarLabel(PieLabelChange::Value(true)));
-        let _ = app.update(Message::ChartRadarLabel(PieLabelChange::Category(true)));
-        let _ = app.update(Message::ChartRadarLabel(PieLabelChange::SeriesName(true)));
+        let _ = app.update(Message::ChartSeriesLabel(SeriesLabelChange::Value(true)));
+        let _ = app.update(Message::ChartSeriesLabel(SeriesLabelChange::Category(true)));
+        let _ = app.update(Message::ChartSeriesLabel(SeriesLabelChange::SeriesName(true)));
         let _ = app.update(Message::ChartAxisTitleDraft(0, "比較項目".into()));
         let _ = app.update(Message::ApplyChartAxisTitle(0));
         let _ = app.update(Message::ChartAxisTitleDraft(1, "=A2".into()));
@@ -34585,6 +34630,7 @@ mod format_editor_tests {
                 let _ = app.update(Message::ChartLabelRange("C2".into()));
                 let _ = app.update(Message::ApplyChartLabelRange);
                 assert_eq!(app.status, "データラベルの参照範囲を更新しました");
+                let _ = app.update(Message::ChartSeriesLabel(SeriesLabelChange::SeriesName(true)));
                 let saved = formats::xlsx::read(formats::xlsx::write(app.doc()).unwrap()).unwrap();
                 let Content::Sheets(sheets) = &saved.content else {
                     unreachable!()
@@ -34596,6 +34642,7 @@ mod format_editor_tests {
                     .as_ref()
                     .unwrap();
                 assert!(labels.default.show_cell_range);
+                assert!(labels.default.series_name);
                 assert_eq!(labels.cell_cache[&0], "第二");
                 assert_eq!(
                     chart.series[0].data_labels.as_ref().unwrap().cell_cache[&0],
@@ -36653,7 +36700,7 @@ pub enum Message {
     ChartLabelRange(String),
     ChartLabelSeriesTarget(Option<ChartLabelTarget>),
     ApplyChartLabelRange,
-    ChartRadarLabel(PieLabelChange),
+    ChartSeriesLabel(SeriesLabelChange),
     ResetChartLabelRange,
     ChartSeriesColor(String),
     ChartMarkerChoice(&'static str),
@@ -54764,7 +54811,7 @@ impl App {
                 self.sync_chart_label_range();
             }
             Message::ApplyChartLabelRange => self.apply_chart_label_range(),
-            Message::ChartRadarLabel(change) => self.apply_radar_label(change),
+            Message::ChartSeriesLabel(change) => self.apply_series_label(change),
             Message::ResetChartLabelRange => self.sync_chart_label_range(),
             Message::ChartSeriesColor(s) => self.chart_series_color = s,
             Message::ChartMarkerChoice(choice) => self.chart_marker_choice = choice,

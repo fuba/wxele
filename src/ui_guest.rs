@@ -343,6 +343,13 @@ pub extern "C" fn chart_source_spec(index: u32, part: u32) -> u64 {
         i if i == PieGeometry as u32 => "円グラフの形状",
         i if i == FirstSliceAngle as u32 => "先頭角度",
         i if i == HoleSize as u32 => "穴 %",
+        i if i == SeriesLabels as u32 => "データラベル",
+        i if i == LabelValue as u32 => "値",
+        i if i == LabelCategory as u32 => "項目名",
+        i if i == LabelSeriesName as u32 => "系列名",
+        i if i == LabelXValue as u32 => "X 値",
+        i if i == LabelYValue as u32 => "Y 値",
+        i if i == LabelBubbleSize as u32 => "サイズ",
         _ => return 0,
     };
     match part {

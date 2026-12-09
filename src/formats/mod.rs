@@ -8,7 +8,7 @@ pub(crate) use charts::{
     bubble_options, bubble_series_ranges, chart_cell_link, chart_linked_cell_text,
     chart_text_with_cache, edit_bubble_options, edit_bubble_series_ranges, edit_chart_label_range,
     edit_chart_series_order, edit_pie_custom_label, edit_pie_explosion, edit_pie_label_position,
-    edit_pie_label_visibility, edit_pie_labels, edit_pie_leader, edit_radar_label,
+    edit_pie_label_visibility, edit_pie_labels, edit_pie_leader, edit_series_label,
     edit_scatter_series_ranges, edit_scatter_style, edit_scatter_x_axis,
     edit_secondary_chart_scale, hidden_legend_entries, legend_manual_layout, new_doughnut_ring,
     pie_label_display_text, plot_manual_layout, primary_chart_group, qualified_chart_area,

@@ -2937,6 +2937,24 @@ impl App {
         }
     }
 
+    pub(super) fn cartesian_label_series<'a>(
+        &self,
+        chart: &'a Chart,
+    ) -> Option<(&'a ChartSeries, &'a str)> {
+        if let Some(ChartLabelTarget::Additional(id)) = self.chart_label_target {
+            let member = chart
+                .shared_axis_series
+                .iter()
+                .find(|member| member.source_id == Some(id))?;
+            Some((&member.series, &member.kind))
+        } else {
+            chart
+                .series
+                .get(self.chart_label_series_index(chart))
+                .map(|series| (series, chart.kind.as_str()))
+        }
+    }
+
     pub(super) fn sync_chart_label_range(&mut self) {
         self.chart_label_range = self.saved_chart_label_range();
     }
@@ -3022,25 +3040,33 @@ impl App {
         }
     }
 
-    pub(super) fn apply_radar_label(&mut self, change: PieLabelChange) {
+    pub(super) fn apply_series_label(&mut self, change: SeriesLabelChange) {
         let Some(selection) = self.editable_chart_frame_selection() else {
             return;
         };
         let Content::Sheets(sheets) = &self.doc().content else {
             return;
         };
-        let Some(chart) = sheets[self.sheet]
-            .chart_for_print(selection)
-            .filter(|chart| chart.kind == "レーダー")
-        else {
+        let Some(chart) = sheets[self.sheet].chart_for_print(selection) else {
             return;
         };
         let index = self.chart_label_series_index(chart);
-        match formats::edit_radar_label(self.doc(), self.sheet, selection, index, change) {
+        let additional_id = match self.chart_label_target {
+            Some(ChartLabelTarget::Additional(id)) => Some(id),
+            _ => None,
+        };
+        match formats::edit_series_label(
+            self.doc(),
+            self.sheet,
+            selection,
+            (index, additional_id),
+            change,
+        ) {
             Ok(Some(doc)) => {
                 self.checkpoint(false);
                 self.tabs[self.active].doc = doc;
                 self.preview = false;
+                self.status = "データラベルを更新しました".into();
                 self.persist();
             }
             Ok(None) => {}

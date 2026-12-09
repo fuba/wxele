@@ -4437,6 +4437,14 @@ pub enum PieLabelChange {
     Size(u32),
     Color([u8; 3]),
 }
+
+#[derive(Debug, Clone, Copy)]
+pub enum SeriesLabelChange {
+    Value(bool),
+    Category(bool),
+    SeriesName(bool),
+    BubbleSize(bool),
+}
 pub const CHART_COLORS: [[u8; 3]; 6] = [
     [68, 114, 196],
     [237, 125, 49],
