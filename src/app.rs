@@ -28,6 +28,8 @@ const MAX_CELL_FORMAT_RANGE: u64 = 100_000;
 const PREVIEW_SCROLL_ID: &str = "preview-page-scroll";
 const SHEET_TABS_SCROLL: &str = "sheet-tabs-scroll";
 const ACTIVE_SHEET_TAB: &str = "active-sheet-tab";
+const SHEET_LIST_SEARCH: &str = "sheet-list-search";
+const SHEET_LIST_RESULTS: &str = "sheet-list-results";
 
 enum SheetMergeAction {
     Create(PrintArea),
@@ -35965,6 +35967,7 @@ pub enum Message {
     CloseSheetTabMenu,
     OpenSheetList,
     CloseSheetList,
+    SheetListQuery(String),
     SelectListedSheet(usize),
     EndSheetTabDrag,
     SheetTabDragPointer(Option<Point>),
@@ -37553,6 +37556,7 @@ pub struct App {
     grid_context_menu: Option<GridContextMenu>,
     sheet_tab_menu: bool,
     sheet_list_open: bool,
+    sheet_list_query: String,
     sheet_tab_drag: std::cell::Cell<Option<(usize, Point)>>,
     sheet_tab_drag_pointer: Option<Point>,
     sheet_tab_drag_tick_pending: bool,
@@ -38651,6 +38655,7 @@ impl App {
             grid_context_menu: None,
             sheet_tab_menu: false,
             sheet_list_open: false,
+            sheet_list_query: String::new(),
             sheet_tab_drag: std::cell::Cell::new(None),
             sheet_tab_drag_pointer: None,
             sheet_tab_drag_tick_pending: false,
@@ -45060,10 +45065,23 @@ impl App {
                 {
                     self.sheet_tab_menu = false;
                     self.sheet_list_open = true;
+                    self.sheet_list_query.clear();
+                    return widget::operation::focus(SHEET_LIST_SEARCH);
                 }
             }
             Message::CloseSheetList => self.sheet_list_open = false,
+            Message::SheetListQuery(query) => {
+                if self.sheet_list_open {
+                    self.sheet_list_query = query;
+                    return widget::operation::scroll_to(
+                        SHEET_LIST_RESULTS, scrollable::AbsoluteOffset { x: 0., y: 0. },
+                    );
+                }
+            }
             Message::SelectListedSheet(index) => {
+                if !self.sheet_list_open || self.ruby_preedit {
+                    return Task::none();
+                }
                 self.sheet_list_open = false;
                 return self.update(Message::GridSelectSheet(index));
             }
@@ -61777,31 +61795,48 @@ impl App {
             .width(Length::FillPortion(3))
             .into()
     }
-    fn sheet_list<'a>(&self, sheets: &'a [Sheet], status_height: u32) -> Element<'a, Message> {
+    fn sheet_list<'a>(&'a self, sheets: &'a [Sheet], status_height: u32) -> Element<'a, Message> {
         let active = self.sheet;
+        let query = self.sheet_list_query.as_str();
         widget::responsive(move |viewport| {
-            let entries = sheets.iter().enumerate().filter_map(|(index, sheet)| {
-                sheet.visibility.visible().then(|| {
-                    button(text(&sheet.name).size(13))
-                        .width(Length::Fill)
-                        .padding([4, 7])
-                        .on_press(Message::SelectListedSheet(index))
-                        .style(move |theme, status| {
-                            if index == active {
-                                button::primary(theme, status)
-                            } else {
-                                ribbon::toolbar_button(status)
-                            }
-                        })
-                        .into()
-                })
+            let matches = matching_sheet_names(sheets, query).collect::<Vec<_>>();
+            let submit = match matches.as_slice() {
+                [(index, _)] => Some(Message::SelectListedSheet(*index)),
+                _ => None,
+            };
+            let search = text_input("シート名を検索", query)
+                .id(SHEET_LIST_SEARCH)
+                .size(13)
+                .padding([4, 7])
+                .on_input(Message::SheetListQuery)
+                .on_submit_maybe(submit);
+            let empty = matches.is_empty();
+            let entries = matches.into_iter().map(|(index, sheet)| {
+                button(text(&sheet.name).size(13))
+                    .width(Length::Fill)
+                    .padding([4, 7])
+                    .on_press(Message::SelectListedSheet(index))
+                    .style(move |theme, status| {
+                        if index == active {
+                            button::primary(theme, status)
+                        } else {
+                            ribbon::toolbar_button(status)
+                        }
+                    })
+                    .into()
             });
+            let entries = if empty {
+                column![container(text("一致するシートはありません").size(13)).padding([4, 7])]
+            } else {
+                column(entries)
+            };
             let rows = sheets.iter().filter(|sheet| sheet.visibility.visible()).count();
             let bounds = ui_runtime::sheet_tab_menu_bounds(
-                viewport, iced::Size::new(300., (rows.min(12) as f32 * 29. + 12.).max(45.)), status_height,
+                viewport, iced::Size::new(300., rows.clamp(1, 12) as f32 * 29. + 43.), status_height,
             );
             sheet_tab_popup(
-                scrollable(column(entries)).height(Length::Fill).into(), bounds,
+                column![search, scrollable(entries).id(SHEET_LIST_RESULTS).height(Length::Fill)]
+                    .spacing(4).into(), bounds,
                 5.into(), Message::CloseSheetList,
             )
         }).into()
@@ -63646,6 +63681,24 @@ fn canvas_event_cursor(
         }
         _ => cursor,
     }
+}
+
+fn matching_sheet_names<'a>(sheets: &'a [Sheet], query: &str) -> impl Iterator<Item = (usize, &'a Sheet)> + use<'a> {
+    use unicode_normalization::UnicodeNormalization;
+    let normalized = query.trim().nfkc().flat_map(char::to_lowercase).collect::<String>();
+    sheets.iter().enumerate().filter(move |(_, sheet)| {
+        sheet.visibility.visible() && (normalized.is_empty()
+            || sheet.name.nfkc().flat_map(char::to_lowercase).collect::<String>().contains(&normalized))
+    })
+}
+
+#[test]
+fn sheet_name_search_normalizes_width_and_excludes_hidden_sheets() {
+    let mut sheets = [Sheet::new("売上ＡＢＣ"), Sheet::new("売上ABC"), Sheet::new("在庫")];
+    sheets[1].visibility = SheetVisibility::Hidden;
+    assert_eq!(matching_sheet_names(&sheets, "  売上abc  ").map(|(index, _)| index).collect::<Vec<_>>(), [0]);
+    assert_eq!(matching_sheet_names(&sheets, "").map(|(index, _)| index).collect::<Vec<_>>(), [0, 2]);
+    assert_eq!(matching_sheet_names(&sheets, "abcx").count(), 0);
 }
 
 fn sheet_tab_popup<'a>(
