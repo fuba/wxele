@@ -17125,6 +17125,36 @@ fn edited_print_header_and_footer_preserve_boundary_whitespace() {
 }
 
 #[test]
+fn xlsx_print_headers_keep_escaped_noncharacters_when_edited() {
+    let part = "xl/worksheets/wxele-sheet1.xml";
+    let mut package = write(&Document::new(Kind::Spreadsheet)).unwrap();
+    let mut worksheet = package.get(part).unwrap();
+    let mut header = worksheet.new_child("headerFooter");
+    header.push(header.value_child("oddHeader", "&C東京_xFFFE_大阪_xFFFF_ _x005F_x0041_"));
+    replace_ordered(&mut worksheet, header);
+    package.put(part, &worksheet);
+
+    let mut doc = read(package).unwrap();
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let header = &mut sheets[0].print.header;
+    assert_eq!(header, "&C東京\u{fffe}大阪\u{ffff} _x0041_");
+    header.push_str(" 🦀");
+    let expected = header.clone();
+
+    let saved = write(&doc).unwrap();
+    let worksheet = saved.get(part).unwrap();
+    let saved_header = worksheet.child("headerFooter").unwrap().child("oddHeader").unwrap();
+    assert_eq!(saved_header.text(), "&C東京_xFFFE_大阪_xFFFF_ _x005F_x0041_ 🦀");
+    let reopened = read(saved).unwrap();
+    let Content::Sheets(sheets) = reopened.content else {
+        unreachable!()
+    };
+    assert_eq!(sheets[0].print.header, expected);
+}
+
+#[test]
 fn header_footer_flags_with_xml_whitespace_can_be_disabled() {
     let mut package = write(&Document::new(Kind::Spreadsheet)).unwrap();
     let part = "xl/worksheets/wxele-sheet1.xml";

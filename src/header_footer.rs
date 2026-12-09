@@ -2004,7 +2004,7 @@ pub fn encode_xml_text(value: &str) -> String {
     for (i, c) in value.char_indices() {
         if c == '_' && escape_unit(&value[i..]).is_some() {
             out.push_str("_x005F_");
-        } else if (c as u32) < 32 {
+        } else if matches!(c, '\0'..='\u{1f}' | '\u{fffe}' | '\u{ffff}') {
             out.push_str(&format!("_x{:04X}_", c as u32));
         } else {
             out.push(c);
