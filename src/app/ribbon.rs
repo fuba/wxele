@@ -14811,6 +14811,9 @@ impl App {
                         .filter(|(sheet, cell, _)| (*sheet, *cell) == (self.sheet, self.selected))
                         .map(|(_, _, text)| text.as_str());
                     let schedule = refresh.as_ref().ok().copied();
+                    let detail_cell = selected.is_some()
+                        && matches!(&self.doc().content, Content::Sheets(sheets)
+                            if table.has_detail_cell(&sheets[self.sheet], self.selected));
                     let choices: Vec<_> = tables
                         .iter()
                         .enumerate()
@@ -14828,7 +14831,7 @@ impl App {
                     );
                     let state = (u8::from(refresh.is_ok()) * ui_abi::DATA_PIVOT_CAN_REFRESH)
                         | (u8::from(source_selection.is_ok()) * ui_abi::DATA_PIVOT_HAS_SOURCE)
-                        | (u8::from(selected.is_some()) * ui_abi::DATA_PIVOT_SELECTED)
+                        | (u8::from(detail_cell) * ui_abi::DATA_PIVOT_DETAIL_CELL)
                         | (u8::from(schedule == Some(true)) * ui_abi::DATA_PIVOT_SCHEDULED)
                         | (u8::from(editable_source.is_some()) * ui_abi::DATA_PIVOT_EDIT_SOURCE)
                         | (u8::from(source_draft.is_some()) * ui_abi::DATA_PIVOT_SOURCE_DRAFT);
@@ -14914,9 +14917,14 @@ impl App {
                                     Message::ResetPivotSourceRange,
                                     "未適用の入力を現在の元データ範囲に戻します".into(),
                                 ),
-                                DataControl::PivotDetails => {
-                                    (Message::ShowPivotDetails, spec.label.clone())
-                                }
+                                DataControl::PivotDetails => (
+                                    Message::ShowPivotDetails,
+                                    if detail_cell {
+                                        spec.label.clone()
+                                    } else {
+                                        "明細を表示できるピボットの値セルを選択してください".into()
+                                    },
+                                ),
                                 DataControl::PivotSchedule | DataControl::PivotUnschedule => {
                                     (Message::ToggleSelectedPivotSchedule, spec.label.clone())
                                 }

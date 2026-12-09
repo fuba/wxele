@@ -1059,12 +1059,22 @@ pub(crate) struct PivotTableInfo {
     pub name: String,
     pub location: String,
     filter_layout: Option<PageFilterLayout>,
-    pub(crate) detail_area: Option<PrintArea>,
+    detail_area: Option<PrintArea>,
     pub source: Option<String>,
     pub rows: Vec<String>,
     pub columns: Vec<String>,
     pub values: Vec<String>,
     pub filters: Vec<String>,
+}
+
+impl PivotTableInfo {
+    pub(crate) fn has_detail_cell(&self, sheet: &Sheet, (row, col): (u32, u32)) -> bool {
+        self.detail_area.is_some_and(|(top, left, bottom, right)| {
+            (top..=bottom).contains(&row)
+                && (left..=right).contains(&col)
+                && sheet.cell(row, col).is_some_and(|cell| !cell.input.is_empty())
+        })
+    }
 }
 
 struct PageFilterLayout {

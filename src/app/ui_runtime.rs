@@ -7441,21 +7441,18 @@ mod tests {
     #[test]
     fn bundled_guest_preserves_pivot_lookup_when_editing_is_unavailable() {
         use crate::ui_abi::{
-            DATA_CACHE_CAN_SCHEDULE, DATA_PIVOT_CAN_REFRESH, DATA_PIVOT_HAS_SOURCE,
-            DATA_PIVOT_SCHEDULED, DATA_PIVOT_SELECTED,
+            DATA_CACHE_CAN_SCHEDULE, DATA_PIVOT_CAN_REFRESH, DATA_PIVOT_DETAIL_CELL,
+            DATA_PIVOT_HAS_SOURCE, DATA_PIVOT_SCHEDULED,
         };
         use DataControl::*;
-        let state = DATA_PIVOT_CAN_REFRESH
-            | DATA_PIVOT_HAS_SOURCE
-            | DATA_PIVOT_SELECTED
-            | DATA_PIVOT_SCHEDULED;
+        let state = DATA_PIVOT_CAN_REFRESH | DATA_PIVOT_HAS_SOURCE | DATA_PIVOT_SCHEDULED;
         let controls = |read_only, flags, section| {
             data_controls(read_only, flags, section)
                 .map(|(item, enabled)| (item as u8, enabled))
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            controls(true, state, DataSection::SelectedPivot),
+            controls(true, state | DATA_PIVOT_DETAIL_CELL, DataSection::SelectedPivot),
             [
                 (PivotTableChoice as u8, true),
                 (PivotRefresh as u8, false),
@@ -7464,6 +7461,10 @@ mod tests {
                 (PivotUnschedule as u8, false)
             ]
         );
+        assert!(controls(false, state, DataSection::SelectedPivot)
+            .contains(&(PivotDetails as u8, false)));
+        assert!(controls(false, state | DATA_PIVOT_DETAIL_CELL, DataSection::SelectedPivot)
+            .contains(&(PivotDetails as u8, true)));
         assert_eq!(
             controls(false, DATA_CACHE_CAN_SCHEDULE, DataSection::PivotCaches),
             [

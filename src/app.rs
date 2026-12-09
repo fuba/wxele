@@ -39792,13 +39792,9 @@ impl App {
                 });
                 let (has_readings, all_visible, _) = self.sheet_phonetic_visibility(sheet);
                 let pivot_value = cell_editable
-                    && cell.is_some_and(|cell| !cell.input.is_empty())
                     && self.sheet_pivot_tables().is_ok_and(|tables| {
-                        tables.iter().any(|table| {
-                            table.detail_area.is_some_and(|(top, left, bottom, right)| {
-                                (top..=bottom).contains(&row) && (left..=right).contains(&col)
-                            })
-                        })
+                        formats::pivot_cache::table_index_at(&tables, (row, col))
+                            .is_some_and(|index| tables[index].has_detail_cell(sheet, (row, col)))
                     });
                 (
                     None,

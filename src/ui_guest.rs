@@ -5577,7 +5577,7 @@ pub extern "C" fn data_controls(read_only: i32, active: i32, section: i32) -> u6
             control(PivotSource, has(ui_abi::DATA_PIVOT_HAS_SOURCE)),
             control(
                 PivotDetails,
-                read_only == 0 && has(ui_abi::DATA_PIVOT_SELECTED),
+                read_only == 0 && has(ui_abi::DATA_PIVOT_DETAIL_CELL),
             ),
             control(schedule, refresh),
             if source {
