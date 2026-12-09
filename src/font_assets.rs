@@ -111,7 +111,7 @@ fn resolve_named_family<T>(name: &str, mut find: impl FnMut(&str) -> Option<T>) 
 
 fn compatible_family(name: &str) -> Option<&'static str> {
     Some(match name.to_ascii_lowercase().as_str() {
-        "calibri" => "Carlito",
+        "calibri" | "calibri light" => "Carlito",
         "arial" => "Liberation Sans",
         "times new roman" => "Liberation Serif",
         "courier new" => "Liberation Mono",
@@ -283,6 +283,20 @@ fn windows_vertical_names_resolve_before_portable_substitution() {
     assert_eq!(
         resolve_named_family("@Example CJK", |name| (name == "Example CJK").then_some(1)),
         Some(1)
+    );
+}
+
+#[test]
+fn calibri_light_uses_carlito_when_the_requested_face_is_unavailable() {
+    let portable = |name: &str| (name == "Carlito").then_some("Carlito");
+    assert_eq!(resolve_named_family(" Calibri Light ", portable), Some("Carlito"));
+    assert_eq!(
+        resolve_named_family("Calibri Light", |name| {
+            (name == "Calibri Light")
+                .then_some("Calibri Light")
+                .or_else(|| portable(name))
+        }),
+        Some("Calibri Light")
     );
 }
 
