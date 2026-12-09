@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- `93cfa1fc` の Windows・Linux x64 配布版で旧 XLS の用紙コード1〜118のうち予約コードを除いた116種類を再検証した。39冊・各117ページの PDF は両 OS 間で全冊バイト一致し、旧版からの用紙寸法差は PDF 情報の表示精度内で0 pt。Microsoft Print to PDF は、はがき・回転はがき・回転 A4・回転長形3号の4件を用紙寸法差0.045 pt以内で出力した。A4 Extra・往復はがき2件でドライバーが A4 を返したときは、寸法の不一致と対象ページを表示し、出力先に PDF を作らなかった。CUPS の用紙キーワード65件はローカルの用紙表で解決できた。証跡は `artifacts/print-stock-audit-93cfa1fc/`。
+
 - `93cfa1fc` のアプリとテストコードは Windows 上の `cargo check --release --locked --offline --tests` で Apple Silicon と Intel Mac の両方に通過した。両ターゲットの Rust Wasm は Windows 配布版に組み込んだものとバイト一致し、Linux 配布版との差は診断用ソースパスの区切り1バイトだった。外部インポート0件、エクスポート211件。3 OS の x64／Arm64 計6構成で依存監査が通過した。Windows と WSL のビルドキャッシュは計4,561,546,779バイト。macOS 実機でのリンク・署名・起動・日本語入力・印刷は未検証。証跡は `artifacts/macos-93cfa1fc/`。
 
 - `93cfa1fc` の Linux x64 tar.gz を展開し、同梱フォント・ライセンスを含む1,051ファイルを照合した。出力先が原本、ハードリンク、シンボリックリンクのいずれでも拒否し、元の XLSX のハッシュを保持した。別ファイルへの PDF と PNG の出力を確認し、6形式と脚注関連5文書の PDF は同じ Linux 環境での前版とバイト一致した。WSLg の X11 では XKB ライブラリを指定して2ページの印刷プレビューを開いた。配布物は `dist/linux-93cfa1fc/`、証跡は `artifacts/linux-93cfa1fc/`。Windows と WSL のビルドキャッシュは計4,567,778,227バイト。GitHub Actions は無効で実行0件。
