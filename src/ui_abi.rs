@@ -1368,6 +1368,40 @@ impl ViewButton {
     ];
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ViewGroup {
+    Scale,
+    RubyButton,
+    RubyEditor,
+    Workspace,
+    Pages,
+    Window,
+    WorkbookHeadings,
+    ColumnDirection,
+    DisplayItems,
+    Objects,
+    Gridlines,
+    SheetVisibility,
+}
+
+impl ViewGroup {
+    pub const ALL: [Self; 12] = [
+        Self::Scale,
+        Self::RubyButton,
+        Self::RubyEditor,
+        Self::Workspace,
+        Self::Pages,
+        Self::Window,
+        Self::WorkbookHeadings,
+        Self::ColumnDirection,
+        Self::DisplayItems,
+        Self::Objects,
+        Self::Gridlines,
+        Self::SheetVisibility,
+    ];
+}
+
 pub mod view_flags {
     pub const PREVIEW: u32 = 1;
     pub const WINDOW: u32 = 2;
@@ -1378,6 +1412,8 @@ pub mod view_flags {
     pub const AUTO_PAGE_BREAKS_VISIBLE: u32 = 64;
     pub const CAN_CHANGE_AUTO_PAGE_BREAKS: u32 = 128;
     pub const SLIDE_CANVAS_VISIBLE: u32 = 256;
+    pub const CHART_SHEET: u32 = 512;
+    pub const RUBY_EDITOR_OPEN: u32 = 1024;
     pub const COMMAND_MASK: u8 = 15;
     pub const ENABLED: u8 = 16;
     pub const SELECTED: u8 = 32;

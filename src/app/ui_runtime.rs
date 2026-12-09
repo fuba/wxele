@@ -5,7 +5,7 @@ use crate::ui_abi::{ChartDisplayUnitControl, ChartSourceControl, ChartSourceKind
 use crate::ui_abi::{
     ClipboardButton, DATA_GROUP_SEPARATOR, DataControl, DataGroup, DataSection, FileCommand,
     FileGroup, HeaderItem, NEXT_ENABLED, PREVIOUS_ENABLED, PrintButton, PrintField, PrintGroup,
-    PrintToggle, RIBBON_CONTROL_ENABLED, RIBBON_ICON_CAPACITY, SearchControl, ViewButton,
+    PrintToggle, RIBBON_CONTROL_ENABLED, RIBBON_ICON_CAPACITY, SearchControl, ViewButton, ViewGroup,
 };
 use crate::ui_abi::{DimensionCommand, GRID_AXIS_CAPACITY};
 use crate::ui_abi::{GridPointerAction, GridPointerEvent, GridTarget};
@@ -131,6 +131,7 @@ struct UiRuntime {
     slide_print_target_label: TypedFunc<u32, u64>,
     view_button: TypedFunc<(u32, u32), u64>,
     view_commands: TypedFunc<(u32, u32, u32, u32), u64>,
+    view_groups: TypedFunc<(u32, u32), u64>,
     search: TypedFunc<(i32, i32, i32), u64>,
     search_button: TypedFunc<(u32, u32), u64>,
     clipboard_commands: TypedFunc<i32, u32>,
@@ -424,6 +425,7 @@ impl UiRuntime {
                 .get_typed_func(&store, "slide_print_target_label")?,
             view_button: instance.get_typed_func(&store, "view_button")?,
             view_commands: instance.get_typed_func(&store, "ribbon_view_commands")?,
+            view_groups: instance.get_typed_func(&store, "ribbon_view_groups")?,
             search: instance.get_typed_func(&store, "ribbon_search")?,
             search_button: instance.get_typed_func(&store, "search_button")?,
             clipboard_commands: instance.get_typed_func(&store, "clipboard_commands")?,
@@ -5242,6 +5244,18 @@ pub(super) fn sheet_ruby_options(item: SheetRubyControl) -> [&'static str; 4] {
         .map(String::as_str)
 }
 
+pub(super) fn view_groups(kind: Kind, flags: u32) -> impl Iterator<Item = ViewGroup> {
+    let plan = UI.with_borrow_mut(|ui| {
+        ui.view_groups
+            .call(&mut ui.store, (document_kind_code(kind) as u32, flags))
+            .expect("build View ribbon groups in Wasm")
+    });
+    (0..ViewGroup::ALL.len())
+        .map(move |index| (plan >> (index * 4)) as usize & 15)
+        .take_while(|&entry| entry != 0)
+        .map(|entry| ViewGroup::ALL[entry - 1])
+}
+
 pub(super) fn view_commands(
     kind: Kind,
     flags: u32,
@@ -7586,6 +7600,29 @@ mod tests {
         assert_eq!(search_field(Query).text_size, 14.);
         assert_eq!(search_field(WordControls).height, 17.);
         assert!(search_field(WordControls).hint.contains(r"\n 段落内改行"));
+    }
+
+    #[test]
+    fn wasm_view_groups_keep_the_ruby_editor_first_and_sheet_specific() {
+        use ViewGroup::*;
+        use crate::ui_abi::view_flags::{CHART_SHEET, RUBY_EDITOR_OPEN};
+        let shell = [Scale, Workspace, Pages, Window];
+        let sheet = [WorkbookHeadings, ColumnDirection, DisplayItems, Objects, Gridlines, SheetVisibility];
+        let groups = |kind, flags| view_groups(kind, flags).collect::<Vec<_>>();
+        assert_eq!(groups(Kind::Document, RUBY_EDITOR_OPEN), shell);
+        assert_eq!(groups(Kind::Presentation, 0), shell);
+        assert_eq!(
+            groups(Kind::Spreadsheet, CHART_SHEET | RUBY_EDITOR_OPEN),
+            [shell.as_slice(), &sheet].concat()
+        );
+        assert_eq!(
+            groups(Kind::Spreadsheet, 0),
+            [&[Scale, RubyButton][..], &shell[1..], &sheet].concat()
+        );
+        assert_eq!(
+            groups(Kind::Spreadsheet, RUBY_EDITOR_OPEN),
+            [&[RubyEditor][..], &shell, &sheet].concat()
+        );
     }
 
     #[test]

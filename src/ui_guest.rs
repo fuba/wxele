@@ -6055,6 +6055,26 @@ pub extern "C" fn view_button(index: u32, part: u32) -> u64 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn ribbon_view_groups(kind: u32, flags: u32) -> u64 {
+    use ui_abi::ViewGroup::*;
+    use ui_abi::view_flags::{CHART_SHEET, RUBY_EDITOR_OPEN};
+    let sheets = kind == 0;
+    let ruby = sheets && flags & CHART_SHEET == 0;
+    let editor_open = ruby && flags & RUBY_EDITOR_OPEN != 0;
+    let leading = editor_open.then_some(RubyEditor);
+    let button = (ruby && !editor_open).then_some(RubyButton);
+    let sheet_groups = [WorkbookHeadings, ColumnDirection, DisplayItems, Objects, Gridlines, SheetVisibility];
+    leading
+        .into_iter()
+        .chain([Scale])
+        .chain(button)
+        .chain([Workspace, Pages, Window])
+        .chain(sheets.then_some(sheet_groups).into_iter().flatten())
+        .enumerate()
+        .fold(0, |packed, (index, group)| packed | ((group as u64 + 1) << (index * 4)))
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn ribbon_view_commands(kind: u32, flags: u32, rows: u32, columns: u32) -> u64 {
     use ui_abi::ViewButton::*;
     use ui_abi::view_flags::*;

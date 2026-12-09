@@ -15773,32 +15773,27 @@ impl App {
             }
             "表示" => {
                 use crate::ui_abi::ViewButton as V;
+                use crate::ui_abi::ViewGroup as G;
                 use crate::ui_abi::view_flags::*;
+                let mut view_groups: [Option<Element<'_, Message>>; G::ALL.len()] =
+                    std::array::from_fn(|_| None);
                 if self.sheet_phonetics_open
                     && let Content::Sheets(sheets) = &self.doc().content
                     && !self.on_chart_sheet()
                 {
-                    groups = groups
-                        .push(self.sheet_phonetic_group(&sheets[self.sheet]))
-                        .push(separator());
+                    view_groups[G::RubyEditor as usize] =
+                        Some(self.sheet_phonetic_group(&sheets[self.sheet]));
                 }
-                groups = groups
-                    .push(group(
-                        "画面の倍率",
-                        pick_list(UiScale::ALL, Some(self.ui_scale), Message::UiScale)
-                            .text_size(15)
-                            .padding([6, 8])
-                            .width(100),
-                    ))
-                    .push(separator());
-                if matches!(&self.doc().content, Content::Sheets(_))
-                    && !self.on_chart_sheet()
-                    && !self.sheet_phonetics_open
-                {
-                    groups = groups
-                        .push(command(IconKind::Ruby, "ふりがな", Message::OpenSheetPhonetics))
-                        .push(separator());
-                }
+                view_groups[G::Scale as usize] = Some(group(
+                    "画面の倍率",
+                    pick_list(UiScale::ALL, Some(self.ui_scale), Message::UiScale)
+                        .text_size(15)
+                        .padding([6, 8])
+                        .width(100),
+                ));
+                view_groups[G::RubyButton as usize] = Some(
+                    command(IconKind::Ruby, "ふりがな", Message::OpenSheetPhonetics).into(),
+                );
                 let commands = |window| {
                     let (frozen, auto_page_breaks) = match &self.doc().content {
                         Content::Sheets(sheets) => {
@@ -15855,16 +15850,12 @@ impl App {
                         ),
                     )
                 };
-                groups = groups
-                    .push(group("作業領域", commands(false)))
-                    .push(separator());
-                groups = groups
-                    .push(group(
-                        "ページの表示",
-                        text(format!("開いているファイル: {}", self.tabs.len())).size(11),
-                    ))
-                    .push(separator())
-                    .push(group("ウィンドウ", commands(true)));
+                view_groups[G::Workspace as usize] = Some(group("作業領域", commands(false)));
+                view_groups[G::Pages as usize] = Some(group(
+                    "ページの表示",
+                    text(format!("開いているファイル: {}", self.tabs.len())).size(11),
+                ));
+                view_groups[G::Window as usize] = Some(group("ウィンドウ", commands(true)));
                 if let Content::Sheets(ss) = &self.doc().content {
                     let reference = checkbox(self.doc().r1c1_headings)
                         .label("列見出しを番号で表示")
@@ -15875,11 +15866,11 @@ impl App {
                     } else {
                         reference.on_toggle(Message::R1C1Headings)
                     };
-                    groups = groups.push(separator()).push(group(
+                    view_groups[G::WorkbookHeadings as usize] = Some(group(
                         "ブックの表示",
                         hint(reference, "編集画面と印刷の列見出しを R1C1 に切り替えます。数式入力は A1 形式です。"),
                     ));
-                    groups = groups.push(separator()).push(group(
+                    view_groups[G::ColumnDirection as usize] = Some(group(
                         "列の方向",
                         checkbox(ss[self.sheet].right_to_left)
                             .label("右から左へ表示")
@@ -15916,7 +15907,7 @@ impl App {
                             .size(RIBBON_FIELD_TEXT_SIZE)
                             .into()
                     };
-                    groups = groups.push(separator()).push(group(
+                    view_groups[G::DisplayItems as usize] = Some(group(
                         "表示する項目",
                         row![
                             command_toggle(
@@ -15967,7 +15958,7 @@ impl App {
                         (Borders, "枠だけ", SheetObjectDisplay::Placeholders),
                         (Close, "非表示", SheetObjectDisplay::Hidden),
                     ];
-                    groups = groups.push(separator()).push(group(
+                    view_groups[G::Objects as usize] = Some(group(
                         "図形・グラフ",
                         row![].spacing(2).extend(object_modes.into_iter().map(
                             |(icon, label, mode)| {
@@ -15980,7 +15971,7 @@ impl App {
                             },
                         )),
                     ));
-                    groups = groups.push(separator()).push(group(
+                    view_groups[G::Gridlines as usize] = Some(group(
                         "セルの枠線",
                         row![
                             column![
@@ -16005,7 +15996,7 @@ impl App {
                         .filter(|(_, s)| s.visibility == SheetVisibility::Hidden)
                         .map(|(i, s)| format!("{}: {}", i + 1, s.name))
                         .collect::<Vec<_>>();
-                    groups = groups.push(separator()).push(group(
+                    view_groups[G::SheetVisibility as usize] = Some(group(
                         "シートの表示",
                         row![
                             command(
@@ -16025,6 +16016,16 @@ impl App {
                         ]
                         .spacing(6),
                     ));
+                }
+                let flags = (u32::from(self.on_chart_sheet()) * CHART_SHEET)
+                    | (u32::from(self.sheet_phonetics_open) * RUBY_EDITOR_OPEN);
+                for (index, group) in ui_runtime::view_groups(self.doc().kind(), flags).enumerate() {
+                    if index != 0 {
+                        groups = groups.push(separator());
+                    }
+                    groups = groups.push(
+                        view_groups[group as usize].take().expect("visible View group"),
+                    );
                 }
             }
             "検索と置換" => {
