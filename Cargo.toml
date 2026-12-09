@@ -53,7 +53,7 @@ iced = { version = "=0.14.0", default-features = false, features = ["tiny-skia"]
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.5"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSApplication", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSResponder", "NSWindow", "objc2-uniform-type-identifiers"] }
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSArray", "NSAppleEventDescriptor", "NSAppleEventManager", "NSLocale", "NSNotification", "NSObject", "NSString", "NSURL"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSArray", "NSAppleEventDescriptor", "NSAppleEventManager", "NSDate", "NSDateFormatter", "NSFormatter", "NSLocale", "NSNotification", "NSObject", "NSString", "NSURL"] }
 objc2-uniform-type-identifiers = { version = "=0.3.2", default-features = false, features = ["UTType"] }
 
 [profile.dev]

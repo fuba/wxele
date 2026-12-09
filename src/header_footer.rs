@@ -120,6 +120,10 @@ impl Theme {
     }
 }
 pub fn local_date_time() -> Result<(String, String)> {
+    #[cfg(target_os = "macos")]
+    if let Some(formatted) = macos_date_time() {
+        return Ok(formatted);
+    }
     #[cfg(windows)]
     let time = {
         let mut time = windows_sys::Win32::Foundation::SYSTEMTIME::default();
@@ -155,7 +159,7 @@ pub fn local_date_time() -> Result<(String, String)> {
         }
         // SAFETY: The non-null localtime_r result above initialized this tm.
         let time = unsafe { time.assume_init() };
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         if let Some(formatted) = unix_date_time(&time, c"") {
             return Ok(formatted);
         }
@@ -176,7 +180,23 @@ pub fn local_date_time() -> Result<(String, String)> {
     ))
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
+fn macos_date_time() -> Option<(String, String)> {
+    use objc2_foundation::{NSDate, NSDateFormatter, NSDateFormatterStyle as Style};
+
+    objc2::rc::autoreleasepool(|_| {
+        let now = NSDate::date();
+        let format = |date, time| {
+            NSDateFormatter::localizedStringFromDate_dateStyle_timeStyle(&now, date, time)
+                .to_string()
+        };
+        let date = format(Style::ShortStyle, Style::NoStyle);
+        let time = format(Style::NoStyle, Style::ShortStyle);
+        (!date.is_empty() && !time.is_empty()).then_some((date, time))
+    })
+}
+
+#[cfg(target_os = "linux")]
 fn unix_date_time(time: &libc::tm, name: &std::ffi::CStr) -> Option<(String, String)> {
     // SAFETY: The name is NUL-terminated. A null base requests a fresh
     // locale object, leaving the process and thread locales unchanged.
@@ -233,7 +253,7 @@ fn unix_date_time(time: &libc::tm, name: &std::ffi::CStr) -> Option<(String, Str
     date.zip(clock)
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 fn short_time_pattern(pattern: &str) -> String {
     const SECONDS: &[&str] = &[":%S", ":%OS", ".%S", ".%OS", "%S秒", " %S초"];
     let mut output = String::with_capacity(pattern.len());
@@ -256,7 +276,7 @@ fn short_time_pattern(pattern: &str) -> String {
     output
 }
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(all(test, target_os = "linux"))]
 #[test]
 fn unix_print_time_uses_the_selected_locale_and_handles_missing_locale() {
     // SAFETY: libc::tm is a C record of integers and a nullable pointer.
