@@ -5149,6 +5149,22 @@ pub extern "C" fn sheet_tab_drag_started(dx: f32, dy: f32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sheet_tab_edge_scroll(offset: f32, width: f32, content: f32, x: f32) -> f32 {
+    if !(0. <= x && x < width) {
+        return offset;
+    }
+    let edge = 24_f32.min(width / 3.);
+    let delta = if x < edge {
+        -16.
+    } else if x >= width - edge {
+        16.
+    } else {
+        0.
+    };
+    ribbon_scroll_limit(offset + delta, width, content)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn sheet_tab_menu_open(selected: i32, spreadsheet: i32, read_only: i32) -> u32 {
     if selected == 0 || spreadsheet == 0 {
         return 0;

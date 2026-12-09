@@ -143,6 +143,7 @@ struct UiRuntime {
     sheet_tab_menu_axis: TypedFunc<(f32, f32, f32, i32), u64>,
     sheet_tab_menu_open: TypedFunc<(i32, i32, i32), u32>,
     sheet_tab_drag_started: TypedFunc<(f32, f32), i32>,
+    sheet_tab_edge_scroll: TypedFunc<(f32, f32, f32, f32), f32>,
     sheet_tab_drop_target: TypedFunc<(u32, u32, f32, f32, f32), u64>,
     sheet_structure_button: TypedFunc<(u32, u32), u64>,
     sheet_tab_style: TypedFunc<u32, u64>,
@@ -437,6 +438,7 @@ impl UiRuntime {
             sheet_tab_menu_axis: instance.get_typed_func(&store, "sheet_tab_menu_axis")?,
             sheet_tab_menu_open: instance.get_typed_func(&store, "sheet_tab_menu_open")?,
             sheet_tab_drag_started: instance.get_typed_func(&store, "sheet_tab_drag_started")?,
+            sheet_tab_edge_scroll: instance.get_typed_func(&store, "sheet_tab_edge_scroll")?,
             sheet_tab_drop_target: instance.get_typed_func(&store, "sheet_tab_drop_target")?,
             sheet_structure_button: instance.get_typed_func(&store, "sheet_structure_button")?,
             sheet_tab_style: instance.get_typed_func(&store, "sheet_tab_style")?,
@@ -3509,6 +3511,24 @@ pub(super) fn sheet_tab_drag_started(origin: iced::Point, point: iced::Point) ->
             .expect("classify sheet tab movement in Wasm")
             != 0
     })
+}
+
+pub(super) fn sheet_tab_edge_scroll(offset: f32, width: f32, content: f32, x: f32) -> f32 {
+    UI.with_borrow_mut(|ui| {
+        ui.sheet_tab_edge_scroll
+            .call(&mut ui.store, (offset, width, content, x))
+            .expect("scroll sheet tabs at the viewport edge in Wasm")
+    })
+}
+
+#[test]
+fn bundled_guest_scrolls_sheet_tab_edges_and_stops_at_content_limits() {
+    assert_eq!(sheet_tab_edge_scroll(40., 200., 500., 1.), 24.);
+    assert_eq!(sheet_tab_edge_scroll(40., 200., 500., 198.), 56.);
+    assert_eq!(sheet_tab_edge_scroll(40., 200., 500., 100.), 40.);
+    assert_eq!(sheet_tab_edge_scroll(40., 200., 500., 200.), 40.);
+    assert_eq!(sheet_tab_edge_scroll(5., 200., 500., 1.), 0.);
+    assert_eq!(sheet_tab_edge_scroll(295., 200., 500., 198.), 300.);
 }
 
 pub(super) fn sheet_tab_menu_open(selected: bool, spreadsheet: bool, read_only: bool) -> u32 {

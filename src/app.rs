@@ -35964,6 +35964,9 @@ pub enum Message {
     OpenSheetTabMenu(usize),
     CloseSheetTabMenu,
     EndSheetTabDrag,
+    SheetTabDragPointer(Option<Point>),
+    SheetTabDragTick,
+    SheetTabDragScrolled,
     DropSheetTab {
         from: usize,
         to: usize,
@@ -37547,6 +37550,8 @@ pub struct App {
     grid_context_menu: Option<GridContextMenu>,
     sheet_tab_menu: bool,
     sheet_tab_drag: std::cell::Cell<Option<(usize, Point)>>,
+    sheet_tab_drag_pointer: Option<Point>,
+    sheet_tab_drag_tick_pending: bool,
     cell_address: String,
     number_format_draft: String,
     number_format_draft_dirty: bool,
@@ -38642,6 +38647,8 @@ impl App {
             grid_context_menu: None,
             sheet_tab_menu: false,
             sheet_tab_drag: std::cell::Cell::new(None),
+            sheet_tab_drag_pointer: None,
+            sheet_tab_drag_tick_pending: false,
             cell_address: String::new(),
             number_format_draft: "General".into(),
             number_format_draft_dirty: false,
@@ -45038,7 +45045,25 @@ impl App {
                 return task;
             }
             Message::CloseSheetTabMenu => self.sheet_tab_menu = false,
-            Message::EndSheetTabDrag => self.sheet_tab_drag.set(None),
+            Message::EndSheetTabDrag => {
+                self.sheet_tab_drag.set(None);
+                self.sheet_tab_drag_pointer = None;
+            }
+            Message::SheetTabDragPointer(point) => {
+                self.sheet_tab_drag_pointer = self.sheet_tab_drag.get().and(point);
+                return self.schedule_sheet_tab_drag_tick();
+            }
+            Message::SheetTabDragTick => {
+                self.sheet_tab_drag_tick_pending = false;
+                if let (Some((_, origin)), Some(point)) =
+                    (self.sheet_tab_drag.get(), self.sheet_tab_drag_pointer)
+                {
+                    return iced::advanced::widget::operate(ScrollDraggedSheetTabs {
+                        origin, point, scrolled: false,
+                    });
+                }
+            }
+            Message::SheetTabDragScrolled => return self.schedule_sheet_tab_drag_tick(),
             Message::OpenGridContextMenu { cell, point } => {
                 self.grid_selection_dragging = false;
                 use crate::ui_abi::{GRID_CONTEXT_COMMIT, GRID_CONTEXT_KEEP};
@@ -61593,6 +61618,20 @@ impl App {
         };
         preview
     }
+    fn schedule_sheet_tab_drag_tick(&mut self) -> Task<Message> {
+        if self.sheet_tab_drag_tick_pending
+            || self.sheet_tab_drag.get().is_none()
+            || self.sheet_tab_drag_pointer.is_none()
+        {
+            return Task::none();
+        }
+        self.sheet_tab_drag_tick_pending = true;
+        Task::perform(
+            async { std::thread::sleep(std::time::Duration::from_millis(65)) },
+            |()| Message::SheetTabDragTick,
+        )
+    }
+
     fn sheet_navigation<'a>(&'a self, sheets: &'a [Sheet]) -> Element<'a, Message> {
         let sheet = &sheets[self.sheet];
         let mut tabs = row![].spacing(1);
@@ -61673,6 +61712,9 @@ impl App {
                 scrollable::Scrollbar::new().width(2).scroller_width(2),
             ))
             .width(Length::Fill);
+        let tabs = widget::mouse_area(tabs)
+            .on_move(|point| Message::SheetTabDragPointer(Some(point)))
+            .on_exit(Message::SheetTabDragPointer(None));
         if self.on_chart_sheet() {
             return container(tabs).width(Length::FillPortion(3)).into();
         }
@@ -63571,6 +63613,50 @@ fn canvas_event_cursor(
             cursor
         }
         _ => cursor,
+    }
+}
+
+struct ScrollDraggedSheetTabs {
+    origin: Point,
+    point: Point,
+    scrolled: bool,
+}
+
+impl iced::advanced::widget::Operation<Message> for ScrollDraggedSheetTabs {
+    fn traverse(
+        &mut self,
+        operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<Message>),
+    ) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&iced::advanced::widget::Id>,
+        bounds: Rectangle,
+        content: Rectangle,
+        translation: iced::Vector,
+        state: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        let point = Point::new(bounds.x + self.point.x, bounds.y + self.point.y);
+        if id != Some(&iced::advanced::widget::Id::new(SHEET_TABS_SCROLL))
+            || !bounds.contains(point)
+            || !ui_runtime::sheet_tab_drag_started(self.origin, point)
+        {
+            return;
+        }
+        let x = ui_runtime::sheet_tab_edge_scroll(
+            translation.x, bounds.width, content.width, self.point.x,
+        );
+        if x != translation.x {
+            state.scroll_to(scrollable::AbsoluteOffset { x: Some(x), y: None });
+            self.scrolled = true;
+        }
+    }
+
+    fn finish(&self) -> iced::advanced::widget::operation::Outcome<Message> {
+        use iced::advanced::widget::operation::Outcome;
+        if self.scrolled { Outcome::Some(Message::SheetTabDragScrolled) } else { Outcome::None }
     }
 }
 
