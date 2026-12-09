@@ -685,6 +685,8 @@ Linux では、展開した配布物のフォルダで `sh install-linux-desktop
 別の OS で同じ文書を印刷する場合は、文書が指定するフォントの版と太字・斜体を含む書体をそろえると、字形や折り返しの差を抑えられます。表計算ではセルに直接指定したフォントに加えて、ブックのテーマフォントも使います。
 Linux では、`fonts` にフォントファイルへのシンボリックリンクも置けます。
 
+ヒラギノ角ゴシック・ヒラギノ明朝など、指定のヒラギノ書体が見つからない場合は、書体と地域に応じた同梱の Noto CJK を使います。Hiragino Sans GB は簡体字向け、Hiragino Sans TC は繁体字向けの書体に代替します。
+
 配布物を作るときは、`scripts/fetch-release-fonts.ps1 -Output <フォント用フォルダ>` で Noto Sans CJK、Noto Serif CJK、Noto Color Emoji、DejaVu Sans、Carlito、Liberation Sans・Serif・Mono の固定版とライセンスを取得し、SHA-256 を照合します。その出力フォルダを `-FontDirectory` に指定すると配布物に同梱できます。指定フォントが見つからない場合は、Calibri を Carlito、Arial を Liberation Sans、Times New Roman を Liberation Serif、Courier New を Liberation Mono で代替します。この代替は文字表示・印刷と XLSX の列幅計算に使います。
 
 `scripts/verify-package.ps1 -Bundle <展開先> -ReleaseFontDirectory <フォント用フォルダ>` で、配布用フォントとライセンス29ファイルが揃い、展開した配布物に同じ内容が入っていることを確認できます。

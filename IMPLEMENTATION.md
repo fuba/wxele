@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- ヒラギノの書体が見つからない場合の代替を追加した。Linux x64 で、ヒラギノ角ゴ・明朝・Hiragino Sans GB／TC を指定した DOCX 4件と、テーマに Hiragino Sans を指定した XLSX 1件を印刷用 PDF に出力した。旧版では各指定で同梱 Noto CJK を明示した対照と差があり、新版では計15ページの PDF がそれぞれ対照とバイト一致した。対照の PDF 自体も新旧で一致した。証跡は `artifacts/hiragino-print/`。
+
 - Windows x64 と Linux x64 で、開始ページ番号7の XLSX を選択範囲から3ページに組版した。ヘッダーの `&P&+2` と `&N-1` は各ページで `9 / 2`、`10 / 2`、`11 / 2` になり、1ページずつ指定した印刷用 PDF が、各値を直接記入した対照と両 OS でバイト一致した。ヘッダーに日本語と `&&` で指定したアンパサンドも含めた。証跡は `artifacts/header-page-fields-current/`。
 
 - 旧 XLS・XLS から変換して保存した XLSX・対照 XLSX で `Sheet1!B2:E8` を再出力した。ページ数指定は1ページ、通常倍率では部分改ページが効いて3ページだった。6ファイルすべてで Windows と Linux の PDF がバイト一致し、同じモードの XLS と対照 XLSX の描画も96 dpiで全4ページが画素一致した。証跡は `artifacts/fit-page-current/`。

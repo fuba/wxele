@@ -115,6 +115,14 @@ fn compatible_family(name: &str) -> Option<&'static str> {
         "arial" => "Liberation Sans",
         "times new roman" => "Liberation Serif",
         "courier new" => "Liberation Mono",
+        "hiragino sans" | "hiragino kaku gothic pro" | "hiragino kaku gothic pron"
+        | "hiragino kaku gothic std" | "hiragino kaku gothic stdn" | "ヒラギノ角ゴシック"
+        | "ヒラギノ角ゴ pro" | "ヒラギノ角ゴ pron" | "ヒラギノ角ゴ std"
+        | "ヒラギノ角ゴ stdn" => "Noto Sans CJK JP",
+        "hiragino mincho pro" | "hiragino mincho pron" | "ヒラギノ明朝 pro"
+        | "ヒラギノ明朝 pron" => "Noto Serif CJK JP",
+        "hiragino sans gb" => "Noto Sans CJK SC",
+        "hiragino sans tc" => "Noto Sans CJK TC",
         "yu gothic" | "yu gothic ui" | "游ゴシック" | "meiryo" | "メイリオ" | "ms gothic"
         | "ms pgothic" | "ms ui gothic" | "ＭＳ ゴシック" | "ＭＳ Ｐゴシック" => "Noto Sans CJK JP",
         "yu mincho" | "ms mincho" | "ms pmincho" | "游明朝" | "ＭＳ 明朝" | "ＭＳ Ｐ明朝" => {
