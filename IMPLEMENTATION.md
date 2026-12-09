@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- `9fae532f` の Windows x64 で DOCX と旧 DOC の本文ルビのサイズ一覧から「既定」を選び、リボンの保存ボタンで元の形式に保存した。親文字はどちらも「山」で、DOCX は12 ptから7.5 pt、DOC は9 ptから7.5 ptになった。保存と再読込後のリボンとファイルでサイズを確認し、元の読みを保持した。再読込後の PDF は各形式で7.5 ptを明示した対照とバイト一致した。証跡は `artifacts/word-ruby-reset-windows-current/` と `artifacts/word-ruby-reset-windows-legacy/`。
+
 - ヒラギノの書体が見つからない場合の代替を追加した。Linux x64 で、ヒラギノ角ゴ・明朝・Hiragino Sans GB／TC を指定した DOCX 4件と、テーマに Hiragino Sans を指定した XLSX 1件を印刷用 PDF に出力した。旧版では各指定で同梱 Noto CJK を明示した対照と差があり、新版では計15ページの PDF がそれぞれ対照とバイト一致した。対照の PDF 自体も新旧で一致した。証跡は `artifacts/hiragino-print/`。
 - Linux x64 `ed40462b` の X11 画面で、ヒラギノ明朝 ProN を指定した DOCX と、Noto Serif CJK JP を明示した対照を開き、本文に文字を追加して保存・再読込した。本文の画面は操作前・保存直後・再読込後の3時点で対照と画素一致し、旧版では操作前の本文に11,474画素の差があった。リボンとステータス欄には元の書体名と保存先が出るため画像比較から除いた。保存した DOCX に元のフォント名と追記が残り、再読込後の印刷用 PDF は3ページで対照とバイト一致した。証跡は `artifacts/hiragino-print/gui-*/`。
 - `9fae532f` の Windows x64 をローカルでビルドした。ヒラギノ指定の DOCX 4件・XLSX 1件は、各対照と Linux の直接出力の両方に計15ページすべてがバイト一致した。Microsoft Print to PDF で6形式・計10ページも検証し、直接出力との描画境界の差は96 dpiで最大2ピクセルだった。組み込み Wasm は外部インポート0件、エクスポート212件で、Linux 版との差は診断用パスの区切り1バイト。6ターゲットの依存監査を通過した。初回の上限停止後に検証済み Linux 実行ファイルを確保して生成物を整理し、再実行後の Windows／WSL の監視対象キャッシュは計4,618,512,129バイト。証跡は `artifacts/hiragino-current-windows/`。
