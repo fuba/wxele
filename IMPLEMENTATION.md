@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- `ccd68a27` の Windows x64 ZIP と Linux x64 tar.gz をローカルで作成した。展開後の Windows 935ファイル・Linux 1,051ファイルのハッシュと画面起動を確認した。Windows は全6形式・計10ページを Microsoft Print to PDF で比較し、96 dpi の描画境界の差は最大2ピクセル。配布物の実行ファイルで高速ドラッグ16回と保存も確認した。Linux は5 GBの監視でビルドを停止した後、古い生成物を整理して完成させた。検証用 CUPS キューの8ジョブは直接 PDF とバイト一致した。Windows と Linux の直接 PDF は XLSX・XLS・DOCX・PPTX がバイト一致し、全10ページの描画境界の差は96 dpiで最大1ピクセル。Apple Silicon・Intel Mac のアプリ・テストコードのコンパイル検査と、全6構成の依存監査を通過した。組み込み Wasm の外部インポートは0件、監視対象のキャッシュは計4,105,103,532バイト。アーカイブと証跡は `artifacts/portable-current-ccd68a27/`。
+
 - Windows x64 で、C3 から A1 への押下・移動・解放をまとめて送って高速ドラッグを検証した。XLSX・XLS とも旧版は8回すべてで A1 のみ、修正版は8回すべてで A1:C3 を選択した。修正版でこの選択から A・C列を88 pt、1・3行を31 ptに変更して保存し、非表示のB列・2行目の寸法も保持した。同じ方法で2つのシートタブをドラッグし、保存後の XLSX で順序が入れ替わることも確認した。証跡は `artifacts/grid-fast-drag-origin/`。
 
 - Windows x64 `ad10c278` で、B列と2行目を個別に非表示にした XLSX・XLS を開き、見出しで A:C と 1:3 を選択した。「セルの書式」の入力欄から A・C 列を88 pt、1・3行を31 ptに変更し、行高変更の取り消しとやり直しを確認した。再読込後も非表示の行・列の寸法、セル内容、アウトラインを保持した。両帳票の直接 PDF と Microsoft Print to PDF は各1ページで、96 dpi の描画境界の差は最大1ピクセル。2ピクセルの位置許容内に対応する画素がない描画の割合は両方向で0%だった。証跡は `artifacts/ribbon-multi-dimension/windows-print-comparison.json`。
