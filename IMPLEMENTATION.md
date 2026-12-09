@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- `93cfa1fc` の Windows x64 ZIP を展開し、同梱フォント・ライセンスを含む935ファイルを照合した。展開した実行ファイルで原本とハードリンクへの出力を拒否し、元の XLSX のハッシュを保持した。6形式と脚注関連5文書の直接出力 PDF は前版の同条件の出力とバイト一致し、Microsoft Print to PDF でも6形式・17ページを照合した。配布物は `dist/windows-93cfa1fc/`、証跡は `artifacts/windows-93cfa1fc/`。
+
 - コマンドラインの PDF 出力・画像生成・Windows 仮想プリンター検証で、出力先が入力文書と同じファイルなら処理前に拒否する。修正前は XLSX のコピーが PDF で上書きされた。Windows x64 のリリース構成で印刷範囲テスト26件が通過し、別名のハードリンクを含めて原本ハッシュを保持することと、別ファイルへの PDF・PNG 出力が成功することを確認した。依存監査は3 OSの x64／Arm64 計6構成を通過。キャッシュは Windows と WSL の計4,335,432,657バイト。実行記録は `artifacts/print-source-protection/windows-cli.json`。
 
 - Windows と Linux の `0cf58c03` 配布版を使い、印刷範囲と繰り返し見出しを持つ旧 XLS の全8ページから `7,2,5,2` を指定した。両OSの直接出力はバイト一致し、元の2・5・7ページの順で重複なく出力された。各ページの96 dpi画像は全ページPDF内の対応ページと一致した。Microsoft Print to PDF でも同順で出力され、用紙寸法の差は0.1 pt以内、描画範囲の端の差は最大1ピクセルだった。証跡は `artifacts/windows-xls-disjoint-print/`。
