@@ -206,10 +206,54 @@ fn unix_date_time(time: &libc::tm, name: &std::ffi::CStr) -> Option<(String, Str
             .map(str::to_owned)
     };
     let date = format(c"%x");
-    let clock = format(c"%X");
+    let locale_pattern = |item| {
+        // SAFETY: Locale data remains live until freelocale below.
+        let pattern = unsafe { libc::nl_langinfo_l(item, locale) };
+        if pattern.is_null() {
+            return None;
+        }
+        unsafe { std::ffi::CStr::from_ptr(pattern) }.to_str().ok()
+    };
+    let clock = locale_pattern(libc::T_FMT)
+        .map(|pattern| {
+            if pattern == "%r" {
+                locale_pattern(libc::T_FMT_AMPM)
+                    .filter(|pattern| !pattern.is_empty())
+                    .unwrap_or("%I:%M:%S %p")
+            } else {
+                pattern
+            }
+        })
+        .map(short_time_pattern)
+        .and_then(|pattern| std::ffi::CString::new(pattern).ok())
+        .and_then(|pattern| format(&pattern))
+        .or_else(|| format(c"%X"));
     // SAFETY: This function exclusively owns the valid locale handle.
     unsafe { libc::freelocale(locale) };
     date.zip(clock)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn short_time_pattern(pattern: &str) -> String {
+    const SECONDS: &[&str] = &[":%S", ":%OS", ".%S", ".%OS", "%S秒", " %S초"];
+    let mut output = String::with_capacity(pattern.len());
+    let mut rest = pattern;
+    while !rest.is_empty() {
+        if let Some(tail) = rest.strip_prefix("%%") {
+            output.push_str("%%");
+            rest = tail;
+        } else if let Some(tail) = rest.strip_prefix("%T") {
+            output.push_str("%H:%M");
+            rest = tail;
+        } else if let Some(tail) = SECONDS.iter().find_map(|suffix| rest.strip_prefix(suffix)) {
+            rest = tail;
+        } else {
+            let ch = rest.chars().next().unwrap();
+            output.push(ch);
+            rest = &rest[ch.len_utf8()..];
+        }
+    }
+    output
 }
 
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
@@ -227,7 +271,12 @@ fn unix_print_time_uses_the_selected_locale_and_handles_missing_locale() {
     time.tm_sec = 49;
     let (date_after, second) = unix_date_time(&time, c"C").unwrap();
     assert_eq!(date_after, date);
-    assert_ne!(second, first);
+    assert_eq!(first, "18:37");
+    assert_eq!(second, first);
+    assert_eq!(short_time_pattern("%H時%M分%S秒"), "%H時%M分");
+    assert_eq!(short_time_pattern("%H시 %M분 %S초"), "%H시 %M분");
+    assert_eq!(short_time_pattern("%p %I:%M:%S"), "%p %I:%M");
+    assert_eq!(short_time_pattern("%%T %%S %T"), "%%T %%S %H:%M");
     assert!(unix_date_time(&time, c"wxele_invalid_locale").is_none());
 }
 
