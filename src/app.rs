@@ -26,6 +26,8 @@ pub use crate::ui_abi::{PrintTarget, SlidePrintTarget};
 pub use chart_sources::Target as ChartSourceTarget;
 const MAX_CELL_FORMAT_RANGE: u64 = 100_000;
 const PREVIEW_SCROLL_ID: &str = "preview-page-scroll";
+const SHEET_TABS_SCROLL: &str = "sheet-tabs-scroll";
+const ACTIVE_SHEET_TAB: &str = "active-sheet-tab";
 
 enum SheetMergeAction {
     Create(PrintArea),
@@ -12592,7 +12594,7 @@ mod format_editor_tests {
         let _ = app.update(Message::ChartSelect(0));
         assert_eq!(app.ribbon_tab, "グラフの書式");
         assert!(app.reveal_active_ribbon_tab);
-        let _ = app.update(Message::RevealActiveRibbonTab);
+        let _ = app.update(Message::RevealNavigation);
         let _ = app.update(Message::GridSelect(1, 1));
         assert_eq!(app.ribbon_tab, "ホーム");
         assert!(app.reveal_active_ribbon_tab);
@@ -12625,7 +12627,7 @@ mod format_editor_tests {
         let _ = app.update(Message::PreviewViewport(iced::Size::new(960., 600.)));
         assert!(app.reveal_active_ribbon_tab);
         assert_eq!(app.ribbon_tab, "検索と置換");
-        let _ = app.update(Message::RevealActiveRibbonTab);
+        let _ = app.update(Message::RevealNavigation);
         assert!(!app.reveal_active_ribbon_tab);
     }
 
@@ -35911,7 +35913,7 @@ pub enum Message {
     UiScale(UiScale),
     StepUiScale(i32),
     RevealGridAfterLayout(UiScale, iced::Size),
-    RevealActiveRibbonTab,
+    RevealNavigation,
     ToggleWarnings,
     ScrollRibbon(f32),
     RevealChartAxisLabels,
@@ -37951,6 +37953,7 @@ pub struct App {
     ribbon_collapsed: bool,
     ui_scale: UiScale,
     reveal_active_ribbon_tab: bool,
+    reveal_active_sheet_tab: bool,
     reset_ribbon_commands: bool,
     reveal_sheet_phonetics: bool,
     sheet_phonetics_open: bool,
@@ -39083,6 +39086,7 @@ impl App {
             ribbon_collapsed: false,
             ui_scale: UiScale::default(),
             reveal_active_ribbon_tab: false,
+            reveal_active_sheet_tab: false,
             reset_ribbon_commands: false,
             reveal_sheet_phonetics: false,
             sheet_phonetics_open: false,
@@ -39209,6 +39213,7 @@ impl App {
             self.show_ribbon_tab("ホーム");
         }
         self.reveal_active_ribbon_tab = true;
+        self.reveal_active_sheet_tab = kind == Kind::Spreadsheet;
         self.clear_preview_pages();
     }
     fn sync_slide(&mut self) {
@@ -44238,12 +44243,13 @@ impl App {
         if self.capture_path.is_some() {
             Subscription::batch([events, iced::window::frames().map(|_| Message::CaptureTick)])
         } else if self.reveal_active_ribbon_tab
+            || self.reveal_active_sheet_tab
             || self.reset_ribbon_commands
             || self.reveal_sheet_phonetics
         {
             Subscription::batch([
                 events,
-                iced::window::frames().map(|_| Message::RevealActiveRibbonTab),
+                iced::window::frames().map(|_| Message::RevealNavigation),
             ])
         } else {
             events
@@ -44458,7 +44464,7 @@ impl App {
                     self.reveal_grid_cell_with_context(self.selected, true);
                 }
             }
-            Message::RevealActiveRibbonTab => {
+            Message::RevealNavigation => {
                 let reveal = if std::mem::take(&mut self.reveal_active_ribbon_tab) {
                     iced::advanced::widget::operate(ribbon::ScrollRibbonTabs {
                         visible: self.visible_ribbon_tabs(),
@@ -44469,7 +44475,7 @@ impl App {
                 };
                 let reset_requested = std::mem::take(&mut self.reset_ribbon_commands);
                 let reset = if std::mem::take(&mut self.reveal_sheet_phonetics) {
-                    iced::advanced::widget::operate(ribbon::RevealRibbonItem::new(
+                    iced::advanced::widget::operate(ribbon::RevealHorizontalItem::new(
                         ribbon::RIBBON_SHEET_PHONETICS,
                     ))
                 } else if reset_requested {
@@ -44480,7 +44486,14 @@ impl App {
                 } else {
                     Task::none()
                 };
-                return Task::batch([reveal, reset]);
+                let sheet = if std::mem::take(&mut self.reveal_active_sheet_tab) {
+                    iced::advanced::widget::operate(ribbon::RevealHorizontalItem::in_scrollable(
+                        ACTIVE_SHEET_TAB, SHEET_TABS_SCROLL,
+                    ))
+                } else {
+                    Task::none()
+                };
+                return Task::batch([reveal, reset, sheet]);
             }
             Message::ScrollRibbon(direction) => {
                 return iced::advanced::widget::operate(ribbon::ScrollRibbonCommands::Page(
@@ -44488,7 +44501,7 @@ impl App {
                 ));
             }
             Message::RevealChartAxisLabels => {
-                return iced::advanced::widget::operate(ribbon::RevealRibbonItem::new(
+                return iced::advanced::widget::operate(ribbon::RevealHorizontalItem::new(
                     ribbon::RIBBON_CHART_AXIS_LABELS,
                 ));
             }
@@ -44531,10 +44544,11 @@ impl App {
                 // Finish the initial ribbon reset before applying the offset
                 // requested by the capture.
                 if self.reveal_active_ribbon_tab
+                    || self.reveal_active_sheet_tab
                     || self.reset_ribbon_commands
                     || self.reveal_sheet_phonetics
                 {
-                    return self.update(Message::RevealActiveRibbonTab);
+                    return self.update(Message::RevealNavigation);
                 }
                 if let Some(x) = self.capture_ribbon_x.take() {
                     return widget::operation::scroll_to(
@@ -46024,6 +46038,7 @@ impl App {
                         }
                         s.push(Sheet::new(&format!("Sheet{n}")));
                         self.sheet = s.len() - 1;
+                        self.reveal_active_sheet_tab = true;
                     }
                     Content::Slides(s) => {
                         s.push(Slide {
@@ -49393,7 +49408,7 @@ impl App {
                     && !self.doc().read_only
                     && self.word_ruby_selection().is_some()
                 {
-                    return iced::advanced::widget::operate(ribbon::RevealRibbonItem::new(
+                    return iced::advanced::widget::operate(ribbon::RevealHorizontalItem::new(
                         "ribbon-word-ruby-reading",
                     ))
                     .chain(widget::operation::focus("ribbon-word-ruby-reading"))
@@ -52681,7 +52696,7 @@ impl App {
                         iced::advanced::widget::operation::focusable::unfocus(),
                     )
                     .chain(iced::advanced::widget::operate(
-                        ribbon::RevealRibbonItem::new("ribbon-word-header-ruby-reading"),
+                        ribbon::RevealHorizontalItem::new("ribbon-word-header-ruby-reading"),
                     ))
                     .chain(widget::operation::focus("ribbon-word-header-ruby-reading"))
                     .chain(widget::operation::select_all(
@@ -59322,6 +59337,7 @@ impl App {
                         }
                         self.tabs[self.active].doc = next;
                         self.sheet = to;
+                        self.reveal_active_sheet_tab = true;
                         self.restore_sheet_cursor();
                         self.conditional_selected = None;
                         self.sync_cell();
@@ -60831,6 +60847,7 @@ impl App {
     }
 
     fn show_workbook_sheet(&mut self, index: usize) {
+        self.reveal_active_sheet_tab = true;
         if self.sheet != index {
             if matches!(
                 self.print_target,
@@ -61633,18 +61650,14 @@ impl App {
                     )
                     .into()
             };
-            tabs = tabs.push(
-                widget::mouse_area(
-                    column![
-                        tab,
-                        container(widget::Space::new().height(plan.underline))
-                            .width(Length::Fill)
-                            .style(move |_| container::Style::default().background(line_color))
-                    ]
-                    .width(Length::Shrink),
-                )
-                .on_right_press(Message::OpenSheetTabMenu(i)),
-            );
+            let tab = container(column![
+                tab,
+                container(widget::Space::new().height(plan.underline))
+                    .width(Length::Fill)
+                    .style(move |_| container::Style::default().background(line_color))
+            ].width(Length::Shrink));
+            let tab = if active { tab.id(ACTIVE_SHEET_TAB) } else { tab };
+            tabs = tabs.push(widget::mouse_area(tab).on_right_press(Message::OpenSheetTabMenu(i)));
         }
         let can_add = ui_runtime::sheet_structure_commands(self.doc().read_only, false)
             .any(|(item, enabled)| item == crate::ui_abi::ItemStructureButton::Add && enabled);
@@ -61655,6 +61668,7 @@ impl App {
                 .on_press_maybe(can_add.then_some(Message::AddItem)),
         );
         let tabs = scrollable(tabs)
+            .id(SHEET_TABS_SCROLL)
             .direction(scrollable::Direction::Horizontal(
                 scrollable::Scrollbar::new().width(2).scroller_width(2),
             ))

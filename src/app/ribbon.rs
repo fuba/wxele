@@ -17752,23 +17752,29 @@ pub(super) const RIBBON_COMMANDS_SCROLL: &str = "ribbon-commands";
 pub(super) const RIBBON_SHEET_PHONETICS: &str = "ribbon-sheet-phonetics";
 pub(super) const RIBBON_CHART_AXIS_LABELS: &str = "ribbon-chart-axis-labels";
 
-pub(super) struct RevealRibbonItem {
+pub(super) struct RevealHorizontalItem {
     target: &'static str,
+    scroll_id: &'static str,
     viewport: Option<(Rectangle, Rectangle, f32)>,
     item: Option<Rectangle>,
 }
 
-impl RevealRibbonItem {
+impl RevealHorizontalItem {
     pub(super) fn new(target: &'static str) -> Self {
+        Self::in_scrollable(target, RIBBON_COMMANDS_SCROLL)
+    }
+
+    pub(super) fn in_scrollable(target: &'static str, scroll_id: &'static str) -> Self {
         Self {
             target,
+            scroll_id,
             viewport: None,
             item: None,
         }
     }
 }
 
-impl iced::advanced::widget::Operation<Message> for RevealRibbonItem {
+impl iced::advanced::widget::Operation<Message> for RevealHorizontalItem {
     fn traverse(
         &mut self,
         operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<Message>),
@@ -17799,7 +17805,7 @@ impl iced::advanced::widget::Operation<Message> for RevealRibbonItem {
         offset: iced::Vector,
         _: &mut dyn iced::advanced::widget::operation::Scrollable,
     ) {
-        if id == Some(&iced::advanced::widget::Id::new(RIBBON_COMMANDS_SCROLL)) {
+        if id == Some(&iced::advanced::widget::Id::new(self.scroll_id)) {
             self.viewport = Some((bounds, content, offset.x));
         }
     }
@@ -17818,7 +17824,7 @@ impl iced::advanced::widget::Operation<Message> for RevealRibbonItem {
         }
         Outcome::Chain(Box::new(
             iced::advanced::widget::operation::scrollable::scroll_to(
-                Id::new(RIBBON_COMMANDS_SCROLL),
+                Id::new(self.scroll_id),
                 scrollable::AbsoluteOffset {
                     x: Some(target),
                     y: None,
