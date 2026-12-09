@@ -1905,7 +1905,7 @@ fn read_series(
 
 fn read_negative_bar_fill(series: &Element, theme: &BTreeMap<String, [u8; 3]>) -> Option<[u8; 4]> {
     let invert = series.child("invertIfNegative")?;
-    if matches!(invert.attr("val"), Some("0" | "false")) {
+    if matches!(invert.attr("val").map(str::trim), Some("0" | "false")) {
         return None;
     }
     let explicit = series.child("extLst").and_then(|list| {
@@ -2036,7 +2036,7 @@ fn read_marker(
             (marker.is_some()
                 || group
                     .child("marker")
-                    .is_some_and(|m| !matches!(m.attr("val"), Some("0" | "false"))))
+                    .is_some_and(|m| !matches!(m.attr("val").map(str::trim), Some("0" | "false"))))
             .then_some("auto")
         })?;
     let valid_symbol = matches!(
@@ -15872,6 +15872,32 @@ fn read_styled_pie_labels(
 }
 
 #[test]
+fn chart_format_booleans_ignore_surrounding_whitespace() {
+    let xml = format!(
+        r#"<c:lineChart xmlns:c="{C}">
+          <c:ser><c:invertIfNegative val=" false "/></c:ser>
+          <c:dLbls>
+            <c:dLbl><c:idx val="0"/><c:showVal val=" 0 "/></c:dLbl>
+            <c:numFmt formatCode="0.0" sourceLinked=" true "/>
+            <c:showLegendKey val=" false "/><c:showVal val="1"/>
+            <c:showCatName val=" true "/><c:showLeaderLines val=" 0 "/>
+          </c:dLbls>
+          <c:marker val=" false "/>
+        </c:lineChart>"#
+    );
+    let group = super::xml::parse(xml.as_bytes()).unwrap();
+    let series = group.child_ns("ser", C).unwrap();
+    let theme = BTreeMap::new();
+    let labels = read_styled_pie_labels(&group, Some(series), None, None, &theme);
+    assert!(labels.default.category && labels.default.value);
+    assert!(labels.default.number_format_source_linked);
+    assert!(!labels.default.legend_key && !labels.default.leader_lines);
+    assert!(!labels.points[&0].value);
+    assert!(read_negative_bar_fill(series, &theme).is_none());
+    assert!(read_marker(series, &group, &theme).is_none());
+}
+
+#[test]
 fn data_label_languages_follow_series_point_and_run_properties() {
     let xml = format!(
         r#"<c:pieChart xmlns:c="{C}" xmlns:a="{A}">
@@ -16700,7 +16726,7 @@ fn apply_pie_label(
         ("showLeaderLines", &mut label.leader_lines),
     ] {
         if let Some(child) = node.child(key) {
-            *setting = !matches!(child.attr("val"), Some("0" | "false"));
+            *setting = !matches!(child.attr("val").map(str::trim), Some("0" | "false"));
         }
     }
     if let Some(position) = node.child("dLblPos").and_then(|child| child.attr("val")) {
@@ -16722,17 +16748,19 @@ fn apply_pie_label(
     }
     if let Some(format) = node.child("numFmt") {
         label.number_format = format.attr("formatCode").map(decode_xstring);
-        label.number_format_source_linked =
-            matches!(format.attr("sourceLinked"), Some("1" | "true"));
+        label.number_format_source_linked = matches!(
+            format.attr("sourceLinked").map(str::trim),
+            Some("1" | "true")
+        );
     }
     if let Some(separator) = node.child("separator") {
         label.separator = Some(separator.text());
     }
     if let Some(show) = data_label_extension(node, "showLeaderLines") {
-        label.leader_lines = !matches!(show.attr("val"), Some("0" | "false"));
+        label.leader_lines = !matches!(show.attr("val").map(str::trim), Some("0" | "false"));
     }
     if let Some(show) = data_label_extension(node, "showDataLabelsRange") {
-        label.show_cell_range = !matches!(show.attr("val"), Some("0" | "false"));
+        label.show_cell_range = !matches!(show.attr("val").map(str::trim), Some("0" | "false"));
     }
     if let Some(layout) = node.child("layout") {
         label.manual_position = manual_chart_text_position(layout);

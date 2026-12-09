@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- XLSX グラフのデータラベル、マーカーの既定表示、負値の色反転に使う真偽値の前後にある空白を受け入れる。カテゴリ名だけを表示する帳票で、空白付きの `false` が旧版では余分な数値と凡例キーを印刷した。修正版の Windows x64 リリース実行ファイルに前版と同じフォントを同梱し、空白あり・なしの単独印刷 PDF が旧版の空白なしの対照とバイト一致することを確認した。ライブラリテスト2,050件成功、6件スキップ。Windows と WSL のビルドキャッシュは計4,330,860,774バイト。証跡は `artifacts/chart-boolean-whitespace/`。
+
 - `9025ab76` の Windows 配布版で旧 XLS を開き、「ファイル」の「給紙・両面」でカセットを選んで同形式に保存した。Windows の再読込画面と Linux 配布版の読み込み結果でコード14を確認した。編集前後の Windows PDF と、保存後の Linux PDF は全8ページでバイト一致。Linux の隔離 CUPS キューに同じ XLS の1ページ目を送り、完了ジョブの `InputSlot=Cassette` と受信 PDF が直接出力と一致することを確認した。証跡は `artifacts/windows-9025ab76/gui-xls-trays/`。
 
 - `9025ab76` のアプリとテストコードを Apple Silicon と Intel Mac 向けに `cargo check --release --locked --offline --tests` で検査した。両 Mac ターゲットの Rust Wasm は Windows 配布版と一致し、Linux 版との差は診断用ソースパスの区切り1バイト。外部インポート0件、エクスポート211件。3 OS の x64／Arm64 計6構成の依存監査を通過した。Windows と WSL のビルドキャッシュは計4,465,547,011バイト。macOS 実機のリンク・起動・日本語入力・印刷と、物理プリンターの給紙は未検証。証跡は `artifacts/macos-9025ab76/`。
