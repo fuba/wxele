@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- `67b873a6` は Calibri Light が使えない場合に同梱の Carlito を選ぶ。Linux x64 では、XLSX のテーマおよび日中韓越の文字と絵文字を含む DOCX・PPTX の文字書式で、Calibri Light 指定の PDF が Carlito を明示した対照とバイト一致した。従来の6形式の印刷サンプル計17ページも、それぞれ前版の出力とバイト一致した。Windows のライブラリテストは2,058件成功、6件スキップ。検証後の Windows／WSL の Cargo キャッシュは計4,691,714,048バイト。証跡は `artifacts/calibri-light-fallback/`。
+
 - `3ff42042` の Windows x64 版で、幅960のデータリボンを5条件で比較した。見出し・空欄・明細表示禁止のピボットでは「明細を表示」が無効になり、ゼロと通常の値では有効だった。値3のセルから明細を開いて保存し、新しいシートにキャッシュの行と値3が残ることを確認した。元のピボット表と再読込後の明細の PDF は、それぞれ前版とバイト一致した。3 OS の x64／Arm64 計6構成で依存監査を通過。Windows／WSL の Cargo キャッシュは計4,734,358,178バイト。証跡は `artifacts/pivot-detail-ribbon-wasm/`。
 
 - XLSX ピボットの明細シートを含むブックを、同じ同梱フォントで前版 Windows・Linux x64 から出力した。明細の PDF は1ページでバイト一致した。元のピボット表はどちらも A4 1ページで、96 dpi の描画差が4,302画素あった。セル書式の Calibri だけを Carlito に変更しても差は同じで、テーマの Calibri／Calibri Light を Carlito に変更すると PDF がバイト一致した。証跡は `artifacts/pivot-detail-ribbon-wasm/`。
