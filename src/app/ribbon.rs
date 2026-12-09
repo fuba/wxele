@@ -17752,14 +17752,15 @@ pub(super) const RIBBON_COMMANDS_SCROLL: &str = "ribbon-commands";
 pub(super) const RIBBON_SHEET_PHONETICS: &str = "ribbon-sheet-phonetics";
 pub(super) const RIBBON_CHART_AXIS_LABELS: &str = "ribbon-chart-axis-labels";
 
-pub(super) struct RevealHorizontalItem {
+pub(super) struct RevealScrollableItem {
     target: &'static str,
     scroll_id: &'static str,
-    viewport: Option<(Rectangle, Rectangle, f32)>,
+    vertical: bool,
+    viewport: Option<(Rectangle, Rectangle, iced::Vector)>,
     item: Option<Rectangle>,
 }
 
-impl RevealHorizontalItem {
+impl RevealScrollableItem {
     pub(super) fn new(target: &'static str) -> Self {
         Self::in_scrollable(target, RIBBON_COMMANDS_SCROLL)
     }
@@ -17768,13 +17769,19 @@ impl RevealHorizontalItem {
         Self {
             target,
             scroll_id,
+            vertical: false,
             viewport: None,
             item: None,
         }
     }
+
+    pub(super) fn vertical(mut self) -> Self {
+        self.vertical = true;
+        self
+    }
 }
 
-impl iced::advanced::widget::Operation<Message> for RevealHorizontalItem {
+impl iced::advanced::widget::Operation<Message> for RevealScrollableItem {
     fn traverse(
         &mut self,
         operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<Message>),
@@ -17806,7 +17813,7 @@ impl iced::advanced::widget::Operation<Message> for RevealHorizontalItem {
         _: &mut dyn iced::advanced::widget::operation::Scrollable,
     ) {
         if id == Some(&iced::advanced::widget::Id::new(self.scroll_id)) {
-            self.viewport = Some((bounds, content, offset.x));
+            self.viewport = Some((bounds, content, offset));
         }
     }
 
@@ -17815,9 +17822,13 @@ impl iced::advanced::widget::Operation<Message> for RevealHorizontalItem {
         let (Some((viewport, content, offset)), Some(item)) = (self.viewport, self.item) else {
             return Outcome::None;
         };
-        let start = item.x - content.x;
+        let (start, length, offset, available, total) = if self.vertical {
+            (item.y - content.y, item.height, offset.y, viewport.height, content.height)
+        } else {
+            (item.x - content.x, item.width, offset.x, viewport.width, content.width)
+        };
         let target = ui_runtime::ribbon_range_reveal(
-            start, start + item.width, offset, viewport.width, content.width,
+            start, start + length, offset, available, total,
         );
         if target == offset {
             return Outcome::None;
@@ -17826,8 +17837,8 @@ impl iced::advanced::widget::Operation<Message> for RevealHorizontalItem {
             iced::advanced::widget::operation::scrollable::scroll_to(
                 Id::new(self.scroll_id),
                 scrollable::AbsoluteOffset {
-                    x: Some(target),
-                    y: None,
+                    x: (!self.vertical).then_some(target),
+                    y: self.vertical.then_some(target),
                 },
             ),
         ))

@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- シート一覧の検索候補を上下キーで移動し、Enter で選択できるようにした。選んだ候補はリボンと共通の Rust Wasm の位置計算で一覧の表示範囲に入る。一覧を開き直すときも背後のタブ列の位置を保持する。Linux X11 で24シートの XLSX を開き、候補が複数のまま Enter を押しても移動せず、上下キーで24番目と22番目へ移動できることを確認した。Fcitx／Mozc の変換確定とシート選択も検証し、6形式と脚注関連5文書の PDF は前版とバイト一致した。Linux x64 のリリース版ライブラリテストは2,037件成功、3件スキップ。配布物は `dist/linux-sheet-list-keyboard/`、証跡は `artifacts/sheet-list-keyboard/` と `artifacts/sheet-list-keyboard-ime/`。
+
 - `6f762b85` の Windows x64 ZIP を展開して927ファイルを照合した。Windows の日本語 IME で検索欄に「自動」を入力し、1回目の Enter では検索結果が絞られても先頭シートが選択されたまま、2回目で「自動で7ページから」へ切り替わることを画面で確認した。6形式と脚注関連5文書の計29ページの PDF は同条件の Linux 版とバイト一致し、Microsoft Print to PDF でも6形式・17ページを照合した。配布物は `dist/windows-6f762b85/`、証跡は `artifacts/windows-6f762b85/`。Windows と WSL のビルドキャッシュは合計4,627,933,564バイト。
 
 - `6f762b85` の Linux x64 配布版を展開して1,047ファイルを照合した。X11 の Fcitx／Mozc でシート名検索に「自動」を入力し、最初の Enter で検索文字だけが確定して選択中のシートは変わらず、次の Enter で一致する「自動で7ページから」へ切り替わった。6形式と脚注関連5文書の PDF は前版とバイト一致。配布物は `dist/linux-6f762b85/`、IME の画面と選択状態の計測は `artifacts/sheet-list-search-ime/`。

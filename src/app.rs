@@ -30,6 +30,7 @@ const SHEET_TABS_SCROLL: &str = "sheet-tabs-scroll";
 const ACTIVE_SHEET_TAB: &str = "active-sheet-tab";
 const SHEET_LIST_SEARCH: &str = "sheet-list-search";
 const SHEET_LIST_RESULTS: &str = "sheet-list-results";
+const SHEET_LIST_HIGHLIGHT: &str = "sheet-list-highlight";
 
 enum SheetMergeAction {
     Create(PrintArea),
@@ -37557,6 +37558,7 @@ pub struct App {
     sheet_tab_menu: bool,
     sheet_list_open: bool,
     sheet_list_query: String,
+    sheet_list_highlight: Option<usize>,
     sheet_tab_drag: std::cell::Cell<Option<(usize, Point)>>,
     sheet_tab_drag_pointer: Option<Point>,
     sheet_tab_drag_tick_pending: bool,
@@ -38656,6 +38658,7 @@ impl App {
             sheet_tab_menu: false,
             sheet_list_open: false,
             sheet_list_query: String::new(),
+            sheet_list_highlight: None,
             sheet_tab_drag: std::cell::Cell::new(None),
             sheet_tab_drag_pointer: None,
             sheet_tab_drag_tick_pending: false,
@@ -44274,6 +44277,16 @@ impl App {
         }
     }
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        if self.sheet_list_open
+            && let Message::Key(key, modifiers) | Message::GridQuickArrow(key, modifiers, _) = &message
+            && modifiers.is_empty()
+        {
+            match key {
+                keyboard::Key::Named(keyboard::key::Named::ArrowUp) => return self.step_sheet_list(false),
+                keyboard::Key::Named(keyboard::key::Named::ArrowDown) => return self.step_sheet_list(true),
+                _ => {}
+            }
+        }
         // Keep the index for navigation. Pending edits committed by navigation
         // still invalidate it through doc_mut.
         if !matches!(
@@ -44495,7 +44508,7 @@ impl App {
                 };
                 let reset_requested = std::mem::take(&mut self.reset_ribbon_commands);
                 let reset = if std::mem::take(&mut self.reveal_sheet_phonetics) {
-                    iced::advanced::widget::operate(ribbon::RevealHorizontalItem::new(
+                    iced::advanced::widget::operate(ribbon::RevealScrollableItem::new(
                         ribbon::RIBBON_SHEET_PHONETICS,
                     ))
                 } else if reset_requested {
@@ -44507,7 +44520,7 @@ impl App {
                     Task::none()
                 };
                 let sheet = if std::mem::take(&mut self.reveal_active_sheet_tab) {
-                    iced::advanced::widget::operate(ribbon::RevealHorizontalItem::in_scrollable(
+                    iced::advanced::widget::operate(ribbon::RevealScrollableItem::in_scrollable(
                         ACTIVE_SHEET_TAB, SHEET_TABS_SCROLL,
                     ))
                 } else {
@@ -44521,7 +44534,7 @@ impl App {
                 ));
             }
             Message::RevealChartAxisLabels => {
-                return iced::advanced::widget::operate(ribbon::RevealHorizontalItem::new(
+                return iced::advanced::widget::operate(ribbon::RevealScrollableItem::new(
                     ribbon::RIBBON_CHART_AXIS_LABELS,
                 ));
             }
@@ -45066,6 +45079,7 @@ impl App {
                     self.sheet_tab_menu = false;
                     self.sheet_list_open = true;
                     self.sheet_list_query.clear();
+                    self.sheet_list_highlight = None;
                     return widget::operation::focus(SHEET_LIST_SEARCH);
                 }
             }
@@ -45073,6 +45087,7 @@ impl App {
             Message::SheetListQuery(query) => {
                 if self.sheet_list_open {
                     self.sheet_list_query = query;
+                    self.sheet_list_highlight = None;
                     return widget::operation::scroll_to(
                         SHEET_LIST_RESULTS, scrollable::AbsoluteOffset { x: 0., y: 0. },
                     );
@@ -49473,7 +49488,7 @@ impl App {
                     && !self.doc().read_only
                     && self.word_ruby_selection().is_some()
                 {
-                    return iced::advanced::widget::operate(ribbon::RevealHorizontalItem::new(
+                    return iced::advanced::widget::operate(ribbon::RevealScrollableItem::new(
                         "ribbon-word-ruby-reading",
                     ))
                     .chain(widget::operation::focus("ribbon-word-ruby-reading"))
@@ -52761,7 +52776,7 @@ impl App {
                         iced::advanced::widget::operation::focusable::unfocus(),
                     )
                     .chain(iced::advanced::widget::operate(
-                        ribbon::RevealHorizontalItem::new("ribbon-word-header-ruby-reading"),
+                        ribbon::RevealScrollableItem::new("ribbon-word-header-ruby-reading"),
                     ))
                     .chain(widget::operation::focus("ribbon-word-header-ruby-reading"))
                     .chain(widget::operation::select_all(
@@ -61519,6 +61534,7 @@ impl App {
             .spacing(0)
             .width(Length::Fill)
             .height(Length::Fill);
+        let workspace = widget::stack([Element::from(body)]);
         if (self.sheet_tab_menu || self.sheet_list_open)
             && layout.pane == WorkspacePane::Spreadsheet
             && let Content::Sheets(sheets) = &self.doc().content
@@ -61528,9 +61544,9 @@ impl App {
             } else {
                 self.sheet_tab_actions(sheets, layout.status_height)
             };
-            widget::stack([Element::from(body)]).push(popup).into()
+            workspace.push(popup).into()
         } else {
-            body.into()
+            workspace.into()
         }
     }
     fn browser_view(&self) -> Element<'_, Message> {
@@ -61795,35 +61811,64 @@ impl App {
             .width(Length::FillPortion(3))
             .into()
     }
+    fn step_sheet_list(&mut self, forward: bool) -> Task<Message> {
+        if self.ruby_preedit {
+            return Task::none();
+        }
+        let Content::Sheets(sheets) = &self.doc().content else {
+            return Task::none();
+        };
+        let choices: Vec<_> = matching_sheet_names(sheets, &self.sheet_list_query)
+            .map(|(index, _)| index)
+            .collect();
+        let Some(last) = choices.len().checked_sub(1) else {
+            return Task::none();
+        };
+        let position = self.sheet_list_highlight.and_then(|index| choices.iter().position(|&choice| choice == index));
+        let next = match (position, forward) {
+            (Some(position), true) => (position + 1).min(last),
+            (Some(position), false) => position.saturating_sub(1),
+            (None, true) => 0,
+            (None, false) => last,
+        };
+        self.sheet_list_highlight = Some(choices[next]);
+        iced::advanced::widget::operate(ribbon::RevealScrollableItem::in_scrollable(
+            SHEET_LIST_HIGHLIGHT, SHEET_LIST_RESULTS,
+        ).vertical())
+    }
+
     fn sheet_list<'a>(&'a self, sheets: &'a [Sheet], status_height: u32) -> Element<'a, Message> {
         let active = self.sheet;
         let query = self.sheet_list_query.as_str();
+        let highlight = self.sheet_list_highlight;
         widget::responsive(move |viewport| {
             let matches = matching_sheet_names(sheets, query).collect::<Vec<_>>();
-            let submit = match matches.as_slice() {
-                [(index, _)] => Some(Message::SelectListedSheet(*index)),
-                _ => None,
-            };
+            let submit = highlight.filter(|index| matches.iter().any(|(candidate, _)| candidate == index))
+                .or_else(|| match matches.as_slice() {
+                    [(index, _)] => Some(*index),
+                    _ => None,
+                }).map(Message::SelectListedSheet);
             let search = text_input("シート名を検索", query)
                 .id(SHEET_LIST_SEARCH)
                 .size(13)
                 .padding([4, 7])
                 .on_input(Message::SheetListQuery)
-                .on_submit_maybe(submit);
+                .on_submit(submit.unwrap_or(Message::Noop));
             let empty = matches.is_empty();
             let entries = matches.into_iter().map(|(index, sheet)| {
-                button(text(&sheet.name).size(13))
+                let highlighted = highlight == Some(index);
+                let row = button(text(&sheet.name).size(13))
                     .width(Length::Fill)
                     .padding([4, 7])
                     .on_press(Message::SelectListedSheet(index))
                     .style(move |theme, status| {
-                        if index == active {
+                        if highlighted || (highlight.is_none() && index == active) {
                             button::primary(theme, status)
                         } else {
                             ribbon::toolbar_button(status)
                         }
-                    })
-                    .into()
+                    });
+                if highlighted { container(row).id(SHEET_LIST_HIGHLIGHT).into() } else { row.into() }
             });
             let entries = if empty {
                 column![container(text("一致するシートはありません").size(13)).padding([4, 7])]
