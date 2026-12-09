@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- `ccd68a27` の Linux x64 配布物を展開し、X11 で C3 から A1 へ押下・移動・解放を続けて送った。XLSX・XLS 各8回すべてで A1:C3 を選択した。その範囲から A・C列を88 pt、1・3行を31 ptに設定して保存し、再読込後も非表示のB列と2行目の寸法、セル内容、アウトラインを保持した。保存した2件の直接 PDF は Windows と Linux でそれぞれバイト一致した。Microsoft Print to PDF との差は96 dpiの描画境界で最大1ピクセル。証跡は `artifacts/linux-fast-drag-ccd68a27/`。
+
 - `ccd68a27` の Windows x64 ZIP と Linux x64 tar.gz をローカルで作成した。展開後の Windows 935ファイル・Linux 1,051ファイルのハッシュと画面起動を確認した。Windows は全6形式・計10ページを Microsoft Print to PDF で比較し、96 dpi の描画境界の差は最大2ピクセル。配布物の実行ファイルで高速ドラッグ16回と保存も確認した。Linux は5 GBの監視でビルドを停止した後、古い生成物を整理して完成させた。検証用 CUPS キューの8ジョブは直接 PDF とバイト一致した。Windows と Linux の直接 PDF は XLSX・XLS・DOCX・PPTX がバイト一致し、全10ページの描画境界の差は96 dpiで最大1ピクセル。Apple Silicon・Intel Mac のアプリ・テストコードのコンパイル検査と、全6構成の依存監査を通過した。組み込み Wasm の外部インポートは0件、監視対象のキャッシュは計4,105,103,532バイト。アーカイブと証跡は `artifacts/portable-current-ccd68a27/`。
 
 - Windows x64 で、C3 から A1 への押下・移動・解放をまとめて送って高速ドラッグを検証した。XLSX・XLS とも旧版は8回すべてで A1 のみ、修正版は8回すべてで A1:C3 を選択した。修正版でこの選択から A・C列を88 pt、1・3行を31 ptに変更して保存し、非表示のB列・2行目の寸法も保持した。同じ方法で2つのシートタブをドラッグし、保存後の XLSX で順序が入れ替わることも確認した。証跡は `artifacts/grid-fast-drag-origin/`。
