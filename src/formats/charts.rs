@@ -14096,7 +14096,7 @@ fn cross_sheet_point_label_caches_refresh_for_each_bar_series() {
         .elements()
         .map(|series| {
             series
-                .child("dLbls")
+                .child_ns("dLbls", C)
                 .unwrap()
                 .child("dLbl")
                 .unwrap()
@@ -14120,7 +14120,7 @@ fn cross_sheet_point_label_caches_refresh_for_each_bar_series() {
             .unwrap()
             .child_mut("ser")
             .unwrap()
-            .child_mut("dLbls")
+            .child_ns_mut("dLbls", C)
             .unwrap()
             .child_mut("dLbl")
             .unwrap()
@@ -14644,7 +14644,7 @@ const PIE_TEXT_FIELDS: u32 = PIE_BOLD | PIE_ITALIC | PIE_FONT | PIE_SIZE | PIE_C
 
 fn pie_point_text_fields(group: &Element, series: Option<&Element>) -> BTreeMap<u32, u32> {
     let mut fields = BTreeMap::new();
-    for labels in [group.child("dLbls"), series.and_then(|s| s.child("dLbls"))]
+    for labels in [group.child_ns("dLbls", C), series.and_then(|s| s.child_ns("dLbls", C))]
         .into_iter()
         .flatten()
     {
@@ -14886,8 +14886,8 @@ pub(crate) fn edit_pie_labels(
         };
         let point_paint = if field & (PIE_FILL | PIE_OUTLINE_FIELDS) != 0 {
             [
-                group.child("dLbls"),
-                series.and_then(|series| series.child("dLbls")),
+                group.child_ns("dLbls", C),
+                series.and_then(|series| series.child_ns("dLbls", C)),
             ]
             .into_iter()
             .flatten()
@@ -15005,7 +15005,7 @@ pub(crate) fn edit_pie_labels(
 }
 
 fn ensure_pie_labels(group: &mut Element) {
-    if group.child("dLbls").is_none() {
+    if group.child_ns("dLbls", C).is_none() {
         let index = group
             .children
             .iter()
@@ -15245,7 +15245,7 @@ fn write_pie_custom_labels(group: &mut Element, chart: &Chart) -> bool {
                     == Some(index)
         };
         let mut found = false;
-        if let Some(labels) = group.child_mut("dLbls") {
+        if let Some(labels) = group.child_ns_mut("dLbls", C) {
             for point in labels.elements_mut().filter(|point| matches_point(point)) {
                 write_pie_point_text(point, text, reference);
                 found = true;
@@ -15253,7 +15253,7 @@ fn write_pie_custom_labels(group: &mut Element, chart: &Chart) -> bool {
         }
         if let Some(labels) = group
             .child_mut("ser")
-            .and_then(|series| series.child_mut("dLbls"))
+            .and_then(|series| series.child_ns_mut("dLbls", C))
         {
             for point in labels.elements_mut().filter(|point| matches_point(point)) {
                 write_pie_point_text(point, text, reference);
@@ -15262,7 +15262,7 @@ fn write_pie_custom_labels(group: &mut Element, chart: &Chart) -> bool {
         }
         if !found && (text.is_some() || reference.is_some()) {
             ensure_pie_labels(group);
-            let labels = group.child_mut("dLbls").unwrap();
+            let labels = group.child_ns_mut("dLbls", C).unwrap();
             let mut point = labels.new_child("dLbl");
             point.push(point.new_child("idx").with("val", &index.to_string()));
             write_pie_point_text(&mut point, text, reference);
@@ -15274,22 +15274,23 @@ fn write_pie_custom_labels(group: &mut Element, chart: &Chart) -> bool {
 
 fn pie_label_has_index(point: &Element, index: u32) -> bool {
     point.local() == "dLbl"
+        && point.namespace_uri() == Some(C)
         && point
-            .child("idx")
+            .child_ns("idx", C)
             .and_then(|idx| idx.attr("val"))
             .and_then(|value| value.parse::<u32>().ok())
             == Some(index)
 }
 
 fn ensure_series_labels(series: &mut Element) -> &mut Element {
-    if series.child("dLbls").is_none() {
+    if series.child_ns("dLbls", C).is_none() {
         let at = series.children.iter().position(|node| {
             matches!(node, Node::Element(e) if matches!(e.local(), "cat" | "val" | "extLst"))
         }).unwrap_or(series.children.len());
         let labels = series.new_child("dLbls");
         series.children.insert(at, Node::Element(labels));
     }
-    series.child_mut("dLbls").unwrap()
+    series.child_ns_mut("dLbls", C).unwrap()
 }
 
 fn ensure_series_label_point(series: &mut Element, index: u32) -> &mut Element {
@@ -15326,7 +15327,7 @@ fn write_ring_custom_label(group: &mut Element, ring: usize, index: u32, label: 
     // An absent series text inherits chart-level text. Move that text to the
     // other rings before resetting this one to its automatic label.
     let mut inherited = None;
-    if let Some(labels) = group.child_mut("dLbls") {
+    if let Some(labels) = group.child_ns_mut("dLbls", C) {
         for point in labels
             .elements_mut()
             .filter(|point| pie_label_has_index(point, index))
@@ -15341,7 +15342,7 @@ fn write_ring_custom_label(group: &mut Element, ring: usize, index: u32, label: 
         .enumerate()
     {
         if current == ring {
-            if let Some(labels) = series.child_mut("dLbls") {
+            if let Some(labels) = series.child_ns_mut("dLbls", C) {
                 for point in labels
                     .elements_mut()
                     .filter(|point| pie_label_has_index(point, index))
@@ -15459,9 +15460,9 @@ fn write_pie_labels(
         write_pie_label_options(ensure_series_labels(series), label, fields, false);
     } else {
         ensure_pie_labels(group);
-        write_pie_label_options(group.child_mut("dLbls").unwrap(), label, fields, false);
+        write_pie_label_options(group.child_ns_mut("dLbls", C).unwrap(), label, fields, false);
         for series in group.elements_mut().filter(|e| e.local() == "ser") {
-            if let Some(labels) = series.child_mut("dLbls") {
+            if let Some(labels) = series.child_ns_mut("dLbls", C) {
                 write_pie_label_options(labels, label, fields, true);
             }
         }
@@ -15470,13 +15471,13 @@ fn write_pie_labels(
 }
 
 fn move_pie_label_default(group: &mut Element, ring: usize, name: &str) {
-    let Some(labels) = group.child_mut("dLbls") else {
+    let Some(labels) = group.child_ns_mut("dLbls", C) else {
         return;
     };
-    let Some(inherited) = labels.child(name).cloned() else {
+    let Some(inherited) = labels.child_ns(name, C).cloned() else {
         return;
     };
-    labels.remove(name);
+    labels.remove_ns(name, C);
     for (index, series) in group
         .elements_mut()
         .filter(|e| e.local() == "ser")
@@ -15484,7 +15485,7 @@ fn move_pie_label_default(group: &mut Element, ring: usize, name: &str) {
     {
         if index != ring {
             let labels = ensure_series_labels(series);
-            if labels.child(name).is_none() {
+            if labels.child_ns(name, C).is_none() {
                 *pie_label_option(labels, name) = inherited.clone();
             }
         }
@@ -15505,7 +15506,7 @@ fn write_pie_label_options(
         PieLabelPosition::Outside => "outEnd",
     };
     let apply = |labels: &Element, bit, name| {
-        fields & bit != 0 && (!existing_only || labels.child(name).is_some())
+        fields & bit != 0 && (!existing_only || labels.child_ns(name, C).is_some())
     };
     for (bit, name, value) in [
         (PIE_CATEGORY, "showCatName", flag(label.category)),
@@ -15525,7 +15526,7 @@ fn write_pie_label_options(
         if let Some(text) = label.separator.as_deref() {
             pie_label_option(labels, "separator").children = vec![Node::Text(text.into())];
         } else {
-            labels.remove("separator");
+            labels.remove_ns("separator", C);
         }
     }
     if apply(labels, PIE_NUMBER_FORMAT, "numFmt") {
@@ -15534,7 +15535,7 @@ fn write_pie_label_options(
             node.set("formatCode", &encode_xstring_attribute(code));
             node.set("sourceLinked", flag(label.number_format_source_linked));
         } else {
-            labels.remove("numFmt");
+            labels.remove_ns("numFmt", C);
         }
     }
     if fields & PIE_FILL != 0
@@ -15678,13 +15679,13 @@ fn write_pie_leader(
         return true;
     }
     ensure_pie_labels(group);
-    write_pie_leader_options(group.child_mut("dLbls").unwrap(), style, fields);
+    write_pie_leader_options(group.child_ns_mut("dLbls", C).unwrap(), style, fields);
     for series in group
         .elements_mut()
         .filter(|element| element.local() == "ser")
     {
         if let Some(line) = series
-            .child_mut("dLbls")
+            .child_ns_mut("dLbls", C)
             .and_then(|node| node.child_mut("leaderLines"))
             .and_then(|node| node.child_mut("spPr"))
             .and_then(|node| node.child_mut("ln"))
@@ -15780,14 +15781,14 @@ fn pie_label_option<'a>(labels: &'a mut Element, name: &str) -> &'a mut Element 
     let existing = labels
         .children
         .iter()
-        .position(|node| matches!(node, Node::Element(child) if child.local() == name));
+        .position(|node| matches!(node, Node::Element(child) if child.local() == name && child.namespace_uri() == Some(C)));
     let index = existing.unwrap_or_else(|| {
         labels
             .children
             .iter()
             .position(|node| {
                 matches!(node,
-                    Node::Element(child) if rank(child.local()) > rank(name)
+                    Node::Element(child) if child.namespace_uri() == Some(C) && rank(child.local()) > rank(name)
                 )
             })
             .unwrap_or(labels.children.len())
@@ -15869,6 +15870,65 @@ fn read_styled_pie_labels(
         }
     }
     labels
+}
+
+#[test]
+fn chart_label_options_ignore_and_preserve_foreign_elements() {
+    const VENDOR: &str = "urn:test:chart-extension";
+    let xml = format!(
+        r#"<c:barChart xmlns:c="{C}" xmlns:v="{VENDOR}">
+          <c:ser><v:dLbls><v:showVal val="1"/></v:dLbls></c:ser>
+          <c:dLbls>
+            <v:showVal val="1"/><c:showVal val="0"/>
+            <v:separator>foreign</v:separator><c:separator> · </c:separator>
+            <c:showCatName val="1"/>
+          </c:dLbls>
+        </c:barChart>"#
+    );
+    let mut group = super::xml::parse(xml.as_bytes()).unwrap();
+    let mut label = read_styled_pie_labels(
+        &group,
+        group.child_ns("ser", C),
+        None,
+        None,
+        &BTreeMap::new(),
+    )
+    .default;
+    assert!(label.category && !label.value);
+    assert_eq!(label.separator.as_deref(), Some(" · "));
+    label.value = true;
+    label.separator = None;
+    let labels = group.child_ns_mut("dLbls", C).unwrap();
+    write_pie_label_options(labels, &label, PIE_VALUE | PIE_SEPARATOR, false);
+    assert_eq!(labels.child_ns("showVal", C).unwrap().attr("val"), Some("1"));
+    assert_eq!(
+        labels.child_ns("showVal", VENDOR).unwrap().attr("val"),
+        Some("1")
+    );
+    assert!(labels.child_ns("separator", C).is_none());
+    assert_eq!(
+        labels.child_ns("separator", VENDOR).unwrap().text(),
+        "foreign"
+    );
+    let series = group.child_ns_mut("ser", C).unwrap();
+    set_pie_label_option(ensure_series_labels(series), "showVal", "0");
+    assert_eq!(
+        series
+            .child_ns("dLbls", VENDOR)
+            .unwrap()
+            .child_ns("showVal", VENDOR)
+            .unwrap()
+            .attr("val"),
+        Some("1")
+    );
+    let labels = read_styled_pie_labels(
+        &group,
+        group.child_ns("ser", C),
+        None,
+        None,
+        &BTreeMap::new(),
+    );
+    assert!(!labels.default.value);
 }
 
 #[test]
@@ -15979,7 +16039,7 @@ fn read_pie_leader_style(
     for line in [Some(group), series]
         .into_iter()
         .flatten()
-        .filter_map(|parent| parent.child("dLbls"))
+        .filter_map(|parent| parent.child_ns("dLbls", C))
         .flat_map(|labels| {
             [
                 labels.child("leaderLines"),
@@ -16725,11 +16785,11 @@ fn apply_pie_label(
         ("showLegendKey", &mut label.legend_key),
         ("showLeaderLines", &mut label.leader_lines),
     ] {
-        if let Some(child) = node.child(key) {
+        if let Some(child) = node.child_ns(key, C) {
             *setting = !matches!(child.attr("val").map(str::trim), Some("0" | "false"));
         }
     }
-    if let Some(position) = node.child("dLblPos").and_then(|child| child.attr("val")) {
+    if let Some(position) = node.child_ns("dLblPos", C).and_then(|child| child.attr("val")) {
         label.line_position = match position {
             "ctr" => Some([0, 0]),
             "l" => Some([-1, 0]),
@@ -16746,14 +16806,14 @@ fn apply_pie_label(
             _ => PieLabelPosition::Auto,
         };
     }
-    if let Some(format) = node.child("numFmt") {
+    if let Some(format) = node.child_ns("numFmt", C) {
         label.number_format = format.attr("formatCode").map(decode_xstring);
         label.number_format_source_linked = matches!(
             format.attr("sourceLinked").map(str::trim),
             Some("1" | "true")
         );
     }
-    if let Some(separator) = node.child("separator") {
+    if let Some(separator) = node.child_ns("separator", C) {
         label.separator = Some(separator.text());
     }
     if let Some(show) = data_label_extension(node, "showLeaderLines") {
@@ -16762,7 +16822,7 @@ fn apply_pie_label(
     if let Some(show) = data_label_extension(node, "showDataLabelsRange") {
         label.show_cell_range = !matches!(show.attr("val").map(str::trim), Some("0" | "false"));
     }
-    if let Some(layout) = node.child("layout") {
+    if let Some(layout) = node.child_ns("layout", C) {
         label.manual_position = manual_chart_text_position(layout);
     }
     if let Some(layout) = data_label_extension(node, "layout") {
