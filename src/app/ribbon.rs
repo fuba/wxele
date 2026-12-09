@@ -15245,7 +15245,7 @@ impl App {
                             .filter(|(_, enabled)| *enabled)
                             .map(|(item, _)| {
                                 let spec = ui_runtime::data_field(item);
-                                match item {
+                                let picker: Element<'_, Message> = match item {
                                     DataControl::PivotValueField => {
                                         let (fields, choice) =
                                             field_choices.take().expect("one value field chooser");
@@ -15277,9 +15277,13 @@ impl App {
                                     .width(spec.width)
                                     .into(),
                                     _ => unreachable!("unrecognized pivot value control"),
-                                }
+                                };
+                                hint(picker, &spec.label)
                             });
                             let format = (!self.doc().read_only).then(|| {
+                                let heading = ui_runtime::data_field(DataControl::PivotValueFormatHeading);
+                                let preset = ui_runtime::data_field(DataControl::PivotValueFormatPreset);
+                                let code = ui_runtime::data_field(DataControl::PivotValueFormatCode);
                                 let current = formats::pivot_cache::value_number_format(self.doc(), table, field);
                                 let choices = formats::pivot_cache::value_number_format_choices(self.doc(), current);
                                 let selected = choices.iter().find(|choice| Some(choice.format) == current).cloned();
@@ -15288,7 +15292,7 @@ impl App {
                                     .map(|(_, value)| value.as_str());
                                 let input = draft.or_else(|| selected.as_ref().map(|choice| choice.code.as_str())).unwrap_or_default();
                                 column![
-                                    text("値の表示形式").size(10),
+                                    text(&heading.label).size(heading.text_size),
                                     pick_list(
                                         choices,
                                         selected.clone(),
@@ -15296,14 +15300,14 @@ impl App {
                                             field, choice.format
                                         )
                                     )
-                                    .placeholder("ユーザー定義")
-                                    .text_size(11)
-                                    .padding(3)
-                                    .width(135),
-                                    row![text_input("書式コード", input)
+                                    .placeholder(&preset.label)
+                                    .text_size(preset.text_size)
+                                    .padding(preset.padding)
+                                    .width(preset.width),
+                                    row![text_input(&code.label, input)
                                         .on_input(move |value| Message::PivotValueNumberFormatDraft(field, value))
                                         .on_submit_maybe(draft.map(|_| Message::ApplyPivotValueNumberFormatCode(field)))
-                                        .size(11).padding(3).width(135),
+                                        .size(code.text_size).padding(code.padding).width(code.width),
                                         compact_toggle(IconKind::Save, "適用", draft.map(|_| Message::ApplyPivotValueNumberFormatCode(field)), false),
                                         compact_toggle(IconKind::Undo, "入力を戻す", draft.map(|_| Message::ResetPivotValueNumberFormatDraft(field)), false),
                                     ].spacing(3)

@@ -1151,10 +1151,13 @@ pub enum DataControl {
     PivotStyleColumnHeaders,
     PivotStyleRowStripes,
     PivotStyleColumnStripes,
+    PivotValueFormatHeading,
+    PivotValueFormatPreset,
+    PivotValueFormatCode,
 }
 
 impl DataControl {
-    pub const ALL: [Self; 62] = [
+    pub const ALL: [Self; 65] = [
         Self::Ascending,
         Self::Descending,
         Self::KeyColumn,
@@ -1217,6 +1220,9 @@ impl DataControl {
         Self::PivotStyleColumnHeaders,
         Self::PivotStyleRowStripes,
         Self::PivotStyleColumnStripes,
+        Self::PivotValueFormatHeading,
+        Self::PivotValueFormatPreset,
+        Self::PivotValueFormatCode,
     ];
 }
 

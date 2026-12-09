@@ -7504,6 +7504,17 @@ mod tests {
     #[test]
     fn bundled_guest_defines_the_existing_pivot_value_editors() {
         use DataControl::*;
+        for (item, label, width, size, padding) in [
+            (PivotValueFormatHeading, "値の表示形式", 0, 10.0, 0),
+            (PivotValueFormatPreset, "ユーザー定義", 135, 11.0, 3),
+            (PivotValueFormatCode, "書式コード", 135, 11.0, 3),
+        ] {
+            let field = data_field(item);
+            assert_eq!(
+                (field.label.as_str(), field.width, field.text_size, field.padding),
+                (label, width, size, padding)
+            );
+        }
         for read_only in [true, false] {
             let fields: Vec<_> = data_controls(read_only, false, DataSection::PivotValues)
                 .map(|(item, enabled)| {
