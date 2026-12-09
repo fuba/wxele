@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- `2c1a1fcf` の Windows x64 版で、サイズ21 ptと赤を指定する拡張要素を含む XLSX のふりがなを印刷した。修正版のPDFは標準要素だけを含む対照とバイト一致した。リボンからA2を6.7 ptから8 ptに変更して保存し、A1の6.7 pt、標準の文字色と両方の拡張要素を保持した。保存後のPDFでA2の読み2区間だけが8 ptになった。回帰テストを含め、ライブラリテスト2,055件成功、6件スキップ。証跡は `artifacts/xlsx-phonetic-font-extension/`。
+
 - `1de0f515` の Windows x64 版で、標準のセルフォント名に先行する拡張要素を含む XLSX を印刷した。旧版では対照と96 dpiで142,763画素の差があり、修正版ではPDFが対照とバイト一致した。リボンからB2をArialに変更して保存すると、拡張のフォント名を保持しながら標準の指定にArialが入り、印刷の差はB2の文字に限られた。証跡は `artifacts/xlsx-font-extension/`。
 
 - 外部 XLSX `ExcelPivotTableSample.xlsx` の Windows／Linux 印刷差を、同じブックのフォント指定だけを変えた3つのコピーで切り分けた。元ブックとセル書式のみ Carlito に変更したコピーは96 dpiで3ページに3,229・4,354・3,414画素の差があった。テーマの Calibri／Calibri Light を同梱 Carlito に変更したコピーは、セル書式の変更有無にかかわらず3ページの PDF が両 OS でバイト一致した。すべての条件でページ寸法と抽出テキストは一致した。証跡は `artifacts/print-font-parity-b5d0b470/`。
