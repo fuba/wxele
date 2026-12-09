@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- `93cfa1fc` のアプリとテストコードは Windows 上の `cargo check --release --locked --offline --tests` で Apple Silicon と Intel Mac の両方に通過した。両ターゲットの Rust Wasm は Windows 配布版に組み込んだものとバイト一致し、Linux 配布版との差は診断用ソースパスの区切り1バイトだった。外部インポート0件、エクスポート211件。3 OS の x64／Arm64 計6構成で依存監査が通過した。Windows と WSL のビルドキャッシュは計4,561,546,779バイト。macOS 実機でのリンク・署名・起動・日本語入力・印刷は未検証。証跡は `artifacts/macos-93cfa1fc/`。
+
 - `93cfa1fc` の Linux x64 tar.gz を展開し、同梱フォント・ライセンスを含む1,051ファイルを照合した。出力先が原本、ハードリンク、シンボリックリンクのいずれでも拒否し、元の XLSX のハッシュを保持した。別ファイルへの PDF と PNG の出力を確認し、6形式と脚注関連5文書の PDF は同じ Linux 環境での前版とバイト一致した。WSLg の X11 では XKB ライブラリを指定して2ページの印刷プレビューを開いた。配布物は `dist/linux-93cfa1fc/`、証跡は `artifacts/linux-93cfa1fc/`。Windows と WSL のビルドキャッシュは計4,567,778,227バイト。GitHub Actions は無効で実行0件。
 
 - `93cfa1fc` の Windows x64 ZIP を展開し、同梱フォント・ライセンスを含む935ファイルを照合した。展開した実行ファイルで原本とハードリンクへの出力を拒否し、元の XLSX のハッシュを保持した。6形式と脚注関連5文書の直接出力 PDF は前版の同条件の出力とバイト一致し、Microsoft Print to PDF でも6形式・17ページを照合した。配布物は `dist/windows-93cfa1fc/`、証跡は `artifacts/windows-93cfa1fc/`。
