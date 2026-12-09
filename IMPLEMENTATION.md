@@ -26,6 +26,7 @@
 - Linux `1cb23c2f` と Windows `f648b058` で外部ファイルを含む6形式の計17ページを印刷用 PDF に出力した。それぞれ同じ OS の前版と全ファイルがバイト一致した。OS 間では XLS・DOCX・PPTX の PDF がバイト一致した。残る3形式は96 dpiで各ページの画像寸法が一致し、XLSX の3ページで3,168・4,225・3,328画素、DOC の1ページで1,478画素、PPT の2ページ目で13,966画素の差が残った。PPT の1ページ目の画像は一致した。証跡は `artifacts/print-current-word-ruby/`。
 - 上の差が出た PDF の埋め込みフォントの外接矩形を元フォントの値と照合した。XLSX は Windows の Calibri と Linux の Carlito、DOC は Times New Roman と Liberation Serif、PPT は Arial と Liberation Sans の値がそれぞれ一致した。XLSX の比較では、セル書式だけを Carlito に変えても3ページの画素差が同じだった。テーマだけを Carlito に変更したコピーと両方を変更したコピーは、各3ページの PDF が OS 間でバイト一致した。証跡は `artifacts/print-current-word-ruby/`。
 - 同じ Calibri・Times New Roman・Arial を Linux の一時検証環境でも使い、元の XLSX・DOC・PPT を再出力した。計6ページの96 dpi画像が Windows 出力と画素単位で一致した。XLSX と DOC は PDF のバイトも一致し、PPT は PDF ファイル自体には差が残った。証跡は `artifacts/print-current-word-ruby/`。
+- `fonts` に置いたフォントファイルへのシンボリックリンクを読み込む。Linux x64 の新旧ビルドに同じリンクを渡し、旧版では代替フォントが使われ、新版の XLSX・DOC・PPT 計6ページの PDF はフォントを通常のファイルとして置いた対照とバイト一致した。リンク切れとディレクトリへのリンクが対象外であることも確認した。
 
 - 文書の既存のルビで、読みサイズ一覧に「既定」を追加した。本文では選択範囲の先頭の親文字、ヘッダー／フッターでは該当の親文字の先頭書式からサイズを求める。Linux のリリース構成で本文・ヘッダーのサイズ変更と取り消しを検証し、ライブラリテスト2,048件成功、3件スキップ。
 

@@ -245,7 +245,6 @@ fn font_paths(directory: &Path) -> Vec<PathBuf> {
         .into_iter()
         .flatten()
         .filter_map(std::result::Result::ok)
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
         .map(|entry| entry.path())
         .filter(|path| {
             path.extension()
@@ -255,6 +254,7 @@ fn font_paths(directory: &Path) -> Vec<PathBuf> {
                         .iter()
                         .any(|kind| ext.eq_ignore_ascii_case(kind))
                 })
+                && path.is_file()
         })
         .collect();
     paths.sort_unstable();
