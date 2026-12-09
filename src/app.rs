@@ -35963,6 +35963,9 @@ pub enum Message {
     CloseGridContextMenu,
     OpenSheetTabMenu(usize),
     CloseSheetTabMenu,
+    OpenSheetList,
+    CloseSheetList,
+    SelectListedSheet(usize),
     EndSheetTabDrag,
     SheetTabDragPointer(Option<Point>),
     SheetTabDragTick,
@@ -37549,6 +37552,7 @@ pub struct App {
     grid_selection_dragging: bool,
     grid_context_menu: Option<GridContextMenu>,
     sheet_tab_menu: bool,
+    sheet_list_open: bool,
     sheet_tab_drag: std::cell::Cell<Option<(usize, Point)>>,
     sheet_tab_drag_pointer: Option<Point>,
     sheet_tab_drag_tick_pending: bool,
@@ -38646,6 +38650,7 @@ impl App {
             grid_selection_dragging: false,
             grid_context_menu: None,
             sheet_tab_menu: false,
+            sheet_list_open: false,
             sheet_tab_drag: std::cell::Cell::new(None),
             sheet_tab_drag_pointer: None,
             sheet_tab_drag_tick_pending: false,
@@ -39400,6 +39405,7 @@ impl App {
         }
         self.show_sheet_note = false;
         self.sheet_tab_menu = false;
+        self.sheet_list_open = false;
         self.sheet_tab_drag.set(None);
         self.number_format_draft_dirty = false;
         self.grid_quick_entry = false;
@@ -44353,6 +44359,7 @@ impl App {
                 self.ruby_preedit = false;
                 self.grid_context_menu = None;
                 self.sheet_tab_menu = false;
+                self.sheet_list_open = false;
                 self.sheet_tab_drag.set(None);
                 self.preview_wheel_remainder = 0.;
                 self.preview_zoom_wheel_remainder = 0.;
@@ -44399,6 +44406,7 @@ impl App {
                     !self.preview && !self.browser,
                 );
                 self.sheet_tab_menu = false;
+                self.sheet_list_open = false;
                 self.grid_context_menu = None;
                 if actions & crate::ui_abi::RIBBON_RESET_HEADER != 0 {
                     self.reset_word_header_group();
@@ -45036,6 +45044,7 @@ impl App {
                     self.doc().read_only,
                 );
                 if menu & crate::ui_abi::SHEET_MENU_OPEN != 0 {
+                    self.sheet_list_open = false;
                     self.sheet_tab_menu = true;
                     if menu & crate::ui_abi::SHEET_MENU_FOCUS_NAME != 0 {
                         return widget::operation::focus("sheet-tab-name")
@@ -45045,6 +45054,19 @@ impl App {
                 return task;
             }
             Message::CloseSheetTabMenu => self.sheet_tab_menu = false,
+            Message::OpenSheetList => {
+                if !self.preview && !self.browser && !self.ruby_preedit
+                    && matches!(&self.doc().content, Content::Sheets(_))
+                {
+                    self.sheet_tab_menu = false;
+                    self.sheet_list_open = true;
+                }
+            }
+            Message::CloseSheetList => self.sheet_list_open = false,
+            Message::SelectListedSheet(index) => {
+                self.sheet_list_open = false;
+                return self.update(Message::GridSelectSheet(index));
+            }
             Message::EndSheetTabDrag => {
                 self.sheet_tab_drag.set(None);
                 self.sheet_tab_drag_pointer = None;
@@ -59685,7 +59707,9 @@ impl App {
                         if self.sheet_tab_drag.take().is_some() {
                             return Task::none();
                         }
-                        if std::mem::take(&mut self.sheet_tab_menu) {
+                        if std::mem::take(&mut self.sheet_list_open)
+                            || std::mem::take(&mut self.sheet_tab_menu)
+                        {
                             return Task::none();
                         }
                         if self.grid_context_menu.take().is_some() {
@@ -61477,13 +61501,16 @@ impl App {
             .spacing(0)
             .width(Length::Fill)
             .height(Length::Fill);
-        if self.sheet_tab_menu
+        if (self.sheet_tab_menu || self.sheet_list_open)
             && layout.pane == WorkspacePane::Spreadsheet
             && let Content::Sheets(sheets) = &self.doc().content
         {
-            widget::stack([Element::from(body)])
-                .push(self.sheet_tab_actions(sheets, layout.status_height))
-                .into()
+            let popup = if self.sheet_list_open {
+                self.sheet_list(sheets, layout.status_height)
+            } else {
+                self.sheet_tab_actions(sheets, layout.status_height)
+            };
+            widget::stack([Element::from(body)]).push(popup).into()
         } else {
             body.into()
         }
@@ -61715,8 +61742,12 @@ impl App {
         let tabs = widget::mouse_area(tabs)
             .on_move(|point| Message::SheetTabDragPointer(Some(point)))
             .on_exit(Message::SheetTabDragPointer(None));
+        let list = button(text("シート一覧").size(11))
+            .padding([2, 6])
+            .on_press(Message::OpenSheetList)
+            .style(|_, status| ribbon::toolbar_button(status));
         if self.on_chart_sheet() {
-            return container(tabs).width(Length::FillPortion(3)).into();
+            return row![list, tabs].spacing(2).width(Length::FillPortion(3)).into();
         }
         let horizontal_step = if sheet.right_to_left { -5 } else { 5 };
         let scroll_buttons = [
@@ -61739,12 +61770,43 @@ impl App {
                 )
                 .into()
             }))
+            .push(list)
             .push(tabs)
             .spacing(2)
             .align_y(iced::Alignment::Center)
             .width(Length::FillPortion(3))
             .into()
     }
+    fn sheet_list<'a>(&self, sheets: &'a [Sheet], status_height: u32) -> Element<'a, Message> {
+        let active = self.sheet;
+        widget::responsive(move |viewport| {
+            let entries = sheets.iter().enumerate().filter_map(|(index, sheet)| {
+                sheet.visibility.visible().then(|| {
+                    button(text(&sheet.name).size(13))
+                        .width(Length::Fill)
+                        .padding([4, 7])
+                        .on_press(Message::SelectListedSheet(index))
+                        .style(move |theme, status| {
+                            if index == active {
+                                button::primary(theme, status)
+                            } else {
+                                ribbon::toolbar_button(status)
+                            }
+                        })
+                        .into()
+                })
+            });
+            let rows = sheets.iter().filter(|sheet| sheet.visibility.visible()).count();
+            let bounds = ui_runtime::sheet_tab_menu_bounds(
+                viewport, iced::Size::new(300., (rows.min(12) as f32 * 29. + 12.).max(45.)), status_height,
+            );
+            sheet_tab_popup(
+                scrollable(column(entries)).height(Length::Fill).into(), bounds,
+                5.into(), Message::CloseSheetList,
+            )
+        }).into()
+    }
+
     fn sheet_tab_actions<'a>(
         &'a self,
         sheets: &'a [Sheet],
@@ -61848,37 +61910,7 @@ impl App {
             } else {
                 content.into()
             };
-            let panel = container(content)
-                .width(bounds.width)
-                .height(bounds.height)
-                .padding(menu.panel_padding)
-                .style(|_| container::Style {
-                    background: Some(Color::WHITE.into()),
-                    border: iced::Border {
-                        width: 1.,
-                        color: Color::from_rgb8(183, 193, 204),
-                        radius: 3.0.into(),
-                    },
-                    shadow: iced::Shadow {
-                        color: Color::from_rgba(0., 0., 0., 0.2),
-                        offset: iced::Vector::new(0., 2.),
-                        blur_radius: 8.,
-                    },
-                    ..Default::default()
-                });
-            let panel = widget::mouse_area(panel)
-                .on_press(Message::Noop)
-                .on_right_press(Message::Noop);
-            let backdrop = widget::mouse_area(
-                widget::Space::new()
-                    .width(Length::Fill)
-                    .height(Length::Fill),
-            )
-            .on_press(Message::CloseSheetTabMenu)
-            .on_right_press(Message::CloseSheetTabMenu);
-            widget::stack([Element::from(backdrop)])
-                .push(widget::pin(panel).position(Point::new(bounds.x, bounds.y)))
-                .into()
+            sheet_tab_popup(content, bounds, menu.panel_padding.into(), Message::CloseSheetTabMenu)
         })
         .into()
     }
@@ -63614,6 +63646,45 @@ fn canvas_event_cursor(
         }
         _ => cursor,
     }
+}
+
+fn sheet_tab_popup<'a>(
+    content: Element<'a, Message>,
+    bounds: Rectangle,
+    padding: iced::Padding,
+    close: Message,
+) -> Element<'a, Message> {
+    let panel = container(content)
+        .width(bounds.width)
+        .height(bounds.height)
+        .padding(padding)
+        .style(|_| container::Style {
+            background: Some(Color::WHITE.into()),
+            border: iced::Border {
+                width: 1.,
+                color: Color::from_rgb8(183, 193, 204),
+                radius: 3.0.into(),
+            },
+            shadow: iced::Shadow {
+                color: Color::from_rgba(0., 0., 0., 0.2),
+                offset: iced::Vector::new(0., 2.),
+                blur_radius: 8.,
+            },
+            ..Default::default()
+        });
+    let panel = widget::mouse_area(panel)
+        .on_press(Message::Noop)
+        .on_right_press(Message::Noop);
+    let backdrop = widget::mouse_area(
+        widget::Space::new()
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .on_press(close.clone())
+    .on_right_press(close);
+    widget::stack([Element::from(backdrop)])
+        .push(widget::pin(panel).position(Point::new(bounds.x, bounds.y)))
+        .into()
 }
 
 struct ScrollDraggedSheetTabs {
