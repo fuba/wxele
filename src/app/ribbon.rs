@@ -937,7 +937,7 @@ impl App {
                 .padding(spec.padding)
                 .on_input_maybe(enabled.then_some(Message::SheetPhoneticSizeDraft))
                 .on_submit_maybe(on_submit),
-            "印刷・PDF で使う読みのサイズ（pt）。セル上では小さめに表示します。Enter で適用",
+            &spec.hint,
         );
         if caption {
             column![text(spec.label.as_str()).size(spec.text_size), input]
@@ -1397,12 +1397,14 @@ impl App {
                             .any(|&dirty| dirty)
                     {
                         let default = sample.default_phonetic_font();
+                        let default_size = default.size;
                         let reading_style = sample.phonetic_font.get_or_insert(default);
                         if self.sheet_phonetic_font_drafts_dirty[0]
-                            && let Some(size) = sheet_phonetic_font_size(
-                                &self.sheet_phonetic_size,
-                                self.is_legacy_xls(),
-                            )
+                            && let Some(size) = if self.sheet_phonetic_size.trim().is_empty() {
+                                cell_with_reading.is_some().then_some(default_size)
+                            } else {
+                                sheet_phonetic_font_size(&self.sheet_phonetic_size, self.is_legacy_xls())
+                            }
                         {
                             reading_style.size = size;
                             previewing_print_size = true;

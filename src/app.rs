@@ -1539,6 +1539,52 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn clearing_the_phonetic_size_restores_the_parent_ratio_and_preserves_style() {
+        for extension in ["xlsx", "xls"] {
+            let mut app = app();
+            let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+                unreachable!()
+            };
+            sheets[0].ensure_cell(1, 1).style.size = 12.;
+            let path = std::env::temp_dir().join(format!(
+                "wxele-ruby-size-reset-{}.{}",
+                new_chart_id(), extension
+            ));
+            app.path = path.display().to_string();
+            let _ = app.update(Message::CellInput("東京".into()));
+            let _ = app.update(Message::Save);
+            let _ = app.update(Message::SheetPhoneticDraft("とうきょう".into()));
+            let _ = app.update(Message::ApplySheetPhonetic);
+            let _ = app.update(Message::SheetPhoneticColorDraft("#123456".into()));
+            let _ = app.update(Message::ApplySheetPhoneticColor);
+            let _ = app.update(Message::ToggleSheetPhonetic(PhoneticEmphasis::Bold));
+            let _ = app.update(Message::SheetPhoneticSizeDraft("12".into()));
+            let _ = app.update(Message::ApplySheetPhoneticSize);
+            let font = |doc: &Document| {
+                let Content::Sheets(sheets) = &doc.content else {
+                    unreachable!()
+                };
+                sheets[0].cell(1, 1).unwrap().phonetic_font.clone().unwrap()
+            };
+            let original = font(app.doc());
+            let expected = Style { size: 5.05, ..original.clone() };
+            assert_eq!(original.size, 12.);
+            assert!(original.bold);
+            let _ = app.update(Message::SheetPhoneticSizeDraft(String::new()));
+            let _ = app.update(Message::ApplySheetPhoneticSize);
+            assert_eq!(font(app.doc()), expected);
+            let _ = app.update(Message::Undo);
+            assert_eq!(font(app.doc()), original);
+            let _ = app.update(Message::Redo);
+            let _ = app.update(Message::Save);
+            assert!(!app.doc().dirty, "{}", app.status);
+            let reopened = font(&formats::open(&path).unwrap());
+            assert_eq!((reopened.size, reopened.color, reopened.bold), (5.05, [18, 52, 86], true));
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
     fn xls_phonetic_size_matches_the_reopened_workbook() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -58912,7 +58958,7 @@ impl App {
                     return task;
                 }
                 enum Edit {
-                    Size(f32),
+                    Size(Option<f32>),
                     Family(String),
                     Color([u8; 3]),
                     Reset,
@@ -58922,16 +58968,15 @@ impl App {
                         if !self.sheet_phonetic_font_drafts_dirty[0] {
                             return Task::none();
                         }
-                        let Some(size) = sheet_phonetic_font_size(
-                            &self.sheet_phonetic_size,
-                            self.is_legacy_xls(),
-                        ) else {
+                        let input = self.sheet_phonetic_size.trim();
+                        let size = sheet_phonetic_font_size(input, self.is_legacy_xls());
+                        if !input.is_empty() && size.is_none() {
                             let minimum = sheet_phonetic_min_size(self.is_legacy_xls());
                             self.status = format!(
                                 "読み仮名の文字サイズを {minimum}〜409 pt で入力してください"
                             );
                             return Task::none();
-                        };
+                        }
                         Edit::Size(size)
                     }
                     Message::ApplySheetPhoneticColor => {
@@ -58976,7 +59021,10 @@ impl App {
                     .filter_map(|(position, cell)| {
                         let mut font = self.sheet_phonetic_font_for(cell, reset);
                         match &edit {
-                            Edit::Size(size) => font.size = *size,
+                            Edit::Size(None) if cell.phonetic_font.is_none() => return None,
+                            Edit::Size(size) => {
+                                font.size = size.unwrap_or_else(|| cell.default_phonetic_font().size);
+                            }
                             Edit::Color(color) => font.color = *color,
                             Edit::Family(family) => font.font.clone_from(family),
                             Edit::Reset => {}

@@ -635,6 +635,9 @@ pub extern "C" fn sheet_ruby_spec(index: u32, part: u32) -> u64 {
             word_decoration_string("同じ親文字が複数ある場合の出現順")
         }
         3 if index == Reading as u32 => word_decoration_string("読み仮名を入力して Enter で適用"),
+        3 if index == Size as u32 => word_decoration_string(
+            "印刷・PDF の読みサイズ（pt）。Enter で適用。空欄で親文字に合わせたサイズに戻す",
+        ),
         3 if index == Remove as u32 => word_decoration_string(
             "親文字を指定して個別に削除。親文字が空欄ならセル内の読みをすべて削除します",
         ),
