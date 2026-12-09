@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- `eb94c09f` の Windows x64 ZIP をローカルで作成し、展開した935ファイルを目録と SHA-256 で照合した。展開版から6形式・計17ページを出力し、各PDFが前版の同じ文書の直接出力とバイト一致した。Microsoft Print to PDF の用紙寸法差は最大0.04 pt、描画境界差は96 dpiで最大1 px。配布物は `dist/windows-eb94c09f/`、証跡は `artifacts/windows-six-format-eb94c09f/`。
+
 - `ccf767d5` の Windows x64 版でドーナツグラフの「個別ラベル」が2段で表示されることを確認した。先頭の点の文言をリボンで変更して保存し、XLSX と開き直したブックのグラフ単独 PDF に文言が1件ずつ残った。同じシートの円グラフの PDF は変更前後でバイト一致した。証跡は `artifacts/doughnut-point-label-layout/`。
 
 - 円・ドーナツグラフの「個別ラベル」を2段にまとめた。点番号・文言・適用・セルリンク・自動に戻す操作を上段に、位置・表示・点の切り離しを下段に配置した。Windows x64 の円グラフの実画面で見出しと下段を確認し、先頭の点に設定した文言が XLSX と単独印刷 PDF に1件ずつ残ることを確認した。証跡は `artifacts/chart-point-label-layout/`。
