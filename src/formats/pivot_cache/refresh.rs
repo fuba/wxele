@@ -1635,6 +1635,9 @@ pub(crate) fn detail_sheet(
         || cursor.1 < first_value
         || cursor.1 > last_value
         || cursor.1 > right
+        || destination
+            .cell(cursor.0, cursor.1)
+            .is_none_or(|cell| cell.input.is_empty())
     {
         return Err("明細を表示する値セルを選択してください".into());
     }

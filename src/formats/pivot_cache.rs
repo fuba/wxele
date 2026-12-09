@@ -8574,6 +8574,12 @@ mod tests {
         }
         assert!(detail_sheet(&matrix, 0, (4, 5)).is_err());
         assert!(detail_sheet(&matrix, 0, (5, 6)).is_err());
+        let mut cleared = matrix.clone();
+        let Content::Sheets(sheets) = &mut cleared.content else {
+            panic!()
+        };
+        sheets[0].ensure_cell(5, 5).input.clear();
+        assert!(detail_sheet(&cleared, 0, (5, 5)).is_err());
         for mode in [
             "manual",
             "caption",
