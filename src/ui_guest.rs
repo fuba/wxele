@@ -4049,6 +4049,26 @@ const ERASE_ICON: [[u8; 5]; 6] = [
     line(3, 24, 24, 24),
 ];
 
+const TEXT_FORMAT_ICON: [[u8; 5]; 5] = [
+    line(4, 22, 11, 4),
+    line(11, 4, 18, 22),
+    line(7, 15, 15, 15),
+    line(21, 10, 24, 10),
+    line(23, 10, 23, 22),
+];
+const ZERO_ICON: [[u8; 5]; 10] = [
+    line(13, 3, 17, 5),
+    line(17, 5, 19, 9),
+    line(19, 9, 19, 17),
+    line(19, 17, 17, 21),
+    line(17, 21, 13, 23),
+    line(13, 23, 9, 21),
+    line(9, 21, 7, 17),
+    line(7, 17, 7, 9),
+    line(7, 9, 9, 5),
+    line(9, 5, 13, 3),
+];
+
 #[unsafe(no_mangle)]
 pub extern "C" fn toolbar_icon_raster(code: u32) -> u64 {
     use ui_abi::ToolbarIcon::*;
@@ -4118,13 +4138,7 @@ pub extern "C" fn toolbar_icon_raster(code: u32) -> u64 {
         ],
         NoBorders => &[rectangle(3, 3, 20, 20), line(2, 24, 24, 2)],
         SheetHeadings => &SHEET_HEADINGS_ICON,
-        TextFormat => &[
-            line(4, 22, 11, 4),
-            line(11, 4, 18, 22),
-            line(7, 15, 15, 15),
-            line(21, 10, 24, 10),
-            line(23, 10, 23, 22),
-        ],
+        TextFormat => &TEXT_FORMAT_ICON,
         Ruby => &[
             line(5, 5, 9, 5),
             line(11, 5, 15, 5),
@@ -4132,18 +4146,7 @@ pub extern "C" fn toolbar_icon_raster(code: u32) -> u64 {
             rectangle(5, 10, 7, 11),
             rectangle(14, 10, 7, 11),
         ],
-        Zero => &[
-            line(13, 3, 17, 5),
-            line(17, 5, 19, 9),
-            line(19, 9, 19, 17),
-            line(19, 17, 17, 21),
-            line(17, 21, 13, 23),
-            line(13, 23, 9, 21),
-            line(9, 21, 7, 17),
-            line(7, 17, 7, 9),
-            line(7, 9, 9, 5),
-            line(9, 5, 13, 3),
-        ],
+        Zero => &ZERO_ICON,
         Copy => &[
             rectangle(3, 3, 15, 17),
             [10, 8, 8, 15, 17],
@@ -5020,17 +5023,24 @@ pub extern "C" fn dimension_button(index: u32, part: u32) -> u64 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn clipboard_commands(flags: i32) -> u32 {
-    use ui_abi::{ClipboardButton, RIBBON_CONTROL_ENABLED};
-    let paste =
-        (ClipboardButton::Paste as u8 + 1) | (u8::from(flags & 1 == 0) * RIBBON_CONTROL_ENABLED);
-    let copy = (ClipboardButton::Copy as u8 + 1) | RIBBON_CONTROL_ENABLED;
-    let cut = if flags & 2 != 0 {
-        (ClipboardButton::Cut as u8 + 1) | (u8::from(flags & 1 == 0) * RIBBON_CONTROL_ENABLED)
-    } else {
-        0
+pub extern "C" fn clipboard_commands(flags: u32) -> u64 {
+    use ui_abi::{
+        CLIPBOARD_CAN_CUT, CLIPBOARD_COPIED_CELLS, CLIPBOARD_READ_ONLY, CLIPBOARD_SHEET,
+        ClipboardButton::*, RIBBON_CONTROL_ENABLED,
     };
-    u32::from_le_bytes([paste, copy, cut, 0])
+    let editable = flags & CLIPBOARD_READ_ONLY == 0;
+    let command = |item, enabled| (item as u8 + 1) | (u8::from(enabled) * RIBBON_CONTROL_ENABLED);
+    let cut = (flags & CLIPBOARD_CAN_CUT != 0).then_some(command(Cut, editable));
+    let partial_paste = (flags & CLIPBOARD_SHEET != 0).then(|| {
+        let enabled = editable && flags & CLIPBOARD_COPIED_CELLS != 0;
+        [command(PasteStyles, enabled), command(PasteValues, enabled)]
+    });
+    [command(Paste, editable), command(Copy, true)]
+        .into_iter()
+        .chain(cut)
+        .chain(partial_paste.into_iter().flatten())
+        .enumerate()
+        .fold(0, |plan, (index, item)| plan | (u64::from(item) << (index * 8)))
 }
 
 #[unsafe(no_mangle)]
@@ -5055,16 +5065,19 @@ pub extern "C" fn clipboard_button(index: u32, part: u32) -> u64 {
         line(8, 16, 20, 3),
         line(18, 16, 6, 3),
     ];
-    let (label, icon): (&str, &[[u8; 5]]) = match ui_abi::ClipboardButton::ALL.get(index as usize) {
-        Some(Paste) => ("貼り付け", &PASTE),
-        Some(Copy) => ("コピー", &COPY),
-        Some(Cut) => ("切り取り", &CUT),
+    let (label, icon, min_width, help): (&str, &[[u8; 5]], u8, &str) = match ui_abi::ClipboardButton::ALL.get(index as usize) {
+        Some(Paste) => ("貼り付け", &PASTE, 68, "貼り付け"),
+        Some(Copy) => ("コピー", &COPY, 68, "コピー"),
+        Some(Cut) => ("切り取り", &CUT, 68, "切り取り"),
+        Some(PasteStyles) => ("書式貼付", &TEXT_FORMAT_ICON, 48, "アプリでコピーしたセルの書式を貼り付けます"),
+        Some(PasteValues) => ("値貼付", &ZERO_ICON, 48, "アプリでコピーしたセルの値と計算結果を貼り付けます"),
         None => return 0,
     };
     match part {
         0 => word_decoration_string(label),
-        1 => u64::from_le_bytes(compact_command_metrics(label, 68)),
+        1 => u64::from_le_bytes(compact_command_metrics(label, min_width)),
         2 => icon_descriptor(icon),
+        3 => word_decoration_string(help),
         _ => 0,
     }
 }

@@ -134,7 +134,7 @@ struct UiRuntime {
     view_groups: TypedFunc<(u32, u32), u64>,
     search: TypedFunc<(i32, i32, i32), u64>,
     search_button: TypedFunc<(u32, u32), u64>,
-    clipboard_commands: TypedFunc<i32, u32>,
+    clipboard_commands: TypedFunc<u32, u64>,
     clipboard_button: TypedFunc<(u32, u32), u64>,
     slide_structure_commands: TypedFunc<(u32, u32, u32), u64>,
     slide_structure_button: TypedFunc<(u32, u32), u64>,
@@ -3362,31 +3362,35 @@ pub(super) fn dimension_button(item: DimensionCommand) -> &'static RibbonButton 
 }
 
 pub(super) fn clipboard_commands(
+    kind: Kind,
     read_only: bool,
     cut_available: bool,
+    copied_cells: bool,
 ) -> impl Iterator<Item = (ClipboardButton, bool)> {
+    use crate::ui_abi::{CLIPBOARD_CAN_CUT, CLIPBOARD_COPIED_CELLS, CLIPBOARD_READ_ONLY, CLIPBOARD_SHEET};
+    let flags = (u32::from(read_only) * CLIPBOARD_READ_ONLY)
+        | (u32::from(cut_available) * CLIPBOARD_CAN_CUT)
+        | (u32::from(kind == Kind::Spreadsheet) * CLIPBOARD_SHEET)
+        | (u32::from(copied_cells) * CLIPBOARD_COPIED_CELLS);
     let plan = UI.with_borrow_mut(|ui| {
         ui.clipboard_commands
-            .call(
-                &mut ui.store,
-                i32::from(read_only) | (i32::from(cut_available) << 1),
-            )
+            .call(&mut ui.store, flags)
             .expect("build Clipboard ribbon in Wasm")
     });
     ribbon_control_states(plan.to_le_bytes(), &ClipboardButton::ALL)
 }
 
-pub(super) fn clipboard_button(item: ClipboardButton) -> &'static RibbonButton {
-    static BUTTONS: [OnceLock<RibbonButton>; ClipboardButton::ALL.len()] =
+pub(super) fn clipboard_button(item: ClipboardButton) -> &'static (RibbonButton, String) {
+    static BUTTONS: [OnceLock<(RibbonButton, String)>; ClipboardButton::ALL.len()] =
         [const { OnceLock::new() }; ClipboardButton::ALL.len()];
     BUTTONS[item as usize].get_or_init(|| {
         UI.with_borrow_mut(|ui| {
-            let [label, metrics, icon] = [0, 1, 2].map(|part| {
+            let [label, metrics, icon, help] = [0, 1, 2, 3].map(|part| {
                 ui.clipboard_button
                     .call(&mut ui.store, (item as u32, part))
                     .expect("read Clipboard ribbon button from Wasm")
             });
-            ui.ribbon_button(label, metrics, icon)
+            (ui.ribbon_button(label, metrics, icon), ui.text(help))
         })
     })
 }
@@ -7190,9 +7194,9 @@ mod tests {
     #[test]
     fn bundled_guest_disables_only_paste_for_read_only_documents() {
         let commands = |read_only| {
-            clipboard_commands(read_only, true)
+            clipboard_commands(Kind::Document, read_only, true, false)
                 .map(|(item, enabled)| {
-                    let button = clipboard_button(item);
+                    let (button, _) = clipboard_button(item);
                     assert!(!button.icon.is_empty());
                     assert_eq!((button.height, button.text_size), (60, 15.));
                     (button.label.as_str(), enabled)
@@ -7207,7 +7211,31 @@ mod tests {
             commands(true),
             [("貼り付け", false), ("コピー", true), ("切り取り", false)]
         );
-        assert_eq!(clipboard_commands(false, false).count(), 2);
+        assert_eq!(clipboard_commands(Kind::Presentation, false, false, false).count(), 2);
+    }
+
+    #[test]
+    fn wasm_offers_partial_paste_only_for_an_editable_sheet_with_copied_cells() {
+        for kind in [Kind::Spreadsheet, Kind::Document, Kind::Presentation] {
+            for read_only in [false, true] {
+                for copied in [false, true] {
+                    let partial = clipboard_commands(kind, read_only, copied, copied)
+                        .filter(|(item, _)| matches!(item, ClipboardButton::PasteStyles | ClipboardButton::PasteValues))
+                        .collect::<Vec<_>>();
+                    if kind == Kind::Spreadsheet {
+                        assert_eq!(partial.len(), 2);
+                        assert!(partial.iter().all(|(_, enabled)| *enabled == (!read_only && copied)));
+                        for ((item, _), width) in partial.into_iter().zip([72, 57]) {
+                            let (button, help) = clipboard_button(item);
+                            assert_eq!((button.width, button.height, button.text_size), (width, 60, 15.));
+                            assert!(!help.is_empty() && !button.icon.is_empty());
+                        }
+                    } else {
+                        assert!(partial.is_empty());
+                    }
+                }
+            }
+        }
     }
 
     #[test]

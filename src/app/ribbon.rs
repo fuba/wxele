@@ -16197,64 +16197,34 @@ impl App {
         use crate::ui_abi::ClipboardButton;
         use IconKind::*;
         let mut groups = row![].spacing(4).align_y(iced::Alignment::Center);
-        let partial_paste_enabled = !self.doc().read_only
-            && self.cell_clipboard_available()
+        let cut_available = self.cell_clipboard_available();
+        let copied_cells = cut_available
             && self
                 .sheet_clipboard
                 .as_ref()
                 .is_some_and(|(_, _, buffer)| !buffer.cut);
         groups = groups.push(home_group(
             "クリップボード",
-            row![]
-                .spacing(2)
-                .extend(
-                    ui_runtime::clipboard_commands(
-                        self.doc().read_only,
-                        self.cell_clipboard_available(),
-                    )
+            row![].spacing(2).extend(
+                ui_runtime::clipboard_commands(
+                    self.doc().kind(), self.doc().read_only, cut_available, copied_cells,
+                )
                     .map(|(item, enabled)| {
                         let message = match item {
                             ClipboardButton::Paste => Message::Paste,
                             ClipboardButton::Copy => Message::Copy,
                             ClipboardButton::Cut => Message::Cut,
+                            ClipboardButton::PasteStyles => Message::PasteCellStyles,
+                            ClipboardButton::PasteValues => Message::PasteCellValues,
                         };
-                        let spec = ui_runtime::clipboard_button(item);
+                        let (spec, help) = ui_runtime::clipboard_button(item);
                         hint(
                             described_command(spec, enabled.then_some(message))
                                 .style(|_, status| command_style(status, false)),
-                            &spec.label,
+                            help.as_str(),
                         )
                     }),
-                )
-                .extend(
-                    [
-                        (
-                            TextFormat,
-                            "書式貼付",
-                            Message::PasteCellStyles,
-                            "アプリでコピーしたセルの書式を貼り付けます",
-                        ),
-                        (
-                            Zero,
-                            "値貼付",
-                            Message::PasteCellValues,
-                            "アプリでコピーしたセルの値と計算結果を貼り付けます",
-                        ),
-                    ]
-                    .into_iter()
-                    .filter(|_| self.doc().kind() == Kind::Spreadsheet)
-                    .map(|(icon, label, message, help)| {
-                        hint(
-                            command_toggle(
-                                icon,
-                                label,
-                                partial_paste_enabled.then_some(message),
-                                false,
-                            ),
-                            help,
-                        )
-                    }),
-                ),
+            ),
         ));
         let default_style = Style::default();
         let default_cell_style = Cell::default().style;

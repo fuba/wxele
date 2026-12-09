@@ -1024,11 +1024,24 @@ pub enum ClipboardButton {
     Paste,
     Copy,
     Cut,
+    PasteStyles,
+    PasteValues,
 }
 
 impl ClipboardButton {
-    pub const ALL: [Self; 3] = [Self::Paste, Self::Copy, Self::Cut];
+    pub const ALL: [Self; 5] = [
+        Self::Paste,
+        Self::Copy,
+        Self::Cut,
+        Self::PasteStyles,
+        Self::PasteValues,
+    ];
 }
+
+pub const CLIPBOARD_READ_ONLY: u32 = 1;
+pub const CLIPBOARD_CAN_CUT: u32 = 2;
+pub const CLIPBOARD_SHEET: u32 = 4;
+pub const CLIPBOARD_COPIED_CELLS: u32 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
