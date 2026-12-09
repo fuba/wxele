@@ -100,7 +100,7 @@ pub(crate) fn edit_ruby_size(
     doc: &mut Document,
     selection: Range<usize>,
     reading: &str,
-    size: u16,
+    size: Option<u16>,
 ) -> Result<bool> {
     edit_ruby_with_format(
         doc,
@@ -114,7 +114,7 @@ pub(crate) fn edit_ruby_size(
 #[derive(Clone, Copy)]
 enum RubyFormat {
     Alignment(super::word_runs::RubyAlignment),
-    Size(u16),
+    Size(Option<u16>),
 }
 
 fn edit_ruby_with_format(
@@ -202,7 +202,9 @@ fn edit_ruby_with_format(
         reading.map(|text| RubyReading {
             text,
             size: match format {
-                Some(RubyFormat::Size(size)) => Some(size),
+                Some(RubyFormat::Size(size)) => {
+                    Some(size.unwrap_or_else(|| default_edit_ruby_size(f32::from(base_size) / 2.)))
+                }
                 _ => None,
             },
             raise_half_points: 0,
@@ -281,6 +283,10 @@ pub(super) fn ruby_base_sizes(
 
 fn ruby_half_points(size: f32) -> u16 {
     (size * 2.).round().clamp(1., 2000.) as u16
+}
+
+pub(super) fn default_edit_ruby_size(base_points: f32) -> u16 {
+    ruby_half_points(crate::model::default_ruby_size(base_points))
 }
 
 pub(super) fn ruby_base_size_at(
@@ -1653,7 +1659,7 @@ mod tests {
             r#"<w:document xmlns:w="{W}"><w:body><w:p><w:r><w:ruby><w:rubyPr><w:hps w:val="6pt"/></w:rubyPr><w:rt><w:r><w:rPr><w:b/><w:sz w:val="6pt"/></w:rPr><w:t>とう</w:t></w:r><w:hyperlink w:anchor="reading"><w:r><w:rPr><w:i/></w:rPr><w:t>きょう</w:t></w:r></w:hyperlink></w:rt><w:rubyBase><w:r><w:t>東京</w:t></w:r></w:rubyBase></w:ruby></w:r></w:p><w:sectPr/></w:body></w:document>"#
         ).into_bytes());
         let mut doc = docx::read(package).unwrap();
-        assert!(!edit_ruby_size(&mut doc, 0.."東京".len(), "とうきょう", 12).unwrap());
+        assert!(!edit_ruby_size(&mut doc, 0.."東京".len(), "とうきょう", Some(12)).unwrap());
         assert!(edit_ruby_reading(&mut doc, 0.."東京".len(), Some("ひがしきょう")).unwrap());
         let saved = docx::write(&doc).unwrap();
         let root = saved.get("word/document.xml").unwrap();

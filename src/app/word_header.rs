@@ -373,7 +373,7 @@ mod tests {
         assert_eq!(app.word_header_ruby, "とうきょう");
         let before = state(&app);
         let original_size = app.word_header_ruby_size;
-        let _ = app.update(Message::WordHeaderRubySize(8));
+        let _ = app.update(Message::WordHeaderRubySize(Some(8)));
         assert_eq!(app.word_header_ruby_size, Some(8));
         assert!(
             app.doc()
@@ -381,6 +381,10 @@ mod tests {
                 .values()
                 .any(|part| String::from_utf8_lossy(part).contains(r#"<w:hps w:val="8""#))
         );
+        let _ = app.update(Message::WordHeaderRubySize(None));
+        assert_eq!(app.word_header_ruby_size, original_size);
+        assert_eq!(app.word_header_ruby, "とうきょう");
+        let _ = app.update(Message::Undo);
         let _ = app.update(Message::Undo);
         assert_eq!(app.word_header_ruby_size, original_size);
         assert_eq!(state(&app), before);

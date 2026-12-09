@@ -17089,11 +17089,16 @@ fn toolbar_divider(height: u32) -> Element<'static, Message> {
         .into()
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct RubyPointSize(u16);
+struct RubyPointSize(Option<u16>);
 
 impl std::fmt::Display for RubyPointSize {
     fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(output, "{} pt", f32::from(self.0) / 2.)
+        if let Some(size) = self.0 {
+            write!(output, "{} pt", f32::from(size) / 2.)
+        } else {
+            let spec = ui_runtime::word_ruby_field(crate::ui_abi::WordRubyControl::SizeDefault, false);
+            output.write_str(&spec.label)
+        }
     }
 }
 
@@ -17116,8 +17121,10 @@ fn word_ruby_size_picker(
         sizes.insert(index, size);
     }
     pick_list(
-        sizes.into_iter().map(RubyPointSize).collect::<Vec<_>>(),
-        current.map(RubyPointSize),
+        std::iter::once(RubyPointSize(None))
+            .chain(sizes.into_iter().map(|size| RubyPointSize(Some(size))))
+            .collect::<Vec<_>>(),
+        current.map(|size| RubyPointSize(Some(size))),
         move |size| {
             if header {
                 Message::WordHeaderRubySize(size.0)

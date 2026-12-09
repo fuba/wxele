@@ -89,7 +89,7 @@ pub enum Edit {
     },
     RubySize {
         selection: Range<usize>,
-        size: u16,
+        size: Option<u16>,
     },
     InsertField {
         selection: Range<usize>,
@@ -965,16 +965,48 @@ pub(crate) fn edit_at(
         }
         Edit::RubySize { selection, size } => {
             let styles = Styles::read(&package)?;
-            let paragraph = at_mut(&mut header, &location)?;
+            let paragraph = at(&header, &location)?;
             let mut atoms = atoms::read(paragraph)?;
+            let table_styles = if size.is_none() {
+                styles
+                    .body_styles(&header)?
+                    .into_iter()
+                    .find(|(p, _)| std::ptr::eq(*p, paragraph))
+                    .map(|(_, layers)| layers)
+            } else {
+                None
+            };
             let changed = atoms::update_existing_ruby(&mut atoms, selection, |ruby| {
+                let size = match size {
+                    Some(size) => size,
+                    None => {
+                        let mut run = ruby
+                            .child_ns("rubyBase", W)
+                            .and_then(super::docx_styles::first_run)
+                            .cloned()
+                            .ok_or("ルビの親文字がありません")?;
+                        if !styles.has_explicit_ruby_run_size(&run)?
+                            && let Some(size) = super::word_runs::ruby_base_size(ruby.child_ns("rubyPr", W))
+                        {
+                            super::word_runs::apply_ruby_base_size(&mut run, size);
+                        }
+                        let effective = styles.resolve_table_run(
+                            paragraph,
+                            Some(&run),
+                            table_styles.as_deref().unwrap_or_default(),
+                        )?;
+                        super::word_selection::default_edit_ruby_size(
+                            docx::style(&effective, &docx::paragraph_text(&run)).size,
+                        )
+                    }
+                };
                 super::word_selection::update_ruby_size(ruby, size, &styles)
             })?
             .ok_or("既存のルビの親文字全体を選択してください")?;
             if !changed {
                 return Ok(None);
             }
-            atoms::write(paragraph, atoms);
+            atoms::write(at_mut(&mut header, &location)?, atoms);
         }
         Edit::RemoveRuby { selection } => {
             let paragraph = at_mut(&mut header, &location)?;

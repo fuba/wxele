@@ -262,10 +262,11 @@ pub enum WordRubyControl {
     Next,
     AlignmentPicker,
     SizePicker,
+    SizeDefault,
 }
 
 impl WordRubyControl {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Group,
         Self::Focus,
         Self::Reading,
@@ -282,6 +283,7 @@ impl WordRubyControl {
         Self::Next,
         Self::AlignmentPicker,
         Self::SizePicker,
+        Self::SizeDefault,
     ];
 }
 pub const SHEET_RUBY_EDITABLE: u32 = 1;

@@ -26820,7 +26820,7 @@ mod format_editor_tests {
             Some("とうきょう")
         );
         let old_size = app.word_editor.ruby_size_at(app.editor.cursor());
-        let _ = app.update(Message::WordRubySize(8));
+        let _ = app.update(Message::WordRubySize(Some(8)));
         assert_eq!(app.word_editor.ruby_size_at(app.editor.cursor()), Some(8));
         assert_eq!(app.word_ruby, "とうきょう");
         assert!(
@@ -26830,6 +26830,10 @@ mod format_editor_tests {
                 .unwrap()
                 .contains(r#"<w:hps w:val="8""#)
         );
+        let _ = app.update(Message::WordRubySize(None));
+        assert_eq!(app.word_editor.ruby_size_at(app.editor.cursor()), old_size);
+        assert_eq!(app.word_ruby, "とうきょう");
+        let _ = app.update(Message::Undo);
         let _ = app.update(Message::Undo);
         let _ = app.update(Message::Editor(text_editor::Action::Move(
             text_editor::Motion::DocumentEnd,
@@ -36415,7 +36419,7 @@ pub enum Message {
     SubmitSheetPhonetic,
     WordRubyBaseDraft(String),
     WordRubyAlignment(RubyAlignment),
-    WordRubySize(u16),
+    WordRubySize(Option<u16>),
     ApplyWordRuby,
     RemoveWordRuby,
     WordPositionDraft(String),
@@ -36540,7 +36544,7 @@ pub enum Message {
     WordHeaderRubyBaseDraft(String),
     ApplyWordHeaderRuby,
     WordHeaderRubyAlignment(RubyAlignment),
-    WordHeaderRubySize(u16),
+    WordHeaderRubySize(Option<u16>),
     RemoveWordHeaderRuby,
     DifferentFirst(bool),
     DifferentOddEven(bool),
@@ -38355,7 +38359,7 @@ impl App {
                         .find(|pair| pair[0] == "--capture-ruby-half-points")
                         .and_then(|pair| pair[1].parse().ok())
                     {
-                        let _ = app.update(Message::WordRubySize(size));
+                        let _ = app.update(Message::WordRubySize(Some(size)));
                     }
                     let _ = app.update(Message::Save);
                 }

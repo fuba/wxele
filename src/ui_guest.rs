@@ -708,6 +708,7 @@ pub extern "C" fn word_ruby_spec(index: u32, part: u32, header: i32) -> u64 {
             &[],
             "ルビの文字サイズ",
         ),
+        SizeDefault => ("既定", [0; 8], &[], "親文字に合わせた読みの文字サイズ"),
         Previous => (
             "前のルビ",
             button("前のルビ"),
