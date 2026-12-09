@@ -106,6 +106,6 @@ $results | ForEach-Object { Write-Output "$($_.format): $($_.pages) pages verifi
 if ($CompareDrawingBounds) {
     $drawingReport = Join-Path $directory.FullName 'drawing-bounds.json'
     & $python (Join-Path $PSScriptRoot 'compare-print-drawing-bounds.py') $pdfRenderer $verification $drawingReport $DrawingTolerancePx
-    if ($LASTEXITCODE -ne 0) { throw "Drawing bounds comparison failed. Report: $drawingReport" }
-    Write-Output "Drawing bounds verified at 96 dpi. Report: $drawingReport"
+    if ($LASTEXITCODE -ne 0) { throw "Drawing comparison failed. Report: $drawingReport" }
+    Write-Output "Drawing bounds and ink verified at 96 dpi. Report: $drawingReport"
 }
