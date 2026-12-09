@@ -20221,9 +20221,14 @@ mod format_editor_tests {
     }
 
     #[test]
-    fn ribbon_sizes_apply_to_selected_visible_dimensions_in_one_undo() {
+    fn ribbon_sizes_apply_to_headings_and_cell_ranges_in_one_undo() {
         use crate::sheet_edit::Axis;
-        for (axis, size) in [(Axis::Column, "88"), (Axis::Row, "27")] {
+        for (axis, size, by_heading) in [
+            (Axis::Column, "88", true),
+            (Axis::Row, "27", true),
+            (Axis::Column, "88", false),
+            (Axis::Row, "27", false),
+        ] {
             let mut app = app();
             let Content::Sheets(sheets) = &mut app.doc_mut().content else {
                 unreachable!()
@@ -20233,8 +20238,13 @@ mod format_editor_tests {
             let old_rows = sheets[0].heights.clone();
             let old_columns = sheets[0].widths.clone();
 
-            let _ = app.update(Message::GridSelectDimension(axis, 2));
-            let _ = app.update(Message::GridExtendDimension(axis, 4));
+            if by_heading {
+                let _ = app.update(Message::GridSelectDimension(axis, 2));
+                let _ = app.update(Message::GridExtendDimension(axis, 4));
+            } else {
+                let _ = app.update(Message::GridSelect(4, 4));
+                let _ = app.update(Message::GridShiftSelect(2, 2));
+            }
             let _ = app.update(Message::CellSizeDraft(axis, size.into()));
             let _ = app.update(Message::ApplyCellSize(axis));
             let Content::Sheets(sheets) = &app.doc().content else {
@@ -48004,7 +48014,18 @@ impl App {
                     return Task::none();
                 }
                 self.cell_size_drafts[draft] = None;
-                let (first, last) = self.grid_dimension_range(axis, index);
+                let (top, left, bottom, right) = self.selected_range();
+                let (rows, columns) = self.doc().sheet_cell_limits();
+                let (first, last, limit) = match axis {
+                    Axis::Row => (top, bottom, rows),
+                    Axis::Column => (left, right, columns),
+                };
+                // The sheet-wide defaults have separate fields on the ribbon.
+                let (first, last) = if first == 1 && last == limit {
+                    (index, index)
+                } else {
+                    (first, last)
+                };
                 self.resize_sheet_dimensions(axis, first, last, size);
             }
             Message::GridResizeDimension(axis, index, size) => {
