@@ -682,6 +682,8 @@ Linux では、展開した配布物のフォルダで `sh install-linux-desktop
 
 日本語・中国語・韓国語や絵文字の表示には、対応フォントが必要です。システムにインストール済みのフォントに加え、実行ファイルと同じ場所の `fonts`（macOS では `Wxele.app/Contents/Resources/fonts`）にある TTF・TTC・OTF・OTC を、画面と印刷・PDF で使用できます。配布物へ同梱するには、配布可能なフォントとライセンス文書を1つのフォルダに入れ、`scripts/package.ps1` の `-FontDirectory` に指定します。
 
+別の OS で同じ文書を印刷する場合は、文書が指定するフォントの版と太字・斜体を含む書体をそろえると、字形や折り返しの差を抑えられます。表計算ではセルに直接指定したフォントに加えて、ブックのテーマフォントも使います。
+
 配布物を作るときは、`scripts/fetch-release-fonts.ps1 -Output <フォント用フォルダ>` で Noto Sans CJK、Noto Serif CJK、Noto Color Emoji、DejaVu Sans、Carlito、Liberation Sans・Serif・Mono の固定版とライセンスを取得し、SHA-256 を照合します。その出力フォルダを `-FontDirectory` に指定すると配布物に同梱できます。指定フォントが見つからない場合は、Calibri を Carlito、Arial を Liberation Sans、Times New Roman を Liberation Serif、Courier New を Liberation Mono で代替します。この代替は文字表示・印刷と XLSX の列幅計算に使います。
 
 `scripts/verify-package.ps1 -Bundle <展開先> -ReleaseFontDirectory <フォント用フォルダ>` で、配布用フォントとライセンス29ファイルが揃い、展開した配布物に同じ内容が入っていることを確認できます。
