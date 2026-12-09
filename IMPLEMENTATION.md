@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- `e1fad19f` の Windows x64 ZIP と Linux x64 tar.gz をローカルで作成して展開した。Windows の935ファイル・Linux の1,051ファイルと、共通のフォント・ライセンス29ファイルのハッシュを照合した。両版の画面を起動し、6形式・計10ページを印刷した。Windows の仮想プリンターと直接出力は96 dpiの描画境界の差が最大2ピクセル、Linux の検証用 CUPS キューの8ジョブは直接出力とバイト一致だった。監視対象の Windows／WSL のビルドキャッシュは計4,618,512,129バイト。アーカイブと証跡は `artifacts/portable-current-e1fad19f/`。
+
 - `38c09cd9` は Apple Silicon と Intel Mac の両方で、`cargo check --release --locked --offline --tests` が通過した。生成された Wasm は両構成とも現行 Windows x64 実行ファイルの組み込み版とバイト一致し、外部インポート0件、エクスポート212件だった。3 OS の x64／Arm64 計6構成で依存監査が通過した。交差コンパイル検査後の Windows／WSL の監視対象キャッシュは計4,921,684,229バイト。macOS 実機でのリンク、起動、IME、印刷は未検証。証跡は `artifacts/macos-current-38c09cd9/`。
 
 - `9fae532f` の Windows x64 を幅960論理ピクセル・表示倍率125%で起動し、XLSX・XLS の両形式でリボンのふりがなサイズ欄を空にして Enter を押した。A1 は16 ptから6.7 ptへ戻り、保存後に開き直した画面とファイルでも値を確認した。A1 の読みとその他の書式、A2 のふりがなを保持し、両形式の印刷用 PDF は拡大前とバイト一致した。証跡は `artifacts/sheet-ruby-reset-windows-current/`。
