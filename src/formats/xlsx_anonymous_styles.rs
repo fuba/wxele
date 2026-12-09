@@ -815,6 +815,133 @@ fn xls_conversion_accepts_an_unused_font_after_changing_a_reading_style() {
 }
 
 #[test]
+fn xls_conversion_preserves_mixed_ruby_with_duplicate_style_records() {
+    use crate::model::{CellTextRun, Content, Document, Kind, PhoneticRun, new_chart_id};
+
+    let mut document = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut document.content else {
+        unreachable!()
+    };
+    let cell = sheets[0].ensure_cell(1, 1);
+    cell.input = "東京大阪".into();
+    cell.original_input = Some(cell.input.clone());
+    cell.style.font = "Noto Sans CJK JP".into();
+    cell.style.bold = true;
+    cell.rich_text_runs = vec![
+        CellTextRun {
+            range: 0.."東京".len(),
+            size: Some(30.),
+            ..Default::default()
+        },
+        CellTextRun {
+            range: "東京".len().."東京大阪".len(),
+            size: Some(6.),
+            ..Default::default()
+        },
+    ];
+    cell.phonetic_text = Some("とうきょうおおさか".into());
+    cell.phonetic_runs = vec![
+        PhoneticRun {
+            start: 0,
+            end: 2,
+            text: "とうきょう".into(),
+        },
+        PhoneticRun {
+            start: 2,
+            end: 4,
+            text: "おおさか".into(),
+        },
+    ];
+    cell.show_phonetic = true;
+    let mut font = cell.default_phonetic_font();
+    font.size = 16.;
+    cell.phonetic_font = Some(font);
+    let style = cell.style.clone();
+    let neighbor = sheets[0].ensure_cell(1, 2);
+    neighbor.input = "集計".into();
+    neighbor.style = style;
+
+    let mut package = super::write(&document).unwrap();
+    let sheet_part = "xl/worksheets/wxele-sheet1.xml";
+    let styles_part = "xl/styles.xml";
+    let mut sheet = package.get(sheet_part).unwrap();
+    let mut styles = package.get(styles_part).unwrap();
+    let row = sheet
+        .child_ns_mut("sheetData", NS)
+        .unwrap()
+        .child_ns_mut("row", NS)
+        .unwrap();
+    let mut cells = row.elements_mut();
+    let ruby = cells.next().unwrap();
+    let inline = ruby.child_ns_mut("is", NS).unwrap();
+    let phonetic = inline.child_ns_mut("phoneticPr", NS).unwrap();
+    let old_ruby_font = phonetic.attr("fontId").unwrap().parse().unwrap();
+    let mut duplicate_ruby = stylesheet_record(&styles, "fonts", "font", old_ruby_font)
+        .unwrap()
+        .clone();
+    duplicate_ruby.children.reverse();
+    let ruby_font = super::append_item(&mut styles, "fonts", duplicate_ruby);
+    assert_ne!(old_ruby_font, ruby_font);
+    phonetic.set("fontId", &ruby_font.to_string());
+    inline
+        .child_ns_mut("r", NS)
+        .unwrap()
+        .child_ns_mut("t", NS)
+        .unwrap()
+        .remove_attribute("xml:space");
+
+    let neighbor = cells.next().unwrap();
+    let style_id = neighbor.attr("s").unwrap().parse().unwrap();
+    let mut duplicate_xf = stylesheet_record(&styles, "cellXfs", "xf", style_id)
+        .unwrap()
+        .clone();
+    let old_font = duplicate_xf.attr("fontId").unwrap().parse().unwrap();
+    let mut duplicate_font = stylesheet_record(&styles, "fonts", "font", old_font)
+        .unwrap()
+        .clone();
+    duplicate_font.children.reverse();
+    let new_font = super::append_item(&mut styles, "fonts", duplicate_font);
+    assert_ne!(old_font, new_font);
+    duplicate_xf.set("fontId", &new_font.to_string());
+    let new_xf = super::append_item(&mut styles, "cellXfs", duplicate_xf);
+    neighbor.set("s", &new_xf.to_string());
+    drop(cells);
+    package.put(sheet_part, &sheet);
+    package.put(styles_part, &styles);
+
+    let path =
+        std::env::temp_dir().join(format!("wxele-duplicate-ruby-style-{}.xls", new_chart_id()));
+    super::super::save(&mut super::read(package.clone()).unwrap(), &path).unwrap();
+    let reopened = super::super::open(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let Content::Sheets(sheets) = reopened.content else {
+        unreachable!()
+    };
+    let cell = &sheets[0].cells["A1"];
+    assert_eq!(cell.phonetic_runs.len(), 2);
+    assert_eq!(cell.phonetic_font.as_ref().unwrap().size, 16.);
+    assert_eq!(
+        cell.rich_text_runs
+            .iter()
+            .map(|run| run.size)
+            .collect::<Vec<_>>(),
+        [Some(30.), Some(6.)]
+    );
+    assert!(sheets[0].cells["B1"].style.bold);
+
+    styles
+        .child_ns_mut("fonts", NS)
+        .unwrap()
+        .elements_mut()
+        .nth(new_font)
+        .unwrap()
+        .set("vendorData", "retain");
+    package.put(styles_part, &styles);
+    assert!(super::super::save(&mut super::read(package).unwrap(), &path).is_err());
+    assert!(!path.exists());
+}
+
+#[test]
 fn xls_conversion_preserves_compact_border_styles() {
     use crate::model::{CellBorder, Content, Document, Kind, new_chart_id};
 
