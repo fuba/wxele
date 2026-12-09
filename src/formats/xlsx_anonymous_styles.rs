@@ -453,6 +453,34 @@ fn without_unused_fonts(
     Some((styles, used))
 }
 
+fn same_font_record(original: &Element, old: usize, generated: &Element, new: usize) -> bool {
+    let font = |styles: &Element, id| {
+        let mut font = stylesheet_record(styles, "fonts", "font", id)?.clone();
+        font.children.sort_by(|a, b| match (a, b) {
+            (Node::Element(a), Node::Element(b)) => a.local().cmp(b.local()),
+            (Node::Element(_), _) => std::cmp::Ordering::Greater,
+            (_, Node::Element(_)) => std::cmp::Ordering::Less,
+            _ => std::cmp::Ordering::Equal,
+        });
+        Some(font.bytes())
+    };
+    font(original, old)
+        .zip(font(generated, new))
+        .is_some_and(|(old, new)| {
+            super::super::xml::same_markup_ignoring_redundant_bindings(&old, &new)
+        })
+}
+
+fn same_style_tables_except_cell_formats_and_fonts(original: &Element, generated: &Element) -> bool {
+    let mut original = original.clone();
+    let mut generated = generated.clone();
+    for root in [&mut original, &mut generated] {
+        root.remove_ns("fonts", NS);
+        root.remove_ns("cellXfs", NS);
+    }
+    super::super::xml::same_markup_ignoring_redundant_bindings(&original.bytes(), &generated.bytes())
+}
+
 fn phonetic_font_parts(package: &Package) -> Option<(Vec<(&str, Element)>, BTreeSet<usize>)> {
     let mut parts = Vec::new();
     let mut used = BTreeSet::new();
@@ -498,32 +526,43 @@ pub(super) fn restore_equivalent_references(
     if !known_styles(&original) || !known_styles(&generated) {
         return None;
     }
-    if !(inherited || border_only_styles(&original)) {
-        let (_, original_fonts) = phonetic_font_parts(source)?;
-        let (parts, generated_fonts) = phonetic_font_parts(rebuilt)?;
-        let (old, original_ids) = without_unused_fonts(original, original_fonts)?;
-        let (new, generated_ids) = without_unused_fonts(generated, generated_fonts)?;
-        if !super::same_styles_with_defaults(&old.bytes(), &new.bytes()) {
+    let exact_references = !(inherited || border_only_styles(&original));
+    if exact_references {
+        let compacted = (|| {
+            let (_, original_fonts) = phonetic_font_parts(source)?;
+            let (parts, generated_fonts) = phonetic_font_parts(rebuilt)?;
+            let (old, original_ids) = without_unused_fonts(original.clone(), original_fonts)?;
+            let (new, generated_ids) = without_unused_fonts(generated.clone(), generated_fonts)?;
+            if !super::same_styles_with_defaults(&old.bytes(), &new.bytes()) {
+                return None;
+            }
+            let remap: std::collections::BTreeMap<_, _> =
+                generated_ids.into_iter().zip(original_ids).collect();
+            let mut candidate = rebuilt.clone();
+            for (name, mut root) in parts {
+                let mut pending = vec![&mut root];
+                while let Some(element) = pending.pop() {
+                    if let Some(id) = element.attr("fontId") {
+                        let id = id.trim().parse::<usize>().ok()?;
+                        element.set("fontId", &remap.get(&id)?.to_string());
+                    }
+                    pending.extend(element.elements_mut());
+                }
+                candidate.put(name, &root);
+            }
+            candidate
+                .parts
+                .insert(part.into(), source.parts.get(part)?.clone());
+            Some(candidate)
+        })();
+        if compacted.is_some() {
+            return compacted;
+        }
+        // A new save can merge semantically identical font and XF records.
+        // Use exact per-reference comparisons only when the other tables match.
+        if !same_style_tables_except_cell_formats_and_fonts(&original, &generated) {
             return None;
         }
-        let remap: std::collections::BTreeMap<_, _> =
-            generated_ids.into_iter().zip(original_ids).collect();
-        let mut candidate = rebuilt.clone();
-        for (name, mut root) in parts {
-            let mut pending = vec![&mut root];
-            while let Some(element) = pending.pop() {
-                if let Some(id) = element.attr("fontId") {
-                    let id = id.trim().parse::<usize>().ok()?;
-                    element.set("fontId", &remap.get(&id)?.to_string());
-                }
-                pending.extend(element.elements_mut());
-            }
-            candidate.put(name, &root);
-        }
-        candidate
-            .parts
-            .insert(part.into(), source.parts.get(part)?.clone());
-        return Some(candidate);
     }
     let colors = super::super::colors::WorkbookColors::read(source, Some(&original));
     let generated_colors = super::super::colors::WorkbookColors::read(rebuilt, Some(&generated));
@@ -566,8 +605,31 @@ pub(super) fn restore_equivalent_references(
             let index = |id: Option<&str>| id.unwrap_or("0").parse::<usize>().ok();
             let pair = (index(previous)?, index(current)?);
             if !equivalent.contains(&pair) {
-                stylesheet_record(&original, "cellXfs", "xf", pair.0)?;
-                stylesheet_record(&generated, "cellXfs", "xf", pair.1)?;
+                let old = stylesheet_record(&original, "cellXfs", "xf", pair.0)?;
+                let new = stylesheet_record(&generated, "cellXfs", "xf", pair.1)?;
+                if exact_references {
+                    let mut new = new.clone();
+                    let old_font = old.attr("fontId");
+                    if !same_font_record(
+                        &original,
+                        index(old_font)?,
+                        &generated,
+                        index(new.attr("fontId"))?,
+                    ) {
+                        return None;
+                    }
+                    if let Some(font) = old_font {
+                        new.set("fontId", font);
+                    } else {
+                        new.remove_attribute("fontId");
+                    }
+                    if !super::super::xml::same_markup_ignoring_redundant_bindings(
+                        &old.bytes(),
+                        &new.bytes(),
+                    ) {
+                        return None;
+                    }
+                }
                 let style = read_style(Some(&original), previous, &colors);
                 let regenerated = read_style(Some(&generated), current, &generated_colors);
                 if style != regenerated {
@@ -579,6 +641,23 @@ pub(super) fn restore_equivalent_references(
                 after.set(attr, id);
             } else {
                 after.remove_attribute(attr);
+            }
+            if exact_references
+                && matches!(key, StyleReference::Cell(_))
+                && let Some(old_inline) = before.child_ns("is", NS)
+                && let Some(new_inline) = after.child_ns_mut("is", NS)
+                && let Some(old) = old_inline.child_ns("phoneticPr", NS)
+                && let Some(new) = new_inline.child_ns_mut("phoneticPr", NS)
+            {
+                let old_id = super::plain_phonetic_properties(old)?.font?;
+                let new_id = super::plain_phonetic_properties(new)?.font?;
+                if !same_font_record(&original, old_id, &generated, new_id) {
+                    return None;
+                }
+                new.set("fontId", old.attr("fontId")?);
+                if super::equivalent_shared_string(old_inline, new_inline, &colors) {
+                    *new_inline = old_inline.clone();
+                }
             }
             Some(())
         };
