@@ -21,6 +21,10 @@
 
 ## 未完の受入項目
 
+- `9025ab76` の Windows 配布版で旧 XLS を開き、「ファイル」の「給紙・両面」でカセットを選んで同形式に保存した。Windows の再読込画面と Linux 配布版の読み込み結果でコード14を確認した。編集前後の Windows PDF と、保存後の Linux PDF は全8ページでバイト一致。Linux の隔離 CUPS キューに同じ XLS の1ページ目を送り、完了ジョブの `InputSlot=Cassette` と受信 PDF が直接出力と一致することを確認した。証跡は `artifacts/windows-9025ab76/gui-xls-trays/`。
+
+- `9025ab76` のアプリとテストコードを Apple Silicon と Intel Mac 向けに `cargo check --release --locked --offline --tests` で検査した。両 Mac ターゲットの Rust Wasm は Windows 配布版と一致し、Linux 版との差は診断用ソースパスの区切り1バイト。外部インポート0件、エクスポート211件。3 OS の x64／Arm64 計6構成の依存監査を通過した。Windows と WSL のビルドキャッシュは計4,465,547,011バイト。macOS 実機のリンク・起動・日本語入力・印刷と、物理プリンターの給紙は未検証。証跡は `artifacts/macos-9025ab76/`。
+
 - `9025ab76` の Windows x64 ZIP を展開して935ファイルを照合した。「ファイル」リボンの「給紙・両面」に5種類の追加選択肢が並び、XLSX に読み込んだコード14は「カセット」と表示された。画面で「封筒手差し」に変更して保存し、開き直した画面とファイルでコード6を確認した。直接出力 PDF は変更前後でバイト一致し、Microsoft Print to PDF では元の2ページを個別に出力して用紙寸法の差が最大0.04 ptだった。6形式と脚注関連5文書の PDF は前版とバイト一致し、仮想プリンター経由でも6形式・17ページを照合した。配布物は `dist/windows-9025ab76/`、証跡は `artifacts/windows-9025ab76/`。ビルドキャッシュは Windows と WSL で計4,130,542,488バイト。物理的なトレイの選択は未検証。
 
 - `9025ab76` で表計算の給紙トレイに封筒手差し・連続用紙・小型用紙・大型用紙・カセットを追加した。CUPS ではキューが対応するトレイ名を提示した場合に選ぶ。隔離した Linux CUPS キューにカセットと封筒手差しの XLSX を送り、旧版の既定トレイから `Cassette`・`EnvelopeManual` への変化を完了ジョブの属性で確認した。受信 PDF は対応する直接出力とバイト一致。Linux x64 のライブラリテスト2,038件成功、3件スキップ。配布物は `dist/linux-cups-extended-trays/`、証跡は `artifacts/cups-extended-trays/`。Windows と WSL のビルドキャッシュは計3,873,386,539バイト。
