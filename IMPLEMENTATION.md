@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- `38c09cd9` は Apple Silicon と Intel Mac の両方で、`cargo check --release --locked --offline --tests` が通過した。生成された Wasm は両構成とも現行 Windows x64 実行ファイルの組み込み版とバイト一致し、外部インポート0件、エクスポート212件だった。3 OS の x64／Arm64 計6構成で依存監査が通過した。交差コンパイル検査後の Windows／WSL の監視対象キャッシュは計4,921,684,229バイト。macOS 実機でのリンク、起動、IME、印刷は未検証。証跡は `artifacts/macos-current-38c09cd9/`。
+
 - `9fae532f` の Windows x64 を幅960論理ピクセル・表示倍率125%で起動し、XLSX・XLS の両形式でリボンのふりがなサイズ欄を空にして Enter を押した。A1 は16 ptから6.7 ptへ戻り、保存後に開き直した画面とファイルでも値を確認した。A1 の読みとその他の書式、A2 のふりがなを保持し、両形式の印刷用 PDF は拡大前とバイト一致した。証跡は `artifacts/sheet-ruby-reset-windows-current/`。
 
 - `9fae532f` の Windows x64 で DOCX と旧 DOC の本文ルビのサイズ一覧から「既定」を選び、リボンの保存ボタンで元の形式に保存した。親文字はどちらも「山」で、DOCX は12 ptから7.5 pt、DOC は9 ptから7.5 ptになった。保存と再読込後のリボンとファイルでサイズを確認し、元の読みを保持した。再読込後の PDF は各形式で7.5 ptを明示した対照とバイト一致した。証跡は `artifacts/word-ruby-reset-windows-current/` と `artifacts/word-ruby-reset-windows-legacy/`。
