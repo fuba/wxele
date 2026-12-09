@@ -63561,13 +63561,12 @@ fn canvas_event_cursor(
 }
 
 impl SheetTabClicks<'_> {
-    fn drop_source(&self, bounds: Rectangle, cursor: mouse::Cursor) -> Option<usize> {
+    fn drop_target(&self, bounds: Rectangle, cursor: mouse::Cursor) -> Option<(usize, (f32, f32))> {
         let (source, origin) = self.drag.get()?;
-        let position = cursor.position()?;
-        (source != self.index
-            && bounds.contains(position)
-            && ui_runtime::sheet_tab_drag_started(origin, position))
-        .then_some(source)
+        let marker = ui_runtime::sheet_tab_drop_target(
+            source, self.index, bounds, origin, cursor.position()?,
+        )?;
+        Some((source, marker))
     }
 }
 
@@ -63706,7 +63705,7 @@ impl canvas::Program<Message> for SheetTabClicks<'_> {
                 }) {
                     state.previous = None;
                 }
-                let hover = self.drop_source(bounds, cursor).is_some();
+                let hover = self.drop_target(bounds, cursor).is_some();
                 (std::mem::replace(&mut state.drop_hover, hover) != hover)
                     .then(canvas::Action::request_redraw)
             }
@@ -63733,7 +63732,7 @@ impl canvas::Program<Message> for SheetTabClicks<'_> {
                         canvas::Action::publish(Message::OpenSheetTabMenu(self.index)).and_capture()
                     });
                 }
-                let from = self.drop_source(bounds, cursor)?;
+                let (from, _) = self.drop_target(bounds, cursor)?;
                 state.previous = None;
                 self.drag.set(None);
                 Some(
@@ -63764,11 +63763,10 @@ impl canvas::Program<Message> for SheetTabClicks<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let Some(from) = self.drop_source(bounds, cursor) else {
+        let Some((_, (x, width))) = self.drop_target(bounds, cursor) else {
             return Vec::new();
         };
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let (x, width) = ui_runtime::sheet_tab_drop_marker(bounds.width, from < self.index);
         frame.fill_rectangle(
             Point::new(x, 0.),
             iced::Size::new(width, bounds.height),

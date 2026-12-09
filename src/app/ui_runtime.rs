@@ -143,7 +143,7 @@ struct UiRuntime {
     sheet_tab_menu_axis: TypedFunc<(f32, f32, f32, i32), u64>,
     sheet_tab_menu_open: TypedFunc<(i32, i32, i32), u32>,
     sheet_tab_drag_started: TypedFunc<(f32, f32), i32>,
-    sheet_tab_drop_marker: TypedFunc<(f32, i32), u64>,
+    sheet_tab_drop_target: TypedFunc<(u32, u32, f32, f32, f32), u64>,
     sheet_structure_button: TypedFunc<(u32, u32), u64>,
     sheet_tab_style: TypedFunc<u32, u64>,
     slide_option_prefix: TypedFunc<(u64, u32), u64>,
@@ -437,7 +437,7 @@ impl UiRuntime {
             sheet_tab_menu_axis: instance.get_typed_func(&store, "sheet_tab_menu_axis")?,
             sheet_tab_menu_open: instance.get_typed_func(&store, "sheet_tab_menu_open")?,
             sheet_tab_drag_started: instance.get_typed_func(&store, "sheet_tab_drag_started")?,
-            sheet_tab_drop_marker: instance.get_typed_func(&store, "sheet_tab_drop_marker")?,
+            sheet_tab_drop_target: instance.get_typed_func(&store, "sheet_tab_drop_target")?,
             sheet_structure_button: instance.get_typed_func(&store, "sheet_structure_button")?,
             sheet_tab_style: instance.get_typed_func(&store, "sheet_tab_style")?,
             slide_option_prefix: instance.get_typed_func(&store, "slide_option_prefix")?,
@@ -3479,16 +3479,27 @@ pub(super) fn sheet_tab_menu(available: u8) -> SheetTabMenu {
     }
 }
 
-pub(super) fn sheet_tab_drop_marker(width: f32, trailing: bool) -> (f32, f32) {
+pub(super) fn sheet_tab_drop_target(
+    source: usize,
+    target: usize,
+    bounds: iced::Rectangle,
+    origin: iced::Point,
+    point: iced::Point,
+) -> Option<(f32, f32)> {
+    if !bounds.contains(point) {
+        return None;
+    }
     let marker = UI.with_borrow_mut(|ui| {
-        ui.sheet_tab_drop_marker
-            .call(&mut ui.store, (width, trailing.into()))
-            .expect("position sheet tab drop marker in Wasm")
+        ui.sheet_tab_drop_target
+            .call(&mut ui.store, (
+                source as u32, target as u32, bounds.width, point.x - origin.x, point.y - origin.y,
+            ))
+            .expect("resolve sheet tab drop target in Wasm")
     });
-    (
+    (marker != 0).then_some((
         f32::from_bits(marker as u32),
         f32::from_bits((marker >> 32) as u32),
-    )
+    ))
 }
 
 pub(super) fn sheet_tab_drag_started(origin: iced::Point, point: iced::Point) -> bool {
@@ -8024,10 +8035,17 @@ mod tests {
 
     #[test]
     fn bundled_guest_positions_sheet_drop_marker_inside_tab() {
-        assert_eq!(sheet_tab_drop_marker(70., false), (0., 2.));
-        assert_eq!(sheet_tab_drop_marker(70., true), (68., 2.));
-        assert_eq!(sheet_tab_drop_marker(1., true), (0., 1.));
-        assert_eq!(sheet_tab_drop_marker(0., false), (0., 0.));
+        use iced::{Point, Rectangle};
+        let bounds = Rectangle { x: 40., y: 10., width: 70., height: 24. };
+        let origin = Point::new(0., 20.);
+        let point = Point::new(40., 20.);
+        assert_eq!(sheet_tab_drop_target(2, 0, bounds, origin, point), Some((0., 2.)));
+        assert_eq!(sheet_tab_drop_target(0, 2, bounds, origin, point), Some((68., 2.)));
+        assert_eq!(sheet_tab_drop_target(0, 2, Rectangle { width: 1., ..bounds }, origin, point), Some((0., 1.)));
+        assert_eq!(sheet_tab_drop_target(0, 0, bounds, origin, point), None);
+        assert_eq!(sheet_tab_drop_target(0, 2, bounds, Point::new(39., 20.), point), None);
+        assert_eq!(sheet_tab_drop_target(0, 2, bounds, origin, Point::new(110., 20.)), None);
+        assert_eq!(sheet_tab_drop_target(0, 2, bounds, origin, Point::new(40., 34.)), None);
     }
 
     #[test]

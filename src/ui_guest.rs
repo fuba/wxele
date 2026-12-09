@@ -5124,10 +5124,19 @@ pub extern "C" fn sheet_tab_menu_rows(enabled: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sheet_tab_drop_marker(width: f32, trailing: i32) -> u64 {
-    let extent = width.clamp(0., 2.);
-    let x = if trailing != 0 {
-        (width - extent).max(0.)
+pub extern "C" fn sheet_tab_drop_target(
+    source: u32,
+    target: u32,
+    width: f32,
+    dx: f32,
+    dy: f32,
+) -> u64 {
+    if source == target || !width.is_finite() || width <= 0. || sheet_tab_drag_started(dx, dy) == 0 {
+        return 0;
+    }
+    let extent = width.min(2.);
+    let x = if source < target {
+        width - extent
     } else {
         0.
     };
