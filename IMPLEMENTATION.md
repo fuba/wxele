@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- `9025ab76` で表計算の給紙トレイに封筒手差し・連続用紙・小型用紙・大型用紙・カセットを追加した。CUPS ではキューが対応するトレイ名を提示した場合に選ぶ。隔離した Linux CUPS キューにカセットと封筒手差しの XLSX を送り、旧版の既定トレイから `Cassette`・`EnvelopeManual` への変化を完了ジョブの属性で確認した。受信 PDF は対応する直接出力とバイト一致。Linux x64 のライブラリテスト2,038件成功、3件スキップ。配布物は `dist/linux-cups-extended-trays/`、証跡は `artifacts/cups-extended-trays/`。Windows と WSL のビルドキャッシュは計3,873,386,539バイト。
+
 - `93cfa1fc` の Windows・Linux x64 配布版で旧 XLS の用紙コード1〜118のうち予約コードを除いた116種類を再検証した。39冊・各117ページの PDF は両 OS 間で全冊バイト一致し、旧版からの用紙寸法差は PDF 情報の表示精度内で0 pt。Microsoft Print to PDF は、はがき・回転はがき・回転 A4・回転長形3号の4件を用紙寸法差0.045 pt以内で出力した。A4 Extra・往復はがき2件でドライバーが A4 を返したときは、寸法の不一致と対象ページを表示し、出力先に PDF を作らなかった。CUPS の用紙キーワード65件はローカルの用紙表で解決できた。証跡は `artifacts/print-stock-audit-93cfa1fc/`。
 
 - `93cfa1fc` のアプリとテストコードは Windows 上の `cargo check --release --locked --offline --tests` で Apple Silicon と Intel Mac の両方に通過した。両ターゲットの Rust Wasm は Windows 配布版に組み込んだものとバイト一致し、Linux 配布版との差は診断用ソースパスの区切り1バイトだった。外部インポート0件、エクスポート211件。3 OS の x64／Arm64 計6構成で依存監査が通過した。Windows と WSL のビルドキャッシュは計4,561,546,779バイト。macOS 実機でのリンク・署名・起動・日本語入力・印刷は未検証。証跡は `artifacts/macos-93cfa1fc/`。
