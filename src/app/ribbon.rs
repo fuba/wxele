@@ -5453,7 +5453,11 @@ impl App {
         )
     }
 
-    fn pie_custom_label_controls(&self, labels: &crate::model::PieLabels) -> Element<'_, Message> {
+    fn pie_custom_label_controls(
+        &self,
+        labels: &crate::model::PieLabels,
+        explosion: Option<&str>,
+    ) -> Element<'_, Message> {
         let point = self
             .pie_label_point
             .trim()
@@ -5473,15 +5477,23 @@ impl App {
             format_pie_label_position(point.manual_position)
         });
         let text_controls = row![
+            hint(
+                text_input("点番号", &self.pie_label_point)
+                    .on_input(Message::PieLabelPointDraft)
+                    .size(13)
+                    .padding([3, 5])
+                    .width(52),
+                "系列の先頭から数えたデータ点番号（1から）",
+            ),
             text_input(
                 "ラベルの文言",
                 self.pie_label_custom_input.as_deref().unwrap_or(point_text)
             )
             .on_input(Message::PieLabelCustomDraft)
             .on_submit(Message::ApplyPieLabelCustom(false))
-            .size(10)
-            .padding(3)
-            .width(140),
+            .size(13)
+            .padding([3, 5])
+            .width(150),
             compact(IconKind::Save, "適用", Message::ApplyPieLabelCustom(false)),
             hint(
                 compact(IconKind::Sheet, "セルリンク", Message::LinkPieLabelCell),
@@ -5507,9 +5519,9 @@ impl App {
                     )
                     .on_input(Message::PieLabelPositionDraft)
                     .on_submit(Message::ApplyPieLabelPosition(false))
-                    .size(10)
-                    .padding(3)
-                    .width(140),
+                    .size(13)
+                    .padding([3, 5])
+                    .width(150),
                     "25%, 55% はグラフの左端・上端基準。+5%, −10% は自動位置から移動。片方だけ指定する場合はもう片方を「自動」にします",
                 ),
                 compact(
@@ -5524,11 +5536,12 @@ impl App {
                 ),
                 checkbox(!point.unwrap_or(&labels.default).hidden)
                     .label("このラベルを表示")
-                    .size(13)
-                    .text_size(10)
+                    .size(15)
+                    .text_size(13)
                     .on_toggle(Message::PieLabelPointVisible),
             ]
-            .spacing(3)
+            .extend(explosion.map(|value| self.pie_explosion_control(true, value).into()))
+            .spacing(5)
             .align_y(iced::Alignment::Center),
         ]
         .spacing(3)
@@ -12939,7 +12952,7 @@ impl App {
                                     .push(self.pie_label_text_controls(&labels.default))
                                     .push(group(
                                         "個別ラベル",
-                                        self.pie_custom_label_controls(labels),
+                                        self.pie_custom_label_controls(labels, None),
                                     ))
                                     .push(self.pie_leader_controls(chart))
                                     .push(self.pie_ring_range_controls(member, owner))
@@ -13956,23 +13969,7 @@ impl App {
                         let point_labels = ring.map_or(&chart.pie.labels, |ring| &ring.labels);
                         groups = groups.push(separator()).push(group(
                             "個別ラベル",
-                            column![
-                                row![
-                                    hint(
-                                        text_input("点番号", &self.pie_label_point)
-                                            .on_input(Message::PieLabelPointDraft)
-                                            .size(10)
-                                            .padding(3)
-                                            .width(48),
-                                        "系列の先頭から数えたデータ点番号（1から）",
-                                    ),
-                                    self.pie_custom_label_controls(point_labels),
-                                ]
-                                .spacing(3)
-                                .align_y(iced::Alignment::Center),
-                                self.pie_explosion_control(true, &point_explosion)
-                            ]
-                            .spacing(2),
+                            self.pie_custom_label_controls(point_labels, Some(&point_explosion)),
                         ));
                         groups = groups.push(self.pie_leader_controls(chart));
                     }
