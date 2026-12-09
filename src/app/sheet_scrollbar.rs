@@ -486,6 +486,10 @@ fn scrollbar_grab_uses_the_original_scale_when_the_range_grows() {
         let _ = canvas::Program::update(&bar, &mut state, &release, bounds, cursor);
         assert_ne!(bar.displayed_thumb(bounds, &state).0, start);
         let pointer = Point::new(bar.displayed_thumb(bounds, &state).0 + 4., 5.);
+        let approach = canvas::Event::Mouse(mouse::Event::CursorMoved { position: pointer });
+        let _ = canvas::Program::update(
+            &bar, &mut state, &approach, bounds, mouse::Cursor::Available(pointer),
+        );
         let _ = canvas::Program::update(
             &bar,
             &mut state,
@@ -495,18 +499,23 @@ fn scrollbar_grab_uses_the_original_scale_when_the_range_grows() {
         );
         assert!(state.grab.is_some());
         let end = Point::new(if reversed { bounds.width } else { 0. }, 5.);
-        let release_message = canvas::Program::update(
+        let end_cursor = mouse::Cursor::Available(end);
+        let motion = canvas::Event::Mouse(mouse::Event::CursorMoved { position: end });
+        let message = canvas::Program::update(&bar, &mut state, &motion, bounds, end_cursor)
+            .and_then(|action| action.into_inner().0);
+        assert!(matches!(message, Some(Message::ScrollSheetTo(Axis::Column, 0))));
+        assert!(canvas::Program::update(
             &bar,
             &mut state,
             &release,
             bounds,
-            mouse::Cursor::Available(end),
+            end_cursor,
         )
-        .and_then(|action| action.into_inner().0);
-        assert!(matches!(
-            release_message,
-            Some(Message::ScrollSheetTo(Axis::Column, 0))
-        ));
+        .and_then(|action| action.into_inner().0)
+        .is_none());
+        let _ = canvas::Program::update(
+            &bar, &mut state, &approach, bounds, mouse::Cursor::Available(pointer),
+        );
         let _ = canvas::Program::update(
             &bar,
             &mut state,

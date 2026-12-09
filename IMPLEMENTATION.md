@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- Windows x64 で、C3 から A1 への押下・移動・解放をまとめて送って高速ドラッグを検証した。XLSX・XLS とも旧版は8回すべてで A1 のみ、修正版は8回すべてで A1:C3 を選択した。修正版でこの選択から A・C列を88 pt、1・3行を31 ptに変更して保存し、非表示のB列・2行目の寸法も保持した。同じ方法で2つのシートタブをドラッグし、保存後の XLSX で順序が入れ替わることも確認した。証跡は `artifacts/grid-fast-drag-origin/`。
+
 - Windows x64 `ad10c278` で、B列と2行目を個別に非表示にした XLSX・XLS を開き、見出しで A:C と 1:3 を選択した。「セルの書式」の入力欄から A・C 列を88 pt、1・3行を31 ptに変更し、行高変更の取り消しとやり直しを確認した。再読込後も非表示の行・列の寸法、セル内容、アウトラインを保持した。両帳票の直接 PDF と Microsoft Print to PDF は各1ページで、96 dpi の描画境界の差は最大1ピクセル。2ピクセルの位置許容内に対応する画素がない描画の割合は両方向で0%だった。証跡は `artifacts/ribbon-multi-dimension/windows-print-comparison.json`。
 
 - Windows x64 `be0e2949` を125%の画面で起動し、XLSX・XLS の「セルの書式」で A 列の幅に1200 ptを入力して保存した。列見出しの境界を左に論理4ピクセル動かし、保存して開き直すと、XLSX は1197 pt、XLS は1196.9971 ptだった。旧版の同じドラッグでは1000 ptに縮んだ。セル内容と隣の列幅は両形式で一致した。証跡は `artifacts/grid-column-width/windows-verification.json`。

@@ -8997,6 +8997,41 @@ mod format_editor_tests {
                 .and_then(|action| action.into_inner().0),
             Some(Message::GridFinishDrag(Some((1, 2))))
         ));
+        let mut fast_drag = GridState::default();
+        let _ = canvas::Program::update(
+            &grid,
+            &mut fast_drag,
+            &canvas::Event::Mouse(mouse::Event::CursorMoved {
+                position: cell_cursor.position().unwrap(),
+            }),
+            bounds,
+            cell_cursor,
+        );
+        let _ = canvas::Program::update(
+            &grid,
+            &mut fast_drag,
+            &canvas::Event::Window(iced::window::Event::RedrawRequested(Instant::now())),
+            bounds,
+            cell_cursor,
+        );
+        // A press and the following move may share the destination snapshot.
+        assert!(matches!(
+            canvas::Program::update(&grid, &mut fast_drag, &press, bounds, next_cursor)
+                .and_then(|action| action.into_inner().0),
+            Some(Message::GridSelect(1, 1))
+        ));
+        let _ = canvas::Program::update(
+            &grid,
+            &mut fast_drag,
+            &canvas::Event::Mouse(mouse::Event::CursorMoved { position: next_cell }),
+            bounds,
+            next_cursor,
+        );
+        assert!(matches!(
+            canvas::Program::update(&grid, &mut fast_drag, &release, bounds, next_cursor)
+                .and_then(|action| action.into_inner().0),
+            Some(Message::GridFinishDrag(Some((1, 2))))
+        ));
         let mut leaving_window = GridState::default();
         // Iced can deliver the entire press, move, and release with the cursor
         // snapshot from after the pointer has already left the window.
@@ -9302,6 +9337,10 @@ mod format_editor_tests {
         let boundary = columns[0].1;
         let before_boundary = Point::new(boundary + 1., next_cell.y);
         let after_boundary = Point::new(boundary - 1., next_cell.y);
+        let _ = send(
+            mouse::Event::CursorMoved { position: before_boundary },
+            mouse::Cursor::Available(before_boundary),
+        );
         assert!(matches!(
             send(click, mouse::Cursor::Available(before_boundary)),
             Some(Message::GridSelect(1, 1))
@@ -9319,6 +9358,10 @@ mod format_editor_tests {
             send(release, mouse::Cursor::Available(after_boundary)),
             Some(Message::GridFinishDrag(Some((1, 2))))
         ));
+        let _ = send(
+            mouse::Event::CursorMoved { position: first.position().unwrap() },
+            first,
+        );
         assert!(matches!(
             send(
                 mouse::Event::WheelScrolled {
@@ -9370,6 +9413,10 @@ mod format_editor_tests {
                 position: above_grid,
             },
             mouse::Cursor::Available(above_grid),
+        );
+        let _ = send(
+            mouse::Event::CursorMoved { position: first.position().unwrap() },
+            first,
         );
         assert!(matches!(
             send(click, first),
@@ -10067,6 +10114,13 @@ mod format_editor_tests {
         ));
         assert!(state.dimension_drag.is_none());
         assert!(state.edge_scroll_at.is_none());
+        let _ = canvas::Program::update(
+            &drag_grid,
+            &mut state,
+            &canvas::Event::Mouse(mouse::Event::CursorMoved { position: second }),
+            bounds,
+            mouse::Cursor::Available(second),
+        );
         let _ = canvas::Program::update(
             &drag_grid,
             &mut state,
@@ -63829,6 +63883,7 @@ struct SheetTabPointer {
 
 // Iced supplies the latest cursor snapshot for every event in a batch.
 // Button and wheel events use the most recent move in event order instead.
+// Keep that position across redraws so the next batch can start with a press.
 fn canvas_event_cursor(
     event: &canvas::Event,
     cursor: mouse::Cursor,
@@ -63838,8 +63893,8 @@ fn canvas_event_cursor(
 ) -> mouse::Cursor {
     use mouse::{Button, Cursor, Event};
     match (event, cursor) {
-        (canvas::Event::Mouse(Event::CursorMoved { position }), Cursor::Available(latest)) => {
-            *pending = (*position != latest).then_some(*position);
+        (canvas::Event::Mouse(Event::CursorMoved { position }), Cursor::Available(_)) => {
+            *pending = Some(*position);
             Cursor::Available(*position)
         }
         (canvas::Event::Mouse(Event::CursorMoved { position }), Cursor::Unavailable)
@@ -63849,12 +63904,25 @@ fn canvas_event_cursor(
             Cursor::Available(*position)
         }
         (canvas::Event::Mouse(Event::ButtonReleased(Button::Left)), Cursor::Unavailable) => {
-            pending.take().map_or(cursor, Cursor::Available)
+            pending
+                .take()
+                .filter(|position| bounds.contains(*position))
+                .map_or(cursor, Cursor::Available)
         }
         (canvas::Event::Window(iced::window::Event::RedrawRequested(_)), Cursor::Unavailable)
             if dragging =>
         {
             pending.map_or(cursor, Cursor::Available)
+        }
+        (
+            canvas::Event::Window(iced::window::Event::RedrawRequested(_)),
+            Cursor::Available(position),
+        ) => {
+            // The window's logical coordinates can change after zooming.
+            if pending.is_some_and(|previous| previous != position) {
+                *pending = None;
+            }
+            cursor
         }
         (
             canvas::Event::Mouse(
@@ -63865,7 +63933,11 @@ fn canvas_event_cursor(
         (
             canvas::Event::Mouse(Event::CursorMoved { .. } | Event::CursorLeft)
             | canvas::Event::Window(
-                iced::window::Event::Unfocused | iced::window::Event::RedrawRequested(_),
+                iced::window::Event::Unfocused
+                | iced::window::Event::Moved(_)
+                | iced::window::Event::Resized(_)
+                | iced::window::Event::Rescaled(_)
+                | iced::window::Event::RedrawRequested(_),
             ),
             _,
         ) => {
