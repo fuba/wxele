@@ -4095,3 +4095,7 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 - Linux リリース版のライブラリテストは 2,002 件成功、3 件スキップ。5 GB 上限を適用してローカルでビルドし、GitHub Actions の実行件数は 0 件だった。
 - Windows x64 のリリース版でも、PPT・PPTX を開いたときの初期表示を画面で確認した。内蔵の画面検証コマンドはタイトル編集前に入力欄へ切り替えるよう修正し、両形式で変更したタイトルを保存して開き直した。証跡は `artifacts/windows-slide-default/`。ビルド後の Windows と WSL の Cargo レジストリ・target は計 4,752,806,888 バイトだった。
 - Windows 上で、Apple Silicon と Intel Mac 向けのリリース設定でテストコードを含むコンパイル検査が通った。両ターゲットの Wasm UI は Windows x64 版に埋め込まれたものとバイト単位で一致し、外部インポートは 0 件だった。Windows・macOS・Linux の x64／Arm64 計 6 構成で依存監査が通過した。5 GB 上限を適用してローカルで検査した。macOS 実機での起動・操作・印刷は未検証。証跡は `artifacts/macos-slide-default-d51e6834/`。
+## 表計算のヘッダー・フッターの印刷検証（ccd68a27）
+
+- 書式、倍率、余白、カラー・モノクロ、Unicode、先頭ページ番号を含む XLS・XLSX 計10冊・35ページを、Windowsの直接PDFとMicrosoft Print to PDFで検証した。96 DPIで仮想プリンター側の画像に現れなかった2ページの細い罫線は、300 DPIと600 DPIで確認した。300 DPIでは35ページ中33ページが6 px以内の描画比較を通過した。カラーのXLS・XLSX各1ページは濃い描画のずれが検出されず、淡い描画を含む右端が7 pxずれた。証跡は `artifacts/print-header-variants-ccd68a27/`。
+- `scripts/verify-windows-print-formats.ps1` の `-DrawingDpi` で描画比較の解像度を指定できる。既定は96 DPIで、ピクセル許容差は解像度に応じて換算する。用紙寸法は引き続きポイント単位で比較し、画像の端に丸めによる1 pxの差がある場合は原点を保ったまま描画を比較する。

@@ -7,10 +7,10 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageFilter
 
 
-def drawing_masks(renderer, pdf, page):
+def drawing_masks(renderer, pdf, page, dpi):
     pixels = subprocess.check_output(
         [renderer, "-f", str(page), "-l", str(page), "-singlefile",
-         "-r", "96", "-gray", pdf],
+         "-r", str(dpi), "-gray", pdf],
     )
     with Image.open(BytesIO(pixels)) as image:
         # The printer can tint the entire paper slightly. Measure the marks
@@ -28,28 +28,45 @@ def unmatched_ink(source, target, tolerance):
     return unmatched / max(1, source.histogram()[255])
 
 
-def main(renderer, verification, output, tolerance):
+def pad_mask(mask, size):
+    if mask.size == size:
+        return mask
+    padded = Image.new("L", size)
+    padded.paste(mask)
+    return padded
+
+
+def main(renderer, verification, output, tolerance, dpi="96"):
     tolerance = int(tolerance)
+    dpi = int(dpi)
     results = json.loads(Path(verification).read_text(encoding="utf-8-sig"))
     comparisons = []
     ink_tolerance = 0.01
     for result in results:
         for page in range(1, result["pages"] + 1):
-            direct, direct_ink = drawing_masks(renderer, result["export"], page)
-            printer, printer_ink = drawing_masks(renderer, result["printer_pdf"], page)
+            direct, direct_ink = drawing_masks(renderer, result["export"], page, dpi)
+            printer, printer_ink = drawing_masks(renderer, result["printer_pdf"], page, dpi)
             first, second = direct["bounds_px"], printer["bounds_px"]
             delta = (
                 max(abs(a - b) for a, b in zip(first, second))
                 if first is not None and second is not None else None
             )
-            same_size = direct["size_px"] == printer["size_px"]
-            bounds_match = same_size and (
+            sizes = list(zip(direct["size_px"], printer["size_px"]))
+            # Fractional paper dimensions can round to one extra raster pixel.
+            # Keep the origin and count any ink in the extra row or column.
+            raster_sizes_match = all(abs(a - b) <= 1 for a, b in sizes)
+            bounds_match = raster_sizes_match and (
                 (first is None and second is None)
                 or (delta is not None and delta <= tolerance)
             )
-            missing = unmatched_ink(direct_ink, printer_ink, tolerance) if same_size else None
-            extra = unmatched_ink(printer_ink, direct_ink, tolerance) if same_size else None
-            ink_matches = same_size and max(missing, extra) <= ink_tolerance
+            missing = extra = None
+            if raster_sizes_match:
+                size = tuple(max(pair) for pair in sizes)
+                direct_ink = pad_mask(direct_ink, size)
+                printer_ink = pad_mask(printer_ink, size)
+                missing = unmatched_ink(direct_ink, printer_ink, tolerance)
+                extra = unmatched_ink(printer_ink, direct_ink, tolerance)
+            ink_matches = raster_sizes_match and max(missing, extra) <= ink_tolerance
             comparisons.append({
                 "format": result["format"],
                 "page": page,
@@ -60,7 +77,7 @@ def main(renderer, verification, output, tolerance):
                 "extra_ink_fraction": extra,
                 "matches": bounds_match and ink_matches,
             })
-    report = {"dpi": 96, "tolerance_px": tolerance, "ink_tolerance": ink_tolerance, "pages": comparisons}
+    report = {"dpi": dpi, "tolerance_px": tolerance, "ink_tolerance": ink_tolerance, "pages": comparisons}
     Path(output).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     for page in comparisons:
         if not page["matches"]:

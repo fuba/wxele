@@ -6,7 +6,8 @@ param(
     [string]$Locale,
     [ValidateRange(0., 100.)][double]$TolerancePt = 1.,
     [switch]$CompareDrawingBounds,
-    [ValidateRange(0, 100)][int]$DrawingTolerancePx = 2
+    [ValidateRange(0, 100)][int]$DrawingTolerancePx = 2,
+    [ValidateRange(1, 600)][int]$DrawingDpi = 96
 )
 
 $ErrorActionPreference = 'Stop'
@@ -105,7 +106,10 @@ ConvertTo-Json -InputObject @($results) -Depth 12 |
 $results | ForEach-Object { Write-Output "$($_.format): $($_.pages) pages verified" }
 if ($CompareDrawingBounds) {
     $drawingReport = Join-Path $directory.FullName 'drawing-bounds.json'
-    & $python (Join-Path $PSScriptRoot 'compare-print-drawing-bounds.py') $pdfRenderer $verification $drawingReport $DrawingTolerancePx
+    if (!$PSBoundParameters.ContainsKey('DrawingTolerancePx')) {
+        $DrawingTolerancePx = [int][Math]::Round(2 * $DrawingDpi / 96)
+    }
+    & $python (Join-Path $PSScriptRoot 'compare-print-drawing-bounds.py') $pdfRenderer $verification $drawingReport $DrawingTolerancePx $DrawingDpi
     if ($LASTEXITCODE -ne 0) { throw "Drawing comparison failed. Report: $drawingReport" }
-    Write-Output "Drawing bounds and ink verified at 96 dpi. Report: $drawingReport"
+    Write-Output "Drawing bounds and ink verified at $DrawingDpi dpi. Report: $drawingReport"
 }
