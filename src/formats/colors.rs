@@ -139,9 +139,12 @@ impl WorkbookColors {
     }
 
     pub(super) fn font_family<'a>(&'a self, font: &'a Element) -> Option<&'a str> {
-        self.theme_font_family(font.child("scheme").and_then(|element| element.attr("val")))
+        self.theme_font_family(
+            font.child_in_vocabulary("scheme")
+                .and_then(|element| element.attr("val")),
+        )
             .or_else(|| {
-                font.child("name")
+                font.child_in_vocabulary("name")
                     .and_then(|element| element.attr("val"))
                     .map(str::trim)
                     .filter(|name| !name.is_empty())

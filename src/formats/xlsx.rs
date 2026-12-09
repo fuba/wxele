@@ -3859,11 +3859,13 @@ fn cell_text_runs(element: &Element, colors: &super::colors::WorkbookColors) -> 
         let Some(props) = child.child_ns("rPr", NS) else {
             continue;
         };
-        let value = |name| props.child(name).and_then(|p| p.attr("val")).map(str::trim);
+        let value = |name| {
+            props.child_ns(name, NS).and_then(|p| p.attr("val")).map(str::trim)
+        };
         let flag = |name| {
             props
-                .child(name)
-                .map(|p| !matches!(p.attr("val"), Some("0" | "false")))
+                .child_ns(name, NS)
+                .map(|p| !matches!(p.attr("val").map(str::trim), Some("0" | "false")))
         };
         let charset = cell_font_charset(props);
         runs.push(CellTextRun {
@@ -3881,13 +3883,13 @@ fn cell_text_runs(element: &Element, colors: &super::colors::WorkbookColors) -> 
                 .and_then(|size| size.parse().ok())
                 .filter(|size| (1. ..=409.).contains(size)),
             color: props
-                .child("color")
+                .child_ns("color", NS)
                 .map(|color| colors.resolve(color, [0; 3])),
             bold: flag("b"),
             italic: flag("i"),
             strike: flag("strike"),
             underline: props
-                .child("u")
+                .child_ns("u", NS)
                 .map(|_| value("u").unwrap_or("single").to_owned()),
             script: match props
                 .child_ns("vertAlign", NS)
@@ -13854,9 +13856,9 @@ fn write_with_print_definitions(
                                 || original_color != style.color
                             {
                                 if name_changed {
-                                    font.remove("name");
-                                    font.remove("scheme");
-                                    font.push(Element::new("name").with("val", &style.font));
+                                    font.remove_ns("name", NS);
+                                    font.remove_ns("scheme", NS);
+                                    font.push(font.new_child("name").with("val", &style.font));
                                 }
                                 if original_size != style.size {
                                     font.remove("sz");
@@ -15340,15 +15342,27 @@ fn column_font_scheme_uses_the_workbook_theme_relationship() {
         ("minor", "Calibri"),
         ("none", "Direct"),
     ] {
-        let xml = format!(r#"<font><name val="Direct"/><scheme val="{role}"/></font>"#);
+        let xml = format!(r#"<font xmlns="{NS}" xmlns:v="urn:foreign"><v:name val="Ignored"/><v:scheme val="major"/><name val="Direct"/><scheme val="{role}"/></font>"#);
         let font = super::xml::parse(xml.as_bytes()).unwrap();
         assert_eq!(
             super::colors::WorkbookColors::read(&package, None).font_family(&font),
             Some(expected)
         );
     }
-    let font =
-        super::xml::parse(br#"<font><name val="Direct"/><scheme val="minor"/></font>"#).unwrap();
+    let rich = format!(
+        r#"<si xmlns="{NS}" xmlns:v="urn:foreign"><r><rPr>
+            <v:scheme val="minor"/><v:rFont val="Ignored"/><v:sz val="80"/><v:b/>
+            <rFont val="Direct"/><sz val="14"/><b val=" false "/>
+        </rPr><t>印刷</t></r></si>"#
+    );
+    let rich = super::xml::parse(rich.as_bytes()).unwrap();
+    let runs = cell_text_runs(&rich, &super::colors::WorkbookColors::read(&package, None));
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].font.as_deref(), Some("Direct"));
+    assert_eq!(runs[0].size, Some(14.));
+    assert_eq!(runs[0].bold, Some(false));
+    let xml = format!(r#"<font xmlns="{NS}"><name val="Direct"/><scheme val="minor"/></font>"#);
+    let font = super::xml::parse(xml.as_bytes()).unwrap();
     package.parts.remove("xl/custom/print-theme.xml");
     assert_eq!(
         super::colors::WorkbookColors::read(&package, None).font_family(&font),
