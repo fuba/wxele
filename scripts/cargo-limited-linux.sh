@@ -150,9 +150,10 @@ clean_target() {
 prepare_target_capacity() {
     # A linker can briefly have both the old and replacement output present.
     # Reclaim the selected profile's project output before starting when the
-    # remaining space is below both 20% of the budget and 256 MB.
+    # remaining space is below both 20% of the budget and 384 MB.
+    # A Linux release relink can overlap more than 256 MB of project output.
     local available=$((limit - own_bytes))
-    if (( available < limit / 5 && available < 256000000 )); then
+    if (( available < limit / 5 && available < 384000000 )); then
         local scope=( "${clean_scope[@]}" ) arg
         local has_profile=false
         for arg in "${scope[@]}"; do

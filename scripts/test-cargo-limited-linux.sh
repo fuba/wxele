@@ -41,7 +41,7 @@ case "${WXELE_FAKE_MODE:-ok}" in
         ;;
     replace)
         # Simulate a linker producing the new artifact before replacing the old.
-        truncate -s 350000 "$WXELE_FAKE_TARGET/replacement"
+        truncate -s "${WXELE_FAKE_REPLACEMENT_BYTES:-350000}" "$WXELE_FAKE_TARGET/replacement"
         sleep 2
         ;;
     finish_during_measure)
@@ -183,6 +183,13 @@ WXELE_CARGO_RESERVED_BYTES=4999000000 WXELE_FAKE_MODE=replace \
 [[ ! -e "$project/target/probe" && -f "$project/target/dependency" && -f "$project/target/replacement" ]]
 [[ "$(cat "$test_root/output")" == *'Reclaiming wxele output to leave room for temporary build files.'* ]]
 rm -- "$project/target/replacement"
+truncate -s 1570000000 "$project/target/probe"
+WXELE_CARGO_RESERVED_BYTES=3100000000 WXELE_FAKE_MODE=replace WXELE_FAKE_REPLACEMENT_BYTES=350000000 \
+    run_case 0 "${runner[@]}" build --release
+[[ ! -e "$project/target/probe" && -f "$project/target/dependency" ]]
+[[ "$(stat -c %s "$project/target/replacement")" == 350000000 ]]
+[[ "$(cat "$test_root/output")" == *'Reclaiming wxele output to leave room for temporary build files.'* ]]
+rm -- "$project/target/replacement"
 truncate -s 2000000 "$project/target/dependency"
 WXELE_CARGO_RESERVED_BYTES=4999000000 run_case 0 "${runner[@]}" check
 [[ ! -e "$project/target/dependency" && -f "$project/source-sentinel" ]]
@@ -273,4 +280,4 @@ WXELE_CARGO_CACHE_DIRS="$test_root/empty-cache" WXELE_CARGO_RESERVED_BYTES=49999
 sleep 8
 [[ ! -e "$test_root/late1" && ! -e "$test_root/late2" && ! -e "$test_root/late_cache" && ! -e "$test_root/late_measurement" ]]
 [[ "$(cat "$project/source-sentinel")" == keep && "$(cat "$test_root/other/sentinel")" == other ]]
-printf '%s\n' '31 Linux build-budget checks passed (arguments, validation, exit status, test cache reuse, pre-build and test relink headroom, scoped and full cleanup, process groups, combined budget, newly created targets and Cargo caches, allocated bytes, unreclaimed files, symlinks, hard links, measurement retries and failures, slow external measurement and build completion during measurement).'
+printf '%s\n' '32 Linux build-budget checks passed (arguments, validation, exit status, test cache reuse, pre-build and test relink headroom, scoped and full cleanup, process groups, combined budget, newly created targets and Cargo caches, allocated bytes, unreclaimed files, symlinks, hard links, measurement retries and failures, slow external measurement and build completion during measurement).'
