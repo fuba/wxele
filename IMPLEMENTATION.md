@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- 現行の Windows x64 配布物を幅960論理ピクセル・表示倍率125%で起動し、ふりがな欄を開いたままセルをマウスで選び、実際のキーボード入力で XLSX・XLS を編集した。セル内の入力を Esc で取り消し、別のセルで Enter と Tab を使って入力を確定し、マウスで選び直さず次のセルで入力できた。保存と再読込で A1・A2 の読みと書式を保持し、印刷用 PDF では確定した入力が保存済みの印刷範囲に従って出力された。証跡は `artifacts/windows-mouse-ruby-current/`。
+
 - `e1fad19f` の Windows x64 ZIP と Linux x64 tar.gz をローカルで作成して展開した。Windows の935ファイル・Linux の1,051ファイルと、共通のフォント・ライセンス29ファイルのハッシュを照合した。両版の画面を起動し、6形式・計10ページを印刷した。Windows の仮想プリンターと直接出力は96 dpiの描画境界の差が最大2ピクセル、Linux の検証用 CUPS キューの8ジョブは直接出力とバイト一致だった。監視対象の Windows／WSL のビルドキャッシュは計4,618,512,129バイト。アーカイブと証跡は `artifacts/portable-current-e1fad19f/`。
 
 - `38c09cd9` は Apple Silicon と Intel Mac の両方で、`cargo check --release --locked --offline --tests` が通過した。生成された Wasm は両構成とも現行 Windows x64 実行ファイルの組み込み版とバイト一致し、外部インポート0件、エクスポート212件だった。3 OS の x64／Arm64 計6構成で依存監査が通過した。交差コンパイル検査後の Windows／WSL の監視対象キャッシュは計4,921,684,229バイト。macOS 実機でのリンク、起動、IME、印刷は未検証。証跡は `artifacts/macos-current-38c09cd9/`。
