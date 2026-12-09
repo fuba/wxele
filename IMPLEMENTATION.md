@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- Windows と Linux の `0cf58c03` 配布版を使い、印刷範囲と繰り返し見出しを持つ旧 XLS の全8ページから `7,2,5,2` を指定した。両OSの直接出力はバイト一致し、元の2・5・7ページの順で重複なく出力された。各ページの96 dpi画像は全ページPDF内の対応ページと一致した。Microsoft Print to PDF でも同順で出力され、用紙寸法の差は0.1 pt以内、描画範囲の端の差は最大1ピクセルだった。証跡は `artifacts/windows-xls-disjoint-print/`。
+
 - `0cf58c03` の Windows x64 ZIP を展開して927ファイルを照合した。表示倍率125%の Windows で、24シートの XLSX を開いて検索候補を上下キーで移動し、一覧の自動スクロールと24番目・22番目の選択を確認した。23番目の非表示シートは候補に出ず、一覧を開き直しても背後のタブ列の位置は変わらなかった。日本語 IME で「自動」を入力し、最初の Enter で変換を確定、次の Enter で該当シートを開いた。6形式と脚注関連5文書の PDF は同条件の Linux 版とバイト一致し、Microsoft Print to PDF でも6形式・17ページを照合した。配布物は `dist/windows-0cf58c03/`、証跡は `artifacts/windows-0cf58c03/`。Windows と WSL のビルドキャッシュは計4,717,796,278バイト。
 
 - シート一覧の検索候補を上下キーで移動し、Enter で選択できるようにした。選んだ候補はリボンと共通の Rust Wasm の位置計算で一覧の表示範囲に入る。一覧を開き直すときも背後のタブ列の位置を保持する。Linux X11 で24シートの XLSX を開き、候補が複数のまま Enter を押しても移動せず、上下キーで24番目と22番目へ移動できることを確認した。Fcitx／Mozc の変換確定とシート選択も検証し、6形式と脚注関連5文書の PDF は前版とバイト一致した。Linux x64 のリリース版ライブラリテストは2,037件成功、3件スキップ。配布物は `dist/linux-sheet-list-keyboard/`、証跡は `artifacts/sheet-list-keyboard/` と `artifacts/sheet-list-keyboard-ime/`。
