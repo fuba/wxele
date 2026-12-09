@@ -2100,11 +2100,11 @@ fn read_chart_line_style(line: Option<&Element>) -> ChartMarkerOutline {
             .and_then(|w| w.parse().ok())
             .filter(|&w| w <= 20_116_800),
         preset_dash: line
-            .and_then(|e| e.child("prstDash"))
+            .and_then(|e| e.child_ns("prstDash", A))
             .and_then(|e| e.attr("val"))
             .map(str::to_owned),
         custom_dash: line
-            .and_then(|e| e.child("custDash"))
+            .and_then(|e| e.child_ns("custDash", A))
             .and_then(read_marker_dash),
     }
 }
@@ -2905,7 +2905,7 @@ fn replace_paint(element: &mut Element, color: Option<[u8; 4]>, after_geometry: 
 
 // Chart color edits use 8-bit alpha. Keep the source precision when only RGB changes.
 fn preserved_srgb_alpha(target: &Element, opacity: u8) -> Option<&str> {
-    let rgb = target.child("solidFill")?.child("srgbClr")?;
+    let rgb = target.child_ns("solidFill", A)?.child_ns("srgbClr", A)?;
     let alpha = rgb.child_ns("alpha", A)?;
     let raw = alpha.attr("val")?;
     let value = super::colors::drawing_percentage(raw)?;
@@ -2923,7 +2923,7 @@ fn replace_paint_element(element: &mut Element, fill: Option<Element>, after_geo
         "pattFill",
         "grpFill",
     ] {
-        element.remove(name);
+        element.remove_ns(name, A);
     }
     if let Some(fill) = fill {
         let at = if after_geometry {
@@ -2945,8 +2945,8 @@ fn update_line_outline(line: &mut Element, outline: &ChartMarkerOutline, width: 
         }
     }
     if dash {
-        line.remove("custDash");
-        line.remove("prstDash");
+        line.remove_ns("custDash", A);
+        line.remove_ns("prstDash", A);
         if let Some(dash) = marker_dash_element(outline) {
             let at = line.children.iter().position(|node| {
                 matches!(node, Node::Element(e) if !matches!(e.local(), "noFill" | "solidFill" | "gradFill" | "pattFill"))
@@ -14643,7 +14643,9 @@ fn pie_outline_override(line: &Element, field: u32) -> bool {
     match field {
         PIE_OUTLINE_COLOR => super::shapes::drawing_fill(line).is_some(),
         PIE_OUTLINE_WIDTH => line.attr("w").is_some(),
-        PIE_OUTLINE_DASH => line.child("prstDash").is_some() || line.child("custDash").is_some(),
+        PIE_OUTLINE_DASH => {
+            line.child_ns("prstDash", A).is_some() || line.child_ns("custDash", A).is_some()
+        }
         _ => false,
     }
 }
@@ -14901,17 +14903,18 @@ pub(crate) fn edit_pie_labels(
             .flat_map(Element::elements)
             .filter(|point| {
                 point.local() == "dLbl"
-                    && point.child("spPr").is_some_and(|props| {
+                    && point.namespace_uri() == Some(C)
+                    && point.child_ns("spPr", C).is_some_and(|props| {
                         if field == PIE_FILL {
                             super::shapes::drawing_fill(props).is_some()
                         } else {
                             props
-                                .child("ln")
+                                .child_ns("ln", A)
                                 .is_some_and(|line| pie_outline_override(line, field))
                         }
                     })
             })
-            .filter_map(|point| point.child("idx")?.attr("val")?.parse::<u32>().ok())
+            .filter_map(|point| point.child_ns("idx", C)?.attr("val")?.parse::<u32>().ok())
             .collect::<std::collections::BTreeSet<_>>()
         } else {
             Default::default()
@@ -15554,7 +15557,7 @@ fn write_pie_label_options(
     if fields & PIE_FILL != 0
         && (!existing_only
             || labels
-                .child("spPr")
+                .child_ns("spPr", C)
                 .and_then(super::shapes::drawing_fill)
                 .is_some())
     {
@@ -15564,8 +15567,8 @@ fn write_pie_label_options(
         fields & field != 0
             && (!existing_only
                 || labels
-                    .child("spPr")
-                    .and_then(|props| props.child("ln"))
+                    .child_ns("spPr", C)
+                    .and_then(|props| props.child_ns("ln", A))
                     .is_some_and(|line| pie_outline_override(line, field)))
     };
     let (color, width, dash) = (
@@ -15577,13 +15580,13 @@ fn write_pie_label_options(
         && let Some(outline) = &label.outline
     {
         let props = pie_label_option(labels, "spPr");
-        if props.child("ln").is_none() {
+        if props.child_ns("ln", A).is_none() {
             props.push(Element::new("a:ln").with(
                 "xmlns:a",
                 "http://schemas.openxmlformats.org/drawingml/2006/main",
             ));
         }
-        let line = props.child_mut("ln").unwrap();
+        let line = props.child_ns_mut("ln", A).unwrap();
         if color {
             replace_paint(line, outline.color, false);
         }
@@ -15972,6 +15975,64 @@ fn chart_label_box_uses_standard_fill_and_outline_elements() {
         assert_eq!(outline.color, Some([34, 85, 136, 255]));
         assert_eq!(outline.outline.width_emu, Some(12_700));
     }
+}
+
+#[test]
+fn chart_label_box_edits_preserve_extension_fill_and_outline() {
+    const V: &str = "urn:test:chart-extension";
+    let xml = format!(
+        r#"<c:dLbls xmlns:c="{C}" xmlns:a="{A}" xmlns:v="{V}">
+          <v:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></v:spPr>
+          <c:spPr>
+            <v:solidFill val="fill-extension"/><a:noFill/>
+            <v:ln w="9"/>
+            <a:ln w="12700"><v:solidFill val="line-extension"/><a:noFill/>
+              <v:prstDash val="dash-extension"/><a:prstDash val="dot"/>
+            </a:ln>
+          </c:spPr>
+        </c:dLbls>"#
+    );
+    let mut labels = super::xml::parse(xml.as_bytes()).unwrap();
+    let style = PieLabel {
+        fill: Some([255, 238, 221, 255]),
+        outline: Some(ChartGridline {
+            color: Some([34, 85, 136, 255]),
+            outline: ChartMarkerOutline {
+                width_emu: Some(25_400),
+                preset_dash: Some("dash".into()),
+                ..Default::default()
+            },
+        }),
+        ..Default::default()
+    };
+    write_pie_label_options(&mut labels, &style, PIE_FILL | PIE_OUTLINE_FIELDS, true);
+    let labels = super::xml::parse(&labels.bytes()).unwrap();
+    let mut read = PieLabel::default();
+    apply_pie_label(&mut read, &labels, Some(&BTreeMap::new()));
+    assert_eq!(read.fill, style.fill);
+    assert_eq!(read.outline, style.outline);
+    assert!(
+        labels
+            .child_ns("spPr", V)
+            .unwrap()
+            .child_ns("solidFill", A)
+            .is_some()
+    );
+    let shape = labels.child_ns("spPr", C).unwrap();
+    assert_eq!(
+        shape.child_ns("solidFill", V).unwrap().attr("val"),
+        Some("fill-extension")
+    );
+    assert_eq!(shape.child_ns("ln", V).unwrap().attr("w"), Some("9"));
+    let line = shape.child_ns("ln", A).unwrap();
+    assert_eq!(
+        line.child_ns("solidFill", V).unwrap().attr("val"),
+        Some("line-extension")
+    );
+    assert_eq!(
+        line.child_ns("prstDash", V).unwrap().attr("val"),
+        Some("dash-extension")
+    );
 }
 
 #[test]
