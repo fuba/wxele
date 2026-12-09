@@ -357,6 +357,10 @@ pub extern "C" fn chart_source_spec(index: u32, part: u32) -> u64 {
         1 if index == FirstSliceAngle as u32 || index == HoleSize as u32 => {
             u64::from_le_bytes([48, 0, 0, 14, 4, 4, 0, 0])
         }
+        1 if index == SeriesLabels as u32 => u64::from_le_bytes([116, 0, 0, 0, 0, 0, 0, 0]),
+        1 if (LabelValue as u32..=LabelBubbleSize as u32).contains(&index) => {
+            u64::from_le_bytes([0, 15, 0, 13, 0, 0, 0, 0])
+        }
         1 => u64::from_le_bytes([
             250,
             if index == Title as u32 { 32 } else { 0 },

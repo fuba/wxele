@@ -4511,6 +4511,18 @@ fn wasm_chart_source_fields_keep_the_ribbon_dimensions_and_range_hints() {
             (48, 14., [4, 4])
         );
     }
+    assert_eq!(chart_source_spec(SeriesLabels).width, 116);
+    for control in [
+        LabelValue,
+        LabelCategory,
+        LabelSeriesName,
+        LabelXValue,
+        LabelYValue,
+        LabelBubbleSize,
+    ] {
+        let field = chart_source_spec(control);
+        assert_eq!((field.height, field.text_size), (15., 13.));
+    }
     use ChartSourceKind as K;
     for (kind, grouped, expected_series, label) in [
         (K::Other, false, false, "A3:B6 または名前"),

@@ -8216,6 +8216,58 @@ impl App {
                         .padding(3)
                         .width(150)
                     });
+                    if let Some((series, kind)) = self.cartesian_label_series(chart) {
+                        use crate::ui_abi::ChartSourceControl as C;
+                        use SeriesLabelChange as Change;
+                        let options = series
+                            .data_labels
+                            .as_ref()
+                            .map(|labels| &labels.default)
+                            .filter(|label| !label.hidden);
+                        let editable = !self.doc().read_only;
+                        let numeric_x = matches!(kind, "散布図" | "バブル");
+                        let toggle = |field, active, change: fn(bool) -> Change| {
+                            let spec = ui_runtime::chart_source_spec(field);
+                            checkbox(active)
+                                .label(spec.label.as_str())
+                                .size(spec.height)
+                                .text_size(spec.text_size)
+                                .on_toggle_maybe(editable.then_some(move |show| {
+                                    Message::ChartSeriesLabel(change(show))
+                                }))
+                        };
+                        let spec = ui_runtime::chart_source_spec(C::SeriesLabels);
+                        groups = groups.push(group(
+                            &spec.label,
+                            column![
+                                toggle(
+                                    if numeric_x { C::LabelYValue } else { C::LabelValue },
+                                    options.is_some_and(|label| label.value),
+                                    Change::Value,
+                                ),
+                                toggle(
+                                    if numeric_x { C::LabelXValue } else { C::LabelCategory },
+                                    options.is_some_and(|label| label.category),
+                                    Change::Category,
+                                ),
+                                toggle(
+                                    C::LabelSeriesName,
+                                    options.is_some_and(|label| label.series_name),
+                                    Change::SeriesName,
+                                ),
+                            ]
+                            .extend((kind == "バブル").then(|| {
+                                toggle(
+                                    C::LabelBubbleSize,
+                                    options.is_some_and(|label| label.bubble_size),
+                                    Change::BubbleSize,
+                                )
+                                .into()
+                            }))
+                            .spacing(2)
+                            .width(spec.width),
+                        ));
+                    }
                     groups = groups.push(group(
                         "データラベルのセル範囲",
                         row![]
@@ -8259,55 +8311,6 @@ impl App {
                                 .text_size(11)
                                 .padding(3)
                                 .width(110),
-                        ));
-                    }
-                    if let Some((series, kind)) = self.cartesian_label_series(chart) {
-                        use crate::ui_abi::ChartSourceControl as C;
-                        use SeriesLabelChange as Change;
-                        let options = series
-                            .data_labels
-                            .as_ref()
-                            .map(|labels| &labels.default)
-                            .filter(|label| !label.hidden);
-                        let editable = !self.doc().read_only;
-                        let numeric_x = matches!(kind, "散布図" | "バブル");
-                        let toggle = |field, active, change: fn(bool) -> Change| {
-                            checkbox(active)
-                                .label(ui_runtime::chart_source_spec(field).label.as_str())
-                                .size(15)
-                                .text_size(13)
-                                .on_toggle_maybe(
-                                    editable.then_some(move |show| Message::ChartSeriesLabel(change(show))),
-                                )
-                        };
-                        groups = groups.push(group(
-                            &ui_runtime::chart_source_spec(C::SeriesLabels).label,
-                            column![
-                                toggle(
-                                    if numeric_x { C::LabelYValue } else { C::LabelValue },
-                                    options.is_some_and(|label| label.value),
-                                    Change::Value,
-                                ),
-                                toggle(
-                                    if numeric_x { C::LabelXValue } else { C::LabelCategory },
-                                    options.is_some_and(|label| label.category),
-                                    Change::Category,
-                                ),
-                                toggle(
-                                    C::LabelSeriesName,
-                                    options.is_some_and(|label| label.series_name),
-                                    Change::SeriesName,
-                                ),
-                            ]
-                            .extend((kind == "バブル").then(|| {
-                                toggle(
-                                    C::LabelBubbleSize,
-                                    options.is_some_and(|label| label.bubble_size),
-                                    Change::BubbleSize,
-                                )
-                                .into()
-                            }))
-                            .spacing(2),
                         ));
                     }
                 }
