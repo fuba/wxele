@@ -844,6 +844,91 @@ fn xlsx_column_autofit_and_phonetic_visibility_survive_spaced_flags() {
 }
 
 #[test]
+fn xlsx_phonetic_font_edit_preserves_extension_size_and_color() {
+    const V: &str = "urn:test:font-extension";
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let cell = sheets[0].ensure_cell(1, 1);
+    cell.input = "東京".into();
+    cell.original_input = Some(cell.input.clone());
+    cell.phonetic_text = Some("とうきょう".into());
+    cell.phonetic_runs = vec![PhoneticRun {
+        start: 0,
+        end: 2,
+        text: "とうきょう".into(),
+    }];
+    cell.phonetic_edited = true;
+    cell.phonetic_font = Some(Style {
+        size: 6.5,
+        color: [23, 95, 136],
+        ..Style::default()
+    });
+    let mut package = write(&doc).unwrap();
+    let part = package
+        .parts
+        .keys()
+        .find(|name| name.starts_with("xl/worksheets/") && name.ends_with(".xml"))
+        .unwrap()
+        .clone();
+    let font_id = |sheet: &Element| -> usize {
+        ["sheetData", "row", "c", "is", "phoneticPr"]
+            .into_iter()
+            .try_fold(sheet, |element, name| element.child_ns(name, NS))
+            .and_then(|element| element.attr("fontId"))
+            .and_then(|id| id.parse().ok())
+            .unwrap()
+    };
+    let mut styles = package.get("xl/styles.xml").unwrap();
+    let font = styles
+        .child_ns_mut("fonts", NS)
+        .unwrap()
+        .elements_mut()
+        .nth(font_id(&package.get(&part).unwrap()))
+        .unwrap();
+    for element in [
+        Element::new("v:sz").with("xmlns:v", V).with("val", "80"),
+        Element::new("v:color").with("xmlns:v", V).with("rgb", "FFFF0000"),
+    ] {
+        font.children.insert(0, Node::Element(element));
+    }
+    package.put("xl/styles.xml", &styles);
+
+    let mut book = read(package).unwrap();
+    let Content::Sheets(sheets) = &mut book.content else {
+        unreachable!()
+    };
+    let cell = sheets[0].ensure_cell(1, 1);
+    let font = cell.phonetic_font.as_mut().unwrap();
+    assert_eq!((font.size, font.color), (6.5, [23, 95, 136]));
+    font.size = 7.25;
+    font.color = [18, 33, 55];
+    cell.phonetic_edited = true;
+    let saved = write(&book).unwrap();
+    let styles = saved.get("xl/styles.xml").unwrap();
+    let font = styles
+        .child_ns("fonts", NS)
+        .unwrap()
+        .elements()
+        .nth(font_id(&saved.get(&part).unwrap()))
+        .unwrap();
+    assert_eq!(font.child_ns("sz", V).unwrap().attr("val"), Some("80"));
+    assert_eq!(
+        font.child_ns("color", V).unwrap().attr("rgb"),
+        Some("FFFF0000")
+    );
+    let reopened = read(saved).unwrap();
+    let Content::Sheets(sheets) = &reopened.content else {
+        unreachable!()
+    };
+    let cell = sheets[0].cell(1, 1).unwrap();
+    let font = cell.phonetic_font.as_ref().unwrap();
+    assert_eq!(cell.phonetic_text.as_deref(), Some("とうきょう"));
+    assert_eq!((font.size, font.color), (7.25, [18, 33, 55]));
+}
+
+#[test]
 fn missing_or_invalid_worksheet_margins_use_normal_print_margins() {
     let book = crate::model::Document::new(crate::model::Kind::Spreadsheet);
     let source = write(&book).unwrap();
@@ -12132,7 +12217,7 @@ fn expand_shared_formulas(
     Ok(changed)
 }
 fn cell_font_charset(font: &Element) -> Option<u8> {
-    font.child("charset")
+    font.child_ns("charset", NS)
         .and_then(|element| element.attr("val"))
         .and_then(|value| value.trim().parse().ok())
 }
@@ -12161,11 +12246,11 @@ fn read_cell_font(s: &mut Style, font: &Element, colors: &super::colors::Workboo
     s.italic = cell_font_flag(font, "i");
     s.strike = cell_font_flag(font, "strike");
     s.underline = font
-        .child("u")
+        .child_ns("u", NS)
         .map(|e| e.attr("val").unwrap_or("single"))
         .unwrap_or("none")
         .into();
-    if let Some(c) = font.child("color") {
+    if let Some(c) = font.child_ns("color", NS) {
         s.color = colors.resolve(c, [0; 3]);
     }
 }
@@ -12182,12 +12267,12 @@ fn set_cell_font_script(font: &mut Element, script: crate::model::CellTextScript
 }
 
 fn cell_font_size(font: &Element) -> Option<f64> {
-    let size = font.child("sz")?.attr("val")?.trim().parse().ok()?;
+    let size = font.child_ns("sz", NS)?.attr("val")?.trim().parse().ok()?;
     (size > 0. && size <= 1000.).then_some(size)
 }
 
 fn cell_font_flag(font: &Element, name: &str) -> bool {
-    font.child(name)
+    font.child_ns(name, NS)
         .is_some_and(|e| !matches!(e.attr("val").map(str::trim), Some("0" | "false")))
 }
 fn stylesheet_record<'a>(
@@ -13805,15 +13890,11 @@ fn write_with_print_definitions(
                         } else if let (Some(style), Some(mut font)) =
                             (&cell.phonetic_font, source_font)
                         {
-                            let original_size = font
-                                .child("sz")
-                                .and_then(|size| size.attr("val"))
-                                .and_then(|value| value.parse::<f32>().ok())
-                                .unwrap_or(11.);
+                            let original_size = cell_font_size(&font).unwrap_or(11.) as f32;
                             let name_changed =
                                 default_colors.font_family(&font).unwrap_or("sans-serif")
                                     != style.font;
-                            let original_color = font.child("color").map_or_else(
+                            let original_color = font.child_ns("color", NS).map_or_else(
                                 || Style::default().color,
                                 |color| default_colors.resolve(color, [0; 3]),
                             );
@@ -13828,24 +13909,22 @@ fn write_with_print_definitions(
                                 ("i", style.italic),
                                 ("strike", style.strike),
                             ] {
-                                let original = font.child(tag).is_some_and(|element| {
-                                    !matches!(element.attr("val"), Some("0" | "false"))
-                                });
+                                let original = cell_font_flag(&font, tag);
                                 if original != enabled {
-                                    font.remove(tag);
+                                    font.remove_ns(tag, NS);
                                     if enabled {
-                                        font.push(Element::new(tag));
+                                        font.push(font.new_child(tag));
                                     }
                                     decorations_changed = true;
                                 }
                             }
                             let original_underline = font
-                                .child("u")
+                                .child_ns("u", NS)
                                 .map_or("none", |element| element.attr("val").unwrap_or("single"));
                             if original_underline != style.underline {
-                                font.remove("u");
+                                font.remove_ns("u", NS);
                                 if style.underline != "none" {
-                                    font.push(Element::new("u").with("val", &style.underline));
+                                    font.push(font.new_child("u").with("val", &style.underline));
                                 }
                                 decorations_changed = true;
                             }
@@ -13861,17 +13940,19 @@ fn write_with_print_definitions(
                                     font.push(font.new_child("name").with("val", &style.font));
                                 }
                                 if original_size != style.size {
-                                    font.remove("sz");
+                                    font.remove_ns("sz", NS);
                                     font.push(
-                                        Element::new("sz").with("val", &style.size.to_string()),
+                                        font.new_child("sz").with("val", &style.size.to_string()),
                                     );
                                 }
                                 if original_color != style.color {
-                                    font.remove("color");
-                                    font.push(rgb_element("color", style.color));
+                                    font.remove_ns("color", NS);
+                                    font.push(
+                                        rgb_element("color", style.color).clone_in_vocabulary(&font),
+                                    );
                                 }
                                 if charset_changed {
-                                    font.remove("charset");
+                                    font.remove_ns("charset", NS);
                                     if let Some(charset) = charset {
                                         font.push(
                                             font.new_child("charset")
