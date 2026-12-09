@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- Windows x64 `ad10c278` で、B列と2行目を個別に非表示にした XLSX・XLS を開き、見出しで A:C と 1:3 を選択した。「セルの書式」の入力欄から A・C 列を88 pt、1・3行を31 ptに変更し、行高変更の取り消しとやり直しを確認した。再読込後も非表示の行・列の寸法、セル内容、アウトラインを保持した。両帳票の直接 PDF と Microsoft Print to PDF は各1ページで、96 dpi の描画境界の差は最大1ピクセル。2ピクセルの位置許容内に対応する画素がない描画の割合は両方向で0%だった。証跡は `artifacts/ribbon-multi-dimension/windows-print-comparison.json`。
+
 - Windows x64 `be0e2949` を125%の画面で起動し、XLSX・XLS の「セルの書式」で A 列の幅に1200 ptを入力して保存した。列見出しの境界を左に論理4ピクセル動かし、保存して開き直すと、XLSX は1197 pt、XLS は1196.9971 ptだった。旧版の同じドラッグでは1000 ptに縮んだ。セル内容と隣の列幅は両形式で一致した。証跡は `artifacts/grid-column-width/windows-verification.json`。
 
 - Windows x64 `f5f5ffa3` で、繰り返し見出し、手動改ページ、右から左に表示するシート、複数の印刷範囲を含む XLSX・XLS 10件を印刷した。小さい独自用紙の検証用 XLSX 8件は、Microsoft Print to PDF が選べる A4 に置き換え、右・下の余白で本文領域を元と同じ寸法にした。直接 PDF とプリンター出力は手動改ページで生じる空白ページも含めて各22ページ。用紙寸法の差は1 pt未満で、96 dpi の描画境界の差は最大2ピクセル。2ピクセルの位置許容内に対応する画素がない描画の割合は両方向で0%だった。証跡は `artifacts/edge-print-f5f5ffa3/comparison.json`。
