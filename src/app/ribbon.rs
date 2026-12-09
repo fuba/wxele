@@ -5392,8 +5392,8 @@ impl App {
                 )
                 .on_input(move |value| Message::PieLabelTextDraft(field, value))
                 .on_submit(Message::ApplyPieLabelText(field))
-                .size(10)
-                .padding(3)
+                .size(13)
+                .padding([3, 5])
                 .width(width),
                 compact(IconKind::Save, caption, Message::ApplyPieLabelText(field)),
             ]
@@ -5417,14 +5417,17 @@ impl App {
         group(
             "ラベルの書式",
             column![
-                text_field(0, &text_style.font, "フォント", 135),
                 row![
+                    text_field(0, &text_style.font, "フォント", 135),
                     text_field(1, &size, "サイズ", 48),
-                    text_field(2, &color, "文字色", 76),
+                    text_field(2, &color, "文字色", 80),
                 ]
-                .spacing(3),
+                .spacing(5)
+                .align_y(iced::Alignment::Center),
                 row![
-                    text_field(5, &line_width, "枠線幅", 50),
+                    text_field(3, &fill, "背景色", 80),
+                    text_field(4, &outline, "枠線色", 80),
+                    text_field(5, &line_width, "枠線幅", 52),
                     pick_list(
                         series::MARKER_DASHES
                             .iter()
@@ -5440,15 +5443,11 @@ impl App {
                         ))
                     )
                     .placeholder("枠線種")
-                    .text_size(10)
-                    .padding(3),
+                    .text_size(13)
+                    .padding([3, 5]),
                 ]
-                .spacing(3),
-                row![
-                    text_field(3, &fill, "背景色", 76),
-                    text_field(4, &outline, "枠線色", 76)
-                ]
-                .spacing(3),
+                .spacing(5)
+                .align_y(iced::Alignment::Center),
             ]
             .spacing(2),
         )
