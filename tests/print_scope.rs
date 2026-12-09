@@ -1360,20 +1360,35 @@ fn export_cli_scopes_and_invalid_options_use_the_same_plan_and_leave_existing_ou
     third.ensure_cell(1, 1).input = "Third".into();
     ss(&mut d).push(third);
     wxele::formats::save(&mut d, &input).unwrap();
-    let run = |extra: &[&str]| {
+    let run_to = |mode: &str, destination: &std::path::Path, extra: &[&str]| {
         let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_wxele"));
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
-        cmd.arg("--export")
+        cmd.arg(mode)
             .arg(&input)
-            .arg(&output)
+            .arg(destination)
             .args(extra)
             .output()
             .unwrap()
     };
+    let run = |extra: &[&str]| run_to("--export", &output, extra);
+    let original = std::fs::read(&input).unwrap();
+    let alias = root.join("alias.png");
+    std::fs::hard_link(&input, &alias).unwrap();
+    for (mode, destination) in [("--export-print", &input), ("--render", &alias)] {
+        let result = run_to(mode, destination, &[]);
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("元の文書と別のファイル"),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(std::fs::read(&input).unwrap(), original);
+        assert_eq!(std::fs::read(&alias).unwrap(), original);
+    }
     for (args, count) in [
         (vec![], "3 pages"),
         (vec!["--pages", "2,2"], "1 pages"),

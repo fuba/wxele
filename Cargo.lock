@@ -4314,6 +4314,7 @@ dependencies = [
  "pptx",
  "quick-xml 0.42.0",
  "regex",
+ "same-file",
  "serde",
  "serde_json",
  "subsetter",

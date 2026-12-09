@@ -46,6 +46,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let input = args.get(2).ok_or("input required")?;
         let output = args.get(3).ok_or("output required")?;
+        if !print_cups {
+            let input_file = same_file::Handle::from_path(input)?;
+            match same_file::Handle::from_path(output) {
+                Ok(output_file) if input_file == output_file => {
+                    return Err("出力先には元の文書と別のファイルを指定してください".into());
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
         let mut doc = formats::open(Path::new(input)).map_err(std::io::Error::other)?;
         let mut locale = None;
         let mut sheet: Option<&str> = None;
