@@ -1397,11 +1397,10 @@ impl App {
                             .any(|&dirty| dirty)
                     {
                         let default = sample.default_phonetic_font();
-                        let default_size = default.size;
                         let reading_style = sample.phonetic_font.get_or_insert(default);
                         if self.sheet_phonetic_font_drafts_dirty[0]
                             && let Some(size) = if self.sheet_phonetic_size.trim().is_empty() {
-                                cell_with_reading.is_some().then_some(default_size)
+                                cell_with_reading.map(|cell| cell.default_phonetic_font().size)
                             } else {
                                 sheet_phonetic_font_size(&self.sheet_phonetic_size, self.is_legacy_xls())
                             }
