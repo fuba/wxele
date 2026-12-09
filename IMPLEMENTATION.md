@@ -27,6 +27,7 @@
 - 上の差が出た PDF の埋め込みフォントの外接矩形を元フォントの値と照合した。XLSX は Windows の Calibri と Linux の Carlito、DOC は Times New Roman と Liberation Serif、PPT は Arial と Liberation Sans の値がそれぞれ一致した。XLSX の比較では、セル書式だけを Carlito に変えても3ページの画素差が同じだった。テーマだけを Carlito に変更したコピーと両方を変更したコピーは、各3ページの PDF が OS 間でバイト一致した。証跡は `artifacts/print-current-word-ruby/`。
 - 同じ Calibri・Times New Roman・Arial を Linux の一時検証環境でも使い、元の XLSX・DOC・PPT を再出力した。計6ページの96 dpi画像が Windows 出力と画素単位で一致した。XLSX と DOC は PDF のバイトも一致し、PPT は PDF ファイル自体には差が残った。証跡は `artifacts/print-current-word-ruby/`。
 - `fonts` に置いたフォントファイルへのシンボリックリンクを読み込む。Linux x64 の新旧ビルドに同じリンクを渡し、旧版では代替フォントが使われ、新版の XLSX・DOC・PPT 計6ページの PDF はフォントを通常のファイルとして置いた対照とバイト一致した。リンク切れとディレクトリへのリンクが対象外であることも確認した。
+- Linux x64 `40c181d6` の X11 画面で Times New Roman を指定する外部 DOC を開いた。フォントの通常配置とリンク配置でリボンと作業領域の画像が一致し、旧版のリンク配置では本文に2,644画素の差が出た。新版の印刷 PDF は両配置でバイト一致した。別のルビ付き DOC でも「既定」を適用し、配置によらず保存した DOC と再読込後の印刷 PDF がバイト一致した。画像比較では各実行の一時パスを表示する下部ステータス欄を除いた。証跡は `artifacts/font-links-desktop/`。
 
 - 文書の既存のルビで、読みサイズ一覧に「既定」を追加した。本文では選択範囲の先頭の親文字、ヘッダー／フッターでは該当の親文字の先頭書式からサイズを求める。Linux のリリース構成で本文・ヘッダーのサイズ変更と取り消しを検証し、ライブラリテスト2,048件成功、3件スキップ。
 
