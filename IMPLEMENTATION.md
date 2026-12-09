@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- `c1d2e9e1` の Windows x64 ZIP を展開して927ファイルを照合した。125% DPI の Windows で24シートの XLSX を開き、Ctrl+PageDown で24枚目のタブが現れ、Ctrl+PageUp で最初に戻ると元のタブ列と画素が一致した。6形式と脚注関連5文書の29ページの PDF は同条件の Linux 版とバイト一致し、Microsoft Print to PDF でも6形式・17ページを照合した。配布物は `dist/windows-c1d2e9e1/` と `dist/linux-c1d2e9e1/`、Windows の証跡は `artifacts/windows-c1d2e9e1/`。Windows と WSL のビルドキャッシュは合計4,627,672,249バイト。
+
 - 表計算でシートを切り替えたとき、選択したタブが見える位置までタブ列を移動する。リボンと共通の Rust Wasm で必要な横移動量を計算する。Linux X11 の960×740ウィンドウで、24枚のシートを持つ XLSX の最後へ Ctrl+PageDown で移動すると、24枚目のタブが画面に現れた。Ctrl+PageUp で最初に戻るとタブ列は元の画素と一致した。Linux x64 のリリース版ライブラリテストは2,035件成功、3件スキップ。配布物は `dist/linux-sheet-tab-active-reveal/`、証跡は `artifacts/sheet-tab-active-reveal/`。
 
 - `8db45e1e` の Windows x64 ZIP を展開して927ファイルを照合した。表示倍率125%の Windows で、日本語名の2シートを含む XLSX を開き、タブ列の外へドロップすると順序が変わらず、タブ間でドラッグすると挿入マーカーが出て順序が入れ替わることを確認した。保存したファイルと再読み込み後の画面でも順序を照合した。6形式と脚注関連5文書の29ページの PDF は同条件の Linux 版とバイト一致し、Microsoft Print to PDF でも6形式・17ページを照合した。配布物は `dist/windows-8db45e1e/`、証跡は `artifacts/windows-8db45e1e/`。ビルドキャッシュは Windows と WSL の合計で4,627,738,496バイト。
