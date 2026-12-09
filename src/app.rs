@@ -20221,6 +20221,46 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn ribbon_sizes_apply_to_selected_visible_dimensions_in_one_undo() {
+        use crate::sheet_edit::Axis;
+        for (axis, size) in [(Axis::Column, "88"), (Axis::Row, "27")] {
+            let mut app = app();
+            let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+                unreachable!()
+            };
+            sheets[0].hidden_rows.insert(3);
+            sheets[0].hidden_columns.insert(3);
+            let old_rows = sheets[0].heights.clone();
+            let old_columns = sheets[0].widths.clone();
+
+            let _ = app.update(Message::GridSelectDimension(axis, 2));
+            let _ = app.update(Message::GridExtendDimension(axis, 4));
+            let _ = app.update(Message::CellSizeDraft(axis, size.into()));
+            let _ = app.update(Message::ApplyCellSize(axis));
+            let Content::Sheets(sheets) = &app.doc().content else {
+                unreachable!()
+            };
+            let (values, old, hidden) = match axis {
+                Axis::Row => (&sheets[0].heights, &old_rows, &sheets[0].hidden_rows),
+                Axis::Column => (&sheets[0].widths, &old_columns, &sheets[0].hidden_columns),
+            };
+            let width_or_height = size.parse::<f32>().unwrap();
+            assert_eq!(values.get(&2), Some(&width_or_height));
+            assert_eq!(values.get(&4), Some(&width_or_height));
+            assert_eq!(values.get(&3), old.get(&3));
+            assert!(hidden.contains(&3));
+            assert_eq!(app.tabs[0].undo.len(), 1);
+
+            let _ = app.update(Message::Undo);
+            let Content::Sheets(sheets) = &app.doc().content else {
+                unreachable!()
+            };
+            assert_eq!(sheets[0].heights, old_rows);
+            assert_eq!(sheets[0].widths, old_columns);
+        }
+    }
+
+    #[test]
     fn autofit_dimensions_are_undoable_and_repeated_or_failed_actions_add_no_history() {
         let mut app = app();
         let before = if let Content::Sheets(ss) = &app.doc().content {
@@ -47964,7 +48004,8 @@ impl App {
                     return Task::none();
                 }
                 self.cell_size_drafts[draft] = None;
-                self.resize_sheet_dimensions(axis, index, index, size);
+                let (first, last) = self.grid_dimension_range(axis, index);
+                self.resize_sheet_dimensions(axis, first, last, size);
             }
             Message::GridResizeDimension(axis, index, size) => {
                 if let Some(task) = self.rejected_cell_input() {
