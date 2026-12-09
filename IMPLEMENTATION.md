@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- 外部 XLSX `ExcelPivotTableSample.xlsx` の Windows／Linux 印刷差を、同じブックのフォント指定だけを変えた3つのコピーで切り分けた。元ブックとセル書式のみ Carlito に変更したコピーは96 dpiで3ページに3,229・4,354・3,414画素の差があった。テーマの Calibri／Calibri Light を同梱 Carlito に変更したコピーは、セル書式の変更有無にかかわらず3ページの PDF が両 OS でバイト一致した。すべての条件でページ寸法と抽出テキストは一致した。証跡は `artifacts/print-font-parity-b5d0b470/`。
+
 - `ba05596f` の Linux x64 ローカルビルドで、6形式・計17ページの単独出力が前版 Linux の出力とバイト一致した。Windows 配布版との比較でも XLS・DOCX・PPTX はバイト一致し、XLSX・DOC・PPT は既存の差が残ったが、ページ寸法と抽出テキストは全ページで一致した。拡張 XML 付きのデータラベル背景・枠線と、Windows で保存したドーナツグラフの個別ラベルの PDF は Windows とバイト一致し、ドーナツの再読込画面も確認した。証跡は `artifacts/linux-six-format-ba05596f/`。キャッシュは計4,450,077,269バイト。
 
 - `eb94c09f` の Windows x64 ZIP をローカルで作成し、展開した935ファイルを目録と SHA-256 で照合した。展開版から6形式・計17ページを出力し、各PDFが前版の同じ文書の直接出力とバイト一致した。Microsoft Print to PDF の用紙寸法差は最大0.04 pt、描画境界差は96 dpiで最大1 px。配布物は `dist/windows-eb94c09f/`、証跡は `artifacts/windows-six-format-eb94c09f/`。
