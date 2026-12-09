@@ -9448,16 +9448,14 @@ impl App {
                         } else {
                             self.number_format_preview(number_code)
                         };
-                    let graphemes = unicode_segmentation::UnicodeSegmentation::graphemes(
+                    let mut graphemes = unicode_segmentation::UnicodeSegmentation::graphemes(
                         preview.as_str(),
                         true,
-                    )
-                    .collect::<Vec<_>>();
-                    let preview = format!(
-                        "{}{}",
-                        graphemes.iter().take(30).copied().collect::<String>(),
-                        if graphemes.len() > 30 { "…" } else { "" }
                     );
+                    let mut preview: String = graphemes.by_ref().take(30).collect();
+                    if graphemes.next().is_some() {
+                        preview.push('…');
+                    }
                     let horizontal = format.and_then(|format| format.horizontal);
                     let horizontal_button = |icon, label, value: &'static str| {
                         let selected = horizontal == Some(value)
@@ -9621,9 +9619,12 @@ impl App {
                                     container(
                                         text(preview)
                                             .size(13)
+                                            .line_height(widget::text::LineHeight::Absolute(16.into()))
                                             .color(Color::from_rgb8(color[0], color[1], color[2]))
                                     )
                                     .padding(1)
+                                    .height(34)
+                                    .clip(true)
                                     .style(move |_| {
                                         container::Style::default().background(
                                             if color.iter().map(|c| *c as u32).sum::<u32>() > 600 {
