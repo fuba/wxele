@@ -3129,10 +3129,14 @@ impl App {
                             Message::ScrollRibbon(-1.),
                         ),
                         RIBBON_TAB_LIST => {
-                            container(controls.take().expect("one ribbon command list"))
+                            let list = container(controls.take().expect("one ribbon command list"))
                                 .width(Length::Fill)
-                                .max_height(layout.height)
-                                .into()
+                                .max_height(layout.height);
+                            if layout.fixed_height {
+                                list.height(layout.height).into()
+                            } else {
+                                list.into()
+                            }
                         }
                         RIBBON_TAB_NEXT => ribbon_scroll_button(
                             IconKind::MoveRight,

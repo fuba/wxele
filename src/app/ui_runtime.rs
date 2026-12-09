@@ -583,6 +583,7 @@ impl UiRuntime {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct RibbonCommandLayout {
     pub(super) height: u32,
+    pub(super) fixed_height: bool,
     pub(super) home: bool,
     pub(super) horizontal_wheel: bool,
     pub(super) children: [u8; 3],
@@ -613,16 +614,17 @@ pub(super) fn ribbon_command_layout(
         vertical,
         vertical_thumb,
         right,
-        bottom,
+        bottom_and_height_policy,
     ] = layout.to_le_bytes();
     RibbonCommandLayout {
         height: height.into(),
+        fixed_height: bottom_and_height_policy & crate::ui_abi::RIBBON_COMMAND_FIXED_HEIGHT != 0,
         home: flags & crate::ui_abi::RIBBON_COMMAND_HOME != 0,
         horizontal_wheel: flags & crate::ui_abi::RIBBON_COMMAND_WHEEL != 0,
         children: [flags & 3, (flags >> 2) & 3, (flags >> 4) & 3],
         horizontal: [horizontal.into(), horizontal_thumb.into()],
         vertical: [vertical.into(), vertical_thumb.into()],
-        padding: [right, bottom],
+        padding: [right, bottom_and_height_policy & !crate::ui_abi::RIBBON_COMMAND_FIXED_HEIGHT],
     }
 }
 
@@ -8483,6 +8485,9 @@ mod tests {
             144
         );
         let view = ribbon_command_layout("表示", sheet, false);
+        let data = ribbon_command_layout("データ", sheet, false);
+        assert_eq!((data.height, data.fixed_height, data.padding), (126, true, [7, 4]));
+        assert!(!view.fixed_height);
         assert!(ribbon_command_layout("セルの書式", sheet, false).horizontal_wheel);
         assert_eq!((view.height, view.padding), (160, [7, 7]));
         assert_eq!(ribbon_command_layout("", sheet, false).height, 144);

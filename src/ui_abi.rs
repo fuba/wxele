@@ -410,6 +410,7 @@ pub const GRID_WHEEL_COLUMN_SCROLLBAR: i32 = 4;
 pub const HOME_GROUP_HEIGHT: u32 = 102;
 pub const RIBBON_COMMAND_HOME: u8 = 1 << 6;
 pub const RIBBON_COMMAND_WHEEL: u8 = 1 << 7;
+pub const RIBBON_COMMAND_FIXED_HEIGHT: u8 = 1 << 7;
 pub const RIBBON_RESET_HEADER: u32 = 1 << 0;
 pub const RIBBON_PRIORITIZE_PRINT_TITLES: u32 = 1 << 1;
 pub const RIBBON_SELECT_INITIAL_PHONETIC: u32 = 1 << 2;
