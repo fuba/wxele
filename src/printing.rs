@@ -549,16 +549,21 @@ fn requested_spool_source(page: &Page) -> Option<i16> {
 }
 
 #[cfg(any(test, not(windows)))]
-fn spool_source(source: i16) -> Option<(&'static str, &'static str)> {
-    // Pair each known Windows tray with its PPD slot and IPP media-source.
+fn spool_source(source: i16) -> Option<(&'static str, Option<&'static str>)> {
+    // A PPD-only slot is used only when the destination advertises that name.
     match source {
-        1 => Some(("Upper", "top")),
-        2 => Some(("Lower", "bottom")),
-        3 => Some(("Middle", "middle")),
-        4 => Some(("Manual", "manual")),
-        5 => Some(("Envelope", "envelope")),
-        7 => Some(("Auto", "auto")),
-        11 => Some(("LargeCapacity", "large-capacity")),
+        1 => Some(("Upper", Some("top"))),
+        2 => Some(("Lower", Some("bottom"))),
+        3 => Some(("Middle", Some("middle"))),
+        4 => Some(("Manual", Some("manual"))),
+        5 => Some(("Envelope", Some("envelope"))),
+        6 => Some(("EnvelopeManual", None)),
+        7 => Some(("Auto", Some("auto"))),
+        8 => Some(("Tractor", None)),
+        9 => Some(("AnySmallFormat", None)),
+        10 => Some(("AnyLargeFormat", None)),
+        11 => Some(("LargeCapacity", Some("large-capacity"))),
+        14 => Some(("Cassette", None)),
         _ => None,
     }
 }
@@ -675,16 +680,20 @@ fn spool_batches_for(
         ];
         if let Some(requested) = requested_spool_source(page) {
             let slot = spool_source(requested).and_then(|(legacy, standard)| {
-                input_slots.map_or(Some(legacy), |choices| {
-                    // An advertised list with no matching tray leaves selection to the queue.
-                    choices
-                        .split_whitespace()
-                        .map(|choice| choice.trim_start_matches('*'))
-                        .find(|choice| {
-                            choice.eq_ignore_ascii_case(legacy)
-                                || choice.eq_ignore_ascii_case(standard)
-                        })
-                })
+                input_slots.map_or_else(
+                    || standard.map(|_| legacy),
+                    |choices| {
+                        // An advertised list with no matching tray leaves selection to the queue.
+                        choices
+                            .split_whitespace()
+                            .map(|choice| choice.trim_start_matches('*'))
+                            .find(|choice| {
+                                choice.eq_ignore_ascii_case(legacy)
+                                    || standard
+                                        .is_some_and(|name| choice.eq_ignore_ascii_case(name))
+                            })
+                    },
+                )
             });
             if let Some(slot) = slot {
                 // lpr supplies destination defaults by option name. Set InputSlot
@@ -1457,6 +1466,33 @@ mod tests {
         assert_eq!(batches.len(), 1);
         assert_eq!(batches[0].pages, 0..9);
         assert_eq!(batches[0].options, ["media=iso_a4_210x297mm"]);
+    }
+
+    #[test]
+    fn cups_uses_optional_trays_only_when_advertised() {
+        let standard = [6, 8, 9, 10, 14];
+        let pages = standard.map(|source| Page {
+            draws: vec![Draw::PrintPaperSource(source)],
+            ..page(595.28, 841.89)
+        });
+        let listing = "InputSlot/Media Source: *Upper EnvelopeManual Tractor AnySmallFormat AnyLargeFormat Cassette";
+        let (batches, report) =
+            spool_batches_for(&pages.each_ref(), &[], None, Some(listing)).unwrap();
+        assert_eq!(report.paper_source_fallbacks, 0);
+        assert_eq!(batches.len(), standard.len());
+        for (batch, slot) in batches.iter().zip(listing.split_whitespace().skip(3)) {
+            assert_eq!(
+                batch.options,
+                ["media=iso_a4_210x297mm".into(), format!("InputSlot={slot}")]
+            );
+        }
+        for listing in [None, Some("InputSlot/Media Source: *Upper Manual")] {
+            let (batches, report) =
+                spool_batches_for(&pages.each_ref(), &[], None, listing).unwrap();
+            assert_eq!(report.paper_source_fallbacks, standard.len());
+            assert_eq!(batches.len(), 1);
+            assert_eq!(batches[0].options, ["media=iso_a4_210x297mm"]);
+        }
     }
 
     #[test]
