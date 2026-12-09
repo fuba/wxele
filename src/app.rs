@@ -20205,12 +20205,12 @@ mod format_editor_tests {
         let original = sheets[0].widths.clone();
         let _ = app.update(Message::GridSelectDimension(Axis::Column, 2));
         let _ = app.update(Message::GridExtendDimension(Axis::Column, 4));
-        let _ = app.update(Message::GridResizeDimension(Axis::Column, 2, 90.));
+        let _ = app.update(Message::GridResizeDimension(Axis::Column, 2, 1197.));
         let Content::Sheets(sheets) = &app.doc().content else {
             unreachable!()
         };
-        assert_eq!(sheets[0].widths.get(&2), Some(&90.));
-        assert_eq!(sheets[0].widths.get(&4), Some(&90.));
+        assert_eq!(sheets[0].widths.get(&2), Some(&1197.));
+        assert_eq!(sheets[0].widths.get(&4), Some(&1197.));
         assert_eq!(sheets[0].widths.get(&3), original.get(&3));
         assert!(sheets[0].hidden_columns.contains(&3));
         let _ = app.update(Message::Undo);
@@ -38076,7 +38076,7 @@ fn sheet_dimension_size_range(axis: crate::sheet_edit::Axis) -> std::ops::RangeI
     use crate::sheet_edit::Axis;
     match axis {
         Axis::Row => 8. ..=600.,
-        Axis::Column => 12. ..=1000.,
+        Axis::Column => crate::ui_abi::MIN_COLUMN_WIDTH..=crate::ui_abi::MAX_COLUMN_WIDTH,
     }
 }
 
@@ -65408,8 +65408,20 @@ fn dimension_resize_guide_tracks_the_clamped_size_and_press_offset() {
         pixels_per_point: -4. / 3.,
     };
     assert_eq!(resize.target(Point::new(98., 20.)), Some((27., 96.)));
-    assert_eq!(resize.target(Point::new(300., 20.)), Some((12., 116.)));
+    let (width, guide) = resize.target(Point::new(300., 20.)).unwrap();
+    assert_eq!(width, crate::ui_abi::MIN_COLUMN_WIDTH);
+    assert!((guide - 126.66667).abs() < 0.001);
     assert_eq!(resize.target(Point::new(102., 65.)), None);
+    let wide_column = DimensionResize {
+        size: 1200.,
+        pixels_per_point: 4. / 3.,
+        ..resize
+    };
+    assert_eq!(wide_column.target(Point::new(98., 20.)), Some((1197., 96.)));
+    assert_eq!(
+        wide_column.target(Point::new(400., 20.)).unwrap().0,
+        crate::ui_abi::MAX_COLUMN_WIDTH,
+    );
     let row = DimensionResize {
         axis: crate::sheet_edit::Axis::Row,
         start: 20.,

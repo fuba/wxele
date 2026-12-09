@@ -2474,7 +2474,7 @@ pub extern "C" fn grid_dimension_resize(
         return u64::MAX;
     }
     let (min, max) = if column != 0 {
-        (12., 1000.)
+        (ui_abi::MIN_COLUMN_WIDTH, ui_abi::MAX_COLUMN_WIDTH)
     } else {
         (8., 600.)
     };

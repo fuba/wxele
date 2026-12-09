@@ -3,6 +3,7 @@ use crate::{
     date_format::DateSystem,
     layout::{Draw, TextEngine},
     model::*,
+    ui_abi::{MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH},
 };
 pub(crate) use icons::paints as conditional_icon_paints;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1040,9 +1041,6 @@ fn fit_row_heights(
     }
     Ok(())
 }
-
-const MIN_COLUMN_WIDTH: f32 = 4.;
-const MAX_COLUMN_WIDTH: f32 = (255. * 7. + 5.) * 0.75;
 
 /// Fit visible columns to their formatted contents, including merged spans.
 pub fn autofit_columns(
