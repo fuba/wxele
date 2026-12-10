@@ -18475,7 +18475,10 @@ fn draw_scatter_chart(
                     })
                     .flatten()
             });
-        ValueScale::new(
+        let format = [&data.x_format, &data.y_format][axis];
+        let calendar = crate::number_format::has_calendar_section(format)
+            && coordinates().all(|point| crate::number_format::is_calendar_number(point[axis], format));
+        ValueScale::with_calendar(
             coordinates().map(|point| point[axis]).chain(extents).chain(
                 trendlines
                     .iter()
@@ -18487,6 +18490,7 @@ fn draw_scatter_chart(
                     .map(|point| point[axis]),
             ),
             scale_settings[axis],
+            calendar,
         )
     };
     let (Some(x_scale), Some(y_scale)) = (axis_scale(0), axis_scale(1)) else {
@@ -25173,7 +25177,13 @@ fn numeric_tick_labels(
     let mut labels: Vec<_> = axis_label_indices(ticks.len(), budget)
         .map(|index| (index, chart_tick_label_in(ticks[index] / divisor, format, system)))
         .collect();
-    if format == "General" && labels.windows(2).any(|pair| pair[0].1 == pair[1].1) {
+    if crate::number_format::has_calendar_section(format) {
+        labels.dedup_by(|next, previous| {
+            next.1 == previous.1
+                && crate::number_format::is_calendar_number(ticks[next.0] / divisor, format)
+                && crate::number_format::is_calendar_number(ticks[previous.0] / divisor, format)
+        });
+    } else if format == "General" && labels.windows(2).any(|pair| pair[0].1 == pair[1].1) {
         // Increase precision only when the default labels collapse distinct ticks.
         for precision in 6..=16 {
             for (index, label) in &mut labels {
@@ -25186,6 +25196,18 @@ fn numeric_tick_labels(
         }
     }
     labels
+}
+
+#[test]
+fn numeric_axis_only_labels_distinct_calendar_ticks() {
+    let ticks = [42739., 42739.25, 42739.5, 42740.];
+    let labels = numeric_tick_labels(&ticks, 4, 1., "yyyy-mm-dd", DateSystem::Excel1904);
+    assert_eq!(
+        labels,
+        vec![(0, "2021-01-05".into()), (3, "2021-01-06".into())]
+    );
+    let timed = numeric_tick_labels(&ticks, 4, 1., "yyyy-mm-dd hh:mm", DateSystem::Excel1904);
+    assert_eq!(timed.len(), ticks.len());
 }
 
 #[test]

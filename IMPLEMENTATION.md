@@ -4284,3 +4284,7 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 - 1d7ec42d の Windows x64 リリース構成で `cargo check --locked --offline --all-targets` が通過した。隔離 Linux X11 の1280×720、システム倍率125%、アプリ倍率130%では1254×629のウィンドウで起動した。リボンを右送りでき、折りたたみで表示される作業領域が広がった。Windows 実画面と macOS 実機は未検証。証跡は `artifacts/window-startup-fit/high-dpi-*.png` と `high-dpi.geometry`。
 
 - 1d7ec42d の Linux x64 版で Apache POI の実ファイル WithChart.xls・SimpleScatterChart.xls・SimpleChart.xls を隔離 X11 から XLSX に変換した。折れ線・散布図・棒の計6ページで、変換前後の用紙寸法・抽出文字と96 dpiの描画が一致した。散布図の元データを B3 の1.5から7.5へ変更して XLS と XLSX に保存し、埋め込みと独立グラフシートの両方で印刷描画が更新された。編集後の両形式の出力は96 dpiで画素一致した。証跡は `artifacts/xls-chart-print-roundtrip-1d7ec42d/`。
+- Linux x64 版で散布図の横軸を小数2桁と「横」、縦軸を百分率と「縦」に設定した XLSX を、隔離 X11 上で XLS に保存してから XLSX に再変換した。独立グラフシート Chart1 の PDF は3形式で目盛りの抽出文字と96 dpiの描画が一致した。証跡は `artifacts/xls-scatter-axis-formats/`。
+- 散布図の線形軸に日付書式が使われる場合、データが0を含まなくても軸を0まで伸ばす処理を修正した。1904日付システムの検証ファイルでは Chart1 の横軸が1904年から2013年にわたる目盛りから、2021-01-05〜2021-01-10の毎日の目盛りに変わった。XLSX、旧XLS、再変換XLSXで抽出文字と96 dpi描画が一致し、通常の小数・百分率の散布図は修正前後で一致した。証跡は `artifacts/xls-scatter-axis-formats/calendar-comparison.json`。
+- 1日幅の散布図で日付のみを表示するとき、連続する同一ラベルを省くようにした。1904日付システムの検証ファイルでは2021-01-05の表示が5回から1回になり、日時書式の PDF は修正前後で一致した。隔離 X11 で XLSX → XLS → XLSX と保存し、3段階で日付の抽出文字と96 dpi描画が一致した。証跡は `artifacts/xls-scatter-axis-formats/short-comparison.json`。
+- 上記の軸修正について Linux x64 のリリース構成で数値軸・散布図・XLS 軸書式の回帰テスト22件が成功した。Windows・macOS・Linux の x64／ARM64 向け依存関係をオフラインで再検査し、6ターゲットとも JS・Node・非Rustエンジンの検査を通過した。

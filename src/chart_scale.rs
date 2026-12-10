@@ -24,10 +24,18 @@ fn relative_log(value: f64, reference: f64) -> f64 {
 }
 impl ValueScale {
     pub fn new(values: impl Iterator<Item = f64>, settings: &ChartScale) -> Option<Self> {
+        Self::with_calendar(values, settings, false)
+    }
+
+    pub fn with_calendar(
+        values: impl Iterator<Item = f64>,
+        settings: &ChartScale,
+        calendar: bool,
+    ) -> Option<Self> {
         settings.validate().ok()?;
         let Some(base) = settings.log_base else {
             return Some(Self {
-                inner: LinearScale::new(values, settings)?,
+                inner: LinearScale::with_calendar(values, settings, calendar)?,
                 logarithmic: false,
                 reference: 1.,
                 base: 0.,
@@ -719,15 +727,30 @@ pub(crate) struct LinearScale {
 }
 impl LinearScale {
     pub fn new(values: impl Iterator<Item = f64>, settings: &ChartScale) -> Option<Self> {
+        Self::with_calendar(values, settings, false)
+    }
+
+    fn with_calendar(
+        values: impl Iterator<Item = f64>,
+        settings: &ChartScale,
+        calendar: bool,
+    ) -> Option<Self> {
         settings.validate().ok()?;
+        let initial = if calendar {
+            (f64::INFINITY, f64::NEG_INFINITY)
+        } else {
+            (0., 0.)
+        };
         let (mut min, mut max) = values
             .filter(|v| v.is_finite())
-            .fold((0f64, 0f64), |(a, b), v| (a.min(v), b.max(v)));
+            .fold(initial, |(a, b), v| (a.min(v), b.max(v)));
         min = settings.minimum.unwrap_or(min);
         max = settings.maximum.unwrap_or(max);
         if min >= max {
             if settings.maximum.is_none() {
-                max = if min == 0. {
+                max = if calendar {
+                    min + 1.
+                } else if min == 0. {
                     1.
                 } else {
                     (min + min.abs() * 0.1).min(f64::MAX)
@@ -736,7 +759,9 @@ impl LinearScale {
                     max = min.next_up();
                 }
             } else if settings.minimum.is_none() {
-                min = if max == 0. {
+                min = if calendar {
+                    max - 1.
+                } else if max == 0. {
                     -1.
                 } else {
                     (max - max.abs() * 0.1).max(-f64::MAX)
