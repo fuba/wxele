@@ -52,6 +52,17 @@ fn markup_comparison_ignores_only_inherited_namespace_duplicates() {
     assert!(!same_markup_ignoring_redundant_bindings(inherited, extra));
 }
 
+#[test]
+fn markup_comparison_compares_decoded_character_references() {
+    let literal = br#"<r><formula>SUM(" +1 ")</formula></r>"#;
+    let escaped = br#"<r><formula>SUM(&quot; +1 &#34;)</formula></r>"#;
+    let changed = br#"<r><formula>SUM(&quot;+1 &#34;)</formula></r>"#;
+    let comment = br#"<r><formula>SUM(&quot; +1 <!--keep-->&quot;)</formula></r>"#;
+    assert!(same_markup(literal, escaped));
+    assert!(!same_markup(literal, changed));
+    assert!(!same_markup(literal, comment));
+}
+
 fn compare_markup(
     left: &[u8],
     right: &[u8],
@@ -129,6 +140,26 @@ fn compare_markup(
         }
     }
 
+    fn read_text_run<'a>(
+        reader: &mut Reader<&'a [u8]>,
+        mut event: Event<'a>,
+    ) -> Option<(String, Event<'a>)> {
+        let mut text = String::new();
+        loop {
+            match event {
+                Event::Text(chunk) => {
+                    text.push_str(&chunk.xml_content(quick_xml::XmlVersion::Explicit1_0));
+                }
+                Event::GeneralRef(reference) => {
+                    let reference = format!("&{};", reference.as_ref());
+                    text.push_str(&quick_xml::escape::unescape(&reference).ok()?);
+                }
+                _ => return Some((text, event)),
+            }
+            event = reader.read_event().ok()?;
+        }
+    }
+
     let mut left = Reader::from_reader(without_utf8_declaration(left));
     let mut right = Reader::from_reader(without_utf8_declaration(right));
     left.config_mut().expand_empty_elements = true;
@@ -136,12 +167,16 @@ fn compare_markup(
     let mut depth = 0_usize;
     let mut left_bindings = Vec::new();
     let mut right_bindings = Vec::new();
+    let mut pending = None;
     loop {
         let skip_indentation = depth <= whitespace_depth;
-        match (
-            next_event(&mut left, skip_indentation),
-            next_event(&mut right, skip_indentation),
-        ) {
+        let pair = pending.take().unwrap_or_else(|| {
+            (
+                next_event(&mut left, skip_indentation),
+                next_event(&mut right, skip_indentation),
+            )
+        });
+        match pair {
             (Ok(Event::Eof), Ok(Event::Eof)) => return true,
             (Ok(Event::Start(a)), Ok(Event::Start(b)))
             | (Ok(Event::Empty(a)), Ok(Event::Empty(b))) => {
@@ -164,6 +199,20 @@ fn compare_markup(
                     left_bindings.pop();
                     right_bindings.pop();
                 }
+            }
+            (
+                Ok(a @ (Event::Text(_) | Event::GeneralRef(_))),
+                Ok(b @ (Event::Text(_) | Event::GeneralRef(_))),
+            ) => {
+                let (Some((left_text, a)), Some((right_text, b))) =
+                    (read_text_run(&mut left, a), read_text_run(&mut right, b))
+                else {
+                    return false;
+                };
+                if left_text != right_text {
+                    return false;
+                }
+                pending = Some((Ok(a), Ok(b)));
             }
             (Ok(a), Ok(b)) if a == b => {}
             _ => return false,

@@ -2702,6 +2702,32 @@ fn xlsx_with_implicit_styles_and_calculation_defaults_converts_to_xls() {
 }
 
 #[test]
+fn xlsx_to_xls_accepts_literal_quotes_in_print_area_formula() {
+    let mut workbook = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut workbook.content else {
+        unreachable!()
+    };
+    sheets[0].ensure_cell(1, 1).input = "印刷".into();
+    sheets[0].print.range = r#"OFFSET($A$1,0,0,SUM("2"),1)"#.into();
+    let mut package = write(&workbook).unwrap();
+    let book = package.parts.get_mut("xl/workbook.xml").unwrap();
+    let original = std::str::from_utf8(book).unwrap();
+    assert!(original.contains("SUM(&quot;2&quot;)"));
+    *book = original.replace("SUM(&quot;2&quot;)", r#"SUM("2")"#).into_bytes();
+    let path = std::env::temp_dir().join(format!("wxele-xls-print-quotes-{}.xls", new_chart_id()));
+    super::save(&mut read(package).unwrap(), &path).unwrap();
+    let reopened = super::open(&path);
+    std::fs::remove_file(path).unwrap();
+    let Content::Sheets(sheets) = reopened.unwrap().content else {
+        unreachable!()
+    };
+    assert_eq!(
+        print_regions(None, 0, &sheets[0], &sheets).unwrap().areas,
+        [PrintRegion::Cells((1, 1, 2, 1))]
+    );
+}
+
+#[test]
 fn xlsx_to_xls_accepts_indented_content_type_declarations() {
     let mut workbook = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut workbook.content else {
