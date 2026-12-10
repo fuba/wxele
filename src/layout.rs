@@ -3142,61 +3142,52 @@ fn build_pages(
                 }
                 let mut objects = objects.into_iter().peekable();
                 let title_lines = s.title.split('\n').count();
-                let (slide_title, slide_body) = text
-                    .rendered_text
-                    .as_ref()
-                    .map_or((s.title.as_str(), s.body.as_str()), |(title, body)| {
-                        (title.as_str(), body.as_str())
-                    });
                 let mut bookmark_words = Vec::new();
                 if text.boxes.is_empty() {
                     p.draws.extend(objects.by_ref().map(|(_, draw)| draw));
-                    let hidden = |index| text.hidden_fallback_lines.binary_search(&index).is_ok();
-                    if !hidden(0) {
-                        bookmark_words.extend(slide_title.split_whitespace());
+                    let paragraphs: Vec<_> = if text.paragraphs.is_empty() {
+                        s.title.split('\n').chain(s.body.split('\n')).collect()
+                    } else {
+                        text.paragraphs.iter().map(String::as_str).collect()
+                    };
+                    let title_end = title_lines.min(paragraphs.len());
+                    for (start, end, style, bounds) in [
+                        (0, title_end, &title, [x, title_y, width * 0.9, height * 0.18]),
+                        (
+                            title_end,
+                            paragraphs.len(),
+                            &body,
+                            [x, body_y, width * 0.9, height - body_y - height * 0.05],
+                        ),
+                    ] {
+                        let visible = (start..end).filter(|index| {
+                            text.hidden_fallback_lines.binary_search(index).is_err()
+                        });
+                        if start == 0 {
+                            bookmark_words.extend(visible.clone().flat_map(|index| {
+                                paragraphs[index].split_whitespace()
+                            }));
+                        }
+                        let filtered;
+                        let spans = if text.hidden_fallback_lines.is_empty() {
+                            text.spans.get(start..end).unwrap_or_default()
+                        } else {
+                            filtered = visible
+                                .clone()
+                                .map(|index| text.spans.get(index).cloned().unwrap_or_default())
+                                .collect::<Vec<_>>();
+                            &filtered
+                        };
                         draw_slide_text(
                             &mut p,
                             engine,
-                            slide_title.split('\n'),
-                            &title,
-                            text.spans.get(..title_lines).unwrap_or_default(),
-                            [x, title_y, width * 0.9, height * 0.18],
+                            visible.map(|index| paragraphs[index]),
+                            style,
+                            spans,
+                            bounds,
                             None,
                         )?;
                     }
-                    let filtered_body;
-                    let filtered_spans;
-                    let (body_text, body_spans) = if text.hidden_fallback_lines.is_empty() {
-                        (
-                            slide_body,
-                            text.spans.get(title_lines..).unwrap_or_default(),
-                        )
-                    } else {
-                        let visible = slide_body
-                            .split('\n')
-                            .enumerate()
-                            .filter(|(i, _)| !hidden(i + title_lines));
-                        filtered_body = visible
-                            .clone()
-                            .map(|(_, line)| line)
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        filtered_spans = visible
-                            .map(|(i, _)| {
-                                text.spans.get(i + title_lines).cloned().unwrap_or_default()
-                            })
-                            .collect::<Vec<_>>();
-                        (filtered_body.as_str(), filtered_spans.as_slice())
-                    };
-                    draw_slide_text(
-                        &mut p,
-                        engine,
-                        body_text.split('\n'),
-                        &body,
-                        body_spans,
-                        [x, body_y, width * 0.9, height - body_y - height * 0.05],
-                        None,
-                    )?;
                 } else {
                     let lines = &text.paragraphs;
                     for text_box in text.boxes {

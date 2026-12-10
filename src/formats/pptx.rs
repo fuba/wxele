@@ -2244,13 +2244,8 @@ fn slide_number_fields_follow_presentation_order_and_start_number() {
         slides[0].source_part.as_deref(),
         Some("ppt/slides/wxele-slide2.xml")
     );
-    assert!(
-        slide_text(&doc, &slides[0], &mut themes)
-            .rendered_text
-            .is_none()
-    );
     let text = slide_text(&doc, &slides[1], &mut themes);
-    assert_eq!(text.rendered_text.unwrap().0, "10");
+    assert_eq!(text.paragraphs.first().map(String::as_str), Some("10"));
     assert_eq!(slides[1].title, "9");
     let pages = crate::layout::pages(&doc, &mut crate::layout::TextEngine::default()).unwrap();
     assert_eq!(pages[0].label, "スライド 9");
@@ -3269,7 +3264,6 @@ fn paragraph_end_properties(paragraph: &Element) -> Option<&Element> {
 
 #[derive(Default)]
 pub(crate) struct SlideText {
-    pub rendered_text: Option<(String, String)>,
     pub paragraphs: Vec<String>,
     pub hidden_fallback_lines: Vec<usize>,
     pub spans: Vec<Vec<word_runs::Span>>,
@@ -8567,7 +8561,7 @@ fn hidden_slide_paragraph_lines(root: &Element) -> Vec<usize> {
 }
 
 #[test]
-fn positioned_slide_print_keeps_soft_breaks_and_the_following_run_style() {
+fn slide_print_keeps_soft_breaks_and_the_following_run_style() {
     use crate::layout::{self, Draw, TextEngine};
     let mut doc = Document::new(Kind::Presentation);
     let Content::Slides(slides) = &mut doc.content else {
@@ -8578,7 +8572,7 @@ fn positioned_slide_print_keeps_soft_breaks_and_the_following_run_style() {
     let mut package = write(&doc).unwrap();
     let part = "ppt/slides/wxele-slide1.xml";
     let mut root = package.get(part).unwrap();
-    let body = root
+    let text_body = root
         .child_ns_mut("cSld", P)
         .unwrap()
         .child_ns_mut("spTree", P)
@@ -8588,31 +8582,52 @@ fn positioned_slide_print_keeps_soft_breaks_and_the_following_run_style() {
         .nth(1)
         .unwrap()
         .child_ns_mut("txBody", P)
-        .unwrap()
-        .child_ns_mut("p", A)
         .unwrap();
+    let body = text_body.child_ns_mut("p", A).unwrap();
     body.push(body.new_child("br"));
     let mut run = body.new_child("r");
     run.push(body.new_child("rPr").with("sz", "1400"));
     run.push(body.value_child("t", "B"));
     body.push(run);
+    let mut positioned = package.clone();
+    positioned.put(part, &root);
+    root.child_ns_mut("cSld", P)
+        .unwrap()
+        .child_ns_mut("spTree", P)
+        .unwrap()
+        .elements_mut()
+        .filter(|shape| shape.local() == "sp")
+        .nth(1)
+        .unwrap()
+        .child_ns_mut("txBody", P)
+        .unwrap()
+        .child_ns_mut("bodyPr", A)
+        .unwrap()
+        .set("numCol", "2");
     package.put(part, &root);
-    let doc = read(package).unwrap();
-    let pages = layout::pages(&doc, &mut TextEngine::default()).unwrap();
-    let glyph = |letter| {
-        pages[0]
-            .draws
-            .iter()
-            .find_map(|draw| match draw {
-                Draw::Glyph(glyph) if glyph.unicode == letter => Some(glyph),
-                _ => None,
-            })
-            .unwrap()
-    };
-    let first = glyph("A");
-    let second = glyph("B");
-    assert!(second.y > first.y + 5., "{} then {}", first.y, second.y);
-    assert_eq!((first.size, second.size), (20., 14.));
+    for (package, fallback) in [(positioned, false), (package, true)] {
+        let doc = read(package).unwrap();
+        let Content::Slides(slides) = &doc.content else {
+            unreachable!()
+        };
+        let mut themes = SlideThemeCache::default();
+        assert_eq!(slide_text(&doc, &slides[0], &mut themes).boxes.is_empty(), fallback);
+        let pages = layout::pages(&doc, &mut TextEngine::default()).unwrap();
+        let glyph = |letter| {
+            pages[0]
+                .draws
+                .iter()
+                .find_map(|draw| match draw {
+                    Draw::Glyph(glyph) if glyph.unicode == letter => Some(glyph),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let first = glyph("A");
+        let second = glyph("B");
+        assert!(second.y > first.y + 5., "{} then {}", first.y, second.y);
+        assert_eq!((first.size, second.size), (20., 14.));
+    }
 }
 
 #[test]
@@ -8852,24 +8867,21 @@ pub(crate) fn slide_text(doc: &Document, slide: &Slide, themes: &mut SlideThemeC
     );
     let paragraph_count = paragraphs.len();
     let title_lines = slide.title.split('\n').count();
-    let rendered_text = if refreshed && paragraph_count == lines.len() {
+    let aligned = paragraph_count == lines.len();
+    if refreshed && aligned {
         for (line, (paragraph, _, _)) in lines.iter_mut().zip(&paragraphs) {
             if paragraph.elements().any(is_slide_number_field) {
                 *line = paragraph_text(paragraph);
             }
         }
-        let (title, body) = lines.split_at(title_lines.min(lines.len()));
-        Some((title.join("\n"), body.join("\n")))
-    } else {
-        None
-    };
-    let boxes = if paragraph_count == lines.len() {
+    }
+    let boxes = if aligned {
         slide_text_boxes(&shapes, paragraph_count, context, &colors, package, part)
             .unwrap_or_default()
     } else {
         Vec::new()
     };
-    if !boxes.is_empty() {
+    if aligned {
         for (line, (paragraph, _, _)) in lines.iter_mut().zip(&paragraphs) {
             if paragraph.child_ns("br", A).is_some() {
                 *line = paragraph_text_with_breaks(paragraph);
@@ -8897,8 +8909,7 @@ pub(crate) fn slide_text(doc: &Document, slide: &Slide, themes: &mut SlideThemeC
         }
     }
     SlideText {
-        rendered_text,
-        paragraphs: lines,
+        paragraphs: if aligned { lines } else { Vec::new() },
         hidden_fallback_lines,
         spans,
         boxes,
