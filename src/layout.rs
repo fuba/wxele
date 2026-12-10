@@ -4315,7 +4315,7 @@ fn speaker_notes_pages(
     let page_bottom = height - margins.bottom;
     let body_height = page_bottom - margins.top;
     let style = Style {
-        size: 12.,
+        size: f32::from(crate::slides::SPEAKER_NOTES_FALLBACK_POINTS),
         wrap: true,
         ..Default::default()
     };

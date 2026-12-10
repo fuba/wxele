@@ -2,6 +2,8 @@
 use crate::Result;
 use serde::{Deserialize, Serialize};
 
+pub(crate) const SPEAKER_NOTES_FALLBACK_POINTS: u16 = 12;
+
 pub(crate) fn default_text_bounds(width: f64, height: f64, title: bool) -> [f64; 4] {
     let y = height * if title { 28.8 / 405. } else { 115.2 / 405. };
     let box_height = if title {

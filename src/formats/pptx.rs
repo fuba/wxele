@@ -1577,16 +1577,17 @@ pub(crate) fn validate_notes_edit(doc: &Document, slide: &Slide, value: &str) ->
 fn write_speaker_notes(
     package: &mut Package,
     slide_part: &str,
-    value: &str,
+    slide: &Slide,
     presentation: &Element,
     presentation_rels: &Element,
     slide_number: &str,
 ) -> Result<()> {
+    let value = slide.notes.as_str();
     let (part, mut notes) = match load_speaker_notes(package, slide_part) {
         Ok(Some(notes)) => notes,
         Ok(None) if value.is_empty() => return Ok(()),
         Ok(None) => {
-            return create_speaker_notes(package, slide_part, value, presentation, presentation_rels);
+            return create_speaker_notes(package, slide_part, slide, presentation, presentation_rels);
         }
         Err(_) if value.is_empty() => return Ok(()),
         Err(error) => return Err(error),
@@ -1695,7 +1696,7 @@ fn notes_master_for_new_page(
     }
 }
 
-fn new_speaker_notes_xml(value: &str, presentation: &Element, master: Option<&Element>) -> Element {
+fn new_speaker_notes_xml(slide: &Slide, presentation: &Element, master: Option<&Element>) -> Element {
     let size = notes_size(presentation).unwrap_or(crate::slides::SlideSize {
         width: 6_858_000,
         height: 9_144_000,
@@ -1726,13 +1727,19 @@ fn new_speaker_notes_xml(value: &str, presentation: &Element, master: Option<&El
         if inherited.is_some() {
             shape.child_mut("spPr").unwrap().remove("xfrm");
         }
-        if kind == "body" && master.is_some() {
+        if kind == "body" && (master.is_some() || slide.legacy_ppt_id.is_some()) {
             for paragraph in shape.child_mut("txBody").unwrap().elements_mut() {
                 if let Some(properties) = paragraph
                     .child_mut("r")
                     .and_then(|run| run.child_mut("rPr"))
                 {
-                    properties.remove_attribute("sz");
+                    if master.is_some() {
+                        properties.remove_attribute("sz");
+                    } else {
+                        // Match the plain-text note size used to print the original PPT.
+                        let size = crate::slides::SPEAKER_NOTES_FALLBACK_POINTS * 100;
+                        properties.set("sz", &size.to_string());
+                    }
                 }
             }
         }
@@ -1744,7 +1751,7 @@ fn new_speaker_notes_xml(value: &str, presentation: &Element, master: Option<&El
         image.remove("txBody");
         tree.push(image);
     }
-    tree.push(make_placeholder(3, value, "body", inherited_shape("body")));
+    tree.push(make_placeholder(3, &slide.notes, "body", inherited_shape("body")));
     let mut common = Element::new("p:cSld");
     common.push(tree);
     let mut notes = Element::new("p:notes")
@@ -1771,7 +1778,7 @@ fn notes_for_print(
         return None;
     }
     let notes = new_speaker_notes_xml(
-        &slide.notes,
+        slide,
         &presentation,
         master.as_ref().map(|(_, root)| root),
     );
@@ -1784,7 +1791,7 @@ fn notes_for_print(
 fn create_speaker_notes(
     package: &mut Package,
     slide_part: &str,
-    value: &str,
+    slide: &Slide,
     presentation: &Element,
     presentation_rels: &Element,
 ) -> Result<()> {
@@ -1820,7 +1827,7 @@ fn create_speaker_notes(
     if let Some((target, _)) = &master {
         add_rel(&mut notes_rels, "notesMaster", target);
     }
-    let notes = new_speaker_notes_xml(value, presentation, master.as_ref().map(|(_, root)| root));
+    let notes = new_speaker_notes_xml(slide, presentation, master.as_ref().map(|(_, root)| root));
     add_rel(&mut slide_rels, "notesSlide", &part);
     package.put(&rels_part, &slide_rels);
     package.put(&relationship_part(&part), &notes_rels);
@@ -9347,6 +9354,26 @@ fn apply_run_properties(props: &Element, style: &mut Style, colors: &ThemeColors
 }
 
 #[test]
+fn converted_ppt_notes_keep_the_legacy_print_size() {
+    for (legacy_id, size) in [(None, 20.), (Some(256), 12.)] {
+        let mut doc = Document::new(Kind::Presentation);
+        let Content::Slides(slides) = &mut doc.content else {
+            unreachable!()
+        };
+        slides[0].legacy_ppt_id = legacy_id;
+        slides[0].notes = "発表者ノート\nTiếng Việt".into();
+        let doc = read(write(&doc).unwrap()).unwrap();
+        let Content::Slides(slides) = &doc.content else {
+            unreachable!()
+        };
+        let lines = speaker_note_lines(&doc, &slides[0], &Style::default()).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert!(lines.iter().all(|line| !line.spans.is_empty()
+            && line.spans.iter().all(|span| span.style.size == size)));
+    }
+}
+
+#[test]
 fn printed_speaker_notes_resolve_number_fields_without_cached_text() {
     let mut doc = Document::new(Kind::Presentation);
     let Content::Slides(slides) = &mut doc.content else {
@@ -10607,7 +10634,7 @@ pub fn write(d: &Document) -> Result<Package> {
         let slide_number = (first_slide_number + i as i64).to_string();
         refresh_slide_number_fields(&mut slide, &slide_number);
         p.put(&part, &slide);
-        write_speaker_notes(&mut p, &part, &s.notes, &root, &rels, &slide_number)?;
+        write_speaker_notes(&mut p, &part, s, &root, &rels, &slide_number)?;
         add_type(
             &mut p,
             &format!("/{part}"),
