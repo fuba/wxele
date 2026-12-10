@@ -1386,6 +1386,7 @@ pub(crate) fn speaker_note_lines(
             style.clone(),
             &colors,
             None,
+            false,
         );
         let mut start = 0;
         let font_size = spans.first().map_or(style.size, |span| span.style.size);
@@ -1739,6 +1740,7 @@ fn new_speaker_notes_xml(slide: &Slide, presentation: &Element, master: Option<&
                         // Match the plain-text note size used to print the original PPT.
                         let size = crate::slides::SPEAKER_NOTES_FALLBACK_POINTS * 100;
                         properties.set("sz", &size.to_string());
+                        properties.remove_attribute("lang");
                     }
                 }
             }
@@ -4385,7 +4387,7 @@ fn inherited_shape_text(
         .zip(&lines)
         .map(|(paragraph, line)| {
             let properties = slide_paragraph_properties(paragraph, list, inherited);
-            slide_run_spans(paragraph, properties, line, Style::default(), colors, None)
+            slide_run_spans(paragraph, properties, line, Style::default(), colors, None, true)
         })
         .collect();
     Some(InheritedSlideText {
@@ -4444,6 +4446,7 @@ fn inherited_table_text(
                         Style::default(),
                         colors,
                         *table_style,
+                        true,
                     )
                 })
                 .collect();
@@ -9018,7 +9021,7 @@ pub(crate) fn slide_text(doc: &Document, slide: &Slide, themes: &mut SlideThemeC
                 bold: index < title_lines,
                 ..Default::default()
             };
-            slide_run_spans(paragraph, properties, line, default, &colors, table_style)
+            slide_run_spans(paragraph, properties, line, default, &colors, table_style, true)
         })
         .collect();
     for text_box in boxes.iter().filter(|text_box| text_box.font_scale != 1.) {
@@ -9047,6 +9050,7 @@ fn slide_run_spans(
     mut default: Style,
     colors: &ThemeColors<'_>,
     table_style: Option<TableTextStyle<'_>>,
+    infer_generic_language: bool,
 ) -> Vec<word_runs::Span> {
     let defaults = properties.map(|props| props.and_then(|p| p.child_ns("defRPr", A)));
     let (local_defaults, presentation_defaults) = defaults.split_at(defaults.len() - 2);
@@ -9169,7 +9173,16 @@ fn slide_run_spans(
             .flatten()
             .filter_map(super::docx_theme::language_script)
             .find(|script| EAST_ASIAN_SCRIPTS.contains(script))
-            .or_else(|| infer_east_asian_script(&text));
+            .or_else(|| {
+                // Unlabelled generic notes use the same contextual fallback as plain PPT
+                // notes. Explicit East Asian faces still need their script resolved.
+                (infer_generic_language
+                    || direct_east_asian.is_some()
+                    || presentation_east_asian.is_some()
+                    || table_east_asian.iter().any(Option::is_some))
+                    .then(|| infer_east_asian_script(&text))
+                    .flatten()
+            });
         if direct_east_asian.is_some()
             || presentation_east_asian.is_some()
             || table_east_asian.iter().any(Option::is_some)
@@ -9370,6 +9383,12 @@ fn converted_ppt_notes_keep_the_legacy_print_size() {
         assert_eq!(lines.len(), 2);
         assert!(lines.iter().all(|line| !line.spans.is_empty()
             && line.spans.iter().all(|span| span.style.size == size)));
+        let first_font = &lines[0].spans[0].style.font;
+        if legacy_id.is_some() {
+            assert_eq!(first_font, "sans-serif");
+        } else {
+            assert_eq!(first_font, "Noto Sans CJK JP");
+        }
     }
 }
 
