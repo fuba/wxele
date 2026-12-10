@@ -11908,6 +11908,20 @@ pub(super) fn read_axis_label_style(
         },
         ..Default::default()
     };
+    apply_chart_text_cascade(defaults, local, &mut style, theme, colors);
+    if style.east_asian_font.as_deref() == Some(style.font.as_str()) {
+        style.east_asian_font = None;
+    }
+    Some(PieLabelTextStyle::from_style(style))
+}
+
+fn apply_chart_text_cascade(
+    defaults: Option<&Element>,
+    local: Option<&Element>,
+    style: &mut Style,
+    theme: Option<&Element>,
+    colors: &BTreeMap<String, [u8; 3]>,
+) {
     let language = [local, defaults].into_iter().flatten().find_map(|body| {
         chart_paragraph_language(body)
             .or_else(|| chart_text_runs(body).filter_map(chart_run_language).last())
@@ -11917,11 +11931,7 @@ pub(super) fn read_axis_label_style(
         read_chart_run_with_language(run, &mut properties, theme, colors, language);
     }
     properties.text_language = language.map(str::to_owned);
-    properties.apply(&mut style);
-    if style.east_asian_font.as_deref() == Some(style.font.as_str()) {
-        style.east_asian_font = None;
-    }
-    Some(PieLabelTextStyle::from_style(style))
+    properties.apply(style);
 }
 
 #[test]
@@ -12229,6 +12239,10 @@ fn chart_theme_font_uses_the_language_specific_face() {
             <a:ea typeface="Noto Sans CJK JP"/>
           </a:defRPr></a:pPr></a:p></c:txPr></c:valAx>
           <c:dateAx/>
+          <c:chart><c:legend><c:txPr><a:lstStyle><a:lvl1pPr>
+            <a:defRPr lang="zh-Hant-TW"/>
+          </a:lvl1pPr></a:lstStyle><a:p><a:pPr><a:defRPr sz="1100"/>
+          </a:pPr></a:p></c:txPr></c:legend></c:chart>
         </c:chartSpace>"#,
     );
     let chart = super::xml::parse(xml.as_bytes()).unwrap();
@@ -12244,6 +12258,11 @@ fn chart_theme_font_uses_the_language_specific_face() {
         assert_eq!(style.font, "Carlito");
         assert_eq!(style.size_hundredths, size);
     }
+    let legend = read_legend_text(Some(&theme), &chart, "棒", &BTreeMap::new()).unwrap();
+    assert_eq!(legend.text_language.as_deref(), Some("zh-Hant-TW"));
+    assert_eq!(legend.east_asian_font.as_deref(), Some("Noto Sans CJK TC"));
+    assert_eq!(legend.font, "Carlito");
+    assert_eq!(legend.size, 11.);
 }
 
 pub(super) fn read_legend_text(
@@ -12266,9 +12285,7 @@ pub(super) fn read_legend_text(
         wrap: false,
         ..Default::default()
     };
-    for body in [root, local].into_iter().flatten() {
-        apply_chart_text_style(body, &mut style, theme, colors);
-    }
+    apply_chart_text_cascade(root, local, &mut style, theme, colors);
     Some(style)
 }
 fn update_legend_text(
