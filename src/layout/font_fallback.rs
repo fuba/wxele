@@ -613,6 +613,77 @@ mod tests {
 
     #[test]
     #[ignore = "requires the release fonts directory"]
+    fn packaged_cjk_axis_labels_use_the_workbook_chart_style_in_preview_and_print() {
+        use crate::formats::xlsx;
+        use crate::layout::{self, Draw, PrintScope, TextEngine};
+        use crate::model::{Content, Document, Kind};
+
+        let mut book = Document::new(Kind::Spreadsheet);
+        let Content::Sheets(sheets) = &mut book.content else {
+            unreachable!();
+        };
+        let sheet = &mut sheets[0];
+        sheet.ensure_cell(1, 1).input = "骨".into();
+        sheet.ensure_cell(1, 2).input = "12".into();
+        sheet.ensure_cell(2, 1).input = "海".into();
+        sheet.ensure_cell(2, 2).input = "14".into();
+        sheet.charts.push(
+            serde_json::from_value(serde_json::json!({
+                "title": "売上", "kind": "棒", "range": "A1:B2"
+            }))
+            .unwrap(),
+        );
+        book.recalculate();
+        let mut package = xlsx::write(&book).unwrap();
+        let xml = package
+            .parts
+            .iter_mut()
+            .find(|(part, _)| part.starts_with("xl/charts/") && part.ends_with(".xml"))
+            .map(|(_, xml)| xml)
+            .unwrap();
+        let original = std::str::from_utf8(xml).unwrap();
+        assert!(original.contains("</c:catAx>"));
+        *xml = original
+            .replace(
+                "</c:catAx>",
+                r#"<c:txPr><a:bodyPr/><a:lstStyle><a:lvl1pPr><a:defRPr lang="zh-TW"/></a:lvl1pPr></a:lstStyle><a:p><a:pPr><a:defRPr sz="1000"/></a:pPr></a:p></c:txPr></c:catAx>"#,
+            )
+            .replace(
+                "</c:chartSpace>",
+                r#"<c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr lang="ja-JP"/></a:pPr></a:p></c:txPr></c:chartSpace>"#,
+            )
+            .into_bytes();
+        let mut book = xlsx::read(package).unwrap();
+        book.recalculate();
+        let Content::Sheets(sheets) = &book.content else {
+            unreachable!();
+        };
+        let mut engine = TextEngine::default();
+        let surface =
+            layout::chart_surface(&sheets[0], &sheets[0].charts[0], &mut engine, 400., 300.);
+        let print = layout::print_pages_for(
+            &book,
+            &mut engine,
+            PrintScope::Chart { sheet: 0, chart: 0 },
+        )
+        .unwrap();
+        assert_eq!(print.len(), 1);
+        for page in [&surface, &print[0]] {
+            let label = page
+                .draws
+                .iter()
+                .find_map(|draw| match draw {
+                    Draw::Glyph(glyph) if glyph.unicode == "骨" => Some(glyph),
+                    _ => None,
+                })
+                .expect("the category axis draws 骨");
+            let face = engine.fonts.db().face(label.font).unwrap();
+            assert_eq!(face.families[0].0, "Noto Sans CJK TC");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the release fonts directory"]
     fn packaged_cjk_is_used_by_print_shaping() {
         use crate::layout::{Draw, TextEngine};
         let mut engine = TextEngine::default();
