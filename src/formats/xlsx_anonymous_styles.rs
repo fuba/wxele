@@ -511,6 +511,60 @@ fn phonetic_font_parts(package: &Package) -> Option<(Vec<(&str, Element)>, BTree
     Some((parts, used))
 }
 
+fn without_unreferenced_style_suffix(package: &Package, mut styles: Element) -> Option<Element> {
+    let mut last_xf = 0;
+    for part in package
+        .parts
+        .keys()
+        .filter(|part| part.starts_with("xl/worksheets/") && part.ends_with(".xml"))
+    {
+        let sheet = package.get(part).ok()?;
+        let mut pending = vec![&sheet];
+        while let Some(element) = pending.pop() {
+            let style = match element.local() {
+                "c" | "row" => element.attr("s"),
+                "col" => element.attr("style"),
+                _ => None,
+            };
+            if let Some(index) = style {
+                last_xf = last_xf.max(index.parse::<usize>().ok()?);
+            }
+            pending.extend(element.elements());
+        }
+    }
+    let trim = |table: &mut Element, last: usize| -> Option<()> {
+        let count = last.checked_add(1)?;
+        let kept = table
+            .elements()
+            .take(count)
+            .cloned()
+            .map(Node::Element)
+            .collect::<Vec<_>>();
+        if kept.len() != count {
+            return None;
+        }
+        table.children = kept;
+        table.set("count", &count.to_string());
+        Some(())
+    };
+    trim(styles.child_ns_mut("cellXfs", NS)?, last_xf)?;
+    let last_record = |attribute: &str, minimum: usize| {
+        ["cellStyleXfs", "cellXfs"]
+            .into_iter()
+            .flat_map(|name| styles.child_ns(name, NS))
+            .flat_map(Element::elements)
+            .filter_map(|xf| xf.attr(attribute))
+            .try_fold(minimum, |last, id| Some(last.max(id.parse::<usize>().ok()?)))
+    };
+    // Keep the reserved gray125 fill and all indices up to the last live
+    // reference. Neither worksheet references nor named style bases move.
+    let last_fill = last_record("fillId", 1)?;
+    let last_border = last_record("borderId", 0)?;
+    trim(styles.child_ns_mut("fills", NS)?, last_fill)?;
+    trim(styles.child_ns_mut("borders", NS)?, last_border)?;
+    Some(styles)
+}
+
 pub(super) fn restore_equivalent_references(
     source: &Package,
     rebuilt: &Package,
@@ -528,11 +582,11 @@ pub(super) fn restore_equivalent_references(
     }
     let exact_references = !(inherited || border_only_styles(&original));
     if exact_references {
-        let compacted = (|| {
+        let compacted = |original: Element, generated: Element| {
             let (_, original_fonts) = phonetic_font_parts(source)?;
             let (parts, generated_fonts) = phonetic_font_parts(rebuilt)?;
-            let (old, original_ids) = without_unused_fonts(original.clone(), original_fonts)?;
-            let (new, generated_ids) = without_unused_fonts(generated.clone(), generated_fonts)?;
+            let (old, original_ids) = without_unused_fonts(original, original_fonts)?;
+            let (new, generated_ids) = without_unused_fonts(generated, generated_fonts)?;
             if !super::same_styles_with_defaults(&old.bytes(), &new.bytes()) {
                 return None;
             }
@@ -554,9 +608,14 @@ pub(super) fn restore_equivalent_references(
                 .parts
                 .insert(part.into(), source.parts.get(part)?.clone());
             Some(candidate)
-        })();
-        if compacted.is_some() {
-            return compacted;
+        };
+        if let Some(candidate) = compacted(original.clone(), generated.clone()).or_else(|| {
+            compacted(
+                without_unreferenced_style_suffix(source, original.clone())?,
+                without_unreferenced_style_suffix(rebuilt, generated.clone())?,
+            )
+        }) {
+            return Some(candidate);
         }
         // A new save can merge semantically identical font and XF records.
         // Use exact per-reference comparisons only when the other tables match.
@@ -699,6 +758,45 @@ pub(super) fn restore_equivalent_references(
         .parts
         .insert(part.into(), source.parts.get(part)?.clone());
     Some(candidate)
+}
+
+#[test]
+fn xls_conversion_ignores_an_unreferenced_suffix_of_known_styles() {
+    use crate::model::{Content, Document, Kind};
+    let mut document = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut document.content else {
+        unreachable!()
+    };
+    let cell = sheets[0].ensure_cell(1, 1);
+    cell.input = "見出し".into();
+    cell.style.font = "Noto Sans CJK JP".into();
+    cell.style.fill = Some([220, 240, 230]);
+    let mut source = super::write(&document).unwrap();
+    let worksheet = "xl/worksheets/wxele-sheet1.xml";
+    let mut sheet = source.get(worksheet).unwrap();
+    let cell = sheet
+        .child_mut("sheetData")
+        .unwrap()
+        .child_mut("row")
+        .unwrap()
+        .child_mut("c")
+        .unwrap();
+    assert_eq!(cell.attr("s"), Some("1"));
+    cell.remove_attribute("s");
+    source.put(worksheet, &sheet);
+
+    let path = std::env::temp_dir().join(format!(
+        "wxele-unused-style-{}.xls",
+        crate::model::new_chart_id()
+    ));
+    super::super::save(&mut super::read(source.clone()).unwrap(), &path).unwrap();
+    let reopened = super::super::open(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let Content::Sheets(sheets) = reopened.content else {
+        unreachable!()
+    };
+    assert_eq!(sheets[0].cells["A1"].input, "見出し");
+    assert!(sheets[0].cells["A1"].style.fill.is_none());
 }
 
 #[test]
