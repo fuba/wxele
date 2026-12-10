@@ -2756,6 +2756,36 @@ fn xlsx_to_xls_accepts_indented_content_type_declarations() {
     assert_eq!(sheets[0].cells["A1"].input, "印刷");
 }
 
+#[test]
+fn xls_conversion_accepts_empty_inactive_first_page_fields() {
+    let mut document = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut document.content else {
+        unreachable!()
+    };
+    sheets[0].print.header = "&C見出し".into();
+    let mut source = write(&document).unwrap();
+    let part = "xl/worksheets/wxele-sheet1.xml";
+    let mut worksheet = source.get(part).unwrap();
+    let header = worksheet.child_ns_mut("headerFooter", NS).unwrap();
+    for field in ["firstHeader", "firstFooter"] {
+        assert!(header.child_ns(field, NS).is_none());
+        header.push(header.new_child(field));
+    }
+    source.put(part, &worksheet);
+    let mut imported = read(source.clone()).unwrap();
+    imported.package = None;
+    let rebuilt = rebuild_for_xls_comparison(&imported, &source).unwrap();
+    assert_eq!(xls_conversion_difference(&source, rebuilt.clone()), None);
+
+    let header = worksheet.child_ns_mut("headerFooter", NS).unwrap();
+    header
+        .child_ns_mut("firstHeader", NS)
+        .unwrap()
+        .set("unknown", "1");
+    source.put(part, &worksheet);
+    assert_eq!(xls_conversion_difference(&source, rebuilt).as_deref(), Some(part));
+}
+
 pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) -> Option<String> {
     fn same_part(name: &str, original: &[u8], candidate: &[u8]) -> bool {
         original == candidate
@@ -3212,6 +3242,17 @@ pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) 
                         })
                     {
                         header.remove_ns(field, NS);
+                        changed = true;
+                    } else if matches!(field, "firstHeader" | "firstFooter")
+                        && !header_footer_flag(header, "differentFirst", false)
+                        && header.child_ns(field, NS).is_none()
+                        && let Some(source) = original_field
+                        && source.attrs.is_empty()
+                        && source.children.is_empty()
+                    {
+                        // The fresh writer omits empty first-page fields when
+                        // the same header and footer are used on every page.
+                        header.push(source.clone());
                         changed = true;
                     } else if let (Some(source), Some(rebuilt)) =
                         (original_field, header.child_ns_mut(field, NS))
