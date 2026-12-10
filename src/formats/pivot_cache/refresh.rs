@@ -1977,10 +1977,40 @@ fn copy_detail_phonetics(cell: &mut Cell, source: Option<&Cell>, text: &str) {
     cell.phonetic_runs.clone_from(&source.phonetic_runs);
     cell.show_phonetic = source.show_phonetic;
     cell.phonetic_visibility = source.phonetic_visibility;
-    cell.phonetic_font.clone_from(&source.phonetic_font);
+    // The detail sheet has its own cell style. Resolve inherited ruby
+    // formatting against the source before attaching it to that sheet.
+    cell.phonetic_font = Some(
+        source
+            .phonetic_font
+            .clone()
+            .unwrap_or_else(|| source.default_phonetic_font()),
+    );
     cell.phonetic_alignment = source.phonetic_alignment;
     cell.phonetic_type = source.phonetic_type;
     cell.phonetic_edited = true;
+}
+
+#[test]
+fn pivot_detail_inherits_ruby_font_from_the_source_cell() {
+    let mut source = Cell {
+        input: "東京".into(),
+        original_input: Some("東京".into()),
+        phonetic_text: Some("とうきょう".into()),
+        show_phonetic: true,
+        ..Cell::default()
+    };
+    source.style.size = 30.;
+    source.style.font = "Noto Sans CJK JP".into();
+    source.style.color = [31, 55, 79];
+    let mut detail = Cell {
+        input: "'東京".into(),
+        ..Cell::default()
+    };
+    let expected = source.default_phonetic_font();
+    assert_ne!(expected.size, detail.default_phonetic_font().size);
+    copy_detail_phonetics(&mut detail, Some(&source), "東京");
+    assert!(detail.shows_current_phonetic());
+    assert_eq!(detail.phonetic_font.as_ref(), Some(&expected));
 }
 
 pub(crate) fn prepare_refresh_scheduled(doc: &Document) -> Result<RefreshPlan> {
