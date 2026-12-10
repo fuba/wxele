@@ -2786,6 +2786,39 @@ fn xls_conversion_accepts_empty_inactive_first_page_fields() {
     assert_eq!(xls_conversion_difference(&source, rebuilt).as_deref(), Some(part));
 }
 
+fn normalize_single_prefix_worksheet(sheet: &mut Element) -> bool {
+    if sheet.namespace_uri() != Some(NS) || sheet.local() != "worksheet" {
+        return false;
+    }
+    let Some((prefix, _)) = sheet.name.split_once(':') else {
+        return false;
+    };
+    let qualifier = format!("{prefix}:");
+    let declaration = format!("xmlns:{prefix}");
+    let mut pending = vec![&*sheet];
+    while let Some(element) = pending.pop() {
+        if element.namespace_uri() != Some(NS)
+            || !element.name.starts_with(&qualifier)
+            || element.attrs.iter().any(|(key, value)| {
+                if key == &declaration {
+                    return value != NS;
+                }
+                key == "xmlns"
+                    || (key.contains(':') && key != "xml:space")
+                    || value.contains(&qualifier)
+            })
+            || element.children.iter().any(|node| matches!(node, Node::Raw(_)))
+        {
+            return false;
+        }
+        pending.extend(element.elements());
+    }
+    sheet.normalize_vocabulary_prefixes(NS);
+    sheet.set("xmlns", NS);
+    sheet.resolve_created_namespaces();
+    true
+}
+
 pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) -> Option<String> {
     fn same_part(name: &str, original: &[u8], candidate: &[u8]) -> bool {
         original == candidate
@@ -2813,6 +2846,24 @@ pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) 
             })
     }
     if same_parts(source, &rebuilt) {
+        return None;
+    }
+    let mut normalized_prefixes = None;
+    for part in source
+        .parts
+        .keys()
+        .filter(|name| name.starts_with("xl/worksheets/") && name.ends_with(".xml"))
+    {
+        if let Ok(mut sheet) = source.get(part)
+            && normalize_single_prefix_worksheet(&mut sheet)
+        {
+            normalized_prefixes
+                .get_or_insert_with(|| source.clone())
+                .put(part, &sheet);
+        }
+    }
+    let source = normalized_prefixes.as_ref().unwrap_or(source);
+    if normalized_prefixes.is_some() && same_parts(source, &rebuilt) {
         return None;
     }
     let mut normalized_source = None;

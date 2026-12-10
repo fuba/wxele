@@ -1009,23 +1009,33 @@ fn xls_conversion_preserves_mixed_ruby_with_duplicate_style_records() {
 
     let path =
         std::env::temp_dir().join(format!("wxele-duplicate-ruby-style-{}.xls", new_chart_id()));
-    super::super::save(&mut super::read(package.clone()).unwrap(), &path).unwrap();
-    let reopened = super::super::open(&path).unwrap();
-    std::fs::remove_file(&path).unwrap();
-    let Content::Sheets(sheets) = reopened.content else {
-        unreachable!()
-    };
-    let cell = &sheets[0].cells["A1"];
-    assert_eq!(cell.phonetic_runs.len(), 2);
-    assert_eq!(cell.phonetic_font.as_ref().unwrap().size, 16.);
-    assert_eq!(
-        cell.rich_text_runs
-            .iter()
-            .map(|run| run.size)
-            .collect::<Vec<_>>(),
-        [Some(30.), Some(6.)]
-    );
-    assert!(sheets[0].cells["B1"].style.bold);
+    let mut prefixed = package.clone();
+    let xml = std::str::from_utf8(&package.parts[sheet_part]).unwrap();
+    let (_, worksheet) = xml.split_once("?>").unwrap();
+    let worksheet = worksheet
+        .replace('<', "<s:")
+        .replace("<s:/", "</s:")
+        .replacen("xmlns=", "xmlns:s=", 1);
+    prefixed.parts.insert(sheet_part.into(), worksheet.into_bytes());
+    for source in [package.clone(), prefixed] {
+        super::super::save(&mut super::read(source).unwrap(), &path).unwrap();
+        let reopened = super::super::open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let Content::Sheets(sheets) = reopened.content else {
+            unreachable!()
+        };
+        let cell = &sheets[0].cells["A1"];
+        assert_eq!(cell.phonetic_runs.len(), 2);
+        assert_eq!(cell.phonetic_font.as_ref().unwrap().size, 16.);
+        assert_eq!(
+            cell.rich_text_runs
+                .iter()
+                .map(|run| run.size)
+                .collect::<Vec<_>>(),
+            [Some(30.), Some(6.)]
+        );
+        assert!(sheets[0].cells["B1"].style.bold);
+    }
 
     styles
         .child_ns_mut("fonts", NS)
