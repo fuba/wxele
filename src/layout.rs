@@ -20010,7 +20010,9 @@ fn draw_chart_axis_titles_at(
         .iter()
         .find_map(|series| series.secondary_axis.as_ref());
     let secondary_right = secondary.is_none_or(|axis| axis.right);
-    let secondary_category = secondary.and_then(|axis| axis.category_title.as_ref());
+    let secondary_category = chart
+        .secondary_category_axis()
+        .and_then(|axis| axis.category_title.as_ref());
     let secondary = secondary.map(|axis| &axis.display);
     let band = |text: &str, size: f32, runs: &[PieLabelRun], extent: f32| {
         let size = runs
@@ -20332,6 +20334,63 @@ fn multiline_chart_axis_titles_reserve_room_for_every_line() {
             })
             .collect();
         assert_eq!(text, expected);
+    }
+}
+
+#[test]
+fn secondary_category_title_allocates_space_when_the_first_group_uses_the_primary_category() {
+    let mut chart = Chart::new(String::new(), "棒", "A1:B3");
+    let primary_category_group: SharedAxisChartSeries = serde_json::from_value(serde_json::json!({
+        "kind": "折れ線",
+        "plot_group": 1,
+        "series": {"name": "補助", "range": "A1:B3", "color": [160, 100, 30, 255]},
+        "source": null,
+        "secondary_axis": {
+            "source_id": 4,
+            "scale": ChartScale::default(),
+            "display": ChartAxisDisplay { title: "右軸".into(), ..Default::default() },
+            "major_unit": null,
+            "reversed": false
+        }
+    }))
+    .unwrap();
+    let mut secondary_category_group = primary_category_group.clone();
+    secondary_category_group.plot_group = 2;
+    let axis = secondary_category_group.secondary_axis.as_mut().unwrap();
+    axis.category_source_id = Some(3);
+    axis.category_title = Some(CategoryLabels {
+        title: "上側一\n上側二".into(),
+        ..Default::default()
+    });
+    chart.shared_axis_series = vec![primary_category_group, secondary_category_group];
+    chart.source_xml = Some(
+        br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <c:chart><c:plotArea>
+                <c:lineChart><c:axId val="3"/><c:axId val="4"/></c:lineChart>
+                <c:catAx><c:axId val="3"/><c:title><c:txPr>
+                    <a:p><a:pPr><a:defRPr lang="zh-TW"/></a:pPr></a:p>
+                </c:txPr></c:title></c:catAx>
+            </c:plotArea></c:chart>
+        </c:chartSpace>"#
+            .to_vec()
+            .into(),
+    );
+    let (_, languages) = crate::formats::charts::chart_text_languages(&chart);
+    assert_eq!(languages.secondary_category.as_deref(), Some("zh-TW"));
+
+    let (plot, draws) =
+        draw_chart_axis_titles(&chart, &[], &mut TextEngine::default(), [0., 0., 360., 250.]);
+    assert!(plot[1] >= 35.);
+    for (rotation, title) in [(0., "上側一上側二"), (90., "右軸")] {
+        let text: String = draws
+            .iter()
+            .filter_map(|draw| match draw {
+                Draw::Glyph(glyph) if glyph.rotation == rotation => Some(glyph.unicode.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, title);
     }
 }
 

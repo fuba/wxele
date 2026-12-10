@@ -7703,12 +7703,7 @@ impl App {
                 "第2数値軸タイトル位置 %",
             ));
         }
-        if chart.shared_axis_series.iter().any(|series| {
-            series
-                .secondary_axis
-                .as_ref()
-                .is_some_and(|axis| axis.category_source_id.is_some())
-        }) {
+        if chart.secondary_category_axis().is_some() {
             controls.push(group(
                 "第2項目軸タイトル",
                 row![

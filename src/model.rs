@@ -6429,6 +6429,13 @@ impl DrawingAnchor {
     }
 }
 impl Chart {
+    pub(crate) fn secondary_category_axis(&self) -> Option<&SecondaryChartAxis> {
+        self.shared_axis_series
+            .iter()
+            .filter_map(|member| member.secondary_axis.as_ref())
+            .find(|axis| axis.category_source_id.is_some())
+    }
+
     pub fn new(
         title: impl Into<String>,
         kind: impl Into<String>,

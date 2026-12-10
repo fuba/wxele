@@ -2692,10 +2692,8 @@ impl App {
                 .iter()
                 .find_map(|member| member.secondary_axis.as_ref())?;
             if let Some(labels) = chart
-                .shared_axis_series
-                .iter()
-                .filter_map(|member| member.secondary_axis.as_ref())
-                .find_map(|axis| axis.category_title.as_ref())
+                .secondary_category_axis()
+                .and_then(|axis| axis.category_title.as_ref())
             {
                 category_title =
                     chart_title_draft(&labels.title, labels.title_reference.as_deref());

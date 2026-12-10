@@ -41,6 +41,7 @@ pub(crate) fn chart_text_languages(chart: &Chart) -> (Option<String>, ChartTextL
     let axis_by_id = |id: u32| {
         plot?.elements().find(|axis| {
             axis.namespace_uri() == Some(C)
+                && matches!(axis.local(), "catAx" | "dateAx" | "valAx")
                 && axis
                     .child_ns("axId", C)
                     .and_then(|node| node.attr("val"))
@@ -51,7 +52,8 @@ pub(crate) fn chart_text_languages(chart: &Chart) -> (Option<String>, ChartTextL
     let secondary = secondary_axis
         .and_then(|axis| axis.source_id)
         .and_then(axis_by_id);
-    let secondary_category = secondary_axis
+    let secondary_category = chart
+        .secondary_category_axis()
         .and_then(|axis| axis.category_source_id)
         .and_then(axis_by_id);
     let title_language = |parent: Option<&Element>| {
@@ -16761,12 +16763,15 @@ fn edit_secondary_title_axis(
         .get(sheet_index)
         .and_then(|sheet| sheet.chart_for_print(selection))
         .ok_or("編集するグラフがありません")?;
-    let axis = chart
-        .shared_axis_series
-        .iter()
-        .filter_map(|series| series.secondary_axis.as_ref())
-        .find(|axis| !category || axis.category_source_id.is_some())
-        .ok_or("第2軸を特定できません")?;
+    let axis = if category {
+        chart.secondary_category_axis()
+    } else {
+        chart
+            .shared_axis_series
+            .iter()
+            .find_map(|series| series.secondary_axis.as_ref())
+    }
+    .ok_or("第2軸を特定できません")?;
     let part = chart
         .source_part
         .as_deref()

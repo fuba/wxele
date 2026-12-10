@@ -35835,10 +35835,7 @@ impl ChartTitleTarget {
             }
             Self::SecondaryCategory => {
                 let Some(labels) = chart
-                    .shared_axis_series
-                    .iter()
-                    .filter_map(|series| series.secondary_axis.as_ref())
-                    .find(|axis| axis.category_source_id.is_some())
+                    .secondary_category_axis()
                     .and_then(|axis| axis.category_title.as_ref())
                 else {
                     return (false, [None; 2], false);
