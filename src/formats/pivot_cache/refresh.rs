@@ -2797,7 +2797,7 @@ fn prepare_refresh_with_edit(
         )
         .ok_or(UNSUPPORTED_LAYOUT_CHANGE)?;
         let caption = if let Some((0, ValueEdit::Aggregate(method))) = edit {
-            generated_caption_change(&table, &definition, &fields, &sheets[index], area, method)
+            generated_caption_change(&part, &definition, &fields, &sheets[index], area, method)
         } else {
             None
         };
@@ -5703,14 +5703,15 @@ fn value_field(value: &Element) -> Option<ValueField> {
 }
 
 fn generated_caption_change(
-    table: &Element,
+    part: &str,
     definition: &Element,
     fields: &Fields<'_>,
     sheet: &Sheet,
     area: PrintArea,
     method: Aggregate,
 ) -> Option<(u32, u32, String)> {
-    let suffix = table.attr("name")?.strip_prefix("WxelePivot")?;
+    // A table's display name can change without changing its package part.
+    let suffix = part.strip_prefix("xl/pivotTables/wxele-pivot")?.strip_suffix(".xml")?;
     suffix.parse::<u32>().ok()?;
     let [field] = fields.values.as_slice() else {
         return None;

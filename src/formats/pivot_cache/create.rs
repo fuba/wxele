@@ -1725,11 +1725,16 @@ mod tests {
         };
         assert_eq!(sheets[1].cell(1, 2).unwrap().value, "手入力の見出し");
 
+        let rename = pivot_cache::rename_table(&created, 1, (2, 2), "地域別の件数").unwrap();
+        created.pivot_record_edits.extend(rename);
+        let mut created = xlsx::read(xlsx::write(&created).unwrap()).unwrap();
+        created.recalculate();
         pivot_cache::prepare_aggregate_change(&created, 1, (2, 2), 0, Aggregate::Count)
             .unwrap()
             .apply(&mut created);
         let saved = xlsx::write(&created).unwrap();
         let pivot = saved.get("xl/pivotTables/wxele-pivot1.xml").unwrap();
+        assert_eq!(pivot.attr("name"), Some("地域別の件数"));
         let expected = format!("{prefix} の個数");
         assert_eq!(
             pivot
