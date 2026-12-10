@@ -11908,12 +11908,16 @@ pub(super) fn read_axis_label_style(
         },
         ..Default::default()
     };
-    for body in [defaults, local].into_iter().flatten() {
-        apply_chart_text_style(body, &mut style, theme, colors);
+    let language = [local, defaults].into_iter().flatten().find_map(|body| {
+        chart_paragraph_language(body)
+            .or_else(|| chart_text_runs(body).filter_map(chart_run_language).last())
+    });
+    let mut properties = PieLabelRunStyle::default();
+    for run in [defaults, local].into_iter().flatten().flat_map(chart_text_runs) {
+        read_chart_run_with_language(run, &mut properties, theme, colors, language);
     }
-    if let Some(language) = local.and_then(chart_paragraph_language) {
-        style.text_language = Some(language.to_owned());
-    }
+    properties.text_language = language.map(str::to_owned);
+    properties.apply(&mut style);
     if style.east_asian_font.as_deref() == Some(style.font.as_str()) {
         style.east_asian_font = None;
     }
@@ -12109,7 +12113,21 @@ fn read_chart_run(
     theme: Option<&Element>,
     colors: &BTreeMap<String, [u8; 3]>,
 ) {
-    if let Some(language) = r.attr("lang").map(str::trim).filter(|tag| !tag.is_empty()) {
+    read_chart_run_with_language(r, style, theme, colors, None);
+}
+
+fn chart_run_language(run: &Element) -> Option<&str> {
+    run.attr("lang").map(str::trim).filter(|tag| !tag.is_empty())
+}
+
+fn read_chart_run_with_language(
+    r: &Element,
+    style: &mut PieLabelRunStyle,
+    theme: Option<&Element>,
+    colors: &BTreeMap<String, [u8; 3]>,
+    language: Option<&str>,
+) {
+    if let Some(language) = chart_run_language(r) {
         style.text_language = Some(language.to_owned());
     }
     if let Some(size) = r
@@ -12134,9 +12152,8 @@ fn read_chart_run(
     let scheme = theme
         .and_then(|theme| theme.child_ns("themeElements", A))
         .and_then(|elements| elements.child_ns("fontScheme", A));
-    let script = style
-        .text_language
-        .as_deref()
+    let script = language
+        .or(style.text_language.as_deref())
         .and_then(super::docx_theme::language_script);
     let resolve = |element| {
         let font = r.child(element)?.attr("typeface")?.trim();
@@ -12201,6 +12218,32 @@ fn chart_theme_font_uses_the_language_specific_face() {
         properties.east_asian_font.as_deref(),
         Some("Noto Sans CJK SC")
     );
+    let xml = format!(
+        r#"<c:chartSpace xmlns:c="{C}" xmlns:a="{A}">
+          <c:txPr><a:p><a:pPr><a:defRPr lang="zh-Hans-CN">
+            <a:latin typeface="+mn-lt"/><a:ea typeface="+mn-ea"/>
+          </a:defRPr></a:pPr></a:p></c:txPr>
+          <c:catAx><c:txPr><a:p><a:pPr><a:defRPr lang="zh-Hant-TW" sz="1000"/>
+          </a:pPr></a:p></c:txPr></c:catAx>
+          <c:valAx><c:txPr><a:p><a:pPr><a:defRPr lang="zh-Hant-TW">
+            <a:ea typeface="Noto Sans CJK JP"/>
+          </a:defRPr></a:pPr></a:p></c:txPr></c:valAx>
+          <c:dateAx/>
+        </c:chartSpace>"#,
+    );
+    let chart = super::xml::parse(xml.as_bytes()).unwrap();
+    for (axis, language, font, size) in [
+        ("catAx", "zh-Hant-TW", "Noto Sans CJK TC", 1000),
+        ("valAx", "zh-Hant-TW", "Noto Sans CJK JP", 800),
+        ("dateAx", "zh-Hans-CN", "Noto Sans CJK SC", 800),
+    ] {
+        let axis = chart.child_ns(axis, C).unwrap();
+        let style = read_axis_label_style(&chart, axis, Some(&theme), &BTreeMap::new()).unwrap();
+        assert_eq!(style.text_language.as_deref(), Some(language));
+        assert_eq!(style.east_asian_font.as_deref(), Some(font));
+        assert_eq!(style.font, "Carlito");
+        assert_eq!(style.size_hundredths, size);
+    }
 }
 
 pub(super) fn read_legend_text(
