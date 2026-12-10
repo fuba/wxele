@@ -8555,14 +8555,83 @@ fn hidden_slide_paragraph_lines(root: &Element) -> Vec<usize> {
     let mut out = Vec::new();
     let mut index = 0;
     visit_slide_paragraphs(root, false, &mut |paragraph, hidden| {
-        // The title is kept whole, while the fallback body is split on LF.
-        let count = if index == 0 { 1 } else { paragraph_text(paragraph).split('\n').count() };
+        // Fallback body indices are offset by every line in the slide title.
+        let count = paragraph_text(paragraph).split('\n').count();
         if hidden {
             out.extend(index..index + count);
         }
         index += count;
     });
     out
+}
+
+#[test]
+fn slide_fallback_counts_embedded_newlines_before_hidden_body_text() {
+    use crate::layout::{self, Draw, TextEngine};
+    let mut doc = Document::new(Kind::Presentation);
+    let Content::Slides(slides) = &mut doc.content else {
+        unreachable!()
+    };
+    slides[0].title = "TITLE FIRST".into();
+    slides[0].body = "PRIVATE".into();
+    let mut package = write(&doc).unwrap();
+    let part = "ppt/slides/wxele-slide1.xml";
+    let mut root = package.get(part).unwrap();
+    let tree = root
+        .child_ns_mut("cSld", P)
+        .unwrap()
+        .child_ns_mut("spTree", P)
+        .unwrap();
+    let mut shapes = tree.elements_mut().filter(|shape| shape.local() == "sp");
+    let title = shapes.next().unwrap();
+    title
+        .child_ns_mut("nvSpPr", P)
+        .unwrap()
+        .child_ns_mut("cNvPr", P)
+        .unwrap()
+        .set("name", "Imported text");
+    title
+        .child_ns_mut("txBody", P)
+        .unwrap()
+        .child_ns_mut("p", A)
+        .unwrap()
+        .child_ns_mut("r", A)
+        .unwrap()
+        .child_ns_mut("t", A)
+        .unwrap()
+        .children = vec![Node::Text("TITLE FIRST\nTITLE SECOND".into())];
+    shapes
+        .next()
+        .unwrap()
+        .child_ns_mut("nvSpPr", P)
+        .unwrap()
+        .child_ns_mut("cNvPr", P)
+        .unwrap()
+        .set("hidden", "1");
+    drop(shapes);
+    tree.push(shape(100, "VISIBLE", false, doc.slide_size));
+    package.put(part, &root);
+    let doc = read(package).unwrap();
+    let Content::Slides(slides) = &doc.content else {
+        unreachable!()
+    };
+    assert_eq!(slides[0].title, "TITLE FIRST\nTITLE SECOND");
+    assert_eq!(slides[0].body, "PRIVATE\nVISIBLE");
+    let mut themes = SlideThemeCache::default();
+    let text = slide_text(&doc, &slides[0], &mut themes);
+    assert!(text.boxes.is_empty());
+    assert_eq!(text.hidden_fallback_lines, [2]);
+    let pages = layout::pages(&doc, &mut TextEngine::default()).unwrap();
+    let text: String = pages[0]
+        .draws
+        .iter()
+        .filter_map(|draw| match draw {
+            Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(text.contains("VISIBLE"));
+    assert!(!text.contains("PRIVATE"));
 }
 
 fn unprinted_table_node(element: &Element) -> bool {
