@@ -3863,12 +3863,18 @@ fn equivalent_shared_string(
         .elements_mut()
         .filter(|run| matches!(run.local(), "r" | "rPh") && run.namespace_uri() == Some(NS))
     {
-        if let Some(text) = run.child_ns_mut("t", NS)
-            && matches!(text.attr("xml:space"), None | Some("default"))
-            && !text.text().starts_with(char::is_whitespace)
-            && !text.text().ends_with(char::is_whitespace)
-        {
-            text.set("xml:space", "preserve");
+        if let Some(text) = run.child_ns_mut("t", NS) {
+            let value = text.text();
+            let decoded = decode_xstring(&value);
+            if value != decoded && matches!(text.children.as_slice(), [Node::Text(_)]) {
+                text.children = vec![Node::Text(encode_xstring(&decoded))];
+            }
+            if matches!(text.attr("xml:space"), None | Some("default"))
+                && !decoded.starts_with(char::is_whitespace)
+                && !decoded.ends_with(char::is_whitespace)
+            {
+                text.set("xml:space", "preserve");
+            }
         }
         if let Some(properties) = run.child_ns_mut("rPr", NS) {
             if let Some(size) = properties.child_ns_mut("sz", NS)
@@ -3915,6 +3921,14 @@ fn equivalent_shared_string(
                 let [r, g, b] = colors.resolve(color, [0; 3]);
                 color.attrs.clear();
                 color.set("rgb", &format!("FF{r:02X}{g:02X}{b:02X}"));
+            } else if let Some(color) = properties.child_ns_mut("color", NS)
+                && color.children.is_empty()
+                && color.attrs.len() == 1
+                && let Some(rgb) = color.attr("rgb")
+                && rgb.len() == 8
+                && rgb.bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                color.set("rgb", &rgb.to_ascii_uppercase());
             }
             for flag in properties.elements_mut().filter(|flag| {
                 flag.namespace_uri() == Some(NS)
@@ -3975,6 +3989,33 @@ fn equivalent_shared_string(
     plain_cell_string(expected)
         .zip(plain_cell_string(inline))
         .is_some_and(|(expected, actual)| expected == actual)
+}
+
+#[test]
+fn xls_conversion_compares_rich_text_escape_and_rgb_spellings() {
+    let inline = |rgb, text| {
+        super::xml::parse(
+            format!(
+                r#"<is xmlns="{NS}"><r><rPr><color rgb="{rgb}"/><sz val="24"/></rPr><t xml:space="preserve">{text}</t></r></is>"#
+            )
+            .as_bytes(),
+        )
+        .unwrap()
+    };
+    let colors = super::colors::WorkbookColors::read(&Package::default(), None);
+    let original = inline("ff173f5f", "_xd83c__xdf75_東京");
+    let regenerated = inline("FF173F5F", "🍵東京");
+    assert!(equivalent_shared_string(&original, &regenerated, &colors));
+    assert!(!equivalent_shared_string(
+        &original,
+        &inline("00173F5F", "🍵東京"),
+        &colors
+    ));
+    assert!(!equivalent_shared_string(
+        &original,
+        &inline("FF173F5F", "🍵大阪"),
+        &colors
+    ));
 }
 
 fn plain_cell_string(item: &Element) -> Option<(String, Vec<PhoneticRun>)> {
