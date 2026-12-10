@@ -12648,12 +12648,21 @@ mod format_editor_tests {
         let _ = app.update(Message::PrintPagesDraft("2".into()));
         let _ = app.update(Message::ApplyPrintPages);
         assert_eq!(app.preview_page_selection, [1]);
-        app.export_pdf(true, |_| Err(crate::dialogs::Unavailable));
         let second_handout = folder.join(format!("{stem}-配布資料 (2).pdf"));
+        app.export_pdf(true, |_| panic!("page mapping changed before PDF export"));
+        assert!(!second_handout.exists());
+        assert!(app.status.contains("PDF に出力するページを確認"));
         assert!(app.print_pages_draft.is_empty());
         assert_eq!(app.pages.len(), 1);
+        app.export_pdf(true, |_| Err(crate::dialogs::Unavailable));
         assert_eq!(std::fs::read(&handout_pdf).unwrap(), handout);
         assert_eq!(std::fs::read(&second_handout).unwrap(), handout);
+        let _ = app.update(Message::PrintPagesDraft("1".into()));
+        let _ = app.update(Message::ApplyPrintPages);
+        app.export_pdf(false, |_| panic!("page mapping changed back to slides"));
+        assert!(!app.preview_pdf_is_handout());
+        assert!(app.status.contains("PDF に出力するページを確認"));
+        assert_eq!(std::fs::read(&slide_pdf).unwrap(), original);
         assert!(app.build_preview_for(false));
         let _ = app.update(Message::PrintPagesDraft("2".into()));
         let _ = app.update(Message::ApplyPrintPages);
@@ -42248,8 +42257,10 @@ impl App {
         choose: impl FnOnce(&std::path::Path) -> Result<Option<PathBuf>, crate::dialogs::Unavailable>,
     ) {
         if (handout && self.doc().kind() != Kind::Presentation)
-            || !self.refresh_output_preview(handout)
-            || self.pages.is_empty()
+            || !self.prepare_output_preview(
+                handout,
+                "用紙への割り付けが変わりました。PDF に出力するページを確認して、もう一度「PDF 出力」を選んでください。",
+            )
         {
             return;
         }
@@ -44234,13 +44245,20 @@ impl App {
     }
 
     fn prepare_print_output(&mut self) -> bool {
-        let review_new_layout =
-            self.changes_slide_page_mapping(true) && !self.print_pages_draft.trim().is_empty();
-        if !self.refresh_output_preview(true) {
+        self.prepare_output_preview(
+            true,
+            "用紙への割り付けが変わりました。印刷するページを確認して、もう一度「印刷」を選んでください。",
+        )
+    }
+
+    fn prepare_output_preview(&mut self, physical: bool, review_status: &str) -> bool {
+        let review_new_layout = self.changes_slide_page_mapping(physical)
+            && !self.print_pages_draft.trim().is_empty();
+        if !self.refresh_output_preview(physical) {
             return false;
         }
         if review_new_layout {
-            self.status = "用紙への割り付けが変わりました。印刷するページを確認して、もう一度「印刷」を選んでください。".into();
+            self.status = review_status.into();
             return false;
         }
         !self.pages.is_empty()
