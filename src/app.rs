@@ -3948,6 +3948,45 @@ mod format_editor_tests {
             let guide = state.break_drag.as_ref().unwrap().guide;
             assert_eq!(guide.position, from);
             assert_eq!(guide.automatic, automatic);
+            let wheel = canvas::Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Lines { x: 0., y: -1. },
+            });
+            state.zoom_down = true;
+            let zoom = canvas::Program::update(
+                &grid,
+                &mut state,
+                &wheel,
+                bounds,
+                mouse::Cursor::Available(end),
+            )
+            .unwrap()
+            .into_inner();
+            assert!(zoom.0.is_none());
+            assert_eq!(zoom.2, iced::event::Status::Captured);
+            state.zoom_down = false;
+            let scroll = canvas::Program::update(
+                &grid,
+                &mut state,
+                &wheel,
+                bounds,
+                mouse::Cursor::Available(end),
+            )
+            .unwrap()
+            .into_inner();
+            assert!(matches!(scroll.0, Some(Message::Scroll(3, 0))));
+            assert!(state.drag_scroll_recheck);
+            let redraw = canvas::Event::Window(iced::window::Event::RedrawRequested(
+                iced::time::Instant::now(),
+            ));
+            let _ = canvas::Program::update(
+                &grid,
+                &mut state,
+                &redraw,
+                bounds,
+                mouse::Cursor::Available(end),
+            );
+            assert!(!state.drag_scroll_recheck);
+            assert!(state.break_drag.as_ref().unwrap().target.is_some());
             if !automatic {
                 let edge = Point::new(start.x, bounds.height + 16.);
                 let action = canvas::Program::update(
@@ -66689,6 +66728,47 @@ impl canvas::Program<Message> for Grid<'_> {
                 _ => {}
             }
         }
+        if let canvas::Event::Mouse(mouse::Event::WheelScrolled { delta }) = event
+            && cursor.is_over(bounds)
+        {
+            let selecting = state.dragging
+                || state.dimension_drag.is_some()
+                || state.fill_drag.is_some()
+                || state.break_drag.is_some();
+            if state.zoom_down && selecting {
+                return Some(canvas::Action::capture());
+            }
+            let mode = if state.zoom_down {
+                ui_runtime::GridWheelMode::Zoom
+            } else if state.shift_down {
+                ui_runtime::GridWheelMode::Horizontal
+            } else {
+                ui_runtime::GridWheelMode::Scroll
+            };
+            let [columns, rows] = ui_runtime::grid_wheel_axes(
+                *delta,
+                &mut state.wheel_remainder,
+                mode,
+                self.sheet.right_to_left,
+            );
+            let has_step = rows != 0 || columns != 0;
+            // Keep the press origin during a gesture until the viewport moves.
+            if !selecting || has_step {
+                state.cell_click = None;
+                state.fill_click = None;
+                state.dimension_boundary_click = None;
+            }
+            if !has_step {
+                return Some(canvas::Action::capture());
+            }
+            let message = if state.zoom_down {
+                Message::StepUiScale(rows.saturating_neg())
+            } else {
+                state.drag_scroll_recheck = selecting;
+                Message::Scroll(rows, columns)
+            };
+            return Some(canvas::Action::publish(message).and_capture());
+        }
         if let Some(drag) = state.break_drag.as_mut() {
             let position = cursor.position();
             let drag_point = point.or_else(|| {
@@ -66900,45 +66980,6 @@ impl canvas::Program<Message> for Grid<'_> {
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) if state.dragging => E::Move,
             _ if redraw.is_some() => E::Move,
-            canvas::Event::Mouse(mouse::Event::WheelScrolled { delta })
-                if cursor.is_over(bounds) =>
-            {
-                let selecting =
-                    state.dragging || state.dimension_drag.is_some() || state.fill_drag.is_some();
-                if state.zoom_down && selecting {
-                    return Some(canvas::Action::capture());
-                }
-                let mode = if state.zoom_down {
-                    ui_runtime::GridWheelMode::Zoom
-                } else if state.shift_down {
-                    ui_runtime::GridWheelMode::Horizontal
-                } else {
-                    ui_runtime::GridWheelMode::Scroll
-                };
-                let [columns, rows] = ui_runtime::grid_wheel_axes(
-                    *delta,
-                    &mut state.wheel_remainder,
-                    mode,
-                    self.sheet.right_to_left,
-                );
-                let has_step = rows != 0 || columns != 0;
-                // Keep the press origin during a gesture until the viewport moves.
-                if !selecting || has_step {
-                    state.cell_click = None;
-                    state.fill_click = None;
-                    state.dimension_boundary_click = None;
-                }
-                if !has_step {
-                    return Some(canvas::Action::capture());
-                }
-                let message = if state.zoom_down {
-                    Message::StepUiScale(rows.saturating_neg())
-                } else {
-                    state.drag_scroll_recheck = selecting;
-                    Message::Scroll(rows, columns)
-                };
-                return Some(canvas::Action::publish(message).and_capture());
-            }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let corner = point.is_some_and(|point| {
                     self.heading_corner(bounds.width)
