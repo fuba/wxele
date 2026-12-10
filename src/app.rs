@@ -44912,7 +44912,7 @@ impl App {
                 return Task::batch([reveal, reset, sheet]);
             }
             Message::ScrollRibbon(direction) => {
-                return iced::advanced::widget::operate(ribbon::ScrollRibbonCommands::Page(
+                return iced::advanced::widget::operate(ribbon::PageRibbonCommands::new(
                     direction,
                 ));
             }
@@ -44922,7 +44922,7 @@ impl App {
                 ));
             }
             Message::ScrollRibbonWheel(delta) => {
-                return iced::advanced::widget::operate(ribbon::ScrollRibbonCommands::Wheel(delta));
+                return iced::advanced::widget::operate(ribbon::ScrollRibbonWheel(delta));
             }
             Message::ScrollRibbonTabWheel(delta) => {
                 self.reveal_active_ribbon_tab = false;

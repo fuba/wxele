@@ -17137,7 +17137,7 @@ fn captioned_group_with_metrics<'a>(
     text_size: u32,
     gap: u32,
 ) -> Element<'a, Message> {
-    column![
+    container(column![
         body.into(),
         container(
             text(label)
@@ -17147,7 +17147,8 @@ fn captioned_group_with_metrics<'a>(
         .width(Length::Fill)
         .align_x(iced::Alignment::Center)
     ]
-    .spacing(gap)
+    .spacing(gap))
+    .id(RIBBON_COMMAND_GROUP)
     .into()
 }
 fn separator() -> Element<'static, Message> {
@@ -17835,6 +17836,7 @@ fn header_command(
 }
 const RIBBON_TABS_SCROLL: &str = "ribbon-tabs";
 pub(super) const RIBBON_COMMANDS_SCROLL: &str = "ribbon-commands";
+const RIBBON_COMMAND_GROUP: &str = "ribbon-command-group";
 pub(super) const RIBBON_CHART_AXIS_LABELS: &str = "ribbon-chart-axis-labels";
 
 pub(super) struct RevealScrollableItem {
@@ -17930,12 +17932,113 @@ impl iced::advanced::widget::Operation<Message> for RevealScrollableItem {
     }
 }
 
-pub(super) enum ScrollRibbonCommands {
-    Page(f32),
-    Wheel(mouse::ScrollDelta),
+pub(super) struct PageRibbonCommands {
+    direction: f32,
+    viewport: Option<(Rectangle, Rectangle, f32)>,
+    groups: Vec<Rectangle>,
 }
 
-impl iced::advanced::widget::Operation<Message> for ScrollRibbonCommands {
+impl PageRibbonCommands {
+    pub(super) fn new(direction: f32) -> Self {
+        Self {
+            direction,
+            viewport: None,
+            groups: Vec::new(),
+        }
+    }
+}
+
+fn ribbon_command_group_page(
+    offset: f32,
+    width: f32,
+    total: f32,
+    direction: f32,
+    ranges: impl Iterator<Item = (f32, f32)>,
+) -> f32 {
+    let target = ui_runtime::ribbon_command_page(offset, width, total, direction);
+    // Align the leading edge when it would split a group that fits on one page.
+    let edge = if direction > 0. { target } else { target + width };
+    let crossed = ranges
+        .filter(|&(start, end)| start < edge && edge < end && end - start <= width)
+        .max_by(|&(a, b), &(c, d)| (b - a).total_cmp(&(d - c)));
+    if let Some((start, end)) = crossed {
+        let aligned = ui_runtime::ribbon_range_reveal(start, end, target, width, total);
+        if direction * (aligned - offset) > 0. {
+            return aligned;
+        }
+    }
+    target
+}
+
+#[test]
+fn paging_keeps_a_crossed_ribbon_group_visible_when_it_fits() {
+    let page = |offset, width, direction, range| {
+        ribbon_command_group_page(offset, width, 900., direction, std::iter::once(range))
+    };
+    assert_eq!(page(0., 300., 1., (240., 345.)), 240.);
+    assert_eq!(page(300., 300., -1., (330., 410.)), 110.);
+    assert_eq!(page(0., 300., 1., (200., 600.)), 248.);
+    assert_eq!(page(10., 80., 1., (0., 60.)), 50.);
+    assert_eq!(page(600., 300., 1., (580., 650.)), 600.);
+    assert_eq!(page(0., 300., -1., (270., 370.)), 0.);
+}
+
+impl iced::advanced::widget::Operation<Message> for PageRibbonCommands {
+    fn traverse(
+        &mut self,
+        operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<Message>),
+    ) {
+        operate(self);
+    }
+
+    fn container(&mut self, id: Option<&iced::advanced::widget::Id>, bounds: Rectangle) {
+        if id == Some(&iced::advanced::widget::Id::new(RIBBON_COMMAND_GROUP)) {
+            self.groups.push(bounds);
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&iced::advanced::widget::Id>,
+        bounds: Rectangle,
+        content: Rectangle,
+        offset: iced::Vector,
+        _: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        if id == Some(&iced::advanced::widget::Id::new(RIBBON_COMMANDS_SCROLL)) {
+            self.viewport = Some((bounds, content, offset.x));
+        }
+    }
+
+    fn finish(&self) -> iced::advanced::widget::operation::Outcome<Message> {
+        use iced::advanced::widget::{Id, operation::Outcome};
+        let Some((bounds, content, offset)) = self.viewport else {
+            return Outcome::None;
+        };
+        let ranges = self.groups.iter().filter_map(|group| {
+            let start = group.x - content.x;
+            let end = start + group.width;
+            (start >= 0. && end <= content.width
+                && group.y >= content.y && group.y < content.y + content.height)
+                .then_some((start, end))
+        });
+        let target =
+            ribbon_command_group_page(offset, bounds.width, content.width, self.direction, ranges);
+        if target == offset {
+            return Outcome::None;
+        }
+        Outcome::Chain(Box::new(
+            iced::advanced::widget::operation::scrollable::scroll_to(
+                Id::new(RIBBON_COMMANDS_SCROLL),
+                scrollable::AbsoluteOffset { x: Some(target), y: None },
+            ),
+        ))
+    }
+}
+
+pub(super) struct ScrollRibbonWheel(pub mouse::ScrollDelta);
+
+impl iced::advanced::widget::Operation<Message> for ScrollRibbonWheel {
     fn traverse(
         &mut self,
         operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<Message>),
@@ -17954,18 +18057,13 @@ impl iced::advanced::widget::Operation<Message> for ScrollRibbonCommands {
         if id != Some(&iced::advanced::widget::Id::new(RIBBON_COMMANDS_SCROLL)) {
             return;
         }
-        let offset = match *self {
-            Self::Page(direction) => ui_runtime::ribbon_command_page(
-                translation.x, bounds.width, content_bounds.width, direction,
-            ),
-            Self::Wheel(delta) => ui_runtime::ribbon_wheel_scroll(
-                translation.x,
-                bounds.width,
-                content_bounds.width,
-                delta,
-                content_bounds.height - bounds.height,
-            ),
-        };
+        let offset = ui_runtime::ribbon_wheel_scroll(
+            translation.x,
+            bounds.width,
+            content_bounds.width,
+            self.0,
+            content_bounds.height - bounds.height,
+        );
         if offset != translation.x {
             state.scroll_to(scrollable::AbsoluteOffset {
                 x: Some(offset),
