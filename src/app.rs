@@ -4001,6 +4001,31 @@ mod format_editor_tests {
                     scrolled.break_drag_target(drag, start, bounds).map(|target| target.0),
                     Some(4)
                 );
+                let mut frozen_sheet = grid.sheet.clone();
+                frozen_sheet.frozen_panes = Some((1, 0));
+                frozen_sheet.default_row_height = 60.;
+                let frozen_grid = Grid {
+                    sheet: &frozen_sheet,
+                    rows: vec![1, 4, 5],
+                    ..grid.clone()
+                };
+                let short_bounds = Rectangle {
+                    height: frozen_grid.body_top() + 40.,
+                    ..bounds
+                };
+                let frozen_edge = Point::new(start.x, short_bounds.height + 16.);
+                let action = canvas::Program::update(
+                    &frozen_grid,
+                    &mut state,
+                    &canvas::Event::Mouse(mouse::Event::CursorMoved {
+                        position: frozen_edge,
+                    }),
+                    short_bounds,
+                    mouse::Cursor::Available(frozen_edge),
+                )
+                .unwrap();
+                assert!(action.into_inner().0.is_none());
+                assert!(state.edge_scroll_at.is_none());
                 let edge = Point::new(start.x, bounds.height + 16.);
                 let action = canvas::Program::update(
                     &grid,
@@ -66895,6 +66920,28 @@ impl canvas::Program<Message> for Grid<'_> {
                         let step = ui_runtime::grid_break_drag_scroll(
                             coordinate, start, leading, trailing, reversed,
                         );
+                        let (frozen_rows, frozen_columns) =
+                            self.sheet.frozen_panes.unwrap_or_default();
+                        let frozen = if drag.guide.column {
+                            frozen_columns
+                        } else {
+                            frozen_rows
+                        };
+                        let step = if step != 0 && frozen != 0 {
+                            let visible = if drag.guide.column {
+                                self.columns(bounds.width)
+                            } else {
+                                self.visible_rows(bounds.height)
+                            };
+                            ui_runtime::grid_drag_heading(&visible, coordinate, true)
+                                .map_or(step, |index| {
+                                    ui_runtime::grid_frozen_drag_step(
+                                        step, index, frozen, coordinate, leading, trailing,
+                                    )
+                                })
+                        } else {
+                            step
+                        };
                         let scroll = if drag.guide.column {
                             (0, step)
                         } else {
