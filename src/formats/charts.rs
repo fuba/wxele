@@ -11914,7 +11914,7 @@ pub(super) fn read_axis_label_style(
         },
         ..Default::default()
     };
-    apply_chart_text_cascade(defaults, local, &mut style, theme, colors);
+    apply_chart_text_cascade(&[defaults, local], &mut style, theme, colors);
     if style.east_asian_font.as_deref() == Some(style.font.as_str()) {
         style.east_asian_font = None;
     }
@@ -11922,18 +11922,17 @@ pub(super) fn read_axis_label_style(
 }
 
 fn apply_chart_text_cascade(
-    defaults: Option<&Element>,
-    local: Option<&Element>,
+    layers: &[Option<&Element>],
     style: &mut Style,
     theme: Option<&Element>,
     colors: &BTreeMap<String, [u8; 3]>,
 ) {
-    let language = [local, defaults].into_iter().flatten().find_map(|body| {
+    let language = layers.iter().rev().flatten().find_map(|body| {
         chart_paragraph_language(body)
             .or_else(|| chart_text_runs(body).filter_map(chart_run_language).last())
     });
     let mut properties = PieLabelRunStyle::default();
-    for run in [defaults, local].into_iter().flatten().flat_map(chart_text_runs) {
+    for run in layers.iter().flatten().copied().flat_map(chart_text_runs) {
         read_chart_run_with_language(run, &mut properties, theme, colors, language);
     }
     properties.text_language = language.map(str::to_owned);
@@ -12061,7 +12060,7 @@ fn read_chart_text_node(
         bold,
         ..Default::default()
     };
-    apply_chart_text_cascade(defaults, rich, &mut style, font_theme, colors);
+    apply_chart_text_cascade(&[defaults, rich], &mut style, font_theme, colors);
     let (text, runs) = title.child("tx").map_or_else(Default::default, |tx| {
         pie_custom_text(tx, &|paragraph, local| {
             let paragraph = rich
@@ -12331,7 +12330,7 @@ pub(super) fn read_legend_text(
         wrap: false,
         ..Default::default()
     };
-    apply_chart_text_cascade(root, local, &mut style, theme, colors);
+    apply_chart_text_cascade(&[root, local], &mut style, theme, colors);
     Some(style)
 }
 fn update_legend_text(
@@ -15945,6 +15944,58 @@ fn pie_label_option<'a>(labels: &'a mut Element, name: &str) -> &'a mut Element 
     child
 }
 
+#[test]
+fn chart_data_label_theme_fonts_follow_the_effective_point_language() {
+    let theme = format!(
+        r#"<a:theme xmlns:a="{A}"><a:themeElements><a:fontScheme>
+          <a:minorFont><a:latin typeface="Carlito"/><a:ea typeface=""/>
+            <a:font script="Hans" typeface="Noto Sans CJK SC"/>
+            <a:font script="Hant" typeface="Noto Sans CJK TC"/>
+            <a:font script="Jpan" typeface="Noto Sans CJK JP"/>
+          </a:minorFont>
+        </a:fontScheme></a:themeElements></a:theme>"#
+    );
+    let theme = super::xml::parse(theme.as_bytes()).unwrap();
+    let xml = format!(
+        r#"<c:chartSpace xmlns:c="{C}" xmlns:a="{A}">
+          <c:txPr><a:p><a:pPr><a:defRPr lang="zh-Hans-CN">
+            <a:latin typeface="+mn-lt"/><a:ea typeface="+mn-ea"/>
+          </a:defRPr></a:pPr></a:p></c:txPr>
+          <c:pieChart>
+            <c:ser><c:dLbls>
+              <c:dLbl><c:idx val="0"/><c:txPr><a:p><a:pPr><a:defRPr sz="1100"/></a:pPr></a:p></c:txPr></c:dLbl>
+              <c:dLbl><c:idx val="1"/><c:showVal val="1"/></c:dLbl>
+              <c:txPr><a:p><a:pPr><a:defRPr lang="ja-JP"/></a:pPr></a:p></c:txPr>
+            </c:dLbls></c:ser>
+            <c:dLbls>
+              <c:dLbl><c:idx val="0"/><c:txPr><a:p><a:pPr><a:defRPr lang="zh-TW"/></a:pPr></a:p></c:txPr></c:dLbl>
+              <c:txPr><a:p><a:pPr><a:defRPr sz="1000"/></a:pPr></a:p></c:txPr>
+            </c:dLbls>
+          </c:pieChart>
+        </c:chartSpace>"#
+    );
+    let xml = super::xml::parse(xml.as_bytes()).unwrap();
+    let group = xml.child_ns("pieChart", C).unwrap();
+    let labels = read_styled_pie_labels(
+        group,
+        group.child_ns("ser", C),
+        xml.child_ns("txPr", C),
+        Some(&theme),
+        &BTreeMap::new(),
+    );
+    for (label, lang, font, size) in [
+        (&labels.default, "ja-JP", "Noto Sans CJK JP", 1000),
+        (&labels.points[&0], "zh-TW", "Noto Sans CJK TC", 1100),
+        (&labels.points[&1], "ja-JP", "Noto Sans CJK JP", 1000),
+    ] {
+        let style = label.text_style.as_ref().unwrap();
+        assert_eq!(style.text_language.as_deref(), Some(lang));
+        assert_eq!(style.east_asian_font.as_deref(), Some(font));
+        assert_eq!(style.font, "Carlito");
+        assert_eq!(style.size_hundredths, size);
+    }
+}
+
 fn read_styled_pie_labels(
     group: &Element,
     series: Option<&Element>,
@@ -15957,19 +16008,15 @@ fn read_styled_pie_labels(
         series,
         chart_text,
         Some(colors),
-        |label, body| {
-            let mut style = label.text_style.as_ref().map_or_else(
-                || Style {
+        |label, layers| {
+            if layers.iter().any(Option::is_some) {
+                let mut style = Style {
                     size: 9.,
                     ..Default::default()
-                },
-                PieLabelTextStyle::style,
-            );
-            apply_chart_text_style(body, &mut style, font_theme, colors);
-            if let Some(language) = chart_paragraph_language(body) {
-                style.text_language = Some(language.to_owned());
+                };
+                apply_chart_text_cascade(layers, &mut style, font_theme, colors);
+                label.text_style = Some(PieLabelTextStyle::from_style(style));
             }
-            label.text_style = Some(PieLabelTextStyle::from_style(style));
         },
         |run, style| read_chart_run(run, style, font_theme, colors),
     );
@@ -17045,24 +17092,23 @@ fn read_pie_labels(
     series: Option<&Element>,
     chart_text: Option<&Element>,
     theme: Option<&BTreeMap<String, [u8; 3]>>,
-    apply_text: impl Fn(&mut PieLabel, &Element),
+    apply_text: impl Fn(&mut PieLabel, &[Option<&Element>]),
     read_run: impl Fn(&Element, &mut PieLabelRunStyle),
 ) -> PieLabels {
     let layers = [
         group.child_ns("dLbls", C),
         series.and_then(|series| series.child_ns("dLbls", C)),
     ];
+    let [group_text, series_text] =
+        layers.map(|layer| layer.and_then(|node| node.child_ns("txPr", C)));
     let mut labels = PieLabels::default();
-    if let Some(body) = chart_text {
-        apply_text(&mut labels.default, body);
-    }
+    apply_text(&mut labels.default, &[chart_text, group_text, series_text]);
     for layer in layers.into_iter().flatten() {
         apply_pie_label(&mut labels.default, layer, theme);
-        if let Some(body) = layer.child_ns("txPr", C) {
-            apply_text(&mut labels.default, body);
-        }
     }
-    for layer in layers.into_iter().flatten() {
+    let mut point_text = BTreeMap::new();
+    for (layer_index, layer) in layers.into_iter().enumerate() {
+        let Some(layer) = layer else { continue };
         for point in layer
             .elements()
             .filter(|child| child.local() == "dLbl" && child.namespace_uri() == Some(C))
@@ -17080,7 +17126,7 @@ fn read_pie_labels(
                 .or_insert_with(|| labels.default.clone());
             apply_pie_label(label, point, theme);
             if let Some(body) = point.child_ns("txPr", C) {
-                apply_text(label, body);
+                point_text.entry(index).or_insert([None; 2])[layer_index] = Some(body);
             }
             if let Some(text) = point.child_ns("tx", C) {
                 (label.custom_text, label.custom_text_runs) = pie_custom_text(text, &|paragraph, local| {
@@ -17099,6 +17145,13 @@ fn read_pie_labels(
                     .map(Element::text);
             }
         }
+    }
+    for (index, [group_point, series_point]) in point_text {
+        let label = labels.points.get_mut(&index).expect("the data label was read");
+        apply_text(
+            label,
+            &[chart_text, group_text, series_text, group_point, series_point],
+        );
     }
     labels
 }
