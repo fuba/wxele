@@ -1,7 +1,8 @@
 param(
     [string]$Output = 'dist',
     [string]$FontDirectory,
-    [Alias('UseExistingHostBuild')][switch]$ReuseHostBuildCache
+    [Alias('UseExistingHostBuild')][switch]$ReuseHostBuildCache,
+    [switch]$ArchiveOnly
 )
 $ErrorActionPreference = 'Stop'
 if ($FontDirectory) {
@@ -11,6 +12,7 @@ if ($FontDirectory) {
     if (-not $fontFiles.Count -or -not $fontNotices.Count) { throw 'FontDirectory must contain fonts and their license notices' }
 }
 Push-Location (Split-Path -Parent $PSScriptRoot)
+$stage = $null
 try {
     $osName = if ($IsWindows) {'windows'} elseif ($IsMacOS) {'macos'} elseif ($IsLinux) {'linux'} else { throw 'Unsupported operating system' }
     $hostLine = & rustc -vV | Select-String '^host: '
@@ -30,12 +32,17 @@ try {
     $metadata = & cargo metadata --locked --format-version 1 --filter-platform $hostTarget | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0) { throw 'Cannot collect Cargo metadata' }
     $version = ($metadata.packages | Where-Object { $_.name -eq 'wxele' }).version
-    New-Item -ItemType Directory -Path $Output -Force | Out-Null
+    $outputRoot = (New-Item -ItemType Directory -Path $Output -Force).FullName
     $bundleName = "wxele-$version-$platform"
     if ((Test-Path -LiteralPath (Join-Path $Output $bundleName)) -or (Test-Path -LiteralPath (Join-Path $Output "$bundleName.$archiveExtension"))) {
         $bundleName += '-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8)
     }
-    $bundle = Join-Path $Output $bundleName
+    if ($ArchiveOnly) {
+        $stage = (New-Item -ItemType Directory -Path (
+            Join-Path $outputRoot ('.wxele-package-' + [guid]::NewGuid().ToString('N'))
+        )).FullName
+    }
+    $bundle = Join-Path ($stage ?? $outputRoot) $bundleName
     New-Item -ItemType Directory -Path $bundle | Out-Null
     $bundle = (Resolve-Path -LiteralPath $bundle).Path
     $sampleRoot = Join-Path $bundle 'examples'
@@ -46,7 +53,7 @@ try {
     $buildDirectory = if ($ReuseHostBuildCache) { 'target/release' } else { "target/$hostTarget/release" }
     $builtBinary = (Resolve-Path -LiteralPath (Join-Path $buildDirectory $binary)).Path
     if ($IsWindows) {
-        $generationLog = Join-Path (Resolve-Path -LiteralPath $Output).Path "$bundleName-generation-error.txt"
+        $generationLog = Join-Path ($stage ?? $outputRoot) "$bundleName-generation-error.txt"
         $generator = Start-Process -FilePath $builtBinary -ArgumentList @('--demo-dir', ('"' + $sampleRoot + '"')) -WorkingDirectory (Get-Location).Path -WindowStyle Hidden -Wait -PassThru -RedirectStandardError $generationLog
         if ($generator.ExitCode -ne 0) {
             $generationError = Get-Content -LiteralPath $generationLog -Raw -ErrorAction SilentlyContinue
@@ -152,7 +159,8 @@ try {
         }
         "$($package.name) $($package.version)`nLicense: $($package.license)`nRepository: $($package.repository)" | Set-Content -LiteralPath (Join-Path $destination 'package.txt') -Encoding utf8
     }
-    $archive = Join-Path $Output "$bundleName.$archiveExtension"
+    $archive = Join-Path $outputRoot "$bundleName.$archiveExtension"
+    $archiveDestination = if ($stage) { Join-Path $stage "$bundleName.$archiveExtension" } else { $archive }
     $files = @(Get-ChildItem -LiteralPath $bundle -Recurse -File | Sort-Object FullName | ForEach-Object {
         [ordered]@{ path = [IO.Path]::GetRelativePath($bundle,$_.FullName).Replace('\','/'); size = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
     })
@@ -161,10 +169,24 @@ try {
     & (Join-Path $PSScriptRoot 'verify-package.ps1') -Bundle $bundle
     if ($IsWindows) {
         Get-ChildItem -LiteralPath $bundle -Recurse -File | Where-Object { $_.LastWriteTime.Year -lt 1980 } | ForEach-Object { $_.LastWriteTime = [datetime]'2000-01-01' }
-        Compress-Archive -Path $bundle -DestinationPath $archive
+        Compress-Archive -LiteralPath $bundle -DestinationPath $archiveDestination
     } else {
-        tar -czf $archive -C (Split-Path -Parent $bundle) $bundleName
+        tar -czf $archiveDestination -C (Split-Path -Parent $bundle) $bundleName
         if ($LASTEXITCODE -ne 0) { throw 'Cannot create tar.gz archive' }
     }
+    if ($stage) { [IO.File]::Move($archiveDestination, $archive) }
     Write-Host "Package: $archive"
-} finally { Pop-Location }
+} finally {
+    try {
+        if ($stage) {
+            $entry = Get-Item -LiteralPath $stage -Force
+            if (!$entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                $entry.Parent.FullName -cne $outputRoot -or $entry.Name -cnotmatch '^\.wxele-package-[0-9a-f]{32}$') {
+                throw "Unexpected package staging directory: $stage"
+            }
+            Remove-Item -LiteralPath $entry.FullName -Recurse -Force
+        }
+    } finally {
+        Pop-Location
+    }
+}

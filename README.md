@@ -712,6 +712,8 @@ OS のファイルダイアログが使えない場合は、アプリ内のフ�
 
 `pwsh -NoProfile -File scripts/package.ps1 -Output dist/build-name` でリリースを生成します。Windows 版は ZIP、macOS・Linux 版は実行権限を保持する `tar.gz` です。 ターゲットを明示せずに作ったホスト向けビルドのキャッシュを再利用する場合は `-ReuseHostBuildCache` を指定します。この場合も Cargo が現在のソースを確認してから配布物を作ります。macOS は展開先の `Wxele.app` を Finder から開けます。ターミナルからの実行ファイルは `Wxele.app/Contents/MacOS/wxele` にあります。macOS 版の署名はアドホック署名で、Apple の公証は未実施です。Linux は展開先の `wxele` を実行します。サンプルは配布ディレクトリ内の examples へ直接生成します。出力先に同名のフォルダやアーカイブがある場合は日時と識別子を付けた別名を使います。生成失敗時の作業ディレクトリも既存配布物へ混ぜません。
 
+`scripts/package.ps1 -ArchiveOnly` を指定すると、出力先の一時フォルダーで配布物を検証・圧縮し、完成した ZIP または tar.gz を残します。生成が失敗した場合も一時フォルダーを片付けます。圧縮中は一時的に展開済みファイルとアーカイブの両方を置ける空き容量が必要です。
+
 生成時に現在のOSの禁止依存監査を行い、dependency-audit.txt と、全同梱ファイルの相対パス・サイズ・SHA256、Cargo.lockのSHA256を package-manifest.json に記録します。アーカイブ作成前に一覧とハッシュを検証します。展開後は `pwsh -NoProfile -File scripts/verify-package.ps1 -Bundle <展開先>` で検証できます。未記載ファイル・欠落・変更・重複パス・相対パスの逸脱・リンクを拒否します。macOS 配布物の実行ファイル名・CPU アーキテクチャ・6形式の関連付けは Windows・Linux からも検証できます。Unix 上では、macOS・Linux 用の配布物の実行権限も確認します。署名の確認と起動テストは macOS 上で行います。
 
 展開した配布物の起動と PDF 出力をまとめて確認するには、配布対象 OS のデスクトップで `scripts/verify-package-smoke.ps1` を実行します。`-Bundle` に展開先、`-InputFiles` に XLSX・XLS・DOCX・DOC・PPTX・PPT を各1件、`-OutputDirectory` に出力先を渡します。配布物の検証後、6形式の印刷 PDF と表計算の起動画面を出力します。OS 間で印刷 PDF を比較する場合は、文書が参照するフォントの版を揃え、両方で `-Locale ja-JP` のように同じロケールを指定できます。
