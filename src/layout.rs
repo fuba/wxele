@@ -18737,7 +18737,15 @@ fn draw_scatter_chart(
         (page, Some(&mut axis_labels)),
         engine,
         &x_scale,
-        (&x_display, data.x_major_unit, x_crossing),
+        (
+            &x_display,
+            data.x_major_unit,
+            visible_axis_crossing(
+                chart.axis_display.axis_hidden,
+                chart.axis_display.axis_line.as_ref(),
+                x_crossing,
+            ),
+        ),
         (
             &data.x_format,
             data.x_date_system
@@ -18759,7 +18767,11 @@ fn draw_scatter_chart(
         (page, Some(&mut axis_labels)),
         engine,
         &y_scale,
-        (&chart.axis_display, chart.major_unit, y_crossing),
+        (
+            &chart.axis_display,
+            chart.major_unit,
+            visible_axis_crossing(x_display.axis_hidden, x_display.axis_line.as_ref(), y_crossing),
+        ),
         (
             &data.y_format,
             data.y_date_system
@@ -21374,7 +21386,15 @@ fn draw_single_chart(
             (page, axis_labels.as_deref_mut()),
             engine,
             primary_scale,
-            (&chart.axis_display, chart.major_unit, crossing),
+            (
+                &chart.axis_display,
+                chart.major_unit,
+                visible_axis_crossing(
+                    chart.category_labels.axis_hidden,
+                    chart.category_labels.axis_line.as_ref(),
+                    crossing,
+                ),
+            ),
             (format, value_date_system),
             [left, plot_top, plot_width, plot_height],
             (
@@ -21412,7 +21432,7 @@ fn draw_single_chart(
                 (
                     &axis.display,
                     axis.major_unit,
-                    scale.crossing(axis.value_crossing),
+                    Some(scale.crossing(axis.value_crossing)),
                 ),
                 (&axis.display.number_format, date_system),
                 inner_plot,
@@ -26788,11 +26808,17 @@ fn category_value_axis_placement_for(
     })
 }
 
+fn visible_axis_crossing(hidden: bool, line: Option<&ChartGridline>, crossing: f32) -> Option<f32> {
+    // Only omit a gridline at the crossing when the perpendicular axis paints it.
+    (!hidden && line.and_then(|line| line.color).is_none_or(|color| color[3] != 0))
+        .then_some(crossing)
+}
+
 fn draw_numeric_axis(
     (page, mut label_layer): (&mut Page, Option<&mut Vec<Draw>>),
     engine: &mut TextEngine,
     scale: &crate::chart_scale::ValueScale,
-    (display, major_unit, crossing): (&ChartAxisDisplay, Option<f64>, f32),
+    (display, major_unit, crossing): (&ChartAxisDisplay, Option<f64>, Option<f32>),
     (format, system): (&str, DateSystem),
     [x, y, w, h]: [f32; 4],
     (side, reversed, placement): (NumericAxisSide, bool, NumericAxisPlacement),
@@ -26891,7 +26917,9 @@ fn draw_numeric_axis(
                 x + (if reversed { 1. - fraction } else { fraction }) * w
             };
             draw_tick(page, pos, minor_mark, 3.);
-            if display.minor_gridlines && (fraction - crossing).abs() > 1e-6 {
+            if display.minor_gridlines
+                && crossing.is_none_or(|crossing| (fraction - crossing).abs() > 1e-6)
+            {
                 draw_grid(page, pos, true);
             }
         }
@@ -26977,7 +27005,7 @@ fn draw_numeric_axis(
             x + (if reversed { 1. - f } else { f }) * w
         };
         draw_tick(page, pos, major_mark, 5.);
-        if display.gridlines && (f - crossing).abs() > 1e-6 {
+        if display.gridlines && crossing.is_none_or(|crossing| (f - crossing).abs() > 1e-6) {
             draw_grid(page, pos, false);
         }
         let Some((_, label)) = labels.next_if(|(at, _)| *at == index) else {
@@ -27441,7 +27469,15 @@ fn draw_horizontal_bars(
             (page, axis_labels.as_deref_mut()),
             engine,
             &scale,
-            (&chart.axis_display, chart.major_unit, crossing),
+            (
+                &chart.axis_display,
+                chart.major_unit,
+                visible_axis_crossing(
+                    chart.category_labels.axis_hidden,
+                    chart.category_labels.axis_line.as_ref(),
+                    crossing,
+                ),
+            ),
             (format, system),
             [left, top, right - left, bottom - top],
             (
@@ -29088,6 +29124,65 @@ fn long_category_label_keeps_all_glyphs_in_a_narrow_rotated_slot() {
 }
 
 #[test]
+fn numeric_gridline_at_crossing_survives_a_hidden_or_unpainted_axis() {
+    let mut engine = TextEngine::default();
+    let scale = crate::chart_scale::ValueScale::new(
+        [0., 10.].into_iter(),
+        &ChartScale {
+            minimum: Some(0.),
+            maximum: Some(10.),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let transparent = ChartGridline {
+        color: Some([0, 0, 0, 0]),
+        outline: Default::default(),
+    };
+    for major in [true, false] {
+        let display = ChartAxisDisplay {
+            gridlines: major,
+            minor_gridlines: !major,
+            minor_unit: Some("5".into()),
+            ..Default::default()
+        };
+        for (hidden, line, expected) in [
+            (false, None, false),
+            (true, None, true),
+            (false, Some(&transparent), true),
+        ] {
+            let mut page = Page {
+                width: 180.,
+                height: 120.,
+                draws: Vec::new(),
+                label: String::new(),
+            };
+            draw_numeric_axis(
+                (&mut page, None),
+                &mut engine,
+                &scale,
+                (
+                    &display,
+                    Some(if major { 5. } else { 10. }),
+                    visible_axis_crossing(hidden, line, 0.5),
+                ),
+                ("0", DateSystem::Excel1900),
+                [60., 10., 100., 100.],
+                (NumericAxisSide::Left, false, NumericAxisPlacement::Edge(false)),
+            );
+            assert_eq!(
+                page.draws.iter().any(|draw| matches!(draw,
+                    Draw::Line { x, y, x2, y2, .. }
+                        if (*x, *y, *x2, *y2) == (60., 60., 160., 60.)
+                )),
+                expected,
+                "major={major}, hidden={hidden}, line={line:?}",
+            );
+        }
+    }
+}
+
+#[test]
 fn long_formatted_numeric_ticks_fit_the_label_box() {
     let mut engine = TextEngine::default();
     let mut page = Page {
@@ -29115,7 +29210,7 @@ fn long_formatted_numeric_ticks_fit_the_label_box() {
         (&mut page, None),
         &mut engine,
         &scale,
-        (&display, Some(10.), 0.),
+        (&display, Some(10.), Some(0.)),
         (format, DateSystem::Excel1900),
         [60., 10., 150., 80.],
         (
