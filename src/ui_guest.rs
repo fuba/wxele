@@ -4720,6 +4720,18 @@ pub extern "C" fn print_button(index: u32, part: u32) -> u64 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn file_print_label(index: u32) -> u64 {
+    use ui_abi::FilePrintLabel::*;
+    word_decoration_string(match index {
+        id if id == Resolution as u32 => "印刷解像度 DPI",
+        id if id == AutomaticResolution as u32 => "自動",
+        id if id == Feed as u32 => "給紙・両面",
+        id if id == CustomTray as u32 => "トレイ {id}",
+        _ => "",
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn print_field(index: u32, part: u32) -> u64 {
     use ui_abi::PrintField::*;
     let Some(item) = ui_abi::PrintField::ALL.get(index as usize) else {

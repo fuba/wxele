@@ -127,6 +127,7 @@ struct UiRuntime {
     print_item: TypedFunc<(u32, u32), u64>,
     print_target_options: TypedFunc<(i32, i32, u32), u32>,
     print_target_label: TypedFunc<u32, u64>,
+    file_print_label: TypedFunc<u32, u64>,
     slide_print_target_options: TypedFunc<i32, u32>,
     slide_print_target_label: TypedFunc<u32, u64>,
     view_button: TypedFunc<(u32, u32), u64>,
@@ -419,6 +420,7 @@ impl UiRuntime {
             print_item: instance.get_typed_func(&store, "print_item")?,
             print_target_options: instance.get_typed_func(&store, "print_target_options")?,
             print_target_label: instance.get_typed_func(&store, "print_target_label")?,
+            file_print_label: instance.get_typed_func(&store, "file_print_label")?,
             slide_print_target_options: instance
                 .get_typed_func(&store, "slide_print_target_options")?,
             slide_print_target_label: instance
@@ -4141,6 +4143,20 @@ fn ribbon_input(ui: &UiRuntime, label: u64, metrics: u64, hint: u64) -> RibbonIn
     }
 }
 
+pub(super) fn file_print_label(item: crate::ui_abi::FilePrintLabel) -> &'static str {
+    const COUNT: usize = crate::ui_abi::FilePrintLabel::CustomTray as usize + 1;
+    static LABELS: [OnceLock<String>; COUNT] = [const { OnceLock::new() }; COUNT];
+    LABELS[item as usize].get_or_init(|| {
+        UI.with_borrow_mut(|ui| {
+            let label = ui
+                .file_print_label
+                .call(&mut ui.store, item as u32)
+                .expect("read file print label from Wasm");
+            ui.text(label)
+        })
+    })
+}
+
 pub(super) fn print_field(item: PrintField) -> &'static RibbonInput {
     static FIELDS: [OnceLock<RibbonInput>; PrintField::ALL.len()] =
         [const { OnceLock::new() }; PrintField::ALL.len()];
@@ -6318,6 +6334,15 @@ mod tests {
 
     #[test]
     fn bundled_guest_defines_print_feed_choices() {
+        use crate::ui_abi::FilePrintLabel::*;
+        for (item, label) in [
+            (Resolution, "印刷解像度 DPI"),
+            (AutomaticResolution, "自動"),
+            (Feed, "給紙・両面"),
+            (CustomTray, "トレイ {id}"),
+        ] {
+            assert_eq!(file_print_label(item), label);
+        }
         let options = |field| {
             print_feed_options(field)
                 .iter()

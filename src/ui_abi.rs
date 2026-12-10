@@ -1561,6 +1561,15 @@ pub enum PrintField {
 
 #[derive(Clone, Copy)]
 #[repr(u32)]
+pub enum FilePrintLabel {
+    Resolution,
+    AutomaticResolution,
+    Feed,
+    CustomTray,
+}
+
+#[derive(Clone, Copy)]
+#[repr(u32)]
 pub enum PrintItem {
     Errors,
     Notes,

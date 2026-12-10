@@ -1,6 +1,6 @@
 use super::*;
 use crate::ui_abi::ToolbarIcon as IconKind;
-use crate::ui_abi::{FileCommand, PrintButton, PrintField, PrintGroup, PrintToggle};
+use crate::ui_abi::{FileCommand, FilePrintLabel, PrintButton, PrintField, PrintGroup, PrintToggle};
 use crate::ui_abi::{
     HomeFormat, HomeFormatGroup, RUBY_APPLY, RUBY_EDIT_BASE, RUBY_EDIT_READING, RUBY_NEXT,
     RUBY_PREVIOUS,
@@ -2095,7 +2095,11 @@ impl App {
             let spec = ui_runtime::print_field(item);
             row![
                 text(&spec.label).size(spec.height),
-                described_print_input(spec, "自動", &self.print_dpi_draft[axis])
+                described_print_input(
+                    spec,
+                    ui_runtime::file_print_label(FilePrintLabel::AutomaticResolution),
+                    &self.print_dpi_draft[axis],
+                )
                     .on_input_maybe(
                         editable.then_some(move |value| Message::PrintDpiDraft(axis, value))
                     )
@@ -2132,7 +2136,9 @@ impl App {
             .cloned()
             .unwrap_or_else(|| {
                 let id = settings.paper_source.expect("default tray in Wasm");
-                let source = PrintFeedChoice(Some(id), format!("トレイ {id}"));
+                let label = ui_runtime::file_print_label(FilePrintLabel::CustomTray)
+                    .replace("{id}", &id.to_string());
+                let source = PrintFeedChoice(Some(id), label);
                 sources.push(source.clone());
                 source
             });
@@ -8930,11 +8936,14 @@ impl App {
                                 self.sheet_print_target_controls(),
                             ),
                             separator(),
-                            group("印刷解像度 DPI", self.sheet_print_resolution_controls()),
+                            group(
+                                ui_runtime::file_print_label(FilePrintLabel::Resolution),
+                                self.sheet_print_resolution_controls(),
+                            ),
                         ]
                         .extend((!self.doc().read_only).then(|| {
                             group(
-                                "給紙・両面",
+                                ui_runtime::file_print_label(FilePrintLabel::Feed),
                                 Self::print_feed_controls(self.settings(), false),
                             )
                         }))
