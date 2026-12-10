@@ -35084,6 +35084,25 @@ mod format_editor_tests {
                 assert_eq!(axis.category_title.as_ref().unwrap().title, category_title);
                 assert!(axis.category_title.as_ref().unwrap().axis_hidden);
                 assert_eq!(axis.display.title, "副軸売上");
+                for (target, field, input, edge, millionths) in [
+                    (ChartTitleTarget::SecondaryCategory, 0, "25", true, 250_000),
+                    (ChartTitleTarget::SecondaryValue, 1, "~-10", false, -100_000),
+                ] {
+                    let _ = app.update(Message::ChartTitlePositionDraft(target, field, input.into()));
+                    let _ = app.update(Message::ApplyChartTitlePosition(target));
+                    let _ = app.update(Message::ChartTitleOverlay(target, true));
+                    let reopened =
+                        formats::xlsx::read(formats::xlsx::write(app.doc()).unwrap()).unwrap();
+                    let Content::Sheets(sheets) = &reopened.content else {
+                        unreachable!()
+                    };
+                    let (_, position, overlay) = target.layout(&sheets[0].charts[0]);
+                    assert_eq!(position[field], Some(ChartTitleCoordinate { edge, millionths }));
+                    assert!(overlay);
+                }
+                for _ in 0..4 {
+                    let _ = app.update(Message::Undo);
+                }
                 let _ = app.update(Message::Undo);
                 assert!(app.secondary_category_title_editor.text().is_empty());
                 assert_eq!(app.secondary_chart_side, (true, true));
@@ -35743,6 +35762,8 @@ pub enum ChartTitleTarget {
     Main,
     Category,
     Value,
+    SecondaryCategory,
+    SecondaryValue,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -35778,6 +35799,14 @@ struct ChartShadowDraft {
 }
 
 impl ChartTitleTarget {
+    const ALL: [Self; 5] = [
+        Self::Main,
+        Self::Category,
+        Self::Value,
+        Self::SecondaryCategory,
+        Self::SecondaryValue,
+    ];
+
     fn layout(self, chart: &Chart) -> (bool, [Option<ChartTitleCoordinate>; 2], bool) {
         let (text, reference, position, overlay) = match self {
             Self::Main => (
@@ -35802,6 +35831,39 @@ impl ChartTitleTarget {
                     &axis.title_reference,
                     axis.title_position,
                     axis.title_overlay,
+                )
+            }
+            Self::SecondaryCategory => {
+                let Some(labels) = chart
+                    .shared_axis_series
+                    .iter()
+                    .filter_map(|series| series.secondary_axis.as_ref())
+                    .find(|axis| axis.category_source_id.is_some())
+                    .and_then(|axis| axis.category_title.as_ref())
+                else {
+                    return (false, [None; 2], false);
+                };
+                (
+                    &labels.title,
+                    &labels.title_reference,
+                    labels.title_position,
+                    labels.title_overlay,
+                )
+            }
+            Self::SecondaryValue => {
+                let Some(axis) = chart
+                    .shared_axis_series
+                    .iter()
+                    .find_map(|series| series.secondary_axis.as_ref())
+                else {
+                    return (false, [None; 2], false);
+                };
+                let display = &axis.display;
+                (
+                    &display.title,
+                    &display.title_reference,
+                    display.title_position,
+                    display.title_overlay,
                 )
             }
         };
@@ -38039,7 +38101,7 @@ pub struct App {
     chart_axis_title_drafts: [String; 2],
     chart_axis_title_editors: [text_editor::Content; 2],
     chart_title_editor: text_editor::Content,
-    chart_title_position_drafts: [[String; 2]; 3],
+    chart_title_position_drafts: [[String; 2]; ChartTitleTarget::ALL.len()],
     chart_data_range: String,
     chart_series_index: usize,
     scatter_series_ranges: [String; 2],
@@ -53134,11 +53196,7 @@ impl App {
                         let (r, c) = ss[self.sheet].drawing_extent([0., 0., x + 0.01, y + 0.01]);
                         let title =
                             chart_title_draft(&chart.title, chart.title_reference.as_deref());
-                        let title_position = [
-                            ChartTitleTarget::Main,
-                            ChartTitleTarget::Category,
-                            ChartTitleTarget::Value,
-                        ]
+                        let title_position = ChartTitleTarget::ALL
                         .map(|target| target.layout(chart).1.map(chart_title_position_draft));
                         let axis_titles = [
                             (
@@ -54920,6 +54978,29 @@ impl App {
                 if position.is_none() && overlay.is_none() {
                     return Task::none();
                 }
+                if matches!(
+                    target,
+                    ChartTitleTarget::SecondaryCategory | ChartTitleTarget::SecondaryValue
+                ) {
+                    match formats::charts::edit_secondary_title_layout(
+                        self.doc(),
+                        self.sheet,
+                        selection,
+                        matches!(target, ChartTitleTarget::SecondaryCategory),
+                        position,
+                        overlay,
+                    ) {
+                        Ok(Some(doc)) => {
+                            self.checkpoint(false);
+                            self.tabs[self.active].doc = doc;
+                            self.preview = false;
+                            self.persist();
+                        }
+                        Ok(None) => {}
+                        Err(error) => self.status = error,
+                    }
+                    return Task::none();
+                }
                 self.checkpoint(false);
                 if let Some(chart) = self.chart_frame_mut(selection) {
                     let (position_value, overlay_value, position_edit, overlay_edit) = match target
@@ -54942,6 +55023,9 @@ impl App {
                             &mut chart.edits.axis_title_positions[1],
                             &mut chart.edits.axis_title_overlays[1],
                         ),
+                        ChartTitleTarget::SecondaryCategory | ChartTitleTarget::SecondaryValue => {
+                            unreachable!()
+                        }
                     };
                     if let Some(position) = position {
                         *position_value = position;

@@ -1170,12 +1170,8 @@ impl App {
         let title = chart_title_draft(&chart.title, chart.title_reference.as_deref());
         let data_range = named_chart_data_range(self.doc(), self.sheet, chart)
             .unwrap_or_else(|| chart.range.clone());
-        let positions = [
-            chart.title_position,
-            chart.category_labels.title_position,
-            chart.axis_display.title_position,
-        ]
-        .map(|position| position.map(chart_title_position_draft));
+        let positions =
+            ChartTitleTarget::ALL.map(|target| target.layout(chart).1.map(chart_title_position_draft));
         let axis_titles = [
             chart_title_draft(
                 &chart.category_labels.title,

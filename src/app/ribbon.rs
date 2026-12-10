@@ -7697,6 +7697,11 @@ impl App {
                 .spacing(3)
                 .align_y(iced::Alignment::Center),
             ));
+            controls.push(self.chart_title_layout_controls(
+                chart,
+                ChartTitleTarget::SecondaryValue,
+                "第2数値軸タイトル位置 %",
+            ));
         }
         if chart.shared_axis_series.iter().any(|series| {
             series
@@ -7721,6 +7726,11 @@ impl App {
                 ]
                 .spacing(3)
                 .align_y(iced::Alignment::Center),
+            ));
+            controls.push(self.chart_title_layout_controls(
+                chart,
+                ChartTitleTarget::SecondaryCategory,
+                "第2項目軸タイトル位置 %",
             ));
         }
         controls

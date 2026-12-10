@@ -16714,6 +16714,45 @@ pub(crate) fn edit_secondary_category_title(
     title: &str,
     reference: Option<&str>,
 ) -> Result<Option<Document>> {
+    edit_secondary_title_axis(doc, sheet_index, selection, true, |element, axis, prefix| {
+        let previous = axis.category_title.as_ref();
+        let previous_reference = previous.and_then(|labels| labels.title_reference.as_deref());
+        let previous_title = previous.map_or("", |labels| labels.title.as_str());
+        if reference == previous_reference && (reference.is_some() || title == previous_title) {
+            return Ok(false);
+        }
+        let mut runs = Vec::new();
+        if reference.is_none()
+            && let Some(previous) = previous
+        {
+            runs = previous.title_runs.clone();
+            remap_chart_title_runs(&mut runs, previous_title, title);
+        }
+        write_axis_title(element, title, &runs, reference, prefix)?;
+        Ok(true)
+    })
+}
+
+pub(crate) fn edit_secondary_title_layout(
+    doc: &Document,
+    sheet_index: usize,
+    selection: (usize, bool),
+    category: bool,
+    position: Option<[Option<ChartTitleCoordinate>; 2]>,
+    overlay: Option<bool>,
+) -> Result<Option<Document>> {
+    edit_secondary_title_axis(doc, sheet_index, selection, category, |element, _, _| {
+        Ok(update_title_layout(element, position, overlay))
+    })
+}
+
+fn edit_secondary_title_axis(
+    doc: &Document,
+    sheet_index: usize,
+    selection: (usize, bool),
+    category: bool,
+    edit: impl FnOnce(&mut Element, &SecondaryChartAxis, &str) -> Result<bool>,
+) -> Result<Option<Document>> {
     let staged = super::materialize_sheet_edit(doc)?;
     let Content::Sheets(sheets) = &staged.content else {
         return Err("表計算ではありません".into());
@@ -16726,14 +16765,8 @@ pub(crate) fn edit_secondary_category_title(
         .shared_axis_series
         .iter()
         .filter_map(|series| series.secondary_axis.as_ref())
-        .find(|axis| axis.category_source_id.is_some())
-        .ok_or("第2項目軸を特定できません")?;
-    let previous = axis.category_title.as_ref();
-    let previous_reference = previous.and_then(|labels| labels.title_reference.as_deref());
-    let previous_title = previous.map_or("", |labels| labels.title.as_str());
-    if reference == previous_reference && (reference.is_some() || title == previous_title) {
-        return Ok(None);
-    }
+        .find(|axis| !category || axis.category_source_id.is_some())
+        .ok_or("第2軸を特定できません")?;
     let part = chart
         .source_part
         .as_deref()
@@ -16752,27 +16785,27 @@ pub(crate) fn edit_secondary_category_title(
         .child_ns_mut("chart", C)
         .and_then(|chart| chart.child_ns_mut("plotArea", C))
         .ok_or("グラフ領域がありません")?;
-    let matches_axis = |node: &Element| {
-        matches!(node.local(), "catAx" | "dateAx")
-            && node.namespace_uri() == Some(C)
-            && node
-                .child_ns("axId", C)
-                .and_then(|id| id.attr("val"))
-                .and_then(|value| value.trim().parse::<u32>().ok())
-                == axis.category_source_id
+    let element = if category {
+        let id = axis.category_source_id.ok_or("第2項目軸を特定できません")?;
+        let matches_axis = |node: &Element| {
+            matches!(node.local(), "catAx" | "dateAx")
+                && node.namespace_uri() == Some(C)
+                && node
+                    .child_ns("axId", C)
+                    .and_then(|node| node.attr("val"))
+                    .and_then(|value| value.trim().parse::<u32>().ok())
+                    == Some(id)
+        };
+        if plot.elements().filter(|node| matches_axis(node)).count() != 1 {
+            return Err("第2項目軸を特定できません".into());
+        }
+        plot.elements_mut().find(|node| matches_axis(node)).unwrap()
+    } else {
+        secondary_value_axis_element(plot, axis.source_id.ok_or("第2数値軸を特定できません")?)?
     };
-    if plot.elements().filter(|node| matches_axis(node)).count() != 1 {
-        return Err("第2項目軸を特定できません".into());
+    if !edit(element, axis, &prefix)? {
+        return Ok(None);
     }
-    let element = plot.elements_mut().find(|node| matches_axis(node)).unwrap();
-    let mut runs = Vec::new();
-    if reference.is_none()
-        && let Some(previous) = previous
-    {
-        runs = previous.title_runs.clone();
-        remap_chart_title_runs(&mut runs, previous_title, title);
-    }
-    write_axis_title(element, title, &runs, reference, &prefix)?;
     package.put(part, &xml);
     let mut edited = super::reload_sheet_edit(&staged, package)?;
     edited.dirty = true;
