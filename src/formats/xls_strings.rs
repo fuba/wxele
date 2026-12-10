@@ -1424,7 +1424,8 @@ fn phonetic_runs(extension: &[u8]) -> Option<Vec<PhoneticRun>> {
 }
 
 #[test]
-fn implicit_biff_phonetics_survive_conversion_to_xlsx_and_back() {
+fn implicit_biff_phonetics_fit_rows_and_print_through_xlsx_conversion() {
+    use crate::layout::{self, Draw, TextEngine};
     use crate::model::{Content, Document, Kind};
 
     let mut doc = Document::new(Kind::Spreadsheet);
@@ -1432,8 +1433,14 @@ fn implicit_biff_phonetics_survive_conversion_to_xlsx_and_back() {
     let Content::Sheets(sheets) = &mut doc.content else {
         unreachable!()
     };
-    for (column, visible) in [(1, true), (2, false)] {
-        let cell = sheets[0].ensure_cell(1, column);
+    let sheet = &mut sheets[0];
+    let initial_height = 10.;
+    let ink = [21, 84, 136];
+    sheet.widths.insert(1, 100.);
+    for (row, visible) in [(1, true), (2, false)] {
+        sheet.heights.insert(row, initial_height);
+        sheet.automatic_row_heights.insert(row, initial_height);
+        let cell = sheet.ensure_cell(row, 1);
         cell.input = base.into();
         cell.original_input = Some(base.into());
         cell.phonetic_text = Some("がやま".into());
@@ -1442,7 +1449,7 @@ fn implicit_biff_phonetics_survive_conversion_to_xlsx_and_back() {
         cell.phonetic_type = Some(PhoneticType::NoConversion);
         cell.phonetic_font = Some(crate::model::Style {
             size: 6.5,
-            color: [21, 84, 136],
+            color: ink,
             ..cell.default_phonetic_font()
         });
     }
@@ -1453,17 +1460,30 @@ fn implicit_biff_phonetics_survive_conversion_to_xlsx_and_back() {
     ));
     super::legacy::write_xls(&mut doc, &path).unwrap();
     let original = super::open(&path).unwrap();
-    let mut modern = super::xlsx::read(super::xlsx::write(&original).unwrap()).unwrap();
+    let modern_path = path.with_extension("xlsx");
+    super::save(&mut original.clone(), &modern_path).unwrap();
+    let modern = super::open(&modern_path);
+    std::fs::remove_file(modern_path).unwrap();
+    let mut modern = modern.unwrap();
     super::legacy::write_xls(&mut modern, &path).unwrap();
     let reopened = super::open(&path);
     std::fs::remove_file(path).unwrap();
     let reopened = reopened.unwrap();
-    for (book, implicit) in [(&original, true), (&modern, false), (&reopened, false)] {
+    let mut engine = TextEngine::default();
+    for (book, implicit, stage) in [
+        (&original, true, "original XLS"),
+        (&modern, false, "converted XLSX"),
+        (&reopened, false, "converted-back XLS"),
+    ] {
         let Content::Sheets(sheets) = &book.content else {
             unreachable!()
         };
-        for (column, visible) in [(1, true), (2, false)] {
-            let cell = sheets[0].cell(1, column).unwrap();
+        let sheet = &sheets[0];
+        assert!(sheet.row_height(1) > initial_height);
+        assert_eq!(sheet.automatic_row_heights[&1], sheet.row_height(1));
+        assert_eq!(sheet.row_height(2), initial_height);
+        for (row, visible) in [(1, true), (2, false)] {
+            let cell = sheet.cell(row, 1).unwrap();
             assert_eq!(cell.input, base);
             assert_eq!(cell.shows_current_phonetic(), visible);
             assert_eq!(cell.phonetic_text.as_deref(), Some("がやま"));
@@ -1476,8 +1496,26 @@ fn implicit_biff_phonetics_survive_conversion_to_xlsx_and_back() {
             assert_eq!(cell.phonetic_type, Some(PhoneticType::NoConversion));
             let font = cell.phonetic_font.as_ref().unwrap();
             assert_eq!(font.size, 6.5);
-            assert_eq!(font.color, [21, 84, 136]);
+            assert_eq!(font.color, ink);
         }
+        let pages = layout::pages(book, &mut engine).unwrap();
+        assert_eq!(pages.len(), 1);
+        let reading: String = pages[0]
+            .draws
+            .iter()
+            .filter_map(|draw| match draw {
+                Draw::Glyph(glyph) if glyph.color == ink => Some(glyph.unicode.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reading, "がやま", "{stage}");
+        let (_, _, pixels) = engine.raster(&pages[0], 3.);
+        assert!(pixels.chunks_exact(4).any(|pixel| {
+            pixel[..3]
+                .iter()
+                .zip(ink)
+                .all(|(&actual, expected)| actual.abs_diff(expected) <= 15)
+        }));
     }
 }
 
