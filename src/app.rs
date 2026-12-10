@@ -36739,6 +36739,7 @@ pub enum Message {
     PreviewZoomModifier(bool),
     PreviewScrolled(usize, PreviewZoom, scrollable::RelativeOffset),
     PreviewViewport(iced::Size),
+    FitInitialWindow(iced::window::Id),
     ApplyPreviewPage,
     GoToPreviewPage(usize),
     Paper(String),
@@ -38572,6 +38573,25 @@ fn save_as_suggests_modern_extension_for_legacy_document() {
 impl App {
     pub fn ui_scale_factor(&self) -> f32 {
         self.ui_scale.factor()
+    }
+    pub const MIN_WINDOW_SIZE: iced::Size = iced::Size::new(960., 600.);
+
+    fn initial_window_fit(size: iced::Size, monitor: iced::Size) -> Option<(iced::Size, iced::Size)> {
+        // The monitor dimensions include space typically occupied by window
+        // decorations and the desktop panel. Keep that space when downsizing.
+        let available = iced::Size::new(monitor.width - 16., monitor.height - 56.);
+        if available.width <= 0. || available.height <= 0. {
+            return None;
+        }
+        let fitted = iced::Size::new(
+            size.width.min(available.width),
+            size.height.min(available.height),
+        );
+        let minimum = iced::Size::new(
+            Self::MIN_WINDOW_SIZE.width.min(available.width),
+            Self::MIN_WINDOW_SIZE.height.min(available.height),
+        );
+        (fitted != size || minimum != Self::MIN_WINDOW_SIZE).then_some((fitted, minimum))
     }
 
     pub fn boot(initial_ui_scale: UiScale) -> (Self, Task<Message>) {
@@ -44779,6 +44799,10 @@ impl App {
     pub fn subscription(&self) -> Subscription<Message> {
         let events =
             iced::event::listen_with(|event, status, _window| Self::event_message(event, status));
+        let events = Subscription::batch([
+            events,
+            iced::window::open_events().map(Message::FitInitialWindow),
+        ]);
         #[cfg(target_os = "macos")]
         let events = Subscription::batch([
             events,
@@ -49446,6 +49470,28 @@ impl App {
                     self.preview_zoom_modifier = active;
                     self.preview_zoom_wheel_remainder = 0.;
                 }
+            }
+            Message::FitInitialWindow(id) => {
+                if self.capture_path.is_some() {
+                    return Task::none();
+                }
+                return iced::window::monitor_size(id).then(move |monitor| {
+                    let Some(monitor) = monitor else {
+                        return Task::none();
+                    };
+                    iced::window::size(id).then(move |size| {
+                        let Some((fitted, minimum)) = Self::initial_window_fit(size, monitor) else {
+                            return Task::none();
+                        };
+                        iced::window::set_min_size(id, Some(minimum)).chain(
+                            if fitted == size {
+                                Task::none()
+                            } else {
+                                iced::window::resize(id, fitted)
+                            },
+                        )
+                    })
+                });
             }
             Message::PreviewViewport(size) => {
                 self.grid_context_menu = None;

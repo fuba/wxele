@@ -315,7 +315,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             height / initial_ui_scale.factor(),
         )
     };
-    let min_window_size = iced::Size::new(960., 600.);
+    let min_window_size = App::MIN_WINDOW_SIZE;
     let window_size = if capture && args.iter().any(|arg| arg == "--capture-min-window") {
         min_window_size
     } else {
