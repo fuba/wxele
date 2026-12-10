@@ -1879,7 +1879,7 @@ pub(crate) fn detail_sheet(
         cell.style.bold = true;
         copy_detail_phonetics(cell, source, &text);
         if cell.shows_current_phonetic() {
-            detail.track_cell_autofit_row(1, index as u32 + 1);
+            track_detail_phonetic_dimensions(&mut detail, 1, index as u32 + 1);
         }
     }
     let mut row = 2;
@@ -1917,7 +1917,7 @@ pub(crate) fn detail_sheet(
                 cell.input = literal(text);
                 copy_detail_phonetics(cell, source_cell, text);
                 if cell.shows_current_phonetic() {
-                    detail.track_cell_autofit_row(row, index as u32 + 1);
+                    track_detail_phonetic_dimensions(&mut detail, row, index as u32 + 1);
                 }
                 continue;
             }
@@ -1963,6 +1963,13 @@ pub(crate) fn detail_sheet(
         return Err("選択した集計値に元明細がありません".into());
     }
     Ok(detail)
+}
+
+fn track_detail_phonetic_dimensions(detail: &mut Sheet, row: u32, column: u32) {
+    let width = detail.default_column_width;
+    detail.widths.entry(column).or_insert(width);
+    detail.automatic_column_widths.entry(column).or_insert(width);
+    detail.track_cell_autofit_row(row, column);
 }
 
 fn copy_detail_phonetics(cell: &mut Cell, source: Option<&Cell>, text: &str) {
