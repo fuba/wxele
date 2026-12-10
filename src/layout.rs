@@ -15876,13 +15876,25 @@ fn selected_chart_page(
         let member = sheet
             .grouped_charts
             .get(index)
-            .ok_or("印刷するグラフがありません")?;
+            .ok_or_else(|| {
+                format!(
+                    "シート「{}」にグループ内グラフ {} がありません",
+                    sheet.name,
+                    index.saturating_add(1)
+                )
+            })?;
         (&member.chart, Some(member), member.bounds(sheet))
     } else {
         let chart = sheet
             .charts
             .get(index)
-            .ok_or("印刷するグラフがありません")?;
+            .ok_or_else(|| {
+                format!(
+                    "シート「{}」に単独グラフ {} がありません",
+                    sheet.name,
+                    index.saturating_add(1)
+                )
+            })?;
         (chart, None, chart.placement(sheet, index).bounds(sheet))
     };
     if chart.hidden && sheet.chart_sheet_print.is_none() {
