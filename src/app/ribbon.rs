@@ -15334,9 +15334,11 @@ impl App {
                                     .width(spec.width)
                                     .into(),
                                     DataControl::PivotValueDisplay => pick_list(
-                                        formats::pivot_cache::DisplayMode::OPTIONS,
-                                        Some(mode),
-                                        move |mode| Message::PivotValueDisplay(field, mode),
+                                        ui_runtime::pivot_display_options(),
+                                        ui_runtime::pivot_display_options()
+                                            .iter()
+                                            .find(|choice| choice.value == mode),
+                                        move |choice| Message::PivotValueDisplay(field, choice.value),
                                     )
                                     .placeholder(&spec.label)
                                     .text_size(spec.text_size)
@@ -15685,18 +15687,20 @@ impl App {
                             pivot_methods = pivot_methods.push(widget);
                         }
                         DataControl::PivotDisplay => {
+                            let choices = ui_runtime::pivot_display_options();
+                            let selected = choices.iter().find(|choice| choice.value == self.pivot_create_display);
                             let widget: Element<'_, Message> = if enabled {
                                 pick_list(
-                                    formats::pivot_cache::DisplayMode::OPTIONS,
-                                    Some(self.pivot_create_display),
-                                    Message::PivotCreateDisplay,
+                                    choices,
+                                    selected,
+                                    |choice| Message::PivotCreateDisplay(choice.value),
                                 )
                                 .text_size(spec.text_size)
                                 .padding(spec.padding)
                                 .width(spec.width)
                                 .into()
                             } else {
-                                text(self.pivot_create_display.to_string())
+                                text(selected.map(ToString::to_string).unwrap_or_default())
                                     .size(spec.text_size)
                                     .width(spec.width)
                                     .into()

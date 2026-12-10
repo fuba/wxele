@@ -438,13 +438,6 @@ impl DisplayMode {
             Self::GrandPercent | Self::ColumnPercent | Self::RowPercent
         )
     }
-    pub(crate) const OPTIONS: [Self; 5] = [
-        Self::Normal,
-        Self::GrandPercent,
-        Self::ColumnPercent,
-        Self::RowPercent,
-        Self::Index,
-    ];
     fn xml(self) -> &'static str {
         match self {
             Self::Normal => "normal",
@@ -453,18 +446,6 @@ impl DisplayMode {
             Self::RowPercent => "percentOfRow",
             Self::Index => "index",
         }
-    }
-}
-
-impl std::fmt::Display for DisplayMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Normal => "通常",
-            Self::GrandPercent => "総計に対する比率",
-            Self::ColumnPercent => "列集計に対する比率",
-            Self::RowPercent => "行集計に対する比率",
-            Self::Index => "指数",
-        })
     }
 }
 

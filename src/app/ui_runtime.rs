@@ -1,3 +1,4 @@
+use crate::formats::pivot_cache::DisplayMode;
 use crate::model::{Kind, SlidePrintColor};
 use crate::slides::Handout;
 use crate::ui_abi::ToolbarIcon;
@@ -155,6 +156,7 @@ struct UiRuntime {
     slide_handout_commands: TypedFunc<u32, u64>,
     slide_handout_button: TypedFunc<(u32, u32), u64>,
     slide_handout_options: TypedFunc<u32, u64>,
+    pivot_display_option: TypedFunc<(u32, u32), u64>,
     slide_handout_option_label: TypedFunc<(u32, u32), u64>,
     data_controls: TypedFunc<(i32, i32, i32), u64>,
     data_group_plan: TypedFunc<(u32, u32), u64>,
@@ -454,6 +456,7 @@ impl UiRuntime {
             slide_handout_commands: instance.get_typed_func(&store, "slide_handout_commands")?,
             slide_handout_button: instance.get_typed_func(&store, "slide_handout_button")?,
             slide_handout_options: instance.get_typed_func(&store, "slide_handout_options")?,
+            pivot_display_option: instance.get_typed_func(&store, "pivot_display_option")?,
             slide_handout_option_label: instance
                 .get_typed_func(&store, "slide_handout_option_label")?,
             data_controls: instance.get_typed_func(&store, "data_controls")?,
@@ -3853,31 +3856,83 @@ pub(super) fn slide_handout_button(item: SlideHandoutButton) -> &'static RibbonB
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub(super) struct SlideHandoutOption<T> {
+pub(super) struct RibbonChoice<T> {
     pub value: T,
     label: String,
 }
 
-impl<T> std::fmt::Display for SlideHandoutOption<T> {
+impl<T> std::fmt::Display for RibbonChoice<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.label)
     }
 }
 
-pub(super) fn slide_handout_layouts() -> &'static [SlideHandoutOption<Handout>] {
-    static OPTIONS: OnceLock<Vec<SlideHandoutOption<Handout>>> = OnceLock::new();
+pub(super) fn pivot_display_options() -> &'static [RibbonChoice<DisplayMode>] {
+    static OPTIONS: OnceLock<Vec<RibbonChoice<DisplayMode>>> = OnceLock::new();
+    OPTIONS.get_or_init(|| {
+        UI.with_borrow_mut(|ui| {
+            (0..)
+                .map_while(|slot| {
+                    let id = ui
+                        .pivot_display_option
+                        .call(&mut ui.store, (slot, 0))
+                        .expect("read pivot display option from Wasm");
+                    let value = match id {
+                        0 => return None,
+                        1 => DisplayMode::Normal,
+                        2 => DisplayMode::GrandPercent,
+                        3 => DisplayMode::ColumnPercent,
+                        4 => DisplayMode::RowPercent,
+                        5 => DisplayMode::Index,
+                        _ => panic!("invalid pivot display option from Wasm"),
+                    };
+                    let label = ui
+                        .pivot_display_option
+                        .call(&mut ui.store, (slot, 1))
+                        .expect("read pivot display label from Wasm");
+                    Some(RibbonChoice {
+                        value,
+                        label: ui.text(label),
+                    })
+                })
+                .collect()
+        })
+    })
+}
+
+#[test]
+fn pivot_display_choices_follow_the_wasm_labels_and_order() {
+    use crate::formats::pivot_cache::DisplayMode::*;
+    let actual: Vec<_> = pivot_display_options()
+        .iter()
+        .map(|choice| (choice.value, choice.label.as_str()))
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            (Normal, "通常"),
+            (GrandPercent, "総計に対する比率"),
+            (ColumnPercent, "列集計に対する比率"),
+            (RowPercent, "行集計に対する比率"),
+            (Index, "指数"),
+        ]
+    );
+}
+
+pub(super) fn slide_handout_layouts() -> &'static [RibbonChoice<Handout>] {
+    static OPTIONS: OnceLock<Vec<RibbonChoice<Handout>>> = OnceLock::new();
     OPTIONS.get_or_init(|| slide_handout_options(false, &Handout::ALL))
 }
 
-pub(super) fn slide_handout_colors() -> &'static [SlideHandoutOption<SlidePrintColor>] {
-    static OPTIONS: OnceLock<Vec<SlideHandoutOption<SlidePrintColor>>> = OnceLock::new();
+pub(super) fn slide_handout_colors() -> &'static [RibbonChoice<SlidePrintColor>] {
+    static OPTIONS: OnceLock<Vec<RibbonChoice<SlidePrintColor>>> = OnceLock::new();
     OPTIONS.get_or_init(|| {
         use SlidePrintColor::*;
         slide_handout_options(true, &[Color, Grayscale, BlackWhite])
     })
 }
 
-fn slide_handout_options<T: Copy>(colors: bool, values: &[T]) -> Vec<SlideHandoutOption<T>> {
+fn slide_handout_options<T: Copy>(colors: bool, values: &[T]) -> Vec<RibbonChoice<T>> {
     UI.with_borrow_mut(|ui| {
         let kind = u32::from(colors);
         let options = ui
@@ -3893,7 +3948,7 @@ fn slide_handout_options<T: Copy>(colors: bool, values: &[T]) -> Vec<SlideHandou
                     .slide_handout_option_label
                     .call(&mut ui.store, (kind, index))
                     .expect("read slide handout option label in Wasm");
-                SlideHandoutOption {
+                RibbonChoice {
                     value: values[index as usize],
                     label: ui.text(label),
                 }

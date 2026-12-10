@@ -5512,6 +5512,20 @@ pub extern "C" fn slide_handout_button(index: u32, part: u32) -> u64 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn pivot_display_option(slot: u32, label: u32) -> u64 {
+    let options = [
+        (1, "通常"),
+        (2, "総計に対する比率"),
+        (3, "列集計に対する比率"),
+        (4, "行集計に対する比率"),
+        (5, "指数"),
+    ];
+    options.get(slot as usize).map_or(0, |&(id, text)| {
+        if label == 0 { id } else { word_decoration_string(text) }
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn slide_handout_options(colors: u32) -> u64 {
     // Each nonzero nibble is a one-based index into the matching option list.
     if colors != 0 { 0x321 } else { 0x9_8765_4321 }
