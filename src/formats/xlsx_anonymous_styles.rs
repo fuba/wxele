@@ -929,6 +929,7 @@ fn xls_conversion_preserves_mixed_ruby_with_duplicate_style_records() {
         CellTextRun {
             range: 0.."東京".len(),
             size: Some(30.),
+            color: Some([23, 63, 95]),
             ..Default::default()
         },
         CellTextRun {
@@ -981,9 +982,9 @@ fn xls_conversion_preserves_mixed_ruby_with_duplicate_style_records() {
     let ruby_font = super::append_item(&mut styles, "fonts", duplicate_ruby);
     assert_ne!(old_ruby_font, ruby_font);
     phonetic.set("fontId", &ruby_font.to_string());
-    inline
-        .child_ns_mut("r", NS)
-        .unwrap()
+    let run = inline.child_ns_mut("r", NS).unwrap();
+    run.child_ns_mut("rPr", NS).unwrap().children.reverse();
+    run
         .child_ns_mut("t", NS)
         .unwrap()
         .remove_attribute("xml:space");
@@ -1027,6 +1028,7 @@ fn xls_conversion_preserves_mixed_ruby_with_duplicate_style_records() {
         let cell = &sheets[0].cells["A1"];
         assert_eq!(cell.phonetic_runs.len(), 2);
         assert_eq!(cell.phonetic_font.as_ref().unwrap().size, 16.);
+        assert_eq!(cell.rich_text_runs[0].color, Some([23, 63, 95]));
         assert_eq!(
             cell.rich_text_runs
                 .iter()

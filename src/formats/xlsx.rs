@@ -3861,7 +3861,7 @@ fn equivalent_shared_string(
     expected_inline.name = "is".into();
     for run in expected_inline
         .elements_mut()
-        .filter(|run| run.local() == "r" && run.namespace_uri() == Some(NS))
+        .filter(|run| matches!(run.local(), "r" | "rPh") && run.namespace_uri() == Some(NS))
     {
         if let Some(text) = run.child_ns_mut("t", NS)
             && matches!(text.attr("xml:space"), None | Some("default"))
@@ -3930,6 +3930,46 @@ fn equivalent_shared_string(
         }
     }
     if super::xml::same_markup(&expected_inline.bytes(), &inline.bytes()) {
+        return true;
+    }
+    let sort_run_properties = |item: &mut Element| {
+        for run in item
+            .elements_mut()
+            .filter(|run| run.local() == "r" && run.namespace_uri() == Some(NS))
+        {
+            let Some(properties) = run.child_ns_mut("rPr", NS) else {
+                continue;
+            };
+            let mut seen = BTreeSet::new();
+            // CT_RPrElt permits these properties in any order. Preserve the
+            // original comparison for duplicates, extensions and unknown markup.
+            if properties.attrs.is_empty()
+                && properties.children.iter().all(|child| {
+                    let Node::Element(element) = child else {
+                        return false;
+                    };
+                    let attr = match element.local() {
+                        "color" => "rgb",
+                        "rFont" | "charset" | "b" | "i" | "strike" | "sz" | "u" | "vertAlign" => "val",
+                        _ => return false,
+                    };
+                    element.namespace_uri() == Some(NS)
+                        && element.children.is_empty()
+                        && element.attrs.iter().all(|(key, _)| key == attr)
+                        && seen.insert(element.local())
+                })
+            {
+                properties.children.sort_by(|left, right| match (left, right) {
+                    (Node::Element(left), Node::Element(right)) => left.local().cmp(right.local()),
+                    _ => unreachable!(),
+                });
+            }
+        }
+    };
+    sort_run_properties(&mut expected_inline);
+    let mut candidate = inline.clone();
+    sort_run_properties(&mut candidate);
+    if super::xml::same_markup(&expected_inline.bytes(), &candidate.bytes()) {
         return true;
     }
     plain_cell_string(expected)
