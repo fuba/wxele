@@ -20021,7 +20021,8 @@ fn draw_chart_axis_titles_at(
         if text.is_empty() {
             0.
         } else {
-            (size * 1.45 + 6.).max(22.).min(extent / 3.)
+            let lines = text.lines().count().max(1) as f32;
+            (size * 1.45 * lines + 6.).max(22.).min(extent / 3.)
         }
     };
     let left = band(vertical, vertical_style.size, vertical_runs, w);
@@ -20309,6 +20310,29 @@ fn draw_chart_axis_titles_at(
         }
     }
     (plot, titles)
+}
+
+#[test]
+fn multiline_chart_axis_titles_reserve_room_for_every_line() {
+    let mut chart = Chart::new(String::new(), "横棒", "A1:B3");
+    chart.category_labels.title = "項目縦一\n項目縦二\n項目縦三".into();
+    chart.axis_display.title = "数値横一\n数値横二\n数値横三".into();
+    let area = [0., 0., 360., 250.];
+    let (plot, draws) = draw_chart_axis_titles(&chart, &[], &mut TextEngine::default(), area);
+    assert!(plot[0] > 45. && area[3] - plot[3] > 45.);
+    for (rotation, expected) in [
+        (-90., "項目縦一項目縦二項目縦三"),
+        (0., "数値横一数値横二数値横三"),
+    ] {
+        let text: String = draws
+            .iter()
+            .filter_map(|draw| match draw {
+                Draw::Glyph(glyph) if glyph.rotation == rotation => Some(glyph.unicode.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, expected);
+    }
 }
 
 #[test]
