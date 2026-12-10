@@ -3988,6 +3988,19 @@ mod format_editor_tests {
             assert!(!state.drag_scroll_recheck);
             assert!(state.break_drag.as_ref().unwrap().target.is_some());
             if !automatic {
+                let drag = state.break_drag.as_ref().unwrap();
+                assert!(grid.break_drag_target(drag, start, bounds).is_none());
+                let mut scrolled_sheet = grid.sheet.clone();
+                scrolled_sheet.view_origin = Some((4, 1));
+                let scrolled = Grid {
+                    sheet: &scrolled_sheet,
+                    rows: vec![4, 5, 6, 7],
+                    ..grid.clone()
+                };
+                assert_eq!(
+                    scrolled.break_drag_target(drag, start, bounds).map(|target| target.0),
+                    Some(4)
+                );
                 let edge = Point::new(start.x, bounds.height + 16.);
                 let action = canvas::Program::update(
                     &grid,
@@ -64714,6 +64727,7 @@ struct PrintBreakDrag {
     key: (usize, usize, bool),
     guide: print_breaks::BreakGuide,
     start: Point,
+    scroll_origin: u32,
     target: Option<(u32, f32)>,
 }
 #[derive(Clone, Copy)]
@@ -64902,7 +64916,8 @@ impl Grid<'_> {
             )
         };
         // Keep a drag locked to its axis when the pointer crosses the other heading.
-        if !ui_runtime::grid_break_drag_target_allowed(coordinate, start, &viewport) {
+        let viewport_scrolled = self.break_drag_scroll_origin(drag.guide.column) != drag.scroll_origin;
+        if !ui_runtime::grid_break_drag_target_allowed(coordinate, start, &viewport, viewport_scrolled) {
             return None;
         }
         let target =
@@ -64916,6 +64931,14 @@ impl Grid<'_> {
         source
             .is_none_or(|source| (source - target.1).abs() > 0.01)
             .then_some(target)
+    }
+
+    fn break_drag_scroll_origin(&self, column: bool) -> u32 {
+        let (row, col) = self.sheet.view_origin.unwrap_or_else(|| {
+            let (rows, columns) = self.sheet.frozen_panes.unwrap_or_default();
+            (rows + 1, columns + 1)
+        });
+        if column { col } else { row }
     }
 
     fn page_labels(
@@ -67212,6 +67235,7 @@ impl canvas::Program<Message> for Grid<'_> {
                         key: plan.key,
                         guide,
                         start: point,
+                        scroll_origin: self.break_drag_scroll_origin(guide.column),
                         target: None,
                     });
                 }

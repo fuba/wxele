@@ -217,7 +217,7 @@ struct UiRuntime {
     grid_context_key_item: TypedFunc<(u32, u32, i32, u32), i32>,
     grid_wheel_axes: TypedFunc<GridWheelArgs, u64>,
     grid_break_drag_scroll: TypedFunc<(f32, f32, f32, f32, i32), i32>,
-    grid_break_drag_target_allowed: TypedFunc<(f32, f32, f32, f32), i32>,
+    grid_break_drag_target_allowed: TypedFunc<(f32, f32, f32, f32, i32), i32>,
     grid_break_drop: TypedFunc<(u32, u32, i32, i32, i32), u32>,
     grid_page_label_center: TypedFunc<(f32, f32, f32, f32, f32), u64>,
     grid_page_label_hit: TypedFunc<(f32, f32, f32, f32, f32), i32>,
@@ -1931,12 +1931,19 @@ pub(super) fn grid_break_drag_target_allowed(
     coordinate: f32,
     origin: f32,
     viewport: &std::ops::RangeInclusive<f32>,
+    viewport_scrolled: bool,
 ) -> bool {
     UI.with_borrow_mut(|ui| {
         ui.grid_break_drag_target_allowed
             .call(
                 &mut ui.store,
-                (coordinate, origin, *viewport.start(), *viewport.end()),
+                (
+                    coordinate,
+                    origin,
+                    *viewport.start(),
+                    *viewport.end(),
+                    i32::from(viewport_scrolled),
+                ),
             )
             .expect("check page break drag target in Wasm")
             != 0
@@ -6896,9 +6903,10 @@ mod tests {
         assert_eq!(grid_break_drag_scroll(95., 91., 0., 100., false), 0);
         assert_eq!(grid_break_drag_scroll(95., 90., 0., 100., false), 1);
         assert_eq!(grid_break_drag_scroll(5., 10., 0., 100., true), 1);
-        assert!(!grid_break_drag_target_allowed(95., 91., &(0. ..=100.)));
-        assert!(grid_break_drag_target_allowed(100., 95., &(0. ..=100.)));
-        assert!(!grid_break_drag_target_allowed(101., 95., &(0. ..=100.)));
+        assert!(!grid_break_drag_target_allowed(95., 91., &(0. ..=100.), false));
+        assert!(grid_break_drag_target_allowed(95., 95., &(0. ..=100.), true));
+        assert!(grid_break_drag_target_allowed(100., 95., &(0. ..=100.), false));
+        assert!(!grid_break_drag_target_allowed(101., 95., &(0. ..=100.), true));
         use crate::ui_abi::{
             GRID_BREAK_MOVE_PARTIAL, GRID_BREAK_MOVE_WHOLE, GRID_BREAK_PIN_PARTIAL,
             GRID_BREAK_PIN_WHOLE,

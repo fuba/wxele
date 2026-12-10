@@ -2936,8 +2936,12 @@ pub extern "C" fn grid_break_drag_target_allowed(
     origin: f32,
     low: f32,
     high: f32,
+    viewport_scrolled: i32,
 ) -> i32 {
-    i32::from((low..=high).contains(&coordinate) && grid_break_drag_moved(coordinate, origin))
+    i32::from(
+        (low..=high).contains(&coordinate)
+            && (viewport_scrolled != 0 || grid_break_drag_moved(coordinate, origin)),
+    )
 }
 
 fn grid_break_drag_moved(position: f32, origin: f32) -> bool {
