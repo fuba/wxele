@@ -2848,7 +2848,9 @@ fn build_pages(
                                 .any(|run| {
                                     !run.text.trim().is_empty()
                                         || (run.style.underline != "none" || run.style.strike)
-                                            && run.text.chars().any(|ch| ch != '\n' && ch != '\r')
+                                            && run.text.chars().any(|ch| {
+                                                !matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+                                            })
                                 });
                         let has_picture = !has_text
                             && !print.draft
@@ -7973,11 +7975,13 @@ fn workbook_print_omits_blank_headers_and_keeps_decorated_spaces() {
     };
     let mut blank = Sheet::new("空白");
     blank.print.header = "&C \u{3000} \n ".into();
+    let mut separators = Sheet::new("区切り文字のみ");
+    separators.print.header = "&C&U\r\n\u{2028}&U&S\u{2029}".into();
     let mut underlined = Sheet::new("罫線付き");
     underlined.print.header = "&C&U   &U".into();
     let mut text = Sheet::new("文字付き");
     text.print.header = "&C帳票".into();
-    *sheets = vec![blank, underlined, text];
+    *sheets = vec![blank, separators, underlined, text];
 
     let output = print_pages_for(&doc, &mut TextEngine::default(), PrintScope::Workbook).unwrap();
     assert_eq!(
