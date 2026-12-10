@@ -2006,7 +2006,7 @@ fn cell_phonetic_decorations_use_the_reading_font() {
 }
 
 #[test]
-fn stacked_phonetics_attach_to_the_same_parent_after_lf_and_crlf() {
+fn stacked_phonetics_keep_parent_positions_with_newlines_and_controls() {
     let mut engine = TextEngine::default();
     let position = |separator: &str, vertical: &str, engine: &mut TextEngine| {
         let text = format!("山{separator}川海");
@@ -2053,6 +2053,10 @@ fn stacked_phonetics_attach_to_the_same_parent_after_lf_and_crlf() {
     assert!(lf[3] > lf[0] && lf[4] < lf[2]);
     let blank_line = position("\n\n", "top", &mut engine);
     assert!(blank_line[1] - blank_line[0] > lf[1] - lf[0] + 10.);
+    let contiguous = position("", "top", &mut engine);
+    for controls in ["\u{200b}", "\u{2060}\u{feff}", "\u{200e}"] {
+        assert_eq!(contiguous, position(controls, "top", &mut engine));
+    }
 }
 
 #[test]
@@ -3981,6 +3985,9 @@ pub(crate) fn stacked_text_with_positions(
     for (start, cluster) in text.grapheme_indices(true) {
         record_line(units, line);
         units += cluster.encode_utf16().count();
+        if crate::formats::word_runs::is_zero_width_control_cluster(cluster) {
+            continue;
+        }
         if cluster.contains(['\r', '\n']) {
             stacked.push('\n');
             if !previous_glyph {

@@ -55,17 +55,22 @@ pub(crate) struct RubyReadingStyle {
     pub hidden: bool,
 }
 
+pub(crate) fn is_zero_width_control_cluster(cluster: &str) -> bool {
+    cluster.chars().all(|ch| {
+        matches!(
+            ch,
+            '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+                | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{feff}'
+        )
+    })
+}
+
 pub(crate) fn ruby_breaks(base: &str, reading: &str) -> Vec<(usize, usize)> {
     let base: Vec<_> = base
         .grapheme_indices(true)
         .filter(|(_, cluster)| {
-            !cluster.chars().all(|ch| {
-                matches!(
-                    ch,
-                    '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-                        | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{feff}'
-                )
-            }) && !cluster.contains(['\r', '\n', '\u{c}', '\u{e}'])
+            !is_zero_width_control_cluster(cluster)
+                && !cluster.contains(['\r', '\n', '\u{c}', '\u{e}'])
         })
         .map(|(offset, _)| offset)
         .chain([base.len()])
