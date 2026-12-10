@@ -4345,3 +4345,5 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 - A4 縦のワークシートと Letter 横の独立グラフシートを含む XLSX を Linux x64 の隔離 CUPS に2部送信した。ジョブの投入順は1→2→1→2で、用紙指定も A4→Letter→A4→Letter だった。2ページ目のみの指定では Letter の1ジョブが完了した。全5ジョブで部数は1、拡大縮小なし、受信 PDF は対応ページの直接出力とバイト一致した。実機の排紙順は別途検証が必要。証跡は `artifacts/linux-cups-mixed-paper-current/comparison.json`。
 
 - ed70658c の Linux x64 リリース版を WSL の隔離 X11 で起動した。XLSX を開き、縦スクロールバーの Ctrl＋ホイールで100%→115%、横スクロールバーで100%に戻し、グリッドが操作前と画素一致した。Ctrl を離した縦ホイールでは、100%と名前ボックスの A1 表示を保持して表示位置だけが変わった。ポインター離脱時の微小入力の破棄は縦・横両方の自動テストで確認した。証跡は `artifacts/scrollbar-wheel-ed70658c/comparison.json`。
+
+- ed70658c の依存監査を、Windows・macOS・Linux の x64／Arm64 の6ターゲットで、既存キャッシュを使ってオフライン実行した。アプリのソース、有効な Cargo 依存と機能、ネイティブリンク宣言の禁止項目は全ターゲットで検出されなかった。Linux x64 の UI Wasm は外部インポート0件・エクスポート216件で、ELF の直接依存は libgcc_s・libm・libc・動的ローダーだった。OS ライブラリの動的読み込みや macOS 実機での起動はこのチェックの対象外。証跡は `artifacts/dependency-audit-ed70658c/`。
