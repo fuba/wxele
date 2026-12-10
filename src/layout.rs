@@ -21221,13 +21221,14 @@ fn draw_single_chart(
         if let Some((axis, scale, _, date_system)) = secondary_axis {
             let mut secondary_labels = Vec::new();
             let labels_right = axis.display.position.high_side(axis.right);
+            let category_axis = chart.secondary_category_axis().unwrap_or(axis);
             let placement = category_value_axis_placement_for(
                 chart,
                 date_positions,
                 values.len(),
                 plot_width,
                 false,
-                (axis.category_crossing.as_deref(), axis.right),
+                (category_axis.category_crossing.as_deref(), axis.right),
             );
             draw_numeric_axis(
                 (page, Some(&mut secondary_labels)),

@@ -2730,8 +2730,9 @@ impl App {
                             && !axis.display.display_unit_label_hidden,
                 ),
                 axis.value_crossing.to_string(),
-                axis.category_source_id
-                    .map(|_| secondary_category_crossing_label(axis)),
+                chart
+                    .secondary_category_axis()
+                    .map(secondary_category_crossing_label),
                 (
                     if axis.display.label_rotation == STACKED_AXIS_LABEL_ROTATION {
                         String::new()
@@ -2844,7 +2845,8 @@ impl App {
                     .find_map(|series| series.secondary_axis.as_ref())
             };
             let saved = axis.map(|axis| &axis.display);
-            let category_crossing = axis
+            let category_crossing = chart
+                .secondary_category_axis()
                 .zip(self.secondary_chart_category_crossing.as_deref())
                 .filter(|(axis, draft)| secondary_category_crossing_label(axis) != *draft)
                 .map(|(_, draft)| {

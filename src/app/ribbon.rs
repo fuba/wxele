@@ -7209,29 +7209,6 @@ impl App {
                     .spacing(3),
                 )
             }))
-            .extend(
-                self.secondary_chart_category_crossing
-                    .as_deref()
-                    .filter(|_| secondary)
-                    .map(|draft| {
-                        Element::from(
-                            column![
-                                text("項目軸との交点").size(10),
-                                text_input("自動", draft)
-                                    .on_input_maybe(
-                                        editable.then_some(
-                                            Message::SecondaryChartCategoryCrossingDraft
-                                        )
-                                    )
-                                    .on_submit_maybe(apply.clone())
-                                    .size(11)
-                                    .padding(3)
-                                    .width(80)
-                            ]
-                            .spacing(3),
-                        )
-                    }),
-            )
             .extend(secondary.then(|| {
                 let spec = ui_runtime::chart_axis_label_ribbon();
                 let [angle, size, font, color] = &spec.inputs;
@@ -7727,6 +7704,25 @@ impl App {
                 ChartTitleTarget::SecondaryCategory,
                 "第2項目軸タイトル位置 %",
             ));
+            if let Some(draft) = self.secondary_chart_category_crossing.as_deref() {
+                let apply = editable.then_some(Message::ApplySecondaryChartScale);
+                controls.push(group(
+                    "第2項目軸との交点",
+                    row![
+                        text_input("自動", draft)
+                            .on_input_maybe(
+                                editable.then_some(Message::SecondaryChartCategoryCrossingDraft)
+                            )
+                            .on_submit_maybe(apply.clone())
+                            .size(RIBBON_FIELD_TEXT_SIZE)
+                            .padding(3)
+                            .width(80),
+                        compact_toggle(IconKind::Save, "適用", apply, false),
+                    ]
+                    .spacing(3)
+                    .align_y(iced::Alignment::Center),
+                ));
+            }
         }
         controls
     }

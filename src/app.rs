@@ -35119,6 +35119,44 @@ mod format_editor_tests {
                     app.secondary_chart_labels,
                     (true, AxisLabelPosition::NextTo)
                 );
+                let mut package = formats::xlsx::write(app.doc()).unwrap();
+                let part = package
+                    .parts
+                    .keys()
+                    .find(|name| name.starts_with("xl/charts/") && name.ends_with(".xml"))
+                    .unwrap()
+                    .clone();
+                let mut xml = package.get(&part).unwrap();
+                let plot = xml.child_mut("chart").unwrap().child_mut("plotArea").unwrap();
+                let index = plot.children.iter().position(|node| {
+                    matches!(node, formats::Node::Element(element) if element.local() == "areaChart")
+                }).unwrap();
+                let mut shared = plot.child("areaChart").unwrap().clone();
+                shared.child_mut("axId").unwrap().set("val", "10");
+                let series = shared.child_mut("ser").unwrap();
+                series.child_mut("idx").unwrap().set("val", "4");
+                series.child_mut("order").unwrap().set("val", "2");
+                plot.children.insert(index, formats::Node::Element(shared));
+                package.put(&part, &xml);
+                app.tabs[app.active].doc = formats::xlsx::read(package).unwrap();
+                app.sync_chart_series();
+
+                assert_eq!(app.secondary_chart_category_crossing.as_deref(), Some("自動"));
+                let _ = app.update(Message::SecondaryChartCategoryCrossingDraft("2".into()));
+                let _ = app.update(Message::ApplySecondaryChartScale);
+                let saved = formats::xlsx::read(formats::xlsx::write(app.doc()).unwrap()).unwrap();
+                let Content::Sheets(sheets) = &saved.content else {
+                    unreachable!()
+                };
+                let chart = &sheets[0].charts[0];
+                let shared = chart.shared_axis_series[0].secondary_axis.as_ref().unwrap();
+                assert_eq!(shared.category_source_id, None);
+                assert_eq!(shared.category_crossing, None);
+                let independent = chart.secondary_category_axis().unwrap();
+                assert_eq!(independent.category_source_id, Some(30));
+                assert_eq!(independent.category_crossing.as_deref(), Some("2"));
+                let _ = app.update(Message::Undo);
+                assert_eq!(app.secondary_chart_category_crossing.as_deref(), Some("自動"));
             }
         }
     }

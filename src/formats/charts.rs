@@ -16482,7 +16482,10 @@ pub(crate) fn edit_secondary_chart_scale(
     let crossing_changed = axis.value_crossing != crossing;
     let category_change = category_crossing
         .map(|value| {
-            let id = axis.category_source_id.ok_or("第2項目軸を特定できません")?;
+            let id = chart
+                .secondary_category_axis()
+                .and_then(|axis| axis.category_source_id)
+                .ok_or("第2項目軸を特定できません")?;
             Ok::<_, String>((id, value))
         })
         .transpose()?;
