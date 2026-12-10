@@ -117,7 +117,6 @@ measure() {
 }
 measure_targets() {
     validate_target || return $?
-    own_bytes=$(measure "$target") || return $?
     other_bytes=0
     if [[ -n "$other" ]]; then
         if [[ -L "$other" || ( -e "$other" && ! -d "$other" ) ]]; then
@@ -136,6 +135,10 @@ measure_targets() {
         bytes=$(measure "$cache" --count-links) || return $?
         cache_bytes=$((cache_bytes + bytes))
     done
+    # Windows cache scans from WSL can take longer than a link. Sample the
+    # active target after them so the new budget is checked against recent output.
+    validate_target || return $?
+    own_bytes=$(measure "$target") || return $?
     limit=$((5000000000 - reserved - other_bytes - cache_bytes))
 }
 clean_target() {
