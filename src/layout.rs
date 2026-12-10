@@ -3964,10 +3964,32 @@ fn slide_bookmarks_omit_titles_from_unpainted_text_boxes() {
             .unwrap()
             .set("hidden", "1");
     }
-    for mode in ["zero height", "hidden", "fallback", "outline"] {
+    for mode in ["zero height", "hidden", "hidden group", "fallback", "outline"] {
         let mut package = package.clone();
         let mut slide = package.get(part).unwrap();
         let tree = slide.child_mut("cSld").unwrap().child_mut("spTree").unwrap();
+        if mode == "hidden group" {
+            use crate::formats::Node;
+            let title = tree
+                .children
+                .iter()
+                .position(|node| matches!(node, Node::Element(shape) if shape.local() == "sp"))
+                .unwrap();
+            let Node::Element(shape) = tree.children.remove(title) else { unreachable!() };
+            let mut group = crate::formats::xml_for_structural_edit(
+                r#"<p:grpSp xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                              xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+                  <p:nvGrpSpPr><p:cNvPr id="100" name="Group" hidden="1"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+                  <p:grpSpPr><a:xfrm>
+                    <a:off x="0" y="0"/><a:ext cx="9144000" cy="5143500"/>
+                    <a:chOff x="0" y="0"/><a:chExt cx="9144000" cy="5143500"/>
+                  </a:xfrm></p:grpSpPr>
+                </p:grpSp>"#,
+            )
+            .unwrap();
+            group.push(shape);
+            tree.children.insert(title, Node::Element(group));
+        }
         let mut shapes = tree.elements_mut().filter(|shape| shape.local() == "sp");
         let title = shapes.next().unwrap();
         if mode == "zero height" {
@@ -3979,18 +4001,17 @@ fn slide_bookmarks_omit_titles_from_unpainted_text_boxes() {
                 .child_mut("ext")
                 .unwrap()
                 .set("cy", "0");
-        } else {
+        } else if mode != "hidden group" {
             hide_shape(title);
         }
-        let body = shapes.next().unwrap();
         if mode == "fallback" {
-            body.child_mut("txBody")
+            shapes.next().unwrap().child_mut("txBody")
                 .unwrap()
                 .child_mut("bodyPr")
                 .unwrap()
                 .set("numCol", "2");
         } else if mode == "outline" {
-            hide_shape(body);
+            hide_shape(shapes.next().unwrap());
         }
         drop(shapes);
         package.put(part, &slide);

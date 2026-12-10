@@ -31,9 +31,9 @@ pub fn read(p: Package) -> Result<Document> {
             let slide = p.get(&part)?;
             let unsupported_frames = slide_shapes(&slide)
                 .into_iter()
-                .filter(|(shape, _)| {
+                .filter(|(shape, group)| {
                     shape.local() == "graphicFrame"
-                        && !frame_hidden(shape)
+                        && !group.hidden
                         && slide_table(shape).is_none()
                         && slide_chart_reference(shape).is_none()
                 })
@@ -792,11 +792,12 @@ impl SlideTheme {
         }
         let load = |root: &Element, part, colors: &ThemeColors<'_>| {
             let mut shapes = slide_shapes(root);
-            shapes.retain(|(shape, _)| {
-                drawing_nonvisual(shape)
-                    .and_then(|props| props.child_ns("nvPr", P))
-                    .and_then(|props| props.child_ns("ph", P))
-                    .is_none()
+            shapes.retain(|(shape, group)| {
+                !group.hidden
+                    && drawing_nonvisual(shape)
+                        .and_then(|props| props.child_ns("nvPr", P))
+                        .and_then(|props| props.child_ns("ph", P))
+                        .is_none()
             });
             let mut drawings = slide_objects(package, part, &shapes, colors)
                 .into_iter()
@@ -833,7 +834,7 @@ impl SlideTheme {
                 {
                     objects.push(InheritedSlideObject::Text(std::sync::Arc::new(text)));
                 }
-                if slide_table(shape).is_some() && !frame_hidden(shape) {
+                if slide_table(shape).is_some() {
                     objects.extend(
                         inherited_table_text(
                             shape,
@@ -5050,6 +5051,7 @@ pub(crate) struct TextGroupTransform {
     pub rotation: f32,
     pub origin: [f32; 2],
     pub(crate) group_affine: Option<SlideAffineTransform>,
+    hidden: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -5207,6 +5209,7 @@ impl TextGroupTransform {
             rotation: (self.rotation + angle as f32 / 60_000.).rem_euclid(360.),
             origin: [0.; 2],
             group_affine: None,
+            hidden: self.hidden,
         };
         let new_center = rotated.map_scaled(center);
         rotated.origin = [old_center[0] - new_center[0], old_center[1] - new_center[1]];
@@ -5240,6 +5243,7 @@ impl TextGroupTransform {
             rotation: 0.,
             origin: [0.; 2],
             group_affine: Some(affine),
+            hidden: self.hidden,
         })
     }
 
@@ -5258,6 +5262,7 @@ impl TextGroupTransform {
             rotation: (self.rotation + geometry.rotation).rem_euclid(360.),
             origin,
             group_affine: None,
+            hidden: self.hidden,
         })
     }
 
@@ -5279,6 +5284,7 @@ fn slide_shapes(root: &Element) -> Vec<(&Element, TextGroupTransform)> {
                 rotation: 0.,
                 origin: [0.; 2],
                 group_affine: None,
+                hidden: false,
             },
             &mut shapes,
         );
@@ -5292,6 +5298,7 @@ fn drawing_nonvisual(shape: &Element) -> Option<&Element> {
         "pic" => "nvPicPr",
         "cxnSp" => "nvCxnSpPr",
         "graphicFrame" => "nvGraphicFramePr",
+        "grpSp" => "nvGrpSpPr",
         _ => return None,
     };
     shape.child_ns(name, P)
@@ -5766,7 +5773,7 @@ fn slide_charts(
     }
     let data = Sheet::new("Slide chart cache");
     shapes.iter().enumerate().filter_map(|(order, &(frame, group))| {
-        if frame.local() != "graphicFrame" || frame_hidden(frame) {
+        if frame.local() != "graphicFrame" || group.hidden {
             return None;
         }
         let chart = slide_chart_reference(frame)?;
@@ -6280,6 +6287,25 @@ fn slide_chart_uses_cached_series_at_the_saved_frame_size() {
         draw, Draw::Glyph(glyph)
             if glyph.unicode == "確" && glyph.affine == Some([0., -0.5, -1., 0.])
     )));
+    let mut package = write(&doc).unwrap();
+    let mut root = package.get(part).unwrap();
+    root.child_ns_mut("cSld", P)
+        .unwrap()
+        .child_ns_mut("spTree", P)
+        .unwrap()
+        .child_ns_mut("grpSp", P)
+        .unwrap()
+        .child_ns_mut("nvGrpSpPr", P)
+        .unwrap()
+        .child_ns_mut("cNvPr", P)
+        .unwrap()
+        .set("hidden", "1");
+    package.put(part, &root);
+    let doc = read(write(&read(package).unwrap()).unwrap()).unwrap();
+    let pages = layout::pages(&doc, &mut TextEngine::default()).unwrap();
+    assert!(!pages[0].draws.iter().any(|draw| matches!(
+        draw, Draw::Glyph(glyph) if glyph.unicode == "確"
+    )));
 }
 
 fn slide_objects(
@@ -6294,11 +6320,7 @@ fn slide_objects(
             .iter()
             .enumerate()
             .filter_map(|(order, &(shape, group))| {
-                if !matches!(shape.local(), "sp" | "cxnSp")
-                    || drawing_nonvisual(shape)
-                        .and_then(|props| props.child_ns("cNvPr", P))
-                        .is_some_and(|props| matches!(props.attr("hidden"), Some("1" | "true")))
-                {
+                if !matches!(shape.local(), "sp" | "cxnSp") || group.hidden {
                     return None;
                 }
                 Some((order, slide_shape(shape, group, colors)?))
@@ -6308,7 +6330,7 @@ fn slide_objects(
     let tables = shapes
         .iter()
         .enumerate()
-        .filter(|(_, (shape, _))| !frame_hidden(shape))
+        .filter(|(_, (_, group))| !group.hidden)
         .filter_map(|(order, &(shape, group))| Some((order, shape, slide_table(shape)?, group)));
     let mut tables = tables.peekable();
     let styles = tables.peek().and_then(|_| {
@@ -6381,6 +6403,10 @@ fn slide_scene_shapes<'a>(
         .elements()
         .filter(|shape| shape.namespace_uri() == Some(P))
     {
+        let group = TextGroupTransform {
+            hidden: group.hidden || frame_hidden(shape),
+            ..group
+        };
         match shape.local() {
             "sp" | "pic" | "cxnSp" => out.push((shape, group)),
             "graphicFrame" => {
@@ -6411,6 +6437,7 @@ fn slide_scene_shapes<'a>(
                             rotation: 0.,
                             origin: [0.; 2],
                             group_affine: Some(affine),
+                            hidden: group.hidden,
                         },
                         out,
                     );
@@ -6986,6 +7013,7 @@ fn table_pattern_fill_follows_cell_bounds() {
         rotation: 0.,
         origin: [0.; 2],
         group_affine: None,
+        hidden: false,
     };
     let draws = table_fill(&fill, "", [10., 20., 60., 40.], group, &paint).unwrap();
     let [crate::layout::Draw::AffineImage { corners, image }] = draws.as_slice() else {
@@ -7650,14 +7678,7 @@ fn slide_pictures(
         .iter()
         .enumerate()
         .filter_map(|(order, &(shape, group))| {
-            if shape.local() != "pic" {
-                return None;
-            }
-            if shape
-                .child_ns("nvPicPr", P)
-                .and_then(|props| props.child_ns("cNvPr", P))
-                .is_some_and(|props| matches!(props.attr("hidden"), Some("1" | "true")))
-            {
+            if shape.local() != "pic" || group.hidden {
                 return None;
             }
             let fill = shape.child_ns("blipFill", P)?;
@@ -8167,7 +8188,7 @@ fn slide_text_boxes(
                     let font_scale = slide_autofit(body_properties, &mut paragraphs);
                     boxes.push(SlideTextBox {
                         order,
-                        hidden: frame_hidden(shape),
+                        hidden: group.hidden,
                         lines: start..start + count,
                         bounds: [
                             x + left,
@@ -8286,7 +8307,7 @@ fn slide_text_boxes(
         let height = outer_height - top - bottom;
         // Keep the paragraph indices for the remaining boxes when these
         // insets consume the entire text area.
-        let hidden = frame_hidden(shape)
+        let hidden = group.hidden
             || outer_width <= 0.
             || outer_height <= 0.
             || width <= 0.
@@ -8316,6 +8337,7 @@ fn slide_text_boxes(
                     [scale_x, scale_y],
                     origin,
                 )),
+                hidden,
             };
             (
                 [-width / 2., -height / 2., width, height],
@@ -9905,7 +9927,7 @@ fn appended_body_bounds(
     let slide_bottom = size.height as f32 / 12_700.;
     let mut occupied: Vec<_> = slide_shapes(root)
         .into_iter()
-        .filter(|(frame, _)| !frame_hidden(frame))
+        .filter(|(_, group)| !group.hidden)
         .filter_map(|(frame, group)| {
             let (cells, _) = slide_table_cells(frame)?;
             let group = group.graphic_frame(frame)?;
