@@ -6405,7 +6405,7 @@ fn slide_scene_shapes<'a>(
         match shape.local() {
             "sp" | "pic" | "cxnSp" => out.push((shape, group)),
             "graphicFrame" => {
-                if let Some(frame) = group.graphic_frame(shape) {
+                if let Some(frame) = group.graphic_frame(shape).or(group.hidden.then_some(group)) {
                     out.push((shape, frame));
                 }
             }
@@ -8120,6 +8120,10 @@ fn slide_text_boxes(
     };
     for (order, &(shape, group)) in shapes.iter().enumerate() {
         if shape.local() == "graphicFrame" {
+            if group.hidden {
+                visit_slide_paragraphs(shape, true, &mut |_, _| start += 1);
+                continue;
+            }
             if let Some((cells, _)) = slide_table_cells(shape) {
                 for cell in cells {
                     let Some(body) = cell.node.child_ns("txBody", A) else {
@@ -8701,6 +8705,42 @@ fn slide_print_keeps_soft_breaks_and_the_following_run_style() {
         assert!(second.y > first.y + 5., "{} then {}", first.y, second.y);
         assert_eq!((first.size, second.size), (20., 14.));
     }
+}
+
+#[test]
+fn slide_print_preserves_visible_positions_after_hidden_table_without_geometry() {
+    let template = Document::new(Kind::Presentation);
+    let mut package = write(&template).unwrap();
+    let part = "ppt/slides/wxele-slide1.xml";
+    let mut root = package.get(part).unwrap();
+    let tree = root
+        .child_ns_mut("cSld", P)
+        .unwrap()
+        .child_ns_mut("spTree", P)
+        .unwrap();
+    let table = super::xml::parse(format!(r#"
+        <p:graphicFrame xmlns:p="{P}" xmlns:a="{A}">
+          <p:nvGraphicFramePr><p:cNvPr id="42" name="Hidden table" hidden="1"/>
+            <p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>
+          <a:graphic><a:graphicData uri="{A}/table"><a:tbl><a:tblPr/>
+            <a:tblGrid><a:gridCol w="1270000"/></a:tblGrid><a:tr h="1270000">
+              <a:tc><a:txBody><a:bodyPr/><a:lstStyle/>
+                <a:p><a:r><a:t>Hidden cell</a:t></a:r></a:p>
+              </a:txBody><a:tcPr/></a:tc>
+            </a:tr>
+          </a:tbl></a:graphicData></a:graphic>
+        </p:graphicFrame>"#).as_bytes()).unwrap();
+    tree.push(table);
+    tree.push(shape(43, "Visible after table", false, template.slide_size));
+    package.put(part, &root);
+    let doc = read(package).unwrap();
+    let Content::Slides(slides) = &doc.content else {
+        unreachable!()
+    };
+    let text = slide_text(&doc, &slides[0], &mut SlideThemeCache::default());
+    assert_eq!(text.boxes.len(), 3);
+    assert_eq!(text.boxes[2].lines, 3..4);
+    assert_eq!(text.paragraphs[3], "Visible after table");
 }
 
 #[test]
