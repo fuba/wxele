@@ -11705,8 +11705,14 @@ pub(super) fn chart_font_theme(p: &Package) -> Option<Element> {
     p.get(&part).ok()
 }
 
-fn chart_text_runs(body: &Element) -> impl Iterator<Item = &Element> {
-    let paragraph = body.child("p");
+fn chart_text_runs(body: &Element) -> impl Iterator<Item = &Element> + Clone {
+    chart_text_runs_in(body, body.child("p"))
+}
+
+fn chart_text_runs_in<'a>(
+    body: &'a Element,
+    paragraph: Option<&'a Element>,
+) -> impl Iterator<Item = &'a Element> + Clone {
     let level = paragraph
         .and_then(|p| p.child("pPr"))
         .and_then(|p| p.attr("lvl"))
@@ -12048,18 +12054,43 @@ fn read_chart_text_node(
     size: f32,
     bold: bool,
 ) -> (String, Option<PieLabelTextStyle>, Vec<PieLabelRun>) {
-    let rich = title.child("tx").and_then(|tx| tx.child("rich"));
+    let defaults = title.child("txPr");
+    let rich = title.child("tx").and_then(|tx| tx.child_ns("rich", C));
     let mut style = Style {
         size,
         bold,
         ..Default::default()
     };
-    for body in [title.child("txPr"), rich].into_iter().flatten() {
-        apply_chart_text_style(body, &mut style, font_theme, colors);
-    }
+    apply_chart_text_cascade(defaults, rich, &mut style, font_theme, colors);
     let (text, runs) = title.child("tx").map_or_else(Default::default, |tx| {
-        pie_custom_text(tx, &|run, style| {
-            read_chart_run(run, style, font_theme, colors)
+        pie_custom_text(tx, &|paragraph, local| {
+            let paragraph = rich
+                .into_iter()
+                .flat_map(|body| chart_text_runs_in(body, Some(paragraph)));
+            let runs = paragraph.chain(local);
+            let default_language = style.text_language.as_deref();
+            let language = runs
+                .clone()
+                .filter_map(chart_run_language)
+                .last()
+                .or(default_language);
+            let mut properties = PieLabelRunStyle::default();
+            for run in runs {
+                read_chart_run_with_language(run, &mut properties, font_theme, colors, language);
+            }
+            if language != default_language {
+                let mut inherited = PieLabelRunStyle::default();
+                for run in defaults.into_iter().flat_map(chart_text_runs) {
+                    read_chart_run_with_language(run, &mut inherited, font_theme, colors, language);
+                }
+                properties.font = properties
+                    .font
+                    .or(inherited.font.filter(|font| font != &style.font));
+                properties.east_asian_font = properties.east_asian_font.or(inherited
+                    .east_asian_font
+                    .filter(|font| Some(font) != style.east_asian_font.as_ref()));
+            }
+            properties
         })
     });
     (
@@ -12071,6 +12102,16 @@ fn read_chart_text_node(
 
 #[test]
 fn chart_title_text_keeps_the_language_of_each_run() {
+    let theme = format!(
+        r#"<a:theme xmlns:a="{A}"><a:themeElements><a:fontScheme>
+          <a:minorFont><a:ea typeface=""/>
+            <a:font script="Hans" typeface="Noto Sans CJK SC"/>
+            <a:font script="Jpan" typeface="Noto Sans CJK JP"/>
+            <a:font script="Hang" typeface="Noto Sans CJK KR"/>
+          </a:minorFont>
+        </a:fontScheme></a:themeElements></a:theme>"#
+    );
+    let theme = super::xml::parse(theme.as_bytes()).unwrap();
     let xml = format!(
         r#"<c:title xmlns:c="{C}" xmlns:a="{A}">
       <c:tx><c:rich><a:bodyPr/><a:p>
@@ -12078,17 +12119,22 @@ fn chart_title_text_keeps_the_language_of_each_run() {
         <a:r><a:rPr lang="zh-Hans-CN"/><a:t>骨</a:t></a:r>
         <a:r><a:t>直</a:t></a:r>
       </a:p></c:rich></c:tx>
-      <c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr lang="ko-KR"/></a:pPr></a:p></c:txPr>
+      <c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr lang="ko-KR"><a:ea typeface="+mn-ea"/></a:defRPr></a:pPr></a:p></c:txPr>
     </c:title>"#
     );
     let node = super::xml::parse(xml.as_bytes()).unwrap();
-    let (title, defaults, runs) = read_chart_text_node(&node, None, &BTreeMap::new(), 12., true);
+    let (title, defaults, runs) =
+        read_chart_text_node(&node, Some(&theme), &BTreeMap::new(), 12., true);
     assert_eq!(title, "骨直");
-    assert_eq!(defaults.unwrap().text_language.as_deref(), Some("ja-JP"));
+    let defaults = defaults.unwrap();
+    assert_eq!(defaults.text_language.as_deref(), Some("ja-JP"));
+    assert_eq!(defaults.east_asian_font.as_deref(), Some("Noto Sans CJK JP"));
     assert_eq!(runs[0].range, 0..3);
     assert_eq!(runs[0].style.text_language.as_deref(), Some("zh-Hans-CN"));
+    assert_eq!(runs[0].style.east_asian_font.as_deref(), Some("Noto Sans CJK SC"));
     assert_eq!(runs[1].range, 3..6);
     assert_eq!(runs[1].style.text_language.as_deref(), Some("ja-JP"));
+    assert_eq!(runs[1].style.east_asian_font, None);
 }
 
 fn read_display_unit_label(
@@ -17037,7 +17083,16 @@ fn read_pie_labels(
                 apply_text(label, body);
             }
             if let Some(text) = point.child_ns("tx", C) {
-                (label.custom_text, label.custom_text_runs) = pie_custom_text(text, &read_run);
+                (label.custom_text, label.custom_text_runs) = pie_custom_text(text, &|paragraph, local| {
+                    let mut style = PieLabelRunStyle::default();
+                    let inherited = paragraph
+                        .child_ns("pPr", A)
+                        .and_then(|p| p.child_ns("defRPr", A));
+                    for properties in inherited.into_iter().chain(local) {
+                        read_run(properties, &mut style);
+                    }
+                    style
+                });
                 label.custom_text_reference = text
                     .child_ns("strRef", C)
                     .and_then(|reference| reference.child_ns("f", C))
@@ -17153,7 +17208,7 @@ fn apply_pie_label(
 
 fn pie_custom_text(
     text: &Element,
-    read_run: &impl Fn(&Element, &mut PieLabelRunStyle),
+    run_style: &impl Fn(&Element, Option<&Element>) -> PieLabelRunStyle,
 ) -> (Option<String>, Vec<PieLabelRun>) {
     const DRAWING: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
     if let Some(rich) = text.child_ns("rich", C) {
@@ -17163,26 +17218,19 @@ fn pie_custom_text(
         let mut value = None;
         let mut runs = Vec::new();
         for p in paragraphs {
-            let mut base = PieLabelRunStyle::default();
-            if let Some(properties) = p
-                .child_ns("pPr", DRAWING)
-                .and_then(|p| p.child_ns("defRPr", DRAWING))
-            {
-                read_run(properties, &mut base);
-            }
             if let Some(value) = &mut value {
+                let base = run_style(p, None);
                 push_pie_text_run(value, &mut runs, "\n", &base);
             }
             let value = value.get_or_insert_with(String::new);
             for run in p.elements().filter(|e| e.namespace_uri() == Some(DRAWING)) {
-                let mut style = base.clone();
-                if let Some(properties) = run.child_ns("rPr", DRAWING) {
-                    read_run(properties, &mut style);
-                }
                 match run.local() {
-                    "br" => push_pie_text_run(value, &mut runs, "\n", &style),
+                    "br" => push_pie_text_run(
+                        value, &mut runs, "\n", &run_style(p, run.child_ns("rPr", DRAWING)),
+                    ),
                     "r" | "fld" => {
                         if let Some(t) = run.child_ns("t", DRAWING) {
+                            let style = run_style(p, run.child_ns("rPr", DRAWING));
                             push_pie_text_run(value, &mut runs, &t.text(), &style);
                         }
                     }
