@@ -2351,7 +2351,7 @@ fn inherited_slide_numbers_are_resolved_for_each_slide() {
             .inherited_objects
             .iter()
             .filter_map(|object| match object {
-                InheritedSlideObject::Text(text) => Some(text.text.as_str()),
+                InheritedSlideObject::Text(text) => Some(text.paragraphs.join("\n")),
                 _ => None,
             })
             .collect();
@@ -3270,6 +3270,7 @@ fn paragraph_end_properties(paragraph: &Element) -> Option<&Element> {
 #[derive(Default)]
 pub(crate) struct SlideText {
     pub rendered_text: Option<(String, String)>,
+    pub paragraphs: Vec<String>,
     pub hidden_fallback_lines: Vec<usize>,
     pub spans: Vec<Vec<word_runs::Span>>,
     pub boxes: Vec<SlideTextBox>,
@@ -4335,7 +4336,7 @@ pub(crate) enum InheritedSlideObject {
 
 pub(crate) struct InheritedSlideText {
     pub text_box: SlideTextBox,
-    pub text: String,
+    pub paragraphs: Vec<String>,
     pub spans: Vec<Vec<word_runs::Span>>,
 }
 
@@ -4361,7 +4362,7 @@ fn inherited_shape_text(
         .collect();
     let lines: Vec<_> = paragraphs
         .iter()
-        .map(|paragraph| paragraph_text(paragraph))
+        .map(|paragraph| paragraph_text_with_breaks(paragraph))
         .collect();
     if lines.iter().all(String::is_empty) {
         return None;
@@ -4388,7 +4389,7 @@ fn inherited_shape_text(
         .collect();
     Some(InheritedSlideText {
         text_box,
-        text: lines.join("\n"),
+        paragraphs: lines,
         spans,
     })
 }
@@ -4426,7 +4427,7 @@ fn inherited_table_text(
             let paragraphs = paragraphs.get(text_box.lines.clone())?;
             let lines: Vec<_> = paragraphs
                 .iter()
-                .map(|(paragraph, _, _)| paragraph_text(paragraph))
+                .map(|(paragraph, _, _)| paragraph_text_with_breaks(paragraph))
                 .collect();
             if text_box.hidden || lines.iter().all(String::is_empty) {
                 return None;
@@ -4447,7 +4448,7 @@ fn inherited_table_text(
                 .collect();
             Some(InheritedSlideText {
                 text_box,
-                text: lines.join("\n"),
+                paragraphs: lines,
                 spans,
             })
         })
@@ -8566,6 +8567,55 @@ fn hidden_slide_paragraph_lines(root: &Element) -> Vec<usize> {
 }
 
 #[test]
+fn positioned_slide_print_keeps_soft_breaks_and_the_following_run_style() {
+    use crate::layout::{self, Draw, TextEngine};
+    let mut doc = Document::new(Kind::Presentation);
+    let Content::Slides(slides) = &mut doc.content else {
+        unreachable!()
+    };
+    slides[0].title = "Title".into();
+    slides[0].body = "A".into();
+    let mut package = write(&doc).unwrap();
+    let part = "ppt/slides/wxele-slide1.xml";
+    let mut root = package.get(part).unwrap();
+    let body = root
+        .child_ns_mut("cSld", P)
+        .unwrap()
+        .child_ns_mut("spTree", P)
+        .unwrap()
+        .elements_mut()
+        .filter(|shape| shape.local() == "sp")
+        .nth(1)
+        .unwrap()
+        .child_ns_mut("txBody", P)
+        .unwrap()
+        .child_ns_mut("p", A)
+        .unwrap();
+    body.push(body.new_child("br"));
+    let mut run = body.new_child("r");
+    run.push(body.new_child("rPr").with("sz", "1400"));
+    run.push(body.value_child("t", "B"));
+    body.push(run);
+    package.put(part, &root);
+    let doc = read(package).unwrap();
+    let pages = layout::pages(&doc, &mut TextEngine::default()).unwrap();
+    let glyph = |letter| {
+        pages[0]
+            .draws
+            .iter()
+            .find_map(|draw| match draw {
+                Draw::Glyph(glyph) if glyph.unicode == letter => Some(glyph),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let first = glyph("A");
+    let second = glyph("B");
+    assert!(second.y > first.y + 5., "{} then {}", first.y, second.y);
+    assert_eq!((first.size, second.size), (20., 14.));
+}
+
+#[test]
 fn slide_fallback_counts_embedded_newlines_before_hidden_body_text() {
     use crate::layout::{self, Draw, TextEngine};
     let mut doc = Document::new(Kind::Presentation);
@@ -8819,9 +8869,16 @@ pub(crate) fn slide_text(doc: &Document, slide: &Slide, themes: &mut SlideThemeC
     } else {
         Vec::new()
     };
+    if !boxes.is_empty() {
+        for (line, (paragraph, _, _)) in lines.iter_mut().zip(&paragraphs) {
+            if paragraph.child_ns("br", A).is_some() {
+                *line = paragraph_text_with_breaks(paragraph);
+            }
+        }
+    }
     let mut spans: Vec<_> = paragraphs
         .into_iter()
-        .zip(lines)
+        .zip(&lines)
         .enumerate()
         .map(|(index, ((paragraph, properties, table_style), line))| {
             let default = Style {
@@ -8829,7 +8886,7 @@ pub(crate) fn slide_text(doc: &Document, slide: &Slide, themes: &mut SlideThemeC
                 bold: index < title_lines,
                 ..Default::default()
             };
-            slide_run_spans(paragraph, properties, &line, default, &colors, table_style)
+            slide_run_spans(paragraph, properties, line, default, &colors, table_style)
         })
         .collect();
     for text_box in boxes.iter().filter(|text_box| text_box.font_scale != 1.) {
@@ -8841,6 +8898,7 @@ pub(crate) fn slide_text(doc: &Document, slide: &Slide, themes: &mut SlideThemeC
     }
     SlideText {
         rendered_text,
+        paragraphs: lines,
         hidden_fallback_lines,
         spans,
         boxes,
@@ -8903,14 +8961,13 @@ fn slide_run_spans(
         .elements()
         .filter(|run| run.namespace_uri() == Some(A))
     {
-        if run.local() == "br" && line.as_bytes().get(offset) == Some(&b'\n') {
-            offset += 1;
-            continue;
-        }
-        let Some(text) = run.child_ns("t", A) else {
+        let text = if run.local() == "br" && line.as_bytes().get(offset) == Some(&b'\n') {
+            "\n".to_owned()
+        } else if let Some(text) = run.child_ns("t", A) {
+            text.text()
+        } else {
             continue;
         };
-        let text = text.text();
         if text.is_empty() {
             continue;
         }

@@ -3122,7 +3122,7 @@ fn build_pages(
                             draw_slide_text(
                                 &mut p,
                                 engine,
-                                &text.text,
+                                text.paragraphs.iter().map(String::as_str),
                                 &style,
                                 &text.spans,
                                 text.text_box.bounds,
@@ -3157,7 +3157,7 @@ fn build_pages(
                         draw_slide_text(
                             &mut p,
                             engine,
-                            slide_title,
+                            slide_title.split('\n'),
                             &title,
                             text.spans.get(..title_lines).unwrap_or_default(),
                             [x, title_y, width * 0.9, height * 0.18],
@@ -3191,17 +3191,14 @@ fn build_pages(
                     draw_slide_text(
                         &mut p,
                         engine,
-                        body_text,
+                        body_text.split('\n'),
                         &body,
                         body_spans,
                         [x, body_y, width * 0.9, height - body_y - height * 0.05],
                         None,
                     )?;
                 } else {
-                    let lines: Vec<_> = slide_title
-                        .split('\n')
-                        .chain(slide_body.split('\n'))
-                        .collect();
+                    let lines = &text.paragraphs;
                     for text_box in text.boxes {
                         while objects
                             .peek()
@@ -3216,7 +3213,7 @@ fn build_pages(
                             bookmark_words.extend(
                                 lines[text_box.lines.start..text_box.lines.end.min(title_lines)]
                                     .iter()
-                                    .copied()
+                                    .map(String::as_str)
                                     .flat_map(str::split_whitespace),
                             );
                             title.clone()
@@ -3227,7 +3224,7 @@ fn build_pages(
                         draw_slide_text(
                             &mut p,
                             engine,
-                            &lines[text_box.lines.clone()].join("\n"),
+                            lines[text_box.lines.clone()].iter().map(String::as_str),
                             &style,
                             &text.spans[text_box.lines.clone()],
                             text_box.bounds,
@@ -3440,18 +3437,19 @@ fn slide_vertical_run(text: &str, style: Style) -> ShapeTextRun {
     }
 }
 
-fn draw_slide_text(
+fn draw_slide_text<'a>(
     page: &mut Page,
     engine: &mut TextEngine,
-    text: &str,
+    paragraphs: impl Iterator<Item = &'a str> + Clone,
     style: &Style,
     spans: &[Vec<crate::formats::word_runs::Span>],
     [x, y, width, height]: [f32; 4],
     text_box: Option<&crate::formats::pptx::SlideTextBox>,
 ) -> Result<()> {
     if text_box.is_none() && spans.iter().all(Vec::is_empty) {
+        let text = paragraphs.collect::<Vec<_>>().join("\n");
         page.draws
-            .extend(engine.shape(text, style, x, y, width, height).0);
+            .extend(engine.shape(&text, style, x, y, width, height).0);
         return Ok(());
     }
     let (clip_horizontal, clip_vertical) =
@@ -3510,7 +3508,7 @@ fn draw_slide_text(
         }
         .into();
         shape.text.clear();
-        for (index, line) in text.split('\n').enumerate() {
+        for (index, line) in paragraphs.clone().enumerate() {
             let mut base = style.clone();
             if line.is_empty()
                 && let Some(span) = spans.get(index).and_then(|spans| spans.first())
@@ -3600,7 +3598,7 @@ fn draw_slide_text(
     let center_block = text_box.is_some_and(|b| b.center_text_block);
     let mut block_width: f32 = 0.;
     let mut paragraph_draws = Vec::new();
-    for (index, line) in text.split('\n').enumerate() {
+    for (index, line) in paragraphs.enumerate() {
         if vertical_box.is_some() {
             break;
         }
