@@ -2981,12 +2981,6 @@ fn build_pages(
                     draws: vec![],
                     label: format!("スライド {}", first_slide_number + i as i64),
                 };
-                let slide_title = s.title.split_whitespace().collect::<Vec<_>>().join(" ");
-                let outline_title = if slide_title.is_empty() {
-                    p.label.clone()
-                } else {
-                    format!("{}  {slide_title}", p.label)
-                };
                 let x = width * 0.05;
                 let title_y = height * (28.8 / 405.);
                 let body_y = height * (115.2 / 405.);
@@ -3154,10 +3148,12 @@ fn build_pages(
                     .map_or((s.title.as_str(), s.body.as_str()), |(title, body)| {
                         (title.as_str(), body.as_str())
                     });
+                let mut bookmark_words = Vec::new();
                 if text.boxes.is_empty() {
                     p.draws.extend(objects.by_ref().map(|(_, draw)| draw));
                     let hidden = |index| text.hidden_fallback_lines.binary_search(&index).is_ok();
                     if !hidden(0) {
+                        bookmark_words.extend(slide_title.split_whitespace());
                         draw_slide_text(
                             &mut p,
                             engine,
@@ -3217,6 +3213,12 @@ fn build_pages(
                             continue;
                         }
                         let mut style = if text_box.lines.start < title_lines {
+                            bookmark_words.extend(
+                                lines[text_box.lines.start..text_box.lines.end.min(title_lines)]
+                                    .iter()
+                                    .copied()
+                                    .flat_map(str::split_whitespace),
+                            );
                             title.clone()
                         } else {
                             body.clone()
@@ -3235,6 +3237,11 @@ fn build_pages(
                 }
                 p.draws.extend(objects.map(|(_, draw)| draw));
                 p.draws.push(Draw::EndClip);
+                let outline_title = if bookmark_words.is_empty() {
+                    p.label.clone()
+                } else {
+                    format!("{}  {}", p.label, bookmark_words.join(" "))
+                };
                 p.draws.push(Draw::OutlineHeading {
                     title: outline_title,
                     level: 0,
@@ -3936,6 +3943,59 @@ fn wrapped_spreadsheet_cells_keep_combining_marks_on_their_line() {
     let mark = glyph(|text| text.contains('\u{3099}'));
     assert!((space.y - mark.y).abs() < 6.);
     assert!(height > style.size * 1.2);
+}
+
+#[test]
+fn slide_bookmarks_omit_titles_from_unpainted_text_boxes() {
+    let mut document = Document::new(Kind::Presentation);
+    let Content::Slides(slides) = &mut document.content else {
+        unreachable!()
+    };
+    slides[0].title = "PRIVATE TITLE".into();
+    slides[0].body = "VISIBLE BODY".into();
+    let mut package = crate::formats::pptx::write(&document).unwrap();
+    let part = "ppt/slides/wxele-slide1.xml";
+    let mut slide = package.get(part).unwrap();
+    slide
+        .child_mut("cSld")
+        .unwrap()
+        .child_mut("spTree")
+        .unwrap()
+        .child_mut("sp")
+        .unwrap()
+        .child_mut("spPr")
+        .unwrap()
+        .child_mut("xfrm")
+        .unwrap()
+        .child_mut("ext")
+        .unwrap()
+        .set("cy", "0");
+    package.put(part, &slide);
+    let document = crate::formats::pptx::read(package).unwrap();
+    let mut engine = TextEngine::default();
+    let output = pages(&document, &mut engine).unwrap();
+    assert_eq!(output.len(), 1);
+    let text: String = output[0]
+        .draws
+        .iter()
+        .filter_map(|draw| match draw {
+            Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(text.replace(' ', "").contains("VISIBLEBODY"));
+    assert!(!text.contains("PRIVATE"));
+    assert_eq!(
+        output[0]
+            .draws
+            .iter()
+            .filter_map(|draw| match draw {
+                Draw::OutlineHeading { title, .. } => Some(title.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        ["スライド 1"]
+    );
 }
 
 #[test]
