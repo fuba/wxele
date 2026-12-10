@@ -17770,15 +17770,34 @@ fn page_break_span(
         .trim()
         .parse::<u32>()
         .ok()?;
+    // CT_Break defaults both span endpoints to the first row or column.
     let last = element
         .attr("max")
         .map(|value| value.trim().parse::<u32>())
         .transpose()
         .ok()?
-        .unwrap_or(limit - 1);
+        .unwrap_or(0);
     // Accept a worksheet-edge endpoint as well as the zero-based last index.
     let clipped = last.min(limit - 1);
     (last <= limit && first <= clipped).then_some((id, first, clipped))
+}
+
+#[test]
+fn xlsx_page_break_without_max_uses_the_first_cell() {
+    for (name, limit) in [("rowBreaks", 16_384), ("colBreaks", 1_048_576)] {
+        let xml = format!(r#"<{name} xmlns="{NS}"><brk id="2" man="1"/></{name}>"#);
+        let group = super::xml::parse(xml.as_bytes()).unwrap();
+        let (whole, partial) = read_manual_breaks(&group, limit);
+        assert!(whole.is_empty());
+        assert_eq!(
+            partial,
+            [PartialPageBreak {
+                position: 2,
+                first: 1,
+                last: 1,
+            }]
+        );
+    }
 }
 
 fn trim_automatic_page_breaks(
