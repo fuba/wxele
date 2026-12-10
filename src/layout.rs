@@ -21382,19 +21382,16 @@ fn draw_single_chart(
     };
     if draw_axes {
         let format = chart_value_number_format(chart, s, r1, c2);
+        let painted_crossing = visible_axis_crossing(
+            chart.category_labels.axis_hidden,
+            chart.category_labels.axis_line.as_ref(),
+            crossing,
+        );
         draw_numeric_axis(
             (page, axis_labels.as_deref_mut()),
             engine,
             primary_scale,
-            (
-                &chart.axis_display,
-                chart.major_unit,
-                visible_axis_crossing(
-                    chart.category_labels.axis_hidden,
-                    chart.category_labels.axis_line.as_ref(),
-                    crossing,
-                ),
-            ),
+            (&chart.axis_display, chart.major_unit, painted_crossing),
             (format, value_date_system),
             [left, plot_top, plot_width, plot_height],
             (
@@ -21425,15 +21422,20 @@ fn draw_single_chart(
                 false,
                 (category_axis.category_crossing.as_deref(), axis.right),
             );
+            // The plot paints the primary category axis. Convert its position
+            // into the secondary scale's direction before suppressing a gridline.
+            let painted_crossing = painted_crossing.map(|fraction| {
+                if primary_reversed == axis.reversed {
+                    fraction
+                } else {
+                    1. - fraction
+                }
+            });
             draw_numeric_axis(
                 (page, Some(&mut secondary_labels)),
                 engine,
                 scale,
-                (
-                    &axis.display,
-                    axis.major_unit,
-                    Some(scale.crossing(axis.value_crossing)),
-                ),
+                (&axis.display, axis.major_unit, painted_crossing),
                 (&axis.display.number_format, date_system),
                 inner_plot,
                 (
@@ -22530,8 +22532,8 @@ fn linked_referenced_value_format<'a, 'p>(
     })
 }
 
-#[test]
-fn secondary_log_axis_uses_a_positive_points_number_format() {
+#[cfg(test)]
+fn secondary_axis_test_chart() -> (Sheet, Chart) {
     let mut sheet = Sheet::new("集計");
     for (row, primary, secondary, format) in [
         (1, "1", "-1", "0%"),
@@ -22600,6 +22602,12 @@ fn secondary_log_axis_uses_a_positive_points_number_format() {
             value_crossing: ChartCrossing::AutoZero,
         }),
     });
+    (sheet, chart)
+}
+
+#[test]
+fn secondary_log_axis_uses_a_positive_points_number_format() {
+    let (sheet, mut chart) = secondary_axis_test_chart();
     let mut engine = TextEngine::default();
     let mut draw_labels = |chart: &Chart, sheets: &[Sheet]| {
         let mut page = Page {
@@ -22645,6 +22653,78 @@ fn secondary_log_axis_uses_a_positive_points_number_format() {
     chart.shared_axis_series[0].source = Some(source);
     let text = draw_labels(&chart, &[sheet.clone(), dated]);
     assert!(text.contains("1904-01-11"), "{text}");
+}
+
+#[test]
+fn secondary_gridlines_only_skip_the_painted_category_axis() {
+    let (sheet, mut chart) = secondary_axis_test_chart();
+    chart.scale.minimum = Some(0.);
+    chart.scale.maximum = Some(100.);
+    let axis = chart.shared_axis_series[0].secondary_axis.as_mut().unwrap();
+    axis.scale = ChartScale {
+        minimum: Some(0.),
+        maximum: Some(100.),
+        ..Default::default()
+    };
+    axis.major_unit = Some(25.);
+    axis.value_crossing = ChartCrossing::Value(50.);
+    axis.display.gridlines = true;
+    let color = [201, 23, 79, 255];
+    axis.display.gridline_styles[0] = Some(ChartGridline {
+        color: Some(color),
+        outline: Default::default(),
+    });
+    let mut engine = TextEngine::default();
+    let mut gridlines = |chart: &Chart| {
+        let mut page = Page {
+            width: 640.,
+            height: 420.,
+            draws: Vec::new(),
+            label: String::new(),
+        };
+        draw_multi_chart(
+            &mut page,
+            &sheet,
+            chart,
+            "比較",
+            &mut engine,
+            ([0., 0., 640., 420.], [0., 0., 640., 420.], None, None),
+            Some((&[], std::slice::from_ref(&sheet))),
+        );
+        page.draws
+            .into_iter()
+            .filter_map(|draw| match draw {
+                Draw::Path {
+                    commands,
+                    stroke: Some(stroke),
+                    ..
+                } if stroke.color == color => match commands.as_slice() {
+                    [PathCommand::Move([_, y]), PathCommand::Line([_, y2])] if y == y2 => {
+                        Some(*y)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for reversed in [false, true] {
+        chart.shared_axis_series[0]
+            .secondary_axis
+            .as_mut()
+            .unwrap()
+            .reversed = reversed;
+        chart.category_crossing = ChartCrossing::Value(20.);
+        let all = gridlines(&chart);
+        assert_eq!(all.len(), 5);
+        chart.category_crossing = ChartCrossing::Value(25.);
+        let mut coincident = all.clone();
+        coincident.remove(if reversed { 3 } else { 1 });
+        assert_eq!(gridlines(&chart), coincident);
+        chart.category_labels.axis_hidden = true;
+        assert_eq!(gridlines(&chart).len(), 5);
+        chart.category_labels.axis_hidden = false;
+    }
 }
 
 #[test]
