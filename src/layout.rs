@@ -3953,49 +3953,78 @@ fn slide_bookmarks_omit_titles_from_unpainted_text_boxes() {
     };
     slides[0].title = "PRIVATE TITLE".into();
     slides[0].body = "VISIBLE BODY".into();
-    let mut package = crate::formats::pptx::write(&document).unwrap();
+    let package = crate::formats::pptx::write(&document).unwrap();
     let part = "ppt/slides/wxele-slide1.xml";
-    let mut slide = package.get(part).unwrap();
-    slide
-        .child_mut("cSld")
-        .unwrap()
-        .child_mut("spTree")
-        .unwrap()
-        .child_mut("sp")
-        .unwrap()
-        .child_mut("spPr")
-        .unwrap()
-        .child_mut("xfrm")
-        .unwrap()
-        .child_mut("ext")
-        .unwrap()
-        .set("cy", "0");
-    package.put(part, &slide);
-    let document = crate::formats::pptx::read(package).unwrap();
     let mut engine = TextEngine::default();
-    let output = pages(&document, &mut engine).unwrap();
-    assert_eq!(output.len(), 1);
-    let text: String = output[0]
-        .draws
-        .iter()
-        .filter_map(|draw| match draw {
-            Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert!(text.replace(' ', "").contains("VISIBLEBODY"));
-    assert!(!text.contains("PRIVATE"));
-    assert_eq!(
-        output[0]
+    fn hide_shape(shape: &mut crate::formats::Element) {
+        shape
+            .child_mut("nvSpPr")
+            .unwrap()
+            .child_mut("cNvPr")
+            .unwrap()
+            .set("hidden", "1");
+    }
+    for mode in ["zero height", "hidden", "fallback", "outline"] {
+        let mut package = package.clone();
+        let mut slide = package.get(part).unwrap();
+        let tree = slide.child_mut("cSld").unwrap().child_mut("spTree").unwrap();
+        let mut shapes = tree.elements_mut().filter(|shape| shape.local() == "sp");
+        let title = shapes.next().unwrap();
+        if mode == "zero height" {
+            title
+                .child_mut("spPr")
+                .unwrap()
+                .child_mut("xfrm")
+                .unwrap()
+                .child_mut("ext")
+                .unwrap()
+                .set("cy", "0");
+        } else {
+            hide_shape(title);
+        }
+        let body = shapes.next().unwrap();
+        if mode == "fallback" {
+            body.child_mut("txBody")
+                .unwrap()
+                .child_mut("bodyPr")
+                .unwrap()
+                .set("numCol", "2");
+        } else if mode == "outline" {
+            hide_shape(body);
+        }
+        drop(shapes);
+        package.put(part, &slide);
+        let mut document = crate::formats::pptx::read(package).unwrap();
+        let output = if mode == "outline" {
+            document.print.slide_handout = crate::slides::Handout::Outline;
+            print_pages_for(&document, &mut engine, PrintScope::Workbook).unwrap()
+        } else {
+            pages(&document, &mut engine).unwrap()
+        };
+        assert_eq!(output.len(), 1);
+        let text: String = output[0]
             .draws
             .iter()
             .filter_map(|draw| match draw {
-                Draw::OutlineHeading { title, .. } => Some(title.as_str()),
+                Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
                 _ => None,
             })
-            .collect::<Vec<_>>(),
-        ["スライド 1"]
-    );
+            .collect();
+        assert_eq!(text.replace(' ', "").contains("VISIBLEBODY"), mode != "outline", "{mode}");
+        assert!(!text.contains("PRIVATE"), "{mode}");
+        assert_eq!(
+            output[0]
+                .draws
+                .iter()
+                .filter_map(|draw| match draw {
+                    Draw::OutlineHeading { title, .. } => Some(title.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            ["スライド 1"],
+            "{mode}",
+        );
+    }
 }
 
 #[test]
@@ -4122,6 +4151,7 @@ fn slide_outline_pages(
         any_slide = true;
         let slide = &slides[i];
         let outline = crate::formats::pptx::outline_text(doc, slide, &mut themes);
+        let has_outline = outline.is_some();
         let slide_title = outline
             .as_ref()
             .map_or(slide.title.as_str(), |(title, _)| title.as_str())
@@ -4173,9 +4203,8 @@ fn slide_outline_pages(
                 bullet.as_ref(),
             )
         });
-        let fallback =
-            body.is_empty()
-                .then_some((slide.body.trim_end(), &body_style, indent, None));
+        let fallback = (!has_outline && body.is_empty())
+            .then_some((slide.body.trim_end(), &body_style, indent, None));
         for (text, style, offset, bullet) in
             std::iter::once((title.as_str(), &heading_style, 0., None))
                 .chain(paragraphs)

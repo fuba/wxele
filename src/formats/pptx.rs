@@ -2982,6 +2982,14 @@ pub(crate) fn outline_text(
         .slide_number(doc, slide)
         .is_some_and(|number| refresh_slide_number_fields(&mut root, &number));
     let (title, body) = slide_text_paragraphs(&root, part);
+    let mut hidden_paragraphs = std::collections::HashSet::new();
+    visit_slide_paragraphs(&root, false, &mut |paragraph, hidden| {
+        if hidden {
+            hidden_paragraphs.insert(std::ptr::from_ref(paragraph));
+        }
+    });
+    let visible = |paragraph: &&Element| !hidden_paragraphs.contains(&std::ptr::from_ref(*paragraph));
+    let title: Vec<_> = title.into_iter().filter(visible).collect();
     let context = themes.get(package, part);
     let colors = context.colors(&root);
     let mut images = SlideBulletImages::for_slide(package, part, &colors);
@@ -3012,6 +3020,7 @@ pub(crate) fn outline_text(
     }
     let mut paragraphs: Vec<_> = body
         .into_iter()
+        .filter(visible)
         .map(|p| {
             (
                 if p.child_ns("br", A).is_some() {
@@ -3025,6 +3034,7 @@ pub(crate) fn outline_text(
         })
         .collect();
     if !refreshed
+        && hidden_paragraphs.is_empty()
         && !paragraphs
             .iter()
             .any(|(text, level, bullet)| text.contains('\n') || *level > 0 || bullet.is_some())
@@ -8276,7 +8286,11 @@ fn slide_text_boxes(
         let height = outer_height - top - bottom;
         // Keep the paragraph indices for the remaining boxes when these
         // insets consume the entire text area.
-        let hidden = outer_width <= 0. || outer_height <= 0. || width <= 0. || height <= 0.;
+        let hidden = frame_hidden(shape)
+            || outer_width <= 0.
+            || outer_height <= 0.
+            || width <= 0.
+            || height <= 0.;
         let center = [x + outer_width / 2., y + outer_height / 2.];
         let bounds = [x + left, y + top, width, height];
         let (bounds, center, group, rotation) = if upright && !hidden {
@@ -8500,28 +8514,32 @@ fn collect_slide_paragraphs<'a>(
     }
 }
 
-fn hidden_table_paragraphs(root: &Element) -> Vec<usize> {
-    fn visit(element: &Element, hidden: bool, index: &mut usize, out: &mut Vec<usize>) {
-        if element.local() == "p" && element.namespace_uri() == Some(A) {
-            // The title is kept whole, while the fallback body is split on LF.
-            let count = if *index == 0 {
-                1
-            } else {
-                paragraph_text(element).split('\n').count()
-            };
-            if hidden {
-                out.extend(*index..*index + count);
-            }
-            *index += count;
-            return;
-        }
-        let hidden = hidden || unprinted_table_node(element);
-        for child in element.elements() {
-            visit(child, hidden, index, out);
-        }
+fn visit_slide_paragraphs<'a>(
+    element: &'a Element,
+    hidden: bool,
+    visit: &mut impl FnMut(&'a Element, bool),
+) {
+    if is_text_paragraph(element) {
+        visit(element, hidden);
+        return;
     }
+    let hidden = hidden || frame_hidden(element) || unprinted_table_node(element);
+    for child in element.elements() {
+        visit_slide_paragraphs(child, hidden, visit);
+    }
+}
+
+fn hidden_slide_paragraph_lines(root: &Element) -> Vec<usize> {
     let mut out = Vec::new();
-    visit(root, false, &mut 0, &mut out);
+    let mut index = 0;
+    visit_slide_paragraphs(root, false, &mut |paragraph, hidden| {
+        // The title is kept whole, while the fallback body is split on LF.
+        let count = if index == 0 { 1 } else { paragraph_text(paragraph).split('\n').count() };
+        if hidden {
+            out.extend(index..index + count);
+        }
+        index += count;
+    });
     out
 }
 
@@ -8653,7 +8671,7 @@ pub(crate) fn slide_text(doc: &Document, slide: &Slide, themes: &mut SlideThemeC
     let refreshed = number
         .as_deref()
         .is_some_and(|number| edited.is_ok() && refresh_slide_number_fields(&mut root, number));
-    let hidden_fallback_lines = hidden_table_paragraphs(&root);
+    let hidden_fallback_lines = hidden_slide_paragraph_lines(&root);
     let shapes = slide_shapes(&root);
     let context = themes.get(package, part);
     let inherited_objects = context.theme.map_or_else(Vec::new, |theme| {
