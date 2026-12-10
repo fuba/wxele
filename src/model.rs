@@ -1520,7 +1520,7 @@ impl Cell {
         }
     }
 
-    pub(crate) fn phonetic_runs_for_edit<'a>(
+    pub(crate) fn effective_phonetic_runs<'a>(
         &'a self,
         base: &str,
     ) -> std::borrow::Cow<'a, [PhoneticRun]> {
@@ -1580,7 +1580,7 @@ impl Cell {
                 && (input.starts_with('\'') || !Self::needs_text_prefix(&input))
             {
                 remapped = remap_cell_rich_text(old, new, &self.rich_text_runs);
-                readings = remap_phonetic_runs(old, new, &self.phonetic_runs_for_edit(old));
+                readings = remap_phonetic_runs(old, new, &self.effective_phonetic_runs(old));
             }
             self.set_remapped_text(&input, remapped, readings);
         }
@@ -1608,7 +1608,7 @@ impl Cell {
             return;
         }
         let base = &self.input[quote..];
-        let readings = self.phonetic_runs_for_edit(base);
+        let readings = self.effective_phonetic_runs(base);
         let mut phonetics = Vec::new();
         let mut rich = Vec::new();
         let (mut old_byte, mut new_byte, mut old_unit, mut new_unit) = (0, 0, 0, 0);

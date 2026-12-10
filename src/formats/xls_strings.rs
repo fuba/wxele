@@ -1469,7 +1469,7 @@ fn implicit_biff_phonetics_survive_conversion_to_xlsx_and_back() {
             assert_eq!(cell.phonetic_text.as_deref(), Some("がやま"));
             assert_eq!(cell.phonetic_runs.is_empty(), implicit);
             assert_eq!(
-                cell.phonetic_runs_for_edit(base)[0].end,
+                cell.effective_phonetic_runs(base)[0].end,
                 base.encode_utf16().count()
             );
             assert_eq!(cell.phonetic_alignment, Some(PhoneticAlignment::Distributed));

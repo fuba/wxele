@@ -40777,7 +40777,7 @@ impl App {
                 &self.sheet_phonetic_base,
                 &self.sheet_phonetic_occurrence,
             )?;
-            cell.phonetic_runs_for_edit(base)
+            cell.effective_phonetic_runs(base)
                 .iter()
                 .find(|run| (run.start, run.end) == (start, end))
                 .map(|run| run.text.clone())
@@ -59178,7 +59178,7 @@ impl App {
                         }
                     };
                     if !selected_base.is_empty() && cell.has_current_phonetic() {
-                        let old = cell.phonetic_runs_for_edit(base);
+                        let old = cell.effective_phonetic_runs(base);
                         runs.extend_from_slice(&old);
                         runs.retain(|run| (run.start, run.end) != (start, end));
                         if remove && runs.len() == old.len() {
@@ -63444,7 +63444,7 @@ fn sheet_phonetic_edit_range(
         .filter(|(start, end)| start < end)
         .ok_or("親文字が見つからないか、出現順の指定が必要です")?;
     if !selected.is_empty() && cell.has_current_phonetic() {
-        let runs = cell.phonetic_runs_for_edit(base);
+        let runs = cell.effective_phonetic_runs(base);
         if runs.is_empty()
             || runs.iter().any(|run| {
                 run.start < end && start < run.end && (run.start, run.end) != range

@@ -651,7 +651,6 @@ impl TextEngine {
     ) -> Option<(Vec<Draw>, f32, f32, f32)> {
         use crate::formats::word_runs::{Ruby, RubyAlignment, Span};
         use unicode_segmentation::UnicodeSegmentation;
-        let reading = cell.phonetic_text.as_deref()?;
         if !cell.show_phonetic
             || cell.original_input.as_deref() != Some(cell.input.as_str())
             || cell.display != cell.input.strip_prefix('\'').unwrap_or(&cell.input)
@@ -659,6 +658,10 @@ impl TextEngine {
             return None;
         }
         let base = &cell.display;
+        let readings = cell.effective_phonetic_runs(base);
+        if readings.is_empty() {
+            return None;
+        }
         let mut offsets = std::collections::BTreeMap::new();
         let mut index = 0;
         for (byte, cluster) in base.grapheme_indices(true) {
@@ -706,7 +709,7 @@ impl TextEngine {
         let mark_bytes = mark.map_or(0, char::len_utf8);
         let mut spans = Vec::new();
         let mut cursor = 0;
-        for run in cell.phonetic_runs_for(base, reading) {
+        for run in readings.iter() {
             let (Some(&start), Some(&end)) = (offsets.get(&run.start), offsets.get(&run.end))
             else {
                 continue;

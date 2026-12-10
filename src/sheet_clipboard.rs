@@ -1060,7 +1060,7 @@ impl CopyBuffer {
                 write_text(html, base);
                 return;
             }
-            let runs = cell.phonetic_runs_for_edit(base);
+            let runs = cell.effective_phonetic_runs(base);
             if runs.is_empty() {
                 write_text(html, base);
                 return;
@@ -1229,7 +1229,7 @@ impl CopyBuffer {
                     && !cell.shows_current_phonetic()
                     && cell.display == cell.input.strip_prefix('\'').unwrap_or(&cell.input)
                 {
-                    let runs = cell.phonetic_runs_for_edit(&cell.display);
+                    let runs = cell.effective_phonetic_runs(&cell.display);
                     if !runs.is_empty() {
                         let hidden = ClipboardHiddenRuby {
                             runs: runs.into_owned(),

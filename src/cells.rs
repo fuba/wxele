@@ -4067,7 +4067,10 @@ fn shape_stacked_phonetic(
         return None;
     }
     let base = &cell.display;
-    let reading = cell.phonetic_text.as_deref()?;
+    let readings = cell.effective_phonetic_runs(base);
+    if readings.is_empty() {
+        return None;
+    }
     let mut lines = std::collections::BTreeMap::new();
     let (stacked, rich_runs) =
         stacked_cell_text(base, &cell_layout_runs(cell, base), |units, line| {
@@ -4117,7 +4120,7 @@ fn shape_stacked_phonetic(
     };
     let mut ruby_width: f32 = 0.;
     let alignment = cell.phonetic_alignment;
-    let runs = cell.phonetic_runs_for(base, reading).iter().filter_map(|run| {
+    let runs = readings.iter().filter_map(|run| {
         let (Some(&start), Some(&end)) = (lines.get(&run.start), lines.get(&run.end)) else {
             return None;
         };
@@ -6421,6 +6424,62 @@ fn cell_reading_keeps_its_cell_font_when_base_text_has_inline_formatting() {
             assert_eq!(glyph("山").color, base_color);
             assert_eq!(glyph("や").color, cell_color);
             assert!((glyph("や").size - size).abs() < 0.001);
+        }
+    }
+}
+
+#[test]
+fn implicit_cell_phonetics_render_like_explicit_whole_cell_phonetics() {
+    let mut sheet = Sheet::new("Sheet");
+    let cell = sheet.ensure_cell(1, 1);
+    cell.input = "🍵山".into();
+    cell.original_input = Some(cell.input.clone());
+    cell.display = cell.input.clone();
+    cell.phonetic_text = Some("やま".into());
+    cell.show_phonetic = true;
+    let ink = [21, 84, 136];
+    cell.phonetic_font = Some(Style {
+        size: 6.5,
+        color: ink,
+        ..cell.default_phonetic_font()
+    });
+    let rows = [(1, 0., 80.)];
+    let columns = [(1, 0., 120.)];
+    let mut engine = TextEngine::default();
+    let glyphs = |draws: Vec<Draw>| {
+        draws
+            .into_iter()
+            .filter_map(|draw| match draw {
+                Draw::Glyph(glyph) if glyph.color == ink => {
+                    Some((glyph.unicode, glyph.size, glyph.x, glyph.y))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for rotation in [0, 45, 255] {
+        let cell = sheet.cells.get_mut("A1").unwrap();
+        cell.style.text_rotation = rotation;
+        cell.phonetic_runs.clear();
+        let mut explicit = sheet.clone();
+        let cell = explicit.cells.get_mut("A1").unwrap();
+        cell.phonetic_runs = cell.effective_phonetic_runs(&cell.display).into_owned();
+        let mut hidden = sheet.clone();
+        hidden.cells.get_mut("A1").unwrap().show_phonetic = false;
+        for editing in [false, true] {
+            let mut rendered = |sheet: &Sheet| {
+                if editing {
+                    glyphs(viewport_sheet_draws(
+                        sheet, &rows, &columns, &mut engine, 1., &BTreeMap::new(),
+                    ))
+                } else {
+                    glyphs(sheet_draws(sheet, &rows, &columns, &mut engine, 1., false))
+                }
+            };
+            let implicit = rendered(&sheet);
+            assert!(!implicit.is_empty(), "rotation {rotation}, editing {editing}");
+            assert_eq!(implicit, rendered(&explicit));
+            assert!(rendered(&hidden).is_empty());
         }
     }
 }
