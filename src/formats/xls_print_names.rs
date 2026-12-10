@@ -599,6 +599,7 @@ fn xls_conditional_print_area_preserves_error_fallback_after_save() {
         ("COUNTIF($B$1:$B$2,$D$1)", 4, "=NA()", "対象"),
         ("SUMIF($B$1:$B$2,$D$1,$C$1:$C$2)", 4, "=NA()", "対象"),
         ("SUM($C$1:$C$2)", 3, "=NA()", "1"),
+        (r#"SUM(($C$1),(" +1 "))"#, 3, "=NA()", "1"),
         ("SUM($C$1,1E308,1E308,-1E308,-1E308,1)", 3, "=NA()", "1"),
         ("SUBTOTAL(109,$C$1:$C$3)", 3, "=NA()", "1"),
         (

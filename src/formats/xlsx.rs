@@ -8120,6 +8120,17 @@ fn print_expression_group(term: &str) -> Option<&str> {
     term.strip_prefix('(')?.strip_suffix(')')
 }
 
+fn without_outer_print_groups(mut formula: &str) -> &str {
+    formula = formula.trim();
+    while let Some(inner) = print_expression_group(formula) {
+        if print_dimension_terms(formula).is_none_or(|terms| terms.as_slice() != [('+', formula)]) {
+            break;
+        }
+        formula = inner.trim();
+    }
+    formula
+}
+
 fn print_operand(term: &str) -> (&str, &str, usize) {
     let operand = term.trim_start_matches(|ch: char| ch.is_whitespace() || matches!(ch, '+' | '-'));
     let prefix = &term[..term.len() - operand.len()];
@@ -8978,20 +8989,8 @@ fn evaluate_print_arithmetic(
                 107 | 108 | 110 | 111 => dispersion.add(value),
                 _ => {}
             };
-            fn without_outer_groups(mut formula: &str) -> &str {
-                formula = formula.trim();
-                while let Some(inner) = print_expression_group(formula) {
-                    if print_dimension_terms(formula)
-                        .is_none_or(|terms| terms.as_slice() != [('+', formula)])
-                    {
-                        break;
-                    }
-                    formula = inner.trim();
-                }
-                formula
-            }
             let nested_subtotal = |formula: &str| {
-                let formula = without_outer_groups(formula);
+                let formula = without_outer_print_groups(formula);
                 print_subtotal(formula).is_some()
                     && print_dimension_terms(formula).is_some_and(|terms| terms.len() == 1)
                     && print_comparison(formula).is_none()
@@ -8999,7 +8998,7 @@ fn evaluate_print_arithmetic(
             };
             for reference in references {
                 let Some((data_sheet, region)) =
-                    leaf.region(sheet, without_outer_groups(reference))
+                    leaf.region(sheet, without_outer_print_groups(reference))
                 else {
                     use ironcalc_base::cell::CellValue;
                     if reference.is_empty() || nested_subtotal(reference) {
@@ -9330,6 +9329,7 @@ fn evaluate_print_arithmetic(
             };
             let mut dynamic = false;
             for argument in arguments {
+                let argument = without_outer_print_groups(argument);
                 if let Some((sheet, region)) = sheet.and_then(|sheet| leaf.region(sheet, argument))
                 {
                     dynamic = true;
@@ -9344,6 +9344,13 @@ fn evaluate_print_arithmetic(
                             include(number);
                         }
                     }
+                } else if let Some(text) = print_text_literal(argument) {
+                    let number = text.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+                    let Some(number) = number else {
+                        error.set(Some(Error::VALUE));
+                        return None;
+                    };
+                    include(number);
                 } else {
                     let (number, dependent) =
                         evaluate_print_arithmetic(argument, depth + 1, sheet, leaf, error)?;
@@ -10169,6 +10176,31 @@ pub(super) fn resolve_dynamic_cell_range(
 pub(super) fn is_dynamic_cell_range_formula(formula: &str) -> bool {
     print_function_arguments(formula, "OFFSET").is_some()
         || index_title_arguments(formula).is_some()
+}
+
+#[test]
+fn print_aggregates_distinguish_numeric_text_literals_from_cell_references() {
+    let mut doc = Document::new(crate::model::Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    sheets[0].ensure_cell(1, 3).input = "=TRUE()".into();
+    sheets[0].ensure_cell(2, 3).input = "=\"4\"".into();
+    doc.recalculate();
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    for (formula, height) in [
+        (r#"SUM(($C$1),($C$2),(" +2 "),TRUE)"#, 3),
+        (r#"MEDIAN(($C$1:$C$2),"3",5)"#, 4),
+        (r#"IFERROR(AVERAGE($C$1:$C$2,"対象外"),2)"#, 2),
+    ] {
+        sheets[0].print.range = format!("OFFSET($A$1,0,0,{formula},1)");
+        assert_eq!(
+            print_regions(None, 0, &sheets[0], sheets).unwrap().areas,
+            [PrintRegion::Cells((1, 1, height, 1))]
+        );
+    }
 }
 
 #[test]
