@@ -8241,6 +8241,12 @@ fn slide_text_boxes(
         if count == 0 {
             continue;
         }
+        if group.hidden {
+            // Keep the later boxes' paragraph indices without requiring usable
+            // positioning information for a shape that will never be drawn.
+            start += count;
+            continue;
+        }
         let transform = std::iter::once(shape)
             .chain(ancestors.into_iter().flatten())
             .find_map(|shape| shape.child_ns("spPr", P)?.child_ns("xfrm", A))?;
@@ -8302,11 +8308,7 @@ fn slide_text_boxes(
         let height = outer_height - top - bottom;
         // Keep the paragraph indices for the remaining boxes when these
         // insets consume the entire text area.
-        let hidden = group.hidden
-            || outer_width <= 0.
-            || outer_height <= 0.
-            || width <= 0.
-            || height <= 0.;
+        let hidden = outer_width <= 0. || outer_height <= 0. || width <= 0. || height <= 0.;
         let center = [x + outer_width / 2., y + outer_height / 2.];
         let bounds = [x + left, y + top, width, height];
         let (bounds, center, group, rotation) = if upright && !hidden {
@@ -8605,13 +8607,45 @@ fn slide_print_keeps_soft_breaks_and_the_following_run_style() {
         .unwrap()
         .set("numCol", "2");
     package.put(part, &root);
+    let mut hidden_columns = package.clone();
+    let tree = root
+        .child_ns_mut("cSld", P)
+        .unwrap()
+        .child_ns_mut("spTree", P)
+        .unwrap();
+    tree.elements_mut()
+        .filter(|shape| shape.local() == "sp")
+        .nth(1)
+        .unwrap()
+        .child_ns_mut("nvSpPr", P)
+        .unwrap()
+        .child_ns_mut("cNvPr", P)
+        .unwrap()
+        .set("hidden", "1");
+    tree.push(shape(100, "Visible", false, doc.slide_size));
+    hidden_columns.put(part, &root);
+    let hidden_doc = read(hidden_columns).unwrap();
+    let Content::Slides(hidden_slides) = &hidden_doc.content else {
+        unreachable!()
+    };
+    let text = slide_text(
+        &hidden_doc,
+        &hidden_slides[0],
+        &mut SlideThemeCache::default(),
+    );
+    assert_eq!(text.boxes.len(), 2);
+    assert_eq!(text.boxes[1].lines, 2..3);
+    assert_eq!(text.paragraphs[2], "Visible");
     for (package, fallback) in [(positioned, false), (package, true)] {
         let doc = read(package).unwrap();
         let Content::Slides(slides) = &doc.content else {
             unreachable!()
         };
         let mut themes = SlideThemeCache::default();
-        assert_eq!(slide_text(&doc, &slides[0], &mut themes).boxes.is_empty(), fallback);
+        assert_eq!(
+            slide_text(&doc, &slides[0], &mut themes).boxes.is_empty(),
+            fallback
+        );
         let pages = layout::pages(&doc, &mut TextEngine::default()).unwrap();
         let glyph = |letter| {
             pages[0]
