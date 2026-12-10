@@ -63,6 +63,17 @@ fn markup_comparison_compares_decoded_character_references() {
     assert!(!same_markup(literal, comment));
 }
 
+#[test]
+fn markup_comparison_accepts_utf8_alias_with_utf8_content() {
+    let standard = "<?xml version='1.0' encoding='UTF-8'?><r>日本語</r>";
+    let alias = "<?xml version='1.0' encoding='utf8'?><r>日本語</r>";
+    let other = "<?xml version='1.0' encoding='windows-1252'?><r>日本語</r>";
+    let changed = "<?xml version='1.0' encoding='utf8'?><r>中国語</r>";
+    assert!(same_markup(standard.as_bytes(), alias.as_bytes()));
+    assert!(!same_markup(standard.as_bytes(), other.as_bytes()));
+    assert!(!same_markup(standard.as_bytes(), changed.as_bytes()));
+}
+
 fn compare_markup(
     left: &[u8],
     right: &[u8],
@@ -80,7 +91,11 @@ fn compare_markup(
                 .version()
                 .is_ok_and(|version| version.as_ref() == "1.0")
             && declaration.encoding().is_none_or(|encoding| {
-                encoding.is_ok_and(|encoding| encoding.eq_ignore_ascii_case("UTF-8"))
+                encoding.is_ok_and(|encoding| {
+                    encoding.eq_ignore_ascii_case("UTF-8")
+                        || (encoding.eq_ignore_ascii_case("UTF8")
+                            && std::str::from_utf8(bytes).is_ok())
+                })
             })
             && declaration.standalone().is_none_or(|standalone| {
                 standalone.is_ok_and(|value| matches!(value.as_ref(), "yes" | "no"))
