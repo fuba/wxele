@@ -346,6 +346,21 @@ edition = "2024"
         (Get-Item -LiteralPath $executable).LastWriteTimeUtc -ne $built) {
         throw "Constrained host release did not reclaim only the idle cross-target output: $output"
     }
+    # Use the installed triple explicitly to exercise the cross-target layout
+    # without needing to download another Rust standard library.
+    $targetBytes = (Get-ChildItem -LiteralPath $targetDir.FullName -Recurse -Force -File |
+        Measure-Object -Property Length -Sum).Sum
+    $start.Environment['WXELE_CARGO_RESERVED_BYTES'] = [string][long](5000000000 - $targetBytes - 250000)
+    $start.ArgumentList[3] = 'check'
+    $start.ArgumentList.Add('--target')
+    $start.ArgumentList.Add($hostTriple)
+    $output = Invoke-GuardedCargo
+    if ($output -notmatch 'Reclaiming wxele host release artifacts' -or
+        (Test-Path -LiteralPath $executable) -or !(Test-Path -LiteralPath $probe)) {
+        throw "Constrained cross-target check did not preserve the host dependency cache: $output"
+    }
+    $start.ArgumentList.RemoveAt($start.ArgumentList.Count - 1)
+    $start.ArgumentList.RemoveAt($start.ArgumentList.Count - 1)
     $start.ArgumentList[3] = 'test'
     $start.ArgumentList.RemoveAt(4)
     $start.ArgumentList.Add('--lib')

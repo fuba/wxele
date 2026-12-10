@@ -445,6 +445,17 @@ function Prepare-TargetCapacity {
         Write-Host ("Cargo target is {0:N2} GB. Cleaning wxele {1} artifacts to leave build headroom." -f ($bytes / 1e9), $profile)
         & cargo clean @outputOptions --package wxele --profile $profile @cleanTargets | Out-Host
         if ($LASTEXITCODE -ne 0) { throw 'Cargo project artifact cleanup failed' }
+        $crossCheckHeadroom = [Math]::Min(384000000L, [long]($limitBytes * 0.20))
+        if ($Arguments[0] -eq 'check' -and $profile -ceq 'release' -and
+            $explicitTargets.Count -and !($explicitTargets -cnotmatch '^[a-z0-9_]+(-[a-z0-9_]+)+$') -and
+            (Test-ImplicitHostTarget -Arguments $Arguments) -and
+            ($limitBytes - (Get-TargetBytes)) -lt $crossCheckHeadroom) {
+            # Free the previous host link before starting the foreign check.
+            # Unlike a full clean, this leaves the host dependency cache reusable.
+            Write-Host 'Reclaiming wxele host release artifacts for the cross-target check.'
+            & cargo clean @outputOptions --package wxele --profile release | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw 'Cargo host release artifact cleanup failed' }
+        }
         # The headroom threshold is for project artifacts. Dependencies can
         # already exceed it on their own, especially with a second platform
         # sharing the budget. Reuse them while the monitored build can fit.
