@@ -9004,8 +9004,8 @@ pub(crate) fn print_guide_layout(
 ) -> Result<(Vec<PrintRegion>, Vec<PrintRegion>)> {
     let field_titles = pivot_field_titles(package, edits, sheet);
     if !show_auto_breaks && field_titles.iter().all(|(_, titles)| titles.is_none()) {
-        let titles = crate::formats::xlsx::print_title_settings(sheet, sheets, package)
-            .map_or_else(|_| Vec::new(), |settings| print_title_regions(&settings, [None; 2]).collect());
+        let settings = crate::formats::xlsx::print_title_settings(sheet, sheets, package)?;
+        let titles = print_title_regions(&settings, [None; 2]).collect();
         return Ok((Vec::new(), titles));
     }
     let settings = crate::formats::xlsx::worksheet_print_settings(sheet, sheets, package, edits)?;
@@ -9059,6 +9059,25 @@ pub(crate) fn print_guide_layout(
         );
     }
     Ok((pages, titles))
+}
+
+#[test]
+fn print_guides_report_unresolved_titles_without_automatic_breaks() {
+    let mut sheet = Sheet::new("印刷");
+    sheet.print.print_title_formula = Some("MissingTitle".into());
+    let result = print_guide_layout(
+        &sheet,
+        std::slice::from_ref(&sheet),
+        None,
+        &Default::default(),
+        &[],
+        false,
+        (SheetObjectDisplay::All, false),
+    );
+    assert_eq!(
+        result.unwrap_err(),
+        crate::formats::xlsx::UNRESOLVED_PRINT_TITLES
+    );
 }
 
 pub(crate) fn print_title_regions(

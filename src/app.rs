@@ -62640,7 +62640,7 @@ impl App {
                     .as_ref()
                     .and_then(|plan| plan.error.as_ref())
                     .map(|error| {
-                        container(text(format!("改ページを計算できません。{error}")).size(12))
+                        container(text(format!("印刷ガイドの設定を確認してください。{error}")).size(12))
                             .padding([2, 5])
                     });
                 let notes = self.sheet_notes(sheet, ss);
