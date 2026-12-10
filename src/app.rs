@@ -8415,6 +8415,54 @@ mod format_editor_tests {
             Some(Message::GridDragCell(1, 1))
         ));
         assert!(frozen_drag.edge_scroll_at.is_none());
+        let narrow_bounds = Rectangle::new(
+            Point::ORIGIN,
+            iced::Size::new(
+                frozen_grid.heading_width() + 32.,
+                frozen_grid.body_top() + 12.,
+            ),
+        );
+        let trailing = Point::new(1., narrow_bounds.height - 1.);
+        assert_eq!(
+            frozen_grid.drag_cell_at(trailing, narrow_bounds),
+            Some((1, 1))
+        );
+        let mut drag = GridState {
+            dragging: true,
+            last_drag_cell: Some((12, 8)),
+            ..Default::default()
+        };
+        assert!(matches!(
+            canvas::Program::update(
+                &frozen_grid,
+                &mut drag,
+                &canvas::Event::Mouse(mouse::Event::CursorMoved { position: trailing }),
+                narrow_bounds,
+                mouse::Cursor::Available(trailing),
+            )
+            .and_then(|action| action.into_inner().0),
+            Some(Message::GridDragCell(1, 1))
+        ));
+        assert!(drag.edge_scroll_at.is_none());
+        for axis in [Axis::Row, Axis::Column] {
+            let mut heading_drag = GridState {
+                dimension_drag: Some((axis, None)),
+                ..Default::default()
+            };
+            assert!(matches!(
+                canvas::Program::update(
+                    &frozen_grid,
+                    &mut heading_drag,
+                    &canvas::Event::Mouse(mouse::Event::CursorMoved { position: trailing }),
+                    narrow_bounds,
+                    mouse::Cursor::Available(trailing),
+                )
+                .and_then(|action| action.into_inner().0),
+                Some(Message::GridDragDimension { axis: actual, index: 1, scroll: (0, 0) })
+                    if actual == axis
+            ));
+            assert!(heading_drag.edge_scroll_at.is_none());
+        }
         for (axis, start_index, point) in [
             (
                 Axis::Row,
@@ -65327,18 +65375,23 @@ impl Grid<'_> {
         body: Rectangle,
         point: Point,
         (row, column): (u32, u32),
-        (mut rows, mut columns): (i32, i32),
+        (rows, columns): (i32, i32),
     ) -> (i32, i32) {
-        // Dragging onto a visible frozen cell shouldn't move the scrolling pane.
-        if let Some((frozen_rows, frozen_columns)) = self.sheet.frozen_panes {
-            if row <= frozen_rows && (body.y..body.y + body.height).contains(&point.y) {
-                rows = rows.max(0);
-            }
-            if column <= frozen_columns && (body.x..body.x + body.width).contains(&point.x) {
-                columns = columns.max(0);
-            }
-        }
-        (rows, columns)
+        let (frozen_rows, frozen_columns) = self.sheet.frozen_panes.unwrap_or_default();
+        (
+            frozen_drag_step(
+                rows,
+                row,
+                frozen_rows,
+                (body.y..body.y + body.height).contains(&point.y),
+            ),
+            frozen_drag_step(
+                columns,
+                column,
+                frozen_columns,
+                (body.x..body.x + body.width).contains(&point.x),
+            ),
+        )
     }
 
     fn fill_target(
@@ -66041,6 +66094,17 @@ fn visible_selection_edges(
     ]
 }
 
+fn frozen_drag_step(step: i32, index: u32, frozen: u32, pointer_inside: bool) -> i32 {
+    if index > frozen {
+        step
+    } else if pointer_inside {
+        0
+    } else {
+        // Only allow scrolling back past the leading edge of a frozen pane.
+        step.min(0)
+    }
+}
+
 impl GridState {
     const EDGE_SCROLL_INTERVAL: iced::time::Duration = iced::time::Duration::from_millis(85);
 
@@ -66506,8 +66570,6 @@ impl canvas::Program<Message> for Grid<'_> {
                             Axis::Row => rows,
                             Axis::Column => columns,
                         });
-                    let over_frozen_heading = (leading..trailing).contains(&coordinate)
-                        && heading.is_some_and(|index| index <= frozen);
                     let step = if drag_scroll_recheck || release {
                         0
                     } else {
@@ -66518,11 +66580,14 @@ impl canvas::Program<Message> for Grid<'_> {
                             matches!(axis, Axis::Column) && self.sheet.right_to_left,
                         )
                         .1;
-                        if over_frozen_heading {
-                            step.max(0)
-                        } else {
-                            step
-                        }
+                        heading.map_or(step, |index| {
+                            frozen_drag_step(
+                                step,
+                                index,
+                                frozen,
+                                (leading..trailing).contains(&coordinate),
+                            )
+                        })
                     };
                     let scroll = match axis {
                         Axis::Row => (step, 0),
