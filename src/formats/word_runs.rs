@@ -62,8 +62,8 @@ pub(crate) fn ruby_breaks(base: &str, reading: &str) -> Vec<(usize, usize)> {
             !cluster.chars().all(|ch| {
                 matches!(
                     ch,
-                    '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
-                        | '\u{2066}'..='\u{2069}'
+                    '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+                        | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{feff}'
                 )
             }) && !cluster.contains(['\r', '\n', '\u{c}', '\u{e}'])
         })
@@ -94,6 +94,20 @@ pub(crate) fn ruby_reading_range(
 ) -> std::ops::Range<usize> {
     let split = |byte| breaks[breaks.partition_point(|&(base, _)| base < byte)].1;
     split(range.start)..split(range.end)
+}
+
+#[test]
+fn ruby_splits_at_visible_graphemes_around_zero_width_controls() {
+    let parent = "葛\u{e0100}";
+    let reading = "か\u{3099}っこう";
+    for control in ["\u{200b}", "\u{200c}", "\u{200d}", "\u{2060}", "\u{feff}"] {
+        let base = format!("{parent}{control}校");
+        let second = parent.len() + control.len();
+        let breaks = ruby_breaks(&base, reading);
+        assert_eq!(&reading[ruby_reading_range(&breaks, 0..parent.len())], "か\u{3099}っ");
+        assert!(ruby_reading_range(&breaks, parent.len()..second).is_empty());
+        assert_eq!(&reading[ruby_reading_range(&breaks, second..base.len())], "こう");
+    }
 }
 
 impl Ruby {
