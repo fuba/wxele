@@ -1921,6 +1921,7 @@ pub(crate) fn detail_sheet(
                 }
                 continue;
             }
+            let numeric = matches!(value, FilterKey::Number(_) | FilterKey::Date(_));
             cell.input = match value {
                 FilterKey::Blank | FilterKey::Text(_) => unreachable!(),
                 FilterKey::Error(text) => {
@@ -1956,6 +1957,9 @@ pub(crate) fn detail_sheet(
                     serial.to_string()
                 }
             };
+            if numeric {
+                track_detail_column_width(&mut detail, index as u32 + 1);
+            }
         }
         row += 1;
     }
@@ -1966,10 +1970,14 @@ pub(crate) fn detail_sheet(
 }
 
 fn track_detail_phonetic_dimensions(detail: &mut Sheet, row: u32, column: u32) {
+    track_detail_column_width(detail, column);
+    detail.track_cell_autofit_row(row, column);
+}
+
+fn track_detail_column_width(detail: &mut Sheet, column: u32) {
     let width = detail.default_column_width;
     detail.widths.entry(column).or_insert(width);
     detail.automatic_column_widths.entry(column).or_insert(width);
-    detail.track_cell_autofit_row(row, column);
 }
 
 fn copy_detail_phonetics(cell: &mut Cell, source: Option<&Cell>, text: &str) {
