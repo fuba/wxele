@@ -16,14 +16,11 @@ app=$!
 trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; rm -rf -- "$scratch"' EXIT
 window=$(timeout 15s xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
+xdotool windowsize --sync "$window" 1460 940
 sleep 1.5
-width=$(xdotool getwindowgeometry --shell "$window" | awk -F= '$1 == "WIDTH" {print $2}')
-[[ "$width" =~ ^[1-9][0-9]*$ ]]
 
 move_pointer() {
-    # Positions refer to the default 1460-wide window at 100% system scale.
-    xdotool mousemove --window "$window" \
-        "$(( ($1 * width + 730) / 1460 ))" "$(( ($2 * width + 730) / 1460 ))"
+    xdotool mousemove --window "$window" "$1" "$2"
     sleep 0.2
 }
 
