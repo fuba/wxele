@@ -9588,6 +9588,52 @@ impl App {
                     };
                     groups = groups
                         .push(group(
+                            "横位置",
+                            row![
+                                horizontal_button(AlignLeft, "左揃え", "left"),
+                                horizontal_button(AlignCenter, "中央", "center"),
+                                horizontal_button(AlignRight, "右揃え", "right"),
+                                horizontal_button(AlignLeft, "標準", "general"),
+                                horizontal_button(AlignJustify, "両端揃え", "justify"),
+                                horizontal_button(AlignJustify, "均等割付", "distributed"),
+                                horizontal_button(AlignCenter, "範囲中央", "centerContinuous"),
+                                horizontal_button(Copy, "繰り返し", "fill")
+                            ]
+                            .spacing(2),
+                        ))
+                        .push(separator())
+                        .push(group(
+                            &indent.0.label,
+                            cell_layout_picker_control(
+                                indent,
+                                indent_selection,
+                                placeholder,
+                                editable,
+                                |label| Message::CellIndent(label.parse().expect("listed indent")),
+                            ),
+                        ))
+                        .push(separator())
+                        .push(group(
+                            &vertical.0.label,
+                            cell_layout_picker_control(
+                                vertical, vertical_selection, placeholder, editable,
+                                Message::CellVertical,
+                            ),
+                        ))
+                        .push(separator())
+                        .push(group(
+                            &reading.0.label,
+                            cell_layout_picker_control(
+                                reading, reading_selection, placeholder, editable,
+                                |label| {
+                                    let index = reading.1.iter().position(|choice| choice == &label)
+                                        .expect("selected a listed reading order");
+                                    Message::CellReadingOrder(CellReadingOrder::from_code(index as u8))
+                                },
+                            ),
+                        ))
+                        .push(separator())
+                        .push(group(
                             "アクティブセル",
                             container(sample).style(|_| container::Style {
                                 background: Some(Color::WHITE.into()),
@@ -9665,52 +9711,6 @@ impl App {
                                 .spacing(4)
                             ]
                             .spacing(5),
-                        ))
-                        .push(separator())
-                        .push(group(
-                            "横位置",
-                            row![
-                                horizontal_button(AlignLeft, "左揃え", "left"),
-                                horizontal_button(AlignCenter, "中央", "center"),
-                                horizontal_button(AlignRight, "右揃え", "right"),
-                                horizontal_button(AlignLeft, "標準", "general"),
-                                horizontal_button(AlignJustify, "両端揃え", "justify"),
-                                horizontal_button(AlignJustify, "均等割付", "distributed"),
-                                horizontal_button(AlignCenter, "範囲中央", "centerContinuous"),
-                                horizontal_button(Copy, "繰り返し", "fill")
-                            ]
-                            .spacing(2),
-                        ))
-                        .push(separator())
-                        .push(group(
-                            &indent.0.label,
-                            cell_layout_picker_control(
-                                indent,
-                                indent_selection,
-                                placeholder,
-                                editable,
-                                |label| Message::CellIndent(label.parse().expect("listed indent")),
-                            ),
-                        ))
-                        .push(separator())
-                        .push(group(
-                            &vertical.0.label,
-                            cell_layout_picker_control(
-                                vertical, vertical_selection, placeholder, editable,
-                                Message::CellVertical,
-                            ),
-                        ))
-                        .push(separator())
-                        .push(group(
-                            &reading.0.label,
-                            cell_layout_picker_control(
-                                reading, reading_selection, placeholder, editable,
-                                |label| {
-                                    let index = reading.1.iter().position(|choice| choice == &label)
-                                        .expect("selected a listed reading order");
-                                    Message::CellReadingOrder(CellReadingOrder::from_code(index as u8))
-                                },
-                            ),
                         ))
                         .push(separator())
                         .push(group(
