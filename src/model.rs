@@ -1265,6 +1265,10 @@ impl Cell {
     }
 
     pub(crate) fn default_phonetic_font(&self) -> Style {
+        self.default_phonetic_font_with_parent_size().0
+    }
+
+    pub(crate) fn default_phonetic_font_with_parent_size(&self) -> (Style, f32) {
         let (size, first_parent_run) = self.phonetic_parent_format();
         let mut style = Style {
             size: default_cell_phonetic_size(size),
@@ -1282,7 +1286,7 @@ impl Cell {
                 style.font_charset = run.font_charset;
             }
         }
-        style
+        (style, size)
     }
 
     pub(crate) fn phonetic_parent_size(&self) -> f32 {

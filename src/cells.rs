@@ -6866,21 +6866,39 @@ pub(crate) fn viewport_sheet_draws(
 }
 
 fn compact_phonetic_font(cell: &Cell) -> Option<Style> {
-    compact_phonetic_font_for_parent(cell, cell.phonetic_parent_size())
+    if !cell.shows_current_phonetic() {
+        return None;
+    }
+    if let Some(font) = &cell.phonetic_font {
+        compact_reading_size(cell.scaled_phonetic_size(cell.style.size), cell.phonetic_parent_size())
+            .map(|size| Style {
+                size,
+                ..font.clone()
+            })
+    } else {
+        let (mut font, parent_size) = cell.default_phonetic_font_with_parent_size();
+        font.size = compact_reading_size(font.size, parent_size)?;
+        Some(font)
+    }
 }
 
 pub(crate) fn compact_phonetic_font_for_parent(cell: &Cell, parent_size: f32) -> Option<Style> {
     if !cell.shows_current_phonetic() {
         return None;
     }
-    let max_size = (parent_size * 0.38).min(7.);
-    (max_size > 0. && cell.scaled_phonetic_size(cell.style.size) > max_size).then(|| Style {
-        size: max_size,
+    let size = compact_reading_size(cell.scaled_phonetic_size(cell.style.size), parent_size)?;
+    Some(Style {
+        size,
         ..cell
             .phonetic_font
             .clone()
             .unwrap_or_else(|| cell.default_phonetic_font())
     })
+}
+
+fn compact_reading_size(reading_size: f32, parent_size: f32) -> Option<f32> {
+    let max_size = (parent_size * 0.38).min(7.);
+    (max_size > 0. && reading_size > max_size).then_some(max_size)
 }
 
 #[derive(Clone, Copy, Default)]
