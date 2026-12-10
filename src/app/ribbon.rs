@@ -15324,9 +15324,11 @@ impl App {
                                             .into()
                                     }
                                     DataControl::PivotValueAggregate => pick_list(
-                                        formats::pivot_cache::Aggregate::OPTIONS,
-                                        Some(method),
-                                        move |method| Message::PivotAggregate(field, method),
+                                        ui_runtime::pivot_aggregate_options(),
+                                        ui_runtime::pivot_aggregate_options()
+                                            .iter()
+                                            .find(|choice| choice.value == method),
+                                        move |choice| Message::PivotAggregate(field, choice.value),
                                     )
                                     .placeholder(&spec.label)
                                     .text_size(spec.text_size)
@@ -15668,18 +15670,22 @@ impl App {
                     let spec = ui_runtime::data_field(item);
                     match item {
                         DataControl::PivotAggregate => {
+                            let choices = ui_runtime::pivot_aggregate_options();
+                            let selected = choices
+                                .iter()
+                                .find(|choice| choice.value == self.pivot_create_aggregate);
                             let widget: Element<'_, Message> = if enabled {
                                 pick_list(
-                                    formats::pivot_cache::Aggregate::OPTIONS,
-                                    Some(self.pivot_create_aggregate),
-                                    Message::PivotCreateAggregate,
+                                    choices,
+                                    selected,
+                                    |choice| Message::PivotCreateAggregate(choice.value),
                                 )
                                 .text_size(spec.text_size)
                                 .padding(spec.padding)
                                 .width(spec.width)
                                 .into()
                             } else {
-                                text(self.pivot_create_aggregate.to_string())
+                                text(selected.map(ToString::to_string).unwrap_or_default())
                                     .size(spec.text_size)
                                     .width(spec.width)
                                     .into()

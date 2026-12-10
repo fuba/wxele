@@ -1,4 +1,4 @@
-use crate::formats::pivot_cache::DisplayMode;
+use crate::formats::pivot_cache::{Aggregate, DisplayMode};
 use crate::model::{Kind, SlidePrintColor};
 use crate::slides::Handout;
 use crate::ui_abi::ToolbarIcon;
@@ -156,7 +156,7 @@ struct UiRuntime {
     slide_handout_commands: TypedFunc<u32, u64>,
     slide_handout_button: TypedFunc<(u32, u32), u64>,
     slide_handout_options: TypedFunc<u32, u64>,
-    pivot_display_option: TypedFunc<(u32, u32), u64>,
+    pivot_value_option: TypedFunc<(u32, u32, u32), u64>,
     slide_handout_option_label: TypedFunc<(u32, u32), u64>,
     data_controls: TypedFunc<(i32, i32, i32), u64>,
     data_group_plan: TypedFunc<(u32, u32), u64>,
@@ -456,7 +456,7 @@ impl UiRuntime {
             slide_handout_commands: instance.get_typed_func(&store, "slide_handout_commands")?,
             slide_handout_button: instance.get_typed_func(&store, "slide_handout_button")?,
             slide_handout_options: instance.get_typed_func(&store, "slide_handout_options")?,
-            pivot_display_option: instance.get_typed_func(&store, "pivot_display_option")?,
+            pivot_value_option: instance.get_typed_func(&store, "pivot_value_option")?,
             slide_handout_option_label: instance
                 .get_typed_func(&store, "slide_handout_option_label")?,
             data_controls: instance.get_typed_func(&store, "data_controls")?,
@@ -3868,35 +3868,38 @@ impl<T> std::fmt::Display for RibbonChoice<T> {
 }
 
 pub(super) fn pivot_display_options() -> &'static [RibbonChoice<DisplayMode>] {
+    use DisplayMode::*;
     static OPTIONS: OnceLock<Vec<RibbonChoice<DisplayMode>>> = OnceLock::new();
     OPTIONS.get_or_init(|| {
-        UI.with_borrow_mut(|ui| {
-            (0..)
-                .map_while(|slot| {
-                    let id = ui
-                        .pivot_display_option
-                        .call(&mut ui.store, (slot, 0))
-                        .expect("read pivot display option from Wasm");
-                    let value = match id {
-                        0 => return None,
-                        1 => DisplayMode::Normal,
-                        2 => DisplayMode::GrandPercent,
-                        3 => DisplayMode::ColumnPercent,
-                        4 => DisplayMode::RowPercent,
-                        5 => DisplayMode::Index,
-                        _ => panic!("invalid pivot display option from Wasm"),
-                    };
-                    let label = ui
-                        .pivot_display_option
-                        .call(&mut ui.store, (slot, 1))
-                        .expect("read pivot display label from Wasm");
-                    Some(RibbonChoice {
-                        value,
-                        label: ui.text(label),
-                    })
+        pivot_value_options(false, &[Normal, GrandPercent, ColumnPercent, RowPercent, Index])
+    })
+}
+
+pub(super) fn pivot_aggregate_options() -> &'static [RibbonChoice<Aggregate>] {
+    static OPTIONS: OnceLock<Vec<RibbonChoice<Aggregate>>> = OnceLock::new();
+    OPTIONS.get_or_init(|| pivot_value_options(true, &Aggregate::UI_CODES))
+}
+
+fn pivot_value_options<T: Copy>(aggregate: bool, codes: &[T]) -> Vec<RibbonChoice<T>> {
+    let category = u32::from(aggregate);
+    UI.with_borrow_mut(|ui| {
+        (0..)
+            .map_while(|slot| {
+                let id = ui
+                    .pivot_value_option
+                    .call(&mut ui.store, (category, slot, 0))
+                    .expect("read pivot choice from Wasm");
+                let index = id.checked_sub(1)? as usize;
+                let label = ui
+                    .pivot_value_option
+                    .call(&mut ui.store, (category, slot, 1))
+                    .expect("read pivot choice label from Wasm");
+                Some(RibbonChoice {
+                    value: codes[index],
+                    label: ui.text(label),
                 })
-                .collect()
-        })
+            })
+            .collect()
     })
 }
 
@@ -3917,6 +3920,16 @@ fn pivot_display_choices_follow_the_wasm_labels_and_order() {
             (Index, "指数"),
         ]
     );
+}
+
+#[test]
+fn pivot_aggregate_choices_match_the_workbook_calculations() {
+    let choices = pivot_aggregate_options();
+    assert_eq!(choices.len(), Aggregate::UI_CODES.len());
+    for (choice, aggregate) in choices.iter().zip(Aggregate::UI_CODES) {
+        assert_eq!(choice.value, aggregate);
+        assert_eq!(choice.label, aggregate.to_string());
+    }
 }
 
 pub(super) fn slide_handout_layouts() -> &'static [RibbonChoice<Handout>] {

@@ -5512,14 +5512,30 @@ pub extern "C" fn slide_handout_button(index: u32, part: u32) -> u64 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn pivot_display_option(slot: u32, label: u32) -> u64 {
-    let options = [
-        (1, "通常"),
-        (2, "総計に対する比率"),
-        (3, "列集計に対する比率"),
-        (4, "行集計に対する比率"),
-        (5, "指数"),
-    ];
+pub extern "C" fn pivot_value_option(aggregate: u32, slot: u32, label: u32) -> u64 {
+    let options: &[(u64, &str)] = if aggregate == 0 {
+        &[
+            (1, "通常"),
+            (2, "総計に対する比率"),
+            (3, "列集計に対する比率"),
+            (4, "行集計に対する比率"),
+            (5, "指数"),
+        ]
+    } else {
+        &[
+            (1, "合計"),
+            (2, "平均"),
+            (3, "個数"),
+            (4, "数値の個数"),
+            (5, "最小値"),
+            (6, "最大値"),
+            (7, "積"),
+            (8, "標本分散"),
+            (9, "母分散"),
+            (10, "標本標準偏差"),
+            (11, "母標準偏差"),
+        ]
+    };
     options.get(slot as usize).map_or(0, |&(id, text)| {
         if label == 0 { id } else { word_decoration_string(text) }
     })

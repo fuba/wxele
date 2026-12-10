@@ -37,7 +37,7 @@ impl Aggregate {
         )
     }
 
-    pub(crate) const OPTIONS: [Self; 11] = [
+    pub(crate) const UI_CODES: [Self; 11] = [
         Self::Sum,
         Self::Average,
         Self::Count,
