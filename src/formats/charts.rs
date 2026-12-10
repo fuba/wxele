@@ -12061,42 +12061,56 @@ fn read_chart_text_node(
         ..Default::default()
     };
     apply_chart_text_cascade(&[defaults, rich], &mut style, font_theme, colors);
+    let style = PieLabelTextStyle::from_style(style);
     let (text, runs) = title.child("tx").map_or_else(Default::default, |tx| {
-        pie_custom_text(tx, &|paragraph, local| {
-            let paragraph = rich
-                .into_iter()
-                .flat_map(|body| chart_text_runs_in(body, Some(paragraph)));
-            let runs = paragraph.chain(local);
-            let default_language = style.text_language.as_deref();
-            let language = runs
-                .clone()
-                .filter_map(chart_run_language)
-                .last()
-                .or(default_language);
-            let mut properties = PieLabelRunStyle::default();
-            for run in runs {
-                read_chart_run_with_language(run, &mut properties, font_theme, colors, language);
-            }
-            if language != default_language {
-                let mut inherited = PieLabelRunStyle::default();
-                for run in defaults.into_iter().flat_map(chart_text_runs) {
-                    read_chart_run_with_language(run, &mut inherited, font_theme, colors, language);
-                }
-                properties.font = properties
-                    .font
-                    .or(inherited.font.filter(|font| font != &style.font));
-                properties.east_asian_font = properties.east_asian_font.or(inherited
-                    .east_asian_font
-                    .filter(|font| Some(font) != style.east_asian_font.as_ref()));
-            }
-            properties
-        })
+        read_chart_rich_text(tx, &[defaults], Some(&style), font_theme, colors)
     });
     (
         text.unwrap_or_else(|| read_title_node(title)),
-        Some(PieLabelTextStyle::from_style(style)),
+        Some(style),
         runs,
     )
+}
+
+fn read_chart_rich_text(
+    text: &Element,
+    layers: &[Option<&Element>],
+    base: Option<&PieLabelTextStyle>,
+    font_theme: Option<&Element>,
+    colors: &BTreeMap<String, [u8; 3]>,
+) -> (Option<String>, Vec<PieLabelRun>) {
+    let rich = text.child_ns("rich", C);
+    pie_custom_text(text, &|paragraph, local| {
+        let paragraph = rich
+            .into_iter()
+            .flat_map(|body| chart_text_runs_in(body, Some(paragraph)));
+        let runs = paragraph.chain(local);
+        let default_language = base.and_then(|style| style.text_language.as_deref());
+        let language = runs
+            .clone()
+            .filter_map(chart_run_language)
+            .last()
+            .or(default_language);
+        let mut properties = PieLabelRunStyle::default();
+        for run in runs {
+            read_chart_run_with_language(run, &mut properties, font_theme, colors, language);
+        }
+        if language != default_language {
+            let mut inherited = PieLabelRunStyle::default();
+            for run in layers.iter().flatten().copied().flat_map(chart_text_runs) {
+                read_chart_run_with_language(run, &mut inherited, font_theme, colors, language);
+            }
+            properties.font = properties.font.or(inherited
+                .font
+                .filter(|font| base.is_none_or(|style| font != &style.font)));
+            properties.east_asian_font = properties.east_asian_font.or(
+                inherited
+                    .east_asian_font
+                    .filter(|font| base.is_none_or(|style| Some(font) != style.east_asian_font.as_ref())),
+            );
+        }
+        properties
+    })
 }
 
 #[test]
@@ -15010,7 +15024,9 @@ pub(crate) fn edit_pie_labels(
         );
         write_pie_custom_labels(group, chart);
         let series = group.elements().filter(|e| e.local() == "ser").nth(ring);
-        let mut labels = read_pie_labels(group, series, None, None, |_, _| {}, |_, _| {});
+        let mut labels = read_pie_labels(group, series, None, None, |_, _| {}, |text, _, _| {
+            pie_custom_text(text, &|_, _| PieLabelRunStyle::default())
+        });
         labels.default.fill = defaults.fill;
         labels.default.outline.clone_from(&defaults.outline);
         let overrides = if field & PIE_TEXT_FIELDS != 0 {
@@ -15968,7 +15984,13 @@ fn chart_data_label_theme_fonts_follow_the_effective_point_language() {
               <c:txPr><a:p><a:pPr><a:defRPr lang="ja-JP"/></a:pPr></a:p></c:txPr>
             </c:dLbls></c:ser>
             <c:dLbls>
-              <c:dLbl><c:idx val="0"/><c:txPr><a:p><a:pPr><a:defRPr lang="zh-TW"/></a:pPr></a:p></c:txPr></c:dLbl>
+              <c:dLbl><c:idx val="0"/>
+                <c:tx><c:rich><a:bodyPr/><a:p>
+                  <a:r><a:rPr lang="zh-Hans-CN"/><a:t>骨</a:t></a:r>
+                  <a:r><a:t>直</a:t></a:r>
+                </a:p></c:rich></c:tx>
+                <c:txPr><a:p><a:pPr><a:defRPr lang="zh-TW"/></a:pPr></a:p></c:txPr>
+              </c:dLbl>
               <c:txPr><a:p><a:pPr><a:defRPr sz="1000"/></a:pPr></a:p></c:txPr>
             </c:dLbls>
           </c:pieChart>
@@ -15994,6 +16016,16 @@ fn chart_data_label_theme_fonts_follow_the_effective_point_language() {
         assert_eq!(style.font, "Carlito");
         assert_eq!(style.size_hundredths, size);
     }
+    let point = &labels.points[&0];
+    assert_eq!(point.custom_text.as_deref(), Some("骨直"));
+    let [simplified, traditional] = point.custom_text_runs.as_slice() else {
+        panic!("expected two text runs");
+    };
+    assert_eq!(
+        simplified.style.east_asian_font.as_deref(),
+        Some("Noto Sans CJK SC")
+    );
+    assert_eq!(traditional.style, PieLabelRunStyle::default());
 }
 
 fn read_styled_pie_labels(
@@ -16018,7 +16050,7 @@ fn read_styled_pie_labels(
                 label.text_style = Some(PieLabelTextStyle::from_style(style));
             }
         },
-        |run, style| read_chart_run(run, style, font_theme, colors),
+        |text, layers, base| read_chart_rich_text(text, layers, base, font_theme, colors),
     );
     labels.leader_style = read_pie_leader_style(group, series, colors);
     if let Some(range) =
@@ -17093,7 +17125,7 @@ fn read_pie_labels(
     chart_text: Option<&Element>,
     theme: Option<&BTreeMap<String, [u8; 3]>>,
     apply_text: impl Fn(&mut PieLabel, &[Option<&Element>]),
-    read_run: impl Fn(&Element, &mut PieLabelRunStyle),
+    read_text: impl Fn(&Element, &[Option<&Element>], Option<&PieLabelTextStyle>) -> (Option<String>, Vec<PieLabelRun>),
 ) -> PieLabels {
     let layers = [
         group.child_ns("dLbls", C),
@@ -17125,33 +17157,31 @@ fn read_pie_labels(
                 .entry(index)
                 .or_insert_with(|| labels.default.clone());
             apply_pie_label(label, point, theme);
-            if let Some(body) = point.child_ns("txPr", C) {
-                point_text.entry(index).or_insert([None; 2])[layer_index] = Some(body);
-            }
-            if let Some(text) = point.child_ns("tx", C) {
-                (label.custom_text, label.custom_text_runs) = pie_custom_text(text, &|paragraph, local| {
-                    let mut style = PieLabelRunStyle::default();
-                    let inherited = paragraph
-                        .child_ns("pPr", A)
-                        .and_then(|p| p.child_ns("defRPr", A));
-                    for properties in inherited.into_iter().chain(local) {
-                        read_run(properties, &mut style);
-                    }
-                    style
-                });
-                label.custom_text_reference = text
-                    .child_ns("strRef", C)
-                    .and_then(|reference| reference.child_ns("f", C))
-                    .map(Element::text);
+            let body = point.child_ns("txPr", C);
+            let text = point.child_ns("tx", C);
+            if body.is_some() || text.is_some() {
+                let (styles, final_text) = point_text.entry(index).or_insert(([None; 2], None));
+                if body.is_some() {
+                    styles[layer_index] = body;
+                }
+                if text.is_some() {
+                    *final_text = text;
+                }
             }
         }
     }
-    for (index, [group_point, series_point]) in point_text {
+    for (index, ([group_point, series_point], text)) in point_text {
         let label = labels.points.get_mut(&index).expect("the data label was read");
-        apply_text(
-            label,
-            &[chart_text, group_text, series_text, group_point, series_point],
-        );
+        let layers = [chart_text, group_text, series_text, group_point, series_point];
+        apply_text(label, &layers);
+        if let Some(text) = text {
+            (label.custom_text, label.custom_text_runs) =
+                read_text(text, &layers, label.text_style.as_ref());
+            label.custom_text_reference = text
+                .child_ns("strRef", C)
+                .and_then(|reference| reference.child_ns("f", C))
+                .map(Element::text);
+        }
     }
     labels
 }
