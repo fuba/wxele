@@ -226,6 +226,7 @@ struct UiRuntime {
     grid_break_hits_buffer: usize,
     grid_drag_edge: TypedFunc<(f32, f32, f32, i32), u64>,
     grid_frozen_drag_step: TypedFunc<(i32, u32, u32, f32, f32, f32), i32>,
+    grid_edge_scroll_progress: TypedFunc<(i32, i32, i32, i32, u64, u64), u64>,
     grid_address_width: TypedFunc<u32, u32>,
     sheet_scroll_thumb: TypedFunc<(u32, u32, f32, i32), u64>,
     sheet_scroll_track: TypedFunc<(f32, f32, f32, i32), i32>,
@@ -538,6 +539,7 @@ impl UiRuntime {
                 .call(&mut store, ())? as usize,
             grid_drag_edge: instance.get_typed_func(&store, "grid_drag_edge")?,
             grid_frozen_drag_step: instance.get_typed_func(&store, "grid_frozen_drag_step")?,
+            grid_edge_scroll_progress: instance.get_typed_func(&store, "grid_edge_scroll_progress")?,
             grid_address_width: instance.get_typed_func(&store, "grid_address_width")?,
             sheet_scroll_thumb: instance.get_typed_func(&store, "sheet_scroll_thumb")?,
             sheet_scroll_track: instance.get_typed_func(&store, "sheet_scroll_track")?,
@@ -1833,6 +1835,51 @@ fn frozen_drag_step_uses_pane_and_pointer_edges() {
     assert_eq!(grid_frozen_drag_step(-2, 3, 3, 20., 20., 100.), 0);
     assert_eq!(grid_frozen_drag_step(-2, 3, 3, 100., 20., 100.), -2);
     assert_eq!(grid_frozen_drag_step(2, 3, 3, 100., 20., 100.), 0);
+}
+
+pub(super) fn grid_edge_scroll_progress(
+    (rows, columns): (i32, i32),
+    (previous_rows, previous_columns): (i32, i32),
+    origin: (Option<u32>, u32),
+    previous_origin: (Option<u32>, u32),
+) -> (i32, i32) {
+    let pack_origin = |(row, column): (Option<u32>, u32)| {
+        // The grid is one-based, so zero represents the absence of a scrollable row.
+        u64::from(row.unwrap_or_default()) | (u64::from(column) << 32)
+    };
+    let result = UI.with_borrow_mut(|ui| {
+        ui.grid_edge_scroll_progress
+            .call(
+                &mut ui.store,
+                (
+                    rows,
+                    columns,
+                    previous_rows,
+                    previous_columns,
+                    pack_origin(origin),
+                    pack_origin(previous_origin),
+                ),
+            )
+            .expect("resolve grid edge scroll progress in Wasm")
+    });
+    (result as i32, (result >> 32) as i32)
+}
+
+#[test]
+fn grid_edge_scroll_progress_only_stops_the_blocked_axis() {
+    let previous = (Some(10), 4);
+    assert_eq!(
+        grid_edge_scroll_progress((2, -1), (1, -1), (Some(10), 3), previous),
+        (0, -1)
+    );
+    assert_eq!(
+        grid_edge_scroll_progress((-2, -1), (1, -1), previous, previous),
+        (-2, 0)
+    );
+    assert_eq!(
+        grid_edge_scroll_progress((1, 1), (1, 1), (None, 4), (None, 4)),
+        (0, 0)
+    );
 }
 
 pub(super) fn grid_break_hit(

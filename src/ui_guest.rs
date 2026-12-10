@@ -3017,6 +3017,32 @@ pub extern "C" fn grid_frozen_drag_step(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn grid_edge_scroll_progress(
+    rows: i32,
+    columns: i32,
+    previous_rows: i32,
+    previous_columns: i32,
+    origin: u64,
+    previous_origin: u64,
+) -> u64 {
+    let after_attempt = |step: i32, previous: i32, position, previous_position| {
+        if position == previous_position && step.signum() == previous.signum() {
+            0
+        } else {
+            step
+        }
+    };
+    let rows = after_attempt(rows, previous_rows, origin as u32, previous_origin as u32);
+    let columns = after_attempt(
+        columns,
+        previous_columns,
+        (origin >> 32) as u32,
+        (previous_origin >> 32) as u32,
+    );
+    u64::from(rows as u32) | (u64::from(columns as u32) << 32)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn sheet_scroll_thumb(offset: u32, maximum: u32, length: f32, reversed: i32) -> u64 {
     let size = (length * 0.1).clamp(22., 64.).min(length);
     let fraction = offset.min(maximum) as f32 / maximum.max(1) as f32;

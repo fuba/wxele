@@ -65471,21 +65471,20 @@ impl Grid<'_> {
         if requested == (0, 0) {
             return requested;
         }
-        let (mut rows, mut columns) = requested;
         let frozen_rows = self.sheet.frozen_panes.map_or(0, |(rows, _)| rows);
         let origin = (
             self.rows.iter().copied().find(|&row| row > frozen_rows),
             self.offset,
         );
-        if timed && let Some(previous) = state.edge_scroll_progress {
-            if previous.origin.0 == origin.0 && previous.step.0.signum() == rows.signum() {
-                rows = 0;
-            }
-            if previous.origin.1 == origin.1 && previous.step.1.signum() == columns.signum() {
-                columns = 0;
-            }
-        }
-        let step = (rows, columns);
+        let step = match state.edge_scroll_progress {
+            Some(previous) if timed => ui_runtime::grid_edge_scroll_progress(
+                requested,
+                previous.step,
+                origin,
+                previous.origin,
+            ),
+            _ => requested,
+        };
         if step != (0, 0) && (state.edge_scroll_at.is_none() || timed) {
             // Remember a blocked axis while the other axis can still move.
             state.edge_scroll_progress = Some(GridEdgeScrollProgress {
