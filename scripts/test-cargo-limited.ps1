@@ -354,6 +354,18 @@ edition = "2024"
         (Get-Item -LiteralPath $executable).LastWriteTimeUtc -ne $built) {
         throw "Constrained host release did not reclaim only the idle cross-target output: $output"
     }
+    # When the idle target alone puts the cache over the hard limit, reclaim
+    # it before cleaning the selected profile's already built executable.
+    $targetBytes = (Get-ChildItem -LiteralPath $targetDir.FullName -Recurse -Force -File |
+        Measure-Object -Property Length -Sum).Sum
+    $idle = $targetDir.CreateSubdirectory($idleTriple)
+    [IO.File]::WriteAllBytes((Join-Path $idle.FullName 'cache-probe'), [byte[]]::new(8000000))
+    $start.Environment['WXELE_CARGO_RESERVED_BYTES'] = [string][long](5000000000 - $targetBytes - 4000000)
+    $output = Invoke-GuardedCargo
+    if ((Test-Path -LiteralPath $idle.FullName) -or !(Test-Path -LiteralPath $probe) -or
+        (Get-Item -LiteralPath $executable).LastWriteTimeUtc -ne $built) {
+        throw "Hard-limit cleanup did not retain the cached host executable: $output"
+    }
     # Use the installed triple explicitly to exercise the cross-target layout
     # without needing to download another Rust standard library.
     $targetBytes = (Get-ChildItem -LiteralPath $targetDir.FullName -Recurse -Force -File |

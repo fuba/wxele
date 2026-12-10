@@ -245,6 +245,9 @@ function Clear-OverBudgetTarget {
     if ($Arguments.Count) {
         $scope = Get-CargoCleanupScope -Arguments $Arguments
         $cleanTargets = $scope.Targets
+        if (Clear-IdleTargetsForBuild -Arguments $Arguments -CleanTargets $cleanTargets) {
+            if ((Get-TargetBytes) -le $limitBytes) { return $true }
+        }
         & cargo clean @outputOptions --package wxele --profile $scope.Profile @cleanTargets | Out-Host
         if ($LASTEXITCODE -eq 0 -and (Get-TargetBytes) -le $limitBytes) { return $true }
     }
@@ -400,6 +403,19 @@ function Get-CargoCleanupScope {
     return @{ Profile = $profile; Targets = $cleanTargets }
 }
 
+function Clear-IdleTargetsForBuild {
+    param([string[]]$Arguments, [string[]]$CleanTargets)
+
+    $explicitTargets = @($CleanTargets | Where-Object { $_ -cne '--target' })
+    if ($explicitTargets.Count) {
+        if ($explicitTargets -cnotmatch '^[a-z0-9_]+(-[a-z0-9_]+)+$') { return $false }
+    } elseif (!(Test-ImplicitHostTarget -Arguments $Arguments)) {
+        return $false
+    }
+    Clear-UnusedCrossTargets -Keep $explicitTargets
+    return $true
+}
+
 function Prepare-TargetCapacity {
     param([string[]]$Arguments)
 
@@ -436,9 +452,7 @@ function Prepare-TargetCapacity {
         $profile = $scope.Profile
         $cleanTargets = $scope.Targets
         $explicitTargets = @($cleanTargets | Where-Object { $_ -cne '--target' })
-        if (!$hostRelease -and (($explicitTargets.Count -and !($explicitTargets -cnotmatch '^[a-z0-9_]+(-[a-z0-9_]+)+$')) -or
-            (!$explicitTargets.Count -and (Test-ImplicitHostTarget -Arguments $Arguments)))) {
-            Clear-UnusedCrossTargets -Keep $explicitTargets
+        if (!$hostRelease -and (Clear-IdleTargetsForBuild -Arguments $Arguments -CleanTargets $cleanTargets)) {
             $bytes = Get-TargetBytes
             if ($bytes -lt $cleanupBytes) { return }
         }
