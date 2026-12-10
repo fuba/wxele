@@ -6411,6 +6411,10 @@ fn slide_scene_shapes<'a>(
             }
             "grpSp" => {
                 let Some(geometry) = SlideGroupGeometry::read(shape) else {
+                    if group.hidden {
+                        // The descendants still occupy source paragraph indices.
+                        slide_scene_shapes(shape, group, out);
+                    }
                     continue;
                 };
                 if let Some(nested) = group
@@ -8624,18 +8628,53 @@ fn slide_print_keeps_soft_breaks_and_the_following_run_style() {
         .set("hidden", "1");
     tree.push(shape(100, "Visible", false, doc.slide_size));
     hidden_columns.put(part, &root);
-    let hidden_doc = read(hidden_columns).unwrap();
-    let Content::Slides(hidden_slides) = &hidden_doc.content else {
-        unreachable!()
-    };
-    let text = slide_text(
-        &hidden_doc,
-        &hidden_slides[0],
-        &mut SlideThemeCache::default(),
+    let tree = root
+        .child_ns_mut("cSld", P)
+        .unwrap()
+        .child_ns_mut("spTree", P)
+        .unwrap();
+    let body = tree
+        .elements_mut()
+        .filter(|shape| shape.local() == "sp")
+        .nth(1)
+        .unwrap();
+    let mut grouped_shape = body.clone();
+    grouped_shape
+        .child_ns_mut("nvSpPr", P)
+        .unwrap()
+        .child_ns_mut("cNvPr", P)
+        .unwrap()
+        .set("hidden", "0");
+    let mut group = Element::new("p:grpSp");
+    let mut properties = Element::new("p:nvGrpSpPr");
+    properties.push(
+        Element::new("p:cNvPr")
+            .with("id", "101")
+            .with("name", "Hidden group")
+            .with("hidden", "1"),
     );
-    assert_eq!(text.boxes.len(), 2);
-    assert_eq!(text.boxes[1].lines, 2..3);
-    assert_eq!(text.paragraphs[2], "Visible");
+    properties.push(Element::new("p:cNvGrpSpPr"));
+    properties.push(Element::new("p:nvPr"));
+    group.push(properties);
+    group.push(Element::new("p:grpSpPr"));
+    group.push(grouped_shape);
+    *body = group;
+    let mut hidden_group = package.clone();
+    hidden_group.put(part, &root);
+    for hidden_package in [hidden_columns, hidden_group] {
+        let hidden_doc = read(hidden_package).unwrap();
+        let Content::Slides(hidden_slides) = &hidden_doc.content else {
+            unreachable!()
+        };
+        let text = slide_text(
+            &hidden_doc,
+            &hidden_slides[0],
+            &mut SlideThemeCache::default(),
+        );
+        assert_eq!(text.boxes.len(), 2);
+        assert_eq!(text.boxes[1].lines, 2..3);
+        assert_eq!(text.paragraphs[2], "Visible");
+    }
     for (package, fallback) in [(positioned, false), (package, true)] {
         let doc = read(package).unwrap();
         let Content::Slides(slides) = &doc.content else {
