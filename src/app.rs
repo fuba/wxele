@@ -32734,6 +32734,34 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn multiline_axis_title_editor_saves_both_titles() {
+        let mut app = app();
+        let _ = app.update(Message::Chart);
+        let titles = ["四半期\nTiếng Việt", "売上 🦀\n한국어\n中文"];
+        for (axis, title) in titles.into_iter().enumerate() {
+            let _ = app.update(Message::ChartAxisTitleDraft(axis, String::new()));
+            let _ = app.update(Message::ChartAxisTitleEditor(
+                axis,
+                text_editor::Action::Edit(text_editor::Edit::Paste(std::sync::Arc::new(
+                    title.replace('\n', "\r\n"),
+                ))),
+            ));
+            assert_eq!(app.chart_axis_title_drafts[axis], title);
+            let _ = app.update(Message::ApplyChartAxisTitle(axis));
+        }
+        let path = std::env::temp_dir().join(format!("wxele-axis-title-{}.xlsx", new_chart_id()));
+        formats::save(app.doc_mut(), &path).unwrap();
+        let reopened = formats::open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let Content::Sheets(sheets) = &reopened.content else {
+            unreachable!()
+        };
+        let chart = &sheets[0].charts[0];
+        assert_eq!(chart.category_labels.title, titles[0]);
+        assert_eq!(chart.axis_display.title, titles[1]);
+    }
+
+    #[test]
     fn axis_title_edits_from_the_ribbon_have_independent_undo() {
         let mut app = app();
         let _ = app.update(Message::Chart);
@@ -36738,6 +36766,7 @@ pub enum Message {
     ChartPrintDetailsDraft(usize, String),
     ApplyChartPrintDetails,
     ChartAxisTitleDraft(usize, String),
+    ChartAxisTitleEditor(usize, text_editor::Action),
     ApplyChartAxisTitle(usize),
     ChartCategoryReverse(bool),
     ChartAxisLabels(bool),
@@ -36842,6 +36871,7 @@ pub enum Message {
     SecondaryChartSideDraft(bool),
     SecondaryChartVisibleDraft(bool),
     SecondaryChartTitleDraft(String),
+    SecondaryChartTitleEditor(text_editor::Action),
     SecondaryChartCrossingDraft(String),
     SecondaryChartLabelRotationDraft(String),
     SecondaryChartLabelStackedDraft(bool),
@@ -37987,6 +38017,7 @@ pub struct App {
     chart_header_slot: usize,
     chart_print_details: [String; 12],
     chart_axis_title_drafts: [String; 2],
+    chart_axis_title_editors: [text_editor::Content; 2],
     chart_title_editor: text_editor::Content,
     chart_title_position_drafts: [[String; 2]; 3],
     chart_data_range: String,
@@ -38090,6 +38121,7 @@ pub struct App {
     secondary_chart_label_emphasis: [bool; 2],
     secondary_chart_category_crossing: Option<String>,
     secondary_chart_title: String,
+    secondary_chart_title_editor: text_editor::Content,
     secondary_chart_display_unit: (String, bool),
     chart_date_bounds_draft: [String; 2],
     chart_date_interval_drafts: [(String, &'static str); 2],
@@ -39116,6 +39148,7 @@ impl App {
             chart_header_slot: 0,
             chart_print_details: Default::default(),
             chart_axis_title_drafts: Default::default(),
+            chart_axis_title_editors: std::array::from_fn(|_| text_editor::Content::new()),
             chart_series_index: 0,
             scatter_series_ranges: Default::default(),
             additional_chart_sources: Default::default(),
@@ -39219,6 +39252,7 @@ impl App {
             secondary_chart_label_emphasis: [false; 2],
             secondary_chart_category_crossing: None,
             secondary_chart_title: String::new(),
+            secondary_chart_title_editor: text_editor::Content::new(),
             secondary_chart_display_unit: (String::new(), true),
             chart_date_bounds_draft: Default::default(),
             chart_date_interval_drafts: std::array::from_fn(|_| (String::new(), "日")),
@@ -53189,7 +53223,7 @@ impl App {
                         self.chart_hole = hole;
                         self.chart_title = title;
                         self.chart_title_position_drafts = title_position;
-                        self.chart_axis_title_drafts = axis_titles;
+                        self.set_chart_axis_title_drafts(axis_titles);
                         self.chart_title_editor =
                             text_editor::Content::with_text(&self.chart_title);
                         self.chart_data_range = data_range;
@@ -53882,7 +53916,17 @@ impl App {
             Message::SecondaryChartReverseDraft(value) => self.secondary_chart_reversed = value,
             Message::SecondaryChartSideDraft(right) => self.secondary_chart_side.0 = right,
             Message::SecondaryChartVisibleDraft(visible) => self.secondary_chart_side.1 = visible,
-            Message::SecondaryChartTitleDraft(value) => self.secondary_chart_title = value,
+            Message::SecondaryChartTitleDraft(value) => {
+                self.secondary_chart_title_editor = text_editor::Content::with_text(&value);
+                self.secondary_chart_title = value;
+            }
+            Message::SecondaryChartTitleEditor(action) => {
+                self.secondary_chart_title_editor.perform(action);
+                self.secondary_chart_title = self
+                    .secondary_chart_title_editor
+                    .text()
+                    .replace("\r\n", "\n");
+            }
             Message::SecondaryChartCrossingDraft(value) => self.secondary_chart_crossing = value,
             Message::SecondaryChartLabelRotationDraft(value) => {
                 self.secondary_chart_label_rotation = value
@@ -54720,7 +54764,14 @@ impl App {
             }
             Message::ChartAxisTitleDraft(axis, value) => {
                 if let Some(draft) = self.chart_axis_title_drafts.get_mut(axis) {
+                    self.chart_axis_title_editors[axis] = text_editor::Content::with_text(&value);
                     *draft = value;
+                }
+            }
+            Message::ChartAxisTitleEditor(axis, action) => {
+                if let Some(editor) = self.chart_axis_title_editors.get_mut(axis) {
+                    editor.perform(action);
+                    self.chart_axis_title_drafts[axis] = editor.text().replace("\r\n", "\n");
                 }
             }
             Message::ApplyChartAxisTitle(axis) => {
@@ -54730,8 +54781,8 @@ impl App {
                 let Some(title) = self.chart_axis_title_drafts.get(axis) else {
                     return Task::none();
                 };
-                if title.chars().any(char::is_control) {
-                    self.status = "軸タイトルは制御文字を含まない1行で入力してください。".into();
+                if title.chars().any(|ch| ch.is_control() && ch != '\n') {
+                    self.status = "軸タイトルに改行以外の制御文字は使えません。".into();
                     return Task::none();
                 }
                 let Content::Sheets(sheets) = &self.doc().content else {

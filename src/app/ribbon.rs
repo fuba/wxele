@@ -3828,21 +3828,12 @@ impl App {
 
     fn chart_title_input(&self, editable: bool) -> Element<'_, Message> {
         use crate::ui_abi::ChartSourceControl as C;
-        let field = ui_runtime::chart_source_spec(C::Title);
-        let editor = text_editor(&self.chart_title_editor)
-            .placeholder(&field.label)
-            .size(field.text_size)
-            .line_height(1.0)
-            .padding(field.padding)
-            .height(field.height)
-            .width(field.width);
-        let editor = if editable {
-            editor.on_action(Message::ChartTitleEditor)
-        } else {
-            editor
-        };
         row![
-            editor,
+            chart_title_editor(
+                &self.chart_title_editor,
+                C::Title,
+                editable.then_some(Message::ChartTitleEditor),
+            ),
             compact_toggle(
                 IconKind::Save,
                 &ui_runtime::chart_source_spec(C::ApplyTitle).label,
@@ -7162,12 +7153,6 @@ impl App {
             .extend(secondary.then(|| {
                 Element::from(
                     column![
-                        text_input("軸タイトル / =C2", &self.secondary_chart_title)
-                            .on_input_maybe(editable.then_some(Message::SecondaryChartTitleDraft))
-                            .on_submit_maybe(apply.clone())
-                            .size(11)
-                            .padding(3)
-                            .width(145),
                         row![
                             checkbox(self.secondary_chart_side.1)
                                 .label("軸を表示")
@@ -7656,7 +7641,7 @@ impl App {
         .into()
     }
 
-    fn chart_axis_title_controls(&self, chart: &Chart) -> [Element<'_, Message>; 3] {
+    fn chart_axis_title_controls(&self, chart: &Chart) -> Vec<Element<'_, Message>> {
         let editable = !self.doc().read_only;
         let (axis_names, position_labels) = if matches!(chart.kind.as_str(), "散布図" | "バブル")
         {
@@ -7670,28 +7655,50 @@ impl App {
         let axis_title = |index: usize| {
             let apply = editable.then_some(Message::ApplyChartAxisTitle(index));
             row![
-                text(axis_names[index]).size(10).width(32),
-                text_input("タイトル", &self.chart_axis_title_drafts[index])
-                    .size(10)
-                    .padding(3)
-                    .width(142)
-                    .on_input_maybe(
-                        editable.then_some(move |text| Message::ChartAxisTitleDraft(index, text))
-                    )
-                    .on_submit_maybe(apply.clone()),
+                text(axis_names[index]).size(RIBBON_FIELD_TEXT_SIZE).width(48),
+                chart_title_editor(
+                    &self.chart_axis_title_editors[index],
+                    crate::ui_abi::ChartSourceControl::AxisTitle,
+                    editable.then_some(move |action| Message::ChartAxisTitleEditor(index, action)),
+                ),
                 compact_toggle(IconKind::Save, "適用", apply, false),
             ]
             .spacing(3)
             .align_y(iced::Alignment::Center)
         };
-        [
+        let mut controls = vec![
             group(
                 "軸タイトル（=セル）",
                 column![axis_title(0), axis_title(1)].spacing(3),
             ),
             self.chart_title_layout_controls(chart, ChartTitleTarget::Category, position_labels[0]),
             self.chart_title_layout_controls(chart, ChartTitleTarget::Value, position_labels[1]),
-        ]
+        ];
+        if chart
+            .shared_axis_series
+            .iter()
+            .any(|series| series.secondary_axis.is_some())
+        {
+            controls.push(group(
+                "第2数値軸タイトル",
+                row![
+                    chart_title_editor(
+                        &self.secondary_chart_title_editor,
+                        crate::ui_abi::ChartSourceControl::AxisTitle,
+                        editable.then_some(Message::SecondaryChartTitleEditor),
+                    ),
+                    compact_toggle(
+                        IconKind::Save,
+                        "適用",
+                        editable.then_some(Message::ApplySecondaryChartScale),
+                        false,
+                    ),
+                ]
+                .spacing(3)
+                .align_y(iced::Alignment::Center),
+            ));
+        }
+        controls
     }
 
     fn chart_title_layout_controls(
@@ -17042,6 +17049,25 @@ fn header_variant_commands(
     .spacing(2)
     .align_y(iced::Alignment::Center)
 }
+fn chart_title_editor<'a>(
+    content: &'a text_editor::Content,
+    control: crate::ui_abi::ChartSourceControl,
+    on_action: Option<impl Fn(text_editor::Action) -> Message + 'a>,
+) -> Element<'a, Message> {
+    let field = ui_runtime::chart_source_spec(control);
+    let editor = text_editor(content)
+        .placeholder(&field.label)
+        .size(field.text_size)
+        .line_height(1.)
+        .padding(field.padding)
+        .height(field.height)
+        .width(field.width);
+    match on_action {
+        Some(on_action) => editor.on_action(on_action).into(),
+        None => editor.into(),
+    }
+}
+
 fn cell_layout_picker_control<'a>(
     (spec, choices): &'a (ui_runtime::RibbonInput, Vec<String>),
     selected: Option<String>,

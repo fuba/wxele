@@ -555,10 +555,11 @@ pub enum ChartSourceControl {
     LabelXValue,
     LabelYValue,
     LabelBubbleSize,
+    AxisTitle,
 }
 
 impl ChartSourceControl {
-    pub const COUNT: usize = Self::LabelBubbleSize as usize + 1;
+    pub const COUNT: usize = Self::AxisTitle as usize + 1;
 }
 
 #[derive(Clone, Copy)]

@@ -1187,7 +1187,7 @@ impl App {
             ),
         ];
         self.chart_title_position_drafts = positions;
-        self.chart_axis_title_drafts = axis_titles;
+        self.set_chart_axis_title_drafts(axis_titles);
         self.set_chart_axis_label_rotation_drafts(rotations);
         self.chart_axis_label_sizes = sizes;
         self.chart_axis_label_fonts = fonts;
@@ -2655,6 +2655,13 @@ impl App {
         }
     }
 
+    pub(super) fn set_chart_axis_title_drafts(&mut self, titles: [String; 2]) {
+        self.chart_axis_title_editors = titles
+            .each_ref()
+            .map(|title| text_editor::Content::with_text(title));
+        self.chart_axis_title_drafts = titles;
+    }
+
     fn sync_secondary_chart_scale(&mut self) {
         (
             self.secondary_chart_scale,
@@ -2753,6 +2760,8 @@ impl App {
             ))
         })()
         .unwrap_or_default();
+        self.secondary_chart_title_editor =
+            text_editor::Content::with_text(&self.secondary_chart_title);
     }
 
     pub(super) fn apply_secondary_chart_scale(&mut self) {
@@ -2774,8 +2783,12 @@ impl App {
             let Content::Sheets(sheets) = &self.doc().content else {
                 return Err("表計算ではありません".into());
             };
-            if self.secondary_chart_title.chars().any(char::is_control) {
-                return Err("軸タイトルは制御文字を含まない1行で入力してください。".into());
+            if self
+                .secondary_chart_title
+                .chars()
+                .any(|ch| ch.is_control() && ch != '\n')
+            {
+                return Err("軸タイトルに改行以外の制御文字は使えません。".into());
             }
             let chart = sheets[self.sheet]
                 .chart_for_print(selection)

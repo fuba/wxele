@@ -350,10 +350,12 @@ pub extern "C" fn chart_source_spec(index: u32, part: u32) -> u64 {
         i if i == LabelXValue as u32 => "X 値",
         i if i == LabelYValue as u32 => "Y 値",
         i if i == LabelBubbleSize as u32 => "サイズ",
+        i if i == AxisTitle as u32 => "軸タイトル（=セル可）",
         _ => return 0,
     };
     match part {
         0 => word_decoration_string(text),
+        1 if index == AxisTitle as u32 => u64::from_le_bytes([168, 50, 0, 13, 4, 5, 0, 0]),
         1 if index == FirstSliceAngle as u32 || index == HoleSize as u32 => {
             u64::from_le_bytes([48, 0, 0, 14, 4, 4, 0, 0])
         }
