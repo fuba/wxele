@@ -10294,12 +10294,42 @@ pub(crate) fn print_rows<'a>(
                 .filter(|(row, _)| !sheet.hidden_rows.contains(row))
                 .map(|(&row, &height)| (row, height))
         });
-        let dense = (!sparse_rows).then(|| span.map(move |row| (row, sheet.row_height(row))));
+        let dense = (!sparse_rows).then(|| {
+            let mut hidden = sheet.hidden_rows.range(span.clone()).peekable();
+            let mut heights = sheet.heights.range(span.clone()).peekable();
+            span.map(move |row| {
+                let height = if heights.peek().is_some_and(|&(&index, _)| index == row) {
+                    *heights.next().unwrap().1
+                } else {
+                    sheet.default_row_height
+                };
+                if hidden.peek() == Some(&&row) {
+                    hidden.next();
+                    (row, 0.)
+                } else {
+                    (row, height)
+                }
+            })
+        });
         sparse
             .into_iter()
             .flatten()
             .chain(dense.into_iter().flatten())
     })
+}
+
+#[test]
+fn print_rows_match_sheet_geometry_across_disjoint_spans() {
+    let mut sheet = Sheet::new("印刷");
+    sheet.hidden_rows.extend([2, 4, 12, 17]);
+    sheet.heights.extend([(2, 35.), (3, 0.), (4, 18.), (11, 40.), (13, 25.)]);
+    let spans = [2..6, 11..16, 4..5];
+    let rows = || spans.iter().cloned();
+    let expected: Vec<_> = rows()
+        .flatten()
+        .map(|row| (row, sheet.row_height(row)))
+        .collect();
+    assert_eq!(print_rows(&sheet, rows()).collect::<Vec<_>>(), expected);
 }
 
 pub(crate) fn print_columns<'a>(
