@@ -4341,3 +4341,5 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 - Windows x64版aa54084aでMicrosoft Print to PDFへ画面操作なしに6形式を送った。標準用紙を使った計9ページで直接PDFと同じページ順、用紙寸法差は最大0.07 pt、96 dpiの描画外周の差は最大1 pxだった。元の縦書きDOCXの独自用紙74.08×95.25 mmはドライバーがA4に置き換えるため、ジョブを拒否し出力ファイルは作成しなかった。6形式の実行ではそのDOCXだけ用紙をA4にした検証コピーを使用した。証跡は `artifacts/windows-spool-standard-paper/`。
 
 - Linux x64 版 e6182969 で、再保存した XLSX・XLS・DOCX・DOC・PPTX・PPT を隔離 CUPS の raw キューへ送った。全6ジョブが完了し、受信した計9ページの PDF は各形式の直接出力とバイト単位で一致した。キューの既定は A5・3部・部単位指定なしとし、ジョブ属性は A4 または文書指定の独自用紙、1部、部単位、拡大縮小なしだった。縦書き DOCX は74.08×95.25 mmの独自用紙を指定し、PDF の両ページは210×270 ptだった。検証範囲は CUPS へのジョブ投入と受信データまで。証跡は `artifacts/linux-cups-six-format-current/comparison.json`。
+
+- A4 縦のワークシートと Letter 横の独立グラフシートを含む XLSX を Linux x64 の隔離 CUPS に2部送信した。ジョブの投入順は1→2→1→2で、用紙指定も A4→Letter→A4→Letter だった。2ページ目のみの指定では Letter の1ジョブが完了した。全5ジョブで部数は1、拡大縮小なし、受信 PDF は対応ページの直接出力とバイト一致した。実機の排紙順は別途検証が必要。証跡は `artifacts/linux-cups-mixed-paper-current/comparison.json`。
