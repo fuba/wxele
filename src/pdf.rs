@@ -95,30 +95,6 @@ fn glyph_matrix(g: &crate::layout::Glyph, page_height: f32) -> [f32; 6] {
     };
     [a, -b, -c + a * skew, d - b * skew, g.x, page_height - g.y]
 }
-fn raster_text_origin(
-    g: &crate::layout::Glyph,
-    next: Option<&crate::layout::Glyph>,
-    previous: Option<&crate::layout::Glyph>,
-) -> [f32; 2] {
-    if !g.unicode.is_empty() {
-        return [g.x, g.y];
-    }
-    let near = |x: f32, y: f32, size: f32| (x - g.x).hypot(y - g.y) <= 4. * g.size.max(size);
-    if let Some(next) = next.filter(|n| near(n.x, n.y, n.size)) {
-        return [next.x, next.y];
-    }
-    if let Some(previous) = previous {
-        let [a, b, _, _] = previous.linear_transform();
-        let point = [
-            previous.x + previous.advance * a,
-            previous.y + previous.advance * b,
-        ];
-        if near(point[0], point[1], previous.size) {
-            return point;
-        }
-    }
-    [g.x, g.y]
-}
 fn append_pdf_path(c: &mut Content, commands: &[crate::model::PathCommand], height: f32) {
     let (mut current, mut start) = ([0., 0.], [0., 0.]);
     for command in commands {
@@ -971,23 +947,10 @@ fn export_pdf(
         let binary = crate::print_color::is_black_white(page);
         let mut draws = Vec::with_capacity(page.draws.len());
         let mut semantic = BTreeMap::<usize, usize>::new();
-        // Empty combining glyphs paint at their original coordinates, but
-        // must not move the text cursor away from the next source carrier.
-        let mut next_carriers = vec![None; page.draws.len()];
-        let mut next = None;
-        for (i, draw) in page.draws.iter().enumerate().rev() {
-            next_carriers[i] = next;
-            match draw {
-                Draw::Glyph(g) if !g.unicode.is_empty() => next = Some(g),
-                Draw::Clip { .. } | Draw::ClipPolygon(_) | Draw::EndClip => next = None,
-                _ => {}
-            }
-        }
-        let mut previous = None;
         let rectangle = |x, y, w, h| [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
         let page_clip = rectangle(0., 0., page.width, page.height);
         let mut clips = Vec::new();
-        for (draw_index, draw) in page.draws.iter().enumerate() {
+        for draw in &page.draws {
             match draw {
                 Draw::Clip { x, y, w, h } => clips.push(rectangle(*x, *y, *w, *h)),
                 Draw::ClipPolygon(points) => clips.push(*points),
@@ -996,21 +959,6 @@ fn export_pdf(
                 }
                 _ => {}
             }
-            let origin = if let Draw::Glyph(g) = draw {
-                let origin = raster_text_origin(g, next_carriers[draw_index], previous);
-                if !g.unicode.is_empty() {
-                    previous = Some(g);
-                }
-                Some(origin)
-            } else {
-                if matches!(
-                    draw,
-                    Draw::Clip { .. } | Draw::ClipPolygon(_) | Draw::EndClip
-                ) {
-                    previous = None;
-                }
-                None
-            };
             let (replacement, raster) = match draw {
                 Draw::GradientFill {
                     geometry:
@@ -1143,12 +1091,12 @@ fn export_pdf(
                     candidates.push(image.clone());
                 }
             }
-            if raster {
-                let Draw::Glyph(g) = draw else { unreachable!() };
+            // Continuation glyphs contribute ink only. Some readers fall
+            // back to the code byte for an empty Type 3 Unicode mapping.
+            if raster && let Draw::Glyph(g) = draw && !g.unicode.is_empty() {
                 semantic.insert(draws.len(), raster_glyphs.len());
                 raster_glyphs.push(raster_text::RasterGlyph {
                     glyph: g.clone(),
-                    text_origin: origin.unwrap(),
                     image: replacement,
                 });
                 // Keep the source glyph/order; emission substitutes the Type 3 glyph.

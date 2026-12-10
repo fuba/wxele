@@ -6,7 +6,6 @@ use pdf_writer::{Content, Name, Pdf, Rect, Ref, Str, types::FontFlags};
 use std::collections::{BTreeMap, HashMap};
 pub(super) struct RasterGlyph {
     pub glyph: Glyph,
-    pub text_origin: [f32; 2],
     pub image: Option<Draw>,
 }
 
@@ -19,7 +18,7 @@ fn image_placement(raster: &RasterGlyph) -> Option<(usize, [f32; 6])> {
     };
     // The bitmap already includes the glyph transform. Undo the text
     // matrix so the bitmap retains its original physical coordinates.
-    let matrix = text_matrix(raster, 0.);
+    let matrix = glyph_matrix(&raster.glyph, 0.);
     let unit = 1000. / raster.glyph.size;
     let (e, f) = ((x - matrix[4]) * unit, (-matrix[5] - y - h) * unit);
     Some((
@@ -190,7 +189,6 @@ impl Fonts {
                 mapping.push_str(&format!("{} beginbfchar\n", part.len()));
                 for (i, raster) in part.iter().enumerate() {
                     let code = offset * 100 + i + 1;
-                    // Non-carrier combining glyphs paint but add no text.
                     let unicode = raster
                         .glyph
                         .unicode
@@ -229,17 +227,10 @@ impl Fonts {
         content
             .begin_text()
             .set_font(Name(&self.variants[variant].1), raster.glyph.size)
-            .set_text_matrix(text_matrix(raster, page_height))
+            .set_text_matrix(glyph_matrix(&raster.glyph, page_height))
             .show(Str(&[code]))
             .end_text();
     }
-}
-
-fn text_matrix(raster: &RasterGlyph, height: f32) -> [f32; 6] {
-    let mut matrix = glyph_matrix(&raster.glyph, height);
-    matrix[4] = raster.text_origin[0];
-    matrix[5] = height - raster.text_origin[1];
-    matrix
 }
 
 fn bitmap_matrix([a, b, c, d, _, _]: [f32; 6], [w, h, x, y]: [f32; 4]) -> [f32; 6] {
