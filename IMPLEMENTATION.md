@@ -4250,3 +4250,5 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 
 - Linux x64 の隔離 X11 環境で、65663a8d のピボット明細を作成し、XLSX に保存して PDF に出力した。長い日本語の行は既定の20 ptから54.8 ptに調整され、PDF に全文が4行で収まった。証跡は `artifacts/windows-pivot-detail-long-text/linux-verified.xlsx` と同名の PDF。
 - d8014d54 のピボット印刷を、行見出しだけを指定した表、シート側の A 列見出し、縦横の手動改ページを含む XLSX で確認した。旧版は4ページ中2ページで共通見出しが消え、修正版では4ページすべてに出た。Linux の隔離 X11 で保存し直した XLSX でも同じ文字を出力し、隔離 CUPS キューが受けた PDF は直接出力とバイト一致した。関連テスト118件、Linux ライブラリ全体2,075件が通過し、全体の4件はスキップ。証跡は `artifacts/windows-pivot-detail-long-text/pivot-print-titles-*`。
+
+- d8014d54 を含む Linux x64 版で、別名保存済みの XLS・XLSX・DOC・DOCX・PPT・PPTX を再読込し、直接 PDF と隔離 CUPS キューへの印刷を再確認した。計10ページ・8ジョブが完了し、各ジョブの PDF は直接出力の同じページ範囲とバイト一致した。以前の Linux 出力との比較では、全ページの用紙寸法と、PPT の2ページ目を除く96 dpiの描画が一致した。PPT の2ページ目ではマスターから継承された箇条書き記号が3件出力された。証跡は `artifacts/six-format-print-208320ba/`。
