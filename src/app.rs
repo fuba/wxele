@@ -7227,6 +7227,13 @@ mod format_editor_tests {
             App::event_message(event("x", keyboard::Modifiers::CTRL), ignored),
             Some(Message::GridType(_))
         ));
+        let _ = app.update(Message::CellAddressDraft("A0".into()));
+        assert_eq!(app.update(Message::SubmitCellAddress).units(), 1);
+        let _ = app.update(App::event_message(event("9", modifiers), ignored).unwrap());
+        assert!(!app.grid_inline_edit);
+        assert_eq!(app.cell_input, "5");
+        let _ = app.update(Message::CellAddressDraft("A1".into()));
+        let _ = app.update(Message::GoToCellAddress);
         let _ = app.update(App::event_message(event("6", modifiers), ignored).unwrap());
         assert!(app.grid_inline_edit);
         assert_eq!(app.cell_input, "6");
@@ -36563,6 +36570,7 @@ pub enum Message {
     ScrollSheetTo(crate::sheet_edit::Axis, u32),
     CellInput(String),
     CellAddressDraft(String),
+    SubmitCellAddress,
     GoToCellAddress,
     Commit,
     ApplyCellDraft,
@@ -45557,6 +45565,8 @@ impl App {
                             || self.ruby_preedit
                             || self.grid_context_menu.is_some()
                             || self.sheet_tab_menu
+                            || (!self.grid_inline_edit
+                                && self.cell_address != self.selection_address())
                         {
                             return Task::none();
                         }
@@ -46244,6 +46254,13 @@ impl App {
                 }
             }
             Message::CellAddressDraft(s) => self.cell_address = s,
+            Message::SubmitCellAddress => {
+                let task = self.update(Message::GoToCellAddress);
+                if task.units() == 0 && self.cell_address != self.selection_address() {
+                    return widget::operation::focus("grid-cell-address");
+                }
+                return task;
+            }
             Message::GoToCellAddress => {
                 if self.doc().kind() != Kind::Spreadsheet {
                     return Task::none();
@@ -63079,6 +63096,7 @@ impl App {
                             input: editor.into(),
                             cell_shortcuts: false,
                             selection_text: Some(&self.cell_input),
+                            release_focus_on_submit: false,
                         }))
                             .height(bounds.height)
                             .width(bounds.width)
@@ -63200,6 +63218,7 @@ impl App {
                     .cell(self.selected.0, self.selected.1)
                     .map_or("", |cell| cell.input.as_str());
                 let formula_input = grid_formula_input::GridFormulaInput {
+                    release_focus_on_submit: false,
                     selection_text: (editable && !inline && !self.ruby_preedit)
                         .then_some(formula_value),
                     cell_shortcuts: self.grid_quick_entry
@@ -63227,13 +63246,20 @@ impl App {
                 column![
                     container(
                         row![
-                            text_input("A1", &self.cell_address)
-                                .on_input(Message::CellAddressDraft)
-                                .on_submit(Message::GoToCellAddress)
-                                .size(14)
-                                .line_height(text::LineHeight::Absolute(20.into()))
-                                .padding([5, 6])
-                                .width(ui_runtime::grid_address_width(&self.cell_address)),
+                            Element::new(grid_formula_input::GridFormulaInput {
+                                input: text_input("A1", &self.cell_address)
+                                    .id("grid-cell-address")
+                                    .on_input(Message::CellAddressDraft)
+                                    .on_submit(Message::SubmitCellAddress)
+                                    .size(14)
+                                    .line_height(text::LineHeight::Absolute(20.into()))
+                                    .padding([5, 6])
+                                    .width(ui_runtime::grid_address_width(&self.cell_address))
+                                    .into(),
+                                cell_shortcuts: false,
+                                selection_text: None,
+                                release_focus_on_submit: true,
+                            }),
                             widget::tooltip(
                                 button(text("×").size(16))
                                     .width(30)

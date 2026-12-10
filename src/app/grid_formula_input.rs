@@ -22,6 +22,7 @@ pub(super) struct GridFormulaInput<'a> {
     pub(super) input: Element<'a, Message>,
     pub(super) cell_shortcuts: bool,
     pub(super) selection_text: Option<&'a str>,
+    pub(super) release_focus_on_submit: bool,
 }
 
 impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
@@ -80,6 +81,16 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        type InputState = text_input::State<<Renderer as text::Renderer>::Paragraph>;
+        let release_focus = self.release_focus_on_submit
+            && matches!(
+                event,
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    modified_key: keyboard::Key::Named(keyboard::key::Named::Enter),
+                    ..
+                })
+            )
+            && tree.children[0].state.downcast_ref::<InputState>().is_focused();
         if self.cell_shortcuts
             && matches!(
                 event,
@@ -154,7 +165,6 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
                 return;
             }
         }
-        type InputState = text_input::State<<Renderer as text::Renderer>::Paragraph>;
         let before = self
             .selection_text
             .map(|_| tree.children[0].state.downcast_ref::<InputState>().cursor());
@@ -168,6 +178,10 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
             shell,
             viewport,
         );
+        if release_focus {
+            // The next key may arrive before the app's focus operation runs.
+            tree.children[0].state.downcast_mut::<InputState>().unfocus();
+        }
         if let Some(input) = self.selection_text
             && let Some(before) = before
         {
