@@ -426,6 +426,7 @@ fn readable_name_expression(node: &Node) -> bool {
                     | "ISBLANK"
                     | "COUNTA"
                     | "PRODUCT"
+                    | "MEDIAN"
                     | "TRUNC"
                     | "ISLOGICAL"
                     | "ROUNDUP"

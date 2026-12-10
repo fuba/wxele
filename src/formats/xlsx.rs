@@ -8138,7 +8138,7 @@ fn print_aggregate(term: &str) -> Option<(&str, &str, Option<PrintCombine>)> {
     let (name, arguments) = term.strip_suffix(')')?.split_once('(')?;
     let combine: Option<PrintCombine> = match name.trim().to_ascii_uppercase().as_str() {
         "SUM" | "AVERAGE" => Some(|left, right| left + right),
-        "PRODUCT" => None,
+        "PRODUCT" | "MEDIAN" => None,
         "MIN" => Some(f64::min),
         "MAX" => Some(f64::max),
         _ => return None,
@@ -9304,9 +9304,13 @@ fn evaluate_print_arithmetic(
             let mut result = None;
             let mut count = 0u64;
             let mut product = ironcalc_base::ScaledProduct::ONE;
+            let median = name.trim().eq_ignore_ascii_case("MEDIAN");
+            let mut values = Vec::new();
             let mut include = |number| {
                 if let Some(combine) = combine {
                     result = Some(result.map_or(number, |value| combine(value, number)));
+                } else if median {
+                    values.push(number);
                 } else {
                     product.multiply(ironcalc_base::ScaledProduct::from_value(number));
                 }
@@ -9335,7 +9339,21 @@ fn evaluate_print_arithmetic(
                     include(number);
                 }
             }
-            let value = if combine.is_none() && count > 0 {
+            let value = if median {
+                if values.is_empty() {
+                    error.set(Some(Error::NUM));
+                    return None;
+                }
+                let middle = values.len() / 2;
+                let even = values.len() % 2 == 0;
+                let (lower, upper_middle, _) = values.select_nth_unstable_by(middle, f64::total_cmp);
+                if even {
+                    let lower_middle = lower.iter().copied().max_by(f64::total_cmp)?;
+                    f64::midpoint(lower_middle, *upper_middle)
+                } else {
+                    *upper_middle
+                }
+            } else if combine.is_none() && count > 0 {
                 product.value()
             } else if name.trim().eq_ignore_ascii_case("AVERAGE") {
                 let Some(total) = result else {
@@ -10137,6 +10155,34 @@ pub(super) fn resolve_dynamic_cell_range(
 pub(super) fn is_dynamic_cell_range_formula(formula: &str) -> bool {
     print_function_arguments(formula, "OFFSET").is_some()
         || index_title_arguments(formula).is_some()
+}
+
+#[test]
+fn median_print_area_follows_other_sheet_values_after_save() {
+    let mut doc = Document::new(crate::model::Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let mut values = Sheet::new("設定");
+    for (row, value) in [(1, "8"), (2, "2"), (3, "対象外")] {
+        values.ensure_cell(row, 1).input = value.into();
+    }
+    sheets[0].print.range = "OFFSET($A$1,0,0,MEDIAN(設定!$A$1:$A$3),1)".into();
+    sheets.push(values);
+    doc.recalculate();
+    let mut doc = read(write(&doc).unwrap()).unwrap();
+    doc.recalculate();
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let regions = |sheets: &[Sheet]| print_regions(None, 0, &sheets[0], sheets).unwrap().areas;
+    assert_eq!(regions(sheets), [PrintRegion::Cells((1, 1, 5, 1))]);
+    sheets[1].ensure_cell(3, 1).input = "3".into();
+    doc.recalculate();
+    let Content::Sheets(sheets) = &doc.content else {
+        unreachable!()
+    };
+    assert_eq!(regions(sheets), [PrintRegion::Cells((1, 1, 3, 1))]);
 }
 
 #[test]

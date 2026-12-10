@@ -611,6 +611,7 @@ fn xls_conditional_print_area_preserves_error_fallback_after_save() {
         ("SUBTOTAL(110,$C$1:$C$2)", 3, "", "3"),
         ("SUBTOTAL(101,$D$1:$D$2)", 4, "", "2"),
         ("AVERAGE($D$1:$D$2)", 4, "", "2"),
+        ("MEDIAN($C$1:$C$2)", 3, "=NA()", "3"),
     ] {
         let mut doc = Document::new(Kind::Spreadsheet);
         let Content::Sheets(sheets) = &mut doc.content else {
@@ -1624,6 +1625,7 @@ impl Globals {
                         (false, 198) => "ISLOGICAL",
                         (false, 212) => "ROUNDUP",
                         (false, 213) => "ROUNDDOWN",
+                        (true, 227) => "MEDIAN",
                         (false, 285) => "FLOOR",
                         (false, 288) => "CEILING",
                         (false, 337) => "POWER",
