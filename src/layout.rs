@@ -8246,13 +8246,13 @@ fn pivot_area_settings<'a>(
     let Some(axes) = titles.next().and_then(title_axes) else {
         return sheet_titles();
     };
-    let mut matching = [true; 2];
+    let mut matching = axes.map(|(_, count)| count > 0);
     for table in titles {
         let Some(other) = title_axes(table) else {
             return sheet_titles();
         };
         for axis in 0..2 {
-            matching[axis] &= axes[axis].1 > 0 && axes[axis] == other[axis];
+            matching[axis] &= axes[axis] == other[axis];
         }
     }
     if matching == [false; 2]
@@ -8264,20 +8264,12 @@ fn pivot_area_settings<'a>(
     let mut settings = settings.clone();
     settings.unsupported_print_titles.clear();
     if matching[0] {
-        settings.repeat_rows = if rows > 0 {
-            format!("{top}:{}", top + rows - 1)
-        } else {
-            String::new()
-        };
+        settings.repeat_rows = format!("{top}:{}", top + rows - 1);
     }
     if matching[1] {
-        settings.repeat_columns = if columns > 0 {
-            let first = column_heading(left, false);
-            let last = column_heading(left + columns - 1, false);
-            format!("{first}:{last}")
-        } else {
-            String::new()
-        };
+        let first = column_heading(left, false);
+        let last = column_heading(left + columns - 1, false);
+        settings.repeat_columns = format!("{first}:{last}");
     }
     Ok((Cow::Owned(settings), matching))
 }
@@ -8305,6 +8297,18 @@ fn multiple_pivots_can_share_print_titles_on_one_axis() {
         ..Default::default()
     };
     let area = (2, 1, 16, 9);
+    let row_only = [((3, 2, 8, 4), Some([2, 0]))];
+    let (titles, matching) = pivot_area_settings(&settings, area, &row_only).unwrap();
+    assert_eq!(matching, [true, false]);
+    assert_eq!(titles.repeat_rows, "3:4");
+    assert_eq!(titles.repeat_columns, "A:A");
+
+    let zero = [((3, 2, 8, 4), Some([0, 0]))];
+    let (titles, matching) = pivot_area_settings(&settings, area, &zero).unwrap();
+    assert_eq!(matching, [false, false]);
+    assert_eq!(titles.repeat_rows, "1:1");
+    assert_eq!(titles.repeat_columns, "A:A");
+
     let side_by_side = [((3, 2, 8, 4), Some([2, 1])), ((3, 6, 10, 9), Some([2, 1]))];
     let (titles, matching) = pivot_area_settings(&settings, area, &side_by_side).unwrap();
     assert_eq!(matching, [true, false]);
