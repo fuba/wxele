@@ -1553,6 +1553,10 @@ pub enum PrintField {
     Duplex,
     HeaderVariant,
     OutputLocale,
+    SheetScope,
+    SheetScopeCompact,
+    SheetMenu,
+    SheetMenuCompact,
 }
 
 #[derive(Clone, Copy)]
@@ -1590,7 +1594,7 @@ impl PrintItemChoice {
 }
 
 impl PrintField {
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 39] = [
         Self::Range,
         Self::LegacyRange,
         Self::FitWide,
@@ -1626,6 +1630,10 @@ impl PrintField {
         Self::Duplex,
         Self::HeaderVariant,
         Self::OutputLocale,
+        Self::SheetScope,
+        Self::SheetScopeCompact,
+        Self::SheetMenu,
+        Self::SheetMenuCompact,
     ];
 }
 

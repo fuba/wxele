@@ -1987,7 +1987,7 @@ impl App {
         &self,
         targets: ui_runtime::PrintTargetControls,
         compact: bool,
-        scope_width: u32,
+        scope_width: Option<u32>,
     ) -> widget::Row<'_, Message> {
         #[derive(Clone, PartialEq)]
         struct Choice {
@@ -2024,33 +2024,34 @@ impl App {
                         }),
                 )
                 .collect::<Vec<_>>();
+            let menu = ui_runtime::print_field(if compact {
+                PrintField::SheetMenuCompact
+            } else {
+                PrintField::SheetMenu
+            });
             pick_list(choices, None::<Choice>, |choice| {
                 Message::TogglePrintSheet(choice.name)
             })
-            .placeholder(if compact {
-                format!("シート {}件", self.print_sheet_names.len())
-            } else {
-                format!("追加・解除（{}件）", self.print_sheet_names.len())
-            })
-            .text_size(RIBBON_FIELD_TEXT_SIZE)
-            .padding(if compact {
-                [4, 4]
-            } else {
-                RIBBON_FIELD_PADDING
-            })
-            .width(if compact { 156 } else { 230 })
+            .placeholder(
+                menu.label
+                    .replace("{count}", &self.print_sheet_names.len().to_string()),
+            )
+            .text_size(menu.text_size)
+            .padding(menu.padding)
+            .width(menu.width)
             .into()
+        });
+        let scope = ui_runtime::print_field(if compact {
+            PrintField::SheetScopeCompact
+        } else {
+            PrintField::SheetScope
         });
         row![
             pick_list(targets.options, Some(targets.current), Message::PrintTarget)
-                .text_size(RIBBON_FIELD_TEXT_SIZE)
-                .padding(if compact {
-                    [4, 4]
-                } else {
-                    RIBBON_FIELD_PADDING
-                })
+                .text_size(scope.text_size)
+                .padding(scope.padding)
                 .style(toolbar_picker)
-                .width(scope_width)
+                .width(scope_width.unwrap_or(scope.width))
         ]
         .extend(sheet_menu)
         .spacing(4)
@@ -2061,7 +2062,7 @@ impl App {
         let targets = self.sheet_print_targets();
         let can_ignore_area = targets.ignore_area;
         column![
-            self.sheet_print_scope_picker(targets, false, 192),
+            self.sheet_print_scope_picker(targets, false, None),
             self.print_copy_controls()
                 .push(self.ignore_print_area_checkbox(can_ignore_area))
         ]
@@ -3043,7 +3044,7 @@ impl App {
         if header_flags & RIBBON_HEADER_SHEET_SCOPE != 0 {
             let targets = self.sheet_print_targets();
             let can_ignore_area = targets.ignore_area;
-            let width = compact.as_ref().map_or(176, |widths| widths.sheet_scope);
+            let width = compact.as_ref().map(|widths| widths.sheet_scope);
             let mut scope = row![self.sheet_print_scope_picker(targets, true, width)]
                 .spacing(4)
                 .align_y(iced::Alignment::Center);
@@ -8924,7 +8925,10 @@ impl App {
                         FileGroup::Separator => separator(),
                         FileGroup::Storage => group("ファイル", buttons(item)),
                         FileGroup::SheetTarget => row![
-                            group("印刷対象", self.sheet_print_target_controls()),
+                            group(
+                                &ui_runtime::print_field(PrintField::SheetScope).label,
+                                self.sheet_print_target_controls(),
+                            ),
                             separator(),
                             group("印刷解像度 DPI", self.sheet_print_resolution_controls()),
                         ]

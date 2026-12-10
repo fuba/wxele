@@ -4768,6 +4768,10 @@ pub extern "C" fn print_field(index: u32, part: u32) -> u64 {
         SlideRange => ("例 1,3-5", 128, ""),
         SlideScope => ("出力対象", 128, ""),
         SlideShow => ("文書の再生設定", 128, ""),
+        SheetScope => ("印刷対象", 192, ""),
+        SheetScopeCompact => ("印刷対象", 176, ""),
+        SheetMenu => ("追加・解除（{count}件）", 230, ""),
+        SheetMenuCompact => ("シート {count}件", 156, ""),
         PartialBreaks => (
             "B20:F20, C2:C8",
             205,
@@ -4779,6 +4783,7 @@ pub extern "C" fn print_field(index: u32, part: u32) -> u64 {
         1 => {
             let (caption, text_size, [vertical, horizontal]) = match item {
                 Copies | OutputPages => (14, 16, [4, 6]),
+                SheetScopeCompact | SheetMenuCompact => (13, ui_abi::RIBBON_FIELD_TEXT_SIZE, [4, 4]),
                 _ => (13, ui_abi::RIBBON_FIELD_TEXT_SIZE, ui_abi::RIBBON_FIELD_PADDING),
             };
             u64::from_le_bytes([width, caption, 0, text_size, vertical, horizontal, 0, 0])

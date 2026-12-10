@@ -8747,13 +8747,23 @@ mod tests {
                     spec.text_size,
                     f32::from(crate::ui_abi::RIBBON_FIELD_TEXT_SIZE)
                 );
-                assert_eq!(
-                    spec.padding,
-                    crate::ui_abi::RIBBON_FIELD_PADDING.map(u16::from)
-                );
+                let padding = match field {
+                    PrintField::SheetScopeCompact | PrintField::SheetMenuCompact => [4, 4],
+                    _ => crate::ui_abi::RIBBON_FIELD_PADDING.map(u16::from),
+                };
+                assert_eq!(spec.padding, padding);
             }
         }
         assert_eq!(print_field(PrintField::PaperWidth).label, "幅");
+        for (item, label, width) in [
+            (PrintField::SheetScope, "印刷対象", 192),
+            (PrintField::SheetScopeCompact, "印刷対象", 176),
+            (PrintField::SheetMenu, "追加・解除（{count}件）", 230),
+            (PrintField::SheetMenuCompact, "シート {count}件", 156),
+        ] {
+            let field = print_field(item);
+            assert_eq!((&*field.label, field.width), (label, width));
+        }
         assert!(
             print_field(PrintField::FitTall)
                 .hint
