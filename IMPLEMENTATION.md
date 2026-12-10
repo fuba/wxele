@@ -4282,3 +4282,5 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 - 小さい画面で初期ウィンドウが収まらない場合、起動時にモニターの寸法に合わせて縮め、最小寸法も同じ範囲に収める。隔離 X11 の960×640では旧版が1460×940で開き、修正版は944×584で開いた。右送りのボタンでふりがな操作を表示できた。1600×1050では従来の1460×940で開いた。証跡は `artifacts/window-startup-fit/`。Windows と macOS の実画面は未検証。
 
 - 1d7ec42d の Windows x64 リリース構成で `cargo check --locked --offline --all-targets` が通過した。隔離 Linux X11 の1280×720、システム倍率125%、アプリ倍率130%では1254×629のウィンドウで起動した。リボンを右送りでき、折りたたみで表示される作業領域が広がった。Windows 実画面と macOS 実機は未検証。証跡は `artifacts/window-startup-fit/high-dpi-*.png` と `high-dpi.geometry`。
+
+- 1d7ec42d の Linux x64 版で Apache POI の実ファイル WithChart.xls・SimpleScatterChart.xls・SimpleChart.xls を隔離 X11 から XLSX に変換した。折れ線・散布図・棒の計6ページで、変換前後の用紙寸法・抽出文字と96 dpiの描画が一致した。散布図の元データを B3 の1.5から7.5へ変更して XLS と XLSX に保存し、埋め込みと独立グラフシートの両方で印刷描画が更新された。編集後の両形式の出力は96 dpiで画素一致した。証跡は `artifacts/xls-chart-print-roundtrip-1d7ec42d/`。
