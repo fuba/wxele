@@ -35068,6 +35068,24 @@ mod format_editor_tests {
                 assert_eq!(app.secondary_chart_gridlines, [false, true]);
                 assert!(!app.secondary_chart_reversed);
                 assert_eq!(app.secondary_chart_title, "副軸売上");
+                let category_title = "第2項目軸\nTiếng Việt 🦀";
+                let _ = app.update(Message::SecondaryCategoryTitleEditor(
+                    text_editor::Action::Edit(text_editor::Edit::Paste(std::sync::Arc::new(
+                        category_title.to_owned(),
+                    ))),
+                ));
+                let _ = app.update(Message::ApplySecondaryCategoryTitle);
+                let reopened = formats::xlsx::read(formats::xlsx::write(app.doc()).unwrap()).unwrap();
+                let Content::Sheets(sheets) = &reopened.content else {
+                    unreachable!()
+                };
+                let axis = sheets[0].charts[0].shared_axis_series[0]
+                    .secondary_axis.as_ref().unwrap();
+                assert_eq!(axis.category_title.as_ref().unwrap().title, category_title);
+                assert!(axis.category_title.as_ref().unwrap().axis_hidden);
+                assert_eq!(axis.display.title, "副軸売上");
+                let _ = app.update(Message::Undo);
+                assert!(app.secondary_category_title_editor.text().is_empty());
                 assert_eq!(app.secondary_chart_side, (true, true));
                 assert_eq!(app.secondary_chart_crossing, "自動");
                 assert_eq!(app.secondary_chart_label_rotation, "0");
@@ -36872,6 +36890,8 @@ pub enum Message {
     SecondaryChartVisibleDraft(bool),
     SecondaryChartTitleDraft(String),
     SecondaryChartTitleEditor(text_editor::Action),
+    SecondaryCategoryTitleEditor(text_editor::Action),
+    ApplySecondaryCategoryTitle,
     SecondaryChartCrossingDraft(String),
     SecondaryChartLabelRotationDraft(String),
     SecondaryChartLabelStackedDraft(bool),
@@ -38122,6 +38142,7 @@ pub struct App {
     secondary_chart_category_crossing: Option<String>,
     secondary_chart_title: String,
     secondary_chart_title_editor: text_editor::Content,
+    secondary_category_title_editor: text_editor::Content,
     secondary_chart_display_unit: (String, bool),
     chart_date_bounds_draft: [String; 2],
     chart_date_interval_drafts: [(String, &'static str); 2],
@@ -39253,6 +39274,7 @@ impl App {
             secondary_chart_category_crossing: None,
             secondary_chart_title: String::new(),
             secondary_chart_title_editor: text_editor::Content::new(),
+            secondary_category_title_editor: text_editor::Content::new(),
             secondary_chart_display_unit: (String::new(), true),
             chart_date_bounds_draft: Default::default(),
             chart_date_interval_drafts: std::array::from_fn(|_| (String::new(), "日")),
@@ -53927,6 +53949,10 @@ impl App {
                     .text()
                     .replace("\r\n", "\n");
             }
+            Message::SecondaryCategoryTitleEditor(action) => {
+                self.secondary_category_title_editor.perform(action);
+            }
+            Message::ApplySecondaryCategoryTitle => self.apply_secondary_category_title(),
             Message::SecondaryChartCrossingDraft(value) => self.secondary_chart_crossing = value,
             Message::SecondaryChartLabelRotationDraft(value) => {
                 self.secondary_chart_label_rotation = value

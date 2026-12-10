@@ -7698,6 +7698,31 @@ impl App {
                 .align_y(iced::Alignment::Center),
             ));
         }
+        if chart.shared_axis_series.iter().any(|series| {
+            series
+                .secondary_axis
+                .as_ref()
+                .is_some_and(|axis| axis.category_source_id.is_some())
+        }) {
+            controls.push(group(
+                "第2項目軸タイトル",
+                row![
+                    chart_title_editor(
+                        &self.secondary_category_title_editor,
+                        crate::ui_abi::ChartSourceControl::AxisTitle,
+                        editable.then_some(Message::SecondaryCategoryTitleEditor),
+                    ),
+                    compact_toggle(
+                        IconKind::Save,
+                        "適用",
+                        editable.then_some(Message::ApplySecondaryCategoryTitle),
+                        false,
+                    ),
+                ]
+                .spacing(3)
+                .align_y(iced::Alignment::Center),
+            ));
+        }
         controls
     }
 

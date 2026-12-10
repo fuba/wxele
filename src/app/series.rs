@@ -2663,6 +2663,7 @@ impl App {
     }
 
     fn sync_secondary_chart_scale(&mut self) {
+        let mut category_title = String::new();
         (
             self.secondary_chart_scale,
             self.secondary_chart_format,
@@ -2694,6 +2695,15 @@ impl App {
                 .shared_axis_series
                 .iter()
                 .find_map(|member| member.secondary_axis.as_ref())?;
+            if let Some(labels) = chart
+                .shared_axis_series
+                .iter()
+                .filter_map(|member| member.secondary_axis.as_ref())
+                .find_map(|axis| axis.category_title.as_ref())
+            {
+                category_title =
+                    chart_title_draft(&labels.title, labels.title_reference.as_deref());
+            }
             let [minimum, maximum, log_base, major] = [
                 axis.scale.minimum,
                 axis.scale.maximum,
@@ -2762,6 +2772,46 @@ impl App {
         .unwrap_or_default();
         self.secondary_chart_title_editor =
             text_editor::Content::with_text(&self.secondary_chart_title);
+        self.secondary_category_title_editor = text_editor::Content::with_text(&category_title);
+    }
+
+    pub(super) fn apply_secondary_category_title(&mut self) {
+        let Some(selection) = self.editable_chart_frame_selection() else {
+            return;
+        };
+        let input = self
+            .secondary_category_title_editor
+            .text()
+            .replace("\r\n", "\n");
+        if input.chars().any(|ch| ch.is_control() && ch != '\n') {
+            self.status = "軸タイトルに改行以外の制御文字は使えません。".into();
+            return;
+        }
+        let Content::Sheets(sheets) = &self.doc().content else {
+            return;
+        };
+        let result = parse_chart_title_draft(&input, &sheets[self.sheet], sheets).and_then(
+            |(title, reference)| {
+                formats::charts::edit_secondary_category_title(
+                    self.doc(),
+                    self.sheet,
+                    selection,
+                    &title,
+                    reference.as_deref(),
+                )
+            },
+        );
+        match result {
+            Ok(Some(doc)) => {
+                self.checkpoint(false);
+                self.tabs[self.active].doc = doc;
+                self.preview = false;
+                self.status = "第2項目軸のタイトルを変更しました".into();
+                self.persist();
+            }
+            Ok(None) => {}
+            Err(error) => self.status = error,
+        }
     }
 
     pub(super) fn apply_secondary_chart_scale(&mut self) {

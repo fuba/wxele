@@ -16707,6 +16707,78 @@ pub(crate) fn edit_secondary_chart_scale(
     Ok(Some(edited))
 }
 
+pub(crate) fn edit_secondary_category_title(
+    doc: &Document,
+    sheet_index: usize,
+    selection: (usize, bool),
+    title: &str,
+    reference: Option<&str>,
+) -> Result<Option<Document>> {
+    let staged = super::materialize_sheet_edit(doc)?;
+    let Content::Sheets(sheets) = &staged.content else {
+        return Err("表計算ではありません".into());
+    };
+    let chart = sheets
+        .get(sheet_index)
+        .and_then(|sheet| sheet.chart_for_print(selection))
+        .ok_or("編集するグラフがありません")?;
+    let axis = chart
+        .shared_axis_series
+        .iter()
+        .filter_map(|series| series.secondary_axis.as_ref())
+        .find(|axis| axis.category_source_id.is_some())
+        .ok_or("第2項目軸を特定できません")?;
+    let previous = axis.category_title.as_ref();
+    let previous_reference = previous.and_then(|labels| labels.title_reference.as_deref());
+    let previous_title = previous.map_or("", |labels| labels.title.as_str());
+    if reference == previous_reference && (reference.is_some() || title == previous_title) {
+        return Ok(None);
+    }
+    let part = chart
+        .source_part
+        .as_deref()
+        .ok_or("グラフの参照元がありません")?;
+    if !chart_part_is_unique(sheets, part) {
+        return Err("共有グラフの軸は編集できません".into());
+    }
+    let mut package = staged
+        .package
+        .as_deref()
+        .ok_or("参照元パッケージがありません")?
+        .clone();
+    let mut xml = package.get(part)?;
+    let prefix = chart_title_prefix(&xml);
+    let plot = xml
+        .child_ns_mut("chart", C)
+        .and_then(|chart| chart.child_ns_mut("plotArea", C))
+        .ok_or("グラフ領域がありません")?;
+    let matches_axis = |node: &Element| {
+        matches!(node.local(), "catAx" | "dateAx")
+            && node.namespace_uri() == Some(C)
+            && node
+                .child_ns("axId", C)
+                .and_then(|id| id.attr("val"))
+                .and_then(|value| value.trim().parse::<u32>().ok())
+                == axis.category_source_id
+    };
+    if plot.elements().filter(|node| matches_axis(node)).count() != 1 {
+        return Err("第2項目軸を特定できません".into());
+    }
+    let element = plot.elements_mut().find(|node| matches_axis(node)).unwrap();
+    let mut runs = Vec::new();
+    if reference.is_none()
+        && let Some(previous) = previous
+    {
+        runs = previous.title_runs.clone();
+        remap_chart_title_runs(&mut runs, previous_title, title);
+    }
+    write_axis_title(element, title, &runs, reference, &prefix)?;
+    package.put(part, &xml);
+    let mut edited = super::reload_sheet_edit(&staged, package)?;
+    edited.dirty = true;
+    Ok(Some(edited))
+}
+
 pub(crate) fn reset_secondary_chart_label_format(
     doc: &Document,
     sheet_index: usize,
