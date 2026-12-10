@@ -5450,7 +5450,7 @@ pub(super) fn read_chart(
         (None, None)
     };
     let read_labels =
-        |series| read_styled_pie_labels(group, series, xml.child("txPr"), font_theme, theme);
+        |series| read_styled_pie_labels(group, series, xml.child_ns("txPr", C), font_theme, theme);
     let pie = PieOptions {
         series_name,
         series_name_cell: primary_name_cell,
@@ -10891,7 +10891,7 @@ pub(crate) fn new_doughnut_ring(
             .ok_or("ドーナツグラフがありません")?;
         let font_theme = package.and_then(chart_font_theme);
         let theme = package.map(super::shapes::theme).unwrap_or_default();
-        read_styled_pie_labels(group, None, root.child("txPr"), font_theme.as_ref(), &theme)
+        read_styled_pie_labels(group, None, root.child_ns("txPr", C), font_theme.as_ref(), &theme)
     } else {
         PieLabels::default()
     };
@@ -11918,8 +11918,8 @@ pub(super) fn read_axis_label_style(
     theme: Option<&Element>,
     colors: &BTreeMap<String, [u8; 3]>,
 ) -> Option<PieLabelTextStyle> {
-    let defaults = chart.child("txPr");
-    let local = axis.child("txPr");
+    let defaults = chart.child_ns("txPr", C);
+    let local = axis.child_ns("txPr", C);
     if defaults.is_none() && local.is_none() {
         return None;
     }
@@ -12071,7 +12071,7 @@ fn read_chart_text_node(
     size: f32,
     bold: bool,
 ) -> (String, Option<PieLabelTextStyle>, Vec<PieLabelRun>) {
-    let defaults = title.child("txPr");
+    let defaults = title.child_ns("txPr", C);
     let rich = title.child("tx").and_then(|tx| tx.child_ns("rich", C));
     let mut style = Style {
         size,
@@ -12347,8 +12347,8 @@ pub(super) fn read_legend_text(
     kind: &str,
     colors: &BTreeMap<String, [u8; 3]>,
 ) -> Option<Style> {
-    let root = xml.child("txPr");
-    let local = legend_node(xml).and_then(|l| l.child("txPr"));
+    let root = xml.child_ns("txPr", C);
+    let local = legend_node(xml).and_then(|l| l.child_ns("txPr", C));
     if root.is_none() && local.is_none() {
         return None;
     }
@@ -12372,7 +12372,7 @@ fn update_legend_text(
 ) -> Result<()> {
     let Some(style) = style else {
         if full {
-            legend.remove("txPr");
+            legend.remove_ns("txPr", C);
         }
         return Ok(());
     };
@@ -12383,19 +12383,63 @@ fn update_legend_text(
     {
         return Err("凡例の文字書式が不正です".into());
     }
-    if legend.child("txPr").is_none() {
+    if legend.child_ns("txPr", C).is_none() {
         let pos = legend
             .children
             .iter()
-            .position(|n| matches!(n,Node::Element(e) if e.local()=="extLst"))
+            .position(|n| matches!(n,Node::Element(e) if e.local()=="extLst" && e.namespace_uri() == Some(C)))
             .unwrap_or(legend.children.len());
         legend
             .children
-            .insert(pos, Node::Element(Element::new(&qualified(legend, "txPr"))));
+            .insert(pos, Node::Element(legend.new_child("txPr")));
     }
-    let tx = legend.child_mut("txPr").unwrap();
+    let tx = legend.child_ns_mut("txPr", C).unwrap();
     write_chart_text_properties(tx, style, if full { LegendTextEdits::all() } else { edits });
     Ok(())
+}
+
+#[test]
+fn updating_or_resetting_legend_style_preserves_extension_text_properties() {
+    let extension = "urn:chart-extension";
+    let xml = format!(
+        r#"<c:chartSpace xmlns:c="{C}" xmlns:o="{extension}" xmlns:d="{A}">
+          <o:txPr><d:p><d:pPr><d:defRPr lang="ko-KR"/></d:pPr></d:p></o:txPr>
+          <c:chart><c:legend>
+            <o:txPr marker="keep"/>
+            <c:extLst/>
+          </c:legend></c:chart>
+        </c:chartSpace>"#
+    );
+    let mut xml = super::xml::parse(xml.as_bytes()).unwrap();
+    let colors = BTreeMap::new();
+    assert!(read_legend_text(None, &xml, "棒", &colors).is_none());
+    let mut chart: Chart = serde_json::from_value(
+        serde_json::json!({"kind":"棒","title":"凡例","range":"A1:B3"}),
+    )
+    .unwrap();
+    chart.series_legend = true;
+    chart.legend_text = Some(Style {
+        size: 14.,
+        ..Default::default()
+    });
+    chart.edits.legend_text.size = true;
+    update_legend(&mut xml, &chart, false).unwrap();
+    let mut reopened = super::xml::parse(&xml.bytes()).unwrap();
+    let style = read_legend_text(None, &reopened, "棒", &colors).unwrap();
+    assert_eq!(style.size, 14.);
+    assert_eq!(style.text_language, None);
+    let legend = reopened
+        .child_ns_mut("chart", C)
+        .unwrap()
+        .child_ns_mut("legend", C)
+        .unwrap();
+    assert!(legend.child_ns("txPr", C).is_some());
+    update_legend_text(legend, None, LegendTextEdits::default(), true).unwrap();
+    assert!(legend.child_ns("txPr", C).is_none());
+    assert_eq!(
+        legend.child_ns("txPr", extension).unwrap().attr("marker"),
+        Some("keep")
+    );
 }
 
 fn ensure_chart_text_child<'a>(
