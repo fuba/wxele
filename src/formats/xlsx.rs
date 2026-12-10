@@ -8132,18 +8132,27 @@ fn print_operand(term: &str) -> (&str, &str, usize) {
     (prefix, operand, percentages)
 }
 
-type PrintCombine = fn(f64, f64) -> f64;
+#[derive(Clone, Copy)]
+enum PrintAggregate {
+    Sum,
+    Average,
+    Product,
+    Median,
+    Extreme(fn(f64, f64) -> f64),
+}
 
-fn print_aggregate(term: &str) -> Option<(&str, &str, Option<PrintCombine>)> {
+fn print_aggregate(term: &str) -> Option<(&str, &str, PrintAggregate)> {
     let (name, arguments) = term.strip_suffix(')')?.split_once('(')?;
-    let combine: Option<PrintCombine> = match name.trim().to_ascii_uppercase().as_str() {
-        "SUM" | "AVERAGE" => Some(|left, right| left + right),
-        "PRODUCT" | "MEDIAN" => None,
-        "MIN" => Some(f64::min),
-        "MAX" => Some(f64::max),
+    let aggregate = match name.trim().to_ascii_uppercase().as_str() {
+        "SUM" => PrintAggregate::Sum,
+        "AVERAGE" => PrintAggregate::Average,
+        "PRODUCT" => PrintAggregate::Product,
+        "MEDIAN" => PrintAggregate::Median,
+        "MIN" => PrintAggregate::Extreme(f64::min),
+        "MAX" => PrintAggregate::Extreme(f64::max),
         _ => return None,
     };
-    Some((name, arguments, combine))
+    Some((name, arguments, aggregate))
 }
 
 enum PrintScalar {
@@ -9296,23 +9305,26 @@ fn evaluate_print_arithmetic(
                 .any(|function| name.trim().eq_ignore_ascii_case(function))
         {
             print_count_arguments(sheet, leaf, name.trim(), arguments)?
-        } else if let Some((name, arguments, combine)) = print_aggregate(term) {
+        } else if let Some((_, arguments, aggregate)) = print_aggregate(term) {
             let arguments = defined_areas(arguments);
             if arguments.len() > 255 {
                 return None;
             }
-            let mut result = None;
+            let mut extreme = None;
             let mut count = 0u64;
+            let mut sum = ironcalc_base::ScaledSum::ZERO;
             let mut product = ironcalc_base::ScaledProduct::ONE;
-            let median = name.trim().eq_ignore_ascii_case("MEDIAN");
             let mut values = Vec::new();
             let mut include = |number| {
-                if let Some(combine) = combine {
-                    result = Some(result.map_or(number, |value| combine(value, number)));
-                } else if median {
-                    values.push(number);
-                } else {
-                    product.multiply(ironcalc_base::ScaledProduct::from_value(number));
+                match aggregate {
+                    PrintAggregate::Sum | PrintAggregate::Average => sum.add(number),
+                    PrintAggregate::Product => {
+                        product.multiply(ironcalc_base::ScaledProduct::from_value(number));
+                    }
+                    PrintAggregate::Median => values.push(number),
+                    PrintAggregate::Extreme(combine) => {
+                        extreme = Some(extreme.map_or(number, |value| combine(value, number)));
+                    }
                 }
                 count += 1;
             };
@@ -9339,30 +9351,32 @@ fn evaluate_print_arithmetic(
                     include(number);
                 }
             }
-            let value = if median {
-                if values.is_empty() {
+            let value = match aggregate {
+                PrintAggregate::Sum => sum.divided_by(1.),
+                PrintAggregate::Average if count == 0 => {
+                    error.set(Some(Error::DIV));
+                    return None;
+                }
+                PrintAggregate::Average => sum.divided_by(count as f64),
+                PrintAggregate::Product if count == 0 => 0.,
+                PrintAggregate::Product => product.value(),
+                PrintAggregate::Median if values.is_empty() => {
                     error.set(Some(Error::NUM));
                     return None;
                 }
-                let middle = values.len() / 2;
-                let even = values.len() % 2 == 0;
-                let (lower, upper_middle, _) = values.select_nth_unstable_by(middle, f64::total_cmp);
-                if even {
-                    let lower_middle = lower.iter().copied().max_by(f64::total_cmp)?;
-                    f64::midpoint(lower_middle, *upper_middle)
-                } else {
-                    *upper_middle
+                PrintAggregate::Median => {
+                    let middle = values.len() / 2;
+                    let even = values.len() % 2 == 0;
+                    let (lower, upper_middle, _) =
+                        values.select_nth_unstable_by(middle, f64::total_cmp);
+                    if even {
+                        let lower_middle = lower.iter().copied().max_by(f64::total_cmp)?;
+                        f64::midpoint(lower_middle, *upper_middle)
+                    } else {
+                        *upper_middle
+                    }
                 }
-            } else if combine.is_none() && count > 0 {
-                product.value()
-            } else if name.trim().eq_ignore_ascii_case("AVERAGE") {
-                let Some(total) = result else {
-                    error.set(Some(Error::DIV));
-                    return None;
-                };
-                total / count as f64
-            } else {
-                result.unwrap_or(0.)
+                PrintAggregate::Extreme(_) => extreme.unwrap_or(0.),
             };
             (value, dynamic)
         } else {
@@ -10155,6 +10169,27 @@ pub(super) fn resolve_dynamic_cell_range(
 pub(super) fn is_dynamic_cell_range_formula(formula: &str) -> bool {
     print_function_arguments(formula, "OFFSET").is_some()
         || index_title_arguments(formula).is_some()
+}
+
+#[test]
+fn average_print_area_does_not_overflow_when_the_average_is_finite() {
+    let mut doc = Document::new(crate::model::Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    for row in 1..=2 {
+        sheets[0].ensure_cell(row, 3).input = "1E308".into();
+    }
+    sheets[0].print.range = "OFFSET($A$1,0,0,AVERAGE($C$1:$C$2)/1E308*2,1)".into();
+    doc.recalculate();
+    let doc = read(write(&doc).unwrap()).unwrap();
+    let Content::Sheets(sheets) = &doc.content else {
+        unreachable!()
+    };
+    assert_eq!(
+        print_regions(None, 0, &sheets[0], sheets).unwrap().areas,
+        [PrintRegion::Cells((1, 1, 2, 1))]
+    );
 }
 
 #[test]
