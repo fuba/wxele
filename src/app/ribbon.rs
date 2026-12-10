@@ -16658,6 +16658,15 @@ impl App {
                         true,
                         (has_readings && editable).then_some(Message::ApplySheetPhoneticSize),
                     ),
+                    hint(
+                        command_toggle_button(
+                            AutoFit,
+                            "行高調整",
+                            (has_readings && editable).then_some(Message::AutoFitRows),
+                            false,
+                        ),
+                        "選択したセルの行を、親文字と表示中のふりがなが収まる高さに調整します",
+                    ),
                 ]
                 .spacing(4)
                 .align_y(iced::Alignment::Center),
