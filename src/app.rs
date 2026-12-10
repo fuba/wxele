@@ -9259,6 +9259,22 @@ mod format_editor_tests {
             resize_enabled: false,
             ..grid.clone()
         };
+        for point in [boundary, row_divider] {
+            assert!(formula_grid.dimension_boundary_at(point, bounds).is_none());
+            let (axis, index) = formula_grid.dimension_heading_at(point, bounds).unwrap();
+            let mut state = GridState::default();
+            let cursor = mouse::Cursor::Available(point);
+            assert_eq!(
+                canvas::Program::mouse_interaction(&formula_grid, &state, bounds, cursor),
+                mouse::Interaction::Pointer
+            );
+            assert!(matches!(
+                canvas::Program::update(&formula_grid, &mut state, &press, bounds, cursor)
+                    .and_then(|action| action.into_inner().0),
+                Some(Message::GridBeginDimensionDrag(actual_axis, actual_index, false))
+                    if actual_axis == axis && actual_index == index
+            ));
+        }
         assert!(
             read_only_grid
                 .dimension_boundary_at(boundary, bounds)
@@ -65404,7 +65420,7 @@ impl Grid<'_> {
         bounds: Rectangle,
     ) -> Option<(crate::sheet_edit::Axis, u32)> {
         use crate::sheet_edit::Axis;
-        if !self.resize_enabled {
+        if !self.resize_enabled || self.formula_picking {
             return None;
         }
         let corner = self.heading_corner(bounds.width)?;
@@ -66846,7 +66862,7 @@ impl canvas::Program<Message> for Grid<'_> {
                         .is_some_and(|corner| corner.contains(point))
                 });
                 let boundary = point
-                    .filter(|_| !state.shift_down && !self.formula_picking)
+                    .filter(|_| !state.shift_down)
                     .and_then(|point| self.dimension_boundary_at(point, bounds));
                 let heading = if boundary.is_none() && !corner {
                     point.and_then(|point| self.dimension_heading_at(point, bounds))
@@ -66970,7 +66986,6 @@ impl canvas::Program<Message> for Grid<'_> {
         }
         if matches!(event, E::Press)
             && !state.shift_down
-            && !self.formula_picking
             && let Some(point) = point
             && let Some((axis, index)) = self.dimension_boundary_at(point, bounds)
         {
