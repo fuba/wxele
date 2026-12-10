@@ -200,6 +200,9 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
                 Some(canvas::Action::capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                if !cursor.is_over(bounds) {
+                    state.wheel = Default::default();
+                }
                 let grab = state.grab.as_mut()?;
                 let coordinate = self.coordinate(local(*position));
                 Some(seek(coordinate, grab))
@@ -331,10 +334,11 @@ fn scrollbar_control_wheel_zooms_on_both_axes_and_resets_on_focus_loss() {
             row_order: None,
         };
         let mut state = ScrollbarState::default();
-        let mut send = |event| {
+        let mut send_at = |event, cursor| {
             canvas::Program::update(&bar, &mut state, &event, bounds, cursor)
                 .and_then(|action| action.into_inner().0)
         };
+        let mut send = |event| send_at(event, cursor);
         let wheel = |x, y| {
             canvas::Event::Mouse(mouse::Event::WheelScrolled {
                 delta: mouse::ScrollDelta::Pixels { x, y },
@@ -366,6 +370,22 @@ fn scrollbar_control_wheel_zooms_on_both_axes_and_resets_on_focus_loss() {
             Axis::Row => assert!(second.is_none()),
             Axis::Column => assert!(matches!(second, Some(Message::Scroll(0, 1)))),
         }
+        send(canvas::Event::Keyboard(keyboard::Event::ModifiersChanged(
+            keyboard::Modifiers::CTRL,
+        )));
+        assert!(send(wheel(0., 20.)).is_none());
+        let outside = Point::new(101., 101.);
+        for position in [outside, cursor.position().unwrap()] {
+            send_at(
+                canvas::Event::Mouse(mouse::Event::CursorMoved { position }),
+                mouse::Cursor::Available(position),
+            );
+        }
+        assert!(send_at(wheel(0., 20.), cursor).is_none());
+        assert!(matches!(
+            send_at(wheel(0., 20.), cursor),
+            Some(Message::StepUiScale(1))
+        ));
     }
 }
 
