@@ -509,8 +509,8 @@ try {
         $wslLock = Enter-WslBuildLock $env:WXELE_CARGO_WSL_TARGET
     }
     $limitBytes = Get-TargetBudget -Report
-    $null = Clear-OverBudgetTarget -Arguments (@($Command) + $CargoArguments)
     if ($limitBytes -eq 0) { throw 'Other reserved build output has used the entire 5 GB budget.' }
+    $null = Clear-OverBudgetTarget -Arguments (@($Command) + $CargoArguments)
     if ($Command -eq 'test' -and (Test-DefaultSuiteArguments)) {
         exit (Invoke-DefaultTestSuite)
     }

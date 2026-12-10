@@ -67,7 +67,15 @@ try {
     foreach ($cache in $registry, $git) {
         [IO.File]::WriteAllBytes((Join-Path $cache.FullName 'probe'), [byte[]]::new(600000))
     }
+    $existingTarget = $scratch.CreateSubdirectory('target')
+    $existingArtifact = Join-Path $existingTarget.FullName 'existing-artifact'
+    [IO.File]::WriteAllText($existingArtifact, 'keep existing Cargo output')
     Assert-GuardError -Expected 'entire 5 GB budget' -Reserved '4999000000'
+    if ([IO.File]::ReadAllText($existingArtifact) -cne 'keep existing Cargo output') {
+        throw 'The target was modified when the other caches used the entire budget.'
+    }
+    Remove-Item -LiteralPath $existingArtifact
+    [IO.Directory]::Delete($existingTarget.FullName)
     $extraCache = $scratch.CreateSubdirectory('extra cache')
     $extraProbe = Join-Path $extraCache.FullName 'probe'
     [IO.File]::WriteAllBytes($extraProbe, [byte[]]::new(600000))
