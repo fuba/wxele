@@ -11911,7 +11911,9 @@ pub(super) fn read_axis_label_style(
     for body in [defaults, local].into_iter().flatten() {
         apply_chart_text_style(body, &mut style, theme, colors);
     }
-    style.text_language = local.and_then(chart_paragraph_language).map(str::to_owned);
+    if let Some(language) = local.and_then(chart_paragraph_language) {
+        style.text_language = Some(language.to_owned());
+    }
     if style.east_asian_font.as_deref() == Some(style.font.as_str()) {
         style.east_asian_font = None;
     }
@@ -11923,15 +11925,31 @@ fn axis_ticks_use_the_axis_text_language() {
     let xml = format!(
         r#"<c:chartSpace xmlns:c="{C}" xmlns:a="{A}">
       <c:valAx><c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr lang="ko-KR"/></a:pPr></a:p></c:txPr></c:valAx>
+      <c:valAx><c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz="1000"/></a:pPr></a:p></c:txPr></c:valAx>
+      <c:catAx><c:txPr><a:bodyPr/><a:lstStyle><a:lvl1pPr><a:defRPr lang="zh-TW"/></a:lvl1pPr></a:lstStyle><a:p/></c:txPr></c:catAx>
+      <c:dateAx/>
       <c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr lang="ja-JP"/></a:pPr></a:p></c:txPr>
     </c:chartSpace>"#
     );
     let root = super::xml::parse(xml.as_bytes()).unwrap();
-    let axis = root.child_ns("valAx", C).unwrap();
-    let style = read_axis_label_style(&root, axis, None, &BTreeMap::new())
-        .unwrap()
-        .style();
-    assert_eq!(style.text_language.as_deref(), Some("ko-KR"));
+    let colors = BTreeMap::new();
+    let styles: Vec<_> = root
+        .elements()
+        .filter(|axis| matches!(axis.local(), "valAx" | "catAx" | "dateAx"))
+        .map(|axis| read_axis_label_style(&root, axis, None, &colors).unwrap())
+        .collect();
+    assert_eq!(
+        styles
+            .iter()
+            .map(|style| (style.text_language.as_deref(), style.size_hundredths))
+            .collect::<Vec<_>>(),
+        [
+            (Some("ko-KR"), 800),
+            (Some("ja-JP"), 1000),
+            (Some("zh-TW"), 800),
+            (Some("ja-JP"), 800),
+        ]
+    );
 }
 
 pub(super) fn title_reference(parent: &Element, prefer_cached_points: bool) -> Option<String> {
