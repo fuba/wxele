@@ -999,6 +999,15 @@ fn xls_conversion_accepts_only_default_materialized_worksheet_margins() {
             assert!(!equivalent_for_xls(source, package(changed)), "{changed}");
         }
     }
+    let invalid = package(r#"<pageMargins left="0" header="-1"/>"#);
+    assert!(equivalent_for_xls(
+        &invalid,
+        package(r#"<pageMargins left="0" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>"#),
+    ));
+    assert!(!equivalent_for_xls(
+        &invalid,
+        package(r#"<pageMargins left="0" header="0.2"/>"#),
+    ));
 }
 
 #[test]
@@ -3229,10 +3238,11 @@ pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) 
                 ];
                 if let Some(original_margins) = original.child_ns("pageMargins", NS) {
                     for (attribute, default) in points {
+                        // The worksheet reader substitutes the standard margin for invalid values.
+                        let effective_points =
+                            margin_points(original_margins, attribute).unwrap_or(default);
                         let same_points =
-                            margin_points(original_margins, attribute).is_some_and(|points| {
-                                margin_points(margins, attribute) == Some(points)
-                            });
+                            margin_points(margins, attribute) == Some(effective_points);
                         match (original_margins.attr(attribute), margins.attr(attribute)) {
                             (None, Some(_)) if margin_points(margins, attribute) == Some(default) => {
                                 margins.remove_attribute(attribute);
