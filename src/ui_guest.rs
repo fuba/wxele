@@ -2998,6 +2998,25 @@ pub extern "C" fn grid_drag_edge(position: f32, start: f32, end: f32, reversed: 
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn grid_frozen_drag_step(
+    step: i32,
+    index: u32,
+    frozen: u32,
+    position: f32,
+    start: f32,
+    end: f32,
+) -> i32 {
+    if index > frozen {
+        step
+    } else if position >= start && position < end {
+        0
+    } else {
+        // Only allow scrolling back past the leading edge of a frozen pane.
+        step.min(0)
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn sheet_scroll_thumb(offset: u32, maximum: u32, length: f32, reversed: i32) -> u64 {
     let size = (length * 0.1).clamp(22., 64.).min(length);
     let fraction = offset.min(maximum) as f32 / maximum.max(1) as f32;

@@ -65505,17 +65505,21 @@ impl Grid<'_> {
     ) -> (i32, i32) {
         let (frozen_rows, frozen_columns) = self.sheet.frozen_panes.unwrap_or_default();
         (
-            frozen_drag_step(
+            ui_runtime::grid_frozen_drag_step(
                 rows,
                 row,
                 frozen_rows,
-                (body.y..body.y + body.height).contains(&point.y),
+                point.y,
+                body.y,
+                body.y + body.height,
             ),
-            frozen_drag_step(
+            ui_runtime::grid_frozen_drag_step(
                 columns,
                 column,
                 frozen_columns,
-                (body.x..body.x + body.width).contains(&point.x),
+                point.x,
+                body.x,
+                body.x + body.width,
             ),
         )
     }
@@ -66220,17 +66224,6 @@ fn visible_selection_edges(
     ]
 }
 
-fn frozen_drag_step(step: i32, index: u32, frozen: u32, pointer_inside: bool) -> i32 {
-    if index > frozen {
-        step
-    } else if pointer_inside {
-        0
-    } else {
-        // Only allow scrolling back past the leading edge of a frozen pane.
-        step.min(0)
-    }
-}
-
 impl GridState {
     const EDGE_SCROLL_INTERVAL: iced::time::Duration = iced::time::Duration::from_millis(85);
 
@@ -66707,11 +66700,13 @@ impl canvas::Program<Message> for Grid<'_> {
                         )
                         .1;
                         heading.map_or(step, |index| {
-                            frozen_drag_step(
+                            ui_runtime::grid_frozen_drag_step(
                                 step,
                                 index,
                                 frozen,
-                                (leading..trailing).contains(&coordinate),
+                                coordinate,
+                                leading,
+                                trailing,
                             )
                         })
                     };
