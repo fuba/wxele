@@ -11706,7 +11706,16 @@ pub(super) fn chart_font_theme(p: &Package) -> Option<Element> {
 }
 
 fn chart_text_runs(body: &Element) -> impl Iterator<Item = &Element> + Clone {
-    chart_text_runs_in(body, body.child("p"))
+    chart_text_runs_in(body, chart_text_child(body, "p"))
+}
+
+fn chart_drawingml(element: &Element) -> bool {
+    element.namespace_uri() == Some(A)
+        || (element.namespace_uri().is_none() && element.name.starts_with("a:"))
+}
+
+fn chart_text_child<'a>(element: &'a Element, name: &str) -> Option<&'a Element> {
+    element.elements().find(|child| chart_drawingml(child) && child.local() == name)
 }
 
 fn chart_text_runs_in<'a>(
@@ -11714,21 +11723,21 @@ fn chart_text_runs_in<'a>(
     paragraph: Option<&'a Element>,
 ) -> impl Iterator<Item = &'a Element> + Clone {
     let level = paragraph
-        .and_then(|p| p.child("pPr"))
+        .and_then(|p| chart_text_child(p, "pPr"))
         .and_then(|p| p.attr("lvl"))
         .and_then(|n| n.parse::<usize>().ok())
         .filter(|v| *v < 9)
         .unwrap_or(0);
-    let list = body.child("lstStyle");
+    let list = chart_text_child(body, "lstStyle");
     let direct = paragraph
-        .and_then(|p| p.child("pPr"))
-        .and_then(|p| p.child("defRPr"))
-        .or_else(|| paragraph.and_then(|p| p.child("endParaRPr")));
+        .and_then(|p| chart_text_child(p, "pPr"))
+        .and_then(|p| chart_text_child(p, "defRPr"))
+        .or_else(|| paragraph.and_then(|p| chart_text_child(p, "endParaRPr")));
     [
-        list.and_then(|l| l.child("defPPr"))
-            .and_then(|p| p.child("defRPr")),
-        list.and_then(|l| l.child(&format!("lvl{}pPr", level + 1)))
-            .and_then(|p| p.child("defRPr")),
+        list.and_then(|l| chart_text_child(l, "defPPr"))
+            .and_then(|p| chart_text_child(p, "defRPr")),
+        list.and_then(|l| chart_text_child(l, &format!("lvl{}pPr", level + 1)))
+            .and_then(|p| chart_text_child(p, "defRPr")),
         direct,
     ]
     .into_iter()
@@ -12212,8 +12221,7 @@ fn read_chart_run_with_language(
     if let Some(i) = r.attr("i") {
         style.italic = Some(matches!(i, "1" | "true"));
     }
-    if let Some(fill) = r
-        .child("solidFill")
+    if let Some(fill) = chart_text_child(r, "solidFill")
         .and_then(|c| super::shapes::color(c, colors))
     {
         style.color = Some([fill[0], fill[1], fill[2]]);
@@ -12225,7 +12233,7 @@ fn read_chart_run_with_language(
         .or(style.text_language.as_deref())
         .and_then(super::docx_theme::language_script);
     let resolve = |element| {
-        let font = r.child(element)?.attr("typeface")?.trim();
+        let font = chart_text_child(r, element)?.attr("typeface")?.trim();
         super::pptx::drawing_theme_font(scheme, font, script).map(str::to_owned)
     };
     if let Some(font) = resolve("latin") {
@@ -12382,34 +12390,36 @@ fn update_legend_text(
 }
 
 pub(super) fn write_chart_text_properties(tx: &mut Element, style: &Style, edits: LegendTextEdits) {
-    tx.ensure_namespace("a", "http://schemas.openxmlformats.org/drawingml/2006/main");
-    if tx.child("bodyPr").is_none() {
-        tx.children
-            .insert(0, Node::Element(Element::new("a:bodyPr")));
+    fn new_child(parent: &mut Element, name: &str) -> Element {
+        let prefix = parent.ensure_namespace("a", A);
+        let mut child = Element::new(&format!("{prefix}:{name}"))
+            .with(&format!("xmlns:{prefix}"), A);
+        child.resolve_created_namespaces();
+        child
     }
-    if tx.child("lstStyle").is_none() {
-        tx.children.insert(
-            1.min(tx.children.len()),
-            Node::Element(Element::new("a:lstStyle")),
-        );
+    fn ensure_child<'a>(
+        parent: &'a mut Element,
+        name: &str,
+        before: impl Fn(&Element) -> bool,
+    ) -> &'a mut Element {
+        let position = parent.children.iter().position(
+            |node| matches!(node, Node::Element(e) if chart_drawingml(e) && e.local() == name),
+        ).unwrap_or_else(|| {
+            let position = parent.children.iter().position(
+                |node| matches!(node, Node::Element(e) if chart_drawingml(e) && before(e)),
+            ).unwrap_or(parent.children.len());
+            let child = new_child(parent, name);
+            parent.children.insert(position, Node::Element(child));
+            position
+        });
+        let Node::Element(element) = &mut parent.children[position] else { unreachable!() };
+        element
     }
-    if tx.child("p").is_none() {
-        tx.push(Element::new("a:p"));
-    }
-    let p = tx.child_mut("p").unwrap();
-    if p.child("pPr").is_none() {
-        p.children.insert(0, Node::Element(Element::new("a:pPr")));
-    }
-    let ppr = p.child_mut("pPr").unwrap();
-    if ppr.child("defRPr").is_none() {
-        let pos = ppr
-            .children
-            .iter()
-            .position(|n| matches!(n,Node::Element(e) if e.local()=="extLst"))
-            .unwrap_or(ppr.children.len());
-        ppr.children
-            .insert(pos, Node::Element(Element::new("a:defRPr")));
-    }
+    ensure_child(tx, "bodyPr", |_| true);
+    ensure_child(tx, "lstStyle", |e| e.local() == "p");
+    let p = ensure_child(tx, "p", |_| false);
+    let ppr = ensure_child(p, "pPr", |_| true);
+    ensure_child(ppr, "defRPr", |e| e.local() == "extLst");
     fn apply(e: &mut Element, s: &Style, m: LegendTextEdits) {
         if matches!(e.local(), "defRPr" | "rPr" | "endParaRPr") {
             if m.size {
@@ -12427,34 +12437,18 @@ pub(super) fn write_chart_text_properties(tx: &mut Element, style: &Style, edits
                         "ea" => s.east_asian_font.as_deref().unwrap_or(&s.font),
                         _ => &s.font,
                     };
-                    if let Some(font) = e.child_mut(name) {
-                        font.set("typeface", family);
-                    } else {
-                        let rank = |name: &str| match name {
-                            "latin" => 0,
-                            "ea" => 1,
-                            "cs" => 2,
-                            "sym" => 3,
-                            "hlinkClick" => 4,
-                            "hlinkMouseOver" => 5,
-                            "rtl" => 6,
-                            "extLst" => 7,
-                            _ => -1,
-                        };
-                        let pos = e
-                            .children
-                            .iter()
-                            .position(
-                                |n| matches!(n,Node::Element(c) if rank(c.local())>rank(name)),
-                            )
-                            .unwrap_or(e.children.len());
-                        e.children.insert(
-                            pos,
-                            Node::Element(
-                                Element::new(&format!("a:{name}")).with("typeface", family),
-                            ),
-                        );
-                    }
+                    let rank = |name: &str| match name {
+                        "latin" => 0,
+                        "ea" => 1,
+                        "cs" => 2,
+                        "sym" => 3,
+                        "hlinkClick" => 4,
+                        "hlinkMouseOver" => 5,
+                        "rtl" => 6,
+                        "extLst" => 7,
+                        _ => -1,
+                    };
+                    ensure_child(e, name, |c| rank(c.local()) > rank(name)).set("typeface", family);
                 }
             }
             if m.color {
@@ -12466,25 +12460,83 @@ pub(super) fn write_chart_text_properties(tx: &mut Element, style: &Style, edits
                     "pattFill",
                     "grpFill",
                 ] {
-                    e.remove(name);
+                    e.children.retain(
+                        |node| !matches!(node, Node::Element(c) if chart_drawingml(c) && c.local() == name),
+                    );
                 }
                 let [r, g, b] = s.color;
-                let mut fill = Element::new("a:solidFill");
-                fill.push(Element::new("a:srgbClr").with("val", &format!("{r:02X}{g:02X}{b:02X}")));
-                let pos = e
-                    .children
-                    .iter()
-                    .position(|n| matches!(n,Node::Element(c) if c.local()!="ln"))
-                    .unwrap_or(e.children.len());
-                e.children.insert(pos, Node::Element(fill));
+                let fill = ensure_child(e, "solidFill", |c| c.local() != "ln");
+                ensure_child(fill, "srgbClr", |_| false).set("val", &format!("{r:02X}{g:02X}{b:02X}"));
             }
         }
-        for child in e.elements_mut().filter(|e| e.local() != "extLst") {
+        for child in e.elements_mut().filter(|e| chart_drawingml(e) && e.local() != "extLst") {
             apply(child, s, m);
         }
     }
     apply(tx, style, edits);
 }
+
+#[test]
+fn chart_text_edits_keep_drawingml_separate_from_extension_prefixes() {
+    let xml = format!(
+        r#"<c:txPr xmlns:c="{C}" xmlns:d="{A}" xmlns:a="urn:chart-extension">
+          <a:bodyPr marker="keep"/>
+          <d:p><d:pPr><d:defRPr lang="zh-TW">
+            <a:ea typeface="Extension Face"/><a:solidFill marker="keep"/>
+            <d:latin typeface="Before"/><d:noFill/>
+          </d:defRPr></d:pPr></d:p>
+          <a:rPr sz="13"/>
+        </c:txPr>"#
+    );
+    let mut text = super::xml::parse(xml.as_bytes()).unwrap();
+    let style = Style {
+        font: "Carlito".into(),
+        east_asian_font: Some("Noto Sans CJK TC".into()),
+        color: [0x12, 0x34, 0x56],
+        ..Style::default()
+    };
+    write_chart_text_properties(
+        &mut text,
+        &style,
+        LegendTextEdits {
+            font: true,
+            color: true,
+            ..Default::default()
+        },
+    );
+    let text = super::xml::parse(&text.bytes()).unwrap();
+    let extension = "urn:chart-extension";
+    assert!(text.child_ns("bodyPr", A).is_some());
+    assert_eq!(
+        text.child_ns("bodyPr", extension).unwrap().attr("marker"),
+        Some("keep")
+    );
+    assert_eq!(text.child_ns("rPr", extension).unwrap().attr("sz"), Some("13"));
+    let properties = chart_text_runs(&text).last().unwrap();
+    assert_eq!(properties.attr("lang"), Some("zh-TW"));
+    assert_eq!(properties.child_ns("ea", A).unwrap().attr("typeface"), Some("Noto Sans CJK TC"));
+    assert_eq!(
+        properties.child_ns("ea", extension).unwrap().attr("typeface"),
+        Some("Extension Face")
+    );
+    assert_eq!(
+        properties.child_ns("solidFill", extension).unwrap().attr("marker"),
+        Some("keep")
+    );
+    assert!(properties.child_ns("noFill", A).is_none());
+    assert_eq!(
+        properties
+            .child_ns("solidFill", A)
+            .and_then(|fill| fill.child_ns("srgbClr", A))
+            .and_then(|color| color.attr("val")),
+        Some("123456")
+    );
+    let mut read = Style::default();
+    apply_chart_text_style(&text, &mut read, None, &BTreeMap::new());
+    assert_eq!(read.east_asian_font, style.east_asian_font);
+    assert_eq!(read.color, style.color);
+}
+
 fn legend_node(xml: &Element) -> Option<&Element> {
     xml.child_ns("chart", C)
         .and_then(|c| c.child_ns("legend", C))
