@@ -303,28 +303,7 @@ pub(crate) fn create_pivot(
                 .any(|sheet| sheet.name.eq_ignore_ascii_case(name))
         })
         .unwrap();
-    let suffix = format!(" の{aggregate}");
-    let mut remaining = 255 - suffix.encode_utf16().count();
-    let prefix: String = values
-        .graphemes(true)
-        .take_while(|cluster| {
-            let length = cluster.encode_utf16().count();
-            if length > remaining {
-                return false;
-            }
-            remaining -= length;
-            true
-        })
-        .collect();
-    let caption = (!prefix.is_empty())
-        .then(|| prefix + &suffix)
-        .into_iter()
-        .chain(std::iter::once(aggregate.to_string()))
-        .chain((2..).map(|n| format!("{aggregate} {n}")))
-        .find(|caption| {
-            caption.encode_utf16().count() <= 255 && !names.contains(&ordered_caption(caption))
-        })
-        .unwrap();
+    let caption = generated_value_caption(values, aggregate, &names);
     let mut output = Sheet::new(&name);
     let first_row = arrangement.body_row(pages.len());
     let (page_rows, page_columns) = arrangement.dimensions(pages.len());
@@ -791,6 +770,31 @@ fn link(package: &mut Package, source: &str, target: &str, kind: &str) -> Result
     add_relation(&mut rels, &id, kind, &format!("/{target}"));
     package.put(&path, &rels);
     Ok(())
+}
+
+pub(super) fn generated_value_caption(values: &str, aggregate: Aggregate, names: &BTreeSet<String>) -> String {
+    let suffix = format!(" の{aggregate}");
+    let mut remaining = 255 - suffix.encode_utf16().count();
+    let prefix: String = values
+        .graphemes(true)
+        .take_while(|cluster| {
+            let length = cluster.encode_utf16().count();
+            if length > remaining {
+                return false;
+            }
+            remaining -= length;
+            true
+        })
+        .collect();
+    (!prefix.is_empty())
+        .then(|| prefix + &suffix)
+        .into_iter()
+        .chain(std::iter::once(aggregate.to_string()))
+        .chain((2..).map(|n| format!("{aggregate} {n}")))
+        .find(|caption| {
+            caption.encode_utf16().count() <= 255 && !names.contains(&ordered_caption(caption))
+        })
+        .unwrap()
 }
 
 #[cfg(test)]
@@ -1688,7 +1692,7 @@ mod tests {
         sheets[0].ensure_cell(1, 2).input = format!("{prefix}👩‍💻上");
         sheets[0].ensure_cell(2, 1).input = "東".into();
         sheets[0].ensure_cell(2, 2).input = "10".into();
-        let created = create_pivot(
+        let mut created = create_pivot(
             &doc,
             0,
             (1, 1, 2, 2),
@@ -1708,6 +1712,40 @@ mod tests {
             .attr("name")
             .unwrap();
         assert_eq!(caption, format!("{prefix} の合計"));
+        let mut custom = created.clone();
+        if let Content::Sheets(sheets) = &mut custom.content {
+            sheets[1].ensure_cell(1, 2).input = "'手入力の見出し".into();
+        }
+        custom.recalculate();
+        pivot_cache::prepare_aggregate_change(&custom, 1, (2, 2), 0, Aggregate::Count)
+            .unwrap()
+            .apply(&mut custom);
+        let Content::Sheets(sheets) = &custom.content else {
+            unreachable!()
+        };
+        assert_eq!(sheets[1].cell(1, 2).unwrap().value, "手入力の見出し");
+
+        pivot_cache::prepare_aggregate_change(&created, 1, (2, 2), 0, Aggregate::Count)
+            .unwrap()
+            .apply(&mut created);
+        let saved = xlsx::write(&created).unwrap();
+        let pivot = saved.get("xl/pivotTables/wxele-pivot1.xml").unwrap();
+        let expected = format!("{prefix} の個数");
+        assert_eq!(
+            pivot
+                .child("dataFields")
+                .unwrap()
+                .child("dataField")
+                .unwrap()
+                .attr("name"),
+            Some(expected.as_str())
+        );
+        let mut reopened = xlsx::read(saved).unwrap();
+        reopened.recalculate();
+        let Content::Sheets(sheets) = &reopened.content else {
+            unreachable!()
+        };
+        assert_eq!(sheets[1].cell(1, 2).unwrap().value, expected);
     }
 
     #[test]
@@ -2946,6 +2984,14 @@ mod tests {
                 .unwrap()
                 .has_changes()
         );
+        pivot_cache::prepare_aggregate_change(&reopened, 1, (3, 2), 0, Aggregate::Count)
+            .unwrap()
+            .apply(&mut reopened);
+        let Content::Sheets(sheets) = &reopened.content else {
+            unreachable!()
+        };
+        assert_eq!(sheets[1].cell(1, 1).unwrap().value, "数量 の個数");
+        assert_eq!(sheets[1].cell(1, 2).unwrap().value, "数量");
     }
 
     #[test]

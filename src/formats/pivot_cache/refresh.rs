@@ -2796,6 +2796,19 @@ fn prepare_refresh_with_edit(
             alignment.as_deref(),
         )
         .ok_or(UNSUPPORTED_LAYOUT_CHANGE)?;
+        let caption = if let Some((0, ValueEdit::Aggregate(method))) = edit {
+            generated_caption_change(&table, &definition, &fields, &sheets[index], area, method)
+        } else {
+            None
+        };
+        if let Some((row, col, name)) = &caption {
+            let label = OutputLabel {
+                input: format!("'{name}"),
+                typed: false,
+                date_format: None,
+            };
+            update.labels.push((*row, *col, label));
+        }
         if !update.new_formats.is_empty() {
             let styles = cache_xml(package, &doc.pivot_record_edits, "xl/styles.xml").ok();
             formats.extend(update.new_formats.iter().filter_map(|&(row, col, id)| {
@@ -3239,6 +3252,9 @@ fn prepare_refresh_with_edit(
                     }
                     ValueEdit::Aggregate(method) => {
                         field.set("subtotal", method.xml());
+                        if let Some((_, _, name)) = &caption {
+                            field.set("name", &encode_cache_text(name));
+                        }
                         let old_id = fields.values[metric].number_format_id.unwrap_or(0);
                         let from = format_code(old_id);
                         if matches!(method, Aggregate::Count | Aggregate::CountNumbers)
@@ -5684,6 +5700,54 @@ fn value_field(value: &Element) -> Option<ValueField> {
         number_format_edit: false,
         number_format_id: value.attr("numFmtId").and_then(|id| id.trim().parse().ok()),
     })
+}
+
+fn generated_caption_change(
+    table: &Element,
+    definition: &Element,
+    fields: &Fields<'_>,
+    sheet: &Sheet,
+    area: PrintArea,
+    method: Aggregate,
+) -> Option<(u32, u32, String)> {
+    let suffix = table.attr("name")?.strip_prefix("WxelePivot")?;
+    suffix.parse::<u32>().ok()?;
+    let [field] = fields.values.as_slice() else {
+        return None;
+    };
+    if fields.rows.len() != 1 || fields.vertical.is_some() || fields.first_data_col != 1 {
+        return None;
+    }
+    let headers: Vec<_> = definition
+        .child("cacheFields")?
+        .elements()
+        .filter(|field| field.local() == "cacheField")
+        .map(|field| field.attr("name").map(cache_text))
+        .collect::<Option<_>>()?;
+    let source = headers.get(field.index)?;
+    let names = headers.iter().map(|name| ordered_caption(name)).collect();
+    let current = super::create::generated_value_caption(source, field.aggregate, &names);
+    if field.caption.as_deref()? != current {
+        return None;
+    }
+    let (row, col) = if fields.column_axis.is_some() {
+        (area.0, area.1)
+    } else {
+        (area.0, area.1.checked_add(1)?)
+    };
+    if col > area.3 || sheet.merged_area_at(row, col).is_some() {
+        return None;
+    }
+    let cell = sheet.cell(row, col)?;
+    if cell.input.strip_prefix('\'').unwrap_or(&cell.input) != current
+        || !cell.rich_text_runs.is_empty()
+        || cell.phonetic_text.is_some()
+        || !cell.phonetic_runs.is_empty()
+    {
+        return None;
+    }
+    let caption = super::create::generated_value_caption(source, method, &names);
+    Some((row, col, caption))
 }
 
 fn dispersion(kind: &str) -> Option<Aggregate> {
