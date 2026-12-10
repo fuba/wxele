@@ -11821,22 +11821,7 @@ fn update_axis_label_format(xml: &mut Element, chart: &Chart, full: bool) -> Res
 }
 
 pub(super) fn write_axis_label_rotation(tx: &mut Element, rotation: i32) {
-    let prefix = tx.ensure_namespace("a", A);
-    let body_name = format!("{prefix}:bodyPr");
-    let binding = format!("xmlns:{prefix}");
-    let body_index = tx.elements().position(|body| {
-        body.local() == "bodyPr"
-            && (body.namespace_uri() == Some(A)
-                || (body.namespace_uri().is_none() && body.name == body_name))
-    });
-    if body_index.is_none() {
-        let body = Element::new(&body_name).with(&binding, A);
-        tx.children.insert(0, Node::Element(body));
-    }
-    if tx.child("p").is_none() {
-        tx.push(Element::new(&format!("{prefix}:p")));
-    }
-    let body = tx.elements_mut().nth(body_index.unwrap_or(0)).unwrap();
+    let body = ensure_chart_text_child(tx, "bodyPr", |_| true);
     let (direction, angle) = if let Some(angle) = east_asian_axis_rotation_angle(rotation) {
         ("eaVert", angle)
     } else {
@@ -11853,6 +11838,7 @@ pub(super) fn write_axis_label_rotation(tx: &mut Element, rotation: i32) {
         body.set("vert", direction);
     }
     body.set("rot", &angle.to_string());
+    ensure_chart_text_child(tx, "p", |_| false);
 }
 
 fn read_axis_label_rotation(axis: &Element) -> i32 {
@@ -11877,6 +11863,31 @@ fn read_axis_label_rotation(axis: &Element) -> i32 {
 }
 
 #[test]
+fn axis_rotation_edit_creates_a_paragraph_without_reusing_extension_elements() {
+    let extension = "urn:chart-extension";
+    let xml = format!(
+        r#"<c:catAx xmlns:c="{C}" xmlns:d="{A}" xmlns:a="{extension}">
+          <c:txPr><a:p marker="keep"/><a:bodyPr rot="17"/><d:lstStyle/></c:txPr>
+        </c:catAx>"#
+    );
+    let mut axis = super::xml::parse(xml.as_bytes()).unwrap();
+    let text = axis.child_ns_mut("txPr", C).unwrap();
+    write_axis_label_rotation(text, STACKED_AXIS_LABEL_ROTATION);
+    assert_eq!(read_axis_label_rotation(&axis), STACKED_AXIS_LABEL_ROTATION);
+    let reopened = super::xml::parse(&axis.bytes()).unwrap();
+    let text = reopened.child_ns("txPr", C).unwrap();
+    assert_eq!(
+        text.elements()
+            .filter(|child| child.namespace_uri() == Some(A))
+            .map(Element::local)
+            .collect::<Vec<_>>(),
+        ["bodyPr", "lstStyle", "p"]
+    );
+    assert_eq!(text.child_ns("p", extension).unwrap().attr("marker"), Some("keep"));
+    assert_eq!(text.child_ns("bodyPr", extension).unwrap().attr("rot"), Some("17"));
+}
+
+#[test]
 fn axis_label_rotation_combines_writing_direction_and_angle() {
     let axis = super::xml::parse(format!(
         r#"<c:catAx xmlns:c="{C}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:txPr><a:bodyPr vert="vert270" rot="-1800000"/><a:p/></c:txPr></c:catAx>"#
@@ -11896,10 +11907,8 @@ fn axis_label_rotation_combines_writing_direction_and_angle() {
         write_axis_label_rotation(axis.child_mut("txPr").unwrap(), rotation);
         let reopened = super::xml::parse(&axis.bytes()).unwrap();
         assert_eq!(read_axis_label_rotation(&reopened), rotation);
-        if east_asian_axis_rotation_angle(rotation).is_some() {
-            write_axis_label_rotation(axis.child_mut("txPr").unwrap(), 0);
-            assert_eq!(read_axis_label_rotation(&axis), 0);
-        }
+        write_axis_label_rotation(axis.child_mut("txPr").unwrap(), 0);
+        assert_eq!(read_axis_label_rotation(&axis), 0);
     }
 }
 
@@ -12389,37 +12398,34 @@ fn update_legend_text(
     Ok(())
 }
 
-pub(super) fn write_chart_text_properties(tx: &mut Element, style: &Style, edits: LegendTextEdits) {
-    fn new_child(parent: &mut Element, name: &str) -> Element {
+fn ensure_chart_text_child<'a>(
+    parent: &'a mut Element,
+    name: &str,
+    before: impl Fn(&Element) -> bool,
+) -> &'a mut Element {
+    let position = parent.children.iter().position(
+            |node| matches!(node, Node::Element(e) if chart_drawingml(e) && e.local() == name),
+        ).unwrap_or_else(|| {
+        let position = parent.children.iter().position(
+            |node| matches!(node, Node::Element(e) if chart_drawingml(e) && before(e)),
+        ).unwrap_or(parent.children.len());
         let prefix = parent.ensure_namespace("a", A);
         let mut child = Element::new(&format!("{prefix}:{name}"))
             .with(&format!("xmlns:{prefix}"), A);
         child.resolve_created_namespaces();
-        child
-    }
-    fn ensure_child<'a>(
-        parent: &'a mut Element,
-        name: &str,
-        before: impl Fn(&Element) -> bool,
-    ) -> &'a mut Element {
-        let position = parent.children.iter().position(
-            |node| matches!(node, Node::Element(e) if chart_drawingml(e) && e.local() == name),
-        ).unwrap_or_else(|| {
-            let position = parent.children.iter().position(
-                |node| matches!(node, Node::Element(e) if chart_drawingml(e) && before(e)),
-            ).unwrap_or(parent.children.len());
-            let child = new_child(parent, name);
-            parent.children.insert(position, Node::Element(child));
-            position
-        });
-        let Node::Element(element) = &mut parent.children[position] else { unreachable!() };
-        element
-    }
-    ensure_child(tx, "bodyPr", |_| true);
-    ensure_child(tx, "lstStyle", |e| e.local() == "p");
-    let p = ensure_child(tx, "p", |_| false);
-    let ppr = ensure_child(p, "pPr", |_| true);
-    ensure_child(ppr, "defRPr", |e| e.local() == "extLst");
+        parent.children.insert(position, Node::Element(child));
+        position
+    });
+    let Node::Element(element) = &mut parent.children[position] else { unreachable!() };
+    element
+}
+
+pub(super) fn write_chart_text_properties(tx: &mut Element, style: &Style, edits: LegendTextEdits) {
+    ensure_chart_text_child(tx, "bodyPr", |_| true);
+    ensure_chart_text_child(tx, "lstStyle", |e| e.local() == "p");
+    let p = ensure_chart_text_child(tx, "p", |_| false);
+    let ppr = ensure_chart_text_child(p, "pPr", |_| true);
+    ensure_chart_text_child(ppr, "defRPr", |e| e.local() == "extLst");
     fn apply(e: &mut Element, s: &Style, m: LegendTextEdits) {
         if matches!(e.local(), "defRPr" | "rPr" | "endParaRPr") {
             if m.size {
@@ -12448,7 +12454,8 @@ pub(super) fn write_chart_text_properties(tx: &mut Element, style: &Style, edits
                         "extLst" => 7,
                         _ => -1,
                     };
-                    ensure_child(e, name, |c| rank(c.local()) > rank(name)).set("typeface", family);
+                    ensure_chart_text_child(e, name, |c| rank(c.local()) > rank(name))
+                        .set("typeface", family);
                 }
             }
             if m.color {
@@ -12465,8 +12472,9 @@ pub(super) fn write_chart_text_properties(tx: &mut Element, style: &Style, edits
                     );
                 }
                 let [r, g, b] = s.color;
-                let fill = ensure_child(e, "solidFill", |c| c.local() != "ln");
-                ensure_child(fill, "srgbClr", |_| false).set("val", &format!("{r:02X}{g:02X}{b:02X}"));
+                let fill = ensure_chart_text_child(e, "solidFill", |c| c.local() != "ln");
+                ensure_chart_text_child(fill, "srgbClr", |_| false)
+                    .set("val", &format!("{r:02X}{g:02X}{b:02X}"));
             }
         }
         for child in e.elements_mut().filter(|e| chart_drawingml(e) && e.local() != "extLst") {
