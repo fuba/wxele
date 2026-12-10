@@ -2945,6 +2945,24 @@ pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) 
                     }) else {
                         continue;
                     };
+                    // Frozen sheets store the scrolling origin on the pane.
+                    // The view may still explicitly carry its default A1.
+                    if source.attr("topLeftCell") == Some("A1")
+                        && view.attr("topLeftCell").is_none()
+                        && frozen_pane_splits(source).is_some()
+                        && frozen_pane_splits(source) == frozen_pane_splits(view)
+                        && let Some(origin) = source
+                            .child_ns("pane", NS)
+                            .and_then(|pane| pane.attr("topLeftCell"))
+                        && parse_address(origin).is_some()
+                        && view
+                            .child_ns("pane", NS)
+                            .and_then(|pane| pane.attr("topLeftCell"))
+                            == Some(origin)
+                    {
+                        view.set("topLeftCell", "A1");
+                        changed = true;
+                    }
                     for (attribute, default) in [
                         ("rightToLeft", "0"),
                         ("showGridLines", "1"),

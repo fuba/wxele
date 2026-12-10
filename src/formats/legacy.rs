@@ -3147,7 +3147,7 @@ fn xlsx_conversion_preserves_both_selections_of_a_frozen_view() {
     sheet.right_to_left = true;
     sheet.active_cell = Some((1, 1));
     sheet.selection_end = Some((2, 1));
-    sheet.view_origin = Some((2, 2));
+    sheet.view_origin = Some((4, 3));
     let inactive = BTreeMap::from([
         (0, PaneSelection { active: (4, 4), area: (4, 4, 4, 4) }),
         (1, PaneSelection { active: (1, 5), area: (1, 4, 2, 5) }),
@@ -3157,13 +3157,12 @@ fn xlsx_conversion_preserves_both_selections_of_a_frozen_view() {
     let mut package = super::xlsx::write(&doc).unwrap();
     let part = "xl/worksheets/wxele-sheet1.xml";
     let mut tree = package.get(part).unwrap();
-    tree.child_mut("sheetViews")
+    let view = tree.child_mut("sheetViews")
         .unwrap()
         .child_mut("sheetView")
-        .unwrap()
-        .child_mut("pane")
-        .unwrap()
-        .set("activePane", "topLeft");
+        .unwrap();
+    view.set("topLeftCell", "A1");
+    view.child_mut("pane").unwrap().set("activePane", "topLeft");
     package.put(part, &tree);
     super::save(&mut super::xlsx::read(package).unwrap(), &path).unwrap();
     let reopened = super::open(&path).unwrap();
@@ -3175,6 +3174,7 @@ fn xlsx_conversion_preserves_both_selections_of_a_frozen_view() {
     assert_eq!(sheet.frozen_panes, Some((1, 1)));
     assert_eq!(sheet.active_cell, Some((1, 1)));
     assert_eq!(sheet.selection_end, Some((2, 1)));
+    assert_eq!(sheet.view_origin, Some((4, 3)));
     assert_eq!(sheet.inactive_pane_selections, inactive);
     assert!(sheet.right_to_left);
 }
