@@ -6419,6 +6419,24 @@ mod tests {
     }
 
     #[test]
+    fn bundled_guest_gates_home_spreadsheet_ruby_controls() {
+        use crate::ui_abi::{
+            SHEET_RUBY_CHART_SHEET, SHEET_RUBY_EDITABLE, SHEET_RUBY_HAS_RANGE_READINGS,
+            SHEET_RUBY_HOME, SHEET_RUBY_MIXED_VISIBILITY, SheetRubyControl::*,
+        };
+        let controls = |state| sheet_ruby_controls(SHEET_RUBY_HOME | state).collect::<Vec<_>>();
+        let readings = SHEET_RUBY_HAS_RANGE_READINGS;
+        assert!(matches!(controls(readings).as_slice(),
+            [(HomeEdit, true), (HomeShow, false), (Size, false), (HomeAutoFit, false)]));
+        assert!(matches!(controls(SHEET_RUBY_EDITABLE | readings | SHEET_RUBY_MIXED_VISIBILITY).as_slice(),
+            [(HomeEdit, true), (HomeMixed, true), (Size, true), (HomeAutoFit, true)]));
+        assert!(controls(SHEET_RUBY_EDITABLE | readings | SHEET_RUBY_CHART_SHEET)
+            .iter().all(|(_, enabled)| !enabled));
+        assert_eq!(sheet_ruby_field(HomeEdit).label, "読みを編集");
+        assert_eq!(sheet_ruby_field(HomeAutoFit).label, "行高調整");
+    }
+
+    #[test]
     fn bundled_guest_gates_spreadsheet_ruby_by_selection_draft_and_read_only_state() {
         use crate::ui_abi::{
             SHEET_RUBY_CAN_MOVE_NEXT, SHEET_RUBY_CAN_MOVE_PREVIOUS, SHEET_RUBY_EDITABLE,

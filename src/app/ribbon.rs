@@ -16622,8 +16622,8 @@ impl App {
             groups = groups.push(separator()).push(decorations);
         }
         if let (Content::Sheets(ss), Some(states)) = (&self.doc().content, home_states) {
+            use crate::ui_abi::{self, SheetRubyControl as R};
             let s = &ss[self.sheet];
-            let editable = !self.doc().read_only && !self.on_chart_sheet();
             let (has_readings, readings_visible, visibility_mixed) =
                 self.sheet_phonetic_visibility(s);
             let mut sizes = self.selected_phonetic_cells(s).map(|cell| {
@@ -16635,54 +16635,60 @@ impl App {
             let common_size = sizes
                 .next()
                 .filter(|&size| sizes.all(|value| value == size));
-            groups = groups.push(separator()).push(home_group(
-                "ふりがな",
-                row![
-                    hint(
+            let ruby_state = ui_abi::SHEET_RUBY_HOME
+                | (u32::from(!self.doc().read_only) * ui_abi::SHEET_RUBY_EDITABLE)
+                | (u32::from(self.on_chart_sheet()) * ui_abi::SHEET_RUBY_CHART_SHEET)
+                | (u32::from(has_readings) * ui_abi::SHEET_RUBY_HAS_RANGE_READINGS)
+                | (u32::from(visibility_mixed) * ui_abi::SHEET_RUBY_MIXED_VISIBILITY);
+            let ruby_controls = ui_runtime::sheet_ruby_controls(ruby_state).map(|(item, enabled)| {
+                let spec = ui_runtime::sheet_ruby_field(item);
+                match item {
+                    R::HomeEdit => hint(
                         command_toggle(
                             Ruby,
-                            "読みを編集",
-                            (!self.on_chart_sheet()).then_some(Message::OpenSheetPhonetics),
+                            &spec.label,
+                            enabled.then_some(Message::OpenSheetPhonetics),
                             false,
                         ),
-                        "選択セルのふりがなを入力・編集します",
+                        &spec.hint,
                     ),
-                    hint(
+                    R::HomeShow | R::HomeMixed => hint(
                         command_toggle_button(
                             Preview,
-                            if visibility_mixed { "混在" } else { "表示" },
-                            (has_readings && !self.doc().read_only && !self.on_chart_sheet())
-                                .then_some(Message::SheetShowPhonetics(!readings_visible)),
+                            &spec.label,
+                            enabled.then_some(Message::SheetShowPhonetics(!readings_visible)),
                             readings_visible,
                         )
                         .style(move |_, status| {
                             selection_command_style(status, readings_visible, visibility_mixed)
                         }),
-                        if visibility_mixed {
-                            "表示と非表示が混在しています。押すとすべて表示します"
-                        } else {
-                            "選択範囲のふりがなの表示を切り替えます"
-                        },
+                        &spec.hint,
                     ),
-                    self.sheet_phonetic_size_field(
+                    R::Size => self.sheet_phonetic_size_field(
                         common_size,
                         has_readings,
-                        has_readings && editable,
+                        enabled,
                         true,
-                        (has_readings && editable).then_some(Message::ApplySheetPhoneticSize),
+                        enabled.then_some(Message::ApplySheetPhoneticSize),
                     ),
-                    hint(
+                    R::HomeAutoFit => hint(
                         command_toggle_button(
                             AutoFit,
-                            "行高調整",
-                            (has_readings && editable).then_some(Message::AutoFitRows),
+                            &spec.label,
+                            enabled.then_some(Message::AutoFitRows),
                             false,
                         ),
-                        "選択したセルの行を、親文字と表示中のふりがなが収まる高さに調整します",
+                        &spec.hint,
                     ),
-                ]
-                .spacing(4)
-                .align_y(iced::Alignment::Center),
+                    _ => unreachable!("editor control in home ruby group"),
+                }
+            });
+            groups = groups.push(separator()).push(home_group(
+                &ui_runtime::sheet_ruby_preview().label,
+                row![]
+                    .extend(ruby_controls)
+                    .spacing(4)
+                    .align_y(iced::Alignment::Center),
             ));
             let format = formatting.and_then(|range| range.number_format);
             let spec = ui_runtime::sheet_home_format_spec();

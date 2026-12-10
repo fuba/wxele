@@ -296,6 +296,9 @@ pub const SHEET_RUBY_MULTIPLE_READINGS: u32 = 64;
 pub const SHEET_RUBY_CAN_MOVE_PREVIOUS: u32 = 128;
 pub const SHEET_RUBY_CAN_MOVE_NEXT: u32 = 256;
 pub const SHEET_RUBY_NAVIGATION: u32 = 512;
+pub const SHEET_RUBY_HOME: u32 = 1024;
+pub const SHEET_RUBY_CHART_SHEET: u32 = 2048;
+pub const SHEET_RUBY_MIXED_VISIBILITY: u32 = 4096;
 pub const RUBY_POSITION_BATCH: usize = 256;
 
 pub const TRENDLINE_TYPES: [&str; 6] = ["線形", "指数", "対数", "累乗", "多項式", "移動平均"];
@@ -376,10 +379,14 @@ pub enum SheetRubyControl {
     NextCell,
     Emphasis,
     SetDefault,
+    HomeEdit,
+    HomeShow,
+    HomeMixed,
+    HomeAutoFit,
 }
 
 impl SheetRubyControl {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 21] = [
         Self::Show,
         Self::Base,
         Self::Occurrence,
@@ -397,6 +404,10 @@ impl SheetRubyControl {
         Self::NextCell,
         Self::Emphasis,
         Self::SetDefault,
+        Self::HomeEdit,
+        Self::HomeShow,
+        Self::HomeMixed,
+        Self::HomeAutoFit,
     ];
 }
 pub const HEADER_ITEM_CAPACITY: usize = 60 / HEADER_ITEM_BITS;

@@ -519,6 +519,21 @@ pub extern "C" fn sheet_ruby_controls(state: u32) -> u64 {
     let editable = has(SHEET_RUBY_EDITABLE);
     let text = editable && has(SHEET_RUBY_TEXT_CELL);
     let control = |item, enabled| (item as u8 + 1) | (u8::from(enabled) * RIBBON_CONTROL_ENABLED);
+    if has(ui_abi::SHEET_RUBY_HOME) {
+        let sheet = !has(ui_abi::SHEET_RUBY_CHART_SHEET);
+        let enabled = sheet && editable && has(SHEET_RUBY_HAS_RANGE_READINGS);
+        let visibility = if has(ui_abi::SHEET_RUBY_MIXED_VISIBILITY) {
+            HomeMixed
+        } else {
+            HomeShow
+        };
+        return u64::from(u32::from_le_bytes([
+            control(HomeEdit, sheet),
+            control(visibility, enabled),
+            control(Size, enabled),
+            control(HomeAutoFit, enabled),
+        ]));
+    }
     if has(SHEET_RUBY_NAVIGATION) {
         return u64::from(u16::from_le_bytes([
             control(PreviousCell, has(SHEET_RUBY_CAN_MOVE_PREVIOUS)),
@@ -625,6 +640,10 @@ pub extern "C" fn sheet_ruby_spec(index: u32, part: u32) -> u64 {
             Some(ChooseReading) => ("既存の読み", input(188), &[]),
             Some(PreviousCell) => ("前の読み", button, &RUBY_PREVIOUS_ICON),
             Some(NextCell) => ("次の読み", button, &RUBY_NEXT_ICON),
+            Some(HomeEdit) => ("読みを編集", [0; 8], &[]),
+            Some(HomeShow) => ("表示", [0; 8], &[]),
+            Some(HomeMixed) => ("混在", [0; 8], &[]),
+            Some(HomeAutoFit) => ("行高調整", [0; 8], &[]),
             None => return 0,
         };
     match part {
@@ -645,6 +664,10 @@ pub extern "C" fn sheet_ruby_spec(index: u32, part: u32) -> u64 {
         ),
         3 if index == PreviousCell as u32 => word_decoration_string("前のふりがなに移動します"),
         3 if index == NextCell as u32 => word_decoration_string("次のふりがなに移動します"),
+        3 if index == HomeEdit as u32 => word_decoration_string("選択セルのふりがなを入力・編集します"),
+        3 if index == HomeShow as u32 => word_decoration_string("選択範囲のふりがなの表示を切り替えます"),
+        3 if index == HomeMixed as u32 => word_decoration_string("表示と非表示が混在しています。押すとすべて表示します"),
+        3 if index == HomeAutoFit as u32 => word_decoration_string("選択したセルの行を、親文字と表示中のふりがなが収まる高さに調整します"),
         4..=7 if index == Alignment as u32 => word_decoration_string(
             ["既定", "左寄せ", "中央揃え", "均等割り付け"][(part - 4) as usize],
         ),
