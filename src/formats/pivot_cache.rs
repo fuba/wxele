@@ -6156,6 +6156,9 @@ mod tests {
         for row in [4, 5] {
             let detail = detail_sheet(&doc, 0, (row, 5)).unwrap();
             assert_eq!(detail.cell(2, 1).unwrap().input, "'日本語");
+            assert!(detail.cell(1, 1).unwrap().style.wrap);
+            assert!(detail.cell(2, 1).unwrap().style.wrap);
+            assert!(!detail.cell(2, 2).unwrap().style.wrap);
             assert_eq!(detail.cell(2, 2).unwrap().input, "12.5");
             assert_eq!(detail.cell(3, 2).unwrap().input, "7.5");
         }

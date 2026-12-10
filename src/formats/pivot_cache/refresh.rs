@@ -1877,10 +1877,12 @@ pub(crate) fn detail_sheet(
             format_source.and_then(|sheet| sheet.cell(cache.area.0, cache.area.1 + index as u32));
         cell.input = literal(&text);
         cell.style.bold = true;
+        cell.style.wrap = true;
         copy_detail_phonetics(cell, source, &text);
         if cell.shows_current_phonetic() {
-            track_detail_phonetic_dimensions(&mut detail, 1, index as u32 + 1);
+            track_detail_column_width(&mut detail, index as u32 + 1);
         }
+        detail.track_cell_autofit_row(1, index as u32 + 1);
     }
     let mut row = 2;
     for (record_index, key, col_key, items) in entries {
@@ -1915,10 +1917,12 @@ pub(crate) fn detail_sheet(
             let field_format = field_formats[index].as_deref();
             if let FilterKey::Text(text) = &value {
                 cell.input = literal(text);
+                cell.style.wrap = true;
                 copy_detail_phonetics(cell, source_cell, text);
                 if cell.shows_current_phonetic() {
-                    track_detail_phonetic_dimensions(&mut detail, row, index as u32 + 1);
+                    track_detail_column_width(&mut detail, index as u32 + 1);
                 }
+                detail.track_cell_autofit_row(row, index as u32 + 1);
                 continue;
             }
             let numeric = matches!(value, FilterKey::Number(_) | FilterKey::Date(_));
@@ -1967,11 +1971,6 @@ pub(crate) fn detail_sheet(
         return Err("選択した集計値に元明細がありません".into());
     }
     Ok(detail)
-}
-
-fn track_detail_phonetic_dimensions(detail: &mut Sheet, row: u32, column: u32) {
-    track_detail_column_width(detail, column);
-    detail.track_cell_autofit_row(row, column);
 }
 
 fn track_detail_column_width(detail: &mut Sheet, column: u32) {
