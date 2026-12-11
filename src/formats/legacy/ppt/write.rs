@@ -2215,19 +2215,25 @@ mod tests {
                 .elements_mut()
                 .filter(|node| node.local() == "sp");
             let title_shape = shapes.next().unwrap();
-            title_shape
+            let title_properties = title_shape
                 .child_mut("txBody")
                 .unwrap()
                 .child_mut("bodyPr")
-                .unwrap()
-                .push(crate::formats::xml::Element::new("a:noAutofit"));
+                .unwrap();
+            title_properties.set("anchorCtr", "true");
+            title_properties.push(crate::formats::xml::Element::new("a:noAutofit"));
             let body_shape = shapes.next().unwrap();
-            body_shape
+            let body_properties = body_shape
                 .child_mut("txBody")
                 .unwrap()
                 .child_mut("bodyPr")
-                .unwrap()
-                .push(crate::formats::xml::Element::new("a:normAutofit").with("fontScale", "75000"));
+                .unwrap();
+            body_properties.set("anchor", "t");
+            body_properties.set("anchorCtr", "false");
+            body_properties.set("wrap", "square");
+            body_properties.push(
+                crate::formats::xml::Element::new("a:normAutofit").with("fontScale", "75000"),
+            );
             let transform = body_shape.child_mut("spPr").unwrap().child_mut("xfrm").unwrap();
             transform.child_mut("off").unwrap().set("x", "682865");
             transform.child_mut("ext").unwrap().set("cx", "5715240");

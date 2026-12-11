@@ -2114,7 +2114,7 @@ pub(super) fn project_legacy_export_frames(
     }
 }
 
-/// Restore the source coordinates and supported autofit settings for the
+/// Restore equivalent frame properties and supported autofit settings for the
 /// package comparison. The native writer verifies the projected result.
 pub(super) fn restore_legacy_export_frame_properties(
     canonical: &mut Element,
@@ -2137,12 +2137,26 @@ pub(super) fn restore_legacy_export_frame_properties(
         let source_properties = shape
             .child_ns("txBody", P)
             .and_then(|body| body.child_ns("bodyPr", A));
-        if let Some((fit, _)) = legacy_export_autofit(source_properties)
+        if let Some(source_properties) = source_properties
             && let Some(properties) = canonical_shape
                 .child_ns_mut("txBody", P)
                 .and_then(|body| body.child_ns_mut("bodyPr", A))
         {
-            properties.push(fit.clone());
+            for (name, value) in &source_properties.attrs {
+                if matches!(
+                    (name.as_str(), properties.attr(name), value.as_str()),
+                    ("vert", None, "horz")
+                        | ("anchor", None, "t")
+                        | ("wrap", None, "square")
+                        | ("anchorCtr", None, "0" | "false")
+                        | ("anchorCtr", Some("1"), "true")
+                ) {
+                    properties.set(name, value);
+                }
+            }
+            if let Some((fit, _)) = legacy_export_autofit(Some(source_properties)) {
+                properties.push(fit.clone());
+            }
         }
         let angle = legacy_export_rotation(shape);
         if legacy_export_anchor(shape, size, id, angle).is_none() {
