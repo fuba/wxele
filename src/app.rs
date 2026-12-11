@@ -19399,6 +19399,12 @@ mod format_editor_tests {
         assert_eq!(app.tabs[0].undo.len(), 1);
         let _ = app.update(Message::Undo);
         assert_eq!(app.settings().size(), original);
+        let _ = app.update(Message::PaperWidthDraft("210,004 × 297 mm".into()));
+        let _ = app.update(Message::ApplyPaperDimensions);
+        assert_eq!(
+            app.settings().custom_paper,
+            crate::paper::input_size("210.004 × 297 mm")
+        );
     }
 
     #[test]
@@ -50227,11 +50233,12 @@ impl App {
                 }
                 let same_size =
                     |old: [f32; 2]| old.iter().zip(size).all(|(a, b)| (*a - b).abs() < 0.001);
-                let custom = (!crate::paper::dimensions(&settings.paper).is_some_and(same_size))
-                    .then_some(size);
+                let custom = (paired.is_some()
+                    || !crate::paper::dimensions(&settings.paper).is_some_and(same_size))
+                .then_some(size);
                 let unchanged = match (settings.custom_paper, custom) {
                     (None, None) => true,
-                    (Some(old), Some(_)) => same_size(old),
+                    (Some(old), Some(new)) => old == new,
                     _ => false,
                 };
                 if unchanged {
