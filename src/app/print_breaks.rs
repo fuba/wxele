@@ -575,7 +575,19 @@ pub(super) fn automatic_guides(
             starts.entry(start).or_default().push((first, last));
         }
         for &page in pages {
-            let (_, first, position, last) = orient(page);
+            let (page_start, first, position, last) = orient(page);
+            // A tile may include hidden dimensions after its last visible one.
+            // A saved break anywhere in that tail is on the same paper edge.
+            let mut low = page_start;
+            let mut edge = position;
+            while low < edge {
+                let mid = low + (edge - low) / 2;
+                if gap_hidden(sheet, column, mid + 1..position + 1) {
+                    edge = mid;
+                } else {
+                    low = mid + 1;
+                }
+            }
             let after = position + 1;
             let mut checked = after;
             for (&next, spans) in starts.range(after..) {
@@ -588,7 +600,7 @@ pub(super) fn automatic_guides(
                 for &(next_first, next_last) in spans {
                     let (first, last) = (first.max(next_first), last.min(next_last));
                     if first <= last
-                        && whole.range(position..next).next().is_none()
+                        && whole.range(edge..next).next().is_none()
                         && (areas.is_empty()
                             || areas.iter().copied().any(|area| {
                                 let (start, a, end, z) = orient(area);
@@ -596,7 +608,7 @@ pub(super) fn automatic_guides(
                             }))
                     {
                         let mut manual_on_edge: Vec<_> = manual_spans
-                            .range(position..next)
+                            .range(edge..next)
                             .flat_map(|(_, spans)| spans.iter().copied())
                             .collect();
                         manual_on_edge.sort_unstable();
@@ -610,11 +622,11 @@ pub(super) fn automatic_guides(
                             let end = cut_start.saturating_sub(1).min(last);
                             if start <= end
                                 && !gap_hidden(sheet, !column, start..end + 1)
-                                && seen.insert((position, start, end))
+                                && seen.insert((edge, start, end))
                             {
                                 guides.push(BreakGuide {
                                     column,
-                                    position,
+                                    position: edge,
                                     span: Some((start, end)),
                                     automatic: true,
                                 });
@@ -650,11 +662,11 @@ fn automatic_guides_exclude_manual_breaks_on_the_same_visible_edge() {
     let mut sheet = Sheet::new("印刷");
     sheet.hidden_rows.extend([2, 3]);
     let pages = [
-        PrintRegion::Cells((1, 1, 1, 5)),
+        PrintRegion::Cells((1, 1, 3, 5)),
         PrintRegion::Cells((4, 1, 4, 5)),
     ];
     sheet.print.partial_row_breaks.push(PartialPageBreak {
-        position: 3,
+        position: 1,
         first: 2,
         last: 4,
     });
