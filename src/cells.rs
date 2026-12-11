@@ -1791,6 +1791,48 @@ fn stacked_phonetics_stay_to_the_right_of_upright_base_text() {
 }
 
 #[test]
+fn stacked_phonetic_shrink_keeps_mixed_script_ink_inside_the_cell() {
+    let cell = Cell {
+        input: "東京🦀".into(),
+        original_input: Some("東京🦀".into()),
+        display: "東京🦀".into(),
+        phonetic_text: Some("とうきょう🦀".into()),
+        phonetic_runs: vec![PhoneticRun {
+            start: 0,
+            end: 4,
+            text: "とうきょう🦀".into(),
+        }],
+        show_phonetic: true,
+        style: Style {
+            text_rotation: 255,
+            wrap: false,
+            shrink_to_fit: true,
+            horizontal: "right".into(),
+            vertical: "center".into(),
+            size: 24.,
+            ..Style::default()
+        },
+        ..Cell::default()
+    };
+    let mut engine = TextEngine::default();
+    let [x, y, width, height] = [10., 20., 21., 44.];
+    let draws = text_draws(&cell, &mut engine, [x, y, width, height], 1.);
+    let mut has_reading = false;
+    for draw in &draws {
+        if let Draw::Glyph(glyph) = draw {
+            has_reading |= glyph.unicode == "と";
+            if let Some(corners) = engine.transformed_glyph_ink_corners(glyph, 4.) {
+                for [u, v] in corners {
+                    assert!((x - 0.5..=x + width + 0.5).contains(&u), "{}: {u}", glyph.unicode);
+                    assert!((y - 0.5..=y + height + 0.5).contains(&v), "{}: {v}", glyph.unicode);
+                }
+            }
+        }
+    }
+    assert!(has_reading);
+}
+
+#[test]
 fn opening_a_workbook_fits_visible_phonetics_in_automatic_rows() {
     let mut doc = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut doc.content else {
@@ -4175,7 +4217,31 @@ fn shape_stacked_phonetic(
             draw_reading(reading, top, available);
         }
     }
-    (ruby_width > 0.).then_some((draws, height, base_width + ruby_width))
+    if ruby_width <= 0. {
+        return None;
+    }
+    // Fallback glyphs and combining marks can extend past the stacked
+    // column's advances. AutoFit and shrink-to-fit need the painted extent.
+    let [mut left, mut top, mut right, mut bottom] = [0_f32, 0_f32, base_width + ruby_width, height];
+    for draw in &draws {
+        if let Draw::Glyph(glyph) = draw
+            && let Some(corners) = engine.transformed_glyph_ink_corners(glyph, 4.)
+        {
+            for [x, y] in corners {
+                left = left.min(x);
+                top = top.min(y);
+                right = right.max(x);
+                bottom = bottom.max(y);
+            }
+        }
+    }
+    if left < 0. || top < 0. {
+        draws = draws
+            .into_iter()
+            .map(|draw| crate::layout::transform_draw(draw, 1., -left, -top))
+            .collect();
+    }
+    Some((draws, bottom - top, right - left))
 }
 
 fn shape_rotated_phonetic(
