@@ -5933,7 +5933,7 @@ fn note_drawing_with_ink(
     let pad = f64::from(stroke_width) / 2.;
     let box_pad = f64::from(box_stroke) / 2.;
     let box_bounds = text_only_ink.map_or(
-        [x - box_pad, y - box_pad, w + 2. * box_pad, h + 2. * box_pad],
+        [x, y, w, h],
         |[l, t, r, b]| {
             if l >= r || t >= b {
                 return [bx, by, 0., 0.];
@@ -5944,7 +5944,7 @@ fn note_drawing_with_ink(
     );
     let [mut left, mut top, ink_width, ink_height] = box_bounds;
     let (mut right, mut bottom) = (left + ink_width, top + ink_height);
-    let frame = (text_only_ink.is_some() && box_pad > 0.).then(|| {
+    let frame = (box_pad > 0.).then(|| {
         let width = 2. * box_pad;
         [
             [x, y - box_pad, w, width],
@@ -33924,6 +33924,11 @@ fn note_box_stroke_extends_guide_and_print_bounds_past_the_cell_edge() {
         assert_eq!(guide.bounds, [38., -2., 24., 16.]);
         assert_eq!(rendered.bounds, guide.bounds);
         assert_eq!(sheet.drawing_extent(guide.bounds).1, 2);
+        for note in [&guide, &rendered] {
+            assert!(!note.intersects([60., 12., 62., 14.]));
+            assert!(note.intersects([60., 11., 62., 12.]));
+            assert!(note.intersects([59., 12., 60., 14.]));
+        }
         assert!(matches!(
             rendered.page.draws.as_slice(),
             [Draw::Line {
