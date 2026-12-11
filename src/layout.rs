@@ -18145,6 +18145,9 @@ fn draw_radar_chart(
     for (index, (values, color)) in series.iter().enumerate() {
         let metadata = chart.series.get(index);
         let source = sources.get(index).and_then(Option::as_ref);
+        let label_date_system = cached_date_system.or_else(|| {
+            literal_series_date_system(chart, source.map(|source| (source, sheets)))
+        });
         let local_range = source
             .is_none()
             .then(|| series_range(index).and_then(range))
@@ -18258,7 +18261,7 @@ fn draw_radar_chart(
                     draw_cartesian_chart_label(
                         &mut point_labels,
                         engine,
-                        (sheet, sheets, cached_date_system),
+                        (sheet, sheets, label_date_system),
                         chart,
                         series,
                         index,
@@ -21146,19 +21149,10 @@ fn draw_single_chart(
     mut filled_series: Option<(&ChartSeries, &mut Vec<Draw>)>,
 ) {
     let cached_date_system = crate::formats::charts::cached_chart_date_system(chart);
-    let value_date_system = data
-        .as_ref()
-        .and_then(|series| series.external)
-        .filter(|(source, sheets)| {
-            source.literal_values.is_some()
-                && source
-                    .values
-                    .as_ref()
-                    .and_then(|reference| reference.source(sheets))
-                    .is_none()
-        })
-        .and_then(|_| crate::formats::charts::literal_chart_date_system(chart))
-        .unwrap_or(s.date_system);
+    let literal_date_system =
+        literal_series_date_system(chart, data.as_ref().and_then(|series| series.external));
+    let value_date_system = literal_date_system.unwrap_or(s.date_system);
+    let label_date_system = cached_date_system.or(literal_date_system);
     let [x, y, w, h] = area;
     let Some((r1, _, _, c2)) = range(&chart.range) else {
         draw_chart_notice(
@@ -21291,7 +21285,7 @@ fn draw_single_chart(
             engine,
             (area, bounds, manual, extent),
             header,
-            (s, sheets, format, value_date_system),
+            (s, sheets, format, value_date_system, label_date_system),
             filled_series,
             markers,
         );
@@ -21794,7 +21788,7 @@ fn draw_single_chart(
                     draw_cartesian_chart_label(
                         output,
                         engine,
-                        (s, sheets, cached_date_system),
+                        (s, sheets, label_date_system),
                         chart,
                         series,
                         series_index,
@@ -21846,7 +21840,7 @@ fn draw_single_chart(
                 draw_cartesian_chart_label(
                     output,
                     engine,
-                    (s, sheets, cached_date_system),
+                    (s, sheets, label_date_system),
                     chart,
                     series,
                     series_index,
@@ -21940,7 +21934,7 @@ fn draw_single_chart(
                 draw_cartesian_chart_label(
                     output,
                     engine,
-                    (s, sheets, cached_date_system),
+                    (s, sheets, label_date_system),
                     chart,
                     series,
                     series_index,
@@ -22662,6 +22656,23 @@ fn referenced_chart_value_cell<'a>(
     chart_range_point(source.values.as_ref()?, sheets, index)
 }
 
+fn literal_series_date_system(
+    chart: &Chart,
+    external: Option<(&GroupedChartSeriesSource, &[Sheet])>,
+) -> Option<DateSystem> {
+    let (source, sheets) = external?;
+    source.literal_values.as_ref()?;
+    if source
+        .values
+        .as_ref()
+        .and_then(|reference| reference.source(sheets))
+        .is_some()
+    {
+        return None;
+    }
+    crate::formats::charts::literal_chart_date_system(chart)
+}
+
 fn chart_range_point<'a>(
     reference: &GroupedChartRange,
     sheets: &'a [Sheet],
@@ -22911,7 +22922,7 @@ fn secondary_gridlines_only_skip_the_painted_category_axis() {
 }
 
 #[test]
-fn literal_bar_value_axis_uses_the_chart_date_system() {
+fn literal_cartesian_axes_and_labels_use_the_chart_date_system() {
     let sheet = Sheet::new("集計");
     let sources = [Some(GroupedChartSeriesSource {
         categories: None,
@@ -22927,7 +22938,7 @@ fn literal_bar_value_axis_uses_the_chart_date_system() {
         name: None,
     })];
     let mut engine = TextEngine::default();
-    for kind in ["棒", "横棒"] {
+    for kind in ["棒", "横棒", "折れ線", "面"] {
         let mut chart = Chart::new("販売", kind, "A1:B2");
         chart.series.push(
             serde_json::from_value(serde_json::json!({
@@ -22946,24 +22957,43 @@ fn literal_bar_value_axis_uses_the_chart_date_system() {
             draws: Vec::new(),
             label: String::new(),
         };
-        draw_multi_chart(
-            &mut page,
-            &sheet,
-            &chart,
-            "販売",
-            &mut engine,
-            ([0., 0., 600., 420.], [0., 0., 600., 420.], None, None),
-            Some((&sources, std::slice::from_ref(&sheet))),
+        let mut labels = |chart: &Chart| {
+            page.draws.clear();
+            draw_multi_chart(
+                &mut page,
+                &sheet,
+                chart,
+                "販売",
+                &mut engine,
+                ([0., 0., 600., 420.], [0., 0., 600., 420.], None, None),
+                Some((&sources, std::slice::from_ref(&sheet))),
+            );
+            page.draws
+                .iter()
+                .filter_map(|draw| match draw {
+                    Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                    _ => None,
+                })
+                .collect::<String>()
+        };
+        let without_labels = labels(&chart);
+        if matches!(kind, "棒" | "横棒") {
+            assert!(without_labels.contains("1904-01-11"), "{kind}: {without_labels}");
+        }
+        chart.series[0].data_labels = Some(PieLabels {
+            default: PieLabel {
+                value: true,
+                number_format_source_linked: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let with_labels = labels(&chart);
+        assert!(
+            with_labels.matches("1904-01-11").count()
+                > without_labels.matches("1904-01-11").count(),
+            "{kind}: {with_labels}"
         );
-        let labels: String = page
-            .draws
-            .iter()
-            .filter_map(|draw| match draw {
-                Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert!(labels.contains("1904-01-11"), "{kind}: {labels}");
     }
 }
 
@@ -27607,11 +27637,16 @@ fn draw_horizontal_bars(
         ChartAxisExtent<'_>,
     ),
     header: f32,
-    (sheet, sheets, format, system): (&Sheet, &[Sheet], &str, DateSystem),
+    (sheet, sheets, format, system, label_date_system): (
+        &Sheet,
+        &[Sheet],
+        &str,
+        DateSystem,
+        Option<DateSystem>,
+    ),
     mut filled_series: Option<(&ChartSeries, &mut Vec<Draw>)>,
     mut trendlines: Option<(&ChartSeries, &mut Vec<Draw>)>,
 ) {
-    let cached_date_system = crate::formats::charts::cached_chart_date_system(chart);
     let BarData {
         values,
         starts,
@@ -28041,7 +28076,7 @@ fn draw_horizontal_bars(
                 draw_cartesian_chart_label(
                     output,
                     engine,
-                    (sheet, sheets, cached_date_system),
+                    (sheet, sheets, label_date_system),
                     chart,
                     series,
                     index,
