@@ -9672,8 +9672,12 @@ fn print_band_overlaps((origin, span): (f64, f64), start: f64, length: f32, prec
     } else {
         f64::from(origin as f32)
     };
+    precise_print_band_overlaps((origin, span), start, f64::from(length))
+}
+
+fn precise_print_band_overlaps((origin, span): (f64, f64), start: f64, length: f64) -> bool {
     let offset = start - origin;
-    span > 0. && offset < span && offset + f64::from(length) > 0.
+    span > 0. && offset < span && offset + length > 0.
 }
 
 #[test]
@@ -9698,7 +9702,7 @@ fn print_region_extent(
             .filter(|&&(_, width)| width > 0.)
             .flat_map(|&(start, width)| {
                 let box_edges = note.painted_boxes().filter_map(move |bounds| {
-                    print_band_overlaps((start, width), bounds[axis], bounds[axis + 2] as f32, true)
+                    precise_print_band_overlaps((start, width), bounds[axis], bounds[axis + 2])
                         .then(|| bounds[across] + bounds[across + 2])
                 });
                 note.connector_spans(axis, start, start + width)
@@ -10468,7 +10472,7 @@ fn whole_axis_print_extent_only_includes_note_bounds_in_printed_bands() {
     let mut sheet = Sheet::new("印刷");
     sheet.default_column_width = 50.;
     sheet.default_row_height = 20.;
-    let drawings = SheetDrawings {
+    let mut drawings = SheetDrawings {
         diagonals: Vec::new(),
         extent: (1, 1),
         occupied: vec![],
@@ -10506,6 +10510,14 @@ fn whole_axis_print_extent_only_includes_note_bounds_in_printed_bands() {
         sheet.print.repeat_rows.clear();
         sheet.print.repeat_columns.clear();
     }
+    // The note begins above the sheet and only its last fraction enters row 1.
+    let note = &mut drawings.notes[0];
+    note.box_bounds = [55., -20., 20., 20. + 1e-7];
+    assert!(note.intersects([50., 0., 100., 20.]));
+    assert_eq!(
+        print_region_extent(&sheet, &sheet.print, &drawings, PrintRegion::Rows(1, 1)),
+        (1, 2)
+    );
 }
 
 fn print_axis_spans(
