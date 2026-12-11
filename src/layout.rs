@@ -2591,6 +2591,84 @@ fn header_footer_on_paper(margins: PageMargins, height: f32, index: usize) -> bo
     [margins.header, margins.footer][index] < height
 }
 
+fn header_footer_horizontal_margins(
+    settings: &PrintSettings,
+    margins: PageMargins,
+    width: f32,
+) -> (f32, f32) {
+    let independent_margin = 50.4;
+    if settings.header_align_with_margins
+        || width - 2. * independent_margin < MIN_PRINT_BODY_POINTS
+    {
+        (margins.left, margins.right)
+    } else {
+        (independent_margin, independent_margin)
+    }
+}
+
+fn header_footer_draws(
+    engine: &mut TextEngine,
+    (value, fields, theme): (&str, &crate::header_footer::Fields<'_>, &crate::header_footer::Theme),
+    (images, standalone): ([Option<crate::header_footer::InlineImage>; 3], [bool; 3]),
+    (width, height, margins, footer, scale, draft): (f32, f32, PageMargins, bool, f32, bool),
+) -> Result<Vec<Draw>> {
+    let mut inline = Default::default();
+    let mut sections = crate::header_footer::parse_with_images(
+        value, fields, theme, Some(&images), &mut inline, draft,
+    )?;
+    for (align, image) in images.into_iter().enumerate() {
+        if standalone[align]
+            && let Some(image) = image
+        {
+            crate::header_footer::append_standalone_image(
+                &mut sections[align], &mut inline[align], image,
+            );
+        }
+    }
+    let mut output = Vec::new();
+    for (align, runs) in sections.iter().enumerate().filter(|(_, runs)| !runs.is_empty()) {
+        if width <= 0. {
+            return Err("ヘッダー/フッター余白が用紙に収まりません".into());
+        }
+        let (draws, section_height) = crate::header_footer::render_inline(
+            engine, runs, width / scale,
+            [cosmic_text::Align::Left, cosmic_text::Align::Center, cosmic_text::Align::Right][align],
+            &inline[align],
+        );
+        let y = if footer {
+            height - margins.footer - section_height * scale
+        } else {
+            margins.header
+        };
+        output.extend(draws.into_iter().map(|draw| transform_draw(draw, scale, 0., y)));
+    }
+    Ok(output)
+}
+
+fn header_footer_has_ink(engine: &mut TextEngine, draws: &[Draw], width: f32, height: f32) -> bool {
+    let clip = [[[0., 0.], [width, 0.], [width, height], [0., height]]];
+    draws.iter().any(|draw| {
+        let corners = match draw {
+            Draw::Glyph(glyph) => engine.transformed_glyph_ink_corners(glyph, 4.),
+            Draw::Image { image, .. } | Draw::AffineImage { image, .. } => {
+                image_fill_painted_corners(draw, image)
+            }
+            Draw::Line { x, y, x2, y2, width, .. } => {
+                let pad = width / 2.;
+                let [l, t, r, b] = [
+                    x.min(*x2) - pad,
+                    y.min(*y2) - pad,
+                    x.max(*x2) + pad,
+                    y.max(*y2) + pad,
+                ];
+                Some([[l, t], [r, t], [r, b], [l, b]])
+            }
+            _ => None,
+        };
+        corners.is_some_and(|corners| clip_shape_paint_polygon(corners, &clip).is_some())
+    })
+}
+
 fn manual_worksheet_scale(settings: &PrintSettings) -> Result<f32> {
     let percent = settings.scale_percent()?;
     Ok(if percent == 0 {
@@ -2675,7 +2753,7 @@ fn build_pages(
             for (i, s) in candidates {
                 let start = out.len();
                 let mut prints_first_page_header_or_footer =
-                    |height, first_page_number| -> Result<bool> {
+                    |engine: &mut TextEngine, width, height, scale, first_page_number| -> Result<bool> {
                         let print = &s.print;
                         let (variant, contents) = page_header_footer(print, 1, first_page_number);
                         let fields = crate::header_footer::Fields {
@@ -2688,35 +2766,29 @@ fn build_pages(
                             file: &file,
                             directory: &directory,
                         };
-                        let margins = print.page_margins();
+                        let margins = page_margins(print, width, height)?;
+                        let (left, right) = header_footer_horizontal_margins(print, margins, width);
+                        let width = width - left - right;
+                        let scale = if print.header_scale_with_doc { scale } else { 1. };
                         for (index, (value, text_variant)) in contents.into_iter().enumerate() {
                             if !header_footer_on_paper(margins, height, index) {
                                 continue;
                             }
-                            let has_text = !value.is_empty()
-                                && crate::header_footer::parse(value, &fields, header_theme())?
-                                .iter()
-                                .flatten()
-                                .any(|run| {
-                                    !run.text.trim().is_empty()
-                                        || (run.style.underline != "none" || run.style.strike)
-                                            && run.text.chars().any(|ch| {
-                                                !matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}')
-                                            })
-                                });
-                            if has_text
-                                || (!print.draft
-                                    && header_images
-                                        .entry(i)
-                                        .or_insert_with(|| worksheet_header_images(s))
-                                        .section(variant, text_variant, index, value)
-                                        .0
-                                        .iter()
-                                        .flatten()
-                                        .any(|image| {
-                                            image.image.pixels.chunks_exact(4).any(|pixel| pixel[3] != 0)
-                                        }))
-                            {
+                            let images = if print.draft {
+                                Default::default()
+                            } else {
+                                header_images
+                                    .entry(i)
+                                    .or_insert_with(|| worksheet_header_images(s))
+                                    .section(variant, text_variant, index, value)
+                            };
+                            let draws = header_footer_draws(
+                                engine,
+                                (value, &fields, header_theme()),
+                                images,
+                                (width, height, margins, index == 1, scale, print.draft),
+                            )?;
+                            if header_footer_has_ink(engine, &draws, width, height) {
                                 return Ok(true);
                             }
                         }
@@ -2846,12 +2918,12 @@ fn build_pages(
                     // worksheet still has a printable header or footer.
                     let (width, height) = s.print.size();
                     let number = s.print.first_page_number.map_or(next_page_number, i64::from);
-                    if prints_first_page_header_or_footer(height, number)? {
-                        let scale = if s.print.fit_width {
-                            1.
-                        } else {
-                            manual_worksheet_scale(&s.print)?
-                        };
+                    let scale = if s.print.fit_width {
+                        1.
+                    } else {
+                        manual_worksheet_scale(&s.print)?
+                    };
+                    if prints_first_page_header_or_footer(engine, width, height, scale, number)? {
                         out.push(Page {
                             width,
                             height,
@@ -2892,7 +2964,10 @@ fn build_pages(
                             .iter()
                             .all(|draw| matches!(draw, Draw::Clip { .. } | Draw::EndClip))
                         && !prints_first_page_header_or_footer(
+                            engine,
+                            out[start].width,
                             out[start].height,
+                            page_scales[start],
                             s.print.first_page_number.map_or(next_page_number, i64::from),
                         )?
                     {
@@ -2916,7 +2991,9 @@ fn build_pages(
                         .iter()
                         .all(|draw| matches!(draw, Draw::Clip { .. } | Draw::EndClip))
                 {
-                    if !prints_first_page_header_or_footer(out[start].height, first_page_number)? {
+                    if !prints_first_page_header_or_footer(
+                        engine, out[start].width, out[start].height, page_scales[start], first_page_number,
+                    )? {
                         out.pop();
                         page_scales.pop();
                         omitted_empty_sheet = true;
@@ -3377,75 +3454,33 @@ fn build_pages(
             } else {
                 Default::default()
             };
-            let mut inline = Default::default();
-            let mut sections = crate::header_footer::parse_with_images(
-                value,
-                &fields,
-                header_theme(),
-                Some(&images),
-                &mut inline,
-                settings.draft,
+            let scale = if matches!(doc.content, Content::Sheets(_))
+                && settings.header_scale_with_doc
+            {
+                page_scales[page_index]
+            } else {
+                1.
+            };
+            let (left, right) = header_footer_horizontal_margins(settings, m, p.width);
+            let width = p.width - left - right;
+            let draws = header_footer_draws(
+                engine,
+                (value, &fields, header_theme()),
+                (images, standalone),
+                (width, p.height, m, footer, scale, settings.draft),
             )?;
-            for (align, image) in images.into_iter().enumerate() {
-                if standalone[align]
-                    && let Some(image) = image
-                {
-                    crate::header_footer::append_standalone_image(
-                        &mut sections[align],
-                        &mut inline[align],
-                        image,
-                    );
-                }
-            }
-            for (align, runs) in sections.iter().enumerate().filter(|(_, s)| !s.is_empty()) {
-                let header_scale = if matches!(doc.content, Content::Sheets(_))
-                    && settings.header_scale_with_doc
-                {
-                    page_scales[page_index]
-                } else {
-                    1.
-                };
-                // Independent margins default to 0.7 inches per side. A
-                // narrow custom stock may only fit the configured margins.
-                let default_header_margin = 50.4;
-                let (left, right) = if settings.header_align_with_margins
-                    || p.width - 2. * default_header_margin < MIN_PRINT_BODY_POINTS
-                {
-                    (m.left, m.right)
-                } else {
-                    (default_header_margin, default_header_margin)
-                };
-                let width = p.width - left - right;
-                if width <= 0. {
-                    return Err("ヘッダー/フッター余白が用紙に収まりません".into());
-                }
-                let (mut draws, height) = crate::header_footer::render_inline(
-                    engine,
-                    runs,
-                    width / header_scale,
-                    match align {
-                        0 => cosmic_text::Align::Left,
-                        1 => cosmic_text::Align::Center,
-                        _ => cosmic_text::Align::Right,
-                    },
-                    &inline[align],
-                );
-                let y = if footer {
-                    p.height - m.footer - height * header_scale
-                } else {
-                    m.header
-                };
+            if !draws.is_empty() {
                 p.draws.push(Draw::Clip {
                     x: left,
                     y: 0.,
                     w: width,
                     h: p.height,
                 });
-                p.draws.extend(draws.drain(..).map(|mut draw| {
+                p.draws.extend(draws.into_iter().map(|mut draw| {
                     if settings.black_and_white {
                         crate::print_color::black_text_and_lines(&mut draw);
                     }
-                    transform_draw(draw, header_scale, left, y)
+                    transform_draw(draw, 1., left, 0.)
                 }));
                 p.draws.push(Draw::EndClip);
             }
@@ -8154,7 +8189,7 @@ fn off_paper_worksheet_headers_do_not_create_extra_workbook_pages() {
     off_paper.print.header = "&COutside header".into();
     off_paper.print.footer = "&COutside footer".into();
     off_paper.print.margins = Some(PageMargins {
-        header: 792.,
+        header: 791.5,
         footer: 828.,
         ..off_paper.print.page_margins()
     });
@@ -8205,7 +8240,13 @@ fn off_paper_worksheet_headers_do_not_create_extra_workbook_pages() {
         assert_eq!(text(&output[1]), "DataPage 2/2");
         let outside = pages_for(&reopened, &mut engine, PrintScope::Sheet(0)).unwrap();
         assert_eq!(outside.len(), 1);
-        assert!(text(&outside[0]).is_empty());
+        let page = &outside[0];
+        assert!(!header_footer_has_ink(
+            &mut engine,
+            &page.draws,
+            page.width,
+            page.height,
+        ));
     }
 }
 
