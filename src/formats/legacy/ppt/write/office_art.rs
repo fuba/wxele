@@ -23,6 +23,8 @@ pub(super) struct TextFrame {
     pub rotation: i32,
     pub flow: u8,
     pub insets: [Option<i32>; 4],
+    pub alignment: u8,
+    pub no_wrap: bool,
 }
 
 #[cfg(test)]
@@ -95,6 +97,8 @@ fn text_shape(
         rotation,
         flow,
         insets,
+        alignment,
+        no_wrap,
     }: TextFrame,
     text_type: u32,
     text: &str,
@@ -118,6 +122,8 @@ fn text_shape(
                 .zip(insets)
                 .filter_map(|(id, value)| value.map(|value| (id, value as u32))),
         )
+        .chain(no_wrap.then_some((0x85, 2)))
+        .chain((alignment != 0).then_some((0x87, u32::from(alignment))))
         .chain((flow != 0).then_some((0x0088, u32::from(flow))))
         .chain([(0x01bf, 0x0010_0000), (0x01ff, 0x0008_0000)])
         .flat_map(|(id, value)| id.to_le_bytes().into_iter().chain(value.to_le_bytes()))

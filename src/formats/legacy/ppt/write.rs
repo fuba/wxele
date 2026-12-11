@@ -1691,6 +1691,20 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
         let insets = |index| {
             slide.legacy_text_insets.get(index).copied().unwrap_or_default()
         };
+        let text_options = |index| {
+            (
+                slide
+                    .legacy_text_alignment
+                    .get(index)
+                    .copied()
+                    .unwrap_or_default(),
+                slide
+                    .legacy_text_no_wrap
+                    .get(index)
+                    .copied()
+                    .unwrap_or_default(),
+            )
+        };
         let starts = match slide.legacy_body_box_starts.as_slice() {
             [] => &[0][..],
             starts
@@ -1713,8 +1727,9 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
             || slide.legacy_text_rotations.len() > lines + 1
             || (title_rotation != 0 && title_anchor.is_none())
             || slide.legacy_text_insets.len() > lines + 1
-            || !slide.legacy_text_alignment.is_empty()
-            || !slide.legacy_text_no_wrap.is_empty()
+            || slide.legacy_text_alignment.len() > lines + 1
+            || slide.legacy_text_alignment.iter().any(|&value| value > 5)
+            || slide.legacy_text_no_wrap.len() > lines + 1
             || !slide.legacy_text_font_scales.is_empty()
             || slide.source_part.is_some()
             || slide.legacy_ppt_id.is_some()
@@ -1729,12 +1744,15 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
             let [left, top, right, bottom] = edges.map(i32::from);
             Some([left, top, right - left, bottom - top])
         };
+        let (alignment, no_wrap) = text_options(0);
         let mut slide_shapes = vec![title_box(
             TextFrame {
                 bounds: title,
                 rotation: title_rotation,
                 flow: slide.legacy_text_flow[0],
                 insets: insets(0),
+                alignment,
+                no_wrap,
             },
             slide,
             &fonts,
@@ -1763,12 +1781,18 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
         } else {
             insets(0)
         }];
+        let mut saved_options = vec![if slide.title.is_empty() {
+            (0, false)
+        } else {
+            (alignment, no_wrap)
+        }];
         for (index, &start) in starts.iter().enumerate() {
             let end = starts.get(index + 1).copied().unwrap_or(lines);
             let anchor = line_anchor(start);
             let angle = rotation(start + 1);
             let flow = line_flow(start);
             let margins = insets(start + 1);
+            let (alignment, no_wrap) = text_options(start + 1);
             let text_end = line_offsets
                 .get(end)
                 .map_or(slide.body.len(), |offset| offset - 1);
@@ -1778,6 +1802,7 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
                     || rotation(line + 1) != angle
                     || line_flow(line) != flow
                     || insets(line + 1) != margins
+                    || text_options(line + 1) != (alignment, no_wrap)
             })
                 || (angle != 0 && anchor.is_none())
                 || (starts.len() > 1 && (anchor.is_none() || text.is_empty()))
@@ -1794,6 +1819,8 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
                     rotation: angle,
                     flow,
                     insets: margins,
+                    alignment,
+                    no_wrap,
                 },
                 slide,
                 &fonts,
@@ -1804,12 +1831,14 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
             rotations.extend(std::iter::repeat_n(angle, end - start));
             body_flows.extend(std::iter::repeat_n(flow, end - start));
             saved_insets.extend(std::iter::repeat_n(margins, end - start));
+            saved_options.extend(std::iter::repeat_n((alignment, no_wrap), end - start));
         }
         if slide.body.is_empty() {
             anchors.truncate(1);
             rotations.truncate(1);
             body_flows.clear();
             saved_insets.truncate(1);
+            saved_options.truncate(1);
         }
         if anchors.iter().all(Option::is_none) {
             anchors.clear();
@@ -1822,7 +1851,14 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
         }
         shapes.push(slide_shapes);
         let expected_starts = if slide.body.is_empty() { &[][..] } else { starts };
-        slide_frames.push((anchors, expected_starts, rotations, body_flows, saved_insets));
+        slide_frames.push((
+            anchors,
+            expected_starts,
+            rotations,
+            body_flows,
+            saved_insets,
+            saved_options,
+        ));
     }
     let notes_start = shapes.len();
     shapes.push(notes_placeholders(true, "")?);
@@ -1963,7 +1999,7 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
         || slides(&reopened)
             .iter()
             .zip(input.iter().zip(slide_ids).zip(slide_frames))
-            .any(|(saved, ((original, &id), (anchors, starts, rotations, body_flows, insets)))| {
+            .any(|(saved, ((original, &id), (anchors, starts, rotations, body_flows, insets, options)))| {
                 let title_flow = if original.title.is_empty() {
                     0
                 } else {
@@ -1974,6 +2010,13 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
                     .copied()
                     .filter(|first| body_flows.iter().all(|flow| flow == first))
                     .unwrap_or(0);
+                let (mut alignment, mut no_wrap): (Vec<_>, Vec<_>) = options.into_iter().unzip();
+                if alignment.iter().all(|&value| value == 0) {
+                    alignment.clear();
+                }
+                if !no_wrap.contains(&true) {
+                    no_wrap.clear();
+                }
                 saved.legacy_ppt_id != Some(id)
                     || saved.title != original.title
                     || saved.body != original.body
@@ -1990,6 +2033,8 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
                     || saved.legacy_text_flow != [title_flow, body_flow]
                     || saved.legacy_body_line_flows != body_flows
                     || saved.legacy_text_insets != insets
+                    || saved.legacy_text_alignment != alignment
+                    || saved.legacy_text_no_wrap != no_wrap
             })
     {
         return Err("新規 ppt の保存内容を検証できませんでした".into());
@@ -2033,11 +2078,21 @@ mod tests {
         slides[0].legacy_text_bounds = bounds.to_vec();
         slides[0].legacy_text_rotations = rotations.to_vec();
         slides[0].legacy_text_insets = margins.to_vec();
+        slides[0].legacy_text_alignment = vec![4, 0, 2, 2];
+        slides[0].legacy_text_no_wrap = vec![true, false, true, true];
         let text_frames = |doc: &Document| {
             crate::formats::pptx::slide_text(doc, &self::slides(doc)[0], &mut Default::default())
                 .boxes
                 .into_iter()
-                .map(|frame| (frame.bounds, frame.rotation))
+                .map(|frame| {
+                    (
+                        frame.bounds,
+                        frame.rotation,
+                        frame.wrap,
+                        frame.vertical_anchor,
+                        frame.center_text_block,
+                    )
+                })
                 .collect::<Vec<_>>()
         };
         let preview = text_frames(&document);
@@ -2081,6 +2136,8 @@ mod tests {
                 assert_eq!(slide.legacy_text_bounds, bounds);
                 assert_eq!(slide.legacy_text_rotations, rotations);
                 assert_eq!(slide.legacy_text_insets, margins);
+                assert_eq!(slide.legacy_text_alignment, [4, 0, 2, 2]);
+                assert_eq!(slide.legacy_text_no_wrap, [true, false, true, true]);
                 assert_eq!(slide.legacy_text_flow, [1, 0]);
                 assert_eq!(slide.legacy_body_line_flows, [2, 1, 1]);
                 assert_eq!(slide.legacy_body_box_starts, [0, 1]);

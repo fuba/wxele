@@ -1927,6 +1927,8 @@ pub(super) fn project_legacy_export_frames(
     let mut rotations = vec![0];
     let mut flows = vec![0];
     let mut insets = vec![[None; 4]];
+    let mut alignments = vec![0];
+    let mut no_wrap = vec![false];
     let mut starts = Vec::new();
     let mut source_body = Vec::new();
     for (node, id) in legacy_export_frames(root) {
@@ -1942,11 +1944,26 @@ pub(super) fn project_legacy_export_frames(
         let margins = ["lIns", "tIns", "rIns", "bIns"].map(|name| {
             properties?.attr(name)?.parse::<i32>().ok()
         });
+        let alignment = match properties.and_then(|properties| properties.attr("anchor")) {
+            Some("ctr") => 1,
+            Some("b") => 2,
+            _ => 0,
+        } + if properties
+            .and_then(|properties| properties.attr("anchorCtr"))
+            .is_some_and(|value| matches!(value, "1" | "true"))
+        {
+            3
+        } else {
+            0
+        };
+        let unwrapped = properties.and_then(|properties| properties.attr("wrap")) == Some("none");
         if id == 2 {
             anchors[0] = anchor;
             rotations[0] = angle;
             flows[0] = flow;
             insets[0] = margins;
+            alignments[0] = alignment;
+            no_wrap[0] = unwrapped;
             continue;
         }
         let paragraphs = text_body
@@ -1963,6 +1980,8 @@ pub(super) fn project_legacy_export_frames(
         rotations.extend(std::iter::repeat_n(angle, lines));
         flows.extend(std::iter::repeat_n(flow, lines));
         insets.extend(std::iter::repeat_n(margins, lines));
+        alignments.extend(std::iter::repeat_n(alignment, lines));
+        no_wrap.extend(std::iter::repeat_n(unwrapped, lines));
         source_body.extend(paragraphs);
     }
     if anchors.iter().all(Option::is_none) {
@@ -1976,6 +1995,8 @@ pub(super) fn project_legacy_export_frames(
             legacy_text_bounds: anchors,
             legacy_text_rotations: rotations,
             legacy_text_insets: insets,
+            legacy_text_alignment: alignments,
+            legacy_text_no_wrap: no_wrap,
             legacy_body_box_starts: starts,
             ..slide.clone()
         };
@@ -1985,6 +2006,8 @@ pub(super) fn project_legacy_export_frames(
         slide.legacy_text_bounds = layout.legacy_text_bounds;
         slide.legacy_text_rotations = layout.legacy_text_rotations;
         slide.legacy_text_insets = layout.legacy_text_insets;
+        slide.legacy_text_alignment = layout.legacy_text_alignment;
+        slide.legacy_text_no_wrap = layout.legacy_text_no_wrap;
         slide.legacy_body_box_starts = layout.legacy_body_box_starts;
         slide.legacy_body_line_flows = layout.legacy_body_line_flows;
         if let Some(&first) = slide.legacy_body_line_flows.first() {
@@ -2017,12 +2040,30 @@ pub(super) fn project_legacy_export_frames(
                 slide.body.split('\n').count(),
             ))
             .collect();
+        slide.legacy_text_alignment = std::iter::once(alignments[0])
+            .chain(std::iter::repeat_n(
+                alignments.get(1).copied().unwrap_or(0),
+                slide.body.split('\n').count(),
+            ))
+            .collect();
+        slide.legacy_text_no_wrap = std::iter::once(no_wrap[0])
+            .chain(std::iter::repeat_n(
+                no_wrap.get(1).copied().unwrap_or(false),
+                slide.body.split('\n').count(),
+            ))
+            .collect();
     }
     if slide.legacy_text_rotations.iter().all(|&angle| angle == 0) {
         slide.legacy_text_rotations.clear();
     }
     if slide.legacy_text_insets.iter().flatten().all(Option::is_none) {
         slide.legacy_text_insets.clear();
+    }
+    if slide.legacy_text_alignment.iter().all(|&alignment| alignment == 0) {
+        slide.legacy_text_alignment.clear();
+    }
+    if !slide.legacy_text_no_wrap.contains(&true) {
+        slide.legacy_text_no_wrap.clear();
     }
 }
 
