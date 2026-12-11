@@ -2665,6 +2665,50 @@ fn build_pages(
             let mut next_page_number = 1_i64;
             for (i, s) in candidates {
                 let start = out.len();
+                let mut prints_first_page_header_or_footer =
+                    |height, first_page_number| -> Result<bool> {
+                        let print = &s.print;
+                        let (variant, contents) = page_header_footer(print, 1, first_page_number);
+                        let fields = crate::header_footer::Fields {
+                            page: first_page_number,
+                            // These fields print text regardless of their final values.
+                            total: 1,
+                            date: "0",
+                            time: "0",
+                            sheet: &s.name,
+                            file: &file,
+                            directory: &directory,
+                        };
+                        let margins = print.page_margins();
+                        for (index, (value, text_variant)) in contents.into_iter().enumerate() {
+                            if value.is_empty() || !header_footer_on_paper(margins, height, index) {
+                                continue;
+                            }
+                            let has_text = crate::header_footer::parse(value, &fields, header_theme())?
+                                .iter()
+                                .flatten()
+                                .any(|run| {
+                                    !run.text.trim().is_empty()
+                                        || (run.style.underline != "none" || run.style.strike)
+                                            && run.text.chars().any(|ch| {
+                                                !matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+                                            })
+                                });
+                            if has_text
+                                || (!print.draft
+                                    && header_images
+                                        .entry(i)
+                                        .or_insert_with(|| worksheet_header_images(s))
+                                        .section(variant, text_variant, index, value)
+                                        .0
+                                        .iter()
+                                        .any(Option::is_some))
+                            {
+                                return Ok(true);
+                            }
+                        }
+                        Ok(false)
+                    };
                 let mut areas;
                 let chart_only = s.chart_sheet_print.is_some()
                     || matches!(
@@ -2814,6 +2858,10 @@ fn build_pages(
                             .draws
                             .iter()
                             .all(|draw| matches!(draw, Draw::Clip { .. } | Draw::EndClip))
+                        && !prints_first_page_header_or_footer(
+                            out[start].height,
+                            s.print.first_page_number.map_or(next_page_number, i64::from),
+                        )?
                     {
                         out.pop();
                         page_scales.pop();
@@ -2835,49 +2883,7 @@ fn build_pages(
                         .iter()
                         .all(|draw| matches!(draw, Draw::Clip { .. } | Draw::EndClip))
                 {
-                    let (variant, contents) = page_header_footer(print, 1, first_page_number);
-                    let fields = crate::header_footer::Fields {
-                        page: first_page_number,
-                        // Page count and date/time fields print text regardless of their final values.
-                        total: 1,
-                        date: "0",
-                        time: "0",
-                        sheet: &s.name,
-                        file: &file,
-                        directory: &directory,
-                    };
-                    let mut has_header = false;
-                    let margins = print.page_margins();
-                    for (index, (value, text_variant)) in contents.into_iter().enumerate() {
-                        if !header_footer_on_paper(margins, out[start].height, index) {
-                            continue;
-                        }
-                        let has_text = !value.is_empty()
-                            && crate::header_footer::parse(value, &fields, header_theme())?
-                                .iter()
-                                .flatten()
-                                .any(|run| {
-                                    !run.text.trim().is_empty()
-                                        || (run.style.underline != "none" || run.style.strike)
-                                            && run.text.chars().any(|ch| {
-                                                !matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}')
-                                            })
-                                });
-                        let has_picture = !has_text
-                            && !print.draft
-                            && header_images
-                                .entry(i)
-                                .or_insert_with(|| worksheet_header_images(s))
-                                .section(variant, text_variant, index, value)
-                                .0
-                                .iter()
-                                .any(Option::is_some);
-                        if has_text || has_picture {
-                            has_header = true;
-                            break;
-                        }
-                    }
-                    if !has_header {
+                    if !prints_first_page_header_or_footer(out[start].height, first_page_number)? {
                         out.pop();
                         page_scales.pop();
                         omitted_empty_sheet = true;
@@ -32758,7 +32764,9 @@ fn end_note_pages_inherit_the_sheet_print_color_and_quality() {
     crate::formats::save(&mut doc, &path).unwrap();
     let reopened = crate::formats::open(&path);
     std::fs::remove_file(path).unwrap();
-    let out = pages(&reopened.unwrap(), &mut TextEngine::default()).unwrap();
+    let mut reopened = reopened.unwrap();
+    let mut engine = TextEngine::default();
+    let out = pages(&reopened, &mut engine).unwrap();
     assert_eq!(out.len(), 2);
     for (page, monochrome) in out.iter().zip([false, true]) {
         assert_eq!(crate::print_color::is_grayscale(page), monochrome);
@@ -32783,6 +32791,27 @@ fn end_note_pages_inherit_the_sheet_print_color_and_quality() {
             if glyph.unicode == "N" && glyph.color == if monochrome { [0; 3] } else { color }))
         );
     }
+    let Content::Sheets(sheets) = &mut reopened.content else {
+        unreachable!()
+    };
+    sheets[0].print.header_footer_variants = Some(crate::model::HeaderFooterVariants {
+        different_first: true,
+        first_header: "&C表紙 &P/&N".into(),
+        ..Default::default()
+    });
+    let printed = pages_for(&reopened, &mut engine, PrintScope::Sheet(0)).unwrap();
+    let text = |page: &Page| {
+        page.draws
+            .iter()
+            .filter_map(|draw| match draw {
+                Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                _ => None,
+            })
+            .collect::<String>()
+    };
+    assert_eq!(printed.len(), 2);
+    assert_eq!(text(&printed[0]), "表紙 1/2");
+    assert_eq!(text(&printed[1]), "C3Note");
 }
 
 #[test]
