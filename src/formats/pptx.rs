@@ -1926,24 +1926,27 @@ pub(super) fn project_legacy_export_frames(
     let mut anchors = vec![None];
     let mut rotations = vec![0];
     let mut flows = vec![0];
+    let mut insets = vec![[None; 4]];
     let mut starts = Vec::new();
     let mut source_body = Vec::new();
     for (node, id) in legacy_export_frames(root) {
         let angle = legacy_export_rotation(node);
         let anchor = legacy_export_anchor(node, size, id, angle);
         let text_body = node.child_ns("txBody", P);
-        let flow = match text_body
-            .and_then(|body| body.child_ns("bodyPr", A))
-            .and_then(|properties| properties.attr("vert"))
-        {
+        let properties = text_body.and_then(|body| body.child_ns("bodyPr", A));
+        let flow = match properties.and_then(|properties| properties.attr("vert")) {
             Some("vert") => 1,
             Some("vert270") => 2,
             _ => 0,
         };
+        let margins = ["lIns", "tIns", "rIns", "bIns"].map(|name| {
+            properties?.attr(name)?.parse::<i32>().ok()
+        });
         if id == 2 {
             anchors[0] = anchor;
             rotations[0] = angle;
             flows[0] = flow;
+            insets[0] = margins;
             continue;
         }
         let paragraphs = text_body
@@ -1959,6 +1962,7 @@ pub(super) fn project_legacy_export_frames(
         anchors.extend(std::iter::repeat_n(anchor, lines));
         rotations.extend(std::iter::repeat_n(angle, lines));
         flows.extend(std::iter::repeat_n(flow, lines));
+        insets.extend(std::iter::repeat_n(margins, lines));
         source_body.extend(paragraphs);
     }
     if anchors.iter().all(Option::is_none) {
@@ -1971,6 +1975,7 @@ pub(super) fn project_legacy_export_frames(
             legacy_body_line_flows: flows[1..].to_vec(),
             legacy_text_bounds: anchors,
             legacy_text_rotations: rotations,
+            legacy_text_insets: insets,
             legacy_body_box_starts: starts,
             ..slide.clone()
         };
@@ -1979,6 +1984,7 @@ pub(super) fn project_legacy_export_frames(
         }
         slide.legacy_text_bounds = layout.legacy_text_bounds;
         slide.legacy_text_rotations = layout.legacy_text_rotations;
+        slide.legacy_text_insets = layout.legacy_text_insets;
         slide.legacy_body_box_starts = layout.legacy_body_box_starts;
         slide.legacy_body_line_flows = layout.legacy_body_line_flows;
         if let Some(&first) = slide.legacy_body_line_flows.first() {
@@ -2005,9 +2011,18 @@ pub(super) fn project_legacy_export_frames(
                 slide.body.split('\n').count(),
             ))
             .collect();
+        slide.legacy_text_insets = std::iter::once(insets[0])
+            .chain(std::iter::repeat_n(
+                insets.get(1).copied().unwrap_or_default(),
+                slide.body.split('\n').count(),
+            ))
+            .collect();
     }
     if slide.legacy_text_rotations.iter().all(|&angle| angle == 0) {
         slide.legacy_text_rotations.clear();
+    }
+    if slide.legacy_text_insets.iter().flatten().all(Option::is_none) {
+        slide.legacy_text_insets.clear();
     }
 }
 

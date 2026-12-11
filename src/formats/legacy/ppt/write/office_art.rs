@@ -22,6 +22,7 @@ pub(super) struct TextFrame {
     pub bounds: [i16; 4],
     pub rotation: i32,
     pub flow: u8,
+    pub insets: [Option<i32>; 4],
 }
 
 #[cfg(test)]
@@ -93,6 +94,7 @@ fn text_shape(
         bounds: [left, top, right, bottom],
         rotation,
         flow,
+        insets,
     }: TextFrame,
     text_type: u32,
     text: &str,
@@ -103,11 +105,19 @@ fn text_shape(
     if left >= right || top >= bottom {
         return Err("ppt のテキスト枠の寸法が不正です".into());
     }
+    if insets.iter().flatten().any(|value| !(0..=0x0132_f540).contains(value)) {
+        return Err("旧 ppt で保存できないテキスト枠の余白です".into());
+    }
     let mut properties = Vec::new();
     // Set the fill and line flags explicitly so document defaults cannot paint the box.
     let flags: Vec<_> = (rotation != 0)
         .then_some((4u16, rotation as u32))
         .into_iter()
+        .chain(
+            (0x81..=0x84)
+                .zip(insets)
+                .filter_map(|(id, value)| value.map(|value| (id, value as u32))),
+        )
         .chain((flow != 0).then_some((0x0088, u32::from(flow))))
         .chain([(0x01bf, 0x0010_0000), (0x01ff, 0x0008_0000)])
         .flat_map(|(id, value)| id.to_le_bytes().into_iter().chain(value.to_le_bytes()))
