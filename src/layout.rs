@@ -9491,6 +9491,10 @@ pub(crate) fn print_guide_layout(
     if !show_auto_breaks && field_titles.iter().all(|(_, titles)| titles.is_none()) {
         let settings = crate::formats::xlsx::print_title_settings(sheet, sheets, package)
             .map_err(|error| print_title_error_for_sheet(sheet, error))?;
+        for columns in [false, true] {
+            validated_print_title_ranges(&settings, columns)
+                .map_err(|error| format!("{}: {error}", sheet.name))?;
+        }
         let titles = print_title_regions(&settings, [None; 2]).collect();
         return Ok((Vec::new(), titles));
     }
@@ -9513,6 +9517,12 @@ pub(crate) fn print_guide_layout(
     for area in sheet_print_rectangles(sheet, &settings, &drawings, areas, has_dynamic_range)? {
         let (settings, matching) = pivot_area_settings(&settings, area, &field_titles)
             .map_err(|error| print_title_error_for_sheet(sheet, error))?;
+        if !show_auto_breaks {
+            for columns in [false, true] {
+                validated_print_title_ranges(&settings, columns)
+                    .map_err(|error| format!("{}: {error}", sheet.name))?;
+            }
+        }
         for title in print_title_regions(&settings, matching.map(|axis| axis.then_some(area))) {
             if !titles.contains(&title) {
                 titles.push(title);
@@ -9546,6 +9556,37 @@ pub(crate) fn print_guide_layout(
         );
     }
     Ok((pages, titles))
+}
+
+#[test]
+fn title_only_guides_report_the_same_malformed_ranges_as_preview() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    for (rows, columns) in [("A:B", "A:A"), ("1:1", "1:2")] {
+        let Content::Sheets(sheets) = &mut doc.content else {
+            unreachable!()
+        };
+        let sheet = &mut sheets[0];
+        sheet.ensure_cell(1, 1).display = "印刷".into();
+        sheet.print.repeat_rows = rows.into();
+        sheet.print.repeat_columns = columns.into();
+        let preview_error = pages(&doc, &mut TextEngine::default()).unwrap_err();
+        let Content::Sheets(sheets) = &doc.content else {
+            unreachable!()
+        };
+        for show_auto_breaks in [false, true] {
+            let guide_error = print_guide_layout(
+                &sheets[0],
+                sheets,
+                None,
+                &Default::default(),
+                &[],
+                false,
+                (SheetObjectDisplay::All, show_auto_breaks),
+            )
+            .unwrap_err();
+            assert_eq!(guide_error, preview_error);
+        }
+    }
 }
 
 #[test]
@@ -9587,6 +9628,19 @@ pub(crate) fn print_title_regions(
                     None => PrintRegion::Columns(first, last),
                 }),
         )
+}
+
+fn validated_print_title_ranges(
+    settings: &PrintSettings,
+    columns: bool,
+) -> std::result::Result<Vec<(u32, u32)>, &'static str> {
+    if columns {
+        print_title_ranges(&settings.repeat_columns, true)
+            .ok_or("見出し列は A:B の形式で指定してください")
+    } else {
+        print_title_ranges(&settings.repeat_rows, false)
+            .ok_or("見出し行は 1:2 の形式で指定してください")
+    }
 }
 
 fn print_band_overlaps((origin, span): (f64, f64), start: f64, length: f32, precise: bool) -> bool {
@@ -11269,10 +11323,8 @@ fn plan_sheet_area(
             area_breaks(&settings.column_breaks, &partial_columns, &rows),
         )
     };
-    let repeat_rows = print_title_ranges(&settings.repeat_rows, false)
-        .ok_or("見出し行は 1:2 の形式で指定してください")?;
-    let repeat_cols = print_title_ranges(&settings.repeat_columns, true)
-        .ok_or("見出し列は A:B の形式で指定してください")?;
+    let repeat_rows = validated_print_title_ranges(settings, false)?;
+    let repeat_cols = validated_print_title_ranges(settings, true)?;
     let visible = |indices: &[(u32, f32)], range: std::ops::Range<u32>| {
         indices
             .get(indices.partition_point(|&(index, _)| index < range.start))
