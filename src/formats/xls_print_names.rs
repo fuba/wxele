@@ -85,10 +85,18 @@ fn emit_scoped_name(
     compiler: &mut Compiler,
     out: &mut Vec<u8>,
 ) -> Result<()> {
-    let count = areas.len();
-    if count == 0 {
+    let tokens = scoped_area_tokens(areas, compiler)?;
+    if tokens.is_empty() {
         return Ok(());
     }
+    emit_tokens(sheet, kind, &tokens, out)
+}
+
+fn scoped_area_tokens(
+    areas: impl ExactSizeIterator<Item = (usize, PrintArea)>,
+    compiler: &mut Compiler,
+) -> Result<Vec<u8>> {
+    let count = areas.len();
     if count > MAX_NAME_AREAS {
         return Err("xls 印刷範囲の数式容量を超えています".into());
     }
@@ -100,7 +108,7 @@ fn emit_scoped_name(
             tokens.push(0x10);
         }
     }
-    emit_tokens(sheet, kind, &tokens, out)
+    Ok(tokens)
 }
 
 fn emit_tokens(sheet: usize, kind: u8, tokens: &[u8], out: &mut Vec<u8>) -> Result<()> {
@@ -187,6 +195,11 @@ fn compile_dynamic_range(
             |(_, names)| super::xlsx::expand_print_aliases(body, &sheet.name, names, index),
         )
         .ok_or("xls 印刷範囲の名前参照を解決できません")?;
+    // A static alias already passed reference validation in the original
+    // workbook. BIFF8 can store its resolved union as ordinary areas.
+    if let Ok(areas) = xls_print_areas(&expanded.join(","), sheet) {
+        return scoped_area_tokens(areas.into_iter().map(|area| (index, area)), compiler);
+    }
     let mut tokens = Vec::new();
     for (position, atom) in expanded.iter().enumerate() {
         let static_region = super::xlsx::local_print_reference(atom, &sheet.name)
@@ -681,9 +694,10 @@ fn xls_conditional_print_area_preserves_error_fallback_after_save() {
 }
 
 #[test]
-fn xls_conversion_preserves_named_dynamic_print_areas() {
+fn xls_conversion_preserves_named_print_areas() {
     use super::xlsx::{self, PrintRangeUse, print_regions_for_range};
     for (kind, formula) in [
+        ("static", "AreaBase,'Sheet1'!$D$2"),
         ("offset", "OFFSET(AreaBase,0,0,$C$1,1)"),
         ("offset-floor", "OFFSET(AreaBase,0,0,FLOOR($C$1+0.5,1),1)"),
         (
@@ -745,6 +759,16 @@ fn xls_conversion_preserves_named_dynamic_print_areas() {
             )
             .unwrap()
         };
+        if kind == "static" {
+            assert_eq!(
+                regions(&doc),
+                [
+                    PrintRegion::Cells((2, 1, 5, 2)),
+                    PrintRegion::Cells((2, 4, 2, 4)),
+                ],
+            );
+            continue;
+        }
         assert_eq!(regions(&doc), [PrintRegion::Cells((2, 1, 3, 1))]);
         let Content::Sheets(sheets) = &mut doc.content else {
             unreachable!()

@@ -3679,10 +3679,7 @@ pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) 
                         .children
                         .iter()
                         .all(|node| matches!(node, Node::Text(_)))
-                    && let Some(regions) =
-                        static_print_name_regions(&original.text(), sheet, titles)
-                    && static_print_name_regions(&name.text(), sheet, titles).as_ref()
-                        == Some(&regions)
+                    && equivalent_print_name_members(&original.text(), &name.text(), sheet, titles)
                 {
                     name.set("localSheetId", original.attr("localSheetId").unwrap());
                     name.children.clone_from(&original.children);
@@ -3753,6 +3750,22 @@ fn default_sheet_view(views: &Element, allow_selected_tab: bool) -> bool {
             "rightToLeft" | "showFormulas" => same_print_boolean(value, "0"),
             "showGridLines" | "showRowColHeaders" | "showZeros" => same_print_boolean(value, "1"),
             _ => false,
+        })
+}
+
+fn equivalent_print_name_members(left: &str, right: &str, sheet: &str, titles: bool) -> bool {
+    if titles {
+        return static_print_name_regions(left, sheet, true)
+            .is_some_and(|regions| static_print_name_regions(right, sheet, true) == Some(regions));
+    }
+    let left = defined_areas(left);
+    let right = defined_areas(right);
+    left.len() == right.len()
+        && left.into_iter().zip(right).all(|(original, rebuilt)| {
+            original == rebuilt
+                || static_print_name_regions(original, sheet, false).is_some_and(|regions| {
+                    static_print_name_regions(rebuilt, sheet, false) == Some(regions)
+                })
         })
 }
 
