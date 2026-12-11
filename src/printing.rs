@@ -573,6 +573,13 @@ const PPD_RESOLUTION_OPTIONS: [&str; 4] =
     ["Resolution", "SetResolution", "JCLResolution", "CNRes_PGP"];
 
 #[cfg(any(test, not(windows)))]
+fn spool_resolution_option_keys() -> impl Iterator<Item = &'static str> + Clone {
+    ["printer-resolution"]
+        .into_iter()
+        .chain(PPD_RESOLUTION_OPTIONS)
+}
+
+#[cfg(any(test, not(windows)))]
 fn spool_resolution(page: &Page, defaults: Option<[u32; 2]>) -> Option<[u32; 2]> {
     let requested = page_resolution(page);
     match (requested, defaults) {
@@ -817,10 +824,7 @@ fn parse_spool_default_resolution(options: &str) -> Option<[u32; 2]> {
         }
         false
     });
-    let keys = ["printer-resolution"]
-        .into_iter()
-        .chain(PPD_RESOLUTION_OPTIONS)
-        .chain(["printer-resolution-default"]);
+    let keys = spool_resolution_option_keys().chain(["printer-resolution-default"]);
     let mut candidates = [None; PPD_RESOLUTION_OPTIONS.len() + 2];
     for (key, value) in tokens.filter_map(|token| token.split_once('=')) {
         let Some(slot) = keys.clone().position(|option| option.eq_ignore_ascii_case(key)) else {
@@ -883,17 +887,8 @@ fn spool_queue_settings(
 
 #[cfg(any(test, not(windows)))]
 fn parse_listed_spool_resolution(options: &str) -> Option<[u32; 2]> {
-    options.lines().find_map(|line| {
-        let (option, choices) = line.split_once(':')?;
-        let key = option.split_once('/').map_or(option, |(key, _)| key).trim();
-        if !PPD_RESOLUTION_OPTIONS
-            .into_iter()
-            .chain(["printer-resolution"])
-            .any(|option| key.eq_ignore_ascii_case(option))
-        {
-            return None;
-        }
-        choices
+    spool_resolution_option_keys().find_map(|key| {
+        listed_spool_choices(options, key)?
             .split_ascii_whitespace()
             .find_map(|choice| parse_spool_resolution(choice.strip_prefix('*')?))
     })
@@ -1803,6 +1798,23 @@ mod tests {
                 .iter()
                 .any(|value| value.starts_with("printer-resolution="))
         );
+    }
+
+    #[test]
+    fn cups_listed_resolution_prefers_standard_keys_regardless_of_listing_order() {
+        let driver = "JCLResolution/Driver: *600x1200dpi 1200dpi";
+        let standard = "printer-resolution/Resolution: *300x600dpi 600dpi";
+        for listing in [
+            format!("{driver}\n{standard}"),
+            format!("{standard}\n{driver}"),
+        ] {
+            assert_eq!(parse_listed_spool_resolution(&listing), Some([300, 600]));
+        }
+        let listing = format!(
+            "{driver}\nResolution/Quality: *300x600dpi\nprinter-resolution/Resolution: *Auto"
+        );
+        assert_eq!(parse_listed_spool_resolution(&listing), Some([300, 600]));
+        assert_eq!(parse_listed_spool_resolution(driver), Some([600, 1200]));
     }
 
     #[test]
