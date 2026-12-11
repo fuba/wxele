@@ -5870,7 +5870,8 @@ const NOTE_CONNECTOR_WIDTH: f32 = 0.6;
 impl SheetNoteDrawing {
     fn intersects(&self, tile @ [left, top, right, bottom]: [f64; 4]) -> bool {
         let [x, y, w, h] = self.box_bounds;
-        (x < right && x + w > left && y < bottom && y + h > top) || self.connector_intersects(tile)
+        (w > 0. && h > 0. && x < right && x + w > left && y < bottom && y + h > top)
+            || self.connector_intersects(tile)
     }
 
     fn connector_intersects(&self, [left, top, right, bottom]: [f64; 4]) -> bool {
@@ -5897,8 +5898,20 @@ fn note_drawing(
     cell: (u32, u32),
     bounds: [f64; 4],
     box_stroke: f32,
+    page: Page,
+    render: bool,
+) -> SheetNoteDrawing {
+    note_drawing_with_ink(sheet, cell, bounds, box_stroke, page, render, None)
+}
+
+fn note_drawing_with_ink(
+    sheet: &Sheet,
+    cell: (u32, u32),
+    bounds: [f64; 4],
+    box_stroke: f32,
     mut page: Page,
     render: bool,
+    text_only_ink: Option<[f64; 4]>,
 ) -> SheetNoteDrawing {
     let [x, y, w, h] = bounds;
     let (row, column) = cell;
@@ -5911,9 +5924,18 @@ fn note_drawing(
     let stroke_width = NOTE_CONNECTOR_WIDTH;
     let pad = f64::from(stroke_width) / 2.;
     let box_pad = f64::from(box_stroke) / 2.;
-    let box_bounds = [x - box_pad, y - box_pad, w + 2. * box_pad, h + 2. * box_pad];
-    let (mut left, mut top, mut right, mut bottom) =
-        (x - box_pad, y - box_pad, x + w + box_pad, y + h + box_pad);
+    let box_bounds = text_only_ink.map_or(
+        [x - box_pad, y - box_pad, w + 2. * box_pad, h + 2. * box_pad],
+        |[l, t, r, b]| {
+            if l >= r || t >= b {
+                return [bx, by, 0., 0.];
+            }
+            let start = if sheet.right_to_left { w - r } else { l };
+            [x + start, y + t, r - l, b - t]
+        },
+    );
+    let [mut left, mut top, ink_width, ink_height] = box_bounds;
+    let (mut right, mut bottom) = (left + ink_width, top + ink_height);
     let wings = (distance > 0.5).then(|| {
         let (dx, dy) = ((bx - cx) / distance, (by - cy) / distance);
         let arrow = distance.min(4.);
@@ -5934,7 +5956,7 @@ fn note_drawing(
                 bottom = bottom.max(y2);
             }
         }
-    } else if box_pad == 0. {
+    } else if box_pad == 0. && text_only_ink.is_none() {
         return SheetNoteDrawing {
             cell,
             bounds: bounds.map(|value| value as f32),
@@ -8865,6 +8887,7 @@ fn prepare_sheet_print_drawings(
                 orientation: note.alignment.orientation,
             })
         });
+        let mut note_measure_engine = None;
         for note in visible_notes(package, sheet, include)?
             .into_iter()
             .chain(legacy_notes)
@@ -8878,7 +8901,9 @@ fn prepare_sheet_print_drawings(
                 height: h,
                 draws: Vec::new(),
             };
-            let Some(engine) = renderer.as_deref_mut() else {
+            let render = renderer.is_some();
+            let text_only = note.fill.is_none() && note.stroke.is_none();
+            if !render && !text_only {
                 drawings.notes.push(note_drawing(
                     sheet,
                     note.cell,
@@ -8888,7 +8913,10 @@ fn prepare_sheet_print_drawings(
                     false,
                 ));
                 continue;
-            };
+            }
+            let engine = renderer
+                .as_deref_mut()
+                .unwrap_or_else(|| note_measure_engine.get_or_insert_with(TextEngine::default));
             if let Some(color) = note.fill {
                 page.draws.push(Draw::Rect {
                     x: 0.,
@@ -9080,14 +9108,42 @@ fn prepare_sheet_print_drawings(
                 }
                 page.draws.push(Draw::EndClip);
             }
-            drawings.notes.push(note_drawing(
+            let text_only_ink = text_only.then(|| {
+                let (right, bottom) = (left + text_width, top + text_height);
+                let clip = [[[left, top], [right, top], [right, bottom], [left, bottom]]];
+                page.draws
+                    .iter()
+                    .filter_map(|draw| {
+                        let edges = match draw {
+                            Draw::Glyph(glyph) => {
+                                let points = engine.transformed_glyph_ink_corners(glyph, 4.)?;
+                                return clip_shape_paint_polygon(points, &clip);
+                            }
+                            Draw::Rect { x, y, w, h, .. } => [*x, *y, x + w, y + h],
+                            Draw::Line { x, y, x2, y2, width, .. } => {
+                                let pad = width / 2.;
+                                [x.min(*x2) - pad, y.min(*y2) - pad, x.max(*x2) + pad, y.max(*y2) + pad]
+                            }
+                            _ => shape_paint_edges(draw)?,
+                        };
+                        clip_shape_paint_edges(edges, &clip)
+                    })
+                    .reduce(|[l, t, r, b], [x, y, z, d]| [l.min(x), t.min(y), r.max(z), b.max(d)])
+                    .unwrap_or([0.; 4])
+                    .map(f64::from)
+            });
+            let drawing = note_drawing_with_ink(
                 sheet,
                 note.cell,
                 note.bounds,
                 box_stroke,
                 page,
-                true,
-            ));
+                render,
+                text_only_ink,
+            );
+            if drawing.box_bounds[2] > 0. || drawing.connector.is_some() {
+                drawings.notes.push(drawing);
+            }
         }
     }
     Ok(drawings)
@@ -9538,12 +9594,12 @@ fn print_region_extent(
             .iter()
             .filter(|&&(_, width)| width > 0.)
             .flat_map(|&(start, width)| {
-                let box_edge = print_band_overlaps(
+                let box_edge = (bounds[2] > 0. && bounds[3] > 0. && print_band_overlaps(
                     (start, width),
                     bounds[axis],
                     bounds[axis + 2] as f32,
                     true,
-                )
+                ))
                 .then(|| bounds[across] + bounds[across + 2]);
                 note.connector_spans(axis, start, start + width)
                     .map(|span| span[1])
@@ -33791,6 +33847,51 @@ fn note_box_stroke_extends_guide_and_print_bounds_past_the_cell_edge() {
                 ..
             }]
         ));
+    }
+}
+
+#[test]
+fn unframed_print_note_uses_its_text_extent_in_guides_and_rendering() {
+    let mut sheet = Sheet::new("印刷");
+    sheet.default_column_width = 40.;
+    sheet.default_row_height = 24.;
+    sheet.print.print_notes = PrintNotes::AsDisplayed;
+    sheet.legacy_notes.insert(
+        "A1".into(),
+        LegacyCellNote {
+            author: String::new(),
+            text: "注記".into(),
+            visible: true,
+            anchor: Some(DrawingAnchor::Absolute {
+                x: 0.,
+                y: 0.,
+                width: 150.,
+                height: 20.,
+            }),
+            appearance: LegacyNoteAppearance {
+                fill: None,
+                stroke: None,
+                ..Default::default()
+            },
+            runs: vec![],
+            skip_print: false,
+            alignment: Default::default(),
+        },
+    );
+    let mut engine = TextEngine::default();
+    for renderer in [None, Some(&mut engine)] {
+        let drawings = prepare_sheet_print_drawings(
+            (&sheet, std::slice::from_ref(&sheet), None, &sheet.print),
+            &[],
+            SheetObjectDisplay::All,
+            (renderer, &mut PictureCache::default()),
+        )
+        .unwrap();
+        assert_eq!(drawings.notes.len(), 1);
+        assert_eq!(
+            sheet_print_rectangles(&sheet, &sheet.print, &drawings, &[], false).unwrap(),
+            [(1, 1, 1, 1)]
+        );
     }
 }
 
