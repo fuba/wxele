@@ -1791,8 +1791,8 @@ fn stacked_phonetics_stay_to_the_right_of_upright_base_text() {
 }
 
 #[test]
-fn stacked_phonetic_shrink_keeps_mixed_script_ink_inside_the_cell() {
-    let cell = Cell {
+fn vertical_phonetic_shrink_keeps_mixed_script_ink_inside_the_cell() {
+    let mut cell = Cell {
         input: "東京🦀".into(),
         original_input: Some("東京🦀".into()),
         display: "東京🦀".into(),
@@ -1804,7 +1804,6 @@ fn stacked_phonetic_shrink_keeps_mixed_script_ink_inside_the_cell() {
         }],
         show_phonetic: true,
         style: Style {
-            text_rotation: 255,
             wrap: false,
             shrink_to_fit: true,
             horizontal: "right".into(),
@@ -1816,20 +1815,31 @@ fn stacked_phonetic_shrink_keeps_mixed_script_ink_inside_the_cell() {
     };
     let mut engine = TextEngine::default();
     let [x, y, width, height] = [10., 20., 21., 44.];
-    let draws = text_draws(&cell, &mut engine, [x, y, width, height], 1.);
-    let mut has_reading = false;
-    for draw in &draws {
-        if let Draw::Glyph(glyph) = draw {
-            has_reading |= glyph.unicode == "と";
-            if let Some(corners) = engine.transformed_glyph_ink_corners(glyph, 4.) {
-                for [u, v] in corners {
-                    assert!((x - 0.5..=x + width + 0.5).contains(&u), "{}: {u}", glyph.unicode);
-                    assert!((y - 0.5..=y + height + 0.5).contains(&v), "{}: {v}", glyph.unicode);
+    for rotation in [90, 180, 255] {
+        cell.style.text_rotation = rotation;
+        let draws = text_draws(&cell, &mut engine, [x, y, width, height], 1.);
+        let mut has_reading = false;
+        for draw in &draws {
+            if let Draw::Glyph(glyph) = draw {
+                has_reading |= glyph.unicode == "と";
+                if let Some(corners) = engine.transformed_glyph_ink_corners(glyph, 4.) {
+                    for [u, v] in corners {
+                        assert!(
+                            (x - 0.5..=x + width + 0.5).contains(&u),
+                            "{}: {u}",
+                            glyph.unicode
+                        );
+                        assert!(
+                            (y - 0.5..=y + height + 0.5).contains(&v),
+                            "{}: {v}",
+                            glyph.unicode
+                        );
+                    }
                 }
             }
         }
+        assert!(has_reading);
     }
-    assert!(has_reading);
 }
 
 #[test]
@@ -4220,9 +4230,18 @@ fn shape_stacked_phonetic(
     if ruby_width <= 0. {
         return None;
     }
-    // Fallback glyphs and combining marks can extend past the stacked
-    // column's advances. AutoFit and shrink-to-fit need the painted extent.
-    let [mut left, mut top, mut right, mut bottom] = [0_f32, 0_f32, base_width + ruby_width, height];
+    Some(fit_phonetic_ink(
+        engine,
+        (draws, height, base_width + ruby_width),
+    ))
+}
+
+fn fit_phonetic_ink(
+    engine: &mut TextEngine,
+    (mut draws, height, width): (Vec<Draw>, f32, f32),
+) -> (Vec<Draw>, f32, f32) {
+    // Fallback glyphs and combining marks can extend past their advances.
+    let [mut left, mut top, mut right, mut bottom] = [0_f32, 0_f32, width, height];
     for draw in &draws {
         if let Draw::Glyph(glyph) = draw
             && let Some(corners) = engine.transformed_glyph_ink_corners(glyph, 4.)
@@ -4241,7 +4260,7 @@ fn shape_stacked_phonetic(
             .map(|draw| crate::layout::transform_draw(draw, 1., -left, -top))
             .collect();
     }
-    Some((draws, bottom - top, right - left))
+    (draws, bottom - top, right - left)
 }
 
 fn shape_rotated_phonetic(
@@ -4251,27 +4270,34 @@ fn shape_rotated_phonetic(
     width: f32,
     align: Option<cosmic_text::Align>,
 ) -> Option<(Vec<Draw>, f32, f32)> {
-    if style.wrap {
+    let layout = if style.wrap {
         let layout = engine.shape_cell_phonetic(cell, style, width, align, None)?;
         if cell.phonetic_alignment == Some(PhoneticAlignment::NoControl)
-            && matches!(align, Some(cosmic_text::Align::Center | cosmic_text::Align::Right))
+            && matches!(
+                align,
+                Some(cosmic_text::Align::Center | cosmic_text::Align::Right)
+            )
             && layout.2 + 0.01 < width
         {
             // Rotation aligns the measured block, so align its contents to that same block.
             let block_width = (layout.2 + 0.01).max(1.);
             let (draws, height, measured) =
                 engine.shape_cell_phonetic(cell, style, block_width, align, None)?;
-            return Some((draws, height, measured.max(block_width)));
+            (draws, height, measured.max(block_width))
+        } else {
+            layout
         }
-        return Some(layout);
-    }
-    let base_width = phonetic_base_width(engine, cell, style, width);
-    if cell.phonetic_alignment == Some(PhoneticAlignment::NoControl) {
-        let width = phonetic_layout_width(cell, engine, style, base_width, width);
-        let (draws, height, _) = engine.shape_cell_phonetic(cell, style, width, align, None)?;
-        return Some((draws, height, width));
-    }
-    engine.shape_cell_phonetic(cell, style, base_width.max(1.), align, None)
+    } else {
+        let base_width = phonetic_base_width(engine, cell, style, width);
+        if cell.phonetic_alignment == Some(PhoneticAlignment::NoControl) {
+            let width = phonetic_layout_width(cell, engine, style, base_width, width);
+            let (draws, height, _) = engine.shape_cell_phonetic(cell, style, width, align, None)?;
+            (draws, height, width)
+        } else {
+            engine.shape_cell_phonetic(cell, style, base_width.max(1.), align, None)?
+        }
+    };
+    Some(fit_phonetic_ink(engine, layout))
 }
 
 fn rotated_wrap_width(width: f32, height: f32, sine: f32, cosine: f32) -> f32 {
@@ -4985,7 +5011,7 @@ fn cell_text_draws_clipped(
                 for _ in 0..6 {
                     let width = natural_width + (layout_width - natural_width) * fraction;
                     let height = natural_height + (layout_height - natural_height) * fraction;
-                    let Some((draws, height, width)) = engine.shape_cell_phonetic(
+                    let Some(layout) = engine.shape_cell_phonetic(
                         cell,
                         &style,
                         width.max(1.),
@@ -4994,6 +5020,7 @@ fn cell_text_draws_clipped(
                     ) else {
                         break;
                     };
+                    let (draws, height, width) = fit_phonetic_ink(engine, layout);
                     if width * cos + height * sin <= max_width + 0.01
                         && width * sin + height * cos <= max_height + 0.01
                     {
