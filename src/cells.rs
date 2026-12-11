@@ -5380,6 +5380,9 @@ fn data_bar_draws(
     }]
 }
 
+pub(crate) const DOUBLE_BORDER_OFFSET: f32 = 0.75;
+pub(crate) const DOUBLE_BORDER_STROKE_WIDTH: f32 = 0.5;
+
 pub(crate) fn border_width(style: &str) -> f32 {
     match style {
         "hair" => 0.25,
@@ -5754,13 +5757,12 @@ pub(crate) fn border_draws(
         if len == 0. {
             return Vec::new();
         }
-        let (ox, oy) = (
-            -dy / len * 0.75 * scale,
-            dx / len * 0.75 * scale,
-        );
+        let offset = DOUBLE_BORDER_OFFSET * scale;
+        let (ox, oy) = (-dy / len * offset, dx / len * offset);
+        let width = DOUBLE_BORDER_STROKE_WIDTH * scale;
         return vec![
-            path(x + ox, y + oy, x2 + ox, y2 + oy, 0.5 * scale, vec![]),
-            path(x - ox, y - oy, x2 - ox, y2 - oy, 0.5 * scale, vec![]),
+            path(x + ox, y + oy, x2 + ox, y2 + oy, width, vec![]),
+            path(x - ox, y - oy, x2 - ox, y2 - oy, width, vec![]),
         ];
     }
     let dash = match line.style.as_str() {

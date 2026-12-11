@@ -7552,7 +7552,19 @@ fn visible_print_occupancy(
                         } else {
                             [[x, bottom], [right, y]]
                         };
-                        diagonals.push(PrintDiagonal { area, segment, pad });
+                        if line.style == "double" {
+                            let [[x1, y1], [x2, y2]] = segment;
+                            let (dx, dy) = (x2 - x1, y2 - y1);
+                            let offset =
+                                f64::from(crate::cells::DOUBLE_BORDER_OFFSET) / dx.hypot(dy);
+                            let pad = f64::from(crate::cells::DOUBLE_BORDER_STROKE_WIDTH) / 2.;
+                            for side in [-offset, offset] {
+                                let segment = segment.map(|[x, y]| [x - dy * side, y + dx * side]);
+                                diagonals.push(PrintDiagonal { area, segment, pad });
+                            }
+                        } else {
+                            diagonals.push(PrintDiagonal { area, segment, pad });
+                        }
                     }
                 }
             } else {
@@ -9598,6 +9610,47 @@ fn print_region_extent(
                 last,
             )
         }
+    }
+}
+
+#[test]
+fn inferred_print_extent_preserves_the_gap_between_double_diagonals() {
+    let mut sheet = Sheet::new("印刷");
+    sheet.default_row_height = 10.;
+    sheet.default_column_width = 10.;
+    sheet.heights.insert(2, 1.6);
+    sheet.widths.insert(2, 1.6);
+    sheet.merges.push("A1:J10".into());
+    let borders = &mut sheet.ensure_cell(1, 1).style.borders;
+    borders.diagonal_down = true;
+    borders.diagonal = Some(CellBorder {
+        style: "double".into(),
+        color: [0; 3],
+    });
+    let mut diagonals = Vec::new();
+    let occupied = visible_print_occupancy(&sheet, &sheet.print, Some(&mut diagonals));
+    let center = [4.9, 4.9, 5.1, 5.1];
+    assert!(!diagonals.iter().any(|line| line.intersects(center)));
+    assert!(
+        diagonals
+            .iter()
+            .any(|line| line.intersects([4.4, 5.4, 4.6, 5.6]))
+    );
+    let drawings = SheetDrawings {
+        extent: (10, 10),
+        occupied,
+        items: vec![],
+        notes: vec![],
+        diagonals,
+    };
+    for (region, expected) in [
+        (PrintRegion::Rows(1, 1), (1, 2)),
+        (PrintRegion::Columns(1, 1), (2, 1)),
+    ] {
+        assert_eq!(
+            print_region_extent(&sheet, &sheet.print, &drawings, region),
+            expected
+        );
     }
 }
 
