@@ -1560,18 +1560,13 @@ fn shared_vml_picture_survives_removing_one_header_slot() {
 #[test]
 fn worksheet_drawingml_footer_roundtrips_as_an_xls_picture() {
     use crate::layout::{Draw, PrintScope, TextEngine, pages_for};
-    use crate::model::{Content, Document, Kind, new_chart_id};
+    use crate::model::{Content, Document, Kind, Sheet, new_chart_id};
     use image::ImageEncoder;
     const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     let owner = "xl/worksheets/wxele-sheet1.xml";
     let drawing = "xl/drawings/footer.xml";
     let media = "xl/media/footer.png";
-    let mut original = Document::new(Kind::Spreadsheet);
-    let Content::Sheets(sheets) = &mut original.content else {
-        panic!()
-    };
-    sheets[0].ensure_cell(1, 1).set_user_input("印刷".into());
-    original.recalculate();
+    let original = Document::new(Kind::Spreadsheet);
     let mut package = super::xlsx::write(&original).unwrap();
     let drawing_id = add_relationship(&mut package, owner, drawing, "drawing").unwrap();
     let image_id = add_relationship(&mut package, drawing, media, "image").unwrap();
@@ -1623,6 +1618,23 @@ fn worksheet_drawingml_footer_roundtrips_as_an_xls_picture() {
         let images = read(&package, owner);
         let pixels = &images.drawing[0][5].as_ref().unwrap().image.pixels;
         assert_ne!(*pixels, rgba, "{anchor}");
+        let mut workbook = doc.clone();
+        let Content::Sheets(sheets) = &mut workbook.content else {
+            unreachable!()
+        };
+        let mut body = Sheet::new("明細");
+        body.ensure_cell(1, 1).input = "印刷".into();
+        sheets.push(body);
+        workbook.recalculate();
+        let output = pages_for(&workbook, &mut TextEngine::default(), PrintScope::Workbook).unwrap();
+        assert_eq!(output.len(), 2, "{anchor}");
+        assert!(
+            output[0].draws.iter().any(
+                |draw| matches!(draw, Draw::Image { image, .. } if &image.pixels == pixels)
+            ),
+            "{anchor}"
+        );
+        assert_eq!(output[1].label, "明細");
         crate::formats::save(&mut doc, &path).unwrap_or_else(|error| panic!("{anchor}: {error}"));
         let reopened = crate::formats::open(&path).unwrap();
         let pages = pages_for(&reopened, &mut TextEngine::default(), PrintScope::Sheet(0)).unwrap();

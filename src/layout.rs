@@ -2681,10 +2681,11 @@ fn build_pages(
                         };
                         let margins = print.page_margins();
                         for (index, (value, text_variant)) in contents.into_iter().enumerate() {
-                            if value.is_empty() || !header_footer_on_paper(margins, height, index) {
+                            if !header_footer_on_paper(margins, height, index) {
                                 continue;
                             }
-                            let has_text = crate::header_footer::parse(value, &fields, header_theme())?
+                            let has_text = !value.is_empty()
+                                && crate::header_footer::parse(value, &fields, header_theme())?
                                 .iter()
                                 .flatten()
                                 .any(|run| {
