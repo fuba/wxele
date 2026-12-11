@@ -1504,6 +1504,25 @@ mod format_editor_tests {
         assert_eq!(app.selected, (10, 1));
         assert_eq!(app.row_offset, 10);
         assert_eq!(app.sheet_phonetic_draft, "おおさか");
+
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        let reading = sheets[0].cells.remove("A10").unwrap();
+        sheets[0].cells.insert("D10".into(), reading.clone());
+        sheets[0].cells.insert("A11".into(), reading);
+        sheets[0].merges = vec!["D10:D11".into()];
+        let _ = app.update(Message::Select(2, 2));
+        for (forward, expected, buttons) in [
+            (true, (11, 1), [true, true]),
+            (true, (10, 4), [true, false]),
+            (false, (11, 1), [true, true]),
+            (false, (2, 2), [false, true]),
+        ] {
+            let _ = app.update(Message::NavigateSheetPhonetic(forward));
+            assert_eq!(app.selected, expected);
+            assert_eq!(available(&app), buttons);
+        }
     }
 
     #[test]
@@ -41269,6 +41288,7 @@ impl App {
         let (top, left, bottom, right) = self.selected_range();
         let anchors = crate::cells::intersecting_merge_anchors(sheet, (top, left, bottom, right));
         let filtered = self.filtered_sheet_rows(sheet);
+        let navigation_range = self.sheet_phonetic_navigation_range(sheet, filtered.as_deref());
         let mut previous = self
             .current_sheet_phonetic_neighbor(sheet, false, filtered.as_deref())
             .is_some();
@@ -41282,10 +41302,9 @@ impl App {
             {
                 shown |= cell.show_phonetic;
                 hidden |= !cell.show_phonetic;
-            } else if let Some(forward) =
-                phonetic_navigation_direction(position, (top, left, bottom, right), &anchors)
-                && (if forward { !next } else { !previous })
-                && visible_phonetic_position(sheet, position, filtered.as_deref()).is_some()
+            } else if let Some(visible) =
+                visible_phonetic_position(sheet, position, filtered.as_deref())
+                && let Some(forward) = phonetic_navigation_direction(visible, navigation_range)
             {
                 previous |= !forward;
                 next |= forward;
@@ -41300,6 +41319,19 @@ impl App {
             [previous, next],
             shown && hidden,
         )
+    }
+
+    fn sheet_phonetic_navigation_range(
+        &self,
+        sheet: &Sheet,
+        filtered: Option<&std::collections::BTreeSet<u32>>,
+    ) -> PrintArea {
+        if self.selected == self.end
+            && let Some((row, col)) = visible_phonetic_position(sheet, self.selected, filtered)
+        {
+            return (row, col, row, col);
+        }
+        self.selected_range()
     }
     fn sheet_merge_action(&self) -> crate::Result<SheetMergeAction> {
         let Content::Sheets(sheets) = &self.doc().content else {
@@ -59322,24 +59354,23 @@ impl App {
                 let (top, left, bottom, right) = self.selected_range();
                 let selected_anchors =
                     crate::cells::intersecting_merge_anchors(sheet, (top, left, bottom, right));
+                let navigation_range = self.sheet_phonetic_navigation_range(sheet, filtered.as_deref());
+                let (nav_top, nav_left, nav_bottom, nav_right) = navigation_range;
                 let from = if forward {
-                    (bottom, right)
+                    (nav_bottom, nav_right)
                 } else {
-                    (top, left)
+                    (nav_top, nav_left)
                 };
                 let cells = Self::sheet_phonetic_cells(sheet)
                     .map(|(position, _)| position)
-                    .filter(|&position| {
-                        phonetic_navigation_direction(
-                            position,
-                            (top, left, bottom, right),
-                            &selected_anchors,
-                        ) == Some(forward)
+                    .filter(|&(row, col)| {
+                        !((top..=bottom).contains(&row) && (left..=right).contains(&col))
+                            && !selected_anchors.contains(&(row, col))
                     })
                     .filter_map(|position| {
                         let visible =
                             visible_phonetic_position(sheet, position, filtered.as_deref())?;
-                        Some((position, (position, visible)))
+                        Some((visible, (position, visible)))
                     });
                 if let Some(((row, col), visible)) =
                     ui_runtime::ruby_neighbor_with(cells, from, forward)
@@ -63602,11 +63633,8 @@ fn sheet_phonetic_font_family(input: &str, legacy: bool) -> Option<&str> {
 fn phonetic_navigation_direction(
     position: (u32, u32),
     (top, left, bottom, right): PrintArea,
-    selected_anchors: &std::collections::BTreeSet<(u32, u32)>,
 ) -> Option<bool> {
-    if selected_anchors.contains(&position) {
-        None
-    } else if position < (top, left) {
+    if position < (top, left) {
         Some(false)
     } else if position > (bottom, right) {
         Some(true)
