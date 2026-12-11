@@ -1445,7 +1445,13 @@ fn prepare_modern_export(doc: &Document) -> Result<Document> {
                 return Err(unsupported.into());
             }
             slide.inherited_background = None;
-            slide.source_part = None;
+            if let Some(part) = slide.source_part.take() {
+                slide.legacy_text_bounds = pptx::legacy_export_text_bounds(
+                    &package.get(&part)?,
+                    document.slide_size,
+                    &slide.body,
+                );
+            }
         }
         Ok(document)
     };
@@ -1886,8 +1892,11 @@ mod tests {
         assert_eq!(preview.len(), 2);
         let path =
             std::env::temp_dir().join(format!("wxele-ppt-frames-{}.ppt", std::process::id()));
+        let modern = path.with_extension("pptx");
         let result = (|| -> Result<()> {
-            crate::formats::save(&mut document, &path)?;
+            crate::formats::save(&mut document, &modern)?;
+            let mut converted = crate::formats::open(&modern)?;
+            crate::formats::save(&mut converted, &path)?;
             let mut reopened = crate::formats::open(&path)?;
             let Content::Slides(slides) = &mut reopened.content else {
                 unreachable!()
@@ -1906,6 +1915,7 @@ mod tests {
             Ok(())
         })();
         let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(modern);
         result.unwrap();
     }
 

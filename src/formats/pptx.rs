@@ -1840,6 +1840,68 @@ fn create_speaker_notes(
         "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml",
     )
 }
+/// Project the two generated slide text frames into native PPT master units.
+/// The exporter's package comparison checks all geometry and formatting left out here.
+pub(super) fn legacy_export_text_bounds(
+    root: &Element,
+    size: crate::slides::SlideSize,
+    body: &str,
+) -> Vec<Option<[i32; 4]>> {
+    let Some(tree) = root.child_ns("cSld", P).and_then(|slide| slide.child_ns("spTree", P)) else {
+        return Vec::new();
+    };
+    let frame = |id: u32, title| {
+        let id_string = id.to_string();
+        let node = tree.elements().find(|node| {
+            node.namespace_uri() == Some(P)
+                && node.local() == "sp"
+                && node
+                    .child_ns("nvSpPr", P)
+                    .and_then(|nv| nv.child_ns("cNvPr", P))
+                    .and_then(|properties| properties.attr("id"))
+                    == Some(id_string.as_str())
+        })?;
+        fn coordinates(shape: &Element) -> Option<[i64; 4]> {
+            let transform = shape.child_ns("spPr", P)?.child_ns("xfrm", A)?;
+            let offset = transform.child_ns("off", A)?;
+            let extent = transform.child_ns("ext", A)?;
+            Some([
+                offset.attr("x")?.parse().ok()?,
+                offset.attr("y")?.parse().ok()?,
+                extent.attr("cx")?.parse().ok()?,
+                extent.attr("cy")?.parse().ok()?,
+            ])
+        }
+        let values = coordinates(node)?;
+        let defaults = crate::slides::default_text_bounds(
+            f64::from(size.width),
+            f64::from(size.height),
+            title,
+        )
+        .map(|value| value.round() as i64);
+        if values == defaults {
+            return None;
+        }
+        let units = values.map(|value| {
+            let numerator = i128::from(value) * 2 + i128::from(value.signum()) * 1587;
+            i32::try_from(numerator / 3175)
+        });
+        let [Ok(x), Ok(y), Ok(w), Ok(h)] = units else {
+            return None;
+        };
+        Some([x, y, w, h])
+    };
+    let title = frame(2, true);
+    let body_frame = frame(3, false);
+    if title.is_none() && body_frame.is_none() {
+        Vec::new()
+    } else {
+        std::iter::once(title)
+            .chain(std::iter::repeat_n(body_frame, body.split('\n').count()))
+            .collect()
+    }
+}
+
 fn shape(id: u32, text: &str, title: bool, size: crate::slides::SlideSize) -> Element {
     let [offset_x, y, width, height] =
         crate::slides::default_text_bounds(f64::from(size.width), f64::from(size.height), title)
