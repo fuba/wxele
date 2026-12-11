@@ -2653,6 +2653,8 @@ fn header_footer_has_ink(engine: &mut TextEngine, draws: &[Draw], width: f32, he
             Draw::Image { image, .. } | Draw::AffineImage { image, .. } => {
                 image_fill_painted_corners(draw, image)
             }
+            Draw::Path { .. } => shape_paint_edges(draw)
+                .map(|[l, t, r, b]| [[l, t], [r, t], [r, b], [l, b]]),
             Draw::Line { x, y, x2, y2, width, .. } => {
                 let pad = width / 2.;
                 let [l, t, r, b] = [
@@ -8523,6 +8525,58 @@ fn off_paper_worksheet_headers_do_not_create_extra_workbook_pages() {
             page.height,
         ));
     }
+}
+
+#[test]
+fn a_visible_footer_shadow_keeps_an_otherwise_empty_worksheet_in_print() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let mut cover = Sheet::new("Cover");
+    cover.print.footer = "&C&48&HH".into();
+    let mut margins = cover.print.page_margins();
+    margins.footer = 0.;
+    cover.print.margins = Some(margins);
+    let mut body = Sheet::new("Body");
+    let cell = body.ensure_cell(1, 1);
+    cell.input = "Data".into();
+    cell.value.clone_from(&cell.input);
+    cell.display.clone_from(&cell.input);
+    *sheets = vec![cover, body];
+    let mut engine = TextEngine::default();
+    let cover_page = pages_for(&doc, &mut engine, PrintScope::Sheet(0))
+        .unwrap()
+        .remove(0);
+    let shadow_bottom = cover_page
+        .draws
+        .iter()
+        .filter_map(shape_paint_edges)
+        .map(|edges| edges[3])
+        .reduce(f32::max)
+        .unwrap();
+    let glyph_bottom = cover_page
+        .draws
+        .iter()
+        .filter_map(|draw| match draw {
+            Draw::Glyph(glyph) => engine.transformed_glyph_ink_corners(glyph, 4.),
+            _ => None,
+        })
+        .flatten()
+        .map(|point| point[1])
+        .reduce(f32::max)
+        .unwrap();
+    assert!(shadow_bottom > glyph_bottom);
+    margins.footer = (glyph_bottom + shadow_bottom) / 2.;
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    sheets[0].print.margins = Some(margins);
+    let output = print_pages_for(&doc, &mut engine, PrintScope::Workbook).unwrap();
+    assert_eq!(
+        output.iter().map(|page| page.label.as_str()).collect::<Vec<_>>(),
+        ["Cover", "Body"]
+    );
 }
 
 #[test]
