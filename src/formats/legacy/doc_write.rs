@@ -5312,6 +5312,97 @@ fn normalize_ruby_projection_geometry(package: &mut Package) -> Result<()> {
     Ok(())
 }
 
+fn take_generated_section_layout(
+    package: &mut Package,
+    final_print: &PrintSettings,
+    paragraph_count: usize,
+) -> Result<Vec<(usize, PrintSettings, SectionStart, [bool; 2])>> {
+    const PART: &str = "word/document.xml";
+    let mut root = package.get(PART)?;
+    let sections = docx::page_sections(&root);
+    let mut layout = Vec::with_capacity(sections.len());
+    for ((end, section), print) in sections
+        .iter()
+        .zip(docx::section_prints(&sections, final_print))
+    {
+        // Only remove properties whose DOC encoding and read-back are checked.
+        if !section
+            .attrs
+            .iter()
+            .all(|(name, value)| name == "xmlns:w" && value == WORD_NS)
+            || section.children.iter().any(|node| {
+                let Node::Element(child) = node else {
+                    return true;
+                };
+                if child.namespace_uri() != Some(WORD_NS) || !child.children.is_empty() {
+                    return true;
+                }
+                let allowed = match child.local() {
+                    "type" => &["w:val"][..],
+                    "pgSz" => &["w:w", "w:h", "w:orient"],
+                    "pgMar" => &[
+                        "w:left", "w:right", "w:top", "w:bottom", "w:header", "w:footer",
+                        "w:gutter",
+                    ],
+                    _ => return true,
+                };
+                child.attrs.iter().any(|(name, value)| {
+                    !allowed.contains(&name.as_str())
+                        || match name.as_str() {
+                            "w:gutter" => value != "0",
+                            "w:val" => false,
+                            "w:orient" => !matches!(value.as_str(), "portrait" | "landscape"),
+                            "w:top" | "w:bottom" => value.parse::<i16>().is_err(),
+                            _ => value.parse::<u16>().is_err(),
+                        }
+                })
+            })
+        {
+            return Err(FALLBACK.into());
+        }
+        layout.push((
+            *end,
+            print,
+            docx::section_start(section).ok_or(FALLBACK)?,
+            docx_headers::Headers::section_fixed_vertical_margins(section),
+        ));
+    }
+    if layout.last().map(|section| section.0) != Some(paragraph_count)
+        || layout.first().is_none_or(|section| section.0 == 0)
+        || layout.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+    {
+        return Err(FALLBACK.into());
+    }
+    let body = root.child_ns_mut("body", WORD_NS).ok_or(FALLBACK)?;
+    if body
+        .elements()
+        .any(|child| !matches!(child.local(), "p" | "sectPr"))
+    {
+        return Err(FALLBACK.into());
+    }
+    body.remove_ns("sectPr", WORD_NS);
+    for paragraph in body.elements_mut() {
+        if let Some(properties) = paragraph.child_ns_mut("pPr", WORD_NS) {
+            properties.remove_ns("sectPr", WORD_NS);
+            if properties.children.is_empty() && properties.attrs.is_empty() {
+                paragraph.remove_ns("pPr", WORD_NS);
+            }
+        }
+    }
+    package.put(PART, &root);
+    Ok(layout)
+}
+
+fn doc_section_break_code(kind: SectionStart) -> u32 {
+    match kind {
+        SectionStart::Continuous => 0,
+        SectionStart::Column => 1,
+        SectionStart::Next => 2,
+        SectionStart::Even => 3,
+        SectionStart::Odd => 4,
+    }
+}
+
 fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
     let Content::Text(paragraphs) = &doc.content else {
         return Err(FALLBACK.into());
@@ -5379,6 +5470,8 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
     };
     let source_codes = paper_sources(doc)?;
     let mut section_edits = Vec::new();
+    let mut section_layout = Vec::new();
+    let mut following_sections = Vec::new();
     let (_, gutter, rtl_gutter) = docx::section_gutter(doc, 0)?;
     let gutter = u16::try_from(gutter).map_err(|_| FALLBACK)?;
     let mut mixed_runs = None;
@@ -5440,6 +5533,37 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
         }
         let mut plain = docx::write(&plain)?;
         let mut target = docx::write(doc)?;
+        if docx::page_sections(&target.get("word/document.xml")?).len() > 1 {
+            section_layout =
+                take_generated_section_layout(&mut target, &geometry, paragraphs.len())?;
+            {
+                let mut root = plain.get("word/document.xml")?;
+                root.child_ns_mut("body", WORD_NS)
+                    .ok_or(FALLBACK)?
+                    .remove_ns("sectPr", WORD_NS);
+                plain.put("word/document.xml", &root);
+            }
+            for (index, section) in section_layout.iter().enumerate() {
+                let edits = section_layout
+                    .get(index + 1)
+                    .map(|next| (0x3009, doc_section_break_code(next.2)));
+                if index == 0 {
+                    section_edits.extend(edits);
+                } else {
+                    following_sections.push((
+                        section_layout[index - 1].0,
+                        initial_section_properties(
+                            &section.1,
+                            &InitialWordOptions {
+                                fixed_vertical_margins: section.3,
+                                section_edits: edits.as_slice(),
+                                ..InitialWordOptions::default()
+                            },
+                        )?,
+                    ));
+                }
+            }
+        }
         headers = take_generated_headers(&mut target)?;
         if headers.as_ref().is_some_and(|headers| headers.first) {
             section_edits.push((0x300A, 1)); // sprmSFTitlePage
@@ -5465,6 +5589,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("doc"))
             || !ruby_fields.is_empty()
             || headers.is_some()
+            || !section_layout.is_empty()
         {
             normalize_generated_doc_projection(&mut plain)?;
             normalize_generated_doc_projection(&mut target)?;
@@ -5521,7 +5646,9 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
     let mut data = Vec::new();
     let (word, table) = initial_document_streams_with_runs(
         encoded_paragraphs,
-        &geometry,
+        section_layout
+            .first()
+            .map_or(&geometry, |section| &section.1),
         InitialWordOptions {
             tab_twips: tab_twips as u16,
             binding,
@@ -5531,7 +5658,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
             page_start,
             page_format,
             fixed_vertical_margins,
-            following_sections: &[],
+            following_sections: &following_sections,
             section_edits: &section_edits,
             page_borders: &page_borders,
             ruby_fields: !ruby_fields.is_empty(),
@@ -5544,6 +5671,24 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
         &mut data,
     )?;
     let saved = read_doc_streams(&word, &table, &data)?;
+    if !section_layout.is_empty() {
+        let root = word_document(&saved)?.ok_or(FALLBACK)?;
+        let sections = docx::page_sections(&root);
+        if sections.len() != section_layout.len() {
+            return Err(FALLBACK.into());
+        }
+        for ((end, section), expected) in sections.iter().zip(&section_layout) {
+            let mut geometry = PrintSettings::default();
+            docx::section_print(section, &mut geometry);
+            if *end != expected.0
+                || docx::section_start(section) != Some(expected.2)
+                || docx_headers::Headers::section_fixed_vertical_margins(section) != expected.3
+                || page_edits(None, &geometry)? != page_edits(None, &expected.1)?
+            {
+                return Err(FALLBACK.into());
+            }
+        }
+    }
     if let Some(headers) = &headers {
         let projected = docx::write(&saved)?;
         let root = projected.get("word/document.xml")?;
@@ -5674,6 +5819,46 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
         .map_err(|error| error.to_string())?;
     file.flush().map_err(|error| error.to_string())?;
     Ok((saved, file.into_inner().into_inner()))
+}
+
+#[test]
+fn generated_doc_roundtrips_section_layout_from_docx() {
+    let mut source = Document::new(Kind::Document);
+    source.set_text_edit(
+        "東京🦀
+한국어",
+        None,
+    );
+    docx::set_section_break_before(&mut source, 1, SectionStart::Next).unwrap();
+    let portrait = PrintSettings {
+        custom_paper: Some([595.3, 841.9]),
+        ..PrintSettings::default()
+    };
+    let landscape = PrintSettings {
+        landscape: true,
+        custom_paper: Some([612., 792.]),
+        ..PrintSettings::default()
+    };
+    docx::set_section_paper(&mut source, 0, &portrait, None).unwrap();
+    docx::set_section_paper(&mut source, 1, &landscape, None).unwrap();
+    docx::set_section_margin(&mut source, 1, 0, 48.).unwrap();
+    let source = docx::read(docx::write(&source).unwrap()).unwrap();
+    let (saved, bytes) = build_generated_document(&source).unwrap();
+    assert!(!bytes.is_empty());
+    assert_eq!(saved.text(), source.text());
+    assert_eq!(
+        docx::section_break_before(&saved, 1).unwrap(),
+        Some(SectionStart::Next)
+    );
+    assert_eq!(
+        docx::section_page_settings(&saved, 0).unwrap().1.size(),
+        portrait.size()
+    );
+    assert_eq!(
+        docx::section_page_settings(&saved, 1).unwrap().1.size(),
+        landscape.size()
+    );
+    assert_eq!(docx::section_margins(&saved, 1).unwrap().1.left, 48.);
 }
 
 fn normalized_generated_ruby_runs(
@@ -7745,13 +7930,7 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
             let preceding = index.checked_sub(1).ok_or(FALLBACK)?;
             let kind = next.break_kind.ok_or(FALLBACK)?;
             docx::set_section_break_before(&mut expected, desired[preceding].end, kind)?;
-            let value = match kind {
-                SectionStart::Continuous => 0,
-                SectionStart::Column => 1,
-                SectionStart::Next => 2,
-                SectionStart::Even => 3,
-                SectionStart::Odd => 4,
-            };
+            let value = doc_section_break_code(kind);
             // DOC stores the kind at the end of the preceding section.
             sections.entry(preceding).or_default().push((0x3009, value));
         }
