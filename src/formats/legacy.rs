@@ -119,7 +119,7 @@ pub fn read_xls(path: &Path) -> Result<Document> {
         .iter()
         .any(|name| name.formula.is_none())
     {
-        d.warnings.push("対応中の式または属性を持つ XLS 名前定義があります。定義を保持する保存処理は対応中です。".into());
+        d.warnings.push("未対応の式または属性を持つ XLS の名前定義があります。この定義を保持できない形式への保存は中止します。".into());
     }
     d.warnings.extend(print_warnings);
     if book.has_1904_epoch() {
@@ -175,7 +175,7 @@ pub fn read_xls(path: &Path) -> Result<Document> {
     d.first_sheet_name = first_sheet_name.filter(|name| {
         matches!(&d.content, Content::Sheets(sheets) if sheets.iter().any(|s| s.visibility.visible() && &s.name == name))
     });
-    d.warnings.push("xls は値・数式・基本文字書式と基本印刷設定を取り込みます。その他の書式・図形・高度な印刷設定は未対応です。編集後は xlsx 保存を推奨します。xls 保存は対応する数式・基本書式・基本印刷設定に対応します。未対応の数式は保存を停止します。".into());
+    d.warnings.push("XLS はセル書式・ふりがな・印刷設定や対応するグラフを読み書きできます。一部の図形・書式・数式には形式固有の制約があります。元ファイルを残すには、別名で保存してください。".into());
     Ok(d)
 }
 const LEGACY_STREAM_LIMIT: u64 = 128 * 1024 * 1024;

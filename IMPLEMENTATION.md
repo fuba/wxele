@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- 旧 XLS の単独グラフ印刷は現在、用紙内の余る方向を常に中央に配置する。`SimpleChart.xls` の水平・垂直中央の BIFF8 レコードを両方オンにした対照ファイルでも、単独グラフの印刷 PDF は変更前とバイト一致した。埋め込みグラフの読み込みはこの2レコードを反映せず、グラフシートの描画も対応するモデル値を参照していない。グラフ用の設定の読み書き、用紙への配置と XLSX への引き継ぎが残っている。証跡は `artifacts/xls-chart-centering-audit/`。 [Chart Sheet](https://learn.microsoft.com/en-ca/openspecs/office_file_formats/ms-xls/2c90d75b-c926-45aa-8ff2-9d4483f51831) [HCenter](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/fd61eeaf-f759-4245-8020-5232dc61e69e) [VCenter](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/320e7b0b-8c6f-46ac-8e7e-35947f0d16f7)
+
 - `5ae081d6` の Linux x64 版を隔離 X11 で起動し、XLSX・XLS・DOCX・DOC・PPTX・PPT の既存サンプルを、日本語と絵文字を含むファイル名で別名保存した。再読込して出力した全10ページの直接印刷 PDF は、各形式とも元の PDF とバイト一致した。再保存した6ファイルを隔離 CUPS に送り、完了した8ジョブの受信 PDF が対応するページの直接出力とバイト一致した。既存ビルドを使用し、Windows の入力は使用しなかった。証跡は `artifacts/current-roundtrip-5ae081d6/`。
 
 - `5ae081d6` の Linux x64 版で、固定行・列を持つブックの範囲選択を隔離 X11 で確認した。右下で短く保持すると A1:XFB31、長く保持すると A1:XFB42、左へ戻すと A1:A42 になった。ウィンドウの外で解放した場合も A1:XFB31 が保存された。4ケースとも既存の比較用ビルドと保存範囲・スクロール位置が一致し、ボタン解放後は画面が停止した。グリッド画像は A 列のセル文字に差があり、見出し・罫線・選択表示は一致した。Windows の入力は使用せず、ビルドは5 GB合算監視を通過した。証跡は `artifacts/wasm-drag-boundary-current/comparison.json`。
