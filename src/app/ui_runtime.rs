@@ -7172,6 +7172,8 @@ mod tests {
         assert_eq!(sheet_scroll_thumb(25, 100, 200., true), (133.5, 22.));
         assert_eq!(sheet_scroll_seek(54.5, 10., 178., 100, false), 25);
         assert_eq!(sheet_scroll_seek(143.5, 10., 178., 100, true), 25);
+        assert_eq!(sheet_scroll_seek(10.5, 10., 0.5, 100, false), 100);
+        assert_eq!(sheet_scroll_seek(10.5, 10., 0.5, 100, true), 0);
         for (event, action) in [
             (E::Move, A::UpdatePageBreakDrag),
             (E::Release, A::FinishPageBreakDrag),

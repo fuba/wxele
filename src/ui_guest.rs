@@ -3092,7 +3092,10 @@ pub extern "C" fn sheet_scroll_seek(
     maximum: u32,
     reversed: i32,
 ) -> u32 {
-    let fraction = ((coordinate - grab) / travel.max(1.)).clamp(0., 1.);
+    if travel <= 0. {
+        return 0;
+    }
+    let fraction = ((coordinate - grab) / travel).clamp(0., 1.);
     let fraction = if reversed != 0 {
         1. - fraction
     } else {

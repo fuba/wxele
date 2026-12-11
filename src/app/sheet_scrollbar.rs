@@ -26,6 +26,8 @@ pub(super) struct ScrollbarState {
 #[derive(Clone, Copy)]
 struct ThumbGrab {
     anchor: f32,
+    pressed_at: f32,
+    pressed_offset: u32,
     maximum: u32,
     // Several moves may queue messages before the view's offset is updated.
     last_offset: u32,
@@ -103,13 +105,17 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
         let local = |point: Point| Point::new(point.x - bounds.x, point.y - bounds.y);
         let seek = |coordinate: f32, grab: &mut ThumbGrab| {
             let (_, _, travel) = self.thumb(bounds, grab.maximum);
-            let offset = ui_runtime::sheet_scroll_seek(
-                coordinate,
-                grab.anchor,
-                travel,
-                grab.maximum,
-                self.reversed,
-            );
+            let offset = if coordinate == grab.pressed_at {
+                grab.pressed_offset
+            } else {
+                ui_runtime::sheet_scroll_seek(
+                    coordinate,
+                    grab.anchor,
+                    travel,
+                    grab.maximum,
+                    self.reversed,
+                )
+            };
             if grab.last_offset == offset || travel <= 0. {
                 canvas::Action::request_redraw()
             } else {
@@ -163,6 +169,8 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
                     // next view. Keep the pressed thumb's scale until release.
                     state.grab = Some(ThumbGrab {
                         anchor: position - start,
+                        pressed_at: position,
+                        pressed_offset: self.offset,
                         maximum: self.maximum,
                         last_offset: self.offset,
                     });
