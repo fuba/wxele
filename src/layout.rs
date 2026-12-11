@@ -5921,12 +5921,18 @@ fn note_drawing(
         [-wing, wing].map(|side| [cx + dx * arrow - dy * side, cy + dy * arrow + dx * side])
     });
     let connector = wings.map(|[a, b]| [[cx, cy], [bx, by], a, b]);
-    if let Some(points) = connector {
-        for [x, y] in points {
-            left = left.min(x - pad);
-            top = top.min(y - pad);
-            right = right.max(x + pad);
-            bottom = bottom.max(y + pad);
+    if let Some([tip, stem, a, b]) = connector {
+        for end in [stem, a, b] {
+            let segment = [tip, end];
+            let unbounded = [f64::NEG_INFINITY, f64::INFINITY];
+            if let Some([x1, x2]) = butt_stroke_span(segment, pad, 1, unbounded) {
+                left = left.min(x1);
+                right = right.max(x2);
+            }
+            if let Some([y1, y2]) = butt_stroke_span(segment, pad, 0, unbounded) {
+                top = top.min(y1);
+                bottom = bottom.max(y2);
+            }
         }
     } else if box_pad == 0. {
         return SheetNoteDrawing {
@@ -33789,6 +33795,29 @@ fn note_box_stroke_extends_guide_and_print_bounds_past_the_cell_edge() {
 }
 
 #[test]
+fn horizontal_note_connector_overhang_matches_its_arrow_wings() {
+    let mut sheet = Sheet::new("印刷");
+    sheet.default_column_width = 60.;
+    sheet.default_row_height = 20.;
+    let note = note_drawing(
+        &sheet,
+        (1, 1),
+        [20., 0., 10., 10.],
+        0.,
+        Page {
+            width: 10.,
+            height: 10.,
+            draws: vec![],
+            label: String::new(),
+        },
+        false,
+    );
+    let right = note.origin[0] + f64::from(note.bounds[2]);
+    let wing_overhang = f64::from(NOTE_CONNECTOR_WIDTH) / 2. * 1.6 / 4_f64.hypot(1.6);
+    assert!((right - (59. + wing_overhang)).abs() < 0.00001);
+}
+
+#[test]
 fn note_arrow_overhang_uses_the_same_bounds_for_guides_and_print() {
     let mut sheet = Sheet::new("Sheet1");
     sheet.default_row_height = 24.;
@@ -33818,11 +33847,15 @@ fn note_arrow_overhang_uses_the_same_bounds_for_guides_and_print() {
             else {
                 unreachable!()
             };
-            let pad = width / 2.;
-            for [x, y] in [[x, y], [x2, y2]] {
-                assert!(x >= pad - 0.001 && x <= guide.bounds[2] - pad + 0.001);
-                assert!(y >= pad - 0.001 && y <= guide.bounds[3] - pad + 0.001);
-            }
+            let dx = x2 - x;
+            let dy = y2 - y;
+            let half_width = width / 2. / dx.hypot(dy);
+            let x_pad = dy.abs() * half_width;
+            let y_pad = dx.abs() * half_width;
+            assert!(x.min(x2) - x_pad >= -0.001);
+            assert!(x.max(x2) + x_pad <= guide.bounds[2] + 0.001);
+            assert!(y.min(y2) - y_pad >= -0.001);
+            assert!(y.max(y2) + y_pad <= guide.bounds[3] + 0.001);
         }
     }
 }
