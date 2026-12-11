@@ -5765,7 +5765,11 @@ pub(crate) fn border_draws(
             path(x - ox, y - oy, x2 - ox, y2 - oy, width, vec![]),
         ];
     }
-    let dash = match line.style.as_str() {
+    vec![path(x, y, x2, y2, width, border_dash(&line.style, width))]
+}
+
+pub(crate) fn border_dash(style: &str, width: f32) -> Vec<f32> {
+    match style {
         "dotted" => vec![width, width * 2.],
         "dashed" | "mediumDashed" => vec![width * 4., width * 3.],
         "dashDot" | "mediumDashDot" | "slantDashDot" => {
@@ -5775,8 +5779,7 @@ pub(crate) fn border_draws(
             vec![width * 4., width * 2., width, width * 2., width, width * 2.]
         }
         _ => vec![],
-    };
-    vec![path(x, y, x2, y2, width, dash)]
+    }
 }
 
 fn diagonal_border_draws(

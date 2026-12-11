@@ -6181,9 +6181,33 @@ struct PrintDiagonal {
     area: PrintArea,
     segment: [[f64; 2]; 2],
     pad: f64,
+    dash: Vec<f32>,
 }
 
 impl PrintDiagonal {
+    fn band_dashes(&self, [low, high]: [f64; 2]) -> impl Iterator<Item = [f64; 2]> + '_ {
+        let period: f64 = self.dash.iter().copied().map(f64::from).sum();
+        self.dash
+            .chunks_exact(2)
+            .scan(0., |start, pair| {
+                let ink = f64::from(pair[0]);
+                let offset = *start;
+                *start += ink + f64::from(pair[1]);
+                Some((offset, ink))
+            })
+            .flat_map(move |(offset, ink)| {
+                // Only the first and last painted dash of each kind can reach
+                // the extremes of a clipped straight stroke.
+                let first = ((low - offset - ink) / period).floor() + 1.;
+                let last = ((high - offset) / period).ceil() - 1.;
+                [first, last].into_iter().filter_map(move |cycle| {
+                    let start = offset + cycle * period;
+                    let clipped = [start.max(low), (start + ink).min(high)];
+                    (cycle >= 0. && clipped[0] < clipped[1]).then_some(clipped)
+                })
+            })
+    }
+
     fn stroke_end_in_band(&self, axis: usize, start: f64, end: f64) -> Option<f64> {
         let across = 1 - axis;
         let [first, last] = self.segment.map(|point| [point[axis], point[across]]);
@@ -6192,6 +6216,35 @@ impl PrintDiagonal {
         let length = dx.hypot(dy);
         if length == 0. || start >= end {
             return None;
+        }
+        if !self.dash.is_empty() {
+            let reach = dy.abs() * self.pad / length;
+            let [low, high] = if dx == 0. {
+                if end <= first[0] - reach || start >= first[0] + reach {
+                    return None;
+                }
+                [0., length]
+            } else {
+                let a = (start - reach - first[0]) * length / dx;
+                let b = (end + reach - first[0]) * length / dx;
+                [a.min(b).max(0.), a.max(b).min(length)]
+            };
+            let [a, b] = self.segment;
+            return self
+                .band_dashes([low, high])
+                .filter_map(|dash| {
+                    let segment = dash.map(|distance| {
+                        std::array::from_fn(|i| a[i] + (b[i] - a[i]) / length * distance)
+                    });
+                    Self {
+                        area: self.area,
+                        segment,
+                        pad: self.pad,
+                        dash: Vec::new(),
+                    }
+                    .stroke_end_in_band(axis, start, end)
+                })
+                .reduce(f64::max);
         }
         let [x, y] = [-dy * self.pad / length, dx * self.pad / length];
         let corners = [
@@ -6234,10 +6287,41 @@ impl PrintDiagonal {
             let tolerance = reach * f64::EPSILON * 8.;
             reach - distance.abs() > tolerance
         };
-        overlaps(cx, half_w + half_length * ax + self.pad * ay)
+        let solid = overlaps(cx, half_w + half_length * ax + self.pad * ay)
             && overlaps(cy, half_h + half_length * ay + self.pad * ax)
             && overlaps(cx * ux + cy * uy, half_length + half_w * ax + half_h * ay)
-            && overlaps(cy * ux - cx * uy, self.pad + half_w * ay + half_h * ax)
+            && overlaps(cy * ux - cx * uy, self.pad + half_w * ay + half_h * ax);
+        if !solid || self.dash.is_empty() {
+            return solid;
+        }
+        let polygon = [[left, top], [right, top], [right, bottom], [left, bottom]]
+            .map(|[x, y]| {
+                let (x, y) = (x - x1, y - y1);
+                [y * ux - x * uy, x * ux + y * uy]
+            });
+        let clipped =
+            crate::chart_scale::clip_horizontal_polygon(polygon.to_vec(), [-self.pad, self.pad]);
+        let [low, high] = clipped.iter().fold([length, 0_f64], |[low, high], point| {
+            [low.min(point[1]), high.max(point[1])]
+        });
+        self.band_dashes([low.max(0.), high.min(length)]).next().is_some()
+    }
+}
+
+#[test]
+fn diagonal_print_ranges_and_tiles_ignore_dash_gaps() {
+    let diagonal = PrintDiagonal {
+        area: (1, 1, 2, 2),
+        segment: [[0., 0.], [10., 10.]],
+        pad: 0.25,
+        dash: vec![2., 3.],
+    };
+    assert!(!diagonal.intersects([2.1, 2.1, 2.5, 2.5]));
+    assert!(diagonal.intersects([3.7, 3.7, 4.1, 4.1]));
+    for axis in 0..2 {
+        assert_eq!(diagonal.stroke_end_in_band(axis, 2.1, 2.5), None);
+        let edge = diagonal.stroke_end_in_band(axis, 0., 3.).unwrap();
+        assert!((edge - (2. + 0.25) / 2_f64.sqrt()).abs() < 0.0001);
     }
 }
 
@@ -6247,6 +6331,7 @@ fn diagonal_print_tiles_exclude_corners_the_stroke_cannot_reach() {
         area: (1, 1, 2, 2),
         segment: [[0., 0.], [10., 10.]],
         pad: 0.25,
+        dash: vec![],
     };
     assert!(!diagonal.intersects([2., 0., 3., 1.55]));
     assert!(diagonal.intersects([2., 0., 3., 1.75]));
@@ -7560,10 +7645,25 @@ fn visible_print_occupancy(
                             let pad = f64::from(crate::cells::DOUBLE_BORDER_STROKE_WIDTH) / 2.;
                             for side in [-offset, offset] {
                                 let segment = segment.map(|[x, y]| [x - dy * side, y + dx * side]);
-                                diagonals.push(PrintDiagonal { area, segment, pad });
+                                diagonals.push(PrintDiagonal {
+                                    area,
+                                    segment,
+                                    pad,
+                                    dash: vec![],
+                                });
                             }
                         } else {
-                            diagonals.push(PrintDiagonal { area, segment, pad });
+                            let segment = if sheet.right_to_left {
+                                [segment[1], segment[0]]
+                            } else {
+                                segment
+                            };
+                            diagonals.push(PrintDiagonal {
+                                area,
+                                segment,
+                                pad,
+                                dash: crate::cells::border_dash(&line.style, pad as f32 * 2.),
+                            });
                         }
                     }
                 }
@@ -9668,6 +9768,7 @@ fn whole_axis_print_extent_clips_the_diagonal_stroke_to_the_print_band() {
             area: (1, 1, 10, 10),
             segment: [[0., 0.], [100., 100.]],
             pad: 1.,
+            dash: vec![],
         }],
     };
     // The actual stroke at the band edge reaches 11.414 pt along the
