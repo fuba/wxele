@@ -4281,12 +4281,52 @@ mod format_editor_tests {
         let span = |position, first, last| PartialPageBreak { position, first, last };
         let original = [span(1, 1, 1), span(3, 3, 3), span(3, 5, 5), span(6, 3, 4)];
         sheets[0].print.partial_row_breaks = original.to_vec();
+        let mut xml = formats::Element::new("rowBreaks")
+            .with("xmlns", "http://schemas.openxmlformats.org/spreadsheetml/2006/main")
+            .with("xmlns:custom", "urn:wxele:break-fixture")
+            .with("count", "4")
+            .with("manualBreakCount", "4");
+        for (span, marker) in original.iter().zip(["first", "second", "separate", "other"]) {
+            xml.push(
+                xml.new_child("brk")
+                    .with("id", &span.position.to_string())
+                    .with("min", &(span.first - 1).to_string())
+                    .with("max", &(span.last - 1).to_string())
+                    .with("man", "1")
+                    .with("custom:marker", marker),
+            );
+        }
+        sheets[0].page_break_xml.insert("rowBreaks".into(), Some(xml.bytes()));
         let _ = app.update(Message::MovePartialBreak { column: false, from: original[1], to: 5 });
         assert_eq!(app.settings().partial_row_breaks, original);
         let _ = app.update(Message::MovePartialBreak { column: false, from: original[1], to: 4 });
         assert_eq!(
             app.settings().partial_row_breaks,
             [original[2], span(4, 1, 1), span(4, 3, 3), original[3]]
+        );
+        let path = std::env::temp_dir().join(format!("wxele-hidden-break-{}.xlsx", new_chart_id()));
+        formats::save(&mut app.doc().clone(), &path).unwrap();
+        let reopened = formats::open(&path);
+        std::fs::remove_file(path).unwrap();
+        let reopened = reopened.unwrap();
+        let Content::Sheets(sheets) = &reopened.content else {
+            unreachable!()
+        };
+        let root = reopened
+            .package
+            .as_ref()
+            .unwrap()
+            .get(sheets[0].source_part.as_deref().unwrap())
+            .unwrap();
+        let markers = root
+            .child("rowBreaks")
+            .unwrap()
+            .elements()
+            .filter_map(|entry| Some((entry.attr("custom:marker")?, entry.attr("id")?)))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(
+            markers,
+            [("first", "4"), ("second", "4"), ("separate", "3"), ("other", "6")].into(),
         );
         let _ = app.update(Message::Undo);
         assert_eq!(app.settings().partial_row_breaks, original);
@@ -40809,7 +40849,7 @@ impl App {
         column: bool,
         from: u32,
         to: u32,
-        span: Option<(u32, u32)>,
+        spans: Option<&[PartialPageBreak]>,
     ) -> bool {
         let prepare = || -> crate::Result<_> {
             let doc = self.doc();
@@ -40844,7 +40884,6 @@ impl App {
                     16_384,
                 )
             };
-            let (first, last) = span.unwrap_or((1, limit));
             let changed = formats::xlsx::remap_page_breaks(
                 &mut root,
                 name,
@@ -40853,15 +40892,13 @@ impl App {
                 limit,
                 false,
                 |entry @ (position, min, max), whole| {
-                    Ok(Some(
-                        if position == from
-                            && ((span.is_none() && whole) || (min >= first - 1 && max < last))
-                        {
-                            (to, min, max)
-                        } else {
-                            entry
-                        },
-                    ))
+                    let moving = match spans {
+                        Some(spans) => spans.iter().any(|span| {
+                            span.position == position && min >= span.first - 1 && max < span.last
+                        }),
+                        None => whole && print_breaks::same_edge(sheet, column, position, from),
+                    };
+                    Ok(Some(if moving { (to, min, max) } else { entry }))
                 },
             )?;
             Ok(changed.then(|| (name, formats::xlsx::page_break_group_xml(&root, name))))
@@ -52790,6 +52827,7 @@ impl App {
                     _ => None,
                 };
                 let candidate;
+                let mut moved_sources = Vec::new();
                 let input = if let Some((column, span, target)) = edit {
                     let (mut rows, mut columns) = (
                         settings.partial_row_breaks.clone(),
@@ -52817,12 +52855,14 @@ impl App {
                         {
                             return Task::none();
                         }
-                        if let Err(error) =
-                            print_breaks::move_partial_edge(sheet, column, spans, span, target)
-                        {
-                            self.status = error;
-                            return Task::none();
-                        }
+                        moved_sources =
+                            match print_breaks::move_partial_edge(sheet, column, spans, span, target) {
+                                Ok(sources) => sources,
+                                Err(error) => {
+                                    self.status = error;
+                                    return Task::none();
+                                }
+                            };
                     } else if let Some(index) = existing {
                         let stored = spans.remove(index);
                         if stored.first < span.first {
@@ -52876,7 +52916,7 @@ impl App {
                                     column,
                                     from.position,
                                     to,
-                                    Some((from.first, from.last)),
+                                    Some(&moved_sources),
                                 ) {
                                     return Task::none();
                                 }

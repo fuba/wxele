@@ -237,7 +237,7 @@ pub(super) fn move_partial_edge(
     spans: &mut Vec<PartialPageBreak>,
     from: PartialPageBreak,
     to: u32,
-) -> Result<(), String> {
+) -> Result<Vec<PartialPageBreak>, String> {
     let edge = |a, b| same_edge(sheet, column, a, b);
     let mut neighbors: Vec<_> = spans
         .iter()
@@ -260,8 +260,9 @@ pub(super) fn move_partial_edge(
         .find(|&(first, last)| first <= from.first && from.last <= last)
         .ok_or("移動する部分改ページが見つかりません")?;
     let in_group = |span: &PartialPageBreak| first <= span.first && span.last <= last;
+    let sources: Vec<_> = neighbors.into_iter().filter(in_group).collect();
     let mut moved: Vec<PartialPageBreak> = Vec::new();
-    for span in neighbors.into_iter().filter(in_group) {
+    for &span in &sources {
         // Merge real overlaps at the new stored position. Hidden gaps should
         // stay unassigned because their rows or columns can be shown again.
         if let Some(previous) = moved.last_mut()
@@ -287,7 +288,7 @@ pub(super) fn move_partial_edge(
     }
     spans.retain(|span| !edge(span.position, from.position) || !in_group(span));
     spans.extend(moved);
-    Ok(())
+    Ok(sources)
 }
 
 #[test]
