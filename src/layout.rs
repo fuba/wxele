@@ -22767,9 +22767,28 @@ fn secondary_log_axis_uses_a_positive_points_number_format() {
         dated.ensure_cell(row, 3).style.number_format = "yyyy-mm-dd".into();
     }
     source.values.as_mut().unwrap().sheet = dated.name.clone();
-    chart.shared_axis_series[0].source = Some(source);
-    let text = draw_labels(&chart, &[sheet.clone(), dated]);
+    dated.ensure_cell(1, 4).display = "実績".into();
+    source.name = Some(GroupedChartRange {
+        sheet: dated.name.clone(),
+        area: (1, 4, 1, 4),
+    });
+    let member = &mut chart.shared_axis_series[0];
+    member.source = Some(source);
+    member.series.data_labels = Some(PieLabels {
+        default: PieLabel {
+            series_name: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let mut sheets = [sheet.clone(), dated];
+    let text = draw_labels(&chart, &sheets);
     assert!(text.contains("1904-01-11"), "{text}");
+    assert!(text.matches("実績").count() >= 2, "{text}");
+    sheets[1].ensure_cell(1, 4).display = "予測".into();
+    let text = draw_labels(&chart, &sheets);
+    assert!(text.matches("予測").count() >= 2, "{text}");
+    assert!(!text.contains("実績"), "{text}");
 }
 
 #[test]
@@ -23753,24 +23772,14 @@ fn draw_multi_chart(
     let mut items = legend_series
         .iter()
         .map(|&(i, meta, _, external)| {
-            let name = external
-                .filter(|_| !chart.edits.series.get(&i).is_some_and(|edits| edits.name))
-                .and_then(|(reference, sheets)| {
-                    let name = reference.name.as_ref()?;
-                    let (r, c, _, _) = name.area;
-                    name.source(sheets)?
-                        .cell(r, c)
-                        .map(|cell| cell.display.clone())
-                })
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| {
-                    chart_series_name(
-                        s,
-                        grouped.map_or(std::slice::from_ref(s), |(_, sheets)| sheets),
-                        meta,
-                        i,
-                    )
-                });
+            let name = cartesian_series_name(
+                s,
+                grouped.map_or(std::slice::from_ref(s), |(_, sheets)| sheets),
+                chart,
+                meta,
+                i,
+                external,
+            );
             (name, meta.color)
         })
         .collect::<Vec<_>>();
@@ -28118,6 +28127,26 @@ fn chart_series_name(
     .into_owned()
 }
 
+fn cartesian_series_name(
+    sheet: &Sheet,
+    sheets: &[Sheet],
+    chart: &Chart,
+    series: &ChartSeries,
+    index: usize,
+    external: Option<(&GroupedChartSeriesSource, &[Sheet])>,
+) -> String {
+    external
+        .filter(|_| !chart.edits.series.get(&index).is_some_and(|edits| edits.name))
+        .and_then(|(reference, sheets)| {
+            let name = reference.name.as_ref()?;
+            let (row, col, _, _) = name.area;
+            name.source(sheets)?.cell(row, col)
+        })
+        .filter(|cell| !cell.display.is_empty())
+        .map(|cell| cell.display.clone())
+        .unwrap_or_else(|| chart_series_name(sheet, sheets, series, index))
+}
+
 pub(crate) fn chart_name_cell<'a>(
     sheet: &'a Sheet,
     sheets: &'a [Sheet],
@@ -28982,7 +29011,7 @@ fn draw_cartesian_chart_label(
     let Some(text) = pie_label_text(
         options,
         category,
-        &chart_series_name(sheet, sheets, series, series_index),
+        &cartesian_series_name(sheet, sheets, chart, series, series_index, external),
         (value, None, None),
         (
             crate::formats::pie_label_display_text(
