@@ -2587,6 +2587,10 @@ fn page_header_footer(
     (page_variant, contents)
 }
 
+fn header_footer_on_paper(margins: PageMargins, height: f32, index: usize) -> bool {
+    [margins.header, margins.footer][index] < height
+}
+
 fn build_pages(
     doc: &Document,
     engine: &mut TextEngine,
@@ -2843,7 +2847,11 @@ fn build_pages(
                         directory: &directory,
                     };
                     let mut has_header = false;
+                    let margins = print.page_margins();
                     for (index, (value, text_variant)) in contents.into_iter().enumerate() {
+                        if !header_footer_on_paper(margins, out[start].height, index) {
+                            continue;
+                        }
                         let has_text = !value.is_empty()
                             && crate::header_footer::parse(value, &fields, header_theme())?
                                 .iter()
@@ -3301,6 +3309,9 @@ fn build_pages(
             time: &print_time,
         };
         for (index, (value, variant)) in contents.into_iter().enumerate() {
+            if !header_footer_on_paper(m, p.height, index) {
+                continue;
+            }
             let footer = index == 1;
             let (images, standalone) = if !settings.draft
                 && let Some((sheet_index, sheet)) = sheet
@@ -8091,6 +8102,64 @@ fn workbook_print_omits_blank_headers_and_keeps_decorated_spaces() {
         ["罫線付き", "文字付き"]
     );
     assert!(output[0].draws.iter().any(|draw| matches!(draw, Draw::Line { x, x2, .. } if x < x2)));
+}
+
+#[test]
+fn off_paper_worksheet_headers_do_not_create_extra_workbook_pages() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    let mut off_paper = Sheet::new("Outside");
+    off_paper.print.paper = "Letter".into();
+    off_paper.print.header = "&COutside header".into();
+    off_paper.print.footer = "&COutside footer".into();
+    off_paper.print.margins = Some(PageMargins {
+        header: 792.,
+        footer: 828.,
+        ..off_paper.print.page_margins()
+    });
+    let mut header_only = Sheet::new("Header");
+    header_only.print.paper = "Letter".into();
+    header_only.print.header = "&CVisible &P/&N".into();
+    header_only.print.margins = Some(PageMargins {
+        header: 720.,
+        ..header_only.print.page_margins()
+    });
+    let mut body = Sheet::new("Body");
+    body.ensure_cell(1, 1).input = "Data".into();
+    body.print.footer = "&CPage &P/&N".into();
+    *sheets = vec![off_paper, header_only, body];
+
+    let text = |page: &Page| {
+        page.draws
+            .iter()
+            .filter_map(|draw| match draw {
+                Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                _ => None,
+            })
+            .collect::<String>()
+    };
+    let mut engine = TextEngine::default();
+    for extension in ["xlsx", "xls"] {
+        let path = std::env::temp_dir()
+            .join(format!("wxele-off-paper-header-{}.{extension}", new_chart_id()));
+        crate::formats::save(&mut doc.clone(), &path).unwrap();
+        let reopened = crate::formats::open(&path);
+        std::fs::remove_file(path).unwrap();
+        let reopened = reopened.unwrap();
+        let output = pages_for(&reopened, &mut engine, PrintScope::Workbook).unwrap();
+        assert_eq!(output.len(), 2);
+        assert_eq!(text(&output[0]), "Visible 1/2");
+        assert_eq!(text(&output[1]), "DataPage 2/2");
+        let output = print_pages_for(&reopened, &mut engine, PrintScope::Workbook).unwrap();
+        assert_eq!(output.len(), 2);
+        assert_eq!(text(&output[0]), "Visible 1/2");
+        assert_eq!(text(&output[1]), "DataPage 2/2");
+        let outside = pages_for(&reopened, &mut engine, PrintScope::Sheet(0)).unwrap();
+        assert_eq!(outside.len(), 1);
+        assert!(text(&outside[0]).is_empty());
+    }
 }
 
 #[test]
