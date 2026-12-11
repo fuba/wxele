@@ -40,6 +40,10 @@ struct TrackHold {
 }
 
 impl SheetScrollbar<'_> {
+    fn scrollable(&self) -> bool {
+        self.maximum != 0 || self.row_order.is_none()
+    }
+
     fn coordinate(&self, point: Point) -> f32 {
         match self.axis {
             Axis::Row => point.y,
@@ -61,7 +65,11 @@ impl SheetScrollbar<'_> {
     }
 
     fn displayed_thumb(&self, bounds: Rectangle, state: &ScrollbarState) -> (f32, f32, f32) {
-        self.thumb(bounds, state.grab.map_or(self.maximum, |grab| grab.maximum))
+        let maximum = state
+            .grab
+            .filter(|_| self.scrollable())
+            .map_or(self.maximum, |grab| grab.maximum);
+        self.thumb(bounds, maximum)
     }
 
     fn page_message(&self, direction: i32) -> Message {
@@ -94,6 +102,10 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
                 zoom_down: state.zoom_down,
                 ..ScrollbarState::default()
             };
+        }
+        if !self.scrollable() {
+            state.grab = None;
+            state.track = None;
         }
         let cursor = canvas_event_cursor(
             event,
@@ -156,7 +168,7 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
             }
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let point = cursor.position_in(bounds)?;
-                if self.maximum == 0 && self.row_order.is_some() {
+                if !self.scrollable() {
                     return Some(canvas::Action::capture());
                 }
                 let position = self.coordinate(point);
@@ -296,7 +308,9 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
             Axis::Row => (Point::new(2., start), iced::Size::new(THICKNESS - 4., size)),
             Axis::Column => (Point::new(start, 2.), iced::Size::new(size, THICKNESS - 4.)),
         };
-        let color = if state.grab.is_some() || cursor.is_over(bounds) {
+        let color = if !self.scrollable() {
+            Color::from_rgb8(211, 223, 217)
+        } else if state.grab.is_some() || cursor.is_over(bounds) {
             Color::from_rgb8(93, 137, 121)
         } else {
             Color::from_rgb8(147, 174, 164)
@@ -311,7 +325,9 @@ impl canvas::Program<Message> for SheetScrollbar<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
-        if state.grab.is_some() {
+        if !self.scrollable() {
+            mouse::Interaction::default()
+        } else if state.grab.is_some() {
             mouse::Interaction::Grabbing
         } else if let Some(point) = cursor.position_in(bounds) {
             let (start, size, _) = self.displayed_thumb(bounds, state);
@@ -570,7 +586,7 @@ fn filtered_scrollbar_drags_by_matching_row_position() {
         indexed_scrollbar_position(&sheet, &rows, 1, 999, 45.),
         (2, 3, 1)
     );
-    let bar = SheetScrollbar {
+    let mut bar = SheetScrollbar {
         sheet_identity: ("book", "sheet"),
         axis: Axis::Row,
         offset,
@@ -601,6 +617,17 @@ fn filtered_scrollbar_drags_by_matching_row_position() {
         message,
         Some(Message::ScrollSheetTo(Axis::Row, 99))
     ));
+    bar.maximum = 0;
+    assert_eq!(bar.displayed_thumb(bounds, &state), (0., bounds.height, 0.));
+    assert_eq!(
+        canvas::Program::mouse_interaction(&bar, &state, bounds, start),
+        mouse::Interaction::default()
+    );
+    let release = canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    assert!(
+        canvas::Program::update(&bar, &mut state, &release, bounds, start).is_none()
+    );
+    assert!(state.grab.is_none());
 }
 
 #[test]
