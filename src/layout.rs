@@ -2591,6 +2591,15 @@ fn header_footer_on_paper(margins: PageMargins, height: f32, index: usize) -> bo
     [margins.header, margins.footer][index] < height
 }
 
+fn manual_worksheet_scale(settings: &PrintSettings) -> Result<f32> {
+    let percent = settings.scale_percent()?;
+    Ok(if percent == 0 {
+        1.
+    } else {
+        f32::from(percent) / 100.
+    })
+}
+
 fn build_pages(
     doc: &Document,
     engine: &mut TextEngine,
@@ -2835,13 +2844,18 @@ fn build_pages(
                     let (width, height) = s.print.size();
                     let number = s.print.first_page_number.map_or(next_page_number, i64::from);
                     if prints_first_page_header_or_footer(height, number)? {
+                        let scale = if s.print.fit_width {
+                            1.
+                        } else {
+                            manual_worksheet_scale(&s.print)?
+                        };
                         out.push(Page {
                             width,
                             height,
                             label: s.name.clone(),
                             draws: Vec::new(),
                         });
-                        page_scales.push(1.);
+                        page_scales.push(scale);
                     }
                 }
                 if !chart_only && s.print.print_notes == PrintNotes::AtEnd {
@@ -8143,7 +8157,10 @@ fn off_paper_worksheet_headers_do_not_create_extra_workbook_pages() {
     });
     let mut header_only = Sheet::new("Header");
     header_only.print.paper = "Letter".into();
-    header_only.print.header = "&CVisible &P/&N".into();
+    header_only.print.header = "&C&12Visible &P/&N".into();
+    header_only.print.fit_width = false;
+    header_only.print.scale = 0.5;
+    header_only.print.header_scale_with_doc = true;
     header_only.hidden_rows.insert(1);
     header_only.hidden_columns.insert(1);
     header_only.print.margins = Some(PageMargins {
@@ -8176,6 +8193,9 @@ fn off_paper_worksheet_headers_do_not_create_extra_workbook_pages() {
         assert_eq!(output.len(), 2);
         assert_eq!(text(&output[0]), "Visible 1/2");
         assert_eq!(text(&output[1]), "DataPage 2/2");
+        assert!(output[0].draws.iter().any(
+            |draw| matches!(draw, Draw::Glyph(glyph) if glyph.unicode == "V" && glyph.size == 6.)
+        ));
         let output = print_pages_for(&reopened, &mut engine, PrintScope::Workbook).unwrap();
         assert_eq!(output.len(), 2);
         assert_eq!(text(&output[0]), "Visible 1/2");
@@ -10546,12 +10566,7 @@ fn plan_sheet_area(
             (&row_title_sizes, &column_title_sizes),
         )?
     } else {
-        let percent = settings.scale_percent()?;
-        if percent == 0 {
-            1.
-        } else {
-            f32::from(percent) / 100.
-        }
+        manual_worksheet_scale(settings)?
     };
     let content_width = content_width - heading_width * scale;
     let content_height = content_height - heading_height * scale;
