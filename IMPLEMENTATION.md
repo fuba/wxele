@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- `b76a3d83` の Linux x64 版で、以前は阻止された検証用 XLSX を内容・宣言ともに変更せず開き、隔離 GUI で XLS に別名保存した。再読込した XLS を XLSX に戻し、3ファイルの Letter 2ページを 120 dpi で比較して全画素の一致を確認した。未対応のシート拡張を加えた対照ファイルでは XLS を生成しなかった。同じビルドで6形式を同形式に別名保存・再読込し、計10ページの PDF は保存前とバイト一致した。XLS → XLSX → XLS の交差する部分改ページ（5ページ）と埋め込みグラフ（1ページ）でも PDF がバイト一致した。証跡は `artifacts/office-roundtrip-470b8218/retest-original.json` と `comparison.json`。
+
 - 全 XML パーツの型が個別に宣言され、拡張子 `xml` の既定宣言を省略した XLSX を、旧 XLS への変換で拒む問題を修正した。変換検査で再生成側にだけ加わった既定宣言を比較から除外し、各パーツと個別の型宣言は引き続き照合する。標準書式・計算設定と既定の XML 型宣言を省いたブックが XLS で保存・再読込でき、手動再計算を指定したブックは引き続き変換が止まることを確認した。Linux リリース構成のライブラリテストは2,094件通過、4件スキップ。 [ECMA-376 Part 2](https://ecma-international.org/publications-and-standards/standards/ecma-376/)
 
 - 用紙外のヘッダー／フッターを検証する XLSX に、Wxele が通常の XLS 変換で生成する既定書式・ブック設定・パッケージ定義を補ったところ、隔離 GUI で XLS に別名保存できた。同じ XLS を旧版で開くと3ページ、修正版で開くと2ページだった。修正版の XLS と XLSX はどちらも Letter 2ページで、96 dpi で描画した画像は全ピクセルが一致した。PDF 内の文字幅・色指定には数値差がある。証跡は `artifacts/office-roundtrip-470b8218/canonical-render-diff.json`。
