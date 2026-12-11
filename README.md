@@ -671,7 +671,7 @@ XLSX の動的な印刷範囲では、`OFFSET` や `INDEX` の行数・列数な
 
 表計算の「ページ レイアウト」→「印刷する項目」→「エラー」で「そのまま・空欄・--・#N/A」を選べます。xlsx の pageSetup@errors の displayed/blank/dash/NA を読み書きし、復旧・取り消し/やり直しと共通プレビュー/PDF/印刷に接続します。エラー型のセルにだけ印刷用の表示文字列を適用し、数式、計算値、元のセル表示や通常の編集画面を変更しません。エラーに似た文字列は置換せず、塗り・罫線等も維持します。
 
-確認例は `examples/印刷エラー-そのまま.xlsx`・`印刷エラー-空欄.xlsx`・`印刷エラー-ダッシュ.xlsx`・`印刷エラー-NA.xlsx` です。xls の設定と Excel 実機との厳密比較は継続項目です。
+BIFF8 XLS も同じ4つの印刷設定を読み書きします。XLSX から XLS へ保存し、さらに XLSX に戻した場合も、エラーの印刷設定と、文字列として入力された `#DIV/0!` や `#N/A` を保持します。確認例は `examples/印刷エラー-そのまま.xlsx`・`印刷エラー-空欄.xlsx`・`印刷エラー-ダッシュ.xlsx`・`印刷エラー-NA.xlsx` です。Excel 実機との厳密比較は継続項目です。
 
 仕様参照: [Microsoft PageSetup.Errors](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.pagesetup.errors?view=openxml-3.0.1)、[PrintErrorValues](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.printerrorvalues?view=openxml-3.0.1)。
 
