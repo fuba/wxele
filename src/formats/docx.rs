@@ -734,8 +734,8 @@ pub(crate) fn set_section_paper(
     print: &PrintSettings,
     code: Option<u32>,
 ) -> Result<bool> {
-    let code = code.filter(|_| {
-        !doc.path
+    let code = code.filter(|code| {
+        *code != 0 || !doc.path
             .as_ref()
             .and_then(|path| path.extension())
             .is_some_and(|extension| extension.eq_ignore_ascii_case("doc"))

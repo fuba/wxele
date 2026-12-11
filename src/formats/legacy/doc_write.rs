@@ -5374,8 +5374,12 @@ fn generated_section_columns_supported(columns: &Element) -> bool {
     }
 }
 
+fn explicit_paper_code(section: &Element) -> Option<&str> {
+    section.child_ns("pgSz", WORD_NS)?.attr("w:code")
+}
+
 fn generated_paper_code(section: &Element) -> Result<Option<u16>> {
-    let Some(value) = section.child_ns("pgSz", WORD_NS).and_then(|size| size.attr("w:code")) else {
+    let Some(value) = explicit_paper_code(section) else {
         return Ok(None);
     };
     let code = value.parse::<u16>().map_err(|_| FALLBACK)?;
@@ -7197,6 +7201,32 @@ fn generated_doc_preserves_section_line_numbers_and_page_borders() {
 }
 
 #[test]
+fn reopened_doc_can_edit_paper_stocks_without_a_size_change() {
+    let mut source = Document::new(Kind::Document);
+    source.set_text("First section\nSecond section");
+    docx::set_section_break_before(&mut source, 1, SectionStart::Next).unwrap();
+    let paper = PrintSettings {
+        custom_paper: Some([612., 792.]),
+        ..PrintSettings::default()
+    };
+    docx::set_section_paper(&mut source, 0, &paper, Some(2)).unwrap();
+    docx::set_section_paper(&mut source, 1, &paper, Some(54)).unwrap();
+    let path = std::env::temp_dir().join(format!("wxele-edit-stock-{}.doc", new_chart_id()));
+    crate::formats::save(&mut source, &path).unwrap();
+    let mut legacy = crate::formats::open(&path).unwrap();
+    assert!(docx::set_section_paper(&mut legacy, 0, &paper, Some(54)).unwrap());
+    assert!(docx::set_section_paper(&mut legacy, 1, &paper, Some(2)).unwrap());
+    crate::formats::save(&mut legacy, &path).unwrap();
+    let reopened = crate::formats::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    for (index, code) in [(0, 54), (1, 2)] {
+        let (_, saved_paper, saved_code) = docx::section_page_settings(&reopened, index).unwrap();
+        assert_eq!(saved_paper.size(), paper.size());
+        assert_eq!(saved_code, Some(code));
+    }
+}
+
+#[test]
 fn generated_doc_keeps_distinct_paper_stocks_with_the_same_dimensions() {
     use crate::layout::{Draw, PrintScope, TextEngine, print_pages_for};
 
@@ -7924,6 +7954,7 @@ fn update_page(
             matches!(
                 opcode,
                 0x3005
+                    | 0x5026
                     | 0x500B
                     | 0x900C
                     | 0x3019
@@ -8407,6 +8438,7 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
     let previous_prints = docx::section_prints(&previous_sections, &original.print);
     let margin_opcodes = [0xB021, 0xB022, 0x9023, 0x9024, 0xB017, 0xB018];
     let mut border_replacements = BTreeMap::new();
+    let mut paper_code_changes = BTreeMap::new();
     if previous.len() != desired.len() {
         return Err(FALLBACK.into());
     }
@@ -8448,6 +8480,14 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
                 }
                 sections.entry(index).or_default().push((opcode, twips));
             }
+        }
+        let old_code = previous_sections.get(index).and_then(|(_, section)| explicit_paper_code(section));
+        if let Some((_, section)) = desired_sections.get(index)
+            && explicit_paper_code(section) != old_code
+            && let Some(code) = generated_paper_code(section)?
+        {
+            docx::set_section_paper(&mut expected, paragraph, &desired_prints[index], Some(u32::from(code)))?;
+            paper_code_changes.insert(index, code);
         }
         let margins = desired_prints[index].page_margins();
         for (side, points) in [margins.top, margins.bottom].into_iter().enumerate() {
@@ -8555,6 +8595,11 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
             .entry(desired.len() - 1)
             .or_default()
             .extend(paper_changes);
+    }
+    for (&index, &code) in &paper_code_changes {
+        let edits = sections.entry(index).or_default();
+        edits.retain(|(opcode, _)| *opcode != 0x5026);
+        edits.push((0x5026, u32::from(code)));
     }
     expected.print.paper.clone_from(&doc.print.paper);
     expected.print.custom_paper = doc.print.custom_paper;
@@ -8815,6 +8860,12 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
                 .as_ref()
                 .map_or_else(Vec::new, docx::page_sections);
             let saved_prints = docx::section_prints(&saved_sections, &saved.print);
+            for (&index, &code) in &paper_code_changes {
+                let (_, section) = saved_sections.get(index).ok_or(FALLBACK)?;
+                if generated_paper_code(section)? != Some(code) {
+                    return Err(FALLBACK.into());
+                }
+            }
             for (&index, replacement) in &border_replacements {
                 let saved = saved_sections
                     .get(index)
