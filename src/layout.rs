@@ -9561,7 +9561,12 @@ pub(crate) fn print_guide_layout(
 #[test]
 fn title_only_guides_report_the_same_malformed_ranges_as_preview() {
     let mut doc = Document::new(Kind::Spreadsheet);
-    for (rows, columns) in [("A:B", "A:A"), ("1:1", "1:2")] {
+    for (rows, columns, hidden) in [
+        ("A:B", "A:A", false),
+        ("1:1", "1:2", false),
+        ("A:B", "A:A", true),
+        ("1:1", "1:2", true),
+    ] {
         let Content::Sheets(sheets) = &mut doc.content else {
             unreachable!()
         };
@@ -9569,6 +9574,10 @@ fn title_only_guides_report_the_same_malformed_ranges_as_preview() {
         sheet.ensure_cell(1, 1).display = "印刷".into();
         sheet.print.repeat_rows = rows.into();
         sheet.print.repeat_columns = columns.into();
+        sheet.hidden_columns.clear();
+        if hidden {
+            sheet.hidden_columns.insert(1);
+        }
         let preview_error = pages(&doc, &mut TextEngine::default()).unwrap_err();
         let Content::Sheets(sheets) = &doc.content else {
             unreachable!()
@@ -11292,6 +11301,8 @@ fn plan_sheet_area(
     let manual_scale = (!settings.fit_width)
         .then(|| manual_worksheet_scale(settings))
         .transpose()?;
+    let repeat_rows = validated_print_title_ranges(settings, false)?;
+    let repeat_cols = validated_print_title_ranges(settings, true)?;
     let columns: Vec<_> = print_columns(sheet, std::iter::once(c1..c2 + 1)).collect();
     if columns.is_empty() && !settings.headings {
         return Ok((Vec::new(), 1.));
@@ -11323,8 +11334,6 @@ fn plan_sheet_area(
             area_breaks(&settings.column_breaks, &partial_columns, &rows),
         )
     };
-    let repeat_rows = validated_print_title_ranges(settings, false)?;
-    let repeat_cols = validated_print_title_ranges(settings, true)?;
     let visible = |indices: &[(u32, f32)], range: std::ops::Range<u32>| {
         indices
             .get(indices.partition_point(|&(index, _)| index < range.start))
