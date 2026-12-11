@@ -6184,6 +6184,37 @@ struct PrintDiagonal {
 }
 
 impl PrintDiagonal {
+    fn stroke_end_in_band(&self, axis: usize, start: f64, end: f64) -> Option<f64> {
+        let across = 1 - axis;
+        let [first, last] = self.segment.map(|point| [point[axis], point[across]]);
+        let dx = last[0] - first[0];
+        let dy = last[1] - first[1];
+        let length = dx.hypot(dy);
+        if length == 0. || start >= end {
+            return None;
+        }
+        let [x, y] = [-dy * self.pad / length, dx * self.pad / length];
+        let corners = [
+            [first[0] + x, first[1] + y],
+            [last[0] + x, last[1] + y],
+            [last[0] - x, last[1] - y],
+            [first[0] - x, first[1] - y],
+        ];
+        let low = first[0].min(last[0]) - x.abs();
+        let high = first[0].max(last[0]) + x.abs();
+        if end <= low || start >= high {
+            return None;
+        }
+        corners
+            .into_iter()
+            .zip([corners[1], corners[2], corners[3], corners[0]])
+            .filter_map(|(first, last)| {
+                crate::chart_scale::clip_horizontal_segment([first, last], [start, end])
+            })
+            .map(|[first, last]| first[1].max(last[1]))
+            .reduce(f64::max)
+    }
+
     fn intersects(&self, [left, top, right, bottom]: [f64; 4]) -> bool {
         let [[x1, y1], [x2, y2]] = self.segment;
         let (dx, dy) = (x2 - x1, y2 - y1);
@@ -9471,22 +9502,10 @@ fn print_region_extent(
             .diagonals
             .iter()
             .filter_map(|diagonal| {
-                let segment = diagonal.segment.map(|point| [point[axis], point[across]]);
-                let low = segment[0][0].min(segment[1][0]);
-                let high = segment[0][0].max(segment[1][0]);
                 let edge = visible_bands
                     .clone()
                     .filter_map(|(origin, boundary)| {
-                        let start = origin.max(low);
-                        let end = boundary.min(high);
-                        if start >= end {
-                            return None;
-                        }
-                        let [first, last] = crate::chart_scale::clip_horizontal_segment(
-                            segment,
-                            [start - diagonal.pad, end + diagonal.pad],
-                        )?;
-                        Some(first[1].max(last[1]) + diagonal.pad)
+                        diagonal.stroke_end_in_band(axis, origin, boundary)
                     })
                     .reduce(f64::max)?;
                 let mut end = [0.; 2];
@@ -9579,6 +9598,37 @@ fn print_region_extent(
                 last,
             )
         }
+    }
+}
+
+#[test]
+fn whole_axis_print_extent_clips_the_diagonal_stroke_to_the_print_band() {
+    let mut sheet = Sheet::new("印刷");
+    sheet.default_row_height = 10.;
+    sheet.default_column_width = 10.;
+    let drawings = SheetDrawings {
+        extent: (10, 10),
+        occupied: vec![],
+        items: vec![],
+        notes: vec![],
+        diagonals: vec![PrintDiagonal {
+            area: (1, 1, 10, 10),
+            segment: [[0., 0.], [100., 100.]],
+            pad: 1.,
+        }],
+    };
+    // The actual stroke at the band edge reaches 11.414 pt along the
+    // open direction. Padding both axes independently would reach 12 pt.
+    sheet.heights.insert(2, 1.6);
+    sheet.widths.insert(2, 1.6);
+    for (region, expected) in [
+        (PrintRegion::Rows(1, 1), (1, 2)),
+        (PrintRegion::Columns(1, 1), (2, 1)),
+    ] {
+        assert_eq!(
+            print_region_extent(&sheet, &sheet.print, &drawings, region),
+            expected
+        );
     }
 }
 
