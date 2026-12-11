@@ -1840,65 +1840,115 @@ fn create_speaker_notes(
         "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml",
     )
 }
+fn legacy_export_frame_role(node: &Element) -> Option<bool> {
+    if node.namespace_uri() != Some(P) || node.local() != "sp" {
+        return None;
+    }
+    let properties = node.child_ns("nvSpPr", P)?.child_ns("cNvPr", P)?;
+    match properties.attr("id")? {
+        "2" => Some(true),
+        "3" => Some(false),
+        _ => None,
+    }
+}
+
+fn legacy_export_frames(root: &Element) -> impl Iterator<Item = (&Element, bool)> {
+    root.child_ns("cSld", P)
+        .and_then(|slide| slide.child_ns("spTree", P))
+        .into_iter()
+        .flat_map(Element::elements)
+        .filter_map(|node| Some((node, legacy_export_frame_role(node)?)))
+}
+
+fn legacy_export_frame_coordinates(shape: &Element) -> Option<[&str; 4]> {
+    let transform = shape.child_ns("spPr", P)?.child_ns("xfrm", A)?;
+    let offset = transform.child_ns("off", A)?;
+    let extent = transform.child_ns("ext", A)?;
+    Some([
+        offset.attr("x")?,
+        offset.attr("y")?,
+        extent.attr("cx")?,
+        extent.attr("cy")?,
+    ])
+}
+
 /// Project the two generated slide text frames into native PPT master units.
-/// The exporter's package comparison checks all geometry and formatting left out here.
 pub(super) fn legacy_export_text_bounds(
     root: &Element,
     size: crate::slides::SlideSize,
     body: &str,
 ) -> Vec<Option<[i32; 4]>> {
-    let Some(tree) = root.child_ns("cSld", P).and_then(|slide| slide.child_ns("spTree", P)) else {
-        return Vec::new();
-    };
-    let frame = |id: u32, title| {
-        let id_string = id.to_string();
-        let node = tree.elements().find(|node| {
-            node.namespace_uri() == Some(P)
-                && node.local() == "sp"
-                && node
-                    .child_ns("nvSpPr", P)
-                    .and_then(|nv| nv.child_ns("cNvPr", P))
-                    .and_then(|properties| properties.attr("id"))
-                    == Some(id_string.as_str())
-        })?;
-        fn coordinates(shape: &Element) -> Option<[i64; 4]> {
-            let transform = shape.child_ns("spPr", P)?.child_ns("xfrm", A)?;
-            let offset = transform.child_ns("off", A)?;
-            let extent = transform.child_ns("ext", A)?;
-            Some([
-                offset.attr("x")?.parse().ok()?,
-                offset.attr("y")?.parse().ok()?,
-                extent.attr("cx")?.parse().ok()?,
-                extent.attr("cy")?.parse().ok()?,
-            ])
-        }
-        let values = coordinates(node)?;
+    let frame = |title| {
+        let (node, _) = legacy_export_frames(root).find(|&(_, is_title)| is_title == title)?;
+        let [Ok(x), Ok(y), Ok(w), Ok(h)] =
+            legacy_export_frame_coordinates(node)?.map(str::parse::<i64>)
+        else {
+            return None;
+        };
         let defaults = crate::slides::default_text_bounds(
             f64::from(size.width),
             f64::from(size.height),
             title,
         )
         .map(|value| value.round() as i64);
-        if values == defaults {
+        if [x, y, w, h] == defaults || w <= 0 || h <= 0 {
             return None;
         }
-        let units = values.map(|value| {
-            let numerator = i128::from(value) * 2 + i128::from(value.signum()) * 1587;
-            i32::try_from(numerator / 3175)
-        });
-        let [Ok(x), Ok(y), Ok(w), Ok(h)] = units else {
-            return None;
-        };
-        Some([x, y, w, h])
+        let (x, y) = (i128::from(x), i128::from(y));
+        let [left, top, right, bottom] =
+            [x, y, x + i128::from(w), y + i128::from(h)].map(|value| {
+                let numerator = value * 2 + value.signum() * 1587;
+                i16::try_from(numerator / 3175).ok().map(i32::from)
+            });
+        let (left, top, right, bottom) = (left?, top?, right?, bottom?);
+        (right > left && bottom > top).then_some([left, top, right - left, bottom - top])
     };
-    let title = frame(2, true);
-    let body_frame = frame(3, false);
+    let title = frame(true);
+    let body_frame = frame(false);
     if title.is_none() && body_frame.is_none() {
         Vec::new()
     } else {
         std::iter::once(title)
             .chain(std::iter::repeat_n(body_frame, body.split('\n').count()))
             .collect()
+    }
+}
+
+/// Restore source coordinate precision for the package comparison only. The
+/// native writer still receives the quantized edges and verifies its output.
+pub(super) fn restore_legacy_export_frame_precision(
+    canonical: &mut Element,
+    source: &Element,
+    bounds: &[Option<[i32; 4]>],
+) {
+    let Some(tree) = canonical
+        .child_ns_mut("cSld", P)
+        .and_then(|slide| slide.child_ns_mut("spTree", P))
+    else {
+        return;
+    };
+    for (title, index) in [(true, 0), (false, 1)] {
+        if !matches!(bounds.get(index), Some(Some(_))) {
+            continue;
+        }
+        let coordinates = legacy_export_frames(source)
+            .find(|&(_, is_title)| is_title == title)
+            .and_then(|(shape, _)| legacy_export_frame_coordinates(shape));
+        let transform = tree
+            .elements_mut()
+            .find(|shape| legacy_export_frame_role(shape) == Some(title))
+            .and_then(|shape| shape.child_ns_mut("spPr", P))
+            .and_then(|properties| properties.child_ns_mut("xfrm", A));
+        if let (Some([x, y, width, height]), Some(transform)) = (coordinates, transform) {
+            if let Some(offset) = transform.child_ns_mut("off", A) {
+                offset.set("x", x);
+                offset.set("y", y);
+            }
+            if let Some(extent) = transform.child_ns_mut("ext", A) {
+                extent.set("cx", width);
+                extent.set("cy", height);
+            }
+        }
     }
 }
 

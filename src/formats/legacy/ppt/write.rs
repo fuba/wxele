@@ -1455,10 +1455,31 @@ fn prepare_modern_export(doc: &Document) -> Result<Document> {
         }
         Ok(document)
     };
-    // Reproduce the loaded package from its editable fields. A byte-for-byte
-    // comparison detects formatting, drawings and relationships outside those fields.
-    let original = detach(pptx::read(package.clone())?)?;
-    if pptx::write(&original)?.parts != package.parts {
+    let loaded = pptx::read(package.clone())?;
+    let parts = slides(&loaded)
+        .iter()
+        .map(|slide| slide.source_part.clone())
+        .collect::<Vec<_>>();
+    let original = detach(loaded)?;
+    let mut canonical = pptx::write(&original)?;
+    for (part, slide) in parts.iter().zip(slides(&original)) {
+        let Some(part) = part else { continue };
+        if slide.legacy_text_bounds.is_empty()
+            || !canonical.parts.contains_key(part)
+            || package.parts.get(part) == canonical.parts.get(part)
+        {
+            continue;
+        }
+        let mut root = canonical.get(part)?;
+        pptx::restore_legacy_export_frame_precision(
+            &mut root,
+            &package.get(part)?,
+            &slide.legacy_text_bounds,
+        );
+        canonical.put(part, &root);
+    }
+    // Detect formatting, drawings and relationships outside the projected fields.
+    if canonical.parts != package.parts {
         return Err(unsupported.into());
     }
     detach(doc.clone())
@@ -1895,6 +1916,22 @@ mod tests {
         let modern = path.with_extension("pptx");
         let result = (|| -> Result<()> {
             crate::formats::save(&mut document, &modern)?;
+            let mut converted = crate::formats::open(&modern)?;
+            let part = self::slides(&converted)[0].source_part.clone().unwrap();
+            let package = std::sync::Arc::make_mut(converted.package.as_mut().unwrap());
+            let mut root = package.get(&part)?;
+            let transform = root
+                .child_mut("cSld").unwrap()
+                .child_mut("spTree").unwrap()
+                .elements_mut()
+                .filter(|node| node.local() == "sp")
+                .nth(1).unwrap()
+                .child_mut("spPr").unwrap()
+                .child_mut("xfrm").unwrap();
+            transform.child_mut("off").unwrap().set("x", "682865");
+            transform.child_mut("ext").unwrap().set("cx", "5715240");
+            package.put(&part, &root);
+            package.write(&modern)?;
             let mut converted = crate::formats::open(&modern)?;
             crate::formats::save(&mut converted, &path)?;
             let mut reopened = crate::formats::open(&path)?;
