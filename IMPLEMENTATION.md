@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- `22307cdb` の Linux x64 版で、埋め込みグラフだけの水平・垂直中央フラグを4通りに変えた XLS を単独印刷した。描画枠の寸法は全ケースで一致し、水平設定で X が84.00 pt、垂直設定で Y が237.90 ptだけ移動した。両方をオンにした位置は変更前の描画と一致した。隔離 GUI で XLSX に別名保存して再読込した PDF と、同じ Linux ユーザーで隔離 CUPS に送った4件の受信 PDF は、対応する XLS の直接 PDF とバイト一致した。証跡は `artifacts/xls-chart-centering-22307cdb/comparison.json`。
+
 - 旧 XLS の単独グラフ印刷で、水平・垂直の中央配置を個別に反映する。回帰テストで、専用グラフシートの用紙いっぱい・縦横比維持・実寸の位置を XLS と XLSX の往復後に照合した。埋め込みグラフは XLS・XLSX の再読込および専用グラフシートへの移動で設定を保持した。XLSX には独自拡張として保存する。Linux リリース構成のライブラリテストは隔離環境で実行する4件を含め2,094件が通過した。旧版で設定が描画に反映されなかった証跡は `artifacts/xls-chart-centering-audit/`。 [Chart Sheet](https://learn.microsoft.com/en-ca/openspecs/office_file_formats/ms-xls/2c90d75b-c926-45aa-8ff2-9d4483f51831) [HCenter](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/fd61eeaf-f759-4245-8020-5232dc61e69e) [VCenter](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/320e7b0b-8c6f-46ac-8e7e-35947f0d16f7)
 
 - `5ae081d6` の Linux x64 版を隔離 X11 で起動し、XLSX・XLS・DOCX・DOC・PPTX・PPT の既存サンプルを、日本語と絵文字を含むファイル名で別名保存した。再読込して出力した全10ページの直接印刷 PDF は、各形式とも元の PDF とバイト一致した。再保存した6ファイルを隔離 CUPS に送り、完了した8ジョブの受信 PDF が対応するページの直接出力とバイト一致した。既存ビルドを使用し、Windows の入力は使用しなかった。証跡は `artifacts/current-roundtrip-5ae081d6/`。
