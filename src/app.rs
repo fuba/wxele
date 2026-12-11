@@ -19405,6 +19405,20 @@ mod format_editor_tests {
             app.settings().custom_paper,
             crate::paper::input_size("210.004 × 297 mm")
         );
+        assert_eq!(app.paper_width, "210.004");
+        assert_eq!(app.paper_height, "297.00");
+        let path = std::env::temp_dir().join(format!("wxele-precise-paper-{}.xlsx", new_chart_id()));
+        formats::save(&mut app.doc().clone(), &path).unwrap();
+        let reopened = formats::open(&path);
+        std::fs::remove_file(path).unwrap();
+        let Content::Sheets(sheets) = reopened.unwrap().content else {
+            unreachable!()
+        };
+        assert_eq!(sheets[0].print.custom_paper, app.settings().custom_paper);
+        assert_eq!(
+            App::paper_dimensions_for(&sheets[0].print),
+            ["210.004", "297.00"]
+        );
     }
 
     #[test]
@@ -40542,9 +40556,10 @@ impl App {
         Self::paper_dimensions_for(self.settings())
     }
     fn paper_dimensions_for(settings: &PrintSettings) -> [String; 2] {
-        settings
-            .custom_paper
-            .or_else(|| crate::paper::dimensions(&settings.paper))
+        if let Some(size) = settings.custom_paper {
+            return size.map(crate::paper::custom_size_text);
+        }
+        crate::paper::dimensions(&settings.paper)
             .map(|size| size.map(|v| format!("{:.2}", v * 25.4 / 72.)))
             .unwrap_or_default()
     }

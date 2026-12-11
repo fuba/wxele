@@ -162,6 +162,17 @@ pub(crate) fn stock_for_input_size(size: [f32; 2], preferred: &str) -> Option<&'
         .map(|(name, _, _)| *name)
 }
 
+pub(crate) fn custom_size_text(points: f32) -> String {
+    let mm = f64::from(points) * 25.4 / 72.;
+    for precision in 2..=8 {
+        let text = format!("{mm:.precision$}");
+        if input_points(&text) == Some(points) {
+            return text;
+        }
+    }
+    mm.to_string()
+}
+
 pub fn valid(dimensions: [f32; 2]) -> bool {
     dimensions
         .iter()
