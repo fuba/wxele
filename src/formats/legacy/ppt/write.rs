@@ -1490,6 +1490,7 @@ fn prepare_modern_export(doc: &Document) -> Result<Document> {
     if let Content::Slides(slides) = &mut export.content {
         for slide in slides {
             bake_legacy_font_sizes(slide)?;
+            round_legacy_baseline_offsets(slide)?;
         }
     }
     Ok(export)
@@ -1542,6 +1543,41 @@ fn bake_legacy_font_sizes(slide: &mut Slide) -> Result<()> {
             }
         }
         *sizes = output;
+    }
+    Ok(())
+}
+
+fn round_legacy_baseline_offsets(slide: &mut Slide) -> Result<()> {
+    for emphasis in &mut slide.legacy_text_emphasis {
+        let offsets = &mut emphasis.baseline_shifts;
+        if offsets
+            .iter()
+            .any(|(_, value)| !(-100_000..=100_000).contains(value))
+        {
+            return Err(
+                "旧 PPT の上付き・下付き文字の位置は −100% から 100% の範囲で指定してください"
+                    .into(),
+            );
+        }
+        if offsets.iter().all(|(_, value)| value % 1000 == 0) {
+            continue;
+        }
+        let mut rounded: Vec<(std::ops::Range<usize>, i32)> = Vec::with_capacity(offsets.len());
+        for (range, value) in offsets.drain(..) {
+            let value = (value.abs() + 500) / 1000 * 1000 * value.signum();
+            if value == 0 {
+                continue;
+            }
+            if let Some((previous, _)) = rounded
+                .last_mut()
+                .filter(|(previous, existing)| previous.end == range.start && *existing == value)
+            {
+                previous.end = range.end;
+            } else {
+                rounded.push((range, value));
+            }
+        }
+        *offsets = rounded;
     }
     Ok(())
 }
@@ -2141,6 +2177,12 @@ mod tests {
         slides[0].legacy_text_insets = margins.to_vec();
         slides[0].legacy_text_alignment = vec![4, 0, 2, 2];
         slides[0].legacy_text_no_wrap = vec![true, false, true, true];
+        slides[0].legacy_text_emphasis[0].baseline_shifts = vec![(0.."見".len(), 400)];
+        slides[0].legacy_text_emphasis[1].baseline_shifts = vec![
+            (0.."第一".len(), 31_700),
+            ("第一".len().."第一段".len(), 32_400),
+            (underline.clone(), -24_500),
+        ];
         let text_frames = |doc: &Document| {
             crate::formats::pptx::slide_text(doc, &self::slides(doc)[0], &mut Default::default())
                 .boxes
@@ -2210,6 +2252,11 @@ mod tests {
                 assert_eq!(slide.legacy_text_underlines[1], [underline.clone()]);
                 assert_eq!(slide.legacy_outline_levels, [0, 1, 2]);
                 assert_eq!(slide.legacy_outline_bullets, [None, Some('◆'), None]);
+                assert!(slide.legacy_text_emphasis[0].baseline_shifts.is_empty());
+                assert_eq!(
+                    slide.legacy_text_emphasis[1].baseline_shifts,
+                    [(0.."第一段".len(), 32_000), (underline.clone(), -25_000)]
+                );
                 assert_eq!(
                     slide.legacy_text_emphasis[1].font_sizes,
                     [(0.."第一段落".len(), 1500)]
