@@ -2766,7 +2766,7 @@ fn build_pages(
                             file: &file,
                             directory: &directory,
                         };
-                        let margins = page_margins(print, width, height)?;
+                        let margins = sheet_page_margins(s, print, width, height)?;
                         let (left, right) = header_footer_horizontal_margins(print, margins, width);
                         let width = width - left - right;
                         let scale = if print.header_scale_with_doc { scale } else { 1. };
@@ -2921,7 +2921,8 @@ fn build_pages(
                     let scale = if s.print.fit_width {
                         1.
                     } else {
-                        manual_worksheet_scale(&s.print)?
+                        manual_worksheet_scale(&s.print)
+                            .map_err(|error| format!("{}: {error}", s.name))?
                     };
                     if prints_first_page_header_or_footer(engine, width, height, scale, number)? {
                         out.push(Page {
@@ -3402,7 +3403,11 @@ fn build_pages(
                 |settings| &settings.print,
             ),
         };
-        let m = page_margins(settings, p.width, p.height)?;
+        let m = if let Some((_, sheet)) = sheet {
+            sheet_page_margins(sheet, settings, p.width, p.height)?
+        } else {
+            page_margins(settings, p.width, p.height)?
+        };
         let page_number = if let Some(number) = sheet_page_number {
             number
         } else if local_page == 1 {
@@ -8251,7 +8256,7 @@ fn off_paper_worksheet_headers_do_not_create_extra_workbook_pages() {
 }
 
 #[test]
-fn invalid_workbook_paper_identifies_its_sheet_in_preview_and_print_guide() {
+fn invalid_workbook_print_settings_identify_the_sheet_in_preview_and_print_guide() {
     let mut doc = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut doc.content else {
         unreachable!()
@@ -8264,17 +8269,36 @@ fn invalid_workbook_paper_identifies_its_sheet_in_preview_and_print_guide() {
     doc.recalculate();
 
     let mut engine = TextEngine::default();
-    let preview = pages_for(&doc, &mut engine, PrintScope::Workbook).unwrap_err();
-    let physical = print_pages_for(&doc, &mut engine, PrintScope::Workbook).unwrap_err();
-    let Content::Sheets(sheets) = &doc.content else {
+    let mut check = |doc: &Document, areas: &[PrintRegion], setting: &str| {
+        let preview = pages_for(doc, &mut engine, PrintScope::Workbook).unwrap_err();
+        let physical = print_pages_for(doc, &mut engine, PrintScope::Workbook).unwrap_err();
+        let Content::Sheets(sheets) = &doc.content else {
+            unreachable!()
+        };
+        let guide =
+            print_guide_pages(&sheets[1], sheets, None, areas, false, SheetObjectDisplay::All)
+                .unwrap_err();
+        assert!(preview.contains("請求書") && preview.contains(setting), "{preview}");
+        assert_eq!(preview, physical);
+        assert_eq!(preview, guide);
+        assert!(pages_for(doc, &mut engine, PrintScope::Sheet(0)).is_ok());
+    };
+    check(&doc, &[], "OOXML:300");
+
+    let Content::Sheets(sheets) = &mut doc.content else {
         unreachable!()
     };
-    let guide = print_guide_pages(&sheets[1], sheets, None, &[], false, SheetObjectDisplay::All)
-        .unwrap_err();
-    assert!(preview.contains("請求書") && preview.contains("OOXML:300"));
-    assert_eq!(preview, physical);
-    assert_eq!(preview, guide);
-    assert!(pages_for(&doc, &mut engine, PrintScope::Sheet(0)).is_ok());
+    sheets[1].print.paper = "A4".into();
+    sheets[1].print.fit_width = false;
+    sheets[1].print.scale = 7.;
+    sheets[1].hidden_rows.insert(1);
+    check(&doc, &[], "印刷倍率");
+
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    sheets[1].print.range = "A1".into();
+    check(&doc, &[PrintRegion::Cells((1, 1, 1, 1))], "印刷倍率");
 }
 
 #[test]
@@ -10521,16 +10545,18 @@ fn plan_sheet_print_tiles(
     content: [f32; 2],
     page_limit: usize,
 ) -> Result<(Vec<PrintArea>, f32)> {
-    if !inferred || settings.headings {
-        return plan_sheet_area(sheet, settings, area, content, page_limit);
-    }
+    let trim_blank_tail = inferred && !settings.headings;
     // Each candidate contains at least one of the at most one million
     // visible body cells. Only the pages left after trimming count toward output.
-    let (mut tiles, scale) = plan_sheet_area(sheet, settings, area, content, 1_000_000)?;
-    let visible_size = content.map(|size| f64::from(size) / f64::from(scale));
-    trim_inferred_print_tiles(sheet, settings, drawings, area, visible_size, &mut tiles);
+    let candidate_limit = if trim_blank_tail { 1_000_000 } else { page_limit };
+    let (mut tiles, scale) = plan_sheet_area(sheet, settings, area, content, candidate_limit)
+        .map_err(|error| format!("{}: {error}", sheet.name))?;
+    if trim_blank_tail {
+        let visible_size = content.map(|size| f64::from(size) / f64::from(scale));
+        trim_inferred_print_tiles(sheet, settings, drawings, area, visible_size, &mut tiles);
+    }
     if tiles.len() > page_limit {
-        return Err(PAGE_LIMIT_ERROR.into());
+        return Err(format!("{}: {PAGE_LIMIT_ERROR}", sheet.name));
     }
     Ok((tiles, scale))
 }
@@ -10543,6 +10569,9 @@ fn plan_sheet_area(
     page_limit: usize,
 ) -> Result<(Vec<PrintArea>, f32)> {
     let [content_width, content_height] = content;
+    let manual_scale = (!settings.fit_width)
+        .then(|| manual_worksheet_scale(settings))
+        .transpose()?;
     let columns: Vec<_> = print_columns(sheet, std::iter::once(c1..c2 + 1)).collect();
     if columns.is_empty() && !settings.headings {
         return Ok((Vec::new(), 1.));
@@ -10601,7 +10630,9 @@ fn plan_sheet_area(
     let row_title_sizes = crate::fit_scale::title_sizes(sheet, &repeat_rows, false, r2);
     let column_title_sizes = crate::fit_scale::title_sizes(sheet, &repeat_cols, true, c2);
     let [heading_width, heading_height] = crate::fit_scale::heading_size(settings);
-    let scale = if settings.fit_width {
+    let scale = if let Some(scale) = manual_scale {
+        scale
+    } else {
         crate::fit_scale::scale(
             settings,
             (r1, c1, r2, c2),
@@ -10609,8 +10640,6 @@ fn plan_sheet_area(
             (&rows, &columns),
             (&row_title_sizes, &column_title_sizes),
         )?
-    } else {
-        manual_worksheet_scale(settings)?
     };
     let content_width = content_width - heading_width * scale;
     let content_height = content_height - heading_height * scale;
@@ -11161,8 +11190,9 @@ fn inferred_print_checks_page_limit_after_removing_blank_tail() {
         let tiles = plan(true, 3).unwrap();
         assert_eq!(tiles.len(), 3);
         assert_eq!(tiles[0], (1, 1, 2, 2)); // Keep the initial blank page.
-        assert_eq!(plan(true, 2).unwrap_err(), PAGE_LIMIT_ERROR);
-        assert_eq!(plan(false, 3).unwrap_err(), PAGE_LIMIT_ERROR);
+        let expected = format!("{}: {PAGE_LIMIT_ERROR}", sheet.name);
+        assert_eq!(plan(true, 2).unwrap_err(), expected);
+        assert_eq!(plan(false, 3).unwrap_err(), expected);
         assert_eq!(plan(false, 4).unwrap().len(), 4);
     }
 }
@@ -11719,7 +11749,7 @@ fn sheet_area_pages(
     page_scales: &mut Vec<f32>,
 ) -> Result<()> {
     let (w, h) = settings.size();
-    let m = page_margins(settings, w, h)?;
+    let m = sheet_page_margins(sheet, settings, w, h)?;
     let content_width = w - m.left - m.right;
     let content_height = h - m.top - m.bottom;
     let (_, _, r2, c2) = area;
