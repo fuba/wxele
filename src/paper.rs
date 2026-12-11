@@ -184,7 +184,7 @@ pub(crate) fn input_size(value: &str) -> Option<[f32; 2]> {
             .match_indices(['×', 'x', 'X', 'ｘ', 'Ｘ'])
             .find(|(index, mark)| {
                 value[index + mark.len()..].trim_start().starts_with(|c| {
-                matches!(c, '0'..='9' | '０'..='９' | '.' | '．' | '+' | '＋' | '-' | '－' | '−')
+                matches!(c, '0'..='9' | '０'..='９' | '.' | '．' | ',' | '，' | '+' | '＋' | '-' | '－' | '−')
             })
             })?;
     let (width, width_unit) = input_measure_parts(&value[..separator])?;
@@ -237,7 +237,13 @@ fn input_measure_parts(value: &str) -> Option<(f64, Option<&'static str>)> {
         "pc" | "pi" => Some("pc"),
         _ => return None,
     };
-    Some((crate::output_number::decimal_as(number)?, unit))
+    let number = if number.contains([',', '，']) {
+        // Accept a decimal comma in measurement fields without changing file syntax.
+        crate::output_number::decimal_as(&number.replace([',', '，'], "."))?
+    } else {
+        crate::output_number::decimal_as(number)?
+    };
+    Some((number, unit))
 }
 
 fn measure_parts<'a>(value: &'a str, units: Option<&'a str>) -> Option<(&'a str, &'a str)> {
@@ -305,6 +311,11 @@ fn print_dimension_input_accepts_ime_numbers_and_explicit_units() {
     assert_eq!(margin_input_points("１２．３４５６７㎜"), precise_margin);
     assert_eq!(measure("12.34567mm", None), precise_margin);
     assert_eq!(margin_input_points("0 mm"), Some(0.));
+    assert_eq!(margin_input_points("０，５インチ"), Some(36.));
+    assert_eq!(margin_input_points("12,34567 milimét"), precise_margin);
+    assert_eq!(margin_input_points("12,3.4 mm"), None);
+    assert_eq!(margin_input_points("12,3,4 mm"), None);
+    assert_eq!(measure("12,5mm", None), None);
 }
 
 #[test]
@@ -322,6 +333,8 @@ fn paper_dimensions_accept_a_pair_with_shared_or_individual_units() {
         assert_eq!(input_size(value), a4, "{value}");
     }
     assert_eq!(input_size("8.5×11インチ"), Some([612., 792.]));
+    assert_eq!(input_size("8,5 × 11 inch"), Some([612., 792.]));
+    assert_eq!(input_size("8,5 × ，5 in"), Some([612., 36.]));
     assert_eq!(input_size("8.5 in × 11"), Some([612., 792.]));
     assert!(input_size("8.5×11×12").is_none());
     assert!(input_size("210×").is_none());
