@@ -2712,7 +2712,10 @@ fn build_pages(
                                         .section(variant, text_variant, index, value)
                                         .0
                                         .iter()
-                                        .any(Option::is_some))
+                                        .flatten()
+                                        .any(|image| {
+                                            image.image.pixels.chunks_exact(4).any(|pixel| pixel[3] != 0)
+                                        }))
                             {
                                 return Ok(true);
                             }

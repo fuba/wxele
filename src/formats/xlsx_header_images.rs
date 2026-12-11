@@ -1588,24 +1588,34 @@ fn worksheet_drawingml_footer_roundtrips_as_an_xls_picture() {
     let path = std::env::temp_dir().join(format!("wxele-worksheet-footer-{}.xls", new_chart_id()));
     let extent = r#"<xdr:ext cx="381000" cy="190500"/>"#;
     let marker = "<xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff>";
-    for (anchor, placement, properties, effects) in [
+    for (anchor, placement, properties, effects, visible) in [
         (
             "oneCellAnchor",
             format!("<xdr:from>{marker}</xdr:from>{extent}"),
             "",
             r#"<a:grayscl/><a:clrRepl><a:srgbClr val="179ABC"/></a:clrRepl>"#,
+            true,
         ),
         (
             "absoluteAnchor",
             format!(r#"<xdr:pos x="12700" y="25400"/>{extent}"#),
             "",
             r#"<a:biLevel thresh="70000"/><a:duotone><a:srgbClr val="19282D"/><a:srgbClr val="F0EAD0"/></a:duotone><a:alphaModFix amt="50000"/>"#,
+            true,
         ),
         (
             "twoCellAnchor",
             format!("<xdr:from>{marker}</xdr:from><xdr:to>{marker}</xdr:to>"),
             r#"<xdr:spPr><a:xfrm><a:ext cx="381000" cy="190500"/></a:xfrm></xdr:spPr>"#,
             r#"<a:clrChange useA="0"><a:clrFrom><a:srgbClr val="1F478D"/></a:clrFrom><a:clrTo><a:srgbClr val="FFE100"/></a:clrTo></a:clrChange>"#,
+            true,
+        ),
+        (
+            "oneCellAnchor",
+            format!("<xdr:from>{marker}</xdr:from>{extent}"),
+            "",
+            r#"<a:alphaModFix amt="0"/>"#,
+            false,
         ),
     ] {
         let drawing_xml = format!(
@@ -1627,14 +1637,15 @@ fn worksheet_drawingml_footer_roundtrips_as_an_xls_picture() {
         sheets.push(body);
         workbook.recalculate();
         let output = pages_for(&workbook, &mut TextEngine::default(), PrintScope::Workbook).unwrap();
-        assert_eq!(output.len(), 2, "{anchor}");
-        assert!(
+        assert_eq!(output.len(), if visible { 2 } else { 1 }, "{anchor}");
+        assert_eq!(
             output[0].draws.iter().any(
                 |draw| matches!(draw, Draw::Image { image, .. } if &image.pixels == pixels)
             ),
+            visible,
             "{anchor}"
         );
-        assert_eq!(output[1].label, "明細");
+        assert_eq!(output.last().unwrap().label, "明細");
         crate::formats::save(&mut doc, &path).unwrap_or_else(|error| panic!("{anchor}: {error}"));
         let reopened = crate::formats::open(&path).unwrap();
         let pages = pages_for(&reopened, &mut TextEngine::default(), PrintScope::Sheet(0)).unwrap();
