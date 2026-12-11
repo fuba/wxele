@@ -9374,6 +9374,52 @@ fn overlapping_whole_axis_guides_preserve_printed_gridlines_and_fills() {
 }
 
 #[test]
+fn accounting_underline_in_a_short_row_survives_xls_and_xlsx_roundtrips() {
+    let mut original = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut original.content else {
+        unreachable!()
+    };
+    let sheet = &mut sheets[0];
+    sheet.print.range = "A1:A1".into();
+    sheet.heights.insert(1, 1.9);
+    let cell = sheet.ensure_cell(1, 1);
+    cell.input = "42".into();
+    cell.style.underline = "singleAccounting".into();
+    cell.style.color = [255, 0, 0];
+    for format in ["xls", "xlsx"] {
+        let workbook = std::env::temp_dir().join(format!(
+            "wxele-accounting-print-{}.{format}",
+            std::process::id()
+        ));
+        crate::formats::save(&mut original.clone(), &workbook).unwrap();
+        let reopened = crate::formats::open(&workbook);
+        std::fs::remove_file(workbook).unwrap();
+        let mut doc = reopened.unwrap();
+        for (monochrome, expected) in [(false, [255, 0, 0]), (true, [0; 3])] {
+            let Content::Sheets(sheets) = &mut doc.content else {
+                unreachable!()
+            };
+            sheets[0].print.black_and_white = monochrome;
+            let mut engine = TextEngine::default();
+            let preview = pages(&doc, &mut engine).unwrap();
+            assert_eq!(preview.len(), 1, "{format}");
+            assert!(
+                preview[0].draws.iter().any(|draw| matches!(
+                    draw,
+                    Draw::Line { x, x2, y, y2, width, color }
+                        if x2 > x && y == y2 && *width > 0. && *color == expected
+                )),
+                "{format}, monochrome={monochrome}"
+            );
+            assert!(
+                preview[0].draws.iter().all(|draw| !matches!(draw, Draw::Glyph(_))),
+                "{format}"
+            );
+        }
+    }
+}
+
+#[test]
 fn xls_print_guide_preview_and_pdf_follow_the_saved_area_order() {
     let mut doc = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut doc.content else {
