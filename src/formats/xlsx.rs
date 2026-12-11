@@ -1202,6 +1202,16 @@ fn xls_conversion_distinguishes_print_defaults_from_changed_settings() {
         assert!(!equivalent_for_xls(&source, package(Some(setup))), "{setup}");
     }
 
+    let explicit_one = package(Some(r#"paperSize="9" copies="1""#));
+    assert!(equivalent_for_xls(
+        &explicit_one,
+        package(Some(r#"paperSize="9""#)),
+    ));
+    assert!(!equivalent_for_xls(
+        &package(Some(r#"paperSize="9" copies="2""#)),
+        package(Some(r#"paperSize="9""#)),
+    ));
+
     let source = package(None);
     assert!(equivalent_for_xls(
         &source,
@@ -3252,6 +3262,14 @@ pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) 
                                 && value.trim().parse::<u32>() == Ok(0)
                                 && !uses_printer_settings =>
                         {
+                            setup.set(attribute, value);
+                        }
+                        (Some(value), None)
+                            if attribute == "copies"
+                                && value.trim().parse::<u16>() == Ok(1)
+                                && !uses_printer_settings =>
+                        {
+                            // The writer can omit one copy when no printer settings supply it.
                             setup.set(attribute, value);
                         }
                         _ => continue,
