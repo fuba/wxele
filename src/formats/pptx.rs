@@ -2714,7 +2714,15 @@ fn blank_slide(slide: &Slide, size: crate::slides::SlideSize, generated_legacy: 
             id += 1;
         }
     } else {
-        tree.push(body_shape(3, &slide.body, slide.legacy_text_flow[1], 0));
+        let mut body = body_shape(3, &slide.body, slide.legacy_text_flow[1], 0);
+        set_rotation(&mut body, rotation(1));
+        set_insets(&mut body, 1);
+        if let Some(&Some(anchor)) = slide.legacy_text_bounds.get(1)
+            && !default_anchor(anchor, rotation(1), false)
+        {
+            set_bounds(&mut body, anchor, rotation(1));
+        }
+        tree.push(body);
     }
     common.push(tree);
     e.push(common);

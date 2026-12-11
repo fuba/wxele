@@ -1348,12 +1348,9 @@ fn expand_generated_presentation(
     if original.slide_size != requested.slide_size {
         return Ok(None);
     }
-    let strip_positions = |slide: &mut Slide| {
+    let detach = |slide: &mut Slide| {
         slide.inherited_background = None;
         slide.legacy_ppt_id = None;
-        slide.legacy_text_bounds.clear();
-        slide.legacy_body_line_flows.clear();
-        slide.legacy_body_box_starts.clear();
     };
     let mut clean = original.clone();
     let Some(original_ids) = slides(original)
@@ -1366,7 +1363,7 @@ fn expand_generated_presentation(
     let Content::Slides(slides) = &mut clean.content else {
         unreachable!()
     };
-    slides.iter_mut().for_each(strip_positions);
+    slides.iter_mut().for_each(detach);
     let Ok((baseline, baseline_user, _)) = new_streams_for_ids(&clean, &original_ids) else {
         return Ok(None);
     };
@@ -1404,6 +1401,9 @@ fn expand_generated_presentation(
     let mut slide_ids = Vec::with_capacity(new_slides.len());
     for new in new_slides {
         let Some(id) = new.legacy_ppt_id else {
+            if new.inherited_background == Some([255; 3]) {
+                new.inherited_background = None;
+            }
             slide_ids.push(
                 unused_ids.next().ok_or("旧 PPT のスライドIDを割り当てられません")?,
             );
@@ -1421,7 +1421,7 @@ fn expand_generated_presentation(
         if *new != expected {
             return Ok(None);
         }
-        strip_positions(new);
+        detach(new);
         slide_ids.push(id);
     }
     new_streams_for_ids(&expanded, &slide_ids).map(Some)
@@ -1628,34 +1628,68 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
     let title_bounds = bounds(true);
     let body_bounds = bounds(false);
     let fonts = font_indices(input)?;
+    let frame_edges = |anchor: [i32; 4]| -> Result<[i16; 4]> {
+        let [x, y, w, h] = anchor.map(i64::from);
+        let [left, top, right, bottom] = [x, y, x + w, y + h].map(i16::try_from);
+        match (left, top, right, bottom) {
+            (Ok(left), Ok(top), Ok(right), Ok(bottom)) if w > 0 && h > 0 => {
+                Ok([left, top, right, bottom])
+            }
+            _ => Err("旧 ppt で保存できないテキスト枠の位置または寸法です".into()),
+        }
+    };
     let mut shapes = vec![master_placeholders(
         title_bounds,
         body_bounds,
         width,
         height,
     )?];
+    let mut slide_frames = Vec::with_capacity(input.len());
     for slide in input {
+        let lines = slide.body.split('\n').count();
+        let title_anchor = slide.legacy_text_bounds.first().copied().flatten();
+        let body_anchor = slide.legacy_text_bounds.get(1).copied().flatten();
         if slide.inherited_background.is_some()
             || slide.legacy_gradient.is_some()
             || !slide.legacy_shapes.is_empty()
             || slide.legacy_text_flow != [0; 2]
-            || !slide.legacy_body_line_flows.is_empty()
-            || !slide.legacy_text_bounds.is_empty()
+            || (!slide.legacy_body_line_flows.is_empty()
+                && (slide.legacy_body_line_flows.len() != lines
+                    || slide.legacy_body_line_flows.iter().any(|&flow| flow != 0)))
+            || slide.legacy_text_bounds.len() > lines + 1
+            || (body_anchor.is_some() && slide.legacy_text_bounds.len() != lines + 1)
+            || slide
+                .legacy_text_bounds
+                .iter()
+                .skip(1)
+                .any(|&anchor| anchor != body_anchor)
             || !slide.legacy_text_rotations.is_empty()
             || !slide.legacy_text_insets.is_empty()
             || !slide.legacy_text_alignment.is_empty()
             || !slide.legacy_text_no_wrap.is_empty()
             || !slide.legacy_text_font_scales.is_empty()
-            || !slide.legacy_body_box_starts.is_empty()
+            || !matches!(slide.legacy_body_box_starts.as_slice(), [] | [0])
             || slide.source_part.is_some()
             || slide.legacy_ppt_id.is_some()
         {
             return Err(unsupported.into());
         }
+        let title = title_anchor
+            .map(frame_edges)
+            .transpose()?
+            .unwrap_or(title_bounds);
+        let body = body_anchor
+            .map(frame_edges)
+            .transpose()?
+            .unwrap_or(body_bounds);
         shapes.push(vec![
-            title_box(title_bounds, slide, &fonts)?,
-            office_art::body_box(body_bounds, slide, &fonts)?,
+            title_box(title, slide, &fonts)?,
+            office_art::body_box(body, slide, &fonts)?,
         ]);
+        slide_frames.push([title, body].map(|edges| {
+            let [left, top, right, bottom] = edges.map(i32::from);
+            Some([left, top, right - left, bottom - top])
+        }));
     }
     let notes_start = shapes.len();
     shapes.push(notes_placeholders(true, "")?);
@@ -1795,8 +1829,8 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
         || slides(&reopened).len() != input.len()
         || slides(&reopened)
             .iter()
-            .zip(input.iter().zip(slide_ids))
-            .any(|(saved, (original, &id))| {
+            .zip(input.iter().zip(slide_ids).zip(slide_frames))
+            .any(|(saved, ((original, &id), [title, body]))| {
                 saved.legacy_ppt_id != Some(id)
                     || saved.title != original.title
                     || saved.body != original.body
@@ -1807,6 +1841,18 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
                     || saved.legacy_text_emphasis != original.legacy_text_emphasis
                     || saved.background != original.background
                     || saved.hidden != original.hidden
+                    || saved.legacy_text_bounds.first().copied().flatten()
+                        != if original.title.is_empty() {
+                            None
+                        } else {
+                            title
+                        }
+                    || (!original.body.is_empty()
+                        && (saved.legacy_text_bounds.len()
+                            != original.body.split('\n').count() + 1
+                            || saved.legacy_text_bounds[1..]
+                                .iter()
+                                .any(|&anchor| anchor != body)))
             })
     {
         return Err("新規 ppt の保存内容を検証できませんでした".into());
@@ -1817,6 +1863,51 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_ppt_keeps_custom_text_frames_when_adding_slides() {
+        let mut document = Document::new(Kind::Presentation);
+        let Content::Slides(slides) = &mut document.content else {
+            unreachable!()
+        };
+        slides[0].title = "見出し".into();
+        slides[0].body = "第一段落\n第二段落".into();
+        let title = Some([-64, 480, 2600, 500]);
+        let body = Some([430, 1500, 3600, 2100]);
+        slides[0].legacy_text_bounds = vec![title, body, body];
+        let text_frames = |doc: &Document| {
+            crate::formats::pptx::slide_text(doc, &self::slides(doc)[0], &mut Default::default())
+                .boxes
+                .into_iter()
+                .map(|frame| frame.bounds)
+                .collect::<Vec<_>>()
+        };
+        let preview = text_frames(&document);
+        assert_eq!(preview.len(), 2);
+        let path =
+            std::env::temp_dir().join(format!("wxele-ppt-frames-{}.ppt", std::process::id()));
+        let result = (|| -> Result<()> {
+            crate::formats::save(&mut document, &path)?;
+            let mut reopened = crate::formats::open(&path)?;
+            let Content::Slides(slides) = &mut reopened.content else {
+                unreachable!()
+            };
+            assert_eq!(slides[0].legacy_text_bounds, [title, body, body]);
+            let mut added = slides[0].clone();
+            added.legacy_ppt_id = None;
+            slides.push(added);
+            crate::formats::save(&mut reopened, &path)?;
+            let reopened = crate::formats::open(&path)?;
+            assert_eq!(text_frames(&reopened), preview);
+            assert_eq!(self::slides(&reopened).len(), 2);
+            for slide in self::slides(&reopened) {
+                assert_eq!(slide.legacy_text_bounds, [title, body, body]);
+            }
+            Ok(())
+        })();
+        let _ = std::fs::remove_file(path);
+        result.unwrap();
+    }
 
     #[test]
     fn generated_ppt_saves_added_slides_after_an_earlier_text_edit() {
