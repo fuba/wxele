@@ -18523,6 +18523,33 @@ fn radar_span_keeps_errors_as_gaps() {
 }
 
 #[test]
+fn compact_radar_avoids_overlapping_unicode_category_labels() {
+    let mut sheet = Sheet::new("集計");
+    for row in 1..=12 {
+        let category = sheet.ensure_cell(row, 1);
+        category.value = format!("分類項目{row}");
+        category.display.clone_from(&category.value);
+        category.value_type = 2;
+        let value = sheet.ensure_cell(row, 2);
+        value.value = row.to_string();
+        value.value_type = 1;
+    }
+    let mut chart = Chart::new(String::new(), "レーダー", "A1:B12");
+    chart.category_labels.label_style = Some(PieLabelTextStyle {
+        size_hundredths: 2200,
+        ..Default::default()
+    });
+    let mut engine = TextEngine::default();
+    let page = chart_surface_in_workbook(
+        &sheet, std::slice::from_ref(&sheet), &chart, &mut engine, 240., 170.,
+    );
+    let labels = page.draws.iter().filter(|draw| {
+        matches!(draw, Draw::Glyph(glyph) if glyph.unicode.contains('分'))
+    }).count();
+    assert!((1..12).contains(&labels), "{labels}");
+}
+
+#[test]
 fn compact_radar_preserves_gridlines_when_numeric_labels_do_not_fit() {
     let mut sheet = Sheet::new("集計");
     for row in 1..=3 {
@@ -19058,6 +19085,17 @@ fn draw_radar_chart(
         || labels.len().div_ceil(24),
         |interval| interval.get() as usize,
     );
+    let mut occupied_labels = Vec::<[f32; 4]>::new();
+    let mut reserve_label = |[x, y, w, h]: [f32; 4]| {
+        if w <= 0. || h <= 0. || occupied_labels.iter().any(|&[ox, oy, ow, oh]| {
+            x < ox + ow + 2. && ox < x + w + 2.
+                && y < oy + oh + 2. && oy < y + h + 2.
+        }) {
+            return false;
+        }
+        occupied_labels.push([x, y, w, h]);
+        true
+    };
     let label_gap = 8. * f32::from(chart.category_labels.label_offset.unwrap_or(100)) / 100.;
     for (position, (&index, &spoke)) in spokes.iter().enumerate() {
         let [ex, ey] = point(spoke, 1.);
@@ -19073,6 +19111,7 @@ fn draw_radar_chart(
         if chart.category_labels.labels_visible()
             && position % label_stride == 0
             && let Some(&label) = labels.get(&index)
+            && !label.trim().is_empty()
         {
             let rotation = chart.category_labels.label_rotation;
             let bounds = label_bounds(
@@ -19083,14 +19122,16 @@ fn draw_radar_chart(
                 point(spoke, 1. + label_gap / radius),
                 false,
             );
-            page.draws.extend(fitted_category_label_draws(
-                engine,
-                label,
-                &category_style,
-                bounds,
-                cosmic_text::Align::Center,
-                rotation,
-            ));
+            if reserve_label(bounds) {
+                page.draws.extend(fitted_category_label_draws(
+                    engine,
+                    label,
+                    &category_style,
+                    bounds,
+                    cosmic_text::Align::Center,
+                    rotation,
+                ));
+            }
         }
     }
     if !axis.axis_hidden {
@@ -19176,7 +19217,6 @@ fn draw_radar_chart(
             date_system,
         );
         let rotation = axis.label_rotation;
-        let mut occupied_labels = Vec::<[f32; 4]>::new();
         // Give endpoints first use of the available space without thinning
         // the rings or tick marks when label boxes are too tall to all fit.
         let ordered = labels.first().into_iter()
@@ -19185,7 +19225,7 @@ fn draw_radar_chart(
         for (index, label) in ordered {
             let value = ticks[*index];
             let [lx, ly] = point([0., -1.], fraction(value));
-            let [x, y, w, h] = label_bounds(
+            let bounds = label_bounds(
                 engine,
                 label,
                 &value_style,
@@ -19193,18 +19233,14 @@ fn draw_radar_chart(
                 [lx + 3., ly],
                 true,
             );
-            if occupied_labels.iter().any(|&[other_x, other_y, other_w, other_h]| {
-                x < other_x + other_w && other_x < x + w
-                    && y < other_y + other_h + 2. && other_y < y + h + 2.
-            }) {
+            if !reserve_label(bounds) {
                 continue;
             }
-            occupied_labels.push([x, y, w, h]);
             page.draws.extend(fitted_category_label_draws(
                 engine,
                 label,
                 &value_style,
-                [x, y, w, h],
+                bounds,
                 cosmic_text::Align::Center,
                 rotation,
             ));
