@@ -5119,13 +5119,16 @@ fn take_generated_headers(package: &mut Package) -> Result<Option<GeneratedHeade
             && matches!(node.local(), "headerReference" | "footerReference")
     };
     let sections = docx::page_sections(&root);
-    if !sections
-        .iter()
-        .any(|(_, section)| section.elements().any(refs))
+    let (_, even) = word_headers::flags(package, &root, 0)?;
+    if sections.is_empty()
+        || (!even
+            && !sections.iter().any(|(_, section)| {
+                section.elements().any(refs)
+                    || section.child_ns("titlePg", WORD_NS).is_some()
+            }))
     {
         return Ok(None);
     }
-    let (_, even) = word_headers::flags(package, &root, 0)?;
     let mut rels = word_headers::relationships(package)?;
     let mut types = package.get(TYPES)?;
     let mut stories = vec![Vec::new(); sections.len() * 6];
@@ -6021,6 +6024,36 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
         .map_err(|error| error.to_string())?;
     file.flush().map_err(|error| error.to_string())?;
     Ok((saved, file.into_inner().into_inner()))
+}
+
+#[test]
+fn generated_doc_preserves_page_variants_without_header_references() {
+    use word_headers::{Target, Variant};
+
+    let mut source = Document::new(Kind::Document);
+    source.set_text("First section\nSecond section");
+    docx::set_section_break_before(&mut source, 1, SectionStart::Next).unwrap();
+    word_headers::set_flags_at(&mut source, true, true, 1).unwrap();
+    let source = docx::read(docx::write(&source).unwrap()).unwrap();
+    let root = word_document(&source).unwrap().unwrap();
+    assert!(docx::page_sections(&root).iter().all(|(_, section)| {
+        section.child_ns("headerReference", WORD_NS).is_none()
+            && section.child_ns("footerReference", WORD_NS).is_none()
+    }));
+
+    let (reopened, _) = build_generated_document(&source).unwrap();
+    let package = docx::write(&reopened).unwrap();
+    let root = package.get("word/document.xml").unwrap();
+    assert_eq!(word_headers::flags(&package, &root, 0).unwrap(), (false, true));
+    assert_eq!(word_headers::flags(&package, &root, 1).unwrap(), (true, true));
+    for footer in [false, true] {
+        for variant in [Variant::First, Variant::Even] {
+            let target = Target { footer, variant };
+            let view = word_headers::view_at(&reopened, target, 0, 1).unwrap();
+            assert!(view.paragraphs.iter().all(String::is_empty));
+        }
+    }
+    assert_eq!(reopened.text(), source.text());
 }
 
 #[test]
