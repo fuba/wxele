@@ -111,24 +111,73 @@ pub(super) fn write_chart_print_centering(
         root.push(extensions);
     }
     let extensions = root.child_ns_mut("extLst", namespace).unwrap();
-    let mut centering = Element::new("wxele:centering")
-        .with("xmlns:wxele", CHART_PRINT_CENTERING_NS)
-        .with("horizontal", if horizontal { "1" } else { "0" })
-        .with("vertical", if vertical { "1" } else { "0" });
-    centering.resolve_created_namespaces();
+    let update = |element: &mut Element| {
+        element.set("horizontal", if horizontal { "1" } else { "0" });
+        element.set("vertical", if vertical { "1" } else { "0" });
+    };
+    let new_centering = || {
+        let mut element =
+            Element::new("wxele:centering").with("xmlns:wxele", CHART_PRINT_CENTERING_NS);
+        element.resolve_created_namespaces();
+        update(&mut element);
+        element
+    };
     if let Some(entry) = extensions.elements_mut().find(|entry| {
         entry.local() == "ext"
             && entry.namespace_uri() == Some(namespace)
             && entry.attr("uri") == Some(CHART_PRINT_CENTERING_NS)
     }) {
-        entry.remove_ns("centering", CHART_PRINT_CENTERING_NS);
-        entry.push(centering);
+        if let Some(element) = entry.child_ns_mut("centering", CHART_PRINT_CENTERING_NS) {
+            update(element);
+        } else {
+            entry.push(new_centering());
+        }
     } else {
         let mut entry = extensions.new_child("ext").with("uri", CHART_PRINT_CENTERING_NS);
-        entry.push(centering);
+        entry.push(new_centering());
         extensions.push(entry);
     }
     true
+}
+
+#[test]
+fn editing_chart_print_centering_preserves_extension_payload() {
+    for (name, namespace) in [
+        ("chartsheet", NS),
+        ("chartSpace", "http://schemas.openxmlformats.org/drawingml/2006/chart"),
+    ] {
+        let input = format!(
+            r#"<{name} xmlns="{namespace}" xmlns:w="{CHART_PRINT_CENTERING_NS}" xmlns:f="urn:vendor">
+                <extLst><ext uri="{CHART_PRINT_CENTERING_NS}" f:version="2">
+                    <w:centering horizontal="1" vertical="1" f:reference="cell">
+                        <f:calibration/>
+                    </w:centering>
+                    <f:other/>
+                </ext></extLst>
+            </{name}>"#
+        );
+        let mut root = xml::parse(input.as_bytes()).unwrap();
+        assert!(write_chart_print_centering(
+            &mut root,
+            namespace,
+            Some([false, true]),
+        ));
+        let root = xml::parse(&root.bytes()).unwrap();
+        assert_eq!(chart_print_centering(&root, namespace), Some([false, true]));
+        let entry = root
+            .child_ns("extLst", namespace)
+            .unwrap()
+            .child_ns("ext", namespace)
+            .unwrap();
+        assert_eq!(entry.attr("f:version"), Some("2"));
+        assert!(entry.child_ns("other", "urn:vendor").is_some());
+        let centering = entry
+            .child_ns("centering", CHART_PRINT_CENTERING_NS)
+            .unwrap();
+        assert_eq!(centering.attr("f:reference"), Some("cell"));
+        assert!(centering.child_ns("calibration", "urn:vendor").is_some());
+        assert_eq!(centering.name, "w:centering");
+    }
 }
 
 pub(super) fn chart_actual_print_dimensions(root: &Element, namespace: &str) -> Option<[f32; 2]> {
