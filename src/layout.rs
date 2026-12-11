@@ -18527,7 +18527,7 @@ fn compact_radar_avoids_overlapping_unicode_category_labels() {
     let mut sheet = Sheet::new("集計");
     for row in 1..=12 {
         let category = sheet.ensure_cell(row, 1);
-        category.value = format!("分類項目{row}");
+        category.value = format!("分類Tiếng{row}");
         category.display.clone_from(&category.value);
         category.value_type = 2;
         let value = sheet.ensure_cell(row, 2);
@@ -18540,13 +18540,16 @@ fn compact_radar_avoids_overlapping_unicode_category_labels() {
         ..Default::default()
     });
     let mut engine = TextEngine::default();
-    let page = chart_surface_in_workbook(
-        &sheet, std::slice::from_ref(&sheet), &chart, &mut engine, 240., 170.,
-    );
-    let labels = page.draws.iter().filter(|draw| {
-        matches!(draw, Draw::Glyph(glyph) if glyph.unicode.contains('分'))
-    }).count();
-    assert!((1..12).contains(&labels), "{labels}");
+    for rotation in [0, EAST_ASIAN_AXIS_LABEL_ROTATION] {
+        chart.category_labels.label_rotation = rotation;
+        let page = chart_surface_in_workbook(
+            &sheet, std::slice::from_ref(&sheet), &chart, &mut engine, 240., 170.,
+        );
+        let labels = page.draws.iter().filter(|draw| {
+            matches!(draw, Draw::Glyph(glyph) if glyph.unicode.contains('分'))
+        }).count();
+        assert!((1..12).contains(&labels), "{rotation}: {labels}");
+    }
 }
 
 #[test]
@@ -19068,16 +19071,22 @@ fn draw_radar_chart(
                       rotation,
                       [lx, ly]: [f32; 2],
                       start_at_anchor| {
-        let [width, height] = radar_label_size(engine, label, style, rotation);
+        let vertical = east_asian_axis_rotation_angle(rotation)
+            .map(|angle| shape_east_asian_axis_label(engine, label, style, angle));
+        let [width, height] = if let Some((_, [left, top, right, bottom])) = &vertical {
+            [right - left + 2., bottom - top + 2.]
+        } else {
+            radar_label_size(engine, label, style, rotation)
+        };
         let width = width.min(body_width);
         let height = height.min(body_height);
         let left = if start_at_anchor { lx } else { lx - width / 2. };
-        [
+        ([
             left.clamp(body_x, (body_x + body_width - width).max(body_x)),
             (ly - height / 2.).clamp(body_y, (body_y + body_height - height).max(body_y)),
             width,
             height,
-        ]
+        ], vertical)
     };
     let label_stride = chart.category_labels.interval.map_or_else(
         || labels.len().div_ceil(24),
@@ -19112,7 +19121,7 @@ fn draw_radar_chart(
             && !label.trim().is_empty()
         {
             let rotation = chart.category_labels.label_rotation;
-            let bounds = label_bounds(
+            let (bounds, vertical) = label_bounds(
                 engine,
                 label,
                 &category_style,
@@ -19121,14 +19130,13 @@ fn draw_radar_chart(
                 false,
             );
             if reserve_label(bounds) {
-                page.draws.extend(fitted_category_label_draws(
-                    engine,
-                    label,
-                    &category_style,
-                    bounds,
-                    cosmic_text::Align::Center,
-                    rotation,
-                ));
+                page.draws.extend(if let Some(vertical) = vertical {
+                    fit_east_asian_axis_label(vertical, bounds, cosmic_text::Align::Center, false)
+                } else {
+                    fitted_category_label_draws(
+                        engine, label, &category_style, bounds, cosmic_text::Align::Center, rotation,
+                    )
+                });
             }
         }
     }
@@ -19223,7 +19231,7 @@ fn draw_radar_chart(
         for (index, label) in ordered {
             let value = ticks[*index];
             let [lx, ly] = point([0., -1.], fraction(value));
-            let bounds = label_bounds(
+            let (bounds, vertical) = label_bounds(
                 engine,
                 label,
                 &value_style,
@@ -19234,14 +19242,13 @@ fn draw_radar_chart(
             if !reserve_label(bounds) {
                 continue;
             }
-            page.draws.extend(fitted_category_label_draws(
-                engine,
-                label,
-                &value_style,
-                bounds,
-                cosmic_text::Align::Center,
-                rotation,
-            ));
+            page.draws.extend(if let Some(vertical) = vertical {
+                fit_east_asian_axis_label(vertical, bounds, cosmic_text::Align::Center, false)
+            } else {
+                fitted_category_label_draws(
+                    engine, label, &value_style, bounds, cosmic_text::Align::Center, rotation,
+                )
+            });
         }
     }
     let default_marker = radar_default_marker(chart.radar_style);
@@ -28227,7 +28234,7 @@ fn east_asian_axis_label_draws(
     engine: &mut TextEngine,
     label: &str,
     style: &Style,
-    [x, y, w, h]: [f32; 4],
+    bounds @ [_, _, w, h]: [f32; 4],
     align: cosmic_text::Align,
     center_vertically: bool,
     angle: i32,
@@ -28235,6 +28242,20 @@ fn east_asian_axis_label_draws(
     if w <= 0. || h <= 0. || label.is_empty() {
         return Vec::new();
     }
+    fit_east_asian_axis_label(
+        shape_east_asian_axis_label(engine, label, style, angle),
+        bounds,
+        align,
+        center_vertically,
+    )
+}
+
+fn shape_east_asian_axis_label(
+    engine: &mut TextEngine,
+    label: &str,
+    style: &Style,
+    angle: i32,
+) -> (Vec<Draw>, [f32; 4]) {
     let mut style = style.clone();
     style.wrap = false;
     // Shape complete runs first so sideways text keeps kerning and combining marks.
@@ -28285,6 +28306,15 @@ fn east_asian_axis_label_draws(
             }
         }
     }
+    (draws, [left, top, right, bottom])
+}
+
+fn fit_east_asian_axis_label(
+    (draws, [left, top, right, bottom]): (Vec<Draw>, [f32; 4]),
+    [x, y, w, h]: [f32; 4],
+    align: cosmic_text::Align,
+    center_vertically: bool,
+) -> Vec<Draw> {
     let width = right - left;
     let height = bottom - top;
     let scale = (w / width.max(1.)).min(h / height.max(1.)).min(1.);
