@@ -29224,9 +29224,12 @@ fn draw_cartesian_chart_label(
     let format =
         chart_linked_label_format(options, cell, literal.map(|values| values.format.as_str()));
     let value = if let Some(start) = stack_start {
-        cell.and_then(Cell::number)
-            .or_else(|| literal?.points.get(&index)?.parse().ok())
-            .unwrap_or(plotted - start)
+        let source_value = if source_cell.is_some() {
+            cell.and_then(Cell::number)
+        } else {
+            literal.and_then(|values| values.points.get(&index)?.parse().ok())
+        };
+        source_value.unwrap_or(plotted - start)
     } else {
         plotted
     };
@@ -29357,6 +29360,68 @@ fn cached_cartesian_value_label_renders_with_its_chart_calendar() {
         })
         .collect();
     assert_eq!(text, "1904-01-11");
+}
+
+#[test]
+fn stacked_labels_follow_live_cells_instead_of_stale_cached_values() {
+    let mut sheet = Sheet::new("売上");
+    let chart = Chart::new("", "棒", "A1:B2");
+    let mut series: ChartSeries = serde_json::from_value(serde_json::json!({
+        "name": "", "color": [0, 0, 0, 255]
+    }))
+    .unwrap();
+    series.data_labels = Some(PieLabels {
+        default: PieLabel { value: true, ..Default::default() },
+        ..Default::default()
+    });
+    let mut source = GroupedChartSeriesSource {
+        categories: None,
+        literal_categories: None,
+        literal_category_numbers: None,
+        category_levels: None,
+        values: Some(GroupedChartRange {
+            sheet: sheet.name.clone(),
+            area: (1, 2, 2, 2),
+        }),
+        literal_values: Some(ChartLiteralValues {
+            count: 2,
+            points: [(0, "90".into())].into(),
+            format: "General".into(),
+        }),
+        name: None,
+    };
+    let mut engine = TextEngine::default();
+    let mut label = |sheet: &Sheet, source: &GroupedChartSeriesSource, plotted| {
+        let sheets = std::slice::from_ref(sheet);
+        let mut output = Vec::new();
+        draw_cartesian_chart_label(
+            &mut output,
+            &mut engine,
+            (sheet, sheets, None),
+            &chart,
+            &series,
+            0,
+            Some((source, sheets)),
+            ("", plotted, 0, Some(50.)),
+            [0., 0., 400., 300.],
+            [200., 120.],
+            None,
+        );
+        output
+            .iter()
+            .filter_map(|draw| match draw {
+                Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                _ => None,
+            })
+            .collect::<String>()
+    };
+    assert_eq!(label(&sheet, &source, 50.), "0");
+    let cell = sheet.ensure_cell(1, 2);
+    cell.value = "3".into();
+    cell.value_type = 1;
+    assert_eq!(label(&sheet, &source, 53.), "3");
+    source.values = None;
+    assert_eq!(label(&sheet, &source, 140.), "90");
 }
 
 fn draw_line_label_key(
