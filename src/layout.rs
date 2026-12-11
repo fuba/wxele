@@ -27549,37 +27549,6 @@ fn draw_horizontal_bars(
                 [150, 165, 175],
             );
         }
-        draw_numeric_axis(
-            (page, axis_labels.as_deref_mut()),
-            engine,
-            &scale,
-            (
-                &chart.axis_display,
-                chart.major_unit,
-                visible_axis_crossing(
-                    chart.category_labels.axis_hidden,
-                    chart.category_labels.axis_line.as_ref(),
-                    crossing,
-                ),
-            ),
-            (format, system),
-            [left, top, right - left, bottom - top],
-            (
-                if high_side {
-                    NumericAxisSide::Top
-                } else {
-                    NumericAxisSide::Bottom
-                },
-                axes.value_reversed,
-                category_value_axis_placement(
-                    chart,
-                    date_positions,
-                    values.len(),
-                    bottom - top,
-                    true,
-                ),
-            ),
-        );
     }
     let step = (bottom - top) / values.len() as f32;
     let between = chart.category_ticks_between();
@@ -27718,6 +27687,40 @@ fn draw_horizontal_bars(
             (start, delta, values.len() + usize::from(between)),
             axis,
             plot,
+        );
+    }
+    if draw_axes {
+        // Paint the value axis over any category gridline at the same position.
+        draw_numeric_axis(
+            (page, axis_labels.as_deref_mut()),
+            engine,
+            &scale,
+            (
+                &chart.axis_display,
+                chart.major_unit,
+                visible_axis_crossing(
+                    chart.category_labels.axis_hidden,
+                    chart.category_labels.axis_line.as_ref(),
+                    crossing,
+                ),
+            ),
+            (format, system),
+            [left, top, right - left, bottom - top],
+            (
+                if high_side {
+                    NumericAxisSide::Top
+                } else {
+                    NumericAxisSide::Bottom
+                },
+                axes.value_reversed,
+                category_value_axis_placement(
+                    chart,
+                    date_positions,
+                    values.len(),
+                    bottom - top,
+                    true,
+                ),
+            ),
         );
     }
     let bar_step = date_positions
