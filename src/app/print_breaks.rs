@@ -972,12 +972,7 @@ pub(super) fn parse(
             let horizontal = r == end_row && (c < end_col || axis == Some(false));
             let vertical = c == end_col && (r < end_row || axis == Some(true));
             match (horizontal, vertical) {
-                (true, false)
-                    if axis != Some(true)
-                        && r < row_limit
-                        && end_col <= 16_384
-                        && (c != 1 || end_col != 16_384) =>
-                {
+                (true, false) if axis != Some(true) && r < row_limit && end_col <= 16_384 => {
                     rows.push(PartialPageBreak {
                         position: r,
                         first: c,
@@ -985,10 +980,7 @@ pub(super) fn parse(
                     });
                 }
                 (false, true)
-                    if axis != Some(false)
-                        && c < column_limit
-                        && end_row <= row_limit
-                        && (r != 1 || end_row < row_limit) =>
+                    if axis != Some(false) && c < column_limit && end_row <= row_limit =>
                 {
                     cols.push(PartialPageBreak {
                         position: c,
@@ -1004,14 +996,19 @@ pub(super) fn parse(
             }
         }
     }
-    for (breaks, whole, limit, full_span) in [
+    for (breaks, whole, limit, full_endpoints) in [
         (
             &mut rows,
             &settings.row_breaks,
             row_count,
-            if legacy { 256 } else { 16_384 },
+            [column_limit, 16_384],
         ),
-        (&mut cols, &settings.column_breaks, column_count, row_limit),
+        (
+            &mut cols,
+            &settings.column_breaks,
+            column_count,
+            [row_limit; 2],
+        ),
     ] {
         breaks.sort_unstable_by_key(|b| (b.position, b.first));
         if breaks
@@ -1036,8 +1033,9 @@ pub(super) fn parse(
         }
         *breaks = joined;
         for (index, span) in breaks.iter().enumerate() {
+            // BIFF8 recognizes both horizontal endpoints as whole breaks.
             if span.first == 1
-                && span.last == full_span
+                && full_endpoints.contains(&span.last)
                 && breaks
                     .get(index + 1)
                     .is_none_or(|next| next.position != span.position)
@@ -1121,6 +1119,13 @@ fn legacy_break_editor_accepts_horizontal_spans_beyond_column_iv() {
     );
     assert!(parse("IW2:IW8", &settings, true).is_err());
     assert!(parse("A20:IV20", &settings, true).is_err());
+    for input in ["A20:XFD20", "A20:B20, C20:XFD20"] {
+        assert!(
+            parse(input, &settings, true)
+                .unwrap_err()
+                .contains("全幅・全高の改ページは専用の入力欄")
+        );
+    }
     let disjoint = [
         PartialPageBreak {
             position: 20,
