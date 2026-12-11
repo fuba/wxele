@@ -4678,6 +4678,26 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn selection_removes_part_of_a_partial_break_across_hidden_rows() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        sheets[0].hidden_rows.extend([2, 3]);
+        let original = PartialPageBreak { position: 1, first: 1, last: 5 };
+        sheets[0].print.partial_row_breaks = vec![original];
+        app.selected = (4, 2);
+        app.end = (4, 4);
+        let _ = app.update(Message::TogglePartialBreakAtSelection(false));
+        assert_eq!(
+            app.settings().partial_row_breaks,
+            [PartialPageBreak { last: 1, ..original }, PartialPageBreak { first: 5, ..original }]
+        );
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.settings().partial_row_breaks, [original]);
+    }
+
+    #[test]
     fn selection_toggles_xls_partial_breaks_and_rejects_overlapping_spans() {
         let mut app = app();
         app.doc_mut().path = Some(PathBuf::from("book.xls"));
@@ -42711,7 +42731,7 @@ impl App {
             &sheet.print.partial_row_breaks
         };
         if let Some(stored) = existing.iter().find(|stored| {
-            stored.position == position
+            print_breaks::same_edge(sheet, column, stored.position, position)
                 && stored.last <= span_limit
                 && stored.last.saturating_sub(stored.first) == 1
                 && ((stored.last == first
@@ -52657,9 +52677,8 @@ impl App {
                     return Task::none();
                 }
                 let settings = self.settings();
-                let toggle_xlsx_selection =
-                    matches!(message, Message::TogglePartialBreakAtSelection(_))
-                        && !self.is_legacy_xls();
+                let toggle_selection = matches!(message, Message::TogglePartialBreakAtSelection(_));
+                let toggle_xlsx_selection = toggle_selection && !self.is_legacy_xls();
                 let edit = match message {
                     Message::TogglePartialBreakAtSelection(column) => {
                         let Some(span) = self.partial_break_at_selection(column) else {
@@ -52693,16 +52712,22 @@ impl App {
                         settings.partial_column_breaks.clone(),
                     );
                     let spans = if column { &mut columns } else { &mut rows };
+                    let Content::Sheets(sheets) = &self.doc().content else {
+                        return Task::none();
+                    };
+                    let sheet = &sheets[self.sheet];
                     let existing = spans.iter().position(|&existing| {
                         existing == span
-                            || (toggle_xlsx_selection
-                                && print_breaks::contains_span(existing, span))
+                            || (toggle_selection
+                                && print_breaks::same_edge(sheet, column, existing.position, span.position)
+                                && ((existing.first, existing.last) == (span.first, span.last)
+                                    || (toggle_xlsx_selection
+                                        && print_breaks::contains_span(existing, PartialPageBreak {
+                                            position: existing.position,
+                                            ..span
+                                        }))))
                     });
                     if let Some(target) = target {
-                        let Content::Sheets(sheets) = &self.doc().content else {
-                            return Task::none();
-                        };
-                        let sheet = &sheets[self.sheet];
                         if existing.is_none()
                             || print_breaks::same_edge(sheet, column, span.position, target)
                         {
@@ -52729,6 +52754,13 @@ impl App {
                             });
                         }
                     } else {
+                        let whole = if column { &settings.column_breaks } else { &settings.row_breaks };
+                        if whole.iter().any(|&position| {
+                            print_breaks::same_edge(sheet, column, position, span.position)
+                        }) {
+                            self.status = "同じ位置の全幅・全高の改ページを先に解除してください".into();
+                            return Task::none();
+                        }
                         let mut combined = span;
                         if toggle_xlsx_selection {
                             spans.retain(|stored| {
