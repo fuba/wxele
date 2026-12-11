@@ -4718,15 +4718,25 @@ mod format_editor_tests {
     #[test]
     fn repeat_titles_apply_after_validation_and_survive_xlsx_save() {
         let mut app = app();
-        let _ = app.update(Message::RepeatRows("＄１：＄２".into()));
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        sheets[0].name = "売上、東京".into();
+        let _ = app.update(Message::RepeatRows(
+            "= ＇売上、東京＇ ！ ＄１：＄２，'売上、東京'!４：５".into(),
+        ));
         assert!(app.settings().repeat_rows.is_empty());
         let _ = app.update(Message::ApplyRepeatTitles(false));
-        assert_eq!(app.settings().repeat_rows, "1:2");
+        assert_eq!(app.settings().repeat_rows, "1:2,4:5");
         let history = app.tabs[0].undo.len();
         let _ = app.update(Message::RepeatRows("2:1".into()));
         let _ = app.update(Message::ApplyRepeatTitles(false));
+        let _ = app.update(Message::RepeatRows("'別シート'!1:3".into()));
+        let _ = app.update(Message::ApplyRepeatTitles(false));
+        let _ = app.update(Message::RepeatRows("'売上、東京'!".into()));
+        let _ = app.update(Message::ApplyRepeatTitles(false));
         assert_eq!(app.tabs[0].undo.len(), history);
-        assert_eq!(app.settings().repeat_rows, "1:2");
+        assert_eq!(app.settings().repeat_rows, "1:2,4:5");
         app.doc_mut().path = Some(PathBuf::from("book.xls"));
         let _ = app.update(Message::RepeatColumns("IV:IW".into()));
         let _ = app.update(Message::ApplyRepeatTitles(true));
@@ -4741,14 +4751,14 @@ mod format_editor_tests {
         let Content::Sheets(sheets) = &doc.content else {
             panic!()
         };
-        assert_eq!(sheets[0].print.repeat_rows, "1:2");
+        assert_eq!(sheets[0].print.repeat_rows, "1:2,4:5");
         assert_eq!(sheets[0].print.repeat_columns, "A:B");
         let bytes = std::fs::read(&file).unwrap();
         app.settings_mut().repeat_rows = "2:1".into();
         assert!(formats::save(app.doc_mut(), &file).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), bytes);
         let _ = app.update(Message::Undo);
-        assert_eq!(app.settings().repeat_rows, "1:2");
+        assert_eq!(app.settings().repeat_rows, "1:2,4:5");
         assert!(app.settings().repeat_columns.is_empty());
         std::fs::remove_file(file).unwrap();
     }
@@ -52489,8 +52499,27 @@ impl App {
                 let value = if input.is_empty() {
                     String::new()
                 } else {
-                    let input = print_breaks::normalize_reference_input(input);
-                    let Some(ranges) = print_title_ranges(&input, column) else {
+                    let Content::Sheets(sheets) = &self.doc().content else {
+                        return Task::none();
+                    };
+                    let sheet_name = &sheets[self.sheet].name;
+                    let input = input.strip_prefix('=').map_or(input, str::trim_start);
+                    let references: Option<Vec<_>> = formats::xlsx::print_area_draft_members(input)
+                        .into_iter()
+                        .map(|member| {
+                            let normalized =
+                                formats::xlsx::normalize_print_area_draft_qualifier(member);
+                            let reference = formats::xlsx::local_print_reference(
+                                normalized.as_deref().unwrap_or(member),
+                                sheet_name,
+                            )?;
+                            let reference = print_breaks::normalize_reference_input(reference);
+                            (!reference.trim().is_empty()).then(|| reference.into_owned())
+                        })
+                        .collect();
+                    let Some(ranges) = references
+                        .and_then(|references| print_title_ranges(&references.join(","), column))
+                    else {
                         self.status = if column {
                             "繰り返し列を A:B,D:E の形式で指定してください"
                         } else {
