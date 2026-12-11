@@ -6051,6 +6051,17 @@ fn generated_doc_roundtrips_tables_on_both_sides_of_a_section_break() {
     source.set_text("Start\nEnd of first section\nStart of second section\nEnd");
     let first = docx_tables::insert(&mut source, 0, 2, 2).unwrap();
     docx::set_section_break_before(&mut source, first + 5, SectionStart::Next).unwrap();
+    let portrait = PrintSettings {
+        custom_paper: Some([595.3, 841.9]),
+        ..PrintSettings::default()
+    };
+    let landscape = PrintSettings {
+        landscape: true,
+        custom_paper: Some([612., 792.]),
+        ..PrintSettings::default()
+    };
+    docx::set_section_paper(&mut source, 0, &portrait, None).unwrap();
+    docx::set_section_paper(&mut source, first + 5, &landscape, None).unwrap();
     let second = docx_tables::insert(&mut source, first + 5, 2, 2).unwrap();
     let Content::Text(paragraphs) = &mut source.content else {
         panic!();
@@ -6062,12 +6073,27 @@ fn generated_doc_roundtrips_tables_on_both_sides_of_a_section_break() {
     let mut converted = source.clone();
     crate::formats::save(&mut converted, &output).unwrap();
     let reopened = crate::formats::open(&output).unwrap();
-    std::fs::remove_file(output).unwrap();
+    std::fs::remove_file(&output).unwrap();
     assert_eq!(reopened.text(), source.text());
     assert_eq!(generated_table_shape(&reopened).unwrap(), expected_shape);
     assert_eq!(
         docx::section_break_before(&reopened, first + 5).unwrap(),
         Some(SectionStart::Next)
+    );
+    let print = |document: &Document, label: &str| {
+        let mut engine = crate::layout::TextEngine::default();
+        let pages = crate::layout::pages(document, &mut engine).unwrap();
+        let sizes: Vec<_> = pages.iter().map(|page| (page.width, page.height)).collect();
+        assert_eq!(sizes, [portrait.size(), landscape.size()]);
+        let pdf = output.with_extension(format!("{label}.pdf"));
+        assert_eq!(crate::pdf::export(&pages, &mut engine, &pdf).unwrap(), 0);
+        let bytes = std::fs::read(&pdf).unwrap();
+        std::fs::remove_file(pdf).unwrap();
+        bytes
+    };
+    assert!(
+        print(&source, "source") == print(&reopened, "converted"),
+        "printed PDF differs after DOC conversion"
     );
 }
 
