@@ -7056,6 +7056,49 @@ fn prepare_sheet_drawings(
                     overlaps(rows, y, h, precise) && overlaps(columns, x, w, precise)
                 }))
     };
+    let picture_intersects_at = |bounds, origins: Option<DrawingOrigins>| {
+        if !intersects_at(bounds, origins.map(|origin| origin.painted)) {
+            return false;
+        }
+        let Some(corners) = origins.and_then(|origin| origin.picture_corners) else {
+            return true;
+        };
+        if bands.is_empty() {
+            return true;
+        }
+        bands.iter().any(|(rows, columns)| {
+            let inside_rows = |polygon: &[[f64; 2]]| {
+                let [top, bottom] = polygon.iter().fold(
+                    [f64::INFINITY, f64::NEG_INFINITY],
+                    |[top, bottom], point| [top.min(point[1]), bottom.max(point[1])],
+                );
+                top < bottom
+                    && rows.as_ref().is_none_or(|rows| {
+                        rows.iter().any(|&(start, span)| {
+                            span > 0. && top < start + span && bottom > start
+                        })
+                    })
+            };
+            columns.as_ref().map_or_else(
+                || inside_rows(&corners),
+                |columns| {
+                    let [left, right] = corners.iter().fold(
+                        [f64::INFINITY, f64::NEG_INFINITY],
+                        |[left, right], point| [left.min(point[0]), right.max(point[0])],
+                    );
+                    columns.iter().any(|&(start, span)| {
+                        span > 0.
+                            && left < start + span
+                            && right > start
+                            && inside_rows(&crate::chart_scale::clip_horizontal_polygon(
+                                corners.to_vec(),
+                                [start, start + span],
+                            ))
+                    })
+                },
+            )
+        })
+    };
     let empty_page = || Page {
         width: 0.,
         height: 0.,
@@ -7173,14 +7216,14 @@ fn prepare_sheet_drawings(
                 bounds,
             )
         };
-        if !intersects_at(bounds, origins_at([0., 0., 1., 1.])?.map(|o| o.surface)) {
+        if !picture_intersects_at(bounds, origins_at([0., 0., 1., 1.])?) {
             continue;
         }
         let (image, visible) = if renderer.is_some() {
             let Some((image, visible)) = pictures.get(picture, |visible| {
-                Ok(intersects_at(
+                Ok(picture_intersects_at(
                     picture_print_bounds(sheet, picture, None, visible)?,
-                    origins_at(visible)?.map(|o| o.painted),
+                    origins_at(visible)?,
                 ))
             })?
             else {
@@ -7195,7 +7238,7 @@ fn prepare_sheet_drawings(
         };
         let painted_bounds = picture_print_bounds(sheet, picture, None, visible)?;
         let origins = origins_at(visible)?;
-        if !intersects_at(painted_bounds, origins.map(|o| o.painted)) {
+        if !picture_intersects_at(painted_bounds, origins) {
             continue;
         }
         let page = match image {
@@ -7312,14 +7355,14 @@ fn prepare_sheet_drawings(
                 bounds,
             )
         };
-        if !intersects_at(bounds, origins_at([0., 0., 1., 1.])?.map(|o| o.surface)) {
+        if !picture_intersects_at(bounds, origins_at([0., 0., 1., 1.])?) {
             continue;
         }
         let (image, visible) = if renderer.is_some() {
             let Some((image, visible)) = pictures.get(&picture, |visible| {
-                Ok(intersects_at(
+                Ok(picture_intersects_at(
                     picture_print_bounds(sheet, &picture, member.shear, visible)?,
-                    origins_at(visible)?.map(|o| o.painted),
+                    origins_at(visible)?,
                 ))
             })?
             else {
@@ -7334,7 +7377,7 @@ fn prepare_sheet_drawings(
         };
         let painted_bounds = picture_print_bounds(sheet, &picture, member.shear, visible)?;
         let origins = origins_at(visible)?;
-        if !intersects_at(painted_bounds, origins.map(|o| o.painted)) {
+        if !picture_intersects_at(painted_bounds, origins) {
             continue;
         }
         let page = match image {
@@ -9806,6 +9849,62 @@ fn inferred_print_extent_preserves_the_gap_between_double_diagonals() {
             print_region_extent(&sheet, &sheet.print, &drawings, region),
             expected
         );
+    }
+}
+
+#[test]
+fn print_skips_decoding_pictures_whose_rotated_corners_miss_the_selection() {
+    let mut sheet = Sheet::new("画像");
+    sheet.default_column_width = 10.;
+    sheet.default_row_height = 10.;
+    let picture = Picture {
+        name: "Invalid image".into(),
+        data: vec![1, 2, 3].into(),
+        anchor: DrawingAnchor::Absolute {
+            x: 10.,
+            y: 10.,
+            width: 20.,
+            height: 20.,
+        },
+        rotation: 45.,
+        crop: [0.; 4],
+        hidden: false,
+        grayscale: None,
+        bilevel_thresholds: vec![],
+        alpha_multipliers: vec![],
+        alpha_effects: vec![],
+        color_pipeline: None,
+        flip_horizontal: false,
+        flip_vertical: false,
+        source_part: None,
+        source_id: None,
+        z_order: 0,
+        skip_print: false,
+    };
+    for grouped in [false, true] {
+        sheet.pictures.clear();
+        sheet.grouped_pictures.clear();
+        if grouped {
+            sheet.grouped_pictures.push(GroupedSheetPicture {
+                group_anchor: picture.anchor.clone(),
+                relative: [0., 0., 1., 1.],
+                picture: picture.clone(),
+                shear: None,
+                order: 0,
+            });
+        } else {
+            sheet.pictures.push(picture.clone());
+        }
+        let prepare = |area| {
+            prepare_sheet_print_drawings(
+                (&sheet, std::slice::from_ref(&sheet), None, &sheet.print),
+                &[PrintRegion::Cells(area)],
+                SheetObjectDisplay::All,
+                (None, &mut PictureCache::default()),
+            )
+        };
+        assert!(prepare((1, 1, 1, 1)).unwrap().items.is_empty());
+        assert!(prepare((2, 2, 2, 2)).is_err());
     }
 }
 
