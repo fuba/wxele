@@ -5855,14 +5855,24 @@ fn generated_doc_roundtrips_section_headers_and_footers() {
     use word_headers::{Edit, Target, Variant};
 
     let mut source = Document::new(Kind::Document);
-    source.set_text("First section\nSecond section");
+    source.set_text("First section\nSecond section\nContinued");
+    let Content::Text(paragraphs) = &mut source.content else {
+        panic!();
+    };
+    paragraphs[2].page_break_before = true;
     docx::set_section_break_before(&mut source, 1, SectionStart::Next).unwrap();
+    let paper = PrintSettings {
+        custom_paper: Some([595.3, 841.9]),
+        ..PrintSettings::default()
+    };
+    docx::set_section_paper(&mut source, 0, &paper, None).unwrap();
+    docx::set_section_paper(&mut source, 1, &paper, None).unwrap();
     let header = Target { footer: false, variant: Variant::Default };
     let footer = Target { footer: true, variant: Variant::Default };
     let first_header = Target { footer: false, variant: Variant::First };
     word_headers::set_flags_at(&mut source, true, false, 1).unwrap();
     for (target, section, text) in [
-        (header, 0, "東京🦀"),
+        (header, 0, "Shared 東京🦀"),
         (footer, 0, "First footer"),
         (footer, 1, "Tiếng Việt"),
         (first_header, 1, "Second title page"),
@@ -5870,14 +5880,39 @@ fn generated_doc_roundtrips_section_headers_and_footers() {
         word_headers::edit_at(&mut source, target, 0, section, Edit::Text(text.into())).unwrap();
     }
     let path = std::env::temp_dir().join(format!("wxele-section-headers-{}.doc", new_chart_id()));
-    crate::formats::save(&mut source, &path).unwrap();
+    let source = docx::read(docx::write(&source).unwrap()).unwrap();
+    let mut converted = source.clone();
+    crate::formats::save(&mut converted, &path).unwrap();
     let reopened = crate::formats::open(&path).unwrap();
-    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(&path).unwrap();
     let view = |target, section| word_headers::view_at(&reopened, target, 0, section).unwrap();
-    assert_eq!(view(header, 1).paragraphs, ["東京🦀"]);
+    assert_eq!(view(header, 1).paragraphs, ["Shared 東京🦀"]);
     assert_eq!(view(footer, 0).paragraphs, ["First footer"]);
     assert_eq!(view(footer, 1).paragraphs, ["Tiếng Việt"]);
     assert_eq!(view(first_header, 1).paragraphs, ["Second title page"]);
+    let print = |document: &Document, label: &str| {
+        use crate::layout::Draw;
+
+        let mut engine = crate::layout::TextEngine::default();
+        let pages = crate::layout::pages(document, &mut engine).unwrap();
+        assert_eq!(pages.len(), 3);
+        for (page, expected_header) in pages.iter().zip(["Shared", "Second title page", "Shared"]) {
+            let text: String = page.draws.iter().filter_map(|draw| match draw {
+                Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                _ => None,
+            }).collect();
+            assert!(text.contains(expected_header), "expected {expected_header} in {text}");
+        }
+        let pdf = path.with_extension(format!("{label}.pdf"));
+        assert_eq!(crate::pdf::export(&pages, &mut engine, &pdf).unwrap(), 0);
+        let bytes = std::fs::read(&pdf).unwrap();
+        std::fs::remove_file(pdf).unwrap();
+        bytes
+    };
+    assert!(
+        print(&source, "source") == print(&reopened, "converted"),
+        "printed headers or footers differ after DOC conversion"
+    );
 }
 
 #[test]
