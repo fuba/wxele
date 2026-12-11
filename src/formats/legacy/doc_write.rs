@@ -5334,6 +5334,7 @@ struct GeneratedSectionLayout {
     gutter: u16,
     rtl_gutter: bool,
     paper_sources: [Option<u16>; 2],
+    paper_code: Option<u16>,
     alignment: PageAlignment,
     page_start: Option<u32>,
     page_format: docx::PageNumberFormat,
@@ -5371,6 +5372,17 @@ fn generated_section_columns_supported(columns: &Element) -> bool {
                 && column.children.is_empty()
                 && column.attrs.iter().all(|(name, _)| matches!(name.as_str(), "w:w" | "w:space"))))
     }
+}
+
+fn generated_paper_code(section: &Element) -> Result<Option<u16>> {
+    let Some(value) = section.child_ns("pgSz", WORD_NS).and_then(|size| size.attr("w:code")) else {
+        return Ok(None);
+    };
+    let code = value.parse::<u16>().map_err(|_| FALLBACK)?;
+    if code == 0 || docx::section_paper_code(section) != Some(u32::from(code)) {
+        return Err(FALLBACK.into());
+    }
+    Ok(Some(code))
 }
 
 fn take_generated_section_layout(
@@ -5414,7 +5426,7 @@ fn take_generated_section_layout(
                     "docGrid" => &["w:type", "w:linePitch", "w:charSpace"],
                     "paperSrc" => &["w:first", "w:other"],
                     "rtlGutter" => &[],
-                    "pgSz" => &["w:w", "w:h", "w:orient"],
+                    "pgSz" => &["w:w", "w:h", "w:orient", "w:code"],
                     "pgMar" => &[
                         "w:left", "w:right", "w:top", "w:bottom", "w:header", "w:footer",
                         "w:gutter",
@@ -5460,6 +5472,7 @@ fn take_generated_section_layout(
                 .map_err(|_| FALLBACK)?,
             rtl_gutter: docx_headers::Headers::section_rtl_gutter(section),
             paper_sources: docx::section_paper_source_codes(section),
+            paper_code: generated_paper_code(section)?,
             alignment: PageAlignment::read(section),
             page_start,
             page_format: page_format.ok_or(FALLBACK)?,
@@ -5584,6 +5597,14 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
             })
         }))
     };
+    let paper_code = |doc: &Document| -> Result<Option<u16>> {
+        word_document(doc)?.as_ref()
+            .and_then(|root| docx::page_sections(root).first().map(|(_, section)| *section))
+            .map(generated_paper_code)
+            .transpose()
+            .map(Option::flatten)
+    };
+    let first_paper_code = paper_code(doc)?;
     let source_codes = paper_sources(doc)?;
     let mut section_edits = Vec::new();
     let mut section_layout = Vec::new();
@@ -5605,6 +5626,11 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
         let mut plain = Document::new(Kind::Document);
         plain.content = doc.content.clone();
         plain.print = geometry.clone();
+        if let Some(code) = first_paper_code {
+            let print = docx::section_page_settings(doc, 0)?.1;
+            docx::set_section_paper(&mut plain, 0, &print, Some(u32::from(code)))?;
+            section_edits.push((0x5026, u32::from(code)));
+        }
         word_headers::set_default_tab_interval(&mut plain, interval)?;
         word_headers::set_binding_layout(&mut plain, binding)?;
         if gutter != 0 {
@@ -5670,6 +5696,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
                     section_edits.extend(edits);
                 } else {
                     edits.extend(paper_source_edits(section.paper_sources));
+                    edits.extend(section.paper_code.map(|code| (0x5026, u32::from(code))));
                     let default_columns = docx::SectionColumns::default();
                     if section.vertical {
                         edits.push((0x5033, 1));
@@ -5834,6 +5861,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
                 || docx_headers::Headers::section_gutter_twips(section) != u32::from(expected.gutter)
                 || docx_headers::Headers::section_rtl_gutter(section) != expected.rtl_gutter
                 || docx::section_paper_source_codes(section) != expected.paper_sources
+                || generated_paper_code(section)? != expected.paper_code
                 || PageAlignment::read(section) != expected.alignment
                 || docx::section_columns(Some(section))? != expected.columns
                 || docx::vertical_section(section) != expected.vertical
@@ -5940,6 +5968,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
         || word_headers::binding_layout(&saved)? != binding
         || (saved_gutter, saved_rtl_gutter) != (u32::from(gutter), rtl_gutter)
         || paper_sources(&saved)? != source_codes
+        || paper_code(&saved)? != first_paper_code
         || docx::section_page_alignment(&saved, 0)? != alignment
         || (saved_start, saved_format) != (page_start, Some(page_format))
         || line_settings(&saved)? != line_numbers
@@ -7165,6 +7194,36 @@ fn generated_doc_preserves_section_line_numbers_and_page_borders() {
         print(&source, "source") == print(&saved, "converted"),
         "printed line numbers or page borders differ after DOC conversion"
     );
+}
+
+#[test]
+fn generated_doc_keeps_distinct_paper_stocks_with_the_same_dimensions() {
+    use crate::layout::{Draw, PrintScope, TextEngine, print_pages_for};
+
+    let mut source = Document::new(Kind::Document);
+    source.set_text("Letter Small\nLetter Transverse");
+    docx::set_section_break_before(&mut source, 1, SectionStart::Next).unwrap();
+    let paper = PrintSettings {
+        custom_paper: Some([612., 792.]),
+        ..PrintSettings::default()
+    };
+    docx::set_section_paper(&mut source, 0, &paper, Some(2)).unwrap();
+    docx::set_section_paper(&mut source, 1, &paper, Some(54)).unwrap();
+    let source = docx::read(docx::write(&source).unwrap()).unwrap();
+    let (saved, _) = build_generated_document(&source).unwrap();
+    let stocks = |doc: &Document| {
+        let pages = print_pages_for(doc, &mut TextEngine::default(), PrintScope::Workbook).unwrap();
+        assert_eq!(pages.len(), 2);
+        pages.iter().map(|page| {
+            assert_eq!((page.width, page.height), paper.size());
+            page.draws.iter().find_map(|draw| match draw {
+                Draw::PrintPaper(code) => Some(*code),
+                _ => None,
+            })
+        }).collect::<Vec<_>>()
+    };
+    assert_eq!(stocks(&source), [Some(2), Some(54)]);
+    assert_eq!(stocks(&saved), stocks(&source));
 }
 
 #[test]
