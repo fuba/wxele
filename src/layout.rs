@@ -25804,16 +25804,26 @@ fn numeric_tick_labels(
     format: &str,
     system: DateSystem,
 ) -> Vec<(usize, String)> {
-    let mut labels: Vec<_> = axis_label_indices(ticks.len(), budget)
-        .map(|index| (index, chart_tick_label_in(ticks[index] / divisor, format, system)))
+    let mut candidates: Vec<_> = ticks
+        .iter()
+        .enumerate()
+        .map(|(index, value)| (index, chart_tick_label_in(value / divisor, format, system)))
+        .filter(|(_, label)| !label.trim().is_empty())
         .collect();
     if crate::number_format::has_calendar_section(format) {
-        labels.dedup_by(|next, previous| {
+        candidates.dedup_by(|next, previous| {
             next.1 == previous.1
                 && crate::number_format::is_calendar_number(ticks[next.0] / divisor, format)
                 && crate::number_format::is_calendar_number(ticks[previous.0] / divisor, format)
         });
-    } else if format == "General" && labels.windows(2).any(|pair| pair[0].1 == pair[1].1) {
+    }
+    let mut selected = axis_label_indices(candidates.len(), budget).peekable();
+    let mut labels: Vec<_> = candidates
+        .into_iter()
+        .enumerate()
+        .filter_map(|(slot, label)| selected.next_if_eq(&slot).map(|_| label))
+        .collect();
+    if format == "General" && labels.windows(2).any(|pair| pair[0].1 == pair[1].1) {
         // Increase precision only when the default labels collapse distinct ticks.
         for precision in 6..=16 {
             for (index, label) in &mut labels {
@@ -25838,6 +25848,25 @@ fn numeric_axis_only_labels_distinct_calendar_ticks() {
     );
     let timed = numeric_tick_labels(&ticks, 4, 1., "yyyy-mm-dd hh:mm", DateSystem::Excel1904);
     assert_eq!(timed.len(), ticks.len());
+
+    let uneven = [42739., 42739.1, 42739.2, 42739.3, 42739.4, 42740., 42741.];
+    assert_eq!(
+        numeric_tick_labels(&uneven, 3, 1., "yyyy-mm-dd", DateSystem::Excel1904),
+        vec![
+            (0, "2021-01-05".into()),
+            (5, "2021-01-06".into()),
+            (6, "2021-01-07".into()),
+        ]
+    );
+}
+
+#[test]
+fn hidden_tick_labels_do_not_take_space_from_visible_labels() {
+    let ticks = [-5., -4., -3., -2., -1., 0., 1., 2., 3.];
+    assert_eq!(
+        numeric_tick_labels(&ticks, 3, 1., "0;;", DateSystem::Excel1900),
+        vec![(6, "1".into()), (7, "2".into()), (8, "3".into())]
+    );
 }
 
 #[test]
