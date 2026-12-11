@@ -18523,6 +18523,42 @@ fn radar_span_keeps_errors_as_gaps() {
 }
 
 #[test]
+fn compact_radar_preserves_gridlines_when_numeric_labels_do_not_fit() {
+    let mut sheet = Sheet::new("集計");
+    for row in 1..=3 {
+        let category = sheet.ensure_cell(row, 1);
+        category.value = "分類".into();
+        category.value_type = 2;
+        let value = sheet.ensure_cell(row, 2);
+        value.value = row.to_string();
+        value.value_type = 1;
+    }
+    let mut chart = Chart::new(String::new(), "レーダー", "A1:B3");
+    chart.scale.minimum = Some(0.);
+    chart.scale.maximum = Some(8.);
+    chart.major_unit = Some(1.);
+    chart.category_labels.visible = false;
+    chart.axis_display.gridlines = true;
+    chart.axis_display.label_style = Some(PieLabelTextStyle {
+        size_hundredths: 1800,
+        ..Default::default()
+    });
+    let mut engine = TextEngine::default();
+    let draw = |engine: &mut TextEngine, chart: &Chart| {
+        chart_surface_in_workbook(&sheet, std::slice::from_ref(&sheet), chart, engine, 240., 170.)
+    };
+    let page = draw(&mut engine, &chart);
+    let digits = page.draws.iter().filter(|draw| {
+        matches!(draw, Draw::Glyph(glyph) if glyph.unicode.bytes().any(|byte| byte.is_ascii_digit()))
+    }).count();
+    assert!((1..9).contains(&digits), "{digits}");
+    chart.axis_display.labels = false;
+    let hidden = draw(&mut engine, &chart);
+    let paths = |page: &Page| page.draws.iter().filter(|draw| matches!(draw, Draw::Path { .. })).count();
+    assert_eq!(paths(&page), paths(&hidden));
+}
+
+#[test]
 fn radar_series_labels_survive_save_and_draw_unicode_categories() {
     let mut doc = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut doc.content else {
@@ -18999,7 +19035,7 @@ fn draw_radar_chart(
     }
     let category_style = category_label_style(&chart.category_labels);
     let value_style = numeric_axis_label_style(axis);
-    let draw_label = |engine: &mut TextEngine,
+    let label_bounds = |engine: &mut TextEngine,
                       label: &str,
                       style: &Style,
                       rotation,
@@ -19011,20 +19047,12 @@ fn draw_radar_chart(
         let width = width.min(body_width);
         let height = height.min(body_height);
         let left = if start_at_anchor { lx } else { lx - width / 2. };
-        let bounds = [
+        [
             left.clamp(body_x, (body_x + body_width - width).max(body_x)),
             (ly - height / 2.).clamp(body_y, (body_y + body_height - height).max(body_y)),
             width,
             height,
-        ];
-        fitted_category_label_draws(
-            engine,
-            label,
-            style,
-            bounds,
-            cosmic_text::Align::Center,
-            rotation,
-        )
+        ]
     };
     let label_stride = chart.category_labels.interval.map_or_else(
         || labels.len().div_ceil(24),
@@ -19046,13 +19074,22 @@ fn draw_radar_chart(
             && position % label_stride == 0
             && let Some(&label) = labels.get(&index)
         {
-            page.draws.extend(draw_label(
+            let rotation = chart.category_labels.label_rotation;
+            let bounds = label_bounds(
                 engine,
                 label,
                 &category_style,
-                chart.category_labels.label_rotation,
+                rotation,
                 point(spoke, 1. + label_gap / radius),
                 false,
+            );
+            page.draws.extend(fitted_category_label_draws(
+                engine,
+                label,
+                &category_style,
+                bounds,
+                cosmic_text::Align::Center,
+                rotation,
             ));
         }
     }
@@ -19131,22 +19168,45 @@ fn draw_radar_chart(
                     .map_or(sheet.date_system, series_calendar);
                 (&axis.number_format, system)
             });
-        for (index, label) in numeric_tick_labels(
+        let labels = numeric_tick_labels(
             &ticks,
             tick_budget + 1,
             axis.display_divisor(),
             format,
             date_system,
-        ) {
-            let value = ticks[index];
+        );
+        let rotation = axis.label_rotation;
+        let mut occupied_labels = Vec::<[f32; 4]>::new();
+        // Give endpoints first use of the available space without thinning
+        // the rings or tick marks when label boxes are too tall to all fit.
+        let ordered = labels.first().into_iter()
+            .chain(labels.last().filter(|_| labels.len() > 1))
+            .chain(labels.iter().skip(1).take(labels.len().saturating_sub(2)));
+        for (index, label) in ordered {
+            let value = ticks[*index];
             let [lx, ly] = point([0., -1.], fraction(value));
-            page.draws.extend(draw_label(
+            let [x, y, w, h] = label_bounds(
                 engine,
-                &label,
+                label,
                 &value_style,
-                axis.label_rotation,
+                rotation,
                 [lx + 3., ly],
                 true,
+            );
+            if occupied_labels.iter().any(|&[other_x, other_y, other_w, other_h]| {
+                x < other_x + other_w && other_x < x + w
+                    && y < other_y + other_h + 2. && other_y < y + h + 2.
+            }) {
+                continue;
+            }
+            occupied_labels.push([x, y, w, h]);
+            page.draws.extend(fitted_category_label_draws(
+                engine,
+                label,
+                &value_style,
+                [x, y, w, h],
+                cosmic_text::Align::Center,
+                rotation,
             ));
         }
     }
