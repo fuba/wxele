@@ -3588,19 +3588,19 @@ mod format_editor_tests {
     fn whole_page_breaks_apply_atomically_and_respect_legacy_limits() {
         let mut app = app();
         app.doc_mut().path = Some(PathBuf::from("book.xls"));
-        let _ = app.update(Message::RowBreaks("４０、２０，２０".into()));
+        let _ = app.update(Message::RowBreaks("＄４０：＄４０、＄２０，２０".into()));
         assert!(app.settings().row_breaks.is_empty());
         let _ = app.update(Message::ApplyWholeBreaks(false));
         assert_eq!(app.settings().row_breaks, [20, 40]);
         assert_eq!(app.break_input, "20,40");
         let history = app.tabs[0].undo.len();
-        for draft in ["20,無効", "20,", "65536"] {
+        for draft in ["20,無効", "20,", "65536", "20:40"] {
             let _ = app.update(Message::RowBreaks(draft.into()));
             let _ = app.update(Message::ApplyWholeBreaks(false));
             assert_eq!(app.settings().row_breaks, [20, 40]);
             assert_eq!(app.tabs[0].undo.len(), history);
         }
-        let _ = app.update(Message::ColumnBreaks("Ｃ，ＩＶ".into()));
+        let _ = app.update(Message::ColumnBreaks("＄Ｃ：＄Ｃ，＄ＩＶ".into()));
         let _ = app.update(Message::ApplyWholeBreaks(true));
         assert!(app.settings().column_breaks.is_empty());
         app.doc_mut().path = Some(PathBuf::from("book.xlsx"));

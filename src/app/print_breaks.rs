@@ -1,6 +1,6 @@
 use crate::model::{
     PartialPageBreak, PrintRegion, PrintSettings, Sheet, address, column_heading, parse_address,
-    range,
+    range, repeat_columns, repeat_range,
 };
 
 type GridLine = [[f32; 2]; 2];
@@ -782,14 +782,18 @@ pub(super) fn parse_whole(
     let mut positions = Vec::new();
     if !input.trim().is_empty() {
         for value in input.split(',').map(str::trim) {
-            let position = if column {
-                value
+            let single = value.strip_prefix('$').unwrap_or(value);
+            let position = if value.contains(':') {
+                let parse = if column { repeat_columns } else { repeat_range };
+                parse(value).and_then(|(first, last)| (first == last).then_some(first))
+            } else if column {
+                single
                     .bytes()
                     .all(|b| b.is_ascii_alphabetic())
-                    .then(|| parse_address(&format!("{value}1")).map(|(_, c)| c))
+                    .then(|| parse_address(&format!("{single}1")).map(|(_, c)| c))
                     .flatten()
             } else {
-                value.parse::<u32>().ok()
+                single.parse::<u32>().ok()
             };
             positions.push(position.filter(|n| (1..limit).contains(n)).ok_or_else(|| {
                 if column {
