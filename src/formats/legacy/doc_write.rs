@@ -2914,6 +2914,67 @@ fn append_table_entry(
     Ok(())
 }
 
+fn section_table(sections: &[(u32, u32)]) -> Result<Vec<u8>> {
+    // PlcfSed stores all character positions first and then the Sed records.
+    // Each tuple contains the section's exclusive end CP and its Sepx offset.
+    if sections.is_empty() {
+        return Err(FALLBACK.into());
+    }
+    let mut table = vec![0; 4];
+    let mut previous = 0;
+    for &(end, _) in sections {
+        if end <= previous || end >= i32::MAX as u32 {
+            return Err(FALLBACK.into());
+        }
+        table.extend_from_slice(&end.to_le_bytes());
+        previous = end;
+    }
+    for &(_, offset) in sections {
+        if offset > i32::MAX as u32 {
+            return Err(FALLBACK.into());
+        }
+        table.extend_from_slice(&[0; 2]);
+        table.extend_from_slice(&offset.to_le_bytes());
+        table.extend_from_slice(&[0; 6]);
+    }
+    Ok(table)
+}
+
+#[test]
+fn section_table_preserves_exclusive_utf16_boundaries_and_property_offsets() {
+    let mut main: Vec<u16> = "東京🦀".encode_utf16().collect();
+    main.push(12);
+    let boundary = main.len();
+    main.extend("한국어\r".encode_utf16());
+    let mut word = vec![0; 64];
+    let mut properties = Vec::new();
+    for (opcode, value) in [(0xB01Fu16, 15840u16), (0xB020, 12240)] {
+        properties.extend_from_slice(&opcode.to_le_bytes());
+        properties.extend_from_slice(&value.to_le_bytes());
+    }
+    word.extend_from_slice(&0u16.to_le_bytes());
+    let landscape = word.len() as u32;
+    word.extend_from_slice(&(properties.len() as u16).to_le_bytes());
+    word.extend_from_slice(&properties);
+    let mut table = Vec::new();
+    append_table_entry(
+        &mut word,
+        &mut table,
+        0,
+        6,
+        &section_table(&[(boundary as u32, 64), (main.len() as u32, landscape)]).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(table.len(), 36);
+    let sections = doc_sections(&word, &table, 2, &main, &mut Vec::new()).unwrap();
+    assert_eq!(sections[0].0, 0..boundary - 1);
+    assert_eq!(sections[1].0, boundary..main.len());
+    let size = sections[1].1.child("pgSz").unwrap();
+    assert_eq!(size.attr("w:w"), Some("15840"));
+    assert_eq!(size.attr("w:h"), Some("12240"));
+    assert!(section_table(&[(boundary as u32, 64), (boundary as u32, landscape)]).is_err());
+}
+
 fn initial_stylesheet() -> Vec<u8> {
     const FIXED_STYLE_SLOTS: u16 = 15;
     // Stshif, the complex-script font index, and one latent style entry.
@@ -3159,14 +3220,8 @@ fn initial_document_streams_with_runs(
     word.extend((properties.len() as u16).to_le_bytes());
     word.extend(properties);
     let mut table = Vec::new();
-    let section_pair = FIB_PAIRS + 2 + 6 * 8;
-    word[section_pair + 4..section_pair + 8].copy_from_slice(&20u32.to_le_bytes());
-    // One section spanning the entire UTF-16 main story.
-    table.extend(0u32.to_le_bytes());
-    table.extend((main_end as u32).to_le_bytes());
-    table.extend([0; 2]);
-    table.extend(text_end.to_le_bytes());
-    table.extend([0; 6]);
+    let sections = section_table(&[(main_end as u32, text_end)])?;
+    append_table_entry(&mut word, &mut table, FIB_PAIRS, 6, &sections)?;
 
     append_table_entry(&mut word, &mut table, FIB_PAIRS, 1, &initial_stylesheet())?;
     let mut dop = [0; 500]; // Dop97
@@ -7113,16 +7168,11 @@ fn update_page(
     word.splice(cb_mac..cb_mac, appended);
     word[cslw_pos + 2..cslw_pos + 6].copy_from_slice(&((cb_mac + growth) as u32).to_le_bytes());
     if count == 0 {
-        if main_end == 0 || table.len() > i32::MAX as usize - 20 {
+        let sections = section_table(&[(main_end, start as u32)])?;
+        if table.len() > i32::MAX as usize - sections.len() {
             return Err(FALLBACK.into());
         }
-        word[pair..pair + 4].copy_from_slice(&(table.len() as u32).to_le_bytes());
-        word[pair + 4..pair + 8].copy_from_slice(&20_u32.to_le_bytes());
-        table.extend_from_slice(&0_u32.to_le_bytes());
-        table.extend_from_slice(&main_end.to_le_bytes());
-        table.extend_from_slice(&[0; 2]);
-        table.extend_from_slice(&(start as u32).to_le_bytes());
-        table.extend_from_slice(&[0; 6]);
+        append_table_entry(word, table, fib, 6, &sections)?;
     } else {
         let pointer = offset + sepx_field(section);
         table[pointer..pointer + 4].copy_from_slice(&(start as u32).to_le_bytes());
