@@ -1870,10 +1870,22 @@ fn legacy_export_frame_coordinates(shape: &Element) -> Option<[&str; 4]> {
     ])
 }
 
+fn legacy_export_rotation(node: &Element) -> i32 {
+    node.child_ns("spPr", P)
+        .and_then(|properties| properties.child_ns("xfrm", A))
+        .and_then(|transform| transform.attr("rot"))
+        .and_then(|value| value.parse::<i32>().ok())
+        .map_or(0, |angle| {
+            let angle = i64::from(angle.rem_euclid(21_600_000));
+            ((angle * 65_536 + 30_000) / 60_000) as i32
+        })
+}
+
 fn legacy_export_anchor(
     node: &Element,
     size: crate::slides::SlideSize,
     id: u32,
+    rotation: i32,
 ) -> Option<[i32; 4]> {
     let [Ok(x), Ok(y), Ok(w), Ok(h)] =
         legacy_export_frame_coordinates(node)?.map(str::parse::<i64>)
@@ -1886,13 +1898,20 @@ fn legacy_export_anchor(
         id == 2,
     )
     .map(|value| value.round() as i64);
-    if (id <= 3 && [x, y, w, h] == defaults) || w <= 0 || h <= 0 {
+    if (rotation == 0 && id <= 3 && [x, y, w, h] == defaults) || w <= 0 || h <= 0 {
         return None;
     }
-    let (x, y) = (i128::from(x), i128::from(y));
-    let [left, top, right, bottom] = [x, y, x + i128::from(w), y + i128::from(h)].map(|value| {
-        let numerator = value * 2 + value.signum() * 1587;
-        i16::try_from(numerator / 3175).ok().map(i32::from)
+    // The OfficeArt anchor swaps its axes around the frame center in the
+    // steep rotation quadrants. The same transform converts it back.
+    let [x, y, w, h] = crate::model::legacy_rotated_anchor(
+        [x, y, w, h].map(|value| value as f64),
+        (f64::from(rotation) / 65_536.) as f32,
+    );
+    let [left, top, right, bottom] = [x, y, x + w, y + h].map(|value| {
+        let units = (value / 1587.5).round();
+        (f64::from(i16::MIN)..=f64::from(i16::MAX))
+            .contains(&units)
+            .then_some(units as i32)
     });
     let (left, top, right, bottom) = (left?, top?, right?, bottom?);
     (right > left && bottom > top).then_some([left, top, right - left, bottom - top])
@@ -1905,12 +1924,15 @@ pub(super) fn project_legacy_export_frames(
     size: crate::slides::SlideSize,
 ) {
     let mut anchors = vec![None];
+    let mut rotations = vec![0];
     let mut starts = Vec::new();
     let mut source_body = Vec::new();
     for (node, id) in legacy_export_frames(root) {
-        let anchor = legacy_export_anchor(node, size, id);
+        let angle = legacy_export_rotation(node);
+        let anchor = legacy_export_anchor(node, size, id, angle);
         if id == 2 {
             anchors[0] = anchor;
+            rotations[0] = angle;
             continue;
         }
         let paragraphs = node
@@ -1925,6 +1947,7 @@ pub(super) fn project_legacy_export_frames(
         }
         let lines = paragraphs.iter().map(|text| text.split('\n').count()).sum();
         anchors.extend(std::iter::repeat_n(anchor, lines));
+        rotations.extend(std::iter::repeat_n(angle, lines));
         source_body.extend(paragraphs);
     }
     if anchors.iter().all(Option::is_none) {
@@ -1935,6 +1958,7 @@ pub(super) fn project_legacy_export_frames(
             body: source_body.join("\n"),
             legacy_body_line_flows: vec![0; anchors.len().saturating_sub(1)],
             legacy_text_bounds: anchors,
+            legacy_text_rotations: rotations,
             legacy_body_box_starts: starts,
             ..slide.clone()
         };
@@ -1942,6 +1966,7 @@ pub(super) fn project_legacy_export_frames(
             layout.set_body(slide.body.clone());
         }
         slide.legacy_text_bounds = layout.legacy_text_bounds;
+        slide.legacy_text_rotations = layout.legacy_text_rotations;
         slide.legacy_body_box_starts = layout.legacy_body_box_starts;
         slide.legacy_body_line_flows = layout.legacy_body_line_flows;
     } else {
@@ -1954,6 +1979,15 @@ pub(super) fn project_legacy_export_frames(
         } else {
             Vec::new()
         };
+        slide.legacy_text_rotations = std::iter::once(rotations[0])
+            .chain(std::iter::repeat_n(
+                rotations.get(1).copied().unwrap_or(0),
+                slide.body.split('\n').count(),
+            ))
+            .collect();
+    }
+    if slide.legacy_text_rotations.iter().all(|&angle| angle == 0) {
+        slide.legacy_text_rotations.clear();
     }
 }
 
@@ -1971,7 +2005,8 @@ pub(super) fn restore_legacy_export_frame_precision(
         return;
     };
     for (shape, id) in legacy_export_frames(source) {
-        if legacy_export_anchor(shape, size, id).is_none() {
+        let angle = legacy_export_rotation(shape);
+        if legacy_export_anchor(shape, size, id, angle).is_none() {
             continue;
         }
         let coordinates = legacy_export_frame_coordinates(shape);
@@ -1981,6 +2016,13 @@ pub(super) fn restore_legacy_export_frame_precision(
             .and_then(|shape| shape.child_ns_mut("spPr", P))
             .and_then(|properties| properties.child_ns_mut("xfrm", A));
         if let (Some([x, y, width, height]), Some(transform)) = (coordinates, transform) {
+            let rotation = shape
+                .child_ns("spPr", P)
+                .and_then(|properties| properties.child_ns("xfrm", A))
+                .and_then(|source_transform| source_transform.attr("rot"));
+            if let Some(rotation) = rotation.filter(|_| angle != 0) {
+                transform.set("rot", rotation);
+            }
             if let Some(offset) = transform.child_ns_mut("off", A) {
                 offset.set("x", x);
                 offset.set("y", y);

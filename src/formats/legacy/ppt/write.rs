@@ -1678,6 +1678,14 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
             .collect();
         let lines = line_offsets.len();
         let title_anchor = slide.legacy_text_bounds.first().copied().flatten();
+        let rotation = |index: usize| {
+            slide
+                .legacy_text_rotations
+                .get(index)
+                .copied()
+                .unwrap_or(0)
+        };
+        let title_rotation = rotation(0);
         let starts = match slide.legacy_body_box_starts.as_slice() {
             [] => &[0][..],
             starts
@@ -1697,7 +1705,8 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
                 && (slide.legacy_body_line_flows.len() != lines
                     || slide.legacy_body_line_flows.iter().any(|&flow| flow != 0)))
             || slide.legacy_text_bounds.len() > lines + 1
-            || !slide.legacy_text_rotations.is_empty()
+            || slide.legacy_text_rotations.len() > lines + 1
+            || (title_rotation != 0 && title_anchor.is_none())
             || !slide.legacy_text_insets.is_empty()
             || !slide.legacy_text_alignment.is_empty()
             || !slide.legacy_text_no_wrap.is_empty()
@@ -1715,7 +1724,12 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
             let [left, top, right, bottom] = edges.map(i32::from);
             Some([left, top, right - left, bottom - top])
         };
-        let mut slide_shapes = vec![title_box(title, slide, &fonts)?];
+        let mut slide_shapes = vec![title_box((title, title_rotation), slide, &fonts)?];
+        let mut rotations = vec![if slide.title.is_empty() {
+            0
+        } else {
+            title_rotation
+        }];
         let mut anchors = vec![if slide.title.is_empty() {
             None
         } else {
@@ -1725,11 +1739,13 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
         for (index, &start) in starts.iter().enumerate() {
             let end = starts.get(index + 1).copied().unwrap_or(lines);
             let anchor = line_anchor(start);
+            let angle = rotation(start + 1);
             let text_end = line_offsets
                 .get(end)
                 .map_or(slide.body.len(), |offset| offset - 1);
             let text = line_offsets[start]..text_end;
-            if (start..end).any(|line| line_anchor(line) != anchor)
+            if (start..end).any(|line| line_anchor(line) != anchor || rotation(line + 1) != angle)
+                || (angle != 0 && anchor.is_none())
                 || (starts.len() > 1 && (anchor.is_none() || text.is_empty()))
             {
                 return Err(unsupported.into());
@@ -1738,18 +1754,29 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
                 .map(frame_edges)
                 .transpose()?
                 .unwrap_or(body_bounds);
-            slide_shapes.push(office_art::body_box(body, slide, &fonts, start..end, text)?);
+            slide_shapes.push(office_art::body_box(
+                (body, angle),
+                slide,
+                &fonts,
+                start..end,
+                text,
+            )?);
             anchors.extend(std::iter::repeat_n(anchor_from_edges(body), end - start));
+            rotations.extend(std::iter::repeat_n(angle, end - start));
         }
         if slide.body.is_empty() {
             anchors.truncate(1);
+            rotations.truncate(1);
         }
         if anchors.iter().all(Option::is_none) {
             anchors.clear();
         }
+        if rotations.iter().all(|&angle| angle == 0) {
+            rotations.clear();
+        }
         shapes.push(slide_shapes);
         let expected_starts = if slide.body.is_empty() { &[][..] } else { starts };
-        slide_frames.push((anchors, expected_starts));
+        slide_frames.push((anchors, expected_starts, rotations));
     }
     let notes_start = shapes.len();
     shapes.push(notes_placeholders(true, "")?);
@@ -1890,7 +1917,7 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
         || slides(&reopened)
             .iter()
             .zip(input.iter().zip(slide_ids).zip(slide_frames))
-            .any(|(saved, ((original, &id), (anchors, starts)))| {
+            .any(|(saved, ((original, &id), (anchors, starts, rotations)))| {
                 saved.legacy_ppt_id != Some(id)
                     || saved.title != original.title
                     || saved.body != original.body
@@ -1903,6 +1930,7 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
                     || saved.hidden != original.hidden
                     || saved.legacy_text_bounds != anchors
                     || saved.legacy_body_box_starts != starts
+                    || saved.legacy_text_rotations != rotations
             })
     {
         return Err("新規 ppt の保存内容を検証できませんでした".into());
@@ -1926,6 +1954,7 @@ mod tests {
         let first_body = Some([430, 1500, 3600, 700]);
         let second_body = Some([650, 2350, 3700, 1000]);
         let bounds = [title, first_body, second_body, second_body];
+        let rotations = [18 << 16, 0, 90 << 16, 90 << 16];
         let underline_start = slides[0].body.find('🦀').unwrap();
         let underline = underline_start..underline_start + '🦀'.len_utf8();
         slides[0].legacy_text_underlines[1] = vec![underline.clone()];
@@ -1934,11 +1963,12 @@ mod tests {
         slides[0].legacy_body_box_starts = vec![0, 1];
         slides[0].legacy_body_line_flows = vec![0; 3];
         slides[0].legacy_text_bounds = bounds.to_vec();
+        slides[0].legacy_text_rotations = rotations.to_vec();
         let text_frames = |doc: &Document| {
             crate::formats::pptx::slide_text(doc, &self::slides(doc)[0], &mut Default::default())
                 .boxes
                 .into_iter()
-                .map(|frame| frame.bounds)
+                .map(|frame| (frame.bounds, frame.rotation))
                 .collect::<Vec<_>>()
         };
         let preview = text_frames(&document);
@@ -1980,6 +2010,7 @@ mod tests {
             assert_eq!(self::slides(&reopened).len(), 2);
             for slide in self::slides(&reopened) {
                 assert_eq!(slide.legacy_text_bounds, bounds);
+                assert_eq!(slide.legacy_text_rotations, rotations);
                 assert_eq!(slide.legacy_body_box_starts, [0, 1]);
                 assert_eq!(slide.legacy_text_underlines[1], [underline.clone()]);
                 assert_eq!(slide.legacy_outline_levels, [0, 1, 2]);
