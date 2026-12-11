@@ -7201,6 +7201,36 @@ fn generated_doc_preserves_section_line_numbers_and_page_borders() {
 }
 
 #[test]
+fn reopened_generated_doc_can_add_and_remove_a_section_break() {
+    let path = std::env::temp_dir().join(format!("wxele-edit-section-{}.doc", new_chart_id()));
+    let mut source = Document::new(Kind::Document);
+    let text = "Before 東京🦀\nAfter Tiếng Việt";
+    source.set_text(text);
+    crate::formats::save(&mut source, &path).unwrap();
+    let mut legacy = crate::formats::open(&path).unwrap();
+    assert!(docx::set_section_break_before(&mut legacy, 1, SectionStart::Next).unwrap());
+    let landscape = PrintSettings {
+        landscape: true,
+        custom_paper: Some([612., 792.]),
+        ..PrintSettings::default()
+    };
+    docx::set_section_paper(&mut legacy, 1, &landscape, None).unwrap();
+    crate::formats::save(&mut legacy, &path).unwrap();
+    let mut reopened = crate::formats::open(&path).unwrap();
+    assert_eq!(reopened.text(), text);
+    assert_eq!(docx::section_break_before(&reopened, 1).unwrap(), Some(SectionStart::Next));
+    assert_eq!(docx::section_page_settings(&reopened, 1).unwrap().1.size(), landscape.size());
+
+    assert!(docx::remove_section_break_before(&mut reopened, 1).unwrap());
+    crate::formats::save(&mut reopened, &path).unwrap();
+    let reopened = crate::formats::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(reopened.text(), text);
+    assert_eq!(docx::section_break_before(&reopened, 1).unwrap(), None);
+    assert_eq!(reopened.print.size(), landscape.size());
+}
+
+#[test]
 fn reopened_doc_can_edit_paper_stocks_without_a_size_change() {
     let mut source = Document::new(Kind::Document);
     source.set_text("First section\nSecond section");
@@ -8306,7 +8336,15 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
     let mut original = read_doc(source)?;
     let mut bytes = std::fs::read(source).map_err(|error| error.to_string())?;
     let generated = is_generated_doc(&bytes)?;
-    if generated_table_shape(&original)? != generated_table_shape(doc)?
+    let section_boundaries = |doc: &Document| -> Result<Vec<usize>> {
+        Ok(word_document(doc)?.as_ref().map_or_else(Vec::new, |root| {
+            let sections = docx::page_sections(root);
+            sections.iter().take(sections.len().saturating_sub(1))
+                .map(|(end, _)| *end).collect()
+        }))
+    };
+    if (section_boundaries(&original)? != section_boundaries(doc)?
+        || generated_table_shape(&original)? != generated_table_shape(doc)?)
         && (generated || matches_generated_doc_without_marker(&bytes, &original, source)?)
     {
         let mut rebuilt = generated_edit_document(doc)?;
