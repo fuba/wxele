@@ -474,7 +474,7 @@ pub(super) struct BreakGuide {
 }
 
 impl BreakGuide {
-    pub fn can_move_within(self, areas: &[PrintRegion], target: u32) -> bool {
+    pub fn can_move_within(self, sheet: &Sheet, areas: &[PrintRegion], target: u32) -> bool {
         let Some((first, last)) = self.span else {
             return true;
         };
@@ -492,6 +492,8 @@ impl BreakGuide {
                 && (start..end).contains(&target)
                 && span_start <= first
                 && last <= span_end
+                && !gap_hidden(sheet, self.column, start..target + 1)
+                && !gap_hidden(sheet, self.column, target + 1..end + 1)
         })
     }
 
@@ -521,6 +523,7 @@ impl BreakGuide {
 
 #[test]
 fn automatic_break_cannot_move_into_a_separate_print_area() {
+    let sheet = Sheet::new("印刷");
     for column in [false, true] {
         let region = |start, end| {
             PrintRegion::Cells(if column {
@@ -536,12 +539,31 @@ fn automatic_break_cannot_move_into_a_separate_print_area() {
             automatic: true,
         };
         let areas = [region(1, 4), region(6, 9)];
-        assert!(guide.can_move_within(&areas, 3));
-        assert!(!guide.can_move_within(&areas, 4));
-        assert!(!guide.can_move_within(&areas, 7));
-        assert!(guide.can_move_within(&areas[..1], 3));
-        assert!(!guide.can_move_within(&areas[..1], 4));
-        assert!(guide.can_move_within(&[], 7));
+        assert!(guide.can_move_within(&sheet, &areas, 3));
+        assert!(!guide.can_move_within(&sheet, &areas, 4));
+        assert!(!guide.can_move_within(&sheet, &areas, 7));
+        assert!(guide.can_move_within(&sheet, &areas[..1], 3));
+        assert!(!guide.can_move_within(&sheet, &areas[..1], 4));
+        assert!(guide.can_move_within(&sheet, &[], 7));
+    }
+}
+
+#[test]
+fn automatic_break_cannot_move_to_a_hidden_print_area_margin() {
+    let mut sheet = Sheet::new("印刷");
+    sheet.hidden_rows.extend([2, 5, 6, 8]);
+    sheet.hidden_columns.extend([2, 5, 6, 8]);
+    let areas = [PrintRegion::Cells((2, 2, 8, 8))];
+    for column in [false, true] {
+        let guide = BreakGuide {
+            column,
+            position: 3,
+            span: Some((3, 7)),
+            automatic: true,
+        };
+        assert!(!guide.can_move_within(&sheet, &areas, 2));
+        assert!(guide.can_move_within(&sheet, &areas, 6));
+        assert!(!guide.can_move_within(&sheet, &areas, 7));
     }
 }
 

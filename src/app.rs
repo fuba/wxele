@@ -65484,7 +65484,7 @@ impl Grid<'_> {
         );
         let target =
             ui_runtime::grid_break_boundary(&visible, reversed, coordinate, viewport, limit)?;
-        if !drag.guide.can_move_within(&plan.areas, target.0) {
+        if !drag.guide.can_move_within(self.sheet, &plan.areas, target.0) {
             return None;
         }
         source
