@@ -4126,6 +4126,8 @@ fn chart_group_for_write(
     let legend_geometry =
         legend_layout.and_then(|layout| manual_legend_geometry(layout, chart_size));
     let mut unsupported_edits = chart.edits.clone();
+    // The BIFF writer already starts from the chart XML in the restored snapshot.
+    unsupported_edits.restore_source = false;
     unsupported_edits.title_position = false;
     if legend_text.is_some() {
         unsupported_edits.legend_text = LegendTextEdits::default();
@@ -4182,9 +4184,6 @@ fn chart_group_for_write(
         unsupported_edits.pie_ring_names.clear();
         unsupported_edits.pie_ring_ranges.clear();
         unsupported_edits.pie_ring_explosions.clear();
-    }
-    if matches!(group.local(), "scatterChart" | "bubbleChart") {
-        unsupported_edits.restore_source = false;
     }
     let supports_series_order = matches!(group.local(), "barChart" | "areaChart" | "lineChart");
     if supports_series_order {

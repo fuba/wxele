@@ -30895,6 +30895,45 @@ mod format_editor_tests {
         assert_eq!(chart(&app).series.len(), 3);
     }
     #[test]
+    fn xls_chart_print_centering_survives_save_undo_and_redo() {
+        let mut app = app();
+        let path =
+            std::env::temp_dir().join(format!("wxele-chart-centering-{}.xls", new_chart_id()));
+        let _ = app.update(Message::Chart);
+        formats::save(app.doc_mut(), &path).unwrap();
+        *app.doc_mut() = formats::open(&path).unwrap();
+        app.selected_chart = Some(0);
+        let worksheet_centering = app.settings().center_horizontal;
+        for (message, expected) in [
+            (
+                Message::ChartPrintSetup(ChartPrintOption::CenterHorizontal(false)),
+                [false, true],
+            ),
+            (
+                Message::ChartPrintSetup(ChartPrintOption::CenterVertical(false)),
+                [false, false],
+            ),
+            (Message::Undo, [false, true]),
+            (Message::Redo, [false, false]),
+        ] {
+            let _ = app.update(message);
+            formats::save(app.doc_mut(), &path).unwrap();
+            let saved = formats::open(&path).unwrap();
+            let Content::Sheets(sheets) = &saved.content else {
+                unreachable!()
+            };
+            assert_eq!(sheets[0].print.center_horizontal, worksheet_centering);
+            assert_eq!(
+                formats::chart_print_settings(&sheets[0], &sheets[0].charts[0])
+                    .unwrap()
+                    .centering,
+                Some(expected)
+            );
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn new_xls_chart_saves_multiple_series_colors_and_a_linked_title() {
         let mut app = app();
         let path = std::env::temp_dir().join(format!("wxele-new-chart-{}.xls", new_chart_id()));
