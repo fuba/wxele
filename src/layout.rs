@@ -25165,15 +25165,32 @@ fn draw_legend_with_trendlines(
         let language = engine.chart_text_languages.legend.clone();
         let draws = engine.with_text_language(language, |engine| {
             if !overflow {
+                let align = Some(cosmic_text::Align::Left);
+                let (draws, _, measured) = engine.shape_metrics_aligned(
+                    label,
+                    &style,
+                    label_x,
+                    yy,
+                    label_width,
+                    label_height,
+                    align,
+                );
+                if measured <= label_width {
+                    return draws;
+                }
+                // Wrapping cannot split a glyph wider than the entire label.
+                let mut fitted = style.clone();
+                fitted.size *= label_width / measured;
                 return engine
-                    .shape_metrics_aligned(
+                    .shape_with_metrics(
                         label,
-                        &style,
+                        &fitted,
                         label_x,
                         yy,
                         label_width,
                         label_height,
-                        Some(cosmic_text::Align::Left),
+                        align,
+                        style.size * 1.45,
                     )
                     .0;
             }
@@ -34150,6 +34167,35 @@ mod glyph_image_tests {
                 })
                 .collect();
             assert_eq!(labels, "東京大阪", "{side:?}");
+
+            chart.legend_text = Some(Style {
+                size: 22.,
+                ..Style::default()
+            });
+            page.draws.clear();
+            draw_legend(
+                &mut page,
+                &chart,
+                &mut engine,
+                [0., 0., 18., 240.],
+                &items,
+                &[],
+                None,
+            );
+            let labels: String = page
+                .draws
+                .iter()
+                .filter_map(|draw| match draw {
+                    Draw::Glyph(glyph) => {
+                        assert!(glyph.size < 22., "{side:?}");
+                        assert!(glyph.x >= 0. && glyph.x + glyph.advance <= 16.1, "{side:?}");
+                        Some(glyph.unicode.as_str())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(labels, "東京大阪", "{side:?}");
+            chart.legend_text = None;
         }
     }
 
