@@ -4650,6 +4650,34 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn selection_toggles_a_visible_whole_break_across_hidden_rows() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        sheets[0].hidden_rows.extend([2, 3]);
+        sheets[0].print.row_breaks = vec![1, 2, 5];
+        app.selected = (4, 1);
+        app.end = app.selected;
+        let _ = app.update(Message::ToggleWholeBreakAtSelection(false));
+        assert_eq!(app.settings().row_breaks, [5]);
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.settings().row_breaks, [1, 2, 5]);
+
+        app.settings_mut().row_breaks.clear();
+        app.settings_mut().partial_row_breaks = vec![PartialPageBreak {
+            position: 2,
+            first: 1,
+            last: 3,
+        }];
+        app.selected = (4, 1);
+        app.end = app.selected;
+        let _ = app.update(Message::ToggleWholeBreakAtSelection(false));
+        assert!(app.settings().row_breaks.is_empty());
+        assert_eq!(app.status, "同じ位置の部分改ページを先に解除してください");
+    }
+
+    #[test]
     fn selection_toggles_xls_partial_breaks_and_rejects_overlapping_spans() {
         let mut app = app();
         app.doc_mut().path = Some(PathBuf::from("book.xls"));
@@ -52791,6 +52819,14 @@ impl App {
                 };
                 let sheet = &sheets[self.sheet];
                 let same_edge = |a, b| print_breaks::same_edge(sheet, column, a, b);
+                let partial = if column {
+                    &settings.partial_column_breaks
+                } else {
+                    &settings.partial_row_breaks
+                };
+                let has_partial_on_edge = |position| {
+                    partial.iter().any(|span| same_edge(span.position, position))
+                };
                 let candidate;
                 let input = if let Message::MoveWholeBreak { from, to, .. } = message {
                     if same_edge(from, to) || !current.contains(&from) || settings.fit_width {
@@ -52798,6 +52834,10 @@ impl App {
                     }
                     if current.iter().any(|&position| same_edge(position, to)) {
                         self.status = "移動先には既に手動改ページがあります".into();
+                        return Task::none();
+                    }
+                    if has_partial_on_edge(to) {
+                        self.status = "同じ位置の部分改ページを先に解除してください".into();
                         return Task::none();
                     }
                     let mut positions = current
@@ -52816,6 +52856,10 @@ impl App {
                         self.status = "移動先には既に手動改ページがあります".into();
                         return Task::none();
                     }
+                    if has_partial_on_edge(to) {
+                        self.status = "同じ位置の部分改ページを先に解除してください".into();
+                        return Task::none();
+                    }
                     let mut positions = current.clone();
                     positions.push(to);
                     candidate = print_breaks::display_whole(&positions, column);
@@ -52825,9 +52869,12 @@ impl App {
                         return Task::none();
                     };
                     let mut positions = current.clone();
-                    if positions.contains(&position) {
-                        positions.retain(|&existing| existing != position);
-                    } else {
+                    positions.retain(|&existing| !same_edge(existing, position));
+                    if positions.len() == current.len() {
+                        if has_partial_on_edge(position) {
+                            self.status = "同じ位置の部分改ページを先に解除してください".into();
+                            return Task::none();
+                        }
                         positions.push(position);
                     }
                     candidate = print_breaks::display_whole(&positions, column);
