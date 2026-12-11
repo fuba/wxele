@@ -2350,6 +2350,60 @@ fn wrapped_rotated_phonetics_fit_the_autofitted_row_height() {
 }
 
 #[test]
+fn wrapped_rotated_phonetics_do_not_count_alignment_space_as_text() {
+    let cell = Cell {
+        input: "東京".into(),
+        original_input: Some("東京".into()),
+        display: "東京".into(),
+        phonetic_text: Some("とうきょう".into()),
+        phonetic_runs: vec![PhoneticRun {
+            start: 0,
+            end: 2,
+            text: "とうきょう".into(),
+        }],
+        show_phonetic: true,
+        phonetic_alignment: Some(PhoneticAlignment::Center),
+        style: Style {
+            text_rotation: 90,
+            wrap: true,
+            ..Style::default()
+        },
+        ..Cell::default()
+    };
+    let mut engine = TextEngine::default();
+    let (_, height, width) =
+        shape_rotated_phonetic(&mut engine, &cell, &cell.style, 180., text_alignment("left"))
+            .unwrap();
+    for horizontal in ["center", "right"] {
+        let aligned = Cell {
+            style: Style {
+                horizontal: horizontal.into(),
+                ..cell.style.clone()
+            },
+            ..cell.clone()
+        };
+        let (_, aligned_height, aligned_width) =
+            shape_rotated_phonetic(
+                &mut engine,
+                &aligned,
+                &aligned.style,
+                180.,
+                text_alignment(horizontal),
+            )
+            .unwrap();
+        // Ink is sampled at quarter-point increments and can shift with alignment.
+        assert!(
+            (aligned_width - width).abs() < 0.5,
+            "{horizontal}: {aligned_width} vs {width}"
+        );
+        assert!((aligned_height - height).abs() < 0.5);
+        let left_row = required_height(&cell, &mut engine, 90.);
+        let aligned_row = required_height(&aligned, &mut engine, 90.);
+        assert!((aligned_row - left_row).abs() < 0.5);
+    }
+}
+
+#[test]
 fn rotated_uncontrolled_phonetics_use_reading_width_when_the_column_is_autofitted() {
     let mut cell = Cell {
         input: "山".into(),
@@ -4272,12 +4326,10 @@ fn shape_rotated_phonetic(
 ) -> Option<(Vec<Draw>, f32, f32)> {
     let layout = if style.wrap {
         let layout = engine.shape_cell_phonetic(cell, style, width, align, None)?;
-        if cell.phonetic_alignment == Some(PhoneticAlignment::NoControl)
-            && matches!(
-                align,
-                Some(cosmic_text::Align::Center | cosmic_text::Align::Right)
-            )
-            && layout.2 + 0.01 < width
+        if matches!(
+            align,
+            Some(cosmic_text::Align::Center | cosmic_text::Align::Right)
+        ) && layout.2 + 0.01 < width
         {
             // Rotation aligns the measured block, so align its contents to that same block.
             let block_width = (layout.2 + 0.01).max(1.);
