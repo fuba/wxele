@@ -10156,6 +10156,8 @@ mod tests {
             shared.set("containsDate", "1");
             let hidden_date = if kind.starts_with("date") {
                 "1904-01-03T12:00:00"
+            } else if kind == "thisMonth" {
+                "1904-02-03T12:00:00"
             } else {
                 "1905-04-01T12:00:00"
             };
@@ -10219,12 +10221,32 @@ mod tests {
             let today = chrono::NaiveDate::from_ymd_opt(1904, 1, 31).unwrap();
             if kind == "thisMonth" {
                 let next_month = today.succ_opt().unwrap();
-                assert!(refresh::prepare_refresh_at(&dated_filter, 0, (4, 4), next_month).is_err());
-                let Content::Sheets(sheets) = &dated_filter.content else {
+                let mut shifted = dated_filter.clone();
+                refresh::prepare_refresh_at(&shifted, 0, (4, 4), next_month)
+                    .unwrap()
+                    .apply(&mut shifted);
+                let saved = crate::formats::xlsx::write(&shifted).unwrap();
+                let mut reopened = crate::formats::xlsx::read(saved).unwrap();
+                reopened.recalculate();
+                let Content::Sheets(sheets) = &reopened.content else {
                     panic!()
                 };
-                assert_eq!(sheets[0].cell(4, 5).unwrap().number(), Some(7.5));
-                assert!(!dated_filter.pivot_record_edits.contains_key(pivot_path));
+                assert_eq!(
+                    sheets[0].cell(4, 4).unwrap().number(),
+                    Some(
+                        crate::date_format::iso_cell_in(hidden_date, DateSystem::Excel1904)
+                            .unwrap()
+                            .0,
+                    )
+                );
+                let total = sheets[0].cell(2, 2).unwrap().number();
+                assert_eq!(sheets[0].cell(4, 5).unwrap().number(), total);
+                assert_eq!(sheets[0].cell(5, 5).unwrap().number(), total);
+                assert!(
+                    !refresh::prepare_refresh_at(&reopened, 0, (4, 4), next_month)
+                        .unwrap()
+                        .has_changes()
+                );
             }
             let plan = refresh::prepare_refresh_at(&dated_filter, 0, (4, 4), today).unwrap();
             assert_eq!(plan.output[&0], [(4, 5, 8.), (5, 5, 8.)]);

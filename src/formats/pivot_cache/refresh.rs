@@ -4820,20 +4820,19 @@ impl LabelFilter {
         }
     }
 
-    fn includes_for_refresh(&self, key: &RowKey) -> Option<bool> {
+    fn refresh_membership(&self, key: &RowKey) -> Option<[bool; 2]> {
         let saved = self.includes(key)?;
-        if let (
-            Self::RelativeDate {
-                update: Some(update),
-                ..
-            },
-            RowKey::Date(bits),
-        ) = (self, key)
-            && update.current.contains(&f64::from_bits(*bits)) != saved
-        {
-            return None;
-        }
-        Some(saved)
+        let current = match (self, key) {
+            (
+                Self::RelativeDate {
+                    update: Some(update),
+                    ..
+                },
+                RowKey::Date(bits),
+            ) => update.current.contains(&f64::from_bits(*bits)),
+            _ => saved,
+        };
+        Some([saved, current])
     }
 }
 
@@ -5002,7 +5001,7 @@ fn numeric_date_filter_keeps_fractional_boundaries() {
 }
 
 #[test]
-fn relative_date_refresh_updates_bounds_only_for_stable_membership() {
+fn relative_date_refresh_distinguishes_saved_and_current_membership() {
     let xml = br#"<pivotTableDefinition><filters><filter fld="0" type="thisMonth"><autoFilter><filterColumn colId="0"><dynamicFilter type="thisMonth" valIso="2024-03-01T00:00:00" maxValIso="2024-04-02T00:00:00"/></filterColumn></autoFilter></filter></filters></pivotTableDefinition>"#;
     let mut table = super::super::xml::parse(xml).unwrap();
     let filter = table.child("filters").unwrap().child("filter").unwrap();
@@ -5010,16 +5009,16 @@ fn relative_date_refresh_updates_bounds_only_for_stable_membership() {
     let filter = LabelFilter::read(filter, DateSystem::Excel1904, Some(today)).unwrap();
     let key = |date| RowKey::Date(number_key(cache_date_serial(date).unwrap()));
     assert_eq!(
-        filter.includes_for_refresh(&key("2024-03-31T12:00:00")),
-        Some(true)
+        filter.refresh_membership(&key("2024-03-31T12:00:00")),
+        Some([true, true])
     );
     assert_eq!(
-        filter.includes_for_refresh(&key("2024-02-29T12:00:00")),
-        Some(false)
+        filter.refresh_membership(&key("2024-02-29T12:00:00")),
+        Some([false, false])
     );
     assert_eq!(
-        filter.includes_for_refresh(&key("2024-04-01T12:00:00")),
-        None
+        filter.refresh_membership(&key("2024-04-01T12:00:00")),
+        Some([true, false])
     );
     assert_eq!(filter.includes(&key("2024-04-01T12:00:00")), Some(true));
     let LabelFilter::RelativeDate {
@@ -6745,15 +6744,17 @@ fn update_records(
                 } else {
                     column_key.as_ref()?
                 };
-            if !filter.includes_for_refresh(filter_key)? {
-                included = [false; 2];
+            let [before, after] = filter.refresh_membership(filter_key)?;
+            included[0] &= before;
+            included[1] &= after;
+            if included == [false; 2] {
                 break;
             }
         }
         if !included.into_iter().any(|included| included) {
             continue;
         }
-        if !filters.is_empty() || matrix.is_some() {
+        if !filters.is_empty() || !fields.label_filters.is_empty() || matrix.is_some() {
             let bucket = (key.clone(), column_key.clone());
             if included[0] && !appended {
                 included_buckets[0].insert(bucket.clone());
