@@ -25091,13 +25091,14 @@ fn draw_legend_with_trendlines(
             } else if line_chart {
                 let series_index = series_indices.get(i).copied().unwrap_or(i);
                 let series = chart.series.get(series_index);
+                let sample_width = (label_offset - 3.).min(16.);
                 if scatter.is_none_or(|(connect, _)| connect)
                     && color[3] > 0
                     && let Some(sample) = styled_series_line(
                         &Draw::Line {
                             x: xx,
                             y: center_y,
-                            x2: xx + (label_offset - 3.).min(16.),
+                            x2: xx + sample_width,
                             y2: center_y,
                             width: 1.5,
                             color: [20, 130, 120],
@@ -25122,7 +25123,7 @@ fn draw_legend_with_trendlines(
                         } else {
                             *color
                         },
-                        xx + 8.,
+                        xx + sample_width / 2.,
                         center_y,
                         10,
                     )
@@ -34387,7 +34388,12 @@ mod glyph_image_tests {
     #[test]
     fn short_vertical_legend_shows_both_series_names() {
         let chart: Chart = serde_json::from_value(serde_json::json!({
-            "kind": "折れ線", "range": "A1:B4", "title": "", "legend_position": "Right"
+            "kind": "折れ線", "range": "A1:B4", "title": "", "legend_position": "Right",
+            "series": [
+                {"name": "1st Column", "color": [20, 130, 120, 255]},
+                {"name": "2nd Column", "color": [120, 20, 130, 255],
+                 "marker": {"symbol": "plus", "size": 10}}
+            ]
         }))
         .unwrap();
         let items = [
@@ -34400,14 +34406,15 @@ mod glyph_image_tests {
             label: String::new(),
             draws: vec![],
         };
-        draw_legend(
+        draw_legend_with_trendlines(
             &mut page,
             &chart,
             &mut TextEngine::default(),
             [0., 0., 79., 35.],
             &items,
-            &[],
+            (&[0, 1], &["棒", "折れ線"]),
             None,
+            &[],
         );
         let labels: String = page
             .draws
@@ -34418,6 +34425,24 @@ mod glyph_image_tests {
             })
             .collect();
         assert_eq!(labels, "1st Column2nd Column");
+        assert!(page.draws.iter().any(
+            |draw| matches!(draw, Draw::Rect { color: [20, 130, 120], .. })
+        ));
+        let (midpoint, line_y) = page.draws.iter().find_map(|draw| match draw {
+            Draw::Line { x, x2, y, color: [120, 20, 130], .. } => Some(((x + x2) / 2., *y)),
+            _ => None,
+        }).unwrap();
+        let marker = page.draws.iter().find_map(|draw| match draw {
+            Draw::Path { commands, stroke: Some(stroke), .. } if stroke.color == [120, 20, 130, 255] => {
+                Some(commands.as_slice())
+            }
+            _ => None,
+        }).unwrap();
+        assert!(matches!(
+            marker,
+            [PathCommand::Move(_), PathCommand::Line(_), PathCommand::Move([x, top]), PathCommand::Line([_, bottom])]
+                if (*x - midpoint).abs() < 0.001 && ((*top + *bottom) / 2. - line_y).abs() < 0.001
+        ));
     }
 
     #[test]
