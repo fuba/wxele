@@ -18455,6 +18455,53 @@ fn draw_referenced_pie(
     page.draws.extend(title);
 }
 
+#[test]
+fn literal_pie_value_labels_use_the_chart_date_system() {
+    let sheet = Sheet::new("集計");
+    let sources = [Some(GroupedChartSeriesSource {
+        categories: None,
+        literal_categories: None,
+        literal_category_numbers: None,
+        category_levels: None,
+        values: None,
+        literal_values: Some(ChartLiteralValues {
+            count: 1,
+            points: [(0, "10".into())].into(),
+            format: "yyyy-mm-dd".into(),
+        }),
+        name: None,
+    })];
+    let mut engine = TextEngine::default();
+    for kind in ["円", "ドーナツ"] {
+        let mut chart = Chart::new("", kind, "A1:B1");
+        chart.pie.labels.default.value = true;
+        chart.pie.labels.default.number_format_source_linked = true;
+        chart.source_xml = Some(br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:date1904 val="1"/></c:chartSpace>"#.to_vec().into());
+        let mut page = Page {
+            width: 600.,
+            height: 420.,
+            draws: Vec::new(),
+            label: String::new(),
+        };
+        draw_referenced_pie(
+            &mut page,
+            (&sheet, std::slice::from_ref(&sheet), &sources),
+            &chart,
+            &mut engine,
+            [0., 0., 600., 420.],
+        );
+        let text: String = page
+            .draws
+            .iter()
+            .filter_map(|draw| match draw {
+                Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(text.contains("1904-01-11"), "{kind}: {text}");
+    }
+}
+
 fn max_visible_bubble_outline(
     chart: &Chart,
     sizes: &[Vec<Option<f64>>],
@@ -28409,6 +28456,11 @@ fn draw_pie_chart(
             inner_radius + thickness
         };
         let (value_sheet, value_range, literal_format) = source;
+        let value_date_system = if value_range.is_none() && literal_format.is_some() {
+            crate::formats::charts::literal_chart_date_system(chart).unwrap_or(sheet.date_system)
+        } else {
+            value_sheet.date_system
+        };
         let max = values.iter().map(|(_, v, _)| v.abs()).fold(0., f64::max);
         if max == 0. {
             continue;
@@ -28481,7 +28533,7 @@ fn draw_pie_chart(
                         chart.prefer_cached_points,
                     ),
                 ),
-                (source_format, value_sheet.date_system),
+                (source_format, value_date_system),
             ) {
                 let inner = inner_radius / radius;
                 let distance = match options.position {
