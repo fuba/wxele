@@ -52507,8 +52507,9 @@ impl App {
                     let references: Option<Vec<_>> = formats::xlsx::print_area_draft_members(input)
                         .into_iter()
                         .map(|member| {
-                            let normalized =
-                                formats::xlsx::normalize_print_area_draft_qualifier(member);
+                            let normalized = formats::xlsx::normalize_print_area_draft_qualifier(
+                                member, sheet_name,
+                            );
                             let reference = formats::xlsx::local_print_reference(
                                 normalized.as_deref().unwrap_or(member),
                                 sheet_name,
@@ -52993,7 +52994,10 @@ impl App {
                             .into_iter()
                             .map(|member| {
                                 let normalized_member =
-                                    formats::xlsx::normalize_print_area_draft_qualifier(member);
+                                    formats::xlsx::normalize_print_area_draft_qualifier(
+                                        member,
+                                        &sheet.name,
+                                    );
                                 let candidate = normalized_member.as_deref().unwrap_or(member);
                                 let atom = candidate
                                     .strip_prefix('=')

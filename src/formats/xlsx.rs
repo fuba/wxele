@@ -5407,7 +5407,7 @@ fn split_print_areas(value: &str, allow_japanese_separators: bool) -> Vec<&str> 
     areas
 }
 
-pub(crate) fn normalize_print_area_draft_qualifier(member: &str) -> Option<String> {
+pub(crate) fn normalize_print_area_draft_qualifier(member: &str, sheet: &str) -> Option<String> {
     let offset = member.rfind(['!', '！'])?;
     let separator = member[offset..].chars().next()?;
     let (prefix, scope) = member[..offset].strip_prefix('=').map_or(
@@ -5416,11 +5416,33 @@ pub(crate) fn normalize_print_area_draft_qualifier(member: &str) -> Option<Strin
     );
     let scope = scope.trim();
     let reference = member[offset + separator.len_utf8()..].trim_start();
-    let scope = match scope.strip_prefix('＇').and_then(|s| s.strip_suffix('＇')) {
-        Some(name) => format!("'{}'", name.replace("＇＇", "＇").replace('\'', "''")),
-        None => scope.to_owned(),
+    let fullwidth_quoted = scope.strip_prefix('＇').and_then(|s| s.strip_suffix('＇'));
+    let candidate = format!("{scope}!{reference}");
+    let is_literal = local_print_reference(&candidate, sheet).is_some();
+    if is_literal && fullwidth_quoted.is_none() {
+        return Some(format!("{prefix}{candidate}"));
+    }
+    let name = if is_literal {
+        sheet.to_owned()
+    } else {
+        fullwidth_quoted?.replace("＇＇", "＇")
     };
-    Some(format!("{prefix}{scope}!{reference}"))
+    let name = name.replace('\'', "''");
+    Some(format!("{prefix}'{name}'!{reference}"))
+}
+
+#[test]
+fn print_draft_qualifiers_keep_literal_fullwidth_apostrophes_in_sheet_names() {
+    let input = "＇売上,東京＇ ！ Ａ１";
+    assert_eq!(print_area_draft_members(input), [input]);
+    assert_eq!(
+        normalize_print_area_draft_qualifier(input, "＇売上,東京＇").as_deref(),
+        Some("'＇売上,東京＇'!Ａ１")
+    );
+    assert_eq!(
+        normalize_print_area_draft_qualifier(input, "売上,東京").as_deref(),
+        Some("'売上,東京'!Ａ１")
+    );
 }
 
 fn print_quoted(quote: &mut Option<char>, ch: char) -> bool {
