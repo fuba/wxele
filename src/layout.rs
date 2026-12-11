@@ -18523,6 +18523,51 @@ fn radar_span_keeps_errors_as_gaps() {
 }
 
 #[test]
+fn radar_uses_available_category_names_without_showing_hidden_points() {
+    let mut sheet = Sheet::new("集計");
+    sheet.hidden_rows.insert(2);
+    for (row, primary, fallback) in [
+        (1, "", "東京"),
+        (2, "", "非表示"),
+        (3, "釜山", "代替"),
+        (4, "台北", "別名"),
+    ] {
+        for (column, text) in [(1, primary), (3, fallback)] {
+            let cell = sheet.ensure_cell(row, column);
+            cell.display = text.into();
+            cell.value = text.into();
+            cell.value_type = 2;
+        }
+        for column in [2, 4] {
+            let cell = sheet.ensure_cell(row, column);
+            cell.value = row.to_string();
+            cell.value_type = 1;
+        }
+    }
+    let mut chart: Chart = serde_json::from_value(serde_json::json!({
+        "title": "", "kind": "レーダー", "range": "A1:B4",
+        "series": [
+            { "name": "第一", "range": "A1:B4", "color": [30, 60, 100, 255] },
+            { "name": "第二", "range": "C1:D4", "color": [80, 120, 90, 255] }
+        ]
+    })).unwrap();
+    chart.pie.visible_only = true;
+    let page = chart_surface_in_workbook(
+        &sheet, std::slice::from_ref(&sheet), &chart, &mut TextEngine::default(), 480., 320.,
+    );
+    let text: String = page.draws.iter().filter_map(|draw| match draw {
+        Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+        _ => None,
+    }).collect();
+    for name in ["東京", "釜山", "台北"] {
+        assert!(text.contains(name), "{text}");
+    }
+    for name in ["非表示", "代替", "別名"] {
+        assert!(!text.contains(name), "{text}");
+    }
+}
+
+#[test]
 fn compact_radar_avoids_overlapping_unicode_category_labels() {
     let mut sheet = Sheet::new("集計");
     for row in 1..=12 {
@@ -18887,10 +18932,13 @@ fn draw_radar_chart(
             (data, color)
         })
         .collect();
-    let mut labels = std::collections::BTreeMap::new();
+    let mut labels = std::collections::BTreeMap::<u32, &str>::new();
     for (values, _) in &series {
         for (label, _, index) in values {
-            labels.entry(*index).or_insert(label.as_str());
+            let category = labels.entry(*index).or_default();
+            if category.trim().is_empty() {
+                *category = label;
+            }
         }
     }
     let heading = chart_heading(
