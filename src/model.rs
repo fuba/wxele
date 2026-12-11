@@ -2666,6 +2666,8 @@ impl HeaderFooterVariants {
 }
 pub fn repeat_range(s: &str) -> Option<(u32, u32)> {
     let (a, b) = s.split_once(':')?;
+    let a = a.strip_prefix('$').unwrap_or(a);
+    let b = b.strip_prefix('$').unwrap_or(b);
     let a = a.parse::<u32>().ok()?;
     let b = b.parse::<u32>().ok()?;
     if a == 0 || b < a || b > 1_048_576 {
@@ -2675,6 +2677,8 @@ pub fn repeat_range(s: &str) -> Option<(u32, u32)> {
 }
 pub fn repeat_columns(s: &str) -> Option<(u32, u32)> {
     let (a, b) = s.split_once(':')?;
+    let a = a.strip_prefix('$').unwrap_or(a);
+    let b = b.strip_prefix('$').unwrap_or(b);
     if !a.bytes().all(|c| c.is_ascii_alphabetic()) || !b.bytes().all(|c| c.is_ascii_alphabetic()) {
         return None;
     }

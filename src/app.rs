@@ -4718,7 +4718,7 @@ mod format_editor_tests {
     #[test]
     fn repeat_titles_apply_after_validation_and_survive_xlsx_save() {
         let mut app = app();
-        let _ = app.update(Message::RepeatRows("１：２".into()));
+        let _ = app.update(Message::RepeatRows("＄１：＄２".into()));
         assert!(app.settings().repeat_rows.is_empty());
         let _ = app.update(Message::ApplyRepeatTitles(false));
         assert_eq!(app.settings().repeat_rows, "1:2");
@@ -4731,7 +4731,7 @@ mod format_editor_tests {
         let _ = app.update(Message::RepeatColumns("IV:IW".into()));
         let _ = app.update(Message::ApplyRepeatTitles(true));
         assert!(app.settings().repeat_columns.is_empty());
-        let _ = app.update(Message::RepeatColumns("　ａ：ｂ　".into()));
+        let _ = app.update(Message::RepeatColumns("　＄ａ：＄ｂ　".into()));
         let _ = app.update(Message::ApplyRepeatTitles(true));
         assert_eq!(app.settings().repeat_columns, "A:B");
         let file =
