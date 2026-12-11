@@ -21608,9 +21608,9 @@ fn draw_single_chart(
             };
             let budget = (plot_width / label_span).floor().max(1.) as usize;
             let mut labels: Vec<_> =
-                date_label_indices(&ticks, dates.bounds, plot_width, label_span, budget)
-                    .map(|index| {
-                        let date = ticks[index];
+                date_axis_labels(&ticks, dates.bounds, (plot_width, label_span, budget), format, dates.system)
+                    .into_iter()
+                    .map(|(date, label)| {
                         (
                             date_tick_position(
                                 date,
@@ -21618,14 +21618,15 @@ fn draw_single_chart(
                                 chart.axes.category_reversed,
                                 [left, plot_width],
                             ),
-                            date,
+                            label,
                         )
                     })
                     .collect();
             if chart.axes.category_reversed {
                 labels.reverse();
             }
-            for (index, &(position, date)) in labels.iter().enumerate() {
+            for (index, (position, label)) in labels.iter().enumerate() {
+                let position = *position;
                 let left_edge = index
                     .checked_sub(1)
                     .map_or(x + 4., |prior| (labels[prior].0 + position) / 2.)
@@ -21634,11 +21635,9 @@ fn draw_single_chart(
                     .get(index + 1)
                     .map_or(x + w - 4., |(next, _)| (next + position) / 2.)
                     .min(x + w - 4.);
-                let label =
-                    crate::number_format::numeric_in(&date.to_string(), format, dates.system);
                 let rotation = chart.category_labels.label_rotation;
                 let (_, _, measured) = engine.shape_metrics(
-                    &label,
+                    label,
                     &label_style,
                     0.,
                     0.,
@@ -21655,7 +21654,7 @@ fn draw_single_chart(
                 draw_centered_category_label(
                     axis_labels.as_deref_mut().unwrap_or(&mut page.draws),
                     engine,
-                    &label,
+                    label,
                     [center, label_y, span],
                     [left_edge, right_edge],
                     (
@@ -25797,17 +25796,17 @@ fn chart_tick_label_in(value: f64, format: &str, system: DateSystem) -> String {
     }
 }
 
-fn numeric_tick_labels(
+fn tick_label_candidates(
     ticks: &[f64],
-    budget: usize,
     divisor: f64,
     format: &str,
     system: DateSystem,
+    label_for: impl Fn(f64, &str, DateSystem) -> String,
 ) -> Vec<(usize, String)> {
     let mut candidates: Vec<_> = ticks
         .iter()
         .enumerate()
-        .map(|(index, value)| (index, chart_tick_label_in(value / divisor, format, system)))
+        .map(|(index, value)| (index, label_for(value / divisor, format, system)))
         .filter(|(_, label)| !label.trim().is_empty())
         .collect();
     if crate::number_format::has_calendar_section(format) {
@@ -25817,6 +25816,17 @@ fn numeric_tick_labels(
                 && crate::number_format::is_calendar_number(ticks[previous.0] / divisor, format)
         });
     }
+    candidates
+}
+
+fn numeric_tick_labels(
+    ticks: &[f64],
+    budget: usize,
+    divisor: f64,
+    format: &str,
+    system: DateSystem,
+) -> Vec<(usize, String)> {
+    let candidates = tick_label_candidates(ticks, divisor, format, system, chart_tick_label_in);
     let mut selected = axis_label_indices(candidates.len(), budget).peekable();
     let mut labels: Vec<_> = candidates
         .into_iter()
@@ -27031,6 +27041,55 @@ fn date_label_indices(
     })
 }
 
+fn date_axis_labels(
+    ticks: &[f64],
+    bounds: [f64; 2],
+    (extent, spacing, budget): (f32, f32, usize),
+    format: &str,
+    system: DateSystem,
+) -> Vec<(f64, String)> {
+    let candidates = tick_label_candidates(ticks, 1., format, system, |date, format, system| {
+        crate::number_format::numeric_in(&date.to_string(), format, system)
+    });
+    let dates: Vec<_> = candidates.iter().map(|(index, _)| ticks[*index]).collect();
+    let mut selected = date_label_indices(&dates, bounds, extent, spacing, budget).peekable();
+    candidates
+        .into_iter()
+        .enumerate()
+        .filter_map(|(slot, (index, label))| {
+            selected.next_if_eq(&slot).map(|_| (ticks[index], label))
+        })
+        .collect()
+}
+
+#[test]
+fn category_date_axis_keeps_distinct_dates_when_subday_ticks_share_a_label() {
+    let ticks = [42739., 42739.25, 42739.5, 42740., 42741.];
+    let labels = date_axis_labels(
+        &ticks,
+        [42739., 42741.],
+        (200., 25., 3),
+        "yyyy-mm-dd",
+        DateSystem::Excel1904,
+    );
+    assert_eq!(
+        labels,
+        [
+            (42739., "2021-01-05".into()),
+            (42740., "2021-01-06".into()),
+            (42741., "2021-01-07".into()),
+        ]
+    );
+    let labels = date_axis_labels(
+        &[-1., 0., 1., 2.],
+        [-1., 2.],
+        (200., 25., 2),
+        "0;;",
+        DateSystem::Excel1900,
+    );
+    assert_eq!(labels, [(1., "1".into()), (2., "2".into())]);
+}
+
 fn fit_date_label_slot(
     center: f32,
     measured_width: f32,
@@ -28176,22 +28235,23 @@ fn draw_horizontal_bars(
             let budget = (axis_height / spacing).floor().max(1.) as usize;
             let format = dates.label_format(&chart.category_labels);
             let mut labels: Vec<_> =
-                date_label_indices(&ticks, dates.bounds, axis_height, spacing, budget)
-                    .map(|index| {
-                        let date = ticks[index];
+                date_axis_labels(&ticks, dates.bounds, (axis_height, spacing, budget), format, dates.system)
+                    .into_iter()
+                    .map(|(date, label)| {
                         let center = date_tick_position(
                             date,
                             dates.bounds,
                             !axes.category_reversed,
                             [top, axis_height],
                         );
-                        (center, date)
+                        (center, label)
                     })
                     .collect();
             if !axes.category_reversed {
                 labels.reverse();
             }
-            for (index, &(position, date)) in labels.iter().enumerate() {
+            for (index, (position, label)) in labels.iter().enumerate() {
+                let position = *position;
                 let upper = index
                     .checked_sub(1)
                     .map_or(top, |prior| (labels[prior].0 + position) / 2.);
@@ -28209,7 +28269,7 @@ fn draw_horizontal_bars(
                 draw_label(
                     axis_labels.as_deref_mut().unwrap_or(&mut page.draws),
                     engine,
-                    &crate::number_format::numeric_in(&date.to_string(), format, dates.system),
+                    label,
                     center,
                     height,
                 );
