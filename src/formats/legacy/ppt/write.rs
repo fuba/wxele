@@ -2209,12 +2209,19 @@ mod tests {
             let part = self::slides(&converted)[0].source_part.clone().unwrap();
             let package = std::sync::Arc::make_mut(converted.package.as_mut().unwrap());
             let mut root = package.get(&part)?;
-            let body_shape = root
+            let mut shapes = root
                 .child_mut("cSld").unwrap()
                 .child_mut("spTree").unwrap()
                 .elements_mut()
-                .filter(|node| node.local() == "sp")
-                .nth(1).unwrap();
+                .filter(|node| node.local() == "sp");
+            let title_shape = shapes.next().unwrap();
+            title_shape
+                .child_mut("txBody")
+                .unwrap()
+                .child_mut("bodyPr")
+                .unwrap()
+                .push(crate::formats::xml::Element::new("a:noAutofit"));
+            let body_shape = shapes.next().unwrap();
             body_shape
                 .child_mut("txBody")
                 .unwrap()
@@ -2224,6 +2231,14 @@ mod tests {
             let transform = body_shape.child_mut("spPr").unwrap().child_mut("xfrm").unwrap();
             transform.child_mut("off").unwrap().set("x", "682865");
             transform.child_mut("ext").unwrap().set("cx", "5715240");
+            let second_body_shape = shapes.next().unwrap();
+            second_body_shape
+                .child_mut("txBody")
+                .unwrap()
+                .child_mut("bodyPr")
+                .unwrap()
+                .push(crate::formats::xml::Element::new("a:normAutofit"));
+            drop(shapes);
             package.put(&part, &root);
             package.write(&modern)?;
             let mut converted = crate::formats::open(&modern)?;
@@ -2253,6 +2268,7 @@ mod tests {
                 assert_eq!(slide.legacy_outline_levels, [0, 1, 2]);
                 assert_eq!(slide.legacy_outline_bullets, [None, Some('◆'), None]);
                 assert!(slide.legacy_text_emphasis[0].baseline_shifts.is_empty());
+                assert!(slide.legacy_text_emphasis[0].font_sizes.is_empty());
                 assert_eq!(
                     slide.legacy_text_emphasis[1].baseline_shifts,
                     [(0.."第一段".len(), 32_000), (underline.clone(), -25_000)]

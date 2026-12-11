@@ -1871,10 +1871,26 @@ fn legacy_export_frame_coordinates(shape: &Element) -> Option<[&str; 4]> {
 }
 
 fn legacy_export_autofit(properties: Option<&Element>) -> Option<(&Element, u32)> {
-    let fit = properties?.child_ns("normAutofit", A)?;
-    let scale = super::colors::drawing_percentage(fit.attr("fontScale")?)?;
+    let properties = properties?;
+    let mut choices = properties.elements().filter(|element| {
+        element.namespace_uri() == Some(A)
+            && matches!(element.local(), "noAutofit" | "normAutofit" | "spAutoFit")
+    });
+    let fit = choices.next()?;
+    if choices.next().is_some() || !fit.children.is_empty() {
+        return None;
+    }
+    if fit.local() == "noAutofit" && fit.attrs.is_empty() {
+        return Some((fit, 1_000_000));
+    }
+    if fit.local() != "normAutofit" {
+        return None;
+    }
+    let scale = match fit.attr("fontScale") {
+        Some(value) => super::colors::drawing_percentage(value)?,
+        None => 1.,
+    };
     if !(0.01..=1.).contains(&scale)
-        || !fit.children.is_empty()
         || fit.attrs.iter().any(|(name, value)| {
             name != "fontScale"
                 && (name != "lnSpcReduction"
