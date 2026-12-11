@@ -5861,6 +5861,7 @@ struct SheetNoteDrawing {
     bounds: [f32; 4],
     origin: [f64; 2],
     box_bounds: [f64; 4],
+    frame: Option<[[f64; 4]; 4]>,
     connector: Option<[[f64; 2]; 4]>,
     page: Page,
 }
@@ -5869,9 +5870,16 @@ const NOTE_CONNECTOR_WIDTH: f32 = 0.6;
 
 impl SheetNoteDrawing {
     fn intersects(&self, tile @ [left, top, right, bottom]: [f64; 4]) -> bool {
-        let [x, y, w, h] = self.box_bounds;
-        (w > 0. && h > 0. && x < right && x + w > left && y < bottom && y + h > top)
+        self.painted_boxes().any(|[x, y, w, h]| {
+            x < right && x + w > left && y < bottom && y + h > top
+        })
             || self.connector_intersects(tile)
+    }
+
+    fn painted_boxes(&self) -> impl Iterator<Item = [f64; 4]> + '_ {
+        std::iter::once(self.box_bounds)
+            .chain(self.frame.iter().flatten().copied())
+            .filter(|bounds| bounds[2] > 0. && bounds[3] > 0.)
     }
 
     fn connector_intersects(&self, [left, top, right, bottom]: [f64; 4]) -> bool {
@@ -5936,6 +5944,21 @@ fn note_drawing_with_ink(
     );
     let [mut left, mut top, ink_width, ink_height] = box_bounds;
     let (mut right, mut bottom) = (left + ink_width, top + ink_height);
+    let frame = (text_only_ink.is_some() && box_pad > 0.).then(|| {
+        let width = 2. * box_pad;
+        [
+            [x, y - box_pad, w, width],
+            [x, y + h - box_pad, w, width],
+            [x - box_pad, y, width, h],
+            [x + w - box_pad, y, width, h],
+        ]
+    });
+    if frame.is_some() {
+        left = left.min(x - box_pad);
+        top = top.min(y - box_pad);
+        right = right.max(x + w + box_pad);
+        bottom = bottom.max(y + h + box_pad);
+    }
     let wings = (distance > 0.5).then(|| {
         let (dx, dy) = ((bx - cx) / distance, (by - cy) / distance);
         let arrow = distance.min(4.);
@@ -5962,6 +5985,7 @@ fn note_drawing_with_ink(
             bounds: bounds.map(|value| value as f32),
             origin: [x, y],
             box_bounds,
+            frame,
             connector,
             page,
         };
@@ -5974,6 +5998,7 @@ fn note_drawing_with_ink(
             bounds: [left, top, width, height].map(|value| value as f32),
             origin: [left, top],
             box_bounds,
+            frame,
             connector,
             page,
         };
@@ -6022,6 +6047,7 @@ fn note_drawing_with_ink(
         bounds: [left, top, width, height].map(|value| value as f32),
         origin: [left, top],
         box_bounds,
+        frame,
         connector,
         page,
     }
@@ -8902,8 +8928,8 @@ fn prepare_sheet_print_drawings(
                 draws: Vec::new(),
             };
             let render = renderer.is_some();
-            let text_only = note.fill.is_none() && note.stroke.is_none();
-            if !render && !text_only {
+            let transparent_box = note.fill.is_none() && note.stroke.is_none_or(|(_, width)| width > 0.);
+            if !render && !transparent_box {
                 drawings.notes.push(note_drawing(
                     sheet,
                     note.cell,
@@ -9108,11 +9134,12 @@ fn prepare_sheet_print_drawings(
                 }
                 page.draws.push(Draw::EndClip);
             }
-            let text_only_ink = text_only.then(|| {
+            let text_only_ink = transparent_box.then(|| {
                 let (right, bottom) = (left + text_width, top + text_height);
                 let clip = [[[left, top], [right, top], [right, bottom], [left, bottom]]];
                 page.draws
                     .iter()
+                    .skip(if note.stroke.is_some() { 4 } else { 0 })
                     .filter_map(|draw| {
                         let edges = match draw {
                             Draw::Glyph(glyph) => {
@@ -9141,7 +9168,7 @@ fn prepare_sheet_print_drawings(
                 render,
                 text_only_ink,
             );
-            if drawing.box_bounds[2] > 0. || drawing.connector.is_some() {
+            if drawing.painted_boxes().next().is_some() || drawing.connector.is_some() {
                 drawings.notes.push(drawing);
             }
         }
@@ -9589,21 +9616,17 @@ fn print_region_extent(
     let occupied = &drawings.occupied;
     let note_extent = |bands: &[(f64, f64)], note: &SheetNoteDrawing, axis: usize| {
         let across = 1 - axis;
-        let bounds = note.box_bounds;
         let edge = bands
             .iter()
             .filter(|&&(_, width)| width > 0.)
             .flat_map(|&(start, width)| {
-                let box_edge = (bounds[2] > 0. && bounds[3] > 0. && print_band_overlaps(
-                    (start, width),
-                    bounds[axis],
-                    bounds[axis + 2] as f32,
-                    true,
-                ))
-                .then(|| bounds[across] + bounds[across + 2]);
+                let box_edges = note.painted_boxes().filter_map(move |bounds| {
+                    print_band_overlaps((start, width), bounds[axis], bounds[axis + 2] as f32, true)
+                        .then(|| bounds[across] + bounds[across + 2])
+                });
                 note.connector_spans(axis, start, start + width)
                     .map(|span| span[1])
-                    .chain(box_edge)
+                    .chain(box_edges)
             })
             .reduce(f64::max)?;
         let mut end = [0.; 2];
@@ -10378,6 +10401,7 @@ fn whole_axis_print_extent_only_includes_note_bounds_in_printed_bands() {
             bounds: [55., 25., 20., 10.],
             origin: [55., 25.],
             box_bounds: [55., 25., 20., 10.],
+            frame: None,
             connector: None,
             page: Page {
                 width: 20.,
@@ -12177,6 +12201,7 @@ fn note_connector_page_coverage_uses_the_painted_stroke() {
         bounds: [0., 0., 20., 20.],
         origin: [0.; 2],
         box_bounds: [10., 10., 10., 10.],
+        frame: None,
         connector: Some([[0., 0.], [10., 10.], [1., 1.], [1., 1.]]),
         page: Page {
             width: 20.,
@@ -12288,6 +12313,7 @@ fn inferred_blank_tiles_ignore_notes_outside_the_print_area() {
             bounds: [55., 0., 80., 10.],
             origin: [55., 0.],
             box_bounds: [55., 0., 80., 10.],
+            frame: None,
             connector: None,
             page: Page {
                 width: 80.,
@@ -33851,7 +33877,7 @@ fn note_box_stroke_extends_guide_and_print_bounds_past_the_cell_edge() {
 }
 
 #[test]
-fn unframed_print_note_uses_its_text_extent_in_guides_and_rendering() {
+fn transparent_print_note_uses_text_and_border_extents_in_guides_and_rendering() {
     let mut sheet = Sheet::new("印刷");
     sheet.default_column_width = 40.;
     sheet.default_row_height = 24.;
@@ -33879,19 +33905,25 @@ fn unframed_print_note_uses_its_text_extent_in_guides_and_rendering() {
         },
     );
     let mut engine = TextEngine::default();
-    for renderer in [None, Some(&mut engine)] {
-        let drawings = prepare_sheet_print_drawings(
-            (&sheet, std::slice::from_ref(&sheet), None, &sheet.print),
-            &[],
-            SheetObjectDisplay::All,
-            (renderer, &mut PictureCache::default()),
-        )
-        .unwrap();
-        assert_eq!(drawings.notes.len(), 1);
-        assert_eq!(
-            sheet_print_rectangles(&sheet, &sheet.print, &drawings, &[], false).unwrap(),
-            [(1, 1, 1, 1)]
-        );
+    for (stroke, last_column) in [(None, 1), (Some(([0; 3], 0.75)), 4)] {
+        sheet.legacy_notes.get_mut("A1").unwrap().appearance.stroke = stroke;
+        for renderer in [None, Some(&mut engine)] {
+            let drawings = prepare_sheet_print_drawings(
+                (&sheet, std::slice::from_ref(&sheet), None, &sheet.print),
+                &[],
+                SheetObjectDisplay::All,
+                (renderer, &mut PictureCache::default()),
+            )
+            .unwrap();
+            assert_eq!(drawings.notes.len(), 1);
+            let note = &drawings.notes[0];
+            assert!(!note.intersects([60., 5., 100., 15.]));
+            assert_eq!(note.intersects([60., 0., 100., 1.]), stroke.is_some());
+            assert_eq!(
+                sheet_print_rectangles(&sheet, &sheet.print, &drawings, &[], false).unwrap(),
+                [(1, 1, 1, last_column)]
+            );
+        }
     }
 }
 
