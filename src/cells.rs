@@ -4580,7 +4580,11 @@ fn text_and_accounting_underline(
 ) -> Vec<Draw> {
     let mut draws = cell_text_draws_clipped(cell, engine, rect, clip, scale_and_system, repeats);
     let count = accounting_underline_count(cell);
-    if draws.is_empty() || count == 0 {
+    if count == 0
+        || cell.display.is_empty()
+        || !cell.style.size.is_finite()
+        || cell.style.size <= 0.
+    {
         return draws;
     }
     let [x, y, w, h] = cell_bounds;
@@ -4645,6 +4649,29 @@ fn accounting_underline_stays_with_the_cell_when_text_overflows() {
         assert_eq!((x, x2, y2), (2., 38., y));
         assert!((25. ..30.).contains(&y));
     }
+}
+
+#[test]
+fn accounting_underline_prints_in_a_row_too_short_for_the_cell_value() {
+    let mut cell = Cell::default();
+    cell.display = "42".into();
+    cell.style.horizontal = "right".into();
+    cell.style.underline = "singleAccounting".into();
+    let bounds = [0., 0., 120., 1.9];
+    let draws = text_draws_clipped(
+        &cell,
+        &mut TextEngine::default(),
+        bounds,
+        [0., 0., 40., 1.9],
+        (1., DateSystem::default(), None),
+        false,
+        false,
+    );
+    assert!(draws.iter().any(|draw| matches!(
+        draw,
+        Draw::Line { x, x2, y, y2, .. }
+            if (*x, *x2) == (2., 40.) && y == y2 && *y > 0.
+    )));
 }
 
 fn cell_text_draws_clipped(
