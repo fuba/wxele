@@ -3208,7 +3208,10 @@ fn initial_document_streams_with_runs(
         let section_ends = following
             .peek()
             .is_some_and(|(before, _)| *before == index + 1);
-        if section_ends && (index + 1 == paragraphs.len() || mark.is_some()) {
+        if section_ends
+            && (index + 1 == paragraphs.len()
+                || mark.is_some_and(|mark| mark.in_table || mark.unit != 13))
+        {
             return Err(FALLBACK.into());
         }
         units.extend(
@@ -5374,20 +5377,25 @@ fn take_generated_section_layout(
         return Err(FALLBACK.into());
     }
     let body = root.child_ns_mut("body", WORD_NS).ok_or(FALLBACK)?;
-    if body
-        .elements()
-        .any(|child| !matches!(child.local(), "p" | "sectPr"))
+    if body.child_ns("sectPr", WORD_NS).is_none()
+        || body.elements().any(|child| {
+            child.namespace_uri() != Some(WORD_NS)
+                || !matches!(child.local(), "p" | "tbl" | "sectPr")
+        })
     {
         return Err(FALLBACK.into());
     }
     body.remove_ns("sectPr", WORD_NS);
-    for paragraph in body.elements_mut() {
+    for paragraph in body.elements_mut().filter(|child| child.local() == "p") {
         if let Some(properties) = paragraph.child_ns_mut("pPr", WORD_NS) {
             properties.remove_ns("sectPr", WORD_NS);
             if properties.children.is_empty() && properties.attrs.is_empty() {
                 paragraph.remove_ns("pPr", WORD_NS);
             }
         }
+    }
+    if !docx::page_sections(&root).is_empty() {
+        return Err(FALLBACK.into());
     }
     package.put(PART, &root);
     Ok(layout)
@@ -6032,6 +6040,35 @@ fn generated_doc_preserves_ruby_in_table_cells_and_after_the_table() {
     assert_eq!(positions(&reopened), source_positions);
     assert_eq!(generated_table_shape(&reopened).unwrap()[0].len(), 2);
     assert_eq!(printed(&reopened), source_glyphs);
+}
+
+#[test]
+fn generated_doc_roundtrips_tables_on_both_sides_of_a_section_break() {
+    use crate::formats::docx_tables;
+
+    let output = std::env::temp_dir().join(format!("wxele-section-tables-{}.doc", new_chart_id()));
+    let mut source = Document::new(Kind::Document);
+    source.set_text("Start\nEnd of first section\nStart of second section\nEnd");
+    let first = docx_tables::insert(&mut source, 0, 2, 2).unwrap();
+    docx::set_section_break_before(&mut source, first + 5, SectionStart::Next).unwrap();
+    let second = docx_tables::insert(&mut source, first + 5, 2, 2).unwrap();
+    let Content::Text(paragraphs) = &mut source.content else {
+        panic!();
+    };
+    paragraphs[first].text = "東京🦀".into();
+    paragraphs[second + 3].text = "Tiếng Việt".into();
+    let source = docx::read(docx::write(&source).unwrap()).unwrap();
+    let expected_shape = generated_table_shape(&source).unwrap();
+    let mut converted = source.clone();
+    crate::formats::save(&mut converted, &output).unwrap();
+    let reopened = crate::formats::open(&output).unwrap();
+    std::fs::remove_file(output).unwrap();
+    assert_eq!(reopened.text(), source.text());
+    assert_eq!(generated_table_shape(&reopened).unwrap(), expected_shape);
+    assert_eq!(
+        docx::section_break_before(&reopened, first + 5).unwrap(),
+        Some(SectionStart::Next)
+    );
 }
 
 #[test]
