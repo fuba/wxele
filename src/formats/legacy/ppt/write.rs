@@ -1460,18 +1460,22 @@ fn prepare_modern_export(doc: &Document) -> Result<Document> {
         .iter()
         .map(|slide| slide.source_part.clone())
         .collect::<Vec<_>>();
-    let original = detach(loaded)?;
+    let mut original = detach(loaded)?;
+    if let Content::Slides(slides) = &mut original.content {
+        for slide in slides {
+            slide.legacy_text_font_scales.clear();
+        }
+    }
     let mut canonical = pptx::write(&original)?;
-    for (part, slide) in parts.iter().zip(slides(&original)) {
+    for part in &parts {
         let Some(part) = part else { continue };
-        if slide.legacy_text_bounds.is_empty()
-            || !canonical.parts.contains_key(part)
+        if !canonical.parts.contains_key(part)
             || package.parts.get(part) == canonical.parts.get(part)
         {
             continue;
         }
         let mut root = canonical.get(part)?;
-        pptx::restore_legacy_export_frame_precision(
+        pptx::restore_legacy_export_frame_properties(
             &mut root,
             &package.get(part)?,
             original.slide_size,
@@ -1482,7 +1486,64 @@ fn prepare_modern_export(doc: &Document) -> Result<Document> {
     if canonical.parts != package.parts {
         return Err(unsupported.into());
     }
-    detach(doc.clone())
+    let mut export = detach(doc.clone())?;
+    if let Content::Slides(slides) = &mut export.content {
+        for slide in slides {
+            bake_legacy_font_sizes(slide)?;
+        }
+    }
+    Ok(export)
+}
+
+fn bake_legacy_font_sizes(slide: &mut Slide) -> Result<()> {
+    let scales = std::mem::take(&mut slide.legacy_text_font_scales);
+    for (part, (text, default_size)) in [(&slide.title, 3200), (&slide.body, 2000)]
+        .into_iter()
+        .enumerate()
+    {
+        let sizes = &mut slide.legacy_text_emphasis[part].font_sizes;
+        if sizes
+            .iter()
+            .any(|(_, size)| !(100..=400_000).contains(size))
+        {
+            return Err("旧 PPT で保存できない文字サイズです".into());
+        }
+        if scales.is_empty() && sizes.iter().all(|(_, size)| size % 100 == 0) {
+            continue;
+        }
+        let mut output: Vec<(std::ops::Range<usize>, u32)> = Vec::new();
+        let mut line = 0;
+        for (byte, ch) in text.char_indices() {
+            let scale_index = if part == 0 { 0 } else { line + 1 };
+            let scale = scales.get(scale_index).copied().unwrap_or(1_000_000);
+            if ch == '\n' {
+                line += 1;
+                if part == 1 && slide.legacy_body_box_starts.binary_search(&line).is_ok() {
+                    continue;
+                }
+            }
+            let size = sizes
+                .get(sizes.partition_point(|(range, _)| range.end <= byte))
+                .filter(|(range, _)| range.contains(&byte))
+                .map_or(default_size, |(_, size)| *size);
+            let points = (u64::from(size) * u64::from(scale) + 50_000_000) / 100_000_000;
+            let size = points.clamp(1, 4000) as u32 * 100;
+            if size == default_size {
+                continue;
+            }
+            let end = byte + ch.len_utf8();
+            if let Some((previous, _)) = output
+                .last_mut()
+                .filter(|(range, value)| range.end == byte && *value == size)
+            {
+                previous.end = end;
+            } else {
+                output.push((byte..end, size));
+            }
+        }
+        *sizes = output;
+    }
+    Ok(())
 }
 
 fn new_presentation(doc: &Document) -> Result<(Vec<u8>, Document)> {
@@ -2106,14 +2167,19 @@ mod tests {
             let part = self::slides(&converted)[0].source_part.clone().unwrap();
             let package = std::sync::Arc::make_mut(converted.package.as_mut().unwrap());
             let mut root = package.get(&part)?;
-            let transform = root
+            let body_shape = root
                 .child_mut("cSld").unwrap()
                 .child_mut("spTree").unwrap()
                 .elements_mut()
                 .filter(|node| node.local() == "sp")
-                .nth(1).unwrap()
-                .child_mut("spPr").unwrap()
-                .child_mut("xfrm").unwrap();
+                .nth(1).unwrap();
+            body_shape
+                .child_mut("txBody")
+                .unwrap()
+                .child_mut("bodyPr")
+                .unwrap()
+                .push(crate::formats::xml::Element::new("a:normAutofit").with("fontScale", "75000"));
+            let transform = body_shape.child_mut("spPr").unwrap().child_mut("xfrm").unwrap();
             transform.child_mut("off").unwrap().set("x", "682865");
             transform.child_mut("ext").unwrap().set("cx", "5715240");
             package.put(&part, &root);
@@ -2144,6 +2210,10 @@ mod tests {
                 assert_eq!(slide.legacy_text_underlines[1], [underline.clone()]);
                 assert_eq!(slide.legacy_outline_levels, [0, 1, 2]);
                 assert_eq!(slide.legacy_outline_bullets, [None, Some('◆'), None]);
+                assert_eq!(
+                    slide.legacy_text_emphasis[1].font_sizes,
+                    [(0.."第一段落".len(), 1500)]
+                );
             }
             Ok(())
         })();

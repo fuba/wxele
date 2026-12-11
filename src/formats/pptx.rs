@@ -1870,6 +1870,22 @@ fn legacy_export_frame_coordinates(shape: &Element) -> Option<[&str; 4]> {
     ])
 }
 
+fn legacy_export_autofit(properties: Option<&Element>) -> Option<(&Element, u32)> {
+    let fit = properties?.child_ns("normAutofit", A)?;
+    let scale = super::colors::drawing_percentage(fit.attr("fontScale")?)?;
+    if !(0.01..=1.).contains(&scale)
+        || !fit.children.is_empty()
+        || fit.attrs.iter().any(|(name, value)| {
+            name != "fontScale"
+                && (name != "lnSpcReduction"
+                    || super::colors::drawing_percentage(value) != Some(0.))
+        })
+    {
+        return None;
+    }
+    Some((fit, (scale * 1_000_000.).round() as u32))
+}
+
 fn legacy_export_rotation(node: &Element) -> i32 {
     node.child_ns("spPr", P)
         .and_then(|properties| properties.child_ns("xfrm", A))
@@ -1929,6 +1945,7 @@ pub(super) fn project_legacy_export_frames(
     let mut insets = vec![[None; 4]];
     let mut alignments = vec![0];
     let mut no_wrap = vec![false];
+    let mut font_scales = vec![1_000_000];
     let mut starts = Vec::new();
     let mut source_body = Vec::new();
     for (node, id) in legacy_export_frames(root) {
@@ -1957,6 +1974,7 @@ pub(super) fn project_legacy_export_frames(
             0
         };
         let unwrapped = properties.and_then(|properties| properties.attr("wrap")) == Some("none");
+        let scale = legacy_export_autofit(properties).map_or(1_000_000, |(_, scale)| scale);
         if id == 2 {
             anchors[0] = anchor;
             rotations[0] = angle;
@@ -1964,6 +1982,7 @@ pub(super) fn project_legacy_export_frames(
             insets[0] = margins;
             alignments[0] = alignment;
             no_wrap[0] = unwrapped;
+            font_scales[0] = scale;
             continue;
         }
         let paragraphs = text_body
@@ -1982,6 +2001,7 @@ pub(super) fn project_legacy_export_frames(
         insets.extend(std::iter::repeat_n(margins, lines));
         alignments.extend(std::iter::repeat_n(alignment, lines));
         no_wrap.extend(std::iter::repeat_n(unwrapped, lines));
+        font_scales.extend(std::iter::repeat_n(scale, lines));
         source_body.extend(paragraphs);
     }
     if anchors.iter().all(Option::is_none) {
@@ -1997,6 +2017,7 @@ pub(super) fn project_legacy_export_frames(
             legacy_text_insets: insets,
             legacy_text_alignment: alignments,
             legacy_text_no_wrap: no_wrap,
+            legacy_text_font_scales: font_scales,
             legacy_body_box_starts: starts,
             ..slide.clone()
         };
@@ -2008,6 +2029,7 @@ pub(super) fn project_legacy_export_frames(
         slide.legacy_text_insets = layout.legacy_text_insets;
         slide.legacy_text_alignment = layout.legacy_text_alignment;
         slide.legacy_text_no_wrap = layout.legacy_text_no_wrap;
+        slide.legacy_text_font_scales = layout.legacy_text_font_scales;
         slide.legacy_body_box_starts = layout.legacy_body_box_starts;
         slide.legacy_body_line_flows = layout.legacy_body_line_flows;
         if let Some(&first) = slide.legacy_body_line_flows.first() {
@@ -2052,6 +2074,12 @@ pub(super) fn project_legacy_export_frames(
                 slide.body.split('\n').count(),
             ))
             .collect();
+        slide.legacy_text_font_scales = std::iter::once(font_scales[0])
+            .chain(std::iter::repeat_n(
+                font_scales.get(1).copied().unwrap_or(1_000_000),
+                slide.body.split('\n').count(),
+            ))
+            .collect();
     }
     if slide.legacy_text_rotations.iter().all(|&angle| angle == 0) {
         slide.legacy_text_rotations.clear();
@@ -2065,11 +2093,14 @@ pub(super) fn project_legacy_export_frames(
     if !slide.legacy_text_no_wrap.contains(&true) {
         slide.legacy_text_no_wrap.clear();
     }
+    if slide.legacy_text_font_scales.iter().all(|&scale| scale == 1_000_000) {
+        slide.legacy_text_font_scales.clear();
+    }
 }
 
-/// Restore source coordinate precision for the package comparison only. The
-/// native writer still receives the quantized edges and verifies its output.
-pub(super) fn restore_legacy_export_frame_precision(
+/// Restore the source coordinates and supported autofit settings for the
+/// package comparison. The native writer verifies the projected result.
+pub(super) fn restore_legacy_export_frame_properties(
     canonical: &mut Element,
     source: &Element,
     size: crate::slides::SlideSize,
@@ -2081,15 +2112,29 @@ pub(super) fn restore_legacy_export_frame_precision(
         return;
     };
     for (shape, id) in legacy_export_frames(source) {
+        let Some(canonical_shape) = tree
+            .elements_mut()
+            .find(|shape| legacy_export_frame_id(shape) == Some(id))
+        else {
+            continue;
+        };
+        let source_properties = shape
+            .child_ns("txBody", P)
+            .and_then(|body| body.child_ns("bodyPr", A));
+        if let Some((fit, _)) = legacy_export_autofit(source_properties)
+            && let Some(properties) = canonical_shape
+                .child_ns_mut("txBody", P)
+                .and_then(|body| body.child_ns_mut("bodyPr", A))
+        {
+            properties.push(fit.clone());
+        }
         let angle = legacy_export_rotation(shape);
         if legacy_export_anchor(shape, size, id, angle).is_none() {
             continue;
         }
         let coordinates = legacy_export_frame_coordinates(shape);
-        let transform = tree
-            .elements_mut()
-            .find(|shape| legacy_export_frame_id(shape) == Some(id))
-            .and_then(|shape| shape.child_ns_mut("spPr", P))
+        let transform = canonical_shape
+            .child_ns_mut("spPr", P)
             .and_then(|properties| properties.child_ns_mut("xfrm", A));
         if let (Some([x, y, width, height]), Some(transform)) = (coordinates, transform) {
             let rotation = shape
