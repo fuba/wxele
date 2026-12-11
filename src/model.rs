@@ -2601,6 +2601,8 @@ pub enum ChartPlotLayoutEdit {
 #[derive(Debug, Clone)]
 pub enum ChartPrintOption {
     Size(XlsChartPrintSize),
+    CenterHorizontal(bool),
+    CenterVertical(bool),
     Paper(String),
     Landscape(bool),
     Monochrome(bool),

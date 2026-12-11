@@ -1056,6 +1056,7 @@ pub(crate) fn edit_chart_print_picture(
 
 enum ChartPrintChange {
     Size(XlsChartPrintSize),
+    Centering([bool; 2]),
     Header,
     HeaderPicture,
     InheritSheetHeader,
@@ -1086,6 +1087,15 @@ pub(crate) fn edit_chart_print_option(
                 return Ok(
                     (sheet.xls_chart_print_size != size).then_some(ChartPrintChange::Size(size))
                 );
+            }
+            ChartPrintOption::CenterHorizontal(value) | ChartPrintOption::CenterVertical(value) => {
+                let mut centering = sheet.chart_print_centering.unwrap_or([true; 2]);
+                let axis = usize::from(matches!(option, ChartPrintOption::CenterVertical(_)));
+                if centering[axis] == value {
+                    return Ok(None);
+                }
+                centering[axis] = value;
+                return Ok(Some(ChartPrintChange::Centering(centering)));
             }
             ChartPrintOption::PaperSource(_) | ChartPrintOption::InheritSheetPaperSource => {
                 return Ok(Some(ChartPrintChange::Feed {
@@ -1284,6 +1294,7 @@ fn edit_chart_print(
     let chart_settings = chart_print_settings(sheet, chart);
     if let Some(settings) = &chart_settings {
         header_sheet.xls_chart_print_size = settings.print_size;
+        header_sheet.chart_print_centering = settings.centering;
     }
     let own_header = chart_settings
         .as_ref()
@@ -1389,6 +1400,9 @@ fn edit_chart_print(
     if let ChartPrintChange::Size(size) = change {
         super::xlsx::write_chart_print_size(&mut xml, C, size);
     }
+    if let ChartPrintChange::Centering(centering) = change {
+        super::xlsx::write_chart_print_centering(&mut xml, C, Some(centering));
+    }
     if let ChartPrintChange::Feed {
         field,
         inherit,
@@ -1424,6 +1438,7 @@ fn edit_chart_print(
         .expect("print settings inserted above");
     match change {
         ChartPrintChange::Size(_)
+        | ChartPrintChange::Centering(_)
         | ChartPrintChange::Feed { .. }
         | ChartPrintChange::InheritSheetFeed => {}
         ChartPrintChange::InheritSheetHeader | ChartPrintChange::InheritSheetPageSetup => {

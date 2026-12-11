@@ -8932,6 +8932,7 @@ mod tests {
                 Output,
                 Setup,
                 ChartSize,
+                Placement,
                 PaperSize,
                 Margins,
                 HeaderFooter,

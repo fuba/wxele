@@ -18844,6 +18844,16 @@ mod format_editor_tests {
             app.chart_sheet_print_size(),
             Some(XlsChartPrintSize::Actual)
         );
+        assert_eq!(app.chart_sheet_print_centering(), Some([true; 2]));
+        let _ = app.update(Message::CenterHorizontal(false));
+        assert_eq!(app.chart_sheet_print_centering(), Some([false, true]));
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.chart_sheet_print_centering(), Some([true; 2]));
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.chart_sheet_print_centering(), Some([false, true]));
+        app.doc_mut().read_only = true;
+        let _ = app.update(Message::CenterVertical(false));
+        assert_eq!(app.chart_sheet_print_centering(), Some([false, true]));
     }
 
     #[test]
@@ -24084,6 +24094,13 @@ mod format_editor_tests {
             drawing.bytes()
         );
         let sheet_paper = app.settings().size();
+        let sheet_center = app.settings().center_vertical;
+        let _ = app.update(Message::ChartPrintSetup(ChartPrintOption::CenterVertical(false)));
+        assert!(!app.selected_chart_print_settings().unwrap().center_vertical);
+        assert_eq!(app.settings().center_vertical, sheet_center);
+        let _ = app.update(Message::Undo);
+        assert!(app.selected_chart_print_settings().unwrap().center_vertical);
+        let _ = app.update(Message::Redo);
         for option in [
             ChartPrintOption::Paper("Legal".into()),
             ChartPrintOption::Landscape(true),
@@ -24096,6 +24113,14 @@ mod format_editor_tests {
         formats::save(app.doc_mut(), &path).unwrap();
         let reopened = formats::open(&path).unwrap();
         let pages = layout::print_pages_for(&reopened, &mut engine, scope).unwrap();
+        let Content::Sheets(sheets) = &reopened.content else {
+            unreachable!()
+        };
+        let chart = sheets[0].chart_for_print((0, true)).unwrap();
+        assert_eq!(
+            formats::chart_print_settings(&sheets[0], chart).unwrap().centering,
+            Some([true, false]),
+        );
         assert_eq!((pages[0].width, pages[0].height), (1008., 612.));
         assert!(
             pages[0]
@@ -42059,15 +42084,21 @@ impl App {
         let chart = sheet.chart_for_print(self.selected_chart_print_target()?)?;
         Some(formats::chart_print_settings(sheet, chart).map_or_else(
             || {
+                let mut print = formats::inherited_chart_print(sheet);
+                print.center_horizontal = true;
+                print.center_vertical = true;
                 (
-                    formats::inherited_chart_print(sheet),
+                    print,
                     [true; 2],
                     XlsChartPrintSize::Proportional,
                 )
             },
             |settings| {
+                let mut print = settings.print;
+                [print.center_horizontal, print.center_vertical] =
+                    settings.centering.unwrap_or([true; 2]);
                 (
-                    settings.print,
+                    print,
                     settings.feed_inheritance,
                     settings.print_size,
                 )
@@ -42207,6 +42238,15 @@ impl App {
         } else {
             None
         }
+    }
+
+    fn chart_sheet_print_centering(&self) -> Option<[bool; 2]> {
+        let Content::Sheets(sheets) = &self.doc().content else {
+            return None;
+        };
+        let sheet = sheets.get(self.sheet)?;
+        sheet.chart_sheet_print.as_ref()?;
+        Some(sheet.chart_print_centering.unwrap_or([true; 2]))
     }
 
     fn chart_source_locations(
@@ -52654,6 +52694,25 @@ impl App {
                 }
             }
             Message::CenterHorizontal(v) | Message::CenterVertical(v) | Message::PageOrder(v) => {
+                if let Some(mut centering) = self.chart_sheet_print_centering() {
+                    let axis = match message {
+                        Message::CenterHorizontal(_) => 0,
+                        Message::CenterVertical(_) => 1,
+                        _ => return Task::none(),
+                    };
+                    if self.doc().read_only || centering[axis] == v {
+                        return Task::none();
+                    }
+                    self.checkpoint(false);
+                    centering[axis] = v;
+                    let index = self.sheet;
+                    if let Content::Sheets(sheets) = &mut self.doc_mut().content {
+                        sheets[index].chart_print_centering = Some(centering);
+                    }
+                    self.clear_preview_pages();
+                    self.persist();
+                    return Task::none();
+                }
                 let current = match message {
                     Message::CenterHorizontal(_) => self.settings().center_horizontal,
                     Message::CenterVertical(_) => self.settings().center_vertical,

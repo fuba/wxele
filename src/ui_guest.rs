@@ -4509,6 +4509,7 @@ pub extern "C" fn ribbon_print(document_kind: i32, partial_breaks: i32, context:
             Output,
             Setup,
             ChartSize,
+            Placement,
             PaperSize,
             Margins,
             HeaderFooter,

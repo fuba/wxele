@@ -7901,6 +7901,17 @@ impl App {
                         ),
                     ]
                     .spacing(7),
+                    row![
+                        print_checkbox(PrintToggle::CenterHorizontal, print.center_horizontal)
+                            .on_toggle_maybe(editable.then_some(|value| {
+                                Message::ChartPrintSetup(ChartPrintOption::CenterHorizontal(value))
+                            })),
+                        print_checkbox(PrintToggle::CenterVertical, print.center_vertical)
+                            .on_toggle_maybe(editable.then_some(|value| {
+                                Message::ChartPrintSetup(ChartPrintOption::CenterVertical(value))
+                            })),
+                    ]
+                    .spacing(7),
                 ]
                 .spacing(5),
             ));
@@ -11908,15 +11919,24 @@ impl App {
                             ]
                             .spacing(4).into()
                         },
-                        PrintGroup::Placement => column![
-                                print_checkbox(PrintToggle::CenterHorizontal, s.center_horizontal)
+                        PrintGroup::Placement => {
+                            let chart_centering = self.chart_sheet_print_centering();
+                            let [horizontal, vertical] =
+                                chart_centering.unwrap_or([s.center_horizontal, s.center_vertical]);
+                            let mut placement = column![
+                                print_checkbox(PrintToggle::CenterHorizontal, horizontal)
                                     .on_toggle_maybe(editable.then_some(Message::CenterHorizontal)),
-                                print_checkbox(PrintToggle::CenterVertical, s.center_vertical)
+                                print_checkbox(PrintToggle::CenterVertical, vertical)
                                     .on_toggle_maybe(editable.then_some(Message::CenterVertical)),
-                                print_checkbox(PrintToggle::OverThenDown, s.over_then_down)
-                                    .on_toggle_maybe(editable.then_some(Message::PageOrder))
-                            ]
-                            .spacing(3).into(),
+                            ];
+                            if chart_centering.is_none() {
+                                placement = placement.push(
+                                    print_checkbox(PrintToggle::OverThenDown, s.over_then_down)
+                                        .on_toggle_maybe(editable.then_some(Message::PageOrder))
+                                );
+                            }
+                            placement.spacing(3).into()
+                        },
                         PrintGroup::Items => column![
                                 row![
                                     print_checkbox(PrintToggle::Headings, s.headings)
