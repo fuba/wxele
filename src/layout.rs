@@ -9562,7 +9562,7 @@ fn print_region_extent(
                 }
             };
             let span = distance(first, last + 1);
-            if span > fit {
+            if span > content {
                 let (default, overrides) = if axis == 0 {
                     (
                         f64::from((sheet.default_column_width * sheet.column_view_scale()).max(0.)),
@@ -9578,8 +9578,8 @@ fn print_region_extent(
                         &sheet.heights,
                     )
                 };
-                let all = (default > fit).then_some(first..=last);
-                let explicit = (default <= fit)
+                let all = (default > content).then_some(first..=last);
+                let explicit = (default <= content)
                     .then(|| overrides.range(first..=last).map(|(&index, _)| index));
                 let indices = all
                     .into_iter()
@@ -9590,9 +9590,14 @@ fn print_region_extent(
                 let body_end = visible_start + span;
                 for index in indices {
                     let size = distance(index, index + 1);
-                    if size > fit {
+                    if size > content {
                         let start = visible_start + distance(next, index);
                         let limit = limit_at(index);
+                        // A cell inside the fit tolerance still clips at the
+                        // paper edge, provided its titles can fit on the page.
+                        if size <= fit && size - limit > fit - content {
+                            continue;
+                        }
                         clipped_body.push((visible_start, start + limit - visible_start));
                         visible_start = start + size;
                         next = index + 1;
@@ -9754,6 +9759,49 @@ fn inferred_print_extent_preserves_the_gap_between_double_diagonals() {
         assert_eq!(
             print_region_extent(&sheet, &sheet.print, &drawings, region),
             expected
+        );
+    }
+}
+
+#[test]
+fn whole_axis_extent_clips_dimensions_inside_the_fit_tolerance_at_half_scale() {
+    let mut sheet = Sheet::new("印刷");
+    sheet.default_column_width = 10.;
+    sheet.default_row_height = 10.;
+    sheet.widths.insert(1, 200.012);
+    sheet.heights.insert(1, 200.012);
+    sheet.print.fit_width = false;
+    sheet.print.scale = 0.5;
+    sheet.print.custom_paper = Some([120., 120.]);
+    sheet.print.margin = 10.;
+    for (x, y) in [(200.004, 250.), (250., 200.004)] {
+        let mut shape = Shape::new(
+            "Clipped shape",
+            "rect",
+            DrawingAnchor::Absolute {
+                x,
+                y,
+                width: 3.,
+                height: 3.,
+            },
+            0,
+        );
+        shape.text.clear();
+        shape.stroke = None;
+        sheet.shapes.push(shape);
+    }
+    let drawings = prepare_sheet_print_drawings(
+        (&sheet, std::slice::from_ref(&sheet), None, &sheet.print),
+        &[],
+        SheetObjectDisplay::All,
+        (None, &mut PictureCache::default()),
+    )
+    .unwrap();
+    assert_eq!(drawings.items.len(), 2);
+    for region in [PrintRegion::Rows(1, 1), PrintRegion::Columns(1, 1)] {
+        assert_eq!(
+            print_region_extent(&sheet, &sheet.print, &drawings, region),
+            (1, 1)
         );
     }
 }
