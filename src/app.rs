@@ -5993,7 +5993,10 @@ mod format_editor_tests {
         let _ = app.update(Message::ApplyPrintRange);
         assert_eq!(app.settings().range, "Ａ１,D2:E3");
         assert_eq!(app.tabs[0].undo.len(), history + 1);
-        let _ = app.update(Message::PrintRange("Ａ１、'売上、東京'!Ｄ２：Ｅ３".into()));
+        let _ = app.update(Message::PrintRange("Ａ１、'売上、東京'！Ｄ２：Ｅ３".into()));
+        let _ = app.update(Message::ApplyPrintRange);
+        assert_eq!(app.settings().range, "Ａ１,'売上、東京'!D2:E3");
+        let _ = app.update(Message::PrintRange("'別シート'！Ｄ２：Ｅ３".into()));
         let _ = app.update(Message::ApplyPrintRange);
         assert_eq!(app.settings().range, "Ａ１,'売上、東京'!D2:E3");
         formats::save(app.doc_mut(), &path).unwrap();
@@ -52960,7 +52963,22 @@ impl App {
                         let normalized = formats::xlsx::print_area_draft_members(draft)
                             .into_iter()
                             .map(|member| {
-                                let atom = member.strip_prefix('=').map_or(member, str::trim_start);
+                                // Normalize a pasted qualifier separator without changing
+                                // punctuation in the quoted worksheet name.
+                                let normalized_member = member
+                                    .rfind(['!', '！'])
+                                    .filter(|&offset| member[offset..].starts_with('！'))
+                                    .map(|offset| {
+                                        format!(
+                                            "{}!{}",
+                                            &member[..offset],
+                                            &member[offset + '！'.len_utf8()..]
+                                        )
+                                    });
+                                let candidate = normalized_member.as_deref().unwrap_or(member);
+                                let atom = candidate
+                                    .strip_prefix('=')
+                                    .map_or(candidate, str::trim_start);
                                 let Some(reference) =
                                     formats::xlsx::local_print_reference(atom, &sheet.name)
                                 else {
@@ -52968,16 +52986,20 @@ impl App {
                                 };
                                 let coordinates =
                                     print_breaks::normalize_reference_input(reference);
-                                if coordinates != reference
-                                    && sheet_print_areas(&coordinates, sheet).is_ok()
-                                    && !formats::xlsx::print_input_is_defined_name(
+                                let is_defined_name = |input| {
+                                    formats::xlsx::print_input_is_defined_name(
                                         self.doc().package.as_deref(),
                                         self.sheet,
-                                        reference,
+                                        input,
                                     )
                                     .unwrap_or(true)
+                                };
+                                if (coordinates != reference || candidate != member)
+                                    && sheet_print_areas(&coordinates, sheet).is_ok()
+                                    && !is_defined_name(reference)
+                                    && (candidate == member || !is_defined_name(member))
                                 {
-                                    let qualifier = &member[..member.len() - reference.len()];
+                                    let qualifier = &candidate[..candidate.len() - reference.len()];
                                     format!("{qualifier}{coordinates}")
                                 } else {
                                     member.to_owned()
