@@ -5861,6 +5861,7 @@ struct SheetNoteDrawing {
     bounds: [f32; 4],
     origin: [f64; 2],
     box_bounds: [f64; 4],
+    text_ink: Vec<[f64; 4]>,
     frame: Option<[[f64; 4]; 4]>,
     connector: Option<[[f64; 2]; 4]>,
     page: Page,
@@ -5878,6 +5879,7 @@ impl SheetNoteDrawing {
 
     fn painted_boxes(&self) -> impl Iterator<Item = [f64; 4]> + '_ {
         std::iter::once(self.box_bounds)
+            .chain(self.text_ink.iter().copied())
             .chain(self.frame.iter().flatten().copied())
             .filter(|bounds| bounds[2] > 0. && bounds[3] > 0.)
     }
@@ -5919,7 +5921,7 @@ fn note_drawing_with_ink(
     box_stroke: f32,
     mut page: Page,
     render: bool,
-    text_only_ink: Option<[f64; 4]>,
+    text_only_ink: Option<Vec<[f64; 4]>>,
 ) -> SheetNoteDrawing {
     let [x, y, w, h] = bounds;
     let (row, column) = cell;
@@ -5932,18 +5934,27 @@ fn note_drawing_with_ink(
     let stroke_width = NOTE_CONNECTOR_WIDTH;
     let pad = f64::from(stroke_width) / 2.;
     let box_pad = f64::from(box_stroke) / 2.;
-    let box_bounds = text_only_ink.map_or(
-        [x, y, w, h],
-        |[l, t, r, b]| {
-            if l >= r || t >= b {
-                return [bx, by, 0., 0.];
-            }
-            let start = if sheet.right_to_left { w - r } else { l };
-            [x + start, y + t, r - l, b - t]
-        },
-    );
-    let [mut left, mut top, ink_width, ink_height] = box_bounds;
+    let box_bounds = if text_only_ink.is_some() {
+        [bx, by, 0., 0.]
+    } else {
+        [x, y, w, h]
+    };
+    let text_only = text_only_ink.is_some();
+    let mut text_ink = text_only_ink.unwrap_or_default();
+    for bounds in &mut text_ink {
+        let [l, t, r, b] = *bounds;
+        let start = if sheet.right_to_left { w - r } else { l };
+        *bounds = [x + start, y + t, r - l, b - t];
+    }
+    let [mut left, mut top, ink_width, ink_height] =
+        text_ink.first().copied().unwrap_or(box_bounds);
     let (mut right, mut bottom) = (left + ink_width, top + ink_height);
+    for &[x, y, w, h] in &text_ink {
+        left = left.min(x);
+        top = top.min(y);
+        right = right.max(x + w);
+        bottom = bottom.max(y + h);
+    }
     let frame = (box_pad > 0.).then(|| {
         let width = 2. * box_pad;
         [
@@ -5979,12 +5990,13 @@ fn note_drawing_with_ink(
                 bottom = bottom.max(y2);
             }
         }
-    } else if box_pad == 0. && text_only_ink.is_none() {
+    } else if box_pad == 0. && !text_only {
         return SheetNoteDrawing {
             cell,
             bounds: bounds.map(|value| value as f32),
             origin: [x, y],
             box_bounds,
+            text_ink,
             frame,
             connector,
             page,
@@ -5998,6 +6010,7 @@ fn note_drawing_with_ink(
             bounds: [left, top, width, height].map(|value| value as f32),
             origin: [left, top],
             box_bounds,
+            text_ink,
             frame,
             connector,
             page,
@@ -6047,6 +6060,7 @@ fn note_drawing_with_ink(
         bounds: [left, top, width, height].map(|value| value as f32),
         origin: [left, top],
         box_bounds,
+        text_ink,
         frame,
         connector,
         page,
@@ -9156,9 +9170,8 @@ fn prepare_sheet_print_drawings(
                         };
                         clip_shape_paint_edges(edges, &clip)
                     })
-                    .reduce(|[l, t, r, b], [x, y, z, d]| [l.min(x), t.min(y), r.max(z), b.max(d)])
-                    .unwrap_or([0.; 4])
-                    .map(f64::from)
+                    .map(|edges| edges.map(f64::from))
+                    .collect()
             });
             let drawing = note_drawing_with_ink(
                 sheet,
@@ -10465,6 +10478,7 @@ fn whole_axis_print_extent_only_includes_note_bounds_in_printed_bands() {
             bounds: [55., 25., 20., 10.],
             origin: [55., 25.],
             box_bounds: [55., 25., 20., 10.],
+            text_ink: vec![],
             frame: None,
             connector: None,
             page: Page {
@@ -12263,6 +12277,7 @@ fn note_connector_page_coverage_uses_the_painted_stroke() {
         bounds: [0., 0., 20., 20.],
         origin: [0.; 2],
         box_bounds: [10., 10., 10., 10.],
+        text_ink: vec![],
         frame: None,
         connector: Some([[0., 0.], [10., 10.], [1., 1.], [1., 1.]]),
         page: Page {
@@ -12274,6 +12289,26 @@ fn note_connector_page_coverage_uses_the_painted_stroke() {
     };
     assert!(note.intersects([2., 3.3, 3., 3.4]));
     assert!(!note.intersects([2., 3.5, 3., 3.6]));
+}
+
+#[test]
+fn transparent_note_ink_does_not_cover_the_gap_between_text_runs() {
+    let mut sheet = Sheet::new("印刷");
+    for rtl in [false, true] {
+        sheet.right_to_left = rtl;
+        let note = note_drawing_with_ink(
+            &sheet,
+            (1, 1),
+            [0., 0., 120., 20.],
+            0.,
+            Page { width: 120., height: 20., draws: vec![], label: String::new() },
+            false,
+            Some(vec![[5., 5., 15., 15.], [105., 5., 115., 15.]]),
+        );
+        assert!(note.intersects([0., 0., 40., 20.]));
+        assert!(!note.intersects([40., 0., 80., 20.]));
+        assert!(note.intersects([80., 0., 120., 20.]));
+    }
 }
 
 #[test]
@@ -12375,6 +12410,7 @@ fn inferred_blank_tiles_ignore_notes_outside_the_print_area() {
             bounds: [55., 0., 80., 10.],
             origin: [55., 0.],
             box_bounds: [55., 0., 80., 10.],
+            text_ink: vec![],
             frame: None,
             connector: None,
             page: Page {
