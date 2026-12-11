@@ -4362,3 +4362,4 @@ LibreOffice一次ソースを照合し、範囲ごとの計算を維持、自動
 - 横棒グラフでは、同じ位置の分類軸の補助線より後に数値軸を描画する。Linux x64 の XLSX 4条件をグラフ単体で PDF に出力した。主・補助目盛の両方で位置と線幅を保ったまま数値軸が手前に描画され、288 dpi の描画でも軸の色を確認した。数値軸の非表示・線なしでは軸を描画せず、補助線5本を保持した。証跡は `artifacts/horizontal-axis-layer/comparison.json`。
 - d37b71ea の Linux x64 版で、横棒グラフの4条件を隔離 CUPS に送信した。全ジョブが完了し、各ジョブの PDF はグラフ単体の直接出力とバイト一致した。証跡は `artifacts/horizontal-axis-layer/*-job.txt`。
 - 同じ版で、印刷時のセルエラー4設定を XLSX → XLS → XLSX で往復した。数式のエラーと同じ見た目の文字列を区別して保存し、PDF では数式のエラーだけを設定に沿って置換した。元の XLSX と往復後の PDF は抽出テキストが一致し、単語の座標差は最大0.003 ptだった。元の XLSX と XLS の96 dpi描画には差があり、XLS と往復後の XLSX の描画は一致した。証跡は `artifacts/xls-print-errors/comparison.json`。
+- 上記の描画差は、列幅が BIFF8 の1/256文字単位に丸められたことに起因する。元の XLSX の3列を、それぞれ XLS から読み込んだ幅に置き換えるだけで、同一環境で出力した4設定の XLS・XLSX が96 dpiと288 dpiで全画素一致した。証跡は `artifacts/xls-print-errors/width-diff.json`。
