@@ -817,13 +817,14 @@ fn parse_spool_default_resolution(options: &str) -> Option<[u32; 2]> {
         }
         false
     });
-    let mut candidates = [None; 3];
+    let keys = ["printer-resolution"]
+        .into_iter()
+        .chain(PPD_RESOLUTION_OPTIONS)
+        .chain(["printer-resolution-default"]);
+    let mut candidates = [None; PPD_RESOLUTION_OPTIONS.len() + 2];
     for (key, value) in tokens.filter_map(|token| token.split_once('=')) {
-        let slot = match key {
-            "printer-resolution" => 0,
-            "Resolution" => 1,
-            "printer-resolution-default" => 2,
-            _ => continue,
+        let Some(slot) = keys.clone().position(|option| option.eq_ignore_ascii_case(key)) else {
+            continue;
         };
         if let Some(resolution) = parse_spool_resolution(value) {
             candidates[slot] = Some(resolution);
@@ -1802,6 +1803,31 @@ mod tests {
                 .iter()
                 .any(|value| value.starts_with("printer-resolution="))
         );
+    }
+
+    #[test]
+    fn cups_partial_resolution_uses_saved_driver_options_before_queue_defaults() {
+        let mut sheet = page(595.28, 841.89);
+        sheet.draws.push(Draw::PrintResolution([Some(300), None]));
+        for key in ["SetResolution", "JCLResolution", "CNRes_PGP"] {
+            let (resolution, listing) = spool_queue_settings(&[&sheet], |list| {
+                Some(if list {
+                    format!("{key}/Resolution: *600dpi 600x1200dpi 300x1200dpi")
+                } else {
+                    format!("printer-resolution-default=600dpi {key}=600x1200dpi")
+                })
+            });
+            let (batches, _) =
+                spool_batches_for(&[&sheet], &[], resolution, listing.as_deref()).unwrap();
+            assert_eq!(
+                batches[0].options,
+                [
+                    "media=iso_a4_210x297mm".to_owned(),
+                    "printer-resolution=300x1200dpi".to_owned(),
+                    format!("{key}=300x1200dpi"),
+                ]
+            );
+        }
     }
 
     #[test]
