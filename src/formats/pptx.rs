@@ -1840,24 +1840,22 @@ fn create_speaker_notes(
         "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml",
     )
 }
-fn legacy_export_frame_role(node: &Element) -> Option<bool> {
+fn legacy_export_frame_id(node: &Element) -> Option<u32> {
     if node.namespace_uri() != Some(P) || node.local() != "sp" {
         return None;
     }
     let properties = node.child_ns("nvSpPr", P)?.child_ns("cNvPr", P)?;
-    match properties.attr("id")? {
-        "2" => Some(true),
-        "3" => Some(false),
-        _ => None,
-    }
+    let id = properties.attr("id")?.parse::<u32>().ok()?;
+    let expected_name = if id == 2 { GENERATED_TITLE_NAME } else { "Body" };
+    (id >= 2 && properties.attr("name") == Some(expected_name)).then_some(id)
 }
 
-fn legacy_export_frames(root: &Element) -> impl Iterator<Item = (&Element, bool)> {
+fn legacy_export_frames(root: &Element) -> impl Iterator<Item = (&Element, u32)> {
     root.child_ns("cSld", P)
         .and_then(|slide| slide.child_ns("spTree", P))
         .into_iter()
         .flat_map(Element::elements)
-        .filter_map(|node| Some((node, legacy_export_frame_role(node)?)))
+        .filter_map(|node| Some((node, legacy_export_frame_id(node)?)))
 }
 
 fn legacy_export_frame_coordinates(shape: &Element) -> Option<[&str; 4]> {
@@ -1872,45 +1870,90 @@ fn legacy_export_frame_coordinates(shape: &Element) -> Option<[&str; 4]> {
     ])
 }
 
-/// Project the two generated slide text frames into native PPT master units.
-pub(super) fn legacy_export_text_bounds(
+fn legacy_export_anchor(
+    node: &Element,
+    size: crate::slides::SlideSize,
+    id: u32,
+) -> Option<[i32; 4]> {
+    let [Ok(x), Ok(y), Ok(w), Ok(h)] =
+        legacy_export_frame_coordinates(node)?.map(str::parse::<i64>)
+    else {
+        return None;
+    };
+    let defaults = crate::slides::default_text_bounds(
+        f64::from(size.width),
+        f64::from(size.height),
+        id == 2,
+    )
+    .map(|value| value.round() as i64);
+    if (id <= 3 && [x, y, w, h] == defaults) || w <= 0 || h <= 0 {
+        return None;
+    }
+    let (x, y) = (i128::from(x), i128::from(y));
+    let [left, top, right, bottom] = [x, y, x + i128::from(w), y + i128::from(h)].map(|value| {
+        let numerator = value * 2 + value.signum() * 1587;
+        i16::try_from(numerator / 3175).ok().map(i32::from)
+    });
+    let (left, top, right, bottom) = (left?, top?, right?, bottom?);
+    (right > left && bottom > top).then_some([left, top, right - left, bottom - top])
+}
+
+/// Project the generated slide text frames into native PPT master units.
+pub(super) fn project_legacy_export_frames(
+    slide: &mut Slide,
     root: &Element,
     size: crate::slides::SlideSize,
-    body: &str,
-) -> Vec<Option<[i32; 4]>> {
-    let frame = |title| {
-        let (node, _) = legacy_export_frames(root).find(|&(_, is_title)| is_title == title)?;
-        let [Ok(x), Ok(y), Ok(w), Ok(h)] =
-            legacy_export_frame_coordinates(node)?.map(str::parse::<i64>)
-        else {
-            return None;
-        };
-        let defaults = crate::slides::default_text_bounds(
-            f64::from(size.width),
-            f64::from(size.height),
-            title,
-        )
-        .map(|value| value.round() as i64);
-        if [x, y, w, h] == defaults || w <= 0 || h <= 0 {
-            return None;
+) {
+    let mut anchors = vec![None];
+    let mut starts = Vec::new();
+    let mut source_body = Vec::new();
+    for (node, id) in legacy_export_frames(root) {
+        let anchor = legacy_export_anchor(node, size, id);
+        if id == 2 {
+            anchors[0] = anchor;
+            continue;
         }
-        let (x, y) = (i128::from(x), i128::from(y));
-        let [left, top, right, bottom] =
-            [x, y, x + i128::from(w), y + i128::from(h)].map(|value| {
-                let numerator = value * 2 + value.signum() * 1587;
-                i16::try_from(numerator / 3175).ok().map(i32::from)
-            });
-        let (left, top, right, bottom) = (left?, top?, right?, bottom?);
-        (right > left && bottom > top).then_some([left, top, right - left, bottom - top])
-    };
-    let title = frame(true);
-    let body_frame = frame(false);
-    if title.is_none() && body_frame.is_none() {
-        Vec::new()
+        let paragraphs = node
+            .child_ns("txBody", P)
+            .into_iter()
+            .flat_map(Element::elements)
+            .filter(|element| element.local() == "p" && element.namespace_uri() == Some(A))
+            .map(paragraph_text)
+            .collect::<Vec<_>>();
+        if id >= 4 {
+            starts.push(anchors.len() - 1);
+        }
+        let lines = paragraphs.iter().map(|text| text.split('\n').count()).sum();
+        anchors.extend(std::iter::repeat_n(anchor, lines));
+        source_body.extend(paragraphs);
+    }
+    if anchors.iter().all(Option::is_none) {
+        anchors.clear();
+    }
+    if !starts.is_empty() {
+        let mut layout = Slide {
+            body: source_body.join("\n"),
+            legacy_body_line_flows: vec![0; anchors.len().saturating_sub(1)],
+            legacy_text_bounds: anchors,
+            legacy_body_box_starts: starts,
+            ..slide.clone()
+        };
+        if layout.body != slide.body {
+            layout.set_body(slide.body.clone());
+        }
+        slide.legacy_text_bounds = layout.legacy_text_bounds;
+        slide.legacy_body_box_starts = layout.legacy_body_box_starts;
+        slide.legacy_body_line_flows = layout.legacy_body_line_flows;
     } else {
-        std::iter::once(title)
-            .chain(std::iter::repeat_n(body_frame, body.split('\n').count()))
-            .collect()
+        let title = anchors.first().copied().flatten();
+        let body = anchors.get(1).copied().flatten();
+        slide.legacy_text_bounds = if title.is_some() || body.is_some() {
+            std::iter::once(title)
+                .chain(std::iter::repeat_n(body, slide.body.split('\n').count()))
+                .collect()
+        } else {
+            Vec::new()
+        };
     }
 }
 
@@ -1919,7 +1962,7 @@ pub(super) fn legacy_export_text_bounds(
 pub(super) fn restore_legacy_export_frame_precision(
     canonical: &mut Element,
     source: &Element,
-    bounds: &[Option<[i32; 4]>],
+    size: crate::slides::SlideSize,
 ) {
     let Some(tree) = canonical
         .child_ns_mut("cSld", P)
@@ -1927,16 +1970,14 @@ pub(super) fn restore_legacy_export_frame_precision(
     else {
         return;
     };
-    for (title, index) in [(true, 0), (false, 1)] {
-        if !matches!(bounds.get(index), Some(Some(_))) {
+    for (shape, id) in legacy_export_frames(source) {
+        if legacy_export_anchor(shape, size, id).is_none() {
             continue;
         }
-        let coordinates = legacy_export_frames(source)
-            .find(|&(_, is_title)| is_title == title)
-            .and_then(|(shape, _)| legacy_export_frame_coordinates(shape));
+        let coordinates = legacy_export_frame_coordinates(shape);
         let transform = tree
             .elements_mut()
-            .find(|shape| legacy_export_frame_role(shape) == Some(title))
+            .find(|shape| legacy_export_frame_id(shape) == Some(id))
             .and_then(|shape| shape.child_ns_mut("spPr", P))
             .and_then(|properties| properties.child_ns_mut("xfrm", A));
         if let (Some([x, y, width, height]), Some(transform)) = (coordinates, transform) {

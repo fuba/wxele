@@ -8,6 +8,7 @@ type TextEmphasis<'a> = (
     &'a [Range<usize>],
     &'a LegacySlideEmphasis,
     &'a BTreeMap<&'a str, u16>,
+    usize,
 );
 
 const DRAWING_GROUP: u16 = 1035;
@@ -47,6 +48,7 @@ pub(super) fn title_box(
             &slide.legacy_text_underlines[0],
             &slide.legacy_text_emphasis[0],
             fonts,
+            0,
         )),
     )
 }
@@ -55,17 +57,23 @@ pub(super) fn body_box(
     bounds: [i16; 4],
     slide: &Slide,
     fonts: &BTreeMap<&str, u16>,
+    lines: Range<usize>,
+    text: Range<usize>,
 ) -> Result<(u16, Vec<u8>)> {
     text_shape(
         bounds,
         1,
-        &slide.body,
+        &slide.body[text.clone()],
         None,
-        (&slide.legacy_outline_levels, &slide.legacy_outline_bullets),
+        (
+            slide.legacy_outline_levels.get(lines.clone()).unwrap_or(&[]),
+            slide.legacy_outline_bullets.get(lines).unwrap_or(&[]),
+        ),
         Some((
             &slide.legacy_text_underlines[1],
             &slide.legacy_text_emphasis[1],
             fonts,
+            text.start,
         )),
     )
 }
@@ -215,8 +223,8 @@ fn append_character_runs(
         baseline: 0,
         typefaces: [None; 2],
     };
-    let Some((underlines, emphasis, fonts)) =
-        emphasis.filter(|(u, e, _)| !u.is_empty() || !e.is_empty())
+    let Some((underlines, emphasis, fonts, offset)) =
+        emphasis.filter(|(u, e, _, _)| !u.is_empty() || !e.is_empty())
     else {
         append_run(output, total, default);
         return Ok(());
@@ -241,6 +249,7 @@ fn append_character_runs(
     let mut previous = default;
     let mut count = 0;
     for (index, ch) in text.char_indices() {
+        let index = index + offset;
         let contains = |ranges: &[Range<usize>]| {
             ranges
                 .get(ranges.partition_point(|range| range.end <= index))

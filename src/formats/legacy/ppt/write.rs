@@ -1446,10 +1446,10 @@ fn prepare_modern_export(doc: &Document) -> Result<Document> {
             }
             slide.inherited_background = None;
             if let Some(part) = slide.source_part.take() {
-                slide.legacy_text_bounds = pptx::legacy_export_text_bounds(
+                pptx::project_legacy_export_frames(
+                    slide,
                     &package.get(&part)?,
                     document.slide_size,
-                    &slide.body,
                 );
             }
         }
@@ -1474,7 +1474,7 @@ fn prepare_modern_export(doc: &Document) -> Result<Document> {
         pptx::restore_legacy_export_frame_precision(
             &mut root,
             &package.get(part)?,
-            &slide.legacy_text_bounds,
+            original.slide_size,
         );
         canonical.put(part, &root);
     }
@@ -1673,9 +1673,22 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
     )?];
     let mut slide_frames = Vec::with_capacity(input.len());
     for slide in input {
-        let lines = slide.body.split('\n').count();
+        let line_offsets: Vec<_> = std::iter::once(0)
+            .chain(slide.body.match_indices('\n').map(|(byte, _)| byte + 1))
+            .collect();
+        let lines = line_offsets.len();
         let title_anchor = slide.legacy_text_bounds.first().copied().flatten();
-        let body_anchor = slide.legacy_text_bounds.get(1).copied().flatten();
+        let starts = match slide.legacy_body_box_starts.as_slice() {
+            [] => &[0][..],
+            starts
+                if starts[0] == 0
+                    && starts.last().is_some_and(|&last| last < lines)
+                    && starts.windows(2).all(|pair| pair[0] < pair[1]) =>
+            {
+                starts
+            }
+            _ => return Err(unsupported.into()),
+        };
         if slide.inherited_background.is_some()
             || slide.legacy_gradient.is_some()
             || !slide.legacy_shapes.is_empty()
@@ -1684,18 +1697,11 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
                 && (slide.legacy_body_line_flows.len() != lines
                     || slide.legacy_body_line_flows.iter().any(|&flow| flow != 0)))
             || slide.legacy_text_bounds.len() > lines + 1
-            || (body_anchor.is_some() && slide.legacy_text_bounds.len() != lines + 1)
-            || slide
-                .legacy_text_bounds
-                .iter()
-                .skip(1)
-                .any(|&anchor| anchor != body_anchor)
             || !slide.legacy_text_rotations.is_empty()
             || !slide.legacy_text_insets.is_empty()
             || !slide.legacy_text_alignment.is_empty()
             || !slide.legacy_text_no_wrap.is_empty()
             || !slide.legacy_text_font_scales.is_empty()
-            || !matches!(slide.legacy_body_box_starts.as_slice(), [] | [0])
             || slide.source_part.is_some()
             || slide.legacy_ppt_id.is_some()
         {
@@ -1705,18 +1711,45 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
             .map(frame_edges)
             .transpose()?
             .unwrap_or(title_bounds);
-        let body = body_anchor
-            .map(frame_edges)
-            .transpose()?
-            .unwrap_or(body_bounds);
-        shapes.push(vec![
-            title_box(title, slide, &fonts)?,
-            office_art::body_box(body, slide, &fonts)?,
-        ]);
-        slide_frames.push([title, body].map(|edges| {
+        let anchor_from_edges = |edges: [i16; 4]| {
             let [left, top, right, bottom] = edges.map(i32::from);
             Some([left, top, right - left, bottom - top])
-        }));
+        };
+        let mut slide_shapes = vec![title_box(title, slide, &fonts)?];
+        let mut anchors = vec![if slide.title.is_empty() {
+            None
+        } else {
+            anchor_from_edges(title)
+        }];
+        let line_anchor = |line| slide.legacy_text_bounds.get(line + 1).copied().flatten();
+        for (index, &start) in starts.iter().enumerate() {
+            let end = starts.get(index + 1).copied().unwrap_or(lines);
+            let anchor = line_anchor(start);
+            let text_end = line_offsets
+                .get(end)
+                .map_or(slide.body.len(), |offset| offset - 1);
+            let text = line_offsets[start]..text_end;
+            if (start..end).any(|line| line_anchor(line) != anchor)
+                || (starts.len() > 1 && (anchor.is_none() || text.is_empty()))
+            {
+                return Err(unsupported.into());
+            }
+            let body = anchor
+                .map(frame_edges)
+                .transpose()?
+                .unwrap_or(body_bounds);
+            slide_shapes.push(office_art::body_box(body, slide, &fonts, start..end, text)?);
+            anchors.extend(std::iter::repeat_n(anchor_from_edges(body), end - start));
+        }
+        if slide.body.is_empty() {
+            anchors.truncate(1);
+        }
+        if anchors.iter().all(Option::is_none) {
+            anchors.clear();
+        }
+        shapes.push(slide_shapes);
+        let expected_starts = if slide.body.is_empty() { &[][..] } else { starts };
+        slide_frames.push((anchors, expected_starts));
     }
     let notes_start = shapes.len();
     shapes.push(notes_placeholders(true, "")?);
@@ -1857,7 +1890,7 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
         || slides(&reopened)
             .iter()
             .zip(input.iter().zip(slide_ids).zip(slide_frames))
-            .any(|(saved, ((original, &id), [title, body]))| {
+            .any(|(saved, ((original, &id), (anchors, starts)))| {
                 saved.legacy_ppt_id != Some(id)
                     || saved.title != original.title
                     || saved.body != original.body
@@ -1868,18 +1901,8 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
                     || saved.legacy_text_emphasis != original.legacy_text_emphasis
                     || saved.background != original.background
                     || saved.hidden != original.hidden
-                    || saved.legacy_text_bounds.first().copied().flatten()
-                        != if original.title.is_empty() {
-                            None
-                        } else {
-                            title
-                        }
-                    || (!original.body.is_empty()
-                        && (saved.legacy_text_bounds.len()
-                            != original.body.split('\n').count() + 1
-                            || saved.legacy_text_bounds[1..]
-                                .iter()
-                                .any(|&anchor| anchor != body)))
+                    || saved.legacy_text_bounds != anchors
+                    || saved.legacy_body_box_starts != starts
             })
     {
         return Err("新規 ppt の保存内容を検証できませんでした".into());
@@ -1898,10 +1921,19 @@ mod tests {
             unreachable!()
         };
         slides[0].title = "見出し".into();
-        slides[0].body = "第一段落\n第二段落".into();
+        slides[0].body = "第一段落\n第二段落 🦀\n第三段落".into();
         let title = Some([-64, 480, 2600, 500]);
-        let body = Some([430, 1500, 3600, 2100]);
-        slides[0].legacy_text_bounds = vec![title, body, body];
+        let first_body = Some([430, 1500, 3600, 700]);
+        let second_body = Some([650, 2350, 3700, 1000]);
+        let bounds = [title, first_body, second_body, second_body];
+        let underline_start = slides[0].body.find('🦀').unwrap();
+        let underline = underline_start..underline_start + '🦀'.len_utf8();
+        slides[0].legacy_text_underlines[1] = vec![underline.clone()];
+        slides[0].legacy_outline_levels = vec![0, 1, 2];
+        slides[0].legacy_outline_bullets = vec![None, Some('◆'), None];
+        slides[0].legacy_body_box_starts = vec![0, 1];
+        slides[0].legacy_body_line_flows = vec![0; 3];
+        slides[0].legacy_text_bounds = bounds.to_vec();
         let text_frames = |doc: &Document| {
             crate::formats::pptx::slide_text(doc, &self::slides(doc)[0], &mut Default::default())
                 .boxes
@@ -1910,7 +1942,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let preview = text_frames(&document);
-        assert_eq!(preview.len(), 2);
+        assert_eq!(preview.len(), 3);
         let path =
             std::env::temp_dir().join(format!("wxele-ppt-frames-{}.ppt", std::process::id()));
         let modern = path.with_extension("pptx");
@@ -1938,7 +1970,7 @@ mod tests {
             let Content::Slides(slides) = &mut reopened.content else {
                 unreachable!()
             };
-            assert_eq!(slides[0].legacy_text_bounds, [title, body, body]);
+            assert_eq!(slides[0].legacy_text_bounds, bounds);
             let mut added = slides[0].clone();
             added.legacy_ppt_id = None;
             slides.push(added);
@@ -1947,7 +1979,11 @@ mod tests {
             assert_eq!(text_frames(&reopened), preview);
             assert_eq!(self::slides(&reopened).len(), 2);
             for slide in self::slides(&reopened) {
-                assert_eq!(slide.legacy_text_bounds, [title, body, body]);
+                assert_eq!(slide.legacy_text_bounds, bounds);
+                assert_eq!(slide.legacy_body_box_starts, [0, 1]);
+                assert_eq!(slide.legacy_text_underlines[1], [underline.clone()]);
+                assert_eq!(slide.legacy_outline_levels, [0, 1, 2]);
+                assert_eq!(slide.legacy_outline_bullets, [None, Some('◆'), None]);
             }
             Ok(())
         })();
