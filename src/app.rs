@@ -4255,6 +4255,22 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn dragging_a_whole_break_moves_all_saved_positions_on_its_visible_edge() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        sheets[0].hidden_rows.extend([2, 3, 6]);
+        sheets[0].print.row_breaks = vec![1, 3, 6];
+        let _ = app.update(Message::MoveWholeBreak { column: false, from: 3, to: 5 });
+        assert_eq!(app.settings().row_breaks, [1, 3, 6]);
+        let _ = app.update(Message::MoveWholeBreak { column: false, from: 3, to: 4 });
+        assert_eq!(app.settings().row_breaks, [4, 6]);
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.settings().row_breaks, [1, 3, 6]);
+    }
+
+    #[test]
     fn overflow_index_is_reused_on_scroll_and_rebuilt_after_cell_edit_and_undo() {
         let mut app = app();
         let index = |app: &App| {
@@ -52737,26 +52753,35 @@ impl App {
                 } else {
                     &settings.row_breaks
                 };
+                let Content::Sheets(sheets) = &self.doc().content else {
+                    return Task::none();
+                };
+                let sheet = &sheets[self.sheet];
+                let same_edge = |a: u32, b: u32| {
+                    print_breaks::gap_hidden(sheet, column, a.min(b) + 1..a.max(b) + 1)
+                };
                 let candidate;
                 let input = if let Message::MoveWholeBreak { from, to, .. } = message {
-                    if from == to || !current.contains(&from) || settings.fit_width {
+                    if same_edge(from, to) || !current.contains(&from) || settings.fit_width {
                         return Task::none();
                     }
-                    if current.contains(&to) {
+                    if current.iter().any(|&position| same_edge(position, to)) {
                         self.status = "移動先には既に手動改ページがあります".into();
                         return Task::none();
                     }
-                    let positions = current
+                    let mut positions = current
                         .iter()
-                        .map(|&position| if position == from { to } else { position })
+                        .copied()
+                        .filter(|&position| !same_edge(position, from))
                         .collect::<Vec<_>>();
+                    positions.push(to);
                     candidate = print_breaks::display_whole(&positions, column);
                     &candidate
                 } else if let Message::PinAutomaticBreak { to, .. } = message {
                     if settings.fit_width {
                         return Task::none();
                     }
-                    if current.contains(&to) {
+                    if current.iter().any(|&position| same_edge(position, to)) {
                         self.status = "移動先には既に手動改ページがあります".into();
                         return Task::none();
                     }
