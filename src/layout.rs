@@ -22982,6 +22982,24 @@ fn secondary_log_axis_uses_a_positive_points_number_format() {
     let text = draw_labels(&chart, &sheets);
     assert!(text.matches("予測").count() >= 2, "{text}");
     assert!(!text.contains("実績"), "{text}");
+
+    let member = &mut chart.shared_axis_series[0];
+    let axis = member.secondary_axis.as_mut().unwrap();
+    axis.display.source_linked = false;
+    axis.display.number_format = "yyyy-mm-dd".into();
+    let text = draw_labels(&chart, &sheets);
+    assert!(text.contains("1904-01-11"), "{text}");
+
+    let source = chart.shared_axis_series[0].source.as_mut().unwrap();
+    source.values = None;
+    source.literal_values = Some(ChartLiteralValues {
+        count: 3,
+        points: [(0, "1".into()), (1, "10".into()), (2, "100".into())].into(),
+        format: "General".into(),
+    });
+    chart.source_xml = Some(br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:date1904 val="1"/></c:chartSpace>"#.to_vec().into());
+    let text = draw_labels(&chart, &sheets);
+    assert!(text.contains("1904-01-11"), "{text}");
 }
 
 #[test]
@@ -23915,7 +23933,23 @@ fn draw_multi_chart(
             )?;
             let explicit = scale.explicit_settings(&axis.scale)?;
             let mut axis = axis.clone();
-            let mut date_system = s.date_system;
+            let mut date_system = series
+                .iter()
+                .zip(&values)
+                .find(|((index, ..), points)| {
+                    series_axis(*index).is_some()
+                        && points.iter().any(|(_, value, _)| scale.accepts(*value))
+                })
+                .and_then(|((_, _, _, external), _)| *external)
+                .and_then(|(source, sheets)| {
+                    source
+                        .values
+                        .as_ref()
+                        .and_then(|reference| reference.source(sheets))
+                        .map(|sheet| sheet.date_system)
+                        .or_else(|| literal_series_date_system(chart, Some((source, sheets))))
+                })
+                .unwrap_or(s.date_system);
             if axis.display.source_linked {
                 let format = series.iter().zip(&values).find_map(
                     |((index, _, local_range, external), values)| {
