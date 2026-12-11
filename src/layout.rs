@@ -2648,6 +2648,11 @@ fn header_footer_draws(
 fn header_footer_has_ink(engine: &mut TextEngine, draws: &[Draw], width: f32, height: f32) -> bool {
     let clip = [[[0., 0.], [width, 0.], [width, height], [0., height]]];
     draws.iter().any(|draw| {
+        let stroked = match draw {
+            Draw::Glyph(glyph) if glyph.outline => crate::pdf::glyph_outline::stroked(engine, glyph),
+            _ => None,
+        };
+        let draw = stroked.as_ref().unwrap_or(draw);
         let corners = match draw {
             Draw::Glyph(glyph) => engine.transformed_glyph_ink_corners(glyph, 4.),
             Draw::Image { image, .. } | Draw::AffineImage { image, .. } => {
@@ -8529,12 +8534,22 @@ fn off_paper_worksheet_headers_do_not_create_extra_workbook_pages() {
 
 #[test]
 fn a_visible_footer_shadow_keeps_an_otherwise_empty_worksheet_in_print() {
+    footer_effect_keeps_an_otherwise_empty_worksheet_in_print("&C&48&HH");
+}
+
+#[test]
+fn a_visible_footer_outline_keeps_an_otherwise_empty_worksheet_in_print() {
+    footer_effect_keeps_an_otherwise_empty_worksheet_in_print("&C&48&OH");
+}
+
+#[cfg(test)]
+fn footer_effect_keeps_an_otherwise_empty_worksheet_in_print(footer: &str) {
     let mut doc = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut doc.content else {
         unreachable!()
     };
     let mut cover = Sheet::new("Cover");
-    cover.print.footer = "&C&48&HH".into();
+    cover.print.footer = footer.into();
     let mut margins = cover.print.page_margins();
     margins.footer = 0.;
     cover.print.margins = Some(margins);
@@ -8548,10 +8563,15 @@ fn a_visible_footer_shadow_keeps_an_otherwise_empty_worksheet_in_print() {
     let cover_page = pages_for(&doc, &mut engine, PrintScope::Sheet(0))
         .unwrap()
         .remove(0);
-    let shadow_bottom = cover_page
+    let effect_bottom = cover_page
         .draws
         .iter()
-        .filter_map(shape_paint_edges)
+        .filter_map(|draw| match draw {
+            Draw::Glyph(glyph) if glyph.outline => {
+                shape_paint_edges(&crate::pdf::glyph_outline::stroked(&engine, glyph)?)
+            }
+            _ => shape_paint_edges(draw),
+        })
         .map(|edges| edges[3])
         .reduce(f32::max)
         .unwrap();
@@ -8566,8 +8586,8 @@ fn a_visible_footer_shadow_keeps_an_otherwise_empty_worksheet_in_print() {
         .map(|point| point[1])
         .reduce(f32::max)
         .unwrap();
-    assert!(shadow_bottom > glyph_bottom);
-    margins.footer = (glyph_bottom + shadow_bottom) / 2.;
+    assert!(effect_bottom > glyph_bottom);
+    margins.footer = (glyph_bottom + effect_bottom) / 2.;
     let Content::Sheets(sheets) = &mut doc.content else {
         unreachable!()
     };
