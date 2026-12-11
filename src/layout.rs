@@ -2829,6 +2829,21 @@ fn build_pages(
                         &mut page_scales,
                     )?;
                 }
+                if !chart_only && areas.is_empty() && out.len() == start {
+                    // The inferred cell range can be entirely hidden while the
+                    // worksheet still has a printable header or footer.
+                    let (width, height) = s.print.size();
+                    let number = s.print.first_page_number.map_or(next_page_number, i64::from);
+                    if prints_first_page_header_or_footer(height, number)? {
+                        out.push(Page {
+                            width,
+                            height,
+                            label: s.name.clone(),
+                            draws: Vec::new(),
+                        });
+                        page_scales.push(1.);
+                    }
+                }
                 if !chart_only && s.print.print_notes == PrintNotes::AtEnd {
                     let include = |row, col| print_note_in_regions(s, &areas, row, col);
                     let mut notes = crate::formats::xlsx::printable_notes(
@@ -8129,6 +8144,8 @@ fn off_paper_worksheet_headers_do_not_create_extra_workbook_pages() {
     let mut header_only = Sheet::new("Header");
     header_only.print.paper = "Letter".into();
     header_only.print.header = "&CVisible &P/&N".into();
+    header_only.hidden_rows.insert(1);
+    header_only.hidden_columns.insert(1);
     header_only.print.margins = Some(PageMargins {
         header: 720.,
         ..header_only.print.page_margins()
