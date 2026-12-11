@@ -4692,6 +4692,41 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn pinning_an_automatic_partial_break_checks_existing_breaks_across_hidden_rows() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        let sheet = &mut sheets[0];
+        sheet.hidden_rows.extend([3, 4]);
+        sheet.print.fit_width = false;
+        let manual = PartialPageBreak {
+            position: 2,
+            first: 2,
+            last: 4,
+        };
+        sheet.print.partial_row_breaks = vec![manual];
+        let span = PartialPageBreak {
+            position: 4,
+            first: 4,
+            last: 6,
+        };
+        let _ = app.update(Message::PinPartialAutomaticBreak {
+            column: false,
+            span,
+        });
+        assert_eq!(app.settings().partial_row_breaks, [manual]);
+        assert!(app.status.contains("既に手動改ページがあります"));
+
+        let disjoint = PartialPageBreak { first: 5, ..span };
+        let _ = app.update(Message::PinPartialAutomaticBreak {
+            column: false,
+            span: disjoint,
+        });
+        assert_eq!(app.settings().partial_row_breaks, [manual, disjoint]);
+    }
+
+    #[test]
     fn xls_selection_toggles_a_singleton_partial_break_with_a_hidden_neighbor() {
         let mut app = app();
         app.doc_mut().path = Some(PathBuf::from("book.xls"));
@@ -52883,6 +52918,13 @@ impl App {
                             print_breaks::same_edge(sheet, column, position, span.position)
                         }) {
                             self.status = "同じ位置の全幅・全高の改ページを先に解除してください".into();
+                            return Task::none();
+                        }
+                        if !toggle_selection && spans.iter().any(|stored| {
+                            print_breaks::same_edge(sheet, column, stored.position, span.position)
+                                && stored.first <= span.last && span.first <= stored.last
+                        }) {
+                            self.status = "移動先には既に手動改ページがあります".into();
                             return Task::none();
                         }
                         let mut combined = span;

@@ -324,7 +324,7 @@ pub(super) fn extend_singleton_xls_break(
     let available = |neighbor| {
         gap_hidden(sheet, !column, neighbor..neighbor + 1)
             && !breaks.iter().any(|existing| {
-                existing.position == span.position
+                same_edge(sheet, column, existing.position, span.position)
                     && (existing.first..=existing.last).contains(&neighbor)
             })
     };
@@ -355,8 +355,9 @@ fn singleton_xls_breaks_expand_only_into_hidden_neighbors() {
         singleton(3)
     );
     sheet.hidden_columns.extend([4, 6]);
+    sheet.hidden_rows.insert(3);
     sheet.print.partial_row_breaks.push(PartialPageBreak {
-        position: 2,
+        position: 3,
         first: 3,
         last: 4,
     });
