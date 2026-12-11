@@ -1285,6 +1285,7 @@ fn xls_chart_sheet_tab_and_print_geometry_survive_format_conversion() {
         });
         sheet.chart_sheet_print = Some(sheet.print.clone());
         sheet.xls_chart_print_size = mode;
+        sheet.chart_print_centering = Some([true, false]);
         sheet.charts[0].anchor = Some(DrawingAnchor::Absolute {
             x: 0.,
             y: 0.,
@@ -1315,7 +1316,11 @@ fn xls_chart_sheet_tab_and_print_geometry_survive_format_conversion() {
                 .draws
                 .iter()
                 .find_map(|draw| match draw {
-                    Draw::Clip { w, h, .. } => Some([*w, *h]),
+                    Draw::Clip { x, y, w, h } => {
+                        assert!((*x - (106. + (400. - *w) / 2.)).abs() < 0.01);
+                        assert!((*y - 196.).abs() < 0.01);
+                        Some([*w, *h])
+                    }
                     _ => None,
                 })
                 .unwrap();
@@ -1469,6 +1474,7 @@ fn embedded_chart_print_size_roundtrips_through_xls_and_xlsx() {
         XlsChartPrintSize::Actual,
         actual,
     );
+    super::super::xlsx::write_chart_print_centering(&mut xml, C, Some([false, true]));
     chart.source_xml = Some(std::sync::Arc::new(xml.bytes()));
     let output = source.with_file_name(format!("wxele-embedded-print-{}.xls", new_chart_id()));
     let converted = output.with_extension("xlsx");
@@ -1493,6 +1499,7 @@ fn embedded_chart_print_size_roundtrips_through_xls_and_xlsx() {
         let settings = formats::chart_print_settings(sheet, &sheet.charts[0]).unwrap();
         assert_eq!(settings.print_size, XlsChartPrintSize::Actual);
         assert_eq!(settings.actual_print_dimensions, Some(actual));
+        assert_eq!(settings.centering, Some([false, true]));
         check_dimensions(&doc, PrintScope::Chart { sheet: 1, chart: 0 });
     }
     let dedicated = formats::move_chart_to_sheet(&doc, 1, (0, false)).unwrap();
@@ -1512,6 +1519,7 @@ fn embedded_chart_print_size_roundtrips_through_xls_and_xlsx() {
         sheets[index].xls_chart_print_size,
         XlsChartPrintSize::Actual
     );
+    assert_eq!(sheets[index].chart_print_centering, Some([false, true]));
     check_dimensions(&dedicated, PrintScope::Sheet(index));
     let dedicated_xlsx =
         output.with_file_name(format!("wxele-moved-print-{}.xlsx", new_chart_id()));

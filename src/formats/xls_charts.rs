@@ -3145,6 +3145,7 @@ pub(super) fn write_embedded(
         let chart_sheet = print.as_ref().map(|settings| {
             let mut chart_sheet = Sheet::new(&sheet.name);
             chart_sheet.print = settings.print.clone();
+            chart_sheet.chart_print_centering = settings.centering;
             // A missing field in the embedded printer record inherits from
             // the worksheet. An effective value would turn it into an override.
             if settings.feed_inheritance[0] {
@@ -3202,6 +3203,7 @@ fn write_chart_page_setup(
 ) -> Result<super::xls_print::SavedPrintRecords> {
     let mut print_records = Vec::new();
     let saved = super::xls_print::write(sheet, false, &mut print_records)?;
+    let centering = sheet.chart_print_centering.unwrap_or([true; 2]);
     let mut offset = 0;
     let mut printer_continuation = false;
     while offset < print_records.len() {
@@ -3209,7 +3211,10 @@ fn write_chart_page_setup(
         let keep = matches!(kind, 0x14 | 0x15 | 0x26..=0x29 | 0x4d | 0x83 | 0x84 | 0xa1)
             || (printer_continuation && kind == 0x3c);
         printer_continuation = keep && matches!(kind, 0x4d | 0x3c);
-        if keep {
+        if matches!(kind, 0x83 | 0x84) {
+            let centered = u16::from(centering[usize::from(kind == 0x84)]);
+            super::legacy::record(kind, &centered.to_le_bytes(), records);
+        } else if keep {
             super::legacy::record(kind, data, records);
         }
     }
@@ -7332,6 +7337,7 @@ pub(super) fn read(
         }
         for (object, skip_print, mut chart, print_size, dimensions, page) in charts {
             let super::xls_print::EmbeddedChartPageSetup {
+                centering,
                 setup,
                 margins,
                 headers,
@@ -7363,6 +7369,7 @@ pub(super) fn read(
             if print_size != XlsChartPrintSize::Proportional
                 || dimensions.is_some()
                 || setup.is_some()
+                || centering.is_some()
                 || margins.is_some()
                 || headers.is_some()
                 || !pictures.is_empty()
@@ -7409,6 +7416,7 @@ pub(super) fn read(
                 } else {
                     super::xlsx::write_chart_print_size(&mut xml, C, print_size);
                 }
+                super::xlsx::write_chart_print_centering(&mut xml, C, centering);
             }
             refresh_internal_chart_caches(&mut xml, &sheets[index], sheets);
             if let Some(mut imported) = read_internal_chart(

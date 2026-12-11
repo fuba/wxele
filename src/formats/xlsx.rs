@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 pub(crate) const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const CHART_SHEET_PRINT_SIZE_NS: &str = "urn:wxele:chart-sheet-print-size:1";
 const CHART_SHEET_PAGE_NUMBER_NS: &str = "urn:wxele:chart-sheet-page-number:1";
+const CHART_PRINT_CENTERING_NS: &str = "urn:wxele:chart-print-centering:1";
 const WORKSHEET_PRINT_MARGINS: PageMargins = PageMargins {
     left: 50.4,
     right: 50.4,
@@ -76,6 +77,58 @@ pub(super) fn chart_print_size(root: &Element, namespace: &str) -> XlsChartPrint
         Some("actual") => XlsChartPrintSize::Actual,
         _ => XlsChartPrintSize::Proportional,
     }
+}
+
+pub(super) fn chart_print_centering(root: &Element, namespace: &str) -> Option<[bool; 2]> {
+    let entry = root.child_ns("extLst", namespace)?.elements().find(|entry| {
+        entry.local() == "ext"
+            && entry.namespace_uri() == Some(namespace)
+            && entry.attr("uri") == Some(CHART_PRINT_CENTERING_NS)
+    })?;
+    let centering = entry.child_ns("centering", CHART_PRINT_CENTERING_NS)?;
+    let read = |name| match centering.attr(name) {
+        Some("0") => Some(false),
+        Some("1") => Some(true),
+        _ => None,
+    };
+    Some([read("horizontal")?, read("vertical")?])
+}
+
+pub(super) fn write_chart_print_centering(
+    root: &mut Element,
+    namespace: &str,
+    centering: Option<[bool; 2]>,
+) -> bool {
+    let Some([horizontal, vertical]) = centering else {
+        return false;
+    };
+    if chart_print_centering(root, namespace) == centering {
+        return false;
+    }
+    if root.child_ns("extLst", namespace).is_none() {
+        let mut extensions = Element::new("extLst").with("xmlns", namespace);
+        extensions.resolve_created_namespaces();
+        root.push(extensions);
+    }
+    let extensions = root.child_ns_mut("extLst", namespace).unwrap();
+    let mut centering = Element::new("wxele:centering")
+        .with("xmlns:wxele", CHART_PRINT_CENTERING_NS)
+        .with("horizontal", if horizontal { "1" } else { "0" })
+        .with("vertical", if vertical { "1" } else { "0" });
+    centering.resolve_created_namespaces();
+    if let Some(entry) = extensions.elements_mut().find(|entry| {
+        entry.local() == "ext"
+            && entry.namespace_uri() == Some(namespace)
+            && entry.attr("uri") == Some(CHART_PRINT_CENTERING_NS)
+    }) {
+        entry.remove_ns("centering", CHART_PRINT_CENTERING_NS);
+        entry.push(centering);
+    } else {
+        let mut entry = extensions.new_child("ext").with("uri", CHART_PRINT_CENTERING_NS);
+        entry.push(centering);
+        extensions.push(entry);
+    }
+    true
 }
 
 pub(super) fn chart_actual_print_dimensions(root: &Element, namespace: &str) -> Option<[f32; 2]> {
@@ -5108,6 +5161,7 @@ pub fn read(mut p: Package) -> Result<Document> {
             if chart_sheet {
                 sheet.chart_sheet_print = Some(sheet.print.clone());
                 sheet.xls_chart_print_size = chart_print_size(&root, NS);
+                sheet.chart_print_centering = chart_print_centering(&root, NS);
             }
             sheets.push(sheet);
         }
@@ -13780,6 +13834,7 @@ fn write_with_print_definitions(
                     &Element::new("worksheet").with("xmlns", NS),
                 )?;
                 write_chart_print_size(&mut root, NS, sheet.xls_chart_print_size);
+                write_chart_print_centering(&mut root, NS, sheet.chart_print_centering);
                 p.put(&part, &root);
                 add_type(
                     &mut p,
@@ -13796,13 +13851,15 @@ fn write_with_print_definitions(
             let print_changed =
                 patch_chart_sheet_print(&mut p, &part, &mut root, original_print, &sheet.print)?;
             let size_changed = write_chart_print_size(&mut root, NS, sheet.xls_chart_print_size);
+            let centering_changed =
+                write_chart_print_centering(&mut root, NS, sheet.chart_print_centering);
             let images_changed = !sheet.header_images.is_empty()
                 || !sheet.removed_header_images.is_empty()
                 || sheet.inherited_even_images.contains(&true);
             if images_changed {
                 super::xlsx_header_images::write(&mut p, &part, &mut root, sheet)?;
             }
-            if print_changed || size_changed || images_changed {
+            if print_changed || size_changed || centering_changed || images_changed {
                 p.put(&part, &root);
             }
             continue;

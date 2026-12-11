@@ -232,6 +232,7 @@ fn margin(
 
 #[derive(Default)]
 pub(super) struct EmbeddedChartPageSetup {
+    pub(super) centering: Option<[bool; 2]>,
     pub(super) setup: Option<PrintSettings>,
     pub(super) margins: Option<PageMargins>,
     pub(super) headers: Option<PrintSettings>,
@@ -245,6 +246,7 @@ pub(super) fn embedded_chart_page_setup(
     warnings: &mut Vec<String>,
 ) -> Result<EmbeddedChartPageSetup> {
     let mut setup = None;
+    let mut centering = None;
     let mut printer = None;
     let mut headers = None;
     let mut pictures = Vec::new();
@@ -263,6 +265,14 @@ pub(super) fn embedded_chart_page_setup(
             0x27 => (&mut margins.right, "右"),
             0x28 => (&mut margins.top, "上"),
             0x29 => (&mut margins.bottom, "下"),
+            0x83 | 0x84 => {
+                if let Ok(value) = word(data, 0) {
+                    centering.get_or_insert([true; 2])[usize::from(kind == 0x84)] = value != 0;
+                } else {
+                    warnings.push(format!("{}: XLS グラフの中央配置を読み込めません", sheet.name));
+                }
+                continue;
+            }
             0x14 | 0x15 | 0x089c => {
                 read_print_header_footer(
                     kind,
@@ -378,6 +388,7 @@ pub(super) fn embedded_chart_page_setup(
         }
     }
     Ok(EmbeddedChartPageSetup {
+        centering,
         setup,
         margins: has_margins.then_some(margins),
         headers,
@@ -1058,6 +1069,10 @@ pub(super) fn read(b: &[u8], sheets: &mut [Sheet]) -> Result<WorkbookPrintMetada
                     };
                     if let Ok(value) = word(data, 0) {
                         *setting = value != 0;
+                        if kind == 2 && matches!(id, 0x83 | 0x84) {
+                            sheet.chart_print_centering.get_or_insert([true; 2])
+                                [usize::from(id == 0x84)] = value != 0;
+                        }
                     } else {
                         warnings.push(format!(
                             "{}: XLS の印刷オプション（{label}）が短すぎます",

@@ -1928,6 +1928,8 @@ pub struct Sheet {
     pub(crate) chart_sheet_print: Option<PrintSettings>,
     #[serde(default)]
     pub(crate) xls_chart_print_size: XlsChartPrintSize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) chart_print_centering: Option<[bool; 2]>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub note_part_edits: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -2217,6 +2219,7 @@ impl Sheet {
             source_part: None,
             chart_sheet_print: None,
             xls_chart_print_size: XlsChartPrintSize::Proportional,
+            chart_print_centering: None,
             note_part_edits: BTreeMap::new(),
             legacy_notes: BTreeMap::new(),
         }

@@ -2130,6 +2130,9 @@ pub(crate) fn restore_legacy_settings(
                 .chart_sheet_print
                 .clone_from(&source.chart_sheet_print);
         }
+        if raw.get("chart_print_centering").is_none() && sheet.chart_sheet_print.is_some() {
+            sheet.chart_print_centering = source.chart_print_centering;
+        }
         if raw.get("xls_chart_print_size").is_none()
             && sheet.chart_sheet_print.is_some()
             && source.chart_sheet_print.is_some()

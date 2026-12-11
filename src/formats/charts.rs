@@ -746,6 +746,7 @@ pub(crate) fn qualified_chart_area(formula: &str) -> Option<(String, PrintArea)>
 
 pub(crate) struct ChartPrintSettings {
     pub print: PrintSettings,
+    pub centering: Option<[bool; 2]>,
     pub print_size: XlsChartPrintSize,
     pub actual_print_dimensions: Option<[f32; 2]>,
     pub feed_inheritance: [bool; 2],
@@ -850,6 +851,7 @@ pub(crate) fn chart_print_settings(sheet: &Sheet, chart: &Chart) -> Option<Chart
     }
     Some(ChartPrintSettings {
         print,
+        centering: super::xlsx::chart_print_centering(&xml, C),
         print_size: super::xlsx::chart_print_size(&xml, C),
         actual_print_dimensions: super::xlsx::chart_actual_print_dimensions(&xml, C),
         feed_inheritance,
@@ -8695,6 +8697,7 @@ fn copy_sheet_print_to_chart(
     }
     write_chart_print_feed(&mut chart, print);
     super::xlsx::write_chart_print_size(&mut chart, C, sheet.xls_chart_print_size);
+    super::xlsx::write_chart_print_centering(&mut chart, C, sheet.chart_print_centering);
     prune_chart_header_drawings(package, chart_part, &chart, &previous_header_ids)?;
     package.put(chart_part, &chart);
     Ok(())
@@ -9161,6 +9164,7 @@ pub(super) fn copy_chart_print_to_sheet(
     }
     if let Some(settings) = &chart_print {
         super::xlsx::write_chart_print_size(root, super::xlsx::NS, settings.print_size);
+        super::xlsx::write_chart_print_centering(root, super::xlsx::NS, settings.centering);
     }
     Ok(())
 }

@@ -16026,8 +16026,14 @@ fn selected_chart_page(
     if !w.is_finite() || !h.is_finite() || w < 1. || h < 1. {
         return Err("グラフの縦横比では用紙に収められません".into());
     }
-    let x = margins.left + (body_width - w).max(0.) / 2.;
-    let y = margins.top + (body_height - h).max(0.) / 2.;
+    let [center_x, center_y] = if sheet.chart_sheet_print.is_some() {
+        sheet.chart_print_centering
+    } else {
+        settings.as_ref().and_then(|settings| settings.centering)
+    }
+    .unwrap_or([true; 2]);
+    let x = margins.left + if center_x { (body_width - w).max(0.) / 2. } else { 0. };
+    let y = margins.top + if center_y { (body_height - h).max(0.) / 2. } else { 0. };
     let mut page = Page {
         width,
         height,
