@@ -25157,6 +25157,17 @@ fn draw_legend_with_trendlines(
                         *length *= factor;
                     }
                 }
+                if first_line < 10. {
+                    // A compact legend can assign less height than the largest
+                    // marker (10 pt plus its capped stroke).
+                    let scale = first_line / 11.5;
+                    *draw = transform_draw(
+                        draw.clone(),
+                        scale,
+                        xx * (1. - scale),
+                        center_y * (1. - scale),
+                    );
+                }
             }
         }
         let inset = if overflow { 0. } else { label_offset };
@@ -34083,6 +34094,41 @@ mod glyph_image_tests {
             if size == 24. {
                 assert!(height > first_line);
             }
+        }
+        chart.legend_position = LegendPosition::Right;
+        chart.legend_text = Some(Style {
+            size: 4.,
+            ..Style::default()
+        });
+        let items = [
+            ("東京".into(), [20, 130, 120, 255]),
+            ("大阪".into(), [120, 20, 130, 255]),
+        ];
+        let mut page = Page {
+            width: 100.,
+            height: 20.,
+            label: String::new(),
+            draws: vec![],
+        };
+        draw_legend(
+            &mut page, &chart, &mut engine, [0., 0., 100., 20.], &items, &[], None,
+        );
+        let swatches = page.draws.iter().filter_map(|draw| match draw {
+            Draw::Rect { y, h, color, .. }
+                if matches!(color, [20, 130, 120] | [120, 20, 130]) =>
+            {
+                Some((*y, *h))
+            }
+            _ => None,
+        });
+        let labels = page.draws.iter().filter_map(|draw| match draw {
+            Draw::Clip { x, y, h, .. } if *x > 0. => Some((*y, *h)),
+            _ => None,
+        });
+        let pairs: Vec<_> = swatches.zip(labels).collect();
+        assert_eq!(pairs.len(), 2);
+        for ((top, height), (label_top, label_height)) in pairs {
+            assert!(top >= label_top && top + height <= label_top + label_height);
         }
     }
 
