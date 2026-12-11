@@ -5334,6 +5334,9 @@ struct GeneratedSectionLayout {
     gutter: u16,
     rtl_gutter: bool,
     paper_sources: [Option<u16>; 2],
+    alignment: PageAlignment,
+    page_start: Option<u32>,
+    page_format: docx::PageNumberFormat,
 }
 
 fn paper_source_edits(codes: [Option<u16>; 2]) -> impl Iterator<Item = (u16, u32)> {
@@ -5369,7 +5372,8 @@ fn take_generated_section_layout(
                     return true;
                 }
                 let allowed = match child.local() {
-                    "type" => &["w:val"][..],
+                    "type" | "vAlign" => &["w:val"][..],
+                    "pgNumType" => &["w:start", "w:fmt"],
                     "paperSrc" => &["w:first", "w:other"],
                     "rtlGutter" => &[],
                     "pgSz" => &["w:w", "w:h", "w:orient"],
@@ -5382,7 +5386,11 @@ fn take_generated_section_layout(
                 child.attrs.iter().any(|(name, value)| {
                     !allowed.contains(&name.as_str())
                         || match name.as_str() {
-                            "w:val" => false,
+                            "w:val" if child.local() == "vAlign" => {
+                                !matches!(value.as_str(), "top" | "center" | "bottom" | "both")
+                            }
+                            "w:val" | "w:fmt" => false,
+                            "w:start" => value.parse::<u32>().map_or(true, |start| start > 2_147_483_646),
                             "w:orient" => !matches!(value.as_str(), "portrait" | "landscape"),
                             "w:top" | "w:bottom" => value.parse::<i16>().is_err(),
                             _ => value.parse::<u16>().is_err(),
@@ -5392,6 +5400,7 @@ fn take_generated_section_layout(
         {
             return Err(FALLBACK.into());
         }
+        let (page_start, page_format) = docx::section_number_properties(section);
         layout.push(GeneratedSectionLayout {
             end: *end,
             print,
@@ -5401,6 +5410,9 @@ fn take_generated_section_layout(
                 .map_err(|_| FALLBACK)?,
             rtl_gutter: docx_headers::Headers::section_rtl_gutter(section),
             paper_sources: docx::section_paper_source_codes(section),
+            alignment: PageAlignment::read(section),
+            page_start,
+            page_format: page_format.ok_or(FALLBACK)?,
         });
     }
     if layout.last().map(|section| section.end) != Some(paragraph_count)
@@ -5603,6 +5615,9 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
                                 fixed_vertical_margins: section.fixed_margins,
                                 gutter: section.gutter,
                                 rtl_gutter: section.rtl_gutter,
+                                alignment: section.alignment,
+                                page_start: section.page_start,
+                                page_format: section.page_format,
                                 section_edits: edits.as_slice(),
                                 ..InitialWordOptions::default()
                             },
@@ -5730,6 +5745,9 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
                 || docx_headers::Headers::section_gutter_twips(section) != u32::from(expected.gutter)
                 || docx_headers::Headers::section_rtl_gutter(section) != expected.rtl_gutter
                 || docx::section_paper_source_codes(section) != expected.paper_sources
+                || PageAlignment::read(section) != expected.alignment
+                || docx::section_number_properties(section)
+                    != (expected.page_start, Some(expected.page_format))
                 || page_edits(None, &geometry)? != page_edits(None, &expected.print)?
             {
                 return Err(FALLBACK.into());
@@ -6918,6 +6936,53 @@ fn plain_docx_can_save_as_doc_but_an_extra_package_part_prevents_conversion() {
     std::fs::remove_file(target).unwrap();
     std::fs::remove_file(source).unwrap();
     std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn generated_doc_preserves_number_restarts_and_vertical_page_alignment() {
+    use crate::layout::{Draw, TextEngine, pages};
+    use docx::PageNumberFormat;
+    use word_headers::{Edit, Field, Target, Variant};
+
+    let mut source = Document::new(Kind::Document);
+    source.set_text("Alpha\nBeta");
+    docx::set_section_break_before(&mut source, 1, SectionStart::Next).unwrap();
+    let paper = PrintSettings {
+        custom_paper: Some([595.3, 841.9]),
+        ..PrintSettings::default()
+    };
+    for (index, number, format, alignment) in [
+        (0, 4, PageNumberFormat::Decimal, PageAlignment::Center),
+        (1, 9, PageNumberFormat::UpperRoman, PageAlignment::Bottom),
+    ] {
+        docx::set_section_paper(&mut source, index, &paper, None).unwrap();
+        docx::set_section_page_number(&mut source, index, Some(number)).unwrap();
+        docx::set_section_page_number_format(&mut source, index, format).unwrap();
+        docx::set_section_page_alignment(&mut source, index, alignment).unwrap();
+    }
+    word_headers::edit_at(
+        &mut source,
+        Target { footer: true, variant: Variant::Default },
+        0,
+        0,
+        Edit::InsertField { selection: 0..0, field: Field::Page },
+    ).unwrap();
+    let source = docx::read(docx::write(&source).unwrap()).unwrap();
+    let (saved, _) = build_generated_document(&source).unwrap();
+    let print = |doc: &Document| {
+        pages(doc, &mut TextEngine::default()).unwrap().into_iter().map(|page| {
+            page.draws.into_iter().filter_map(|draw| match draw {
+                Draw::Glyph(glyph) => Some((glyph.unicode, glyph.x, glyph.y)),
+                _ => None,
+            }).collect::<Vec<_>>()
+        }).collect::<Vec<_>>()
+    };
+    let source_print = print(&source);
+    assert_eq!(source_print.len(), 2);
+    assert!(source_print[0].iter().any(|(text, _, _)| text == "4"));
+    let second_text: String = source_print[1].iter().map(|(text, _, _)| text.as_str()).collect();
+    assert!(second_text.contains("IX"));
+    assert_eq!(print(&saved), source_print);
 }
 
 #[test]
