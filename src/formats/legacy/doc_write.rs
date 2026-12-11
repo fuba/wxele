@@ -5338,6 +5338,8 @@ struct GeneratedSectionLayout {
     page_start: Option<u32>,
     page_format: docx::PageNumberFormat,
     columns: docx::SectionColumns,
+    vertical: bool,
+    grid: SectionGrid,
 }
 
 fn paper_source_edits(codes: [Option<u16>; 2]) -> impl Iterator<Item = (u16, u32)> {
@@ -5401,8 +5403,9 @@ fn take_generated_section_layout(
                     return true;
                 }
                 let allowed = match child.local() {
-                    "type" | "vAlign" | "bidi" => &["w:val"][..],
+                    "type" | "vAlign" | "bidi" | "textDirection" => &["w:val"][..],
                     "pgNumType" => &["w:start", "w:fmt"],
+                    "docGrid" => &["w:type", "w:linePitch", "w:charSpace"],
                     "paperSrc" => &["w:first", "w:other"],
                     "rtlGutter" => &[],
                     "pgSz" => &["w:w", "w:h", "w:orient"],
@@ -5419,6 +5422,13 @@ fn take_generated_section_layout(
                                 !matches!(value.as_str(), "top" | "center" | "bottom" | "both")
                             }
                             "w:val" if child.local() == "bidi" => !word_boolean(value),
+                            "w:val" if child.local() == "textDirection" => {
+                                !matches!(value.as_str(), "lrTb" | "lr" | "tbRl" | "rl")
+                            }
+                            "w:type" => !matches!(
+                                value.as_str(), "default" | "lines" | "linesAndChars" | "snapToChars"
+                            ),
+                            "w:charSpace" => value.parse::<i32>().is_err(),
                             "w:val" | "w:fmt" => false,
                             "w:start" => value.parse::<u32>().map_or(true, |start| start > 2_147_483_646),
                             "w:orient" => !matches!(value.as_str(), "portrait" | "landscape"),
@@ -5444,6 +5454,11 @@ fn take_generated_section_layout(
             page_start,
             page_format: page_format.ok_or(FALLBACK)?,
             columns: docx::section_columns(Some(section))?,
+            vertical: docx::vertical_section(section),
+            grid: (
+                docx_headers::Headers::section_line_grid_twips(section),
+                docx_headers::Headers::section_character_grid(section),
+            ),
         });
     }
     if layout.last().map(|section| section.end) != Some(paragraph_count)
@@ -5639,19 +5654,26 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
                 } else {
                     edits.extend(paper_source_edits(section.paper_sources));
                     let default_columns = docx::SectionColumns::default();
-                    if section.columns != default_columns {
+                    if section.vertical {
+                        edits.push((0x5033, 1));
+                    }
+                    if section.columns != default_columns || section.grid != (0, None) {
                         let mut template = Document::new(Kind::Document);
                         template.print = section.print.clone();
                         if section.gutter != 0 {
                             docx::write_section_gutter(&mut template, 0, u32::from(section.gutter))?;
                         }
                         word_headers::set_binding_layout(&mut template, binding)?;
+                        if section.vertical {
+                            docx::set_section_vertical(&mut template, 0, true)?;
+                        }
                         edits.extend(column_edits(
                             &mut template,
                             0,
                             &default_columns,
                             &section.columns,
                         )?);
+                        edits.extend(grid_edits(&mut template, 0, (0, None), section.grid)?);
                     }
                     following_sections.push((
                         section_layout[index - 1].end,
@@ -5793,6 +5815,11 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
                 || docx::section_paper_source_codes(section) != expected.paper_sources
                 || PageAlignment::read(section) != expected.alignment
                 || docx::section_columns(Some(section))? != expected.columns
+                || docx::vertical_section(section) != expected.vertical
+                || (
+                    docx_headers::Headers::section_line_grid_twips(section),
+                    docx_headers::Headers::section_character_grid(section),
+                ) != expected.grid
                 || docx::section_number_properties(section)
                     != (expected.page_start, Some(expected.page_format))
                 || page_edits(None, &geometry)? != page_edits(None, &expected.print)?
@@ -7132,6 +7159,57 @@ fn word_paper_sources_survive_conversion_and_drive_print_pages() {
             assert_eq!(source, Some(if index == 0 { 4 } else { 2 }));
         }
     }
+}
+
+#[test]
+fn generated_doc_preserves_mixed_writing_directions_and_section_grids() {
+    use crate::layout::{Draw, TextEngine, pages};
+    use docx::CharacterGridMode;
+
+    let mut source = Document::new(Kind::Document);
+    source.set_text("横書き A\n縦書き B");
+    docx::set_section_break_before(&mut source, 1, SectionStart::Next).unwrap();
+    let paper = PrintSettings {
+        custom_paper: Some([595.3, 841.9]),
+        ..PrintSettings::default()
+    };
+    docx::set_section_paper(&mut source, 0, &paper, None).unwrap();
+    docx::set_section_paper(&mut source, 1, &paper, None).unwrap();
+    docx::set_section_vertical(&mut source, 1, true).unwrap();
+    for (index, pitch, mode, delta) in [
+        (0, 360, CharacterGridMode::AddSpacing, 2048),
+        (1, 480, CharacterGridMode::Snap, 4096),
+    ] {
+        docx::set_section_line_grid(&mut source, index, pitch).unwrap();
+        docx::set_section_character_grid(&mut source, index, Some((mode, delta))).unwrap();
+    }
+    let source = docx::read(docx::write(&source).unwrap()).unwrap();
+    let (saved, _) = build_generated_document(&source).unwrap();
+    assert_eq!(saved.text(), source.text());
+    assert!(!docx::section_vertical(&saved, 0).unwrap());
+    assert!(docx::section_vertical(&saved, 1).unwrap());
+    assert_eq!(docx::section_line_grid(&saved, 0).unwrap().1, 360);
+    assert_eq!(docx::section_line_grid(&saved, 1).unwrap().1, 480);
+    assert_eq!(
+        docx::section_character_grid(&saved, 0).unwrap().1,
+        Some((CharacterGridMode::AddSpacing, 2048))
+    );
+    assert_eq!(
+        docx::section_character_grid(&saved, 1).unwrap().1,
+        Some((CharacterGridMode::Snap, 4096))
+    );
+    let print = |doc: &Document| {
+        pages(doc, &mut TextEngine::default()).unwrap().into_iter().map(|page| {
+            page.draws.into_iter().filter_map(|draw| match draw {
+                Draw::Glyph(glyph) => Some((glyph.unicode, glyph.x, glyph.y, glyph.rotation)),
+                _ => None,
+            }).collect::<Vec<_>>()
+        }).collect::<Vec<_>>()
+    };
+    let printed = print(&source);
+    assert_eq!(printed.len(), 2);
+    assert!(printed.iter().all(|glyphs| !glyphs.is_empty()));
+    assert_eq!(print(&saved), printed);
 }
 
 #[test]
