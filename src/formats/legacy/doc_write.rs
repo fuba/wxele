@@ -5326,11 +5326,28 @@ fn normalize_ruby_projection_geometry(package: &mut Package) -> Result<()> {
     Ok(())
 }
 
+struct GeneratedSectionLayout {
+    end: usize,
+    print: PrintSettings,
+    start: SectionStart,
+    fixed_margins: [bool; 2],
+    gutter: u16,
+    rtl_gutter: bool,
+    paper_sources: [Option<u16>; 2],
+}
+
+fn paper_source_edits(codes: [Option<u16>; 2]) -> impl Iterator<Item = (u16, u32)> {
+    [0x5007, 0x5008]
+        .into_iter()
+        .zip(codes)
+        .filter_map(|(opcode, code)| code.map(|code| (opcode, u32::from(code))))
+}
+
 fn take_generated_section_layout(
     package: &mut Package,
     final_print: &PrintSettings,
     paragraph_count: usize,
-) -> Result<Vec<(usize, PrintSettings, SectionStart, [bool; 2])>> {
+) -> Result<Vec<GeneratedSectionLayout>> {
     const PART: &str = "word/document.xml";
     let mut root = package.get(PART)?;
     let sections = docx::page_sections(&root);
@@ -5353,6 +5370,8 @@ fn take_generated_section_layout(
                 }
                 let allowed = match child.local() {
                     "type" => &["w:val"][..],
+                    "paperSrc" => &["w:first", "w:other"],
+                    "rtlGutter" => &[],
                     "pgSz" => &["w:w", "w:h", "w:orient"],
                     "pgMar" => &[
                         "w:left", "w:right", "w:top", "w:bottom", "w:header", "w:footer",
@@ -5363,7 +5382,6 @@ fn take_generated_section_layout(
                 child.attrs.iter().any(|(name, value)| {
                     !allowed.contains(&name.as_str())
                         || match name.as_str() {
-                            "w:gutter" => value != "0",
                             "w:val" => false,
                             "w:orient" => !matches!(value.as_str(), "portrait" | "landscape"),
                             "w:top" | "w:bottom" => value.parse::<i16>().is_err(),
@@ -5374,16 +5392,20 @@ fn take_generated_section_layout(
         {
             return Err(FALLBACK.into());
         }
-        layout.push((
-            *end,
+        layout.push(GeneratedSectionLayout {
+            end: *end,
             print,
-            docx::section_start(section).ok_or(FALLBACK)?,
-            docx_headers::Headers::section_fixed_vertical_margins(section),
-        ));
+            start: docx::section_start(section).ok_or(FALLBACK)?,
+            fixed_margins: docx_headers::Headers::section_fixed_vertical_margins(section),
+            gutter: u16::try_from(docx_headers::Headers::section_gutter_twips(section))
+                .map_err(|_| FALLBACK)?,
+            rtl_gutter: docx_headers::Headers::section_rtl_gutter(section),
+            paper_sources: docx::section_paper_source_codes(section),
+        });
     }
-    if layout.last().map(|section| section.0) != Some(paragraph_count)
-        || layout.first().is_none_or(|section| section.0 == 0)
-        || layout.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+    if layout.last().map(|section| section.end) != Some(paragraph_count)
+        || layout.first().is_none_or(|section| section.end == 0)
+        || layout.windows(2).any(|pair| pair[0].end >= pair[1].end)
     {
         return Err(FALLBACK.into());
     }
@@ -5518,12 +5540,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
         }
         if source_codes.iter().any(Option::is_some) {
             docx::write_section_paper_sources(&mut plain, 0, source_codes)?;
-            section_edits.extend(
-                [0x5007, 0x5008]
-                    .into_iter()
-                    .zip(source_codes)
-                    .filter_map(|(opcode, code)| code.map(|code| (opcode, u32::from(code)))),
-            );
+            section_edits.extend(paper_source_edits(source_codes));
         }
         docx::set_section_page_alignment(&mut plain, 0, alignment)?;
         docx::set_section_page_number(&mut plain, 0, page_start)?;
@@ -5569,7 +5586,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
             for (index, section) in section_layout.iter().enumerate() {
                 let mut edits = Vec::new();
                 if let Some(next) = section_layout.get(index + 1) {
-                    edits.push((0x3009, doc_section_break_code(next.2)));
+                    edits.push((0x3009, doc_section_break_code(next.start)));
                 }
                 if index > 0 && headers.as_ref().is_some_and(|headers| headers.first[index]) {
                     edits.push((0x300A, 1)); // sprmSFTitlePage
@@ -5577,12 +5594,15 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
                 if index == 0 {
                     section_edits.extend(edits);
                 } else {
+                    edits.extend(paper_source_edits(section.paper_sources));
                     following_sections.push((
-                        section_layout[index - 1].0,
+                        section_layout[index - 1].end,
                         initial_section_properties(
-                            &section.1,
+                            &section.print,
                             &InitialWordOptions {
-                                fixed_vertical_margins: section.3,
+                                fixed_vertical_margins: section.fixed_margins,
+                                gutter: section.gutter,
+                                rtl_gutter: section.rtl_gutter,
                                 section_edits: edits.as_slice(),
                                 ..InitialWordOptions::default()
                             },
@@ -5671,7 +5691,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
         encoded_paragraphs,
         section_layout
             .first()
-            .map_or(&geometry, |section| &section.1),
+            .map_or(&geometry, |section| &section.print),
         InitialWordOptions {
             tab_twips: tab_twips as u16,
             binding,
@@ -5703,10 +5723,14 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
         for ((end, section), expected) in sections.iter().zip(&section_layout) {
             let mut geometry = PrintSettings::default();
             docx::section_print(section, &mut geometry);
-            if *end != expected.0
-                || docx::section_start(section) != Some(expected.2)
-                || docx_headers::Headers::section_fixed_vertical_margins(section) != expected.3
-                || page_edits(None, &geometry)? != page_edits(None, &expected.1)?
+            if *end != expected.end
+                || docx::section_start(section) != Some(expected.start)
+                || docx_headers::Headers::section_fixed_vertical_margins(section)
+                    != expected.fixed_margins
+                || docx_headers::Headers::section_gutter_twips(section) != u32::from(expected.gutter)
+                || docx_headers::Headers::section_rtl_gutter(section) != expected.rtl_gutter
+                || docx::section_paper_source_codes(section) != expected.paper_sources
+                || page_edits(None, &geometry)? != page_edits(None, &expected.print)?
             {
                 return Err(FALLBACK.into());
             }
@@ -6894,6 +6918,41 @@ fn plain_docx_can_save_as_doc_but_an_extra_package_part_prevents_conversion() {
     std::fs::remove_file(target).unwrap();
     std::fs::remove_file(source).unwrap();
     std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn generated_doc_preserves_section_trays_and_gutters() {
+    use crate::layout::{Draw, PrintScope, TextEngine, print_pages_for};
+
+    let mut source = Document::new(Kind::Document);
+    source.set_text("First\nSecond\nThird\nFourth");
+    let Content::Text(paragraphs) = &mut source.content else {
+        panic!();
+    };
+    paragraphs[1].page_break_before = true;
+    paragraphs[3].page_break_before = true;
+    docx::set_section_break_before(&mut source, 2, SectionStart::Next).unwrap();
+    docx::write_section_paper_sources(&mut source, 0, [Some(4), Some(2)]).unwrap();
+    docx::write_section_paper_sources(&mut source, 2, [Some(1), Some(5)]).unwrap();
+    docx::write_section_gutter(&mut source, 0, 180).unwrap();
+    docx::write_section_gutter(&mut source, 2, 360).unwrap();
+    docx::set_section_rtl_gutter(&mut source, 2, true).unwrap();
+    let path = std::env::temp_dir().join(format!("wxele-section-trays-{}.doc", new_chart_id()));
+    crate::formats::save(&mut source, &path).unwrap();
+    let saved = crate::formats::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+
+    assert_eq!(docx::section_gutter(&saved, 0).unwrap(), (2, 180, false));
+    assert_eq!(docx::section_gutter(&saved, 2).unwrap(), (4, 360, true));
+    let pages = print_pages_for(&saved, &mut TextEngine::default(), PrintScope::Workbook).unwrap();
+    assert_eq!(pages.len(), 4);
+    let trays: Vec<_> = pages.iter().map(|page| {
+        page.draws.iter().find_map(|draw| match draw {
+            Draw::PrintPaperSource(tray) => Some(*tray),
+            _ => None,
+        })
+    }).collect();
+    assert_eq!(trays, [Some(4), Some(2), Some(1), Some(5)]);
 }
 
 #[test]
