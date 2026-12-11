@@ -119,6 +119,23 @@ fn emit_tokens(sheet: usize, kind: u8, tokens: &[u8], out: &mut Vec<u8>) -> Resu
     Ok(())
 }
 fn xls_print_areas(value: &str, sheet: &Sheet) -> Result<Vec<PrintArea>> {
+    let coordinates;
+    let value = value.trim();
+    let value = if value.contains('!') || value.starts_with('=') {
+        let body = value.strip_prefix('=').unwrap_or(value);
+        coordinates = super::xlsx::defined_areas(body)
+            .into_iter()
+            .map(|member| {
+                super::xlsx::local_print_reference(member, &sheet.name)
+                    .filter(|reference| !reference.trim().is_empty())
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or("xls 印刷範囲は同じシートのセル範囲を指定してください")?
+            .join(",");
+        coordinates.as_str()
+    } else {
+        value
+    };
     let areas = sheet_print_areas(value, sheet)?
         .into_iter()
         .map(|area| area.bounds((65536, 256)))

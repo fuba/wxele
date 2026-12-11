@@ -4809,7 +4809,7 @@ mod format_editor_tests {
         };
         sheets[0].name = "売上、東京".into();
         let _ = app.update(Message::RepeatRows(
-            "= ＇売上、東京＇ ！ ＄１：＄２，'売上、東京'!４：５".into(),
+            "＝ ＇売上、東京＇ ！ ＄１：＄２，'売上、東京'!４：５".into(),
         ));
         assert!(app.settings().repeat_rows.is_empty());
         let _ = app.update(Message::ApplyRepeatTitles(false));
@@ -6115,22 +6115,28 @@ mod format_editor_tests {
 
     #[test]
     fn print_range_handles_a_fullwidth_apostrophe_inside_the_sheet_name() {
-        let mut app = app();
-        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
-            unreachable!()
-        };
-        sheets[0].name = "売＇上".into();
-        let _ = app.update(Message::PrintRange("売＇上！Ａ１、Ｃ３".into()));
-        let _ = app.update(Message::ApplyPrintRange);
-        assert_eq!(app.settings().range, "売＇上!A1,C3", "{}", app.status);
+        for extension in ["xlsx", "xls"] {
+            let mut app = app();
+            let path = std::env::temp_dir().join(format!(
+                "wxele-print-qualifier-{}.{extension}",
+                new_chart_id()
+            ));
+            app.doc_mut().path = Some(path.clone());
+            let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+                unreachable!()
+            };
+            sheets[0].name = "売＇上".into();
+            let _ = app.update(Message::PrintRange("＝ 売＇上！Ａ１、Ｃ３".into()));
+            let _ = app.update(Message::ApplyPrintRange);
+            assert_eq!(app.settings().range, "=売＇上!A1,C3", "{}", app.status);
 
-        let path = std::env::temp_dir()
-            .join(format!("wxele-print-qualifier-{}.xlsx", new_chart_id()));
-        formats::save(app.doc_mut(), &path).unwrap();
-        let reopened = formats::open(&path);
-        std::fs::remove_file(path).unwrap();
-        let pages = crate::layout::pages(&reopened.unwrap(), &mut TextEngine::default()).unwrap();
-        assert_eq!(pages.len(), 2);
+            formats::save(app.doc_mut(), &path).unwrap();
+            let reopened = formats::open(&path);
+            std::fs::remove_file(path).unwrap();
+            let pages =
+                crate::layout::pages(&reopened.unwrap(), &mut TextEngine::default()).unwrap();
+            assert_eq!(pages.len(), 2, "{extension}");
+        }
     }
 
     #[test]
@@ -52609,7 +52615,7 @@ impl App {
                         return Task::none();
                     };
                     let sheet_name = &sheets[self.sheet].name;
-                    let input = input.strip_prefix('=').map_or(input, str::trim_start);
+                    let input = input.strip_prefix(['=', '＝']).map_or(input, str::trim_start);
                     let references: Option<Vec<_>> = formats::xlsx::print_area_draft_members(input)
                         .into_iter()
                         .map(|member| {
@@ -53145,7 +53151,11 @@ impl App {
                 let value = match validate(draft) {
                     Ok(()) => draft.to_owned(),
                     Err(error) => {
-                        let normalized = formats::xlsx::print_area_draft_members(draft)
+                        let leading_equals = draft
+                            .strip_prefix('＝')
+                            .map(|body| format!("={}", body.trim_start()));
+                        let candidate = leading_equals.as_deref().unwrap_or(draft);
+                        let normalized = formats::xlsx::print_area_draft_members(candidate)
                             .into_iter()
                             .map(|member| {
                                 let normalized_member =
