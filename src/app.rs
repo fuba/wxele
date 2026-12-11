@@ -21206,7 +21206,6 @@ mod format_editor_tests {
             std::env::temp_dir().join(format!("wxele-chart-paper-link-{}.xlsx", new_chart_id()));
         formats::save(app.doc_mut(), &path).unwrap();
         let doc = formats::open(&path).unwrap();
-        std::fs::remove_file(path).unwrap();
         let scope = layout::PrintScope::Chart { sheet: 0, chart: 0 };
         let pages = layout::pages_for(&doc, &mut layout::TextEngine::default(), scope).unwrap();
         let [width, height] = crate::paper::dimensions("A5").unwrap();
@@ -21221,6 +21220,26 @@ mod format_editor_tests {
         assert!(!chart_print.automatic_paper);
         assert_eq!(chart_print.paper, "Legal");
         assert!(chart_print.black_and_white);
+
+        for (width, expected) in [("480 pt", 480.), ("480.0005 pt", 480.0005)] {
+            let _ = app.update(Message::ChartPrintDetailsDraft(10, width.into()));
+            let _ = app.update(Message::ChartPrintDetailsDraft(11, "600 pt".into()));
+            let _ = app.update(Message::ApplyChartPrintDetails);
+            assert_eq!(
+                app.selected_chart_print_settings().unwrap().custom_paper,
+                Some([expected, 600.])
+            );
+            assert_eq!(
+                crate::paper::input_points(&app.chart_print_details[10]),
+                Some(expected)
+            );
+        }
+        formats::save(app.doc_mut(), &path).unwrap();
+        let reopened = formats::open(&path);
+        std::fs::remove_file(path).unwrap();
+        let pages = layout::pages_for(&reopened.unwrap(), &mut layout::TextEngine::default(), scope)
+            .unwrap();
+        assert_eq!((pages[0].width, pages[0].height), (480.0005, 600.));
     }
 
     #[test]
@@ -42505,7 +42524,7 @@ impl App {
         let m = print.page_margins();
         let [paper_width, paper_height] = print
             .custom_paper
-            .map(|size| size.map(|points| (points * 25.4 / 72.).to_string()))
+            .map(|size| size.map(crate::paper::custom_size_text))
             .unwrap_or_default();
         self.chart_print_details = [
             m.left.to_string(),
