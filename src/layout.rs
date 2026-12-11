@@ -25200,18 +25200,22 @@ fn draw_legend_with_trendlines(
             };
             let count = format!("+{}", items.len() - i);
             let full = format!("{count} {}", if pie { "項目" } else { "系列" });
-            for caption in [&full, &count] {
+            for (caption, compact) in [(&full, false), (&count, true)] {
                 let (draws, _, width) = engine.shape_metrics_aligned(
                     caption,
                     &single_line,
-                    label_x,
-                    yy,
+                    0.,
+                    0.,
                     label_width,
                     label_height,
                     Some(cosmic_text::Align::Left),
                 );
-                if width <= label_width {
-                    return draws;
+                if width <= label_width || compact {
+                    let scale = (label_width / width.max(1.)).min(1.);
+                    return draws
+                        .into_iter()
+                        .map(|draw| transform_draw(draw, scale, label_x, yy))
+                        .collect();
                 }
             }
             Vec::new()
@@ -34237,6 +34241,35 @@ mod glyph_image_tests {
                 })
                 .collect();
             assert_eq!(labels, "甲乙+1 系列", "{side:?}");
+
+            chart.legend_text = Some(Style {
+                size: 22.,
+                ..Style::default()
+            });
+            page.draws.clear();
+            draw_legend(
+                &mut page,
+                &chart,
+                &mut engine,
+                [0., 0., 18., 45.],
+                &items,
+                &[],
+                None,
+            );
+            let labels: String = page
+                .draws
+                .iter()
+                .filter_map(|draw| match draw {
+                    Draw::Glyph(glyph) => {
+                        assert!(glyph.size < 22., "{side:?}");
+                        assert!(glyph.x >= 0. && glyph.x + glyph.advance <= 16.1, "{side:?}");
+                        Some(glyph.unicode.as_str())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(labels, "+3", "{side:?}");
+            chart.legend_text = None;
         }
     }
 
