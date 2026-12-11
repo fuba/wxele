@@ -10528,6 +10528,14 @@ fn print_axis_spans(
     std::iter::once(first..last + 1).chain(print_titles_for_page(titles, last, last))
 }
 
+fn visible_break_position(position: u32, axis: &[(u32, f32)]) -> Option<u32> {
+    let next = axis.partition_point(|&(index, _)| index <= position);
+    if next == 0 {
+        return None;
+    }
+    axis.get(next).map(|&(index, _)| index - 1)
+}
+
 fn join_break_segments(
     segments: &[PartialPageBreak],
     (first, last): (u32, u32),
@@ -10538,13 +10546,9 @@ fn join_break_segments(
         .iter()
         .copied()
         .filter_map(|mut segment| {
-            let next = break_axis.partition_point(|&(index, _)| index <= segment.position);
             // Boundaries inside the same hidden band have the same paper coordinate.
-            if next > 0
-                && let Some(&(index, _)) = break_axis.get(next)
-            {
-                segment.position = index - 1;
-            }
+            segment.position =
+                visible_break_position(segment.position, break_axis).unwrap_or(segment.position);
             segment.first = segment.first.max(first);
             segment.last = segment.last.min(last);
             visible
@@ -10672,11 +10676,19 @@ fn area_breaks(
     whole: &[u32],
     partial: &[PartialPageBreak],
     visible: &[(u32, f32)],
+    break_axis: &[(u32, f32)],
 ) -> std::collections::BTreeSet<u32> {
     let span = visible.first().zip(visible.last());
     whole
         .iter()
-        .copied()
+        .filter_map(|&position| {
+            let next = break_axis.partition_point(|&(index, _)| index <= position);
+            // Keep the guide attached to the last visible dimension before the gap.
+            if next == 0 || next == break_axis.len() {
+                return None;
+            }
+            Some(break_axis[next - 1].0)
+        })
         .chain(
             partial
                 .iter()
@@ -10686,6 +10698,21 @@ fn area_breaks(
                 .map(|b| b.position),
         )
         .collect()
+}
+
+#[test]
+fn whole_print_breaks_share_the_edge_of_the_previous_visible_row_and_column() {
+    let mut sheet = Sheet::new("印刷");
+    sheet.hidden_rows.extend([1, 3, 4, 6]);
+    sheet.hidden_columns.extend([1, 3, 4, 6]);
+    sheet.print.row_breaks = vec![1, 2, 4, 5];
+    sheet.print.column_breaks = vec![1, 3, 5];
+    let (tiles, _) =
+        plan_sheet_area(&sheet, &sheet.print, (1, 1, 6, 6), [500., 700.], 4).unwrap();
+    assert_eq!(
+        tiles,
+        [(1, 1, 3, 3), (3, 1, 7, 3), (1, 3, 3, 7), (3, 3, 7, 7)]
+    );
 }
 
 /// Subdivide a rectangular page only where a manual segment crosses its interior.
@@ -11357,8 +11384,8 @@ fn plan_sheet_area(
         Default::default()
     } else {
         (
-            area_breaks(&settings.row_breaks, &partial_rows, &columns),
-            area_breaks(&settings.column_breaks, &partial_columns, &rows),
+            area_breaks(&settings.row_breaks, &partial_rows, &columns, &rows),
+            area_breaks(&settings.column_breaks, &partial_columns, &rows, &columns),
         )
     };
     let visible = |indices: &[(u32, f32)], range: std::ops::Range<u32>| {
