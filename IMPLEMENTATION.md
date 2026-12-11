@@ -21,6 +21,8 @@
 
 ## 未完の受入項目
 
+- Linux x64 版のコミット `0840d148` を WSL の仮想画面で起動し、専用グラフシートと埋め込みグラフのリボンで左右中央・上下中央を順に解除した。XLSX を保存して再読込し、両形式とも左右の解除で左へ 224.945 pt、上下の解除で上へ 151.640 pt 移動することを、PDF の描画枠で確認した。グラフの寸法は 320 × 220 pt で一致し、元に戻す・やり直す操作も再保存後の PDF に反映された。証跡は `artifacts/chart-centering-ribbon-0840d148/comparison.json`。
+
 - `22307cdb` の Linux x64 版で、埋め込みグラフだけの水平・垂直中央フラグを4通りに変えた XLS を単独印刷した。描画枠の寸法は全ケースで一致し、水平設定で X が84.00 pt、垂直設定で Y が237.90 ptだけ移動した。両方をオンにした位置は変更前の描画と一致した。隔離 GUI で XLSX に別名保存して再読込した PDF と、同じ Linux ユーザーで隔離 CUPS に送った4件の受信 PDF は、対応する XLS の直接 PDF とバイト一致した。証跡は `artifacts/xls-chart-centering-22307cdb/comparison.json`。
 
 - 旧 XLS の単独グラフ印刷で、水平・垂直の中央配置を個別に反映する。回帰テストで、専用グラフシートの用紙いっぱい・縦横比維持・実寸の位置を XLS と XLSX の往復後に照合した。埋め込みグラフは XLS・XLSX の再読込および専用グラフシートへの移動で設定を保持した。XLSX には独自拡張として保存する。Linux リリース構成のライブラリテストは隔離環境で実行する4件を含め2,094件が通過した。旧版で設定が描画に反映されなかった証跡は `artifacts/xls-chart-centering-audit/`。 [Chart Sheet](https://learn.microsoft.com/en-ca/openspecs/office_file_formats/ms-xls/2c90d75b-c926-45aa-8ff2-9d4483f51831) [HCenter](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/fd61eeaf-f759-4245-8020-5232dc61e69e) [VCenter](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/320e7b0b-8c6f-46ac-8e7e-35947f0d16f7)
