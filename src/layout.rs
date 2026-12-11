@@ -25389,6 +25389,7 @@ fn category_tick_marks_follow_the_axis_line_style() {
     let labels = CategoryLabels {
         major_tick: Some(AxisTickMark::Outside),
         minor_tick: Some(AxisTickMark::Inside),
+        gridlines: [true, true],
         axis_line: Some(ChartGridline {
             color: Some([30, 60, 90, 180]),
             outline: ChartMarkerOutline {
@@ -25405,17 +25406,19 @@ fn category_tick_marks_follow_the_axis_line_style() {
         (80., -1., false),
         [0., 0., 200., 80.],
     );
-    assert_eq!(page.draws.len(), 3);
-    for (draw, expected) in page.draws.iter().zip([
+    assert_eq!(page.draws.len(), 6);
+    for (pair, expected) in page.draws.chunks_exact(2).zip([
         [[20., 85.], [20., 80.]],
         [[60., 85.], [60., 80.]],
         [[40., 80.], [40., 77.]],
     ]) {
+        assert!(matches!(&pair[0], Draw::Line { x, x2, y, y2, .. }
+            if *x == expected[0][0] && *x2 == *x && (*y, *y2) == (0., 80.)));
         let Draw::Path {
             commands,
             stroke: Some(stroke),
             ..
-        } = draw
+        } = &pair[1]
         else {
             panic!("expected a styled tick mark");
         };
@@ -25968,14 +25971,6 @@ fn draw_date_ticks(
                 continue;
             }
             let position = date_tick_position(date, bounds, reversed, extent);
-            draw_axis_tick(
-                page,
-                position,
-                axis,
-                mark,
-                if index == 0 { 5. } else { 3. },
-                labels.axis_line.as_ref(),
-            );
             if labels.gridlines[index] {
                 draw_chart_gridline(
                     page,
@@ -25986,6 +25981,14 @@ fn draw_date_ticks(
                     labels.gridline_styles[index].as_ref(),
                 );
             }
+            draw_axis_tick(
+                page,
+                position,
+                axis,
+                mark,
+                if index == 0 { 5. } else { 3. },
+                labels.axis_line.as_ref(),
+            );
         }
     }
     major
@@ -26329,9 +26332,6 @@ fn draw_category_ticks(
             .map_or(1, |interval| interval.get() as usize);
         for index in 0..count {
             let position = first + index as f32 * step;
-            if index % interval == 0 {
-                draw_axis_tick(page, position, axis, major, 5., labels.axis_line.as_ref());
-            }
             if labels.gridlines[0] {
                 draw_chart_gridline(
                     page,
@@ -26342,12 +26342,14 @@ fn draw_category_ticks(
                     labels.gridline_styles[0].as_ref(),
                 );
             }
+            if index % interval == 0 {
+                draw_axis_tick(page, position, axis, major, 5., labels.axis_line.as_ref());
+            }
         }
     }
     if minor != AxisTickMark::None || labels.gridlines[1] {
         for index in 0..count.saturating_sub(1) {
             let position = first + (index as f32 + 0.5) * step;
-            draw_axis_tick(page, position, axis, minor, 3., labels.axis_line.as_ref());
             if labels.gridlines[1] {
                 draw_chart_gridline(
                     page,
@@ -26358,6 +26360,7 @@ fn draw_category_ticks(
                     labels.gridline_styles[1].as_ref(),
                 );
             }
+            draw_axis_tick(page, position, axis, minor, 3., labels.axis_line.as_ref());
         }
     }
 }
@@ -26996,12 +26999,12 @@ fn draw_numeric_axis(
             } else {
                 x + (if reversed { 1. - fraction } else { fraction }) * w
             };
-            draw_tick(page, pos, minor_mark, 3.);
             if display.minor_gridlines
                 && crossing.is_none_or(|crossing| (fraction - crossing).abs() > 1e-6)
             {
                 draw_grid(page, pos, true);
             }
+            draw_tick(page, pos, minor_mark, 3.);
         }
     }
     let initial_label_width = if vertical {
@@ -27084,10 +27087,10 @@ fn draw_numeric_axis(
         } else {
             x + (if reversed { 1. - f } else { f }) * w
         };
-        draw_tick(page, pos, major_mark, 5.);
         if display.gridlines && crossing.is_none_or(|crossing| (f - crossing).abs() > 1e-6) {
             draw_grid(page, pos, false);
         }
+        draw_tick(page, pos, major_mark, 5.);
         let Some((_, label)) = labels.next_if(|(at, _)| *at == index) else {
             continue;
         };
