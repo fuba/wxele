@@ -19068,9 +19068,7 @@ fn draw_radar_chart(
                       rotation,
                       [lx, ly]: [f32; 2],
                       start_at_anchor| {
-        let line_height = style.size * 1.45;
-        let (_, _, measured) = engine.shape_metrics(label, style, 0., 0., 1_000_000., line_height);
-        let [width, height] = rotated_axis_label_box([measured + 2., line_height + 2.], rotation);
+        let [width, height] = radar_label_size(engine, label, style, rotation);
         let width = width.min(body_width);
         let height = height.min(body_height);
         let left = if start_at_anchor { lx } else { lx - width / 2. };
@@ -27975,6 +27973,42 @@ fn rotated_axis_label_box([w, h]: [f32; 2], rotation: i32) -> [f32; 2] {
     [w * cos.abs() + h * sin.abs(), w * sin.abs() + h * cos.abs()]
 }
 
+fn stacked_axis_label_metrics(
+    engine: &mut TextEngine,
+    label: &str,
+    style: &Style,
+) -> (String, [f32; 2]) {
+    let stacked = crate::cells::stacked_text_with_positions(label, |_, _| {}, |_, _, _| {});
+    let height = style.size * 1.45 * stacked.split('\n').count().max(1) as f32;
+    let (_, _, width) = engine.shape_metrics(&stacked, style, 0., 0., 10_000., height);
+    (stacked, [width, height])
+}
+
+fn radar_label_size(
+    engine: &mut TextEngine,
+    label: &str,
+    style: &Style,
+    rotation: i32,
+) -> [f32; 2] {
+    if rotation == STACKED_AXIS_LABEL_ROTATION {
+        let (_, [width, height]) = stacked_axis_label_metrics(engine, label, style);
+        return [width + 2., height + 2.];
+    }
+    let line_height = style.size * 1.45;
+    let (_, _, measured) = engine.shape_metrics(label, style, 0., 0., 1_000_000., line_height);
+    rotated_axis_label_box([measured + 2., line_height + 2.], rotation)
+}
+
+#[test]
+fn stacked_radar_labels_reserve_a_line_per_grapheme() {
+    let mut engine = TextEngine::default();
+    let style = Style { size: 16., ..Default::default() };
+    let [_, height] = radar_label_size(&mut engine, "iié", &style, STACKED_AXIS_LABEL_ROTATION);
+    let combining = radar_label_size(&mut engine, "iie\u{301}", &style, STACKED_AXIS_LABEL_ROTATION);
+    assert!((height - (3. * style.size * 1.45 + 2.)).abs() < 0.001);
+    assert_eq!(height, combining[1]);
+}
+
 fn axis_label_indices(tick_count: usize, budget: usize) -> impl Iterator<Item = usize> {
     let count = tick_count.min(budget);
     let intervals = count.saturating_sub(1);
@@ -28285,12 +28319,9 @@ fn axis_label_draws(
         if w <= 0. || h <= 0. {
             return Vec::new();
         }
-        let label = crate::cells::stacked_text_with_positions(label, |_, _| {}, |_, _, _| {});
         let mut style = style.clone();
         style.wrap = false;
-        let lines = label.split('\n').count().max(1) as f32;
-        let stack_height = style.size * 1.45 * lines;
-        let (_, _, widest) = engine.shape_metrics(&label, &style, 0., 0., 10_000., stack_height);
+        let (label, [widest, stack_height]) = stacked_axis_label_metrics(engine, label, &style);
         style.size *= (w / widest.max(1.)).min(h / stack_height).min(1.);
         return engine
             .shape_metrics_aligned(&label, &style, x, y, w, h, Some(align))
