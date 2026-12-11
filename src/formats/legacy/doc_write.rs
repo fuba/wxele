@@ -3043,6 +3043,7 @@ impl Default for InitialWordOptions<'_> {
             page_start: None,
             page_format: docx::PageNumberFormat::Decimal,
             fixed_vertical_margins: [false; 2],
+            following_sections: &[],
             section_edits: &[],
             page_borders: &[],
             ruby_fields: false,
@@ -3061,6 +3062,7 @@ struct InitialWordOptions<'a> {
     page_start: Option<u32>,
     page_format: docx::PageNumberFormat,
     fixed_vertical_margins: [bool; 2],
+    following_sections: &'a [(usize, Vec<u8>)],
     section_edits: &'a [(u16, u32)],
     page_borders: &'a [u8],
     ruby_fields: bool,
@@ -3102,6 +3104,91 @@ fn set_dop_binding(dop: &mut [u8], binding: word_headers::BindingLayout) {
     dop[83] = (dop[83] & !0x80) | (u8::from(binding == BindingLayout::Top) << 7);
 }
 
+fn initial_section_properties(
+    settings: &PrintSettings,
+    options: &InitialWordOptions<'_>,
+) -> Result<Vec<u8>> {
+    let mut properties = Vec::new();
+    for (opcode, value) in page_edits(None, settings)? {
+        let value = encode_section_operand(opcode, value, options.fixed_vertical_margins);
+        properties.extend(opcode.to_le_bytes());
+        properties
+            .extend_from_slice(&value.to_le_bytes()[..doc_section_operand_length(opcode, &[])?]);
+    }
+    if options.gutter != 0 {
+        properties.extend(0xB025u16.to_le_bytes());
+        properties.extend(options.gutter.to_le_bytes());
+    }
+    if options.rtl_gutter {
+        properties.extend(0x322Au16.to_le_bytes());
+        properties.push(1);
+    }
+    if options.alignment != PageAlignment::Top {
+        properties.extend(0x301Au16.to_le_bytes());
+        properties.push(doc_page_alignment_code(options.alignment));
+    }
+    if let Some(start) = options.page_start {
+        properties.extend(0x3011u16.to_le_bytes());
+        properties.push(1);
+        properties.extend(0x501Cu16.to_le_bytes());
+        properties.extend((start.min(32766) as u16).to_le_bytes());
+        properties.extend(0x7044u16.to_le_bytes());
+        properties.extend(start.to_le_bytes());
+    }
+    if options.page_format != docx::PageNumberFormat::Decimal {
+        properties.extend(0x300Eu16.to_le_bytes());
+        properties.push(doc_page_number_format_code(options.page_format));
+    }
+    for &(opcode, value) in options.section_edits {
+        properties.extend(opcode.to_le_bytes());
+        properties
+            .extend_from_slice(&value.to_le_bytes()[..doc_section_operand_length(opcode, &[])?]);
+    }
+    properties.extend_from_slice(options.page_borders);
+    Ok(properties)
+}
+
+#[test]
+fn section_table_in_initial_streams_preserves_breaks_and_geometry() {
+    let settings = PrintSettings::default();
+    let next = PrintSettings {
+        landscape: true,
+        custom_paper: Some([612., 792.]),
+        ..settings.clone()
+    };
+    let next = initial_section_properties(&next, &InitialWordOptions::default()).unwrap();
+    let (word, table) = initial_document_streams_with_runs(
+        &[
+            initial_header_paragraph("東京🦀"),
+            initial_header_paragraph("한국어"),
+        ],
+        &settings,
+        InitialWordOptions {
+            following_sections: &[(1, next)],
+            ..InitialWordOptions::default()
+        },
+        None,
+        None,
+        &[],
+        &mut Vec::new(),
+    )
+    .unwrap();
+    let (_, _, fib, _) = doc_fib(&word).unwrap();
+    let main: Vec<u16> = word[1024..1024 + 18]
+        .chunks_exact(2)
+        .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+        .collect();
+    assert_eq!(main[4], 12);
+    assert_eq!(u32at(&word, 76).unwrap(), 9);
+    let sections = doc_sections(&word, &table, fib + 2, &main, &mut Vec::new()).unwrap();
+    assert_eq!(sections.len(), 2);
+    assert_eq!(sections[0].0, 0..4);
+    assert_eq!(sections[1].0, 5..9);
+    let size = sections[1].1.child("pgSz").unwrap();
+    assert_eq!(size.attr("w:w"), Some("15840"));
+    assert_eq!(size.attr("w:h"), Some("12240"));
+}
+
 fn initial_document_streams_with_runs(
     paragraphs: &[Paragraph],
     settings: &PrintSettings,
@@ -3113,23 +3200,41 @@ fn initial_document_streams_with_runs(
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     const FIB_PAIRS: usize = 64 + 22 * 4;
     const TEXT_OFFSET: usize = 1024;
-    let mut units: Vec<_> = paragraphs
-        .iter()
-        .enumerate()
-        .flat_map(|(index, paragraph)| {
-            let mark = marks.get(index);
+    let mut units = Vec::new();
+    let mut section_boundaries = Vec::with_capacity(options.following_sections.len());
+    let mut following = options.following_sections.iter().peekable();
+    for (index, paragraph) in paragraphs.iter().enumerate() {
+        let mark = marks.get(index);
+        let section_ends = following
+            .peek()
+            .is_some_and(|(before, _)| *before == index + 1);
+        if section_ends && (index + 1 == paragraphs.len() || mark.is_some()) {
+            return Err(FALLBACK.into());
+        }
+        units.extend(
             paragraph
                 .text
                 .encode_utf16()
-                .map(|unit| if unit == 10 { 11 } else { unit })
-                .chain([mark.map_or(13, |mark| mark.unit)])
-                .chain(std::iter::repeat_n(
-                    7,
-                    mark.map_or(0, |mark| mark.covered_cells),
-                ))
-                .chain(mark.and_then(|mark| mark.row.as_ref()).map(|_| 7))
-        })
-        .collect();
+                .map(|unit| if unit == 10 { 11 } else { unit }),
+        );
+        units.push(if section_ends {
+            12
+        } else {
+            mark.map_or(13, |mark| mark.unit)
+        });
+        units.extend(std::iter::repeat_n(
+            7,
+            mark.map_or(0, |mark| mark.covered_cells),
+        ));
+        units.extend(mark.and_then(|mark| mark.row.as_ref()).map(|_| 7));
+        if section_ends {
+            section_boundaries.push(units.len());
+            following.next();
+        }
+    }
+    if following.next().is_some() || (!section_boundaries.is_empty() && options.headers.is_some()) {
+        return Err(FALLBACK.into());
+    }
     let main_end = units.len();
     let mut header_offsets = vec![0; 6 * 4]; // Empty note separators.
     let mut header_paragraphs = Vec::new();
@@ -3180,47 +3285,23 @@ fn initial_document_streams_with_runs(
     word[FIB_PAIRS..FIB_PAIRS + 2].copy_from_slice(&93u16.to_le_bytes());
     word.extend(units.iter().copied().flat_map(u16::to_le_bytes));
     let text_end = word.len() as u32;
-    let mut properties = Vec::new();
-    for (opcode, value) in page_edits(None, settings)? {
-        let value = encode_section_operand(opcode, value, options.fixed_vertical_margins);
-        properties.extend(opcode.to_le_bytes());
-        properties
-            .extend_from_slice(&value.to_le_bytes()[..doc_section_operand_length(opcode, &[])?]);
+    let properties = initial_section_properties(settings, &options)?;
+    let mut sections = Vec::with_capacity(section_boundaries.len() + 1);
+    for (end, properties) in section_boundaries.iter().copied().chain([main_end]).zip(
+        std::iter::once(properties.as_slice()).chain(
+            options
+                .following_sections
+                .iter()
+                .map(|(_, properties)| properties.as_slice()),
+        ),
+    ) {
+        sections.push((end as u32, word.len() as u32));
+        let length = u16::try_from(properties.len()).map_err(|_| FALLBACK)?;
+        word.extend(length.to_le_bytes());
+        word.extend_from_slice(properties);
     }
-    if options.gutter != 0 {
-        properties.extend(0xB025u16.to_le_bytes());
-        properties.extend(options.gutter.to_le_bytes());
-    }
-    if options.rtl_gutter {
-        properties.extend(0x322Au16.to_le_bytes());
-        properties.push(1);
-    }
-    if options.alignment != PageAlignment::Top {
-        properties.extend(0x301Au16.to_le_bytes());
-        properties.push(doc_page_alignment_code(options.alignment));
-    }
-    if let Some(start) = options.page_start {
-        properties.extend(0x3011u16.to_le_bytes());
-        properties.push(1);
-        properties.extend(0x501Cu16.to_le_bytes());
-        properties.extend((start.min(32766) as u16).to_le_bytes());
-        properties.extend(0x7044u16.to_le_bytes());
-        properties.extend(start.to_le_bytes());
-    }
-    if options.page_format != docx::PageNumberFormat::Decimal {
-        properties.extend(0x300Eu16.to_le_bytes());
-        properties.push(doc_page_number_format_code(options.page_format));
-    }
-    for &(opcode, value) in options.section_edits {
-        properties.extend(opcode.to_le_bytes());
-        properties
-            .extend_from_slice(&value.to_le_bytes()[..doc_section_operand_length(opcode, &[])?]);
-    }
-    properties.extend_from_slice(options.page_borders);
-    word.extend((properties.len() as u16).to_le_bytes());
-    word.extend(properties);
     let mut table = Vec::new();
-    let sections = section_table(&[(main_end as u32, text_end)])?;
+    let sections = section_table(&sections)?;
     append_table_entry(&mut word, &mut table, FIB_PAIRS, 6, &sections)?;
 
     append_table_entry(&mut word, &mut table, FIB_PAIRS, 1, &initial_stylesheet())?;
@@ -5450,6 +5531,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
             page_start,
             page_format,
             fixed_vertical_margins,
+            following_sections: &[],
             section_edits: &section_edits,
             page_borders: &page_borders,
             ruby_fields: !ruby_fields.is_empty(),
