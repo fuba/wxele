@@ -23088,6 +23088,7 @@ fn primary_date_axis_uses_the_first_series_with_numeric_points() {
         let cell = dates.ensure_cell(row, 2);
         cell.value = value.into();
         cell.value_type = 1;
+        cell.style.number_format = "yyyy-mm-dd".into();
     }
     let sheets = [host, dates];
     let sources = sheets.each_ref().map(|sheet| {
@@ -23125,24 +23126,30 @@ fn primary_date_axis_uses_the_first_series_with_numeric_points() {
         draws: Vec::new(),
         label: String::new(),
     };
-    draw_multi_chart(
-        &mut page,
-        &sheets[0],
-        &chart,
-        "",
-        &mut TextEngine::default(),
-        ([0., 0., 600., 420.], [0., 0., 600., 420.], None, None),
-        Some((&sources, &sheets)),
-    );
-    let text: String = page
-        .draws
-        .iter()
-        .filter_map(|draw| match draw {
-            Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert!(text.contains("1904-01-11"), "{text}");
+    let mut engine = TextEngine::default();
+    for (source_linked, format) in [(false, "yyyy-mm-dd"), (true, "General")] {
+        chart.axis_display.source_linked = source_linked;
+        chart.axis_display.number_format = format.into();
+        page.draws.clear();
+        draw_multi_chart(
+            &mut page,
+            &sheets[0],
+            &chart,
+            "",
+            &mut engine,
+            ([0., 0., 600., 420.], [0., 0., 600., 420.], None, None),
+            Some((&sources, &sheets)),
+        );
+        let text: String = page
+            .draws
+            .iter()
+            .filter_map(|draw| match draw {
+                Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(text.contains("1904-01-11"), "{format}: {text}");
+    }
 }
 
 #[test]
@@ -24013,15 +24020,52 @@ fn draw_multi_chart(
                     .unwrap_or(s.date_system)
             })
     };
+    let value_axis_format = |on_secondary, scale: &crate::chart_scale::ValueScale| {
+        series.iter().zip(&values).find_map(|((index, _, local_range, external), values)| {
+            if series_axis(*index).is_some() != on_secondary {
+                return None;
+            }
+            let mut plotted = values.iter().filter(|(_, value, _)| scale.accepts(*value));
+            let Some((source, sheets)) = external else {
+                let (first, _, _, column) = range((*local_range)?)?;
+                return plotted.find_map(|&(_, _, offset)| {
+                    let cell = s.cell(first.checked_add(offset)?, column)?;
+                    let format = cell.style.number_format.as_str();
+                    (cell.number().is_some() && explicit_axis_format(format))
+                        .then_some((format, s.date_system))
+                });
+            };
+            if let Some(value_sheet) = source
+                .values
+                .as_ref()
+                .and_then(|reference| reference.source(sheets))
+            {
+                return linked_referenced_value_format(chart, source, sheets, plotted)
+                    .map(|format| (format, value_sheet.date_system));
+            }
+            source
+                .literal_values
+                .as_ref()
+                .filter(|cache| explicit_axis_format(&cache.format) && plotted.next().is_some())
+                .map(|cache| {
+                    (
+                        cache.format.as_str(),
+                        crate::formats::charts::literal_chart_date_system(chart)
+                            .unwrap_or(s.date_system),
+                    )
+                })
+        })
+    };
     let Some(primary_axis_scale) = crate::chart_scale::ValueScale::new(std::iter::empty(), &scale)
     else {
         return;
     };
-    let primary_date_system = if chart.axis_display.source_linked {
-        None
-    } else {
-        value_axis_calendar(false, &primary_axis_scale)
-    };
+    let primary_format = chart.axis_display.source_linked
+        .then(|| value_axis_format(false, &primary_axis_scale))
+        .flatten();
+    let primary_date_system = primary_format
+        .map(|(_, system)| system)
+        .or_else(|| value_axis_calendar(false, &primary_axis_scale));
     let second = series
         .iter()
         .find_map(|(index, ..)| series_axis(*index))
@@ -24036,45 +24080,7 @@ fn draw_multi_chart(
             let mut axis = axis.clone();
             let mut date_system = value_axis_calendar(true, &scale).unwrap_or(s.date_system);
             if axis.display.source_linked {
-                let format = series.iter().zip(&values).find_map(
-                    |((index, _, local_range, external), values)| {
-                        series_axis(*index)?;
-                        let mut plotted =
-                            values.iter().filter(|(_, value, _)| scale.accepts(*value));
-                        if external.is_none() {
-                            let (first, _, _, column) = range((*local_range)?)?;
-                            return plotted.find_map(|&(_, _, offset)| {
-                                let cell = s.cell(first.checked_add(offset)?, column)?;
-                                let format = cell.style.number_format.as_str();
-                                (cell.number().is_some() && explicit_axis_format(format))
-                                    .then_some((format, s.date_system))
-                            });
-                        }
-                        let (source, sheets) = (*external)?;
-                        if let Some(value_sheet) = source
-                            .values
-                            .as_ref()
-                            .and_then(|reference| reference.source(sheets))
-                        {
-                            return linked_referenced_value_format(chart, source, sheets, plotted)
-                                .map(|format| (format, value_sheet.date_system));
-                        }
-                        source
-                            .literal_values
-                            .as_ref()
-                            .filter(|cache| {
-                                explicit_axis_format(&cache.format) && plotted.next().is_some()
-                            })
-                            .map(|cache| {
-                                (
-                                    cache.format.as_str(),
-                                    crate::formats::charts::literal_chart_date_system(chart)
-                                        .unwrap_or(s.date_system),
-                                )
-                            })
-                    },
-                );
-                if let Some((format, source_date_system)) = format {
+                if let Some((format, source_date_system)) = value_axis_format(true, &scale) {
                     axis.display.number_format = format.into();
                     date_system = source_date_system;
                 }
@@ -24321,6 +24327,12 @@ fn draw_multi_chart(
             if i == base_index {
                 local.axis_display = chart.axis_display.clone();
             }
+        }
+        if i == base_index && chart.axis_display.source_linked {
+            local.axis_display.source_linked = false;
+            local.axis_display.number_format = primary_format
+                .map_or(chart.axis_display.number_format.as_str(), |(format, _)| format)
+                .into();
         }
         let mut surface = Page {
             width: page.width,
