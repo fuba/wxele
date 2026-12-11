@@ -1549,6 +1549,9 @@ fn edit_chart_print(
                     &header_sheet.print,
                     header_sheet.print.automatic_paper,
                 )?;
+                // A newly created override still follows the worksheet's
+                // orientation unless the edit explicitly supplies one.
+                setup.remove_attribute("orientation");
                 settings.children.insert(index, Node::Element(setup));
             }
             if let Some(setup) = settings.child_ns_mut("pageSetup", C) {

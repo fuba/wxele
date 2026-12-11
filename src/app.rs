@@ -21202,6 +21202,7 @@ mod format_editor_tests {
         assert_eq!(chart_print.custom_paper, Some([480., 600.]));
         app.settings_mut().paper = "A5".into();
         app.settings_mut().custom_paper = None;
+        app.settings_mut().landscape = true;
         let path =
             std::env::temp_dir().join(format!("wxele-chart-paper-link-{}.xlsx", new_chart_id()));
         formats::save(app.doc_mut(), &path).unwrap();
@@ -21209,9 +21210,12 @@ mod format_editor_tests {
         let scope = layout::PrintScope::Chart { sheet: 0, chart: 0 };
         let pages = layout::pages_for(&doc, &mut layout::TextEngine::default(), scope).unwrap();
         let [width, height] = crate::paper::dimensions("A5").unwrap();
-        assert_eq!((pages[0].width, pages[0].height), (width, height));
+        assert_eq!((pages[0].width, pages[0].height), (height, width));
         assert!(crate::print_color::is_grayscale(&pages[0]));
 
+        let _ = app.update(Message::ChartPrintSetup(ChartPrintOption::Landscape(false)));
+        assert!(!app.selected_chart_print_settings().unwrap().landscape);
+        assert!(app.settings().landscape);
         let _ = app.update(Message::ChartPrintSetup(ChartPrintOption::Paper(
             "Legal".into(),
         )));
