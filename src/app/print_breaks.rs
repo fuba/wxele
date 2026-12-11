@@ -202,6 +202,47 @@ pub(super) fn gap_hidden(sheet: &Sheet, column: bool, gap: std::ops::Range<u32>)
         }
 }
 
+pub(super) fn same_edge(sheet: &Sheet, column: bool, a: u32, b: u32) -> bool {
+    gap_hidden(sheet, column, a.min(b) + 1..a.max(b) + 1)
+}
+
+pub(super) fn move_partial_edge(
+    sheet: &Sheet,
+    column: bool,
+    spans: &mut Vec<PartialPageBreak>,
+    from: PartialPageBreak,
+    to: u32,
+) -> Result<(), String> {
+    let edge = |a, b| same_edge(sheet, column, a, b);
+    let mut neighbors: Vec<_> = spans.iter().copied()
+        .filter(|span| edge(span.position, from.position))
+        .collect();
+    neighbors.sort_unstable_by_key(|span| span.first);
+    let mut groups: Vec<(u32, u32)> = Vec::new();
+    for span in neighbors {
+        if let Some((_, last)) = groups.last_mut()
+            && gap_hidden(sheet, !column, *last + 1..span.first)
+        {
+            *last = (*last).max(span.last);
+        } else {
+            groups.push((span.first, span.last));
+        }
+    }
+    let (first, last) = groups.into_iter()
+        .find(|&(first, last)| first <= from.first && from.last <= last)
+        .ok_or("移動する部分改ページが見つかりません")?;
+    let whole = if column { &sheet.print.column_breaks } else { &sheet.print.row_breaks };
+    if whole.iter().any(|&position| edge(position, to))
+        || spans.iter().any(|span| edge(span.position, to)
+            && first <= span.last && span.first <= last)
+    {
+        return Err("移動先には既に手動改ページがあります".into());
+    }
+    spans.retain(|span| !edge(span.position, from.position) || span.first < first || span.last > last);
+    spans.push(PartialPageBreak { position: to, first, last });
+    Ok(())
+}
+
 #[test]
 fn page_break_gaps_use_print_visibility() {
     let mut sheet = Sheet::new("印刷");

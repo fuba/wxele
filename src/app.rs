@@ -4271,6 +4271,25 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn dragging_a_partial_break_moves_only_its_connected_visible_segment() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        sheets[0].hidden_rows.extend([2, 3, 6]);
+        sheets[0].hidden_columns.insert(2);
+        let span = |position, first, last| PartialPageBreak { position, first, last };
+        let original = [span(1, 1, 1), span(3, 3, 3), span(3, 5, 5), span(6, 3, 4)];
+        sheets[0].print.partial_row_breaks = original.to_vec();
+        let _ = app.update(Message::MovePartialBreak { column: false, from: original[1], to: 5 });
+        assert_eq!(app.settings().partial_row_breaks, original);
+        let _ = app.update(Message::MovePartialBreak { column: false, from: original[1], to: 4 });
+        assert_eq!(app.settings().partial_row_breaks, [original[2], span(4, 1, 3), original[3]]);
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.settings().partial_row_breaks, original);
+    }
+
+    #[test]
     fn overflow_index_is_reused_on_scroll_and_rebuilt_after_cell_edit_and_undo() {
         let mut app = app();
         let index = |app: &App| {
@@ -52649,10 +52668,21 @@ impl App {
                                 && print_breaks::contains_span(existing, span))
                     });
                     if let Some(target) = target {
-                        let Some(index) = existing else {
+                        let Content::Sheets(sheets) = &self.doc().content else {
                             return Task::none();
                         };
-                        spans[index].position = target;
+                        let sheet = &sheets[self.sheet];
+                        if existing.is_none()
+                            || print_breaks::same_edge(sheet, column, span.position, target)
+                        {
+                            return Task::none();
+                        }
+                        if let Err(error) =
+                            print_breaks::move_partial_edge(sheet, column, spans, span, target)
+                        {
+                            self.status = error;
+                            return Task::none();
+                        }
                     } else if let Some(index) = existing {
                         let stored = spans.remove(index);
                         if stored.first < span.first {
@@ -52757,9 +52787,7 @@ impl App {
                     return Task::none();
                 };
                 let sheet = &sheets[self.sheet];
-                let same_edge = |a: u32, b: u32| {
-                    print_breaks::gap_hidden(sheet, column, a.min(b) + 1..a.max(b) + 1)
-                };
+                let same_edge = |a, b| print_breaks::same_edge(sheet, column, a, b);
                 let candidate;
                 let input = if let Message::MoveWholeBreak { from, to, .. } = message {
                     if same_edge(from, to) || !current.contains(&from) || settings.fit_width {
