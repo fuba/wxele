@@ -387,6 +387,57 @@ pub(super) fn boundary(
     })
 }
 
+pub(super) fn append_trailing_break_anchor(
+    sheet: &Sheet,
+    axis: &mut Vec<(u32, f32, f32)>,
+    column: bool,
+    reversed: bool,
+    viewport: &std::ops::RangeInclusive<f32>,
+    limit: u32,
+) {
+    let Some(&(last, start, length)) = axis.last() else {
+        return;
+    };
+    let edge = if reversed { start } else { start + length };
+    if last >= limit || !viewport.contains(&edge) {
+        return;
+    }
+    // The next visible cell may start exactly at the viewport edge, so the
+    // grid projection does not emit it. Use its leading edge as a snap point.
+    let first = last + 1;
+    if gap_hidden(sheet, column, first..limit + 1) {
+        return;
+    }
+    let (mut low, mut high) = (first, limit);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if gap_hidden(sheet, column, first..mid + 1) {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    axis.push((low, edge, 0.));
+}
+
+#[test]
+fn snapping_includes_the_trailing_edge_of_a_full_viewport_cell() {
+    let mut sheet = Sheet::new("印刷");
+    sheet.hidden_columns.extend([4, 5]);
+    let mut columns = vec![(2, 100., 30.), (3, 70., 30.)];
+    let viewport = 70.0..=130.0;
+    append_trailing_break_anchor(&sheet, &mut columns, true, true, &viewport, 256);
+    assert_eq!(columns.last(), Some(&(6, 70., 0.)));
+    assert_eq!(
+        super::ui_runtime::grid_break_boundary(&columns, true, 71., viewport, 256),
+        Some((5, 70.))
+    );
+    let mut rows = vec![(65_535, 20., 18.)];
+    sheet.hidden_rows.insert(65_536);
+    append_trailing_break_anchor(&sheet, &mut rows, false, false, &(20.0..=38.0), 65_536);
+    assert_eq!(rows.len(), 1);
+}
+
 #[test]
 fn break_at_the_end_of_a_hidden_span_uses_the_last_visible_column_edge() {
     let mut sheet = Sheet::new("印刷");

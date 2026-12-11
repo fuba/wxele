@@ -65349,7 +65349,7 @@ impl Grid<'_> {
         if self.sheet.print.fit_width {
             return None;
         }
-        let (coordinate, start, visible, viewport, reversed, limit) = if drag.guide.column {
+        let (coordinate, start, mut visible, viewport, reversed, limit) = if drag.guide.column {
             (
                 point.x,
                 drag.start.x,
@@ -65373,14 +65373,22 @@ impl Grid<'_> {
         if !ui_runtime::grid_break_drag_target_allowed(coordinate, start, &viewport, viewport_scrolled) {
             return None;
         }
+        let source = print_breaks::boundary(&visible, drag.guide.position, reversed, |gap| {
+            print_breaks::gap_hidden(self.sheet, drag.guide.column, gap)
+        });
+        print_breaks::append_trailing_break_anchor(
+            self.sheet,
+            &mut visible,
+            drag.guide.column,
+            reversed,
+            &viewport,
+            limit,
+        );
         let target =
             ui_runtime::grid_break_boundary(&visible, reversed, coordinate, viewport, limit)?;
         if !drag.guide.can_move_within(&plan.areas, target.0) {
             return None;
         }
-        let source = print_breaks::boundary(&visible, drag.guide.position, reversed, |gap| {
-            print_breaks::gap_hidden(self.sheet, drag.guide.column, gap)
-        });
         source
             .is_none_or(|source| (source - target.1).abs() > 0.01)
             .then_some(target)
