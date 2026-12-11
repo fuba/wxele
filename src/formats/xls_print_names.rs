@@ -712,6 +712,13 @@ fn xls_conversion_preserves_named_print_areas() {
         };
         sheets[0].print.range = "A2:A4".into();
         sheets[0].ensure_cell(1, 3).input = "2".into();
+        if kind == "static" {
+            sheets[0].ensure_cell(2, 1).input = "東京".into();
+            sheets[0].ensure_cell(2, 4).input = "Tiếng Việt".into();
+            sheets[0].ensure_cell(2, 5).input = "outside".into();
+            sheets[0].widths.insert(4, 100.);
+            sheets[0].print.footer = "&C&P/&N".into();
+        }
         doc.recalculate();
         let mut package = xlsx::write(&doc).unwrap();
         let part = "xl/workbook.xml";
@@ -737,6 +744,28 @@ fn xls_conversion_preserves_named_print_areas() {
         package.put(part, &workbook);
         let mut doc = xlsx::read(package).unwrap();
         doc.recalculate();
+        let printed = |doc: &Document| {
+            crate::layout::print_pages_for(
+                doc,
+                &mut crate::layout::TextEngine::default(),
+                crate::layout::PrintScope::Workbook,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|page| {
+                let text = page
+                    .draws
+                    .into_iter()
+                    .filter_map(|draw| match draw {
+                        crate::layout::Draw::Glyph(glyph) => Some(glyph.unicode),
+                        _ => None,
+                    })
+                    .collect::<String>();
+                ([page.width, page.height], text)
+            })
+            .collect::<Vec<_>>()
+        };
+        let before = (kind == "static").then(|| printed(&doc));
         let path = std::env::temp_dir().join(format!(
             "wxele-named-print-area-{kind}-{}.xls",
             std::process::id()
@@ -767,6 +796,20 @@ fn xls_conversion_preserves_named_print_areas() {
                     PrintRegion::Cells((2, 4, 2, 4)),
                 ],
             );
+            let before = before.unwrap();
+            assert_eq!(
+                before
+                    .iter()
+                    .map(|(_, text)| text.as_str())
+                    .collect::<Vec<_>>(),
+                ["東京1/2", "Tiếng Việt2/2"],
+            );
+            assert_eq!(printed(&doc), before);
+            let xlsx_path = path.with_extension("xlsx");
+            crate::formats::save(&mut doc, &xlsx_path).unwrap();
+            let reopened = crate::formats::open(&xlsx_path);
+            std::fs::remove_file(xlsx_path).unwrap();
+            assert_eq!(printed(&reopened.unwrap()), before);
             continue;
         }
         assert_eq!(regions(&doc), [PrintRegion::Cells((2, 1, 3, 1))]);
