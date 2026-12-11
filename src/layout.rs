@@ -8920,7 +8920,8 @@ fn prepare_sheet_print_drawings(
         {
             let [_, _, w, h] = note.bounds;
             let (w, h) = (w as f32, h as f32);
-            let box_stroke = note.stroke.map_or(0., |(_, width)| width);
+            let stroke = note.stroke.filter(|(_, width)| width.is_finite() && *width > 0.);
+            let box_stroke = stroke.map_or(0., |(_, width)| width);
             let mut page = Page {
                 label: String::new(),
                 width: w,
@@ -8928,7 +8929,7 @@ fn prepare_sheet_print_drawings(
                 draws: Vec::new(),
             };
             let render = renderer.is_some();
-            let transparent_box = note.fill.is_none() && note.stroke.is_none_or(|(_, width)| width > 0.);
+            let transparent_box = note.fill.is_none();
             if !render && !transparent_box {
                 drawings.notes.push(note_drawing(
                     sheet,
@@ -8956,7 +8957,7 @@ fn prepare_sheet_print_drawings(
                     },
                 });
             }
-            if let Some((color, width)) = note.stroke {
+            if let Some((color, width)) = stroke {
                 let color = if settings.black_and_white {
                     [0; 3]
                 } else {
@@ -9139,7 +9140,7 @@ fn prepare_sheet_print_drawings(
                 let clip = [[[left, top], [right, top], [right, bottom], [left, bottom]]];
                 page.draws
                     .iter()
-                    .skip(if note.stroke.is_some() { 4 } else { 0 })
+                    .skip(if stroke.is_some() { 4 } else { 0 })
                     .filter_map(|draw| {
                         let edges = match draw {
                             Draw::Glyph(glyph) => {
@@ -33966,7 +33967,7 @@ fn transparent_print_note_uses_text_and_border_extents_in_guides_and_rendering()
         },
     );
     let mut engine = TextEngine::default();
-    for (stroke, last_column) in [(None, 1), (Some(([0; 3], 0.75)), 4)] {
+    for (stroke, last_column) in [(None, 1), (Some(([0; 3], 0.)), 1), (Some(([0; 3], 0.75)), 4)] {
         sheet.legacy_notes.get_mut("A1").unwrap().appearance.stroke = stroke;
         for renderer in [None, Some(&mut engine)] {
             let drawings = prepare_sheet_print_drawings(
@@ -33979,7 +33980,7 @@ fn transparent_print_note_uses_text_and_border_extents_in_guides_and_rendering()
             assert_eq!(drawings.notes.len(), 1);
             let note = &drawings.notes[0];
             assert!(!note.intersects([60., 5., 100., 15.]));
-            assert_eq!(note.intersects([60., 0., 100., 1.]), stroke.is_some());
+            assert_eq!(note.intersects([60., 0., 100., 1.]), last_column == 4);
             assert_eq!(
                 sheet_print_rectangles(&sheet, &sheet.print, &drawings, &[], false).unwrap(),
                 [(1, 1, 1, last_column)]
