@@ -27018,7 +27018,16 @@ fn date_label_indices(
     spacing: f32,
     budget: usize,
 ) -> impl Iterator<Item = usize> + '_ {
-    let minimum_gap = f64::from(spacing) / f64::from(extent) * (bounds[1] - bounds[0]);
+    let units_per_point = (bounds[1] - bounds[0]) / f64::from(extent);
+    let minimum_gap = f64::from(spacing) * units_per_point;
+    let minimum_gap = match (ticks.first(), ticks.last()) {
+        (Some(first), Some(last)) if budget >= 2 && last - first >= 12. * units_per_point => {
+            // The drawing pass splits the available space at the midpoint
+            // and fits each endpoint to its own slot.
+            minimum_gap.min(last - first)
+        }
+        _ => minimum_gap,
+    };
     let separated = move |earlier: f64, later: f64| {
         let threshold = earlier + minimum_gap;
         later >= threshold || date_ticks_coincide(later, threshold)
@@ -27146,6 +27155,31 @@ fn date_labels_reserve_room_for_endpoints_on_uneven_calendar_intervals() {
     assert_eq!(selected, [0, 1, 2, 3]);
     let selected: Vec<_> = date_label_indices(&ticks, [45_000., 45_090.], 180., 60.01, 4).collect();
     assert_eq!(selected, [0, 3]);
+}
+
+#[test]
+fn date_axis_preserves_both_end_labels_when_smaller_slots_are_enough() {
+    let bounds = [0., 100.];
+    let ticks = [0., 7., 15.];
+    let selected: Vec<_> = date_label_indices(&ticks, bounds, 100., 24., 2).collect();
+    assert_eq!(selected, [0, 2]);
+    for reversed in [false, true] {
+        let mut positions = selected
+            .iter()
+            .map(|&index| date_tick_position(ticks[index], bounds, reversed, [0., 100.]))
+            .collect::<Vec<_>>();
+        positions.sort_by(f32::total_cmp);
+        let [first, last] = [positions[0], positions[1]];
+        let middle = (first + last) / 2.;
+        let [left_center, left_width] =
+            fit_date_label_slot(first, 20., 24., [0., middle]).unwrap();
+        let [right_center, right_width] =
+            fit_date_label_slot(last, 20., 24., [middle, 100.]).unwrap();
+        assert!(left_center + left_width / 2. <= middle + 0.0001);
+        assert!(right_center - right_width / 2. >= middle - 0.0001);
+    }
+    let selected: Vec<_> = date_label_indices(&[0., 4.], bounds, 100., 24., 2).collect();
+    assert_eq!(selected, [0]);
 }
 
 fn axis_label_fit_size(
