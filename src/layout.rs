@@ -24322,7 +24322,8 @@ fn filled_series_outline_stroke_with_width(
 }
 
 fn chart_category_step(chart: &Chart, width: f32, count: usize) -> f32 {
-    let slots = if (chart.kind == "面" || !chart.shared_axis_series.is_empty())
+    let slots = if (matches!(chart.kind.as_str(), "折れ線" | "面")
+        || !chart.shared_axis_series.is_empty())
         && !chart.category_ticks_between()
     {
         count.saturating_sub(1).max(1)
@@ -33713,6 +33714,14 @@ mod glyph_image_tests {
         chart.axes.category_reversed = true;
         assert!((position(&chart, None, false) * 205. - 130.).abs() < 0.001);
         assert_eq!(position(&chart, None, true), 0.375);
+        chart.kind = "折れ線".into();
+        for (crossing, expected) in [("1", 205.), ("2", 5. + 400. / 3.), ("4", 5.)] {
+            chart.category_labels.value_axis_crossing = Some(crossing.into());
+            assert!((position(&chart, None, false) * 205. - expected).abs() < 0.001);
+        }
+        chart.category_labels.ticks_between = Some(true);
+        assert!((position(&chart, None, false) * 205. - 30.).abs() < 0.001);
+        chart.category_labels.ticks_between = None;
         chart.category_labels.date_axis = true;
         chart.category_labels.value_axis_crossing = Some("110".into());
         let dates = ChartDatePositions {
