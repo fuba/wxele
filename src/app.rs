@@ -21221,7 +21221,7 @@ mod format_editor_tests {
         assert_eq!(chart_print.paper, "Legal");
         assert!(chart_print.black_and_white);
 
-        for (width, expected) in [("480 pt", 480.), ("480.0005 pt", 480.0005)] {
+        for (width, expected) in [("480 pt", 480.), ("480,0005 × 600 pt", 480.0005)] {
             let _ = app.update(Message::ChartPrintDetailsDraft(10, width.into()));
             let _ = app.update(Message::ChartPrintDetailsDraft(11, "600 pt".into()));
             let _ = app.update(Message::ApplyChartPrintDetails);
@@ -42584,14 +42584,15 @@ impl App {
         let custom_paper = match [values[10], values[11]] {
             ["", ""] => None,
             [width, height] => {
-                let [Some(width), Some(height)] = [width, height].map(crate::paper::input_points)
-                else {
-                    return Err(
-                        "グラフの用紙の幅・高さは両方とも入力してください（例: 210 mm、8.5 in）"
-                            .into(),
-                    );
-                };
-                Some([width, height])
+                let size = crate::paper::input_size(width).or_else(|| {
+                    Some([
+                        crate::paper::input_points(width)?,
+                        crate::paper::input_points(height)?,
+                    ])
+                });
+                Some(size.ok_or(
+                    "グラフの用紙の幅・高さは両方とも入力してください。幅欄に 210 × 297 mm とまとめて入力することもできます。",
+                )?)
             }
         };
         Ok(ChartPrintOption::Details {
