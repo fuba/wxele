@@ -21286,7 +21286,11 @@ fn draw_single_chart(
     let cached_date_system = crate::formats::charts::cached_chart_date_system(chart);
     let literal_date_system =
         literal_series_date_system(chart, data.as_ref().and_then(|series| series.external));
-    let value_date_system = literal_date_system.unwrap_or(s.date_system);
+    let value_date_system = data
+        .as_ref()
+        .and_then(|data| data.primary_date_system)
+        .or(literal_date_system)
+        .unwrap_or(s.date_system);
     let label_date_system = cached_date_system.or(literal_date_system);
     let [x, y, w, h] = area;
     let Some((r1, _, _, c2)) = range(&chart.range) else {
@@ -21407,6 +21411,7 @@ fn draw_single_chart(
                 horizontal_label_width: data.as_ref().and_then(|d| d.horizontal_label_width),
                 date_positions,
                 primary_scale: None,
+                primary_date_system: None,
                 secondary_axis: None,
                 external: data.as_ref().and_then(|d| d.external),
                 line_breaks: None,
@@ -23075,6 +23080,72 @@ fn secondary_gridlines_only_skip_the_painted_category_axis() {
 }
 
 #[test]
+fn primary_date_axis_uses_the_first_series_with_numeric_points() {
+    let host = Sheet::new("グラフ");
+    let mut dates = Sheet::new("日付");
+    dates.date_system = DateSystem::Excel1904;
+    for (row, value) in [(1, "10"), (2, "100")] {
+        let cell = dates.ensure_cell(row, 2);
+        cell.value = value.into();
+        cell.value_type = 1;
+    }
+    let sheets = [host, dates];
+    let sources = sheets.each_ref().map(|sheet| {
+        Some(GroupedChartSeriesSource {
+            categories: None,
+            literal_categories: None,
+            literal_category_numbers: None,
+            category_levels: None,
+            values: Some(GroupedChartRange {
+                sheet: sheet.name.clone(),
+                area: (1, 2, 2, 2),
+            }),
+            literal_values: None,
+            name: None,
+        })
+    });
+    let mut chart = Chart::new("", "折れ線", "A1:B2");
+    chart.blank_mode = ChartBlankMode::Gap;
+    chart.axis_display.source_linked = false;
+    chart.axis_display.number_format = "yyyy-mm-dd".into();
+    chart.scale.minimum = Some(10.);
+    chart.scale.maximum = Some(100.);
+    chart.major_unit = Some(10.);
+    for name in ["空白の系列", "日付"] {
+        chart.series.push(
+            serde_json::from_value(serde_json::json!({
+                "name": name, "range": "A1:B2", "color": [30, 60, 100, 255]
+            }))
+            .unwrap(),
+        );
+    }
+    let mut page = Page {
+        width: 600.,
+        height: 420.,
+        draws: Vec::new(),
+        label: String::new(),
+    };
+    draw_multi_chart(
+        &mut page,
+        &sheets[0],
+        &chart,
+        "",
+        &mut TextEngine::default(),
+        ([0., 0., 600., 420.], [0., 0., 600., 420.], None, None),
+        Some((&sources, &sheets)),
+    );
+    let text: String = page
+        .draws
+        .iter()
+        .filter_map(|draw| match draw {
+            Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(text.contains("1904-01-11"), "{text}");
+}
+
+#[test]
 fn literal_cartesian_axes_and_labels_use_the_chart_date_system() {
     let sheet = Sheet::new("集計");
     let sources = [Some(GroupedChartSeriesSource {
@@ -23921,6 +23992,36 @@ fn draw_multi_chart(
     .and_then(|s| s.explicit_settings(&chart.scale)) else {
         return;
     };
+    let value_axis_calendar = |on_secondary, scale: &crate::chart_scale::ValueScale| {
+        series
+            .iter()
+            .zip(&values)
+            .find(|((index, ..), points)| {
+                series_axis(*index).is_some() == on_secondary
+                    && points.iter().any(|(_, value, _)| scale.accepts(*value))
+            })
+            .map(|((_, _, _, external), _)| {
+                external
+                    .and_then(|(source, sheets)| {
+                        source
+                            .values
+                            .as_ref()
+                            .and_then(|reference| reference.source(sheets))
+                            .map(|sheet| sheet.date_system)
+                            .or_else(|| literal_series_date_system(chart, Some((source, sheets))))
+                    })
+                    .unwrap_or(s.date_system)
+            })
+    };
+    let Some(primary_axis_scale) = crate::chart_scale::ValueScale::new(std::iter::empty(), &scale)
+    else {
+        return;
+    };
+    let primary_date_system = if chart.axis_display.source_linked {
+        None
+    } else {
+        value_axis_calendar(false, &primary_axis_scale)
+    };
     let second = series
         .iter()
         .find_map(|(index, ..)| series_axis(*index))
@@ -23933,23 +24034,7 @@ fn draw_multi_chart(
             )?;
             let explicit = scale.explicit_settings(&axis.scale)?;
             let mut axis = axis.clone();
-            let mut date_system = series
-                .iter()
-                .zip(&values)
-                .find(|((index, ..), points)| {
-                    series_axis(*index).is_some()
-                        && points.iter().any(|(_, value, _)| scale.accepts(*value))
-                })
-                .and_then(|((_, _, _, external), _)| *external)
-                .and_then(|(source, sheets)| {
-                    source
-                        .values
-                        .as_ref()
-                        .and_then(|reference| reference.source(sheets))
-                        .map(|sheet| sheet.date_system)
-                        .or_else(|| literal_series_date_system(chart, Some((source, sheets))))
-                })
-                .unwrap_or(s.date_system);
+            let mut date_system = value_axis_calendar(true, &scale).unwrap_or(s.date_system);
             if axis.display.source_linked {
                 let format = series.iter().zip(&values).find_map(
                     |((index, _, local_range, external), values)| {
@@ -24144,10 +24229,6 @@ fn draw_multi_chart(
         draws: Vec::new(),
     };
     let mut bar_slots = std::collections::BTreeMap::<Option<usize>, (usize, usize)>::new();
-    let Some(primary_axis_scale) = crate::chart_scale::ValueScale::new(std::iter::empty(), &scale)
-    else {
-        return;
-    };
     if combined_chart.is_some() {
         for (index, ..) in &series {
             if series_kind(*index) == "棒" {
@@ -24268,6 +24349,7 @@ fn draw_multi_chart(
                 horizontal_label_width,
                 date_positions: date_positions.as_ref(),
                 primary_scale: Some(&primary_axis_scale),
+                primary_date_system,
                 secondary_axis: second.as_ref().map(|(axis, scale, _, date_system)| {
                     (axis, scale, chart.axes.value_reversed, *date_system)
                 }),
@@ -27568,6 +27650,7 @@ struct BarData<'a> {
     horizontal_label_width: Option<f32>,
     date_positions: Option<&'a ChartDatePositions<'a>>,
     primary_scale: Option<&'a crate::chart_scale::ValueScale>,
+    primary_date_system: Option<DateSystem>,
     secondary_axis: Option<(
         &'a SecondaryChartAxis,
         &'a crate::chart_scale::ValueScale,
@@ -27825,6 +27908,7 @@ fn draw_horizontal_bars(
         horizontal_label_width: shared_label_width,
         date_positions,
         primary_scale: _,
+        primary_date_system: _,
         secondary_axis: _,
         external,
         line_breaks: _,
