@@ -5387,6 +5387,10 @@ fn split_print_areas(value: &str, allow_japanese_separators: bool) -> Vec<&str> 
     let mut start = 0;
     let mut areas = vec![];
     for (i, c) in value.char_indices() {
+        if allow_japanese_separators && c == '＇' && matches!(quote, None | Some('＇')) {
+            quote = quote.is_none().then_some(c);
+            continue;
+        }
         if !print_quoted(&mut quote, c) {
             match c {
                 '(' => depth += 1,
@@ -5401,6 +5405,22 @@ fn split_print_areas(value: &str, allow_japanese_separators: bool) -> Vec<&str> 
     }
     areas.push(value[start..].trim());
     areas
+}
+
+pub(crate) fn normalize_print_area_draft_qualifier(member: &str) -> Option<String> {
+    let offset = member.rfind(['!', '！'])?;
+    let separator = member[offset..].chars().next()?;
+    let (prefix, scope) = member[..offset].strip_prefix('=').map_or(
+        ("", &member[..offset]),
+        |scope| ("=", scope),
+    );
+    let scope = scope.trim();
+    let reference = member[offset + separator.len_utf8()..].trim_start();
+    let scope = match scope.strip_prefix('＇').and_then(|s| s.strip_suffix('＇')) {
+        Some(name) => format!("'{}'", name.replace("＇＇", "＇").replace('\'', "''")),
+        None => scope.to_owned(),
+    };
+    Some(format!("{prefix}{scope}!{reference}"))
 }
 
 fn print_quoted(quote: &mut Option<char>, ch: char) -> bool {

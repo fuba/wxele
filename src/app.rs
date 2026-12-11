@@ -5993,7 +5993,7 @@ mod format_editor_tests {
         let _ = app.update(Message::ApplyPrintRange);
         assert_eq!(app.settings().range, "Ａ１,D2:E3");
         assert_eq!(app.tabs[0].undo.len(), history + 1);
-        let _ = app.update(Message::PrintRange("Ａ１、'売上、東京'！Ｄ２：Ｅ３".into()));
+        let _ = app.update(Message::PrintRange("Ａ１、＇売上、東京＇ ！ Ｄ２：Ｅ３".into()));
         let _ = app.update(Message::ApplyPrintRange);
         assert_eq!(app.settings().range, "Ａ１,'売上、東京'!D2:E3");
         let _ = app.update(Message::PrintRange("'別シート'！Ｄ２：Ｅ３".into()));
@@ -52963,18 +52963,8 @@ impl App {
                         let normalized = formats::xlsx::print_area_draft_members(draft)
                             .into_iter()
                             .map(|member| {
-                                // Normalize a pasted qualifier separator without changing
-                                // punctuation in the quoted worksheet name.
-                                let normalized_member = member
-                                    .rfind(['!', '！'])
-                                    .filter(|&offset| member[offset..].starts_with('！'))
-                                    .map(|offset| {
-                                        format!(
-                                            "{}!{}",
-                                            &member[..offset],
-                                            &member[offset + '！'.len_utf8()..]
-                                        )
-                                    });
+                                let normalized_member =
+                                    formats::xlsx::normalize_print_area_draft_qualifier(member);
                                 let candidate = normalized_member.as_deref().unwrap_or(member);
                                 let atom = candidate
                                     .strip_prefix('=')
