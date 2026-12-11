@@ -229,6 +229,7 @@ struct UiRuntime {
     grid_drag_edge: TypedFunc<(f32, f32, f32, i32), u64>,
     grid_frozen_drag_step: TypedFunc<(i32, u32, u32, f32, f32, f32), i32>,
     grid_edge_scroll_progress: TypedFunc<(i32, i32, i32, i32, u64, u64), u64>,
+    grid_clamp_drag_point: TypedFunc<(f32, f32, f32, f32, f32, f32), u64>,
     grid_address_width: TypedFunc<u32, u32>,
     sheet_scroll_thumb: TypedFunc<(u32, u32, f32, i32), u64>,
     sheet_scroll_track: TypedFunc<(f32, f32, f32, i32), i32>,
@@ -543,6 +544,7 @@ impl UiRuntime {
             grid_drag_edge: instance.get_typed_func(&store, "grid_drag_edge")?,
             grid_frozen_drag_step: instance.get_typed_func(&store, "grid_frozen_drag_step")?,
             grid_edge_scroll_progress: instance.get_typed_func(&store, "grid_edge_scroll_progress")?,
+            grid_clamp_drag_point: instance.get_typed_func(&store, "grid_clamp_drag_point")?,
             grid_address_width: instance.get_typed_func(&store, "grid_address_width")?,
             sheet_scroll_thumb: instance.get_typed_func(&store, "sheet_scroll_thumb")?,
             sheet_scroll_track: instance.get_typed_func(&store, "sheet_scroll_track")?,
@@ -1838,6 +1840,53 @@ fn frozen_drag_step_uses_pane_and_pointer_edges() {
     assert_eq!(grid_frozen_drag_step(-2, 3, 3, 20., 20., 100.), 0);
     assert_eq!(grid_frozen_drag_step(-2, 3, 3, 100., 20., 100.), -2);
     assert_eq!(grid_frozen_drag_step(2, 3, 3, 100., 20., 100.), 0);
+}
+
+pub(super) fn grid_clamp_drag_point(
+    position: iced::Point,
+    horizontal: (f32, f32),
+    vertical: (f32, f32),
+) -> Option<iced::Point> {
+    let packed = UI.with_borrow_mut(|ui| {
+        ui.grid_clamp_drag_point
+            .call(
+                &mut ui.store,
+                (
+                    position.x,
+                    position.y,
+                    horizontal.0,
+                    horizontal.1,
+                    vertical.0,
+                    vertical.1,
+                ),
+            )
+            .expect("Wasm grid drag point")
+    });
+    (packed != u64::MAX).then(|| {
+        iced::Point::new(
+            f32::from_bits(packed as u32),
+            f32::from_bits((packed >> 32) as u32),
+        )
+    })
+}
+
+#[test]
+fn grid_drag_point_respects_exclusive_trailing_edges() {
+    use iced::Point;
+    let horizontal = (32., 250.);
+    let vertical = (20., 170.);
+    assert_eq!(
+        grid_clamp_drag_point(Point::new(-1., 200.), horizontal, vertical),
+        Some(Point::new(32., 170.0_f32.next_down())),
+    );
+    assert_eq!(
+        grid_clamp_drag_point(Point::new(250., 40.), horizontal, vertical),
+        Some(Point::new(250.0_f32.next_down(), 40.)),
+    );
+    assert_eq!(
+        grid_clamp_drag_point(Point::new(0., 0.), (32., 32.), vertical),
+        None,
+    );
 }
 
 pub(super) fn grid_edge_scroll_progress(

@@ -2998,6 +2998,23 @@ pub extern "C" fn grid_drag_edge(position: f32, start: f32, end: f32, reversed: 
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn grid_clamp_drag_point(
+    x: f32,
+    y: f32,
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+) -> u64 {
+    if !(left < right && top < bottom) {
+        return u64::MAX;
+    }
+    let x = x.clamp(left, right.next_down());
+    let y = y.clamp(top, bottom.next_down());
+    u64::from(x.to_bits()) | (u64::from(y.to_bits()) << 32)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn grid_frozen_drag_step(
     step: i32,
     index: u32,

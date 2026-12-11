@@ -65372,12 +65372,11 @@ impl Grid<'_> {
         let left = self.body_left();
         let right = left + bounds.width - self.heading_width();
         let top = self.body_top();
-        (left < right && top < bounds.height).then(|| {
-            Point::new(
-                (position.x - bounds.x).clamp(left, right.next_down()),
-                (position.y - bounds.y).clamp(top, bounds.height.next_down()),
-            )
-        })
+        ui_runtime::grid_clamp_drag_point(
+            Point::new(position.x - bounds.x, position.y - bounds.y),
+            (left, right),
+            (top, bounds.height),
+        )
     }
     fn column_axis(&self, width: f32) -> (f32, f32, bool) {
         let heading = self.heading_width();
