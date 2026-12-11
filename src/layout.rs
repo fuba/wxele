@@ -9524,14 +9524,13 @@ fn print_region_extent(
             })
             .max()
     };
-    let diagonal_extent_in_bands = |bands: &[(f64, f64)],
-                                    axis: usize,
-                                    (first, last): (u32, u32),
-                                    titles: &[(u32, u32)]| {
-        if drawings.diagonals.is_empty() {
-            return None;
+    let visible_drawing_bands = |mut bands: Vec<(f64, f64)>,
+                                 axis: usize,
+                                 (first, last): (u32, u32),
+                                 titles: &[(u32, u32)]| {
+        if drawings.items.is_empty() && drawings.notes.is_empty() && drawings.diagonals.is_empty() {
+            return bands;
         }
-        let across = 1 - axis;
         // An oversized body dimension starts a page and is clipped at a fixed scale.
         // Repeated titles reserve space before the oversized dimension is drawn.
         let body_limit = (!settings.fit_width)
@@ -9601,30 +9600,33 @@ fn print_region_extent(
                     let limit = limit_at(index);
                     if size > limit {
                         let start = visible_start + distance(next, index);
-                        clipped_body.push((visible_start, start + limit));
+                        clipped_body.push((visible_start, start + limit - visible_start));
                         visible_start = start + size;
                         next = index + 1;
                     }
                 }
                 if !clipped_body.is_empty() && visible_start < body_end {
-                    clipped_body.push((visible_start, body_end));
+                    clipped_body.push((visible_start, body_end - visible_start));
                 }
             }
         }
-        let visible_bands = clipped_body.iter().copied().chain(
+        if clipped_body.is_empty() {
             bands
-                .iter()
-                .skip(usize::from(!clipped_body.is_empty()))
-                .map(|&(origin, span)| (origin, origin + span)),
-        );
+        } else {
+            bands.splice(..1, clipped_body);
+            bands
+        }
+    };
+    let diagonal_extent_in_bands = |bands: &[(f64, f64)], axis: usize| {
+        let across = 1 - axis;
         drawings
             .diagonals
             .iter()
             .filter_map(|diagonal| {
-                let edge = visible_bands
-                    .clone()
-                    .filter_map(|(origin, boundary)| {
-                        diagonal.stroke_end_in_band(axis, origin, boundary)
+                let edge = bands
+                    .iter()
+                    .filter_map(|&(origin, span)| {
+                        diagonal.stroke_end_in_band(axis, origin, origin + span)
                     })
                     .reduce(f64::max)?;
                 let mut end = [0.; 2];
@@ -9663,6 +9665,7 @@ fn print_region_extent(
                     })
                 })
                 .map(|(_, _, _, d)| *d);
+            let bands = visible_drawing_bands(bands, 1, (first, last), &titles);
             let drawing_columns = drawing_extent_in_bands(&bands, 1);
             let note_columns = drawings
                 .notes
@@ -9673,7 +9676,7 @@ fn print_region_extent(
                 last,
                 columns
                     .chain(drawing_columns)
-                    .chain(diagonal_extent_in_bands(&bands, 1, (first, last), &titles))
+                    .chain(diagonal_extent_in_bands(&bands, 1))
                     .chain(note_columns)
                     .max()
                     .unwrap_or(1),
@@ -9702,6 +9705,7 @@ fn print_region_extent(
                     })
                 })
                 .map(|(_, _, z, _)| *z);
+            let bands = visible_drawing_bands(bands, 0, (first, last), &titles);
             let drawing_rows = drawing_extent_in_bands(&bands, 0);
             let note_rows = drawings
                 .notes
@@ -9710,7 +9714,7 @@ fn print_region_extent(
                 .map(|note| note_extent(&bands, note, 0).unwrap_or(0).max(note.cell.0));
             (
                 rows.chain(drawing_rows)
-                    .chain(diagonal_extent_in_bands(&bands, 0, (first, last), &titles))
+                    .chain(diagonal_extent_in_bands(&bands, 0))
                     .chain(note_rows)
                     .max()
                     .unwrap_or(1),
@@ -9756,6 +9760,58 @@ fn inferred_print_extent_preserves_the_gap_between_double_diagonals() {
     ] {
         assert_eq!(
             print_region_extent(&sheet, &sheet.print, &drawings, region),
+            expected
+        );
+    }
+}
+
+#[test]
+fn whole_axis_extent_excludes_shapes_clipped_by_repeated_titles() {
+    let mut sheet = Sheet::new("印刷");
+    sheet.default_column_width = 10.;
+    sheet.default_row_height = 10.;
+    sheet.widths.extend([(1, 30.), (2, 80.)]);
+    sheet.heights.extend([(1, 30.), (2, 80.)]);
+    sheet.print.fit_width = false;
+    sheet.print.custom_paper = Some([120., 120.]);
+    sheet.print.margin = 10.;
+    sheet.print.repeat_rows = "1:1".into();
+    sheet.print.repeat_columns = "A:A".into();
+    for (x, y) in [(106., 150.), (150., 106.)] {
+        let mut shape = Shape::new(
+            "Clipped shape",
+            "rect",
+            DrawingAnchor::Absolute {
+                x,
+                y,
+                width: 3.,
+                height: 6.,
+            },
+            0,
+        );
+        shape.text.clear();
+        sheet.shapes.push(shape);
+    }
+    let drawings = prepare_sheet_print_drawings(
+        (&sheet, std::slice::from_ref(&sheet), None, &sheet.print),
+        &[],
+        SheetObjectDisplay::All,
+        (None, &mut PictureCache::default()),
+    )
+    .unwrap();
+    for (region, expected) in [
+        (PrintRegion::Rows(2, 2), (2, 1)),
+        (PrintRegion::Columns(2, 2), (1, 2)),
+    ] {
+        assert_eq!(
+            print_region_extent(&sheet, &sheet.print, &drawings, region),
+            expected
+        );
+        let mut settings = sheet.print.clone();
+        settings.repeat_rows.clear();
+        settings.repeat_columns.clear();
+        assert_ne!(
+            print_region_extent(&sheet, &settings, &drawings, region),
             expected
         );
     }
