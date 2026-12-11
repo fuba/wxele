@@ -17553,7 +17553,9 @@ fn chart_values(s: &Sheet, chart: &Chart, area: &str) -> Vec<(String, f64, u32)>
                 .map(|v| {
                     (
                         s.cell(r, c1).map(|c| c.display.clone()).unwrap_or_else(|| {
-                            if matches!(chart.kind.as_str(), "円" | "ドーナツ") {
+                            if matches!(chart.kind.as_str(), "円" | "ドーナツ")
+                                || chart.kind == "レーダー" && c1 != c2
+                            {
                                 String::new()
                             } else {
                                 r.to_string()
@@ -18533,6 +18535,9 @@ fn radar_uses_available_category_names_without_showing_hidden_points() {
         (4, "台北", "別名"),
     ] {
         for (column, text) in [(1, primary), (3, fallback)] {
+            if text.is_empty() {
+                continue;
+            }
             let cell = sheet.ensure_cell(row, column);
             cell.display = text.into();
             cell.value = text.into();
