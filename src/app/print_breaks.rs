@@ -99,16 +99,18 @@ pub(super) fn area_lines(
     columns: &[(u32, f32, f32)],
     right_to_left: bool,
 ) -> Vec<GridLine> {
-    let in_view = |axis: &[(u32, f32, f32)], index: u32, column| {
-        axis.first().zip(axis.last()).is_some_and(|(first, last)| {
-            if index < first.0 {
-                gap_hidden(sheet, column, index..first.0)
-            } else if index > last.0 {
-                gap_hidden(sheet, column, last.0 + 1..index.saturating_add(1))
-            } else {
-                true
-            }
-        })
+    let in_view = |axis: &[(u32, f32, f32)], index: u32, column, start: bool| {
+        // Frozen panes can leave off-screen cells between visible entries.
+        // An edge may cross that gap only if every intervening cell is hidden.
+        let cut = axis.partition_point(|&(cell, _, _)| cell < index || !start && cell == index);
+        if start {
+            axis.get(cut)
+                .is_some_and(|&(cell, _, _)| gap_hidden(sheet, column, index..cell))
+        } else {
+            cut.checked_sub(1)
+                .and_then(|previous| axis.get(previous))
+                .is_some_and(|&(cell, _, _)| gap_hidden(sheet, column, cell + 1..index + 1))
+        }
     };
     let mut lines = Vec::new();
     for &area in areas {
@@ -119,8 +121,8 @@ pub(super) fn area_lines(
             continue;
         };
         if !matches!(area, PrintRegion::Columns(..)) {
-            for (index, y) in [(r1, top), (r2, bottom)] {
-                if in_view(rows, index, false) {
+            for (index, y, start) in [(r1, top, true), (r2, bottom, false)] {
+                if in_view(rows, index, false, start) {
                     lines.push([[left, y], [right, y]]);
                 }
             }
@@ -131,14 +133,37 @@ pub(super) fn area_lines(
             } else {
                 [left, right]
             };
-            for (index, x) in [(c1, first), (c2, last)] {
-                if in_view(columns, index, true) {
+            for (index, x, start) in [(c1, first, true), (c2, last, false)] {
+                if in_view(columns, index, true, start) {
                     lines.push([[x, top], [x, bottom]]);
                 }
             }
         }
     }
     lines
+}
+
+#[test]
+fn print_area_edges_distinguish_scrolled_and_hidden_cells_between_frozen_panes() {
+    let mut sheet = Sheet::new("印刷");
+    let rows = [(1, 20., 18.), (5, 38., 18.), (6, 56., 18.)];
+    let columns = [(1, 90., 30.), (5, 60., 30.), (6, 30., 30.)];
+    let lines = |sheet: &Sheet, area| {
+        area_lines(sheet, &[PrintRegion::Cells(area)], &rows, &columns, true)
+    };
+    assert_eq!(
+        lines(&sheet, (3, 3, 6, 6)),
+        [[[30., 74.], [90., 74.]], [[30., 38.], [30., 74.]]]
+    );
+    assert_eq!(
+        lines(&sheet, (1, 1, 3, 3)),
+        [[[90., 20.], [120., 20.]], [[120., 20.], [120., 38.]]]
+    );
+
+    sheet.hidden_rows.extend(2..=4);
+    sheet.hidden_columns.extend(2..=4);
+    assert_eq!(lines(&sheet, (3, 3, 6, 6)).len(), 4);
+    assert_eq!(lines(&sheet, (1, 1, 3, 3)).len(), 4);
 }
 
 #[test]
