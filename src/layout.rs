@@ -27245,24 +27245,10 @@ fn east_asian_axis_label_draws(
     );
     let degrees = angle as f32 / 60_000.;
     let [rotated_width, rotated_height] = rotated_axis_label_box([width, height], angle);
-    let scale = (w / rotated_width.max(1.))
-        .min(h / rotated_height.max(1.))
-        .min(1.);
-    let fitted_width = rotated_width * scale;
-    let offset = match align {
-        cosmic_text::Align::Right => w - fitted_width,
-        cosmic_text::Align::Center => (w - fitted_width) / 2.,
-        _ => 0.,
-    };
-    let top = if center_vertically {
-        y + (h - rotated_height * scale).max(0.) / 2.
-    } else {
-        y
-    };
     let (sin, cos) = rotation_trig(degrees);
     let min_y = (width * sin).min(0.) + (height * cos).min(0.);
     let min_x = (width * cos).min(0.) - (height * sin).max(0.);
-    draws
+    let draws: Vec<_> = draws
         .into_iter()
         .filter_map(|draw| {
             let draw = engine
@@ -27278,7 +27264,38 @@ fn east_asian_axis_label_draws(
             )
             .ok()
         })
-        .map(|draw| transform_draw(draw, scale, x + offset, top))
+        .collect();
+    // Fallback fonts and upright glyphs can extend beyond the rotated
+    // horizontal metrics, especially when the label mixes scripts.
+    let (mut left, mut top, mut right, mut bottom) = (0_f32, 0_f32, rotated_width, rotated_height);
+    for draw in &draws {
+        if let Draw::Glyph(glyph) = draw
+            && let Some(corners) = engine.transformed_glyph_ink_corners(glyph, 4.)
+        {
+            for [x, y] in corners {
+                left = left.min(x);
+                top = top.min(y);
+                right = right.max(x);
+                bottom = bottom.max(y);
+            }
+        }
+    }
+    let width = right - left;
+    let height = bottom - top;
+    let scale = (w / width.max(1.)).min(h / height.max(1.)).min(1.);
+    let offset = match align {
+        cosmic_text::Align::Right => w - width * scale,
+        cosmic_text::Align::Center => (w - width * scale) / 2.,
+        _ => 0.,
+    };
+    let vertical_offset = if center_vertically {
+        (h - height * scale).max(0.) / 2.
+    } else {
+        0.
+    };
+    draws
+        .into_iter()
+        .map(|draw| transform_draw(draw, scale, x + offset - left * scale, y + vertical_offset - top * scale))
         .collect()
 }
 
@@ -27409,6 +27426,37 @@ fn east_asian_chart_axis_labels_rotate_latin_and_keep_cjk_upright() {
     for glyph in glyphs {
         let upright = matches!(glyph.unicode.as_str(), "東" | "Ａ" | "🦀" | "京");
         assert_eq!(glyph.rotation, if upright { 0. } else { 90. }, "{}", glyph.unicode);
+    }
+}
+
+#[test]
+fn east_asian_chart_axis_labels_fit_mixed_script_ink_in_narrow_slots() {
+    let mut engine = TextEngine::default();
+    let style = Style { size: 24., ..Style::default() };
+    let [x, y, w, h] = [12., 18., 13., 46.];
+    for angle in [0, 15 * 60_000, -15 * 60_000] {
+        let draws = east_asian_axis_label_draws(
+            &mut engine,
+            "東Tiếng 한字🦀",
+            &style,
+            [x, y, w, h],
+            cosmic_text::Align::Center,
+            true,
+            angle,
+        );
+        let mut count = 0;
+        for draw in &draws {
+            if let Draw::Glyph(glyph) = draw
+                && let Some(corners) = engine.transformed_glyph_ink_corners(glyph, 4.)
+            {
+                count += 1;
+                for [u, v] in corners {
+                    assert!((x - 1. ..=x + w + 1.).contains(&u), "angle {angle}: {u}");
+                    assert!((y - 1. ..=y + h + 1.).contains(&v), "angle {angle}: {v}");
+                }
+            }
+        }
+        assert!(count >= 3, "angle {angle}: {count}");
     }
 }
 
