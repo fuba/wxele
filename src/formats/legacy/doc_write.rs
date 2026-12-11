@@ -5340,6 +5340,8 @@ struct GeneratedSectionLayout {
     columns: docx::SectionColumns,
     vertical: bool,
     grid: SectionGrid,
+    lines: Option<(LineNumberMode, LineNumberDetails)>,
+    borders: Vec<u8>,
 }
 
 fn paper_source_edits(codes: [Option<u16>; 2]) -> impl Iterator<Item = (u16, u32)> {
@@ -5399,11 +5401,15 @@ fn take_generated_section_layout(
                 if child.local() == "cols" {
                     return !generated_section_columns_supported(child);
                 }
+                if child.local() == "pgBorders" {
+                    return false; // Checked by page_border_operands below.
+                }
                 if !child.children.is_empty() {
                     return true;
                 }
                 let allowed = match child.local() {
                     "type" | "vAlign" | "bidi" | "textDirection" => &["w:val"][..],
+                    "lnNumType" => &["w:start", "w:countBy", "w:distance", "w:restart"],
                     "pgNumType" => &["w:start", "w:fmt"],
                     "docGrid" => &["w:type", "w:linePitch", "w:charSpace"],
                     "paperSrc" => &["w:first", "w:other"],
@@ -5429,6 +5435,10 @@ fn take_generated_section_layout(
                                 value.as_str(), "default" | "lines" | "linesAndChars" | "snapToChars"
                             ),
                             "w:charSpace" => value.parse::<i32>().is_err(),
+                            "w:restart" => !matches!(
+                                value.as_str(), "newPage" | "newSection" | "continuous"
+                            ),
+                            "w:start" if child.local() == "lnNumType" => value.parse::<u16>().is_err(),
                             "w:val" | "w:fmt" => false,
                             "w:start" => value.parse::<u32>().map_or(true, |start| start > 2_147_483_646),
                             "w:orient" => !matches!(value.as_str(), "portrait" | "landscape"),
@@ -5459,6 +5469,8 @@ fn take_generated_section_layout(
                 docx_headers::Headers::section_line_grid_twips(section),
                 docx_headers::Headers::section_character_grid(section),
             ),
+            lines: section_line_numbers(section),
+            borders: page_borders(section).map(page_border_operands).transpose()?.unwrap_or_default(),
         });
     }
     if layout.last().map(|section| section.end) != Some(paragraph_count)
@@ -5490,6 +5502,11 @@ fn take_generated_section_layout(
     }
     package.put(PART, &root);
     Ok(layout)
+}
+
+fn section_line_numbers(section: &Element) -> Option<(LineNumberMode, LineNumberDetails)> {
+    let mode = docx::line_number_mode(section);
+    (mode != LineNumberMode::Off).then(|| (mode, LineNumberDetails::read(section)))
 }
 
 fn doc_section_break_code(kind: SectionStart) -> u32 {
@@ -5554,7 +5571,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
     };
     let source_grid = grid(doc)?;
     let borders = first_page_borders(doc)?;
-    let page_borders = borders
+    let first_border_bytes = borders
         .as_ref()
         .map(page_border_operands)
         .transpose()?
@@ -5657,7 +5674,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
                     if section.vertical {
                         edits.push((0x5033, 1));
                     }
-                    if section.columns != default_columns || section.grid != (0, None) {
+                    if section.columns != default_columns || section.grid != (0, None) || section.lines.is_some() {
                         let mut template = Document::new(Kind::Document);
                         template.print = section.print.clone();
                         if section.gutter != 0 {
@@ -5674,6 +5691,9 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
                             &section.columns,
                         )?);
                         edits.extend(grid_edits(&mut template, 0, (0, None), section.grid)?);
+                        if section.lines.is_some() {
+                            edits.extend(line_number_edits(&mut template, 0, None, section.lines)?);
+                        }
                     }
                     following_sections.push((
                         section_layout[index - 1].end,
@@ -5686,6 +5706,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
                                 alignment: section.alignment,
                                 page_start: section.page_start,
                                 page_format: section.page_format,
+                                page_borders: &section.borders,
                                 section_edits: edits.as_slice(),
                                 ..InitialWordOptions::default()
                             },
@@ -5786,7 +5807,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
             fixed_vertical_margins,
             following_sections: &following_sections,
             section_edits: &section_edits,
-            page_borders: &page_borders,
+            page_borders: &first_border_bytes,
             ruby_fields: !ruby_fields.is_empty(),
             headers: headers.as_ref().map(|headers| headers.stories.as_slice()),
             even_headers: headers.as_ref().is_some_and(|headers| headers.even),
@@ -5820,6 +5841,9 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
                     docx_headers::Headers::section_line_grid_twips(section),
                     docx_headers::Headers::section_character_grid(section),
                 ) != expected.grid
+                || section_line_numbers(section) != expected.lines
+                || page_borders(section).map(page_border_operands).transpose()?.unwrap_or_default()
+                    != expected.borders
                 || docx::section_number_properties(section)
                     != (expected.page_start, Some(expected.page_format))
                 || page_edits(None, &geometry)? != page_edits(None, &expected.print)?
@@ -5925,7 +5949,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
             .map(page_border_operands)
             .transpose()?
             .unwrap_or_default()
-            != page_borders
+            != first_border_bytes
         || docx::section_vertical(&saved, 0)? != vertical
         || docx::section_fixed_vertical_margins(&saved, 0)? != fixed_vertical_margins
         || docx::section_column_settings(&saved, 0)?.1 != columns
@@ -7096,6 +7120,51 @@ fn generated_doc_preserves_different_column_layouts_per_section() {
     let source_print = print(&source);
     assert_eq!(source_print.len(), 2);
     assert_eq!(print(&saved), source_print);
+}
+
+#[test]
+fn generated_doc_preserves_section_line_numbers_and_page_borders() {
+    use crate::layout::{TextEngine, pages};
+    use docx::{PageBorderColor, PageBorderEdit, PageBorderLine, PageBorderTarget};
+
+    let mut source = Document::new(Kind::Document);
+    source.set_text("First paragraph\nSecond paragraph\nThird paragraph\nFourth paragraph");
+    docx::set_section_break_before(&mut source, 2, SectionStart::Next).unwrap();
+    let paper = PrintSettings {
+        custom_paper: Some([595.3, 841.9]),
+        ..PrintSettings::default()
+    };
+    for (index, first, mode, side, line, color) in [
+        (0, 4, LineNumberMode::Page, PageBorderTarget::Top, PageBorderLine::Wave, [17, 85, 153]),
+        (2, 7, LineNumberMode::Section, PageBorderTarget::Bottom, PageBorderLine::DoubleWave, [153, 51, 17]),
+    ] {
+        docx::set_section_paper(&mut source, index, &paper, None).unwrap();
+        docx::edit_section_line_numbers(
+            &mut source, index, mode,
+            Some(LineNumberDetails { first, interval: 1, distance: Some(180) }),
+        ).unwrap();
+        docx::set_section_page_borders(&mut source, index, side, PageBorderEdit::Line(line)).unwrap();
+        docx::set_section_page_borders(
+            &mut source, index, side, PageBorderEdit::Color(PageBorderColor::Rgb(color)),
+        ).unwrap();
+    }
+    let source = docx::read(docx::write(&source).unwrap()).unwrap();
+    let (saved, _) = build_generated_document(&source).unwrap();
+    let base = std::env::temp_dir().join(format!("wxele-section-border-print-{}", new_chart_id()));
+    let print = |doc: &Document, label: &str| {
+        let mut engine = TextEngine::default();
+        let pages = pages(doc, &mut engine).unwrap();
+        assert_eq!(pages.len(), 2);
+        let path = base.with_extension(format!("{label}.pdf"));
+        assert_eq!(crate::pdf::export(&pages, &mut engine, &path).unwrap(), 0);
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        bytes
+    };
+    assert!(
+        print(&source, "source") == print(&saved, "converted"),
+        "printed line numbers or page borders differ after DOC conversion"
+    );
 }
 
 #[test]
