@@ -4592,17 +4592,27 @@ fn text_and_accounting_underline(
     let stroke = (0.5 * scale).max(cell.style.size * scale / 20.);
     let left = (x + 2. * scale).max(clip[0]);
     let right = (x + w - 2. * scale).min(clip[0] + clip[2]);
+    let clip_top = y.max(clip[1]);
+    let clip_bottom = (y + h).min(clip[1] + clip[3]);
     if right > left {
         let color = cell.display_color.unwrap_or(cell.style.color);
         for index in 0..count {
             let line_y = y + h - scale - stroke * (0.5 + 2. * f32::from(index));
-            if line_y - stroke / 2. >= y.max(clip[1]) && line_y + stroke / 2. <= clip[1] + clip[3] {
+            let (top, bottom) = (line_y - stroke / 2., line_y + stroke / 2.);
+            let (paint_top, paint_bottom) = (top.max(clip_top), bottom.min(clip_bottom));
+            if paint_top < paint_bottom {
+                let (y, width) = if paint_top == top && paint_bottom == bottom {
+                    (line_y, stroke)
+                } else {
+                    let width = paint_bottom - paint_top;
+                    (paint_top + width / 2., width)
+                };
                 draws.push(Draw::Line {
                     x: left,
-                    y: line_y,
+                    y,
                     x2: right,
-                    y2: line_y,
-                    width: stroke,
+                    y2: y,
+                    width,
                     color,
                 });
             }
@@ -4671,6 +4681,29 @@ fn accounting_underline_prints_in_a_row_too_short_for_the_cell_value() {
         draw,
         Draw::Line { x, x2, y, y2, .. }
             if (*x, *x2) == (2., 40.) && y == y2 && *y > 0.
+    )));
+}
+
+#[test]
+fn accounting_underline_keeps_the_visible_part_at_a_print_boundary() {
+    let mut cell = Cell::default();
+    cell.display = "42".into();
+    cell.style.size = 20.;
+    cell.style.underline = "singleAccounting".into();
+    let bounds = [0., 0., 40., 30.];
+    let draws = text_draws_clipped(
+        &cell,
+        &mut TextEngine::default(),
+        bounds,
+        [0., 0., 40., 28.5],
+        (1., DateSystem::default(), None),
+        false,
+        false,
+    );
+    assert!(draws.iter().any(|draw| matches!(
+        draw,
+        Draw::Line { x, y, x2, y2, width, .. }
+            if (*x, *y, *x2, *y2, *width) == (2., 28.25, 38., 28.25, 0.5)
     )));
 }
 
