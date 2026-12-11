@@ -5875,7 +5875,7 @@ impl SheetNoteDrawing {
 
     fn connector_intersects(&self, [left, top, right, bottom]: [f64; 4]) -> bool {
         self.connector_spans(0, left, right)
-            .any(|[start, end]| start <= bottom && end >= top)
+            .any(|[start, end]| start < bottom && end > top)
     }
 
     fn connector_spans(&self, axis: usize, low: f64, high: f64) -> impl Iterator<Item = [f64; 2]> {
@@ -5883,28 +5883,9 @@ impl SheetNoteDrawing {
         self.connector
             .into_iter()
             .flat_map(move |[tip, stem, a, b]| {
-                [stem, a, b].into_iter().filter_map(move |end| {
-                    let start = tip[axis];
-                    let delta = end[axis] - start;
-                    let [enter, exit] = if delta == 0. {
-                        if !(low - pad..=high + pad).contains(&start) {
-                            return None;
-                        }
-                        [0., 1.]
-                    } else {
-                        let a = (low - pad - start) / delta;
-                        let b = (high + pad - start) / delta;
-                        [a.min(b).max(0.), a.max(b).min(1.)]
-                    };
-                    if enter > exit {
-                        return None;
-                    }
-                    let across = 1 - axis;
-                    let start = tip[across];
-                    let delta = end[across] - start;
-                    let [a, b] = [enter, exit].map(|t| start + t * delta);
-                    Some([a.min(b) - pad, a.max(b) + pad])
-                })
+                [stem, a, b]
+                    .into_iter()
+                    .filter_map(move |end| butt_stroke_span([tip, end], pad, axis, [low, high]))
             })
     }
 }
@@ -6202,6 +6183,41 @@ struct PrintDiagonal {
     dash: Vec<f32>,
 }
 
+fn butt_stroke_span(
+    segment: [[f64; 2]; 2],
+    pad: f64,
+    axis: usize,
+    [start, end]: [f64; 2],
+) -> Option<[f64; 2]> {
+    let [first, last] = segment.map(|point| [point[axis], point[1 - axis]]);
+    let (dx, dy) = (last[0] - first[0], last[1] - first[1]);
+    let length = dx.hypot(dy);
+    if length == 0. || start >= end {
+        return None;
+    }
+    let [x, y] = [-dy * pad / length, dx * pad / length];
+    let low = first[0].min(last[0]) - x.abs();
+    let high = first[0].max(last[0]) + x.abs();
+    if end <= low || start >= high {
+        return None;
+    }
+    let corners = [
+        [first[0] + x, first[1] + y],
+        [last[0] + x, last[1] + y],
+        [last[0] - x, last[1] - y],
+        [first[0] - x, first[1] - y],
+    ];
+    corners
+        .into_iter()
+        .zip([corners[1], corners[2], corners[3], corners[0]])
+        .filter_map(|(first, last)| {
+            crate::chart_scale::clip_horizontal_segment([first, last], [start, end])
+        })
+        .flatten()
+        .map(|point| [point[1]; 2])
+        .reduce(|[low, high], [a, b]| [low.min(a), high.max(b)])
+}
+
 impl PrintDiagonal {
     fn band_dashes(&self, [low, high]: [f64; 2]) -> impl Iterator<Item = [f64; 2]> + '_ {
         let period: f64 = self.dash.iter().copied().map(f64::from).sum();
@@ -6227,6 +6243,10 @@ impl PrintDiagonal {
     }
 
     fn stroke_end_in_band(&self, axis: usize, start: f64, end: f64) -> Option<f64> {
+        if self.dash.is_empty() {
+            return butt_stroke_span(self.segment, self.pad, axis, [start, end])
+                .map(|[_, edge]| edge);
+        }
         let across = 1 - axis;
         let [first, last] = self.segment.map(|point| [point[axis], point[across]]);
         let dx = last[0] - first[0];
@@ -6235,54 +6255,25 @@ impl PrintDiagonal {
         if length == 0. || start >= end {
             return None;
         }
-        if !self.dash.is_empty() {
-            let reach = dy.abs() * self.pad / length;
-            let [low, high] = if dx == 0. {
-                if end <= first[0] - reach || start >= first[0] + reach {
-                    return None;
-                }
-                [0., length]
-            } else {
-                let a = (start - reach - first[0]) * length / dx;
-                let b = (end + reach - first[0]) * length / dx;
-                [a.min(b).max(0.), a.max(b).min(length)]
-            };
-            let [a, b] = self.segment;
-            return self
-                .band_dashes([low, high])
-                .filter_map(|dash| {
-                    let segment = dash.map(|distance| {
-                        std::array::from_fn(|i| a[i] + (b[i] - a[i]) / length * distance)
-                    });
-                    Self {
-                        area: self.area,
-                        segment,
-                        pad: self.pad,
-                        dash: Vec::new(),
-                    }
-                    .stroke_end_in_band(axis, start, end)
-                })
-                .reduce(f64::max);
-        }
-        let [x, y] = [-dy * self.pad / length, dx * self.pad / length];
-        let corners = [
-            [first[0] + x, first[1] + y],
-            [last[0] + x, last[1] + y],
-            [last[0] - x, last[1] - y],
-            [first[0] - x, first[1] - y],
-        ];
-        let low = first[0].min(last[0]) - x.abs();
-        let high = first[0].max(last[0]) + x.abs();
-        if end <= low || start >= high {
-            return None;
-        }
-        corners
-            .into_iter()
-            .zip([corners[1], corners[2], corners[3], corners[0]])
-            .filter_map(|(first, last)| {
-                crate::chart_scale::clip_horizontal_segment([first, last], [start, end])
+        let reach = dy.abs() * self.pad / length;
+        let [low, high] = if dx == 0. {
+            if end <= first[0] - reach || start >= first[0] + reach {
+                return None;
+            }
+            [0., length]
+        } else {
+            let a = (start - reach - first[0]) * length / dx;
+            let b = (end + reach - first[0]) * length / dx;
+            [a.min(b).max(0.), a.max(b).min(length)]
+        };
+        let [a, b] = self.segment;
+        self.band_dashes([low, high])
+            .filter_map(|dash| {
+                let segment = dash.map(|distance| {
+                    std::array::from_fn(|i| a[i] + (b[i] - a[i]) / length * distance)
+                });
+                butt_stroke_span(segment, self.pad, axis, [start, end]).map(|[_, edge]| edge)
             })
-            .map(|[first, last]| first[1].max(last[1]))
             .reduce(f64::max)
     }
 
@@ -12115,6 +12106,25 @@ fn displayed_note_keeps_fractional_page_position_at_the_last_row() {
     let top = sheet.print.page_margins().top;
     assert!(pages[0].draws.iter().any(|draw| matches!(draw,
         Draw::Rect { y, h, color: value, .. } if *value == color && (*y - top - 0.75).abs() < 0.001 && *h == 0.75)));
+}
+
+#[test]
+fn note_connector_page_coverage_uses_the_painted_stroke() {
+    let note = SheetNoteDrawing {
+        cell: (1, 1),
+        bounds: [0., 0., 20., 20.],
+        origin: [0.; 2],
+        box_bounds: [10., 10., 10., 10.],
+        connector: Some([[0., 0.], [10., 10.], [1., 1.], [1., 1.]]),
+        page: Page {
+            width: 20.,
+            height: 20.,
+            draws: vec![],
+            label: String::new(),
+        },
+    };
+    assert!(note.intersects([2., 3.3, 3., 3.4]));
+    assert!(!note.intersects([2., 3.5, 3., 3.6]));
 }
 
 #[test]
