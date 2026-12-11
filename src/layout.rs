@@ -9526,13 +9526,14 @@ fn print_region_extent(
     };
     let diagonal_extent_in_bands = |bands: &[(f64, f64)],
                                     axis: usize,
-                                    (first, last): (u32, u32)| {
+                                    (first, last): (u32, u32),
+                                    titles: &[(u32, u32)]| {
         if drawings.diagonals.is_empty() {
             return None;
         }
         let across = 1 - axis;
         // An oversized body dimension starts a page and is clipped at a fixed scale.
-        // Repeated titles are measured separately and may reduce the available space further.
+        // Repeated titles reserve space before the oversized dimension is drawn.
         let body_limit = (!settings.fit_width)
             .then(|| {
                 let (width, height) = settings.size();
@@ -9556,6 +9557,11 @@ fn print_region_extent(
             .filter(|&limit| limit > 0.);
         let mut clipped_body = Vec::new();
         if let Some(limit) = body_limit {
+            let title_sizes = crate::fit_scale::title_sizes(sheet, titles, axis == 0, last);
+            let limit_at = |index| {
+                (limit - crate::fit_scale::repeated_size(&title_sizes, index, last, 1.)).max(0.)
+            };
+            let minimum_limit = limit_at(last);
             let distance = |from, to| {
                 if axis == 0 {
                     sheet.column_span_width_precise(from, to)
@@ -9564,7 +9570,7 @@ fn print_region_extent(
                 }
             };
             let span = distance(first, last + 1);
-            if span > limit {
+            if span > minimum_limit {
                 let (default, overrides) = if axis == 0 {
                     (
                         f64::from((sheet.default_column_width * sheet.column_view_scale()).max(0.)),
@@ -9580,8 +9586,8 @@ fn print_region_extent(
                         &sheet.heights,
                     )
                 };
-                let all = (default > limit).then_some(first..=last);
-                let explicit = (default <= limit)
+                let all = (default > minimum_limit).then_some(first..=last);
+                let explicit = (default <= minimum_limit)
                     .then(|| overrides.range(first..=last).map(|(&index, _)| index));
                 let indices = all
                     .into_iter()
@@ -9592,6 +9598,7 @@ fn print_region_extent(
                 let body_end = visible_start + span;
                 for index in indices {
                     let size = distance(index, index + 1);
+                    let limit = limit_at(index);
                     if size > limit {
                         let start = visible_start + distance(next, index);
                         clipped_body.push((visible_start, start + limit));
@@ -9666,7 +9673,7 @@ fn print_region_extent(
                 last,
                 columns
                     .chain(drawing_columns)
-                    .chain(diagonal_extent_in_bands(&bands, 1, (first, last)))
+                    .chain(diagonal_extent_in_bands(&bands, 1, (first, last), &titles))
                     .chain(note_columns)
                     .max()
                     .unwrap_or(1),
@@ -9703,7 +9710,7 @@ fn print_region_extent(
                 .map(|note| note_extent(&bands, note, 0).unwrap_or(0).max(note.cell.0));
             (
                 rows.chain(drawing_rows)
-                    .chain(diagonal_extent_in_bands(&bands, 0, (first, last)))
+                    .chain(diagonal_extent_in_bands(&bands, 0, (first, last), &titles))
                     .chain(note_rows)
                     .max()
                     .unwrap_or(1),
@@ -9750,6 +9757,55 @@ fn inferred_print_extent_preserves_the_gap_between_double_diagonals() {
         assert_eq!(
             print_region_extent(&sheet, &sheet.print, &drawings, region),
             expected
+        );
+    }
+}
+
+#[test]
+fn whole_axis_diagonal_extent_reserves_repeated_titles_before_clipping() {
+    let mut sheet = Sheet::new("印刷");
+    sheet.default_column_width = 10.;
+    sheet.default_row_height = 10.;
+    sheet.widths.extend([(1, 30.), (2, 80.)]);
+    sheet.heights.extend([(1, 30.), (2, 80.)]);
+    sheet.print.fit_width = false;
+    sheet.print.custom_paper = Some([120., 120.]);
+    sheet.print.margin = 10.;
+    sheet.print.repeat_rows = "1:1".into();
+    sheet.print.repeat_columns = "A:A".into();
+    sheet.merges.push("B2:L12".into());
+    let borders = &mut sheet.ensure_cell(2, 2).style.borders;
+    borders.diagonal_down = true;
+    borders.diagonal = Some(CellBorder {
+        style: "thin".into(),
+        color: [0; 3],
+    });
+    let mut diagonals = Vec::new();
+    let occupied = visible_print_occupancy(&sheet, &sheet.print, Some(&mut diagonals));
+    let drawings = SheetDrawings {
+        extent: (12, 12),
+        occupied,
+        items: vec![],
+        notes: vec![],
+        diagonals,
+    };
+    for (region, repeat, without_title) in [
+        (PrintRegion::Rows(2, 2), true, (2, 3)),
+        (PrintRegion::Columns(2, 2), false, (3, 2)),
+    ] {
+        assert_eq!(
+            print_region_extent(&sheet, &sheet.print, &drawings, region),
+            (2, 2)
+        );
+        let mut settings = sheet.print.clone();
+        if repeat {
+            settings.repeat_rows.clear();
+        } else {
+            settings.repeat_columns.clear();
+        }
+        assert_eq!(
+            print_region_extent(&sheet, &settings, &drawings, region),
+            without_title
         );
     }
 }
