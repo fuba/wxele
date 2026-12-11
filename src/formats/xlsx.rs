@@ -5386,10 +5386,21 @@ fn split_print_areas(value: &str, allow_japanese_separators: bool) -> Vec<&str> 
     let mut depth = 0usize;
     let mut start = 0;
     let mut areas = vec![];
-    for (i, c) in value.char_indices() {
-        if allow_japanese_separators && c == '＇' && matches!(quote, None | Some('＇')) {
-            quote = quote.is_none().then_some(c);
-            continue;
+    let mut chars = value.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if allow_japanese_separators && c == '＇' {
+            if quote == Some(c) {
+                if chars.peek().is_some_and(|&(_, next)| next == c) {
+                    chars.next();
+                } else {
+                    quote = None;
+                }
+                continue;
+            }
+            if quote.is_none() && matches!(value[start..i].trim(), "" | "=") {
+                quote = Some(c);
+                continue;
+            }
         }
         if !print_quoted(&mut quote, c) {
             match c {
@@ -5442,6 +5453,15 @@ fn print_draft_qualifiers_keep_literal_fullwidth_apostrophes_in_sheet_names() {
     assert_eq!(
         normalize_print_area_draft_qualifier(input, "売上,東京").as_deref(),
         Some("'売上,東京'!Ａ１")
+    );
+    let escaped = "＇売＇＇上、東京＇！Ａ１";
+    assert_eq!(
+        print_area_draft_members(&format!("{escaped}、Ｃ３")),
+        [escaped, "Ｃ３"]
+    );
+    assert_eq!(
+        normalize_print_area_draft_qualifier(escaped, "売＇上、東京").as_deref(),
+        Some("'売＇上、東京'!Ａ１")
     );
 }
 

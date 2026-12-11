@@ -6114,6 +6114,26 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn print_range_handles_a_fullwidth_apostrophe_inside_the_sheet_name() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        sheets[0].name = "売＇上".into();
+        let _ = app.update(Message::PrintRange("売＇上！Ａ１、Ｃ３".into()));
+        let _ = app.update(Message::ApplyPrintRange);
+        assert_eq!(app.settings().range, "売＇上!A1,C3", "{}", app.status);
+
+        let path = std::env::temp_dir()
+            .join(format!("wxele-print-qualifier-{}.xlsx", new_chart_id()));
+        formats::save(app.doc_mut(), &path).unwrap();
+        let reopened = formats::open(&path);
+        std::fs::remove_file(path).unwrap();
+        let pages = crate::layout::pages(&reopened.unwrap(), &mut TextEngine::default()).unwrap();
+        assert_eq!(pages.len(), 2);
+    }
+
+    #[test]
     fn adding_selection_expands_rectangles_and_avoids_reprinting_overlap() {
         let mut app = app();
         let _ = app.update(Message::PrintRange("A1:B2".into()));
