@@ -5337,6 +5337,7 @@ struct GeneratedSectionLayout {
     alignment: PageAlignment,
     page_start: Option<u32>,
     page_format: docx::PageNumberFormat,
+    columns: docx::SectionColumns,
 }
 
 fn paper_source_edits(codes: [Option<u16>; 2]) -> impl Iterator<Item = (u16, u32)> {
@@ -5344,6 +5345,28 @@ fn paper_source_edits(codes: [Option<u16>; 2]) -> impl Iterator<Item = (u16, u32
         .into_iter()
         .zip(codes)
         .filter_map(|(opcode, code)| code.map(|code| (opcode, u32::from(code))))
+}
+
+fn word_boolean(value: &str) -> bool {
+    matches!(value, "0" | "1" | "true" | "false" | "on" | "off")
+}
+
+fn generated_section_columns_supported(columns: &Element) -> bool {
+    let equal = !matches!(columns.attr("w:equalWidth"), Some("0" | "false" | "off"));
+    columns.attrs.iter().all(|(name, value)| match name.as_str() {
+        "w:num" => value.parse::<usize>().is_ok(),
+        "w:space" => docx::page_measure_points(value).is_some_and(|points| points >= 0.),
+        "w:sep" | "w:equalWidth" => word_boolean(value),
+        _ => false,
+    }) && if equal {
+        columns.children.is_empty()
+    } else {
+        columns.children.iter().all(|node| matches!(node, Node::Element(column)
+            if column.namespace_uri() == Some(WORD_NS)
+                && column.local() == "col"
+                && column.children.is_empty()
+                && column.attrs.iter().all(|(name, _)| matches!(name.as_str(), "w:w" | "w:space"))))
+    }
 }
 
 fn take_generated_section_layout(
@@ -5368,11 +5391,17 @@ fn take_generated_section_layout(
                 let Node::Element(child) = node else {
                     return true;
                 };
-                if child.namespace_uri() != Some(WORD_NS) || !child.children.is_empty() {
+                if child.namespace_uri() != Some(WORD_NS) {
+                    return true;
+                }
+                if child.local() == "cols" {
+                    return !generated_section_columns_supported(child);
+                }
+                if !child.children.is_empty() {
                     return true;
                 }
                 let allowed = match child.local() {
-                    "type" | "vAlign" => &["w:val"][..],
+                    "type" | "vAlign" | "bidi" => &["w:val"][..],
                     "pgNumType" => &["w:start", "w:fmt"],
                     "paperSrc" => &["w:first", "w:other"],
                     "rtlGutter" => &[],
@@ -5389,6 +5418,7 @@ fn take_generated_section_layout(
                             "w:val" if child.local() == "vAlign" => {
                                 !matches!(value.as_str(), "top" | "center" | "bottom" | "both")
                             }
+                            "w:val" if child.local() == "bidi" => !word_boolean(value),
                             "w:val" | "w:fmt" => false,
                             "w:start" => value.parse::<u32>().map_or(true, |start| start > 2_147_483_646),
                             "w:orient" => !matches!(value.as_str(), "portrait" | "landscape"),
@@ -5413,6 +5443,7 @@ fn take_generated_section_layout(
             alignment: PageAlignment::read(section),
             page_start,
             page_format: page_format.ok_or(FALLBACK)?,
+            columns: docx::section_columns(Some(section))?,
         });
     }
     if layout.last().map(|section| section.end) != Some(paragraph_count)
@@ -5607,6 +5638,21 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
                     section_edits.extend(edits);
                 } else {
                     edits.extend(paper_source_edits(section.paper_sources));
+                    let default_columns = docx::SectionColumns::default();
+                    if section.columns != default_columns {
+                        let mut template = Document::new(Kind::Document);
+                        template.print = section.print.clone();
+                        if section.gutter != 0 {
+                            docx::write_section_gutter(&mut template, 0, u32::from(section.gutter))?;
+                        }
+                        word_headers::set_binding_layout(&mut template, binding)?;
+                        edits.extend(column_edits(
+                            &mut template,
+                            0,
+                            &default_columns,
+                            &section.columns,
+                        )?);
+                    }
                     following_sections.push((
                         section_layout[index - 1].end,
                         initial_section_properties(
@@ -5746,6 +5792,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
                 || docx_headers::Headers::section_rtl_gutter(section) != expected.rtl_gutter
                 || docx::section_paper_source_codes(section) != expected.paper_sources
                 || PageAlignment::read(section) != expected.alignment
+                || docx::section_columns(Some(section))? != expected.columns
                 || docx::section_number_properties(section)
                     != (expected.page_start, Some(expected.page_format))
                 || page_edits(None, &geometry)? != page_edits(None, &expected.print)?
@@ -6982,6 +7029,45 @@ fn generated_doc_preserves_number_restarts_and_vertical_page_alignment() {
     assert!(source_print[0].iter().any(|(text, _, _)| text == "4"));
     let second_text: String = source_print[1].iter().map(|(text, _, _)| text.as_str()).collect();
     assert!(second_text.contains("IX"));
+    assert_eq!(print(&saved), source_print);
+}
+
+#[test]
+fn generated_doc_preserves_different_column_layouts_per_section() {
+    use crate::layout::{Draw, TextEngine, pages};
+
+    let mut source = Document::new(Kind::Document);
+    source.set_text("First column\nFirst section\nSecond column\nSecond section");
+    docx::set_section_break_before(&mut source, 2, SectionStart::Next).unwrap();
+    let paper = PrintSettings {
+        custom_paper: Some([595.3, 841.9]),
+        ..PrintSettings::default()
+    };
+    docx::set_section_paper(&mut source, 0, &paper, None).unwrap();
+    docx::set_section_paper(&mut source, 2, &paper, None).unwrap();
+    docx::set_section_equal_columns(&mut source, 0, 2).unwrap();
+    docx::set_section_equal_column_gap(&mut source, 0, 400).unwrap();
+    docx::set_section_custom_columns(&mut source, 2, &[(4000, 400), (5000, 0)]).unwrap();
+    docx::set_section_column_options(&mut source, 2, Some(true), Some(true)).unwrap();
+    let source = docx::read(docx::write(&source).unwrap()).unwrap();
+    let (saved, _) = build_generated_document(&source).unwrap();
+    for paragraph in [0, 2] {
+        assert!(
+            docx::section_column_settings(&saved, paragraph).unwrap()
+                == docx::section_column_settings(&source, paragraph).unwrap(),
+            "column settings changed at paragraph {paragraph}"
+        );
+    }
+    let print = |doc: &Document| {
+        pages(doc, &mut TextEngine::default()).unwrap().into_iter().map(|page| {
+            page.draws.into_iter().filter_map(|draw| match draw {
+                Draw::Glyph(glyph) => Some((glyph.unicode, glyph.x, glyph.y)),
+                _ => None,
+            }).collect::<Vec<_>>()
+        }).collect::<Vec<_>>()
+    };
+    let source_print = print(&source);
+    assert_eq!(source_print.len(), 2);
     assert_eq!(print(&saved), source_print);
 }
 
