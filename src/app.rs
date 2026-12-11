@@ -4328,11 +4328,13 @@ mod format_editor_tests {
         };
         let sheet = &mut sheets[0];
         sheet.right_to_left = true;
-        sheet.hidden_columns.insert(2);
+        sheet.hidden_columns.extend([2, 4, 5, 7, 8]);
+        sheet.default_column_width = 30_f32.next_up();
         sheet.print.fit_width = false;
+        sheet.print.range = "A1:J3".into();
         sheet.print.column_breaks = vec![3];
         let _ = app.update(Message::TogglePrintBreakGuides);
-        let message = {
+        let (message, edge_message) = {
             let Content::Sheets(sheets) = &app.doc().content else {
                 panic!()
             };
@@ -4406,7 +4408,7 @@ mod format_editor_tests {
                 grid.break_drag_target(drag, end_outside_grid, bounds),
                 Some((2, end.x))
             );
-            canvas::Program::update(
+            let message = canvas::Program::update(
                 &grid,
                 &mut state,
                 &canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
@@ -4416,10 +4418,66 @@ mod format_editor_tests {
             .unwrap()
             .into_inner()
             .0
+            .unwrap();
+
+            let bounds = Rectangle {
+                width: grid.heading_width() + grid.width(1) + grid.width(3) + grid.width(6),
+                ..bounds
+            };
+            let columns = grid.columns(bounds.width);
+            assert_eq!(columns.last().map(|&(column, _, _)| column), Some(6));
+            let start = Point::new(columns[2].1 + columns[2].2, y);
+            let end = Point::new(grid.body_left(), y);
+            let mut state = GridState::default();
+            canvas::Program::update(
+                &grid,
+                &mut state,
+                &canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                bounds,
+                mouse::Cursor::Available(start),
+            )
+            .unwrap();
+            let drag = state.break_drag.as_ref().unwrap();
+            assert_eq!(grid.break_drag_target(drag, end, bounds), Some((8, end.x)));
+            let edge_message = canvas::Program::update(
+                &grid,
+                &mut state,
+                &canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                bounds,
+                mouse::Cursor::Available(end),
+            )
             .unwrap()
+            .into_inner()
+            .0
+            .unwrap();
+            (message, edge_message)
         };
         let _ = app.update(message);
         assert_eq!(app.settings().column_breaks, [2]);
+        let _ = app.update(Message::Undo);
+        let _ = app.update(edge_message);
+        assert_eq!(app.settings().column_breaks, [8]);
+        for extension in ["xlsx", "xls"] {
+            let path = std::env::temp_dir().join(format!(
+                "wxele-break-viewport-{}.{extension}",
+                new_chart_id()
+            ));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let reopened = formats::open(&path);
+            std::fs::remove_file(path).unwrap();
+            let reopened = reopened.unwrap();
+            let Content::Sheets(sheets) = &reopened.content else {
+                unreachable!()
+            };
+            assert_eq!(sheets[0].print.column_breaks, [8]);
+            assert_eq!(
+                crate::layout::pages(&reopened, &mut TextEngine::default())
+                    .unwrap()
+                    .len(),
+                2,
+                "{extension}"
+            );
+        }
     }
 
     #[test]
