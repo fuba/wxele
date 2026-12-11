@@ -1925,18 +1925,28 @@ pub(super) fn project_legacy_export_frames(
 ) {
     let mut anchors = vec![None];
     let mut rotations = vec![0];
+    let mut flows = vec![0];
     let mut starts = Vec::new();
     let mut source_body = Vec::new();
     for (node, id) in legacy_export_frames(root) {
         let angle = legacy_export_rotation(node);
         let anchor = legacy_export_anchor(node, size, id, angle);
+        let text_body = node.child_ns("txBody", P);
+        let flow = match text_body
+            .and_then(|body| body.child_ns("bodyPr", A))
+            .and_then(|properties| properties.attr("vert"))
+        {
+            Some("vert") => 1,
+            Some("vert270") => 2,
+            _ => 0,
+        };
         if id == 2 {
             anchors[0] = anchor;
             rotations[0] = angle;
+            flows[0] = flow;
             continue;
         }
-        let paragraphs = node
-            .child_ns("txBody", P)
+        let paragraphs = text_body
             .into_iter()
             .flat_map(Element::elements)
             .filter(|element| element.local() == "p" && element.namespace_uri() == Some(A))
@@ -1948,15 +1958,17 @@ pub(super) fn project_legacy_export_frames(
         let lines = paragraphs.iter().map(|text| text.split('\n').count()).sum();
         anchors.extend(std::iter::repeat_n(anchor, lines));
         rotations.extend(std::iter::repeat_n(angle, lines));
+        flows.extend(std::iter::repeat_n(flow, lines));
         source_body.extend(paragraphs);
     }
     if anchors.iter().all(Option::is_none) {
         anchors.clear();
     }
+    slide.legacy_text_flow = [flows[0], flows.get(1).copied().unwrap_or(0)];
     if !starts.is_empty() {
         let mut layout = Slide {
             body: source_body.join("\n"),
-            legacy_body_line_flows: vec![0; anchors.len().saturating_sub(1)],
+            legacy_body_line_flows: flows[1..].to_vec(),
             legacy_text_bounds: anchors,
             legacy_text_rotations: rotations,
             legacy_body_box_starts: starts,
@@ -1969,6 +1981,14 @@ pub(super) fn project_legacy_export_frames(
         slide.legacy_text_rotations = layout.legacy_text_rotations;
         slide.legacy_body_box_starts = layout.legacy_body_box_starts;
         slide.legacy_body_line_flows = layout.legacy_body_line_flows;
+        if let Some(&first) = slide.legacy_body_line_flows.first() {
+            slide.legacy_text_flow[1] =
+                if slide.legacy_body_line_flows.iter().all(|&flow| flow == first) {
+                    first
+                } else {
+                    0
+                };
+        }
     } else {
         let title = anchors.first().copied().flatten();
         let body = anchors.get(1).copied().flatten();

@@ -1624,7 +1624,9 @@ fn new_streams(doc: &Document) -> Result<(Vec<u8>, Vec<u8>, Document)> {
 }
 
 fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Vec<u8>, Document)> {
-    use office_art::{Drawing, NOTES_SIZE, master_placeholders, notes_placeholders, title_box};
+    use office_art::{
+        Drawing, NOTES_SIZE, TextFrame, master_placeholders, notes_placeholders, title_box,
+    };
     const MASTER_ID: u32 = 0x8000_0000;
     let input = slides(doc);
     let unsupported = "このプレゼンテーションには旧 ppt の新規保存に未対応の内容があります。PPTX で保存してください";
@@ -1700,10 +1702,10 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
         if slide.inherited_background.is_some()
             || slide.legacy_gradient.is_some()
             || !slide.legacy_shapes.is_empty()
-            || slide.legacy_text_flow != [0; 2]
+            || slide.legacy_text_flow.iter().any(|&flow| flow > 2)
             || (!slide.legacy_body_line_flows.is_empty()
                 && (slide.legacy_body_line_flows.len() != lines
-                    || slide.legacy_body_line_flows.iter().any(|&flow| flow != 0)))
+                    || slide.legacy_body_line_flows.iter().any(|&flow| flow > 2)))
             || slide.legacy_text_bounds.len() > lines + 1
             || slide.legacy_text_rotations.len() > lines + 1
             || (title_rotation != 0 && title_anchor.is_none())
@@ -1724,7 +1726,15 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
             let [left, top, right, bottom] = edges.map(i32::from);
             Some([left, top, right - left, bottom - top])
         };
-        let mut slide_shapes = vec![title_box((title, title_rotation), slide, &fonts)?];
+        let mut slide_shapes = vec![title_box(
+            TextFrame {
+                bounds: title,
+                rotation: title_rotation,
+                flow: slide.legacy_text_flow[0],
+            },
+            slide,
+            &fonts,
+        )?];
         let mut rotations = vec![if slide.title.is_empty() {
             0
         } else {
@@ -1736,15 +1746,26 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
             anchor_from_edges(title)
         }];
         let line_anchor = |line| slide.legacy_text_bounds.get(line + 1).copied().flatten();
+        let line_flow = |line| {
+            slide
+                .legacy_body_line_flows
+                .get(line)
+                .copied()
+                .unwrap_or(slide.legacy_text_flow[1])
+        };
+        let mut body_flows = Vec::with_capacity(lines);
         for (index, &start) in starts.iter().enumerate() {
             let end = starts.get(index + 1).copied().unwrap_or(lines);
             let anchor = line_anchor(start);
             let angle = rotation(start + 1);
+            let flow = line_flow(start);
             let text_end = line_offsets
                 .get(end)
                 .map_or(slide.body.len(), |offset| offset - 1);
             let text = line_offsets[start]..text_end;
-            if (start..end).any(|line| line_anchor(line) != anchor || rotation(line + 1) != angle)
+            if (start..end).any(|line| {
+                line_anchor(line) != anchor || rotation(line + 1) != angle || line_flow(line) != flow
+            })
                 || (angle != 0 && anchor.is_none())
                 || (starts.len() > 1 && (anchor.is_none() || text.is_empty()))
             {
@@ -1755,7 +1776,11 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
                 .transpose()?
                 .unwrap_or(body_bounds);
             slide_shapes.push(office_art::body_box(
-                (body, angle),
+                TextFrame {
+                    bounds: body,
+                    rotation: angle,
+                    flow,
+                },
                 slide,
                 &fonts,
                 start..end,
@@ -1763,10 +1788,12 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
             )?);
             anchors.extend(std::iter::repeat_n(anchor_from_edges(body), end - start));
             rotations.extend(std::iter::repeat_n(angle, end - start));
+            body_flows.extend(std::iter::repeat_n(flow, end - start));
         }
         if slide.body.is_empty() {
             anchors.truncate(1);
             rotations.truncate(1);
+            body_flows.clear();
         }
         if anchors.iter().all(Option::is_none) {
             anchors.clear();
@@ -1776,7 +1803,7 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
         }
         shapes.push(slide_shapes);
         let expected_starts = if slide.body.is_empty() { &[][..] } else { starts };
-        slide_frames.push((anchors, expected_starts, rotations));
+        slide_frames.push((anchors, expected_starts, rotations, body_flows));
     }
     let notes_start = shapes.len();
     shapes.push(notes_placeholders(true, "")?);
@@ -1917,7 +1944,17 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
         || slides(&reopened)
             .iter()
             .zip(input.iter().zip(slide_ids).zip(slide_frames))
-            .any(|(saved, ((original, &id), (anchors, starts, rotations)))| {
+            .any(|(saved, ((original, &id), (anchors, starts, rotations, body_flows)))| {
+                let title_flow = if original.title.is_empty() {
+                    0
+                } else {
+                    original.legacy_text_flow[0]
+                };
+                let body_flow = body_flows
+                    .first()
+                    .copied()
+                    .filter(|first| body_flows.iter().all(|flow| flow == first))
+                    .unwrap_or(0);
                 saved.legacy_ppt_id != Some(id)
                     || saved.title != original.title
                     || saved.body != original.body
@@ -1931,6 +1968,8 @@ fn new_streams_for_ids(doc: &Document, slide_ids: &[u32]) -> Result<(Vec<u8>, Ve
                     || saved.legacy_text_bounds != anchors
                     || saved.legacy_body_box_starts != starts
                     || saved.legacy_text_rotations != rotations
+                    || saved.legacy_text_flow != [title_flow, body_flow]
+                    || saved.legacy_body_line_flows != body_flows
             })
     {
         return Err("新規 ppt の保存内容を検証できませんでした".into());
@@ -1961,7 +2000,8 @@ mod tests {
         slides[0].legacy_outline_levels = vec![0, 1, 2];
         slides[0].legacy_outline_bullets = vec![None, Some('◆'), None];
         slides[0].legacy_body_box_starts = vec![0, 1];
-        slides[0].legacy_body_line_flows = vec![0; 3];
+        slides[0].legacy_text_flow = [1, 0];
+        slides[0].legacy_body_line_flows = vec![2, 1, 1];
         slides[0].legacy_text_bounds = bounds.to_vec();
         slides[0].legacy_text_rotations = rotations.to_vec();
         let text_frames = |doc: &Document| {
@@ -2011,6 +2051,8 @@ mod tests {
             for slide in self::slides(&reopened) {
                 assert_eq!(slide.legacy_text_bounds, bounds);
                 assert_eq!(slide.legacy_text_rotations, rotations);
+                assert_eq!(slide.legacy_text_flow, [1, 0]);
+                assert_eq!(slide.legacy_body_line_flows, [2, 1, 1]);
                 assert_eq!(slide.legacy_body_box_starts, [0, 1]);
                 assert_eq!(slide.legacy_text_underlines[1], [underline.clone()]);
                 assert_eq!(slide.legacy_outline_levels, [0, 1, 2]);

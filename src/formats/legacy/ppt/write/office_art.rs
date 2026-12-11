@@ -17,6 +17,13 @@ const SP: u16 = 0xf00a;
 const FILL_COLOR: u16 = 0x0181;
 const TEXT_BOX: u16 = 202;
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct TextFrame {
+    pub bounds: [i16; 4],
+    pub rotation: i32,
+    pub flow: u8,
+}
+
 #[cfg(test)]
 fn text_box(
     [left, top, right, bottom]: [i16; 4],
@@ -24,7 +31,10 @@ fn text_box(
     text: &str,
 ) -> Result<(u16, Vec<u8>)> {
     text_shape(
-        ([left, top, right, bottom], 0),
+        TextFrame {
+            bounds: [left, top, right, bottom],
+            ..TextFrame::default()
+        },
         u32::from(!title),
         text,
         None,
@@ -34,7 +44,7 @@ fn text_box(
 }
 
 pub(super) fn title_box(
-    placement: ([i16; 4], i32),
+    placement: TextFrame,
     slide: &Slide,
     fonts: &BTreeMap<&str, u16>,
 ) -> Result<(u16, Vec<u8>)> {
@@ -54,7 +64,7 @@ pub(super) fn title_box(
 }
 
 pub(super) fn body_box(
-    placement: ([i16; 4], i32),
+    placement: TextFrame,
     slide: &Slide,
     fonts: &BTreeMap<&str, u16>,
     lines: Range<usize>,
@@ -79,7 +89,11 @@ pub(super) fn body_box(
 }
 
 fn text_shape(
-    ([left, top, right, bottom], rotation): ([i16; 4], i32),
+    TextFrame {
+        bounds: [left, top, right, bottom],
+        rotation,
+        flow,
+    }: TextFrame,
     text_type: u32,
     text: &str,
     placeholder: Option<(u32, u8)>,
@@ -94,13 +108,14 @@ fn text_shape(
     let flags: Vec<_> = (rotation != 0)
         .then_some((4u16, rotation as u32))
         .into_iter()
+        .chain((flow != 0).then_some((0x0088, u32::from(flow))))
         .chain([(0x01bf, 0x0010_0000), (0x01ff, 0x0008_0000)])
         .flat_map(|(id, value)| id.to_le_bytes().into_iter().chain(value.to_le_bytes()))
         .collect();
     append(
         &mut properties,
         0xf00b,
-        if rotation == 0 { 0x23 } else { 0x33 },
+        ((flags.len() as u16 / 6) << 4) | 3,
         &flags,
     )?;
     let anchor: Vec<_> = [top, left, right, bottom]
@@ -309,7 +324,10 @@ pub(super) fn notes_placeholders(master: bool, notes: &str) -> Result<Vec<(u16, 
     let right = width - left;
     Ok(vec![
         text_shape(
-            ([left, height / 12, right, height / 2], 0),
+            TextFrame {
+                bounds: [left, height / 12, right, height / 2],
+                ..TextFrame::default()
+            },
             4,
             "",
             Some((0, if master { 5 } else { 11 })),
@@ -317,7 +335,10 @@ pub(super) fn notes_placeholders(master: bool, notes: &str) -> Result<Vec<(u16, 
             None,
         )?,
         text_shape(
-            ([left, height / 2, right, height - height / 12], 0),
+            TextFrame {
+                bounds: [left, height / 2, right, height - height / 12],
+                ..TextFrame::default()
+            },
             2,
             notes,
             Some((1, if master { 6 } else { 12 })),
@@ -346,7 +367,10 @@ pub(super) fn master_placeholders(
     .enumerate()
     .map(|(index, (kind, bounds))| {
         text_shape(
-            (bounds, 0),
+            TextFrame {
+                bounds,
+                ..TextFrame::default()
+            },
             u32::from(index != 0),
             "",
             Some((index as u32, kind)),
@@ -498,8 +522,18 @@ mod tests {
         use crate::formats::legacy::ppt::u16at;
         let bounds = [10, 20, 3000, 1000];
         for (kind, size, bold) in [(0, 32, true), (1, 20, false), (2, 12, false)] {
-            let (_, records) =
-                text_shape((bounds, 0), kind, "🦀\n文", None, (&[], &[]), None).unwrap();
+            let (_, records) = text_shape(
+                TextFrame {
+                    bounds,
+                    ..TextFrame::default()
+                },
+                kind,
+                "🦀\n文",
+                None,
+                (&[], &[]),
+                None,
+            )
+            .unwrap();
             let mut tail = records.as_slice();
             Record::take(&mut tail).unwrap();
             Record::take(&mut tail).unwrap();
