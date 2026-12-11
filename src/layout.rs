@@ -10667,8 +10667,7 @@ fn join_break_segments(
         .copied()
         .filter_map(|mut segment| {
             // Boundaries inside the same hidden band have the same paper coordinate.
-            segment.position =
-                visible_break_position(segment.position, break_axis).unwrap_or(segment.position);
+            segment.position = visible_break_position(segment.position, break_axis)?;
             segment.first = segment.first.max(first);
             segment.last = segment.last.min(last);
             visible
@@ -10712,9 +10711,24 @@ fn partial_print_breaks_ignore_hidden_only_segments_and_join_across_hidden_gaps(
             first: 4,
             last: 4,
         },
+        PartialPageBreak {
+            position: 1,
+            first: 1,
+            last: 4,
+        },
+        PartialPageBreak {
+            position: 8,
+            first: 1,
+            last: 4,
+        },
     ];
     assert_eq!(
-        join_break_segments(&segments, (1, 4), &[(1, 10.), (4, 10.)], &[]),
+        join_break_segments(
+            &segments,
+            (1, 4),
+            &[(1, 10.), (4, 10.)],
+            &[(2, 10.), (6, 10.), (8, 10.)],
+        ),
         [PartialPageBreak {
             position: 5,
             first: 1,
