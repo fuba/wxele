@@ -8455,6 +8455,14 @@ fn pivot_area_settings<'a>(
     Ok((Cow::Owned(settings), matching))
 }
 
+fn print_title_error_for_sheet(sheet: &Sheet, error: String) -> String {
+    if error == crate::formats::xlsx::UNRESOLVED_PRINT_TITLES {
+        format!("{error}（シート「{}」）", sheet.name)
+    } else {
+        error
+    }
+}
+
 #[test]
 fn multiple_pivots_in_a_print_area_keep_the_sheet_titles() {
     let settings = PrintSettings {
@@ -8569,7 +8577,8 @@ fn sheet_pages(
         if area != original && !inferred {
             expanded_selection = Some(area);
         }
-        let (settings, _) = pivot_area_settings(settings, area, field_titles)?;
+        let (settings, _) = pivot_area_settings(settings, area, field_titles)
+            .map_err(|error| print_title_error_for_sheet(sheet, error))?;
         let area_drawings =
             if !inferred && (area != original || matches!(settings, std::borrow::Cow::Owned(_))) {
                 Some(prepare_sheet_print_drawings(
@@ -9189,7 +9198,8 @@ pub(crate) fn print_guide_layout(
 ) -> Result<(Vec<PrintRegion>, Vec<PrintRegion>)> {
     let field_titles = pivot_field_titles(package, edits, sheet);
     if !show_auto_breaks && field_titles.iter().all(|(_, titles)| titles.is_none()) {
-        let settings = crate::formats::xlsx::print_title_settings(sheet, sheets, package)?;
+        let settings = crate::formats::xlsx::print_title_settings(sheet, sheets, package)
+            .map_err(|error| print_title_error_for_sheet(sheet, error))?;
         let titles = print_title_regions(&settings, [None; 2]).collect();
         return Ok((Vec::new(), titles));
     }
@@ -9210,7 +9220,8 @@ pub(crate) fn print_guide_layout(
     let mut pages = Vec::new();
     let mut titles = Vec::new();
     for area in sheet_print_rectangles(sheet, &settings, &drawings, areas, has_dynamic_range)? {
-        let (settings, matching) = pivot_area_settings(&settings, area, &field_titles)?;
+        let (settings, matching) = pivot_area_settings(&settings, area, &field_titles)
+            .map_err(|error| print_title_error_for_sheet(sheet, error))?;
         for title in print_title_regions(&settings, matching.map(|axis| axis.then_some(area))) {
             if !titles.contains(&title) {
                 titles.push(title);
@@ -9261,7 +9272,7 @@ fn print_guides_report_unresolved_titles_without_automatic_breaks() {
     );
     assert_eq!(
         result.unwrap_err(),
-        crate::formats::xlsx::UNRESOLVED_PRINT_TITLES
+        format!("{}（シート「印刷」）", crate::formats::xlsx::UNRESOLVED_PRINT_TITLES)
     );
 }
 

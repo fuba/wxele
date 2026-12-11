@@ -1480,16 +1480,17 @@ fn pivot_field_print_titles_repeat_within_the_table_after_saving() {
         unreachable!()
     };
     sheets[1].print.unsupported_print_titles = vec!["OtherSheet!1:2".into()];
+    let sheet_name = sheets[1].name.clone();
     assert_eq!(texts(&unresolved, sheet_scope), before);
     assert_eq!(texts(&unresolved, selection), before);
     let xml = doc.package.as_deref().unwrap().get(part).unwrap();
     unresolved
         .pivot_record_edits
         .insert(part.clone(), String::from_utf8(xml.bytes()).unwrap());
-    assert!(
+    assert_eq!(
         layout::pages_for(&unresolved, &mut layout::TextEngine::default(), sheet_scope)
-            .err()
-            .is_some_and(|error| error == xlsx::UNRESOLVED_PRINT_TITLES)
+            .unwrap_err(),
+        format!("{}（シート「{sheet_name}」）", xlsx::UNRESOLVED_PRINT_TITLES)
     );
     let Content::Sheets(sheets) = &mut reopened.content else {
         unreachable!()

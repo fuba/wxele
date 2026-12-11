@@ -6209,6 +6209,26 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn workbook_preview_names_the_sheet_with_unresolved_print_titles() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        let mut report = Sheet::new("月次集計");
+        report.print.print_title_formula = Some("MissingTitle".into());
+        report.print.range = "A1".into();
+        sheets.push(report);
+        app.print_target = PrintTarget::Workbook;
+
+        assert!(!app.build_preview());
+        assert!(app.status.contains("シート「月次集計」"), "{}", app.status);
+        assert!(app.status.contains("対象シートを開き"));
+        assert_eq!(app.sheet, 0);
+        let _ = app.update(Message::RibbonTab("ページ レイアウト"));
+        assert!(app.ribbon_prioritize_print_titles);
+    }
+
+    #[test]
     fn repairing_xls_print_titles_keeps_valid_columns_and_can_export() {
         let mut app = app();
         let workbook_path =
@@ -44648,13 +44668,13 @@ impl App {
                 true
             }
             Err(e) => {
-                self.status = if e == formats::xlsx::UNRESOLVED_PRINT_TITLES {
+                self.status = if e.starts_with(formats::xlsx::UNRESOLVED_PRINT_TITLES) {
                     let selection = "「選択範囲」で出力できます。";
                     if doc.read_only {
                         format!("{e}。{selection}")
                     } else {
                         format!(
-                            "{e}。{selection} 修正は「ページ レイアウト」→「未対応見出しを解除」。"
+                            "{e}。{selection} 修正するには対象シートを開き、「ページ レイアウト」→「未対応見出しを解除」を選んでください。"
                         )
                     }
                 } else {
