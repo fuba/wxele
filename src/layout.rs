@@ -17090,7 +17090,7 @@ fn radar_axis_uses_the_format_of_a_plottable_referenced_cell() {
         name: None,
     };
     let mut engine = TextEngine::default();
-    let mut labels = |source: &GroupedChartSeriesSource, sheets: &[Sheet]| {
+    let mut labels = |chart: &Chart, source: &GroupedChartSeriesSource, sheets: &[Sheet]| {
         let mut page = Page {
             width: 480.,
             height: 320.,
@@ -17101,7 +17101,7 @@ fn radar_axis_uses_the_format_of_a_plottable_referenced_cell() {
             &mut page,
             &sheet,
             sheets,
-            &chart,
+            chart,
             &mut engine,
             ([0., 0., 480., 320.], [0., 0., 480., 320.]),
             &[Some(source.clone())],
@@ -17114,7 +17114,7 @@ fn radar_axis_uses_the_format_of_a_plottable_referenced_cell() {
             })
             .collect::<String>()
     };
-    let text = labels(&source, std::slice::from_ref(&sheet));
+    let text = labels(&chart, &source, std::slice::from_ref(&sheet));
     assert!(text.contains("10件"), "{text}");
     assert!(!text.contains("対象外"), "{text}");
     let mut referenced = sheet.clone();
@@ -17124,7 +17124,23 @@ fn radar_axis_uses_the_format_of_a_plottable_referenced_cell() {
         referenced.ensure_cell(row, 2).style.number_format = "yyyy-mm-dd".into();
     }
     source.values.as_mut().unwrap().sheet = referenced.name.clone();
-    let text = labels(&source, &[sheet.clone(), referenced]);
+    let sheets = [sheet.clone(), referenced];
+    let text = labels(&chart, &source, &sheets);
+    assert!(text.contains("1904-01-11"), "{text}");
+
+    chart.axis_display.source_linked = false;
+    chart.axis_display.number_format = "yyyy-mm-dd".into();
+    let text = labels(&chart, &source, &sheets);
+    assert!(text.contains("1904-01-11"), "{text}");
+
+    source.values = None;
+    source.literal_values = Some(ChartLiteralValues {
+        count: 3,
+        points: [(0, "1".into()), (1, "10".into()), (2, "100".into())].into(),
+        format: "General".into(),
+    });
+    chart.source_xml = Some(br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:date1904 val="1"/></c:chartSpace>"#.to_vec().into());
+    let text = labels(&chart, &source, &sheets);
     assert!(text.contains("1904-01-11"), "{text}");
 }
 
@@ -18071,33 +18087,36 @@ fn draw_radar_chart(
         }
     }
     if axis.labels_visible() {
+        let series_calendar = |index: usize| {
+            let Some(source) = sources.get(index).and_then(Option::as_ref) else {
+                return sheet.date_system;
+            };
+            source
+                .values
+                .as_ref()
+                .and_then(|reference| reference.source(sheets))
+                .map(|source| source.date_system)
+                .or_else(|| literal_series_date_system(chart, Some((source, sheets))))
+                .unwrap_or(sheet.date_system)
+        };
+        let plottable = |points: &[(String, f64, u32)]| {
+            points.iter().any(|(_, value, _)| scale.accepts(*value))
+        };
         let linked_format = || {
             series.iter().enumerate().find_map(|(index, (points, _))| {
                 if let Some(source) = sources.get(index).and_then(Option::as_ref) {
                     let plotted = points.iter().filter(|(_, value, _)| scale.accepts(*value));
-                    let source_date_system = source
-                        .values
-                        .as_ref()
-                        .and_then(|reference| reference.source(sheets))
-                        .map_or(sheet.date_system, |source| source.date_system);
                     return linked_referenced_value_format(chart, source, sheets, plotted)
-                        .map(|format| (format, source_date_system))
                         .or_else(|| {
                             source
                                 .literal_values
                                 .as_ref()
                                 .filter(|cache| {
-                                    explicit_axis_format(&cache.format)
-                                        && points.iter().any(|(_, value, _)| scale.accepts(*value))
+                                    explicit_axis_format(&cache.format) && plottable(points)
                                 })
-                                .map(|cache| {
-                                    (
-                                        cache.format.as_str(),
-                                        crate::formats::charts::literal_chart_date_system(chart)
-                                            .unwrap_or(sheet.date_system),
-                                    )
-                                })
-                        });
+                                .map(|cache| cache.format.as_str())
+                        })
+                        .map(|format| (format, series_calendar(index)));
                 }
                 let range = chart
                     .series
@@ -18120,7 +18139,13 @@ fn draw_radar_chart(
             .source_linked
             .then(linked_format)
             .flatten()
-            .unwrap_or((&axis.number_format, sheet.date_system));
+            .unwrap_or_else(|| {
+                let system = series
+                    .iter()
+                    .position(|(points, _)| plottable(points))
+                    .map_or(sheet.date_system, series_calendar);
+                (&axis.number_format, system)
+            });
         for (index, label) in numeric_tick_labels(
             &ticks,
             tick_budget + 1,
