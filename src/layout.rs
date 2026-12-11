@@ -7063,15 +7063,20 @@ fn prepare_sheet_drawings(
         let Some(corners) = origins.and_then(|origin| origin.picture_corners) else {
             return true;
         };
-        if bands.is_empty() {
-            return true;
-        }
-        bands.iter().any(|(rows, columns)| {
+        let sheet_bands = (None, None);
+        let [left, right] = corners.iter().fold(
+            [f64::INFINITY, f64::NEG_INFINITY],
+            |[left, right], point| [left.min(point[0]), right.max(point[0])],
+        );
+        let candidate_bands = bands.iter().chain(bands.is_empty().then_some(&sheet_bands));
+        candidate_bands.into_iter().any(|(rows, columns)| {
             let inside_rows = |polygon: &[[f64; 2]]| {
                 let [top, bottom] = polygon.iter().fold(
                     [f64::INFINITY, f64::NEG_INFINITY],
                     |[top, bottom], point| [top.min(point[1]), bottom.max(point[1])],
                 );
+                let top = top.max(0.);
+                let bottom = bottom.min(sheet_bottom);
                 top < bottom
                     && rows.as_ref().is_none_or(|rows| {
                         rows.iter().any(|&(start, span)| {
@@ -7079,24 +7084,22 @@ fn prepare_sheet_drawings(
                         })
                     })
             };
-            columns.as_ref().map_or_else(
-                || inside_rows(&corners),
-                |columns| {
-                    let [left, right] = corners.iter().fold(
-                        [f64::INFINITY, f64::NEG_INFINITY],
-                        |[left, right], point| [left.min(point[0]), right.max(point[0])],
-                    );
-                    columns.iter().any(|&(start, span)| {
-                        span > 0.
-                            && left < start + span
-                            && right > start
-                            && inside_rows(&crate::chart_scale::clip_horizontal_polygon(
-                                corners.to_vec(),
-                                [start, start + span],
-                            ))
-                    })
-                },
-            )
+            let entire_width = [(0., sheet_right)];
+            let columns = columns.as_deref().unwrap_or(&entire_width);
+            columns.iter().any(|&(start, span)| {
+                let end = (start + span).min(sheet_right);
+                let start = start.max(0.);
+                if end <= start || left >= end || right <= start {
+                    return false;
+                }
+                if start <= left && right <= end {
+                    return inside_rows(&corners);
+                }
+                inside_rows(&crate::chart_scale::clip_horizontal_polygon(
+                    corners.to_vec(),
+                    [start, end],
+                ))
+            })
         })
     };
     let empty_page = || Page {
@@ -9905,6 +9908,28 @@ fn print_skips_decoding_pictures_whose_rotated_corners_miss_the_selection() {
         };
         assert!(prepare((1, 1, 1, 1)).unwrap().items.is_empty());
         assert!(prepare((2, 2, 2, 2)).is_err());
+
+        // The bounding rectangle still enters the sheet at its bottom-right
+        // corner, even though the tilted image is entirely outside the grid.
+        let outside = DrawingAnchor::Absolute {
+            x: sheet.column_span_width(1, 16_385),
+            y: sheet.row_span_height(1, 1_048_577),
+            width: 20.,
+            height: 20.,
+        };
+        if grouped {
+            sheet.grouped_pictures[0].group_anchor = outside;
+        } else {
+            sheet.pictures[0].anchor = outside;
+        }
+        let automatic = prepare_sheet_print_drawings(
+            (&sheet, std::slice::from_ref(&sheet), None, &sheet.print),
+            &[],
+            SheetObjectDisplay::All,
+            (None, &mut PictureCache::default()),
+        )
+        .unwrap();
+        assert!(automatic.items.is_empty());
     }
 }
 
