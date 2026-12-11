@@ -3,8 +3,9 @@ set -euo pipefail
 
 # Keep simulated input and clipboard operations on a dedicated X server.
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    # Some versions of xvfb-run combine stdout and stderr.
     exec xvfb-run --auto-servernum --server-args='-screen 0 1600x1000x24 -nolisten tcp' \
-        bash -c 'source "$1" "${@:2}"' wxele-gui-test "$0" "$@"
+        bash -c 'exec 2>&3 3>&-; source "$1" "${@:2}"' wxele-gui-test "$0" "$@" 3>&2
 fi
 
 binary=$1
@@ -32,7 +33,7 @@ sleep .6
 # Freeze the first row, then scroll far enough to expose only part of the chart.
 xdotool key ctrl+Home Down
 sleep .2
-xdotool mousemove --window "$window" 420 85 click 1
+xdotool mousemove --window "$window" 810 85 click 1
 sleep .25
 xdotool mousemove --window "$window" 510 480 click --repeat 2 5
 sleep .35
@@ -68,7 +69,7 @@ printf ','
 # Removing the embedded chart must save back to XLS without removing Chart1.
 xdotool mousemove --window "$window" 200 310 click 1
 sleep .3
-xdotool mousemove --window "$window" 530 85 click 1
+xdotool key Delete
 sleep .25
 xdotool key ctrl+s
 sleep .5

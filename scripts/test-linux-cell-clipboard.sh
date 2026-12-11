@@ -3,8 +3,9 @@ set -euo pipefail
 
 # Keep simulated input and clipboard operations on a dedicated X server.
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    # Some versions of xvfb-run combine stdout and stderr.
     exec xvfb-run --auto-servernum --server-args='-screen 0 1600x1000x24 -nolisten tcp' \
-        bash -c 'source "$1" "${@:2}"' wxele-gui-test "$0" "$@"
+        bash -c 'exec 2>&3 3>&-; source "$1" "${@:2}"' wxele-gui-test "$0" "$@" 3>&2
 fi
 
 binary=$1
@@ -27,9 +28,9 @@ xdotool windowfocus --sync "$window"
 sleep 0.5
 
 # Centers of the fixture's first three rows at 96 dpi.
-source_y=302
-second_y=350
-destination_y=398
+source_y=266
+second_y=286
+destination_y=306
 menu_row_height=34
 menu_padding=4
 
@@ -57,7 +58,7 @@ if [[ "$key" == menu-padding-clear ]]; then
     xdotool mousemove --window "$window" 82 "$((source_y + 2))"
     sleep 0.15
     xdotool click 1
-    click_menu_item "$source_y" 7
+    click_menu_item "$source_y" 5
 elif [[ "$key" == menu-* ]]; then
     # Cut and Copy are the second and third rows of the cell menu.
     item=2

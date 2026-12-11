@@ -3,8 +3,9 @@ set -euo pipefail
 
 # Keep simulated input and clipboard operations on a dedicated X server.
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    # Some versions of xvfb-run combine stdout and stderr.
     exec xvfb-run --auto-servernum --server-args='-screen 0 1600x1000x24 -nolisten tcp' \
-        bash -c 'source "$1" "${@:2}"' wxele-gui-test "$0" "$@"
+        bash -c 'exec 2>&3 3>&-; source "$1" "${@:2}"' wxele-gui-test "$0" "$@" 3>&2
 fi
 
 binary=$1
