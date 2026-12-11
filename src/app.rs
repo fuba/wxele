@@ -4284,7 +4284,10 @@ mod format_editor_tests {
         let _ = app.update(Message::MovePartialBreak { column: false, from: original[1], to: 5 });
         assert_eq!(app.settings().partial_row_breaks, original);
         let _ = app.update(Message::MovePartialBreak { column: false, from: original[1], to: 4 });
-        assert_eq!(app.settings().partial_row_breaks, [original[2], span(4, 1, 3), original[3]]);
+        assert_eq!(
+            app.settings().partial_row_breaks,
+            [original[2], span(4, 1, 1), span(4, 3, 3), original[3]]
+        );
         let _ = app.update(Message::Undo);
         assert_eq!(app.settings().partial_row_breaks, original);
     }

@@ -214,12 +214,14 @@ pub(super) fn move_partial_edge(
     to: u32,
 ) -> Result<(), String> {
     let edge = |a, b| same_edge(sheet, column, a, b);
-    let mut neighbors: Vec<_> = spans.iter().copied()
+    let mut neighbors: Vec<_> = spans
+        .iter()
+        .copied()
         .filter(|span| edge(span.position, from.position))
         .collect();
     neighbors.sort_unstable_by_key(|span| span.first);
     let mut groups: Vec<(u32, u32)> = Vec::new();
-    for span in neighbors {
+    for span in &neighbors {
         if let Some((_, last)) = groups.last_mut()
             && gap_hidden(sheet, !column, *last + 1..span.first)
         {
@@ -228,18 +230,38 @@ pub(super) fn move_partial_edge(
             groups.push((span.first, span.last));
         }
     }
-    let (first, last) = groups.into_iter()
+    let (first, last) = groups
+        .into_iter()
         .find(|&(first, last)| first <= from.first && from.last <= last)
         .ok_or("移動する部分改ページが見つかりません")?;
-    let whole = if column { &sheet.print.column_breaks } else { &sheet.print.row_breaks };
+    let in_group = |span: &PartialPageBreak| first <= span.first && span.last <= last;
+    let mut moved: Vec<PartialPageBreak> = Vec::new();
+    for span in neighbors.into_iter().filter(in_group) {
+        // Merge real overlaps at the new stored position. Hidden gaps should
+        // stay unassigned because their rows or columns can be shown again.
+        if let Some(previous) = moved.last_mut()
+            && span.first <= previous.last
+        {
+            previous.last = previous.last.max(span.last);
+        } else {
+            moved.push(PartialPageBreak { position: to, ..span });
+        }
+    }
+    let whole = if column {
+        &sheet.print.column_breaks
+    } else {
+        &sheet.print.row_breaks
+    };
     if whole.iter().any(|&position| edge(position, to))
-        || spans.iter().any(|span| edge(span.position, to)
-            && first <= span.last && span.first <= last)
+        || spans.iter().any(|span| {
+            edge(span.position, to)
+                && moved.iter().any(|part| part.first <= span.last && span.first <= part.last)
+        })
     {
         return Err("移動先には既に手動改ページがあります".into());
     }
-    spans.retain(|span| !edge(span.position, from.position) || span.first < first || span.last > last);
-    spans.push(PartialPageBreak { position: to, first, last });
+    spans.retain(|span| !edge(span.position, from.position) || !in_group(span));
+    spans.extend(moved);
     Ok(())
 }
 
