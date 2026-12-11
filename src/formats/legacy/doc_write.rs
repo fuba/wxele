@@ -3066,7 +3066,7 @@ struct InitialWordOptions<'a> {
     section_edits: &'a [(u16, u32)],
     page_borders: &'a [u8],
     ruby_fields: bool,
-    headers: Option<&'a [Vec<Paragraph>; 6]>,
+    headers: Option<&'a [Vec<Paragraph>]>,
     even_headers: bool,
 }
 
@@ -3235,7 +3235,9 @@ fn initial_document_streams_with_runs(
             following.next();
         }
     }
-    if following.next().is_some() || (!section_boundaries.is_empty() && options.headers.is_some()) {
+    if following.next().is_some()
+        || options.headers.is_some_and(|headers| headers.len() != 6 * (section_boundaries.len() + 1))
+    {
         return Err(FALLBACK.into());
     }
     let main_end = units.len();
@@ -5102,8 +5104,8 @@ fn generated_header_text(
 }
 
 struct GeneratedHeaders {
-    stories: [Vec<Paragraph>; 6],
-    first: bool,
+    stories: Vec<Vec<Paragraph>>,
+    first: Vec<bool>,
     even: bool,
 }
 
@@ -5123,53 +5125,66 @@ fn take_generated_headers(package: &mut Package) -> Result<Option<GeneratedHeade
     {
         return Ok(None);
     }
-    let [(_, section)] = sections.as_slice() else {
-        return Err(FALLBACK.into());
-    };
-    let (first, even) = word_headers::flags(package, &root, 0)?;
+    let (_, even) = word_headers::flags(package, &root, 0)?;
     let mut rels = word_headers::relationships(package)?;
     let mut types = package.get(TYPES)?;
-    let mut stories: [Vec<Paragraph>; 6] = Default::default();
+    let mut stories = vec![Vec::new(); sections.len() * 6];
+    let mut first = Vec::with_capacity(sections.len());
     let mut paths = BTreeSet::new();
     let mut ids = BTreeSet::new();
-    for reference in section.elements().filter(|node| refs(node)) {
-        let kind = reference
-            .local()
-            .strip_suffix("Reference")
-            .ok_or(FALLBACK)?;
-        if reference.attrs.iter().any(|(name, _)| {
-            !matches!(name.as_str(), "w:type" | "r:id") && !name.starts_with("xmlns:")
-        }) || reference.elements().next().is_some()
-        {
-            return Err(FALLBACK.into());
+    let mut inherited = [false; 6];
+    for (section_index, (_, section)) in sections.into_iter().enumerate() {
+        let (title_page, _) = word_headers::flags(package, &root, section_index)?;
+        first.push(title_page);
+        for reference in section.elements().filter(|node| refs(node)) {
+            let kind = reference
+                .local()
+                .strip_suffix("Reference")
+                .ok_or(FALLBACK)?;
+            if reference.attrs.iter().any(|(name, _)| {
+                !matches!(name.as_str(), "w:type" | "r:id") && !name.starts_with("xmlns:")
+            }) || reference.elements().next().is_some()
+            {
+                return Err(FALLBACK.into());
+            }
+            let variant = reference.attr("w:type").unwrap_or("default");
+            let variant_index = DOC_HEADER_VARIANTS
+                .iter()
+                .position(|&slot| slot == (kind, variant))
+                .ok_or(FALLBACK)?;
+            let index = section_index * 6 + variant_index;
+            let id = reference.attr("r:id").ok_or(FALLBACK)?;
+            let mut matches = rels.elements().filter(|rel| rel.attr("Id") == Some(id));
+            let rel = matches.next().ok_or(FALLBACK)?;
+            if matches.next().is_some()
+                || rel.attr("TargetMode").is_some()
+                || rel.attr("Type")
+                    != Some(&format!(
+                        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}"
+                    ))
+                || !stories[index].is_empty()
+            {
+                return Err(FALLBACK.into());
+            }
+            let path = super::super::resolve_part(DOCUMENT, rel.attr("Target").ok_or(FALLBACK)?)?;
+            let part = package.get(&path).map_err(|_| FALLBACK)?;
+            let tag = if kind == "header" { "hdr" } else { "ftr" };
+            if part.namespace_uri() != Some(WORD_NS) || part.local() != tag {
+                return Err(FALLBACK.into());
+            }
+            stories[index] = generated_header_text(package, part, true)?;
+            ids.insert(id.to_owned());
+            paths.insert(path);
         }
-        let variant = reference.attr("w:type").unwrap_or("default");
-        let index = DOC_HEADER_VARIANTS
-            .iter()
-            .position(|&slot| slot == (kind, variant))
-            .ok_or(FALLBACK)?;
-        let id = reference.attr("r:id").ok_or(FALLBACK)?;
-        let mut matches = rels.elements().filter(|rel| rel.attr("Id") == Some(id));
-        let rel = matches.next().ok_or(FALLBACK)?;
-        if matches.next().is_some()
-            || rel.attr("TargetMode").is_some()
-            || rel.attr("Type")
-                != Some(&format!(
-                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}"
-                ))
-            || !stories[index].is_empty()
-        {
-            return Err(FALLBACK.into());
+        // An absent slot in a later section inherits a preceding story.
+        for variant in 0..6 {
+            let story = &mut stories[section_index * 6 + variant];
+            let active = (even && matches!(variant, 0 | 2)) || (title_page && variant >= 4);
+            if active && !inherited[variant] && story.is_empty() {
+                story.push(initial_header_paragraph(""));
+            }
+            inherited[variant] |= !story.is_empty();
         }
-        let path = super::super::resolve_part(DOCUMENT, rel.attr("Target").ok_or(FALLBACK)?)?;
-        let part = package.get(&path).map_err(|_| FALLBACK)?;
-        let tag = if kind == "header" { "hdr" } else { "ftr" };
-        if part.namespace_uri() != Some(WORD_NS) || part.local() != tag {
-            return Err(FALLBACK.into());
-        }
-        stories[index] = generated_header_text(package, part, true)?;
-        ids.insert(id.to_owned());
-        paths.insert(path);
     }
     rels.children.retain(|node| !matches!(node, Node::Element(rel) if rel.attr("Id").is_some_and(|id| ids.contains(id))));
     types.children.retain(|node| !matches!(node, Node::Element(entry) if entry.attr("PartName").and_then(|name| name.strip_prefix('/')).is_some_and(|path| paths.contains(path))));
@@ -5177,11 +5192,18 @@ fn take_generated_headers(package: &mut Package) -> Result<Option<GeneratedHeade
         package.parts.remove(&path);
     }
     let body = root.child_ns_mut("body", WORD_NS).ok_or(FALLBACK)?;
-    let section = body.child_ns_mut("sectPr", WORD_NS).ok_or(FALLBACK)?;
-    section
-        .children
-        .retain(|node| !matches!(node, Node::Element(reference) if refs(reference)));
-    remove_generated_header_flag(section, "titlePg")?;
+    let strip_references = |section: &mut Element| -> Result<()> {
+        section.children.retain(|node| !matches!(node, Node::Element(reference) if refs(reference)));
+        remove_generated_header_flag(section, "titlePg")
+    };
+    strip_references(body.child_ns_mut("sectPr", WORD_NS).ok_or(FALLBACK)?)?;
+    for paragraph in body.elements_mut().filter(|node| node.local() == "p") {
+        if let Some(section) = paragraph.child_ns_mut("pPr", WORD_NS)
+            .and_then(|properties| properties.child_ns_mut("sectPr", WORD_NS))
+        {
+            strip_references(section)?;
+        }
+    }
     package.put(DOCUMENT, &root);
     package.put(RELS, &rels);
     package.put(TYPES, &types);
@@ -5191,17 +5213,6 @@ fn take_generated_headers(package: &mut Package) -> Result<Option<GeneratedHeade
         let mut settings = package.get(&path)?;
         remove_generated_header_flag(&mut settings, "evenAndOddHeaders")?;
         package.put(&path, &settings);
-    }
-    // Active first/even slots require guard paragraphs even when OOXML
-    // represents an empty header or footer by omitting its reference.
-    for index in [0, 2]
-        .into_iter()
-        .filter(|_| even)
-        .chain([4, 5].into_iter().filter(|_| first))
-    {
-        if stories[index].is_empty() {
-            stories[index].push(initial_header_paragraph(""));
-        }
     }
     Ok(Some(GeneratedHeaders {
         stories,
@@ -5541,6 +5552,10 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
         }
         let mut plain = docx::write(&plain)?;
         let mut target = docx::write(doc)?;
+        headers = take_generated_headers(&mut target)?;
+        if headers.as_ref().is_some_and(|headers| headers.first[0]) {
+            section_edits.push((0x300A, 1)); // sprmSFTitlePage
+        }
         if docx::page_sections(&target.get("word/document.xml")?).len() > 1 {
             section_layout =
                 take_generated_section_layout(&mut target, &geometry, paragraphs.len())?;
@@ -5552,9 +5567,13 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
                 plain.put("word/document.xml", &root);
             }
             for (index, section) in section_layout.iter().enumerate() {
-                let edits = section_layout
-                    .get(index + 1)
-                    .map(|next| (0x3009, doc_section_break_code(next.2)));
+                let mut edits = Vec::new();
+                if let Some(next) = section_layout.get(index + 1) {
+                    edits.push((0x3009, doc_section_break_code(next.2)));
+                }
+                if index > 0 && headers.as_ref().is_some_and(|headers| headers.first[index]) {
+                    edits.push((0x300A, 1)); // sprmSFTitlePage
+                }
                 if index == 0 {
                     section_edits.extend(edits);
                 } else {
@@ -5571,10 +5590,6 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
                     ));
                 }
             }
-        }
-        headers = take_generated_headers(&mut target)?;
-        if headers.as_ref().is_some_and(|headers| headers.first) {
-            section_edits.push((0x300A, 1)); // sprmSFTitlePage
         }
         if docx::document_has_ruby(doc)? {
             ruby_fields = generated_ruby_projection(&mut target)?;
@@ -5670,7 +5685,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
             section_edits: &section_edits,
             page_borders: &page_borders,
             ruby_fields: !ruby_fields.is_empty(),
-            headers: headers.as_ref().map(|headers| &headers.stories),
+            headers: headers.as_ref().map(|headers| headers.stories.as_slice()),
             even_headers: headers.as_ref().is_some_and(|headers| headers.even),
         },
         encoded_runs,
@@ -5700,8 +5715,14 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
     if let Some(headers) = &headers {
         let projected = docx::write(&saved)?;
         let root = projected.get("word/document.xml")?;
-        if word_headers::flags(&projected, &root, 0)? != (headers.first, headers.even) {
+        let sections = docx::page_sections(&root);
+        if sections.len() != headers.first.len() {
             return Err(FALLBACK.into());
+        }
+        for (index, first) in headers.first.iter().enumerate() {
+            if word_headers::flags(&projected, &root, index)? != (*first, headers.even) {
+                return Err(FALLBACK.into());
+            }
         }
         for (index, story) in headers
             .stories
@@ -5709,7 +5730,7 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
             .enumerate()
             .filter(|(_, story)| !story.is_empty())
         {
-            let path = doc_header_part(6 + index, DOC_HEADER_VARIANTS[index].0);
+            let path = doc_header_part(6 + index, DOC_HEADER_VARIANTS[index % 6].0);
             if generated_header_text(&projected, projected.get(&path)?, false)? != *story {
                 return Err(FALLBACK.into());
             }
@@ -5827,6 +5848,36 @@ fn build_generated_document(doc: &Document) -> Result<(Document, Vec<u8>)> {
         .map_err(|error| error.to_string())?;
     file.flush().map_err(|error| error.to_string())?;
     Ok((saved, file.into_inner().into_inner()))
+}
+
+#[test]
+fn generated_doc_roundtrips_section_headers_and_footers() {
+    use word_headers::{Edit, Target, Variant};
+
+    let mut source = Document::new(Kind::Document);
+    source.set_text("First section\nSecond section");
+    docx::set_section_break_before(&mut source, 1, SectionStart::Next).unwrap();
+    let header = Target { footer: false, variant: Variant::Default };
+    let footer = Target { footer: true, variant: Variant::Default };
+    let first_header = Target { footer: false, variant: Variant::First };
+    word_headers::set_flags_at(&mut source, true, false, 1).unwrap();
+    for (target, section, text) in [
+        (header, 0, "東京🦀"),
+        (footer, 0, "First footer"),
+        (footer, 1, "Tiếng Việt"),
+        (first_header, 1, "Second title page"),
+    ] {
+        word_headers::edit_at(&mut source, target, 0, section, Edit::Text(text.into())).unwrap();
+    }
+    let path = std::env::temp_dir().join(format!("wxele-section-headers-{}.doc", new_chart_id()));
+    crate::formats::save(&mut source, &path).unwrap();
+    let reopened = crate::formats::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let view = |target, section| word_headers::view_at(&reopened, target, 0, section).unwrap();
+    assert_eq!(view(header, 1).paragraphs, ["東京🦀"]);
+    assert_eq!(view(footer, 0).paragraphs, ["First footer"]);
+    assert_eq!(view(footer, 1).paragraphs, ["Tiếng Việt"]);
+    assert_eq!(view(first_header, 1).paragraphs, ["Second title page"]);
 }
 
 #[test]
