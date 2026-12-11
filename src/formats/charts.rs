@@ -764,9 +764,19 @@ pub(crate) fn chart_print_settings(sheet: &Sheet, chart: &Chart) -> Option<Chart
         return None;
     }
     let xml = rendering_xml(chart)?;
-    let settings = xml.child_ns("printSettings", C)?;
+    let settings = xml.child_ns("printSettings", C);
+    let centering = super::xlsx::chart_print_centering(&xml, C);
+    let print_size = super::xlsx::chart_print_size(&xml, C);
+    let actual_print_dimensions = super::xlsx::chart_actual_print_dimensions(&xml, C);
+    if settings.is_none()
+        && centering.is_none()
+        && print_size == XlsChartPrintSize::Proportional
+        && actual_print_dimensions.is_none()
+    {
+        return None;
+    }
     let mut print = inherited_chart_print(sheet);
-    let feed = chart_print_feed(&xml);
+    let feed = settings.and_then(|_| chart_print_feed(&xml));
     let feed_inheritance = ["inheritTray", "inheritSides"]
         .map(|name| feed.is_none_or(|feed| feed.attr(name) == Some("1")));
     if let Some(feed) = feed {
@@ -785,7 +795,7 @@ pub(crate) fn chart_print_settings(sheet: &Sheet, chart: &Chart) -> Option<Chart
             };
         }
     }
-    if let Some(setup) = settings.child_ns("pageSetup", C) {
+    if let Some(setup) = settings.and_then(|settings| settings.child_ns("pageSetup", C)) {
         let paper = setup.attr("paperSize").unwrap_or("1");
         if paper.trim().parse::<u32>() != Ok(0) {
             print.paper = crate::paper::name(paper);
@@ -832,7 +842,7 @@ pub(crate) fn chart_print_settings(sheet: &Sheet, chart: &Chart) -> Option<Chart
                 .unwrap_or(1)
         });
     }
-    if let Some(margins) = settings.child_ns("pageMargins", C) {
+    if let Some(margins) = settings.and_then(|settings| settings.child_ns("pageMargins", C)) {
         let inherited = print.page_margins();
         let points = |name, fallback| super::xlsx::margin_points(margins, name).unwrap_or(fallback);
         print.margins = Some(PageMargins {
@@ -845,20 +855,22 @@ pub(crate) fn chart_print_settings(sheet: &Sheet, chart: &Chart) -> Option<Chart
         });
         print.margin = print.page_margins().left;
     }
-    let header = settings.child_ns("headerFooter", C);
+    let header = settings.and_then(|settings| settings.child_ns("headerFooter", C));
     if let Some(header) = header {
         super::xlsx::read_header_footer(header, &mut print);
     }
     Some(ChartPrintSettings {
         print,
-        centering: super::xlsx::chart_print_centering(&xml, C),
-        print_size: super::xlsx::chart_print_size(&xml, C),
-        actual_print_dimensions: super::xlsx::chart_actual_print_dimensions(&xml, C),
+        centering,
+        print_size,
+        actual_print_dimensions,
         feed_inheritance,
         own_header: header.is_some()
-            || ["legacyDrawingHF", "drawingHF"]
-                .iter()
-                .any(|name| settings.child_ns(name, C).is_some()),
+            || settings.is_some_and(|settings| {
+                ["legacyDrawingHF", "drawingHF"]
+                    .iter()
+                    .any(|name| settings.child_ns(name, C).is_some())
+            }),
         source_part: chart.source_part.clone(),
         xls_header_pictures: chart.xls_header_pictures.clone(),
     })
@@ -869,6 +881,46 @@ pub(crate) fn inherited_chart_print(sheet: &Sheet) -> PrintSettings {
         automatic_paper: true,
         ..sheet.print.clone()
     }
+}
+
+#[cfg(test)]
+#[test]
+fn chart_print_extensions_work_without_standard_print_settings() {
+    let mut sheet = Sheet::new("用紙");
+    sheet.print.landscape = true;
+    sheet.print.margin = 36.;
+    sheet.print.paper_source = Some(4);
+    let mut chart: Chart = serde_json::from_value(serde_json::json!({
+        "kind": "棒", "range": "A1:B3", "title": "比較"
+    }))
+    .unwrap();
+    let mut xml = Element::new("chartSpace").with("xmlns", C);
+    chart.source_xml = Some(std::sync::Arc::new(xml.bytes()));
+    assert!(chart_print_settings(&sheet, &chart).is_none());
+
+    super::xlsx::write_chart_print_centering(&mut xml, C, Some([false, true]));
+    chart.source_xml = Some(std::sync::Arc::new(xml.bytes()));
+    assert_eq!(
+        chart_print_settings(&sheet, &chart).unwrap().centering,
+        Some([false, true])
+    );
+
+    super::xlsx::write_chart_actual_print_dimensions(
+        &mut xml,
+        C,
+        XlsChartPrintSize::Actual,
+        [320., 220.],
+    );
+    chart.source_xml = Some(std::sync::Arc::new(xml.bytes()));
+    let settings = chart_print_settings(&sheet, &chart).unwrap();
+    assert_eq!(settings.centering, Some([false, true]));
+    assert_eq!(settings.print_size, XlsChartPrintSize::Actual);
+    assert_eq!(settings.actual_print_dimensions, Some([320., 220.]));
+    assert!(settings.print.landscape && settings.print.automatic_paper);
+    assert_eq!(settings.print.page_margins().left, 36.);
+    assert_eq!(settings.print.paper_source, Some(4));
+    assert_eq!(settings.feed_inheritance, [true; 2]);
+    assert!(!settings.own_header);
 }
 
 #[cfg(test)]
