@@ -1766,6 +1766,25 @@ fn row_measures_do_not_prevent_printing_the_parent_label_after_a_break() {
     assert!(printed.contains("東京"), "{printed}");
     assert!(!printed.contains("売上"), "{printed}");
 
+    let mut title_row = doc.clone();
+    let Content::Sheets(sheets) = &mut title_row.content else {
+        unreachable!()
+    };
+    sheets[2].print.repeat_rows = "4:4".into();
+    let pages = layout::pages_for(&title_row, &mut TextEngine::default(), PrintScope::Sheet(2))
+        .unwrap();
+    assert_eq!(pages.len(), 2);
+    let printed = pages[1]
+        .draws
+        .iter()
+        .filter_map(|draw| match draw {
+            Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+            _ => None,
+        })
+        .collect::<String>();
+    assert_eq!(printed.matches("東京").count(), 1, "{printed}");
+    assert!(printed.contains("20"), "{printed}");
+
     let mut subtotal = doc.clone();
     let mut subtotal_table = table.clone();
     let subtotal_item = subtotal_table

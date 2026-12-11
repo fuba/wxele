@@ -11688,7 +11688,13 @@ fn pivot_labels_on_page(
         })
             && let Some(labels) = table.rows.get(&row)
         {
-            repeated.entry(row).or_default().extend_from_slice(labels);
+            for &(column, source) in labels {
+                // A worksheet title row can already carry the parent label
+                // on this page, even though it is outside the body range.
+                if !rows.iter().any(|&(mapped, _, height)| mapped == source && height > 0.) {
+                    repeated.entry(row).or_default().push((column, source));
+                }
+            }
         }
     }
     repeated
@@ -11747,6 +11753,28 @@ fn repeated_columns_show_parent_labels_only_when_the_page_contains_pivot_data() 
     assert!(
         pivot_labels_on_page(&tables, (5..6, 4..5), &rows, &[(1, 0., 10.), (4, 10., 10.)])
             .is_empty()
+    );
+}
+
+#[test]
+fn pivot_item_labels_are_not_duplicated_by_worksheet_title_rows() {
+    use crate::formats::pivot_cache::PivotPrintItemLabels;
+    use std::collections::BTreeMap;
+
+    let tables = [PivotPrintItemLabels {
+        area: (3, 1, 7, 3),
+        rows: BTreeMap::from([(5, vec![(1, 3), (2, 4)])]),
+        blank_rows: Default::default(),
+    }];
+    let columns = [(1, 0., 10.), (2, 10., 10.), (3, 20., 10.)];
+    assert_eq!(
+        pivot_labels_on_page(
+            &tables,
+            (5..6, 1..4),
+            &[(3, 0., 10.), (4, 10., 0.), (5, 10., 10.)],
+            &columns,
+        ),
+        BTreeMap::from([(5, vec![(2, 4)])])
     );
 }
 
