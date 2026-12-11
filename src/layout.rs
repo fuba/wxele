@@ -4772,9 +4772,29 @@ fn picture_print_local_bounds(
     sheet: &Sheet,
     picture: &Picture,
     shear: Option<[f32; 4]>,
+    visible: [f32; 4],
+    size: [f32; 2],
+) -> Result<[f32; 4]> {
+    let corners = picture_print_local_corners(sheet, picture, shear, visible, size)?;
+    let [left, top, right, bottom] = corners.into_iter().fold(
+        [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY],
+        |[l, t, r, b], [x, y]| [l.min(x), t.min(y), r.max(x), b.max(y)],
+    );
+    Ok([
+        size[0] / 2. + left,
+        size[1] / 2. + top,
+        right - left,
+        bottom - top,
+    ])
+}
+
+fn picture_print_local_corners(
+    sheet: &Sheet,
+    picture: &Picture,
+    shear: Option<[f32; 4]>,
     [l, t, r, b]: [f32; 4],
     [w, h]: [f32; 2],
-) -> Result<[f32; 4]> {
+) -> Result<[[f32; 2]; 4]> {
     let (sin, cos) = rotation_trig(picture.rotation);
     let [a, bxy, c, d] = if let Some(shear) = shear {
         sheared_picture_geometry(sheet, picture, shear)
@@ -4783,29 +4803,13 @@ fn picture_print_local_bounds(
     } else {
         [cos, -sin, sin, cos]
     };
-    let [left, top, right, bottom] = [[l, t], [l, b], [r, t], [r, b]].into_iter().fold(
-        [
-            f32::INFINITY,
-            f32::INFINITY,
-            f32::NEG_INFINITY,
-            f32::NEG_INFINITY,
-        ],
-        |[left, top, right, bottom], [u, v]| {
-            let (dx, dy) = ((u - 0.5) * w, (v - 0.5) * h);
-            let x = a * dx + bxy * dy;
-            let y = c * dx + d * dy;
-            [left.min(x), top.min(y), right.max(x), bottom.max(y)]
-        },
-    );
     // The image itself keeps its orientation on a right-to-left sheet.
     // Its painted bounds must still be measured in logical column order.
-    let logical_left = if sheet.right_to_left { -right } else { left };
-    Ok([
-        w / 2. + logical_left,
-        h / 2. + top,
-        right - left,
-        bottom - top,
-    ])
+    Ok([[l, t], [r, t], [r, b], [l, b]].map(|[u, v]| {
+        let (dx, dy) = ((u - 0.5) * w, (v - 0.5) * h);
+        let x = a * dx + bxy * dy;
+        [if sheet.right_to_left { -x } else { x }, c * dx + d * dy]
+    }))
 }
 
 pub(crate) fn grouped_picture_surface(
@@ -6018,6 +6022,7 @@ fn note_drawing(
 struct DrawingOrigins {
     surface: [f64; 2],
     painted: [f64; 2],
+    picture_corners: Option<[[f64; 2]; 4]>,
 }
 
 pub(crate) fn drawing_sheet_bounds(
@@ -6146,6 +6151,19 @@ fn picture_origins(
             y + f64::from((h - height) / 2.),
         ],
         painted: [x + f64::from(left), y + f64::from(top)],
+        picture_corners: if picture.rotation != 0. || shear.is_some() {
+            Some(
+                picture_print_local_corners(sheet, picture, shear, visible, [w, h])?
+                    .map(|[u, v]| {
+                        [
+                            x + f64::from(w) / 2. + f64::from(u),
+                            y + f64::from(h) / 2. + f64::from(v),
+                        ]
+                    }),
+            )
+        } else {
+            None
+        },
     }))
 }
 
@@ -6945,6 +6963,7 @@ fn placed_print_shape(
             let origins = DrawingOrigins {
                 surface: absolute_origin(geometry.bounds),
                 painted: absolute_origin(geometry.painted_bounds),
+                picture_corners: None,
             };
             (geometry, Some(origins))
         }),
@@ -7065,6 +7084,7 @@ fn prepare_sheet_drawings(
             DrawingOrigins {
                 surface: origin,
                 painted: origin,
+                picture_corners: None,
             }
         });
         if !intersects_at(bounds, origins.map(|o| o.painted)) {
@@ -7350,6 +7370,7 @@ fn prepare_sheet_drawings(
                 DrawingOrigins {
                     surface: origin,
                     painted: origin,
+                    picture_corners: None,
                 }
             })
         };
@@ -7407,6 +7428,7 @@ fn prepare_sheet_drawings(
             .map(|(surface, paint)| DrawingOrigins {
                 surface: surface.surface,
                 painted: paint.painted,
+                picture_corners: None,
             });
         grouped.push((
             member.chart.z_order,
@@ -9507,10 +9529,34 @@ fn print_region_extent(
                             if axis == 0 { row } else { col }
                         })
                 };
-                let whole = edges
-                    .is_empty()
-                    .then(|| extent(*bounds, origins.map(|o| o.painted)))
-                    .flatten();
+                let whole = if let Some((origin, corners)) =
+                    origins.and_then(|origin| Some((origin, origin.picture_corners?)))
+                {
+                    let across = 1 - axis;
+                    let corners = corners.map(|point| [point[axis], point[across]]);
+                    bands
+                        .iter()
+                        .copied()
+                        .filter(|&band| print_band_overlaps(band, origin.painted[axis], bounds[axis + 2], true))
+                        .flat_map(|(start, span)| {
+                            crate::chart_scale::clip_horizontal_polygon(
+                                corners.to_vec(),
+                                [start, start + span],
+                            )
+                        })
+                        .map(|point| point[1])
+                        .reduce(f64::max)
+                        .map(|edge| {
+                            let mut end = [0.; 2];
+                            end[across] = edge;
+                            let (row, col) = sheet.drawing_extent_with_origin([0.; 4], Some(end));
+                            if axis == 0 { row } else { col }
+                        })
+                } else if edges.is_empty() {
+                    extent(*bounds, origins.map(|o| o.painted))
+                } else {
+                    None
+                };
                 whole
                     .into_iter()
                     .chain(edges.iter().filter_map(move |&[l, t, r, b]| {
@@ -9761,6 +9807,58 @@ fn inferred_print_extent_preserves_the_gap_between_double_diagonals() {
             expected
         );
     }
+}
+
+#[test]
+fn print_plans_clip_rotated_picture_coverage_at_page_bands() {
+    let mut sheet = Sheet::new("画像");
+    sheet.default_row_height = 10.;
+    sheet.default_column_width = 10.;
+    let bounds = [0., 0., 40., 40.];
+    let drawings = SheetDrawings {
+        extent: (4, 4),
+        occupied: vec![],
+        diagonals: vec![],
+        notes: vec![],
+        items: vec![(
+            0,
+            bounds,
+            Page {
+                width: 40.,
+                height: 40.,
+                draws: vec![],
+                label: String::new(),
+            },
+            bounds,
+            Some(DrawingOrigins {
+                surface: [0.; 2],
+                painted: [0.; 2],
+                picture_corners: Some([[20., 0.], [40., 20.], [20., 40.], [0., 20.]]),
+            }),
+            vec![],
+        )],
+    };
+    for (region, expected) in [
+        (PrintRegion::Rows(1, 1), (1, 3)),
+        (PrintRegion::Columns(1, 1), (3, 1)),
+    ] {
+        assert_eq!(
+            print_region_extent(&sheet, &sheet.print, &drawings, region),
+            expected
+        );
+    }
+    let tiles = [(1, 3, 2, 4), (1, 4, 2, 5)];
+    assert_eq!(
+        last_occupied_print_tile(
+            &sheet,
+            &sheet.print,
+            &drawings,
+            (1, 1, 4, 4),
+            [10., 10.],
+            &tiles,
+        ),
+        Some(0)
+    );
 }
 
 #[test]
@@ -11286,6 +11384,21 @@ fn last_occupied_print_tile(
             .items
             .iter()
             .any(|(_, surface, _, bounds, origins, edges)| {
+                if let Some((origin, corners)) =
+                    origins.and_then(|origin| Some((origin, origin.picture_corners?)))
+                {
+                    return columns.iter().any(|&[left, right]| {
+                        if !print_band_overlaps((left, right - left), origin.painted[0], bounds[2], true) {
+                            return false;
+                        }
+                        let clipped = crate::chart_scale::clip_horizontal_polygon(corners.to_vec(), [left, right]);
+                        let [top, bottom] = clipped.iter().fold(
+                            [f64::INFINITY, f64::NEG_INFINITY],
+                            |[top, bottom], point| [top.min(point[1]), bottom.max(point[1])],
+                        );
+                        rows.iter().any(|&[start, end]| top < end && bottom > start)
+                    });
+                }
                 if edges.is_empty() {
                     return intersects_bounds(*bounds, origins.map(|o| o.painted));
                 }
@@ -12175,6 +12288,7 @@ fn sheet_area_pages(
                         Some(DrawingOrigins {
                             surface: note.origin,
                             painted: note.origin,
+                            picture_corners: None,
                         }),
                         &[][..],
                         Some(note),
