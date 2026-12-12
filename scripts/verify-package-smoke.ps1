@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][string]$Bundle,
     [Parameter(Mandatory)][string[]]$InputFiles,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [string]$Locale
+    [string]$Locale,
+    [switch]$Headless
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,7 +27,8 @@ if ($fixtures.Count -ne $formats.Count) {
     throw 'Supply one XLSX, XLS, DOCX, DOC, PPTX and PPT fixture.'
 }
 $output = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
-$outputs = @($formats | ForEach-Object { "$_.pdf" }) + @('spreadsheet.png')
+$outputs = @($formats | ForEach-Object { "$_.pdf" })
+if (!$Headless) { $outputs += 'spreadsheet.png' }
 foreach ($name in $outputs) {
     if (Test-Path -LiteralPath (Join-Path $output $name)) {
         throw "Output already exists: $(Join-Path $output $name)"
@@ -36,6 +38,8 @@ foreach ($name in $outputs) {
 function Invoke-PackagedWxele([string[]]$Arguments) {
     $start = [Diagnostics.ProcessStartInfo]::new($program)
     $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.StandardOutputEncoding = [Text.Encoding]::UTF8
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
     foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
@@ -82,6 +86,27 @@ foreach ($format in $formats) {
     Write-Output "$format $($summary.Trim())"
 }
 
+$scratch = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName()))
+try {
+    foreach ($ext in 'csv','tsv') {
+        $sep = if ($ext -eq 'csv') { ',' } else { "`t" }
+        $file = Join-Path $scratch.FullName "sales.$ext"
+        $data = "品番${sep}金額${sep}備考`r`n00123${sep}1200${sep}`"東京${sep}大阪`"`r`n"
+        $encoding = if ($ext -eq 'csv') { [Text.Encoding]::UTF8 } else { [Text.Encoding]::Unicode }
+        [IO.File]::WriteAllText($file, $data, $encoding)
+        $book = Invoke-PackagedWxele @('--inspect', $file) | ConvertFrom-Json
+        $cells = $book.content.Sheets[0].cells
+        if ($null -ne $book.path -or $cells.A1.input -cne "'品番" -or
+            $cells.A2.input -cne "'00123" -or $cells.B2.input -cne '1200' -or
+            $cells.C2.input -cne "'東京${sep}大阪") {
+            throw "Incorrect table import for $ext"
+        }
+        Write-Output "$ext import verified"
+    }
+} finally {
+    $scratch.Delete($true)
+}
+if ($Headless) { return }
 $capture = Join-Path $output 'spreadsheet.png'
 $null = Invoke-PackagedWxele @('--open', $fixtures.xlsx, '--capture-min-window', '--capture', $capture)
 Assert-FileHeader $capture '89504E470D0A1A0A'
