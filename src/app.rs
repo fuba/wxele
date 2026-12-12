@@ -1133,7 +1133,17 @@ mod format_editor_tests {
                 unreachable!()
             };
             assert_eq!(sheets[0].cell(1, 4).unwrap().number(), Some(3.));
+            formats::save(app.doc_mut(), &path).unwrap();
+            let saved = formats::open(&path);
             std::fs::remove_file(path).unwrap();
+            let Content::Sheets(sheets) = saved.unwrap().content else {
+                unreachable!()
+            };
+            assert_eq!(
+                sheets[0].cell(1, 4).unwrap().number(),
+                Some(3.),
+                "{extension}: the reopened formula must resolve the same sheet"
+            );
         }
     }
 
