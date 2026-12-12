@@ -88,6 +88,8 @@ fn append_clipboard_font_family(css: &mut String, font: &str) {
 #[derive(Clone)]
 pub struct CopyBuffer {
     pub area: PrintArea,
+    source_rows: Vec<u32>,
+    compact_merges: Vec<PrintArea>,
     pub(crate) sheet_name: String,
     pub(crate) names: Vec<String>,
     pub(crate) cells: Vec<Cell>,
@@ -898,15 +900,25 @@ fn sheets(doc: &Document) -> Result<&Vec<Sheet>> {
 impl CopyBuffer {
     pub(crate) fn expanded_area(
         sheet: &Sheet,
-        mut area: PrintArea,
+        area: PrintArea,
         limits: (u32, u32),
     ) -> Result<PrintArea> {
-        validate(area, limits)?;
+        Self::expand_visible(sheet, area, limits, None)
+    }
+
+    fn expand_visible(
+        sheet: &Sheet, mut area: PrintArea, limits: (u32, u32),
+        visible: Option<&std::collections::BTreeSet<u32>>,
+    ) -> Result<PrintArea> {
+        let check = if visible.is_some() { validate_bounds } else { validate };
+        check(area, limits)?;
         let merges = merge_ranges(sheet)?;
         loop {
             let old = area;
             for &m in &merges {
-                if overlaps(area, m) {
+                if overlaps(area, m)
+                    && visible.is_none_or(|rows| rows.range(area.0.max(m.0)..=area.2.min(m.2)).next().is_some())
+                {
                     area = (
                         area.0.min(m.0),
                         area.1.min(m.1),
@@ -915,7 +927,7 @@ impl CopyBuffer {
                     );
                 }
             }
-            validate(area, limits)?;
+            check(area, limits)?;
             if area == old {
                 break;
             }
@@ -924,18 +936,42 @@ impl CopyBuffer {
     }
 
     pub fn copy(doc: &Document, index: usize, area: PrintArea) -> Result<Self> {
+        Self::copy_visible(doc, index, area, None)
+    }
+
+    pub(crate) fn copy_visible(
+        doc: &Document, index: usize, area: PrintArea,
+        visible: Option<&std::collections::BTreeSet<u32>>,
+    ) -> Result<Self> {
         let ss = sheets(doc)?;
         let s = ss.get(index).ok_or("シートがありません")?;
-        let area = Self::expanded_area(s, area, doc.sheet_cell_limits())?;
-        let merges: Vec<_> = merge_ranges(s)?
-            .into_iter()
-            .filter(|&merge| contains(area, merge))
-            .collect();
-        let spans = clipboard_spans(area, &merges);
+        let limits = doc.sheet_cell_limits();
+        let original = Self::expand_visible(s, area, limits, visible)?;
+        let source_rows: Vec<u32> = match visible {
+            Some(rows) => rows.range(original.0..=original.2).copied()
+                .take(MAX_CELLS as usize + 1).collect(),
+            None => (original.0..=original.2).collect(),
+        };
+        let &first = source_rows.first().ok_or("選択範囲に表示行がありません")?;
+        let area = (first, original.1, first + source_rows.len() as u32 - 1, original.3);
+        validate(area, limits)?;
+        let mut merges = Vec::new();
+        let mut compact_merges = Vec::new();
+        for m in merge_ranges(s)?.into_iter().filter(|&m| contains(original, m)) {
+            let start = source_rows.partition_point(|r| *r < m.0);
+            let end = source_rows.partition_point(|r| *r <= m.2);
+            if start == end { continue; }
+            if end - start != (m.2 - m.0 + 1) as usize {
+                return Err("絞り込みで結合セルの一部が隠れています".into());
+            }
+            merges.push(m);
+            compact_merges.push((first + start as u32, m.1, first + end as u32 - 1, m.3));
+        }
+        let spans = clipboard_spans(area, &compact_merges);
         let mut cells = vec![];
         let mut lines = vec![];
         let mut length = 0;
-        for r in area.0..=area.2 {
+        for &r in &source_rows {
             let mut row = vec![];
             for c in area.1..=area.3 {
                 let cell = effective(s, r, c);
@@ -944,7 +980,7 @@ impl CopyBuffer {
                 } else {
                     ""
                 };
-                let value = if area.1 == area.3 && r == area.2 && r > area.0 && display.is_empty() {
+                let value = if area.1 == area.3 && Some(&r) == source_rows.last() && source_rows.len() > 1 && display.is_empty() {
                     // A final empty TSV record is otherwise indistinguishable
                     // from a line terminator.
                     "\"\"".into()
@@ -962,6 +998,8 @@ impl CopyBuffer {
         }
         let mut buffer = Self {
             area,
+            source_rows,
+            compact_merges,
             sheet_name: s.name.clone(),
             names: ss.iter().map(|s| s.name.clone()).collect(),
             cells,
@@ -974,7 +1012,7 @@ impl CopyBuffer {
             cut: false,
             cut_finished: false,
         };
-        buffer.rules = rules::copy(s, area, &buffer.names, doc.sheet_cell_limits())?;
+        buffer.rules = rules::copy(s, original, &buffer.names, doc.sheet_cell_limits())?;
         Ok(buffer)
     }
     pub(crate) fn validate_cut_source(&self, doc: &Document, index: usize) -> Result<()> {
@@ -1126,7 +1164,7 @@ impl CopyBuffer {
             escape(token)
         );
         let width = (self.area.3 - self.area.1 + 1) as usize;
-        let spans = clipboard_spans(self.area, &self.merges);
+        let spans = clipboard_spans(self.area, &self.compact_merges);
         for (row, spans) in self.cells.chunks(width).zip(spans.chunks(width)) {
             html.push_str("<tr>");
             for (cell, span) in row.iter().zip(spans) {
@@ -1543,7 +1581,7 @@ impl CopyBuffer {
             let delta_row = (row_offset + phase.0) % height;
             let delta_column = (c - left + phase.1) % width;
             let source = &self.cells[(delta_row * width + delta_column) as usize];
-            let sr = self.area.0 + delta_row;
+            let sr = self.source_rows[delta_row as usize];
             let sc = self.area.1 + delta_column;
             let input = if let Some(input) = series.and_then(|series| series.input(self.area, r, c))
             {
@@ -1628,14 +1666,25 @@ impl CopyBuffer {
                     (row, skip, (skip + last - row).min(height - 1))
                 })
         });
-        for (row, row_skip, row_end) in row_tiles {
+        // A filter may leave gaps in either the source or the destination.
+        // Translate each contiguous run from its actual worksheet coordinates.
+        for (row, source_first, source_last) in row_tiles.flat_map(|(row, skip, end)| {
+            let mut target = row;
+            self.source_rows[skip as usize..=end as usize]
+                .chunk_by(|a, b| *a + 1 == *b)
+                .map(move |run| {
+                    let first = target;
+                    target += run.len() as u32;
+                    (first, run[0], run[run.len() - 1])
+                })
+        }) {
             for tile_column in (0..=right - left + phase.1).step_by(width as usize) {
                 let column = left + tile_column.saturating_sub(phase.1);
                 let column_skip = phase.1.saturating_sub(tile_column);
                 let slice = (
-                    self.area.0 + row_skip,
+                    source_first,
                     self.area.1 + column_skip,
-                    self.area.0 + row_end,
+                    source_last,
                     self.area.1 + (column_skip + right - column).min(width - 1),
                 );
                 for rule in &self.rules {
@@ -3383,5 +3432,51 @@ mod tests {
             .unwrap();
         assert_eq!(raw.attr("marker"), Some("keep"));
         assert_eq!(raw.child("formula").unwrap().text(), "'New name'!A1>0");
+    }
+}
+
+#[test]
+fn filtered_copy_to_another_book_keeps_formula_origins_and_formats() {
+    let mut source = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut source.content else { unreachable!() };
+    let sheet = &mut ss[0];
+    sheet.ensure_cell(2, 1).input = "10".into();
+    sheet.ensure_cell(2, 2).input = "=A2*2".into();
+    sheet.ensure_cell(3, 1).input = "非公開".into();
+    sheet.ensure_cell(5, 1).input = "30".into();
+    sheet.ensure_cell(5, 1).style.bold = true;
+    sheet.ensure_cell(5, 2).input = "=A5*2".into();
+    sheet.ensure_cell(5, 3).input = "東京".into();
+    sheet.merges = vec!["C5:D5".into()];
+    sheet.conditional_rules.push(ConditionalRule {
+        range: "A2:A5".into(), kind: "expression".into(),
+        formulas: vec!["A2>10".into()], priority: 1, ..Default::default()
+    });
+    source.recalculate();
+    let visible = [2, 5].into_iter().collect();
+    let buffer = CopyBuffer::copy_visible(&source, 0, (1, 1, 100000, 4), Some(&visible)).unwrap();
+    assert_eq!(buffer.text(), "10\t20\t\t\n30\t60\t東京\t");
+    let html = buffer.html("test");
+    assert!(!html.contains("非公開"));
+    assert!(html.contains("東京"));
+    let mut target = Document::new(Kind::Spreadsheet);
+    assert_eq!(buffer.paste(&mut target, 0, (7, 2), false).unwrap(), (7, 2, 8, 5));
+    let Content::Sheets(ss) = &target.content else { unreachable!() };
+    let sheet = &ss[0];
+    assert_eq!(sheet.cell(8, 3).unwrap().input, "=B8*2");
+    assert_eq!(sheet.cell(8, 3).unwrap().display, "60");
+    assert!(sheet.cell(8, 2).unwrap().style.bold);
+    assert!(sheet.merges.iter().any(|m| m == "D8:E8"));
+    assert!(sheet.conditional_rules.iter().any(|r| r.formulas == ["B8>10"]));
+}
+
+#[test]
+fn filtered_copy_rejects_empty_ranges_and_partial_vertical_merges() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    ss[0].merges = vec!["B3:B5".into()];
+    let visible = [2, 4].into_iter().collect();
+    for area in [(1, 1, 1, 1), (4, 2, 4, 2)] {
+        assert!(CopyBuffer::copy_visible(&doc, 0, area, Some(&visible)).is_err());
     }
 }

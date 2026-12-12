@@ -5,7 +5,7 @@ set -euo pipefail
 unset WAYLAND_DISPLAY
 scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
-printf '地域,金額\n大阪,500\n東京,1000\n東京,3000\n' >"$scratch/input.csv"
+printf '地域,金額\n大阪,500\n東京,1000\n大阪,900\n東京,3000\n' >"$scratch/input.csv"
 "$1" --open "$scratch/input.csv" --ribbon ホーム &
 app=$!
 trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; rm -rf -- "$scratch"' EXIT
@@ -34,6 +34,12 @@ check() {
 }
 choose 85 7
 check 85 東京
+# The Osaka record between the two Tokyo rows must not be copied.
+xdotool key --delay 100 shift+Down shift+Right ctrl+c
+sleep 0.45
+result=$(timeout 3 xclip -selection clipboard -o)
+printf 'Filtered clipboard: %s\n' "$result"
+test "$result" = $'東京\t1000\n東京\t3000'
 choose 165 6
 check 165 3000
 choose 165 1

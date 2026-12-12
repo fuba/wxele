@@ -341,6 +341,35 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn copy_filtered_rows_between_tabs_preserves_source_view() {
+        let mut app = app();
+        app.capture_path = Some("no-native-clipboard.png".into());
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        for (r, region) in [(1, "東京"), (2, "大阪"), (3, "東京")] {
+            sheets[0].ensure_cell(r, 1).input = region.into();
+            sheets[0].ensure_cell(r, 2).input = format!("=LEN(A{r})");
+        }
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        let _ = app.update(Message::Filter("@A=東京".into()));
+        let _ = app.update(Message::ApplyFilter);
+        app.select_cells((1, 1), (3, 2));
+        let _ = app.update(Message::Copy);
+        let (_, token, buffer) = app.sheet_clipboard.as_ref().unwrap();
+        let text = buffer.text().to_owned();
+        let html = buffer.html(token);
+        assert_eq!(text, "東京\t2\n東京\t2");
+        let _ = app.update(Message::New(Kind::Spreadsheet));
+        assert!(!app.filter_active);
+        app.paste_sheet(&text, Some(&html));
+        let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+        assert_eq!(sheets[0].cell(2, 2).unwrap().input, "=LEN(A2)");
+        let _ = app.update(Message::Switch(0));
+        assert!(app.filter_active);
+        assert_eq!(app.filter, "@A=東京");
+    }
+
+    #[test]
     fn column_heading_selects_values_and_clears_one_column() {
         use crate::sheet_edit::Axis;
         use crate::ui_abi::GridContextCommand as C;
@@ -38171,6 +38200,7 @@ struct Snapshot {
 }
 struct Tab {
     id: String,
+    row_filter: (String, bool),
     doc: Document,
     show_slide_canvas: bool,
     source_chart: Option<ChartSourceOrigin>,
@@ -38184,6 +38214,7 @@ impl Tab {
         let show_slide_canvas = doc.kind() == Kind::Presentation && doc.path.is_some();
         Self {
             id: new_chart_id(),
+            row_filter: Default::default(),
             doc,
             show_slide_canvas,
             source_chart: None,
@@ -40429,6 +40460,9 @@ impl App {
             .map(|p| p.display().to_string())
             .unwrap_or_default();
         self.sheet = self.doc().active_sheet_index().unwrap_or(0);
+        (self.filter, self.filter_active) = self.tabs[self.active].row_filter.clone();
+        self.filter_draft = None;
+        self.filter_values = Vec::new();
         self.slide = 0;
         self.restore_sheet_cursor();
         self.editor = text_editor::Content::with_text(&self.doc().text());
@@ -47830,11 +47864,13 @@ impl App {
                     self.status = "切り取る範囲は連続した表示行を選んでください".into();
                     return Task::none();
                 }
-                if matches!(self.doc().content, Content::Sheets(_)) {
-                    match crate::sheet_clipboard::CopyBuffer::copy(
+                if let Content::Sheets(sheets) = &self.doc().content {
+                    let visible = self.filtered_sheet_rows(&sheets[self.sheet]);
+                    match crate::sheet_clipboard::CopyBuffer::copy_visible(
                         self.doc(),
                         self.sheet,
                         self.selected_range(),
+                        visible.as_deref(),
                     ) {
                         Ok(mut buffer) => {
                             buffer.cut = cut;
@@ -61890,6 +61926,7 @@ impl App {
     }
 
     fn reselect_after_filter(&mut self) {
+        self.tabs[self.active].row_filter = (self.filter.clone(), self.filter_active);
         let Content::Sheets(sheets) = &self.doc().content else {
             return;
         };
