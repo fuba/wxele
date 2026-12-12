@@ -364,16 +364,17 @@ impl ClusterFallback {
         {
             return None;
         }
-        let key = (primary, style.bold, style.italic, normalized.clone());
+        let key = (primary, style.bold, style.italic, cluster.to_owned());
         if let Some(value) = self.choices.get(&key) {
             return value.clone();
         }
-        // Use the same fallback for canonically equivalent text. The original
-        // spelling still reaches the shaper and remains available for extraction.
+        // Prefer coverage of canonical spellings and also check the actual
+        // spelling, which can contain partially composed letters.
         let decomposed = normalized.nfd().collect::<String>();
         let mut covers_cluster = |id| {
             self.covers(fonts, id, &normalized)
                 && (decomposed == normalized || self.covers(fonts, id, &decomposed))
+                && (cluster == normalized || cluster == decomposed || self.covers(fonts, id, cluster))
         };
         if primary.is_some_and(&mut covers_cluster) {
             self.choices.insert(key, None);
