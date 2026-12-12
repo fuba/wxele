@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+set -euo pipefail
+exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
+set -euo pipefail
+unset WAYLAND_DISPLAY
+binary=$1
+scratch=$(mktemp -d)
+export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
+export PATH="$scratch:$PATH" TABLE_TEST_OUTPUT="$scratch"
+# Supply only the filenames. The application still handles all file I/O.
+cat >"$scratch/zenity" <<'PICKER'
+#!/bin/sh
+for arg do
+    case "$arg" in
+        --filename=*.xlsx) echo "$TABLE_TEST_OUTPUT/book.xlsx"; exit 0 ;;
+    esac
+done
+exit 1
+PICKER
+chmod +x "$scratch/zenity"
+printf '商品,数量,金額\n鉛筆,2,300\n手帳,3,750\n' >"$scratch/input.csv"
+"$binary" --open "$scratch/input.csv" &
+app=$!
+trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; rm -rf -- "$scratch"' EXIT
+window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
+xdotool windowfocus --sync "$window"
+xdotool windowsize --sync "$window" 1460 940
+sleep 1
+xdotool key --delay 150 ctrl+a alt+equal
+sleep 0.6
+xdotool key ctrl+c
+sleep 0.5
+actual=$(timeout 3 xclip -selection clipboard -o)
+printf 'AutoSum: %s\n' "$actual"
+test "$actual" = $'5\t1050'
+xdotool key ctrl+z
+sleep 0.5
+xdotool mousemove --window "$window" 85 225 click 1
+sleep 0.4
+xdotool key ctrl+a
+sleep 0.4
+xdotool mousemove --window "$window" 1345 167
+sleep 0.2
+xdotool click 1
+sleep 0.6
+xdotool key ctrl+s
+sleep 1
+"$binary" --inspect "$scratch/book.xlsx" >"$scratch/book.json"
+grep -Fq '"input": "=SUM(B2:B3)"' "$scratch/book.json"
+grep -Fq '"input": "=SUM(C2:C3)"' "$scratch/book.json"
+echo 'Both formulas survived XLSX save and reopen.'
+cell() {
+    xdotool mousemove --window "$window" "$1" "$2"
+    sleep 0.15
+    xdotool click 1
+    sleep 0.35
+}
+sum_and_check() {
+    xdotool key --delay 150 alt+equal
+    sleep 0.45
+    xdotool key ctrl+c
+    sleep 0.4
+    result=$(timeout 3 xclip -selection clipboard -o)
+    echo "Expected $1, copied $result"
+    test "$result" = "$1"
+}
+# A blank D2 has numbers only to its left. D3 then has a number above it.
+cell 340 252
+sum_and_check 302
+cell 340 280
+sum_and_check 302
+xdotool key ctrl+z
+sleep 0.5
+cell 165 280
+xdotool key shift+Right
+sleep 0.3
+sum_and_check 753
+# A second attempt must leave B3:C3 selected and D3 intact.
+cell 165 280
+xdotool key shift+Right
+sleep 0.3
+sum_and_check $'3\t750'
+ISOLATED

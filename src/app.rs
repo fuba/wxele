@@ -7,6 +7,7 @@ fn shape_factor_label(value: i32, reference: i32) -> String {
 mod chart_sheet;
 mod previous_version;
 mod delimited;
+mod auto_sum;
 mod estimate;
 mod picture_fit;
 mod row_filter;
@@ -8434,6 +8435,27 @@ mod format_editor_tests {
         assert!(!app.grid_quick_entry);
         let _ = app.update(Message::Filter("東京".into()));
         assert_eq!(app.selected, (200, 1));
+    }
+    #[test]
+    fn auto_sum_handles_headers_and_multiple_columns_as_one_edit() {
+        let mut app = app();
+        app.paste_sheet("商品\t数量\t金額\n鉛筆\t2\t300\n手帳\t3\t750", None);
+        let _ = app.update(Message::Key(keyboard::Key::Character("=".into()), keyboard::Modifiers::ALT));
+        assert_eq!(app.selected, (4, 2), "{}", app.status);
+        assert_eq!(app.end, (4, 3));
+        for ext in ["xls", "xlsx"] {
+            let path = std::env::temp_dir().join(format!("{}.{ext}", crate::model::new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let doc = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let Content::Sheets(ss) = &doc.content else { unreachable!() };
+            assert_eq!(ss[0].cells["B4"].input, "=SUM(B2:B3)");
+            assert_eq!(ss[0].cells["C4"].value, "1050");
+        }
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert!(!ss[0].cells.contains_key("C4"));
+        assert_eq!(ss[0].cells["B3"].value, "3");
     }
 
     #[test]
@@ -37384,6 +37406,7 @@ pub enum CellPalette {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    AutoSum,
     CopySummary(&'static str, String),
     FileRibbon(crate::ui_abi::FileCommand),
     PrintTarget(PrintTarget),
@@ -48177,6 +48200,15 @@ impl App {
                         self.clear_preview_pages();
                     }
                     self.persist();
+                }
+            }
+            Message::AutoSum => {
+                if let Err(error) = self.insert_auto_sum() {
+                    self.status = error;
+                } else {
+                    return iced::advanced::widget::operate(
+                        iced::advanced::widget::operation::focusable::unfocus(),
+                    );
                 }
             }
             Message::CopySummary(label, value) => {
@@ -61462,6 +61494,12 @@ impl App {
                 }
             }
             Message::Key(key, modifiers) => {
+                if modifiers == keyboard::Modifiers::ALT
+                    && matches!(key.as_ref(), keyboard::Key::Character("="))
+                    && self.cell_clipboard_available()
+                {
+                    return self.update(Message::AutoSum);
+                }
                 use crate::ui_abi::{
                     KEY_ARROW_DOWN, KEY_ARROW_LEFT, KEY_ARROW_RIGHT, KEY_ARROW_UP, KEY_DELETE,
                     KEY_END, KEY_ESCAPE, KEY_F1, KEY_F2, KEY_F4, KEY_HOME, KEY_PAGE_DOWN, KEY_PAGE_UP,
@@ -64684,6 +64722,16 @@ impl App {
                                 .on_press_maybe(pending_input.then_some(Message::ApplyCellDraft)),
                             text("ƒx").size(14).color(Color::from_rgb8(76, 85, 98)),
                             formula_input,
+                            widget::tooltip(
+                                button(text("Σ 合計").size(13))
+                                    .padding([4, 6])
+                                    .style(|_, status| ribbon::toolbar_button(status))
+                                    .on_press_maybe((!self.doc().read_only && self.cell_clipboard_available())
+                                        .then_some(Message::AutoSum)),
+                                container(text("列ごとに合計。1行なら右へ、空きセルなら上か左を集計（Alt+=）").size(12))
+                                    .padding(6).style(container::rounded_box),
+                                widget::tooltip::Position::Bottom,
+                            ),
                             ruby_preview,
                             note_preview,
                         ]

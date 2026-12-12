@@ -106,6 +106,15 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
                 .downcast_ref::<text_input::State<<Renderer as text::Renderer>::Paragraph>>()
                 .is_focused();
         if cell_shortcuts
+            && let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event
+            && *modifiers == keyboard::Modifiers::ALT
+            && matches!(key.as_ref(), keyboard::Key::Character("="))
+        {
+            shell.publish(Message::AutoSum);
+            shell.capture_event();
+            return;
+        }
+        if cell_shortcuts
             && let Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
                 modifiers,
