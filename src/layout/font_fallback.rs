@@ -48,13 +48,16 @@ fn cjk_preference(text: &str, locale: &str) -> CjkPreference {
 }
 
 fn locale_cjk_family(locale: &str) -> Option<&'static str> {
-    let locale = locale.split(['.', '@']).next().unwrap_or_default();
+    let locale = locale.trim().split(['.', '@']).next().unwrap_or_default();
     let mut tags = locale.split(['-', '_']);
     match tags.next()?.to_ascii_lowercase().as_str() {
         "ja" => Some("Noto Sans CJK JP"),
         "ko" => Some("Noto Sans CJK KR"),
         "zh" => {
-            let tags: Vec<_> = tags.map(str::to_ascii_lowercase).collect();
+            let tags: Vec<_> = tags
+                .take_while(|tag| tag.len() > 1)
+                .map(str::to_ascii_lowercase)
+                .collect();
             if tags.iter().any(|tag| tag == "hans") {
                 Some("Noto Sans CJK SC")
             } else if tags.iter().any(|tag| matches!(tag.as_str(), "hk" | "mo")) {
@@ -1245,6 +1248,9 @@ mod tests {
             ("zh-HK", "HK"),
             ("zh-Hant-HK", "HK"),
             ("zh-Hans-HK", "SC"),
+            ("zh-HK-u-nu-hanidec", "HK"),
+            ("zh-TW-x-hans", "TC"),
+            ("zh-CN-x-hk", "SC"),
         ] {
             assert_eq!(
                 cjk_regional_family("漢字", locale),
