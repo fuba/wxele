@@ -9446,6 +9446,7 @@ fn slide_run_spans(
     }
     let mut offset = 0;
     let mut spans = Vec::new();
+    let paragraph_script = infer_east_asian_script(line);
     for run in paragraph
         .elements()
         .filter(|run| run.namespace_uri() == Some(A))
@@ -9534,7 +9535,7 @@ fn slide_run_spans(
                     || direct_east_asian.is_some()
                     || presentation_east_asian.is_some()
                     || table_east_asian.iter().any(Option::is_some))
-                    .then(|| infer_east_asian_script(&text))
+                    .then(|| infer_east_asian_script(&text).or(paragraph_script))
                     .flatten()
             });
         if direct_east_asian.is_some()
@@ -11307,11 +11308,11 @@ mod tests {
         let Content::Slides(slides) = &mut doc.content else {
             panic!()
         };
-        slides[0].title = "A日本한국🦀".into();
+        slides[0].title = "A日本かな한국🦀".into();
         let mut package = write(&doc).unwrap();
         let part = "ppt/slides/wxele-slide1.xml";
         let mut slide = package.get(part).unwrap();
-        let props = slide
+        let paragraph = slide
             .child_mut("cSld")
             .unwrap()
             .child_mut("spTree")
@@ -11321,13 +11322,16 @@ mod tests {
             .child_mut("txBody")
             .unwrap()
             .child_mut("p")
-            .unwrap()
-            .child_mut("r")
-            .unwrap()
-            .child_mut("rPr")
             .unwrap();
+        let run = paragraph.child_mut("r").unwrap();
+        let props = run.child_mut("rPr").unwrap();
         props.push(props.new_child("latin").with("typeface", "+mj-lt"));
         props.push(props.new_child("ea").with("typeface", "+mn-ea"));
+        props.remove_attribute("lang");
+        let mut next_run = run.clone();
+        run.child_mut("t").unwrap().children = vec![Node::Text("A日本".into())];
+        next_run.child_mut("t").unwrap().children = vec![Node::Text("かな한국🦀".into())];
+        paragraph.push(next_run);
         package.put(part, &slide);
         let doc = read(package).unwrap();
         let Content::Slides(slides) = &doc.content else {
@@ -11348,6 +11352,7 @@ mod tests {
             [
                 ("A", "Arial"),
                 ("日本", "Yu Gothic"),
+                ("かな", "Yu Gothic"),
                 ("한국", "Malgun Gothic"),
                 ("🦀", "Arial")
             ]
