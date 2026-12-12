@@ -3824,6 +3824,24 @@ mod format_editor_tests {
             assert_eq!(value.matches("East").count(), 2, "{value}");
             assert!(!value.contains("West"));
         }
+        let set_area = |app: &mut App, area: &str| {
+            let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+            ss[0].print.range = area.into();
+        };
+        set_area(&mut app, "A1,A3");
+        for physical in [false, true] {
+            assert!(!app.build_preview_for(physical));
+            assert!(app.status.contains("印刷範囲内"), "{}", app.status);
+            assert!(app.pages.is_empty());
+        }
+        app.ignore_print_area = true;
+        assert!(app.build_preview(), "{}", app.status);
+        assert_eq!(text(&app).matches("East").count(), 2);
+        app.ignore_print_area = false;
+        set_area(&mut app, "A3,A4");
+        assert!(app.build_preview(), "{}", app.status);
+        assert_eq!(text(&app).matches("East").count(), 1);
+        set_area(&mut app, "");
         let _ = app.update(Message::Filter("@A=Missing".into()));
         assert!(app.pages.is_empty());
         assert!(!app.build_preview());
@@ -45452,6 +45470,29 @@ impl App {
         {
             if matches!(self.print_target, PrintTarget::CurrentSheet | PrintTarget::Selection) {
                 let rows = self.filtered_sheet_rows(&sheets[self.sheet]).unwrap();
+                if self.print_target == PrintTarget::CurrentSheet && !self.ignore_print_area {
+                    let resolved = formats::xlsx::print_regions(
+                        doc.package.as_deref(), self.sheet, &sheets[self.sheet], sheets,
+                    );
+                    match resolved {
+                        Err(error) => {
+                            self.clear_preview_pages();
+                            self.status = error;
+                            return false;
+                        }
+                        Ok(regions) if !regions.areas.is_empty()
+                            && !regions.areas.iter().any(|region| {
+                                let (first, _, last, _) = region.bounds((1_048_576, 16_384));
+                                rows.range(first..=last).next().is_some()
+                            }) =>
+                        {
+                            self.clear_preview_pages();
+                            self.status = "印刷範囲内に絞り込みと一致する行がありません。印刷範囲または絞り込み条件を変更してください".into();
+                            return false;
+                        }
+                        _ => {}
+                    }
+                }
                 filtered = doc.clone();
                 let Content::Sheets(output) = &mut filtered.content else { unreachable!() };
                 let selection = (self.print_target == PrintTarget::Selection).then(|| {
