@@ -71,10 +71,16 @@ fn choose_windows(
     let presentation_save = save && matches!(extension, "pptx" | "ppt");
     let filter: Vec<u16> = (if presentation_save {
         "プレゼンテーション (*.pptx)\0*.pptx\0旧形式プレゼンテーション (*.ppt)\0*.ppt\0\0"
+    } else if save && extension == "csv" {
+        "CSV\0*.csv\0\0"
+    } else if save && extension == "tsv" {
+        "TSV\0*.tsv\0\0"
     } else if extension == "pdf" {
         "PDF\0*.pdf\0\0"
     } else if extension == "png" {
         "Images\0*.png;*.jpg;*.jpeg\0All files\0*.*\0\0"
+    } else if !save {
+        "Office / CSV / TSV\0*.xlsx;*.xls;*.docx;*.doc;*.pptx;*.ppt;*.csv;*.tsv\0All files\0*.*\0\0"
     } else {
         "Office files\0*.xlsx;*.xls;*.docx;*.doc;*.pptx;*.ppt\0All files\0*.*\0\0"
     })
@@ -173,7 +179,7 @@ fn windows_file_dialog_decodes_full_paths_and_multiple_file_names() {
     assert!(windows_selected_paths(&[0, 0], true).is_empty());
 }
 #[cfg(target_os = "macos")]
-const OFFICE_EXTENSIONS: &[&str] = &["xlsx", "xls", "docx", "doc", "pptx", "ppt"];
+const OFFICE_EXTENSIONS: &[&str] = &["xlsx", "xls", "docx", "doc", "pptx", "ppt", "csv", "tsv"];
 
 #[cfg(target_os = "macos")]
 fn macos_file_types(
@@ -314,7 +320,7 @@ fn choose_linux(
         dialog.arg("--title=開く").arg(if extension == "png" {
             "--file-filter=画像 | *.png *.jpg *.jpeg *.PNG *.JPG *.JPEG"
         } else {
-            "--file-filter=Office | *.xlsx *.xls *.docx *.doc *.pptx *.ppt *.XLSX *.XLS *.DOCX *.DOC *.PPTX *.PPT"
+            "--file-filter=Office / CSV / TSV | *.xlsx *.xls *.docx *.doc *.pptx *.ppt *.csv *.tsv *.XLSX *.XLS *.DOCX *.DOC *.PPTX *.PPT *.CSV *.TSV"
         }).arg("--file-filter=すべてのファイル | *");
     }
     linux_selection(dialog.output().map_err(|_| Unavailable)?, multiple)

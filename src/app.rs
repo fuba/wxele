@@ -6,6 +6,7 @@ fn shape_factor_label(value: i32, reference: i32) -> String {
 }
 mod chart_sheet;
 mod previous_version;
+mod delimited;
 mod chart_sources;
 mod extended_bar;
 mod grid_formula_input;
@@ -37058,6 +37059,7 @@ pub enum Message {
     CancelSaveAs,
     Export,
     ExportHandout,
+    ExportTable(&'static str),
     Print,
     Browse,
     BrowsePath(String),
@@ -41428,8 +41430,13 @@ impl App {
                 };
                 self.sync();
                 self.browser = false;
-                self.status =
-                    refresh_status.unwrap_or_else(|| format!("開きました: {}", path.display()));
+                self.status = refresh_status.unwrap_or_else(|| {
+                    if self.doc().path.is_none() {
+                        format!("テキストを新しいブックに取り込みました（{}）", path.display())
+                    } else {
+                        format!("開きました: {}", path.display())
+                    }
+                });
                 self.persist()
             }
             Err(e) => self.status = format!("開けません: {e}"),
@@ -45937,6 +45944,16 @@ impl App {
                         .unwrap_or_else(|| PathBuf::from(self.path.trim()))
                 };
                 if (self.entering_save_path || selecting_path)
+                    && self.doc().kind() == Kind::Spreadsheet
+                    && let Some(ext) = path.extension().and_then(|s| s.to_str())
+                    && (ext.eq_ignore_ascii_case("csv") || ext.eq_ignore_ascii_case("tsv"))
+                {
+                    self.save_then_close = false;
+                    self.commit();
+                    self.write_table(&path, ext);
+                    return Task::none();
+                }
+                if (self.entering_save_path || selecting_path)
                     && path.extension().is_none()
                     && path.file_name().is_some()
                     && !path.is_dir()
@@ -50180,6 +50197,7 @@ impl App {
                 }
             }
             Message::GoToPreviewPage(index) => self.go_to_preview_page(index),
+            Message::ExportTable(extension) => return self.export_table(extension),
             Message::Export | Message::ExportHandout => {
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
@@ -65113,7 +65131,7 @@ fn parse_shape_color(value: &str) -> Option<Option<[u8; 3]>> {
 }
 fn supported(p: &std::path::Path) -> bool {
     p.extension().and_then(|s| s.to_str()).is_some_and(|e| {
-        ["xlsx", "xls", "docx", "doc", "pptx", "ppt"]
+        ["xlsx", "xls", "docx", "doc", "pptx", "ppt", "csv", "tsv"]
             .iter()
             .any(|s| e.eq_ignore_ascii_case(s))
     })

@@ -8996,7 +8996,19 @@ impl App {
                                     false,
                                 ),
                                 "上書きする直前のファイルを読み取り専用で開きます",
-                            )
+                            ),
+                            (kind == Kind::Spreadsheet && !self.on_chart_sheet()).then(|| {
+                                row![
+                                    hint(
+                                        command(IconKind::Save, "CSV", Message::ExportTable("csv")),
+                                        "現在のシートの表示値を新しいCSVに出力",
+                                    ),
+                                    hint(
+                                        command(IconKind::Save, "TSV", Message::ExportTable("tsv")),
+                                        "現在のシートの表示値を新しいTSVに出力",
+                                    )
+                                ].spacing(2)
+                            })
                         ].spacing(2)),
                         FileGroup::SheetTarget => row![
                             group(

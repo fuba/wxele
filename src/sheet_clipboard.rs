@@ -1765,8 +1765,12 @@ fn full_paste_rejects_splitting_a_vertical_merge_without_writing_cells() {
 
 /// Parse quoted TSV, preserving embedded newlines, quotes and trailing empty rows.
 pub fn parse_text(text: &str) -> Result<Vec<Vec<String>>> {
+    parse_delimited(text, '\t')
+}
+
+pub(crate) fn parse_delimited(text: &str, delimiter: char) -> Result<Vec<Vec<String>>> {
     if text.len() > MAX_TEXT {
-        return Err("貼り付けテキストが16 MiBを超えています".into());
+        return Err("テキストが16 MiBを超えています".into());
     }
     let mut chars = text.chars().peekable();
     let mut rows = vec![];
@@ -1796,14 +1800,14 @@ pub fn parse_text(text: &str) -> Result<Vec<Vec<String>>> {
             quoted = true;
             continue;
         }
-        if ch == '\t' || ch == '\r' || ch == '\n' {
+        if ch == delimiter || ch == '\r' || ch == '\n' {
             row.push(std::mem::take(&mut field));
             count += 1;
             closed = false;
             if count > MAX_CELLS {
                 return Err("貼り付けは10万セル以内で指定してください".into());
             }
-            if ch != '\t' {
+            if ch != delimiter {
                 if ch == '\r' && chars.peek() == Some(&'\n') {
                     chars.next();
                 }

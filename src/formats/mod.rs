@@ -1,3 +1,4 @@
+pub mod delimited;
 mod drawing_ownership;
 pub(crate) use drawing_ownership::isolate as isolate_shared_drawings;
 pub(crate) mod charts;
@@ -766,6 +767,9 @@ pub fn open(path: &Path) -> Result<Document> {
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    if matches!(ext.as_str(), "csv" | "tsv") {
+        return delimited::read(path, &ext);
+    }
     let mut doc = match ext.as_str() {
         "xlsx" => xlsx::read(Package::read(path)?)?,
         "docx" => docx::read(Package::read(path)?)?,
