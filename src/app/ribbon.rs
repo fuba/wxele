@@ -15679,13 +15679,16 @@ impl App {
                         }
                         DataControl::FilterQuery => {
                             let spec = ui_runtime::data_field(item);
-                            filter_fields = filter_fields.push(
+                            filter_fields = filter_fields.push(widget::tooltip(
                                 text_input(&spec.label, &self.filter)
                                     .on_input_maybe(enabled.then_some(Message::Filter))
                                     .size(spec.text_size)
                                     .padding(spec.padding)
                                     .width(spec.width),
-                            );
+                                container(text("文字で行を検索\n@B=東京;D>=10000  地域と金額で絞り込み\n@A:商品  A列に「商品」を含む").size(12))
+                                    .padding(7).style(container::rounded_box),
+                                widget::tooltip::Position::Bottom,
+                            ));
                         }
                         DataControl::FilterInactive | DataControl::FilterActive => {
                             let spec = ui_runtime::data_field(item);

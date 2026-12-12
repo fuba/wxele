@@ -7,6 +7,7 @@ fn shape_factor_label(value: i32, reference: i32) -> String {
 mod chart_sheet;
 mod previous_version;
 mod delimited;
+mod row_filter;
 mod chart_sources;
 mod extended_bar;
 mod grid_formula_input;
@@ -8023,6 +8024,41 @@ mod format_editor_tests {
         assert_eq!(contents(&app), ["", "大阪", ""]);
         let _ = app.update(Message::Undo);
         assert_eq!(contents(&app), ["東京", "大阪", "東京"]);
+    }
+
+    #[test]
+    fn filter_sales_by_column_and_formula_result() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        sheets[0].cells.clear();
+        for (row, region, amount) in [
+            (1, "地域", "金額"),
+            (2, "東京", "=5000*2"),
+            (3, "大阪", "12000"),
+            (4, "東京", "9500"),
+            (5, "東京都", "18000"),
+        ] {
+            sheets[0].ensure_cell(row, 2).input = region.into();
+            sheets[0].ensure_cell(row, 4).input = amount.into();
+        }
+        sheets[0].ensure_cell(3, 1).input = "東京".into();
+        app.doc_mut().recalculate();
+        let _ = app.update(Message::ApplyFilter);
+        for (query, expected) in [
+            ("@B=東京;D>=10000", vec![2]),
+            ("@b:東京;D>9500;D<=18000", vec![2,5]),
+            ("@B<>大阪;D<10000", vec![4]),
+            ("@A=;B=東京", vec![2, 4]),
+            ("@A<>;B=大阪", vec![3]),
+            ("東京", vec![2,3,4,5]),
+        ] {
+            let _ = app.update(Message::Filter(query.into()));
+            let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+            let rows = app.filtered_sheet_rows(&sheets[0]).unwrap();
+            assert_eq!(rows.iter().copied().collect::<Vec<_>>(), expected, "{query}");
+        }
     }
 
     #[test]
@@ -61792,20 +61828,7 @@ impl App {
         {
             return Some(cached.rows.clone());
         }
-        let search = crate::text_search::Search::new(&self.filter, true);
-        let rows = std::rc::Rc::new(
-            sheet
-                .cells
-                .iter()
-                .filter_map(|(address, cell)| {
-                    if !search.contains(&cell.display) {
-                        return None;
-                    }
-                    let (row, _) = parse_address(address)?;
-                    (sheet.row_height(row) > 0.).then_some(row)
-                })
-                .collect::<std::collections::BTreeSet<_>>(),
-        );
+        let rows = std::rc::Rc::new(row_filter::rows(sheet, &self.filter));
         *cache = Some(FilteredSheetRows {
             tab_id: tab_id.clone(),
             sheet_name: sheet.name.clone(),
