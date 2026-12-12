@@ -32,12 +32,31 @@ check() {
     echo "Expected $2, copied $result"
     test "$result" = "$2"
 }
-choose 85 6
+choose 85 7
 check 85 東京
-choose 165 5
+choose 165 6
 check 165 3000
 choose 165 1
 check 165 1000
+# Add Osaka to the existing Tokyo selection, cancel, then apply.
+choose 85 4
+click 140 424
+xdotool key Escape
+sleep 0.3
+check 85 東京
+choose 85 4
+click 140 424
+click 140 356
+check 85 大阪
+choose 165 6
+check 165 3000
+choose 165 1
+check 85 大阪
+# Remove Osaka again, preserving Tokyo.
+choose 85 4
+click 140 424
+click 140 356
+check 85 東京
 choose 85 0
 check 85 地域
 ISOLATED

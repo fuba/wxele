@@ -359,10 +359,10 @@ mod format_editor_tests {
         };
         open(&mut app, 2);
         let _ = app.update(Message::ColumnFilterItem(3));
-        let _ = app.update(Message::ColumnFilterItem(4));
+        let _ = app.update(Message::ColumnFilterItem(5));
         assert_eq!(app.filter, "@B=番号13");
         open(&mut app, 3);
-        let _ = app.update(Message::ColumnFilterItem(4));
+        let _ = app.update(Message::ColumnFilterItem(5));
         assert_eq!(app.filter, "@B=番号13;C~東京%3B北");
         let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
         let rows = app.filtered_sheet_rows(&sheets[0]).unwrap();
@@ -8083,6 +8083,7 @@ mod format_editor_tests {
         let _ = app.update(Message::ApplyFilter);
         for (query, expected) in [
             ("@B=東京;D>=10000", vec![2]),
+            ("@B{東京|大阪};D>=10000", vec![2, 3]),
             ("@b:東京;D>9500;D<=18000", vec![2,5]),
             ("@B<>大阪;D<10000", vec![4]),
             ("@A=;B=東京", vec![2, 4]),
@@ -38756,6 +38757,7 @@ pub struct App {
     grid_selection_dragging: bool,
     grid_context_menu: Option<GridContextMenu>,
     filter_values: Vec<String>,
+    filter_draft: Option<std::collections::BTreeSet<String>>,
     sheet_tab_menu: bool,
     sheet_list_open: bool,
     sheet_list_query: String,
@@ -39878,6 +39880,7 @@ impl App {
             grid_selection_dragging: false,
             grid_context_menu: None,
             filter_values: Vec::new(),
+            filter_draft: None,
             sheet_tab_menu: false,
             sheet_list_open: false,
             sheet_list_query: String::new(),
@@ -40971,12 +40974,13 @@ impl App {
                     && row_filter::change(&self.filter, col, None) != self.filter;
                 return GridContextCommands {
                     axis: None, editable: false,
-                    commands: (0..4 + count).map(|i| {
+                    commands: (0..5 + count).map(|i| {
                         let enabled = match i {
                             0 => self.filter_active,
                             1 => clear,
                             2 => start > 0,
                             3 => start + count < self.filter_values.len(),
+                            4 => self.filter_draft.as_ref().is_none_or(|set| !set.is_empty()),
                             _ => true,
                         };
                         (crate::ui_abi::GridContextCommand::FilterColumn, enabled)
@@ -46526,11 +46530,22 @@ impl App {
                     return Task::none();
                 }
                 let current = if self.filter_active { self.filter.as_str() } else { "" };
+                if index == 4 && self.filter_draft.is_none() {
+                    self.filter_draft = Some(row_filter::selected(current, col));
+                    return Task::none();
+                }
+                if index >= 5 && let Some(set) = &mut self.filter_draft {
+                    let value = &self.filter_values[start + index - 5];
+                    if !set.remove(value) { set.insert(value.clone()); }
+                    return Task::none();
+                }
                 self.filter = match index {
                     0 => String::new(),
                     1 => row_filter::change(current, col, None),
-                    _ => row_filter::change(current, col, Some(&self.filter_values[start + index - 4])),
+                    4 => row_filter::apply(current, col, self.filter_draft.as_ref().unwrap()),
+                    _ => row_filter::change(current, col, Some(&self.filter_values[start + index - 5])),
                 };
+                self.filter_draft = None;
                 self.filter_active = !self.filter.is_empty();
                 self.filter_values = Vec::new();
                 self.grid_context_menu = None;
@@ -46558,6 +46573,7 @@ impl App {
                 let message = match (command, target) {
                     (C::FilterColumn, GridContextTarget::Dimension(Axis::Column, col)) => {
                         self.filter_values = row_filter::values(sheet, col);
+                        self.filter_draft = None;
                         self.grid_context_menu = Some(GridContextMenu {
                             point, target: GridContextTarget::Filter(col, 0), active: None,
                         });
@@ -64090,7 +64106,7 @@ impl App {
                             |(index, (command, enabled))| {
                                 let active = menu.active == Some(index);
                                 let label = if let GridContextTarget::Filter(_, start) = menu.target {
-                                    row_filter::label(&self.filter_values, start, index)
+                                    row_filter::label(&self.filter_values, start, index, self.filter_draft.as_ref())
                                 } else {
                                     ui_runtime::grid_context_label(
                                         command,
