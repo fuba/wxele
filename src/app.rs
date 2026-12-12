@@ -30154,7 +30154,10 @@ mod format_editor_tests {
             [sheets[0].column_width(4), sheets[0].column_width(5)]
         };
         let _ = app.update(Message::PrintPagesDraft("1".into()));
-        let _ = app.update(Message::RefreshAllPivotTables);
+        let _ = app.update(Message::Key(
+            keyboard::Key::Named(keyboard::key::Named::F5),
+            keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT,
+        ));
         assert_eq!(totals(app.doc()), (Some(21.), Some(10.5)));
         let refreshed_widths = widths(app.doc());
         assert_eq!(refreshed_widths[0], 8.);
@@ -60069,6 +60072,9 @@ impl App {
                 {
                     return Task::none();
                 }
+                if let Some(task) = self.rejected_cell_input() {
+                    return task;
+                }
                 self.commit();
                 let plan = match message {
                     Message::RefreshAllPivotTables => {
@@ -61612,6 +61618,7 @@ impl App {
                         KEY_F2
                     }
                     keyboard::Key::Named(Named::F4) if modifiers.is_empty() => KEY_F4,
+                    keyboard::Key::Named(Named::F5) if !modifiers.alt() => crate::ui_abi::KEY_F5,
                     keyboard::Key::Named(keyboard::key::Named::Tab) if !modifiers.alt() => KEY_TAB,
                     keyboard::Key::Named(keyboard::key::Named::ArrowUp) if !modifiers.alt() => {
                         KEY_ARROW_UP
@@ -61710,6 +61717,18 @@ impl App {
                         return task;
                     }
                     Shortcut::MoveSheet => return Task::none(),
+                    Shortcut::RefreshPivot | Shortcut::RefreshAllPivots => {
+                        if self.doc().read_only || !self.cell_clipboard_available()
+                            || self.grid_inline_edit || self.ruby_preedit
+                        {
+                            return Task::none();
+                        }
+                        if action == Shortcut::RefreshAllPivots {
+                            Message::RefreshAllPivotTables
+                        } else {
+                            Message::RefreshPivotTable
+                        }
+                    }
                     Shortcut::SelectRegion => {
                         if !modifiers.alt() && self.cell_clipboard_available()
                             && !self.grid_inline_edit && !self.can_begin_formula_reference()

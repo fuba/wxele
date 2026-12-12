@@ -915,6 +915,8 @@ pub(super) fn keyboard_shortcut(key: u32, control: bool, command: bool, shift: b
         FillDown,
         FillRight,
         SelectRegion,
+        RefreshPivot,
+        RefreshAllPivots,
     ][action as usize]
 }
 
@@ -6950,6 +6952,11 @@ mod tests {
             ToggleFormulas
         );
         assert_eq!(keyboard_shortcut('`'.into(), false, true, false), None);
+        let f5 = crate::ui_abi::KEY_F5;
+        assert_eq!(keyboard_shortcut(f5, false, false, false), None);
+        assert_eq!(keyboard_shortcut(f5, false, false, true), RefreshPivot);
+        assert_eq!(keyboard_shortcut(f5, true, true, true), RefreshAllPivots);
+        assert_eq!(keyboard_shortcut(f5, false, true, true), RefreshAllPivots);
         for (key, shift, expected) in [
             ('1', false, FormatCells),
             ('1', true, None),

@@ -1820,6 +1820,13 @@ pub extern "C" fn keyboard_shortcut(key: u32, modifiers: u32) -> u32 {
     if key == KEY_F2 && modifiers == 0 {
         return Shortcut::EditCell as u32;
     }
+    if key == ui_abi::KEY_F5 && modifiers & MOD_SHIFT != 0 {
+        return if modifiers & (MOD_CONTROL | MOD_COMMAND) != 0 {
+            Shortcut::RefreshAllPivots as u32
+        } else {
+            Shortcut::RefreshPivot as u32
+        };
+    }
     if key == ui_abi::KEY_F4 && modifiers == 0 {
         return Shortcut::CycleFormulaReference as u32;
     }
