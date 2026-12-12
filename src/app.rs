@@ -2738,6 +2738,16 @@ mod format_editor_tests {
             .as_ref()
             .unwrap();
         assert_eq!(out_of_range.color, [12, 34, 56]);
+        let _ = app.update(Message::SheetPhoneticSizeDraft(String::new()));
+        let _ = app.update(Message::ApplySheetPhoneticSize);
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        for (row, size) in [(2, 6.7), (3, 7.5)] {
+            let font = sheets[0].cell(row, 1).unwrap().phonetic_font.as_ref().unwrap();
+            assert_eq!((font.size, font.font.as_str(), font.color), (size, "Yu Gothic", [18, 52, 86]));
+        }
+        let _ = app.update(Message::Undo);
         let _ = app.update(Message::ResetSheetPhoneticFont);
         let reading_fonts = |app: &App| {
             let Content::Sheets(sheets) = &app.doc().content else {
