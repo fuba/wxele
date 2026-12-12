@@ -1658,6 +1658,7 @@ mod format_editor_tests {
         let _ = app.update(Message::SheetPhoneticSizeDraft("9.54".into()));
         let _ = app.update(Message::ApplySheetPhoneticSize);
         assert_eq!(app.tabs[app.active].undo.len(), history);
+        assert_eq!(app.sheet_phonetic_size, "9.55");
 
         let _ = app.update(Message::Save);
         assert!(!app.doc().dirty, "{}", app.status);
@@ -60256,9 +60257,20 @@ impl App {
                     }
                 } else {
                     let field = match edit {
-                        Edit::Size(_) => 0,
-                        Edit::Family(_) => 1,
-                        Edit::Color(_) => 2,
+                        Edit::Size(size) => {
+                            if let Some(size) = size {
+                                self.sheet_phonetic_size = size.to_string();
+                            }
+                            0
+                        }
+                        Edit::Family(family) => {
+                            self.sheet_phonetic_font = family;
+                            1
+                        }
+                        Edit::Color([r, g, b]) => {
+                            self.sheet_phonetic_color = format!("#{r:02X}{g:02X}{b:02X}");
+                            2
+                        }
                         Edit::Reset => unreachable!(),
                     };
                     self.sheet_phonetic_font_drafts_dirty[field] = false;
