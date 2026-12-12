@@ -9415,6 +9415,17 @@ mod format_editor_tests {
             .and_then(|action| action.into_inner().0),
             Some(Message::GridFinishDrag(Some((1, 1))))
         ));
+        drag.cell_click = double_click.cell_click;
+        let _ = canvas::Program::update(&grid, &mut drag, &press, bounds, cell_cursor);
+        let move_inside = canvas::Event::Mouse(mouse::Event::CursorMoved { position: farther });
+        // A batch can carry the final cursor position for an earlier move event.
+        let _ = canvas::Program::update(&grid, &mut drag, &move_inside, bounds, cell_cursor);
+        assert!(drag.cell_click.is_none());
+        assert!(matches!(
+            canvas::Program::update(&grid, &mut drag, &release, bounds, cell_cursor)
+                .and_then(|action| action.into_inner().0),
+            Some(Message::GridFinishDrag(Some((1, 1))))
+        ));
         let _ = canvas::Program::update(&grid, &mut double_click, &press, bounds, cell_cursor);
         let first_book = Grid {
             workbook_id: Some("first"),
@@ -67790,6 +67801,10 @@ impl canvas::Program<Message> for Grid<'_> {
             }
             _ => {}
         }
+        let click_position = match event {
+            canvas::Event::Mouse(mouse::Event::CursorMoved { position }) => Some(*position),
+            _ => cursor.position(),
+        };
         let event = match event {
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 state.drag_scroll_recheck = false;
@@ -67840,7 +67855,7 @@ impl canvas::Program<Message> for Grid<'_> {
         if state.dragging
             && matches!(event, E::Move | E::Release)
             && state.cell_click.is_some_and(|click| {
-                cursor.position().is_some_and(|position| !click.near(position))
+                click_position.is_some_and(|position| !click.near(position))
             })
         {
             state.cell_click = None;
