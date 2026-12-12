@@ -9645,6 +9645,8 @@ pub(crate) fn east_asian_script(
             Some("Hang")
         }
         0x3100..=0x312f | 0x31a0..=0x31bf => Some("Hant"),
+        // Spacing tone marks used with Bopomofo follow the Traditional Chinese face.
+        0x02ca | 0x02cb | 0x02c7 | 0x02d9 if language == Some("Hant") => Some("Hant"),
         0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x323af => {
             Some(language.unwrap_or("Hans"))
         }

@@ -2688,7 +2688,7 @@ fn print_header_resolves_theme_fonts_without_overriding_explicit_fonts() {
     assert_eq!(runs[0].style.font, "Minor Traditional");
     assert!(
         runs.iter()
-            .any(|run| run.text.contains("ㄏㄢ") && run.style.font == "Minor Traditional")
+            .any(|run| run.text.contains("ㄏㄢˋ") && run.style.font == "Minor Traditional")
     );
 
     for kind in [
