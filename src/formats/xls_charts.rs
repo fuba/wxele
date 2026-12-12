@@ -3267,7 +3267,9 @@ pub(super) fn write_chart_sheet(
     )?;
     binary.write_cache(&mut records, sheet)?;
     let mut window = [0; 18];
-    window[..2].copy_from_slice(&(u16::from(selected) * 0x0600).to_le_bytes());
+    // Keep the WINDOW2 display flag carried by Excel's standalone chart sheets.
+    let flags = (u16::from(selected) * 0x0600) | u16::from(sheet.show_formulas);
+    window[..2].copy_from_slice(&flags.to_le_bytes());
     record(0x023e, &window, &mut records);
     record(0x000a, &[], &mut records);
     Ok((records, saved, tab_color_offset))
