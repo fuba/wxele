@@ -24284,6 +24284,9 @@ mod format_editor_tests {
             0,
             "グラフ専用 &P / &N".into(),
         ));
+        let _ = app.update(Message::ChartPrintHeaderVariant(ChartPrintHeaderVariant::Even));
+        let _ = app.update(Message::ChartPrintHeaderDraft(0, "偶数ページの下書き".into()));
+        let _ = app.update(Message::ChartPrintHeaderVariant(ChartPrintHeaderVariant::First));
         let _ = app.update(Message::ChartPrintSetup(ChartPrintOption::Monochrome(true)));
         let _ = app.update(Message::ChartPrintDetailsDraft(8, "2".into()));
         app.settings_mut()
@@ -24293,7 +24296,8 @@ mod format_editor_tests {
         let _ = app.update(Message::ApplyChartPrintHeader);
         assert!(app.status.contains("設定しました"), "{}", app.status);
         assert_eq!(app.chart_print_details[8].as_deref(), Some("2"));
-        assert_eq!(app.chart_header_drafts, [None, None]);
+        assert_eq!(app.chart_header_drafts[1], [None, None]);
+        assert_eq!(app.chart_header_drafts[2][0].as_deref(), Some("偶数ページの下書き"));
         assert_eq!(
             app.selected_chart_print_settings()
                 .unwrap()
@@ -38724,7 +38728,7 @@ pub struct App {
     chart_height: String,
     chart_title: String,
     chart_header_variant: ChartPrintHeaderVariant,
-    chart_header_drafts: [Option<String>; 2],
+    chart_header_drafts: [[Option<String>; 2]; 3],
     chart_header_slot: usize,
     chart_print_details: [Option<String>; 12],
     chart_axis_title_drafts: [String; 2],
@@ -42527,6 +42531,14 @@ impl App {
         ))
     }
 
+    fn chart_header_variant_index(&self) -> usize {
+        match self.chart_header_variant {
+            ChartPrintHeaderVariant::Ordinary => 0,
+            ChartPrintHeaderVariant::First => 1,
+            ChartPrintHeaderVariant::Even => 2,
+        }
+    }
+
     fn chart_print_header_values<'a>(&'a self, print: &'a PrintSettings) -> [&'a str; 2] {
         let fields = print.header_footer_variants.as_ref();
         let (header, footer) = match self.chart_header_variant {
@@ -42536,10 +42548,8 @@ impl App {
             }),
             ChartPrintHeaderVariant::Even => fields.map_or(("", ""), |f| f.even_text(print)),
         };
-        [
-            self.chart_header_drafts[0].as_deref().unwrap_or(header),
-            self.chart_header_drafts[1].as_deref().unwrap_or(footer),
-        ]
+        let drafts = &self.chart_header_drafts[self.chart_header_variant_index()];
+        [drafts[0].as_deref().unwrap_or(header), drafts[1].as_deref().unwrap_or(footer)]
     }
 
     fn chart_print_detail_values(&self, print: &PrintSettings) -> [String; 12] {
@@ -54176,10 +54186,10 @@ impl App {
             }
             Message::ChartPrintHeaderVariant(variant) => {
                 self.chart_header_variant = variant;
-                self.chart_header_drafts = Default::default();
             }
             Message::ChartPrintHeaderDraft(index, value) => {
-                if let Some(draft) = self.chart_header_drafts.get_mut(index) {
+                let variant = self.chart_header_variant_index();
+                if let Some(draft) = self.chart_header_drafts[variant].get_mut(index) {
                     *draft = Some(value);
                 }
             }
@@ -54206,11 +54216,11 @@ impl App {
                 let Some(chart) = self.selected_chart_print_target() else {
                     return Task::none();
                 };
-                let reset_header = matches!(
+                let reset_headers = matches!(
                     &message,
-                    Message::ApplyChartPrintHeader
-                        | Message::ChartPrintSetup(ChartPrintOption::InheritSheetHeader)
+                    Message::ChartPrintSetup(ChartPrintOption::InheritSheetHeader)
                 );
+                let apply_header = matches!(&message, Message::ApplyChartPrintHeader);
                 let reset_details = matches!(
                     &message,
                     Message::ApplyChartPrintDetails
@@ -54265,8 +54275,11 @@ impl App {
                         })
                 };
                 if edited.is_ok() {
-                    if reset_header {
+                    if reset_headers {
                         self.chart_header_drafts = Default::default();
+                    } else if apply_header {
+                        let variant = self.chart_header_variant_index();
+                        self.chart_header_drafts[variant] = Default::default();
                     }
                     if reset_details {
                         self.chart_print_details = Default::default();
