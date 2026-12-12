@@ -65097,6 +65097,11 @@ fn canvas_event_cursor(
                 .filter(|position| dragging || bounds.contains(*position))
                 .map_or(cursor, Cursor::Available)
         }
+        (canvas::Event::Mouse(Event::ButtonReleased(Button::Left)), Cursor::Available(_))
+            if pending.is_some_and(|position| !bounds.contains(position)) =>
+        {
+            pending.take().map_or(cursor, Cursor::Available)
+        }
         (canvas::Event::Window(iced::window::Event::RedrawRequested(_)), Cursor::Unavailable)
             if dragging =>
         {
@@ -65134,6 +65139,25 @@ fn canvas_event_cursor(
         }
         _ => cursor,
     }
+}
+
+#[test]
+fn an_outside_drag_release_does_not_leave_a_stale_pointer_for_the_next_click() {
+    let bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(300., 100.));
+    let outside = Point::new(-3., 40.);
+    let inside = Point::new(80., 40.);
+    let mut pending = Some(outside);
+    let release = canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    let press = canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let cursor = mouse::Cursor::Available(inside);
+    assert_eq!(
+        canvas_event_cursor(&release, cursor, bounds, true, &mut pending).position(),
+        Some(outside)
+    );
+    assert_eq!(
+        canvas_event_cursor(&press, cursor, bounds, false, &mut pending).position(),
+        Some(inside)
+    );
 }
 
 fn matching_sheet_names<'a>(sheets: &'a [Sheet], query: &str) -> impl Iterator<Item = (usize, &'a Sheet)> + use<'a> {
