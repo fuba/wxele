@@ -6,6 +6,19 @@ unset WAYLAND_DISPLAY
 scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
 printf '地域,金額\n大阪,500\n東京,1000\n大阪,900\n東京,3000\n' >"$scratch/input.csv"
+# Automate the output path only; all filtering and file writes use Wxele.
+export PATH="$scratch:$PATH" TABLE_TEST_OUTPUT="$scratch"
+cat >"$scratch/zenity" <<'PICKER'
+#!/bin/sh
+for arg do
+    case "$arg" in
+        --filename=*.tsv) echo "$TABLE_TEST_OUTPUT/table.tsv"; exit 0 ;;
+        --filename=*.csv) echo "$TABLE_TEST_OUTPUT/table.csv"; exit 0 ;;
+    esac
+done
+exit 1
+PICKER
+chmod +x "$scratch/zenity"
 "$1" --open "$scratch/input.csv" --ribbon ホーム &
 app=$!
 trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; rm -rf -- "$scratch"' EXIT
@@ -63,6 +76,15 @@ choose 85 4
 click 140 424
 click 140 356
 check 85 東京
+click 238 16
+click 590 67
+click 658 67
+printf '\357\273\277東京,1000\r\n東京,3000\r\n' >"$scratch/expected"
+cmp "$scratch/expected" "$scratch/table.csv"
+printf '\357\273\277東京\t1000\r\n東京\t3000\r\n' >"$scratch/expected"
+cmp "$scratch/expected" "$scratch/table.tsv"
+echo 'CSV and TSV contain exactly the two visible records.'
+click 310 16
 choose 85 0
 check 85 地域
 ISOLATED

@@ -35,7 +35,9 @@ impl App {
             self.status = format!("出力先に .{extension} ファイルを指定してください");
             return;
         }
-        let result = formats::delimited::encode(&sheets[self.sheet], extension)
+        let sheet = &sheets[self.sheet];
+        let visible = self.filtered_sheet_rows(sheet);
+        let result = formats::delimited::encode(sheet, extension, visible.as_deref())
             .and_then(|bytes| formats::atomic_write_with_replacement(path, &bytes, false));
         match result {
             Ok(()) => {
@@ -43,7 +45,11 @@ impl App {
                 self.suggested_save_path = None;
                 self.path = self.doc().path.as_ref()
                     .map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-                self.status = format!("現在のシートの表示値を出力しました。ブックは別途保存してください（{}）", path.display());
+                let scope = visible.as_ref().map_or_else(
+                    || "シート全体".to_owned(),
+                    |rows| format!("絞り込み結果の{}行", rows.len()),
+                );
+                self.status = format!("{scope}を出力しました。ブックは別途保存してください（{}）", path.display());
             }
             Err(_) if path.exists() => {
                 self.status = "同名のファイルがあります。新しい名前で出力してください".into();

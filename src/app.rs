@@ -341,6 +341,35 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn filtered_table_export_uses_visible_records_and_rejects_empty_results() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        for (r, region) in [(1, "地域"), (2, "東京"), (3, "大阪"), (60000, "東京")] {
+            sheets[0].ensure_cell(r, 1).input = region.into();
+            sheets[0].ensure_cell(r, 2).input = format!("=ROW()*2");
+        }
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        let _ = app.update(Message::Filter("@A=東京".into()));
+        let _ = app.update(Message::ApplyFilter);
+        let dir = std::env::temp_dir().join(new_chart_id());
+        std::fs::create_dir(&dir).unwrap();
+        for (ext, sep) in [("csv", ","), ("tsv", "\t")] {
+            let path = dir.join(format!("sales.{ext}"));
+            app.write_table(&path, ext);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(),
+                format!("\u{feff}東京{sep}4\r\n東京{sep}120000\r\n"));
+            std::fs::remove_file(path).unwrap();
+        }
+        let _ = app.update(Message::Filter("@A=京都".into()));
+        let path = dir.join("empty.csv");
+        app.write_table(&path, "csv");
+        assert!(!path.exists());
+        assert!(app.status.contains("一致する行がありません"));
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
     fn copy_filtered_rows_between_tabs_preserves_source_view() {
         let mut app = app();
         app.capture_path = Some("no-native-clipboard.png".into());

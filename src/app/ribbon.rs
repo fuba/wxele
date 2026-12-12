@@ -8998,14 +8998,15 @@ impl App {
                                 "上書きする直前のファイルを読み取り専用で開きます",
                             ),
                             (kind == Kind::Spreadsheet && !self.on_chart_sheet()).then(|| {
+                                let filtered = self.filter_active && !self.filter.is_empty();
                                 row![
                                     hint(
-                                        command(IconKind::Save, "CSV", Message::ExportTable("csv")),
-                                        "現在のシートの表示値を新しいCSVに出力",
+                                        command(IconKind::Save, if filtered { "抽出CSV" } else { "CSV" }, Message::ExportTable("csv")),
+                                        if filtered { "絞り込みに一致した行だけをCSVに出力。全行を出力するには絞り込みを解除" } else { "現在のシート全体をCSVに出力" },
                                     ),
                                     hint(
-                                        command(IconKind::Save, "TSV", Message::ExportTable("tsv")),
-                                        "現在のシートの表示値を新しいTSVに出力",
+                                        command(IconKind::Save, if filtered { "抽出TSV" } else { "TSV" }, Message::ExportTable("tsv")),
+                                        if filtered { "絞り込みに一致した行だけをTSVに出力。全行を出力するには絞り込みを解除" } else { "現在のシート全体をTSVに出力" },
                                     )
                                 ].spacing(2)
                             })

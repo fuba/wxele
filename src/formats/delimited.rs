@@ -82,15 +82,27 @@ pub(super) fn read(path: &Path, extension: &str) -> Result<Document> {
     Ok(doc)
 }
 
-pub fn encode(sheet: &Sheet, extension: &str) -> Result<Vec<u8>> {
+pub fn encode(
+    sheet: &Sheet,
+    extension: &str,
+    visible: Option<&std::collections::BTreeSet<u32>>,
+) -> Result<Vec<u8>> {
     let delimiter = separator(extension)?;
     let (height, width) = sheet.cells.keys().filter_map(|key| parse_address(key))
         .fold((1, 1), |(h, w), (row, col)| (h.max(row), w.max(col)));
-    if u64::from(height) * u64::from(width) > MAX_CELLS {
+    let count = visible.map_or(height as u64, |rows| rows.len() as u64);
+    if count == 0 {
+        return Err("絞り込みに一致する行がありません".into());
+    }
+    if count * u64::from(width) > MAX_CELLS {
         return Err("テキスト出力は10万セル以内で指定してください".into());
     }
     let mut out = String::from("\u{feff}");
-    for r in 1..=height {
+    let rows: Box<dyn Iterator<Item = u32> + '_> = match visible {
+        Some(rows) => Box::new(rows.iter().copied()),
+        None => Box::new(1..=height),
+    };
+    for r in rows {
         for c in 1..=width {
             if c > 1 {
                 out.push(delimiter);
@@ -132,7 +144,7 @@ mod tests {
         assert_eq!(sheet.cell(2, 1).unwrap().display, "00123");
         assert_eq!(sheet.cell(2, 4).unwrap().display, "=2+2");
         assert_eq!(sheet.cell(3, 1).unwrap().display, "12345678901234567890");
-        assert_eq!(encode(sheet, "csv").unwrap(), source.as_bytes());
+        assert_eq!(encode(sheet, "csv", None).unwrap(), source.as_bytes());
         sheet.ensure_cell(4, 3).input = "=SUM(C2:C3)".into();
         let book = dir.join("商品.xlsx");
         formats::save(&mut doc, &book).unwrap();
@@ -143,7 +155,7 @@ mod tests {
         assert_eq!(sheet.cell(2, 4).unwrap().display, "=2+2");
         assert_eq!(sheet.cell(3, 1).unwrap().display, "12345678901234567890");
         let tsv = dir.join("商品.tsv");
-        fs::write(&tsv, encode(sheet, "tsv").unwrap()).unwrap();
+        fs::write(&tsv, encode(sheet, "tsv", None).unwrap()).unwrap();
         let Content::Sheets(imported) = formats::open(&tsv).unwrap().content else { unreachable!() };
         assert_eq!(imported[0].cell(4, 3).unwrap().input, "150");
         assert_eq!(imported[0].cell(2, 2).unwrap().display, "東京,大阪\n\"引用\"");
