@@ -53,6 +53,16 @@ sleep 0.45
 result=$(timeout 3 xclip -selection clipboard -o)
 printf 'Filtered clipboard: %s\n' "$result"
 test "$result" = $'東京\t1000\n東京\t3000'
+# Status bar uses only the selected visible rows. Count includes text.
+check_summary() {
+    click "$1" 841
+    result=$(timeout 3 xclip -selection clipboard -o)
+    echo "Summary expected $2, copied $result"
+    test "$result" = "$2"
+}
+check_summary 690 2000
+check_summary 745 4
+check_summary 803 4000
 choose 165 6
 check 165 3000
 choose 165 1

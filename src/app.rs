@@ -8437,6 +8437,24 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn summary_copies_unrounded_numbers_and_preserves_small_balances() {
+        let mut app = app();
+        for (row, value) in [(1, "10000000000000000"), (2, "1"), (3, "-10000000000000000")] {
+            let _ = app.update(Message::Select(row, 1));
+            let _ = app.update(Message::CellInput(value.into()));
+            app.commit();
+        }
+        app.select_cells((1, 1), (3, 1));
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        let items = app.sheet_summary_items(&ss[0]).unwrap();
+        assert_eq!(items[0].value, (1.0_f64 / 3.0).to_string());
+        assert_eq!(items[1].value, "3");
+        assert_eq!(items[2].value, "1");
+        let _ = app.update(Message::CopySummary(items[2].label, items[2].value.clone()));
+        assert_eq!(app.status, "合計をコピーしました");
+    }
+
+    #[test]
     fn selection_summary_counts_cells_and_uses_underlying_numeric_values() {
         let mut app = app();
         for (row, value) in [(1, "2"), (2, "=4+2"), (3, "'100")] {
@@ -37366,6 +37384,7 @@ pub enum CellPalette {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    CopySummary(&'static str, String),
     FileRibbon(crate::ui_abi::FileCommand),
     PrintTarget(PrintTarget),
     IgnorePrintArea(bool),
@@ -38823,7 +38842,14 @@ struct SelectionSummary {
     sheet: (usize, usize),
     selection: [(u32, u32); 2],
     filter: Option<String>,
-    text: String,
+    items: Vec<SummaryItem>,
+}
+
+#[derive(Clone)]
+struct SummaryItem {
+    label: &'static str,
+    caption: String,
+    value: String,
 }
 
 type GridNotes = std::collections::BTreeMap<(u32, u32), String>;
@@ -48152,6 +48178,11 @@ impl App {
                     }
                     self.persist();
                 }
+            }
+            Message::CopySummary(label, value) => {
+                self.sheet_clipboard = None;
+                self.status = format!("{label}をコピーしました");
+                return iced::clipboard::write(value);
             }
             Message::Copy | Message::Cut => {
                 let cut = matches!(message, Message::Cut);
@@ -62338,7 +62369,13 @@ impl App {
         })
     }
 
+    #[cfg(test)]
     fn sheet_selection_summary(&self, sheet: &Sheet) -> Option<String> {
+        Some(self.sheet_summary_items(sheet)?.into_iter()
+            .map(|item| item.caption).collect::<Vec<_>>().join("  "))
+    }
+
+    fn sheet_summary_items(&self, sheet: &Sheet) -> Option<Vec<SummaryItem>> {
         if self.grid_selection_dragging
             || self.selected == self.end
             || sheet.chart_sheet_print.is_some()
@@ -62357,13 +62394,14 @@ impl App {
             && summary.selection == selection
             && summary.filter.as_deref() == filter
         {
-            return Some(summary.text.clone());
+            return Some(summary.items.clone());
         }
         let (top, left, bottom, right) = self.selected_range();
         let filtered = self.filtered_sheet_rows(sheet);
         let mut count = 0;
         let mut numbers = 0;
-        let mut sum = 0.;
+        let mut sum = 0.0_f64;
+        let mut correction = 0.0;
         let row_visible = |row| {
             filtered.as_deref().is_none_or(|rows| rows.contains(&row)) && sheet.row_height(row) > 0.
         };
@@ -62374,7 +62412,14 @@ impl App {
                 count += 1;
                 if let Some(number) = cell.number() {
                     numbers += 1;
-                    sum += number;
+                    // Neumaier summation retains small amounts across large cancellations.
+                    let next = sum + number;
+                    correction += if sum.abs() >= number.abs() {
+                        (sum - next) + number
+                    } else {
+                        (number - next) + sum
+                    };
+                    sum = next;
                 }
             }
         };
@@ -62407,7 +62452,13 @@ impl App {
                 }
             }
         }
-        let text = if numbers > 0 && sum.is_finite() {
+        let sum = sum + correction;
+        let count_item = SummaryItem {
+            label: "件数",
+            caption: format!("件数 {count}"),
+            value: count.to_string(),
+        };
+        let items = if numbers > 0 && sum.is_finite() {
             let concise = |value: f64| {
                 if value != 0. && !(1e-9..1e12).contains(&value.abs()) {
                     format!("{value:.6e}")
@@ -62415,21 +62466,22 @@ impl App {
                     crate::number_format::numeric(&value.to_string(), "General")
                 }
             };
-            format!(
-                "平均 {}  件数 {count}  合計 {}",
-                concise(sum / f64::from(numbers)),
-                concise(sum)
-            )
+            let metric = |label: &'static str, value: f64| SummaryItem {
+                label,
+                caption: format!("{label} {}", concise(value)),
+                value: value.to_string(),
+            };
+            vec![metric("平均", sum / f64::from(numbers)), count_item, metric("合計", sum)]
         } else {
-            format!("件数 {count}")
+            vec![count_item]
         };
         self.selection_summary_cache.replace(Some(SelectionSummary {
             sheet: sheet_key,
             selection,
             filter: filter.map(str::to_owned),
-            text: text.clone(),
+            items: items.clone(),
         }));
-        Some(text)
+        Some(items)
     }
 
     fn remember_sheet_view_origin(&mut self) {
@@ -63403,14 +63455,22 @@ impl App {
                         status = status
                             .push(self.sheet_navigation(sheets))
                             .push(widget::rule::vertical(1));
-                        if let Some(summary) = self.sheet_selection_summary(&sheets[self.sheet]) {
-                            status = status
-                                .push(
-                                    text(summary)
+                        if let Some(items) = self.sheet_summary_items(&sheets[self.sheet]) {
+                            for item in items {
+                                status = status.push(widget::tooltip(
+                                    button(text(item.caption)
                                         .size(layout.status_text_size)
-                                        .wrapping(text::Wrapping::None),
-                                )
-                                .push(widget::rule::vertical(1));
+                                        .wrapping(text::Wrapping::None))
+                                        .padding([0, 4])
+                                        .style(button::text)
+                                        .on_press(Message::CopySummary(item.label, item.value)),
+                                    container(text("数値をコピー").size(12))
+                                        .padding(5)
+                                        .style(container::rounded_box),
+                                    widget::tooltip::Position::Top,
+                                ));
+                            }
+                            status = status.push(widget::rule::vertical(1));
                         }
                     }
                 }
