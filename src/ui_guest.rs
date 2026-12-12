@@ -5842,6 +5842,7 @@ pub extern "C" fn data_controls(read_only: i32, active: i32, section: i32) -> u6
         (Descending as u8 + 1) | enable_sort,
         (KeyColumn as u8 + 1) | enable_sort,
         (Header as u8 + 1) | enable_sort,
+        (SortReading as u8 + 1) | enable_sort,
         (FilterQuery as u8 + 1) | RIBBON_CONTROL_ENABLED,
         (if active != 0 {
             FilterActive
@@ -5856,7 +5857,6 @@ pub extern "C" fn data_controls(read_only: i32, active: i32, section: i32) -> u6
         }) as u8
             + 1)
             | RIBBON_CONTROL_ENABLED,
-        0,
     ])
 }
 
@@ -5953,6 +5953,7 @@ pub extern "C" fn data_button(index: u32, part: u32) -> u64 {
             Some(Descending) => ("降順", &DOWN, button_metrics),
             Some(KeyColumn) => ("キー列（空欄は左端）", &[], [116, 0, 0, 11, 3, 0, 0, 0]),
             Some(Header) => ("先頭行は見出し", &[], [0, 0, 0, 10, 0, 0, 0, 0]),
+            Some(SortReading) => ("読み順", &[], [0, 0, 0, 11, 0, 0, 0, 0]),
             Some(FilterQuery) => ("行の絞り込み", &[], [110, 0, 0, 12, 4, 0, 0, 0]),
             Some(FilterInactive) => ("すべての行", &[], [0, 0, 0, 9, 0, 0, 0, 0]),
             Some(FilterActive) => ("適用中", &[], [0, 0, 0, 9, 0, 0, 0, 0]),

@@ -7493,7 +7493,7 @@ mod tests {
     fn bundled_guest_describes_data_buttons_and_disables_read_only_sort() {
         for read_only in [false, true] {
             let buttons: Vec<_> = data_controls(read_only, false, DataSection::SortAndFilter)
-                .take(4)
+                .take(5)
                 .map(|(item, enabled)| {
                     let label = match item {
                         DataControl::Ascending | DataControl::Descending => {
@@ -7512,7 +7512,8 @@ mod tests {
                     ("昇順", !read_only),
                     ("降順", !read_only),
                     ("キー列（空欄は左端）", !read_only),
-                    ("先頭行は見出し", !read_only)
+                    ("先頭行は見出し", !read_only),
+                    ("読み順", !read_only)
                 ]
             );
         }
@@ -7523,7 +7524,7 @@ mod tests {
         for (active, status, command) in [(false, "すべての行", "適用"), (true, "適用中", "解除")]
         {
             let controls: Vec<_> = data_controls(true, active, DataSection::SortAndFilter)
-                .skip(4)
+                .skip(5)
                 .map(|(item, enabled)| {
                     let label = match item {
                         DataControl::ApplyFilter | DataControl::ClearFilter => {

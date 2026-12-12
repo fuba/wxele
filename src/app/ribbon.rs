@@ -15678,6 +15678,18 @@ impl App {
                                     .on_toggle_maybe(enabled.then_some(Message::SortHeader)),
                             );
                         }
+                        DataControl::SortReading => {
+                            let spec = ui_runtime::data_field(item);
+                            sort_fields = sort_fields.push(widget::tooltip(
+                                checkbox(self.sort_reading)
+                                    .label(&spec.label)
+                                    .text_size(spec.text_size)
+                                    .on_toggle_maybe(enabled.then_some(Message::SortReading)),
+                                container(text("ルビを使って並べ替えます。読みがない部分は元の文字で比較します。").size(12))
+                                    .padding(7).style(container::rounded_box),
+                                widget::tooltip::Position::Bottom,
+                            ));
+                        }
                         DataControl::FilterQuery => {
                             let spec = ui_runtime::data_field(item);
                             filter_fields = filter_fields.push(widget::tooltip(

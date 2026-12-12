@@ -10,13 +10,13 @@ pub struct Options {
 #[derive(PartialEq, PartialOrd)]
 enum SortKey {
     Number(f64),
-    Text(String),
+    Text(String, Vec<u8>),
     Logical(String),
     Error(String),
 }
 
 impl SortKey {
-    fn for_cell(cell: &Cell) -> Option<Self> {
+    fn for_cell(cell: &Cell, reading: bool) -> Option<Self> {
         if cell.input.is_empty() {
             return None;
         }
@@ -25,6 +25,10 @@ impl SortKey {
             16 => Self::Error(cell.value.to_lowercase()),
             _ => cell.number().map_or_else(
                 || {
+                    if reading {
+                        let (primary, secondary) = reading_key(cell);
+                        return Self::Text(primary, secondary);
+                    }
                     Self::Text(
                         cell.value
                             .nfc()
@@ -32,6 +36,7 @@ impl SortKey {
                             .to_lowercase()
                             .nfc()
                             .collect(),
+                        Vec::new(),
                     )
                 },
                 Self::Number,
@@ -233,6 +238,16 @@ pub fn apply(
     selection: PrintArea,
     options: Options,
 ) -> Result<bool> {
+    apply_with_reading(doc, index, selection, options, false)
+}
+
+pub(crate) fn apply_with_reading(
+    doc: &mut Document,
+    index: usize,
+    selection: PrintArea,
+    options: Options,
+    reading: bool,
+) -> Result<bool> {
     validate(selection, doc.sheet_cell_limits())?;
     if !(selection.1..=selection.3).contains(&options.column) {
         return Err("並べ替えのキー列を選択範囲の中に指定してください".into());
@@ -258,7 +273,12 @@ pub fn apply(
         }
     }
     let mut rows = (area.0..=area.2)
-        .map(|r| (r, SortKey::for_cell(&effective(sheet, r, options.column))))
+        .map(|r| {
+            (
+                r,
+                SortKey::for_cell(&effective(sheet, r, options.column), reading),
+            )
+        })
         .collect::<Vec<_>>();
     rows.sort_by(|a, b| match (&a.1, &b.1) {
         // Blank cells stay last in both directions. Formula empty strings have a text key.
@@ -380,11 +400,89 @@ pub fn apply(
     next.dirty = true;
     next.recalculate();
     if refit_phonetic_rows && let Content::Sheets(sheets) = &mut next.content {
-        crate::layout::TextEngine::default().with_document_language(
-            next.package.as_deref(),
-            |engine| crate::cells::refresh_automatic_row_heights(&mut sheets[index], engine),
-        )?;
+        crate::layout::TextEngine::default()
+            .with_document_language(next.package.as_deref(), |engine| {
+                crate::cells::refresh_automatic_row_heights(&mut sheets[index], engine)
+            })?;
     }
     *doc = next;
     Ok(true)
+}
+
+// Keep unannotated parts of names. Spreadsheet phonetic offsets count UTF-16 units.
+fn reading_key(cell: &Cell) -> (String, Vec<u8>) {
+    let mut value = cell.value.clone();
+    if cell.has_current_phonetic() {
+        let base = cell.input.strip_prefix('\'').unwrap_or(&cell.input);
+        let runs = cell.effective_phonetic_runs(base);
+        if !runs.is_empty() {
+            let units: Vec<_> = base.encode_utf16().collect();
+            let mut offset = 0;
+            value.clear();
+            for run in runs.iter() {
+                value.push_str(&String::from_utf16_lossy(&units[offset..run.start]));
+                value.push_str(&run.text);
+                offset = run.end;
+            }
+            value.push_str(&String::from_utf16_lossy(&units[offset..]));
+        }
+    }
+    let mut primary = String::new();
+    let mut marks = Vec::new();
+    for ch in value.nfkc().flat_map(char::to_lowercase).nfd() {
+        if matches!(ch, '\u{3099}' | '\u{309a}')
+            && let Some(last) = marks.last_mut()
+        {
+            *last = if ch == '\u{3099}' { 2 } else { 4 };
+            continue;
+        }
+        let kana = match ch {
+            'ァ'..='ヶ' | 'ヽ' | 'ヾ' => char::from_u32(ch as u32 - 0x60).unwrap(),
+            _ => ch,
+        };
+        let large = match kana {
+            'ぁ' => 'あ',
+            'ぃ' => 'い',
+            'ぅ' => 'う',
+            'ぇ' => 'え',
+            'ぉ' => 'お',
+            'ゃ' => 'や',
+            'ゅ' => 'ゆ',
+            'ょ' => 'よ',
+            'っ' => 'つ',
+            'ゎ' => 'わ',
+            'ゕ' => 'か',
+            'ゖ' => 'け',
+            _ => kana,
+        };
+        primary.push(large);
+        marks.push(u8::from(large == kana));
+    }
+    (primary, marks)
+}
+
+#[test]
+fn partial_reading_keys_keep_unannotated_text_and_normalize_kana() {
+    let mut cell = Cell::default();
+    cell.input = "🦀青木さん".into();
+    cell.value = cell.input.clone();
+    cell.original_input = Some(cell.input.clone());
+    cell.phonetic_text = Some("アオキ".into());
+    cell.phonetic_runs = vec![PhoneticRun {
+        start: 2,
+        end: 4,
+        text: "アオキ".into(),
+    }];
+    assert_eq!(reading_key(&cell).0, "🦀あおきさん");
+    cell.input = "別人".into();
+    cell.value = cell.input.clone();
+    assert_eq!(reading_key(&cell).0, "別人");
+    let key = |s: &str| {
+        reading_key(&Cell {
+            value: s.into(),
+            ..Default::default()
+        })
+    };
+    assert_eq!(key("ｶﾞ"), key("が"));
+    assert!(key("は") < key("ば") && key("ば") < key("ぱ"));
 }

@@ -30337,6 +30337,62 @@ mod format_editor_tests {
         assert_eq!(app.tabs[0].undo.len(), n);
     }
     #[test]
+    fn roster_reading_sort_keeps_names_readings_and_addresses_together() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else {
+            unreachable!()
+        };
+        ss[0].ensure_cell(1, 1).input = "氏名".into();
+        for (r, name, reading, city) in [
+            (2, "山田", "やまだ", "大阪"),
+            (3, "青木", "ｱｵｷ", "東京"),
+            (4, "青樹", "あおき", "京都"),
+        ] {
+            let c = ss[0].ensure_cell(r, 1);
+            c.input = name.into();
+            c.original_input = Some(name.into());
+            c.phonetic_text = Some(reading.into());
+            c.phonetic_runs = vec![PhoneticRun {
+                start: 0,
+                end: 2,
+                text: reading.into(),
+            }];
+            c.show_phonetic = r != 3;
+            ss[0].ensure_cell(r, 2).input = city.into();
+        }
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        app.select_cells((1, 1), (4, 2));
+        let _ = app.update(Message::SortHeader(true));
+        let _ = app.update(Message::SortReading(true));
+        let _ = app.update(Message::Sort(true));
+        let check = |doc: &Document| {
+            let Content::Sheets(ss) = &doc.content else {
+                unreachable!()
+            };
+            let cells = &ss[0].cells;
+            assert_eq!(cells["A1"].input, "氏名");
+            assert_eq!(cells["A2"].input, "青木");
+            assert_eq!(cells["B2"].input, "東京");
+            assert_eq!(cells["A3"].input, "青樹");
+            assert_eq!(cells["B3"].input, "京都");
+            assert_eq!(cells["A4"].phonetic_text.as_deref(), Some("やまだ"));
+            assert_eq!(cells["B4"].input, "大阪");
+        };
+        check(app.doc());
+        let path = std::env::temp_dir().join(format!("{}.xlsx", new_chart_id()));
+        formats::save(&mut app.doc().clone(), &path).unwrap();
+        let reopened = formats::open(&path);
+        std::fs::remove_file(path).unwrap();
+        check(&reopened.unwrap());
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else {
+            unreachable!()
+        };
+        assert_eq!(ss[0].cells["A2"].input, "山田");
+    }
+
+    #[test]
     fn sorting_ribbon_options_history_and_noop() {
         let mut app = app();
         app.selected = (1, 1);
@@ -37466,6 +37522,7 @@ pub enum Message {
     Merge,
     Sort(bool),
     SortHeader(bool),
+    SortReading(bool),
     SortColumn(String),
     Filter(String),
     ApplyFilter,
@@ -38794,6 +38851,7 @@ pub struct App {
     page_border_target: formats::PageBorderTarget,
     page_border_color_draft: Option<ColumnDraft>,
     sort_header: bool,
+    sort_reading: bool,
     sort_column: String,
     sheet_clipboard: Option<(String, String, crate::sheet_clipboard::CopyBuffer)>,
     native_clipboard: Option<arboard::Clipboard>,
@@ -39917,6 +39975,7 @@ impl App {
     ) -> Self {
         let mut app = Self {
             sort_header: false,
+            sort_reading: false,
             sort_column: String::new(),
             sheet_clipboard: None,
             native_clipboard: None,
@@ -50148,6 +50207,7 @@ impl App {
             }
             Message::Sort(ascending) => self.sort(ascending),
             Message::SortHeader(v) => self.sort_header = v,
+            Message::SortReading(v) => self.sort_reading = v,
             Message::SortColumn(v) => self.sort_column = v,
             Message::Filter(s) => {
                 if self.filter_active
@@ -62791,7 +62851,7 @@ impl App {
             c
         };
         let mut next = self.doc().clone();
-        match crate::sheet_clipboard::sorting::apply(
+        match crate::sheet_clipboard::sorting::apply_with_reading(
             &mut next,
             self.sheet,
             selection,
@@ -62800,6 +62860,7 @@ impl App {
                 ascending,
                 header: self.sort_header,
             },
+            self.sort_reading,
         ) {
             Ok(true) => {
                 self.checkpoint_sheet_selection();
