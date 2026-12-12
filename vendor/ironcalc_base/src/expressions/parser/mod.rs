@@ -444,7 +444,11 @@ impl<'a> Parser<'a> {
                 return Some(i as u32);
             }
         }
-        None
+        let name = name.to_lowercase();
+        worksheets
+            .iter()
+            .position(|sheet| sheet.to_lowercase() == name)
+            .map(|index| index as u32)
     }
 
     // Returns:

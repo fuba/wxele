@@ -1080,7 +1080,7 @@ mod format_editor_tests {
                 new_chart_id()
             ));
             if let Content::Sheets(sheets) = &mut app.doc_mut().content {
-                let mut source = Sheet::new("売上 O'Brien");
+                let mut source = Sheet::new("売上 O'Brien Việt");
                 source.ensure_cell(2, 2).set_user_input("2".into());
                 source.ensure_cell(3, 2).set_user_input("3".into());
                 sheets.push(source);
@@ -1097,8 +1097,8 @@ mod format_editor_tests {
             assert_eq!(app.sheet, 1);
             assert!(app.formula_reference.is_some_and(|reference| !reference.dragging));
             let _ = app.update(Message::GridFinishDrag(None));
-            assert_eq!(app.cell_input, "=SUM('売上 O''Brien'!B2:B3");
-            let _ = app.update(Message::CellInput("=SUM('売上 O''Brien'!B2:B3)".into()));
+            assert_eq!(app.cell_input, "=SUM('売上 O''Brien Việt'!B2:B3");
+            let _ = app.update(Message::CellInput("=SUM('売上 O''Brien Việt'!B2:B3)".into()));
             let _ = app.update(Message::ApplyCellDraft);
             assert_eq!((app.sheet, app.selected), (0, (1, 4)));
             assert!(app.formula_edit_origin.is_none());
@@ -1108,7 +1108,7 @@ mod format_editor_tests {
                 unreachable!()
             };
             let result = sheets[0].cell(1, 4).unwrap();
-            assert_eq!(result.input, "=SUM('売上 O''Brien'!B2:B3)");
+            assert_eq!(result.input, "=SUM('売上 O''Brien Việt'!B2:B3)");
             assert_eq!(result.number(), Some(5.));
             assert_eq!(sheets[1].cell(2, 2).unwrap().number(), Some(2.));
             let _ = app.update(Message::CellInput("=(".into()));
@@ -1119,14 +1119,14 @@ mod format_editor_tests {
             assert_eq!((app.sheet, app.selected), (0, (1, 4)));
             assert_eq!(app.cell_input, result.input);
             assert!(app.formula_reference.is_none());
-            let _ = app.update(Message::CellInput("=SUM('売上 o''brien'!".into()));
+            let _ = app.update(Message::CellInput("=SUM('売上 o''brien VIỆT'!".into()));
             assert_eq!(app.sheet, 1);
             let _ = app.update(Message::GridSelectSheet(0));
             assert_eq!(app.sheet, 1);
             let _ = app.update(Message::GridSelect(3, 2));
             let _ = app.update(Message::GridFinishSelection(Some((3, 2))));
-            assert_eq!(app.cell_input, "=SUM('売上 o''brien'!B3");
-            let _ = app.update(Message::CellInput("=SUM('売上 O''Brien'!B3)".into()));
+            assert_eq!(app.cell_input, "=SUM('売上 o''brien VIỆT'!B3");
+            let _ = app.update(Message::CellInput("=SUM('売上 o''brien VIỆT'!B3)".into()));
             let _ = app.update(Message::ApplyCellDraft);
             assert_eq!((app.sheet, app.selected), (0, (1, 4)));
             let Content::Sheets(sheets) = &app.doc().content else {
@@ -62181,7 +62181,7 @@ impl App {
     }
 
     fn typed_formula_sheet(&self, prefix: &str) -> Option<usize> {
-        let expression = prefix.trim_end().strip_suffix('!')?;
+        let expression = prefix.trim_end().strip_suffix('!')?.to_lowercase();
         if !formula_wants_reference(prefix) {
             return None;
         }
@@ -62195,12 +62195,9 @@ impl App {
             let quoted = format!("'{}'", sheet.name.replace('\'', "''"));
             let matches = |name: &str| {
                 expression
-                    .len()
-                    .checked_sub(name.len())
-                    .and_then(|start| expression.split_at_checked(start))
-                    .is_some_and(|(before, suffix)| {
-                        suffix.eq_ignore_ascii_case(name)
-                            && before.trim_end().ends_with(['=', '+', '-', '*', '/', '^', '&', '<', '>', ',', ';', '('])
+                    .strip_suffix(&name.to_lowercase())
+                    .is_some_and(|before| {
+                        before.trim_end().ends_with(['=', '+', '-', '*', '/', '^', '&', '<', '>', ',', ';', '('])
                     })
             };
             matches(&quoted)
