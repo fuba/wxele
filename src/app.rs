@@ -1093,7 +1093,10 @@ mod format_editor_tests {
             assert_eq!(app.cell_input, "=SUM(");
             let _ = app.update(Message::GridSelect(3, 2));
             let _ = app.update(Message::Extend(2, 2));
-            let _ = app.update(Message::GridFinishDrag(Some((2, 2))));
+            let _ = app.update(Message::WindowUnfocused);
+            assert_eq!(app.sheet, 1);
+            assert!(app.formula_reference.is_some_and(|reference| !reference.dragging));
+            let _ = app.update(Message::GridFinishDrag(None));
             assert_eq!(app.cell_input, "=SUM('売上 O''Brien'!B2:B3");
             let _ = app.update(Message::CellInput("=SUM('売上 O''Brien'!B2:B3)".into()));
             let _ = app.update(Message::ApplyCellDraft);
