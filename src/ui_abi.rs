@@ -1831,6 +1831,7 @@ pub enum FileCommand {
     Close,
     OpenPath,
     NewEstimate,
+    NewInvitation,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1852,6 +1853,7 @@ impl FileCommand {
             Self::Close,
             Self::OpenPath,
             Self::NewEstimate,
+            Self::NewInvitation,
         ][code as usize - 1]
     }
 }

@@ -1944,6 +1944,7 @@ fn character_ranges(package: &Package) -> Result<Vec<(Range<usize>, ProjectedRun
                             run.child_ns("rPr", W)
                                 .and_then(|props| props.child_ns("rFonts", W))
                                 .and_then(|fonts| fonts.attr(attribute))
+                                .filter(|name| *name != "sans-serif")
                                 .map(str::to_owned)
                         }),
                     },

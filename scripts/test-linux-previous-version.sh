@@ -48,7 +48,7 @@ grep -q Third "$XDG_STATE_HOME/wxele/session.json"
 echo "External update, unsaved work and previous version all preserved."
 xdotool mousemove --window "$window" 239 18 click 1
 sleep 0.5
-xdotool mousemove --window "$window" 590 85 click 1
+xdotool mousemove --window "$window" 649 85 click 1
 sleep 0.6
 xdotool getwindowname "$window" | grep -F '読み取り専用'
 cmp "$scratch/first.xlsx" "${backups[0]}"

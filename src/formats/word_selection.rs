@@ -1103,7 +1103,10 @@ fn style_formats(
     let initial_probe = probe.clone();
     change(&mut probe);
     let mut formats = Vec::new();
-    if before.font != after.font || probe.font != initial_probe.font {
+    // The editor's generic default is inherited, not a literal Word font name.
+    if before.font != after.font
+        || (probe.font != initial_probe.font && after.font != "sans-serif")
+    {
         formats.push(Format::Font(after.font))
     }
     if before.size != after.size || probe.size != initial_probe.size {

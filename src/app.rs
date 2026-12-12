@@ -9,6 +9,7 @@ mod previous_version;
 mod delimited;
 mod auto_sum;
 mod estimate;
+mod invitation;
 mod picture_fit;
 mod row_filter;
 mod chart_sources;
@@ -37433,6 +37434,7 @@ pub enum Message {
     DocumentPickerOpen(bool),
     New(Kind),
     NewEstimate,
+    NewInvitation,
     Switch(usize),
     Close(usize),
     ConfirmClose,
@@ -46066,6 +46068,7 @@ impl App {
                 return self.update(match action {
                     NewBook => Message::New(Kind::Spreadsheet),
                     NewEstimate => Message::NewEstimate,
+                    NewInvitation => Message::NewInvitation,
                     NewDocument => Message::New(Kind::Document),
                     NewSlides => Message::New(Kind::Presentation),
                     Open => Message::Open,
@@ -46283,13 +46286,17 @@ impl App {
                 }
                 return iced::exit();
             }
-            Message::New(_) | Message::NewEstimate => {
+            Message::New(_) | Message::NewEstimate | Message::NewInvitation => {
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
                 }
                 self.commit();
                 let doc = match message {
                     Message::New(kind) => Document::new(kind),
+                    Message::NewInvitation => match invitation::create() {
+                        Ok(doc) => doc,
+                        Err(error) => { self.status = error; return Task::none(); }
+                    },
                     _ => estimate::create(),
                 };
                 self.tabs.push(Tab::new(doc));

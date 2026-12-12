@@ -4097,7 +4097,7 @@ pub extern "C" fn ribbon_file(document_kind: i32, entering_save_path: i32) -> u6
 fn file_commands(document_kind: i32, group: i32) -> &'static [FileCommand] {
     use FileCommand::*;
     match group {
-        group if group == FileGroup::Create as i32 => &[NewBook, NewDocument, NewSlides, NewEstimate],
+        group if group == FileGroup::Create as i32 => &[NewBook, NewDocument, NewSlides, NewEstimate, NewInvitation],
         group if group == FileGroup::Storage as i32 => &[Open, Browse, Save, SaveAs],
         group if group == FileGroup::Path as i32 => &[OpenPath],
         group if group == FileGroup::Output as i32 && document_kind != 2 => {
@@ -4115,6 +4115,7 @@ fn file_button_label(command: i32) -> &'static str {
     match command {
         id if id == NewBook as i32 => "ブック",
         id if id == NewEstimate as i32 => "見積書",
+        id if id == NewInvitation as i32 => "案内状",
         id if id == NewDocument as i32 => "文書",
         id if id == NewSlides as i32 => "スライド",
         id if id == Open as i32 => "開く",
@@ -4495,6 +4496,7 @@ fn file_icon_commands(command: i32) -> &'static [[u8; 5]] {
     let commands: &[[u8; 5]] = match command {
         id if id == F::NewBook as i32 => &BOOK,
         id if id == F::NewEstimate as i32 => &PAGE_TEXT,
+        id if id == F::NewInvitation as i32 => &PAGE_TEXT,
         id if id == F::NewDocument as i32 => &PAGE_TEXT,
         id if id == F::NewSlides as i32 => &SLIDES,
         id if id == F::Open as i32 || id == F::OpenPath as i32 || id == F::Browse as i32 => {
@@ -6324,7 +6326,7 @@ pub extern "C" fn ribbon_file_commands(document_kind: i32, group: i32) -> u64 {
         .iter()
         .enumerate()
         .fold(0, |plan, (index, command)| {
-            plan | ((*command as u64) << (index * 4))
+            plan | ((*command as u64) << (index * 8))
         })
 }
 

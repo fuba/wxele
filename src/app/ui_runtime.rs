@@ -3170,7 +3170,7 @@ pub(super) struct RibbonButton {
 }
 
 pub(super) fn file_button(command: FileCommand) -> &'static RibbonButton {
-    const COUNT: usize = FileCommand::NewEstimate as usize;
+    const COUNT: usize = FileCommand::NewInvitation as usize;
     static BUTTONS: [OnceLock<RibbonButton>; COUNT] = [const { OnceLock::new() }; COUNT];
     BUTTONS[command as usize - 1].get_or_init(|| {
         UI.with_borrow_mut(|ui| {
@@ -6199,7 +6199,8 @@ pub(super) fn ribbon_file_commands(
             .call(&mut ui.store, (document_kind_code(kind), group as i32))
             .expect("build File ribbon commands in Wasm")
     });
-    ordered_codes(plan).map(FileCommand::from_code)
+    plan.to_le_bytes().into_iter().take_while(|&id| id != 0)
+        .map(|id| FileCommand::from_code(id.into()))
 }
 
 pub(super) fn file_path_submit(saving: bool) -> FileCommand {
@@ -8107,7 +8108,7 @@ mod tests {
             file_button(FileCommand::HandoutPdf).icon,
             file_button(FileCommand::SlidePdf).icon,
         );
-        for id in 1..=FileCommand::NewEstimate as u64 {
+        for id in 1..=FileCommand::NewInvitation as u64 {
             let spec = file_button(FileCommand::from_code(id));
             assert!(
                 spec.icon
