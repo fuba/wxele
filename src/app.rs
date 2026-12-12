@@ -1595,7 +1595,10 @@ mod format_editor_tests {
             assert_eq!(app.sheet_phonetic_size, "5.05");
             let _ = app.update(Message::Undo);
             assert_eq!(font(app.doc()), original);
+            assert_eq!(app.sheet_phonetic_size, "12");
             let _ = app.update(Message::Redo);
+            assert_eq!(font(app.doc()), expected);
+            assert_eq!(app.sheet_phonetic_size, "5.05");
             let _ = app.update(Message::Save);
             assert!(!app.doc().dirty, "{}", app.status);
             let reopened = font(&formats::open(&path).unwrap());
