@@ -341,6 +341,41 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn column_heading_selects_values_and_clears_one_column() {
+        use crate::sheet_edit::Axis;
+        use crate::ui_abi::GridContextCommand as C;
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        for row in 1..=18 {
+            sheets[0].ensure_cell(row, 2).input = format!("番号{row:02}");
+            sheets[0].ensure_cell(row, 3).input = "東京;北".into();
+        }
+        app.doc_mut().recalculate();
+        let open = |app: &mut App, index| {
+            let _ = app.update(Message::OpenGridDimensionMenu {
+                axis: Axis::Column, index, point: iced::Point::new(110., 14.),
+            });
+            let _ = app.update(Message::GridContextCommand(C::FilterColumn));
+        };
+        open(&mut app, 2);
+        let _ = app.update(Message::ColumnFilterItem(3));
+        let _ = app.update(Message::ColumnFilterItem(4));
+        assert_eq!(app.filter, "@B=番号13");
+        open(&mut app, 3);
+        let _ = app.update(Message::ColumnFilterItem(4));
+        assert_eq!(app.filter, "@B=番号13;C~東京%3B北");
+        let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+        let rows = app.filtered_sheet_rows(&sheets[0]).unwrap();
+        assert_eq!(rows.iter().copied().collect::<Vec<_>>(), [13]);
+        open(&mut app, 2);
+        let _ = app.update(Message::ColumnFilterItem(1));
+        assert_eq!(app.filter, "@C~東京%3B北");
+        open(&mut app, 3);
+        let _ = app.update(Message::ColumnFilterItem(0));
+        assert!(!app.filter_active);
+    }
+
+    #[test]
     fn heading_menu_groups_rows_and_toggles_the_clicked_summary() {
         use crate::sheet_edit::Axis;
         use crate::ui_abi::GridContextCommand as C;
@@ -37136,6 +37171,7 @@ pub enum Message {
     },
     WindowUnfocused,
     GridContextCommand(crate::ui_abi::GridContextCommand),
+    ColumnFilterItem(usize),
     GridFill {
         source: PrintArea,
         target: PrintArea,
@@ -38337,6 +38373,7 @@ type PivotNumberFormatDraft = ((usize, usize, (u32, u32), usize), String);
 enum GridContextTarget {
     Cell((u32, u32)),
     Dimension(crate::sheet_edit::Axis, u32),
+    Filter(u32, usize),
 }
 
 #[derive(Clone, Copy)]
@@ -38718,6 +38755,7 @@ pub struct App {
     grid_text_selection: Option<(usize, usize)>,
     grid_selection_dragging: bool,
     grid_context_menu: Option<GridContextMenu>,
+    filter_values: Vec<String>,
     sheet_tab_menu: bool,
     sheet_list_open: bool,
     sheet_list_query: String,
@@ -39839,6 +39877,7 @@ impl App {
             grid_text_selection: None,
             grid_selection_dragging: false,
             grid_context_menu: None,
+            filter_values: Vec::new(),
             sheet_tab_menu: false,
             sheet_list_open: false,
             sheet_list_query: String::new(),
@@ -40925,6 +40964,25 @@ impl App {
         cell_editable: bool,
     ) -> GridContextCommands {
         let (axis, text_cell, phonetics_visible, editable, pivot_value) = match target {
+            GridContextTarget::Filter(col, start) => {
+                let count = self.filter_values.len().saturating_sub(start).min(row_filter::PAGE);
+                let clear = self.filter_active && self.filter.starts_with('@')
+                    && !self.filter.starts_with("@@")
+                    && row_filter::change(&self.filter, col, None) != self.filter;
+                return GridContextCommands {
+                    axis: None, editable: false,
+                    commands: (0..4 + count).map(|i| {
+                        let enabled = match i {
+                            0 => self.filter_active,
+                            1 => clear,
+                            2 => start > 0,
+                            3 => start + count < self.filter_values.len(),
+                            _ => true,
+                        };
+                        (crate::ui_abi::GridContextCommand::FilterColumn, enabled)
+                    }).collect(),
+                };
+            }
             GridContextTarget::Cell((row, col)) => {
                 let cell = sheet.cell(row, col);
                 let text_cell = cell.is_some_and(|cell| {
@@ -46452,10 +46510,36 @@ impl App {
                 return task;
             }
             Message::CloseGridContextMenu => self.grid_context_menu = None,
+            Message::ColumnFilterItem(index) => {
+                let Some(menu) = self.grid_context_menu else { return Task::none() };
+                let GridContextTarget::Filter(col, start) = menu.target else { return Task::none() };
+                let Content::Sheets(sheets) = &self.doc().content else { return Task::none() };
+                if !self.grid_context_commands(&sheets[self.sheet], menu.target, false)
+                    .commands.get(index).is_some_and(|item| item.1) {
+                    return Task::none();
+                }
+                if matches!(index, 2 | 3) {
+                    let next = if index == 2 { start - row_filter::PAGE } else { start + row_filter::PAGE };
+                    self.grid_context_menu = Some(GridContextMenu {
+                        target: GridContextTarget::Filter(col, next), active: None, ..menu
+                    });
+                    return Task::none();
+                }
+                let current = if self.filter_active { self.filter.as_str() } else { "" };
+                self.filter = match index {
+                    0 => String::new(),
+                    1 => row_filter::change(current, col, None),
+                    _ => row_filter::change(current, col, Some(&self.filter_values[start + index - 4])),
+                };
+                self.filter_active = !self.filter.is_empty();
+                self.filter_values = Vec::new();
+                self.grid_context_menu = None;
+                self.reselect_after_filter();
+            }
             Message::GridContextCommand(command) => {
                 use crate::sheet_edit::Axis;
                 use crate::ui_abi::GridContextCommand as C;
-                let Some(GridContextMenu { target, .. }) = self.grid_context_menu.take() else {
+                let Some(GridContextMenu { target, point, .. }) = self.grid_context_menu.take() else {
                     return Task::none();
                 };
                 let Content::Sheets(sheets) = &self.doc().content else {
@@ -46472,6 +46556,13 @@ impl App {
                     return Task::none();
                 }
                 let message = match (command, target) {
+                    (C::FilterColumn, GridContextTarget::Dimension(Axis::Column, col)) => {
+                        self.filter_values = row_filter::values(sheet, col);
+                        self.grid_context_menu = Some(GridContextMenu {
+                            point, target: GridContextTarget::Filter(col, 0), active: None,
+                        });
+                        return Task::none();
+                    }
                     (C::Edit, GridContextTarget::Cell((row, col))) => {
                         Message::GridEditVisibleCell(row, col)
                     }
@@ -61060,6 +61151,9 @@ impl App {
                         ui_runtime::grid_context_key_item(&commands, menu.active, key)
                     {
                         if direction == Named::Enter {
+                            if matches!(menu.target, GridContextTarget::Filter(..)) {
+                                return self.update(Message::ColumnFilterItem(index));
+                            }
                             return self.update(Message::GridContextCommand(commands[index].0));
                         }
                         self.grid_context_menu = Some(GridContextMenu {
@@ -63995,11 +64089,15 @@ impl App {
                         let menu = column![].extend(commands.iter().copied().enumerate().map(
                             |(index, (command, enabled))| {
                                 let active = menu.active == Some(index);
-                                let label = ui_runtime::grid_context_label(
-                                    command,
-                                    matches!(axis, Some(crate::sheet_edit::Axis::Row)),
-                                    *can_edit,
-                                );
+                                let label = if let GridContextTarget::Filter(_, start) = menu.target {
+                                    row_filter::label(&self.filter_values, start, index)
+                                } else {
+                                    ui_runtime::grid_context_label(
+                                        command,
+                                        matches!(axis, Some(crate::sheet_edit::Axis::Row)),
+                                        *can_edit,
+                                    ).to_owned()
+                                };
                                 button(text(label).size(style.text_size))
                                     .width(Length::Fill)
                                     .height(item_height)
@@ -64012,7 +64110,11 @@ impl App {
                                         style
                                     })
                                     .on_press_maybe(
-                                        enabled.then_some(Message::GridContextCommand(command)),
+                                        enabled.then_some(if matches!(menu.target, GridContextTarget::Filter(..)) {
+                                            Message::ColumnFilterItem(index)
+                                        } else {
+                                            Message::GridContextCommand(command)
+                                        }),
                                     )
                                     .into()
                             },

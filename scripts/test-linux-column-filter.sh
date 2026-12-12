@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
+set -euo pipefail
+unset WAYLAND_DISPLAY
+scratch=$(mktemp -d)
+export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
+printf '地域,金額\n大阪,500\n東京,1000\n東京,3000\n' >"$scratch/input.csv"
+"$1" --open "$scratch/input.csv" --ribbon ホーム &
+app=$!
+trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; rm -rf -- "$scratch"' EXIT
+window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
+xdotool windowfocus --sync "$window"
+xdotool windowsize --sync "$window" 1280 850
+sleep 1
+click() {
+    xdotool mousemove --window "$window" "$1" "$2"
+    sleep 0.15
+    xdotool click "${3:-1}"
+    sleep 0.45
+}
+choose() {
+    click "$1" 199 3
+    click "$(($1 + 55))" 322
+    click "$(($1 + 55))" "$((220 + 34 * $2))"
+}
+check() {
+    click "$1" 225
+    xdotool key ctrl+c
+    sleep 0.35
+    result=$(timeout 3 xclip -selection clipboard -o)
+    echo "Expected $2, copied $result"
+    test "$result" = "$2"
+}
+choose 85 6
+check 85 東京
+choose 165 5
+check 165 3000
+choose 165 1
+check 165 1000
+choose 85 0
+check 85 地域
+ISOLATED

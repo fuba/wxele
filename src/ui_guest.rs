@@ -2246,6 +2246,7 @@ pub extern "C" fn grid_context_commands(
             command(Insert, editable),
             command(Delete, editable),
             command(AutoFit, editable),
+            if row { 0 } else { command(FilterColumn, true) },
             command(Hide, editable),
             command(Show, editable),
             command(Group, enabled(if row { D::GroupRows } else { D::GroupColumns })),
@@ -2329,6 +2330,7 @@ pub extern "C" fn grid_context_label(command: u32, row: i32, editable: i32) -> u
         Group => "列をグループ化",
         Ungroup => "列グループ解除",
         ToggleGroup => "折りたたむ／展開",
+        FilterColumn => "値で絞り込む  ›",
     })
 }
 
