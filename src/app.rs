@@ -10066,7 +10066,7 @@ mod format_editor_tests {
                 mouse::Event::ButtonReleased(mouse::Button::Left),
                 mouse::Cursor::Unavailable
             ),
-            Some(Message::GridFinishDrag(None))
+            Some(Message::GridFinishDrag(Some((1, _))))
         ));
         assert!(
             send(
@@ -65094,7 +65094,7 @@ fn canvas_event_cursor(
         (canvas::Event::Mouse(Event::ButtonReleased(Button::Left)), Cursor::Unavailable) => {
             pending
                 .take()
-                .filter(|position| bounds.contains(*position))
+                .filter(|position| dragging || bounds.contains(*position))
                 .map_or(cursor, Cursor::Available)
         }
         (canvas::Event::Window(iced::window::Event::RedrawRequested(_)), Cursor::Unavailable)
