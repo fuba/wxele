@@ -41163,14 +41163,8 @@ impl App {
             docs: self.tabs.iter().map(|t| &t.doc).collect(),
             active: self.active,
         };
-        if let Ok(bytes) = serde_json::to_vec(&session) {
-            let path = recovery_path();
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            if let Err(e) = formats::atomic_write(&path, &bytes) {
-                self.status = format!("自動復旧ファイルの保存に失敗: {e}");
-            }
+        if let Err(e) = write_recovery_session(&recovery_path(), &session) {
+            self.status = format!("自動復旧ファイルの保存に失敗しました。手動で保存してください（{e}）");
         }
     }
     fn recalculate_with_sheet_dimensions(&mut self) {
@@ -65052,6 +65046,33 @@ fn supported(p: &std::path::Path) -> bool {
             .any(|s| e.eq_ignore_ascii_case(s))
     })
 }
+fn write_recovery_session(path: &std::path::Path, session: &impl Serialize) -> crate::Result<()> {
+    let bytes = serde_json::to_vec(session).map_err(|e| format!("復旧データの作成失敗: {e}"))?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("保存先 {} の準備失敗: {e}", parent.display()))?;
+    }
+    formats::atomic_write(path, &bytes)
+}
+
+#[test]
+fn recovery_failure_preserves_previous_session() {
+    let dir = std::env::temp_dir().join(format!("wxele-session-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("state/session.json");
+    let original = serde_json::json!({"docs": [], "active": 0});
+    write_recovery_session(&path, &original).unwrap();
+    let invalid = std::collections::BTreeMap::from([((1, 2), 3)]);
+    let error = write_recovery_session(&path, &invalid).unwrap_err();
+    assert!(error.contains("復旧データの作成失敗"));
+    let error = write_recovery_session(&path.join("session.json"), &original).unwrap_err();
+    assert!(error.contains("準備失敗"));
+    assert_eq!(std::fs::read(&path).unwrap(), serde_json::to_vec(&original).unwrap());
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_dir(path.parent().unwrap()).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
 fn recovery_path() -> PathBuf {
     let base = std::env::var_os(if cfg!(windows) {
         "LOCALAPPDATA"

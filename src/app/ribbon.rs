@@ -2606,7 +2606,12 @@ impl App {
         };
         let active_tab = ui_runtime::ribbon_active_tab(self.ribbon_tab, visible, chart_sheet);
         let appearance = ui_runtime::ribbon_tab_appearance(active_tab, self.ribbon_collapsed);
-        let strip = ui_runtime::ribbon_strip();
+        let compact_sheet = !preview && matches!(kind, Kind::Spreadsheet);
+        let mut strip = ui_runtime::ribbon_strip();
+        if compact_sheet {
+            strip.height = SHEET_HEADER_HEIGHT + 4;
+        }
+        let header_command = |item, action| header_command(item, action, compact_sheet);
         let tab_strip = move |size: iced::Size| {
             let overflow = ui_runtime::ribbon_tab_viewport(visible, size.width);
             let mut tabs = row![]
@@ -2619,16 +2624,23 @@ impl App {
                 let tinted = appearance.tinted & tab_bit != 0;
                 let surface = appearance.surface & tab_bit != 0;
                 let width = u32::from(spec.width);
+                let caption: Element<'_, Message> = if compact_sheet {
+                    container(text(spec.label.as_str()).size(f32::from(spec.text_size)))
+                        .center(Length::Fill)
+                        .into()
+                } else {
+                    raster_icon_caption(
+                        ui_runtime::ribbon_tab_raster(index, tinted.then_some(kind)),
+                        &spec.label,
+                        spec.icon_size.into(),
+                        spec.text_size.into(),
+                    )
+                };
                 let tab = hint(
                         column![
-                            button(raster_icon_caption(
-                                ui_runtime::ribbon_tab_raster(index, tinted.then_some(kind)),
-                                &spec.label,
-                                spec.icon_size.into(),
-                                spec.text_size.into(),
-                            ))
+                            button(caption)
                             .on_press(Message::RibbonTab(&spec.name))
-                            .height(u32::from(spec.height))
+                            .height(if compact_sheet { SHEET_HEADER_HEIGHT } else { u32::from(spec.height) })
                             .width(width)
                             .padding(spec.padding)
                             .style(move |_, status| {
@@ -17866,22 +17878,31 @@ fn same_name_documents_show_distinct_folder_suffixes() {
     );
 }
 
+const SHEET_HEADER_HEIGHT: u32 = 34;
+
 fn header_command(
     item: crate::ui_abi::HeaderItem,
     action: Option<Message>,
+    compact: bool,
 ) -> Element<'static, Message> {
     use crate::ui_abi::HeaderItem::{Collapse, Expand};
     let spec = ui_runtime::header_button(item);
-    let caption = raster_icon_caption(
-        &spec.raster,
-        &spec.label,
-        spec.icon_size.into(),
-        spec.text_size.into(),
-    );
+    let caption = if compact {
+        container(widget::image(spec.raster.clone()).width(21).height(21))
+            .center(Length::Fill)
+            .into()
+    } else {
+        raster_icon_caption(
+            &spec.raster,
+            &spec.label,
+            spec.icon_size.into(),
+            spec.text_size.into(),
+        )
+    };
     hint(
         button(caption)
-            .width(u32::from(spec.width))
-            .height(u32::from(spec.height))
+            .width(if compact { 38 } else { u32::from(spec.width) })
+            .height(if compact { SHEET_HEADER_HEIGHT } else { u32::from(spec.height) })
             .padding(spec.padding.map(u16::from))
             .on_press_maybe(action)
             .style(move |_, status| {
