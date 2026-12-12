@@ -1679,10 +1679,11 @@ mod format_editor_tests {
     fn xlsx_ribbon_saves_a_reading_smaller_than_one_point() {
         let mut app = app();
         let _ = app.update(Message::CellInput("東京".into()));
+        app.commit();
+        let _ = app.update(Message::SheetPhoneticSizeDraft("０，８５".into()));
+        let _ = app.update(Message::ApplySheetPhoneticSize);
         let _ = app.update(Message::SheetPhoneticDraft("とうきょう".into()));
         let _ = app.update(Message::ApplySheetPhonetic);
-        let _ = app.update(Message::SheetPhoneticSizeDraft("０．８５".into()));
-        let _ = app.update(Message::ApplySheetPhoneticSize);
         let path = std::env::temp_dir().join(format!("wxele-small-ruby-{}.xlsx", new_chart_id()));
         formats::save(app.doc_mut(), &path).unwrap();
         let saved = formats::open(&path);
@@ -60221,8 +60222,12 @@ impl App {
                             .map(|cell| self.sheet_phonetic_font_for(cell, true))
                     })
                     .flatten();
-                let changes = self
-                    .selected_phonetic_items(&sheets[self.sheet])
+                let mut items = self.selected_phonetic_items(&sheets[self.sheet]).peekable();
+                if !reset && items.peek().is_none() {
+                    // Keep the pending font for the first reading added to this selection.
+                    return Task::none();
+                }
+                let changes = items
                     .filter_map(|(position, cell)| {
                         let mut font = self.sheet_phonetic_font_for(cell, reset);
                         match &edit {
