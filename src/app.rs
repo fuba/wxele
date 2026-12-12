@@ -7,6 +7,7 @@ fn shape_factor_label(value: i32, reference: i32) -> String {
 mod chart_sheet;
 mod previous_version;
 mod delimited;
+mod estimate;
 mod row_filter;
 mod chart_sources;
 mod extended_bar;
@@ -37318,6 +37319,7 @@ pub enum Message {
     },
     DocumentPickerOpen(bool),
     New(Kind),
+    NewEstimate,
     Switch(usize),
     Close(usize),
     ConfirmClose,
@@ -45919,6 +45921,7 @@ impl App {
                 };
                 return self.update(match action {
                     NewBook => Message::New(Kind::Spreadsheet),
+                    NewEstimate => Message::NewEstimate,
                     NewDocument => Message::New(Kind::Document),
                     NewSlides => Message::New(Kind::Presentation),
                     Open => Message::Open,
@@ -46136,12 +46139,16 @@ impl App {
                 }
                 return iced::exit();
             }
-            Message::New(kind) => {
+            Message::New(_) | Message::NewEstimate => {
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
                 }
                 self.commit();
-                self.tabs.push(Tab::new(Document::new(kind)));
+                let doc = match message {
+                    Message::New(kind) => Document::new(kind),
+                    _ => estimate::create(),
+                };
+                self.tabs.push(Tab::new(doc));
                 self.active = self.tabs.len() - 1;
                 self.sync();
                 self.status = "新規ファイルを作成しました".into();

@@ -3168,7 +3168,7 @@ pub(super) struct RibbonButton {
 }
 
 pub(super) fn file_button(command: FileCommand) -> &'static RibbonButton {
-    const COUNT: usize = FileCommand::OpenPath as usize;
+    const COUNT: usize = FileCommand::NewEstimate as usize;
     static BUTTONS: [OnceLock<RibbonButton>; COUNT] = [const { OnceLock::new() }; COUNT];
     BUTTONS[command as usize - 1].get_or_init(|| {
         UI.with_borrow_mut(|ui| {
@@ -8100,7 +8100,7 @@ mod tests {
             file_button(FileCommand::HandoutPdf).icon,
             file_button(FileCommand::SlidePdf).icon,
         );
-        for id in 1..=FileCommand::OpenPath as u64 {
+        for id in 1..=FileCommand::NewEstimate as u64 {
             let spec = file_button(FileCommand::from_code(id));
             assert!(
                 spec.icon
