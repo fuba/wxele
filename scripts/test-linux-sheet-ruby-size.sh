@@ -10,6 +10,14 @@ fi
 
 binary=$1
 sample=$2
+case "${3:-wide}" in
+    wide) width=1460; height=940; ruby_x=1125; scale=100 ;;
+    narrow) width=960; height=600; ruby_x=848; scale=100 ;;
+    narrow125) width=960; height=600; ruby_x=848; scale=125 ;;
+    narrow150) width=960; height=600; ruby_x=848; scale=150 ;;
+    *) exit 2 ;;
+esac
+export WINIT_X11_SCALE_FACTOR="$((scale / 100)).$((scale % 100))"
 scratch=$(mktemp -d)
 export XDG_CONFIG_HOME="$scratch/config"
 export XDG_STATE_HOME="$scratch/state"
@@ -23,16 +31,16 @@ app=$!
 trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; rm -rf -- "$scratch"' EXIT
 window=$(timeout 15s xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
-xdotool windowsize --sync "$window" 1460 940
+xdotool windowsize --sync "$window" "$((width * scale / 100))" "$((height * scale / 100))"
 sleep 1.5
 
 move_pointer() {
-    xdotool mousemove --window "$window" "$1" "$2"
+    xdotool mousemove --window "$window" "$(($1 * scale / 100))" "$(($2 * scale / 100))"
     sleep 0.2
 }
 
 focus_ruby_size() {
-    move_pointer 1125 123
+    move_pointer "$ruby_x" 123
     xdotool click 1
 }
 

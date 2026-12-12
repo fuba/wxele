@@ -725,6 +725,7 @@ impl App {
         item: crate::ui_abi::HomeFormat,
         states: ui_runtime::HomeFormatStates,
         colors: [Option<[u8; 3]>; 2],
+        narrow: bool,
     ) -> Element<'static, Message> {
         use crate::ui_abi::HomeFormat::*;
         let (enabled, selected, mixed) = states.button(item);
@@ -771,7 +772,26 @@ impl App {
         };
         let action = enabled.then_some(message);
         let control = if self.doc().kind() == Kind::Spreadsheet {
-            sheet_home_button(&spec.raster, &spec.label, action, swatch)
+            let label = if narrow {
+                match item {
+                    AlignLeft => "左",
+                    AlignRight => "右",
+                    AlignTop => "上",
+                    AlignMiddle => "中段",
+                    AlignBottom => "下",
+                    Superscript => "上付",
+                    Subscript => "下付",
+                    Baseline => "標準",
+                    Wrap => "折返し",
+                    Shrink => "縮小",
+                    MergeCells => "結合",
+                    UnmergeCells => "解除",
+                    _ => &spec.label,
+                }
+            } else {
+                &spec.label
+            };
+            sheet_home_button(&spec.raster, label, action, swatch)
         } else {
             described_command_with_swatch(spec, &spec.label, action, swatch)
         };
@@ -3114,7 +3134,7 @@ impl App {
                         active_tab == "図形の書式" && self.selected_group_chart().is_some();
                     let layout = ui_runtime::ribbon_command_layout(active_tab, kind, grouped_chart);
                     let controls = if layout.home {
-                        self.home_controls()
+                        self.home_controls(header_flags & crate::ui_abi::RIBBON_COMPACT_SHEET_HOME != 0)
                     } else {
                         self.ribbon_controls(active_tab)
                     };
@@ -16242,7 +16262,7 @@ impl App {
                         })),
                 ));
             }
-            _ => return self.home_controls(),
+            _ => return self.home_controls(false),
         }
         groups.into()
     }
@@ -16345,7 +16365,7 @@ impl App {
         Some(groups.into())
     }
 
-    fn home_controls(&self) -> Element<'_, Message> {
+    fn home_controls(&self, narrow: bool) -> Element<'_, Message> {
         use crate::ui_abi::ClipboardButton;
         use IconKind::*;
         let mut groups = row![].spacing(4).align_y(iced::Alignment::Center);
@@ -16370,7 +16390,12 @@ impl App {
                         let (spec, help) = ui_runtime::clipboard_button(item);
                         let action = enabled.then_some(message);
                         let control = if sheet_home {
-                            sheet_home_button(&spec.raster, &spec.label, action, None)
+                            let label = match (narrow, item) {
+                                (true, ClipboardButton::Paste) => "貼付",
+                                (true, ClipboardButton::Cut) => "切取",
+                                _ => &spec.label,
+                            };
+                            sheet_home_button(&spec.raster, label, action, None)
                         } else {
                             described_command(spec, action)
                         };
@@ -16526,7 +16551,7 @@ impl App {
             let colors = [fill_color, text_color];
             let mut font_actions = row![].spacing(3).align_y(iced::Alignment::Center).extend(
                 ui_runtime::ribbon_home_formats(kind, HomeFormatGroup::Font)
-                    .map(|item| self.home_format_command(item, states, colors)),
+                    .map(|item| self.home_format_command(item, states, colors, narrow)),
             );
             let [name_draft, size_draft] = self.font_field_drafts;
             let mixed_name = inline.is_none() && formatting.is_some_and(|f| f.font_family.is_none());
@@ -16550,7 +16575,7 @@ impl App {
                     .map(|size| size.to_string())
                     .unwrap_or_default()
             };
-            let font_inputs = row![
+            let mut font_inputs = row![
                 text_input(
                     if mixed_name {
                         "フォント混在"
@@ -16565,18 +16590,18 @@ impl App {
                 )
                 .size(RIBBON_FIELD_TEXT_SIZE)
                 .padding(RIBBON_FIELD_PADDING)
-                .width(156),
+                .width(if narrow { 102 } else { 156 }),
                 (!self.doc().read_only).then(|| {
                     let spec = ui_runtime::home_font_search_spec();
                     widget::combo_box(
                         &self.font_choices,
-                        &spec.label,
+                        if narrow { "検索" } else { &spec.label },
                         None,
                         Message::ChooseFontName,
                     )
                     .size(spec.text_size)
                     .padding(spec.padding)
-                    .width(spec.width)
+                    .width(if narrow { 66 } else { spec.width })
                 }),
                 text_input(if mixed_size { "混在" } else { "サイズ" }, &font_size)
                     .on_input(Message::FontSizeDraft)
@@ -16585,15 +16610,18 @@ impl App {
                     )
                     .size(RIBBON_FIELD_TEXT_SIZE)
                     .padding(RIBBON_FIELD_PADDING)
-                    .width(56)
+                    .width(if narrow { 48 } else { 56 })
             ]
             .spacing(3)
             .align_y(iced::Alignment::Center);
             if kind == Kind::Spreadsheet {
-                font_actions = font_actions.push(separator()).extend(
-                    ui_runtime::ribbon_home_formats(kind, HomeFormatGroup::Script)
-                        .map(|item| self.home_format_command(item, states, [None; 2])),
-                );
+                let scripts = ui_runtime::ribbon_home_formats(kind, HomeFormatGroup::Script)
+                    .map(|item| self.home_format_command(item, states, [None; 2], narrow));
+                if narrow {
+                    font_inputs = font_inputs.extend(scripts);
+                } else {
+                    font_actions = font_actions.push(separator()).extend(scripts);
+                }
             }
             groups = if sheet_home {
                 groups.push(toolbar_divider(74)).push(
@@ -16802,13 +16830,13 @@ impl App {
                 .text_size(spec.field.text_size)
                 .padding(spec.field.padding)
                 .style(toolbar_picker)
-                .width(148)
+                .width(if narrow { 104 } else { 148 })
                 .into()
             } else {
                 text_input(format_placeholder, format_label.unwrap_or(""))
                     .size(spec.field.text_size)
                     .padding(spec.field.padding)
-                    .width(148)
+                    .width(if narrow { 104 } else { 148 })
                     .into()
             };
             let format_control = if let Some(code) = custom_format {
@@ -16834,7 +16862,7 @@ impl App {
             let style_picker = hint(
                 sheet_home_button(
                     ui_runtime::toolbar_icon(TextFormat),
-                    appearance_label,
+                    if narrow { "スタイル" } else { appearance_label },
                     format_editable.then_some(Message::ToggleCellPalette(CellPalette::Appearance)),
                     appearance_swatch,
                 )
@@ -16843,7 +16871,7 @@ impl App {
             );
             let details = hint(sheet_home_button(
                 ui_runtime::toolbar_icon(Expand),
-                "セル書式",
+                if narrow { "詳細" } else { "セル書式" },
                 format_editable.then_some(Message::RibbonTab("セルの書式")),
                 None,
             ), &spec.details);
@@ -16851,7 +16879,7 @@ impl App {
                 .spacing(4).align_x(iced::Alignment::Center);
             let actions = |group| row![].spacing(2).extend(
                 ui_runtime::ribbon_home_formats(Kind::Spreadsheet, group)
-                    .map(|item| self.home_format_command(item, states, [None; 2]))
+                    .map(|item| self.home_format_command(item, states, [None; 2], narrow))
             );
             let alignment = column![
                 actions(HomeFormatGroup::Horizontal),
@@ -16868,9 +16896,14 @@ impl App {
             let cells = column![
                     actions(HomeFormatGroup::TextFit),
                     row![
-                        self.home_format_command(merge_item, states, [None; 2]),
+                        self.home_format_command(merge_item, states, [None; 2], narrow),
                         hint(
-                            sheet_home_button(ui_runtime::toolbar_icon(Erase), &spec.clear, format_editable.then_some(Message::Clear), None),
+                            sheet_home_button(
+                                ui_runtime::toolbar_icon(Erase),
+                                if narrow { "消去" } else { &spec.clear },
+                                format_editable.then_some(Message::Clear),
+                                None,
+                            ),
                             &spec.clear_hint,
                         ),
                     ]

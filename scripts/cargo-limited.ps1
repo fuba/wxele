@@ -283,6 +283,9 @@ function Invoke-MonitoredCargo {
     $start.FileName = (Get-Command cargo -CommandType Application).Source
     $start.WorkingDirectory = $workspace
     $start.UseShellExecute = $false
+    if ($IsWindows -and $Arguments[0] -ne 'run') {
+        $start.CreateNoWindow = $true
+    }
     for ($i = 0; $i -lt $Arguments.Length; $i++) {
         if ($i -eq $separator) {
             foreach ($option in $outputOptions) { $start.ArgumentList.Add($option) }

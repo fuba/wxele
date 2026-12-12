@@ -3753,6 +3753,11 @@ pub extern "C" fn ribbon_regions(
     } else {
         [RIBBON_REGION_HEADER, RIBBON_REGION_DIVIDER, 0]
     };
+    let flags = if preview == 0 && collapsed == 0 && kind == 0 && width > 0. && width < 1240. {
+        flags | RIBBON_COMPACT_SHEET_HOME
+    } else {
+        flags
+    };
     u32::from_le_bytes([flags, regions[0], regions[1], regions[2]])
 }
 

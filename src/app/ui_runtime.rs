@@ -8609,7 +8609,7 @@ mod tests {
         let compact = [RIBBON_REGION_HEADER, RIBBON_REGION_DIVIDER, 0];
         assert_eq!(
             ribbon_regions(false, false, Kind::Spreadsheet, 1100., true),
-            (RIBBON_HEADER_SPLIT_TABS, editor)
+            (RIBBON_HEADER_SPLIT_TABS | RIBBON_COMPACT_SHEET_HOME, editor)
         );
         assert_eq!(
             ribbon_regions(false, false, Kind::Presentation, 1100., false),
@@ -8617,14 +8617,18 @@ mod tests {
         );
         assert_eq!(
             ribbon_regions(false, false, Kind::Spreadsheet, 1100., false),
-            (0, editor)
+            (RIBBON_COMPACT_SHEET_HOME, editor)
         );
         assert_eq!(
             ribbon_regions(false, false, Kind::Spreadsheet, 1200., false),
-            (0, editor)
+            (RIBBON_COMPACT_SHEET_HOME, editor)
         );
         assert_eq!(
             ribbon_regions(false, false, Kind::Spreadsheet, 960., false),
+            (RIBBON_COMPACT_SHEET_HOME, editor)
+        );
+        assert_eq!(
+            ribbon_regions(false, false, Kind::Spreadsheet, 1240., false),
             (0, editor)
         );
         assert_eq!(
