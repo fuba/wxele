@@ -914,6 +914,7 @@ pub(super) fn keyboard_shortcut(key: u32, control: bool, command: bool, shift: b
         CycleFormulaReference,
         FillDown,
         FillRight,
+        SelectRegion,
     ][action as usize]
 }
 
@@ -6966,6 +6967,7 @@ mod tests {
             ('d', true, None),
             ('r', true, None),
             ('x', false, CutCells),
+            ('a', false, SelectRegion),
             ('c', false, CopyCells),
             ('v', false, PasteCells),
         ] {
@@ -7511,7 +7513,7 @@ mod tests {
                 [
                     ("昇順", !read_only),
                     ("降順", !read_only),
-                    ("キー列（空欄は左端）", !read_only),
+                    ("キー列（例 A,-B）", !read_only),
                     ("先頭行は見出し", !read_only),
                     ("読み順", !read_only)
                 ]

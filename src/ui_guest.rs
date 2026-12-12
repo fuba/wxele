@@ -1854,6 +1854,7 @@ pub extern "C" fn keyboard_shortcut(key: u32, modifiers: u32) -> u32 {
         Some('d') if !shift => Shortcut::FillDown,
         Some('r') if !shift => Shortcut::FillRight,
         Some('x') if !shift => Shortcut::CutCells,
+        Some('a') if !shift => Shortcut::SelectRegion,
         Some('c') if !shift => Shortcut::CopyCells,
         Some('v') if !shift => Shortcut::PasteCells,
         _ => Shortcut::None,
@@ -5951,7 +5952,7 @@ pub extern "C" fn data_button(index: u32, part: u32) -> u64 {
         match ui_abi::DataControl::ALL.get(index as usize) {
             Some(Ascending) => ("昇順", &UP, button_metrics),
             Some(Descending) => ("降順", &DOWN, button_metrics),
-            Some(KeyColumn) => ("キー列（空欄は左端）", &[], [116, 0, 0, 11, 3, 0, 0, 0]),
+            Some(KeyColumn) => ("キー列（例 A,-B）", &[], [116, 0, 0, 11, 3, 0, 0, 0]),
             Some(Header) => ("先頭行は見出し", &[], [0, 0, 0, 10, 0, 0, 0, 0]),
             Some(SortReading) => ("読み順", &[], [0, 0, 0, 11, 0, 0, 0, 0]),
             Some(FilterQuery) => ("行の絞り込み", &[], [110, 0, 0, 12, 4, 0, 0, 0]),

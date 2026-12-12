@@ -581,3 +581,61 @@ fn sort_sales_by_region_amount_and_reading() {
     assert_eq!(cells["A6"].input, "B");
     assert!(!apply_keys(&mut doc, 0, area, &keys, true, true).unwrap());
 }
+
+// Extend the rectangle across each occupied edge. Queue only newly included
+// cells, so a long narrow table does not require repeatedly scanning its sides.
+pub(crate) fn current_region(
+    sheet: &Sheet,
+    at: (u32, u32),
+    limits: (u32, u32),
+) -> Result<PrintArea> {
+    let (mut top, mut left) = at;
+    let (mut bottom, mut right) = at;
+    validate((top, left, bottom, right), limits)?;
+    let occupied = |r, c| sheet.cell(r, c).is_some_and(|cell| !cell.input.is_empty());
+    if !occupied(top, left) {
+        return Err("表の中の値があるセルを選択してください".into());
+    }
+    let mut queue = std::collections::VecDeque::from([at]);
+    while let Some((r, c)) = queue.pop_front() {
+        if r == top && top > 1 && occupied(top - 1, c) {
+            top -= 1;
+            validate((top, left, bottom, right), limits)?;
+            queue.extend((left..=right).map(|x| (top, x)));
+        }
+        if r == bottom && bottom < limits.0 && occupied(bottom + 1, c) {
+            bottom += 1;
+            validate((top, left, bottom, right), limits)?;
+            queue.extend((left..=right).map(|x| (bottom, x)));
+        }
+        if c == left && left > 1 && occupied(r, left - 1) {
+            left -= 1;
+            validate((top, left, bottom, right), limits)?;
+            queue.extend((top..=bottom).map(|y| (y, left)));
+        }
+        if c == right && right < limits.1 && occupied(r, right + 1) {
+            right += 1;
+            validate((top, left, bottom, right), limits)?;
+            queue.extend((top..=bottom).map(|y| (y, right)));
+        }
+    }
+    Ok((top, left, bottom, right))
+}
+
+pub(crate) fn sort_region(sheet: &Sheet, at: (u32, u32), limits: (u32, u32)) -> Result<PrintArea> {
+    let mut area = current_region(sheet, at, limits)?;
+    if area.2 > area.0
+        && sheet.cell(area.2, area.1).is_some_and(|cell| {
+            matches!(
+                cell.display.trim().to_ascii_lowercase().as_str(),
+                "合計" | "総合計" | "小計" | "total" | "grand total" | "subtotal"
+            )
+        })
+    {
+        area.2 -= 1;
+    }
+    if at.0 > area.2 {
+        return Err("合計行以外のセルを選択してください".into());
+    }
+    Ok(area)
+}

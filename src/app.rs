@@ -30231,6 +30231,18 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn select_region_then_entire_sheet_from_grid_focus() {
+        let mut app = app();
+        let key = || Message::Key(keyboard::Key::Character("a".into()), keyboard::Modifiers::COMMAND);
+        app.grid_quick_entry = true;
+        let _ = app.update(key());
+        assert_eq!(app.selected_range(), (1, 1, 2, 1));
+        let _ = app.update(key());
+        let (rows, cols) = app.doc().sheet_cell_limits();
+        assert_eq!(app.selected_range(), (1, 1, rows, cols));
+    }
+
+    #[test]
     fn clipboard_shortcuts_apply_only_to_unclaimed_cell_selection_keys() {
         let key_event = |key: &'static str| {
             let key = keyboard::Key::Character(key.into());
@@ -30390,6 +30402,42 @@ mod format_editor_tests {
             unreachable!()
         };
         assert_eq!(ss[0].cells["A2"].input, "山田");
+    }
+
+    #[test]
+    fn single_cell_sort_expands_table_without_moving_total_or_neighbors() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        let s = &mut ss[0];
+        s.cells.clear();
+        for (row, name, amount) in [
+            (2, "商品", "金額"), (3, "鉛筆", "50"), (4, "手帳", "300"),
+            (5, "消しゴム", "80"), (6, "合計", "=SUM(C3:C5)"),
+        ] {
+            s.ensure_cell(row, 2).input = name.into();
+            s.ensure_cell(row, 3).input = amount.into();
+        }
+        s.ensure_cell(2, 4).input = "備考".into();
+        s.ensure_cell(3, 4).input = "赤".into();
+        s.ensure_cell(4, 5).style.bold = true;
+        s.ensure_cell(4, 6).input = "隣の表".into();
+        s.ensure_cell(8, 3).input = "別表".into();
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        app.select_cells((4, 3), (4, 3));
+        let _ = app.update(Message::SortHeader(true));
+        let _ = app.update(Message::Sort(false));
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        let cells = &ss[0].cells;
+        assert_eq!(cells["B2"].input, "商品");
+        assert_eq!(cells["B3"].input, "手帳");
+        assert_eq!(cells["D5"].input, "赤");
+        assert_eq!(cells["C6"].display, "430");
+        assert_eq!(cells["F4"].input, "隣の表");
+        assert_eq!(cells["C8"].input, "別表");
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cells["B3"].input, "鉛筆");
     }
 
     #[test]
@@ -61419,6 +61467,25 @@ impl App {
                         return task;
                     }
                     Shortcut::MoveSheet => return Task::none(),
+                    Shortcut::SelectRegion => {
+                        if !modifiers.alt() && self.cell_clipboard_available()
+                            && !self.grid_inline_edit && !self.can_begin_formula_reference()
+                        {
+                            if let Some(task) = self.rejected_cell_input() { return task; }
+                            self.commit();
+                            let Content::Sheets(sheets) = &self.doc().content else { return Task::none() };
+                            if let Ok(area) = crate::sheet_clipboard::sorting::current_region(
+                                &sheets[self.sheet], self.selected, self.doc().sheet_cell_limits(),
+                            ) && self.selected_range() != area {
+                                self.select_cells((area.0, area.1), (area.2, area.3));
+                                return iced::advanced::widget::operate(
+                                    iced::advanced::widget::operation::focusable::unfocus(),
+                                );
+                            }
+                            return self.update(Message::GridSelectAll);
+                        }
+                        return Task::none();
+                    }
                     Shortcut::CutCells if !modifiers.alt() && self.cell_clipboard_available() => {
                         Message::Cut
                     }
@@ -62834,9 +62901,23 @@ impl App {
             return;
         }
         self.commit();
-        let selection = self.selected_range();
+        let single = self.selected == self.end;
+        let selection = if single {
+            let Content::Sheets(sheets) = &self.doc().content else { return };
+            match crate::sheet_clipboard::sorting::sort_region(
+                &sheets[self.sheet], self.selected, self.doc().sheet_cell_limits(),
+            ) {
+                Ok(area) => area,
+                Err(error) => {
+                    self.status = error;
+                    return;
+                }
+            }
+        } else {
+            self.selected_range()
+        };
         let keys = match crate::sheet_clipboard::sorting::parse_keys(
-            &self.sort_column, selection.1, ascending,
+            &self.sort_column, if single { self.selected.1 } else { selection.1 }, ascending,
         ) {
             Ok(keys) => keys,
             Err(error) => {

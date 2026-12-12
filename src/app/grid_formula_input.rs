@@ -156,6 +156,10 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
             ) {
                 Shortcut::CutCells => Some(Message::Cut),
                 Shortcut::CopyCells => Some(Message::Copy),
+                Shortcut::SelectRegion => Some(Message::Key(
+                    keyboard::Key::Character("a".into()),
+                    *modifiers,
+                )),
                 Shortcut::PasteCells => Some(Message::Paste),
                 _ => None,
             };

@@ -789,6 +789,7 @@ pub enum Shortcut {
     CycleFormulaReference,
     FillDown,
     FillRight,
+    SelectRegion,
 }
 
 #[derive(Clone, Copy)]
