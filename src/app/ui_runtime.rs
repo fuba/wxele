@@ -912,6 +912,8 @@ pub(super) fn keyboard_shortcut(key: u32, control: bool, command: bool, shift: b
         PreviewLastPage,
         MoveSheet,
         CycleFormulaReference,
+        FillDown,
+        FillRight,
     ][action as usize]
 }
 
@@ -6958,6 +6960,11 @@ mod tests {
             ('y', false, Redo),
             ('p', false, Preview),
             ('f', false, Find),
+            ('h', false, Find),
+            ('d', false, FillDown),
+            ('r', false, FillRight),
+            ('d', true, None),
+            ('r', true, None),
             ('x', false, CutCells),
             ('c', false, CopyCells),
             ('v', false, PasteCells),

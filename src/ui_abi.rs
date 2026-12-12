@@ -786,6 +786,8 @@ pub enum Shortcut {
     PreviewLastPage,
     MoveSheet,
     CycleFormulaReference,
+    FillDown,
+    FillRight,
 }
 
 #[derive(Clone, Copy)]

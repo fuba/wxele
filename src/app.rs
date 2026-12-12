@@ -7779,6 +7779,32 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn keyboard_fill_copies_the_leading_edge_and_undoes_each_direction() {
+        let mut app = app();
+        let key = |letter: &'static str| Message::Key(
+            keyboard::Key::Character(letter.into()),
+            keyboard::Modifiers::COMMAND,
+        );
+        let _ = app.update(Message::Select(5, 5));
+        let _ = app.update(Message::CellInput("=D5+$A$1".into()));
+        app.commit();
+        app.end = (7, 5);
+        let _ = app.update(key("d"));
+        assert_eq!(app.selected_range(), (5, 5, 7, 5));
+        app.end = (7, 7);
+        let _ = app.update(key("r"));
+        let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+        assert_eq!(sheets[0].cell(7, 7).unwrap().input, "=F7+$A$1");
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+        assert_eq!(sheets[0].cell(7, 5).unwrap().input, "=D7+$A$1");
+        assert!(sheets[0].cell(7, 7).is_none());
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+        assert!(sheets[0].cell(7, 5).is_none());
+    }
+
+    #[test]
     fn double_click_fill_stops_at_the_first_gap_in_the_adjacent_column() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -61097,7 +61123,34 @@ impl App {
                     Shortcut::CutCells | Shortcut::CopyCells | Shortcut::PasteCells => {
                         return Task::none();
                     }
-                    Shortcut::Find if !self.preview && !self.browser => {
+                    Shortcut::FillDown | Shortcut::FillRight => {
+                        if modifiers.alt() || self.doc().read_only || !self.cell_clipboard_available()
+                            || self.grid_inline_edit || self.ruby_preedit
+                        {
+                            return Task::none();
+                        }
+                        let (top, left, bottom, right) = self.selected_range();
+                        let (source, target) = match action {
+                            Shortcut::FillDown if bottom > top => (
+                                (top, left, top, right),
+                                (top + 1, left, bottom, right),
+                            ),
+                            Shortcut::FillRight if right > left => (
+                                (top, left, bottom, left),
+                                (top, left + 1, bottom, right),
+                            ),
+                            _ => {
+                                self.status = if matches!(action, Shortcut::FillDown) {
+                                    "コピー元を含めて2行以上選択してください"
+                                } else {
+                                    "コピー元を含めて2列以上選択してください"
+                                }.into();
+                                return Task::none();
+                            }
+                        };
+                        Message::GridFill { source, target, copy_only: true }
+                    }
+                    Shortcut::Find if !self.preview && !self.browser && !modifiers.alt() => {
                         Message::RibbonTab("検索と置換")
                     }
                     Shortcut::Find => return Task::none(),

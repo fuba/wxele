@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Fixture: examples/売上集計.xlsx. Never direct simulated input to the user's display.
+exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
+set -euo pipefail
+unset WAYLAND_DISPLAY
+binary=$1
+scratch=$(mktemp -d)
+export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
+book=$scratch/products.xlsx
+cp -- "$2" "$book"
+"$binary" --open "$book" --ribbon ホーム &
+app=$!
+trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; rm -rf -- "$scratch"' EXIT
+window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
+xdotool windowfocus --sync "$window"
+xdotool windowsize --sync "$window" 1280 720
+sleep 1
+key() {
+    xdotool key --delay 80 "$@"
+    sleep 0.25
+}
+click() {
+    xdotool mousemove --window "$window" "$1" "$2"
+    sleep 0.1
+    xdotool click 1
+    sleep 0.2
+}
+save_check() {
+    key ctrl+s
+    for attempt in {1..30}; do
+        "$binary" --inspect "$book" > "$scratch/check.json"
+        if grep -Fq "\"input\": \"$1\"" "$scratch/check.json"; then return; fi
+        sleep 0.1
+    done
+    echo "Missing saved input: $1" >&2
+    grep -E '"input"|"display"' "$scratch/check.json" >&2
+    exit 1
+}
+key ctrl+Home Down
+printf 'Pen東京\t4\t120\nPen韓国\t3\t200\nViệt🦀\t2\t300' | xclip -selection clipboard -silent 2>"$scratch/clipboard.log"
+key ctrl+v
+save_check Pen東京
+grep -Fq 'Việt🦀' "$scratch/check.json"
+echo 'Pasted three Unicode rows.'
+key ctrl+Home Down Right Right Right Down
+key shift+Down Delete
+save_check '=B2*C2'
+if grep -Fq '"input": "=B4*C4"' "$scratch/check.json"; then
+    echo 'Delete did not clear the target cells.' >&2
+    exit 1
+fi
+key ctrl+Home Down Right Right Right
+key shift+Down shift+Down ctrl+d
+save_check '=B4*C4'
+grep -Fq '"display": "1680"' "$scratch/check.json"
+echo 'Restored relative formulas and verified the total.'
+key ctrl+Home Down Right Right Right
+key shift+Down shift+Down shift+Right ctrl+r
+save_check '=C4*D4'
+key ctrl+z
+save_check '=B4*C4'
+if grep -Fq '"input": "=C4*D4"' "$scratch/check.json"; then
+    echo 'Undo did not remove the rightward fill.' >&2
+    exit 1
+fi
+echo 'Copied formulas to the right and undid the fill.'
+key ctrl+h
+xdotool type --delay 80 Pen
+click 330 68
+xdotool type --delay 80 Ink
+click 477 68
+save_check Ink東京
+grep -Fq 'Ink韓国' "$scratch/check.json"
+key ctrl+z
+save_check Pen東京
+grep -Fq 'Pen韓国' "$scratch/check.json"
+grep -Fq '"display": "1680"' "$scratch/check.json"
+echo 'Replaced both matches and undid only the replacement.'
+click 310 16
+xdotool mousemove --window "$window" 150 365
+xdotool click --repeat 4 5
+sleep 0.4
+xdotool mousemove --window "$window" 252 199
+sleep 0.2
+xdotool mousedown 1
+xdotool mousemove --window "$window" 292 199
+sleep 0.2
+xdotool mouseup 1
+sleep 0.3
+key ctrl+Home
+click 275 250
+xdotool type --delay 80 WideItem
+key Return
+save_check WideItem
+grep -Fq '"display": "1680"' "$scratch/check.json"
+grep -A1 '"widths": {' "$scratch/check.json" | grep -Eq '"1": 18[45678][.,]'
+echo 'Resized column A after scrolling and selected its extended area.'
+ISOLATED
