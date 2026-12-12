@@ -2855,7 +2855,7 @@ mod format_editor_tests {
         let _ = app.update(Message::SheetShowPhonetics(true));
         let _ = app.update(Message::SheetPhoneticAlignment(PhoneticAlignment::Left));
         let _ = app.update(Message::SheetPhoneticType(PhoneticType::Hiragana));
-        let _ = app.update(Message::SheetPhoneticSizeDraft("8.5".into()));
+        let _ = app.update(Message::SheetPhoneticSizeDraft("８，５".into()));
         let _ = app.update(Message::ApplySheetPhoneticSize);
         let _ = app.update(Message::SheetPhoneticFontDraft("Yu Gothic".into()));
         let _ = app.update(Message::ApplySheetPhoneticFont);
@@ -64103,7 +64103,12 @@ fn xls_phonetic_size(size: f32) -> f32 {
 }
 
 fn sheet_phonetic_font_size(input: &str, legacy: bool) -> Option<f32> {
-    let size = crate::output_number::decimal(input)
+    let input = if input.contains([',', '，']) {
+        std::borrow::Cow::Owned(input.replace([',', '，'], "."))
+    } else {
+        std::borrow::Cow::Borrowed(input)
+    };
+    let size = crate::output_number::decimal(&input)
         .filter(|size| (sheet_phonetic_min_size(legacy)..=409.).contains(size))?;
     Some(if legacy {
         xls_phonetic_size(size)
