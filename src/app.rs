@@ -9811,6 +9811,20 @@ mod format_editor_tests {
                 .and_then(|action| action.into_inner().0),
             Some(Message::GridAutoFit(crate::sheet_edit::Axis::Column, 1))
         ));
+        for event in [&press, &release, &press] {
+            let _ = canvas::Program::update(&grid, &mut resize, event, bounds, boundary_cursor);
+        }
+        let moved = canvas::Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::new(boundary.x - 16., boundary.y),
+        });
+        let _ = canvas::Program::update(&grid, &mut resize, &moved, bounds, boundary_cursor);
+        let returned = canvas::Event::Mouse(mouse::Event::CursorMoved { position: boundary });
+        let _ = canvas::Program::update(&grid, &mut resize, &returned, bounds, boundary_cursor);
+        assert!(
+            canvas::Program::update(&grid, &mut resize, &release, bounds, boundary_cursor)
+                .and_then(|action| action.into_inner().0)
+                .is_none()
+        );
         assert!(matches!(
             grid.dimension_heading_at(Point::new(270., 35.), bounds),
             Some((crate::sheet_edit::Axis::Row, 1))
