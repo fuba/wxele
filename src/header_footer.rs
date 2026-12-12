@@ -2682,13 +2682,17 @@ fn print_header_resolves_theme_fonts_without_overriding_explicit_fonts() {
     assert_eq!(runs[1].style.font, "Major Japanese");
     assert_eq!(runs[2].text, "👩‍💻");
     assert_eq!(runs[2].style.font, "Major Latin");
-    let sections = parse("&\"-\"漢字 ㄏㄢˋ", &fields, &theme).unwrap();
+    let sections = parse("&\"-\"漢字 ㄏㄢˋ ㄊㄧㄢˉ", &fields, &theme).unwrap();
     let runs = &sections[1];
     assert_eq!(runs[0].text, "漢字");
     assert_eq!(runs[0].style.font, "Minor Traditional");
     assert!(
         runs.iter()
             .any(|run| run.text.contains("ㄏㄢˋ") && run.style.font == "Minor Traditional")
+    );
+    assert!(
+        runs.iter()
+            .any(|run| run.text.contains("ㄊㄧㄢˉ") && run.style.font == "Minor Traditional")
     );
 
     for kind in [
