@@ -2260,7 +2260,7 @@ mod format_editor_tests {
         let _ = app.update(Message::SheetPhoneticFontDraft("Yu Gothic".into()));
         let _ = app.update(Message::ApplySheetPhoneticFont);
         formats::save(app.doc_mut(), &path).unwrap();
-        let _ = app.update(Message::SheetPhoneticColorDraft("#123456".into()));
+        let _ = app.update(Message::SheetPhoneticColorDraft("＃１２３４５６".into()));
         let _ = app.update(Message::ApplySheetPhoneticColor);
         let _ = app.update(Message::ToggleSheetPhonetic(PhoneticEmphasis::Bold));
         let _ = app.update(Message::ToggleSheetPhonetic(PhoneticEmphasis::Italic));
@@ -64903,12 +64903,24 @@ fn parse_shape_color(value: &str) -> Option<Option<[u8; 3]>> {
     if value == "なし" || value.eq_ignore_ascii_case("none") {
         return Some(None);
     }
-    let value = value.trim_start_matches('#');
-    if value.len() != 6 {
+    let value = value.trim_start_matches(['#', '＃']);
+    let mut digits = value.chars();
+    let mut rgb = [0_u8; 3];
+    for component in &mut rgb {
+        let mut digit = || {
+            let ch = digits.next()?;
+            let ch = match ch {
+                '０'..='９' | 'Ａ'..='Ｆ' | 'ａ'..='ｆ' => char::from_u32(ch as u32 - 0xfee0)?,
+                _ => ch,
+            };
+            ch.to_digit(16).map(|digit| digit as u8)
+        };
+        *component = digit()? * 16 + digit()?;
+    }
+    if digits.next().is_some() {
         return None;
     }
-    let rgb = u32::from_str_radix(value, 16).ok()?;
-    Some(Some([(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]))
+    Some(Some(rgb))
 }
 fn supported(p: &std::path::Path) -> bool {
     p.extension().and_then(|s| s.to_str()).is_some_and(|e| {
