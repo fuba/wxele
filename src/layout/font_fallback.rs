@@ -25,6 +25,7 @@ pub(super) fn has_regional_cjk_preference(locale: &str) -> bool {
 }
 
 fn cjk_preference(text: &str, locale: &str) -> CjkPreference {
+    let regional = locale_cjk_family(locale);
     let mut strong = None;
     let mut mixed = false;
     let mut han = false;
@@ -37,14 +38,24 @@ fn cjk_preference(text: &str, locale: &str) -> CjkPreference {
         }
     }
     if mixed {
-        return CjkPreference::Mixed(locale_cjk_family(locale));
+        return CjkPreference::Mixed(regional);
     }
-    let family = strong.or_else(|| {
-        locale_cjk_family(locale)
+    let family = strong.map(|family| bopomofo_regional_family(family, regional)).or_else(|| {
+        regional
             .filter(|_| han || punctuation)
             .or(han.then_some("Noto Sans CJK SC"))
     });
     family.map_or(CjkPreference::Unspecified, CjkPreference::Regional)
+}
+
+fn bopomofo_regional_family(
+    family: &'static str,
+    regional: Option<&'static str>,
+) -> &'static str {
+    match (family, regional) {
+        ("Noto Sans CJK TC", Some("Noto Sans CJK HK")) => "Noto Sans CJK HK",
+        _ => family,
+    }
 }
 
 fn locale_cjk_family(locale: &str) -> Option<&'static str> {
@@ -439,6 +450,7 @@ impl ClusterFallback {
         for line in text.split_inclusive(['\r', '\n', '\u{2028}', '\u{2029}']) {
             let locale = self.document_language.as_deref().unwrap_or(fonts.locale());
             let default = cjk_preference(line, locale);
+            let default_region = locale_cjk_family(locale);
             let mut preferences = HashMap::new();
             let mut strong_families = line
                 .char_indices()
@@ -482,12 +494,12 @@ impl ClusterFallback {
                 } else {
                     style.text_language.as_deref()
                 };
-                let preference = language.map_or(default, |tag| {
+                let (preference, region) = language.map_or((default, default_region), |tag| {
                     *preferences.entry(tag).or_insert_with(|| {
-                        if has_regional_cjk_preference(tag) {
-                            cjk_preference(line, tag)
+                        if let Some(region) = locale_cjk_family(tag) {
+                            (cjk_preference(line, tag), Some(region))
                         } else {
-                            default
+                            (default, default_region)
                         }
                     })
                 });
@@ -521,6 +533,7 @@ impl ClusterFallback {
                         CjkPreference::Unspecified => None,
                     }
                 };
+                let candidate = candidate.map(|name| bopomofo_regional_family(name, region));
                 let regional = candidate.and_then(|name| {
                     let pair = font_pairs
                         .entry((name, style.font.as_str(), style.bold, style.italic))
@@ -1261,6 +1274,10 @@ mod tests {
             );
         }
         assert_eq!(cjk_regional_family("漢字", "zh"), Some("Noto Sans CJK SC"));
+        assert_eq!(
+            cjk_regional_family("漢字 ㄏㄢˋ", "zh-HK"),
+            Some("Noto Sans CJK HK")
+        );
         assert!(!has_regional_cjk_preference("en-US"));
         assert_eq!(
             cjk_regional_family("1・10", "ja-JP"),
