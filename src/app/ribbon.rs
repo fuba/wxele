@@ -8966,7 +8966,18 @@ impl App {
                     let control = match item {
                         FileGroup::Create => group("新規作成", buttons(item)),
                         FileGroup::Separator => separator(),
-                        FileGroup::Storage => group("ファイル", buttons(item)),
+                        FileGroup::Storage => group("ファイル", row![
+                            buttons(item),
+                            hint(
+                                command_toggle(
+                                    IconKind::Undo,
+                                    "前の版",
+                                    self.doc().path.as_ref().map(|_| Message::OpenPreviousVersion),
+                                    false,
+                                ),
+                                "上書きする直前のファイルを読み取り専用で開きます",
+                            )
+                        ].spacing(2)),
                         FileGroup::SheetTarget => row![
                             group(
                                 &ui_runtime::print_field(PrintField::SheetScope).label,

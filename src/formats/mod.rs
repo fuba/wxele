@@ -871,13 +871,16 @@ fn save_with_replacement(doc: &mut Document, path: &Path, replace: bool) -> Resu
     }
     doc.recalculate();
     if doc.path.as_ref().is_some_and(|p| {
-        std::fs::canonicalize(p)
+        p == path || std::fs::canonicalize(p)
             .ok()
             .zip(std::fs::canonicalize(path).ok())
             .is_some_and(|(a, b)| a == b)
     }) && doc.source_stamp.is_some()
         && stamp(path) != doc.source_stamp
     {
+        if matches!(path.try_exists(), Ok(false)) {
+            return Err("元ファイルが移動または削除されました。別名で保存してください。".into());
+        }
         return Err("元ファイルが別のアプリで変更されました。上書きを中止しました。別名で保存してください。".into());
     }
     let ext = path

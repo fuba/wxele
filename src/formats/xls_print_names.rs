@@ -563,6 +563,8 @@ fn xls_print_formulas_keep_named_control_cells_on_other_sheets() {
     };
     sheets[1].ensure_cell(1, 3).input = "3".into();
     doc.recalculate();
+    // The input was removed above. Save the edited workbook under a new name.
+    let path = path.with_extension("edited.xls");
     formats::save(&mut doc, &path).unwrap();
     let reopened = formats::open(&path);
     std::fs::remove_file(&path).unwrap();
@@ -1058,6 +1060,8 @@ fn xls_preserves_cell_driven_print_title_formulas() {
         );
         if kind.contains("lookup") {
             sheet_edit::apply(&mut doc, 0, Axis::Column, Action::Insert, 4, 1).unwrap();
+            // The input was removed above. Save the edited workbook under a new name.
+            let path = path.with_extension("edited.xls");
             formats::save(&mut doc, &path).unwrap();
             let reopened = formats::open(&path);
             std::fs::remove_file(&path).unwrap();

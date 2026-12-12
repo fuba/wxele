@@ -5,6 +5,7 @@ fn shape_factor_label(value: i32, reference: i32) -> String {
     format!("{}%", percent.trim_end_matches('0').trim_end_matches('.'))
 }
 mod chart_sheet;
+mod previous_version;
 mod chart_sources;
 mod extended_bar;
 mod grid_formula_input;
@@ -37064,6 +37065,7 @@ pub enum Message {
     OpenBrowserSelection,
     Navigate(PathBuf),
     OpenFile(PathBuf),
+    OpenPreviousVersion,
     Select(u32, u32),
     GridSelect(u32, u32),
     GridEditCell(u32, u32),
@@ -45960,6 +45962,7 @@ impl App {
                     self.status = "保存できません: 保存先は別のタブで開いています".into();
                     return Task::none();
                 }
+                let return_to_grid = self.grid_quick_entry || self.grid_inline_edit;
                 self.commit();
                 let slide_size = self.doc().slide_size;
                 let chart_sources = self.chart_sources_before_save();
@@ -45971,13 +45974,14 @@ impl App {
                     saving_xls && self.legend_layout_draft == self.current_legend_layout_text();
                 let refresh_legend_width =
                     saving_xls && self.legend_paint_drafts[2] == self.current_legend_width_text();
+                let mut backup_warning = None;
                 let result = if !selecting_path
                     && self.entering_save_path
                     && self.suggested_save_path.as_ref() == Some(&path)
                 {
                     formats::save_new_modern_copy(self.doc_mut(), &path)
                 } else {
-                    formats::save(self.doc_mut(), &path)
+                    previous_version::save(self.doc_mut(), &path, &mut backup_warning)
                 };
                 match result {
                     Ok(()) => {
@@ -46006,6 +46010,9 @@ impl App {
                             self.sync_paper();
                         }
                         self.status = format!("保存しました: {}", path.display());
+                        if let Some(warning) = backup_warning {
+                            self.status = format!("保存しましたが、前の版を更新できませんでした（{warning}）");
+                        }
                         if std::mem::take(&mut self.save_then_close)
                             && self.pending_close.as_ref() == Some(&self.tabs[self.active].id)
                         {
@@ -46013,6 +46020,11 @@ impl App {
                             self.close(self.active);
                         } else {
                             self.persist();
+                            if return_to_grid {
+                                return iced::advanced::widget::operate(
+                                    iced::advanced::widget::operation::focusable::unfocus(),
+                                );
+                            }
                         }
                     }
                     Err(e) => {
@@ -46080,6 +46092,13 @@ impl App {
                 self.browser_path = p.display().to_string();
                 self.browser_directory = p;
                 self.refresh_browser()
+            }
+            Message::OpenPreviousVersion => {
+                if let Some(task) = self.rejected_cell_input() {
+                    return task;
+                }
+                self.commit();
+                self.open_previous_version();
             }
             Message::OpenFile(p) => {
                 if let Some(task) = self.rejected_cell_input() {
