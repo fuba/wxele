@@ -1119,13 +1119,13 @@ mod format_editor_tests {
             assert_eq!((app.sheet, app.selected), (0, (1, 4)));
             assert_eq!(app.cell_input, result.input);
             assert!(app.formula_reference.is_none());
-            let _ = app.update(Message::CellInput("=SUM('売上 O''Brien'!".into()));
+            let _ = app.update(Message::CellInput("=SUM('売上 o''brien'!".into()));
             assert_eq!(app.sheet, 1);
             let _ = app.update(Message::GridSelectSheet(0));
             assert_eq!(app.sheet, 1);
             let _ = app.update(Message::GridSelect(3, 2));
             let _ = app.update(Message::GridFinishSelection(Some((3, 2))));
-            assert_eq!(app.cell_input, "=SUM('売上 O''Brien'!B3");
+            assert_eq!(app.cell_input, "=SUM('売上 o''brien'!B3");
             let _ = app.update(Message::CellInput("=SUM('売上 O''Brien'!B3)".into()));
             let _ = app.update(Message::ApplyCellDraft);
             assert_eq!((app.sheet, app.selected), (0, (1, 4)));
@@ -62195,9 +62195,12 @@ impl App {
             let quoted = format!("'{}'", sheet.name.replace('\'', "''"));
             let matches = |name: &str| {
                 expression
-                    .strip_suffix(name)
-                    .is_some_and(|before| {
-                        before.trim_end().ends_with(['=', '+', '-', '*', '/', '^', '&', '<', '>', ',', ';', '('])
+                    .len()
+                    .checked_sub(name.len())
+                    .and_then(|start| expression.split_at_checked(start))
+                    .is_some_and(|(before, suffix)| {
+                        suffix.eq_ignore_ascii_case(name)
+                            && before.trim_end().ends_with(['=', '+', '-', '*', '/', '^', '&', '<', '>', ',', ';', '('])
                     })
             };
             matches(&quoted)
