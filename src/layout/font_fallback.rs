@@ -997,6 +997,18 @@ mod tests {
                 unreachable!()
             };
             sheets[0].ensure_cell(1, 1).input = clusters.join(" ");
+            let cell = sheets[0].ensure_cell(2, 1);
+            cell.input = "👩‍💻東京".into();
+            cell.original_input = Some(cell.input.clone());
+            cell.show_phonetic = true;
+            cell.phonetic_text = Some("とうきょう".into());
+            let start = "👩‍💻".encode_utf16().count();
+            cell.phonetic_runs.push(crate::model::PhoneticRun {
+                start,
+                end: start + 2,
+                text: "とうきょう".into(),
+            });
+            sheets[0].heights.insert(2, 30.);
             sheets[0].widths.insert(1, 530.);
             sheets[0].widths.insert(2, 8.);
             sheets[0].print.range = "A1:B2".into();
@@ -1018,7 +1030,9 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(printed.trim(), clusters.join(" "));
+            assert!(printed.starts_with(&clusters.join(" ")), "{extension}: {printed}");
+            assert!(printed.contains("👩‍💻東京"), "{extension}: {printed}");
+            assert!(printed.contains("とうきょう"), "{extension}: {printed}");
             let path =
                 std::env::temp_dir().join(format!("wxele-packaged-emoji-{}-{extension}.pdf", std::process::id()));
             let result = crate::pdf::export(&pages, &mut engine, &path);
