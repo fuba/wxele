@@ -599,6 +599,7 @@ mod tests {
         for spelling in [
             "Tiếng Việt",
             "Tiê\u{0301}ng Viê\u{0323}t",
+            "Tié\u{0302}ng Viẹ\u{0302}t",
             "Tie\u{0302}\u{0301}ng Vie\u{0323}\u{0302}t",
         ] {
             let (draws, _) = engine.shape(spelling, &style, 0., 0., 120., 18.);
@@ -610,6 +611,10 @@ mod tests {
                 })
                 .collect();
             assert!(!glyphs.is_empty());
+            assert!(
+                glyphs.iter().all(|glyph| glyph.id != 0),
+                "missing glyph when shaping {spelling:?}"
+            );
             assert_eq!(
                 glyphs
                     .iter()
