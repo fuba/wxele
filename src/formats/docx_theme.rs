@@ -96,21 +96,25 @@ impl Fonts {
     }
 }
 pub(super) fn language_script(language: &str) -> Option<&'static str> {
-    let language = language.to_ascii_lowercase();
-    let base = language.split(['-', '_']).next()?;
+    let language = language.trim().to_ascii_lowercase();
+    let mut subtags = language.split(['-', '_']);
+    let base = subtags.next()?;
     Some(match base {
         "ja" => "Jpan",
         "ko" => "Hang",
         "vi" => "Viet",
-        "zh" if language.contains("hans") => "Hans",
-        "zh" if language.contains("hant")
-            || language.ends_with("tw")
-            || language.ends_with("hk")
-            || language.ends_with("mo") =>
-        {
-            "Hant"
+        "zh" => {
+            let mut regional_script = "Hans";
+            for subtag in subtags.take_while(|subtag| subtag.len() > 1) {
+                match subtag {
+                    "hans" => return Some("Hans"),
+                    "hant" => return Some("Hant"),
+                    "tw" | "hk" | "mo" => regional_script = "Hant",
+                    _ => {}
+                }
+            }
+            regional_script
         }
-        "zh" => "Hans",
         "ar" | "fa" | "ur" => "Arab",
         "he" | "yi" => "Hebr",
         "th" => "Thai",
@@ -121,6 +125,20 @@ pub(super) fn language_script(language: &str) -> Option<&'static str> {
         "el" => "Grek",
         _ => return None,
     })
+}
+
+#[test]
+fn chinese_theme_script_uses_language_subtags_before_extensions() {
+    for (language, expected) in [
+        ("zh-TW-u-nu-hanidec", "Hant"),
+        ("zh-HK-x-custom", "Hant"),
+        ("zh-Hans-TW", "Hans"),
+        ("zh-Hant-CN", "Hant"),
+        ("zh-CN-x-hant", "Hans"),
+        (" zh_MO ", "Hant"),
+    ] {
+        assert_eq!(language_script(language), Some(expected), "{language}");
+    }
 }
 #[derive(Default)]
 pub(super) struct Theme {
