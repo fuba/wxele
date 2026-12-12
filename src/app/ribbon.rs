@@ -15661,13 +15661,16 @@ impl App {
                         }
                         DataControl::KeyColumn => {
                             let spec = ui_runtime::data_field(item);
-                            sort_fields = sort_fields.push(
+                            sort_fields = sort_fields.push(widget::tooltip(
                                 text_input(&spec.label, &self.sort_column)
                                     .on_input_maybe(enabled.then_some(Message::SortColumn))
                                     .size(spec.text_size)
                                     .padding(spec.padding)
                                     .width(spec.width),
-                            );
+                                container(text("空欄は左端列。A,B は A列、次にB列で並べ替えます。\n+ は昇順、- は降順。例  +A,-C").size(12))
+                                    .padding(7).style(container::rounded_box),
+                                widget::tooltip::Position::Bottom,
+                            ));
                         }
                         DataControl::Header => {
                             let spec = ui_runtime::data_field(item);

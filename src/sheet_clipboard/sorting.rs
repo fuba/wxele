@@ -238,22 +238,34 @@ pub fn apply(
     selection: PrintArea,
     options: Options,
 ) -> Result<bool> {
-    apply_with_reading(doc, index, selection, options, false)
+    apply_keys(
+        doc,
+        index,
+        selection,
+        &[(options.column, options.ascending)],
+        options.header,
+        false,
+    )
 }
 
-pub(crate) fn apply_with_reading(
+pub(crate) fn apply_keys(
     doc: &mut Document,
     index: usize,
     selection: PrintArea,
-    options: Options,
+    keys: &[(u32, bool)],
+    header: bool,
     reading: bool,
 ) -> Result<bool> {
     validate(selection, doc.sheet_cell_limits())?;
-    if !(selection.1..=selection.3).contains(&options.column) {
+    if keys.is_empty()
+        || keys
+            .iter()
+            .any(|(c, _)| !(selection.1..=selection.3).contains(c))
+    {
         return Err("並べ替えのキー列を選択範囲の中に指定してください".into());
     }
     let area = (
-        selection.0 + u32::from(options.header),
+        selection.0 + u32::from(header),
         selection.1,
         selection.2,
         selection.3,
@@ -272,39 +284,39 @@ pub(crate) fn apply_with_reading(
             return Err("縦方向の結合や範囲をまたぐ結合セルは並べ替えできません".into());
         }
     }
-    let mut rows = (area.0..=area.2)
-        .map(|r| {
-            (
-                r,
-                SortKey::for_cell(&effective(sheet, r, options.column), reading),
-            )
-        })
-        .collect::<Vec<_>>();
-    rows.sort_by(|a, b| match (&a.1, &b.1) {
-        // Blank cells stay last in both directions. Formula empty strings have a text key.
-        (None, None) => Ordering::Equal,
-        (None, Some(_)) => Ordering::Greater,
-        (Some(_), None) => Ordering::Less,
-        (Some(a), Some(b)) => {
-            let order = a.partial_cmp(b).unwrap_or(Ordering::Equal);
-            if options.ascending {
-                order
-            } else {
-                order.reverse()
+    // Stable passes from the least significant key. Move cells only once,
+    // after all comparisons have used the original calculated values.
+    let mut rows: Vec<_> = (area.0..=area.2).collect();
+    for &(column, ascending) in keys.iter().rev() {
+        let values: Vec<_> = (area.0..=area.2)
+            .map(|row| SortKey::for_cell(&effective(sheet, row, column), reading))
+            .collect();
+        rows.sort_by(|a, b| {
+            let left = &values[(*a - area.0) as usize];
+            let right = &values[(*b - area.0) as usize];
+            match (left, right) {
+                // Empty cells stay last in either direction.
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Greater,
+                (Some(_), None) => Ordering::Less,
+                (Some(a), Some(b)) => {
+                    let order = a.partial_cmp(b).unwrap_or(Ordering::Equal);
+                    if ascending { order } else { order.reverse() }
+                }
             }
-        }
-    });
+        });
+    }
     if rows
         .iter()
         .enumerate()
-        .all(|(i, (r, _))| *r == area.0 + i as u32)
+        .all(|(i, r)| *r == area.0 + i as u32)
     {
         return Ok(false);
     }
     let mapping = rows
         .iter()
         .enumerate()
-        .map(|(i, (r, _))| (*r, area.0 + i as u32))
+        .map(|(i, r)| (*r, area.0 + i as u32))
         .collect::<std::collections::BTreeMap<_, _>>();
     let names = ss.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
     let mut parser = formulas::Parser::with_limits(names.clone(), doc.sheet_cell_limits());
@@ -485,4 +497,87 @@ fn partial_reading_keys_keep_unannotated_text_and_normalize_kana() {
     };
     assert_eq!(key("ｶﾞ"), key("が"));
     assert!(key("は") < key("ば") && key("ば") < key("ぱ"));
+}
+
+pub(crate) fn parse_keys(raw: &str, first: u32, ascending: bool) -> Result<Vec<(u32, bool)>> {
+    if raw.trim().is_empty() {
+        return Ok(vec![(first, ascending)]);
+    }
+    let input: String = raw.nfkc().collect();
+    let mut keys = Vec::new();
+    let mut used = std::collections::BTreeSet::new();
+    for item in input.split([',', '、']) {
+        let item = item.trim();
+        let (name, direction) = if let Some(name) = item.strip_prefix(['-', '−']) {
+            (name.trim(), false)
+        } else if let Some(name) = item.strip_prefix('+') {
+            (name.trim(), true)
+        } else {
+            (item, ascending)
+        };
+        let Some((_, column)) = name
+            .bytes()
+            .all(|b| b.is_ascii_alphabetic())
+            .then(|| parse_address(&format!("{name}1")))
+            .flatten()
+        else {
+            return Err("キー列は A,B や A,-C のように指定してください".into());
+        };
+        if !used.insert(column) {
+            return Err(format!("キー列 {name} が重複しています"));
+        }
+        keys.push((column, direction));
+    }
+    Ok(keys)
+}
+
+#[test]
+fn sort_sales_by_region_amount_and_reading() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut doc.content else {
+        unreachable!()
+    };
+    for (r, region, price, name, reading) in [
+        (1, "地域", "金額", "名前", ""),
+        (2, "B", "100", "山田", "やまだ"),
+        (3, "A", "200", "山田", "やまだ"),
+        (4, "A", "", "山田", "やまだ"),
+        (5, "A", "200", "青木", "あおき"),
+        (6, "A", "150", "佐藤", "さとう"),
+    ] {
+        let s = &mut ss[0];
+        s.ensure_cell(r, 1).input = region.into();
+        s.ensure_cell(r, 2).input = price.into();
+        let cell = s.ensure_cell(r, 3);
+        cell.input = name.into();
+        if !reading.is_empty() {
+            cell.original_input = Some(name.into());
+            cell.phonetic_text = Some(reading.into());
+            s.ensure_cell(r, 4).input = format!("=B{r}*2");
+        }
+    }
+    for bad in ["A,A", "B,-b", "A,,C", "A1", "+"] {
+        assert!(parse_keys(bad, 1, true).is_err());
+    }
+    let keys = parse_keys("Ａ，－Ｂ、c", 1, true).unwrap();
+    assert_eq!(keys, [(1, true), (2, false), (3, true)]);
+    assert_eq!(
+        parse_keys("+AA,B", 1, false).unwrap(),
+        [(27, true), (2, false)]
+    );
+    let area = (1, 1, 6, 4);
+    assert!(apply_keys(&mut doc, 0, area, &[(1, true), (5, true)], true, true).is_err());
+    assert!(apply_keys(&mut doc, 0, area, &keys, true, true).unwrap());
+    let Content::Sheets(ss) = &doc.content else {
+        unreachable!()
+    };
+    let cells = &ss[0].cells;
+    assert_eq!(cells["A1"].input, "地域");
+    assert_eq!(cells["C2"].input, "青木");
+    assert_eq!(cells["C3"].input, "山田");
+    assert_eq!(cells["D4"].input, "=B4*2");
+    assert_eq!(cells["D4"].display, "300");
+    assert_eq!(cells["B5"].input, "");
+    assert_eq!(cells["A6"].input, "B");
+    assert!(!apply_keys(&mut doc, 0, area, &keys, true, true).unwrap());
 }

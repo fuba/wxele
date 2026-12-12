@@ -62835,31 +62835,22 @@ impl App {
         }
         self.commit();
         let selection = self.selected_range();
-        let column = if self.sort_column.trim().is_empty() {
-            selection.1
-        } else {
-            let raw = self.sort_column.trim().to_ascii_uppercase();
-            let Some((_, c)) = raw
-                .bytes()
-                .all(|b| b.is_ascii_uppercase())
-                .then(|| parse_address(&format!("{raw}1")))
-                .flatten()
-            else {
-                self.status = "キー列は A、B などの列名で指定してください".into();
+        let keys = match crate::sheet_clipboard::sorting::parse_keys(
+            &self.sort_column, selection.1, ascending,
+        ) {
+            Ok(keys) => keys,
+            Err(error) => {
+                self.status = error;
                 return;
-            };
-            c
+            }
         };
         let mut next = self.doc().clone();
-        match crate::sheet_clipboard::sorting::apply_with_reading(
+        match crate::sheet_clipboard::sorting::apply_keys(
             &mut next,
             self.sheet,
             selection,
-            crate::sheet_clipboard::sorting::Options {
-                column,
-                ascending,
-                header: self.sort_header,
-            },
+            &keys,
+            self.sort_header,
             self.sort_reading,
         ) {
             Ok(true) => {

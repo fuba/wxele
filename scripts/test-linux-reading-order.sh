@@ -35,4 +35,14 @@ check $'氏名\t住所\nｱｵｷ\t東京\nあおき\t京都\nやまだ\t大阪'
 xdotool key ctrl+z
 sleep 0.4
 check "$original"
+# Descending by name, ascending by address within matching readings.
+click 280 49
+xdotool key ctrl+a
+xdotool type --delay 100 'A,+B'
+sleep 0.4
+click 202 62
+check $'氏名\t住所\nやまだ\t大阪\nあおき\t京都\nｱｵｷ\t東京'
+xdotool key ctrl+z
+sleep 0.4
+check "$original"
 ISOLATED
