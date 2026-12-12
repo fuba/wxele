@@ -113,6 +113,9 @@ fn cjk_punctuation(ch: char) -> bool {
         ch,
         '\u{3000}'..='\u{303f}'
             | '\u{30fb}'
+            | '\u{fe10}'..='\u{fe19}'
+            | '\u{fe30}'..='\u{fe4f}'
+            | '\u{fe50}'..='\u{fe6b}'
             | '\u{ff01}'..='\u{ff0f}'
             | '\u{ff1a}'..='\u{ff20}'
             | '\u{ff3b}'..='\u{ff40}'
@@ -1264,6 +1267,14 @@ mod tests {
             Some("Noto Sans CJK JP")
         );
         assert_eq!(cjk_regional_family("1·10", "ja-JP"), None);
+        assert_eq!(
+            cjk_regional_family("︵12︶", "ja-JP"),
+            Some("Noto Sans CJK JP")
+        );
+        assert_eq!(
+            cjk_regional_family("12﹐34", "zh-HK"),
+            Some("Noto Sans CJK HK")
+        );
     }
 
     #[test]
