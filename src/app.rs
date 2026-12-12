@@ -24284,12 +24284,16 @@ mod format_editor_tests {
             0,
             "グラフ専用 &P / &N".into(),
         ));
+        let _ = app.update(Message::ChartPrintSetup(ChartPrintOption::Monochrome(true)));
+        let _ = app.update(Message::ChartPrintDetailsDraft(8, "2".into()));
         app.settings_mut()
             .header_footer_variants
             .get_or_insert_with(Default::default)
             .first_footer = "更新されたフッター".into();
         let _ = app.update(Message::ApplyChartPrintHeader);
         assert!(app.status.contains("設定しました"), "{}", app.status);
+        assert_eq!(app.chart_print_details[8].as_deref(), Some("2"));
+        assert_eq!(app.chart_header_drafts, [None, None]);
         assert_eq!(
             app.selected_chart_print_settings()
                 .unwrap()
@@ -54202,6 +54206,16 @@ impl App {
                 let Some(chart) = self.selected_chart_print_target() else {
                     return Task::none();
                 };
+                let reset_header = matches!(
+                    &message,
+                    Message::ApplyChartPrintHeader
+                        | Message::ChartPrintSetup(ChartPrintOption::InheritSheetHeader)
+                );
+                let reset_details = matches!(
+                    &message,
+                    Message::ApplyChartPrintDetails
+                        | Message::ChartPrintSetup(ChartPrintOption::InheritSheetPageSetup)
+                );
                 self.commit();
                 let edited = if let Message::ChartPrintPicture(insert) = message {
                     let data = if insert {
@@ -54250,13 +54264,19 @@ impl App {
                             )
                         })
                 };
+                if edited.is_ok() {
+                    if reset_header {
+                        self.chart_header_drafts = Default::default();
+                    }
+                    if reset_details {
+                        self.chart_print_details = Default::default();
+                    }
+                }
                 match edited {
                     Ok(Some(updated)) => {
                         self.checkpoint(false);
                         *self.doc_mut() = updated;
                         self.clear_preview_pages();
-                        self.chart_header_drafts = Default::default();
-                        self.chart_print_details = Default::default();
                         self.status = "グラフの単独印刷を設定しました".into();
                         self.persist();
                     }
