@@ -1017,7 +1017,9 @@ mod format_editor_tests {
         assert_eq!(app.cell_input, "=SUM($B$2:$B$3");
         let _ = app.update(Message::CellInput("=SUM(B:".into()));
         let _ = app.update(Message::GridSelectDimension(Axis::Column, 3));
-        let _ = app.update(Message::GridFinishDrag(None));
+        assert!(app.formula_reference.unwrap().dragging);
+        let _ = app.update(Message::WindowUnfocused);
+        assert!(!app.formula_reference.unwrap().dragging);
         assert_eq!(app.cell_input, "=SUM(B:C");
         assert_eq!(
             app.formula_reference.unwrap().region(),
@@ -45493,6 +45495,7 @@ impl App {
             Message::WindowUnfocused => {
                 self.ruby_preedit = false;
                 self.grid_selection_dragging = false;
+                self.finish_formula_reference(None);
                 self.grid_context_menu = None;
                 self.sheet_tab_menu = false;
                 self.sheet_list_open = false;
