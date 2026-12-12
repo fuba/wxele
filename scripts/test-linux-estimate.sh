@@ -22,7 +22,7 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1460 940
 sleep 1
-xdotool mousemove --window "$window" 244 63
+xdotool mousemove --window "$window" 244 85
 sleep 0.3
 xdotool click 1
 sleep 1

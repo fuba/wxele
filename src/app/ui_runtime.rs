@@ -9123,15 +9123,15 @@ mod tests {
             assert_eq!(
                 ribbon_file(kind, false).collect::<Vec<_>>(),
                 [
-                    Create, Separator, Storage, Separator, target, Pages, Separator, output,
+                    Create, Separator, Storage, Separator, output, Separator, target, Pages,
                     Separator, Path
                 ]
             );
             assert_eq!(
                 ribbon_file(kind, true).collect::<Vec<_>>(),
                 [
-                    Path, Separator, Create, Separator, Storage, Separator, target, Pages,
-                    Separator, output
+                    Path, Separator, Create, Separator, Storage, Separator, output, Separator,
+                    target, Pages
                 ]
             );
         }

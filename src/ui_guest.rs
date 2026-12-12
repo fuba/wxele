@@ -4073,7 +4073,7 @@ pub extern "C" fn ribbon_file(document_kind: i32, entering_save_path: i32) -> u6
         _ => (DocumentTarget, Output),
     };
     let mut groups = [
-        Create, Separator, Storage, Separator, target, Pages, Separator, output, Separator, Path,
+        Create, Separator, Storage, Separator, output, Separator, target, Pages, Separator, Path,
     ];
     if entering_save_path != 0 {
         groups.rotate_right(2);

@@ -8984,9 +8984,9 @@ impl App {
                 };
                 for item in ui_runtime::ribbon_file(kind, self.entering_save_path) {
                     let control = match item {
-                        FileGroup::Create => group("新規作成", buttons(item)),
-                        FileGroup::Separator => separator(),
-                        FileGroup::Storage => group("ファイル", row![
+                        FileGroup::Create => file_group("新規作成", buttons(item)),
+                        FileGroup::Separator => toolbar_divider(96),
+                        FileGroup::Storage => file_group("ファイル", row![
                             buttons(item),
                             hint(
                                 command_toggle(
@@ -9012,18 +9012,18 @@ impl App {
                             })
                         ].spacing(2)),
                         FileGroup::SheetTarget => row![
-                            group(
+                            file_group(
                                 &ui_runtime::print_field(PrintField::SheetScope).label,
                                 self.sheet_print_target_controls(),
                             ),
-                            separator(),
-                            group(
+                            toolbar_divider(96),
+                            file_group(
                                 ui_runtime::file_print_label(FilePrintLabel::Resolution),
                                 self.sheet_print_resolution_controls(),
                             ),
                         ]
                         .extend((!self.doc().read_only).then(|| {
-                            group(
+                            file_group(
                                 ui_runtime::file_print_label(FilePrintLabel::Feed),
                                 Self::print_feed_controls(self.settings(), false),
                             )
@@ -9031,13 +9031,13 @@ impl App {
                         .spacing(4)
                         .align_y(iced::Alignment::Center)
                         .into(),
-                        FileGroup::DocumentTarget => group("印刷対象", text("文書全体").size(13)),
-                        FileGroup::SlideTarget => group(
+                        FileGroup::DocumentTarget => file_group("印刷対象", text("文書全体").size(13)),
+                        FileGroup::SlideTarget => file_group(
                             &ui_runtime::print_field(PrintField::SlideScope).label,
                             self.slide_print_target_controls(),
                         ),
                         FileGroup::Pages => {
-                            let pages = group(
+                            let pages = file_group(
                                 "印刷・PDF のページ",
                                 column![
                                     print_input(PrintField::OutputPages, &self.print_pages_draft)
@@ -9056,8 +9056,8 @@ impl App {
                             {
                                 row![
                                     pages,
-                                    separator(),
-                                    group(
+                                    toolbar_divider(96),
+                                    file_group(
                                         "プリンター",
                                         row![
                                             pick_list(
@@ -9105,8 +9105,23 @@ impl App {
                                 .into()
                             }
                         }
-                        FileGroup::Output | FileGroup::SlideOutput => group("出力", buttons(item)),
-                        FileGroup::Path => group(
+                        FileGroup::Output | FileGroup::SlideOutput => {
+                            let label = if kind == Kind::Spreadsheet && !self.on_chart_sheet()
+                                && self.filter_active && !self.filter.is_empty()
+                            {
+                                match self.print_target {
+                                    PrintTarget::CurrentSheet | PrintTarget::Selection =>
+                                        "印刷・PDF（絞り込み中）",
+                                    PrintTarget::Workbook | PrintTarget::ChosenSheets =>
+                                        "印刷・PDF（絞り込み対象外）",
+                                    PrintTarget::SelectedChart => "グラフの出力",
+                                }
+                            } else {
+                                "出力"
+                            };
+                            file_group(label, buttons(item))
+                        }
+                        FileGroup::Path => file_group(
                             "保存先 / ファイル",
                             column![
                                 text_input("ファイルのフルパス", &self.path)
@@ -17301,6 +17316,19 @@ fn sheet_home_button<'a>(
         .style(|_, status| command_style(status, false))
 }
 
+fn file_group<'a>(
+    label: impl widget::text::IntoFragment<'a>,
+    body: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    // Align short commands with two-row print controls without clipping taller groups.
+    captioned_group_with_metrics(
+        label,
+        row![widget::Space::new().width(1).height(96), container(body)]
+            .align_y(iced::Alignment::Center),
+        15,
+        3,
+    )
+}
 fn home_group<'a>(label: &'a str, body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     captioned_group(
         label,
