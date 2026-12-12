@@ -6,6 +6,36 @@ use iced::{
     advanced::text::{Highlighter, highlighter::Format},
 };
 use std::{ops::Range, sync::Arc};
+
+pub(super) fn binding(event: text_editor::KeyPress) -> Option<text_editor::Binding<super::Message>> {
+    use crate::ui_abi::WordShortcut as W;
+    use iced::keyboard::{Key, Modifiers, key::Named};
+    use super::Message;
+    if matches!(event.status, text_editor::Status::Focused { .. })
+        && event.modifiers == Modifiers::COMMAND
+    {
+        let key = match event.key.as_ref() {
+            Key::Character(s) if s.len() == 1 => s.chars().next(),
+            Key::Named(Named::Enter) => Some('\r'),
+            _ => None,
+        };
+        if let Some(key) = key {
+            let message = match super::ui_runtime::word_shortcut(key) {
+                W::Bold => Message::Bold,
+                W::Italic => Message::Italic,
+                W::Underline => Message::Underline,
+                W::Left => Message::ParagraphAlign(ParagraphAlignment::Left),
+                W::Center => Message::ParagraphAlign(ParagraphAlignment::Center),
+                W::Right => Message::ParagraphAlign(ParagraphAlignment::Right),
+                W::Justify => Message::ParagraphAlign(ParagraphAlignment::Justify),
+                W::PageBreak => Message::InsertWordPageBreak,
+                W::Default => return text_editor::Binding::from_key_press(event),
+            };
+            return Some(text_editor::Binding::Custom(message));
+        }
+    }
+    text_editor::Binding::from_key_press(event)
+}
 use unicode_segmentation::UnicodeSegmentation;
 
 fn position(text: &str, offset: usize) -> Position {

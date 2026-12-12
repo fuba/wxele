@@ -64784,6 +64784,7 @@ impl App {
                         word_editor::format,
                     )
                     .on_action(Message::Editor)
+                    .key_binding(word_editor::binding)
                     .size(16)
                     .padding([6, 10])
                     .style(|theme, status| {

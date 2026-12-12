@@ -235,6 +235,7 @@ struct UiRuntime {
     sheet_scroll_track: TypedFunc<(f32, f32, f32, i32), i32>,
     sheet_scroll_seek: TypedFunc<(f32, f32, f32, u32, i32), u32>,
     shortcut: TypedFunc<(u32, u32), u32>,
+    word_shortcut: TypedFunc<u32, u32>,
     preview_page: TypedFunc<(u64, u64, i32), u64>,
     preview_page_from_text: TypedFunc<(u32, u64), u64>,
     preview_wheel: TypedFunc<(f32, f32, f32, i32, u32, i32), u64>,
@@ -550,6 +551,7 @@ impl UiRuntime {
             sheet_scroll_track: instance.get_typed_func(&store, "sheet_scroll_track")?,
             sheet_scroll_seek: instance.get_typed_func(&store, "sheet_scroll_seek")?,
             shortcut: instance.get_typed_func(&store, "keyboard_shortcut")?,
+            word_shortcut: instance.get_typed_func(&store, "word_shortcut")?,
             preview_page: instance.get_typed_func(&store, "preview_page")?,
             preview_page_from_text: instance.get_typed_func(&store, "preview_page_from_text")?,
             preview_wheel: instance.get_typed_func(&store, "preview_wheel")?,
@@ -874,6 +876,15 @@ pub(super) fn preview_layout(page: [f32; 2], viewport: [f32; 2], zoom: u32) -> P
             raster_scale: pixels(raster_scale),
         }
     })
+}
+
+pub(super) fn word_shortcut(key: char) -> crate::ui_abi::WordShortcut {
+    use crate::ui_abi::WordShortcut::*;
+    let index = UI.with_borrow_mut(|ui| {
+        ui.word_shortcut.call(&mut ui.store, key.into())
+            .expect("resolve document shortcut in Wasm")
+    });
+    [Default, Bold, Italic, Underline, Left, Center, Right, Justify, PageBreak][index as usize]
 }
 
 pub(super) fn keyboard_shortcut(key: u32, control: bool, command: bool, shift: bool) -> Shortcut {

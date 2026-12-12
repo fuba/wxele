@@ -1789,6 +1789,23 @@ pub extern "C" fn preview_layout(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn word_shortcut(key: u32) -> u32 {
+    use ui_abi::WordShortcut::*;
+    let action = match char::from_u32(key).map(|ch| ch.to_ascii_lowercase()) {
+        Some('b') => Bold,
+        Some('i') => Italic,
+        Some('u') => Underline,
+        Some('l') => Left,
+        Some('e') => Center,
+        Some('r') => Right,
+        Some('j') => Justify,
+        Some('\r') => PageBreak,
+        _ => Default,
+    };
+    action as u32
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn keyboard_shortcut(key: u32, modifiers: u32) -> u32 {
     use ui_abi::{
         KEY_DELETE, KEY_ESCAPE, KEY_F1, KEY_F2, KEY_TAB, MOD_COMMAND, MOD_CONTROL, MOD_SHIFT,
