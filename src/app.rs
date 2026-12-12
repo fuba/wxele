@@ -14117,6 +14117,14 @@ mod format_editor_tests {
         controls.ensure_cell(1, 1).input = "2".into();
         sheets.push(controls);
         app.doc_mut().recalculate();
+        app.show_print_break_guides = true;
+        let guide_areas = |app: &App| {
+            let Content::Sheets(sheets) = &app.doc().content else {
+                unreachable!()
+            };
+            app.print_guides(sheets).unwrap().areas.clone()
+        };
+        assert_eq!(guide_areas(&app), [PrintRegion::Cells((1, 1, 2, 1))]);
         app.sheet = 1;
         app.sync_cell();
         app.print_target = PrintTarget::Workbook;
@@ -14138,6 +14146,8 @@ mod format_editor_tests {
         assert!(app.preview_image.is_none());
         assert!(app.build_preview_for(false), "{}", app.status);
         assert!(prints_last_row(&app));
+        app.sheet = 0;
+        assert_eq!(guide_areas(&app), [PrintRegion::Cells((1, 1, 3, 1))]);
     }
 
     #[test]
