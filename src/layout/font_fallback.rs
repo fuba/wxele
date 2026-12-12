@@ -991,47 +991,49 @@ mod tests {
             "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
             "\u{1f3f4}\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}",
         ];
-        let mut book = crate::model::Document::new(crate::model::Kind::Spreadsheet);
-        let crate::model::Content::Sheets(sheets) = &mut book.content else {
-            unreachable!()
-        };
-        sheets[0].ensure_cell(1, 1).input = clusters.join(" ");
-        sheets[0].widths.insert(1, 550.);
-        sheets[0].widths.insert(2, 8.);
-        sheets[0].print.range = "A1:B2".into();
-        sheets[0].print.custom_paper = Some([600., 100.]);
-        sheets[0].print.margin = 20.;
-        let workbook_path =
-            std::env::temp_dir().join(format!("wxele-packaged-emoji-{}.xlsx", std::process::id()));
-        crate::formats::save(&mut book, &workbook_path).unwrap();
-        let book = crate::formats::open(&workbook_path);
-        std::fs::remove_file(workbook_path).unwrap();
-        let book = book.unwrap();
-        let pages = crate::layout::pages(&book, &mut engine).unwrap();
-        assert_eq!(pages.len(), 1);
-        let printed: String = pages[0]
-            .draws
-            .iter()
-            .filter_map(|draw| match draw {
-                Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(printed.trim(), clusters.join(" "));
-        let path =
-            std::env::temp_dir().join(format!("wxele-packaged-emoji-{}.pdf", std::process::id()));
-        let result = crate::pdf::export(&pages, &mut engine, &path);
-        let bytes = std::fs::read(&path);
-        let _ = std::fs::remove_file(&path);
-        assert_eq!(result.unwrap(), 0);
-        let bytes = bytes.unwrap();
-        let pdf = String::from_utf8_lossy(&bytes);
-        for cluster in clusters {
-            let hex: String = cluster
-                .encode_utf16()
-                .map(|unit| format!("{unit:04X}"))
+        for extension in ["xlsx", "xls"] {
+            let mut book = crate::model::Document::new(crate::model::Kind::Spreadsheet);
+            let crate::model::Content::Sheets(sheets) = &mut book.content else {
+                unreachable!()
+            };
+            sheets[0].ensure_cell(1, 1).input = clusters.join(" ");
+            sheets[0].widths.insert(1, 530.);
+            sheets[0].widths.insert(2, 8.);
+            sheets[0].print.range = "A1:B2".into();
+            sheets[0].print.paper = "Letter".into();
+            sheets[0].print.margin = 20.;
+            let workbook_path =
+                std::env::temp_dir().join(format!("wxele-packaged-emoji-{}.{extension}", std::process::id()));
+            crate::formats::save(&mut book, &workbook_path).unwrap();
+            let book = crate::formats::open(&workbook_path);
+            std::fs::remove_file(workbook_path).unwrap();
+            let book = book.unwrap();
+            let pages = crate::layout::pages(&book, &mut engine).unwrap();
+            assert_eq!(pages.len(), 1);
+            let printed: String = pages[0]
+                .draws
+                .iter()
+                .filter_map(|draw| match draw {
+                    Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                    _ => None,
+                })
                 .collect();
-            assert!(pdf.contains(&format!("> <{hex}>")), "{cluster}");
+            assert_eq!(printed.trim(), clusters.join(" "));
+            let path =
+                std::env::temp_dir().join(format!("wxele-packaged-emoji-{}-{extension}.pdf", std::process::id()));
+            let result = crate::pdf::export(&pages, &mut engine, &path);
+            let bytes = std::fs::read(&path);
+            let _ = std::fs::remove_file(&path);
+            assert_eq!(result.unwrap(), 0);
+            let bytes = bytes.unwrap();
+            let pdf = String::from_utf8_lossy(&bytes);
+            for cluster in clusters {
+                let hex: String = cluster
+                    .encode_utf16()
+                    .map(|unit| format!("{unit:04X}"))
+                    .collect();
+                assert!(pdf.contains(&format!("> <{hex}>")), "{cluster}");
+            }
         }
         for (locale, expected) in [
             ("ja-JP", "Noto Sans CJK JP"),
