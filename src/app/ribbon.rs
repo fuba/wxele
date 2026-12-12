@@ -769,9 +769,14 @@ impl App {
             TextColor => colors[1],
             _ => None,
         };
+        let action = enabled.then_some(message);
+        let control = if self.doc().kind() == Kind::Spreadsheet {
+            sheet_home_button(&spec.raster, &spec.label, action, swatch)
+        } else {
+            described_command_with_swatch(spec, &spec.label, action, swatch)
+        };
         hint(
-            described_command_with_swatch(spec, &spec.label, enabled.then_some(message), swatch)
-                .style(move |_, status| selection_command_style(status, selected, mixed)),
+            control.style(move |_, status| selection_command_style(status, selected, mixed)),
             if mixed {
                 "設定が混在しています。選択範囲全体で有効にします"
             } else {
@@ -3145,6 +3150,15 @@ impl App {
                     } else {
                         controls.into()
                     };
+                    if layout.home && compact_sheet {
+                        ribbon = ribbon.push(
+                            container(controls)
+                                .padding([3, 6])
+                                .width(Length::Fill)
+                                .style(|_| container::Style::default().background(RIBBON_SURFACE)),
+                        );
+                        continue;
+                    }
                     let mut controls = Some(controls);
                     let children = layout.children.map(|child| match child {
                         RIBBON_TAB_PREVIOUS => ribbon_scroll_button(
@@ -16330,10 +16344,8 @@ impl App {
                 .sheet_clipboard
                 .as_ref()
                 .is_some_and(|(_, _, buffer)| !buffer.cut);
-        groups = groups.push(home_group(
-            "クリップボード",
-            row![].spacing(2).extend(
-                ui_runtime::clipboard_commands(
+        let sheet_home = self.doc().kind() == Kind::Spreadsheet;
+        let clipboard = ui_runtime::clipboard_commands(
                     self.doc().kind(), self.doc().read_only, cut_available, copied_cells,
                 )
                     .map(|(item, enabled)| {
@@ -16345,14 +16357,22 @@ impl App {
                             ClipboardButton::PasteValues => Message::PasteCellValues,
                         };
                         let (spec, help) = ui_runtime::clipboard_button(item);
+                        let action = enabled.then_some(message);
+                        let control = if sheet_home {
+                            sheet_home_button(&spec.raster, &spec.label, action, None)
+                        } else {
+                            described_command(spec, action)
+                        };
                         hint(
-                            described_command(spec, enabled.then_some(message))
-                                .style(|_, status| command_style(status, false)),
+                            control.style(|_, status| command_style(status, false)),
                             help.as_str(),
                         )
-                    }),
-            ),
-        ));
+                    });
+        groups = if sheet_home {
+            groups.push(sheet_home_rows(clipboard, 3))
+        } else {
+            groups.push(home_group("クリップボード", row![].spacing(2).extend(clipboard)))
+        };
         let default_style = Style::default();
         let default_cell_style = Cell::default().style;
         let formatting = match &self.doc().content {
@@ -16564,9 +16584,15 @@ impl App {
                         .map(|item| self.home_format_command(item, states, [None; 2])),
                 );
             }
-            groups = groups
-                .push(separator())
-                .push(home_group("フォント", column![font_inputs, font_actions]));
+            groups = if sheet_home {
+                groups.push(toolbar_divider(74)).push(
+                    column![font_inputs, font_actions].spacing(4)
+                )
+            } else {
+                groups.push(separator()).push(home_group(
+                    "フォント", column![font_inputs, font_actions],
+                ))
+            };
             Some(states)
         };
         if self.doc().kind() == Kind::Document {
@@ -16688,20 +16714,20 @@ impl App {
                 let spec = ui_runtime::sheet_ruby_field(item);
                 match item {
                     R::HomeEdit => hint(
-                        command_toggle(
-                            Ruby,
-                            &spec.label,
+                        sheet_home_button(
+                            ui_runtime::toolbar_icon(Ruby),
+                            "ルビ編集",
                             enabled.then_some(Message::OpenSheetPhonetics),
-                            false,
+                            None,
                         ),
                         &spec.hint,
                     ),
                     R::HomeShow | R::HomeMixed => hint(
-                        command_toggle_button(
-                            Preview,
+                        sheet_home_button(
+                            ui_runtime::toolbar_icon(Preview),
                             &spec.label,
                             enabled.then_some(Message::SheetShowPhonetics(!readings_visible)),
-                            readings_visible,
+                            None,
                         )
                         .style(move |_, status| {
                             selection_command_style(status, readings_visible, visibility_mixed)
@@ -16716,24 +16742,18 @@ impl App {
                         enabled.then_some(Message::ApplySheetPhoneticSize),
                     ),
                     R::HomeAutoFit => hint(
-                        command_toggle_button(
-                            AutoFit,
-                            &spec.label,
+                        sheet_home_button(
+                            ui_runtime::toolbar_icon(AutoFit),
+                            "行高",
                             enabled.then_some(Message::AutoFitRows),
-                            false,
+                            None,
                         ),
                         &spec.hint,
                     ),
                     _ => unreachable!("editor control in home ruby group"),
                 }
             });
-            groups = groups.push(separator()).push(home_group(
-                &ui_runtime::sheet_ruby_preview().label,
-                row![]
-                    .extend(ruby_controls)
-                    .spacing(4)
-                    .align_y(iced::Alignment::Center),
-            ));
+            let ruby = sheet_home_rows(ruby_controls, 2);
             let format = formatting.and_then(|range| range.number_format);
             let spec = ui_runtime::sheet_home_format_spec();
             let (format_editable, mixed) = ui_runtime::sheet_home_format_state(
@@ -16771,13 +16791,13 @@ impl App {
                 .text_size(spec.field.text_size)
                 .padding(spec.field.padding)
                 .style(toolbar_picker)
-                .width(spec.field.width)
+                .width(148)
                 .into()
             } else {
                 text_input(format_placeholder, format_label.unwrap_or(""))
                     .size(spec.field.text_size)
                     .padding(spec.field.padding)
-                    .width(spec.field.width)
+                    .width(148)
                     .into()
             };
             let format_control = if let Some(code) = custom_format {
@@ -16800,69 +16820,58 @@ impl App {
                 .map_or(spec.appearance.as_str(), |(_, label)| label.as_str());
             let appearance_swatch = appearance.map(|preset| preset.colors().1);
             let appearance_open = self.cell_palette == Some(CellPalette::Appearance);
-            let caption_size = f32::from(crate::ui_abi::RIBBON_COMMAND_TEXT_SIZE);
             let style_picker = hint(
-                button(raster_icon_caption_with_swatch(
+                sheet_home_button(
                     ui_runtime::toolbar_icon(TextFormat),
                     appearance_label,
-                    f32::from(crate::ui_abi::RIBBON_COMMAND_ICON_SIZE),
-                    caption_size,
-                    appearance_swatch,
-                ))
-                .width((appearance_label.chars().count() as f32 * caption_size + 12.).max(48.))
-                .height(u32::from(crate::ui_abi::RIBBON_COMMAND_HEIGHT))
-                .padding([2, 3])
-                .on_press_maybe(
                     format_editable.then_some(Message::ToggleCellPalette(CellPalette::Appearance)),
+                    appearance_swatch,
                 )
                 .style(move |_, status| command_style(status, appearance_open)),
                 &spec.appearance_hint,
             );
-            let details = command_toggle(
-                Expand,
-                &spec.details,
+            let details = hint(sheet_home_button(
+                ui_runtime::toolbar_icon(Expand),
+                "セル書式",
                 format_editable.then_some(Message::RibbonTab("セルの書式")),
-                false,
+                None,
+            ), &spec.details);
+            let format = column![hint(format_control, &spec.group), row![style_picker, details].spacing(4)]
+                .spacing(4).align_x(iced::Alignment::Center);
+            let actions = |group| row![].spacing(2).extend(
+                ui_runtime::ribbon_home_formats(Kind::Spreadsheet, group)
+                    .map(|item| self.home_format_command(item, states, [None; 2]))
             );
-            groups = groups.push(separator()).push(home_group(
-                &spec.group,
-                row![format_control, style_picker, details]
-                    .spacing(2)
-                    .align_y(iced::Alignment::Center),
-            ));
-            let alignment = row![].spacing(2).extend(
-                [HomeFormatGroup::Horizontal, HomeFormatGroup::Vertical]
-                    .into_iter()
-                    .flat_map(|group| ui_runtime::ribbon_home_formats(Kind::Spreadsheet, group))
-                    .map(|item| self.home_format_command(item, states, [None; 2])),
-            );
-            let fit = row![].spacing(2).extend(
-                ui_runtime::ribbon_home_formats(Kind::Spreadsheet, HomeFormatGroup::TextFit)
-                    .map(|item| self.home_format_command(item, states, [None; 2])),
-            );
+            let alignment = column![
+                actions(HomeFormatGroup::Horizontal),
+                actions(HomeFormatGroup::Vertical)
+            ].spacing(2).align_x(iced::Alignment::Center);
             groups = groups
-                .push(separator())
-                .push(home_group("配置", alignment))
-                .push(separator())
-                .push(home_group("文字調整", fit));
+                .push(toolbar_divider(74)).push(alignment)
+                .push(toolbar_divider(74)).push(format);
             let merge_item = if states.button(HomeFormat::UnmergeCells).0 {
                 HomeFormat::UnmergeCells
             } else {
                 HomeFormat::MergeCells
             };
-            groups = groups
-                .push(separator())
-                .push(home_group(
-                    "セル",
+            let cells = column![
+                    actions(HomeFormatGroup::TextFit),
                     row![
                         self.home_format_command(merge_item, states, [None; 2]),
                         hint(
-                            command_toggle(Erase, &spec.clear, format_editable.then_some(Message::Clear), false),
+                            sheet_home_button(ui_runtime::toolbar_icon(Erase), &spec.clear, format_editable.then_some(Message::Clear), None),
                             &spec.clear_hint,
                         ),
                     ]
-                    .spacing(4),
-                ));
+                    .spacing(4)
+                ].spacing(2).align_x(iced::Alignment::Center);
+            groups = groups.push(toolbar_divider(74)).push(cells)
+                .push(toolbar_divider(74)).push(ruby);
+            if self.tabs[self.active].source_chart.is_some() {
+                groups = groups.push(command(Undo, "グラフに戻る", Message::ReturnToSourceChart));
+            }
+            // Search already has a dedicated tab in the header.
+            return groups.into();
         }
         groups = groups.push(separator()).push(home_group(
             "編集",
@@ -17187,6 +17196,30 @@ fn cell_layout_picker_control<'a>(
             .padding(spec.padding)
             .into()
     }
+}
+
+fn sheet_home_rows<'a>(
+    mut items: impl Iterator<Item = Element<'a, Message>>,
+    first_row: usize,
+) -> Element<'a, Message> {
+    let top = row![].spacing(2).align_y(iced::Alignment::Center)
+        .extend(items.by_ref().take(first_row));
+    let bottom = row![].spacing(2).align_y(iced::Alignment::Center).extend(items);
+    column![top, bottom].spacing(2).align_x(iced::Alignment::Center).into()
+}
+
+fn sheet_home_button<'a>(
+    icon: &widget::image::Handle,
+    label: &'a str,
+    action: Option<Message>,
+    swatch: Option<[u8; 3]>,
+) -> widget::Button<'a, Message> {
+    button(raster_icon_caption_with_swatch(icon, label, 20., 12., swatch))
+        .width((label.chars().count() as u32 * 12 + 8).max(36))
+        .height(42)
+        .padding([2, 3])
+        .on_press_maybe(action)
+        .style(|_, status| command_style(status, false))
 }
 
 fn home_group<'a>(label: &'a str, body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {

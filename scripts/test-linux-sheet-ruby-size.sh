@@ -32,7 +32,7 @@ move_pointer() {
 }
 
 focus_ruby_size() {
-    move_pointer 1100 118
+    move_pointer 1125 123
     xdotool click 1
 }
 
@@ -51,16 +51,16 @@ save_and_inspect() {
 }
 
 # Select the second fixture row.
-move_pointer 100 327
+move_pointer 100 286
 xdotool click 1
 sleep 0.4
 set_ruby_size 4.5
 printf '['
 save_and_inspect
 
-move_pointer 100 278
+move_pointer 100 237
 xdotool mousedown 1
-move_pointer 100 327
+move_pointer 100 286
 xdotool mouseup 1
 sleep 0.4
 set_ruby_size 3.5
