@@ -8,6 +8,7 @@ mod chart_sheet;
 mod previous_version;
 mod delimited;
 mod estimate;
+mod picture_fit;
 mod row_filter;
 mod chart_sources;
 mod extended_bar;
@@ -339,6 +340,55 @@ mod format_editor_tests {
         assert_eq!(selected_command(&app), Command::Copy);
         let _ = app.update(key(Named::Escape));
         assert!(app.grid_context_menu.is_none());
+    }
+
+    #[test]
+    fn fitted_estimate_picture_survives_save_print_and_undo() {
+        let mut app = app();
+        let _ = app.update(Message::NewEstimate);
+        let dir = std::env::temp_dir().join(new_chart_id());
+        std::fs::create_dir(&dir).unwrap();
+        let png = dir.join("印影.png");
+        ::image::RgbaImage::from_pixel(80, 40, ::image::Rgba([185, 22, 12, 160]))
+            .save(&png)
+            .unwrap();
+        app.select_cells((16, 2), (19, 4));
+        let _ = app.update(Message::PicturePath(png.to_string_lossy().into_owned()));
+        let _ = app.update(Message::FitPicture);
+        let book = dir.join("sample.xlsx");
+        formats::save(&mut app.doc().clone(), &book).unwrap();
+        let saved = formats::open(&book).unwrap();
+        let Content::Sheets(ss) = &saved.content else {
+            unreachable!()
+        };
+        let p = &ss[0].pictures[0];
+        assert_eq!(&p.data[..], std::fs::read(&png).unwrap());
+        let DrawingAnchor::OneCell {
+            from,
+            width,
+            height,
+        } = &p.anchor
+        else {
+            panic!()
+        };
+        assert_eq!((from.row, from.column), (16, 2));
+        assert!((width - 216.).abs() < 0.01 && (height - 108.).abs() < 0.01);
+        assert!((from.x_offset - 35.).abs() < 0.01);
+        let pages =
+            layout::print_pages_for(&saved, &mut app.engine, layout::PrintScope::Workbook).unwrap();
+        assert_eq!(pages.len(), 1);
+        assert!(pages[0].draws.iter().any(|d| matches!(
+            d,
+            layout::Draw::Image { .. } | layout::Draw::AffineImage { .. }
+        )));
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else {
+            unreachable!()
+        };
+        assert!(ss[0].pictures.is_empty());
+        std::fs::remove_file(png).unwrap();
+        std::fs::remove_file(book).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
@@ -38175,6 +38225,7 @@ pub enum Message {
     ChartHole(String),
     PicturePath(String),
     InsertPicture,
+    FitPicture,
     InsertHeaderPicture(usize),
     RemoveHeaderPicture(usize),
     PictureSelect(usize),
@@ -59292,8 +59343,8 @@ impl App {
                     }
                 }
             }
-            Message::InsertPicture => {
-                if self.doc().kind() != Kind::Spreadsheet {
+            Message::InsertPicture | Message::FitPicture => {
+                if self.doc().kind() != Kind::Spreadsheet || self.doc().read_only || self.on_chart_sheet() {
                     return Task::none();
                 }
                 let path = self.choose_picture_path();
@@ -59306,10 +59357,26 @@ impl App {
                     match load() {
                         Ok((data, w, h)) => {
                             self.commit();
-                            self.checkpoint(false);
-                            let (row, column) = self.selected;
                             let si = self.sheet;
-                            let size = (320. / w as f32).min(240. / h as f32).min(1.);
+                            let (row, column) = self.selected;
+                            let anchor = if matches!(message, Message::FitPicture) {
+                                let Content::Sheets(ss) = &self.doc().content else { unreachable!() };
+                                match picture_fit::placement(&ss[si], self.selected_range(), (w,h)) {
+                                    Ok(anchor) => anchor,
+                                    Err(error) => {
+                                        self.status = error;
+                                        return Task::none();
+                                    }
+                                }
+                            } else {
+                                let size = (320. / w as f32).min(240. / h as f32).min(1.);
+                                DrawingAnchor::OneCell {
+                                    from: AnchorPoint { row, column, x_offset: 0., y_offset: 0. },
+                                    width: w as f32 * size,
+                                    height: h as f32 * size,
+                                }
+                            };
+                            self.checkpoint(false);
                             if let Content::Sheets(ss) = &mut self.doc_mut().content {
                                 let s = &mut ss[si];
                                 s.pictures.push(Picture {
@@ -59324,16 +59391,7 @@ impl App {
                                     alpha_multipliers: Vec::new(),
                                     alpha_effects: Vec::new(),
                                     color_pipeline: None,
-                                    anchor: DrawingAnchor::OneCell {
-                                        from: AnchorPoint {
-                                            row,
-                                            column,
-                                            x_offset: 0.,
-                                            y_offset: 0.,
-                                        },
-                                        width: w as f32 * size,
-                                        height: h as f32 * size,
-                                    },
+                                    anchor,
                                     rotation: 0.,
                                     crop: [0.; 4],
                                     flip_horizontal: false,

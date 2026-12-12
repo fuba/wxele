@@ -12893,7 +12893,11 @@ impl App {
                                         text("PNG / JPEG").size(9)
                                     ]
                                     .spacing(6),
-                                    command(Picture, "画像", Message::InsertPicture)
+                                    command(Picture, "画像", Message::InsertPicture),
+                                    hint(
+                                        command(Picture, "枠内に配置", Message::FitPicture),
+                                        "画像の縦横比を保ち、選択範囲や結合セルの中央に収めます",
+                                    )
                                 ]
                                 .spacing(6),
                             ))
