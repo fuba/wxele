@@ -1592,6 +1592,7 @@ mod format_editor_tests {
             let _ = app.update(Message::SheetPhoneticSizeDraft(String::new()));
             let _ = app.update(Message::ApplySheetPhoneticSize);
             assert_eq!(font(app.doc()), expected);
+            assert_eq!(app.sheet_phonetic_size, "5.05");
             let _ = app.update(Message::Undo);
             assert_eq!(font(app.doc()), original);
             let _ = app.update(Message::Redo);
@@ -60215,6 +60216,14 @@ impl App {
                     return Task::none();
                 };
                 let reset = matches!(edit, Edit::Reset);
+                let applied_size = match &edit {
+                    Edit::Size(Some(size)) => Some(*size),
+                    Edit::Size(None) => sheets[self.sheet]
+                        .cell(self.selected.0, self.selected.1)
+                        .filter(|cell| cell.has_current_phonetic())
+                        .map(|cell| cell.default_phonetic_font().size),
+                    _ => None,
+                };
                 let reset_active_font = reset
                     .then(|| {
                         sheets[self.sheet]
@@ -60257,8 +60266,8 @@ impl App {
                     }
                 } else {
                     let field = match edit {
-                        Edit::Size(size) => {
-                            if let Some(size) = size {
+                        Edit::Size(_) => {
+                            if let Some(size) = applied_size {
                                 self.sheet_phonetic_size = size.to_string();
                             }
                             0
