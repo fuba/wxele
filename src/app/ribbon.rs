@@ -13590,6 +13590,7 @@ impl App {
                             false,
                         ));
                         let detail_values = self.chart_print_detail_values(&print);
+                        let [header, footer] = self.chart_print_header_values(&print);
                         let field = |field: &'static ui_runtime::ChartPrintDetailField| {
                             let index = field.index;
                             row![
@@ -13719,7 +13720,7 @@ impl App {
                                 ]
                                 .spacing(2),
                                 column![
-                                    text_input("ヘッダー", &self.chart_header_drafts[0])
+                                    text_input("ヘッダー", header)
                                         .on_input_maybe(editable.then_some(|value| {
                                             Message::ChartPrintHeaderDraft(0, value)
                                         }))
@@ -13729,7 +13730,7 @@ impl App {
                                         .size(11)
                                         .padding(3)
                                         .width(150),
-                                    text_input("フッター", &self.chart_header_drafts[1])
+                                    text_input("フッター", footer)
                                         .on_input_maybe(editable.then_some(|value| {
                                             Message::ChartPrintHeaderDraft(1, value)
                                         }))

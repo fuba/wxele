@@ -24284,8 +24284,20 @@ mod format_editor_tests {
             0,
             "グラフ専用 &P / &N".into(),
         ));
+        app.settings_mut()
+            .header_footer_variants
+            .get_or_insert_with(Default::default)
+            .first_footer = "更新されたフッター".into();
         let _ = app.update(Message::ApplyChartPrintHeader);
         assert!(app.status.contains("設定しました"), "{}", app.status);
+        assert_eq!(
+            app.selected_chart_print_settings()
+                .unwrap()
+                .header_footer_variants
+                .unwrap()
+                .first_footer,
+            "更新されたフッター"
+        );
         let path = std::env::temp_dir().join(format!("wxele-chart-header-{}.xlsx", new_chart_id()));
         formats::save(app.doc_mut(), &path).unwrap();
         let reopened = formats::open(&path).unwrap();
@@ -38708,7 +38720,7 @@ pub struct App {
     chart_height: String,
     chart_title: String,
     chart_header_variant: ChartPrintHeaderVariant,
-    chart_header_drafts: [String; 2],
+    chart_header_drafts: [Option<String>; 2],
     chart_header_slot: usize,
     chart_print_details: [Option<String>; 12],
     chart_axis_title_drafts: [String; 2],
@@ -42511,20 +42523,7 @@ impl App {
         ))
     }
 
-    fn sync_chart_print_header(&mut self) {
-        let Content::Sheets(sheets) = &self.doc().content else {
-            return;
-        };
-        let Some(sheet) = sheets.get(self.sheet) else {
-            return;
-        };
-        let settings = self
-            .selected_chart_print_target()
-            .and_then(|target| sheet.chart_for_print(target))
-            .and_then(|chart| formats::chart_print_settings(sheet, chart));
-        let print = settings
-            .as_ref()
-            .map_or(&sheet.print, |settings| &settings.print);
+    fn chart_print_header_values<'a>(&'a self, print: &'a PrintSettings) -> [&'a str; 2] {
         let fields = print.header_footer_variants.as_ref();
         let (header, footer) = match self.chart_header_variant {
             ChartPrintHeaderVariant::Ordinary => (print.header.as_str(), print.footer.as_str()),
@@ -42533,7 +42532,10 @@ impl App {
             }),
             ChartPrintHeaderVariant::Even => fields.map_or(("", ""), |f| f.even_text(print)),
         };
-        self.chart_header_drafts = [header.into(), footer.into()];
+        [
+            self.chart_header_drafts[0].as_deref().unwrap_or(header),
+            self.chart_header_drafts[1].as_deref().unwrap_or(footer),
+        ]
     }
 
     fn chart_print_detail_values(&self, print: &PrintSettings) -> [String; 12] {
@@ -49373,7 +49375,7 @@ impl App {
                 self.sync_group_child_text();
                 self.sync_group_text_margins();
                 self.chart_header_variant = ChartPrintHeaderVariant::Ordinary;
-                self.sync_chart_print_header();
+                self.chart_header_drafts = Default::default();
                 self.chart_print_details = Default::default();
             }
             Message::GroupChildParagraph(paragraph) => {
@@ -54165,16 +54167,16 @@ impl App {
                 self.sync_plot_paint();
                 self.sync_chart_paint(ChartPaintTarget::Area);
                 self.chart_header_variant = ChartPrintHeaderVariant::Ordinary;
-                self.sync_chart_print_header();
+                self.chart_header_drafts = Default::default();
                 self.chart_print_details = Default::default();
             }
             Message::ChartPrintHeaderVariant(variant) => {
                 self.chart_header_variant = variant;
-                self.sync_chart_print_header();
+                self.chart_header_drafts = Default::default();
             }
             Message::ChartPrintHeaderDraft(index, value) => {
                 if let Some(draft) = self.chart_header_drafts.get_mut(index) {
-                    *draft = value;
+                    *draft = Some(value);
                 }
             }
             Message::ChartPrintPictureSlot(slot) => {
@@ -54234,21 +54236,26 @@ impl App {
                         formats::edit_chart_print_option(self.doc(), self.sheet, chart, option)
                     })
                 } else {
-                    formats::edit_chart_print_header(
-                        self.doc(),
-                        self.sheet,
-                        chart,
-                        self.chart_header_variant,
-                        &self.chart_header_drafts[0],
-                        &self.chart_header_drafts[1],
-                    )
+                    self.selected_chart_print_settings()
+                        .ok_or_else(|| "グラフがありません".to_string())
+                        .and_then(|print| {
+                            let [header, footer] = self.chart_print_header_values(&print);
+                            formats::edit_chart_print_header(
+                                self.doc(),
+                                self.sheet,
+                                chart,
+                                self.chart_header_variant,
+                                header,
+                                footer,
+                            )
+                        })
                 };
                 match edited {
                     Ok(Some(updated)) => {
                         self.checkpoint(false);
                         *self.doc_mut() = updated;
                         self.clear_preview_pages();
-                        self.sync_chart_print_header();
+                        self.chart_header_drafts = Default::default();
                         self.chart_print_details = Default::default();
                         self.status = "グラフの単独印刷を設定しました".into();
                         self.persist();
