@@ -8195,6 +8195,14 @@ mod format_editor_tests {
         };
         assert_eq!(app.cell_address, "A1:A2");
         assert_eq!(app.sheet_selection_summary(&sheets[0]), None);
+        let _ = app.update(Message::WindowUnfocused);
+        let Content::Sheets(sheets) = &app.doc().content else {
+            unreachable!()
+        };
+        assert_eq!(
+            app.sheet_selection_summary(&sheets[0]).as_deref(),
+            Some("平均 4  件数 2  合計 8")
+        );
         let _ = app.update(Message::GridFinishDrag(Some((3, 1))));
         let Content::Sheets(sheets) = &app.doc().content else {
             unreachable!()
@@ -45484,6 +45492,7 @@ impl App {
             Message::RubyPreedit(active) => self.ruby_preedit = active,
             Message::WindowUnfocused => {
                 self.ruby_preedit = false;
+                self.grid_selection_dragging = false;
                 self.grid_context_menu = None;
                 self.sheet_tab_menu = false;
                 self.sheet_list_open = false;
