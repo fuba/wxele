@@ -1022,17 +1022,22 @@ mod tests {
             let book = book.unwrap();
             let pages = crate::layout::pages(&book, &mut engine).unwrap();
             assert_eq!(pages.len(), 1);
-            let printed: String = pages[0]
+            let glyphs: Vec<_> = pages[0]
                 .draws
                 .iter()
                 .filter_map(|draw| match draw {
-                    Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                    Draw::Glyph(glyph) => Some(glyph),
                     _ => None,
                 })
                 .collect();
+            let printed = glyphs.iter().map(|glyph| glyph.unicode.as_str()).collect::<String>();
             assert!(printed.starts_with(&clusters.join(" ")), "{extension}: {printed}");
             assert!(printed.contains("👩‍💻東京"), "{extension}: {printed}");
             assert!(printed.contains("とうきょう"), "{extension}: {printed}");
+            let parent = glyphs.iter().find(|glyph| glyph.unicode == "東").unwrap();
+            let reading = glyphs.iter().find(|glyph| glyph.unicode == "と").unwrap();
+            assert!(reading.y < parent.y, "{extension}: ruby baseline");
+            assert!(reading.size < parent.size, "{extension}: ruby font size");
             let path =
                 std::env::temp_dir().join(format!("wxele-packaged-emoji-{}-{extension}.pdf", std::process::id()));
             let result = crate::pdf::export(&pages, &mut engine, &path);
@@ -1041,7 +1046,7 @@ mod tests {
             assert_eq!(result.unwrap(), 0);
             let bytes = bytes.unwrap();
             let pdf = String::from_utf8_lossy(&bytes);
-            for cluster in clusters {
+            for cluster in clusters.into_iter().chain(["東", "京", "と", "う", "き", "ょ"]) {
                 let hex: String = cluster
                     .encode_utf16()
                     .map(|unit| format!("{unit:04X}"))
