@@ -24280,6 +24280,15 @@ mod format_editor_tests {
         let _ = app.update(Message::ChartPrintHeaderVariant(
             ChartPrintHeaderVariant::First,
         ));
+        let before = app.tabs[0].undo.len();
+        let _ = app.update(Message::ApplyChartPrintHeader);
+        assert_eq!(app.tabs[0].undo.len(), before);
+        assert!(
+            !app.selected_chart_print_settings()
+                .unwrap()
+                .header_footer_variants
+                .is_some_and(|fields| fields.different_first)
+        );
         let _ = app.update(Message::ChartPrintHeaderDraft(
             0,
             "グラフ専用 &P / &N".into(),
@@ -54221,6 +54230,13 @@ impl App {
                     Message::ChartPrintSetup(ChartPrintOption::InheritSheetHeader)
                 );
                 let apply_header = matches!(&message, Message::ApplyChartPrintHeader);
+                if apply_header
+                    && self.chart_header_drafts[self.chart_header_variant_index()]
+                        .iter()
+                        .all(Option::is_none)
+                {
+                    return Task::none();
+                }
                 let reset_details = matches!(
                     &message,
                     Message::ApplyChartPrintDetails
