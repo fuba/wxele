@@ -5507,7 +5507,7 @@ pub(crate) fn local_print_reference<'a>(value: &'a str, sheet: &str) -> Option<&
         .and_then(|s| s.strip_suffix('\''))
         .unwrap_or(scope)
         .replace("''", "'");
-    (scope.to_lowercase() == sheet.to_lowercase()).then_some(reference)
+    sheet_names_match(&scope, sheet).then_some(reference)
 }
 
 pub(super) fn parse_print_titles(
@@ -11001,15 +11001,15 @@ fn print_area_count_ranges_follow_other_sheets_after_save() {
 fn print_area_arguments_use_cells_on_other_sheets() {
     use crate::sheet_edit::{Action, Axis};
     for formula in [
-        "OFFSET($A$2,0,0,'印刷 設定'!$C$1,1)",
-        "$A$2:INDEX($A$2:$B$5,'印刷 設定'!$C$1,1)",
+        "OFFSET($A$2,0,0,'印刷 設定 VIỆT'!$C$1,1)",
+        "$A$2:INDEX($A$2:$B$5,'印刷 設定 VIỆT'!$C$1,1)",
     ] {
         let mut doc = Document::new(crate::model::Kind::Spreadsheet);
         let Content::Sheets(sheets) = &mut doc.content else {
             unreachable!()
         };
         sheets[0].print.range = formula.into();
-        let mut control = Sheet::new("印刷 設定");
+        let mut control = Sheet::new("印刷 設定 Việt");
         control.ensure_cell(1, 3).input = "2".into();
         sheets.push(control);
         doc.recalculate();
@@ -11037,7 +11037,7 @@ fn print_area_arguments_use_cells_on_other_sheets() {
                 0,
                 &sheets[0],
                 sheets,
-                "OFFSET('印刷 設定'!$A$2,0,0,2,1)",
+                "OFFSET('印刷 設定 VIỆT'!$A$2,0,0,2,1)",
                 PrintRangeUse::Render
             )
             .is_err()
@@ -11049,7 +11049,7 @@ fn print_area_arguments_use_cells_on_other_sheets() {
         let Content::Sheets(sheets) = &doc.content else {
             unreachable!()
         };
-        assert!(sheets[0].print.range.contains("'印刷 設定'!$D$2"));
+        assert!(sheets[0].print.range.to_lowercase().contains("'印刷 設定 việt'!$d$2"));
         assert_eq!(
             print_regions(None, 0, &sheets[0], sheets).unwrap().areas,
             [PrintRegion::Cells((2, 1, 4, 1))]
