@@ -276,6 +276,9 @@ impl ClusterFallback {
         style: &Style,
     ) -> Option<String> {
         const COLOR_EMOJI: &str = "Noto Color Emoji";
+        if cluster.contains('\u{fe0e}') {
+            return None;
+        }
         if ideographic_variation(cluster).is_some() {
             self.refresh(fonts);
             let primary = Self::query(fonts, &style.font, style);
@@ -323,7 +326,9 @@ impl ClusterFallback {
                 | "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}"
                 | "\u{1f3f4}\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}"
         );
-        let emoji_base = first.is_some_and(|c| ('\u{1f300}'..='\u{1faff}').contains(&c));
+        let emoji_base = first.is_some_and(|c| {
+            matches!(c, '🀄' | '🃏' | '\u{1f300}'..='\u{1faff}')
+        });
         let pictograph = emoji_base && second.is_none();
         let emoji_sequence = cluster.contains('\u{fe0f}')
             || (emoji_base
@@ -1330,6 +1335,13 @@ mod tests {
             fallback.family(&fonts, "🦀", &missing_family).as_deref(),
             family.as_deref()
         );
+        for symbol in ["🀄", "🃏"] {
+            assert_eq!(
+                fallback.family(&fonts, symbol, &missing_family).as_deref(),
+                family.as_deref(),
+                "{symbol}"
+            );
+        }
         assert_eq!(fallback.family(&fonts, "🦀\u{fe0e}", &missing_family), None);
     }
 
