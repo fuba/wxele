@@ -13589,6 +13589,7 @@ impl App {
                             editable.then_some(Message::MoveChartToSheet),
                             false,
                         ));
+                        let detail_values = self.chart_print_detail_values(&print);
                         let field = |field: &'static ui_runtime::ChartPrintDetailField| {
                             let index = field.index;
                             row![
@@ -13599,7 +13600,7 @@ impl App {
                                     } else {
                                         ""
                                     },
-                                    &self.chart_print_details[index]
+                                    &detail_values[index]
                                 )
                                 .on_input_maybe(editable.then_some(move |value| {
                                     Message::ChartPrintDetailsDraft(index, value)

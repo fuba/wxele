@@ -21203,6 +21203,17 @@ mod format_editor_tests {
         app.settings_mut().paper = "A5".into();
         app.settings_mut().custom_paper = None;
         app.settings_mut().landscape = true;
+        app.settings_mut().margins = Some(PageMargins {
+            left: 64.,
+            ..app.settings().page_margins()
+        });
+        let _ = app.update(Message::ChartPrintDetailsDraft(8, "2".into()));
+        let _ = app.update(Message::ApplyChartPrintDetails);
+        let chart_print = app.selected_chart_print_settings().unwrap();
+        assert!(chart_print.automatic_paper);
+        assert_eq!(chart_print.custom_paper, None);
+        assert_eq!(chart_print.page_margins().left, 64.);
+        assert_eq!(chart_print.copies, 2);
         let path =
             std::env::temp_dir().join(format!("wxele-chart-paper-link-{}.xlsx", new_chart_id()));
         formats::save(app.doc_mut(), &path).unwrap();
@@ -21234,7 +21245,9 @@ mod format_editor_tests {
                 Some([expected, 600.])
             );
             assert_eq!(
-                crate::paper::input_points(&app.chart_print_details[10]),
+                crate::paper::input_points(
+                    &app.chart_print_detail_values(&app.selected_chart_print_settings().unwrap())[10]
+                ),
                 Some(expected)
             );
         }
@@ -21270,7 +21283,9 @@ mod format_editor_tests {
             (9, "32768", "32767"),
             (4, "49 in", "49インチ未満"),
         ] {
-            let original = app.chart_print_details[index].clone();
+            let original =
+                app.chart_print_detail_values(&app.selected_chart_print_settings().unwrap())[index]
+                    .clone();
             let _ = app.update(Message::ChartPrintDetailsDraft(index, invalid.into()));
             let _ = app.update(Message::ApplyChartPrintDetails);
             assert!(app.status.contains(message), "{}", app.status);
@@ -38695,7 +38710,7 @@ pub struct App {
     chart_header_variant: ChartPrintHeaderVariant,
     chart_header_drafts: [String; 2],
     chart_header_slot: usize,
-    chart_print_details: [String; 12],
+    chart_print_details: [Option<String>; 12],
     chart_axis_title_drafts: [String; 2],
     chart_axis_title_editors: [text_editor::Content; 2],
     chart_title_editor: text_editor::Content,
@@ -42521,16 +42536,13 @@ impl App {
         self.chart_header_drafts = [header.into(), footer.into()];
     }
 
-    fn sync_chart_print_details(&mut self) {
-        let Some(print) = self.selected_chart_print_settings() else {
-            return;
-        };
+    fn chart_print_detail_values(&self, print: &PrintSettings) -> [String; 12] {
         let m = print.page_margins();
         let [paper_width, paper_height] = print
             .custom_paper
             .map(|size| size.map(crate::paper::custom_size_text))
             .unwrap_or_default();
-        self.chart_print_details = [
+        let mut values = [
             m.left.to_string(),
             m.right.to_string(),
             m.top.to_string(),
@@ -42546,13 +42558,18 @@ impl App {
             paper_width,
             paper_height,
         ];
+        for (value, draft) in values.iter_mut().zip(&self.chart_print_details) {
+            if let Some(draft) = draft {
+                value.clone_from(draft);
+            }
+        }
+        values
     }
 
     fn chart_print_details_option(&self) -> crate::Result<ChartPrintOption> {
-        let values = self
-            .chart_print_details
-            .each_ref()
-            .map(|value| value.trim());
+        let print = self.selected_chart_print_settings().ok_or("グラフがありません")?;
+        let values = self.chart_print_detail_values(&print);
+        let values = values.each_ref().map(|value| value.trim());
         let [
             Some(left),
             Some(right),
@@ -49357,7 +49374,7 @@ impl App {
                 self.sync_group_text_margins();
                 self.chart_header_variant = ChartPrintHeaderVariant::Ordinary;
                 self.sync_chart_print_header();
-                self.sync_chart_print_details();
+                self.chart_print_details = Default::default();
             }
             Message::GroupChildParagraph(paragraph) => {
                 if self
@@ -54149,7 +54166,7 @@ impl App {
                 self.sync_chart_paint(ChartPaintTarget::Area);
                 self.chart_header_variant = ChartPrintHeaderVariant::Ordinary;
                 self.sync_chart_print_header();
-                self.sync_chart_print_details();
+                self.chart_print_details = Default::default();
             }
             Message::ChartPrintHeaderVariant(variant) => {
                 self.chart_header_variant = variant;
@@ -54170,7 +54187,7 @@ impl App {
             }
             Message::ChartPrintDetailsDraft(index, value) => {
                 if let Some(draft) = self.chart_print_details.get_mut(index) {
-                    *draft = value;
+                    *draft = Some(value);
                 }
             }
             Message::ApplyChartPrintHeader
@@ -54232,7 +54249,7 @@ impl App {
                         *self.doc_mut() = updated;
                         self.clear_preview_pages();
                         self.sync_chart_print_header();
-                        self.sync_chart_print_details();
+                        self.chart_print_details = Default::default();
                         self.status = "グラフの単独印刷を設定しました".into();
                         self.persist();
                     }
