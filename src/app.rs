@@ -9399,6 +9399,22 @@ mod format_editor_tests {
                 .and_then(|action| action.into_inner().0),
             Some(Message::GridFinishSelection(Some((1, 1))))
         ));
+        let mut drag = GridState {
+            cell_click: double_click.cell_click,
+            ..GridState::default()
+        };
+        let farther = [Point::new(266., 35.), Point::new(242., 35.)]
+            .into_iter()
+            .find(|&point| grid.hit(point, bounds.width) == Some((1, 1)))
+            .unwrap();
+        let _ = canvas::Program::update(&grid, &mut drag, &press, bounds, cell_cursor);
+        assert!(matches!(
+            canvas::Program::update(
+                &grid, &mut drag, &release, bounds, mouse::Cursor::Available(farther)
+            )
+            .and_then(|action| action.into_inner().0),
+            Some(Message::GridFinishDrag(Some((1, 1))))
+        ));
         let _ = canvas::Program::update(&grid, &mut double_click, &press, bounds, cell_cursor);
         let first_book = Grid {
             workbook_id: Some("first"),
@@ -67821,6 +67837,14 @@ impl canvas::Program<Message> for Grid<'_> {
             }
             _ => return None,
         };
+        if state.dragging
+            && matches!(event, E::Move | E::Release)
+            && state.cell_click.is_some_and(|click| {
+                cursor.position().is_some_and(|position| !click.near(position))
+            })
+        {
+            state.cell_click = None;
+        }
         // A contextual ribbon can move the grid between mouse press and release.
         let click_origin = state
             .cell_click
