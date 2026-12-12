@@ -417,12 +417,7 @@ fn append_with_theme(
             .filter(|&font| font != style.font && word.graphemes(true).any(vietnamese_cluster));
         for (offset, cluster) in word.grapheme_indices(true) {
             let at = word_start + offset;
-            let cjk_punctuation = cluster
-                .chars()
-                .next()
-                .is_some_and(|ch| matches!(ch as u32, 0x3000..=0x301f | 0xfe10..=0xfe19));
             let font = east_asian_script(cluster, language)
-                .or_else(|| cjk_punctuation.then_some(language.unwrap_or("Hans")))
                 .and_then(|script| EAST_ASIAN_SCRIPTS.iter().position(|&name| name == script))
                 .and_then(|index| theme_font.east_asian[index].as_deref())
                 .or(vietnamese)
@@ -2681,6 +2676,12 @@ fn print_header_resolves_theme_fonts_without_overriding_explicit_fonts() {
     assert_eq!(runs[1].style.font, "Major Latin");
     assert_eq!(runs[2].text, "東京かな。");
     assert_eq!(runs[2].style.font, "Major Japanese");
+    let sections = parse("&\"+\"A︵かな︶﹐👩‍💻", &fields, &theme).unwrap();
+    let runs = &sections[1];
+    assert_eq!(runs[1].text, "︵かな︶﹐");
+    assert_eq!(runs[1].style.font, "Major Japanese");
+    assert_eq!(runs[2].text, "👩‍💻");
+    assert_eq!(runs[2].style.font, "Major Latin");
     let sections = parse("&\"-\"漢字 ㄏㄢˋ", &fields, &theme).unwrap();
     let runs = &sections[1];
     assert_eq!(runs[0].text, "漢字");

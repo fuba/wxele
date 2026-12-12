@@ -9648,7 +9648,12 @@ pub(crate) fn east_asian_script(
             Some(language.unwrap_or("Hans"))
         }
         // Fullwidth letters, digits and symbols use the East Asian face just like CJK punctuation.
-        0x3000..=0x303f | 0xff01..=0xff65 | 0xffe0..=0xffe6 => Some(language.unwrap_or("Hans")),
+        0x3000..=0x303f
+        | 0xfe10..=0xfe19
+        | 0xfe30..=0xfe4f
+        | 0xfe50..=0xfe6b
+        | 0xff01..=0xff65
+        | 0xffe0..=0xffe6 => Some(language.unwrap_or("Hans")),
         _ => None,
     })
 }
