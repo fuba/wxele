@@ -277,3 +277,35 @@ fn multi_filter_preserves_literals_blanks_and_other_columns() {
         BTreeSet::from(["京都".to_owned()])
     );
 }
+
+// Use the sparse layout path so gaps between distant matches take no paper.
+// Preserve coordinates, calculated values, styles and drawing anchors.
+pub(super) fn restrict_print_rows(
+    sheet: &mut Sheet,
+    visible: &BTreeSet<u32>,
+    selection: Option<(u32, u32)>,
+) -> crate::Result<()> {
+    let (top, bottom) = selection.unwrap_or((1, 1_048_576));
+    if visible.range(top..=bottom).next().is_none() {
+        return Err("印刷対象に絞り込みと一致する行がありません".into());
+    }
+    let mut heights = visible
+        .iter()
+        .map(|&r| (r, sheet.row_height(r)))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    if selection.is_none() {
+        for (first, last) in
+            crate::model::print_title_ranges(&sheet.print.repeat_rows, false).unwrap_or_default()
+        {
+            for row in first..=last {
+                let height = sheet.row_height(row);
+                if height > 0. {
+                    heights.insert(row, height);
+                }
+            }
+        }
+    }
+    sheet.default_rows_hidden = true;
+    sheet.heights = heights;
+    Ok(())
+}

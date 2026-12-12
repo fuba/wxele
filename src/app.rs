@@ -3747,6 +3747,44 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn filtered_print_and_pdf_keep_titles_and_leave_the_sheet_intact() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        let sheet = &mut ss[0];
+        sheet.cells.clear();
+        for (row, value) in [(1, "Name"), (2, "East"), (3, "West"), (4, "East")] {
+            sheet.ensure_cell(row, 1).input = value.into();
+        }
+        sheet.print.repeat_rows = "1:1".into();
+        sheet.heights.insert(3, 42.);
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        let _ = app.update(Message::Filter("@A=East".into()));
+        let _ = app.update(Message::ApplyFilter);
+        let text = |app: &App| app.pages.iter().flat_map(|p| &p.draws)
+            .filter_map(|d| match d {
+                layout::Draw::Glyph(g) => Some(g.unicode.as_str()),
+                _ => None,
+            }).collect::<String>();
+        for physical in [true, false] {
+            assert!(app.build_preview_for(physical), "{}", app.status);
+            let value = text(&app);
+            assert!(value.contains("Name"), "{value}");
+            assert_eq!(value.matches("East").count(), 2, "{value}");
+            assert!(!value.contains("West"));
+        }
+        let _ = app.update(Message::Filter("@A=Missing".into()));
+        assert!(app.pages.is_empty());
+        assert!(!app.build_preview());
+        let _ = app.update(Message::ApplyFilter);
+        assert!(app.build_preview());
+        assert!(text(&app).contains("West"));
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].row_height(3), 42.);
+        assert!(!ss[0].default_rows_hidden);
+    }
+
+    #[test]
     fn chosen_sheet_print_target_uses_workbook_order_and_does_not_edit_the_book() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -45339,7 +45377,7 @@ impl App {
         } else {
             layout::PrintScope::Workbook
         };
-        let label = match self.doc().kind() {
+        let mut label = match self.doc().kind() {
             Kind::Spreadsheet => self.print_target.to_string(),
             Kind::Presentation => self.slide_print_target.to_string(),
             Kind::Document => "文書全体".into(),
@@ -45353,6 +45391,36 @@ impl App {
             }
         };
         let doc = &self.tabs[self.active].doc;
+        let mut filtered;
+        let doc = if self.filter_active && !self.filter.is_empty()
+            && let Content::Sheets(sheets) = &doc.content
+            && !self.on_chart_sheet()
+            && self.print_target != PrintTarget::SelectedChart
+        {
+            if matches!(self.print_target, PrintTarget::CurrentSheet | PrintTarget::Selection) {
+                let rows = self.filtered_sheet_rows(&sheets[self.sheet]).unwrap();
+                filtered = doc.clone();
+                let Content::Sheets(output) = &mut filtered.content else { unreachable!() };
+                let selection = (self.print_target == PrintTarget::Selection).then(|| {
+                    let (top, _, bottom, _) = self.selected_range();
+                    (top, bottom)
+                });
+                if let Err(error) = row_filter::restrict_print_rows(
+                    &mut output[self.sheet], &rows, selection,
+                ) {
+                    self.clear_preview_pages();
+                    self.status = error;
+                    return false;
+                }
+                label.push_str("・絞り込み中");
+                &filtered
+            } else {
+                label.push_str("・行フィルター対象外");
+                doc
+            }
+        } else {
+            doc
+        };
         match layout::pages_with_slide_selection(
             doc,
             self.output_locale_engine
@@ -62082,6 +62150,9 @@ impl App {
     }
 
     fn reselect_after_filter(&mut self) {
+        if self.filter_active || self.tabs[self.active].row_filter.1 {
+            self.clear_output_pagination();
+        }
         self.tabs[self.active].row_filter = (self.filter.clone(), self.filter_active);
         let Content::Sheets(sheets) = &self.doc().content else {
             return;
