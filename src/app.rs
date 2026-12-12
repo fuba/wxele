@@ -1136,7 +1136,8 @@ mod format_editor_tests {
             formats::save(app.doc_mut(), &path).unwrap();
             let saved = formats::open(&path);
             std::fs::remove_file(path).unwrap();
-            let Content::Sheets(sheets) = saved.unwrap().content else {
+            let mut saved = saved.unwrap();
+            let Content::Sheets(sheets) = &saved.content else {
                 unreachable!()
             };
             assert_eq!(
@@ -1144,6 +1145,13 @@ mod format_editor_tests {
                 Some(3.),
                 "{extension}: the reopened formula must resolve the same sheet"
             );
+            assert!(crate::sheet_rename::apply(&mut saved, 1, "集計 Việt").unwrap());
+            let Content::Sheets(sheets) = &saved.content else {
+                unreachable!()
+            };
+            let result = sheets[0].cell(1, 4).unwrap();
+            assert_eq!(result.input, "=SUM('集計 Việt'!B3)", "{extension}");
+            assert_eq!(result.number(), Some(3.), "{extension}");
         }
     }
 
