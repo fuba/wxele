@@ -890,6 +890,21 @@ OS のファイルダイアログが使えない場合は、アプリ内のフ�
 
 印刷プレビューで変更した倍率と用紙の向きも比較できます。Linux で `bash scripts/test-linux-print-fit.sh 実行ファイル orientation 新規保存先` を実行し、作成した3ブックを両環境の検査に `-FitWorkbooks 保存先` で渡します。比較時に `--fit-workbooks` を指定すると、横向きの横1枚・1枚指定と縦向きの原寸について、各ページの向き、明細1,300件の過不足、横1枚での全列出力を検査します。
 
+用紙と余白の比較には、Linux の配布版から次の手順で XLSX・XLS 計12ブックを作ります。リポジトリ直下で `binary` に実行ファイルのパスを設定してください。
+
+```bash
+mkdir print-settings && (
+    set -e
+    for route in paper margins; do
+        for ext in xlsx xls; do
+            bash scripts/test-linux-print-fit.sh "$binary" "$route" "print-settings/$route-$ext" "$ext"
+        done
+    done
+)
+```
+
+作成したフォルダーを両環境の `verify-package-smoke.ps1` に `-PageSetupWorkbooks print-settings -PortableFonts -PrintPreviews` で渡します。比較スクリプトの `--page-setup-workbooks --previews` で、両環境の描画命令と画像の一致に加え、各ページの用紙寸法、余白設定を変更した帳票の四辺、1,300セルの内容と改ページを検査します。
+
 ## ページ数を指定した自動縮小
 
 「レイアウト」（ページ レイアウト）の「横1枚」で横幅を1ページに収め、縦は必要な枚数に分けます。「1枚に収める」は縦横とも1ページに設定します。「原寸 100%」で通常倍率に戻ります。印刷範囲が複数ある場合は各範囲に適用します。最小倍率の10%でも収まらない場合は、印刷範囲かページ数を調整してください。

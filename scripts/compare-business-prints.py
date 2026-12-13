@@ -122,26 +122,55 @@ def check_monthly_sales(commands):
 
 
 def check_fit_workbook(name, items):
+    route, mode = Path(name).stem.split('-')
+    width, height = 595.28, 841.89
+    margin = 36
+    if route == "paper":
+        stock = {"wide": (841.89, 1190.55), "one": (595.28, 841.89), "actual": (419.53, 595.28)}
+        width, height = stock[mode]
+    elif route == "margins":
+        margin = (10 if mode == "actual" else 25) * 72 / 25.4
+    elif mode != "actual":
+        width, height = height, width
     pages = []
     for index, item in enumerate(items):
         if isinstance(item, tuple) and item[0] == "page":
-            _, _, width, height = map(float, items[index + 1].split())
-            if (width > height) != (name != "fit-actual.xlsx"):
-                raise ValueError(f"{name}: incorrect page orientation on page {item[1]+1}")
+            _, _, w, h = map(float, items[index + 1].split())
+            if abs(w - width) > 0.01 or abs(h - height) > 0.01:
+                raise ValueError(f"{name}: page {item[1]+1} has incorrect paper size {w} x {h}")
+            x, y, dx, dy, op = items[index + 3].split()
+            edges = [float(x), float(y), w - float(x) - float(dx), h - float(y) - float(dy)]
+            if op != b"re" or items[index + 4] != b"W" or any(abs(v - margin) > 0.01 for v in edges):
+                raise ValueError(f"{name}: page {item[1]+1} has incorrect margins {edges}")
             pages.append([])
         elif isinstance(item, str):
             pages[-1].append(item)
-    if (len(pages) == 1) != (name == "fit-one.xlsx"):
+    if (len(pages) == 1) != (mode == "one"):
         raise ValueError(f"{name}: unexpected page count {len(pages)}")
     headers = [int(label) for page in pages for label in re.findall(r"項目(\d+)", "".join(page))]
     if headers != list(range(1, 11)):
         raise ValueError(f"{name}: incorrect column headers")
     records = [re.findall(r"R(\d{3})C(\d{2})", "".join(page)) for page in pages]
-    expected = [(f"{row:03}", f"{col:02}") for row in range(1, 131) for col in range(1, 11)]
-    if sorted(cell for page in records for cell in page) != expected:
-        raise ValueError(f"{name}: missing or duplicated records")
-    if name == "fit-wide.xlsx" and any(len({col for _, col in page}) != 10 for page in records):
-        raise ValueError(f"{name}: all ten columns must appear on each page")
+    # The input CSV has ten 64 pt columns and 131 rows of 20 pt including
+    # the header. Derive page boundaries without using Wxele's pagination.
+    body_width, body_height = width - 2 * margin, height - 2 * margin
+    scale = 1
+    if mode in ("wide", "one"):
+        scale = min(1, body_width / (10 * 64))
+    if mode == "one":
+        scale = min(scale, body_height / (131 * 20))
+    # These simple sheets fit at the largest whole percentage below the limit.
+    scale = int(100 * scale) / 100
+    cols = int(body_width / (64 * scale) + 1e-6)
+    rows = int(body_height / (20 * scale) + 1e-6)
+    tiles = [(r, c) for c in range(1, 11, cols) for r in range(0, 131, rows)]
+    if len(tiles) != len(records):
+        raise ValueError(f"{name}: expected {len(tiles)} pages, got {len(records)}")
+    for page, ((r, c), actual) in enumerate(zip(tiles, records), 1):
+        expected = [(f"{i:03}", f"{j:02}") for i in range(max(1,r), min(131,r+rows))
+                    for j in range(c, min(11,c+cols))]
+        if actual != expected:
+            raise ValueError(f"{name}: incorrect cell order or page break on page {page}")
 
 
 def main():
@@ -152,6 +181,7 @@ def main():
     parser.add_argument("--report", action="store_true")
     parser.add_argument("--monthly-sales", action="store_true")
     parser.add_argument("--fit-workbooks", action="store_true")
+    parser.add_argument("--page-setup-workbooks", action="store_true")
     parser.add_argument("--previews", action="store_true", help="Compare all -PrintPreviews PNGs byte for byte")
     args = parser.parse_args()
     extra = ("xlsx", "xls", "docx", "doc", "pptx", "ppt") if args.six_formats else ()
@@ -162,6 +192,9 @@ def main():
         extra += ("売上月報.xlsx",)
     if args.fit_workbooks:
         extra += ("fit-wide.xlsx", "fit-one.xlsx", "fit-actual.xlsx")
+    if args.page_setup_workbooks:
+        extra += tuple(f"{route}-{mode}.{ext}" for route in ("paper", "margins")
+                       for mode in ("wide", "one", "actual") for ext in ("xlsx", "xls"))
     for name in SAMPLES + extra:
         a, b = (list(commands(root / (name + ".pdf"))) for root in (args.first, args.second))
         if a != b:
@@ -170,7 +203,7 @@ def main():
             continue
         if name == "売上月報.xlsx":
             check_monthly_sales(a)
-        if name.startswith("fit-"):
+        if name.startswith(("fit-", "paper-", "margins-")):
             check_fit_workbook(name, a)
         count = sum(len(item) for item in a if isinstance(item, str))
         if not count:

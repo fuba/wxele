@@ -8,7 +8,8 @@ param(
     [switch]$PortableFonts,
     [switch]$MonthlySales,
     [switch]$PrintPreviews,
-    [switch]$Headless
+    [switch]$Headless,
+    [string]$PageSetupWorkbooks
 )
 
 $ErrorActionPreference = 'Stop'
@@ -36,6 +37,17 @@ $examples = @('見積書.xlsx','見積書.xls','請求書.xlsx','案内状.docx'
 if ($MonthlySales) { $examples += "売上月報.xlsx" }
 $fitSamples = @("fit-wide.xlsx", "fit-one.xlsx", "fit-actual.xlsx")
 if ($FitWorkbooks) { $examples += $fitSamples }
+$setupSamples = @()
+if ($PageSetupWorkbooks) {
+    foreach ($route in 'paper','margins') {
+        foreach ($mode in 'wide','one','actual') {
+            foreach ($ext in 'xlsx','xls') {
+                $setupSamples += "$route-$mode.$ext"
+            }
+        }
+    }
+    $examples += $setupSamples
+}
 $outputs += @($examples | ForEach-Object { "$_.pdf" })
 if (!$Headless) { $outputs += 'spreadsheet.png' }
 foreach ($name in $outputs) {
@@ -100,12 +112,17 @@ $localeArguments = @(if ($Locale) { '--locale'; $Locale })
 foreach ($name in $examples) {
     $source = Join-Path $root 'examples' $name
     if ($name -in $fitSamples) { $source = (Get-Item -LiteralPath (Join-Path $FitWorkbooks $name)).FullName }
+    if ($name -in $setupSamples) {
+        $route, $filename = $name.Split('-', 2)
+        $ext = [IO.Path]::GetExtension($filename).TrimStart('.')
+        $source = (Get-Item -LiteralPath (Join-Path $PageSetupWorkbooks "$route-$ext" "fit-$filename")).FullName
+    }
     $pdf = Join-Path $output "$name.pdf"
     $summary = Invoke-PackagedWxele (@('--export-print', $source, $pdf) + $localeArguments)
     $expected = if ($name -eq '月次報告書.docx') { '^2 pages, 0 raster pages$' } else { '^1 pages, [01] raster pages$' }
     if ($name -eq "売上月報.xlsx") { $expected = '^3 pages, 0 raster pages$' }
-    if ($name -in $fitSamples) {
-        $expected = if ($name -eq "fit-one.xlsx") { "^1 pages, 0 raster pages$" } else { "^([2-9]|[1-9][0-9]+) pages, 0 raster pages$" }
+    if ($name -in $fitSamples -or $name -in $setupSamples) {
+        $expected = if ($name -like "*-one.*") { "^1 pages, 0 raster pages$" } else { "^([2-9]|[1-9][0-9]+) pages, 0 raster pages$" }
     }
     if ($summary.Trim() -notmatch $expected) {
         throw "Unexpected page count or rasterization for $name. Got $summary"
