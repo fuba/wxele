@@ -15611,6 +15611,33 @@ mod format_editor_tests {
         std::fs::remove_file(path).unwrap();
     }
     #[test]
+    fn generated_ppt_saves_duplicate_and_resized_canvas_in_one_edit() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Presentation));
+        let path = std::env::temp_dir().join(format!("wxele-resized-copy-{}.ppt", new_chart_id()));
+        app.path = path.display().to_string();
+        let _ = app.update(Message::Save);
+        assert!(path.is_file(), "{}", app.status);
+        let _ = app.update(Message::DuplicateSlide);
+        assert_eq!(app.slide, 1);
+        let _ = app.update(Message::SlideWidthDraft("254".into()));
+        let _ = app.update(Message::SlideHeightDraft("190.5".into()));
+        let _ = app.update(Message::ApplySlideSize);
+        let _ = app.update(Message::Save);
+        assert!(!app.doc().dirty, "{}", app.status);
+        let reopened = formats::open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(reopened.slide_size.width, 9144000);
+        assert_eq!(reopened.slide_size.height, 6858000);
+        let Content::Slides(slides) = reopened.content else { panic!() };
+        assert_eq!(slides.len(), 2);
+        assert_eq!(slides[0].legacy_ppt_id, Some(256));
+        assert_eq!(slides[1].legacy_ppt_id, Some(257));
+        assert_eq!(slides[0].title, slides[1].title);
+        assert_eq!(slides[0].legacy_text_bounds, slides[1].legacy_text_bounds);
+    }
+
+    #[test]
     fn presentation_paper_dimensions_update_preview_and_save_in_existing_ppt() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Presentation));

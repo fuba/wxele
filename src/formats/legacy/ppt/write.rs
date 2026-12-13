@@ -1328,10 +1328,10 @@ fn update_presentation(
     set_vertical_handout_order(file, owned_order, vertical)?;
     let has_paper = write_print_paper(file, &doc.print)?;
     let native = native_print_document(doc);
-    if slides(doc).iter().any(|slide| slide.legacy_ppt_id.is_none())
+    if original.document.legacy_ppt_generated
         && file.walk().count() == 3 + usize::from(vertical) + usize::from(has_paper)
         && let Some((bytes, user, reopened)) =
-            expand_generated_presentation(&bytes, &user, &original.document, &native)?
+            rebuild_generated_presentation(&bytes, &user, &original.document, &native)?
     {
         return Ok((true, bytes, user, reopened));
     }
@@ -1339,13 +1339,34 @@ fn update_presentation(
     Ok((updated, bytes, user, reopened))
 }
 
-fn expand_generated_presentation(
+fn rebuild_generated_presentation(
     bytes: &[u8],
     user: &[u8],
     original: &Document,
     requested: &Document,
 ) -> Result<Option<(Vec<u8>, Vec<u8>, Document)>> {
-    if original.slide_size != requested.slide_size {
+    // Prefer an incremental edit for text, visibility, page setup and order.
+    // Only rebuild for new slides or edits to the actual text frames and runs.
+    let existing: HashMap<_, _> = slides(original)
+        .iter()
+        .filter_map(|slide| Some((slide.legacy_ppt_id?, slide)))
+        .collect();
+    let needs_rebuild = slides(requested).iter().any(|new| {
+        let Some(old) = new.legacy_ppt_id.and_then(|id| existing.get(&id).copied()) else {
+            return true;
+        };
+        if old == new {
+            return false;
+        }
+        let mut expected = old.clone();
+        expected.set_title(new.title.clone());
+        expected.set_body(new.body.clone());
+        expected.notes.clone_from(&new.notes);
+        expected.background = new.background;
+        expected.hidden = new.hidden;
+        *new != expected
+    });
+    if !needs_rebuild {
         return Ok(None);
     }
     let detach = |slide: &mut Slide| {
@@ -1391,11 +1412,7 @@ fn expand_generated_presentation(
     let Content::Slides(new_slides) = &mut expanded.content else {
         unreachable!()
     };
-    let mut remaining: HashMap<_, _> = original_ids
-        .iter()
-        .copied()
-        .zip(self::slides(original))
-        .collect();
+    let mut remaining = existing;
     let used_ids: HashSet<_> = original_ids.into_iter().collect();
     let mut unused_ids = (256..=0x7fff_ffff).filter(|id| !used_ids.contains(id));
     let mut slide_ids = Vec::with_capacity(new_slides.len());
@@ -1412,13 +1429,7 @@ fn expand_generated_presentation(
         let Some(old) = remaining.remove(&id) else {
             return Ok(None);
         };
-        let mut expected = old.clone();
-        expected.set_title(new.title.clone());
-        expected.set_body(new.body.clone());
-        expected.notes.clone_from(&new.notes);
-        expected.background = new.background;
-        expected.hidden = new.hidden;
-        if *new != expected {
+        if new.inherited_background != old.inherited_background {
             return Ok(None);
         }
         detach(new);
@@ -2288,6 +2299,60 @@ mod tests {
         })();
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_file(modern);
+        result.unwrap();
+    }
+
+    #[test]
+    fn rebuilding_refuses_a_modified_unmodeled_color_scheme() {
+        let doc = Document::new(Kind::Presentation);
+        let (mut bytes, user, _) = new_streams(&doc).unwrap();
+        let original = parse(&bytes, &user).unwrap();
+        let offset = original.slide_objects[0].1;
+        let slide = Record::at(&bytes, offset, SLIDE).unwrap();
+        // The final atom is the slide's color scheme. Change the last accent,
+        // which is outside the editable model but must not be overwritten.
+        let accent = offset + 8 + slide.data.len() - 4;
+        bytes[accent] ^= 1;
+        let original = parse(&bytes, &user).unwrap().document;
+        assert!(original.legacy_ppt_generated);
+        let mut requested = original.clone();
+        let Content::Slides(items) = &mut requested.content else { panic!() };
+        let mut added = items[0].clone();
+        added.legacy_ppt_id = None;
+        items.push(added);
+        assert!(rebuild_generated_presentation(&bytes, &user, &original, &requested)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn generated_ppt_rewrites_frames_and_emphasis_without_losing_notes() {
+        let mut doc = Document::new(Kind::Presentation);
+        let Content::Slides(items) = &mut doc.content else { panic!() };
+        items[0].title = "月報 👩‍💻".into();
+        items[0].body = "中文 한국어 Tiếng Việt".into();
+        items[0].notes = "発表者メモ".into();
+        let path = std::env::temp_dir().join(format!("wxele-ppt-reframe-{}.ppt", std::process::id()));
+        let result = (|| -> Result<()> {
+            crate::formats::save(&mut doc, &path)?;
+            let Content::Slides(items) = &mut doc.content else { panic!() };
+            let first = &mut items[0];
+            first.legacy_text_bounds[0] = Some([345, 240, 3800, 650]);
+            first.legacy_text_emphasis[0].regular.push(0.."月報".len());
+            first.legacy_text_emphasis[1].bold.push(0.."中文".len());
+            let expected = first.clone();
+            crate::formats::validate_presentation_update(&doc)?;
+            crate::formats::save(&mut doc, &path)?;
+            let reopened = crate::formats::open(&path)?;
+            assert_eq!(slides(&reopened), &[expected]);
+            let saved = std::fs::read(&path).unwrap();
+            let Content::Slides(items) = &mut doc.content else { panic!() };
+            items[0].legacy_text_bounds[0] = Some([0, 0, 100_000, 100]);
+            assert!(crate::formats::save(&mut doc, &path).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), saved);
+            Ok(())
+        })();
+        let _ = std::fs::remove_file(path);
         result.unwrap();
     }
 

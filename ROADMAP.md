@@ -163,6 +163,7 @@
 
 ### スライドの確認結果
 
+- Wxele 作成の旧 PPT で複製と 254 × 190.5 mm へのスライド寸法変更を一度に保存し、再読込後のスライド ID と文字枠を照合。元の有効なレコードに未対応の配色変更がある場合は再構成を拒否する。外部作成の PPT へのスライド追加は対象外。Microsoft PowerPoint での再読込は未確認。
 - PPT・PPTX のスライド表示で、ダブルクリックからのテキスト編集、F2 のタイトル編集、Esc での表示復帰、Page Up／Page Down、Ctrl+Home／Ctrl+End、ホイールによる移動を scripts/test-linux-slide-navigation.sh で検査。
 - スライド複製を挿入リボンと Ctrl+D に追加。PPTX のノート・画像・グラフ・埋め込みブックを複製し、レイアウトは共有する。
 
