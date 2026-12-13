@@ -47,6 +47,11 @@ key ctrl+Return
 printf '別紙　当日のプログラム' | xclip -selection clipboard -silent 2>"$scratch/clipboard.log"
 sleep 0.2
 key ctrl+v
+key shift+Return
+printf "午前10時　受付開始" | xclip -selection clipboard -silent 2>"$scratch/clipboard.log"
+sleep 0.2
+key ctrl+v
+key ctrl+e
 key ctrl+s
 sleep 1
 "$1" --inspect "$book" >"$scratch/inspect.json"
@@ -75,8 +80,12 @@ for prop in ["b","i","u"]:
     value = run.find(w+"rPr/"+w+prop)
     assert value is not None and value.get(w+"val") not in ("none","0","false"), prop
 assert any(br.get(w+"type") == "page" for br in body.iter(w+"br"))
+last = body.findall(w+"p")[-1]
+assert last.find(w+"pPr/"+w+"jc").get(w+"val") == "center"
+assert any(br.get(w+"type", "textWrapping") == "textWrapping" for br in last.iter(w+"br"))
+assert "別紙　当日のプログラム午前10時　受付開始" in "".join(last.itertext())
 assert "別紙　当日のプログラム" in "".join(body.itertext())
 assert "あおばかいかん" in "".join(body.itertext())
-print("Formatting, alignment, line spacing, ruby, page break and pasted text verified.")
+print("Formatting, alignment, line spacing, ruby, soft break, page break and pasted text verified.")
 CHECK
 ISOLATED

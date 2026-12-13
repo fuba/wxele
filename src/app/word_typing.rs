@@ -97,6 +97,14 @@ impl App {
     }
 
     pub(super) fn edit_word_body_with_history(&mut self, action: text_editor::Action, group: bool) {
+        self.edit_body_action(action, group, false);
+    }
+
+    pub(super) fn insert_word_soft_break(&mut self) {
+        self.edit_body_action(text_editor::Action::Edit(text_editor::Edit::Enter), false, true);
+    }
+
+    fn edit_body_action(&mut self, action: text_editor::Action, group: bool, soft_break: bool) {
         if !action.is_edit() {
             let selection_action = !matches!(action, text_editor::Action::Scroll { .. });
             let before = self.editor.cursor();
@@ -167,7 +175,7 @@ impl App {
         let crosses_boundary = edit_range.as_ref().is_some_and(|range| {
             matches!(&next.content, Content::Text(ps) if crate::formats::docx_text_edit::crosses_paragraph_boundary(ps, range))
         });
-        let synchronized = next.set_text_edit(&value, edit_range);
+        let synchronized = next.set_text_edit_breaks(&value, edit_range, soft_break);
         let source_count = crate::formats::docx_text_edit::source_paragraph_count(&next);
         let source_error = source_count.as_ref().err().cloned();
         let source_count = source_count.ok().flatten();
@@ -186,7 +194,7 @@ impl App {
             Err(error)
         } else if structural_failure {
             Err("この構造を含む段落の追加・削除は未対応です。元の文字と書式を保持しました".into())
-        } else if inserted.is_empty() || !needs_format {
+        } else if soft_break || inserted.is_empty() || !needs_format {
             Ok(false)
         } else {
             formats::word_selection::edit(&mut next, inserted, |s| copy_character_style(s, &style))
@@ -962,6 +970,26 @@ mod tests {
             [4, 5]
         );
     }
+    #[test]
+    fn soft_break_preserves_paragraph_and_history() {
+        let mut app = app("東京大阪\n次");
+        app.editor.move_to(text_editor::Cursor {
+            position: text_editor::Position { line: 0, column: "東京".len() },
+            selection: None,
+        });
+        let _ = app.update(Message::ParagraphAlign(ParagraphAlignment::Center));
+        let _ = app.update(Message::InsertWordSoftBreak);
+        let Content::Text(ps) = &app.doc().content else { panic!() };
+        assert_eq!(ps.len(), 2);
+        assert_eq!(ps[0].text, "東京\n大阪");
+        assert_eq!(ps[0].format.alignment, ParagraphAlignment::Center);
+        assert_eq!(app.editor.cursor().position.line, 1);
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.doc().text(), "東京大阪\n次");
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.doc().text(), "東京\n大阪\n次");
+    }
+
     #[test]
     fn paragraph_break_continues_pending_typing_format() {
         let mut app = app("");

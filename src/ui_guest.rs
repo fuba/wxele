@@ -1802,6 +1802,7 @@ pub extern "C" fn word_shortcut(key: u32) -> u32 {
         Some('1') => SingleSpace,
         Some('5') => OneAndHalfSpace,
         Some('2') => DoubleSpace,
+        Some('\u{b}') => SoftBreak,
         Some('\r') => PageBreak,
         _ => Default,
     };

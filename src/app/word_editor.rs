@@ -12,10 +12,12 @@ pub(super) fn binding(event: text_editor::KeyPress) -> Option<text_editor::Bindi
     use iced::keyboard::{Key, Modifiers, key::Named};
     use super::Message;
     if matches!(event.status, text_editor::Status::Focused { .. })
-        && event.modifiers == Modifiers::COMMAND
+        && (event.modifiers == Modifiers::COMMAND || (event.modifiers == Modifiers::SHIFT
+            && matches!(event.key.as_ref(), Key::Named(Named::Enter))))
     {
         let key = match event.key.as_ref() {
             Key::Character(s) if s.len() == 1 => s.chars().next(),
+            Key::Named(Named::Enter) if event.modifiers.shift() => Some('\u{b}'),
             Key::Named(Named::Enter) => Some('\r'),
             _ => None,
         };
@@ -31,6 +33,7 @@ pub(super) fn binding(event: text_editor::KeyPress) -> Option<text_editor::Bindi
                 W::SingleSpace => Message::ParagraphLineRule("1行"),
                 W::OneAndHalfSpace => Message::ParagraphLineRule("1.5行"),
                 W::DoubleSpace => Message::ParagraphLineRule("2行"),
+                W::SoftBreak => Message::InsertWordSoftBreak,
                 W::PageBreak => Message::InsertWordPageBreak,
                 W::Default => return text_editor::Binding::from_key_press(event),
             };

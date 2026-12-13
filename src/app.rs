@@ -38188,6 +38188,7 @@ pub enum Message {
     BlackAndWhite(bool),
     DraftPrint(bool),
     ChartSheetPrintSize(XlsChartPrintSize),
+    InsertWordSoftBreak,
     InsertWordPageBreak,
     ParagraphPageBreak(bool),
     ParagraphPagination(u8, bool),
@@ -51785,6 +51786,7 @@ impl App {
                     self.persist();
                 }
             }
+            Message::InsertWordSoftBreak => self.insert_word_soft_break(),
             Message::InsertWordPageBreak => {
                 if self.doc().read_only {
                     return Task::none();

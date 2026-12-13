@@ -7809,13 +7809,22 @@ impl Document {
         text: &str,
         edit: Option<std::ops::Range<usize>>,
     ) -> bool {
+        self.set_text_edit_breaks(text, edit, false)
+    }
+
+    pub(crate) fn set_text_edit_breaks(
+        &mut self,
+        text: &str,
+        edit: Option<std::ops::Range<usize>>,
+        soft_break: bool,
+    ) -> bool {
         if let Content::Text(p) = &mut self.content {
             let previous = p
                 .iter()
                 .map(|p| p.text.as_str())
                 .collect::<Vec<_>>()
                 .join("\n");
-            if previous == text {
+            if previous == text && !soft_break {
                 return true;
             }
             let old = p.clone();
@@ -7876,8 +7885,9 @@ impl Document {
             {
                 if ch != '\n'
                     || (position < text.len()
-                        && old_position(position)
-                            .is_some_and(|old| boundaries.binary_search(&old).is_err()))
+                        && old_position(position).map_or(soft_break, |old| {
+                            boundaries.binary_search(&old).is_err()
+                        }))
                 {
                     continue;
                 }

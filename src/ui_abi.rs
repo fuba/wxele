@@ -775,6 +775,7 @@ pub enum WordShortcut {
     SingleSpace,
     OneAndHalfSpace,
     DoubleSpace,
+    SoftBreak,
 }
 
 pub const KEY_F5: u32 = 0x11_000e;
