@@ -844,6 +844,9 @@ pub enum Shortcut {
     SelectRegion,
     RefreshPivot,
     RefreshAllPivots,
+    CellBold,
+    CellItalic,
+    CellUnderline,
 }
 
 #[derive(Clone, Copy)]

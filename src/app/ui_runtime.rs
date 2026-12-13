@@ -930,6 +930,9 @@ pub(super) fn keyboard_shortcut(key: u32, control: bool, command: bool, shift: b
         SelectRegion,
         RefreshPivot,
         RefreshAllPivots,
+        CellBold,
+        CellItalic,
+        CellUnderline,
     ][action as usize]
 }
 
@@ -6989,6 +6992,10 @@ mod tests {
             ('r', true, None),
             ('x', false, CutCells),
             ('a', false, SelectRegion),
+            ('b', false, CellBold),
+            ('i', false, CellItalic),
+            ('u', false, CellUnderline),
+            ('b', true, None),
             ('c', false, CopyCells),
             ('v', false, PasteCells),
         ] {

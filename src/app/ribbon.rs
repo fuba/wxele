@@ -720,6 +720,24 @@ impl App {
         .spacing(1)
         .into()
     }
+    pub(super) fn cell_font_shortcut(&self, key: crate::ui_abi::Shortcut) -> Message {
+        use crate::ui_abi::{HomeFormat, Shortcut};
+        let (item, index, toggle) = match key {
+            Shortcut::CellBold => (HomeFormat::Bold, 0, Message::Bold),
+            Shortcut::CellItalic => (HomeFormat::Italic, 1, Message::Italic),
+            Shortcut::CellUnderline => (HomeFormat::Underline, 2, Message::Underline),
+            _ => return Message::Noop,
+        };
+        let Content::Sheets(sheets) = &self.doc().content else { return Message::Noop };
+        let default = Cell::default().style;
+        let format = range_formatting(&sheets[self.sheet], self.selected_range(), &default);
+        if format.is_some_and(|f| f.font[index].is_none()) {
+            Message::EnableCellFontStyle(item)
+        } else {
+            toggle
+        }
+    }
+
     fn home_format_command(
         &self,
         item: crate::ui_abi::HomeFormat,

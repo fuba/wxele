@@ -62688,6 +62688,15 @@ impl App {
                             Message::RefreshPivotTable
                         }
                     }
+                    Shortcut::CellBold | Shortcut::CellItalic | Shortcut::CellUnderline => {
+                        if modifiers.alt() || !self.cell_clipboard_available()
+                            || self.grid_inline_edit || self.can_begin_formula_reference()
+                            || self.ruby_preedit || self.doc().read_only
+                        {
+                            return Task::none();
+                        }
+                        self.cell_font_shortcut(action)
+                    }
                     Shortcut::SelectRegion => {
                         if !modifiers.alt() && self.cell_clipboard_available()
                             && !self.grid_inline_edit && !self.can_begin_formula_reference()
