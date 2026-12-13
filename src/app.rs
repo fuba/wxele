@@ -4718,6 +4718,56 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn preview_cell_switches_to_printed_sheet_and_merged_anchor_without_editing() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        sheets[0].ensure_cell(1, 1).input = "先頭".into();
+        let mut sheet = Sheet::new("別紙");
+        sheet.ensure_cell(1, 1).input = "表題".into();
+        sheet.ensure_cell(50, 2).input = "請求額".into();
+        sheet.merges.push("B50:C50".into());
+        sheet.print.range = "A50:C50".into();
+        sheet.print.repeat_rows = "1:1".into();
+        sheet.print.center_horizontal = true;
+        sheet.print.center_vertical = true;
+        sheet.right_to_left = true;
+        sheets.push(sheet);
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        assert_eq!(app.cell_input, "先頭");
+        app.print_target = PrintTarget::Workbook;
+        let history = app.tabs[0].undo.len();
+        assert!(app.build_preview(), "{}", app.status);
+        assert_eq!(app.tabs[0].undo.len(), history);
+        let page = app.pages.iter().position(|page| page.label == "別紙").unwrap();
+        app.go_to_preview_page(page);
+        let p = &app.pages[page];
+        let grid = p.draws.iter().find_map(|draw| match draw {
+            layout::Draw::PreviewGrid(grid) => Some(grid),
+            _ => None,
+        }).unwrap();
+        assert_eq!(grid.cell_at(0., 0.), None);
+        let mut found = std::collections::BTreeSet::new();
+        for y in (0..p.height as usize).step_by(3) {
+            for x in (0..p.width as usize).step_by(3) {
+                if let Some(cell) = grid.cell_at(x as f32, y as f32) {
+                    found.insert(cell);
+                }
+            }
+        }
+        assert!(found.contains(&(1, 1)) && found.contains(&(50, 3)), "{found:?}");
+        let _ = app.update(Message::PreviewCell(0, 50, 3));
+        assert!(app.preview);
+        let _ = app.update(Message::PreviewCell(page, 50, 3));
+        assert!(!app.preview);
+        assert_eq!(app.sheet, 1);
+        assert_eq!(app.selected, (50, 2));
+        assert_eq!(app.cell_address, "B50");
+        assert_eq!(app.tabs[0].undo.len(), history);
+        assert!(!app.engine.capture_preview_grid);
+    }
+
+    #[test]
     fn chosen_sheet_print_target_uses_workbook_order_and_does_not_edit_the_book() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -39359,6 +39409,7 @@ pub enum Message {
     PreviewPaper(String),
     PreviewMargin(PreviewMargin),
     PreviewWheel(crate::ui_abi::PreviewScroll, mouse::ScrollDelta),
+    PreviewCell(usize, u32, u32),
     PreviewZoomWheel(f32, mouse::ScrollDelta),
     PreviewZoomModifier(bool),
     PreviewScrolled(usize, PreviewZoom, scrollable::RelativeOffset),
@@ -47431,17 +47482,19 @@ impl App {
         } else {
             doc
         };
-        match layout::pages_with_slide_selection(
+        let engine = self.output_locale_engine.as_mut().map_or(&mut self.engine, |(_, engine)| engine);
+        engine.capture_preview_grid = doc.kind() == Kind::Spreadsheet;
+        let preview_result = layout::pages_with_slide_selection(
             doc,
-            self.output_locale_engine
-                .as_mut()
-                .map_or(&mut self.engine, |(_, engine)| engine),
+            engine,
             scope,
             slide_selection,
             self.include_hidden_slides,
             physical,
             self.ignore_print_area,
-        ) {
+        );
+        engine.capture_preview_grid = false;
+        match preview_result {
             Ok(p) => {
                 if keep_previous {
                     self.clear_preview_pages();
@@ -52873,6 +52926,25 @@ impl App {
                         y: fraction(offset.y),
                     };
                 }
+            }
+            Message::PreviewCell(page, row, column) => {
+                if !self.preview || self.page_index != page { return Task::none(); }
+                let Some(label) = self.preview_page_label() else { return Task::none() };
+                let Content::Sheets(sheets) = &self.doc().content else { return Task::none() };
+                let Some(index) = sheets.iter().position(|sheet| sheet.name == label && sheet.chart_sheet_print.is_none()) else {
+                    return Task::none();
+                };
+                let (r, c) = sheets[index].merged_area_at(row, column)
+                    .map_or((row, column), |(a, b, _, _)| (a, b));
+                self.clear_preview_pages();
+                self.show_workbook_sheet(index);
+                self.select_cells((r, c), (r, c));
+                self.reveal_grid_cell((r, c));
+                self.grid_reveal_after_layout = true;
+                self.status = format!("印刷確認から {} を選択しました", address(r, c));
+                return iced::advanced::widget::operate(
+                    iced::advanced::widget::operation::focusable::unfocus(),
+                );
             }
             Message::PreviewWheel(scroll, delta) => {
                 if !self.preview || self.page_index >= self.pages.len() {
@@ -66359,6 +66431,10 @@ impl App {
         let preview: Element<'_, Message> = if let (Some(handle), Some(page)) =
             (&self.preview_image, self.pages.get(self.page_index))
         {
+            let grid = page.draws.iter().rev().find_map(|draw| match draw {
+                layout::Draw::PreviewGrid(grid) => Some(grid.clone()),
+                _ => None,
+            });
             let dimensions = [page.width, page.height];
             let zoom = self.preview_zoom;
             let zooming = self.preview_zoom_modifier;
@@ -66368,7 +66444,15 @@ impl App {
                 let layout =
                     ui_runtime::preview_layout(dimensions, [size.width, size.height], zoom.0);
                 let [width, height] = layout.page;
-                let page = container(image(handle.clone()).width(width).height(height))
+                let picture = image(handle.clone()).width(width).height(height);
+                let content: Element<'_, Message> = if let Some(grid) = &grid {
+                    let clicks = preview_wheel_zoom::CellClicks { page_index, dimensions, grid: grid.clone() };
+                    widget::stack([Element::from(picture)])
+                        .push(canvas(clicks).width(width).height(height)).into()
+                } else {
+                    picture.into()
+                };
+                let page = container(content)
                     .align_x(iced::Alignment::Center)
                     .align_y(iced::alignment::Vertical::Center);
                 let view: Element<'_, Message> = if layout.scroll == PreviewScroll::None {

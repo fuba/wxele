@@ -53,6 +53,9 @@ run_case sheet-duplicate
 run_case sheet-tab-copy
 run_case shape-drag textbox
 run_case formula-guide mouse
+run_case preview-cell xlsx
+run_case preview-cell xls
+run_case preview-cell workbook
 run_case print-exclude xlsx
 run_case print-exclude xls
 run_case print-fit preview

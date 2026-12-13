@@ -115,3 +115,81 @@ impl Widget<Message, Theme, Renderer> for PreviewWheelZoom<'_> {
         )
     }
 }
+
+use super::GridCellClick;
+use iced::widget::canvas;
+
+pub(super) struct CellClicks {
+    pub page_index: usize,
+    pub dimensions: [f32; 2],
+    pub grid: std::sync::Arc<crate::layout::SheetPreviewGrid>,
+}
+
+impl CellClicks {
+    fn cell(&self, bounds: Rectangle, cursor: mouse::Cursor) -> Option<(u32, u32)> {
+        let p = cursor.position_in(bounds)?;
+        self.grid.cell_at(
+            p.x * self.dimensions[0] / bounds.width,
+            p.y * self.dimensions[1] / bounds.height,
+        )
+    }
+}
+
+impl canvas::Program<Message> for CellClicks {
+    type State = Option<(usize, GridCellClick)>;
+
+    fn update(
+        &self,
+        state: &mut Self::State,
+        event: &canvas::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<canvas::Action<Message>> {
+        if !matches!(
+            event,
+            canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+        ) {
+            return None;
+        }
+        let previous = state.take();
+        let cell = self.cell(bounds, cursor)?;
+        let click = GridCellClick {
+            cell,
+            position: cursor.position()?,
+            time: std::time::Instant::now(),
+            edit_on_release: false,
+        };
+        if previous.is_some_and(|(page, before)| page == self.page_index && click.follows(before)) {
+            return Some(
+                canvas::Action::publish(Message::PreviewCell(self.page_index, cell.0, cell.1))
+                    .and_capture(),
+            );
+        }
+        *state = Some((self.page_index, click));
+        None
+    }
+
+    fn draw(
+        &self,
+        _: &Self::State,
+        _: &Renderer,
+        _: &Theme,
+        _: Rectangle,
+        _: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        Vec::new()
+    }
+
+    fn mouse_interaction(
+        &self,
+        _: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if self.cell(bounds, cursor).is_some() {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+}

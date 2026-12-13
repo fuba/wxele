@@ -1571,6 +1571,7 @@ fn export_pdf(
                     Draw::Grayscale
                     | Draw::BlackWhite
                     | Draw::SheetPrintCopies(_)
+                    | Draw::PreviewGrid(_)
                     | Draw::PrintResolution(_)
                     | Draw::PrintPaper(_)
                     | Draw::PrintPaperSource(_)

@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export WXELE_SAVE_HELPER="$(dirname "$(realpath "$0")")/linux-save-check.sh"
+exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
+set -euo pipefail
+unset WAYLAND_DISPLAY
+source "$WXELE_SAVE_HELPER"
+binary=$1
+scratch=$(mktemp -d)
+export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
+export PATH="$scratch:$PATH" TABLE_TEST_OUTPUT="$scratch"
+export BOOK_EXT=${2:-xlsx}
+[[ $BOOK_EXT == xls || $BOOK_EXT == xlsx || $BOOK_EXT == workbook ]] || exit 2
+# Supply only the filenames. The application still handles all file I/O.
+cat >"$scratch/zenity" <<'PICKER'
+#!/bin/sh
+for arg do
+    case "$arg" in
+        --filename=*.xlsx) echo "$TABLE_TEST_OUTPUT/book.$BOOK_EXT"; exit 0 ;;
+        --filename=*.pdf) echo "$TABLE_TEST_OUTPUT/preview.pdf"; exit 0 ;;
+    esac
+done
+exit 1
+PICKER
+chmod +x "$scratch/zenity"
+app=
+stop() {
+    if [[ -n $app ]]; then
+        kill "$app" 2>/dev/null || true
+        wait "$app" 2>/dev/null || true
+        app=
+    fi
+}
+trap 'stop; rm -rf -- "$scratch"' EXIT
+launch() {
+    "$binary" --open "$@" &
+    app=$!
+    window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
+    xdotool windowfocus --sync "$window"
+    xdotool windowsize --sync "$window" 1460 940
+    sleep 1
+}
+keys() {
+    xdotool key --delay 160 "$@"
+    sleep 0.35
+}
+if [[ $BOOK_EXT == workbook ]]; then
+    # Start on 明細, navigate to 月報 via the workbook preview.
+    book="$scratch/monthly.xlsx"
+cp examples/売上月報.xlsx "$book"
+launch "$book"
+keys ctrl+p
+sleep 1
+xdotool mousemove --window "$window" 889 29 click 1
+sleep 0.6
+xdotool mousemove --window "$window" 934 86 click 1
+sleep 1
+xdotool mousemove --window "$window" 687 420 click 5 sleep 0.7 click 5
+sleep 1
+xdotool mousemove --window "$window" 490 190
+sleep 0.3
+xdotool click --repeat 2 --delay 140 1
+sleep 0.8
+keys ctrl+c
+actual=$(timeout 4 xclip -selection clipboard -o)
+echo "Workbook page 3 cell: $actual"
+test "$actual" = "中旬"
+xdotool type --delay 80 Middle
+keys Return
+save_changed_workbook "$book"
+"$binary" --inspect "$book" > "$scratch/result.json"
+python3 - "$scratch/result.json" <<'PY'
+import json, sys
+sheets=json.load(open(sys.argv[1],encoding="utf8"))["content"]["Sheets"]
+assert sheets[1]["cells"]["A3"]["display"] == "Middle"
+assert sheets[0]["cells"]["A3"]["display"] == "2026/04/02"
+PY
+    exit 0
+fi
+printf '商品,数量,社内用\n鉛筆,12,PRIVATE\n手帳,24,OMIT\n' >"$scratch/source.csv"
+launch "$scratch/source.csv" --ribbon "ページ レイアウト"
+keys ctrl+p
+sleep 0.8
+# Test B2 at page fit and again after zooming and scrolling the page.
+if [[ $BOOK_EXT == xls ]]; then
+    xdotool mousemove --window "$window" 690 420
+    xdotool keydown ctrl click 4 sleep 0.6 click 4 keyup ctrl
+    sleep 1
+    xdotool click 5
+    sleep 0.7
+    xdotool mousemove --window "$window" 535 133
+else
+    xdotool mousemove --window "$window" 544 166
+fi
+# A single click must leave print preview open.
+sleep 0.3
+xdotool click 1
+sleep 1
+xdotool click --repeat 2 --delay 140 1
+sleep 0.8
+keys ctrl+c
+test "$(timeout 4 xclip -selection clipboard -o)" = 12
+xdotool type --delay 80 37
+keys Return
+book="$scratch/book.$BOOK_EXT"
+save_changed_workbook "$book"
+"$binary" --inspect "$book" > "$scratch/result.json"
+python3 - "$scratch/result.json" <<'PY'
+import json, sys
+cells = json.load(open(sys.argv[1], encoding="utf8"))["content"]["Sheets"][0]["cells"]
+assert cells["B2"]["display"] == "37", cells["B2"]
+assert cells["A1"]["display"] == "商品"
+assert cells["B3"]["display"] == "24"
+print("Preview double-click returned to B2 and saved the edit.")
+PY
+ISOLATED

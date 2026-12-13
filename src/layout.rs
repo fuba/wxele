@@ -124,6 +124,7 @@ pub enum Draw {
     /// Requested device resolution, horizontal then vertical. Ignored in page drawing.
     PrintResolution([Option<u32>; 2]),
     SheetPrintCopies(u16),
+    PreviewGrid(std::sync::Arc<SheetPreviewGrid>),
     /// Named printer stock code, or zero for explicitly custom dimensions.
     PrintPaper(u32),
     PrintPaperSource(i16),
@@ -393,10 +394,33 @@ pub struct Page {
     pub draws: Vec<Draw>,
     pub label: String,
 }
+#[derive(Clone, Debug)]
+pub struct SheetPreviewGrid {
+    clip: [f32; 4],
+    rows: Vec<(u32, f32, f32)>,
+    columns: Vec<(u32, f32, f32)>,
+}
+
+impl SheetPreviewGrid {
+    pub(crate) fn cell_at(&self, x: f32, y: f32) -> Option<(u32, u32)> {
+        let [left, top, width, height] = self.clip;
+        if !(left..left + width).contains(&x) || !(top..top + height).contains(&y) {
+            return None;
+        }
+        let axis = |items: &[(u32, f32, f32)], point: f32| {
+            items.iter().find_map(|&(id, start, size)| {
+                (start <= point && point < start + size).then_some(id)
+            })
+        };
+        Some((axis(&self.rows, y)?, axis(&self.columns, x)?))
+    }
+}
+
 pub struct TextEngine {
     pub fonts: FontSystem,
     pub cache: SwashCache,
     pub(crate) fallback: font_fallback::ClusterFallback,
+    pub(crate) capture_preview_grid: bool,
     word_vertical_layout: bool,
     explicit_locale: bool,
     chart_text_languages: crate::formats::charts::ChartTextLanguages,
@@ -529,6 +553,7 @@ impl Default for TextEngine {
             fonts,
             cache: SwashCache::new(),
             fallback: Default::default(),
+            capture_preview_grid: false,
             word_vertical_layout: false,
             explicit_locale: false,
             chart_text_languages: Default::default(),
@@ -613,6 +638,7 @@ impl TextEngine {
             cache,
             fallback,
             word_vertical_layout,
+            capture_preview_grid: false,
             explicit_locale: true,
             chart_text_languages: Default::default(),
         }
@@ -1534,7 +1560,7 @@ impl TextEngine {
             match draw {
                 Draw::Grayscale
                 | Draw::BlackWhite
-                | Draw::SheetPrintCopies(_)
+                | Draw::SheetPrintCopies(_) | Draw::PreviewGrid(_)
                 | Draw::PrintResolution(_)
                 | Draw::PrintPaper(_)
                 | Draw::PrintPaperSource(_)
@@ -13147,6 +13173,13 @@ fn sheet_area_pages(
             py += precise_th * precise_scale;
         }
         page.draws.push(Draw::EndClip);
+        if engine.capture_preview_grid {
+            page.draws.push(Draw::PreviewGrid(std::sync::Arc::new(SheetPreviewGrid {
+                clip: [m.left, m.top, clip_width, clip_height],
+                rows: mapped_rows,
+                columns: mapped_columns,
+            })));
+        }
         out.push(page);
     }
     page_scales.resize(out.len(), scale);
@@ -13233,7 +13266,7 @@ pub(crate) fn transform_draw(mut draw: Draw, scale: f32, dx: f32, dy: f32) -> Dr
         Draw::EndClip
         | Draw::Grayscale
         | Draw::BlackWhite
-        | Draw::SheetPrintCopies(_)
+        | Draw::SheetPrintCopies(_) | Draw::PreviewGrid(_)
         | Draw::PrintResolution(_)
         | Draw::PrintPaper(_)
         | Draw::PrintPaperSource(_)
