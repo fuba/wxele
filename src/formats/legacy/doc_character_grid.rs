@@ -208,10 +208,7 @@ impl FontTable {
 }
 
 fn installed_fonts() -> fontdb::Database {
-    let mut fonts = fontdb::Database::new();
-    fonts.load_system_fonts();
-    crate::font_assets::load_portable_fonts(&mut fonts);
-    fonts
+    crate::font_assets::document_database()
 }
 
 pub(super) fn default_document_font() -> Result<String> {

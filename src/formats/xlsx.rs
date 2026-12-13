@@ -15882,9 +15882,7 @@ pub(super) fn normal_font_digit_width(family: &str, size: f64, bold: bool, itali
     }
     static FONTS: std::sync::OnceLock<fontdb::Database> = std::sync::OnceLock::new();
     let fonts = FONTS.get_or_init(|| {
-        let mut fonts = fontdb::Database::new();
-        fonts.load_system_fonts();
-        crate::font_assets::load_portable_fonts(&mut fonts);
+        let mut fonts = crate::font_assets::document_database();
         fonts.load_font_data(
             include_bytes!("../../vendor/iced_graphics/fonts/FiraSans-Regular.ttf").to_vec(),
         );

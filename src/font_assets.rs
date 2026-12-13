@@ -1,12 +1,40 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+// Freeze the document font source before any of the per-format caches are built.
+static PORTABLE: OnceLock<Option<cosmic_text::fontdb::Database>> = OnceLock::new();
+
+pub fn use_portable_fonts() -> Result<(), String> {
+    let mut db = cosmic_text::fontdb::Database::new();
+    for path in paths() {
+        db.load_font_file(path)
+            .map_err(|err| format!("{}: {err}", path.display()))?;
+    }
+    if db.faces().next().is_none() {
+        return Err(
+            "同梱フォントが見つかりません。配布版の fonts フォルダーを確認してください。".into(),
+        );
+    }
+    prefer_portable_fonts(&mut db, paths());
+    PORTABLE
+        .set(Some(db))
+        .map_err(|_| "フォント設定は起動時に一度だけ指定できます。".to_owned())
+}
+
+pub(crate) fn document_database() -> cosmic_text::fontdb::Database {
+    if let Some(db) = PORTABLE.get_or_init(|| None) {
+        return db.clone();
+    }
+    let mut database = cosmic_text::fontdb::Database::new();
+    database.load_system_fonts();
+    load_portable_fonts(&mut database);
+    database
+}
+
 pub(crate) fn families() -> &'static [String] {
     static FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
     FAMILIES.get_or_init(|| {
-        let mut database = cosmic_text::fontdb::Database::new();
-        database.load_system_fonts();
-        load_portable_fonts(&mut database);
+        let database = document_database();
         database
             .faces()
             .flat_map(|face| &face.families)
@@ -196,6 +224,9 @@ pub(crate) fn load_portable_fonts(db: &mut cosmic_text::fontdb::Database) {
 }
 
 pub(crate) fn font_system() -> cosmic_text::FontSystem {
+    if let Some(db) = PORTABLE.get_or_init(|| None) {
+        return cosmic_text::FontSystem::new_with_locale_and_db("ja-JP".into(), db.clone());
+    }
     let mut fonts = cosmic_text::FontSystem::new_with_fonts(
         paths()
             .iter()

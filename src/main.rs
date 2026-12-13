@@ -12,7 +12,11 @@ use wxele::{
     pdf,
 };
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args = std::env::args().collect::<Vec<_>>();
+    let mut args = std::env::args().collect::<Vec<_>>();
+    if args.get(1).is_some_and(|s| s == "--portable-fonts") {
+        args.remove(1);
+        wxele::font_assets::use_portable_fonts()?;
+    }
     if args.get(1).is_some_and(|s| s == "--demo-dir") {
         let dir = std::path::PathBuf::from(args.get(2).ok_or("--demo-dir requires a directory")?);
         // The debug build keeps many document fixtures live in the demo generator.

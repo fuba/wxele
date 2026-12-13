@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string[]]$InputFiles,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [string]$Locale,
+    [switch]$PortableFonts,
     [switch]$Headless
 )
 
@@ -44,6 +45,7 @@ function Invoke-PackagedWxele([string[]]$Arguments) {
     $start.StandardOutputEncoding = [Text.Encoding]::UTF8
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
+    if ($PortableFonts) { $start.ArgumentList.Add("--portable-fonts") }
     foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
     $process = [Diagnostics.Process]::Start($start)
     try {
