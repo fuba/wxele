@@ -48,7 +48,11 @@ xdotool key ctrl+z
 sleep 0.5
 click 754 63
 xdotool key ctrl+s
-sleep 1
+for attempt in {1..60}; do
+    [[ -s "$scratch/book.xlsx" ]] && break
+    sleep 0.15
+done
+test -s "$scratch/book.xlsx"
 "$binary" --inspect "$scratch/book.xlsx" >"$scratch/book.json"
 python3 - "$scratch/book.json" <<'PY'
 import json,sys

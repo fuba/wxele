@@ -2337,6 +2337,22 @@ fn xls_conversion_accepts_omitted_style_counts_but_checks_the_records() {
 }
 
 #[test]
+fn new_xlsx_does_not_freeze_default_rows_before_ruby_is_added() {
+    for manual in [false, true] {
+        let mut doc = Document::new(Kind::Spreadsheet);
+        let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+        if manual {
+            sheets[0].default_row_height_custom = Some(true);
+        }
+        sheets[0].ensure_cell(2, 1).set_input("山田".into());
+        let reopened = read(write(&doc).unwrap()).unwrap();
+        let Content::Sheets(sheets) = &reopened.content else { unreachable!() };
+        assert_eq!(sheets[0].default_row_height, crate::model::default_row_height());
+        assert_eq!(sheets[0].first_autofit_row_for_cell(2, 1), (!manual).then_some(2));
+    }
+}
+
+#[test]
 fn xls_conversion_preserves_default_row_height_and_designation() {
     let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/セル書式.xlsx");
     let original = super::open(&sample).unwrap();
@@ -14659,7 +14675,9 @@ fn write_with_print_definitions(
         if source_height != Some(sheet.default_row_height) {
             defaults.set("defaultRowHeight", &sheet.default_row_height.to_string());
             if sheet.default_row_height_custom.is_none()
-                && (source_height.is_some() || sheet.default_row_height != 15.)
+                && (source_height.is_some()
+                    || (sheet.default_row_height != 15.
+                        && sheet.default_row_height != crate::model::default_row_height()))
             {
                 defaults.set("customHeight", "1");
             }

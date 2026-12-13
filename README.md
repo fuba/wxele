@@ -489,7 +489,7 @@ cosmic-text / HarfRust / swash によって Unicode のシェーピングとフ�
 本文を Unicode 正規化で書き換えません。検索時のみ NFC を使用します。
 画面の入力は Iced と OS の IME を利用します。表計算ではセル選択直後にも日本語を変換でき、変換中の Enter は候補の確定に使います。Linux の X11 では Fcitx 5 と Anthy で直接入力・F2 編集・変換の取り消しを確認しています。Windows、macOS、Wayland の実機確認は残っています。
 
-Linux では Xvfb、xdotool、dbus-run-session、Fcitx 5 の XIM モジュールと Anthy を使い、`bash scripts/test-linux-japanese-ime.sh /path/to/wxele` で個別に検証できます。`WXELE_TEST_JAPANESE_IME=1` で scripts/verify-linux-workflows.sh にも追加できます。これらの検証用ツールはアプリに同梱しません。
+Linux では Xvfb、xdotool、xclip、dbus-run-session、Fcitx 5 の XIM モジュールと Anthy を使い、`bash scripts/test-linux-japanese-ime.sh /path/to/bundle/wxele` で個別に検証できます。`WXELE_TEST_JAPANESE_IME=1` で scripts/verify-linux-workflows.sh にも追加できます。これらの検証用ツールはアプリに同梱しません。
 必要な CJK/ベトナム語/絵文字フォントは OS にインストールしてください。
 
 印刷プレビュー、PDF、印刷は同じ配置済みグリフ/図形リストを使用します。

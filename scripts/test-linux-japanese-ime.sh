@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Integration test only. Requires Xvfb, dbus-run-session, xdotool, fcitx5 with XIM and Anthy.
+# Integration test only. Requires Xvfb, dbus-run-session, xdotool, xclip, bundled fonts, fcitx5 with XIM and Anthy.
 set -euo pipefail
 exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' dbus-run-session -- bash -s -- "$@" <<'ISOLATED'
 set -euo pipefail
@@ -103,5 +103,42 @@ values = {key: cell["input"] for key, cell in cells.items()}
 print(values)
 assert values["A1"] == "開始日"
 assert [values.get(f"A{i}") for i in range(2, 5)] == ["東京", "東京", "123"]
+PY
+
+# Start with a saved workbook and correct an existing name before applying
+# furigana and sorting. The original CSV must stay unchanged.
+stop
+printf "氏名,よみ,住所\n旧姓,やまだ,서울\n佐藤,さとう,Việt🦀\n青木,あおき,上海\n" >"$scratch/input.csv"
+cp "$scratch/input.csv" "$scratch/original"
+mv "$scratch/book.xlsx" "$scratch/entry.xlsx"
+launch "$scratch/input.csv"
+keys ctrl+s
+sleep 1
+stop
+launch "$scratch/book.xlsx" --ribbon データ
+keys ctrl+Home Down
+fcitx5-remote -s anthy
+sleep 0.4
+keys y a m a d a space Return
+fcitx5-remote -c
+keys Return
+keys ctrl+s
+sleep 1
+stop
+launch "$scratch/book.xlsx" --ribbon データ
+table_offset=121
+source scripts/verify-roster-edit.sh
+# A default row must still be able to grow after XLSX save and reopen.
+python3 - "$scratch/book.xlsx" <<'PY'
+import sys, zipfile, xml.etree.ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as book:
+    sheet = ET.fromstring(book.read(next(n for n in book.namelist() if n.startswith('xl/worksheets/') and n.endswith('.xml'))))
+    defaults = sheet.find("{*}sheetFormatPr")
+    assert defaults.get("customHeight", "0") in ("0", "false"), defaults.attrib
+    for index in (2, 3, 4):
+        row = sheet.find(f".//{{*}}row[@r='{index}']")
+        assert float(row.get("ht", "0")) > float(defaults.get("defaultRowHeight")), row.attrib
+        assert row.get("customHeight", "0") in ("0", "false"), row.attrib
+        print("Ruby row", index, "height", row.get("ht"))
 PY
 ISOLATED

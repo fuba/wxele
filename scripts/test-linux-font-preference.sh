@@ -24,7 +24,7 @@ launch() {
     window=$(timeout 20 xdotool search --sync --onlyvisible --pid "$app" | head -1)
     xdotool windowfocus --sync "$window"
     xdotool windowsize --sync "$window" 1460 940
-    sleep 1.2
+    sleep 2
     cp "$scratch/Xvfb_screen0" "$scratch/$1"
 }
 launch normal
@@ -33,7 +33,10 @@ toggle() {
     xdotool mousemove --window "$window" 1055 65
     sleep 0.3
     xdotool click 1
-    sleep 0.5
+    for attempt in {1..50}; do
+        if [[ -f $pref && $(cat "$pref") == "$1" ]]; then break; fi
+        sleep 0.1
+    done
     xdotool mousemove --window "$window" 600 400
     test "$(cat "$pref")" = "$1"
 }
