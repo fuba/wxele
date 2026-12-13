@@ -3290,9 +3290,7 @@ impl App {
                     })
                     .into(),
                 RIBBON_REGION_COMMANDS => {
-                    let grouped_chart =
-                        active_tab == "図形の書式" && self.selected_group_chart().is_some();
-                    let layout = ui_runtime::ribbon_command_layout(active_tab, kind, grouped_chart);
+                    let layout = ui_runtime::ribbon_command_layout(active_tab, kind, self.drawing_details);
                     let controls = if layout.home {
                         self.home_controls(header_flags & crate::ui_abi::RIBBON_COMPACT_SHEET_HOME != 0)
                     } else {
@@ -3377,7 +3375,22 @@ impl App {
                         ),
                         _ => unreachable!("unknown ribbon command child"),
                     });
-                    container(row(children).align_y(iced::Alignment::Center))
+                    let mut commands = row(children).align_y(iced::Alignment::Center);
+                    if layout.can_expand {
+                        // Keep the toggle under the pointer while the ribbon opens.
+                        let toggle = command(
+                            if self.drawing_details { IconKind::MoveUp } else { IconKind::MoveDown },
+                            if self.drawing_details { "標準" } else { "詳細" },
+                            Message::ToggleDrawingDetails,
+                        );
+                        commands = commands.push(
+                            container(container(toggle)
+                                .height(u32::from(crate::ui_abi::SHEET_COMMAND_HEIGHT))
+                                .align_y(iced::Alignment::Center))
+                            .height(layout.height),
+                        );
+                    }
+                    container(commands)
                         .padding([0, 3])
                         .width(Length::Fill)
                         .style(|_| container::Style::default().background(RIBBON_SURFACE))
@@ -8025,41 +8038,40 @@ impl App {
             let plan = ui_runtime::chart_source_plan(kind, selection.1, self.doc().read_only);
             let range_field = plan.range;
             let editable = plan.editable;
-            groups = groups.push(group(
-                &ui_runtime::chart_source_spec(C::Group).label,
-                row![
-                    column![
-                        self.chart_title_input(editable),
-                        row![
-                            text_input(&range_field.label, &self.chart_data_range)
-                                .on_input_maybe(editable.then_some(Message::ChartRangeDraft))
-                                .on_submit_maybe(editable.then_some(Message::ApplyChartRange))
-                                .size(range_field.text_size)
-                                .padding(range_field.padding)
-                                .width(range_field.width),
-                            compact_toggle(
-                                Save,
-                                &ui_runtime::chart_source_spec(C::ApplyRange).label,
-                                editable.then_some(Message::ApplyChartRange),
-                                false
-                            )
-                        ]
-                        .spacing(3)
-                        .align_y(iced::Alignment::Center)
-                    ],
-                    column![command(
-                        Undo,
-                        &ui_runtime::chart_source_spec(C::Reset).label,
-                        Message::ResetChartDrafts
-                    )]
-                    .extend(plan.axis_labels.then(|| compact_toggle(
-                        Chart,
-                        &ui_runtime::chart_source_spec(C::AxisLabels).label,
-                        Some(Message::RevealChartAxisLabels),
-                        false,
-                    )))
-                ],
+            let title = self.chart_title_input(editable);
+            let range = row![
+                text_input(&range_field.label, &self.chart_data_range)
+                    .on_input_maybe(editable.then_some(Message::ChartRangeDraft))
+                    .on_submit_maybe(editable.then_some(Message::ApplyChartRange))
+                    .size(range_field.text_size)
+                    .padding(range_field.padding)
+                    .width(range_field.width),
+                compact_toggle(
+                    Save,
+                    &ui_runtime::chart_source_spec(C::ApplyRange).label,
+                    editable.then_some(Message::ApplyChartRange),
+                    false,
+                )
+            ]
+            .spacing(3)
+            .align_y(iced::Alignment::Center);
+            let reset = command(
+                Undo,
+                &ui_runtime::chart_source_spec(C::Reset).label,
+                Message::ResetChartDrafts,
+            );
+            let labels = plan.axis_labels.then(|| compact_toggle(
+                Chart,
+                &ui_runtime::chart_source_spec(C::AxisLabels).label,
+                Some(Message::RevealChartAxisLabels),
+                false,
             ));
+            let source: Element<'_, Message> = if self.drawing_details {
+                row![column![title, range], column![reset].extend(labels)].into()
+            } else {
+                row![title, range, reset].extend(labels).into()
+            };
+            groups = groups.push(group(&ui_runtime::chart_source_spec(C::Group).label, source));
             if let Some(doughnut) = plan.pie_geometry {
                 groups = groups.push(separator()).push(self.pie_geometry_group(doughnut));
             }

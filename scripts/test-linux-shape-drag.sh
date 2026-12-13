@@ -49,9 +49,9 @@ drag() {
     snapshot "$5"
 }
 # Change the two dimensions independently, then move the multilingual shape.
-drag 311 407 331 439 corner
-drag 331 363 291 363 side
-drag 160 350 200 390 move
+drag 311 374 331 406 corner
+drag 331 330 291 330 side
+drag 160 317 200 357 move
 cp "$book" "$scratch/moved.xlsx"
 xdotool key --delay 300 ctrl+z ctrl+z ctrl+z ctrl+s
 sleep .8

@@ -599,6 +599,7 @@ impl UiRuntime {
 pub(super) struct RibbonCommandLayout {
     pub(super) height: u32,
     pub(super) fixed_height: bool,
+    pub(super) can_expand: bool,
     pub(super) home: bool,
     pub(super) horizontal_wheel: bool,
     pub(super) children: [u8; 3],
@@ -610,14 +611,14 @@ pub(super) struct RibbonCommandLayout {
 pub(super) fn ribbon_command_layout(
     name: &str,
     kind: Kind,
-    grouped_chart: bool,
+    expanded: bool,
 ) -> RibbonCommandLayout {
     let index = ribbon_tab_index(name).map_or(-1, |index| index as i32);
     let layout = UI.with_borrow_mut(|ui| {
         ui.command_layout
             .call(
                 &mut ui.store,
-                (index, document_kind_code(kind), i32::from(grouped_chart)),
+                (index, document_kind_code(kind), i32::from(expanded)),
             )
             .expect("read ribbon command layout in Wasm")
     });
@@ -633,13 +634,18 @@ pub(super) fn ribbon_command_layout(
     ] = layout.to_le_bytes();
     RibbonCommandLayout {
         height: height.into(),
+        can_expand: bottom_and_height_policy & crate::ui_abi::RIBBON_COMMAND_DETAILS != 0,
         fixed_height: bottom_and_height_policy & crate::ui_abi::RIBBON_COMMAND_FIXED_HEIGHT != 0,
         home: flags & crate::ui_abi::RIBBON_COMMAND_HOME != 0,
         horizontal_wheel: flags & crate::ui_abi::RIBBON_COMMAND_WHEEL != 0,
         children: [flags & 3, (flags >> 2) & 3, (flags >> 4) & 3],
         horizontal: [horizontal.into(), horizontal_thumb.into()],
         vertical: [vertical.into(), vertical_thumb.into()],
-        padding: [right, bottom_and_height_policy & !crate::ui_abi::RIBBON_COMMAND_FIXED_HEIGHT],
+        padding: [
+            right,
+            bottom_and_height_policy
+                & !(crate::ui_abi::RIBBON_COMMAND_FIXED_HEIGHT | crate::ui_abi::RIBBON_COMMAND_DETAILS),
+        ],
     }
 }
 
@@ -8821,22 +8827,20 @@ mod tests {
             ribbon_command_layout("ページ レイアウト", Kind::Document, false).height,
             144
         );
-        assert_eq!(
-            ribbon_command_layout("グラフの書式", sheet, false).height,
-            164
-        );
-        assert_eq!(
-            ribbon_command_layout("グラフの系列", sheet, false).height,
-            164
-        );
-        assert_eq!(ribbon_command_layout("図形の書式", sheet, true).height, 164);
-        assert_eq!(
-            ribbon_command_layout("図形の書式", sheet, false).height,
-            144
-        );
+        for tab in ["グラフの書式", "グラフの系列", "図形の書式", "画像の書式"] {
+            let normal = ribbon_command_layout(tab, sheet, false);
+            let details = ribbon_command_layout(tab, sheet, true);
+            assert!(normal.fixed_height && details.fixed_height);
+            assert_eq!(normal.can_expand, tab != "画像の書式");
+            assert_eq!(normal.can_expand, details.can_expand);
+            assert_eq!(normal.padding, [7, 4]);
+            assert_eq!(normal.height, u32::from(crate::ui_abi::SHEET_COMMAND_HEIGHT));
+            assert_eq!(details.height > normal.height, normal.can_expand);
+        }
         let view = ribbon_command_layout("表示", sheet, false);
         let data = ribbon_command_layout("データ", sheet, false);
         assert_eq!((data.height, data.fixed_height, data.padding), (102, true, [7, 4]));
+        assert!(!data.can_expand && !view.can_expand);
         assert!(!view.fixed_height);
         assert!(ribbon_command_layout("セルの書式", sheet, false).horizontal_wheel);
         assert_eq!((view.height, view.padding), (160, [7, 7]));

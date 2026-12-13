@@ -53,9 +53,9 @@ drag() {
     "$binary" --inspect "$book" >"$scratch/$5.json"
 }
 binary=$1
-drag 396 826 316 776 corner
-drag 316 729 356 729 edge
-drag 240 725 440 725 moved
+drag 396 847 316 797 corner
+drag 316 750 356 750 edge
+drag 240 746 440 746 moved
 "$binary" --export-print "$book" "$scratch/moved.pdf" | grep '^1 pages,'
 if cmp -s "$out/fit.pdf" "$scratch/moved.pdf"; then echo "Picture did not move" >&2; exit 1; fi
 xdotool key --delay 250 ctrl+z ctrl+z ctrl+z ctrl+s
@@ -80,7 +80,7 @@ sleep .8
 if cmp -s "$out/fit.pdf" "$scratch/metric.pdf"; then echo 'Size unchanged in print' >&2; exit 1; fi
 # Change both quantity and price on the working copy after sizing the logo.
 edit_cell() {
-    move 62 "$3"
+    move 62 167
     xdotool click 1 key ctrl+a
     xdotool type --delay 80 "$1"
     xdotool key Return
@@ -89,8 +89,8 @@ edit_cell() {
     xdotool key Return
     sleep .5
 }
-edit_cell C14 5 146
-edit_cell E14 14400 167
+edit_cell C14 5
+edit_cell E14 14400
 xdotool key ctrl+s
 sleep .9
 "$binary" --inspect "$book" >"$scratch/edited.json"

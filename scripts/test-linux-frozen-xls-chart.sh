@@ -69,11 +69,11 @@ printf ','
 "$binary" --export-print "$book" "$scratch/edited-chart.pdf" --chart 1 >&2
 
 # Resize from the lower-right corner while the top edge is clipped.
-xdotool mousemove --window "$window" 515 385
+xdotool mousemove --window "$window" 515 338
 sleep .25
 xdotool mousedown 1
 sleep .2
-xdotool mousemove --window "$window" 615 425
+xdotool mousemove --window "$window" 615 378
 sleep .4
 xdotool mouseup 1
 sleep .4

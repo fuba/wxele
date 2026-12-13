@@ -812,6 +812,22 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn drawing_details_follow_the_active_tab_without_modifying_the_sheet() {
+        let mut app = app();
+        let history = app.tabs[app.active].undo.len();
+        app.show_ribbon_tab("図形の書式");
+        let _ = app.update(Message::ToggleDrawingDetails);
+        assert!(app.drawing_details);
+        app.show_ribbon_tab("図形の書式");
+        assert!(app.drawing_details);
+        app.show_ribbon_tab("ホーム");
+        assert!(!app.drawing_details);
+        app.show_ribbon_tab("グラフの書式");
+        assert!(!app.drawing_details);
+        assert_eq!(app.tabs[app.active].undo.len(), history);
+    }
+
+    #[test]
     fn fitted_estimate_picture_survives_save_print_and_undo() {
         let mut app = app();
         let _ = app.update(Message::NewEstimate);
@@ -38739,6 +38755,7 @@ pub enum Message {
     RibbonTab(&'static str),
     DataPage(crate::ui_abi::DataPage),
     ToggleRibbon,
+    ToggleDrawingDetails,
     PortablePreference(bool),
     UiScale(UiScale),
     StepUiScale(i32),
@@ -40878,6 +40895,7 @@ pub struct App {
     data_page: crate::ui_abi::DataPage,
     ribbon_prioritize_print_titles: bool,
     ribbon_collapsed: bool,
+    drawing_details: bool,
     portable_next: bool,
     ui_scale: UiScale,
     reveal_active_ribbon_tab: bool,
@@ -42090,6 +42108,7 @@ impl App {
             data_page: Default::default(),
             ribbon_prioritize_print_titles: false,
             ribbon_collapsed: false,
+            drawing_details: false,
             portable_next: false,
             ui_scale: UiScale::default(),
             reveal_active_ribbon_tab: false,
@@ -42116,6 +42135,9 @@ impl App {
     }
     fn show_ribbon_tab(&mut self, name: &'static str) {
         let changed = self.ribbon_tab != name;
+        if changed {
+            self.drawing_details = false;
+        }
         if changed || name == "データ" {
             self.data_page = Default::default();
         }
@@ -47741,6 +47763,9 @@ impl App {
                     return reveal.chain(widget::operation::focus("ribbon-find"));
                 }
                 return reveal;
+            }
+            Message::ToggleDrawingDetails => {
+                self.drawing_details = !self.drawing_details;
             }
             Message::ToggleRibbon => {
                 self.ribbon_collapsed = ui_runtime::ribbon_collapsed(self.ribbon_collapsed, true);

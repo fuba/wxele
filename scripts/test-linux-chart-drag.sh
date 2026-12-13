@@ -40,8 +40,8 @@ def green(a,b):
     return (v>>16)&255 < 60 and 105 < (v>>8)&255 < 175 and 75 < v&255 < 145
 if sys.argv[2]=="handles":
     for a in [669,882,1096]:
-        for b in [288,435,581]:
-            if (a,b)==(882,435): continue
+        for b in [241,388,534]:
+            if (a,b)==(882,388): continue
             pixels=sum(green(a+i,b+j) for i in range(-6,7) for j in range(-6,7))
             assert pixels>=48, (a,b,pixels)
 else:
@@ -65,8 +65,8 @@ resize() {
     sleep .6
     snapshot "$5"
 }
-resize 1096 581 1176 621 corner
-resize 669 455 749 455 side
+resize 1096 534 1176 574 corner
+resize 669 408 749 408 side
 xdotool key --delay 260 ctrl+z ctrl+z ctrl+s
 sleep .7
 snapshot restored
