@@ -1894,3 +1894,14 @@ pub const HEADER_COLLAPSED: i32 = 1 << 0;
 pub const HEADER_MULTIPLE_DOCUMENTS: i32 = 1 << 1;
 pub const HEADER_READ_ONLY: i32 = 1 << 2;
 pub const GRID_OUTLINE_BUTTON_SIZE: f32 = 12.;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum ShowAction {
+    First,
+    Last,
+    Back,
+    Next,
+    Black,
+    Exit,
+}

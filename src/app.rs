@@ -7,6 +7,7 @@ fn shape_factor_label(value: i32, reference: i32) -> String {
 mod chart_sheet;
 mod previous_version;
 mod delimited;
+mod slide_show;
 mod auto_sum;
 mod estimate;
 mod invitation;
@@ -13916,6 +13917,34 @@ mod format_editor_tests {
         assert!(app.preview);
         assert_eq!(app.preview_page_selection, [0, 1]);
         assert_eq!(app.print_pages_draft, "1-2");
+    }
+
+    #[test]
+    fn presentation_skips_hidden_slides_and_returns_without_editing() {
+        use crate::ui_abi::ShowAction;
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Presentation));
+        for _ in 0..2 {
+            let _ = app.update(Message::AddItem);
+        }
+        let _ = app.update(Message::SlideSelect(1));
+        let _ = app.update(Message::ToggleSlideHidden);
+        let history = app.tabs[app.active].undo.len();
+        let _ = app.update(Message::StartShow(true));
+        let show = app.show.as_ref().unwrap();
+        assert_eq!(show.order, [0, 2]);
+        assert_eq!(show.position, 1);
+        let _ = app.update(Message::ShowStep(ShowAction::Back));
+        assert_eq!(app.show.as_ref().unwrap().position, 0);
+        let _ = app.update(Message::ShowStep(ShowAction::Next));
+        let _ = app.update(Message::ShowStep(ShowAction::Next));
+        assert!(app.show.is_none());
+        assert_eq!(app.slide, 2);
+        assert_eq!(app.tabs[app.active].undo.len(), history);
+        let _ = app.update(Message::ToggleSlideHidden);
+        let _ = app.update(Message::StartShow(true));
+        assert!(app.show.is_none());
+        assert!(app.status.contains("開始位置"));
     }
 
     #[test]
@@ -37410,6 +37439,8 @@ pub enum CellPalette {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    StartShow(bool),
+    ShowStep(crate::ui_abi::ShowAction),
     AutoSum,
     CopySummary(&'static str, String),
     FileRibbon(crate::ui_abi::FileCommand),
@@ -39104,6 +39135,7 @@ pub struct App {
     word_typing_style: Option<Style>,
     slide_editor: text_editor::Content,
     slide_notes_editor: text_editor::Content,
+    show: Option<slide_show::Show>,
     slide_preview: Option<SlideCanvasPreview>,
     slide_notes_panes: widget::pane_grid::State<SlideNotesRegion>,
     slide_notes_editable: bool,
@@ -40228,6 +40260,7 @@ impl App {
             word_typing_style: None,
             slide_editor: text_editor::Content::new(),
             slide_notes_editor: text_editor::Content::new(),
+            show: None,
             slide_preview: None,
             slide_notes_panes: slide_notes_panes(),
             slide_notes_editable: false,
@@ -45817,6 +45850,9 @@ impl App {
         }
     }
     pub fn title(&self) -> String {
+        if let Some(show) = &self.show {
+            return format!("上映中 {} / {} — Wxele", show.position + 1, show.order.len());
+        }
         format!(
             "{}{}{} — Wxele",
             self.doc().title,
@@ -45914,6 +45950,9 @@ impl App {
         None
     }
     pub fn subscription(&self) -> Subscription<Message> {
+        if self.show.is_some() {
+            return iced::event::listen_with(slide_show::event);
+        }
         let events =
             iced::event::listen_with(|event, status, _window| Self::event_message(event, status));
         let events = Subscription::batch([
@@ -45940,6 +45979,13 @@ impl App {
         }
     }
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        if self.show.is_some() {
+            return match message {
+                Message::ShowStep(action) => self.step_show(action),
+                Message::Exit => self.step_show(crate::ui_abi::ShowAction::Exit),
+                _ => Task::none(),
+            };
+        }
         if self.sheet_list_open
             && let Message::Key(key, modifiers) | Message::GridQuickArrow(key, modifiers, _) = &message
             && modifiers.is_empty()
@@ -46034,6 +46080,8 @@ impl App {
             self.grid_context_menu = None;
         }
         match message {
+            Message::StartShow(current) => return self.start_show(current),
+            Message::ShowStep(_) => return Task::none(),
             Message::ToggleWarnings => self.show_warnings = !self.show_warnings,
             Message::RubyPreedit(active) => self.ruby_preedit = active,
             Message::WindowUnfocused => {
@@ -61507,6 +61555,12 @@ impl App {
                 }
             }
             Message::Key(key, modifiers) => {
+                if self.doc().kind() == Kind::Presentation
+                    && matches!(key, keyboard::Key::Named(keyboard::key::Named::F5))
+                    && (modifiers.is_empty() || modifiers == keyboard::Modifiers::SHIFT)
+                {
+                    return self.start_show(modifiers.shift());
+                }
                 if modifiers == keyboard::Modifiers::ALT
                     && matches!(key.as_ref(), keyboard::Key::Character("="))
                     && self.cell_clipboard_available()
@@ -63390,6 +63444,9 @@ impl App {
         self.persist();
     }
     pub fn view(&self) -> Element<'_, Message> {
+        if let Some(show) = &self.show {
+            return show.view();
+        }
         use crate::ui_abi::{
             ACCESSORY_BROWSER, ACCESSORY_CHART_SHEET, ACCESSORY_PAGE_LAYOUT,
             ACCESSORY_PALETTE_REQUESTED, ACCESSORY_PREVIEW, ACCESSORY_READ_ONLY,

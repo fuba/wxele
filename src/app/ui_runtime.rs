@@ -236,6 +236,7 @@ struct UiRuntime {
     sheet_scroll_seek: TypedFunc<(f32, f32, f32, u32, i32), u32>,
     shortcut: TypedFunc<(u32, u32), u32>,
     word_shortcut: TypedFunc<u32, u32>,
+    show_target: TypedFunc<(u32, u32, u32), u32>,
     preview_page: TypedFunc<(u64, u64, i32), u64>,
     preview_page_from_text: TypedFunc<(u32, u64), u64>,
     preview_wheel: TypedFunc<(f32, f32, f32, i32, u32, i32), u64>,
@@ -552,6 +553,7 @@ impl UiRuntime {
             sheet_scroll_seek: instance.get_typed_func(&store, "sheet_scroll_seek")?,
             shortcut: instance.get_typed_func(&store, "keyboard_shortcut")?,
             word_shortcut: instance.get_typed_func(&store, "word_shortcut")?,
+            show_target: instance.get_typed_func(&store, "show_target")?,
             preview_page: instance.get_typed_func(&store, "preview_page")?,
             preview_page_from_text: instance.get_typed_func(&store, "preview_page_from_text")?,
             preview_wheel: instance.get_typed_func(&store, "preview_wheel")?,
@@ -9225,4 +9227,12 @@ mod tests {
             );
         }
     }
+}
+
+pub(super) fn show_target(action: crate::ui_abi::ShowAction, position: usize, count: usize) -> Option<usize> {
+    let page = UI.with_borrow_mut(|ui| {
+        ui.show_target.call(&mut ui.store, (action as u32, position as u32, count as u32))
+            .expect("navigate slide show in Wasm")
+    });
+    (page as usize).checked_sub(1)
 }

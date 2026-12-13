@@ -6377,3 +6377,21 @@ pub extern "C" fn ribbon_file_activate(document_kind: i32, command: i32) -> i32 
     }
     0
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn show_target(action: u32, position: u32, count: u32) -> u32 {
+    use ui_abi::ShowAction::*;
+    // One-based position. Zero exits the show.
+    if count == 0 || position >= count || action == Exit as u32 {
+        return 0;
+    }
+    match action {
+        n if n == First as u32 => 1,
+        n if n == Last as u32 => count,
+        n if n == Back as u32 => position.max(1),
+        n if n == Next as u32 && position + 1 == count => 0,
+        n if n == Next as u32 => position + 2,
+        n if n == Black as u32 => position + 1,
+        _ => position + 1,
+    }
+}

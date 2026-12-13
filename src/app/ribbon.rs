@@ -16471,6 +16471,13 @@ impl App {
         };
         let home_states = if matches!(self.doc().content, Content::Slides(_)) {
             let labels = ui_runtime::slide_workspace_labels();
+            groups = groups.push(separator()).push(home_group(
+                "スライドショー",
+                row![
+                    hint(command(Expand, "最初から", Message::StartShow(false)), "最初から上映（F5）"),
+                    hint(command(MoveRight, "ここから", Message::StartShow(true)), "現在位置から上映（Shift+F5）"),
+                ].spacing(2),
+            ));
             groups = groups.push(separator()).push(command(
                 TextFormat,
                 if self.show_slide_canvas {
