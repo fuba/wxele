@@ -668,6 +668,7 @@ fn editable_text(paragraph: &Element, old: &str, replacement: bool) -> bool {
                     return true;
                 }
                 "fldChar" | "instrText" | "fldSimple" if !replacement => return false,
+                "drawing" if super::docx::inline_picture::is_picture(e) => return true,
                 "drawing" | "pict" | "object" | "del" | "ins" => return false,
                 _ => {}
             }
@@ -804,7 +805,7 @@ fn visit_replacement_tokens(
                     }
                     continue;
                 }
-            } else if !word || !matches!(child.local(), "pPr" | "rPr") {
+            } else if !word || !matches!(child.local(), "pPr" | "rPr" | "drawing") {
                 visit_replacement_tokens(child, offset, insertion_at, edit);
             }
         }

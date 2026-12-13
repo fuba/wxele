@@ -1,3 +1,4 @@
+pub(crate) mod inline_picture;
 use super::docx_styles::{Styles, first_run, on};
 use super::*;
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";

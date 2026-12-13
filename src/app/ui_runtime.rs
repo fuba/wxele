@@ -5024,6 +5024,10 @@ fn bundled_word_insert_states_follow_paragraph_selection_and_editability() {
     assert!(empty.enabled(TableRows) && empty.visible(InsertTable));
     assert!(!empty.enabled(InsertTable));
     assert!(word_insert_states(true, true, 0).enabled(InsertTable));
+    assert!(!empty.enabled(InlinePicture));
+    assert!(word_insert_states(true, true, 0).enabled(InlinePicture));
+    assert!(!word_insert_states(false, true, 0).enabled(InlinePicture));
+    assert_eq!(word_insert_label(InlinePicture), "行内画像");
     let current = word_insert_states(false, true, BreakBefore.bit() | KeepLines.bit());
     assert!(current.visible(WidowControl));
     assert!(!current.enabled(AppendParagraph) && !current.enabled(BreakBefore));

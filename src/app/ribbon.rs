@@ -12405,6 +12405,19 @@ impl App {
                             ]
                             .spacing(5),
                         ));
+                        let picture = insert.enabled(InlinePicture);
+                        groups = groups.push(separator()).push(group(
+                            "画像の幅 mm",
+                            row![
+                                command_toggle(
+                                    Picture, label(InlinePicture),
+                                    picture.then_some(Message::InsertWordPicture), false,
+                                ),
+                                text_input("自動", &self.word_picture_width)
+                                    .on_input_maybe(picture.then_some(Message::WordPictureWidth))
+                                    .size(14).padding(4).width(80),
+                            ].spacing(5).align_y(iced::Alignment::Center),
+                        ));
                         if let Some((index, _, _)) = paragraph
                             && insert.visible(BreakBefore)
                         {

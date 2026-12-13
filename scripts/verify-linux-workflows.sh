@@ -72,7 +72,7 @@ for name in session-recovery previous-version product-list household; do
     run_case "$name" examples/売上集計.xlsx
 done
 for name in text-table column-filter filter-search search-options validation numeric-validation range-entry sequential-entry invoice roster monthly-sales \
-    invitation report word-shortcuts slide-show slide-navigation excel-pivots pivot-duplicate excel-charts chart-drag shape-drag drawing-ribbon frozen-xls-chart legacy-estimate \
+    invitation report word-shortcuts word-picture slide-show slide-navigation excel-pivots pivot-duplicate excel-charts chart-drag shape-drag drawing-ribbon frozen-xls-chart legacy-estimate \
     new-summary data-pages filtered-summary date-entry print-fit paste-values auto-sum reading-order duplicates split-column convert-numbers convert-dates fill-blanks filter-months split-ruby font-preference current-region formula-guide filtered-pdf picture-fit estimate; do
     run_case "$name"
 done

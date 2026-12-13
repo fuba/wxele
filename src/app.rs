@@ -828,6 +828,75 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn word_inline_picture_preserves_unicode_position_size_and_history() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Document));
+        app.doc_mut().set_text("前🌸後");
+        app.sync();
+        let dir = std::env::temp_dir().join(new_chart_id());
+        std::fs::create_dir(&dir).unwrap();
+        let png = dir.join("印影.png");
+        ::image::RgbaImage::from_pixel(80, 40, ::image::Rgba([185, 22, 12, 160]))
+            .save(&png)
+            .unwrap();
+        app.editor.move_to(text_editor::Cursor {
+            position: text_editor::Position { line: 0, column: "前".len() },
+            selection: None,
+        });
+        let _ = app.update(Message::PicturePath(png.to_string_lossy().into_owned()));
+        let _ = app.update(Message::WordPictureWidth("25.4mm".into()));
+        let _ = app.update(Message::InsertWordPicture);
+        assert!(app.status.contains("行内画像を挿入"), "{}", app.status);
+        let check = |doc: &Document, count| {
+            let root = formats::word_document(doc).unwrap().unwrap();
+            let package = formats::word_package(doc).unwrap();
+            let Content::Text(ps) = &doc.content else { unreachable!() };
+            assert_eq!(ps[0].text, "前🌸後");
+            let images = formats::docx_headers::body_pictures(&package, &root, ps);
+            assert_eq!(images[0].inline.len(), count);
+            let (offset, image) = &images[0].inline[0];
+            assert_eq!(*offset, "前".len());
+            let image = image.as_ref().unwrap();
+            assert!((image.width - 72.).abs() < 0.01);
+            assert!((image.height - 36.).abs() < 0.01);
+        };
+        check(app.doc(), 1);
+        let _ = app.update(Message::Undo);
+        assert!(app.doc().word_parts.is_empty());
+        let _ = app.update(Message::Redo);
+        check(app.doc(), 1);
+        let path = dir.join("案内.docx");
+        formats::save(&mut app.doc().clone(), &path).unwrap();
+        let mut saved = formats::open(&path).unwrap();
+        check(&saved, 1);
+        assert!(formats::save(&mut saved.clone(), &dir.join("案内.doc")).is_err());
+        let mut edited = saved.clone();
+        let Content::Text(ps) = &mut edited.content else { unreachable!() };
+        ps[0].text.insert_str(0, "追加");
+        edited.dirty = true;
+        let changed = dir.join("変更.docx");
+        formats::save(&mut edited, &changed).unwrap();
+        let edited = formats::open(&changed).unwrap();
+        let Content::Text(ps) = &edited.content else { unreachable!() };
+        let root = formats::word_document(&edited).unwrap().unwrap();
+        let package = formats::word_package(&edited).unwrap();
+        let images = formats::docx_headers::body_pictures(&package, &root, ps);
+        assert_eq!(images[0].inline[0].0, "追加前".len());
+        let jpg = dir.join("写真.jpg");
+        ::image::RgbImage::from_pixel(60, 40, ::image::Rgb([185, 22, 12]))
+            .save(&jpg)
+            .unwrap();
+        let bytes = std::fs::read(jpg).unwrap();
+        let insert = formats::docx::inline_picture::insert;
+        assert!(insert(&mut saved, 0, 1, bytes.clone(), None).is_err());
+        assert!(insert(&mut saved, 0, 0, bytes.clone(), Some(9999.)).is_err());
+        insert(&mut saved, 0, "前🌸後".len(), bytes, None).unwrap();
+        formats::save(&mut saved, &path).unwrap();
+        check(&formats::open(&path).unwrap(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn fitted_estimate_picture_survives_save_print_and_undo() {
         let mut app = app();
         let _ = app.update(Message::NewEstimate);
@@ -39233,6 +39302,8 @@ pub enum Message {
     WordTableCantSplit(bool),
     WordTableSize(bool, String),
     InsertWordTable,
+    WordPictureWidth(String),
+    InsertWordPicture,
     WordTableRow(WordTableRowEdit),
     WordTableCellFocus(usize),
     WordTableCellInput(usize, String),
@@ -40528,6 +40599,7 @@ pub struct App {
     paragraph_right: String,
     paragraph_first: String,
     paragraph_indent_unit: &'static str,
+    word_picture_width: String,
     word_table_rows: String,
     word_table_columns: String,
     word_table_width_drafts: [Option<ColumnDraft>; 2],
@@ -41702,6 +41774,7 @@ impl App {
             paragraph_right: "0".into(),
             paragraph_first: "0".into(),
             paragraph_indent_unit: "pt",
+            word_picture_width: String::new(),
             word_table_rows: "3".into(),
             word_table_columns: "3".into(),
             word_table_width_drafts: [None, None],
@@ -54200,6 +54273,46 @@ impl App {
                     self.word_table_columns = value;
                 } else {
                     self.word_table_rows = value;
+                }
+            }
+            Message::WordPictureWidth(value) => self.word_picture_width = value,
+            Message::InsertWordPicture => {
+                if self.doc().read_only || self.doc().kind() != Kind::Document {
+                    return Task::none();
+                }
+                let Some(index) = self.document_paragraph_index() else { return Task::none() };
+                if self.word_text_selection().is_some() {
+                    self.status = "本文をクリックして画像の挿入位置を指定してください".into();
+                    return Task::none();
+                }
+                let width = match self.word_picture_width.trim() {
+                    "" => None,
+                    value => match crate::paper::input_points(value) {
+                        Some(n) if n.is_finite() && n >= 1. => Some(n),
+                        _ => {
+                            self.status = "幅には正の数を入力してください（例 25.4mm）".into();
+                            return Task::none();
+                        }
+                    },
+                };
+                let Some(path) = self.choose_picture_path() else { return Task::none() };
+                let mut next = self.doc().clone();
+                let result = (|| -> crate::Result<()> {
+                    let Content::Text(ps) = &next.content else { unreachable!() };
+                    let start: usize = ps[..index].iter().map(|p| p.text.len() + 1).sum();
+                    let offset = word_typing::offset(&self.editor.text(), self.editor.cursor().position)
+                        .and_then(|offset| offset.checked_sub(start)).ok_or("画像の挿入位置が不正です")?;
+                    let data = crate::pictures::read_file(&path)?;
+                    formats::docx::inline_picture::insert(&mut next, index, offset, data, width)
+                })();
+                match result {
+                    Ok(()) => {
+                        self.checkpoint(false);
+                        *self.doc_mut() = next;
+                        self.persist();
+                        self.status = "行内画像を挿入しました。印刷プレビューで確認し、DOCX で保存してください".into();
+                    }
+                    Err(error) => self.status = error,
                 }
             }
             Message::InsertWordTable => {

@@ -1451,10 +1451,11 @@ pub enum WordInsertControl {
     TableRows,
     TableColumns,
     InsertTable,
+    InlinePicture,
 }
 
 impl WordInsertControl {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::AppendParagraph,
         Self::PageBreak,
         Self::BreakBefore,
@@ -1465,6 +1466,7 @@ impl WordInsertControl {
         Self::TableRows,
         Self::TableColumns,
         Self::InsertTable,
+        Self::InlinePicture,
     ];
 
     pub const fn bit(self) -> u32 {
