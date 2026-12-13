@@ -5353,12 +5353,15 @@ pub extern "C" fn sheet_tab_drop_target(
     width: f32,
     dx: f32,
     dy: f32,
+    copy_x: f32,
 ) -> u64 {
-    if source == target || !width.is_finite() || width <= 0. || sheet_tab_drag_started(dx, dy) == 0 {
+    let copy = copy_x >= 0.;
+    if (!copy && source == target) || !width.is_finite() || width <= 0. || sheet_tab_drag_started(dx, dy) == 0 {
         return 0;
     }
-    let extent = width.min(2.);
-    let x = if source < target {
+    let extent = width.min(if copy { 3. } else { 2. });
+    let after = if copy { copy_x >= width / 2. } else { source < target };
+    let x = if after {
         width - extent
     } else {
         0.

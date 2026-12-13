@@ -147,7 +147,7 @@ struct UiRuntime {
     sheet_tab_menu_open: TypedFunc<(i32, i32, i32), u32>,
     sheet_tab_drag_started: TypedFunc<(f32, f32), i32>,
     sheet_tab_edge_scroll: TypedFunc<(f32, f32, f32, f32), f32>,
-    sheet_tab_drop_target: TypedFunc<(u32, u32, f32, f32, f32), u64>,
+    sheet_tab_drop_target: TypedFunc<(u32, u32, f32, f32, f32, f32), u64>,
     sheet_structure_button: TypedFunc<(u32, u32), u64>,
     sheet_tab_style: TypedFunc<u32, u64>,
     slide_option_prefix: TypedFunc<(u64, u32), u64>,
@@ -3650,6 +3650,7 @@ pub(super) fn sheet_tab_drop_target(
     bounds: iced::Rectangle,
     origin: iced::Point,
     point: iced::Point,
+    copy: bool,
 ) -> Option<(f32, f32)> {
     if !bounds.contains(point) {
         return None;
@@ -3658,6 +3659,7 @@ pub(super) fn sheet_tab_drop_target(
         ui.sheet_tab_drop_target
             .call(&mut ui.store, (
                 source as u32, target as u32, bounds.width, point.x - origin.x, point.y - origin.y,
+                if copy { point.x - bounds.x } else { -1. },
             ))
             .expect("resolve sheet tab drop target in Wasm")
     });
@@ -8477,13 +8479,16 @@ mod tests {
         let bounds = Rectangle { x: 40., y: 10., width: 70., height: 24. };
         let origin = Point::new(0., 20.);
         let point = Point::new(40., 20.);
-        assert_eq!(sheet_tab_drop_target(2, 0, bounds, origin, point), Some((0., 2.)));
-        assert_eq!(sheet_tab_drop_target(0, 2, bounds, origin, point), Some((68., 2.)));
-        assert_eq!(sheet_tab_drop_target(0, 2, Rectangle { width: 1., ..bounds }, origin, point), Some((0., 1.)));
-        assert_eq!(sheet_tab_drop_target(0, 0, bounds, origin, point), None);
-        assert_eq!(sheet_tab_drop_target(0, 2, bounds, Point::new(39., 20.), point), None);
-        assert_eq!(sheet_tab_drop_target(0, 2, bounds, origin, Point::new(110., 20.)), None);
-        assert_eq!(sheet_tab_drop_target(0, 2, bounds, origin, Point::new(40., 34.)), None);
+        assert_eq!(sheet_tab_drop_target(0, 0, bounds, origin, point, true), Some((0., 3.)));
+        assert_eq!(sheet_tab_drop_target(2, 0, bounds, origin, Point::new(75., 20.), true), Some((67., 3.)));
+        assert_eq!(sheet_tab_drop_target(0, 0, bounds, point, point, true), None);
+        assert_eq!(sheet_tab_drop_target(2, 0, bounds, origin, point, false), Some((0., 2.)));
+        assert_eq!(sheet_tab_drop_target(0, 2, bounds, origin, point, false), Some((68., 2.)));
+        assert_eq!(sheet_tab_drop_target(0, 2, Rectangle { width: 1., ..bounds }, origin, point, false), Some((0., 1.)));
+        assert_eq!(sheet_tab_drop_target(0, 0, bounds, origin, point, false), None);
+        assert_eq!(sheet_tab_drop_target(0, 2, bounds, Point::new(39., 20.), point, false), None);
+        assert_eq!(sheet_tab_drop_target(0, 2, bounds, origin, Point::new(110., 20.), false), None);
+        assert_eq!(sheet_tab_drop_target(0, 2, bounds, origin, Point::new(40., 34.), false), None);
     }
 
     #[test]

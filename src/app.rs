@@ -9264,6 +9264,36 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn copying_an_inactive_tab_inserts_at_the_marker_with_one_undo() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+        let first = sheets[0].name.clone();
+        let mut hidden = Sheet::new("非表示");
+        hidden.visibility = SheetVisibility::Hidden;
+        sheets.push(hidden);
+        let mut source = Sheet::new("原本");
+        source.ensure_cell(1, 1).input = "42".into();
+        source.print.range = "A1:C7".into();
+        sheets.push(source);
+        app.sync();
+        let _ = app.update(Message::CopySheetTab { from: 2, at: 0 });
+        assert_eq!(app.sheet_name, "原本 (2)", "{}", app.status);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss.len(), 4);
+        assert_eq!(ss[0].print.range, ss[3].print.range);
+        assert!(!ss[0].print.range.is_empty());
+        assert_eq!(ss[0].cells["A1"].value, "42");
+        assert_eq!(ss[1].name, first);
+        assert_eq!(ss[2].visibility, SheetVisibility::Hidden);
+        assert_eq!(ss[3].name, "原本");
+        assert_eq!(app.tabs[0].undo.len(), 1);
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.sheet_name, first);
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.sheet_name, "原本 (2)");
+    }
+
+    #[test]
     fn dragging_an_inactive_sheet_keeps_its_view_and_undo_restores_the_previous_sheet() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -38445,6 +38475,7 @@ pub enum Message {
     SheetTabDragPointer(Option<Point>),
     SheetTabDragTick,
     SheetTabDragScrolled,
+    CopySheetTab { from: usize, at: usize },
     DropSheetTab {
         from: usize,
         to: usize,
@@ -63009,7 +63040,7 @@ impl App {
                 self.persist();
                 self.status = format!("スライドを {} 番目に移動しました", to + 1);
             }
-            Message::DuplicateSheet => {
+            Message::DuplicateSheet | Message::CopySheetTab { .. } => {
                 if self.doc().read_only || self.preview || self.browser || self.ruby_preedit {
                     return Task::none();
                 }
@@ -63017,14 +63048,24 @@ impl App {
                     return task;
                 }
                 self.commit();
-                let from = self.sheet;
-                match formats::duplicate_sheet(self.doc(), from) {
+                let Content::Sheets(sheets) = &self.doc().content else { return Task::none() };
+                let last = sheets.len();
+                let (from, to) = match message {
+                    Message::CopySheetTab { from, at } if at <= last => (from, at),
+                    Message::DuplicateSheet => (self.sheet, last),
+                    _ => return Task::none(),
+                };
+                let result = formats::duplicate_sheet(self.doc(), from).and_then(|mut doc| {
+                    if to != last {
+                        crate::sheet_order::apply(&mut doc, last, to)?;
+                    }
+                    Ok(doc)
+                });
+                match result {
                     Ok(next) => {
-                        let Content::Sheets(sheets) = &next.content else { unreachable!() };
-                        let to = sheets.len() - 1;
                         self.checkpoint(false);
                         if let Some(snap) = self.tabs[self.active].undo.last_mut() {
-                            snap.active_sheet = Some(from);
+                            snap.active_sheet = Some(self.sheet);
                             snap.restore_sheet_tab_view = true;
                         }
                         self.tabs[self.active].doc = next;
@@ -63035,7 +63076,7 @@ impl App {
                         self.sync_cell();
                         self.clear_output_pagination();
                         self.persist();
-                        self.status = "ブックの末尾にシートを複製しました".into();
+                        self.status = format!("{} 番目にシートを複製しました", to + 1);
                     }
                     Err(error) => self.status = error,
                 }
@@ -67715,6 +67756,7 @@ struct SheetTabClicks<'a> {
 struct SheetTabPointer {
     previous: Option<iced::advanced::mouse::Click>,
     drop_hover: bool,
+    copy: bool,
     pending_pointer: Option<Point>,
 }
 
@@ -67911,10 +67953,10 @@ impl iced::advanced::widget::Operation<Message> for ScrollDraggedSheetTabs {
 }
 
 impl SheetTabClicks<'_> {
-    fn drop_target(&self, bounds: Rectangle, cursor: mouse::Cursor) -> Option<(usize, (f32, f32))> {
+    fn drop_target(&self, bounds: Rectangle, cursor: mouse::Cursor, copy: bool) -> Option<(usize, (f32, f32))> {
         let (source, origin) = self.drag.get()?;
         let marker = ui_runtime::sheet_tab_drop_target(
-            source, self.index, bounds, origin, cursor.position()?,
+            source, self.index, bounds, origin, cursor.position()?, copy,
         )?;
         Some((source, marker))
     }
@@ -68031,6 +68073,10 @@ impl canvas::Program<Message> for SheetTabClicks<'_> {
             &mut state.pending_pointer,
         );
         match event {
+            canvas::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                state.copy = modifiers.command();
+                self.drag.get().map(|_| canvas::Action::request_redraw())
+            }
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let Some(position) = cursor.position_in(bounds) else {
                     state.previous = None;
@@ -68055,12 +68101,20 @@ impl canvas::Program<Message> for SheetTabClicks<'_> {
                 }) {
                     state.previous = None;
                 }
-                let hover = self.drop_target(bounds, cursor).is_some();
-                (std::mem::replace(&mut state.drop_hover, hover) != hover)
+                let hover = self.drop_target(bounds, cursor, state.copy).is_some();
+                (std::mem::replace(&mut state.drop_hover, hover) != hover || (hover && state.copy))
                     .then(canvas::Action::request_redraw)
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 state.drop_hover = false;
+                if state.copy && let Some((from, (x, _))) = self.drop_target(bounds, cursor, true) {
+                    state.previous = None;
+                    self.drag.set(None);
+                    return Some(canvas::Action::publish(Message::CopySheetTab {
+                        from,
+                        at: self.index + usize::from(x > 0.),
+                    }).and_capture());
+                }
                 if let Some((source, origin)) = self.drag.get()
                     && source == self.index
                 {
@@ -68082,7 +68136,7 @@ impl canvas::Program<Message> for SheetTabClicks<'_> {
                         canvas::Action::publish(Message::OpenSheetTabMenu(self.index)).and_capture()
                     });
                 }
-                let (from, _) = self.drop_target(bounds, cursor)?;
+                let (from, _) = self.drop_target(bounds, cursor, state.copy)?;
                 state.previous = None;
                 self.drag.set(None);
                 Some(
@@ -68097,6 +68151,9 @@ impl canvas::Program<Message> for SheetTabClicks<'_> {
                 mouse::Event::ButtonPressed(mouse::Button::Right) | mouse::Event::CursorLeft,
             )
             | canvas::Event::Window(iced::window::Event::Unfocused) => {
+                if matches!(event, canvas::Event::Window(iced::window::Event::Unfocused)) {
+                    state.copy = false;
+                }
                 state.previous = None;
                 state.drop_hover = false;
                 None
@@ -68107,21 +68164,42 @@ impl canvas::Program<Message> for SheetTabClicks<'_> {
 
     fn draw(
         &self,
-        _: &Self::State,
+        state: &Self::State,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let Some((_, (x, width))) = self.drop_target(bounds, cursor) else {
+        let Some((_, (x, width))) = self.drop_target(bounds, cursor, state.copy) else {
             return Vec::new();
         };
         let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let color = if state.copy {
+            Color::from_rgb8(12, 97, 176)
+        } else {
+            Color::from_rgb8(20, 140, 110)
+        };
         frame.fill_rectangle(
             Point::new(x, 0.),
             iced::Size::new(width, bounds.height),
-            Color::from_rgb8(20, 140, 110),
+            color,
         );
+        if state.copy {
+            // Keep the plus inside the tab's horizontal padding.
+            let left = if x > 0. { bounds.width - 8. } else { 0. };
+            let top = ((bounds.height - 10.) / 2.).round();
+            frame.fill_rectangle(Point::new(left, top), iced::Size::new(8., 10.), color);
+            frame.fill_rectangle(
+                Point::new(left + 1., top + 4.),
+                iced::Size::new(6., 2.),
+                Color::WHITE,
+            );
+            frame.fill_rectangle(
+                Point::new(left + 3., top + 2.),
+                iced::Size::new(2., 6.),
+                Color::WHITE,
+            );
+        }
         vec![frame.into_geometry()]
     }
 }

@@ -40,6 +40,7 @@ run_case() {
 }
 run_case previous-formats "$fixtures"
 run_case sheet-duplicate
+run_case sheet-tab-copy
 run_case formula-guide mouse
 run_case print-fit preview
 run_case print-fit orientation
