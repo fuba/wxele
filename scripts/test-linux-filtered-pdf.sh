@@ -25,7 +25,7 @@ app=$!
 trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; rm -rf -- "$scratch"' EXIT
 window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
-xdotool windowsize --sync "$window" 1460 940
+xdotool windowsize --sync "$window" 1522 940
 sleep 1
 click() {
     xdotool mousemove --window "$window" "$1" "$2"
@@ -41,10 +41,10 @@ choose() {
 choose 85 7
 click 238 16
 if [[ $WXELE_TEST_SCOPE == workbook ]]; then
-    click 1399 55
-    click 1399 117
+    click 1461 55
+    click 1461 117
 fi
-click 1132 85
+click 1194 85
 for i in {1..30}; do
     if test -s "$scratch/result.pdf"; then break; fi
     sleep 0.1
