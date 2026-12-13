@@ -105,9 +105,12 @@ def main():
     parser.add_argument("first", type=Path)
     parser.add_argument("second", type=Path)
     parser.add_argument("--six-formats", action="store_true")
+    parser.add_argument("--report", action="store_true")
     args = parser.parse_args()
     extra = ("xlsx", "xls", "docx", "doc", "pptx", "ppt") if args.six_formats else ()
     failures = []
+    if args.report:
+        extra += ("月次報告書.docx",)
     for name in SAMPLES + extra:
         a, b = (list(commands(root / (name + ".pdf"))) for root in (args.first, args.second))
         if a != b:
