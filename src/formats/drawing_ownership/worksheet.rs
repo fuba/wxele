@@ -115,6 +115,103 @@ fn plan_tables(
     Ok(plan)
 }
 
+// A pivot cache is reached twice: from the table relationship and from the
+// workbook's cacheId registry. Both routes must resolve to the same new part.
+fn register_pivots(
+    package: &mut Package,
+    source: &str,
+    book: &mut Element,
+    links: &mut Element,
+    copied: &BTreeMap<String, String>,
+    refs: &References,
+) -> Result<()> {
+    let parts = pivot_cache::sheet_table_parts(package, source)?;
+    if parts.is_empty() {
+        return Ok(());
+    }
+    let caches = book
+        .child_ns_mut("pivotCaches", NS)
+        .ok_or("ピボットキャッシュ一覧がありません")?;
+    let mut registry = BTreeMap::new();
+    for cache in caches
+        .elements()
+        .filter(|e| is_sheet_element(e, "pivotCache"))
+    {
+        let id = pivot_cache::cache_id(cache).ok_or("集計元の番号が不正です")?;
+        if registry.insert(id, cache.clone()).is_some() {
+            return Err("集計元の番号が重複しています".into());
+        }
+    }
+    let mut ids = (1..=u32::MAX).filter(|i| !registry.contains_key(i));
+    let mut allocated = BTreeMap::new();
+    for original in parts {
+        let part = copied
+            .get(&original)
+            .ok_or("複製先のピボットがありません")?;
+        let mut table = package.get(part)?;
+        let old = pivot_cache::cache_id(&table).ok_or("ピボットの集計元がありません")?;
+        let entry = registry.get(&old).ok_or("集計元が登録されていません")?;
+        let cache = pivot_cache::cache_definition_part(entry, links)?
+            .ok_or("集計元の参照先がありません")?;
+        let target = copied.get(&cache).ok_or("集計元の関連情報が一致しません")?;
+        let rels = relations(package, part)?.ok_or("ピボットの関連情報がありません")?;
+        let mut matches = rels.elements().filter(|e| {
+            e.attr("Type")
+                .is_some_and(|t| t.ends_with("/pivotCacheDefinition"))
+        });
+        if matches
+            .next()
+            .and_then(|e| e.attr("Target"))
+            .map(|t| resolve_part(part, t))
+            .transpose()?
+            .as_ref()
+            != Some(target)
+            || matches.next().is_some()
+        {
+            return Err("ピボットの集計元が一致しません".into());
+        }
+        let new = if let Some(id) = allocated.get(&old) {
+            *id
+        } else {
+            let mut definition = package.get(target)?;
+            let data = definition
+                .child_ns_mut("cacheSource", NS)
+                .filter(|e| e.attr("type") == Some("worksheet"))
+                .and_then(|e| e.child_ns_mut("worksheetSource", NS))
+                .filter(|e| e.attr("r:id").is_none())
+                .ok_or("ブック内の範囲またはテーブルを参照するピボットのみ複製できます")?;
+            if let Some(name) = data.attr("name").and_then(|n| refs.copied_table(n)) {
+                data.set("name", name);
+            }
+            definition.remove_revision_uids();
+            package.put(target, &definition);
+            let id = ids.next().ok_or("ピボットキャッシュ番号が上限です")?;
+            let rid = (1..)
+                .map(|n| format!("rIdWxeleCache{n}"))
+                .find(|s| !links.elements().any(|r| r.attr("Id") == Some(s.as_str())))
+                .unwrap();
+            let mut link = links
+                .elements()
+                .find(|r| r.attr("Id") == entry.attr("r:id"))
+                .ok_or("ピボットの関連情報がありません")?
+                .clone();
+            link.set("Target", &format!("/{target}"));
+            link.set("Id", &rid);
+            links.push(link);
+            let mut new = entry.clone();
+            new.set("cacheId", &id.to_string());
+            new.set("r:id", &rid);
+            caches.push(new);
+            allocated.insert(old, id);
+            id
+        };
+        table.set("cacheId", &new.to_string());
+        table.remove_revision_uids();
+        package.put(part, &table);
+    }
+    Ok(())
+}
+
 // Copy only the sheet's owned parts. Shared workbook resources (styles,
 // strings, theme) remain in place. Abort before committing an unknown graph.
 fn clone_tree(
@@ -175,7 +272,12 @@ fn clone_tree(
                 sheet_rename::xml(link, refs, Some(name))?;
                 continue;
             }
-            if !matches!(kind, "drawing" | "comments" | "vmlDrawing" | "table")
+            let pivot = matches!(
+                (depth, kind),
+                (0, "pivotTable") | (1, "pivotCacheDefinition") | (2, "pivotCacheRecords")
+            );
+            if !pivot
+                && !matches!(kind, "drawing" | "comments" | "vmlDrawing" | "table")
                 && !chart_asset(link.attr("Type").unwrap_or_default())
             {
                 return Err(format!("関連要素 {kind} を含むシートの複製には未対応です"));
@@ -184,7 +286,11 @@ fn clone_tree(
                 source,
                 link.attr("Target").ok_or("シートの関連先がありません")?,
             )?;
-            let dest = clone_tree(package, &part, refs, name, copied, depth + 1)?;
+            let dest = if kind == "pivotCacheRecords" {
+                copy_part(package, &part, false, copied, depth + 1)?
+            } else {
+                clone_tree(package, &part, refs, name, copied, depth + 1)?
+            };
             link.set("Target", &format!("/{dest}"));
         }
         package.put(&relpath(&target), &links);
@@ -277,6 +383,7 @@ pub(crate) fn duplicate_sheet(doc: &Document, index: usize) -> Result<Document> 
     book.child_ns_mut("sheets", NS)
         .ok_or("シート一覧がありません")?
         .push(entry);
+    register_pivots(&mut package, &source, &mut book, &mut links, &copied, &refs)?;
     if let Some(names) = book.child_ns_mut("definedNames", NS) {
         let local = names
             .elements()
@@ -438,5 +545,47 @@ fn table_copy_preserves_quoted_text_and_local_identifiers() {
         ),
     ] {
         assert_eq!(refs.formula(before).unwrap(), after);
+    }
+}
+
+#[test]
+fn copied_pivots_refresh_and_change_aggregation_independently() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("research/compatibility-fixtures/apache-poi/ExcelPivotTableSample.xlsx");
+    let original = crate::formats::open(&path).unwrap();
+    for (source, col, cell, initial, updated) in
+        [(1, 2, "D7", "4", "80"), (2, 6, "B6", "44", "110")]
+    {
+        let mut doc = duplicate_sheet(&original, source).unwrap();
+        let Content::Sheets(sheets) = &mut doc.content else {
+            unreachable!()
+        };
+        sheets[0].ensure_cell(2, col).input = "77".into();
+        doc.recalculate();
+        pivot_cache::prepare_refresh(&doc, 3, (5, 2))
+            .unwrap()
+            .apply(&mut doc);
+        let mut reopened = xlsx::read(xlsx::write(&doc).unwrap()).unwrap();
+        reopened.recalculate();
+        let Content::Sheets(sheets) = &reopened.content else {
+            unreachable!()
+        };
+        assert_eq!(sheets[source].cells[cell].value, initial);
+        assert_eq!(sheets[3].cells[cell].value, updated);
+        pivot_cache::prepare_aggregate_change(
+            &reopened,
+            3,
+            (5, 2),
+            0,
+            pivot_cache::Aggregate::Count,
+        )
+        .unwrap_or_else(|reason| panic!("source {source}: {reason}"))
+        .apply(&mut reopened);
+        let saved = xlsx::read(xlsx::write(&reopened).unwrap()).unwrap();
+        let Content::Sheets(sheets) = &saved.content else {
+            unreachable!()
+        };
+        assert_eq!(sheets[source].cells[cell].value, initial);
+        assert_eq!(sheets[3].cells[cell].value, "2");
     }
 }

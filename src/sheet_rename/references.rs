@@ -35,6 +35,9 @@ impl References {
             tables: BTreeMap::new(),
         }
     }
+    pub(crate) fn copied_table(&self, name: &str) -> Option<&str> {
+        self.tables.get(&name.to_lowercase())?.as_deref()
+    }
     pub(crate) fn copy_table(&mut self, old: &str, new: &str) -> Result<()> {
         if self
             .tables

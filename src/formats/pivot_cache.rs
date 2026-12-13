@@ -1049,7 +1049,7 @@ const WORKBOOK: &str = "xl/workbook.xml";
 const WORKBOOK_RELS: &str = "xl/_rels/workbook.xml.rels";
 const CACHE_TYPE: &str = "/pivotCacheDefinition";
 
-fn cache_id(element: &Element) -> Option<u32> {
+pub(super) fn cache_id(element: &Element) -> Option<u32> {
     element.attr("cacheId")?.trim().parse().ok()
 }
 
@@ -1201,7 +1201,7 @@ impl PageFilterLayout {
     }
 }
 
-fn sheet_table_parts(package: &Package, sheet_part: &str) -> Result<Vec<String>> {
+pub(super) fn sheet_table_parts(package: &Package, sheet_part: &str) -> Result<Vec<String>> {
     let sheet_rels = relpath(sheet_part);
     if !package.parts.contains_key(&sheet_rels) {
         return Ok(Vec::new());
@@ -2445,7 +2445,7 @@ fn table_info(
     }
 }
 
-fn cache_definition_part(cache: &Element, rels: &Element) -> Result<Option<String>> {
+pub(super) fn cache_definition_part(cache: &Element, rels: &Element) -> Result<Option<String>> {
     let Some(id) = cache.attr("r:id") else {
         return Ok(None);
     };
