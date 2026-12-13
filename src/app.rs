@@ -387,6 +387,18 @@ mod format_editor_tests {
         assert!(app.check_list_value(0, 2, 6, "0").is_err());
         assert!(app.check_list_value(0, 2, 6, "4").is_err());
         assert!(app.check_list_value(0, 1, 6, "4").is_ok());
+        app.select_cells((2, 5), (2, 6));
+        let _ = app.update(Message::GridType("7".into()));
+        let _ = app.update(Message::CommitRange);
+        assert_eq!(app.tabs[0].undo.len(), 3, "{}", app.status);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["F2"].value, "7");
+        app.select_cells((1, 2), (2, 2));
+        let _ = app.update(Message::GridType("=".into()));
+        let _ = app.update(Message::CellInput("=10+1".into()));
+        let _ = app.update(Message::CommitRange);
+        assert!(app.status.contains("B1"), "{}", app.status);
+        assert_eq!(app.tabs[0].undo.len(), 3);
     }
 
     #[test]

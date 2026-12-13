@@ -9,7 +9,7 @@ book=$scratch/orders.xlsx
 python3 - "$book" <<'PY'
 import sys, zipfile
 rules = '''<dataValidations count="4">
-<dataValidation type="whole" showErrorMessage="1" sqref="L2:L3">
+<dataValidation type="whole" showErrorMessage="1" sqref="L2:L4">
 <formula1>1</formula1><formula2>$K2</formula2></dataValidation>
 <dataValidation type="whole" showErrorMessage="1" sqref="H2">
 <formula1>1</formula1><formula2>10</formula2></dataValidation>
@@ -63,6 +63,16 @@ paste $'1\t0\t大阪'
 paste $'2\t3\t東京都'
 paste $'8\t5\n4\t3' K2:L3
 paste $'9\t6\n2\t3' K2:L3
+select_range K4:L4
+xdotool type --delay 80 '7'
+xdotool key ctrl+Return
+sleep 0.5
+select_range H2:H3
+xdotool type --delay 80 '=10+1'
+xdotool key ctrl+Return
+sleep 0.5
+xdotool key Escape
+sleep 0.4
 xdotool key ctrl+s
 sleep 1
 "$1" --inspect "$book" >"$scratch/check.json"
@@ -75,6 +85,8 @@ print(values)
 assert values == ['10','2.5','東京']
 print([(k,cells[k]["value"]) for k in ["K2","L2","K3","L3"]])
 assert [cells[k]['value'] for k in ['K2','L2','K3','L3']] == ['8','5','4','3']
+assert [cells[k]['value'] for k in ['K4','L4']] == ['7','7']
+assert not cells.get('H3', {}).get('input')
 with zipfile.ZipFile(sys.argv[2]) as z:
     assert any(b'textLength' in z.read(k) for k in z.namelist() if k.startswith('xl/worksheets/'))
 PY

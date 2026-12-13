@@ -2,7 +2,9 @@ use super::*;
 
 impl App {
     pub(super) fn commit_range(&mut self) -> crate::Result<()> {
-        self.check_cell_input()?;
+        if self.doc().is_legacy_xls() {
+            self.check_xls_cell_input()?;
+        }
         self.restore_formula_origin();
         let index = self.sheet;
         let doc = self.doc();
@@ -15,6 +17,7 @@ impl App {
         if self.selected == self.end
             || sheet.merged_area_at(top, left) == Some((top, left, bottom, right))
         {
+            self.check_cell_input()?;
             self.commit();
             self.sync_cell();
             return Ok(());
@@ -31,7 +34,7 @@ impl App {
             .then(|| formats::XlsFormulaCompiler::for_document(doc, sheets))
             .transpose()?;
         let mut changes = Vec::new();
-        let mut accepted = Default::default();
+
         let mut count = 0u64;
         let mut bytes = 0usize;
         for r in top..=bottom {
@@ -63,7 +66,7 @@ impl App {
                 {
                     continue;
                 }
-                self.check_list_batch(index, r, c, &input, &mut accepted)?;
+
                 if let Some(compiler) = &mut legacy {
                     compiler.check_cell(&input, &sheet.name, r, c)?;
                 }
@@ -79,16 +82,30 @@ impl App {
         }
         let changed = changes.len();
         if changed > 0 {
-            self.checkpoint_sheet_selection();
-            let Content::Sheets(sheets) = &mut self.doc_mut().content else {
-                unreachable!()
+            let apply = |next: &mut Document| {
+                let Content::Sheets(sheets) = &mut next.content else {
+                    unreachable!()
+                };
+                let sheet = &mut sheets[index];
+                for (r, c, input) in changes {
+                    sheet.ensure_cell(r, c).set_user_input(input);
+                    sheet.track_cell_autofit_row(r, c);
+                }
+                next.recalculate();
             };
-            let sheet = &mut sheets[index];
-            for (r, c, input) in changes {
-                sheet.ensure_cell(r, c).set_user_input(input);
-                sheet.track_cell_autofit_row(r, c);
+            let area = (top, left, bottom, right);
+            if self.has_validation_in(area) {
+                let mut next = doc.clone();
+                apply(&mut next);
+                self.validate_block(&next, area, filter.as_deref(), true)?;
+                self.checkpoint_sheet_selection();
+                next.dirty = true;
+                self.tabs[self.active].doc = next;
+            } else {
+                self.checkpoint_sheet_selection();
+                apply(self.doc_mut());
             }
-            self.recalculate_with_sheet_dimensions();
+            self.refresh_automatic_sheet_dimensions();
             self.persist();
         }
         self.formula_reference = None;

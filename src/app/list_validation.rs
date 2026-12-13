@@ -182,19 +182,6 @@ impl App {
         c: u32,
         input: &str,
     ) -> crate::Result<()> {
-        self.check_list_batch(index, r, c, input, &mut Default::default())
-    }
-
-    // A Ctrl+Enter transaction has one literal value, or formulas. Only
-    // invariant lists may reuse the verdict for subsequent destinations.
-    pub(super) fn check_list_batch(
-        &self,
-        index: usize,
-        r: u32,
-        c: u32,
-        input: &str,
-        accepted: &mut std::collections::BTreeSet<usize>,
-    ) -> crate::Result<()> {
         let Some(rules) = self.list_rules(index) else {
             return Ok(());
         };
@@ -210,8 +197,8 @@ impl App {
             return Ok(());
         }
         let value = input.strip_prefix('\'').unwrap_or(input);
-        for (id, rule) in rules.iter().enumerate() {
-            if !rule.stop || accepted.contains(&id) || !rule.contains(r, c) {
+        for rule in rules.iter() {
+            if !rule.stop || !rule.contains(r, c) {
                 continue;
             }
             if value.is_empty() && rule.blank {
@@ -231,9 +218,6 @@ impl App {
                 && !items.iter().any(|s| s.eq_ignore_ascii_case(value))
             {
                 return Err(format!("{}  {}", address(r, c), rule.error));
-            }
-            if rule.fixed_source() {
-                accepted.insert(id);
             }
         }
         Ok(())
@@ -264,6 +248,16 @@ impl App {
         (top, left, bottom, right): PrintArea,
         visible: Option<&std::collections::BTreeSet<u32>>,
     ) -> crate::Result<()> {
+        self.validate_block(next, (top, left, bottom, right), visible, false)
+    }
+
+    pub(super) fn validate_block(
+        &self,
+        next: &Document,
+        (top, left, bottom, right): PrintArea,
+        visible: Option<&std::collections::BTreeSet<u32>>,
+        skip_hidden: bool,
+    ) -> crate::Result<()> {
         let Some(rules) = self.list_rules(self.sheet) else {
             return Ok(());
         };
@@ -287,7 +281,13 @@ impl App {
                     None => Box::new(rows),
                 };
                 for r in rows {
+                    if skip_hidden && old.row_height(r) <= 0. {
+                        continue;
+                    }
                     for c in cols.clone() {
+                        if skip_hidden && old.column_width(c) <= 0. {
+                            continue;
+                        }
                         let dest = new.cell(r, c);
                         if old.cell(r, c).map_or("", |v| v.input.as_str())
                             == dest.map_or("", |v| v.input.as_str())
@@ -464,5 +464,19 @@ impl Rule {
                 cell.value.parse::<f64>().ok().filter(|v| v.is_finite())
             }
         }
+    }
+}
+
+impl App {
+    pub(super) fn has_validation_in(&self, (top, left, bottom, right): PrintArea) -> bool {
+        self.list_rules(self.sheet).is_some_and(|rules| {
+            rules.iter().any(|rule| {
+                rule.stop
+                    && rule
+                        .areas
+                        .iter()
+                        .any(|&(a, b, z, d)| a <= bottom && b <= right && top <= z && left <= d)
+            })
+        })
     }
 }
