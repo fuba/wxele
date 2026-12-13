@@ -34,15 +34,21 @@ import sys, zipfile
 sheet = """<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
 <sheetData><row r="1">
 <c r="A1" t="inlineStr"><is><t>品名</t></is></c>
-<c r="C1" t="inlineStr"><is><t>合計</t></is></c></row>
-<row r="2"><c r="A2" t="inlineStr" ph="1"><is><t>😀鉛筆</t>
+<c r="C1" s="1" t="inlineStr"><is><t>合計</t></is></c></row>
+<row r="2"><c r="A2" t="inlineStr" ph="1"><is>
+<r><t>😀鉛</t></r><r><rPr><i/><color rgb="FFCC3322"/></rPr><t>筆</t></r>
 <rPh sb="2" eb="4"><t>えんぴつ</t></rPh>
 <phoneticPr fontId="0" alignment="center" type="noConversion"/></is></c>
 <c r="B2"><v>3</v></c><c r="C2"><f>B2*120</f><v>360</v></c></row></sheetData>
 <mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells></worksheet>"""
 with zipfile.ZipFile("examples/売上集計.xlsx") as source, zipfile.ZipFile(sys.argv[1], "w") as dest:
     for name in source.namelist():
-        dest.writestr(name, sheet.encode() if name == "xl/worksheets/wxele-sheet1.xml" else source.read(name))
+        data = source.read(name)
+        if name == "xl/worksheets/wxele-sheet1.xml":
+            data = sheet.encode()
+        if name == "xl/styles.xml":
+            data = data.replace(b"<bottom/>", b'<bottom style="double"><color rgb="FF346699"/></bottom>')
+        dest.writestr(name, data)
 PY
 launch "$scratch/table.xlsx" ホーム
 xdotool key --delay 160 ctrl+Home ctrl+b ctrl+shift+End ctrl+c
@@ -79,13 +85,30 @@ if rich:
     assert table.find("{*}tr/{*}tc/{*}tcPr/{*}gridSpan") is not None
     ruby = table.find(".//{*}ruby")
     assert ruby is not None, rows
-    assert ruby.find("{*}rubyBase/{*}r/{*}t").text == "鉛筆"
+    val = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}val"
+    runs = ruby.findall("{*}rubyBase/{*}r")
+    assert [r.find("{*}t").text for r in runs] == ["鉛", "筆"], ET.tostring(ruby, encoding="unicode")
+    assert runs[1].find("{*}rPr/{*}i") is not None
+    assert runs[1].find("{*}rPr/{*}color").get(val) == "CC3322"
+    edge = table.find(".//{*}tcBorders/{*}bottom")
+    assert edge is not None and edge.get(val) == "double"
+    assert edge.get(val.replace("}val", "}color")) == "346699"
     assert ruby.find("{*}rt/{*}r/{*}t").text == "えんぴつ"
     assert rows == [["品名","合計"], ["😀えんぴつ鉛筆","3","360"]], rows
 else:
     assert rows == [["品名","個数","合計"], ["鉛筆","3","360"]], rows
 commands = runpy.run_path("scripts/compare-business-prints.py")["commands"]
-text = "".join(v for v in commands(Path(sys.argv[2])) if isinstance(v, str))
+items = list(commands(Path(sys.argv[2])))
+if rich:
+    glyph = items.index("筆")
+    assert items[glyph-4] == b"0.8 0.2 0.13333334 rg", items[glyph-4:glyph]
+    strokes = [i for i, v in enumerate(items) if v == b"0.20392157 0.4 0.6 RG"]
+    assert len(strokes) >= 2
+    first, second = strokes[:2]
+    assert items[first+1] == items[second+1] == b"0.625 w"
+    y1, y2 = [float(items[i+2].split()[1]) for i in (first, second)]
+    assert abs(abs(y1 - y2) + .625 - 2.) < .15, (y1, y2)
+text = "".join(v for v in items if isinstance(v, str))
 for label in ["2027年1月18日", "品名", "鉛筆", "えんぴつ" if rich else "個数", "360", "お取引先各位"]:
     assert label in text, (label, text)
 print("Spreadsheet selection, formula result, DOCX table and printed text verified.")

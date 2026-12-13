@@ -1314,9 +1314,9 @@ impl CopyBuffer {
         );
         let width = (self.area.3 - self.area.1 + 1) as usize;
         let spans = clipboard_spans(self.area, &self.compact_merges);
-        for (row, spans) in self.cells.chunks(width).zip(spans.chunks(width)) {
+        for (r, (row, spans)) in self.cells.chunks(width).zip(spans.chunks(width)).enumerate() {
             html.push_str("<tr>");
-            for (cell, span) in row.iter().zip(spans) {
+            for (c, (cell, span)) in row.iter().zip(spans).enumerate() {
                 let Some((rows, cols)) = *span else {
                     continue;
                 };
@@ -1396,10 +1396,19 @@ impl CopyBuffer {
                     style.indent,
                     style.text_rotation,
                 );
-                let borders = if style.borders == CellBorders::default() {
+                // A merged range can store its outer edges on covered cells.
+                let mut outline = style.borders.clone();
+                if cols > 1 && outline.right.is_none() {
+                    outline.right.clone_from(&row[c + cols - 1].style.borders.right);
+                }
+                if rows > 1 && outline.bottom.is_none() {
+                    let last = (r + rows - 1) * width + c;
+                    outline.bottom.clone_from(&self.cells[last].style.borders.bottom);
+                }
+                let borders = if outline == CellBorders::default() {
                     String::new()
                 } else {
-                    serde_json::to_string(&style.borders).expect("serialize cell borders")
+                    serde_json::to_string(&outline).expect("serialize cell borders")
                 };
                 let _ = write!(html, " data-wxele-borders=\"{}\"", escape(&borders));
                 if let Some(fill) = ClipboardComplexFill::from_style(style) {
@@ -2771,6 +2780,8 @@ fn clipboard_table(html: &str, values: &[Vec<String>]) -> Option<ClipboardTable>
 pub(crate) struct WordCellFormat {
     pub style: Option<Style>,
     pub readings: Vec<PhoneticRun>,
+    pub rich_text: Vec<CellTextRun>,
+    pub borders: CellBorders,
     pub reading_font: Option<Style>,
     pub alignment: Option<PhoneticAlignment>,
     pub span: usize,
@@ -2804,14 +2815,25 @@ pub(crate) fn word_cell_formats(
         WordCellFormat {
             style: cell.appearance,
             readings: cell.runs,
+            rich_text: cell.rich_text,
+            borders: cell.borders.unwrap_or_default(),
             reading_font: cell.phonetic_font,
             alignment: cell.phonetic_alignment,
             ..Default::default()
         }
     }).collect::<Vec<_>>();
     for (top, left, bottom, right) in table.merges {
+        let outline = cells[top * width + left].borders.clone();
         for row in top..=bottom {
             let index = row * width + left;
+            cells[index].borders = outline.clone();
+            if row > top {
+                cells[index].borders.top = None;
+                cells[index].borders.diagonal = None;
+            }
+            if row < bottom {
+                cells[index].borders.bottom = None;
+            }
             cells[index].span = right - left + 1;
             if top != bottom {
                 cells[index].vertical = Some(if row == top { "restart" } else { "continue" });

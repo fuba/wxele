@@ -3936,6 +3936,44 @@ fn edits_unit_qualified_tab_without_creating_a_second_stop() {
     assert_eq!(docx_headers::tab_interval_twips(&settings), Some(720));
 }
 
+pub(super) fn run_properties(e: &Element, style: &crate::model::Style) -> Element {
+    let mut props = e.new_child("rPr");
+    props.push(e.new_child("color").with(
+        "w:val",
+        &format!(
+            "{:02X}{:02X}{:02X}",
+            style.color[0], style.color[1], style.color[2]
+        ),
+    ));
+    if style.bold {
+        props.push(e.new_child("b"))
+    }
+    if style.italic {
+        props.push(e.new_child("i"));
+    }
+    if style.strike {
+        props.push(e.new_child("strike"));
+    }
+    if style.underline != "none" {
+        props.push(e.new_child("u").with("w:val", &style.underline));
+    }
+    props.push(
+        e.new_child("sz")
+            .with("w:val", &((style.size * 2.) as u32).to_string()),
+    );
+    if style.font != "sans-serif" {
+        props.push(
+            e.new_child("rFonts")
+                .with("w:ascii", &style.font)
+                .with("w:hAnsi", &style.font)
+                .with("w:cs", &style.font)
+                .with("w:eastAsia", &style.font),
+        )
+    }
+    order_run_properties(&mut props);
+    props
+}
+
 pub(super) fn paragraph(p: &Paragraph) -> Element {
     let mut e = Element::new("w:p").with("xmlns:w", W);
     patch_paragraph_format(&mut e, &p.format);
@@ -3955,40 +3993,7 @@ pub(super) fn paragraph(p: &Paragraph) -> Element {
         order_paragraph_properties(properties);
     }
     let mut r = e.new_child("r");
-    let mut props = e.new_child("rPr");
-    props.push(e.new_child("color").with(
-        "w:val",
-        &format!(
-            "{:02X}{:02X}{:02X}",
-            p.style.color[0], p.style.color[1], p.style.color[2]
-        ),
-    ));
-    if p.style.bold {
-        props.push(e.new_child("b"))
-    }
-    if p.style.italic {
-        props.push(e.new_child("i"));
-    }
-    if p.style.strike {
-        props.push(e.new_child("strike"));
-    }
-    if p.style.underline != "none" {
-        props.push(e.new_child("u").with("w:val", &p.style.underline));
-    }
-    props.push(
-        e.new_child("sz")
-            .with("w:val", &((p.style.size * 2.) as u32).to_string()),
-    );
-    if p.style.font != "sans-serif" {
-        props.push(
-            e.new_child("rFonts")
-                .with("w:ascii", &p.style.font)
-                .with("w:hAnsi", &p.style.font)
-                .with("w:cs", &p.style.font)
-                .with("w:eastAsia", &p.style.font),
-        )
-    }
-    order_run_properties(&mut props);
+    let props = run_properties(&e, &p.style);
     if p.text.is_empty() {
         if e.child_ns("pPr", W).is_none() {
             e.children.insert(0, Node::Element(e.new_child("pPr")));

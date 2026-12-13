@@ -469,10 +469,23 @@ fn pasted_sheet_table_round_trips_merged_cells_shading_and_ruby() {
     title.style.horizontal = "center".into();
     title.style.fill = Some([221, 238, 255]);
     title.style.color = [10, 20, 30];
+    title.rich_text_runs = vec![crate::model::CellTextRun {
+        range: "😀東".len().."😀東京".len(),
+        color: Some([255, 128, 64]),
+        italic: Some(true),
+        underline: Some("doubleAccounting".into()),
+        ..Default::default()
+    }];
     title.phonetic_text = Some("とうきょう".into());
     title.show_phonetic = true;
     title.phonetic_font = Some(Style { size: 6., ..Default::default() });
     title.phonetic_runs = vec![PhoneticRun { start: 2, end: 4, text: "とうきょう".into() }];
+    sheet.ensure_cell(1, 2).style.borders.right = Some(crate::model::CellBorder {
+        style: "mediumDashDot".into(), color: [125, 34, 50],
+    });
+    sheet.ensure_cell(2, 1).style.borders.bottom = Some(crate::model::CellBorder {
+        style: "double".into(), color: [9, 15, 23],
+    });
     sheet.ensure_cell(1, 3).input = "売上".into();
     sheet.ensure_cell(2, 3).input = "=12*3".into();
     source.recalculate();
@@ -486,8 +499,13 @@ fn pasted_sheet_table_round_trips_merged_cells_shading_and_ruby() {
     let cell = &tables.tables[0].rows[0].cells[0];
     assert_eq!((cell.span, cell.row_span), (2, 2));
     assert!(cell.fill.is_some());
+    let right = cell.borders[1].as_ref().unwrap();
+    assert_eq!((right.style.as_str(), right.width, right.color), ("dotDash", 1.5, [125, 34, 50]));
     let xml = std::str::from_utf8(&package.parts["word/document.xml"]).unwrap();
     assert!(xml.contains("とうきょう") && xml.contains("w:rubyBase") && xml.contains("DDEEFF"), "{xml}");
+    let base = xml.split_once("<w:rubyBase>").unwrap().1.split_once("</w:rubyBase>").unwrap().0;
+    assert!(base.contains("FF8040") && base.contains("double") && base.contains(">京<"), "{base}");
+    assert!(xml.contains("090F17") && xml.contains("w:bottom w:val=\"double\""), "{xml}");
     let reopened = super::docx::read(package).unwrap();
     let Content::Text(p) = reopened.content else { panic!() };
     assert_eq!(p[1].text, "😀東京支店");
@@ -503,6 +521,94 @@ fn pasted_sheet_table_round_trips_merged_cells_shading_and_ruby() {
     assert!(!p[1].style.bold);
 }
 
+fn pasted_borders(props: &mut Element, edges: &crate::model::CellBorders) {
+    let mut borders = props.new_child("tcBorders");
+    for (tag, edge) in [
+        ("top", edges.top.as_ref()),
+        ("left", edges.left.as_ref()),
+        ("bottom", edges.bottom.as_ref()),
+        ("right", edges.right.as_ref()),
+        ("tl2br", edges.diagonal.as_ref().filter(|_| edges.diagonal_down)),
+        ("tr2bl", edges.diagonal.as_ref().filter(|_| edges.diagonal_up)),
+    ] {
+        let Some(edge) = edge else { continue };
+        let kind = match edge.style.as_str() {
+            "none" => "none",
+            "double" => "double",
+            "dotted" => "dotted",
+            "dashed" | "mediumDashed" => "dashed",
+            "dashDot" | "mediumDashDot" => "dotDash",
+            "dashDotDot" | "mediumDashDotDot" => "dotDotDash",
+            "slantDashDot" => "dashDotStroked",
+            _ => "single",
+        };
+        // DOCX specifies each stroke in eighths of a point. Match the
+        // outside width of both spreadsheet strokes and their gap.
+        let points = if kind == "double" {
+            (2. * crate::cells::DOUBLE_BORDER_OFFSET + crate::cells::DOUBLE_BORDER_STROKE_WIDTH) / 3.
+        } else {
+            crate::cells::border_width(&edge.style)
+        };
+        let width = (points * 8.).round() as u16;
+        let [r, g, b] = edge.color;
+        borders.push(borders.new_child(tag)
+            .with("w:val", kind)
+            .with("w:sz", &width.to_string())
+            .with("w:color", &format!("{r:02X}{g:02X}{b:02X}")));
+    }
+    if !borders.children.is_empty() {
+        props.push(borders);
+    }
+}
+
+fn pasted_runs(
+    run: &Element,
+    cell: &crate::model::Paragraph,
+    styles: &[crate::model::CellTextRun],
+    range: Range<usize>,
+) -> Vec<super::Node> {
+    use crate::model::CellTextScript;
+    use super::Node;
+    let mut runs = Vec::new();
+    let mut start = range.start;
+    let mut index = styles.partition_point(|part| part.range.end <= start);
+    while start < range.end {
+        let mut style = cell.style.clone();
+        let mut end = range.end;
+        if let Some(part) = styles.get(index) {
+            if start < part.range.start {
+                end = end.min(part.range.start);
+            } else {
+                end = end.min(part.range.end);
+                style = crate::layout::cell_run_style(&cell.style, part, 1.);
+                index += 1;
+            }
+        }
+        style.size = style.size.max(0.5);
+        match style.underline.as_str() {
+            "singleAccounting" => style.underline = "single".into(),
+            "doubleAccounting" => style.underline = "double".into(),
+            _ => {}
+        }
+        let mut props = super::docx::run_properties(run, &style);
+        if style.cell_script != CellTextScript::Baseline {
+            let script = if style.cell_script == CellTextScript::Superscript {
+                "superscript"
+            } else {
+                "subscript"
+            };
+            props.push(props.new_child("vertAlign").with("w:val", script));
+            super::docx::order_run_properties(&mut props);
+        }
+        let mut children = vec![Node::Element(props)];
+        let text = cell.text[start..end].replace("\r\n", "\n").replace('\r', "\n");
+        children.extend(super::docx::text_nodes(run, &text, &[]));
+        runs.push(Node::Element(run.clone_with_children(children)));
+        start = end;
+    }
+    runs
+}
+
 fn pasted_paragraph(
     cell: &crate::model::Paragraph,
     format: &crate::sheet_clipboard::WordCellFormat,
@@ -510,7 +616,9 @@ fn pasted_paragraph(
     use super::{Node, word_selection::{RubyReading, new_ruby, valid_ruby_text}};
     use crate::model::PhoneticAlignment;
     let mut p = super::docx::paragraph(cell);
-    if format.readings.is_empty() {
+    if cell.text.is_empty() || (format.readings.is_empty() && format.rich_text.is_empty()
+        && cell.style.cell_script == crate::model::CellTextScript::Baseline && !cell.text.contains('\r'))
+    {
         return p;
     }
     // Clipboard readings use UTF-16 offsets. Split only at whole scalar boundaries.
@@ -522,12 +630,7 @@ fn pasted_paragraph(
     }
     offsets.insert(units, cell.text.len());
     let Some(Node::Element(run)) = p.children.pop() else { return p };
-    let fragment = |text: &str| {
-        let mut children = run.child_ns("rPr", W).cloned().map(Node::Element)
-            .into_iter().collect::<Vec<_>>();
-        children.extend(super::docx::text_nodes(&run, text, &[]));
-        run.clone_with_children(children)
-    };
+    let fragments = |range| pasted_runs(&run, cell, &format.rich_text, range);
     let base_size = (cell.style.size * 2.).round().clamp(1., 2000.) as u16;
     let font = format.reading_font.as_ref();
     let mut cursor = 0;
@@ -540,7 +643,7 @@ fn pasted_paragraph(
             continue;
         }
         if cursor < start {
-            p.push(fragment(&cell.text[cursor..start]));
+            p.children.extend(fragments(cursor..start));
         }
         let ruby = new_ruby(&run, RubyReading {
             text: &reading.text,
@@ -554,12 +657,12 @@ fn pasted_paragraph(
             },
             base_sizes: &[],
             format_only: false,
-        }, base_size, vec![Node::Element(fragment(&cell.text[start..end]))]);
+        }, base_size, fragments(start..end));
         p.push(run.clone_with_children(vec![Node::Element(ruby)]));
         cursor = end;
     }
     if cursor < cell.text.len() {
-        p.push(fragment(&cell.text[cursor..]));
+        p.children.extend(fragments(cursor..cell.text.len()));
     }
     p
 }
@@ -638,15 +741,23 @@ fn insert_cells(
             .with("w:type", "dxa")
             .with("w:w", &((width * 20.).round() as u32).to_string()),
     );
+    let formats = html.and_then(|html| {
+        crate::sheet_clipboard::word_cell_formats(html, values.as_deref()?)
+    });
+    let has_lines = formats.as_ref().is_some_and(|cells| {
+        cells.iter().any(|cell| cell.borders != CellBorders::default())
+    });
+    // Keep the default grid for unformatted lists, but do not invent lines
+    // between cells when the source has an explicit border layout.
     let mut borders = properties.new_child("tblBorders");
     for edge in ["top", "left", "bottom", "right", "insideH", "insideV"] {
-        borders.push(
-            borders
-                .new_child(edge)
-                .with("w:val", "single")
-                .with("w:sz", "4")
-                .with("w:color", "808080"),
-        );
+        let side = borders.new_child(edge);
+        borders.push(if has_lines {
+            // "nil" also suppresses the adjacent cell's explicit stroke.
+            side.with("w:val", "none")
+        } else {
+            side.with("w:val", "single").with("w:sz", "4").with("w:color", "808080")
+        });
     }
     properties.push(borders);
     properties.push(properties.new_child("tblLayout").with("w:type", "fixed"));
@@ -673,9 +784,7 @@ fn insert_cells(
         used = next;
     }
     table.push(grid);
-    let mut formats = html.and_then(|html| {
-        crate::sheet_clipboard::word_cell_formats(html, values.as_deref()?)
-    }).into_iter().flatten();
+    let mut formats = formats.into_iter().flatten();
     let default_style = cell.style.clone();
     let mut values = values.into_iter().flatten().flatten();
     for _ in 0..rows {
@@ -702,9 +811,6 @@ fn insert_cells(
             if cell.text.chars().any(|c| matches!(c as u32, 0..=8 | 11..=12 | 14..=31 | 65534..=65535)) {
                 return Err("表に文書で使用できない制御文字があります".into());
             }
-            if cell.text.contains('\r') {
-                cell.text = cell.text.replace("\r\n", "\n").replace('\r', "\n");
-            }
             let mut tc = row.new_child("tc");
             let mut props = tc.new_child("tcPr");
             if format.span > 1 {
@@ -713,6 +819,7 @@ fn insert_cells(
             if let Some(kind) = format.vertical {
                 props.push(props.new_child("vMerge").with("w:val", kind));
             }
+            pasted_borders(&mut props, &format.borders);
             if let Some([r, g, b]) = format.style.as_ref().and_then(|s| s.fill) {
                 props.push(props.new_child("shd").with("w:val", "clear")
                     .with("w:fill", &format!("{r:02X}{g:02X}{b:02X}")));
