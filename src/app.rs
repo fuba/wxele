@@ -395,6 +395,41 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn workbook_search_wraps_in_tab_order_and_counts_hidden_hits_without_opening_them() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].ensure_cell(3, 1).input = "東京".into();
+        let mut hidden = Sheet::new("非表示");
+        hidden.visibility = SheetVisibility::Hidden;
+        hidden.ensure_cell(1, 1).input = "東京".into();
+        hidden.ensure_cell(1, 2).input = "秘密".into();
+        ss.push(hidden);
+        let mut other = Sheet::new("売上");
+        other.ensure_cell(10, 1).input = "東京".into();
+        other.ensure_cell(2, 2).input = "東京".into();
+        other.ensure_cell(1, 1).input = "=\"東京\"".into();
+        ss.push(other);
+        app.doc_mut().recalculate();
+        app.doc_mut().read_only = true;
+        app.find = "東京".into();
+        let _ = app.update(Message::FindNext);
+        let _ = app.update(Message::FindNext);
+        assert_eq!((app.sheet, app.selected), (0, (3, 1)));
+        let _ = app.update(Message::SearchBook(true));
+        let _ = app.update(Message::SearchSkipFormulas(true));
+        for expected in [(2, (2, 2)), (2, (10, 1)), (0, (3, 1))] {
+            let _ = app.update(Message::FindNext);
+            assert_eq!((app.sheet, app.selected), expected);
+            assert!(app.status.contains("非表示シートにも 1 セル一致"));
+        }
+        app.find = "秘密".into();
+        let _ = app.update(Message::FindNext);
+        assert_eq!(app.sheet, 0);
+        assert_eq!(app.status, "非表示シートのみ 1 セル一致");
+        assert!(app.tabs[0].undo.is_empty());
+    }
+
+    #[test]
     fn whole_cell_search_skips_formulas_and_preserves_quoted_text_across_sheets() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
@@ -38780,6 +38815,7 @@ pub enum Message {
     Replacement(String),
     WordSearchControls(bool),
     SearchWholeCell(bool),
+    SearchBook(bool),
     SearchSkipFormulas(bool),
     FindNext,
     Replace,
@@ -40306,6 +40342,7 @@ pub struct App {
     replacement: String,
     word_search_controls: bool,
     search_whole_cell: bool,
+    search_book: bool,
     search_skip_formulas: bool,
     range: String,
     source_sheet: Option<(usize, usize)>,
@@ -41478,6 +41515,7 @@ impl App {
             replacement: String::new(),
             word_search_controls: false,
             search_whole_cell: false,
+            search_book: false,
             search_skip_formulas: false,
             range: "A1:B6".into(),
             source_sheet: None,
@@ -50010,6 +50048,7 @@ impl App {
             Message::Paste | Message::Pasted(_) | Message::PastedRich(..) => {}
             Message::Find(s) => self.find = s,
             Message::Replacement(s) => self.replacement = s,
+            Message::SearchBook(enabled) => self.search_book = enabled,
             Message::SearchWholeCell(enabled) => self.search_whole_cell = enabled,
             Message::SearchSkipFormulas(enabled) => self.search_skip_formulas = enabled,
             Message::WordSearchControls(enabled) => self.word_search_controls = enabled,
@@ -65112,38 +65151,60 @@ impl App {
         if self.doc().kind() == Kind::Document {
             return self.find_next_word();
         }
+        if self.doc().kind() == Kind::Spreadsheet {
+            if let Some(task) = self.rejected_cell_input() { return task; }
+            self.commit();
+        }
         let search = crate::text_search::Search::new(&self.find, true);
         if let Content::Sheets(ss) = &self.doc().content {
             let search = search.whole_cell(self.search_whole_cell);
-            let mut matches = ss[self.sheet]
-                .cells
-                .iter()
-                .filter(|(_, c)| {
-                    if self.search_skip_formulas && c.input.starts_with('=') {
-                        return false;
+            let current = (self.sheet, self.selected);
+            let mut count = 0usize;
+            let mut hidden = 0usize;
+            let mut next = None;
+            // Prefer the first hit after the cursor, then wrap in tab and row order.
+            for (index, sheet) in ss.iter().enumerate() {
+                if !self.search_book && index != self.sheet { continue; }
+                for (reference, cell) in &sheet.cells {
+                    if self.search_skip_formulas && cell.input.starts_with('=') {
+                        continue;
                     }
                     let source = if self.search_whole_cell {
-                        c.input.strip_prefix('\'').unwrap_or(&c.input)
+                        cell.input.strip_prefix('\'').unwrap_or(&cell.input)
                     } else {
-                        &c.input
+                        &cell.input
                     };
-                    search.contains(source) || (c.display != source && search.contains(&c.display))
-                })
-                .filter_map(|(a, _)| parse_address(a))
-                .collect::<Vec<_>>();
-            matches.sort();
-            if let Some(pos) = matches
-                .iter()
-                .find(|p| **p > self.selected)
-                .or(matches.first())
-                .copied()
-            {
+                    if !search.contains(source) && (cell.display == source || !search.contains(&cell.display)) {
+                        continue;
+                    }
+                    let Some(pos) = parse_address(reference) else { continue };
+                    if !sheet.visibility.visible() {
+                        hidden += 1;
+                        continue;
+                    }
+                    count += 1;
+                    let key = ((index, pos) <= current, index, pos);
+                    if next.is_none_or(|best| key < best) { next = Some(key); }
+                }
+            }
+            let note = if hidden > 0 {
+                format!("（非表示シートにも {hidden} セル一致）")
+            } else {
+                String::new()
+            };
+            if let Some((_, index, pos)) = next {
+                let label = format!("{}!{}", ss[index].name, address(pos.0, pos.1));
+                if self.sheet != index {
+                    self.show_workbook_sheet(index);
+                }
                 self.selected = pos;
                 self.end = pos;
                 self.row_offset = pos.0.saturating_sub(3);
                 self.col_offset = pos.1.saturating_sub(2);
                 self.sync_cell();
-                self.status = format!("一致: {}", address(pos.0, pos.1));
+                self.status = format!("{count} セル一致  {label}{note}");
+            } else if hidden > 0 {
+                self.status = format!("非表示シートのみ {hidden} セル一致");
             } else {
                 self.status = "見つかりませんでした".into();
             }

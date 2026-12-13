@@ -16509,28 +16509,45 @@ impl App {
             }
             "検索と置換" => {
                 use crate::ui_abi::SearchControl as S;
-                let controls = ui_runtime::search_controls(
+                let controls: Vec<_> = ui_runtime::search_controls(
                     self.doc().kind(),
                     !self.find.is_empty(),
                     self.doc().read_only,
-                );
+                ).collect();
+                let book_search = controls.iter().copied().find_map(|(item, enabled)| {
+                    matches!(item, S::BookSearch).then_some(enabled)
+                });
                 groups = groups.push(group(
                     "検索と置換",
                     row![]
                         .spacing(4)
                         .align_y(iced::Alignment::Center)
-                        .extend(controls.map(|(item, enabled)| match item {
+                        .extend(controls.into_iter().map(|(item, enabled)| match item {
                             S::Query => {
                                 let spec = ui_runtime::search_field(item);
-                                text_input(&spec.label, &self.find)
+                                let query = text_input(&spec.label, &self.find)
                                     .id("ribbon-find")
                                     .on_input_maybe(enabled.then_some(Message::Find))
                                     .on_submit_maybe(enabled.then_some(Message::FindNext))
                                     .size(spec.text_size)
                                     .padding(spec.padding)
-                                    .width(spec.width)
-                                    .into()
+                                    .width(spec.width);
+                                if let Some(enabled) = book_search {
+                                    let spec = ui_runtime::search_field(S::BookSearch);
+                                    column![
+                                        query,
+                                        hint(checkbox(self.search_book)
+                                            .label(&spec.label)
+                                            .size(spec.height)
+                                            .text_size(spec.text_size)
+                                            .on_toggle_maybe(enabled.then_some(Message::SearchBook)),
+                                            &spec.hint),
+                                    ].spacing(4).into()
+                                } else {
+                                    query.into()
+                                }
                             }
+                            S::BookSearch => widget::Space::new().into(),
                             S::Replacement => {
                                 let spec = ui_runtime::search_field(item);
                                 text_input(&spec.label, &self.replacement)

@@ -4320,7 +4320,10 @@ pub(super) fn search_controls(
             )
             .expect("build Search ribbon in Wasm")
     });
-    ribbon_control_states(plan.to_le_bytes(), &SearchControl::ALL)
+    SearchControl::ALL.into_iter().filter_map(move |item| {
+        let state = (plan >> (item as u32 * 2)) & 3;
+        (state != 0).then_some((item, state == 2))
+    })
 }
 
 pub(super) fn search_button(item: SearchControl) -> &'static RibbonButton {
@@ -7953,6 +7956,7 @@ mod tests {
                 (ReplaceBook as u8, false),
                 (WholeCell as u8, true),
                 (SkipFormulas as u8, true),
+                (BookSearch as u8, true),
             ]
         );
         assert_eq!(search_button(ReplaceAll).label, "全置換");

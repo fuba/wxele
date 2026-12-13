@@ -6109,21 +6109,20 @@ pub extern "C" fn ribbon_search(kind: i32, has_query: i32, read_only: i32) -> u6
     ui_abi::SearchControl::ALL
         .into_iter()
         .filter(|item| match item {
-            ReplaceArea | ReplaceSheet | ReplaceBook | WholeCell | SkipFormulas => kind == 0,
+            ReplaceArea | ReplaceSheet | ReplaceBook | WholeCell | SkipFormulas | BookSearch => kind == 0,
             ReplaceAll => kind != 0,
             ReplaceSelection | WordControls => kind == 1,
             _ => true,
         })
-        .enumerate()
-        .fold(0, |plan, (index, item)| {
+        .fold(0, |plan, item| {
             let enabled = match item {
                 FindNext => has_query != 0,
                 Replacement => read_only == 0,
                 ReplaceSelection | ReplaceAll | ReplaceArea | ReplaceSheet | ReplaceBook => read_only == 0 && has_query != 0,
-                Query | WordControls | WholeCell | SkipFormulas => true,
+                Query | WordControls | WholeCell | SkipFormulas | BookSearch => true,
             };
-            let code = (item as u8 + 1) | (u8::from(enabled) * ui_abi::RIBBON_CONTROL_ENABLED);
-            plan | (u64::from(code) << (index * 8))
+            // Two bits per control in ABI order: absent, disabled, enabled.
+            plan | ((1 + u64::from(enabled)) << (item as u32 * 2))
         })
 }
 
@@ -6141,8 +6140,9 @@ pub extern "C" fn search_button(index: u32, part: u32) -> u64 {
     let (label, icon): (&str, &[[u8; 5]]) = match item {
         Query => return input("検索する文字列"),
         Replacement => return input("置換後の文字列"),
-        WholeCell | SkipFormulas => {
+        WholeCell | SkipFormulas | BookSearch => {
             let (label, hint) = match item {
+                BookSearch => ("ブック内を検索", "表示シートを順に検索します。非表示シートは一致数だけを表示します"),
                 WholeCell => ("完全一致", "セル全体が一致する場合だけ検索・置換します"),
                 _ => ("数式を除外", "数式とその計算結果を検索・置換の対象から外します"),
             };

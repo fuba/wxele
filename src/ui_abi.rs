@@ -1414,10 +1414,11 @@ pub enum SearchControl {
     ReplaceBook,
     WholeCell,
     SkipFormulas,
+    BookSearch,
 }
 
 impl SearchControl {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Query,
         Self::FindNext,
         Self::Replacement,
@@ -1429,6 +1430,7 @@ impl SearchControl {
         Self::ReplaceBook,
         Self::WholeCell,
         Self::SkipFormulas,
+        Self::BookSearch,
     ];
 }
 
