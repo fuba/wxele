@@ -8983,6 +8983,15 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
                     && normalized_characters(&docx::write(&saved)?)?
                         != normalized_characters(&target)?)
             {
+                // Resizing a table cell can move character runs across FKP pages.
+                // Only a Wxele-generated file may be rebuilt, and the full writer
+                // must independently verify the result before replacing the source.
+                if generated && has_tables && resized && text_changed {
+                    let mut rebuilt = generated_edit_document(doc)?;
+                    save_generated_document(&mut rebuilt, path)?;
+                    *doc = rebuilt;
+                    return Ok(());
+                }
                 return Err("旧 DOC に書き込んだ設定を再読込で確認できませんでした。".into());
             }
             saved_projection = Some(saved);

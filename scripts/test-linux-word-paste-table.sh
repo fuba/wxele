@@ -183,4 +183,55 @@ PY
 if [[ -n ${WXELE_WORKFLOW_COPY:-} ]]; then
     (set -C; cat "$book" >"$WXELE_WORKFLOW_COPY")
 fi
+if [[ $MODE == pages ]]; then
+    export PATH="$scratch:$PATH" TABLE_DOC="$scratch/legacy.doc"
+    cat >"$scratch/zenity" <<'PICKER'
+#!/bin/sh
+echo "$TABLE_DOC"
+PICKER
+    chmod +x "$scratch/zenity"
+    cp "$book" "$scratch/edited.docx"
+    launch "$book" ホーム
+    xdotool key ctrl+shift+s
+    timeout 15 bash -c 'until test -s "$TABLE_DOC"; do sleep .1; done'
+    sleep .6
+    kill "$app"
+    wait "$app" || true
+    unset 'pids[-1]'
+    check_jump() {
+        xdotool mousemove --window "$window" "$1" 206 sleep .3 click 1 sleep .5
+        xdotool key --delay 100 ctrl+a ctrl+c
+        sleep .3
+        timeout 3 xclip -selection clipboard -o | grep -Fx "$2"
+    }
+    for book in "$scratch/edited.docx" "$TABLE_DOC"; do
+        launch "$book" ホーム
+        check_jump 244 明細005
+        check_jump 125 明細003
+        check_jump 82 品名
+        check_jump 289 明細102
+        printf '最終明細102' | xclip -selection clipboard -silent 2>/dev/null
+        xdotool key ctrl+v
+        sleep .6
+        save_changed_workbook "$book"
+        "$binary" --inspect "$book" | python3 -c '
+import json, sys
+rows = [p["text"] for p in json.load(sys.stdin)["content"]["Text"]]
+assert rows.count("最終明細102") == 1 and "明細102" not in rows, rows[-12:]
+assert "明細101" in rows and "😀鉛筆" in rows'
+        "$binary" --export-print "$book" "$book.pdf"
+    done
+    python3 - "$scratch" <<'PY'
+from pathlib import Path
+import runpy, sys
+commands = runpy.run_path("scripts/compare-business-prints.py")["commands"]
+def printed(name):
+    return list(commands(Path(sys.argv[1]) / name))
+edited = printed("edited.docx.pdf")
+assert edited == printed("legacy.doc.pdf")
+assert edited != printed("report.pdf")
+assert "最終明細102" in "".join(op for op in edited if isinstance(op, str))
+print("Last row edited in DOCX and DOC with matching print output.")
+PY
+fi
 ISOLATED

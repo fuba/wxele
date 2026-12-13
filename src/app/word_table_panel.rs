@@ -60,6 +60,16 @@ fn inline_value<'a>(paragraphs: &'a [Paragraph], cell: &Cell) -> Option<&'a str>
     (!value.chars().any(char::is_control)).then_some(value)
 }
 
+fn row_target(table: &Table, row: usize, column: usize) -> Option<usize> {
+    table.rows.get(row)?.cells.iter()
+        .filter(|cell| !cell.continuation && !cell.paragraphs.is_empty())
+        .min_by_key(|cell| {
+            cell.column.saturating_sub(column)
+                + column.saturating_sub(cell.column.saturating_add(cell.span.saturating_sub(1)))
+        })
+        .map(|cell| cell.paragraphs.start)
+}
+
 fn adjacent_cell(table: &Table, target: usize, backwards: bool) -> Option<usize> {
     let cells = table
         .rows
@@ -250,6 +260,35 @@ impl App {
             .unwrap_or_default();
         let window = ui_runtime::word_table_panel_rows(active_row, table.rows.len());
         let spec = ui_runtime::word_table_panel_spec();
+        let mut heading = row![text(spec.label.as_str()).size(spec.label_text_size)]
+            .align_y(iced::Alignment::Center)
+            .spacing(5);
+        if table.rows.len() > window.len() {
+            let column = table.rows[active_row].cells.iter()
+                .find(|cell| cell.paragraphs.contains(&current))
+                .map_or(0, |cell| cell.column);
+            let first = (0..table.rows.len())
+                .find_map(|r| row_target(table, r, column))
+                .filter(|&target| target != current);
+            let last = (0..table.rows.len()).rev()
+                .find_map(|r| row_target(table, r, column))
+                .filter(|&target| target != current);
+            let previous = (0..window.start).rev().find_map(|r| row_target(table, r, column));
+            let next = (window.end..table.rows.len()).find_map(|r| row_target(table, r, column));
+            let jump = |label: &'static str, target: Option<usize>| {
+                button(text(label).size(spec.label_text_size))
+                    .padding([2, 7])
+                    .style(button::secondary)
+                    .on_press_maybe(target.map(Message::WordTableCellFocus))
+            };
+            heading = heading
+                .push(jump("先頭", first))
+                .push(jump("前へ", previous))
+                .push(text(format!("{}–{} / {} 行", window.start + 1, window.end, table.rows.len()))
+                    .size(spec.label_text_size))
+                .push(jump("次へ", next))
+                .push(jump("末尾", last));
+        }
         let mut grid = column![].spacing(spec.cell_spacing);
         for row_number in window {
             let mut cells = row![
@@ -339,7 +378,7 @@ impl App {
         Some(
             container(
                 column![
-                    text(spec.label.as_str()).size(spec.label_text_size),
+                    heading,
                     scrollable(container(grid).padding(iced::Padding {
                         bottom: 8.,
                         ..iced::Padding::ZERO
@@ -372,6 +411,10 @@ fn cell_steps_skip_vertical_merge_continuations_and_respect_table_edges() {
     );
     let plan = formats::docx_tables::read(&package.get("word/document.xml").unwrap()).unwrap();
     let table = &plan.tables[0];
+    assert_eq!(row_target(table, 0, 1), Some(0));
+    assert_eq!(row_target(table, 0, 2), Some(1));
+    assert_eq!(row_target(table, 1, 0), Some(3));
+    assert_eq!(row_target(table, 2, 0), None);
     assert_eq!(adjacent_cell(table, 0, false), Some(1));
     assert_eq!(adjacent_cell(table, 1, false), Some(3));
     assert_eq!(adjacent_cell(table, 3, true), Some(1));
