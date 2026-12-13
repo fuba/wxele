@@ -39732,9 +39732,27 @@ impl App {
             active = session.active;
             let raw = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
             for (doc_index, mut doc) in session.docs.into_iter().enumerate() {
-                if let Some(path) = &doc.path
-                    && let Ok(original) = formats::open(path)
-                {
+                if let Some(path) = &doc.path {
+                    // Changed files must not supply XML or images to a recovered draft.
+                    let original = match formats::open(path) {
+                        Ok(file) if !doc.recovery_conflict && doc.source_stamp.is_some()
+                            && file.source_stamp == doc.source_stamp => file,
+                        Ok(file) if !doc.dirty && !doc.recovery_conflict => {
+                            tabs.push(Tab::new(file));
+                            continue;
+                        }
+                        _ => {
+                            if !doc.recovery_conflict {
+                                doc.title = format!("復旧版 — {}", doc.title);
+                                doc.warnings.push("原本が変更されたか読み込めません。復旧版は画像や書式が不足する可能性があります。内容を確認し、別名で保存してください。".into());
+                            }
+                            doc.recovery_conflict = true;
+                            doc.dirty = true;
+                            doc.recalculate();
+                            tabs.push(Tab::new(doc));
+                            continue;
+                        }
+                    };
                     if doc.kind() == Kind::Presentation
                         && raw
                             .as_ref()
@@ -39800,7 +39818,11 @@ impl App {
                 doc.recalculate();
                 tabs.push(Tab::new(doc));
             }
-            status = "前回の作業を復旧しました。保存前に内容を確認してください。".into();
+            status = if tabs.iter().any(|t| t.doc.recovery_conflict) {
+                "原本と一致しない復旧版があります。内容を確認し、別名で保存してください。"
+            } else {
+                "前回の作業を復旧しました。保存前に内容を確認してください。"
+            }.into();
         }
         if tabs.is_empty() {
             tabs.push(Tab::new(Document::new(Kind::Spreadsheet)))
@@ -41918,6 +41940,9 @@ impl App {
     fn tab_for_path(&self, path: &std::path::Path) -> Option<usize> {
         let target = std::fs::canonicalize(path).ok()?;
         self.tabs.iter().position(|tab| {
+            if tab.doc.recovery_conflict {
+                return false;
+            }
             tab.doc
                 .path
                 .as_ref()

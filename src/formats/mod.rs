@@ -879,8 +879,8 @@ fn save_with_replacement(doc: &mut Document, path: &Path, replace: bool) -> Resu
             .ok()
             .zip(std::fs::canonicalize(path).ok())
             .is_some_and(|(a, b)| a == b)
-    }) && doc.source_stamp.is_some()
-        && stamp(path) != doc.source_stamp
+    }) && (doc.recovery_conflict || (doc.source_stamp.is_some()
+        && stamp(path) != doc.source_stamp))
     {
         if matches!(path.try_exists(), Ok(false)) {
             return Err("元ファイルが移動または削除されました。別名で保存してください。".into());
@@ -1064,6 +1064,29 @@ fn merged_cell_perimeter_borders_survive_spreadsheet_save_and_reopen() {
 }
 
 #[test]
+fn recovery_conflict_survives_restart_and_protects_original_until_save_as() {
+    let dir = std::env::temp_dir().join(format!("wxele-conflict-{}", new_chart_id()));
+    std::fs::create_dir(&dir).unwrap();
+    let source = dir.join("source.xlsx");
+    let copy = dir.join("copy.xlsx");
+    save(&mut Document::new(Kind::Spreadsheet), &source).unwrap();
+    let original = std::fs::read(&source).unwrap();
+    let mut doc = open(&source).unwrap();
+    doc.recovery_conflict = true;
+    doc.dirty = true;
+    let mut doc: Document = serde_json::from_slice(&serde_json::to_vec(&doc).unwrap()).unwrap();
+    assert!(save(&mut doc, &source).is_err());
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    doc.source_stamp = None;
+    assert!(save(&mut doc, &source).is_err());
+    save(&mut doc, &copy).unwrap();
+    assert!(!doc.recovery_conflict);
+    save(&mut doc, &copy).unwrap();
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn readonly_workbook_can_be_saved_as_an_editable_copy() {
     let dir = std::env::temp_dir().join(format!("wxele-readonly-{}", new_chart_id()));
     std::fs::create_dir(&dir).unwrap();
@@ -1101,6 +1124,7 @@ fn reject_readonly_destination(path: &Path) -> Result<()> {
 
 fn update_saved_file(doc: &mut Document, path: &Path) {
     doc.source_stamp = stamp(path);
+    doc.recovery_conflict = false;
     doc.read_only = filesystem_readonly(path);
     doc.path = Some(path.into());
     doc.title = path
