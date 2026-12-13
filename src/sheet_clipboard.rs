@@ -95,6 +95,7 @@ pub struct CopyBuffer {
     transpose_source: Option<(Vec<u32>, u32)>,
     compact_merges: Vec<PrintArea>,
     column_widths: Vec<f32>,
+    row_min_twips: Vec<u16>,
     header_rows: usize,
     pub(crate) sheet_name: String,
     pub(crate) names: Vec<String>,
@@ -1157,7 +1158,22 @@ impl CopyBuffer {
             }
             titles.peek().is_some_and(|&(start, _)| start <= row)
         }).count();
+        // Word expands the row for wrapped text and ruby. Only carry manual
+        // heights, not the spreadsheet's cached automatic measurements.
+        let row_min_twips = if source_rows.len() <= 1000 && area.3 - area.1 < 63 {
+            source_rows.iter().map(|&row| {
+                let height = s.row_height(row);
+                if !s.row_height_is_automatic(row) && (0.1..=409.5).contains(&height) {
+                    (height * 20.).round() as u16
+                } else {
+                    0
+                }
+            }).collect()
+        } else {
+            Vec::new()
+        };
         let mut buffer = Self {
+            row_min_twips,
             header_rows,
             area,
             source_rows,
@@ -1342,7 +1358,11 @@ impl CopyBuffer {
         let width = (self.area.3 - self.area.1 + 1) as usize;
         let spans = clipboard_spans(self.area, &self.compact_merges);
         for (r, (row, spans)) in self.cells.chunks(width).zip(spans.chunks(width)).enumerate() {
-            html.push_str("<tr>");
+            if let Some(height) = self.row_min_twips.get(r).filter(|&&v| v > 0) {
+                html.push_str(&format!(r#"<tr data-wxele-min-twips="{height}">"#));
+            } else {
+                html.push_str("<tr>");
+            }
             for (c, (cell, span)) in row.iter().zip(spans).enumerate() {
                 let Some((rows, cols)) = *span else {
                     continue;
@@ -1541,6 +1561,7 @@ impl CopyBuffer {
         let mut rotated = self.clone();
         rotated.area = (1, 1, width, height);
         rotated.header_rows = 0;
+        rotated.row_min_twips.clear();
         let rows = std::mem::replace(&mut rotated.source_rows, (1..=width).collect());
         rotated.transpose_source = Some((rows, left));
         let mut cells = std::mem::take(&mut rotated.cells);
@@ -2583,6 +2604,7 @@ fn clipboard_appearance(cell: &formats::Element) -> Option<Style> {
 }
 
 struct ClipboardTable {
+    row_min_twips: Vec<u16>,
     header_rows: usize,
     widths: Option<Vec<f32>>,
     cells: Vec<Vec<ClipboardCell>>,
@@ -2734,6 +2756,7 @@ fn clipboard_table(html: &str, values: &[Vec<String>]) -> Option<ClipboardTable>
     if html.len() > MAX_TEXT
         || !(html.contains("<ruby>")
             || html.contains(" data-wxele-header-rows=")
+            || html.contains(" data-wxele-min-twips=")
             || html.contains(" data-wxele-font=")
             || html.contains(" data-wxele-rich-text=")
             || html.contains(" data-wxele-alignment=")
@@ -2764,6 +2787,7 @@ fn clipboard_table(html: &str, values: &[Vec<String>]) -> Option<ClipboardTable>
             .map(str::parse::<f32>).collect::<std::result::Result<Vec<_>, _>>().ok())
         .filter(|v| v.len() == width && v.iter().all(|x| x.is_finite() && *x >= 0.));
     let mut imported = ClipboardTable {
+        row_min_twips: Vec::new(),
         header_rows: table.attr("data-wxele-header-rows")
             .and_then(|raw| raw.parse::<usize>().ok())
             .filter(|&count| count < height)
@@ -2785,6 +2809,13 @@ fn clipboard_table(html: &str, values: &[Vec<String>]) -> Option<ClipboardTable>
     for (top, row) in table.elements().enumerate() {
         if row.name != "tr" {
             return None;
+        }
+        if height <= 1000 && width <= 63 {
+            let minimum = row.attr("data-wxele-min-twips")
+                .and_then(|raw| raw.parse::<u16>().ok())
+                .filter(|v| (2..=8190).contains(v))
+                .unwrap_or(0);
+            imported.row_min_twips.push(minimum);
         }
         let mut left = 0;
         for cell in row.elements() {
@@ -2832,6 +2863,7 @@ pub(crate) struct WordCellFormat {
 
 #[derive(Default)]
 pub(crate) struct WordTableFormat {
+    pub row_min_twips: Vec<u16>,
     pub header_rows: usize,
     pub cells: Vec<WordCellFormat>,
     pub widths: Option<Vec<f32>>,
@@ -2902,7 +2934,12 @@ pub(crate) fn word_cell_formats(
             }
         }
     }
-    Some(WordTableFormat { header_rows, cells, widths: table.widths })
+    Some(WordTableFormat {
+        header_rows,
+        row_min_twips: table.row_min_twips,
+        cells,
+        widths: table.widths,
+    })
 }
 
 pub(crate) fn paste_text_with_html(

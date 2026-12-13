@@ -51,6 +51,9 @@ if pages:
         for r in range(3, 103)
     )
     sheet = sheet.replace("</sheetData>", detail + "</sheetData>")
+    sheet = sheet.replace('<row r="3">', '<row r="3" ht="72" customHeight="1">')
+    for index, col in enumerate("ABC", 3):
+        sheet = sheet.replace(f'<c r="{col}3"', f'<c r="{col}3" s="{index}"')
 with zipfile.ZipFile("examples/売上集計.xlsx") as source, zipfile.ZipFile(sys.argv[1], "w") as dest:
     for name in source.namelist():
         data = source.read(name)
@@ -59,6 +62,13 @@ with zipfile.ZipFile("examples/売上集計.xlsx") as source, zipfile.ZipFile(sy
         if pages and name == "xl/workbook.xml":
             titles = """<definedNames><definedName name="_xlnm.Print_Titles" localSheetId="0">'売上集計'!$1:$1</definedName></definedNames>"""
             data = data.replace(b"</sheets>", b"</sheets>" + titles.encode())
+        if pages and name == "xl/styles.xml":
+            formats = "".join(
+                f'<xf xfId="0" fontId="0" applyAlignment="1"><alignment vertical="{align}"/></xf>'
+                for align in ("top", "center", "bottom")
+            )
+            data = data.replace(b'<cellXfs count="3">', b'<cellXfs count="6">')
+            data = data.replace(b"</cellXfs>", formats.encode() + b"</cellXfs>")
         if name == "xl/styles.xml":
             data = data.replace(b"<bottom/>", b'<bottom style="double"><color rgb="FF346699"/></bottom>')
         dest.writestr(name, data)
@@ -124,6 +134,21 @@ commands = runpy.run_path("scripts/compare-business-prints.py")["commands"]
 items = list(commands(Path(sys.argv[2])))
 if pages:
     assert len(rows) == 102
+    tall = table.findall("{*}tr")[2]
+    height = tall.find("{*}trPr/{*}trHeight")
+    assert height is not None and height.get(val) == "1440"
+    assert height.get(val.replace("}val", "}hRule")) == "atLeast"
+    assert [tc.find("{*}tcPr/{*}vAlign").get(val) for tc in tall.findall("{*}tc")] == ["top", "center", "bottom"]
+    # The first detail is top-aligned. Its quantity is centered, and the
+    # amount is bottom-aligned. Compare PDF baselines, not just XML flags.
+    start = items.index("明")
+    glyphs = [(v, items[i-1]) for i, v in enumerate(items) if i >= start and isinstance(v, str)]
+    assert "".join(v for v, _ in glyphs[:8]) == "明細00313明"
+    top, middle, bottom, following = [float(glyphs[i][1].split()[-2]) for i in (0, 5, 6, 7)]
+    assert abs(top - following - 72) < .1, (top, following)
+    assert top - middle > 15 and middle - bottom > 15
+    assert abs((top + bottom) / 2 - middle) < 3, (top, middle, bottom)
+    print("Printed row height and baselines (pt):", top-following, top, middle, bottom)
     printed = []
     for op in items:
         if isinstance(op, tuple) and op[0] == "page":

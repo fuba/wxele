@@ -456,6 +456,48 @@ pub(crate) fn paste_table(
 }
 
 #[test]
+fn pasted_rows_retain_manual_minimums_and_alignment_after_filtering() {
+    use crate::model::{Content, Document, Kind};
+    use crate::sheet_clipboard::CopyBuffer;
+    let mut source = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut source.content else { unreachable!() };
+    let sheet = &mut sheets[0];
+    sheet.default_row_height_custom = Some(true);
+    sheet.default_row_height = 24.;
+    sheet.heights.extend([(1, 42.25), (2, 91.), (4, 60.)]);
+    sheet.automatic_row_heights.insert(4, 60.);
+    sheet.print.repeat_rows = "1:1".into();
+    for (r, position) in [(1, "center"), (2, "top"), (3, "bottom"), (4, "top")] {
+        let cell = sheet.ensure_cell(r, 1);
+        cell.input = format!("品名{r}");
+        cell.style.vertical = position.into();
+    }
+    source.recalculate();
+    let selected = [1, 3, 4].into_iter().collect();
+    let copy = CopyBuffer::copy_visible(&source, 0, (1, 1, 4, 1), Some(&selected)).unwrap();
+    let html = copy.html("test");
+    for invalid in [false, true] {
+        let data = if invalid {
+            html.replace(r#"data-wxele-min-twips="845""#, r#"data-wxele-min-twips="9000""#)
+        } else {
+            html.clone()
+        };
+        let mut doc = Document::new(Kind::Document);
+        paste_table(&mut doc, 0, copy.text(), Some(&data)).unwrap();
+        let package = super::docx::write(&doc).unwrap();
+        let tables = read(&package.get("word/document.xml").unwrap()).unwrap();
+        let rows = &tables.tables[0].rows;
+        assert!(rows[0].header);
+        assert_eq!(rows[0].height, if invalid { 0. } else { 42.25 });
+        assert_eq!(rows[1].height, 24.);
+        assert_eq!(rows[2].height, 0.);
+        assert!(rows.iter().all(|row| !row.exact));
+        assert_eq!(rows.iter().map(|row| row.cells[0].vertical.as_str()).collect::<Vec<_>>(),
+            ["center", "bottom", "top"]);
+    }
+}
+
+#[test]
 fn pasted_print_titles_only_repeat_a_complete_leading_block() {
     use crate::model::{Content, Document, Kind};
     use crate::sheet_clipboard::CopyBuffer;
@@ -901,14 +943,22 @@ fn insert_cells(
     }
     table.push(grid);
     let header_rows = formats.header_rows;
+    let row_min_twips = formats.row_min_twips;
     let mut formats = formats.cells.into_iter();
     let default_style = cell.style.clone();
     let mut values = values.into_iter().flatten().flatten();
     for index in 0..rows {
         let mut row = table.new_child("tr");
-        if index < header_rows {
+        let minimum = row_min_twips.get(index).copied().unwrap_or(0);
+        if index < header_rows || minimum > 0 {
             let mut properties = row.new_child("trPr");
-            properties.push(properties.new_child("tblHeader"));
+            if minimum > 0 {
+                properties.push(properties.new_child("trHeight")
+                    .with("w:val", &minimum.to_string()).with("w:hRule", "atLeast"));
+            }
+            if index < header_rows {
+                properties.push(properties.new_child("tblHeader"));
+            }
             row.push(properties);
         }
         for column in 0..columns {
@@ -948,6 +998,14 @@ fn insert_cells(
             if let Some([r, g, b]) = format.style.as_ref().and_then(|s| s.fill) {
                 props.push(props.new_child("shd").with("w:val", "clear")
                     .with("w:fill", &format!("{r:02X}{g:02X}{b:02X}")));
+            }
+            if let Some(style) = &format.style {
+                let align = match style.vertical.as_str() {
+                    "top" => "top",
+                    "center" => "center",
+                    _ => "bottom",
+                };
+                props.push(props.new_child("vAlign").with("w:val", align));
             }
             if !props.children.is_empty() {
                 tc.push(props);
