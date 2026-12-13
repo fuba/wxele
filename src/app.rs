@@ -18523,6 +18523,37 @@ mod format_editor_tests {
         );
     }
     #[test]
+    fn word_spacing_preset_changes_only_selected_paragraphs() {
+        use text_editor::{Cursor, Position};
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Document));
+        let _ = app.update(Message::Editor(text_editor::Action::Edit(
+            text_editor::Edit::Paste(std::sync::Arc::new("一\n二\n三".into())),
+        )));
+        let Content::Text(ps) = &mut app.doc_mut().content else { panic!() };
+        ps[0].format.before = 12.;
+        ps[1].format.line = Some(ParagraphLineSpacing::Exact(20.));
+        let old = ps[2].format.clone();
+        app.editor.move_to(Cursor {
+            position: Position { line: 2, column: 0 },
+            selection: Some(Position { line: 0, column: 0 }),
+        });
+        let start = app.tabs[app.active].undo.len();
+        for _ in 0..2 {
+            let _ = app.update(Message::ParagraphLineRule("1.5行"));
+        }
+        assert_eq!(app.tabs[app.active].undo.len(), start + 1);
+        let Content::Text(ps) = &app.doc().content else { panic!() };
+        assert_eq!(ps[0].format.before, 12.);
+        assert_eq!(ps[2].format, old);
+        for p in &ps[..2] {
+            assert_eq!(p.format.line, Some(ParagraphLineSpacing::Multiple(1.5)));
+        }
+        let _ = app.update(Message::Undo);
+        let Content::Text(ps) = &app.doc().content else { panic!() };
+        assert_eq!(ps[1].format.line, Some(ParagraphLineSpacing::Exact(20.)));
+    }
+    #[test]
     fn word_paragraph_direction_updates_the_current_paragraph_and_roundtrips() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Document));
@@ -53320,6 +53351,36 @@ impl App {
             Message::ParagraphLineDraft(value) => {
                 self.paragraph_line = value;
                 self.paragraph_spacing_dirty[2] = true;
+            }
+            Message::ParagraphLineRule(value @ ("1行" | "1.5行" | "2行")) => {
+                if self.doc().read_only {
+                    self.status = "読み取り専用の文書です".into();
+                    return Task::none();
+                }
+                let factor = match value {
+                    "1行" => 1.,
+                    "1.5行" => 1.5,
+                    _ => 2.,
+                };
+                let line = ParagraphLineSpacing::Multiple(factor);
+                if let Some(range) = self.document_paragraph_range()
+                    && let Content::Text(paragraphs) = &self.doc().content
+                {
+                    if paragraphs[range.clone()].iter().any(|p| p.format.line != Some(line)) {
+                        self.checkpoint(false);
+                        if let Content::Text(paragraphs) = &mut self.doc_mut().content {
+                            for paragraph in &mut paragraphs[range] {
+                                paragraph.format.line = Some(line);
+                            }
+                        }
+                        self.preview = false;
+                        self.persist();
+                    }
+                    self.paragraph_rule = "倍数";
+                    self.paragraph_line = factor.to_string();
+                    self.paragraph_spacing_dirty[2] = false;
+                    self.status = format!("行間を{value}に設定しました");
+                }
             }
             Message::ParagraphLineRule(value) => {
                 self.paragraph_rule = value;

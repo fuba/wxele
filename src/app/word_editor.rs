@@ -28,6 +28,9 @@ pub(super) fn binding(event: text_editor::KeyPress) -> Option<text_editor::Bindi
                 W::Center => Message::ParagraphAlign(ParagraphAlignment::Center),
                 W::Right => Message::ParagraphAlign(ParagraphAlignment::Right),
                 W::Justify => Message::ParagraphAlign(ParagraphAlignment::Justify),
+                W::SingleSpace => Message::ParagraphLineRule("1行"),
+                W::OneAndHalfSpace => Message::ParagraphLineRule("1.5行"),
+                W::DoubleSpace => Message::ParagraphLineRule("2行"),
                 W::PageBreak => Message::InsertWordPageBreak,
                 W::Default => return text_editor::Binding::from_key_press(event),
             };

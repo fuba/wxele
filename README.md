@@ -371,6 +371,7 @@ macOS / Linux の印刷は OS の `lpr` と、設定済みの CUPS キューを�
 | --- | --- |
 | 太字・斜体・下線の切り替え | Ctrl+B・Ctrl+I・Ctrl+U |
 | 左揃え・中央揃え・右揃え・両端揃え | Ctrl+L・Ctrl+E・Ctrl+R・Ctrl+J |
+| 行間を1行・1.5行・2行に設定 | Ctrl+1・Ctrl+5・Ctrl+2 |
 | 改ページを挿入 | Ctrl+Enter |
 
 ## スライドショー

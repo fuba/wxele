@@ -35,10 +35,13 @@ key ctrl+e
 key ctrl+Home
 key Down
 key ctrl+r
+key ctrl+5
 key Down
 key ctrl+l
+key ctrl+2
 key Down
 key ctrl+j
+key ctrl+1
 key ctrl+End
 key ctrl+Return
 printf '別紙　当日のプログラム' | xclip -selection clipboard -silent 2>"$scratch/clipboard.log"
@@ -62,6 +65,10 @@ for paragraph, expected in zip(body.findall(w+"p")[1:4], ("right","left","both")
     jc = paragraph.find(w+"pPr/"+w+"jc")
     actual = "left" if jc is None else jc.get(w+"val")
     assert actual == expected, (actual, expected)
+for p, expected in zip(body.findall(w+"p")[1:4], ("360","480","240")):
+    spacing = p.find(w+"pPr/"+w+"spacing")
+    assert spacing is not None and spacing.get(w+"line") == expected, ET.tostring(p)
+    assert spacing.get(w+"lineRule","auto") == "auto"
 assert first.find(w+"pPr/"+w+"jc").get(w+"val") == "center"
 run = next(r for r in first.iter(w+"r") if "2027" in "".join(r.itertext()))
 for prop in ["b","i","u"]:
@@ -70,6 +77,6 @@ for prop in ["b","i","u"]:
 assert any(br.get(w+"type") == "page" for br in body.iter(w+"br"))
 assert "別紙　当日のプログラム" in "".join(body.itertext())
 assert "あおばかいかん" in "".join(body.itertext())
-print("Formatting, alignment, ruby, page break and pasted text verified.")
+print("Formatting, alignment, line spacing, ruby, page break and pasted text verified.")
 CHECK
 ISOLATED

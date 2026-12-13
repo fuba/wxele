@@ -771,6 +771,9 @@ pub enum WordShortcut {
     Right,
     Justify,
     PageBreak,
+    SingleSpace,
+    OneAndHalfSpace,
+    DoubleSpace,
 }
 
 pub const KEY_F5: u32 = 0x11_000e;

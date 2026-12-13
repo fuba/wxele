@@ -886,7 +886,7 @@ pub(super) fn word_shortcut(key: char) -> crate::ui_abi::WordShortcut {
         ui.word_shortcut.call(&mut ui.store, key.into())
             .expect("resolve document shortcut in Wasm")
     });
-    [Default, Bold, Italic, Underline, Left, Center, Right, Justify, PageBreak][index as usize]
+    [Default, Bold, Italic, Underline, Left, Center, Right, Justify, PageBreak, SingleSpace, OneAndHalfSpace, DoubleSpace][index as usize]
 }
 
 pub(super) fn keyboard_shortcut(key: u32, control: bool, command: bool, shift: bool) -> Shortcut {

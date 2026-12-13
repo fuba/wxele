@@ -9345,7 +9345,7 @@ impl App {
                                 .align_y(iced::Alignment::Center),
                                 row![
                                     pick_list(
-                                        ["倍数", "固定 pt", "最小 pt"],
+                                        ["1行", "1.5行", "2行", "倍数", "固定 pt", "最小 pt"],
                                         Some(self.paragraph_rule),
                                         Message::ParagraphLineRule
                                     )
