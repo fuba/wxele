@@ -20,6 +20,7 @@ pub(super) fn entry_text<'a>(
 
 pub(super) struct GridFormulaInput<'a> {
     pub(super) input: Element<'a, Message>,
+    pub(super) completion: Option<&'static str>,
     pub(super) cell_shortcuts: bool,
     pub(super) selection_text: Option<&'a str>,
     pub(super) release_focus_on_submit: bool,
@@ -82,8 +83,22 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
         viewport: &Rectangle,
     ) {
         type InputState = text_input::State<<Renderer as text::Renderer>::Paragraph>;
+        if let Some(name) = self.completion
+            && tree.children[0]
+                .state
+                .downcast_ref::<InputState>()
+                .is_focused()
+            && matches!(event, Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::Tab), modifiers, .. }) if modifiers.is_empty())
+        {
+            shell.publish(Message::CompleteFunction(name));
+            shell.capture_event();
+            return;
+        }
         if self.selection_text.is_some()
-            && tree.children[0].state.downcast_ref::<InputState>().is_focused()
+            && tree.children[0]
+                .state
+                .downcast_ref::<InputState>()
+                .is_focused()
             && let Event::Keyboard(keyboard::Event::KeyPressed {
                 key: keyboard::Key::Named(keyboard::key::Named::Enter),
                 modifiers,
@@ -108,7 +123,10 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
                     ..
                 })
             )
-            && tree.children[0].state.downcast_ref::<InputState>().is_focused();
+            && tree.children[0]
+                .state
+                .downcast_ref::<InputState>()
+                .is_focused();
         if self.cell_shortcuts
             && matches!(
                 event,
@@ -211,7 +229,10 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
         );
         if release_focus {
             // The next key may arrive before the app's focus operation runs.
-            tree.children[0].state.downcast_mut::<InputState>().unfocus();
+            tree.children[0]
+                .state
+                .downcast_mut::<InputState>()
+                .unfocus();
         }
         if let Some(input) = self.selection_text
             && let Some(before) = before

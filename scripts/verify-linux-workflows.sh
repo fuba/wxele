@@ -39,6 +39,7 @@ run_case() {
     fi
 }
 run_case previous-formats "$fixtures"
+run_case formula-guide mouse
 for name in session-recovery previous-version product-list household; do
     run_case "$name" examples/売上集計.xlsx
 done

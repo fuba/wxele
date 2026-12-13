@@ -2,7 +2,7 @@ use crate::ui_abi::{FUNCTION_BASE, FUNCTION_GUIDES};
 
 // Scan the unfinished expression, ignoring delimiters inside strings,
 // quoted sheet names, array constants and structured references.
-fn active(input: &str) -> Option<(usize, usize)> {
+fn scan(input: &str) -> Option<(Vec<(char, &str, usize)>, bool)> {
     let expr = input.strip_prefix('=')?;
     let mut stack = Vec::new();
     let mut quote = None;
@@ -36,6 +36,11 @@ fn active(input: &str) -> Option<(usize, usize)> {
             _ => (),
         }
     }
+    Some((stack, quote.is_none() && brackets == 0))
+}
+
+fn active(input: &str) -> Option<(usize, usize)> {
+    let (stack, _) = scan(input)?;
     let (_, name, arg) = stack
         .iter()
         .rev()
@@ -127,5 +132,72 @@ fn guides_follow_nested_calls_and_repeating_pairs() {
             hint(&format!("={name}(")).unwrap().1,
             format!("{name}({})", guide.replace(',', ", "))
         );
+    }
+}
+
+pub(super) fn suggestions(
+    input: &str,
+    cursor: Option<iced::widget::text_input::Cursor>,
+) -> Vec<&'static str> {
+    use iced::widget::text_input::{Value, cursor::State};
+    if !input.starts_with('=') {
+        return vec![];
+    }
+    if let Some(cursor) = cursor {
+        let value = Value::new(input);
+        if !matches!(cursor.state(&value), State::Index(i) if i == value.len()) {
+            return vec![];
+        }
+    }
+    let start = input.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let token = &input[start.len()..];
+    if token.len() < 2
+        || !start
+            .trim_end()
+            .ends_with(['=', '(', ',', ';', '+', '-', '*', '/', '^', '&', '<', '>'])
+        || !matches!(scan(start), Some((_, true)))
+    {
+        return vec![];
+    }
+    let mut names: Vec<_> = FUNCTION_GUIDES
+        .iter()
+        .map(|pair| pair.0)
+        .filter(|name| {
+            name.get(..token.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(token))
+        })
+        .collect();
+    names.sort_unstable_by_key(|s| (s.len(), *s));
+    names
+}
+
+pub(super) fn complete(input: &str, name: &str) -> String {
+    let start = input.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    format!("{start}{name}(")
+}
+
+#[test]
+fn completion_only_changes_an_unquoted_function_prefix() {
+    assert_eq!(
+        suggestions("=su", None),
+        ["SUM", "SUMIF", "SUMIFS", "SUBTOTAL"]
+    );
+    assert_eq!(suggestions("=IF(A1, sumif", None), ["SUMIF", "SUMIFS"]);
+    assert_eq!(complete("=IF(A1, sumif", "SUMIFS"), "=IF(A1, SUMIFS(");
+    assert_eq!(suggestions("='東京'!A2+ro", None)[0], "ROUND");
+    for input in [
+        "sum",
+        "=S",
+        "=A1",
+        "=SUM1",
+        "=sheet!SUM",
+        "=\"x,SU",
+        "='A+SU",
+        "=表[項目,SU",
+        "=_SUM",
+        "=SUM(",
+        "=SUM(A1)",
+    ] {
+        assert!(suggestions(input, None).is_empty(), "{input}");
     }
 }

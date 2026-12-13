@@ -37937,6 +37937,7 @@ pub enum Message {
     },
     Extend(u32, u32),
     GridDragCell(u32, u32),
+    CompleteFunction(&'static str),
     FormulaCursor(text_input::Cursor),
     GridTextSelection(String, Option<(usize, usize)>),
     GridShiftSelect(u32, u32),
@@ -47970,6 +47971,15 @@ impl App {
                         self.show_formula_sheet(sheet);
                         return self.focus_formula_reference();
                     }
+                }
+            }
+            Message::CompleteFunction(name) => {
+                if !self.doc().read_only && !self.ruby_preedit && self.cell_clipboard_available()
+                    && formula_guide::suggestions(&self.cell_input, self.formula_cursor).contains(&name)
+                {
+                    let draft = formula_guide::complete(&self.cell_input, name);
+                    let _ = self.update(Message::CellInput(draft));
+                    return self.focus_formula_reference();
                 }
             }
             Message::FormulaCursor(cursor) => self.formula_cursor = Some(cursor),
@@ -64999,6 +65009,19 @@ impl App {
                     selected_group_child: self.selected_group_child.as_deref(),
                 };
                 let inline = self.grid_inline_edit && editable;
+                let stored_input = sheet
+                    .cell(self.selected.0, self.selected.1)
+                    .map_or("", |cell| cell.input.as_str());
+                let pending_input = editable
+                    && self.cell_clipboard_available()
+                    && !self.ruby_preedit
+                    && (inline || self.formula_edit_origin.is_some() || formula_value != stored_input);
+                let functions = if pending_input {
+                    formula_guide::suggestions(formula_value, self.formula_cursor)
+                } else {
+                    Vec::new()
+                };
+                let completion = functions.first().copied();
                 let text_cell = active_cell_in_filter
                     .then(|| self.formula_ruby_cell(sheet))
                     .flatten();
@@ -65248,6 +65271,7 @@ impl App {
                                 style
                             });
                         let editor = container(Element::new(grid_formula_input::GridFormulaInput {
+                            completion,
                             input: editor.into(),
                             cell_shortcuts: false,
                             selection_text: Some(&self.cell_input),
@@ -65392,10 +65416,8 @@ impl App {
                 } else {
                     (row![grid, vertical], row![horizontal, corner])
                 };
-                let stored_input = sheet
-                    .cell(self.selected.0, self.selected.1)
-                    .map_or("", |cell| cell.input.as_str());
                 let formula_input = grid_formula_input::GridFormulaInput {
+                    completion,
                     release_focus_on_submit: false,
                     selection_text: (editable && !inline && !self.ruby_preedit)
                         .then_some(formula_value),
@@ -65417,14 +65439,12 @@ impl App {
                         .into(),
                 };
                 let formula_input = Element::new(formula_input);
-                let pending_input = editable
-                    && self.cell_clipboard_available()
-                    && !self.ruby_preedit
-                    && (inline || self.formula_edit_origin.is_some() || formula_value != stored_input);
+
                 column![
                     container(
                         row![
                             Element::new(grid_formula_input::GridFormulaInput {
+                                completion: None,
                                 input: text_input("A1", &self.cell_address)
                                     .id("grid-cell-address")
                                     .on_input(Message::CellAddressDraft)
@@ -65460,7 +65480,11 @@ impl App {
                                 .on_press_maybe(pending_input.then_some(Message::ApplyCellDraft)),
                             text("ƒx").size(14).color(Color::from_rgb8(76, 85, 98)),
                             formula_input,
-                            pending_input.then(|| formula_guide::at_cursor(formula_value, self.formula_cursor)).flatten()
+                            completion.map(|first| {
+                                widget::pick_list(functions, None::<&'static str>, Message::CompleteFunction)
+                                    .placeholder(format!("{first}  Tab")).width(152).text_size(13).padding([4, 6])
+                            }),
+                            (pending_input && completion.is_none()).then(|| formula_guide::at_cursor(formula_value, self.formula_cursor)).flatten()
                                 .map(|(label, signature)| widget::tooltip(
                                     text(label).size(13).color(Color::from_rgb8(24, 98, 69)),
                                     container(text(signature).size(13)).padding(6).style(container::rounded_box),

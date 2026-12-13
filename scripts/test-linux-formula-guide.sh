@@ -21,7 +21,23 @@ paste() {
     xdotool key ctrl+v
     sleep 0.4
 }
-paste '=IFERROR(SUMIFS(C2:C5,A2:A5,"東京",B2:B5,'
+paste '=ife'
+xdotool key Tab
+sleep 0.4
+if [[ ${2:-} == mouse ]]; then
+    paste 'su'
+    for y in 183 256; do
+        xdotool mousemove --window "$window" 870 "$y"
+        sleep 0.3
+        xdotool click 1
+        sleep 0.4
+    done
+else
+    paste 'sumifs'
+    xdotool key Tab
+    sleep 0.4
+fi
+paste 'C2:C5,A2:A5,"東京",B2:B5,'
 paste '"佐藤"),0)'
 # Move into IFERROR and back without altering the nested formula.
 xdotool key --delay 70 Home Right Right Right Right Right Right Right Right Right End
