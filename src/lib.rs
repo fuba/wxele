@@ -13,6 +13,7 @@ pub mod layout;
 #[cfg(target_os = "macos")]
 pub mod macos_open;
 pub mod model;
+pub mod monthly_sales;
 pub mod number_format;
 mod output_number;
 pub use output_number::parse as parse_output_index;

@@ -362,6 +362,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 fn demos(dir: &Path) -> wxele::Result<()> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    formats::save(&mut wxele::monthly_sales::create(), &dir.join("売上月報.xlsx"))?;
     let mut book = Document::new(Kind::Spreadsheet);
     if let Content::Sheets(s) = &mut book.content {
         let sheet = &mut s[0];

@@ -37989,6 +37989,7 @@ pub enum Message {
     NewInvitation,
     NewInvoice,
     NewReport,
+    NewMonthlySales,
     Switch(usize),
     Close(usize),
     ConfirmClose,
@@ -46747,6 +46748,7 @@ impl App {
                     NewInvitation => Message::NewInvitation,
                     NewInvoice => Message::NewInvoice,
                     NewReport => Message::NewReport,
+                    NewMonthlySales => Message::NewMonthlySales,
                     NewDocument => Message::New(Kind::Document),
                     NewSlides => Message::New(Kind::Presentation),
                     Open => Message::Open,
@@ -46980,7 +46982,7 @@ impl App {
                 }
                 return iced::exit();
             }
-            Message::New(_) | Message::NewEstimate | Message::NewInvitation | Message::NewInvoice | Message::NewReport => {
+            Message::New(_) | Message::NewEstimate | Message::NewInvitation | Message::NewInvoice | Message::NewReport | Message::NewMonthlySales => {
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
                 }
@@ -46991,6 +46993,7 @@ impl App {
                         Ok(doc) => doc,
                         Err(error) => { self.status = error; return Task::none(); }
                     },
+                    Message::NewMonthlySales => crate::monthly_sales::create(),
                     Message::NewReport => match report::create() {
                         Ok(doc) => doc,
                         Err(error) => { self.status = error; return Task::none(); }

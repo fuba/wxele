@@ -4125,7 +4125,7 @@ pub extern "C" fn ribbon_file(document_kind: i32, entering_save_path: i32) -> u6
 fn file_commands(document_kind: i32, group: i32) -> &'static [FileCommand] {
     use FileCommand::*;
     match group {
-        group if group == FileGroup::Create as i32 => &[NewBook, NewDocument, NewSlides, NewEstimate, NewInvitation, NewInvoice, NewReport],
+        group if group == FileGroup::Create as i32 => &[NewBook, NewDocument, NewSlides, NewEstimate, NewInvitation, NewInvoice, NewReport, NewMonthlySales],
         group if group == FileGroup::Storage as i32 => &[Open, Browse, Save, SaveAs],
         group if group == FileGroup::Path as i32 => &[OpenPath],
         group if group == FileGroup::Output as i32 && document_kind != 2 => {
@@ -4146,6 +4146,7 @@ fn file_button_label(command: i32) -> &'static str {
         id if id == NewInvitation as i32 => "案内状",
         id if id == NewInvoice as i32 => "請求書",
         id if id == NewReport as i32 => "報告書",
+        id if id == NewMonthlySales as i32 => "売上月報",
         id if id == NewDocument as i32 => "文書",
         id if id == NewSlides as i32 => "スライド",
         id if id == Open as i32 => "開く",
@@ -4529,6 +4530,7 @@ fn file_icon_commands(command: i32) -> &'static [[u8; 5]] {
         id if id == F::NewInvitation as i32 => &PAGE_TEXT,
         id if id == F::NewInvoice as i32 => &PAGE_TEXT,
         id if id == F::NewReport as i32 => &PAGE_TEXT,
+        id if id == F::NewMonthlySales as i32 => &BOOK,
         id if id == F::NewDocument as i32 => &PAGE_TEXT,
         id if id == F::NewSlides as i32 => &SLIDES,
         id if id == F::Open as i32 || id == F::OpenPath as i32 || id == F::Browse as i32 => {

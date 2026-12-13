@@ -43,7 +43,7 @@ run_case formula-guide mouse
 for name in session-recovery previous-version product-list household; do
     run_case "$name" examples/売上集計.xlsx
 done
-for name in text-table column-filter filter-search validation numeric-validation range-entry sequential-entry invoice roster \
+for name in text-table column-filter filter-search validation numeric-validation range-entry sequential-entry invoice roster monthly-sales \
     invitation report word-shortcuts slide-show excel-pivots excel-charts legacy-estimate \
     auto-sum reading-order duplicates split-column convert-numbers convert-dates filter-months split-ruby font-preference current-region formula-guide filtered-pdf picture-fit estimate; do
     run_case "$name"
