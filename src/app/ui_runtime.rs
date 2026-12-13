@@ -7934,9 +7934,11 @@ mod tests {
                     (SummaryRange as u8, !read_only),
                     (SummaryDetails as u8, !read_only),
                     (Summarize as u8, !read_only),
-                    (CreatePivot as u8, !read_only)
+                    (CreatePivot as u8, !read_only),
+                    (LinkedSummary as u8, !read_only)
                 ]
             );
+            assert_eq!(data_button(LinkedSummary).label, "連動合計");
             assert_eq!(data_button(CreatePivot).label, "ピボット作成");
             assert_eq!(data_field(SummaryRange).width, 112);
         }

@@ -15962,6 +15962,14 @@ impl App {
                                 "分類列と値列は A や AB で指定。同じ列も指定可。空欄の場合は左端と右端",
                             ));
                         }
+                        DataControl::LinkedSummary => {
+                            let spec = ui_runtime::data_button(item);
+                            pivot_buttons = pivot_buttons.push(hint(
+                                described_command(spec, enabled.then_some(Message::LinkedSummary))
+                                    .style(|_, status| command_style(status, false)),
+                                "左端の項目ごとに右端を全行で合計。SUMIF で再計算します。項目一覧と範囲は固定です",
+                            ));
+                        }
                         _ => unreachable!("sorting or filtering control in the summary plan"),
                     }
                 }

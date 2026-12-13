@@ -1442,6 +1442,64 @@ mod format_editor_tests {
         assert_eq!(app.status, "選択範囲が大きすぎます");
     }
 
+    fn linked_source(label: &str) -> App {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        sheets[0].name = "東京 '月報".into();
+        for (row, key, amount) in [(1, "地域", "金額"), (2, label, "10"), (3, "大阪", "20"), (4, label, "30")] {
+            sheets[0].ensure_cell(row, 1).set_input(key.into());
+            sheets[0].ensure_cell(row, 3).set_input(amount.into());
+        }
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        app.range = "A1:C4".into();
+        app
+    }
+
+    #[test]
+    fn linked_totals_survive_excel_roundtrip_and_recalculate() {
+        let mut app = linked_source("東京");
+        let _ = app.update(Message::LinkedSummary);
+        assert_eq!(app.sheet, 1, "{}", app.status);
+        for ext in ["xlsx", "xls"] {
+            let path = std::env::temp_dir().join(format!("wxele-linked-{}.{ext}", std::process::id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let mut saved = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let Content::Sheets(sheets) = &mut saved.content else { unreachable!() };
+            assert!(sheets[1].cells["B3"].input.contains("SUMIF"), "{ext}");
+            sheets[0].ensure_cell(2, 3).set_input("12".into());
+            sheets[0].ensure_cell(3, 1).set_input("東京".into());
+            saved.recalculate();
+            let Content::Sheets(sheets) = &saved.content else { unreachable!() };
+            assert_eq!(sheets[1].cells["B3"].number(), Some(62.), "{ext}");
+            assert_eq!(sheets[1].cells["B2"].number(), Some(0.), "{ext}");
+        }
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.sheet, 0);
+        assert!(matches!(&app.doc().content, Content::Sheets(ss) if ss.len() == 1));
+    }
+
+    #[test]
+    fn linked_totals_protect_hidden_rows_and_literal_keys() {
+        for label in ["", "東*", ">2", "東?", "a~"] {
+            let mut app = linked_source(label);
+            let _ = app.update(Message::LinkedSummary);
+            assert_eq!(app.sheet, 0);
+            assert!(app.status.contains("区別"), "{}", app.status);
+        }
+        let mut app = linked_source("東京");
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        sheets[0].hidden_rows.insert(4);
+        let _ = app.update(Message::LinkedSummary);
+        assert!(app.status.contains("表示行のみ"), "{}", app.status);
+        app.summary_visible_only = false;
+        let _ = app.update(Message::LinkedSummary);
+        assert_eq!(app.sheet, 1, "{}", app.status);
+        let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+        assert_eq!(sheets[1].cells["B3"].number(), Some(40.));
+    }
+
     #[test]
     fn summary_filters_are_scoped_to_the_source_sheet_and_undoable() {
         let mut app = app();
@@ -40329,6 +40387,7 @@ pub enum Message {
     Chart,
     Pivot,
     SummaryDetails(bool),
+    LinkedSummary,
     SummaryVisibleOnly(bool),
     PivotRefreshOnLoad(bool),
     ToggleSelectedPivotSchedule,
@@ -62529,6 +62588,7 @@ impl App {
                 }
             }
             Message::Pivot => self.pivot(),
+            Message::LinkedSummary => self.group_summary(true),
             Message::SummaryDetails(details) => self.summary_details = details,
             Message::SummaryVisibleOnly(visible) => self.summary_visible_only = visible,
             Message::PivotCreateColumn(index, text) => {
@@ -66390,6 +66450,10 @@ impl App {
     }
 
     fn pivot(&mut self) {
+        self.group_summary(false);
+    }
+
+    fn group_summary(&mut self, linked: bool) {
         if self.doc().read_only {
             return;
         }
@@ -66402,7 +66466,7 @@ impl App {
             self.status = "集計範囲が大きすぎます".into();
             return;
         }
-        let details = self.summary_details;
+        let details = !linked && self.summary_details;
         let mut overall = NumericSummary::default();
         let mut sums = std::collections::BTreeMap::<String, NumericSummary>::new();
         if let Content::Sheets(ss) = &self.doc().content {
@@ -66413,6 +66477,10 @@ impl App {
                     && (sheet.row_hidden(row)
                         || filtered.as_ref().is_some_and(|rows| !rows.contains(&row)))
                 {
+                    if linked {
+                        self.status = "連動合計は全行が対象です。「表示行のみ」を解除してください".into();
+                        return;
+                    }
                     continue;
                 }
                 if let Some(value) = sheet.cell(row, d).and_then(Cell::number) {
@@ -66435,8 +66503,27 @@ impl App {
             return;
         }
         let matched = overall.count;
-        self.checkpoint_sheet_selection();
-        if let Content::Sheets(ss) = &mut self.doc_mut().content {
+        if linked {
+            // SUMIF compares text without case and interprets operators and wildcards.
+            let mut labels = std::collections::HashSet::new();
+            if sums.keys().any(|key| {
+                key.trim().is_empty() || key.starts_with(['<', '>', '='])
+                    || key.contains(['*', '?', '~']) || !labels.insert(key.to_lowercase())
+            }) {
+                self.status = "項目を区別できません。空欄・条件記号・大文字小文字を確認してください".into();
+                return;
+            }
+            if sums.len() as u64 * u64::from(z - a + 1) > 10_000_000 {
+                self.status = "連動合計の計算量が大きすぎます。範囲を縮小してください".into();
+                return;
+            }
+        }
+        if let Content::Sheets(ss) = &self.doc().content {
+            let source = ss[self.sheet].name.replace(char::from(39), "''");
+            let reference = |col| {
+                let col = column_heading(col, false);
+                format!("'{source}'!${col}${a}:${col}${z}")
+            };
             let mut name = "集計".to_string();
             let mut n = 1;
             while ss.iter().any(|s| s.name == name) {
@@ -66449,9 +66536,14 @@ impl App {
                 s.ensure_cell(1, index as u32 + 1).input = (*label).into();
             }
             let last = sums.len() as u32 + 2;
-            for (i, (key, stats)) in sums.into_iter().enumerate() {
-                let label = if key.is_empty() { key } else { format!("'{key}") };
-                stats.write_row(&mut s, i as u32 + 2, label, details);
+            for (i, (key, stats)) in sums.iter().enumerate() {
+                let label = if key.is_empty() { String::new() } else { format!("'{key}") };
+                let row = i as u32 + 2;
+                stats.write_row(&mut s, row, label, details);
+                if linked {
+                    s.ensure_cell(row, 2).input =
+                        format!("=SUMIF({},A{row},{})", reference(b), reference(d));
+                }
             }
             if details {
                 overall.write_row(&mut s, last, "総合計".into(), true);
@@ -66470,14 +66562,37 @@ impl App {
                 s.print.fit_width = true;
                 s.print.fit_pages = Some([1, 0]);
             }
-            ss.push(s);
-            self.sheet = ss.len() - 1;
+            let index = ss.len();
+            if linked {
+                // Check formatted keys and criteria coercion before changing the undo history.
+                let mut candidate = self.doc().clone();
+                let Content::Sheets(sheets) = &mut candidate.content else { unreachable!() };
+                sheets.push(s);
+                candidate.recalculate();
+                let Content::Sheets(sheets) = &candidate.content else { unreachable!() };
+                if !sums.values().enumerate().all(|(i, stats)| {
+                    let expected = stats.total();
+                    sheets[index].cell(i as u32 + 2, 2).and_then(Cell::number)
+                        .is_some_and(|v| (v - expected).abs() <= expected.abs() * 1e-12)
+                }) {
+                    self.status = "SUMIF の結果が一致しません。項目の書式や値を確認してください".into();
+                    return;
+                }
+                self.checkpoint_sheet_selection();
+                *self.doc_mut() = candidate;
+                self.refresh_automatic_sheet_dimensions();
+            } else {
+                self.checkpoint_sheet_selection();
+                let Content::Sheets(sheets) = &mut self.doc_mut().content else { unreachable!() };
+                sheets.push(s);
+                self.recalculate_with_sheet_dimensions();
+            }
+            self.sheet = index;
         }
-        self.recalculate_with_sheet_dimensions();
         self.restore_sheet_cursor();
         self.reveal_active_sheet_tab = true;
         self.sync_cell();
-        let scope = if self.summary_visible_only { "表示行" } else { "全行" };
+        let scope = if linked { "連動合計（全行）" } else if self.summary_visible_only { "表示行" } else { "全行" };
         self.status = format!("{scope}の数値 {matched} 件を集計シートにまとめました");
         self.persist();
     }
