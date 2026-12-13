@@ -87,8 +87,8 @@ click 140 424
 click 140 356
 check 85 東京
 click 238 16
-click 726 85
-click 815 85
+click 785 85
+click 874 85
 printf '\357\273\277東京,1000\r\n東京,3000\r\n' >"$scratch/expected"
 cmp "$scratch/expected" "$scratch/table.csv"
 printf '\357\273\277東京\t1000\r\n東京\t3000\r\n' >"$scratch/expected"

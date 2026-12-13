@@ -36,8 +36,8 @@ click() {
     sleep 0.5
 }
 click 238 16
-click 710 85
-click 770 85
+click 769 85
+click 829 85
 cmp "$scratch/original" "$scratch/input.csv"
 printf '\357\273\277' >"$scratch/expected"
 cat "$scratch/original" >>"$scratch/expected"

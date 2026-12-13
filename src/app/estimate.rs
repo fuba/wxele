@@ -211,3 +211,96 @@ fn estimate_reprices_and_round_trips_on_one_a4_page() {
     assert_eq!(pages.len(), 1);
     assert!((pages[0].width - 595.).abs() < 1. && (pages[0].height - 842.).abs() < 1.);
 }
+
+pub(super) fn invoice(source: &Document, index: usize) -> crate::Result<Document> {
+    let original = match &source.content {
+        Content::Sheets(ss) => ss
+            .get(index)
+            .filter(|s| s.cell(1, 1).is_some_and(|c| c.display == "御 見 積 書")),
+        _ => None,
+    };
+    let mut doc = create();
+    doc.title = "請求書".into();
+    let Content::Sheets(ss) = &mut doc.content else {
+        unreachable!()
+    };
+    let sheet = &mut ss[0];
+    sheet.name = doc.title.clone();
+    for (r, c, label) in [
+        (1, 1, "御 請 求 書"),
+        (1, 5, "請求番号　未入力"),
+        (3, 5, "発行日　未入力"),
+        (4, 1, "下記の通りご請求申し上げます。"),
+        (6, 1, "取引日　未入力"),
+        (7, 1, "お支払期限　未入力"),
+        (9, 1, "ご請求金額（税込）"),
+        (27, 1, "お振込先"),
+        (28, 1, "銀行・支店・口座番号　未入力"),
+        (29, 1, "口座名義　未入力"),
+    ] {
+        sheet.ensure_cell(r, c).set_input(label.into());
+    }
+    let mismatch = "見積書の明細または金額が標準のひな型と異なります。別のブックから請求書を新規作成してください";
+    if let Some(s) = original {
+        for c in 1..=6 {
+            if s.cell(12, c).map(|v| &v.display) != sheet.cell(12, c).map(|v| &v.display) {
+                return Err(mismatch.into());
+            }
+        }
+    }
+    for (r, c) in [(3, 1), (5, 1), (4, 5), (5, 5), (6, 5), (7, 5), (24, 3)]
+        .into_iter()
+        .chain((13..=22).flat_map(|r| (2..=5).map(move |c| (r, c))))
+    {
+        if original.is_none() && r == 24 {
+            continue;
+        }
+        let input = match original.and_then(|s| s.cell(r, c)) {
+            Some(v) if v.input.starts_with('=') => return Err(mismatch.into()),
+            Some(v) => v.input.clone(),
+            None => String::new(),
+        };
+        sheet.ensure_cell(r, c).set_input(input);
+    }
+    doc.recalculate();
+    if let Some(s) = original {
+        let Content::Sheets(ss) = &doc.content else {
+            unreachable!()
+        };
+        for r in 13..=25 {
+            let val = |sheet: &Sheet| {
+                sheet
+                    .cell(r, 6)
+                    .map(|c| c.value.clone())
+                    .unwrap_or_default()
+            };
+            if val(s) != val(&ss[0]) {
+                return Err(mismatch.into());
+            }
+        }
+    }
+    Ok(doc)
+}
+
+#[test]
+fn invoice_copies_only_estimate_inputs_and_checks_prices() {
+    let mut src = create();
+    let Content::Sheets(ss) = &mut src.content else {
+        unreachable!()
+    };
+    ss[0].ensure_cell(14, 3).input = "6".into();
+    src.recalculate();
+    let bill = invoice(&src, 0).unwrap();
+    assert!(bill.path.is_none() && bill.dirty);
+    let Content::Sheets(ss) = &bill.content else {
+        unreachable!()
+    };
+    assert_eq!(ss[0].cells["C9"].value, "176000");
+    assert_eq!(ss[0].cells["A7"].display, "お支払期限　未入力");
+    let Content::Sheets(ss) = &mut src.content else {
+        unreachable!()
+    };
+    ss[0].ensure_cell(14, 6).input = "100".into();
+    src.recalculate();
+    assert!(invoice(&src, 0).is_err());
+}

@@ -64,6 +64,7 @@
 
 ## 0.3 の現状
 
+- scripts/test-linux-invoice.sh で標準の見積書（XLSX・XLS）から請求書を作成。元ファイルが変わらないこと、明細と税込143,000円、支払期限の未入力表示、保存後の1ページPDF出力を確認。
 - 現在のシートと選択範囲の印刷・PDFで行フィルターを反映する。Linux 仮想画面の scripts/test-linux-filtered-pdf.sh で東京だけに絞った表の PDF と、東京の2件だけを含む CSV から作った PDF の一致を確認。両方とも Wxele の出力で、Excel の参照 PDF や実機との比較は未実施。
 
 - 「ファイル」から作成できる見積書と examples/見積書.xlsx を追加。数量・単価を変更し、XLSX 再読込後の税込合計 156,200 円、結合、罫線、A4 縦1ページを検証した。scripts/test-linux-estimate.sh では新規作成、保存、記入例の合計 143,000 円、印刷 PDF を確認。印影、Excel との比較と実機印刷は未確認。

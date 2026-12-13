@@ -38,7 +38,7 @@ choose() {
 }
 choose 85 7
 click 238 16
-click 1014 85
+click 1073 85
 for i in {1..30}; do
     if test -s "$scratch/result.pdf"; then break; fi
     sleep 0.1

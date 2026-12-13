@@ -37489,6 +37489,7 @@ pub enum Message {
     New(Kind),
     NewEstimate,
     NewInvitation,
+    NewInvoice,
     Switch(usize),
     Close(usize),
     ConfirmClose,
@@ -46141,6 +46142,7 @@ impl App {
                     NewBook => Message::New(Kind::Spreadsheet),
                     NewEstimate => Message::NewEstimate,
                     NewInvitation => Message::NewInvitation,
+                    NewInvoice => Message::NewInvoice,
                     NewDocument => Message::New(Kind::Document),
                     NewSlides => Message::New(Kind::Presentation),
                     Open => Message::Open,
@@ -46358,13 +46360,17 @@ impl App {
                 }
                 return iced::exit();
             }
-            Message::New(_) | Message::NewEstimate | Message::NewInvitation => {
+            Message::New(_) | Message::NewEstimate | Message::NewInvitation | Message::NewInvoice => {
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
                 }
                 self.commit();
                 let doc = match message {
                     Message::New(kind) => Document::new(kind),
+                    Message::NewInvoice => match estimate::invoice(self.doc(), self.sheet) {
+                        Ok(doc) => doc,
+                        Err(error) => { self.status = error; return Task::none(); }
+                    },
                     Message::NewInvitation => match invitation::create() {
                         Ok(doc) => doc,
                         Err(error) => { self.status = error; return Task::none(); }
