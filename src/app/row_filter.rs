@@ -18,13 +18,26 @@ impl<'a> Condition<'a> {
         let end = part.find(|c: char| !c.is_ascii_alphabetic())?;
         let (_, column) = parse_address(&format!("{}1", &part[..end]))?;
         let rest = part[end..].trim_start();
-        let op = ["<>", ">=", "<=", "=", ">", "<", ":", "~", "{"]
+        let op = ["<>", ">=", "<=", "=", ">", "<", ":", "~", "{", "#"]
             .into_iter()
             .find(|op| rest.starts_with(op))?;
         let value = rest[op.len()..].trim();
         Some(Self {
             column,
-            choices: if op == "{" {
+            choices: if op == "#" {
+                value
+                    .split('|')
+                    .map(|part| {
+                        let (year, month) = part.split_once('-')?;
+                        (year.len() == 4
+                            && year.bytes().all(|b| b.is_ascii_digit())
+                            && month.len() == 2
+                            && month.bytes().all(|b| b.is_ascii_digit())
+                            && (1..=12).contains(&month.parse::<u8>().ok()?))
+                        .then(|| part.to_owned())
+                    })
+                    .collect::<Option<_>>()?
+            } else if op == "{" {
                 value
                     .strip_suffix('}')?
                     .split('|')
@@ -62,7 +75,12 @@ impl<'a> Condition<'a> {
         })
     }
 
-    fn matches(&self, cell: Option<&Cell>) -> bool {
+    fn matches(&self, cell: Option<&Cell>, system: crate::date_format::DateSystem) -> bool {
+        if self.op == "#" {
+            return cell
+                .and_then(|c| month_key(c, system))
+                .is_some_and(|m| self.choices.contains(&m));
+        }
         let display = cell.map_or("", |c| c.display.as_str());
         if self.op == "{" {
             return self.choices.contains(&display.nfc().collect::<String>());
@@ -102,7 +120,7 @@ pub(super) fn rows(sheet: &Sheet, query: &str) -> BTreeSet<u32> {
             sheet.row_height(row) > 0.
                 && conditions
                     .iter()
-                    .all(|c| c.matches(sheet.display_cell(row, c.column)))
+                    .all(|c| c.matches(sheet.display_cell(row, c.column), sheet.date_system))
         });
         return rows;
     }
@@ -371,4 +389,105 @@ pub(super) fn matches_print_area(
             let (first, _, last, _) = region.bounds((1_048_576, 16_384));
             rows.range(first..=last).next().is_some()
         }))
+}
+
+fn month_key(cell: &Cell, system: crate::date_format::DateSystem) -> Option<String> {
+    use chrono::Datelike;
+    let serial = cell.number()?;
+    if !crate::date_format::is_calendar_format(&cell.style.number_format) {
+        return None;
+    }
+    let month = crate::date_format::serial_month(serial, system)?;
+    let days = serial.floor() as i64;
+    let year = if system == crate::date_format::DateSystem::Excel1900 && days == 60 {
+        1900
+    } else {
+        system.civil_date(days)?.year()
+    };
+    Some(format!("{year:04}-{month:02}"))
+}
+
+pub(super) fn months(sheet: &Sheet, col: u32) -> Vec<String> {
+    sheet
+        .cells
+        .iter()
+        .filter_map(|(addr, cell)| {
+            let (r, c) = parse_address(addr)?;
+            if c != col || sheet.row_height(r) <= 0. {
+                return None;
+            }
+            month_key(cell, sheet.date_system)
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+pub(super) fn selected_months(query: &str, col: u32) -> BTreeSet<String> {
+    query
+        .strip_prefix('@')
+        .into_iter()
+        .flat_map(|q| q.split(';'))
+        .filter_map(Condition::parse)
+        .find(|c| c.column == col && c.op == "#")
+        .map(|c| c.choices)
+        .unwrap_or_default()
+}
+
+pub(super) fn apply_months(query: &str, col: u32, choices: &BTreeSet<String>) -> String {
+    let mut result = change(query, col, None);
+    if !choices.is_empty() {
+        result.push(if result.is_empty() { '@' } else { ';' });
+        result.push_str(&crate::model::column_heading(col, false));
+        result.push('#');
+        result.push_str(
+            &choices
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join("|"),
+        );
+    }
+    result
+}
+
+#[test]
+fn month_filters_compare_calendar_values_across_formats_and_epochs() {
+    use crate::date_format::{DateSystem::*, imported_date};
+    use crate::model::{Content, Document, Kind};
+    for system in [Excel1900, Excel1904] {
+        let mut doc = Document::new(Kind::Spreadsheet);
+        doc.date_system = system;
+        let Content::Sheets(ss) = &mut doc.content else {
+            unreachable!()
+        };
+        let sheet = &mut ss[0];
+        sheet.cells.clear();
+        for (r, text, region) in [
+            (2, "令和6年2月1日", "東京"),
+            (3, "2024-02-29 23:59", "大阪"),
+            (4, "2024/3/1", "東京"),
+            (5, "2025/2/1", "東京"),
+        ] {
+            let (v, f) = imported_date(text, system).unwrap();
+            let cell = sheet.ensure_cell(r, 1);
+            cell.set_input(v);
+            cell.style.number_format = f;
+            sheet.ensure_cell(r, 2).set_input(region.into());
+        }
+        sheet.ensure_cell(6, 1).set_input("'2024-02".into());
+        sheet.ensure_cell(7, 1).set_input("45345".into());
+        doc.recalculate();
+        let Content::Sheets(ss) = &doc.content else {
+            unreachable!()
+        };
+        let sheet = &ss[0];
+        assert_eq!(months(sheet, 1), ["2024-02", "2024-03", "2025-02"]);
+        assert_eq!(rows(sheet, "@A#2024-02"), BTreeSet::from([2, 3]));
+        let set = BTreeSet::from(["2024-02".into(), "2024-03".into()]);
+        let query = apply_months("@A=古い値;B=東京", 1, &set);
+        assert_eq!(selected_months(&query, 1), set);
+        assert_eq!(rows(sheet, &query), BTreeSet::from([2, 4]));
+        assert_eq!(change(&query, 1, None), "@B=東京");
+    }
 }

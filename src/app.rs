@@ -38011,6 +38011,7 @@ pub enum Message {
     WindowUnfocused,
     GridContextCommand(crate::ui_abi::GridContextCommand),
     ColumnFilterItem(usize),
+    ToggleFilterMonths,
     ColumnFilterSearch(String),
     GridFill {
         source: PrintArea,
@@ -39624,6 +39625,7 @@ pub struct App {
     grid_text_selection: Option<(usize, usize)>,
     grid_selection_dragging: bool,
     grid_context_menu: Option<GridContextMenu>,
+    filter_months: Option<bool>,
     filter_values: Vec<String>,
     filter_search: String,
     filter_source: Option<Vec<String>>,
@@ -40789,6 +40791,7 @@ impl App {
             grid_selection_dragging: false,
             grid_context_menu: None,
             filter_values: Vec::new(),
+            filter_months: None,
             filter_search: String::new(),
             filter_source: None,
             filter_draft: None,
@@ -47577,6 +47580,25 @@ impl App {
                 return task;
             }
             Message::CloseGridContextMenu => self.grid_context_menu = None,
+            Message::ToggleFilterMonths => {
+                let Some(menu) = self.grid_context_menu else { return Task::none() };
+                let GridContextTarget::Filter(col, _) = menu.target else { return Task::none() };
+                let Some(months) = self.filter_months else { return Task::none() };
+                let Content::Sheets(sheets) = &self.doc().content else { return Task::none() };
+                self.filter_values = if months {
+                    row_filter::values(&sheets[self.sheet], col)
+                } else {
+                    row_filter::months(&sheets[self.sheet], col)
+                };
+                self.filter_months = Some(!months);
+                self.filter_source = None;
+                self.filter_search.clear();
+                self.filter_draft = None;
+                self.grid_context_menu = Some(GridContextMenu {
+                    target: GridContextTarget::Filter(col, 0), active: None, ..menu
+                });
+                return widget::operation::focus("column-filter-search");
+            }
             Message::ColumnFilterSearch(query) => {
                 let Some(menu) = self.grid_context_menu else { return Task::none() };
                 let GridContextTarget::Filter(col, _) = menu.target else { return Task::none() };
@@ -47613,7 +47635,9 @@ impl App {
                 }
                 let current = if self.filter_active { self.filter.as_str() } else { "" };
                 if index == 4 && self.filter_draft.is_none() {
-                    self.filter_draft = Some(row_filter::selected(current, col));
+                    self.filter_draft = Some(if self.filter_months == Some(true) {
+                        row_filter::selected_months(current,col)
+                    } else { row_filter::selected(current, col) });
                     return Task::none();
                 }
                 if index >= 5 && let Some(set) = &mut self.filter_draft {
@@ -47624,7 +47648,11 @@ impl App {
                 self.filter = match index {
                     0 => String::new(),
                     1 => row_filter::change(current, col, None),
+                    4 if self.filter_months == Some(true) =>
+                        row_filter::apply_months(current, col, self.filter_draft.as_ref().unwrap()),
                     4 => row_filter::apply(current, col, self.filter_draft.as_ref().unwrap()),
+                    _ if self.filter_months == Some(true) =>
+                        row_filter::apply_months(current, col, &std::collections::BTreeSet::from([self.filter_values[start + index - 5].clone()])),
                     _ => row_filter::change(current, col, Some(&self.filter_values[start + index - 5])),
                 };
                 self.filter_draft = None;
@@ -47656,7 +47684,11 @@ impl App {
                 }
                 let message = match (command, target) {
                     (C::FilterColumn, GridContextTarget::Dimension(Axis::Column, col)) => {
-                        self.filter_values = row_filter::values(sheet, col);
+                        let months = row_filter::months(sheet, col);
+                        let active = self.filter_active && !row_filter::selected_months(&self.filter, col).is_empty();
+                        let available = !months.is_empty() || active;
+                        self.filter_values = if active { months } else { row_filter::values(sheet, col) };
+                        self.filter_months = available.then_some(active);
                         self.filter_source = None;
                         self.filter_search.clear();
                         self.filter_draft = None;
@@ -65531,7 +65563,7 @@ impl App {
                         let padding = style.padding;
                         let highlight = style.highlight;
                         let searchable = matches!(menu.target, GridContextTarget::Filter(..))
-                            && (self.filter_values.len() > row_filter::PAGE || self.filter_source.is_some());
+                            && (self.filter_months.is_some() || self.filter_values.len() > row_filter::PAGE || self.filter_source.is_some());
                         let expanded_height = item_height * (commands.len() + usize::from(searchable)) as f32
                             + 2. * f32::from(padding);
                         let (position, menu_size) = grid_context_position(
@@ -65546,7 +65578,9 @@ impl App {
                             },
                             size,
                             iced::Size::new(
-                                crate::ui_abi::GRID_CONTEXT_MENU_WIDTH,
+                                if matches!(menu.target, GridContextTarget::Filter(..)) {
+                                    crate::ui_abi::GRID_FILTER_MENU_WIDTH
+                                } else { crate::ui_abi::GRID_CONTEXT_MENU_WIDTH },
                                 expanded_height,
                             ),
                         );
@@ -65563,7 +65597,8 @@ impl App {
                                         *can_edit,
                                     ).to_owned()
                                 };
-                                button(text(label).size(style.text_size))
+                                button(text(label).size(style.text_size).wrapping(text::Wrapping::None))
+                                    .clip(true)
                                     .width(Length::Fill)
                                     .height(item_height)
                                     .padding(style.item_padding)
@@ -65601,7 +65636,11 @@ impl App {
                             if self.filter_values.len() == 1 {
                                 field = field.on_submit(Message::ColumnFilterItem(5));
                             }
-                            column![container(field).height(item_height), menu].into()
+                            let toggle = self.filter_months.map(|active| {
+                                button(text(if active { "値別" } else { "月別" }).size(13))
+                                    .padding([4,6]).on_press(Message::ToggleFilterMonths)
+                            });
+                            column![container(row![field, toggle].spacing(3)).height(item_height), menu].into()
                         } else {
                             menu
                         };
