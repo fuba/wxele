@@ -1848,6 +1848,9 @@ pub extern "C" fn keyboard_shortcut(key: u32, modifiers: u32) -> u32 {
             Shortcut::RefreshPivot as u32
         };
     }
+    if key == ui_abi::KEY_F3 && modifiers & !MOD_SHIFT == 0 {
+        return Shortcut::RepeatSearch as u32;
+    }
     if key == ui_abi::KEY_F4 && modifiers == 0 {
         return Shortcut::CycleFormulaReference as u32;
     }
@@ -6174,6 +6177,7 @@ pub extern "C" fn search_button(index: u32, part: u32) -> u64 {
         0 => word_decoration_string(label),
         1 => u64::from_le_bytes(compact_command_metrics(label, 40)),
         2 => icon_descriptor(icon),
+        3 if matches!(item, FindNext) => word_decoration_string("次を検索（F3）／前を検索（Shift+F3）"),
         _ => 0,
     }
 }

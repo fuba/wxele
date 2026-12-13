@@ -786,6 +786,7 @@ pub const KEY_PAGE_UP: u32 = 0x11_0009;
 pub const KEY_PAGE_DOWN: u32 = 0x11_000a;
 pub const KEY_HOME: u32 = 0x11_000b;
 pub const KEY_END: u32 = 0x11_000c;
+pub const KEY_F3: u32 = 0x11_000f;
 pub const KEY_F4: u32 = 0x11_000d;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -848,6 +849,7 @@ pub enum Shortcut {
     CellItalic,
     CellUnderline,
     PasteValues,
+    RepeatSearch,
 }
 
 #[derive(Clone, Copy)]

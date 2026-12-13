@@ -145,7 +145,7 @@ impl super::App {
         iced::Task::none()
     }
 
-    pub(super) fn find_next_word(&mut self) -> iced::Task<super::Message> {
+    pub(super) fn find_word(&mut self, backwards: bool) -> iced::Task<super::Message> {
         let Content::Text(paragraphs) = &self.doc().content else {
             return iced::Task::none();
         };
@@ -153,13 +153,12 @@ impl super::App {
         let search = Search::new(&find, !self.word_search_controls);
         let text = self.doc().text();
         let cursor = self.editor.cursor();
-        let after = cursor
+        let endpoints = cursor
             .selection
             .into_iter()
             .chain([cursor.position])
-            .filter_map(|position| super::word_typing::offset(&text, position))
-            .max()
-            .unwrap_or_default();
+            .filter_map(|position| super::word_typing::offset(&text, position));
+        let boundary = if backwards { endpoints.min() } else { endpoints.max() }.unwrap_or_default();
         let mut first = None;
         let mut next = None;
         let mut count = 0;
@@ -169,9 +168,16 @@ impl super::App {
             for range in search.ranges(value) {
                 count += 1;
                 let range = offset + range.start..offset + range.end;
-                first.get_or_insert_with(|| (1, range.clone()));
-                if next.is_none() && range.start >= after {
-                    next = Some((count, range));
+                if backwards {
+                    first = Some((count, range.clone()));
+                    if range.end <= boundary {
+                        next = Some((count, range));
+                    }
+                } else {
+                    first.get_or_insert_with(|| (1, range.clone()));
+                    if next.is_none() && range.start >= boundary {
+                        next = Some((count, range));
+                    }
                 }
             }
             offset += value.len() + 1;

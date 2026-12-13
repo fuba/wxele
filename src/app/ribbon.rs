@@ -16597,7 +16597,11 @@ impl App {
                                 hint(
                                     described_command(spec, enabled.then_some(message))
                                         .style(|_, status| command_style(status, false)),
-                                    &spec.label,
+                                    if matches!(item, S::FindNext) {
+                                        &ui_runtime::search_field(item).hint
+                                    } else {
+                                        &spec.label
+                                    },
                                 )
                             }
                         })),

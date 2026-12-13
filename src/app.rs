@@ -458,6 +458,13 @@ mod format_editor_tests {
             assert_eq!((app.sheet, app.selected), expected);
             assert!(app.status.contains("非表示シートにも 1 セル一致"));
         }
+        for expected in [(2, (10, 1)), (2, (2, 2)), (0, (3, 1))] {
+            let _ = app.update(Message::Key(
+                keyboard::Key::Named(keyboard::key::Named::F3),
+                keyboard::Modifiers::SHIFT,
+            ));
+            assert_eq!((app.sheet, app.selected), expected);
+        }
         app.find = "秘密".into();
         let _ = app.update(Message::FindNext);
         assert_eq!(app.sheet, 0);
@@ -15080,6 +15087,29 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn slide_repeat_search_visits_notes_in_reverse_and_wraps() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Presentation));
+        let Content::Slides(slides) = &mut app.doc_mut().content else { panic!() };
+        slides[0].title = "京都".into();
+        let mut last = slides[0].clone();
+        last.title.clear();
+        last.notes = "京都".into();
+        slides.push(slides[0].clone());
+        slides.push(last);
+        app.find = "京都".into();
+        for (shift, expected) in [(true, 2), (true, 1), (false, 2), (false, 0)] {
+            let _ = app.update(Message::Key(
+                keyboard::Key::Named(keyboard::key::Named::F3),
+                if shift { keyboard::Modifiers::SHIFT } else { keyboard::Modifiers::empty() },
+            ));
+            assert_eq!(app.slide, expected);
+            if expected == 2 {
+                assert!(app.show_slide_notes);
+            }
+        }
+    }
+    #[test]
     fn word_find_selects_next_unicode_match_and_wraps_without_editing() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Document));
@@ -15094,6 +15124,12 @@ mod format_editor_tests {
             let _ = app.update(Message::FindNext);
             assert_eq!(app.editor.selection().as_deref(), Some(expected));
         }
+        let _ = app.update(Message::Key(
+            keyboard::Key::Named(keyboard::key::Named::F3),
+            keyboard::Modifiers::SHIFT,
+        ));
+        assert_eq!(app.editor.selection().as_deref(), Some("á"));
+        assert_eq!(app.status, "2 件一致（2 件目）");
         let _ = app.update(Message::WordSearchControls(true));
         let _ = app.update(Message::Find(r"\n日本".into()));
         let _ = app.update(Message::FindNext);
@@ -29043,13 +29079,13 @@ mod format_editor_tests {
         }
         assert_eq!(app.word_ruby, "とうきょう");
         app.find = "東京".into();
-        let _ = app.find_next_word();
+        let _ = app.find_word(false);
         assert_eq!(app.word_ruby, "とうきょう");
         app.find = "前".into();
-        let _ = app.find_next_word();
+        let _ = app.find_word(false);
         assert!(app.word_ruby.is_empty());
         app.find = "東京".into();
-        let _ = app.find_next_word();
+        let _ = app.find_word(false);
         let _ = app.update(Message::WordRubyDraft("とうきょうと".into()));
         let _ = app.update(Message::WordRubyBaseDraft("東京都".into()));
         let _ = app.update(Message::Editor(text_editor::Action::Select(
@@ -50112,7 +50148,7 @@ impl App {
             Message::SearchWholeCell(enabled) => self.search_whole_cell = enabled,
             Message::SearchSkipFormulas(enabled) => self.search_skip_formulas = enabled,
             Message::WordSearchControls(enabled) => self.word_search_controls = enabled,
-            Message::FindNext => return self.find_next(),
+            Message::FindNext => return self.find_match(false),
             Message::ReplaceWordSelection
                 if self.doc().kind() == Kind::Document && !self.doc().read_only =>
             {
@@ -63655,6 +63691,7 @@ impl App {
                     keyboard::Key::Named(keyboard::key::Named::F2) if modifiers.is_empty() => {
                         KEY_F2
                     }
+                    keyboard::Key::Named(Named::F3) if !modifiers.alt() => crate::ui_abi::KEY_F3,
                     keyboard::Key::Named(Named::F4) if modifiers.is_empty() => KEY_F4,
                     keyboard::Key::Named(Named::F5) if !modifiers.alt() => crate::ui_abi::KEY_F5,
                     keyboard::Key::Named(keyboard::key::Named::Tab) if !modifiers.alt() => KEY_TAB,
@@ -63864,6 +63901,15 @@ impl App {
                             }
                         };
                         Message::GridFill { source, target, copy_only: true }
+                    }
+                    Shortcut::RepeatSearch => {
+                        if self.preview || self.browser {
+                            return Task::none();
+                        }
+                        if self.find.is_empty() {
+                            return self.update(Message::RibbonTab("検索と置換"));
+                        }
+                        return self.find_match(modifiers.shift());
                     }
                     Shortcut::Find if !self.preview && !self.browser && !modifiers.alt() => {
                         Message::RibbonTab("検索と置換")
@@ -65229,12 +65275,12 @@ impl App {
         }
         decoded.into()
     }
-    fn find_next(&mut self) -> Task<Message> {
+    fn find_match(&mut self, backwards: bool) -> Task<Message> {
         if self.find.is_empty() {
             return Task::none();
         }
         if self.doc().kind() == Kind::Document {
-            return self.find_next_word();
+            return self.find_word(backwards);
         }
         if self.doc().kind() == Kind::Spreadsheet {
             if let Some(task) = self.rejected_cell_input() { return task; }
@@ -65247,7 +65293,7 @@ impl App {
             let mut count = 0usize;
             let mut hidden = 0usize;
             let mut next = None;
-            // Prefer the first hit after the cursor, then wrap in tab and row order.
+            // Rank unwrapped matches first in either direction, independent of cell storage order.
             for (index, sheet) in ss.iter().enumerate() {
                 if !self.search_book && index != self.sheet { continue; }
                 for (reference, cell) in &sheet.cells {
@@ -65268,8 +65314,14 @@ impl App {
                         continue;
                     }
                     count += 1;
-                    let key = ((index, pos) <= current, index, pos);
-                    if next.is_none_or(|best| key < best) { next = Some(key); }
+                    let key = if backwards {
+                        ((index, pos) < current, index, pos)
+                    } else {
+                        ((index, pos) <= current, index, pos)
+                    };
+                    if next.is_none_or(|best| if backwards { key > best } else { key < best }) {
+                        next = Some(key);
+                    }
                 }
             }
             let note = if hidden > 0 {
@@ -65304,9 +65356,17 @@ impl App {
                     + note_hits;
                 if hits > 0 {
                     count += hits;
-                    first.get_or_insert((index, note_hits > 0));
-                    if index > self.slide {
-                        next.get_or_insert((index, note_hits > 0));
+                    let hit = (index, note_hits > 0);
+                    if backwards {
+                        first = Some(hit);
+                        if index < self.slide {
+                            next = Some(hit);
+                        }
+                    } else {
+                        first.get_or_insert(hit);
+                        if index > self.slide {
+                            next.get_or_insert(hit);
+                        }
                     }
                 }
             }

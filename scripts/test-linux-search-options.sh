@@ -16,6 +16,9 @@ sheet = """<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/200
 <row r="4"><c r="A4" t="str"><f>"Tokyo2"</f><v>Tokyo2</v></c></row>
 </sheetData></worksheet>"""
 other = sheet.replace("Tokyo2","Tokyo3").replace("Tokyo","Osaka")
+for row in (5, 6):
+    extra = f'<row r="{row}"><c r="A{row}" t="inlineStr"><is><t>Osaka</t></is></c></row>'
+    other = other.replace("</sheetData>", extra + "</sheetData>")
 with zipfile.ZipFile("examples/売上月報.xlsx") as source, zipfile.ZipFile(sys.argv[1],"w") as dest:
     for name in source.namelist():
         parts = {"xl/worksheets/wxele-sheet1.xml": sheet, "xl/worksheets/wxele-sheet2.xml": other}
@@ -53,7 +56,15 @@ click 570 67
 click 713 67
 click 45 84
 field 95 Osaka 55
-click 242 67
+# From A1, reverse wraps to A6. Moving forward by mistake would reach A5.
+xdotool key F3
+sleep 0.45
+xdotool key shift+F3
+sleep 0.45
+field 340 Nara
+click 485 67
+xdotool key F3
+sleep 0.45
 field 340 Kobe
 click 485 67
 xdotool key ctrl+s
@@ -68,6 +79,8 @@ print(actual)
 assert actual==["Kyoto","Osaka2",'="Tokyo"','="Tokyo2"']
 other=[sheets[1]["cells"][f"A{i}"]["input"] for i in range(1,5)]
 print(other)
+assert sheets[1]["cells"]["A5"]["input"]=="Osaka"
+assert sheets[1]["cells"]["A6"]["input"]=="Nara"
 assert other==["Kobe","Osaka3",'="Osaka"','="Osaka3"']
 PY
 ISOLATED

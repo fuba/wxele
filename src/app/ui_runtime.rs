@@ -934,6 +934,7 @@ pub(super) fn keyboard_shortcut(key: u32, control: bool, command: bool, shift: b
         CellItalic,
         CellUnderline,
         PasteValues,
+        RepeatSearch,
     ][action as usize]
 }
 
@@ -7961,6 +7962,7 @@ mod tests {
         );
         assert_eq!(search_button(ReplaceAll).label, "全置換");
         assert!(!search_button(FindNext).icon.is_empty());
+        assert!(search_field(FindNext).hint.contains("Shift+F3"));
         assert_eq!(search_field(Query).label, "検索する文字列");
         assert_eq!(search_field(Replacement).padding, [5, 7]);
         assert_eq!(search_field(Query).text_size, 14.);
