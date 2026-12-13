@@ -63,7 +63,7 @@ fn numeric_text(input: &str) -> Option<(String, String)> {
 }
 
 impl App {
-    pub(super) fn convert_selected_numbers(&mut self) -> crate::Result<usize> {
+    pub(super) fn convert_selected_numbers(&mut self, dates: bool) -> crate::Result<usize> {
         let (top, left, bottom, right) = self.selected_range();
         let Content::Sheets(sheets) = &self.doc().content else {
             return Ok(0);
@@ -94,7 +94,12 @@ impl App {
                 continue;
             }
             let raw = cell.input.strip_prefix('\'').unwrap_or(&cell.input);
-            if let Some((input, format)) = numeric_text(raw) {
+            let converted = if dates {
+                crate::date_format::imported_date(raw, self.doc().date_system)
+            } else {
+                numeric_text(raw)
+            };
+            if let Some((input, format)) = converted {
                 first = first.min(c);
                 last = last.max(c);
                 rows.insert(r);
@@ -120,7 +125,8 @@ impl App {
         for (r, c, input, format) in updates {
             let cell = sheets[self.sheet].ensure_cell(r, c);
             cell.set_input(input);
-            if cell.style.number_format.eq_ignore_ascii_case("General")
+            if dates
+                || cell.style.number_format.eq_ignore_ascii_case("General")
                 || cell.style.number_format == "@"
             {
                 cell.style.number_format = format;

@@ -406,15 +406,9 @@ pub fn format_date(value: f64, format: &str, system: DateSystem) -> Option<Strin
             .iter()
             .any(|token| matches!(token, Token::Field('g', _))),
     };
-    let era = [
-        ((2019, 5, 1), ["R", "令", "令和"]),
-        ((1989, 1, 8), ["H", "平", "平成"]),
-        ((1926, 12, 25), ["S", "昭", "昭和"]),
-        ((1912, 7, 30), ["T", "大", "大正"]),
-        ((1868, 10, 23), ["M", "明", "明治"]),
-    ]
-    .into_iter()
-    .find(|&(start, _)| (year, month, day) >= start);
+    let era = ERAS
+        .into_iter()
+        .find(|&(start, _)| (year, month, day) >= start);
     let jp_weekdays = ["日", "月", "火", "水", "木", "金", "土"];
     let twelve = tokens.iter().any(|t| matches!(t, Token::AmPm(_)));
     let padded = |n: u64, width: usize| format!("{n:0width$}");
@@ -526,4 +520,114 @@ pub(crate) fn is_calendar_format(format: &str) -> bool {
             _ => false,
         })
     })
+}
+
+const ERAS: [((i32, u32, u32), [&str; 3]); 5] = [
+    ((2019, 5, 1), ["R", "令", "令和"]),
+    ((1989, 1, 8), ["H", "平", "平成"]),
+    ((1926, 12, 25), ["S", "昭", "昭和"]),
+    ((1912, 7, 30), ["T", "大", "大正"]),
+    ((1868, 10, 23), ["M", "明", "明治"]),
+];
+
+/// Require an unambiguous year and never interpret a plain identifier as a date.
+pub(crate) fn imported_date(text: &str, system: DateSystem) -> Option<(String, String)> {
+    static DATE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let pattern = DATE.get_or_init(|| regex::Regex::new(
+        r"^([0-9]{4}|(?:令和|平成|昭和|大正|明治)(?:元|[0-9]{1,2}))([年./-])([0-9]{1,2})([月./-])([0-9]{1,2})(日?)(?:[ T]([0-9]{1,2}):([0-9]{2})(?::([0-9]{2}))?)?$"
+    ).unwrap());
+    let text: String = text
+        .trim()
+        .chars()
+        .map(|ch| match ch {
+            '０'..='９' | '／' | '－' | '．' | '：' => {
+                char::from_u32(ch as u32 - 0xfee0).unwrap()
+            }
+            '　' => ' ',
+            _ => ch,
+        })
+        .collect();
+    let m = pattern.captures(&text)?;
+    let month = m[3].parse().ok()?;
+    let day = m[5].parse().ok()?;
+    let (year, mut format) = if &m[2] == "年" {
+        if &m[4] != "月" || &m[6] != "日" {
+            return None;
+        }
+        if let Some((start, names)) = ERAS.iter().find(|(_, names)| m[1].starts_with(names[2])) {
+            let suffix = m[1].strip_prefix(names[2])?;
+            let n: i32 = if suffix == "元" {
+                1
+            } else {
+                suffix.parse().ok()?
+            };
+            let year = start.0 + n - 1;
+            let actual = ERAS.iter().find(|(d, _)| (year, month, day) >= *d)?;
+            if actual.0 != *start {
+                return None;
+            }
+            (year, r#"[$-ja-JP-x-gannen]ggge"年"m"月"d"日""#.to_owned())
+        } else {
+            (m[1].parse().ok()?, r#"yyyy"年"m"月"d"日""#.to_owned())
+        }
+    } else {
+        if m[2] != m[4] || !m[6].is_empty() {
+            return None;
+        }
+        let sep = &m[2];
+        (m[1].parse().ok()?, format!("yyyy{sep}mm{sep}dd"))
+    };
+    let date = NaiveDate::from_ymd_opt(year, month, day)?;
+    let mut value = system.serial(date)?;
+    if let Some(hour) = m.get(7) {
+        let seconds = m.get(9).map_or(Some(0), |s| s.as_str().parse().ok())?;
+        let time = date.and_hms_opt(hour.as_str().parse().ok()?, m[8].parse().ok()?, seconds)?;
+        value += f64::from(time.num_seconds_from_midnight()) / 86400.;
+        format.push_str(if m.get(9).is_some() {
+            " hh:mm:ss"
+        } else {
+            " hh:mm"
+        });
+    }
+    Some((value.to_string(), format))
+}
+
+#[test]
+fn imported_dates_respect_epochs_eras_and_leap_days() {
+    use DateSystem::*;
+    for raw in [
+        "2023/2/29",
+        "1900/2/29",
+        "令和元年4月30日",
+        "平成31年5月1日",
+        "昭和64年1月8日",
+        "20270101",
+        "01/02/03",
+        "2026/3-4",
+        "2024/1/1 24:00",
+        "2024年5月1",
+        "2026-04-01T00:00Z",
+    ] {
+        assert!(imported_date(raw, Excel1900).is_none(), "{raw}");
+    }
+    assert!(imported_date("1903-12-31", Excel1904).is_none());
+    for (raw, expected) in [
+        ("令和元年5月1日", "令和元年5月1日"),
+        ("平成３１年４月３０日", "平成31年4月30日"),
+        ("２０２４／２／２９　９：３０", "2024/02/29 09:30"),
+        ("2026-04-01T13:05:30", "2026-04-01 13:05:30"),
+        ("2026年4月1日", "2026年4月1日"),
+    ] {
+        let check = |system| {
+            let (n, code) = imported_date(raw, system).unwrap();
+            let value = n.parse().unwrap();
+            assert_eq!(
+                format_date(value, &code, system).as_deref(),
+                Some(expected),
+                "{raw}"
+            );
+            value
+        };
+        assert_eq!(check(Excel1900) - check(Excel1904), 1462.);
+    }
 }

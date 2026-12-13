@@ -38256,6 +38256,7 @@ pub enum Message {
     Sort(bool),
     RemoveDuplicates,
     ConvertNumbers,
+    ConvertDates,
     SplitColumn(&'static str),
     SortHeader(bool),
     SortReading(bool),
@@ -51277,13 +51278,15 @@ impl App {
             }
             Message::Sort(ascending) => self.sort(ascending, false),
             Message::RemoveDuplicates => self.sort(true, true),
-            Message::ConvertNumbers => {
+            Message::ConvertNumbers | Message::ConvertDates => {
+                let dates = matches!(message, Message::ConvertDates);
+                let kind = if dates { "日付" } else { "数値" };
                 if self.doc().read_only || !self.cell_clipboard_available() { return Task::none(); }
                 if let Some(task) = self.rejected_cell_input() { return task; }
                 self.commit();
-                self.status = match self.convert_selected_numbers() {
-                    Ok(0) => "数値に変換できる文字列はありません".into(),
-                    Ok(count) => format!("{count} セルを数値に変換しました"),
+                self.status = match self.convert_selected_numbers(dates) {
+                    Ok(0) => format!("{kind}に変換できる文字列はありません"),
+                    Ok(count) => format!("{count} セルを{kind}に変換しました"),
                     Err(error) => error,
                 };
             }
