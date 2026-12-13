@@ -717,6 +717,22 @@ mod format_editor_tests {
         };
         open(&mut app, 2);
         let _ = app.update(Message::ColumnFilterItem(3));
+        let _ = app.update(Message::ColumnFilterSearch("番号17".into()));
+        assert_eq!(app.filter_values, ["番号17"]);
+        let _ = app.update(Message::ColumnFilterItem(4));
+        let _ = app.update(Message::ColumnFilterItem(5));
+        let _ = app.update(Message::ColumnFilterSearch("番号02".into()));
+        let _ = app.update(Message::ColumnFilterItem(5));
+        let _ = app.update(Message::ColumnFilterSearch("該当なし".into()));
+        assert!(app.filter_values.is_empty());
+        let _ = app.update(Message::ColumnFilterSearch(String::new()));
+        assert_eq!(app.filter_values.len(), 18);
+        let _ = app.update(Message::ColumnFilterItem(4));
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        let rows = app.filtered_sheet_rows(&ss[0]).unwrap();
+        assert_eq!(rows.iter().copied().collect::<Vec<_>>(), [2, 17]);
+        open(&mut app, 2);
+        let _ = app.update(Message::ColumnFilterItem(3));
         let _ = app.update(Message::ColumnFilterItem(5));
         assert_eq!(app.filter, "@B=番号13");
         open(&mut app, 3);
@@ -37854,6 +37870,7 @@ pub enum Message {
     WindowUnfocused,
     GridContextCommand(crate::ui_abi::GridContextCommand),
     ColumnFilterItem(usize),
+    ColumnFilterSearch(String),
     GridFill {
         source: PrintArea,
         target: PrintArea,
@@ -39458,6 +39475,8 @@ pub struct App {
     grid_selection_dragging: bool,
     grid_context_menu: Option<GridContextMenu>,
     filter_values: Vec<String>,
+    filter_search: String,
+    filter_source: Option<Vec<String>>,
     filter_draft: Option<std::collections::BTreeSet<String>>,
     sheet_tab_menu: bool,
     sheet_list_open: bool,
@@ -40607,6 +40626,8 @@ impl App {
             grid_selection_dragging: false,
             grid_context_menu: None,
             filter_values: Vec::new(),
+            filter_search: String::new(),
+            filter_source: None,
             filter_draft: None,
             sheet_tab_menu: false,
             sheet_list_open: false,
@@ -41161,6 +41182,8 @@ impl App {
         (self.filter, self.filter_active) = self.tabs[self.active].row_filter.clone();
         self.filter_draft = None;
         self.filter_values = Vec::new();
+        self.filter_search.clear();
+        self.filter_source = None;
         self.slide = 0;
         self.restore_sheet_cursor();
         self.editor = text_editor::Content::with_text(&self.doc().text());
@@ -47366,6 +47389,25 @@ impl App {
                 return task;
             }
             Message::CloseGridContextMenu => self.grid_context_menu = None,
+            Message::ColumnFilterSearch(query) => {
+                let Some(menu) = self.grid_context_menu else { return Task::none() };
+                let GridContextTarget::Filter(col, _) = menu.target else { return Task::none() };
+                self.filter_search = query;
+                if self.filter_search.is_empty() {
+                    if let Some(values) = self.filter_source.take() {
+                        self.filter_values = values;
+                    }
+                } else {
+                    let source = self.filter_source.get_or_insert_with(|| std::mem::take(&mut self.filter_values));
+                    let needle = self.filter_search.to_lowercase();
+                    let search = crate::text_search::Search::new(&needle, true);
+                    self.filter_values = source.iter().filter(|s| search.contains(&s.to_lowercase())).cloned().collect();
+                }
+                self.grid_context_menu = Some(GridContextMenu {
+                    target: GridContextTarget::Filter(col, 0), active: None, ..menu
+                });
+                return iced::advanced::widget::operate(RevealGridContextItem(0));
+            }
             Message::ColumnFilterItem(index) => {
                 let Some(menu) = self.grid_context_menu else { return Task::none() };
                 let GridContextTarget::Filter(col, start) = menu.target else { return Task::none() };
@@ -47400,6 +47442,8 @@ impl App {
                 self.filter_draft = None;
                 self.filter_active = !self.filter.is_empty();
                 self.filter_values = Vec::new();
+                self.filter_search.clear();
+                self.filter_source = None;
                 self.grid_context_menu = None;
                 self.reselect_after_filter();
             }
@@ -47425,10 +47469,15 @@ impl App {
                 let message = match (command, target) {
                     (C::FilterColumn, GridContextTarget::Dimension(Axis::Column, col)) => {
                         self.filter_values = row_filter::values(sheet, col);
+                        self.filter_source = None;
+                        self.filter_search.clear();
                         self.filter_draft = None;
                         self.grid_context_menu = Some(GridContextMenu {
                             point, target: GridContextTarget::Filter(col, 0), active: None,
                         });
+                        if self.filter_values.len() > row_filter::PAGE {
+                            return widget::operation::focus("column-filter-search");
+                        }
                         return Task::none();
                     }
                     (C::Edit, GridContextTarget::Cell((row, col))) => {
@@ -65142,8 +65191,10 @@ impl App {
                         let item_height = style.item_height;
                         let padding = style.padding;
                         let highlight = style.highlight;
-                        let expanded_height =
-                            item_height * commands.len() as f32 + 2. * f32::from(padding);
+                        let searchable = matches!(menu.target, GridContextTarget::Filter(..))
+                            && (self.filter_values.len() > row_filter::PAGE || self.filter_source.is_some());
+                        let expanded_height = item_height * (commands.len() + usize::from(searchable)) as f32
+                            + 2. * f32::from(padding);
                         let (position, menu_size) = grid_context_position(
                             menu.point,
                             || {
@@ -65201,6 +65252,19 @@ impl App {
                                 .into()
                         } else {
                             menu.into()
+                        };
+                        let menu = if searchable {
+                            let mut field = text_input("候補を検索", &self.filter_search)
+                                .id("column-filter-search")
+                                .size(style.text_size)
+                                .padding(style.item_padding)
+                                .on_input(Message::ColumnFilterSearch);
+                            if self.filter_values.len() == 1 {
+                                field = field.on_submit(Message::ColumnFilterItem(5));
+                            }
+                            column![container(field).height(item_height), menu].into()
+                        } else {
+                            menu
                         };
                         let menu = container(menu)
                             .width(menu_size.width)

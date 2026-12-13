@@ -42,7 +42,7 @@ run_case previous-formats "$fixtures"
 for name in session-recovery previous-version product-list household; do
     run_case "$name" examples/売上集計.xlsx
 done
-for name in text-table column-filter validation numeric-validation range-entry sequential-entry invoice roster \
+for name in text-table column-filter filter-search validation numeric-validation range-entry sequential-entry invoice roster \
     invitation word-shortcuts slide-show excel-pivots excel-charts legacy-estimate \
     auto-sum reading-order current-region filtered-pdf picture-fit estimate; do
     run_case "$name"
