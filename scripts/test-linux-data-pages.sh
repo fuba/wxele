@@ -49,10 +49,10 @@ click() {
     sleep 0.5
 }
 # Open sheet management, return to Edit and create a summary.
-if (( width < 1280 )); then click 860 62; else click 1020 62; fi
+if (( width < 1280 )); then click 924 62; else click 1084 62; fi
 click 60 62
 keys ctrl+Home Down Right
-if (( width < 1280 )); then click 810 62; else click 940 62; fi
+if (( width < 1280 )); then click 874 62; else click 1004 62; fi
 # The old A1:B6 default would omit rows 7 and 8. Use the detected table
 # directly, or request it again after overwriting the draft range.
 if (( width < 1280 )); then

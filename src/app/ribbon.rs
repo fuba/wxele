@@ -16090,7 +16090,15 @@ impl App {
                             .padding([2, 5])
                             .style(|_, status| toolbar_button(status))
                             .on_press_maybe((!self.doc().read_only).then_some(Message::ConvertDates)),
-                            "表示中の文字列を日付に変換します。例  2026/4/1、令和8年4月1日、2026-04-01 09:30")
+                            "表示中の文字列を日付に変換します。例  2026/4/1、令和8年4月1日、2026-04-01 09:30"),
+                        hint(button(column![
+                                text("↓").size(15),
+                                text("空欄補完").size(12),
+                            ].align_x(iced::Alignment::Center))
+                            .padding([2, 5])
+                            .style(|_, status| toolbar_button(status))
+                            .on_press_maybe((!self.doc().read_only).then_some(Message::FillBlanks)),
+                            "選択範囲の空欄に同じ列の上の値や数式をコピーします。非表示の行・列は除きます。")
                     ].spacing(6).into());
                 data_groups[DataGroup::Summary as usize] = Some(
                     row![

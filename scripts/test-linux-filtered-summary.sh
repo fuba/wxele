@@ -61,7 +61,7 @@ click 492 60
 keys ctrl+Home shift+Down shift+Down shift+Right shift+Right
 check_copy $'鉛筆\t東京\t100\n手帳\t東京\t200\n手帳\t東京\t50'
 keys ctrl+Home
-click 935 61
+click 999 61
 click 255 61
 keys ctrl+Home shift+Down shift+Down shift+Right
 check_copy $'項目\t合計\n手帳\t250\n鉛筆\t100'

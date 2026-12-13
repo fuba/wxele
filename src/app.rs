@@ -8,6 +8,7 @@ mod chart_sheet;
 mod previous_version;
 mod delimited;
 mod list_validation;
+mod fill_blanks;
 mod range_entry;
 mod column_ruby;
 mod slide_show;
@@ -641,6 +642,37 @@ mod format_editor_tests {
         let _ = app.update(Message::Commit);
         assert_eq!(app.selected, (4, 3));
         assert_eq!(app.entry_area, None);
+    }
+
+    #[test]
+    fn fill_only_visible_blanks_and_undo() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        let sheet = &mut ss[0];
+        sheet.heights.insert(2, 0.);
+        sheet.ensure_cell(1, 2).input = "=A1+$A$1".into();
+        sheet.ensure_cell(2, 2).input = "hidden".into();
+        sheet.ensure_cell(3, 2).style.bold = true;
+        sheet.ensure_cell(4, 2).input = "0".into();
+        let city = sheet.ensure_cell(3, 3);
+        city.input = "東京".into();
+        city.original_input = Some(city.input.clone());
+        city.phonetic_text = Some("トウキョウ".into());
+        city.show_phonetic = true;
+        app.select_cells((1, 2), (5, 3));
+        let _ = app.update(Message::FillBlanks);
+        assert_eq!(app.fill_blanks().unwrap(), 0);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        let sheet = &ss[0];
+        assert_eq!(sheet.cells["B3"].input, "=A3+$A$1");
+        assert!(sheet.cells["B3"].style.bold);
+        assert_eq!(sheet.cells["B5"].input, "0");
+        assert!(sheet.cell(1, 3).is_none_or(|c| c.input.is_empty()));
+        assert_eq!(sheet.cells["C5"].phonetic_text.as_deref(), Some("トウキョウ"));
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert!(ss[0].cells["B3"].input.is_empty());
+        assert!(ss[0].cell(5, 3).is_none_or(|c| c.input.is_empty()));
     }
 
     #[test]
@@ -38732,6 +38764,7 @@ pub enum Message {
     Merge,
     Sort(bool),
     RemoveDuplicates,
+    FillBlanks,
     ConvertNumbers,
     ConvertDates,
     SplitColumn(&'static str),
@@ -51971,6 +52004,16 @@ impl App {
             }
             Message::Sort(ascending) => self.sort(ascending, false),
             Message::RemoveDuplicates => self.sort(true, true),
+            Message::FillBlanks => {
+                if self.doc().read_only || !self.cell_clipboard_available() { return Task::none(); }
+                if let Some(task) = self.rejected_cell_input() { return task; }
+                self.commit();
+                self.status = match self.fill_blanks() {
+                    Ok(0) => "補完できる空欄はありません".into(),
+                    Ok(n) => format!("{n} セルの空欄を補完しました"),
+                    Err(error) => error,
+                };
+            }
             Message::ConvertNumbers | Message::ConvertDates => {
                 let dates = matches!(message, Message::ConvertDates);
                 let kind = if dates { "日付" } else { "数値" };

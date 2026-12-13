@@ -119,7 +119,7 @@ CHECK
 xdotool windowsize --sync "$window" 1460 720
 sleep 1
 select_cell B5 33
-click 1155 68
+click 1219 68
 for step in 1 2 3; do click 1441 88; done
 click 464 70
 click 357 131
