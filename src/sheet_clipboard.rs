@@ -459,6 +459,18 @@ fn transpose_visible_cells_between_books() {
     title.phonetic_text = Some("とうきょう".into());
     title.style.fill = Some([11, 22, 33]);
     sheet.ensure_cell(6, 4).input = "=C6+$A$1".into();
+    for range in ["C4:D6", "B4:B5"] {
+        sheet.conditional_rules.push(ConditionalRule {
+            range: range.into(),
+            kind: "expression".into(),
+            formulas: vec!["C4>$A$1".into()],
+            format: DifferentialStyle {
+                fill: Some([77, 88, 99]),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+    }
     source.recalculate();
     let visible = [3, 6].into_iter().collect();
     let copy = CopyBuffer::copy_visible(&source, 0, (3, 2, 6, 4), Some(&visible)).unwrap();
@@ -467,6 +479,11 @@ fn transpose_visible_cells_between_books() {
     assert_eq!(area, (2, 5, 4, 6));
     let Content::Sheets(sheets) = &dest.content else { unreachable!() };
     assert_eq!(sheets[0].merges, ["E2:E3"]);
+    let rules = &sheets[0].conditional_rules;
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].range, "F3:F4");
+    assert_eq!(rules[0].formulas, ["F3>$A$1"]);
+    assert_eq!(rules[0].format.fill, Some([77, 88, 99]));
     let title = sheets[0].cell(2, 5).unwrap();
     assert_eq!(title.phonetic_text.as_deref(), Some("とうきょう"));
     assert_eq!(title.style.fill, Some([11, 22, 33]));
@@ -1476,8 +1493,8 @@ impl CopyBuffer {
         same_document: bool,
         visible: Option<&std::collections::BTreeSet<u32>>,
     ) -> Result<PrintArea> {
-        if self.cut || !self.rules.is_empty() {
-            return Err("切り取りや条件付き書式を含む範囲は行列を入れ替えられません".into());
+        if self.cut {
+            return Err("切り取った範囲は行列を入れ替えられません".into());
         }
         let (top, left, bottom, right) = self.area;
         let height = bottom - top + 1;
@@ -1863,6 +1880,7 @@ impl CopyBuffer {
                         rule,
                         (&self.sheet_name, &dest.name),
                         slice,
+                        self.transpose_source.as_ref(),
                         (row, column),
                         &mut parser,
                         same_document,

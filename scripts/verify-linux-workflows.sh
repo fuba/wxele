@@ -69,6 +69,8 @@ run_case print-fit center "" xls
 run_case print-fit titles
 run_case print-fit titles "" xls
 run_case paste-values keyboard
+run_case transpose xlsx
+run_case transpose xls
 run_case monthly-sales 2024-02
 run_case monthly-sales 2025-02
 run_case monthly-sales 2026-04
