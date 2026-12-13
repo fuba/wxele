@@ -8,7 +8,9 @@ export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BA
 book=$scratch/orders.xlsx
 python3 - "$book" <<'PY'
 import sys, zipfile
-rules = '''<dataValidations count="3">
+rules = '''<dataValidations count="4">
+<dataValidation type="whole" showErrorMessage="1" sqref="L2:L3">
+<formula1>1</formula1><formula2>$K2</formula2></dataValidation>
 <dataValidation type="whole" showErrorMessage="1" sqref="H2">
 <formula1>1</formula1><formula2>10</formula2></dataValidation>
 <dataValidation type="decimal" operator="greaterThan" showErrorMessage="1" sqref="I2">
@@ -43,7 +45,7 @@ select_range() {
     sleep 0.4
 }
 paste() {
-    select_range H2:J2
+    select_range "${2:-H2:J2}"
     printf '%s' "$1" | xclip -selection clipboard
     sleep 0.3
     xdotool key ctrl+v
@@ -59,6 +61,8 @@ sleep 0.4
 paste $'2.5\t1\t京都'
 paste $'1\t0\t大阪'
 paste $'2\t3\t東京都'
+paste $'8\t5\n4\t3' K2:L3
+paste $'9\t6\n2\t3' K2:L3
 xdotool key ctrl+s
 sleep 1
 "$1" --inspect "$book" >"$scratch/check.json"
@@ -69,6 +73,8 @@ with open(sys.argv[1], encoding='utf-8') as f:
 values = [cells[k]['value'] for k in ['H2','I2','J2']]
 print(values)
 assert values == ['10','2.5','東京']
+print([(k,cells[k]["value"]) for k in ["K2","L2","K3","L3"]])
+assert [cells[k]['value'] for k in ['K2','L2','K3','L3']] == ['8','5','4','3']
 with zipfile.ZipFile(sys.argv[2]) as z:
     assert any(b'textLength' in z.read(k) for k in z.namelist() if k.startswith('xl/worksheets/'))
 PY

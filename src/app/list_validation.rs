@@ -126,24 +126,9 @@ impl Rule {
             } else {
                 (&sheets[index], self.source.as_str())
             };
-        let (base_r, base_c, _, _) = self.areas[0];
-        let shift = |address: &str| -> Option<(u32, u32)> {
-            let (r, c) = parse_address(address)?;
-            let r = if address.trim_start_matches('$').contains('$') {
-                r
-            } else {
-                r.checked_add(row)?.checked_sub(base_r)?
-            };
-            let c = if address.starts_with('$') {
-                c
-            } else {
-                c.checked_add(col)?.checked_sub(base_c)?
-            };
-            (r > 0 && c > 0 && r <= 1048576 && c <= 16384).then_some((r, c))
-        };
         let (a, b) = reference.split_once(':').unwrap_or((reference, reference));
-        let (r, c) = shift(a)?;
-        let (z, d) = shift(b)?;
+        let (r, c) = self.shift(a, row, col)?;
+        let (z, d) = self.shift(b, row, col)?;
         if (r != z && c != d) || r.abs_diff(z).max(c.abs_diff(d)) >= 32767 {
             return None;
         }
@@ -237,7 +222,7 @@ impl App {
                     && !ss[index]
                         .cell(r, c)
                         .is_some_and(|v| v.style.number_format == "@");
-                if !limit.accepts(value, numeric) {
+                if !limit.accepts(value, numeric, |b| rule.resolve(b, ss, index, r, c)) {
                     return Err(format!("{}  {}", address(r, c), rule.error));
                 }
                 continue;
@@ -306,7 +291,12 @@ impl App {
                         let dest = new.cell(r, c);
                         if old.cell(r, c).map_or("", |v| v.input.as_str())
                             == dest.map_or("", |v| v.input.as_str())
-                        {
+&& old.cell(r,c).map(|v|(&v.value,v.value_type))==dest.map(|v|(&v.value,v.value_type))
+// The same order quantity can exceed a newly pasted stock limit.
+&& rule.limit.as_ref().is_none_or(|limit| {
+std::iter::once(&limit.first).chain(limit.second.iter()).all(|bound|
+rule.resolve(bound,before,self.sheet,r,c)==rule.resolve(bound,after,self.sheet,r,c))
+}) {
                             continue;
                         }
                         let value = dest.map_or("", |v| v.value.as_str());
@@ -314,7 +304,9 @@ impl App {
                             continue;
                         }
                         let allowed = if let Some(limit) = &rule.limit {
-                            limit.accepts(value, dest.is_some_and(|v| v.value_type == 1))
+                            limit.accepts(value, dest.is_some_and(|v| v.value_type == 1), |b| {
+                                rule.resolve(b, after, self.sheet, r, c)
+                            })
                         } else if rule.fixed_source() {
                             let choices = fixed.get_or_insert_with(|| {
                                 rule.choices(after, self.sheet, r, c).map(|items| {
@@ -351,22 +343,15 @@ struct Limit {
     whole: bool,
     length: bool,
     op: String,
-    first: f64,
-    second: Option<f64>,
+    first: Bound,
+    second: Option<Bound>,
 }
 impl Limit {
     fn parse(kind: &str, op: &str, a: &str, b: Option<String>) -> Option<Self> {
         if !matches!(kind, "whole" | "decimal" | "textLength") {
             return None;
         }
-        let bound = |s: &str| {
-            s.trim()
-                .trim_start_matches('=')
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|v| v.is_finite())
-        };
+        let bound = Bound::parse;
         let second = match op {
             "between" | "notBetween" => Some(bound(&b?)?),
             "equal" | "notEqual" | "greaterThan" | "greaterThanOrEqual" | "lessThan"
@@ -381,7 +366,16 @@ impl Limit {
             second,
         })
     }
-    fn accepts(&self, value: &str, numeric: bool) -> bool {
+    fn accepts(&self, value: &str, numeric: bool, resolve: impl Fn(&Bound) -> Option<f64>) -> bool {
+        let Some(a) = resolve(&self.first) else {
+            return true;
+        };
+        let second = if let Some(bound) = &self.second {
+            let Some(b) = resolve(bound) else { return true };
+            Some(b)
+        } else {
+            None
+        };
         let x = if self.length {
             value.chars().count() as f64
         } else {
@@ -400,7 +394,7 @@ impl Limit {
             }
             x
         };
-        let a = self.first;
+
         match self.op.as_str() {
             "equal" => x == a,
             "notEqual" => x != a,
@@ -408,9 +402,67 @@ impl Limit {
             "greaterThan" => x > a,
             "lessThanOrEqual" => x <= a,
             "greaterThanOrEqual" => x >= a,
-            _ => self
-                .second
-                .is_some_and(|b| (a.min(b)..=a.max(b)).contains(&x) == (self.op == "between")),
+            _ => {
+                second.is_some_and(|b| (a.min(b)..=a.max(b)).contains(&x) == (self.op == "between"))
+            }
+        }
+    }
+}
+
+enum Bound {
+    Number(f64),
+    Cell(Option<String>, String),
+}
+impl Bound {
+    fn parse(s: &str) -> Option<Self> {
+        let s = s.trim().trim_start_matches('=').trim();
+        if let Ok(n) = s.parse::<f64>() {
+            return n.is_finite().then_some(Self::Number(n));
+        }
+        let (sheet, addr) = match split_sheet_reference(s) {
+            Some((name, addr)) => (Some(name.to_string()), addr),
+            None => (None, s),
+        };
+        parse_address(addr)?;
+        Some(Self::Cell(sheet, addr.into()))
+    }
+}
+impl Rule {
+    fn shift(&self, address: &str, row: u32, col: u32) -> Option<(u32, u32)> {
+        let (base_r, base_c, _, _) = self.areas[0];
+        let (mut r, mut c) = parse_address(address)?;
+        if !address.trim_start_matches('$').contains('$') {
+            r = r.checked_add(row)?.checked_sub(base_r)?;
+        }
+        if !address.starts_with('$') {
+            c = c.checked_add(col)?.checked_sub(base_c)?;
+        }
+        (r > 0 && c > 0 && r <= 1048576 && c <= 16384).then_some((r, c))
+    }
+    fn resolve(
+        &self,
+        bound: &Bound,
+        sheets: &[Sheet],
+        index: usize,
+        row: u32,
+        col: u32,
+    ) -> Option<f64> {
+        match bound {
+            Bound::Number(v) => Some(*v),
+            Bound::Cell(name, addr) => {
+                let sheet = match name {
+                    Some(n) => sheets.iter().find(|s| s.name.eq_ignore_ascii_case(n))?,
+                    None => sheets.get(index)?,
+                };
+                let (r, c) = self.shift(addr, row, col)?;
+                let Some(cell) = sheet.cell(r, c).filter(|cell| !cell.value.is_empty()) else {
+                    return (!self.blank).then_some(0.);
+                };
+                if cell.value_type != 1 {
+                    return None;
+                }
+                cell.value.parse::<f64>().ok().filter(|v| v.is_finite())
+            }
         }
     }
 }

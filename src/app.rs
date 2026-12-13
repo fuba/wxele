@@ -356,7 +356,9 @@ mod format_editor_tests {
             .find(|(key, _)| key.starts_with("xl/worksheets/") && key.ends_with(".xml"))
             .unwrap();
         let xml = std::str::from_utf8(part).unwrap();
-        *part = xml.replace("</worksheet>", r#"<dataValidations count="3">
+        *part = xml.replace("</worksheet>", r#"<dataValidations count="4">
+            <dataValidation type="whole" sqref="F1:F2" showErrorMessage="1">
+                <formula1>$C$1</formula1><formula2>$E1</formula2></dataValidation>
             <dataValidation type="whole" sqref="B1" showErrorMessage="1">
                 <formula1>1</formula1><formula2>10</formula2></dataValidation>
             <dataValidation type="decimal" operator="greaterThan" sqref="C1" showErrorMessage="1">
@@ -374,6 +376,17 @@ mod format_editor_tests {
         }
         app.paste_sheet("10\t0.5\t日🍵", None);
         assert_eq!(app.tabs[0].undo.len(), 1, "{}", app.status);
+        app.select_cells((1, 5), (1, 5));
+        app.paste_sheet("5\t3\n2\t3", None);
+        assert!(app.status.contains("F2"), "{}", app.status);
+        assert_eq!(app.tabs[0].undo.len(), 1);
+        app.paste_sheet("5\t3\n2\t2", None);
+        app.paste_sheet("6\t4\n1\t2", None);
+        assert!(app.status.contains("F2"), "{}", app.status);
+        assert_eq!(app.tabs[0].undo.len(), 2, "{}", app.status);
+        assert!(app.check_list_value(0, 2, 6, "0").is_err());
+        assert!(app.check_list_value(0, 2, 6, "4").is_err());
+        assert!(app.check_list_value(0, 1, 6, "4").is_ok());
     }
 
     #[test]
