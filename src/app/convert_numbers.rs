@@ -1,0 +1,173 @@
+use super::*;
+
+fn numeric_text(input: &str) -> Option<(String, String)> {
+    use std::sync::OnceLock;
+    static AMOUNT: OnceLock<regex::Regex> = OnceLock::new();
+    let amount = AMOUNT.get_or_init(|| {
+        regex::Regex::new(
+            r"^([+-]?)([¥$]?)(0|[1-9][0-9]*|[1-9][0-9]{0,2}(?:,[0-9]{3})+)(?:\.([0-9]+))?([%円]?)$",
+        )
+        .unwrap()
+    });
+    let text = normalize_numeric_input(input.trim())
+        .replace('，', ",")
+        .replace('￥', "¥")
+        .replace('＄', "$");
+    let groups = amount.captures(&text)?;
+    let currency = &groups[2];
+    let suffix = &groups[5];
+    if !currency.is_empty() && !suffix.is_empty() {
+        return None;
+    }
+    let int = groups[3].replace(',', "");
+    let fraction = groups.get(4).map_or("", |m| m.as_str());
+    if int.len() + fraction.len() > 15 {
+        return None;
+    }
+    let sign = if &groups[1] == "-" { "-" } else { "" };
+    let mut digits = format!("{int}{fraction}");
+    let mut scale = fraction.len();
+    if suffix == "%" {
+        scale += 2;
+    }
+    if scale > 0 {
+        if scale >= digits.len() {
+            digits.insert_str(0, &"0".repeat(scale + 1 - digits.len()));
+        }
+        digits.insert(digits.len() - scale, '.');
+    }
+    let number = format!("{sign}{digits}");
+    let grouped = groups[3].contains(',') || !currency.is_empty() || suffix == "円";
+    let mut format = if grouped {
+        "#,##0".to_owned()
+    } else {
+        "0".to_owned()
+    };
+    if !fraction.is_empty() {
+        format.push('.');
+        format.push_str(&"0".repeat(fraction.len()));
+    }
+    if !currency.is_empty() {
+        format = format!("\"{currency}\"{format}");
+    }
+    if suffix == "円" {
+        format.push_str("\"円\"");
+    }
+    if suffix == "%" {
+        format.push('%');
+    }
+    if format == "0" {
+        format = "General".into();
+    }
+    Some((number, format))
+}
+
+impl App {
+    pub(super) fn convert_selected_numbers(&mut self) -> crate::Result<usize> {
+        let (top, left, bottom, right) = self.selected_range();
+        let Content::Sheets(sheets) = &self.doc().content else {
+            return Ok(0);
+        };
+        let sheet = &sheets[self.sheet];
+        let visible = self.filtered_sheet_rows(sheet);
+        let mut updates = Vec::new();
+        let mut rows = std::collections::BTreeSet::new();
+        let mut first = right;
+        let mut last = left;
+        for (addr, cell) in &sheet.cells {
+            if cell.value_type != 2
+                || cell.input.starts_with('=')
+                || cell.phonetic_text.is_some()
+                || !cell.rich_text_runs.is_empty()
+            {
+                continue;
+            }
+            let Some((r, c)) = parse_address(addr) else {
+                continue;
+            };
+            if !(top..=bottom).contains(&r)
+                || !(left..=right).contains(&c)
+                || visible.as_ref().is_some_and(|set| !set.contains(&r))
+                || sheet.row_hidden(r)
+                || sheet.column_hidden(c)
+            {
+                continue;
+            }
+            let raw = cell.input.strip_prefix('\'').unwrap_or(&cell.input);
+            if let Some((input, format)) = numeric_text(raw) {
+                first = first.min(c);
+                last = last.max(c);
+                rows.insert(r);
+                updates.push((r, c, input, format));
+            }
+        }
+        let count = updates.len();
+        if count == 0 {
+            return Ok(0);
+        }
+        if rows.len() as u64 * u64::from(last - first + 1) > crate::sheet_clipboard::MAX_CELLS {
+            return Err("変換する範囲を10万セル以内にしてください".into());
+        }
+        crate::sheet_clipboard::sorting::source_guard(
+            self.doc(),
+            sheet,
+            (*rows.first().unwrap(), first, *rows.last().unwrap(), last),
+        )?;
+        let mut next = self.doc().clone();
+        let Content::Sheets(sheets) = &mut next.content else {
+            unreachable!()
+        };
+        for (r, c, input, format) in updates {
+            let cell = sheets[self.sheet].ensure_cell(r, c);
+            cell.set_input(input);
+            if cell.style.number_format.eq_ignore_ascii_case("General")
+                || cell.style.number_format == "@"
+            {
+                cell.style.number_format = format;
+            }
+        }
+        next.dirty = true;
+        next.recalculate();
+        self.validate_block(
+            self.sheet,
+            &next,
+            (top, first, bottom, last),
+            Some(&rows),
+            true,
+        )?;
+        self.checkpoint_sheet_selection();
+        self.tabs[self.active].doc = next;
+        self.conditional_selected = None;
+        self.sync_cell();
+        self.persist();
+        Ok(count)
+    }
+}
+
+#[test]
+fn amount_grammar_preserves_codes_and_rejects_bad_grouping() {
+    for raw in [
+        "00123",
+        "０１２",
+        "1234567890123456",
+        "1,2",
+        "1,2345",
+        "=1+2",
+        "2027/02/03",
+        "1e3",
+        "¥100%",
+        "+81-3",
+        "1.2.3",
+    ] {
+        assert!(numeric_text(raw).is_none(), "{raw}");
+    }
+    for (raw, amount) in [
+        ("￥１，２３４", "1234"),
+        ("  −1,230.20 ", "-1230.20"),
+        ("５．２％", "0.052"),
+        ("100円", "100"),
+        ("0.5%", "0.005"),
+    ] {
+        assert_eq!(numeric_text(raw).unwrap().0, amount);
+    }
+}

@@ -19,6 +19,7 @@ mod picture_fit;
 mod row_filter;
 mod chart_sources;
 mod extended_bar;
+mod convert_numbers;
 mod formula_guide;
 mod grid_formula_input;
 mod name_editor;
@@ -31018,6 +31019,33 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn converting_amounts_recalculates_visible_rows_and_undoes_together() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        let sheet = &mut ss[0];
+        sheet.cells.clear();
+        for (row,input) in [(1,"'￥１，２３４"), (2,"'200"), (3,"'00123"), (4,"'300"), (5,"=SUM(A1:A4)")] {
+            sheet.ensure_cell(row,1).set_input(input.into());
+        }
+        sheet.ensure_cell(2,1).style.number_format = "@".into();
+        sheet.hidden_rows.insert(4);
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        app.select_cells((1,1),(1_048_576,1));
+        let _ = app.update(Message::ConvertNumbers);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        let cells = &ss[0].cells;
+        assert_eq!(cells["A1"].display,"¥1,234");
+        assert_eq!(cells["A5"].value,"1434");
+        assert_eq!(cells["A3"].input,"'00123");
+        assert_eq!(cells["A4"].input,"'300");
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cells["A2"].input,"'200");
+        assert_eq!(ss[0].cells["A5"].value,"0");
+    }
+
+    #[test]
     fn split_column_is_atomic_literal_and_undoable() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
@@ -38227,6 +38255,7 @@ pub enum Message {
     Merge,
     Sort(bool),
     RemoveDuplicates,
+    ConvertNumbers,
     SplitColumn(&'static str),
     SortHeader(bool),
     SortReading(bool),
@@ -51248,6 +51277,16 @@ impl App {
             }
             Message::Sort(ascending) => self.sort(ascending, false),
             Message::RemoveDuplicates => self.sort(true, true),
+            Message::ConvertNumbers => {
+                if self.doc().read_only || !self.cell_clipboard_available() { return Task::none(); }
+                if let Some(task) = self.rejected_cell_input() { return task; }
+                self.commit();
+                self.status = match self.convert_selected_numbers() {
+                    Ok(0) => "数値に変換できる文字列はありません".into(),
+                    Ok(count) => format!("{count} セルを数値に変換しました"),
+                    Err(error) => error,
+                };
+            }
             Message::SplitColumn(label) => {
                 if self.doc().read_only || !self.cell_clipboard_available() { return Task::none(); }
                 if self.filter_active {

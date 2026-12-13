@@ -201,7 +201,7 @@ fn equivalent_unicode_keys_keep_input_order_and_original_text() {
         }
     }
 }
-pub(super) fn source_guard(doc: &Document, sheet: &Sheet, area: PrintArea) -> Result<()> {
+pub(crate) fn source_guard(doc: &Document, sheet: &Sheet, area: PrintArea) -> Result<()> {
     if let Some((package, part)) = doc.package.as_ref().zip(sheet.source_part.as_ref()) {
         let xml = package.get(part)?;
         if let Some(data) = xml.child("sheetData") {

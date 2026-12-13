@@ -15961,7 +15961,15 @@ impl App {
                         , hint(pick_list(crate::ui_abi::COLUMN_DELIMITERS.map(|(label,_)| label),
                             None::<&'static str>, Message::SplitColumn)
                             .placeholder("列に分割").width(110).text_size(13).padding([5, 6]),
-                            "区切り文字を選ぶと、選択した1列を右側へ分割します。値は文字列として保持します。")
+                            "区切り文字を選ぶと、選択した1列を右側へ分割します。値は文字列として保持します。"),
+                        hint(button(column![
+                                text("123").size(17),
+                                text("数値に変換").size(12),
+                            ].align_x(iced::Alignment::Center))
+                            .padding([2, 5])
+                            .style(|_, status| toolbar_button(status))
+                            .on_press_maybe((!self.doc().read_only).then_some(Message::ConvertNumbers)),
+                            "表示中の文字列を数値に変換します。先頭ゼロ付きの番号や16桁以上の数字は残します。")
                     ].spacing(6).into());
                 data_groups[DataGroup::Summary as usize] = Some(
                     row![
