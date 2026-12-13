@@ -67,6 +67,8 @@ if [[ ${2:-} == workbook ]]; then
     click 290 225
     xdotool key --delay 140 shift+Down ctrl+d
     sleep .5
+    xdotool key --delay 180 ctrl+b
+    sleep .5
     # Fill E from D across the same gaps. Only the visible formulas may move.
     click 495 225
     xdotool key --delay 140 shift+Down shift+Right ctrl+r
@@ -76,6 +78,16 @@ if [[ ${2:-} == workbook ]]; then
 import sys, zipfile, xml.etree.ElementTree as ET
 with zipfile.ZipFile(sys.argv[1]) as src:
     root = ET.fromstring(src.read("xl/worksheets/wxele-sheet1.xml"))
+    styles = ET.fromstring(src.read("xl/styles.xml"))
+fonts = styles.find("{*}fonts")
+formats = styles.find("{*}cellXfs")
+def bold(address):
+    cell = root.find(f".//{{*}}c[@r='{address}']")
+    xf = formats[int(cell.get("s", "0"))]
+    flag = fonts[int(xf.get("fontId", "0"))].find("{*}b")
+    return flag is not None and flag.get("val") not in ("0", "false")
+flags = [bold(address) for address in ("B2", "B3", "B4")]
+assert flags == [True, False, True], flags
 cells = {c.get("r"): c.findtext("{*}v") for c in root.findall(".//{*}c")}
 print(cells)
 assert [cells[k] for k in ("B2", "B3", "B4", "D2", "D3", "D4", "D5")] == [

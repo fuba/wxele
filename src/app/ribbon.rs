@@ -412,14 +412,39 @@ fn font_toggles(style: &Style) -> [bool; 4] {
     ]
 }
 
-pub(super) fn range_formatting<'a>(
+impl App {
+    pub(super) fn selection_formatting<'a>(
+        &self,
+        sheet: &'a Sheet,
+        area: (u32, u32, u32, u32),
+        default: &'a Style,
+    ) -> Option<RangeFormatting<'a>> {
+        let visible = self.filtered_sheet_rows(sheet);
+        range_formatting_visible(sheet, area, default, visible.as_deref())
+    }
+}
+
+#[cfg(test)]
+fn range_formatting<'a>(
+    sheet: &'a Sheet,
+    area: (u32, u32, u32, u32),
+    default: &'a Style,
+) -> Option<RangeFormatting<'a>> {
+    range_formatting_visible(sheet, area, default, None)
+}
+
+fn range_formatting_visible<'a>(
     sheet: &'a Sheet,
     (r1, c1, r2, c2): (u32, u32, u32, u32),
     default: &'a Style,
+    visible: Option<&std::collections::BTreeSet<u32>>,
 ) -> Option<RangeFormatting<'a>> {
-    let area = u64::from(r2 - r1 + 1) * u64::from(c2 - c1 + 1);
+    let allowed = |r: u32| visible.is_none_or(|rows| rows.contains(&r));
+    let r1 = crate::cells::format_rows(r1, r2, visible).next()?;
+    let row_count = visible.map_or(r2 - r1 + 1, |rows| rows.range(r1..=r2).count() as u32);
+    let area = u64::from(row_count) * u64::from(c2 - c1 + 1);
     let sparse = area > MAX_CELL_FORMAT_RANGE;
-    let row_styles = sheet.row_styles.range(r1..=r2);
+    let row_styles = sheet.row_styles.range(r1..=r2).filter(|(r, _)| allowed(**r));
     let column_styles = sheet.column_styles.range(c1..=c2);
     let inherits_rows = row_styles.clone().next().is_some();
     let inherits_columns = column_styles.clone().next().is_some();
@@ -430,7 +455,7 @@ pub(super) fn range_formatting<'a>(
     let merged_targets = if sparse {
         None
     } else {
-        crate::cells::merged_format_targets(sheet, (r1, c1, r2, c2))
+        crate::cells::merged_format_targets(sheet, (r1, c1, r2, c2), visible)
     };
     let anchor = merged_targets
         .as_ref()
@@ -545,7 +570,7 @@ pub(super) fn range_formatting<'a>(
         }
     } else if sparse {
         let columns = c2 - c1 + 1;
-        let unstyled_rows = r2 - r1 + 1 - row_styles.clone().count() as u32;
+        let unstyled_rows = row_count - row_styles.clone().count() as u32;
         let unstyled_columns = columns - column_styles.clone().count() as u32;
         let mut row_overrides = std::collections::BTreeMap::<u32, u32>::new();
         let mut column_overrides = std::collections::BTreeMap::<u32, u32>::new();
@@ -570,13 +595,19 @@ pub(super) fn range_formatting<'a>(
             if first_row > last_row || first_column > last_column {
                 continue;
             }
-            if !observe(effective_style(top, left)) {
+            let count = visible.map_or(last_row - first_row + 1, |rows| {
+                rows.range(first_row..=last_row).count() as u32
+            });
+            if count == 0 {
+                continue;
+            }
+            if allowed(top) && !observe(effective_style(top, left)) {
                 return Some(formatting);
             }
             merge_budget = merge_budget.checked_sub(
-                u64::from(last_row - first_row + 1) * u64::from(last_column - first_column + 1),
+                u64::from(count) * u64::from(last_column - first_column + 1),
             )?;
-            for r in first_row..=last_row {
+            for r in crate::cells::format_rows(first_row, last_row, visible) {
                 for c in first_column..=last_column {
                     if covered.insert((r, c)) {
                         cover(r, c);
@@ -586,7 +617,7 @@ pub(super) fn range_formatting<'a>(
         }
         for (address, cell) in &sheet.cells {
             if let Some((r, c)) = parse_address(address)
-                && (r1..=r2).contains(&r)
+                && allowed(r) && (r1..=r2).contains(&r)
                 && (c1..=c2).contains(&c)
                 && !covered.contains(&(r, c))
             {
@@ -616,14 +647,14 @@ pub(super) fn range_formatting<'a>(
         observe(default);
         for (address, cell) in &sheet.cells {
             if parse_address(address)
-                .is_some_and(|(r, c)| (r1..=r2).contains(&r) && (c1..=c2).contains(&c))
+                .is_some_and(|(r, c)| allowed(r) && (r1..=r2).contains(&r) && (c1..=c2).contains(&c))
                 && !observe(&cell.style)
             {
                 break;
             }
         }
     } else {
-        'rows: for r in r1..=r2 {
+        'rows: for r in crate::cells::format_rows(r1, r2, visible) {
             for c in c1..=c2 {
                 if !observe(effective_style(r, c)) {
                     break 'rows;
@@ -759,7 +790,7 @@ impl App {
         };
         let Content::Sheets(sheets) = &self.doc().content else { return Message::Noop };
         let default = Cell::default().style;
-        let format = range_formatting(&sheets[self.sheet], self.selected_range(), &default);
+        let format = self.selection_formatting(&sheets[self.sheet], self.selected_range(), &default);
         if format.is_some_and(|f| f.font[index].is_none()) {
             Message::EnableCellFontStyle(item)
         } else {
@@ -9877,7 +9908,7 @@ impl App {
                     let sheet = &ss[self.sheet];
                     let (top, left, bottom, right) = self.selected_range();
                     let default = Cell::default().style;
-                    let format = range_formatting(sheet, (top, left, bottom, right), &default);
+                    let format = self.selection_formatting(sheet, (top, left, bottom, right), &default);
                     let editable = format.is_some() && !self.doc().read_only && !self.on_chart_sheet();
                     let common_code = format.and_then(|format| format.number_format);
                     let mixed_code = format.is_some() && common_code.is_none();
@@ -16909,7 +16940,7 @@ impl App {
         let default_style = Style::default();
         let default_cell_style = Cell::default().style;
         let formatting = match &self.doc().content {
-            Content::Sheets(sheets) => range_formatting(
+            Content::Sheets(sheets) => self.selection_formatting(
                 &sheets[self.sheet],
                 self.selected_range(),
                 &default_cell_style,

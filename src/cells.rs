@@ -7383,9 +7383,21 @@ pub(crate) struct MergeRows {
 
 /// Covered cells display the anchor's style. Include each intersected merge
 /// once, even when the anchor lies outside the selection.
+pub(crate) fn format_rows(
+    top: u32,
+    bottom: u32,
+    visible: Option<&BTreeSet<u32>>,
+) -> Box<dyn Iterator<Item = u32> + '_> {
+    match visible {
+        Some(rows) => Box::new(rows.range(top..=bottom).copied()),
+        None => Box::new(top..=bottom),
+    }
+}
+
 pub(crate) fn merged_format_targets(
     sheet: &Sheet,
     (top, left, bottom, right): PrintArea,
+    visible: Option<&BTreeSet<u32>>,
 ) -> Option<BTreeSet<(u32, u32)>> {
     if !sheet
         .merges
@@ -7397,7 +7409,7 @@ pub(crate) fn merged_format_targets(
     }
     let mut targets = BTreeSet::new();
     let mut merges = MergeRows::new(&sheet.merges);
-    for row in top..=bottom {
+    for row in format_rows(top, bottom, visible) {
         let mut active: Vec<_> = merges
             .at(row)
             .filter(|&(_, c1, _, c2)| c1 <= right && c2 >= left)
@@ -7406,7 +7418,9 @@ pub(crate) fn merged_format_targets(
         let mut column = left;
         for (r1, c1, _, c2) in active {
             targets.extend((column..c1).map(|col| (row, col)));
-            targets.insert((r1, c1));
+            if visible.is_none_or(|rows| rows.contains(&r1)) {
+                targets.insert((r1, c1));
+            }
             column = column.max(c2 + 1);
         }
         targets.extend((column..=right).map(|col| (row, col)));

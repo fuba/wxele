@@ -9363,6 +9363,48 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn filtered_formatting_skips_hidden_cells_and_dimension_defaults() {
+        let mut app = app();
+        for row in 1..=4 {
+            for (col, value) in [(1, if row == 3 { "大阪" } else { "東京" }), (2, "売上")] {
+                let _ = app.update(Message::Select(row, col));
+                let _ = app.update(Message::CellInput(value.into()));
+                app.commit();
+            }
+        }
+        let _ = app.update(Message::Filter("東京".into()));
+        let _ = app.update(Message::ApplyFilter);
+        let bold = |app: &App| {
+            let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+            [2, 3, 4].map(|row| sheets[0].cell(row, 2).unwrap().style.bold)
+        };
+        let _ = app.update(Message::Select(2, 2));
+        app.end = (4, 2);
+        let _ = app.update(Message::Bold);
+        assert_eq!(bold(&app), [true, false, true]);
+        let _ = app.update(Message::Bold);
+        assert_eq!(bold(&app), [false; 3]);
+        let (rows, columns) = app.doc().sheet_cell_limits();
+        let _ = app.update(Message::Select(1, 2));
+        app.end = (rows, 2);
+        let _ = app.update(Message::Bold);
+        assert_eq!(bold(&app), [true, false, true]);
+        let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+        assert!(!sheets[0].column_styles.contains_key(&2));
+        let _ = app.update(Message::Undo);
+        assert_eq!(bold(&app), [false; 3]);
+        let _ = app.update(Message::Select(2, 1));
+        app.end = (4, columns);
+        let _ = app.update(Message::Bold);
+        assert_eq!(bold(&app), [true, false, true]);
+        let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+        assert!(sheets[0].row_styles[&2].bold);
+        assert!(!sheets[0].row_styles.contains_key(&3));
+        let _ = app.update(Message::ClearCellFormatting);
+        assert_eq!(bold(&app), [false; 3]);
+    }
+
+    #[test]
     fn filtered_fill_uses_visible_series_positions_and_real_formula_addresses() {
         let mut app = app();
         for row in 1..=10 {
@@ -44661,6 +44703,7 @@ impl App {
                 (cell.has_current_phonetic() && is_phonetic_anchor(sheet, position))
                     .then_some((position, cell))
             });
+        let visible = self.filtered_sheet_rows(sheet);
         lookups.chain(
             Self::sheet_phonetic_cells(sheet)
                 .take(if small { 0 } else { usize::MAX })
@@ -44668,7 +44711,7 @@ impl App {
                     ((top..=bottom).contains(&row) && (left..=right).contains(&col))
                         || anchors.contains(&position)
                 }),
-        )
+        ).filter(move |((row, _), _)| visible.as_ref().is_none_or(|rows| rows.contains(row)))
     }
 
     fn use_selected_source(&mut self, report_error: bool) {
@@ -45410,7 +45453,7 @@ impl App {
         }
         let default = Cell::default().style;
         let Some(format) =
-            ribbon::range_formatting(&sheets[self.sheet], self.selected_range(), &default)
+            self.selection_formatting(&sheets[self.sheet], self.selected_range(), &default)
         else {
             self.status = "選択範囲が大きすぎます".into();
             return false;
@@ -45434,7 +45477,7 @@ impl App {
         let (rows, columns) = self.doc().sheet_cell_limits();
         if left == 1 && right == columns {
             Some(Axis::Row)
-        } else if top == 1 && bottom == rows {
+        } else if top == 1 && bottom == rows && !(self.filter_active && !self.filter.is_empty()) {
             Some(Axis::Column)
         } else {
             None
@@ -45458,7 +45501,11 @@ impl App {
             Axis::Row => (&sheet.row_styles, top, bottom),
             Axis::Column => (&sheet.column_styles, left, right),
         };
-        let count = u64::from(last - first + 1);
+        let visible = self.filtered_sheet_rows(sheet);
+        let allowed = |row: &u32| visible.as_ref().is_none_or(|rows| rows.contains(row));
+        let count = visible.as_ref().map_or(u64::from(last - first + 1), |rows| {
+            rows.range(first..=last).count() as u64
+        });
         if count > MAX_CELL_FORMAT_RANGE {
             self.status = "この範囲には書式を一括適用できません".into();
             return;
@@ -45487,7 +45534,7 @@ impl App {
             })
             .collect();
         let dimensions_with_exceptions = match axis {
-            Axis::Row => count - styles.range(first..=last).count() as u64,
+            Axis::Row => count - styles.range(first..=last).filter(|(row, _)| allowed(row)).count() as u64,
             Axis::Column => count,
         };
         if dimensions_with_exceptions * exceptions.len() as u64 > MAX_CELL_FORMAT_RANGE {
@@ -45499,7 +45546,7 @@ impl App {
             change(&mut next);
             (next != *style).then_some(next)
         };
-        let dimension_updates: Vec<_> = (first..=last)
+        let dimension_updates: Vec<_> = crate::cells::format_rows(first, last, visible.as_deref())
             .filter_map(|index| {
                 apply(styles.get(&index).unwrap_or(&default)).map(|style| (index, style))
             })
@@ -45524,13 +45571,14 @@ impl App {
                     sheet.cell_style(row, column).unwrap_or(&default),
                 )
             }))
+            .filter(|((row, _), _)| allowed(row))
             .filter_map(|(position, style)| apply(style).map(|style| (position, style)))
             .collect();
         // Row defaults take precedence. Keep column properties when adding a
         // new row default, and apply the change explicitly in styled rows
         // when a column default would be masked.
         if !exceptions.is_empty() {
-            for index in (first..=last)
+            for index in crate::cells::format_rows(first, last, visible.as_deref())
                 .filter(|index| matches!(axis, Axis::Column) || !styles.contains_key(index))
             {
                 for &(other, ref style) in &exceptions {
@@ -45582,7 +45630,12 @@ impl App {
             return;
         }
         let (r1, c1, r2, c2) = self.selected_range();
-        if (r2 - r1 + 1) as u64 * (c2 - c1 + 1) as u64 > MAX_CELL_FORMAT_RANGE {
+        let visible = match &self.doc().content {
+            Content::Sheets(sheets) => self.filtered_sheet_rows(&sheets[self.sheet]),
+            _ => None,
+        };
+        let count = visible.as_ref().map_or(r2 - r1 + 1, |rows| rows.range(r1..=r2).count() as u32);
+        if u64::from(count) * (c2 - c1 + 1) as u64 > MAX_CELL_FORMAT_RANGE {
             self.status = "選択範囲が大きすぎます".into();
             return;
         }
@@ -45599,11 +45652,11 @@ impl App {
                 }
             };
             if let Some(targets) =
-                crate::cells::merged_format_targets(&sheets[sheet], (r1, c1, r2, c2))
+                crate::cells::merged_format_targets(&sheets[sheet], (r1, c1, r2, c2), visible.as_deref())
             {
                 targets.into_iter().for_each(&mut update);
             } else {
-                (r1..=r2)
+                crate::cells::format_rows(r1, r2, visible.as_deref())
                     .flat_map(|row| (c1..=c2).map(move |col| (row, col)))
                     .for_each(update);
             }
@@ -52482,7 +52535,7 @@ impl App {
                         return Task::none();
                     };
                     let sheet = self.sheet;
-                    let changes =
+                    let mut changes =
                         match crate::cells::border_changes(&sheets[sheet], selection, preset, line)
                         {
                             Ok(changes) if changes.is_empty() => return Task::none(),
@@ -52492,6 +52545,12 @@ impl App {
                                 return Task::none();
                             }
                         };
+                    if let Some(rows) = self.filtered_sheet_rows(&sheets[sheet]) {
+                        changes.retain(|(row, _), _| rows.contains(row));
+                        if changes.is_empty() {
+                            return Task::none();
+                        }
+                    }
                     self.checkpoint_sheet_selection();
                     if let Content::Sheets(sheets) = &mut self.doc_mut().content {
                         for ((row, col), borders) in changes {
@@ -52848,7 +52907,7 @@ impl App {
                         return Task::none();
                     }
                     let default_style = Cell::default().style;
-                    let current = ribbon::range_formatting(
+                    let current = self.selection_formatting(
                         &sheets[self.sheet],
                         self.selected_range(),
                         &default_style,
@@ -53334,10 +53393,12 @@ impl App {
                 let sheet = &sheets[self.sheet];
                 let (top, left, bottom, right) = self.selected_range();
                 let (rows, columns) = self.doc().sheet_cell_limits();
+                let visible = self.filtered_sheet_rows(sheet);
+                let allowed = |row: &u32| visible.as_ref().is_none_or(|rows| rows.contains(row));
                 let clear_rows = left == 1 && right == columns;
-                let clear_columns = top == 1 && bottom == rows;
+                let clear_columns = visible.is_none() && top == 1 && bottom == rows;
                 let clears_defaults = (clear_rows
-                    && sheet.row_styles.range(top..=bottom).next().is_some())
+                    && sheet.row_styles.range(top..=bottom).any(|(row, _)| allowed(row)))
                     || (clear_columns && sheet.column_styles.range(left..=right).next().is_some());
                 let merge_anchors =
                     crate::cells::intersecting_merge_anchors(sheet, (top, left, bottom, right));
@@ -53347,7 +53408,7 @@ impl App {
                     .iter()
                     .filter_map(|(address, cell)| {
                         let (row, col) = parse_address(address)?;
-                        if !(merge_anchors.contains(&(row, col))
+                        if !allowed(&row) || !(merge_anchors.contains(&(row, col))
                             || (top..=bottom).contains(&row) && (left..=right).contains(&col))
                         {
                             return None;
@@ -53376,7 +53437,7 @@ impl App {
                     if clear_rows {
                         sheet
                             .row_styles
-                            .retain(|row, _| !(top..=bottom).contains(row));
+                            .retain(|row, _| !allowed(row) || !(top..=bottom).contains(row));
                     }
                     if clear_columns {
                         sheet
@@ -67126,7 +67187,7 @@ impl App {
             let formatting = if target == CellPalette::Borders {
                 None
             } else {
-                ribbon::range_formatting(&sheets[self.sheet], self.selected_range(), &default)
+                self.selection_formatting(&sheets[self.sheet], self.selected_range(), &default)
             };
             regions[WORKSPACE_REGION_PALETTE] = Some(ribbon::cell_palette(
                 target,
