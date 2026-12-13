@@ -349,6 +349,34 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn numeric_validation_checks_direct_and_atomic_paste() {
+        let mut app = app();
+        let mut package = formats::xlsx::write(app.doc()).unwrap();
+        let (_, part) = package.parts.iter_mut()
+            .find(|(key, _)| key.starts_with("xl/worksheets/") && key.ends_with(".xml"))
+            .unwrap();
+        let xml = std::str::from_utf8(part).unwrap();
+        *part = xml.replace("</worksheet>", r#"<dataValidations count="3">
+            <dataValidation type="whole" sqref="B1" showErrorMessage="1">
+                <formula1>1</formula1><formula2>10</formula2></dataValidation>
+            <dataValidation type="decimal" operator="greaterThan" sqref="C1" showErrorMessage="1">
+                <formula1>0</formula1></dataValidation>
+            <dataValidation type="textLength" operator="equal" sqref="D1" showErrorMessage="1">
+                <formula1>2</formula1></dataValidation></dataValidations></worksheet>"#).into_bytes();
+        app.tabs[0].doc = formats::xlsx::read(package).unwrap();
+        for bad in ["0", "2.5", "11", "'2", "NaN"] {
+            assert!(app.check_list_value(0, 1, 2, bad).is_err());
+        }
+        app.select_cells((1, 2), (1, 2));
+        for bad in ["2.5\t1\t東京", "1\t0\t東京", "1\t0.5\t東京都"] {
+            app.paste_sheet(bad, None);
+            assert!(app.tabs[0].undo.is_empty());
+        }
+        app.paste_sheet("10\t0.5\t日🍵", None);
+        assert_eq!(app.tabs[0].undo.len(), 1, "{}", app.status);
+    }
+
+    #[test]
     fn list_validation_keeps_range_paste_and_cut_atomic() {
         let mut app = app();
         let mut package = formats::xlsx::write(app.doc()).unwrap();

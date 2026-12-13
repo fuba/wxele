@@ -13,6 +13,7 @@ struct Rule {
     areas: Vec<PrintArea>,
     source: String,
     dropdown: bool,
+    limit: Option<Limit>,
     stop: bool,
     blank: bool,
     error: String,
@@ -35,14 +36,32 @@ fn read(doc: &Document, index: usize, package: &formats::Package, part: &str) ->
     let mut rules = vec![];
     for node in validations
         .elements()
-        .filter(|n| n.local() == "dataValidation" && n.attr("type") == Some("list"))
+        .filter(|n| n.local() == "dataValidation")
     {
         let Some(formula) = node.child("formula1") else {
             continue;
         };
         let text = formula.text();
         let mut source = text.trim().trim_start_matches('=').trim().to_owned();
-        if !source.starts_with('"') && !source.contains('!') && range(&source).is_none() {
+        let kind = node.attr("type").unwrap_or_default();
+        let limit = if kind == "list" {
+            None
+        } else {
+            let Some(limit) = Limit::parse(
+                kind,
+                node.attr("operator").unwrap_or("between"),
+                &source,
+                node.child("formula2").map(|n| n.text()),
+            ) else {
+                continue;
+            };
+            Some(limit)
+        };
+        if limit.is_none()
+            && !source.starts_with('"')
+            && !source.contains('!')
+            && range(&source).is_none()
+        {
             let entries =
                 names.get_or_insert_with(|| crate::defined_names::list(doc).unwrap_or_default());
             let Some(value) = [Some(index), None]
@@ -71,12 +90,18 @@ fn read(doc: &Document, index: usize, package: &formats::Package, part: &str) ->
         rules.push(Rule {
             areas,
             source,
-            dropdown: !yes("showDropDown"),
+            dropdown: limit.is_none() && !yes("showDropDown"),
+            limit,
             stop: yes("showErrorMessage") && node.attr("errorStyle").unwrap_or("stop") == "stop",
             blank: yes("allowBlank"),
             error: node
                 .attr("error")
-                .unwrap_or("リストの候補から選択してください")
+                .unwrap_or(match kind {
+                    "whole" => "指定条件に合う整数を入力してください",
+                    "decimal" => "指定条件に合う数値を入力してください",
+                    "textLength" => "文字数が指定条件に合いません",
+                    _ => "リストの候補から選択してください",
+                })
                 .to_owned(),
         });
     }
@@ -207,6 +232,16 @@ impl App {
             if value.is_empty() && rule.blank {
                 continue;
             }
+            if let Some(limit) = &rule.limit {
+                let numeric = !input.starts_with('\'')
+                    && !ss[index]
+                        .cell(r, c)
+                        .is_some_and(|v| v.style.number_format == "@");
+                if !limit.accepts(value, numeric) {
+                    return Err(format!("{}  {}", address(r, c), rule.error));
+                }
+                continue;
+            }
             if let Some(items) = rule.choices(ss, index, r, c)
                 && !items.iter().any(|s| s.eq_ignore_ascii_case(value))
             {
@@ -278,7 +313,9 @@ impl App {
                         if value.is_empty() && rule.blank {
                             continue;
                         }
-                        let allowed = if rule.fixed_source() {
+                        let allowed = if let Some(limit) = &rule.limit {
+                            limit.accepts(value, dest.is_some_and(|v| v.value_type == 1))
+                        } else if rule.fixed_source() {
                             let choices = fixed.get_or_insert_with(|| {
                                 rule.choices(after, self.sheet, r, c).map(|items| {
                                     items
@@ -307,5 +344,73 @@ impl App {
             }
         }
         Ok(())
+    }
+}
+
+struct Limit {
+    whole: bool,
+    length: bool,
+    op: String,
+    first: f64,
+    second: Option<f64>,
+}
+impl Limit {
+    fn parse(kind: &str, op: &str, a: &str, b: Option<String>) -> Option<Self> {
+        if !matches!(kind, "whole" | "decimal" | "textLength") {
+            return None;
+        }
+        let bound = |s: &str| {
+            s.trim()
+                .trim_start_matches('=')
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+        };
+        let second = match op {
+            "between" | "notBetween" => Some(bound(&b?)?),
+            "equal" | "notEqual" | "greaterThan" | "greaterThanOrEqual" | "lessThan"
+            | "lessThanOrEqual" => None,
+            _ => return None,
+        };
+        Some(Self {
+            whole: kind == "whole",
+            length: kind == "textLength",
+            op: op.into(),
+            first: bound(a)?,
+            second,
+        })
+    }
+    fn accepts(&self, value: &str, numeric: bool) -> bool {
+        let x = if self.length {
+            value.chars().count() as f64
+        } else {
+            if !numeric {
+                return false;
+            }
+            let Some(x) = value
+                .parse::<f64>()
+                .ok()
+                .or_else(|| ironcalc_base::numeric_input(value, "en").map(|(v, _)| v))
+            else {
+                return false;
+            };
+            if !x.is_finite() || self.whole && x.fract() != 0. {
+                return false;
+            }
+            x
+        };
+        let a = self.first;
+        match self.op.as_str() {
+            "equal" => x == a,
+            "notEqual" => x != a,
+            "lessThan" => x < a,
+            "greaterThan" => x > a,
+            "lessThanOrEqual" => x <= a,
+            "greaterThanOrEqual" => x >= a,
+            _ => self
+                .second
+                .is_some_and(|b| (a.min(b)..=a.max(b)).contains(&x) == (self.op == "between")),
+        }
     }
 }
