@@ -523,6 +523,33 @@ pub const FORMULA_RUBY_VISIBLE: u8 = 2;
 pub const FORMULA_RUBY_HIDDEN: u8 = 3;
 pub const FORMULA_RUBY_COLUMN: u8 = 4;
 pub const FORMULA_LIST_CHOICE: u8 = 5;
+pub const FUNCTION_BASE: u8 = 32;
+pub const FUNCTION_GUIDES: &[(&str, &str)] = &[
+    ("SUMIFS", "合計範囲,条件範囲1,条件1,…"),
+    ("COUNTIFS", "条件範囲1,条件1,…"),
+    ("AVERAGEIFS", "平均範囲,条件範囲1,条件1,…"),
+    ("SUMIF", "条件範囲,条件,[合計範囲]"),
+    ("COUNTIF", "条件範囲,条件"),
+    ("AVERAGEIF", "条件範囲,条件,[平均範囲]"),
+    ("IF", "条件,真の場合,[偽の場合]"),
+    ("IFERROR", "値,エラー時の値"),
+    ("VLOOKUP", "検索値,範囲,列番号,[近似一致]"),
+    ("HLOOKUP", "検索値,範囲,行番号,[近似一致]"),
+    ("INDEX", "範囲,行番号,[列番号]"),
+    ("MATCH", "検索値,範囲,[照合の型]"),
+    ("ROUND", "数値,桁数"),
+    ("ROUNDUP", "数値,桁数"),
+    ("ROUNDDOWN", "数値,桁数"),
+    ("SUBTOTAL", "集計方法,参照1,…"),
+    ("TEXT", "値,表示形式"),
+    ("DATE", "年,月,日"),
+    ("SUM", "数値1,…"),
+    ("AVERAGE", "数値1,…"),
+    ("COUNT", "値1,…"),
+    ("COUNTA", "値1,…"),
+    ("MAX", "数値1,…"),
+    ("MIN", "数値1,…"),
+];
 pub const GRID_CELL_DRAG_CLEAR_CLICK: u32 = 2;
 pub const GRID_CONTEXT_COMMIT: u32 = 2;
 pub const RIBBON_CHART_SHEET: i32 = 1 << 15;

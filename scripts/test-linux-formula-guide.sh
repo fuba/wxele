@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
+set -euo pipefail
+unset WAYLAND_DISPLAY
+scratch=$(mktemp -d)
+export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
+printf "地域,担当,売上,集計\n東京,佐藤,100,\n大阪,佐藤,200,\n東京,山田,300,\n東京,佐藤,400,\n" >"$scratch/input.csv"
+"$1" --open "$scratch/input.csv" --ribbon データ &
+app=$!
+trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; rm -rf -- "$scratch"' EXIT
+window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
+xdotool windowfocus --sync "$window"
+xdotool windowsize --sync "$window" 960 600
+sleep 1
+xdotool key --delay 120 ctrl+Home Right Right Right Down F2
+sleep 0.45
+paste() {
+    printf '%s' "$1" | xclip -selection clipboard -silent 2>"$scratch/clip.log"
+    sleep 0.15
+    xdotool key ctrl+v
+    sleep 0.4
+}
+paste '=IFERROR(SUMIFS(C2:C5,A2:A5,"東京",B2:B5,'
+paste '"佐藤"),0)'
+# Move into IFERROR and back without altering the nested formula.
+xdotool key --delay 70 Home Right Right Right Right Right Right Right Right Right End
+sleep 0.3
+xdotool key --delay 140 Return Up ctrl+c
+sleep 0.5
+actual=$(timeout 3 xclip -selection clipboard -o)
+printf 'Expected 500, copied %s\n' "$actual"
+test "$actual" = 500
+ISOLATED

@@ -220,6 +220,9 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
             let cursor = state.cursor();
             if state.is_focused() && cursor != before {
                 let selection = cursor.selection(&text_input::Value::new(input));
+                if input.starts_with('=') {
+                    shell.publish(Message::FormulaCursor(cursor));
+                }
                 shell.publish(Message::GridTextSelection(input.to_owned(), selection));
             }
         }

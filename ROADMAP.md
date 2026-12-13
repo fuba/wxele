@@ -50,6 +50,7 @@
 
 ## 0.2 の現状
 
+- 数式バーで24関数の引数を日本語で案内。Linux 仮想画面で SUMIFS の2組目の条件から IFERROR の第1引数への表示切り替えと、地域・担当別の売上合計を確認した。
 - Enter と Tab で選択範囲を縦・横に連続入力。scripts/test-linux-sequential-entry.sh で B2:C3 の4セルを順方向・逆方向に9回編集し、XLSX の再読込後に範囲内の値と入力セル数を確認。
 - XLSX のリスト入力規則を読み込み、数式バーに候補を表示。scripts/test-linux-validation.sh で直接指定の候補、範囲参照、多言語、先頭ゼロ、数式に見える文字列、停止指定、Ctrl+Enter の一括拒否、保存後の規則保持を検証。
 - 数値定数とセル参照による整数・小数・文字数の制限を直接入力（数式は再計算後）、範囲入力、貼り付け、フィルで判定。scripts/test-linux-numeric-validation.sh で保存後の値と規則を検査。

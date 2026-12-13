@@ -19,6 +19,7 @@ mod picture_fit;
 mod row_filter;
 mod chart_sources;
 mod extended_bar;
+mod formula_guide;
 mod grid_formula_input;
 mod name_editor;
 mod preview_wheel_zoom;
@@ -37936,6 +37937,7 @@ pub enum Message {
     },
     Extend(u32, u32),
     GridDragCell(u32, u32),
+    FormulaCursor(text_input::Cursor),
     GridTextSelection(String, Option<(usize, usize)>),
     GridShiftSelect(u32, u32),
     GridExtendAtEdge {
@@ -39505,6 +39507,7 @@ pub struct App {
     grid_quick_entry: bool,
     entry_area: Option<PrintArea>,
     grid_inline_edit: bool,
+    formula_cursor: Option<text_input::Cursor>,
     grid_text_selection: Option<(usize, usize)>,
     grid_selection_dragging: bool,
     grid_context_menu: Option<GridContextMenu>,
@@ -40656,6 +40659,7 @@ impl App {
             grid_quick_entry: false,
             entry_area: None,
             grid_inline_edit: false,
+            formula_cursor: None,
             grid_text_selection: None,
             grid_selection_dragging: false,
             grid_context_menu: None,
@@ -41414,6 +41418,7 @@ impl App {
         self.entry_area = None;
         self.grid_selection_dragging = false;
         self.grid_text_selection = None;
+        self.formula_cursor = None;
         self.formula_reference = None;
         self.formula_edit_origin = None;
         if self.print_target == PrintTarget::Selection
@@ -42217,6 +42222,7 @@ impl App {
         }
         self.grid_quick_entry = false;
         self.grid_text_selection = None;
+        self.formula_cursor = None;
         self.formula_reference = None;
         self.restore_formula_origin();
         let inline = std::mem::take(&mut self.grid_inline_edit);
@@ -42236,6 +42242,7 @@ impl App {
 
     fn commit(&mut self) {
         self.grid_text_selection = None;
+        self.formula_cursor = None;
         self.formula_reference = None;
         self.restore_formula_origin();
         if self.doc().read_only || self.on_chart_sheet() {
@@ -47950,6 +47957,7 @@ impl App {
             Message::CellInput(s) => {
                 if !self.doc().read_only {
                     self.grid_text_selection = None;
+                    self.formula_cursor = None;
                     self.formula_reference = None;
                     self.grid_quick_entry = false;
                     self.cell_input = s;
@@ -47964,6 +47972,7 @@ impl App {
                     }
                 }
             }
+            Message::FormulaCursor(cursor) => self.formula_cursor = Some(cursor),
             Message::GridTextSelection(input, selection) => {
                 if input == self.cell_input {
                     self.grid_text_selection = selection.filter(|(start, end)| start < end);
@@ -63686,6 +63695,7 @@ impl App {
             self.cell_input.push_str(&qualified);
         }
         self.cell_input.push_str(&reference.text());
+        self.formula_cursor = None;
     }
 
     fn finish_formula_reference(&mut self, cell: Option<(u32, u32)>) -> bool {
@@ -65450,6 +65460,12 @@ impl App {
                                 .on_press_maybe(pending_input.then_some(Message::ApplyCellDraft)),
                             text("ƒx").size(14).color(Color::from_rgb8(76, 85, 98)),
                             formula_input,
+                            pending_input.then(|| formula_guide::at_cursor(formula_value, self.formula_cursor)).flatten()
+                                .map(|(label, signature)| widget::tooltip(
+                                    text(label).size(13).color(Color::from_rgb8(24, 98, 69)),
+                                    container(text(signature).size(13)).padding(6).style(container::rounded_box),
+                                    widget::tooltip::Position::Bottom,
+                                )),
                             (editable && self.cell_clipboard_available() && !self.ruby_preedit)
                                 .then(|| self.list_choices()).flatten().map(|items| {
                                     widget::pick_list(items, None::<String>, Message::ChooseListValue)
