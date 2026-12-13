@@ -45,7 +45,7 @@ for name in session-recovery previous-version product-list household; do
 done
 for name in text-table column-filter filter-search validation numeric-validation range-entry sequential-entry invoice roster \
     invitation report word-shortcuts slide-show excel-pivots excel-charts legacy-estimate \
-    auto-sum reading-order duplicates split-column font-preference current-region formula-guide filtered-pdf picture-fit estimate; do
+    auto-sum reading-order duplicates split-column split-ruby font-preference current-region formula-guide filtered-pdf picture-fit estimate; do
     run_case "$name"
 done
 echo "Passed $passed workflows, failed ${#failures[@]}"

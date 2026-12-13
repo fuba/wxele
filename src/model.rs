@@ -871,7 +871,7 @@ fn equivalent_cell_graphemes(a: &str, b: &str) -> bool {
     a == b || a.nfc().eq(b.nfc())
 }
 
-fn cell_rich_text_slice(
+pub(crate) fn cell_rich_text_slice(
     runs: &[CellTextRun],
     span: std::ops::Range<usize>,
 ) -> impl Iterator<Item = CellTextRun> {
