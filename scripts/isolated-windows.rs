@@ -1,0 +1,285 @@
+// Windows-only test driver. Build with rustc --edition 2021.
+// No desktop switch, shared application state, global input or clipboard access.
+use std::{env, io, mem, path::PathBuf, ptr::null_mut};
+
+type Handle = *mut std::ffi::c_void;
+#[repr(C)]
+struct Startup {
+    size: u32,
+    reserved: *mut u16,
+    desktop: *mut u16,
+    title: *mut u16,
+    fields: [u32; 8],
+    show: u16,
+    reserved_len: u16,
+    reserved_ptr: *mut u8,
+    stdio: [Handle; 3],
+}
+#[repr(C)]
+struct Process {
+    process: Handle,
+    thread: Handle,
+    pid: u32,
+    tid: u32,
+}
+#[link(name = "user32")]
+extern "system" {
+    fn CreateDesktopW(
+        name: *const u16,
+        device: Handle,
+        mode: Handle,
+        flags: u32,
+        access: u32,
+        security: Handle,
+    ) -> Handle;
+    fn CloseDesktop(handle: Handle) -> i32;
+}
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateProcessW(
+        app: *const u16,
+        command: *mut u16,
+        security: Handle,
+        thread: Handle,
+        inherit: i32,
+        flags: u32,
+        env: Handle,
+        dir: Handle,
+        info: *const Startup,
+        result: *mut Process,
+    ) -> i32;
+    fn WaitForSingleObject(handle: Handle, timeout: u32) -> u32;
+    fn TerminateProcess(handle: Handle, code: u32) -> i32;
+    fn GetExitCodeProcess(handle: Handle, code: *mut u32) -> i32;
+    fn GetCurrentThreadId() -> u32;
+    fn CloseHandle(handle: Handle) -> i32;
+}
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+#[repr(C)]
+struct Target {
+    pid: u32,
+    window: Handle,
+}
+#[link(name = "user32")]
+extern "system" {
+    fn EnumDesktopWindows(
+        desk: Handle,
+        callback: unsafe extern "system" fn(Handle, isize) -> i32,
+        arg: isize,
+    ) -> i32;
+    fn GetWindowThreadProcessId(hwnd: Handle, pid: *mut u32) -> u32;
+    fn IsWindowVisible(hwnd: Handle) -> i32;
+    fn PostMessageW(hwnd: Handle, msg: u32, key: usize, data: isize) -> i32;
+    fn SetProcessDpiAwarenessContext(value: isize) -> i32;
+    fn GetThreadDesktop(id: u32) -> Handle;
+    fn SetThreadDesktop(desk: Handle) -> i32;
+    fn AttachThreadInput(src: u32, dst: u32, attach: i32) -> i32;
+    fn SetKeyboardState(keys: *const u8) -> i32;
+    fn GetDpiForWindow(hwnd: Handle) -> u32;
+    fn GetWindowTextW(hwnd: Handle, buf: *mut u16, size: i32) -> i32;
+}
+unsafe extern "system" fn find(hwnd: Handle, arg: isize) -> i32 {
+    let target = &mut *(arg as *mut Target);
+    let mut pid = 0;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == target.pid && IsWindowVisible(hwnd) != 0 && title(hwnd).contains("Wxele") {
+        target.window = hwnd;
+        return 0;
+    }
+    1
+}
+unsafe fn title(hwnd: Handle) -> String {
+    let mut buf = [0u16; 256];
+    let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), 256);
+    String::from_utf16_lossy(&buf[..n as usize])
+}
+fn delay(ms: u64) {
+    std::thread::sleep(std::time::Duration::from_millis(ms));
+}
+unsafe fn edit(desk: Handle, pid: u32, right: bool) -> bool {
+    let mut target = Target {
+        pid,
+        window: null_mut(),
+    };
+    for _ in 0..100 {
+        EnumDesktopWindows(desk, find, &mut target as *mut _ as isize);
+        if !target.window.is_null() {
+            break;
+        }
+        delay(100);
+    }
+    let w = target.window;
+    if w.is_null() {
+        return false;
+    }
+    delay(1200);
+    let dpi = GetDpiForWindow(w) as isize;
+    println!("{} dpi={dpi}", title(w));
+    let post = |msg, key, data| {
+        let mut owner = 0;
+        GetWindowThreadProcessId(w, &mut owner);
+        if owner == pid {
+            PostMessageW(w, msg, key, data);
+        }
+    };
+    let press = |key, scan: isize| {
+        post(0x100, key, 1 | (scan << 16));
+        delay(90);
+        post(0x101, key, 0xc0000001 | (scan << 16));
+        delay(350);
+    };
+    if right {
+        // Reopen at the saved selection B3 and move to E3.
+        for _ in 0..3 {
+            press(0x27, 0x14d);
+        }
+    } else {
+        // Enter 7 in B2. Enter advances to B3.
+        for (key, scan) in [(0x27, 0x14d), (0x28, 0x150), (0x37, 8), (13, 28)] {
+            press(key, scan);
+        }
+        if !title(w).contains('*') {
+            return false;
+        }
+    }
+    let mut owner = 0;
+    let tid = GetWindowThreadProcessId(w, &mut owner);
+    // Modifier state is local to the test thread and its own child only.
+    let original = GetThreadDesktop(GetCurrentThreadId());
+    if owner != pid || original.is_null() || SetThreadDesktop(desk) == 0 {
+        return false;
+    }
+    let ctrl = |key, scan| {
+        if AttachThreadInput(GetCurrentThreadId(), tid, 1) == 0 {
+            return false;
+        }
+        let mut keys = [0u8; 256];
+        keys[0x11] = 128;
+        keys[0xa2] = 128;
+        if SetKeyboardState(keys.as_ptr()) == 0 {
+            AttachThreadInput(GetCurrentThreadId(), tid, 0);
+            return false;
+        }
+        post(0x100, 0x11, 0x1d0001);
+        delay(120);
+        press(key, scan);
+        let cleared = SetKeyboardState([0; 256].as_ptr()) != 0;
+        post(0x101, 0x11, 0xc01d0001);
+        delay(120);
+        AttachThreadInput(GetCurrentThreadId(), tid, 0) != 0 && cleared
+    };
+    let filled = if right {
+        ctrl(0x52, 0x13)
+    } else {
+        ctrl(0x44, 0x20)
+    };
+    let ok = filled && title(w).contains('*') && ctrl(0x53, 0x1f);
+    SetThreadDesktop(original);
+    if !ok {
+        return false;
+    }
+    for _ in 0..50 {
+        let current = title(w);
+        if current.contains("Wxele") && !current.contains('*') {
+            println!("after save: {current}");
+            post(0x10, 0, 0);
+            return true;
+        }
+        delay(100);
+    }
+    false
+}
+
+fn main() -> io::Result<()> {
+    let args: Vec<_> = env::args().collect();
+    let editing = match &args[1..] {
+        [_, _, _] => false,
+        [_, _, _, flag] if matches!(flag.as_str(), "--sales" | "--sales-right") => true,
+        _ => {
+            return Err(io::Error::other(
+                "Usage: check.exe bundle input new-output-directory [--sales|--sales-right]",
+            ))
+        }
+    };
+    let exe = PathBuf::from(&args[1]).join("wxele.exe").canonicalize()?;
+    let input = PathBuf::from(&args[2]).canonicalize()?;
+    let out = PathBuf::from(&args[3]);
+    std::fs::create_dir(&out)?;
+    let out = env::current_dir()?.join(out);
+    env::set_var("LOCALAPPDATA", &out);
+    env::set_var("APPDATA", &out);
+    env::set_var("ICED_BACKEND", "tiny-skia");
+    let image = out.join("view.png");
+    let mut command = if editing {
+        let copy = out.join("sales.xlsx");
+        std::fs::copy(input, &copy)?;
+        wide(&format!(
+            r#""{}" --portable-fonts --open "{}""#,
+            exe.display(),
+            copy.display()
+        ))
+    } else {
+        wide(&format!(
+            r#""{}" --portable-fonts --open "{}" --capture "{}""#,
+            exe.display(),
+            input.display(),
+            image.display()
+        ))
+    };
+    let app = wide(exe.to_str().unwrap());
+    let mut name = wide(&format!(
+        "WxeleTest-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    unsafe {
+        assert_ne!(SetProcessDpiAwarenessContext(-4), 0);
+        let desk = CreateDesktopW(name.as_ptr(), null_mut(), null_mut(), 0, 0x01ff, null_mut());
+        if desk.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let mut info: Startup = mem::zeroed();
+        info.size = mem::size_of::<Startup>() as u32;
+        info.desktop = name.as_mut_ptr();
+        let mut child: Process = mem::zeroed();
+        if CreateProcessW(
+            app.as_ptr(),
+            command.as_mut_ptr(),
+            null_mut(),
+            null_mut(),
+            0,
+            0x08000000,
+            null_mut(),
+            null_mut(),
+            &info,
+            &mut child,
+        ) == 0
+        {
+            let error = io::Error::last_os_error();
+            CloseDesktop(desk);
+            return Err(error);
+        }
+        CloseHandle(child.thread);
+        let ok = !editing || edit(desk, child.pid, args[4] == "--sales-right");
+        let result = WaitForSingleObject(child.process, if ok { 30000 } else { 0 });
+        if result != 0 {
+            TerminateProcess(child.process, 1);
+            WaitForSingleObject(child.process, 5000);
+        }
+        let mut code = 1;
+        GetExitCodeProcess(child.process, &mut code);
+        CloseHandle(child.process);
+        CloseDesktop(desk);
+        assert_eq!((result, code), (0, 0));
+    }
+    if !editing {
+        println!("{} bytes: {}", image.metadata()?.len(), image.display());
+    }
+    Ok(())
+}

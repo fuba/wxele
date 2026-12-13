@@ -920,6 +920,15 @@ OS のファイルダイアログが使えない場合は、アプリ内のフ�
 
 生成時に現在のOSの禁止依存監査を行い、dependency-audit.txt と、全同梱ファイルの相対パス・サイズ・SHA256、Cargo.lockのSHA256を package-manifest.json に記録します。アーカイブ作成前に一覧とハッシュを検証します。展開後は `pwsh -NoProfile -File scripts/verify-package.ps1 -Bundle <展開先>` で検証できます。未記載ファイル・欠落・変更・重複パス・相対パスの逸脱・リンクを拒否します。macOS 配布物の実行ファイル名・CPU アーキテクチャ・6形式の関連付けは Windows・Linux からも検証できます。Unix 上では、macOS・Linux 用の配布物の実行権限も確認します。署名の確認と起動テストは macOS 上で行います。
 
+Windows の配布版を普段の画面に表示せずに検証する場合は、次のコマンドをリポジトリ直下で実行します。Windows 用 Rust と Python 3 を使います。`fixtures` には各形式のサンプルを `edited.xlsx`、`edited.xls`、`edited.docx`、`edited.doc`、`edited.pptx`、`edited.ppt` として用意し、最後の引数は未作成のディレクトリにします。
+
+```powershell
+rustc --edition 2021 scripts/isolated-windows.rs -o isolated-windows.exe
+python scripts/test-windows-isolated.py ./isolated-windows.exe ./wxele-0.1.0-windows-x64 ./fixtures ./windows-gui-check
+```
+
+検証ごとに Win32 の専用デスクトップを作成し、画面を切り替えずに起動した Wxele のウィンドウだけにキー操作を送ります。売上集計のコピーで B2 に 7 を入力し、B3 で Ctrl+D、Ctrl+S を実行します。保存したブックのコピーを再度開き、E3 で Ctrl+R、Ctrl+S を実行します。保存後の XML から数式・計算結果・選択位置を確認します。6形式の画面 PNG も保存し、画像の形式と寸法を検査します。実際の IME 操作や描画の正しさは別途確認が必要です。
+
 展開した配布物の起動と PDF 出力をまとめて確認するには、配布対象 OS のデスクトップで `scripts/verify-package-smoke.ps1` を実行します。`-Bundle` に展開先、`-InputFiles` に XLSX・XLS・DOCX・DOC・PPTX・PPT を各1件、`-OutputDirectory` に出力先を渡します。配布物の検証後、6形式の印刷 PDF を出力し、UTF-8 の CSV と UTF-16 の TSV で日本語、先頭ゼロ、引用符内の区切り文字を確認します。通常は表計算の起動画面も撮影します。画面を開かずに検証する場合は `-Headless` を指定します。OS 間で印刷 PDF を比較する場合は、文書が参照するフォントの版を揃え、両方で `-Locale ja-JP` のように同じロケールを指定できます。
 
 2環境の検査結果は `python3 scripts/compare-business-prints.py 出力先1 出力先2` で比較できます。同梱の見積書・請求書・案内状5例の1ページPDFを対象に、用紙寸法、Unicode に戻した文字、サイズ、位置、罫線や色などの描画指示を照合します。`--six-formats` を追加すると、同じ編集済み6形式から出力した xlsx.pdf、xls.pdf、docx.pdf、doc.pdf、pptx.pdf、ppt.pdf も比較します。ページ順、絵文字などの画像グリフの画素と透明度も対象です。指定書体の有無によって文字位置が異なる場合も不一致として報告します。埋め込みフォントの字形や実機の印刷結果は別途確認してください。
