@@ -6,6 +6,8 @@ pub use formulas::FormulaMove;
 mod moving;
 pub use moving::{move_range, move_range_between};
 mod rules;
+mod split;
+pub(crate) use split::split_column;
 pub mod sorting;
 pub const MAX_CELLS: u64 = 100_000;
 const MAX_TEXT: usize = 16 * 1024 * 1024;
@@ -1819,6 +1821,10 @@ pub fn parse_text(text: &str) -> Result<Vec<Vec<String>>> {
 }
 
 pub(crate) fn parse_delimited(text: &str, delimiter: char) -> Result<Vec<Vec<String>>> {
+    parse_record(text, delimiter, false)
+}
+
+fn parse_record(text: &str, delimiter: char, single: bool) -> Result<Vec<Vec<String>>> {
     if text.len() > MAX_TEXT {
         return Err("テキストが16 MiBを超えています".into());
     }
@@ -1858,6 +1864,7 @@ pub(crate) fn parse_delimited(text: &str, delimiter: char) -> Result<Vec<Vec<Str
                 return Err("貼り付けは10万セル以内で指定してください".into());
             }
             if ch != delimiter {
+                if single { return Err("引用符の外に改行があります".into()); }
                 if ch == '\r' && chars.peek() == Some(&'\n') {
                     chars.next();
                 }

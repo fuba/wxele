@@ -5658,7 +5658,7 @@ pub extern "C" fn data_group_plan(available: u32, page: u32) -> u64 {
     ) {
         let separator = matches!(
             group,
-            PivotPrint | SelectedPivot | PivotCaches | Sort | Filter | Summary
+            PivotPrint | SelectedPivot | PivotCaches | Sort | Filter | Cleanup | Summary
         );
         *slot = (group as u8 + 1) | (u8::from(separator) * ui_abi::DATA_GROUP_SEPARATOR);
     }
@@ -5685,6 +5685,7 @@ pub extern "C" fn data_group_label(index: u32) -> u64 {
         Some(PivotCaches) => "ピボットキャッシュ（ブック全体）",
         Some(Sort) => "並べ替え",
         Some(Filter) => "フィルター",
+        Some(Cleanup) => "データ整理",
         Some(Summary) => "集計",
         Some(Sheet) => "シート",
         None => return 0,

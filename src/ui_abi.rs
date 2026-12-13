@@ -1350,12 +1350,13 @@ pub enum DataGroup {
     PivotCaches,
     Sort,
     Filter,
+    Cleanup,
     Summary,
     Sheet,
 }
 
 impl DataGroup {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::PivotPrint,
         Self::Names,
         Self::Table,
@@ -1367,11 +1368,16 @@ impl DataGroup {
         Self::PivotCaches,
         Self::Sort,
         Self::Filter,
+        Self::Cleanup,
         Self::Summary,
         Self::Sheet,
     ];
 }
 
+pub const COLUMN_DELIMITERS: [(&str, char); 7] = [
+    ("カンマ", ','), ("タブ", '\t'), ("空白", ' '), ("全角空白", '　'),
+    ("セミコロン", ';'), ("縦棒", '|'), ("読点", '、'),
+];
 pub const DATA_GROUP_SEPARATOR: u8 = 0x80;
 
 #[derive(Clone, Copy)]

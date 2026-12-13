@@ -15954,9 +15954,14 @@ impl App {
                 );
                 data_groups[DataGroup::Sort as usize] = Some(sort_buttons.push(sort_fields).into());
                 data_groups[DataGroup::Filter as usize] =
-                    Some(row![filter_fields, filter_buttons,
+                    Some(row![filter_fields, filter_buttons].spacing(6).into());
+                data_groups[DataGroup::Cleanup as usize] = Some(row![
                         hint(command(IconKind::Remove, "重複削除", Message::RemoveDuplicates),
                             "同じ行は最初の1件を残します。比較列はキー列（空欄なら全列）。1セル選択時は表の先頭行を見出しとして残します。")
+                        , hint(pick_list(crate::ui_abi::COLUMN_DELIMITERS.map(|(label,_)| label),
+                            None::<&'static str>, Message::SplitColumn)
+                            .placeholder("列に分割").width(110).text_size(13).padding([5, 6]),
+                            "区切り文字を選ぶと、選択した1列を右側へ分割します。値は文字列として保持します。")
                     ].spacing(6).into());
                 data_groups[DataGroup::Summary as usize] = Some(
                     row![

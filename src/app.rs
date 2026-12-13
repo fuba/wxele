@@ -31018,6 +31018,35 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn split_column_is_atomic_literal_and_undoable() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        let s = &mut ss[0];
+        s.cells.clear();
+        s.ensure_cell(1,1).set_input("00123,\"東京,大阪\",=1+2".into());
+        s.ensure_cell(2,1).set_input("越南,👩‍💻".into());
+        s.ensure_cell(2,2).set_input("保持".into());
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        app.select_cells((1,1),(2,1));
+        let _ = app.update(Message::SplitColumn("カンマ"));
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        assert!(!ss[0].cells.contains_key("B1"));
+        assert_eq!(ss[0].cells["B2"].input, "保持");
+        ss[0].cells.remove("B2");
+        let _ = app.update(Message::SplitColumn("カンマ"));
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        let cells = &ss[0].cells;
+        assert_eq!(cells["A1"].value, "00123");
+        assert_eq!(cells["B1"].value, "東京,大阪");
+        assert_eq!(cells["C1"].value, "=1+2");
+        assert_eq!(cells["B2"].value, "👩‍💻");
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cells["A2"].input, "越南,👩‍💻");
+    }
+
+    #[test]
     fn duplicates_keep_first_row_and_shift_relative_formulas() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
@@ -38198,6 +38227,7 @@ pub enum Message {
     Merge,
     Sort(bool),
     RemoveDuplicates,
+    SplitColumn(&'static str),
     SortHeader(bool),
     SortReading(bool),
     SortColumn(String),
@@ -51218,6 +51248,34 @@ impl App {
             }
             Message::Sort(ascending) => self.sort(ascending, false),
             Message::RemoveDuplicates => self.sort(true, true),
+            Message::SplitColumn(label) => {
+                if self.doc().read_only || !self.cell_clipboard_available() { return Task::none(); }
+                if self.filter_active {
+                    self.status = "絞り込みを解除してから分割してください".into();
+                    return Task::none();
+                }
+                if let Some(task) = self.rejected_cell_input() { return task; }
+                self.commit();
+                let Some(&(_, delimiter)) = crate::ui_abi::COLUMN_DELIMITERS.iter().find(|(name, _)| *name == label) else {
+                    return Task::none();
+                };
+                let mut next = self.doc().clone();
+                match crate::sheet_clipboard::split_column(&mut next, self.sheet, self.selected_range(), delimiter)
+                    .and_then(|area| self.validate_transfer(&next, area, None).map(|_| area))
+                {
+                    Ok((top,left,bottom,right)) => {
+                        self.checkpoint_sheet_selection();
+                        self.tabs[self.active].doc = next;
+                        self.selected = (top,left);
+                        self.end = (bottom,right);
+                        self.conditional_selected = None;
+                        self.sync_cell();
+                        self.persist();
+                        self.status = format!("{label}で{}列に分割しました", right-left+1);
+                    }
+                    Err(error) => self.status = error,
+                }
+            }
             Message::SortHeader(v) => self.sort_header = v,
             Message::SortReading(v) => self.sort_reading = v,
             Message::SortColumn(v) => self.sort_column = v,
