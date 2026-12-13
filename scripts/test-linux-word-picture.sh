@@ -55,4 +55,53 @@ matrix = ops[i-1].split()
 assert matrix[-1] == b"cm" and list(map(float, matrix[:4])) == [72, 0, 0, 45], matrix
 print("DOCX inline picture: Japanese cursor position, transparency and 25.4 mm PDF width verified.")
 PY
+# Reopen the panel at the paragraph, resize, remove, then undo.
+move 50 185
+xdotool click 1
+move 540 72
+xdotool click 1
+sleep 0.6
+move 1280 532
+xdotool click 1
+xdotool key ctrl+a
+xdotool type --delay 80 50.8
+move 1380 532
+xdotool click 1
+sleep 0.6
+xdotool key ctrl+s
+sleep 1
+"$1" --export-print "$book" "$scratch/wide.pdf"
+move 50 185
+xdotool click 1
+move 540 72
+xdotool click 1
+sleep 0.6
+move 1275 575
+xdotool click 1
+sleep 0.6
+xdotool key ctrl+s
+sleep 1
+cp "$book" "$scratch/removed.docx"
+xdotool key ctrl+z
+sleep 0.6
+xdotool key ctrl+s
+sleep 1
+"$1" --export-print "$book" "$scratch/restored.pdf"
+python3 - "$scratch" <<'PY'
+from pathlib import Path
+import sys, runpy, zipfile
+root = Path(sys.argv[1])
+commands = runpy.run_path("scripts/compare-business-prints.py")["commands"]
+for name in ["wide", "restored"]:
+    ops = list(commands(root / (name + ".pdf")))
+    i, = [i for i, op in enumerate(ops) if isinstance(op, tuple) and op[0] == "picture"]
+    matrix = ops[i-1].split()
+    assert list(map(float, matrix[:4])) == [144, 0, 0, 90], (name, matrix)
+with zipfile.ZipFile(root / "removed.docx") as z:
+    assert b"wp:inline" not in z.read("word/document.xml")
+    assert "word/media/wxele-picture-1.png" not in z.namelist()
+    assert b"wxele-picture-1.png" not in z.read("word/_rels/document.xml.rels")
+    assert b"wxele-picture-1.png" not in z.read("[Content_Types].xml")
+print("DOCX picture sidebar: resize, remove and undo verified.")
+PY
 ISOLATED

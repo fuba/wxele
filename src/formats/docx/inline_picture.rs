@@ -82,7 +82,7 @@ pub(crate) fn insert(
     offset: usize,
     data: Vec<u8>,
     requested: Option<f32>,
-) -> Result<()> {
+) -> Result<u32> {
     let Content::Text(paragraphs) = &doc.content else {
         return Err(UNSUPPORTED.into());
     };
@@ -165,5 +165,252 @@ pub(crate) fn insert(
         String::from_utf8(root.bytes()).expect("XML is UTF-8"),
     ));
     doc.dirty = true;
+    Ok(id)
+}
+
+pub(crate) struct Selection {
+    pub paragraph: usize,
+    pub ordinal: usize,
+    pub count: usize,
+    pub offset: usize,
+    pub image: crate::header_footer::InlineImage,
+    source: Vec<u8>,
+}
+
+fn pictures(p: &Element) -> impl Iterator<Item = (usize, &Element)> {
+    p.children.iter().enumerate().filter_map(|(index, node)| {
+        let Node::Element(run) = node else {
+            return None;
+        };
+        if run.namespace_uri() != Some(W)
+            || run.local() != "r"
+            || run
+                .elements()
+                .any(|e| e.namespace_uri() != Some(W) || !matches!(e.local(), "rPr" | "drawing"))
+            || run.elements().filter(|e| e.local() == "drawing").count() != 1
+        {
+            return None;
+        }
+        let drawing = run.child_ns("drawing", W)?;
+        is_picture(drawing).then_some((index, drawing))
+    })
+}
+
+pub(crate) fn select(
+    doc: &Document,
+    paragraph: usize,
+    ordinal: usize,
+    id: Option<u32>,
+) -> Result<Selection> {
+    let package = write(doc)?;
+    let root = package.get("word/document.xml")?;
+    let mut ps = Vec::new();
+    body_paragraphs(root.child_ns("body", W).ok_or(UNSUPPORTED)?, &mut ps);
+    let p = *ps.get(paragraph).ok_or(UNSUPPORTED)?;
+    let choices: Vec<_> = pictures(p).collect();
+    let ordinal = if let Some(id) = id {
+        choices
+            .iter()
+            .position(|(_, d)| {
+                d.child_ns("inline", WP)
+                    .and_then(|i| i.child_ns("docPr", WP))
+                    .and_then(|pr| pr.attr("id")?.parse::<u32>().ok())
+                    == Some(id)
+            })
+            .ok_or(UNSUPPORTED)?
+    } else {
+        ordinal
+    };
+    let &(index, drawing) = choices
+        .get(ordinal)
+        .ok_or("この段落に編集できる行内画像はありません")?;
+    let colors = super::super::docx_theme::Theme::read(&package)
+        .map(|theme| theme.drawing_colors())
+        .unwrap_or_default();
+    let mut decoded = super::super::docx_headers::note_inline_pictures(
+        &package,
+        "word/document.xml",
+        &colors,
+        drawing,
+    );
+    let image = decoded
+        .inline
+        .pop()
+        .and_then(|(_, image)| image)
+        .ok_or("この画像は表示できません")?;
+    let offset = p.children[..index]
+        .iter()
+        .filter_map(|n| match n {
+            Node::Element(e) => Some(paragraph_text(e).chars().count()),
+            _ => None,
+        })
+        .sum();
+    Ok(Selection {
+        paragraph,
+        ordinal,
+        count: choices.len(),
+        offset,
+        image,
+        source: drawing.bytes(),
+    })
+}
+
+pub(crate) fn change(doc: &mut Document, selection: &Selection, width: Option<f32>) -> Result<()> {
+    let index = selection.paragraph;
+    if doc.read_only || section_vertical(doc, index)? {
+        return Err(UNSUPPORTED.into());
+    }
+    let dimensions = if let Some(width) = width {
+        let height = width * selection.image.height / selection.image.width;
+        let available = crate::layout::paragraph_widths(doc, index..index + 1)?[0];
+        let (_, page_height) = section_body_size(doc, index)?;
+        if !(1.0..=available).contains(&width) || !(0.01..=page_height - 18.).contains(&height) {
+            return Err("画像の幅または高さが印刷領域に収まりません".into());
+        }
+        Some((
+            (width * 12700.).round() as u32,
+            (height * 12700.).round() as u32,
+        ))
+    } else {
+        None
+    };
+    let package = write(doc)?;
+    let mut root = package.get("word/document.xml")?;
+    let mut removed = None;
+    let mut position = 0;
+    let mut changed = false;
+    visit_body_paragraphs_mut(root.child_ns_mut("body", W).ok_or(UNSUPPORTED)?, &mut |p| {
+        if position == index {
+            let (child, drawing) = pictures(p).nth(selection.ordinal).ok_or(UNSUPPORTED)?;
+            if drawing.bytes() != selection.source {
+                return Err("画像が変更されました。選択し直してください".into());
+            }
+            if let Some((cx, cy)) = dimensions {
+                let Node::Element(run) = &mut p.children[child] else {
+                    unreachable!()
+                };
+                let inline = run
+                    .child_ns_mut("drawing", W)
+                    .and_then(|d| d.child_ns_mut("inline", WP))
+                    .ok_or(UNSUPPORTED)?;
+                let extent = inline.child_ns_mut("extent", WP).ok_or(UNSUPPORTED)?;
+                extent.set("cx", &cx.to_string());
+                extent.set("cy", &cy.to_string());
+                let transform = inline
+                    .child_ns_mut("graphic", A)
+                    .and_then(|g| g.child_ns_mut("graphicData", A))
+                    .and_then(|g| g.child_ns_mut("pic", PIC))
+                    .and_then(|g| g.child_ns_mut("spPr", PIC))
+                    .and_then(|g| g.child_ns_mut("xfrm", A))
+                    .and_then(|g| g.child_ns_mut("ext", A))
+                    .ok_or(UNSUPPORTED)?;
+                transform.set("cx", &cx.to_string());
+                transform.set("cy", &cy.to_string());
+            } else {
+                let mut blips = Vec::new();
+                drawing.all("blip", &mut blips);
+                removed = blips
+                    .first()
+                    .and_then(|b| b.attr("r:embed"))
+                    .map(str::to_owned);
+                p.children.remove(child);
+            }
+            changed = true;
+        }
+        position += 1;
+        Ok(())
+    })?;
+    if let Some(id) = removed {
+        discard_unshared_image(doc, &package, &root, &id)?;
+    }
+    if !changed {
+        return Err(UNSUPPORTED.into());
+    }
+    doc.word_document_xml = Some(std::sync::Arc::new(
+        String::from_utf8(root.bytes()).expect("XML is UTF-8"),
+    ));
+    doc.dirty = true;
+    Ok(())
+}
+
+// Other drawings may reuse either the relationship or the same media part.
+fn discard_unshared_image(
+    doc: &mut Document,
+    package: &Package,
+    root: &Element,
+    id: &str,
+) -> Result<()> {
+    fn references(e: &Element, id: &str) -> bool {
+        e.attrs.iter().any(|(_, value)| value == id)
+            || e.elements().any(|child| references(child, id))
+    }
+    if references(root, id) {
+        return Ok(());
+    }
+    const RELS: &str = "word/_rels/document.xml.rels";
+    let mut rels = word_headers::relationships(package)?;
+    let Some(target) = rels
+        .elements()
+        .find(|r| {
+            r.attr("Id") == Some(id)
+                && r.attr("Type").is_some_and(|t| t.ends_with("/image"))
+                && r.attr("TargetMode") != Some("External")
+        })
+        .and_then(|r| r.attr("Target"))
+        .map(str::to_owned)
+    else {
+        return Ok(());
+    };
+    let path = super::super::resolve_part("word/document.xml", &target)?;
+    if !path.starts_with("word/media/") || !package.parts.contains_key(&path) {
+        return Ok(());
+    }
+    rels.children
+        .retain(|n| !matches!(n, Node::Element(e) if e.attr("Id")==Some(id)));
+    for name in package.parts.keys().filter(|name| name.ends_with(".rels")) {
+        let base = name.replace("/_rels/", "/");
+        let other;
+        let links = if name == RELS {
+            &rels
+        } else {
+            let Ok(tree) = package.get(name) else {
+                return Ok(());
+            };
+            other = tree;
+            &other
+        };
+        for link in links.elements() {
+            if link.attr("TargetMode") == Some("External") {
+                continue;
+            }
+            let Some(target) = link.attr("Target") else {
+                return Ok(());
+            };
+            let Ok(other) =
+                super::super::resolve_part(if name == "_rels/.rels" { "" } else { &base }, target)
+            else {
+                return Ok(());
+            };
+            if target.contains('%')
+                || other
+                    .split('#')
+                    .next()
+                    .unwrap_or("")
+                    .eq_ignore_ascii_case(&path)
+            {
+                return Ok(());
+            }
+        }
+    }
+    let mut types = package.get("[Content_Types].xml")?;
+    let part = format!("/{path}");
+    types.children.retain(|n| !matches!(n,Node::Element(e) if e.local()=="Override" && e.attr("PartName")==Some(&part)));
+    doc.word_parts.insert(RELS.into(), rels.bytes());
+    doc.word_parts
+        .insert("[Content_Types].xml".into(), types.bytes());
+    doc.word_parts.remove(&path);
+    if let Some(base) = &mut doc.package {
+        std::sync::Arc::make_mut(base).parts.remove(&path);
+    }
     Ok(())
 }

@@ -12416,6 +12416,11 @@ impl App {
                                 text_input("自動", &self.word_picture_width)
                                     .on_input_maybe(picture.then_some(Message::WordPictureWidth))
                                     .size(14).padding(4).width(80),
+                                command_toggle(
+                                    Picture, label(EditInlinePicture),
+                                    insert.enabled(EditInlinePicture).then_some(Message::BrowseWordPicture(0)),
+                                    self.word_picture_panel.is_some(),
+                                ),
                             ].spacing(5).align_y(iced::Alignment::Center),
                         ));
                         if let Some((index, _, _)) = paragraph

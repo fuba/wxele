@@ -36,6 +36,7 @@ mod ui_runtime;
 mod word_editor;
 mod word_header;
 mod word_table_panel;
+mod word_picture;
 mod word_typing;
 pub use crate::formats::pptx::SlideShapeCoordinate;
 pub use crate::formats::word_runs::RubyAlignment;
@@ -893,6 +894,38 @@ mod format_editor_tests {
         insert(&mut saved, 0, "前🌸後".len(), bytes, None).unwrap();
         formats::save(&mut saved, &path).unwrap();
         check(&formats::open(&path).unwrap(), 2);
+        *app.doc_mut() = formats::open(&path).unwrap();
+        app.sync();
+        let _ = app.update(Message::BrowseWordPicture(0));
+        assert!(app.word_picture_panel.is_some(), "{}", app.status);
+        let _ = app.update(Message::BrowseWordPicture(1));
+        let _ = app.update(Message::EditWordPictureWidth("50.8".into()));
+        let _ = app.update(Message::ChangeWordPicture(false));
+        let select = formats::docx::inline_picture::select;
+        let second = select(app.doc(), 0, 1, None).unwrap();
+        assert!((second.image.width - 144.).abs() < 0.01);
+        assert!((second.image.height - 96.).abs() < 0.01);
+        let mut shared = app.doc().clone();
+        let media = formats::word_package(&shared).unwrap().parts.keys()
+            .find(|k| k.ends_with(".jpg")).unwrap().clone();
+        shared.word_parts.insert("word/_rels/header1.xml.rels".into(), format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="photo" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="/{media}"/></Relationships>"#
+        ).into_bytes());
+        formats::docx::inline_picture::change(&mut shared, &second, None).unwrap();
+        assert!(formats::word_package(&shared).unwrap().parts.contains_key(&media));
+        check(&shared, 1);
+        let _ = app.update(Message::ChangeWordPicture(true));
+        check(app.doc(), 1);
+        let deleted = dir.join("削除.docx");
+        formats::save(&mut app.doc().clone(), &deleted).unwrap();
+        let reopened = formats::open(&deleted).unwrap();
+        check(&reopened, 1);
+        assert!(!formats::word_package(&reopened).unwrap().parts.keys().any(|k| k.ends_with(".jpg")));
+        let _ = app.update(Message::Undo);
+        check(app.doc(), 2);
+        assert!((select(app.doc(), 0, 1, None).unwrap().image.width - 144.).abs() < 0.01);
+        let _ = app.update(Message::Redo);
+        check(app.doc(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -39304,6 +39337,10 @@ pub enum Message {
     InsertWordTable,
     WordPictureWidth(String),
     InsertWordPicture,
+    BrowseWordPicture(i32),
+    CloseWordPicture,
+    EditWordPictureWidth(String),
+    ChangeWordPicture(bool),
     WordTableRow(WordTableRowEdit),
     WordTableCellFocus(usize),
     WordTableCellInput(usize, String),
@@ -40600,6 +40637,7 @@ pub struct App {
     paragraph_first: String,
     paragraph_indent_unit: &'static str,
     word_picture_width: String,
+    word_picture_panel: Option<word_picture::Panel>,
     word_table_rows: String,
     word_table_columns: String,
     word_table_width_drafts: [Option<ColumnDraft>; 2],
@@ -41775,6 +41813,7 @@ impl App {
             paragraph_first: "0".into(),
             paragraph_indent_unit: "pt",
             word_picture_width: String::new(),
+            word_picture_panel: None,
             word_table_rows: "3".into(),
             word_table_columns: "3".into(),
             word_table_width_drafts: [None, None],
@@ -42220,6 +42259,7 @@ impl App {
     }
 
     fn sync(&mut self) {
+        self.word_picture_panel = None;
         self.source_sheet = None;
         self.formula_reference = None;
         self.formula_edit_origin = None;
@@ -43055,6 +43095,7 @@ impl App {
         }
     }
     fn checkpoint(&mut self, group: bool) {
+        self.word_picture_panel = None;
         self.tabs[self.active].checkpoint(group)
     }
     fn checkpoint_sheet_selection(&mut self) {
@@ -54276,6 +54317,14 @@ impl App {
                 }
             }
             Message::WordPictureWidth(value) => self.word_picture_width = value,
+            Message::BrowseWordPicture(direction) => self.browse_word_picture(direction),
+            Message::CloseWordPicture => self.word_picture_panel = None,
+            Message::EditWordPictureWidth(width) => {
+                if let Some(panel) = &mut self.word_picture_panel {
+                    panel.width = width;
+                }
+            }
+            Message::ChangeWordPicture(remove) => self.change_word_picture(remove),
             Message::InsertWordPicture => {
                 if self.doc().read_only || self.doc().kind() != Kind::Document {
                     return Task::none();
@@ -54297,7 +54346,7 @@ impl App {
                 };
                 let Some(path) = self.choose_picture_path() else { return Task::none() };
                 let mut next = self.doc().clone();
-                let result = (|| -> crate::Result<()> {
+                let result = (|| -> crate::Result<u32> {
                     let Content::Text(ps) = &next.content else { unreachable!() };
                     let start: usize = ps[..index].iter().map(|p| p.text.len() + 1).sum();
                     let offset = word_typing::offset(&self.editor.text(), self.editor.cursor().position)
@@ -54306,10 +54355,11 @@ impl App {
                     formats::docx::inline_picture::insert(&mut next, index, offset, data, width)
                 })();
                 match result {
-                    Ok(()) => {
+                    Ok(id) => {
                         self.checkpoint(false);
                         *self.doc_mut() = next;
                         self.persist();
+                        self.show_word_picture(index, 0, Some(id));
                         self.status = "行内画像を挿入しました。印刷プレビューで確認し、DOCX で保存してください".into();
                     }
                     Err(error) => self.status = error,
@@ -67276,7 +67326,7 @@ impl App {
                     .height(Length::Fill);
                 column![]
                     .extend(self.word_table_panel())
-                    .push(editor)
+                    .push(row![editor].extend(self.picture_sidebar()).height(Length::Fill))
                     .height(Length::Fill)
                     .into()
             }
