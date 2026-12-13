@@ -3186,6 +3186,48 @@ impl App {
                     .spacing(8)
                     .align_y(iced::Alignment::Center),
                 );
+                if let Ok(titles) = formats::xlsx::print_title_settings(
+                    &sheets[index], sheets, self.doc().package.as_deref(),
+                ) {
+                    for (column, label, current) in [
+                        (false, "繰り返し行", &titles.repeat_rows),
+                        (true, "繰り返し列", &titles.repeat_columns),
+                    ] {
+                        let mut options = vec!["なし".to_owned()];
+                        for end in 1..=5 {
+                            let region = if column {
+                                PrintRegion::Columns(1, end)
+                            } else {
+                                PrintRegion::Rows(1, end)
+                            };
+                            options.push(region.reference(false));
+                        }
+                        if index == self.sheet {
+                            let (r, c, z, d) = self.selected_range();
+                            let selected = if column {
+                                PrintRegion::Columns(c, d)
+                            } else {
+                                PrintRegion::Rows(r, z)
+                            }.reference(false);
+                            if !options.contains(&selected) {
+                                options.push(selected);
+                            }
+                        }
+                        let active = if current.is_empty() { options[0].clone() } else { current.clone() };
+                        let picker = pick_list(options, Some(active), move |value: String| {
+                            Message::PreviewTitles(column, if value == "なし" { String::new() } else { value })
+                        })
+                        .text_size(ui_runtime::preview_toolbar(kind, 0).text_size)
+                        .padding([4, 6])
+                        .width(106)
+                        .style(toolbar_picker);
+                        header = header.push(
+                            row![widget::Space::new().width(8), text(label).size(13), picker]
+                                .spacing(4)
+                                .align_y(iced::Alignment::Center),
+                        );
+                    }
+                }
             }
         }
         let header: Element<'_, Message> = if split_tabs {

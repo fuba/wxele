@@ -69,7 +69,14 @@ check_print() {
     if [[ $route != layout ]]; then
         keys ctrl+p
         sleep 0.7
-        if [[ $route == center ]]; then
+        if [[ $route == titles ]]; then
+            case "$2" in
+                rows) click 696 79; click 696 137 ;;
+                both) click 875 79; click 875 137 ;;
+                columns) click 696 79; click 696 107 ;;
+                off) click 875 79; click 875 107 ;;
+            esac
+        elif [[ $route == center ]]; then
             case "$2" in
                 horizontal|vertical) click 191 79 ;;
                 both|off) click 279 79 ;;
@@ -175,6 +182,33 @@ if sys.argv[3] == "center":
     assert abs(left-(right if horizontal else 0))<0.02
     assert abs(top-(bottom if vertical else 0))<0.02
     sys.exit(0)
+if sys.argv[3] == "titles":
+    repeat_rows = mode in ("rows", "both")
+    repeat_columns = mode in ("columns", "both")
+    assert settings["repeat_rows"] == ("1:1" if repeat_rows else ""), settings
+    assert settings["repeat_columns"] == ("A:A" if repeat_columns else ""), settings
+    pages = []
+    for item in commands(root/"print.pdf"):
+        if isinstance(item,tuple) and item[0]=="page":
+            pages.append([])
+        elif isinstance(item,str):
+            pages[-1].append(item)
+    assert len(pages) >= 4, len(pages)
+    details = []
+    for page in pages:
+        text = "".join(page)
+        values = re.findall(r"R(\d{3})C(\d{2})", text)
+        assert values, text[:80]
+        rows = sorted({int(r) for r,c in values})
+        cols = sorted({int(c) for r,c in values})
+        assert len(values) == len(rows)*len(cols) == len(set(values))
+        assert (1 in cols) == (repeat_columns or 2 in cols), cols
+        headers = [int(n) for n in re.findall(r"項目(\d+)", text)]
+        assert headers == (cols if repeat_rows or 1 in rows else []), (headers, cols)
+        details.extend((int(r),int(c)) for r,c in values if c!="01" or 2 in cols)
+    assert sorted(details) == [(r,c) for r in range(1,131) for c in range(1,11)]
+    print(mode, len(pages), "pages with all 1300 detail cells")
+    sys.exit(0)
 landscape = sys.argv[3] == "orientation" and mode != "actual"
 assert settings["landscape"] == landscape, settings
 media = re.findall(rb"/MediaBox\s*\[0(?:\.0+)? 0(?:\.0+)? ([0-9.]+) ([0-9.]+)\]", (root/"print.pdf").read_bytes())
@@ -214,6 +248,10 @@ else:
 PY
     if [[ -n $fixtures ]]; then cp -- "$book" "$fixtures/fit-$2.$BOOK_EXT"; fi
 }
+if [[ $route == titles ]]; then
+    for mode in rows both columns off; do check_print 0 "$mode"; done
+    exit 0
+fi
 if [[ $route == center ]]; then
     for mode in horizontal both vertical off; do check_print 0 "$mode"; done
     exit 0

@@ -20072,6 +20072,58 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn preview_titles_target_displayed_sheet_and_keep_other_drafts() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+        let mut other = Sheet::new("売上明細");
+        other.print.range = "A1:L120".into();
+        other.ensure_cell(1, 1).input = "商品".into();
+        sheets.push(other);
+        app.doc_mut().recalculate();
+        let _ = app.update(Message::PrintTarget(PrintTarget::Workbook));
+        let _ = app.update(Message::RepeatColumns("B:C".into()));
+        assert!(app.build_preview(), "{}", app.status);
+        app.go_to_preview_page(app.pages.len() - 1);
+        let _ = app.update(Message::PreviewTitles(true, "A:B".into()));
+        assert_eq!(app.preview_setup_sheet(), Some(1));
+        assert_eq!(app.sheet, 0);
+        assert_eq!(app.repeat_title_input(1, app.settings()), "B:C");
+        let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+        assert!(sheets[0].print.repeat_columns.is_empty());
+        assert_eq!(sheets[1].print.repeat_columns, "A:B");
+        let _ = app.update(Message::PreviewTitles(true, "1:1".into()));
+        assert_eq!(app.tabs[0].undo.len(), 1);
+        assert_eq!(app.preview_setup_sheet(), Some(1));
+    }
+
+    #[test]
+    fn preview_titles_preserve_formula_on_other_axis_and_allow_undo() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+        let sheet = &mut sheets[0];
+        sheet.ensure_cell(1, 3).input = "1".into();
+        sheet.print.range = "A1:H120".into();
+        sheet.print.repeat_columns = "A:A".into();
+        sheet.print.print_title_formula = Some("OFFSET($A:$A,0,$C$1-1)".into());
+        app.doc_mut().recalculate();
+        let _ = app.update(Message::RepeatRows("3:4".into()));
+        assert!(app.build_preview(), "{}", app.status);
+        for _ in 0..2 {
+            let _ = app.update(Message::PreviewTitles(false, "1:2".into()));
+            assert!(app.preview);
+        }
+        assert_eq!(app.tabs[0].undo.len(), 1);
+        assert_eq!(app.settings().repeat_rows, "1:2");
+        assert!(!app.repeat_title_draft_dirty[0]);
+        assert_eq!(app.settings().print_title_formula.as_deref(), Some("OFFSET($A:$A,0,$C$1-1),'Sheet1'!$1:$2"));
+        let _ = app.update(Message::PreviewTitles(false, String::new()));
+        assert_eq!(app.settings().print_title_formula.as_deref(), Some("OFFSET($A:$A,0,$C$1-1)"));
+        app.clear_preview_pages();
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.settings().repeat_rows, "1:2");
+    }
+
+    #[test]
     fn preview_centering_is_independent_per_axis_and_per_sheet() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
@@ -38990,6 +39042,7 @@ pub enum Message {
     RepeatColumns(String),
     ApplyRepeatTitles(bool),
     RepeatTitlesFromSelection(bool),
+    PreviewTitles(bool, String),
     ClearUnsupportedPrintTitles,
     RowBreaks(String),
     PartialBreakDraft(String),
@@ -46669,6 +46722,10 @@ impl App {
         let original = settings.clone();
         change(settings);
         if *settings == original { return; }
+        let titles_changed = [
+            settings.repeat_rows != original.repeat_rows,
+            settings.repeat_columns != original.repeat_columns,
+        ];
         let margins_changed = settings.page_margins() != original.page_margins();
         let paper_changed = settings.paper != original.paper
             || settings.custom_paper != original.custom_paper;
@@ -46682,6 +46739,11 @@ impl App {
         self.checkpoint(false);
         let Content::Sheets(sheets) = &mut self.doc_mut().content else { return };
         sheets[index].print = updated;
+        if index == self.sheet {
+            for (axis, changed) in titles_changed.into_iter().enumerate() {
+                if changed { self.repeat_title_draft_dirty[axis] = false; }
+            }
+        }
         if margins_changed && index == self.sheet {
             self.all_margins_draft = None;
             self.margin_drafts[..4].fill(None);
@@ -55176,17 +55238,35 @@ impl App {
                 self.status = "未対応の繰り返し見出しを解除しました".into();
                 self.persist();
             }
-            Message::ApplyRepeatTitles(column) | Message::RepeatTitlesFromSelection(column) => {
+            Message::ApplyRepeatTitles(column)
+            | Message::RepeatTitlesFromSelection(column)
+            | Message::PreviewTitles(column, _) => {
                 if self.doc().read_only || self.doc().kind() != Kind::Spreadsheet {
                     return Task::none();
                 }
-                let Ok(settings) = self.effective_print_title_settings() else {
+                let preview_input = match &message {
+                    Message::PreviewTitles(_, value) => Some(value.as_str()),
+                    _ => None,
+                };
+                let target = if preview_input.is_some() {
+                    let Some(target) = self.preview_setup_sheet() else { return Task::none() };
+                    target
+                } else {
+                    self.sheet
+                };
+                let doc = self.doc();
+                let Content::Sheets(sheets) = &doc.content else { return Task::none() };
+                let Ok(settings) = formats::xlsx::print_title_settings(
+                    &sheets[target], sheets, doc.package.as_deref(),
+                ) else {
                     self.status = "繰り返し見出しを解決できないため設定を変更できません".into();
                     return Task::none();
                 };
                 let index = usize::from(column);
                 let selected;
-                let input = if matches!(message, Message::RepeatTitlesFromSelection(_)) {
+                let input = if let Some(input) = preview_input {
+                    input
+                } else if matches!(message, Message::RepeatTitlesFromSelection(_)) {
                     let (r1, c1, r2, c2) = self.selected_range();
                     let region = if column {
                         PrintRegion::Columns(c1, c2)
@@ -55201,10 +55281,7 @@ impl App {
                 let value = if input.is_empty() {
                     String::new()
                 } else {
-                    let Content::Sheets(sheets) = &self.doc().content else {
-                        return Task::none();
-                    };
-                    let sheet_name = &sheets[self.sheet].name;
+                    let sheet_name = &sheets[target].name;
                     let input = input.strip_prefix(['=', '＝']).map_or(input, str::trim_start);
                     let references: Option<Vec<_>> = formats::xlsx::print_area_draft_members(input)
                         .into_iter()
@@ -55244,14 +55321,10 @@ impl App {
                     &settings.repeat_rows
                 };
                 if current != &value {
-                    let doc = self.doc();
-                    let Content::Sheets(sheets) = &doc.content else {
-                        return Task::none();
-                    };
                     let formula = match formats::xlsx::replace_print_title_axis(
-                        &sheets[self.sheet],
+                        &sheets[target],
                         sheets,
-                        self.sheet,
+                        target,
                         doc.package.as_deref(),
                         column,
                         &value,
@@ -55266,21 +55339,28 @@ impl App {
                         settings.repeat_rows.clone(),
                         settings.repeat_columns.clone(),
                     );
-                    self.checkpoint_sheet_selection();
-                    let settings = self.settings_mut();
-                    settings.print_title_formula = formula;
-                    settings.unsupported_print_titles.clear();
-                    settings.repeat_rows = rows;
-                    settings.repeat_columns = columns;
-                    if column {
-                        settings.repeat_columns = value.clone();
-                    } else {
-                        settings.repeat_rows = value.clone();
+                    let apply = |settings: &mut PrintSettings| {
+                        settings.print_title_formula = formula;
+                        settings.unsupported_print_titles.clear();
+                        settings.repeat_rows = rows;
+                        settings.repeat_columns = columns;
+                        if column {
+                            settings.repeat_columns = value.clone();
+                        } else {
+                            settings.repeat_rows = value.clone();
+                        }
+                    };
+                    if preview_input.is_some() {
+                        self.apply_preview_page_setup(apply);
+                        return Task::none();
                     }
+                    self.checkpoint_sheet_selection();
+                    apply(self.settings_mut());
                     self.clear_output_pagination();
                     self.status = "繰り返し見出しを適用しました".into();
                     self.persist();
                 }
+                if preview_input.is_some() { return Task::none(); }
                 self.repeat_title_drafts[index] = value;
                 self.repeat_title_draft_dirty[index] = false;
             }
