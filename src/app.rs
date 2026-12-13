@@ -19790,7 +19790,7 @@ mod format_editor_tests {
         assert!(app.build_preview(), "{}", app.status);
         let before = app.pages.len();
         app.go_to_preview_page(before - 1);
-        assert_eq!(app.preview_scale_sheet(), Some(1));
+        assert_eq!(app.preview_setup_sheet(), Some(1));
         app.print_pages_draft = "1".into();
         let _ = app.update(Message::PreviewScale(PreviewScale::Page));
         assert_eq!(app.preview_page_label(), Some("明細"));
@@ -19802,7 +19802,20 @@ mod format_editor_tests {
         assert_eq!(sheets[1].print.fit_pages, Some([1,1]));
         let _ = app.update(Message::PreviewScale(PreviewScale::Page));
         assert_eq!(app.tabs[0].undo.len(), 1);
+        let _ = app.update(Message::PreviewLandscape(true));
+        assert_eq!(app.preview_paper().unwrap().0, "A4 横");
+        assert_eq!(app.preview_page_label(), Some("明細"));
+        assert!(!app.settings().landscape);
+        let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+        assert!(sheets[1].print.landscape);
+        assert_eq!(sheets[1].print.fit_pages, Some([1, 1]));
+        let _ = app.update(Message::PreviewLandscape(true));
+        assert_eq!(app.tabs[0].undo.len(), 2);
         app.clear_preview_pages();
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+        assert!(!sheets[1].print.landscape);
+        assert!(sheets[1].print.fit_width);
         let _ = app.update(Message::Undo);
         let Content::Sheets(sheets) = &app.doc().content else { panic!() };
         assert!(!sheets[1].print.fit_width);
@@ -38399,6 +38412,7 @@ pub enum Message {
     PreviewPageDraft(String),
     PreviewZoom(PreviewZoom),
     PreviewScale(PreviewScale),
+    PreviewLandscape(bool),
     PreviewWheel(crate::ui_abi::PreviewScroll, mouse::ScrollDelta),
     PreviewZoomWheel(f32, mouse::ScrollDelta),
     PreviewZoomModifier(bool),
@@ -46155,7 +46169,7 @@ impl App {
         self.build_preview_with_anchor(physical, page_index, None, false)
     }
 
-    fn preview_scale_sheet(&self) -> Option<usize> {
+    fn preview_setup_sheet(&self) -> Option<usize> {
         if !self.preview_physical || self.doc().read_only || self.print_target == PrintTarget::SelectedChart {
             return None;
         }
@@ -46165,23 +46179,30 @@ impl App {
     }
 
     fn apply_preview_scale(&mut self, preset: PreviewScale) {
-        let Some(index) = self.preview_scale_sheet() else { return };
-        let Content::Sheets(sheets) = &mut self.doc_mut().content else { return };
-        let settings = &mut sheets[index].print;
-        let original = settings.clone();
-        match preset {
+        self.apply_preview_page_setup(|settings| match preset {
             PreviewScale::Actual => {
-                if !settings.fit_width && settings.scale == 1. { return; }
                 settings.fit_width = false;
                 settings.scale = 1.;
             }
             PreviewScale::Width | PreviewScale::Page => {
                 let target = [1, u32::from(preset == PreviewScale::Page)];
-                if settings.fit_width && settings.fit_pages.unwrap_or([1, 0]) == target { return; }
-                settings.fit_width = true;
-                settings.fit_pages = Some(target);
+                if !settings.fit_width || settings.fit_pages.unwrap_or([1, 0]) != target {
+                    settings.fit_width = true;
+                    settings.fit_pages = Some(target);
+                }
             }
-        }
+        });
+    }
+
+    fn apply_preview_page_setup(&mut self, change: impl FnOnce(&mut PrintSettings)) {
+        let Some(index) = self.preview_setup_sheet() else { return };
+        let Content::Sheets(sheets) = &mut self.doc_mut().content else { return };
+        let settings = &mut sheets[index].print;
+        let original = settings.clone();
+        change(settings);
+        if *settings == original { return; }
+        let scale_changed = settings.scale != original.scale
+            || settings.fit_width != original.fit_width || settings.fit_pages != original.fit_pages;
         // Build first. A failed fit must not dirty the workbook or discard redo.
         let success = self.refresh_sheet_print_scope();
         let Content::Sheets(sheets) = &mut self.doc_mut().content else { return };
@@ -46190,7 +46211,7 @@ impl App {
         self.checkpoint(false);
         let Content::Sheets(sheets) = &mut self.doc_mut().content else { return };
         sheets[index].print = updated;
-        if index == self.sheet {
+        if scale_changed && index == self.sheet {
             self.sync_fit();
         }
         self.persist();
@@ -51687,6 +51708,9 @@ impl App {
             }
             Message::PreviewPageDraft(value) => self.preview_page_draft = value,
             Message::PreviewScale(preset) => self.apply_preview_scale(preset),
+            Message::PreviewLandscape(horizontal) => {
+                self.apply_preview_page_setup(|settings| settings.landscape = horizontal);
+            }
             Message::PreviewZoom(zoom) => {
                 if self.preview_zoom != zoom {
                     let offset = self.preview_scroll_offset;

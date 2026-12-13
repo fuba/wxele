@@ -3116,7 +3116,7 @@ impl App {
                 ));
             }
             header = header.push(scope);
-            if let Some(index) = self.preview_scale_sheet()
+            if let Some(index) = self.preview_setup_sheet()
                 && let Content::Sheets(sheets) = &self.doc().content
             {
                 use super::PreviewScale;
@@ -3138,10 +3138,14 @@ impl App {
                 .placeholder("印刷倍率")
                 .text_size(ui_runtime::preview_toolbar(kind, 0).text_size)
                 .padding([4, 6])
-                .width(142)
+                .width(126)
                 .style(toolbar_picker);
                 header = header.push(
-                    row![widget::Space::new().width(10), text("印刷倍率").size(13), picker]
+                    row![
+                        widget::Space::new().width(6), text("印刷倍率").size(13), picker,
+                        print_checkbox(PrintToggle::Landscape, settings.landscape)
+                            .on_toggle(Message::PreviewLandscape),
+                    ]
                         .spacing(4)
                         .align_y(iced::Alignment::Center),
                 );

@@ -58,9 +58,15 @@ click() {
     sleep 0.6
 }
 check_print() {
-    if [[ $route == preview ]]; then
+    if [[ $route != layout ]]; then
         keys ctrl+p
         sleep 0.7
+        if [[ $route == orientation ]]; then
+            case "$2" in
+                wide) click 1395 29 ;;
+                actual) click 1025 29 ;;
+            esac
+        fi
         # Page navigation disappears when the previous fit leaves just one page.
         if [[ $2 == actual ]]; then click 945 30; else click 1302 30; fi
         case "$2" in
@@ -84,12 +90,17 @@ check_print() {
     sleep 0.7
     "$binary" --inspect "$book" >"$scratch/saved.json"
     "$binary" --export-print "$book" "$scratch/print.pdf"
-    if [[ $route == preview ]]; then cmp "$scratch/$2.pdf" "$scratch/print.pdf"; fi
-    python3 - "$scratch" "$2" <<'PY'
+    if [[ $route != layout ]]; then cmp "$scratch/$2.pdf" "$scratch/print.pdf"; fi
+    python3 - "$scratch" "$2" "$route" <<'PY'
 import json, pathlib, re, runpy, sys
 root = pathlib.Path(sys.argv[1])
 mode = sys.argv[2]
 settings = json.loads((root / 'saved.json').read_text())['content']['Sheets'][0]['print']
+landscape = sys.argv[3] == "orientation" and mode != "actual"
+assert settings["landscape"] == landscape, settings
+media = re.findall(rb"/MediaBox\s*\[0(?:\.0+)? 0(?:\.0+)? ([0-9.]+) ([0-9.]+)\]", (root/"print.pdf").read_bytes())
+assert media and all((float(w) > float(h)) == landscape for w,h in media), media
+print("Page dimensions:", media[0])
 print(mode,settings['fit_width'],settings.get('fit_pages'),settings['scale'])
 assert settings['fit_width'] == (mode != 'actual')
 if mode != 'actual':
