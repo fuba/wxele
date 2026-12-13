@@ -44,6 +44,9 @@ keys() {
     sleep 0.35
 }
 printf '商品,地域,金額\n鉛筆,東京,100\n鉛筆,大阪,900\n手帳,東京,200\n' >"$scratch/source.csv"
+for n in {01..60}; do
+    printf '鳥取営業所向け年間保守サービス契約（機器の定期点検と夜間緊急対応を含む）%s,鳥取,12345\n' "$n"
+done >>"$scratch/source.csv"
 book="$scratch/book.$BOOK_EXT"
 launch "$scratch/source.csv" --ribbon データ
 keys ctrl+Home
@@ -62,6 +65,18 @@ for row, key, expected in [(2, "手帳", "200"), (3, "鉛筆", "950")]:
     assert cells[f"A{row}"]["display"] == key
     cell = cells[f"B{row}"]
     assert "SUMIF" in cell["input"] and cell["value"] == expected, cell
+assert summary["print"]["repeat_rows"] == "1:1"
+assert summary["print"]["fit_width"]
+assert cells["A4"]["style"]["wrap"]
+for n in range(1, 61):
+    row = str(n + 3)
+    assert summary["heights"][row] > 20, row
+    assert cells["A" + row]["display"].endswith(f"{n:02}"), row
+    assert cells["B" + row]["value"] == "12345", row
 print("Linked totals updated and saved.")
 PY
+"$binary" --export-print "$book" "$scratch/report.pdf" --sheet 集計 | grep -E '^([2-9]|[1-9][0-9]+) pages,'
+if [[ -n ${WXELE_WORKFLOW_COPY:-} ]]; then
+    (set -C; cat "$book" >"$WXELE_WORKFLOW_COPY")
+fi
 ISOLATED

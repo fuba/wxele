@@ -1467,6 +1467,9 @@ mod format_editor_tests {
             let mut saved = formats::open(&path).unwrap();
             std::fs::remove_file(path).unwrap();
             let Content::Sheets(sheets) = &mut saved.content else { unreachable!() };
+            assert_eq!(sheets[1].print.repeat_rows, "1:1", "{ext}");
+            assert!(sheets[1].print.fit_width, "{ext}");
+            assert!(sheets[1].cells["A1"].style.bold, "{ext}");
             assert!(sheets[1].cells["B3"].input.contains("SUMIF"), "{ext}");
             sheets[0].ensure_cell(2, 3).set_input("12".into());
             sheets[0].ensure_cell(3, 1).set_input("東京".into());
@@ -1556,6 +1559,43 @@ mod format_editor_tests {
         app.select_cells((20, 1), (20, 1));
         let _ = app.update(Message::UseSelectedSource);
         assert_eq!(app.range, "");
+    }
+
+    #[test]
+    fn grouped_reports_wrap_japanese_names_and_repeat_headings_on_every_page() {
+        for (linked, details) in [(false, false), (true, false), (false, true)] {
+            let mut app = app();
+            let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+            for row in 1..=60 {
+                let label = format!("商品{row:02} 東京都内事業所向け年間保守サービス契約（定期点検と緊急対応を含む）");
+                sheets[0].ensure_cell(row, 1).set_input(label);
+                sheets[0].ensure_cell(row, 2).set_input("12345".into());
+            }
+            app.doc_mut().recalculate();
+            app.sync_cell();
+            app.range = "A1:B60".into();
+            app.summary_details = details;
+            app.group_summary(linked);
+            assert_eq!(app.sheet, 1, "{}", app.status);
+            let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+            let report = &sheets[1];
+            assert!(report.cells["A2"].style.wrap);
+            assert!(report.row_height(2) > report.default_row_height);
+            assert!(report.cells["B1"].style.bold);
+            assert!(app.build_preview(), "{}", app.status);
+            assert!(app.pages.len() > 1);
+            let last_column = if details { 6 } else { 2 };
+            let mut seen = Vec::new();
+            for page in &app.pages {
+                let grid = page.draws.iter().find_map(|draw| match draw {
+                    layout::Draw::PreviewGrid(grid) => Some(grid),
+                    _ => None,
+                }).unwrap();
+                assert!(grid.contains_cell(1, 1) && grid.contains_cell(1, last_column));
+                seen.extend((2..=61).filter(|&r| grid.contains_cell(r, last_column)));
+            }
+            assert_eq!(seen, (2..=61).collect::<Vec<_>>());
+        }
     }
 
     #[test]
@@ -66539,7 +66579,14 @@ impl App {
             for (i, (key, stats)) in sums.iter().enumerate() {
                 let label = if key.is_empty() { String::new() } else { format!("'{key}") };
                 let row = i as u32 + 2;
+                // Keep item names inside their column when the amount blocks text overflow.
+                let wrap = key.chars().count() > 8 || key.contains(['\n', '\r']);
                 stats.write_row(&mut s, row, label, details);
+                if wrap {
+                    s.ensure_cell(row, 1).style.wrap = true;
+                    s.heights.insert(row, s.default_row_height);
+                    s.automatic_row_heights.insert(row, s.default_row_height);
+                }
                 if linked {
                     s.ensure_cell(row, 2).input =
                         format!("=SUMIF({},A{row},{})", reference(b), reference(d));
@@ -66547,21 +66594,31 @@ impl App {
             }
             if details {
                 overall.write_row(&mut s, last, "総合計".into(), true);
-                for (index, width) in [120., 90., 50., 85., 80., 80.].into_iter().enumerate() {
-                    let col = index as u32 + 1;
-                    s.widths.insert(col, width);
-                    let header = &mut s.ensure_cell(1, col).style;
-                    header.bold = true;
-                    header.fill = Some([28, 94, 79]);
-                    header.color = [255; 3];
+            }
+            let widths: &[f32] = if details {
+                &[144., 90., 50., 85., 80., 80.]
+            } else {
+                &[240., 120.]
+            };
+            for (index, &width) in widths.iter().enumerate() {
+                let col = index as u32 + 1;
+                s.widths.insert(col, width);
+                if col > 1 {
+                    s.automatic_column_widths.insert(col, width);
+                }
+                let header = &mut s.ensure_cell(1, col).style;
+                header.bold = true;
+                header.fill = Some([28, 94, 79]);
+                header.color = [255; 3];
+                if details {
                     let total = &mut s.ensure_cell(last, col).style;
                     total.bold = true;
                     total.fill = Some([218, 239, 231]);
                 }
-                s.print.repeat_rows = "1:1".into();
-                s.print.fit_width = true;
-                s.print.fit_pages = Some([1, 0]);
             }
+            s.print.repeat_rows = "1:1".into();
+            s.print.fit_width = true;
+            s.print.fit_pages = Some([1, 0]);
             let index = ss.len();
             if linked {
                 // Check formatted keys and criteria coercion before changing the undo history.
