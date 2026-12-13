@@ -33,6 +33,10 @@ click() {
 }
 click 800 55
 click 777 80
+# Fill the next two rows from the split result, then inspect the saved file.
+xdotool key --delay 150 ctrl+Home shift+Right shift+Down shift+Down
+sleep 0.4
+click 1022 63
 xdotool key ctrl+s
 sleep 1
 "$binary" --inspect "$scratch/names.xlsx" >"$scratch/names.json"
@@ -45,5 +49,9 @@ for address, value, reading, emphasis in [('A1','山田','やまだ','bold'),('B
     assert cell['input']==value and cell['show_phonetic']
     assert cell['phonetic_runs']==[dict(start=0,end=2,text=reading)]
     assert any(run[emphasis] for run in cell['rich_text_runs'])
+    for row in ('2', '3'):
+        copied=cells[address[0]+row]
+        for key in ('input','show_phonetic','phonetic_runs','phonetic_type','phonetic_alignment','rich_text_runs'):
+            assert copied.get(key)==cell.get(key), (address, row, key, copied.get(key), cell.get(key))
 PY
 ISOLATED

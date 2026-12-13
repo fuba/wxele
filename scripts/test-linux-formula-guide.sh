@@ -21,6 +21,21 @@ paste() {
     xdotool key ctrl+v
     sleep 0.4
 }
+# X11 selection ownership can change after the key event completes.
+# Wait for the exact payload without repeating any editing or copy command.
+expect_copy() {
+    local expected=$1 actual='' attempt
+    for attempt in {1..25}; do
+        sleep 0.12
+        actual=$(timeout 1 xclip -selection clipboard -o 2>/dev/null) || continue
+        if [[ "$actual" == "$expected" ]]; then
+            printf 'Copied %s\n' "$actual"
+            return 0
+        fi
+    done
+    printf 'Expected %s, copied %s\n' "$expected" "$actual" >&2
+    return 1
+}
 paste '=ife'
 xdotool key Tab
 sleep 0.4
@@ -43,10 +58,7 @@ paste '"佐藤"),0)'
 xdotool key --delay 70 Home Right Right Right Right Right Right Right Right Right End
 sleep 0.3
 xdotool key --delay 140 Return Up ctrl+c
-sleep 0.5
-actual=$(timeout 3 xclip -selection clipboard -o)
-printf 'Expected 500, copied %s\n' "$actual"
-test "$actual" = 500
+expect_copy 500
 # Reopen a saved edit in D3 and change only its nested function.
 xdotool key --delay 140 Down F2
 sleep 0.4
@@ -61,10 +73,7 @@ sleep 0.4
 # The caret must be inside AVERAGE, before the preserved range.
 paste '50,'
 xdotool key --delay 140 Return Up ctrl+c
-sleep 0.5
-actual=$(timeout 3 xclip -selection clipboard -o)
-printf 'Expected 210, copied %s\n' "$actual"
-test "$actual" = 210
+expect_copy 210
 # Replace just C2:C5 in =IFERROR(AVERAGE(50,C2:C5),0).
 xdotool key --delay 100 F2 End Left Left Left Left shift+Left shift+Left shift+Left shift+Left shift+Left
 sleep 0.4
@@ -79,13 +88,7 @@ sleep 0.45
 xdotool key F4
 sleep 0.4
 xdotool key --delay 140 Return Up ctrl+c
-sleep 0.5
-actual=$(timeout 3 xclip -selection clipboard -o)
-printf 'Expected 237.5, copied %s\n' "$actual"
-test "$actual" = 237.5
+expect_copy 237.5
 xdotool key --delay 150 F2 ctrl+a ctrl+c
-sleep 0.4
-formula=$(timeout 3 xclip -selection clipboard -o)
-printf 'Edited formula: %s\n' "$formula"
-test "$formula" = '=IFERROR(AVERAGE(50,$C$3:$C$5),0)'
+expect_copy '=IFERROR(AVERAGE(50,$C$3:$C$5),0)'
 ISOLATED
