@@ -1249,10 +1249,11 @@ pub enum DataControl {
     PivotValueFormatCode,
     SortReading,
     LinkedSummary,
+    RefreshLinkedSummary,
 }
 
 impl DataControl {
-    pub const ALL: [Self; 67] = [
+    pub const ALL: [Self; 68] = [
         Self::Ascending,
         Self::Descending,
         Self::KeyColumn,
@@ -1320,6 +1321,7 @@ impl DataControl {
         Self::PivotValueFormatCode,
         Self::SortReading,
         Self::LinkedSummary,
+        Self::RefreshLinkedSummary,
     ];
 }
 

@@ -16074,6 +16074,14 @@ impl App {
                                 "左端の項目ごとに右端を全行で合計。SUMIF で再計算します。項目一覧と範囲は固定です",
                             ));
                         }
+                        DataControl::RefreshLinkedSummary => {
+                            let spec = ui_runtime::data_button(item);
+                            pivot_buttons = pivot_buttons.push(hint(
+                                described_command(spec, enabled.then_some(Message::RefreshLinkedSummary))
+                                    .style(|_, status| command_style(status, false)),
+                                "元の明細で追加分を含む範囲を指定。連動合計の参照範囲を広げ、新しい項目を末尾に追加します",
+                            ));
+                        }
                         _ => unreachable!("sorting or filtering control in the summary plan"),
                     }
                 }

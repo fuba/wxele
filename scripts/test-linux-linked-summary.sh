@@ -79,4 +79,30 @@ PY
 if [[ -n ${WXELE_WORKFLOW_COPY:-} ]]; then
     (set -C; cat "$book" >"$WXELE_WORKFLOW_COPY")
 fi
+if [[ ${3:-} == refresh ]]; then
+    launch "$book" --ribbon データ
+    keys ctrl+Home ctrl+Down Down
+    printf '付箋\t東京\t300\n鉛筆\t京都\t80' | xclip -selection clipboard -silent 2>"$scratch/paste.log"
+    keys ctrl+v Escape ctrl+Home
+    # XLSX shows the extra table command after reopening.
+    summary_x=999
+    if [[ $BOOK_EXT == xlsx ]]; then summary_x=1118; fi
+    xdotool mousemove --window "$window" "$summary_x" 61 sleep 0.2 click 1 sleep 0.6
+    xdotool mousemove --window "$window" 1025 61 sleep 0.2 click 1 sleep 0.8
+    save_changed_workbook "$book"
+    stop
+    "$binary" --inspect "$book" >"$scratch/updated.json"
+    python3 - "$scratch/updated.json" <<'PYTHON'
+import json, sys
+source, report = json.load(open(sys.argv[1]))["content"]["Sheets"]
+cells = report["cells"]
+assert source["cells"]["A65"]["display"] == "付箋"
+assert source["cells"]["C66"]["value"] == "80"
+for row, label, amount in [(2, "手帳", "200"), (3, "鉛筆", "1030"), (64, "付箋", "300")]:
+    assert cells[f"A{row}"]["display"] == label
+    total = cells[f"B{row}"]
+    assert total["value"] == amount and "$C$66" in total["input"], (row, total["input"], total["value"])
+print("Reopened report extended without shifting existing totals.")
+PYTHON
+fi
 ISOLATED

@@ -5940,7 +5940,7 @@ pub extern "C" fn data_controls(read_only: i32, active: i32, section: i32) -> u6
             (Summarize as u8 + 1) | enable_sort,
             (CreatePivot as u8 + 1) | enable_sort,
             (LinkedSummary as u8 + 1) | enable_sort,
-            0,
+            (RefreshLinkedSummary as u8 + 1) | enable_sort,
             0,
             0,
         ]);
@@ -6070,6 +6070,7 @@ pub extern "C" fn data_button(index: u32, part: u32) -> u64 {
             Some(SummaryRange) => ("範囲 A1:B6", &[], [112, 0, 0, 12, 4, 0, 0, 0]),
             Some(SummaryDetails) => ("統計も出力", &[], [0, 0, 0, 12, 0, 0, 0, 0]),
             Some(Summarize) => ("項目別集計", &SUM, [46, 29, 17, 8, 1, 2, 0, 0]),
+            Some(RefreshLinkedSummary) => ("連動更新", &SUM, [46, 29, 17, 8, 1, 2, 0, 0]),
             Some(LinkedSummary) => ("連動合計", &SUM, [46, 29, 17, 8, 1, 2, 0, 0]),
             Some(CreatePivot) => ("ピボット作成", &SUM, [54, 29, 17, 8, 1, 2, 0, 0]),
             Some(PivotRows) => ("分類列", &[], pivot_input(42)),
