@@ -413,9 +413,9 @@ mod format_editor_tests {
             sheet.charts.push(chart);
             let _ = app.update(Message::ChartSelect(0));
             let start = Point::new(160., 100.);
-            let _ = app.update(Message::ChartMove(0, start, Point::new(162., 100.)));
+            let _ = app.update(Message::ChartDragEnd(0, start, Point::new(162., 100.), [0, 0]));
             assert!(app.tabs[0].undo.is_empty());
-            let _ = app.update(Message::ChartMove(0, start, Point::new(240., 140.)));
+            let _ = app.update(Message::ChartDragEnd(0, start, Point::new(240., 140.), [0, 0]));
             let Content::Sheets(ss) = &app.doc().content else { panic!() };
             let anchor = ss[0].charts[0].anchor.as_ref().unwrap();
             assert!(matches!(anchor, DrawingAnchor::TwoCell { .. }));
@@ -39241,7 +39241,7 @@ pub enum Message {
     UseSelectedSource,
     ChartKind(String),
     ChartSelect(usize),
-    ChartMove(usize, Point, Point),
+    ChartDragEnd(usize, Point, Point, [i8; 2]),
     RemoveChart,
     GoToChartSource(ChartSourceLocation),
     ReturnToSourceChart,
@@ -56612,7 +56612,7 @@ impl App {
                     return self.update(Message::ChartSelect(i));
                 }
             }
-            Message::ChartMove(index, start, current) => {
+            Message::ChartDragEnd(index, start, current, edges) => {
                 if self.doc().read_only || self.on_chart_sheet() || self.selected_chart != Some(index)
                     || self.selected_group.is_some() || self.selected_shape.is_some() || self.selected_picture.is_some()
                 {
@@ -56620,14 +56620,20 @@ impl App {
                 }
                 let Content::Sheets(ss) = &self.doc().content else { return Task::none() };
                 let sheet = &ss[self.sheet];
-                let drag = chart_drag::ChartDrag { index, start, current };
+                let drag = chart_drag::ChartDrag { index, start, current, edges };
                 if let Some(anchor) = drag.target(sheet, self.doc().sheet_cell_limits())
                     && let Some(bounds) = anchor.bounds(sheet)
                 {
                     let (r, c) = sheet.drawing_extent([bounds[0], bounds[1], 0.001, 0.001]);
                     self.set_selected_anchor(anchor);
                     self.chart_position = address(r, c);
-                    self.status = format!("グラフを {} に移動しました", self.chart_position);
+                    if edges == [0, 0] {
+                        self.status = format!("グラフを {} に移動しました", self.chart_position);
+                    } else {
+                        self.chart_width = format!("{:.1}", bounds[2]);
+                        self.chart_height = format!("{:.1}", bounds[3]);
+                        self.status = format!("グラフのサイズ  {} × {} pt", self.chart_width, self.chart_height);
+                    }
                 }
             }
             Message::ChartSelect(i) => {
@@ -70159,6 +70165,15 @@ impl canvas::Program<Message> for Grid<'_> {
         {
             state.chart_drag = None;
         }
+        if matches!(event, canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)))
+            && let Some(index) = self.selected_chart
+            && let Some(point) = cursor.position_in(bounds)
+            && let Some(edges) = self.chart_edge(point, bounds.size())
+            && let Some(start) = cursor.position()
+        {
+            state.chart_drag = Some(chart_drag::ChartDrag { index, start, current: start, edges });
+            return Some(canvas::Action::capture());
+        }
         if let Some(mut drag) = state.chart_drag {
             if self.selected_chart != Some(drag.index) || !self.resize_enabled
                 || matches!(event, canvas::Event::Keyboard(keyboard::Event::KeyPressed {
@@ -70177,8 +70192,8 @@ impl canvas::Program<Message> for Grid<'_> {
                 canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                     state.chart_drag = None;
                     if bounds.contains(drag.current) {
-                        return Some(canvas::Action::publish(Message::ChartMove(
-                            drag.index, drag.start, drag.current,
+                        return Some(canvas::Action::publish(Message::ChartDragEnd(
+                            drag.index, drag.start, drag.current, drag.edges,
                         )).and_capture());
                     }
                     return Some(canvas::Action::request_redraw().and_capture());
@@ -71287,7 +71302,7 @@ impl canvas::Program<Message> for Grid<'_> {
                 if self.resize_enabled && self.selected_chart == Some(index) && self.selected_group.is_none() =>
             {
                 if let Some(start) = click_position {
-                    state.chart_drag = Some(chart_drag::ChartDrag { index, start, current: start });
+                    state.chart_drag = Some(chart_drag::ChartDrag { index, start, current: start, edges: [0, 0] });
                     return Some(canvas::Action::capture());
                 }
                 Some(Message::ChartSelect(index))
@@ -72403,19 +72418,6 @@ impl canvas::Program<Message> for Grid<'_> {
             );
             cache.retain(|(key, _)| visible_keys.contains(key));
         }
-        if let Some(drag) = state.chart_drag
-            && bounds.contains(drag.current)
-            && let Some(anchor) = drag.target(self.sheet, (self.row_limit, self.column_limit))
-            && let Some(area) = anchor.bounds(self.sheet)
-        {
-            let rect = self.drawing_rect(area, bounds.width);
-            let ink = Color::from_rgb8(0, 128, 91);
-            selection_overlay.fill_rectangle(rect.position(), rect.size(), Color { a: 0.12, ..ink });
-            selection_overlay.stroke(
-                &canvas::Path::rectangle(rect.position(), rect.size()),
-                canvas::Stroke::default().with_color(ink).with_width(2.),
-            );
-        }
         let mut geometry = vec![
             background,
             frame.into_geometry(),
@@ -72732,6 +72734,34 @@ impl canvas::Program<Message> for Grid<'_> {
             ] {
                 paint_selection(&mut overlay, edge, active_edge);
             }
+            // The worksheet and chart are raster layers. Use the same layer as the
+            // selection outline so both the handles and preview remain visible.
+            if let Some(drag) = state.chart_drag {
+                if bounds.contains(drag.current)
+                    && let Some(anchor) = drag.target(self.sheet, (self.row_limit, self.column_limit))
+                    && let Some(area) = anchor.bounds(self.sheet)
+                {
+                    let Rectangle { x, y, width, height } = self.drawing_rect(area, bounds.width);
+                    paint_selection(&mut overlay, [x, y, width, height], range_fill);
+                    for edge in [
+                        [x, y, width, 2.], [x, y + height - 2., width, 2.],
+                        [x, y, 2., height], [x + width - 2., y, 2., height],
+                    ] {
+                        paint_selection(&mut overlay, edge, active_edge);
+                    }
+                }
+            } else if let Some(handles) = self.chart_handles(bounds.size()) {
+                static WHITE: std::sync::OnceLock<image::Handle> = std::sync::OnceLock::new();
+                let white = WHITE.get_or_init(|| image::Handle::from_rgba(1, 1, vec![255; 4]));
+                for (point, edge) in handles {
+                    if edge == [0, 0] { continue; }
+                    for (size, color) in [(10., active_edge), (6., white)] {
+                        let x = point.x.round() - size / 2.;
+                        let y = point.y.round() - size / 2.;
+                        paint_selection(&mut overlay, [x, y, size, size], color);
+                    }
+                }
+            }
             geometry.push(overlay.into_geometry());
         }
         if state.dimension_resize.is_none()
@@ -72852,8 +72882,13 @@ impl canvas::Program<Message> for Grid<'_> {
         if let Some(drag) = &state.break_drag {
             return page_break_cursor(drag.guide.column);
         }
-        if state.chart_drag.is_some() {
-            return mouse::Interaction::Grabbing;
+        if let Some(drag) = state.chart_drag {
+            return chart_drag::interaction(drag.edges);
+        }
+        if let Some(point) = cursor.position_in(bounds)
+            && let Some(edges) = self.chart_edge(point, bounds.size())
+        {
+            return chart_drag::interaction(edges);
         }
         if state.fill_drag.is_some() || state.dragging {
             return mouse::Interaction::Crosshair;

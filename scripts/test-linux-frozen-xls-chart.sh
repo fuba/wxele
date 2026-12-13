@@ -68,6 +68,22 @@ printf ','
 
 "$binary" --export-print "$book" "$scratch/edited-chart.pdf" --chart 1 >&2
 
+# Resize from the lower-right corner while the top edge is clipped.
+xdotool mousemove --window "$window" 515 385
+sleep .25
+xdotool mousedown 1
+sleep .2
+xdotool mousemove --window "$window" 615 425
+sleep .4
+xdotool mouseup 1
+sleep .4
+xdotool key ctrl+s
+sleep .6
+"$binary" --inspect "$book" >"$scratch/resized.json"
+xdotool key --delay 250 ctrl+z ctrl+s
+sleep .6
+xdotool mousemove --window "$window" 200 310 click 1
+sleep .5
 # Move the partly visible chart in a frozen worksheet. One undo must restore it.
 xdotool mousemove --window "$window" 200 310
 sleep .25
@@ -131,6 +147,10 @@ assert not deleted["charts"] and not redone["charts"]
 def chart(name):
     return sheets(json.loads((root/name).read_text()))[0]["charts"][0]
 original=edited["charts"][0]["anchor"]
+resized=chart("resized.json")["anchor"]["TwoCell"]
+assert resized["from"]==original["TwoCell"]["from"]
+for axis in ("row","column"):
+    assert resized["to"][axis]>original["TwoCell"]["to"][axis], resized
 moved=chart("moved.json")["anchor"]
 assert moved!=original, moved
 assert chart("undone.json")["anchor"]==original

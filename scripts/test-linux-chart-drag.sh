@@ -21,6 +21,56 @@ snapshot() {
     "$binary" --export-print "$book" "$scratch/$1-chart.pdf" --chart 1
 }
 snapshot initial
+# Resize from the bottom-right corner, then use only the left edge.
+xdotool mousemove --window "$window" 700 370 click 1
+sleep .6
+# Check the actual X11 raster. Successful hit-testing alone does not prove that
+# the cell and chart images have not painted over the grips and new outline.
+check_overlay() {
+    python3 - "$window" "$1" <<'PY'
+import ctypes as c, sys
+x=c.CDLL("libX11.so.6")
+x.XOpenDisplay.restype=c.c_void_p
+x.XGetImage.restype=c.c_void_p
+d=c.c_void_p(x.XOpenDisplay(None))
+im=c.c_void_p(x.XGetImage(d,int(sys.argv[1]),0,0,1460,940,-1,2))
+assert im.value
+def green(a,b):
+    v=x.XGetPixel(im,a,b)
+    return (v>>16)&255 < 60 and 105 < (v>>8)&255 < 175 and 75 < v&255 < 145
+if sys.argv[2]=="handles":
+    for a in [669,882,1096]:
+        for b in [288,435,581]:
+            if (a,b)==(882,435): continue
+            pixels=sum(green(a+i,b+j) for i in range(-6,7) for j in range(-6,7))
+            assert pixels>=48, (a,b,pixels)
+else:
+    assert sum(green(a,b) for a in range(1172,1180) for b in range(400,500))>=90
+x.XDestroyImage(im)
+x.XCloseDisplay(d)
+PY
+}
+check_overlay handles
+resize() {
+    xdotool mousemove --window "$window" "$1" "$2"
+    sleep .25
+    xdotool mousedown 1
+    sleep .2
+    xdotool mousemove --window "$window" "$3" "$4"
+    sleep .35
+    if [[ "$5" == corner ]]; then check_overlay preview; fi
+    xdotool mouseup 1
+    sleep .4
+    xdotool key ctrl+s
+    sleep .6
+    snapshot "$5"
+}
+resize 1096 581 1176 621 corner
+resize 669 455 749 455 side
+xdotool key --delay 260 ctrl+z ctrl+z ctrl+s
+sleep .7
+snapshot restored
+cmp "$scratch/initial.pdf" "$scratch/restored.pdf"
 for mode in cancel move; do
     xdotool mousemove --window "$window" 700 370 click 1
     sleep .6
@@ -51,6 +101,15 @@ def anchor(version):
     return data["content"]["Sheets"][0]["charts"][0]["anchor"]["OneCell"]
 original=anchor("initial")
 assert original==anchor("cancel")==anchor("undo")
+corner=anchor("corner")
+side=anchor("side")
+print("Resize",corner,side)
+assert corner["from"]==original["from"]
+assert (corner["width"],corner["height"])==(380,250)
+assert (side["width"],side["height"])==(320,250)
+assert side["from"]["row"]==original["from"]["row"]
+assert side["from"]["x_offset"]==60
+assert original==anchor("restored")
 moved=anchor("move")
 print(original,moved)
 for axis in ("row","column"):
