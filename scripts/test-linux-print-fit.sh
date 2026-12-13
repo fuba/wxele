@@ -7,12 +7,14 @@ binary=$1
 scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
 export PATH="$scratch:$PATH" TABLE_TEST_OUTPUT="$scratch"
+export BOOK_EXT=${4:-xlsx}
+[[ $BOOK_EXT == xls || $BOOK_EXT == xlsx ]] || exit 2
 # Supply only the filenames. The application still handles all file I/O.
 cat >"$scratch/zenity" <<'PICKER'
 #!/bin/sh
 for arg do
     case "$arg" in
-        --filename=*.xlsx) echo "$TABLE_TEST_OUTPUT/book.xlsx"; exit 0 ;;
+        --filename=*.xlsx) echo "$TABLE_TEST_OUTPUT/book.$BOOK_EXT"; exit 0 ;;
         --filename=*.pdf) echo "$TABLE_TEST_OUTPUT/preview.pdf"; exit 0 ;;
     esac
 done
@@ -49,7 +51,7 @@ with open(sys.argv[1],"w",encoding="utf8",newline="") as file:
         writer.writerow([f"R{row:03}C{col:02}" for col in range(1, 11)])
 PY
 launch "$scratch/source.csv" --ribbon "ページ レイアウト"
-book="$scratch/book.xlsx"
+book="$scratch/book.$BOOK_EXT"
 route=${2:-layout}
 fixtures=${3:-}
 if [[ -n $fixtures ]]; then mkdir -- "$fixtures"; fi
@@ -63,6 +65,14 @@ check_print() {
     if [[ $route != layout ]]; then
         keys ctrl+p
         sleep 0.7
+        # Select stock before changing the fit setting.
+        if [[ $route == paper ]]; then
+            case "$2" in
+                wide) click 92 79; click 92 142 ;;
+                one) click 92 79; click 92 110 ;;
+                actual) click 1160 29; click 1160 123 ;;
+            esac
+        fi
         if [[ $route == orientation ]]; then
             case "$2" in
                 wide) click 1395 29 ;;
@@ -92,16 +102,40 @@ check_print() {
     sleep 0.7
     "$binary" --inspect "$book" >"$scratch/saved.json"
     "$binary" --export-print "$book" "$scratch/print.pdf"
-    if [[ $route != layout ]]; then cmp "$scratch/$2.pdf" "$scratch/print.pdf"; fi
-    python3 - "$scratch" "$2" "$route" <<'PY'
+    if [[ $route != layout && $BOOK_EXT == xlsx ]]; then cmp "$scratch/$2.pdf" "$scratch/print.pdf"; fi
+    python3 - "$scratch" "$2" "$route" "$BOOK_EXT" <<'PY'
 import json, pathlib, re, runpy, sys
 root = pathlib.Path(sys.argv[1])
 mode = sys.argv[2]
+commands = runpy.run_path('scripts/compare-business-prints.py')['commands']
+if sys.argv[4] == "xls":
+    assert (root / "book.xls").read_bytes()[:8] == bytes.fromhex("d0cf11e0a1b11ae1")
+    if sys.argv[3] != "layout":
+        # BIFF8 stores widths in 1/256 digit units. Compare every draw and
+        # require exact text and page breaks even when positions round.
+        delta = 0.
+        for a,b in zip(commands(root/f"{mode}.pdf"), commands(root/"print.pdf"), strict=True):
+            if a == b:
+                continue
+            assert isinstance(a, bytes) and isinstance(b, bytes), (a,b)
+            for x,y in zip(a.split(), b.split(), strict=True):
+                if x != y:
+                    assert abs(float(x)-float(y)) <= 0.02, (a,b)
+                    delta = max(delta, abs(float(x)-float(y)))
+        print("Maximum BIFF8 coordinate change (pt):", delta)
 settings = json.loads((root / 'saved.json').read_text())['content']['Sheets'][0]['print']
 landscape = sys.argv[3] == "orientation" and mode != "actual"
 assert settings["landscape"] == landscape, settings
 media = re.findall(rb"/MediaBox\s*\[0(?:\.0+)? 0(?:\.0+)? ([0-9.]+) ([0-9.]+)\]", (root/"print.pdf").read_bytes())
 assert media and all((float(w) > float(h)) == landscape for w,h in media), media
+if sys.argv[3] == "paper":
+    stock, width, height = {
+        "wide": ("A3", 841.89, 1190.55),
+        "one": ("A4", 595.28, 841.89),
+        "actual": ("A5", 419.53, 595.28),
+    }[mode]
+    assert settings["paper"] == stock, settings
+    assert all(abs(float(w)-width)<0.1 and abs(float(h)-height)<0.1 for w,h in media), media
 print("Page dimensions:", media[0])
 print(mode,settings['fit_width'],settings.get('fit_pages'),settings['scale'])
 assert settings['fit_width'] == (mode != 'actual')
@@ -110,7 +144,7 @@ if mode != 'actual':
 else:
     assert settings['scale'] == 1
 pages = []
-for item in runpy.run_path('scripts/compare-business-prints.py')['commands'](root/'print.pdf'):
+for item in commands(root/'print.pdf'):
     if isinstance(item,tuple) and item[0]=='page':
         pages.append([])
     elif isinstance(item,str):
@@ -127,7 +161,7 @@ elif mode == 'wide':
 else:
     assert len(rows) > 1 and len({col for _,col in rows[0]}) < 10
 PY
-    if [[ -n $fixtures ]]; then cp -- "$book" "$fixtures/fit-$2.xlsx"; fi
+    if [[ -n $fixtures ]]; then cp -- "$book" "$fixtures/fit-$2.$BOOK_EXT"; fi
 }
 check_print 647 wide
 check_print 732 one

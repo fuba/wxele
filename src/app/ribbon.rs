@@ -3149,6 +3149,19 @@ impl App {
                         .spacing(4)
                         .align_y(iced::Alignment::Center),
                 );
+                let stock = if settings.custom_paper.is_some() {
+                    "ユーザー定義".to_owned()
+                } else {
+                    settings.paper.clone()
+                };
+                header = header.push(
+                    row![
+                        text("用紙").size(13),
+                        print_paper_picker(stock, None, true, Message::PreviewPaper),
+                    ]
+                    .spacing(4)
+                    .align_y(iced::Alignment::Center),
+                );
             }
         }
         let header: Element<'_, Message> = if split_tabs {

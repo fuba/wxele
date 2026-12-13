@@ -19993,7 +19993,18 @@ mod format_editor_tests {
         assert_eq!(sheets[1].print.fit_pages, Some([1, 1]));
         let _ = app.update(Message::PreviewLandscape(true));
         assert_eq!(app.tabs[0].undo.len(), 2);
+        let _ = app.update(Message::PreviewPaper("A3".into()));
+        assert_eq!(app.preview_paper().unwrap().0, "A3 横");
+        assert_eq!(app.preview_page_label(), Some("明細"));
+        assert_eq!(app.settings().paper, "A4");
+        let _ = app.update(Message::PreviewPaper("A3".into()));
+        let _ = app.update(Message::PreviewPaper("unknown".into()));
+        assert_eq!(app.tabs[0].undo.len(), 3);
         app.clear_preview_pages();
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+        assert_eq!(sheets[1].print.paper, "A4");
+        assert!(sheets[1].print.landscape);
         let _ = app.update(Message::Undo);
         let Content::Sheets(sheets) = &app.doc().content else { panic!() };
         assert!(!sheets[1].print.landscape);
@@ -38635,6 +38646,7 @@ pub enum Message {
     PreviewZoom(PreviewZoom),
     PreviewScale(PreviewScale),
     PreviewLandscape(bool),
+    PreviewPaper(String),
     PreviewWheel(crate::ui_abi::PreviewScroll, mouse::ScrollDelta),
     PreviewZoomWheel(f32, mouse::ScrollDelta),
     PreviewZoomModifier(bool),
@@ -46481,6 +46493,8 @@ impl App {
         let original = settings.clone();
         change(settings);
         if *settings == original { return; }
+        let paper_changed = settings.paper != original.paper
+            || settings.custom_paper != original.custom_paper;
         let scale_changed = settings.scale != original.scale
             || settings.fit_width != original.fit_width || settings.fit_pages != original.fit_pages;
         // Build first. A failed fit must not dirty the workbook or discard redo.
@@ -46491,6 +46505,9 @@ impl App {
         self.checkpoint(false);
         let Content::Sheets(sheets) = &mut self.doc_mut().content else { return };
         sheets[index].print = updated;
+        if paper_changed && index == self.sheet {
+            self.sync_paper();
+        }
         if scale_changed && index == self.sheet {
             self.sync_fit();
         }
@@ -52032,6 +52049,15 @@ impl App {
             }
             Message::PreviewPageDraft(value) => self.preview_page_draft = value,
             Message::PreviewScale(preset) => self.apply_preview_scale(preset),
+            Message::PreviewPaper(stock) => {
+                if crate::paper::dimensions(&stock).is_some() {
+                    self.apply_preview_page_setup(|settings| {
+                        settings.paper = stock;
+                        settings.custom_paper = None;
+                        settings.automatic_paper = false;
+                    });
+                }
+            }
             Message::PreviewLandscape(horizontal) => {
                 self.apply_preview_page_setup(|settings| settings.landscape = horizontal);
             }
