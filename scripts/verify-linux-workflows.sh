@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Run from a source checkout against an unpacked release. Each child uses its
+# own X server, private app state and disposable copies of input documents.
+set -euo pipefail
+binary=$(realpath "${1:?Specify a Wxele executable}")
+fixtures=
+if [[ -n ${2:-} ]]; then fixtures=$(realpath "$2"); fi
+cd "$(dirname "$0")/.."
+test -x "$binary"
+if [[ -z ${fixtures:-} ]]; then
+    fixtures=$(mktemp -d)
+    trap 'rm -rf -- "$fixtures"' EXIT
+    cp examples/見積書.xlsx "$fixtures/edited.xlsx"
+    cp examples/見積書.xls "$fixtures/edited.xls"
+    cp examples/案内状.docx "$fixtures/edited.docx"
+    cp examples/案内状.doc "$fixtures/edited.doc"
+    cp examples/紹介.pptx "$fixtures/edited.pptx"
+    cp research/compatibility-fixtures/apache-poi/basic_test_ppt_file.ppt "$fixtures/edited.ppt"
+fi
+for ext in xlsx xls docx doc pptx ppt; do
+    test -r "$fixtures/edited.$ext" || { echo "Missing edited.$ext" >&2; exit 2; }
+done
+for tool in xvfb-run xdotool xclip python3; do
+    command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 2; }
+done
+unset WAYLAND_DISPLAY DISPLAY
+export ICED_BACKEND=tiny-skia
+failures=()
+passed=0
+run_case() {
+    local name=$1
+    shift
+    echo "Running $name"
+    if bash "scripts/test-linux-$name.sh" "$binary" "$@"; then
+        passed=$((passed + 1))
+    else
+        failures+=("$name")
+        echo "FAILED $name" >&2
+    fi
+}
+run_case previous-formats "$fixtures"
+for name in session-recovery previous-version product-list household; do
+    run_case "$name" examples/売上集計.xlsx
+done
+for name in text-table column-filter range-entry sequential-entry invoice roster \
+    invitation word-shortcuts slide-show excel-pivots excel-charts legacy-estimate \
+    auto-sum reading-order current-region filtered-pdf picture-fit estimate; do
+    run_case "$name"
+done
+echo "Passed $passed workflows, failed ${#failures[@]}"
+if (( ${#failures[@]} )); then
+    printf 'Failed workflow: %s\n' "${failures[@]}" >&2
+    exit 1
+fi

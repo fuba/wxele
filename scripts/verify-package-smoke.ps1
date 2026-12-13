@@ -89,6 +89,12 @@ foreach ($name in $examples) {
     Write-Output "$name $($summary.Trim())"
 }
 foreach ($format in $formats) {
+    $expectedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $fixtures[$format]).Hash
+    $inspected = Invoke-PackagedWxele @('--inspect', $fixtures[$format]) | ConvertFrom-Json -AsHashtable
+    if (!$inspected.source_sha256 -or [Convert]::ToHexString([byte[]]$inspected.source_sha256) -cne $expectedHash) {
+        throw "Wrong source fingerprint for $format."
+    }
+    Write-Output "$format source SHA-256 verified"
     $pdf = Join-Path $output "$format.pdf"
     $summary = Invoke-PackagedWxele (@('--export-print', $fixtures[$format], $pdf) + $localeArguments)
     if ($summary.Trim() -notmatch '^[1-9]\d* pages, \d+ raster pages$') {

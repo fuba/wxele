@@ -515,6 +515,8 @@ PowerShell がない Linux / WSL では、Bash と GNU coreutils・flock・setsi
 
 Linux / WSL の表計算 GUI テスト（`scripts/test-linux-*.sh`）は、`bash` で各スクリプトを実行すると `xvfb-run` で専用の仮想画面を起動します。マウス・キー・クリップボードの操作はその画面内で完結します。テスト環境には Xvfb、xauth、xdotool が必要です。スクリプトにはビルド済みの Wxele とテスト用ブックを渡します。
 
+Linux で配布版の主要な操作をまとめて確認するには、リポジトリで `bash scripts/verify-linux-workflows.sh /path/to/wxele` を実行します。Xvfb、xdotool、xclip、Python 3 が必要です。付属サンプルの一時コピーを使用し、各テストが独立した仮想画面で動作します。6形式の保存テストに独自の資料を使う場合は `edited.xlsx`、`edited.xls`、`edited.docx`、`edited.doc`、`edited.pptx`、`edited.ppt` のあるフォルダーを第2引数に指定できます。
+
 Windows で `WXELE_CARGO_WSL_TARGET` を指定すると、WSL の `target` と Cargo の共有キャッシュ `registry`・`git` を合算します。既定では WSL 内の `CARGO_HOME`（未設定なら `~/.cargo`）から共有キャッシュを探します。別の場所を計測する場合は `WXELE_CARGO_WSL_CACHE_DIRS` に WSL 内の絶対パスをコロン区切りで指定できます。計測対象の容量を固定の予約枠に重ねて含める必要はありません。
 
 通常の計測対象にキャッシュを追加するには、`WXELE_CARGO_EXTRA_CACHE_DIRS` に既存の絶対パスを指定します。複数のパスは Windows ではセミコロン、Linux / WSL ではコロンで区切ります。
@@ -819,6 +821,8 @@ OS のファイルダイアログが使えない場合は、アプリ内のフ�
 生成時に現在のOSの禁止依存監査を行い、dependency-audit.txt と、全同梱ファイルの相対パス・サイズ・SHA256、Cargo.lockのSHA256を package-manifest.json に記録します。アーカイブ作成前に一覧とハッシュを検証します。展開後は `pwsh -NoProfile -File scripts/verify-package.ps1 -Bundle <展開先>` で検証できます。未記載ファイル・欠落・変更・重複パス・相対パスの逸脱・リンクを拒否します。macOS 配布物の実行ファイル名・CPU アーキテクチャ・6形式の関連付けは Windows・Linux からも検証できます。Unix 上では、macOS・Linux 用の配布物の実行権限も確認します。署名の確認と起動テストは macOS 上で行います。
 
 展開した配布物の起動と PDF 出力をまとめて確認するには、配布対象 OS のデスクトップで `scripts/verify-package-smoke.ps1` を実行します。`-Bundle` に展開先、`-InputFiles` に XLSX・XLS・DOCX・DOC・PPTX・PPT を各1件、`-OutputDirectory` に出力先を渡します。配布物の検証後、6形式の印刷 PDF を出力し、UTF-8 の CSV と UTF-16 の TSV で日本語、先頭ゼロ、引用符内の区切り文字を確認します。通常は表計算の起動画面も撮影します。画面を開かずに検証する場合は `-Headless` を指定します。OS 間で印刷 PDF を比較する場合は、文書が参照するフォントの版を揃え、両方で `-Locale ja-JP` のように同じロケールを指定できます。
+
+2環境の検査結果は `python3 scripts/compare-business-prints.py 出力先1 出力先2` で比較できます。同梱の見積書・請求書・案内状5例の1ページPDFを対象に、用紙寸法、Unicode に戻した文字、サイズ、位置、罫線や色などの描画指示を照合します。埋め込みフォントの字形や実機の印刷結果は別途確認してください。
 
 ## ページ数を指定した自動縮小
 

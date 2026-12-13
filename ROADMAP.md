@@ -35,6 +35,7 @@
 
 ### 2026-12-13 の確認結果
 
+- de60b188 の x64 配布版で Windows・Linux の6形式の照合値、PDF、CSV・TSV を確認。Linux は scripts/verify-linux-workflows.sh の23件に合格。scripts/compare-business-prints.py で見積書・請求書・案内状の5例、計1,636文字と描画指示を両OSで比較し一致。Windows の GUI、フォントの字形、実機、macOS は今回の比較対象外。
 - scripts/test-linux-product-list.sh は売上集計.xlsx のコピーを1280×720で編集する。3行の多言語テキストを貼り付け、削除した数式をCtrl+Dで復元し合計1,680を確認。Ctrl+Rで列をコピーして取り消し、Ctrl+Hで2件を一括置換して取り消した。スクロール後にA列の幅を広げ、広げた部分から入力して保存した。
 - scripts/test-linux-household.sh は日本語の家計簿を保存して別の設定で再起動し、日付・摘要・金額を修正した。合計は1,650から1,560に変化し、日付のシリアル値と表示、合計式が再読込後も一致した。
 

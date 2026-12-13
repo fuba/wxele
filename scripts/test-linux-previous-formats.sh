@@ -36,7 +36,27 @@ for ext in xlsx xls docx doc pptx ppt; do
     cmp "$source_file" "${copies[0]}"
     "$binary" --inspect "$file" >/dev/null
     "$binary" --inspect "${copies[0]}" >/dev/null
+    # Change one byte of our private copy, keeping its length and exact mtime.
+    # A second Save must preserve the external change and the first backup.
+    python3 - "$file" "$scratch/changed" "$XDG_STATE_HOME/wxele/session.json" <<'PY'
+import hashlib, json, os, pathlib, sys
+path, changed, state = map(pathlib.Path, sys.argv[1:])
+original = bytearray(path.read_bytes())
+doc = json.loads(state.read_text(encoding="utf-8"))["docs"][0]
+assert bytes(doc["source_sha256"]) == hashlib.sha256(original).digest()
+st = path.stat()
+original[-1] ^= 1
+changed.write_bytes(original)
+path.write_bytes(original)
+os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+assert doc["source_stamp"] == [path.stat().st_size, path.stat().st_mtime_ns]
+PY
+    xdotool key ctrl+s
+    sleep 1
+    kill -0 "$app"
+    cmp "$scratch/changed" "$file"
+    cmp "$source_file" "${copies[0]}"
     stop
-    echo "$ext: previous bytes match, both files reopen"
+    echo "$ext: both versions reopen, equal-size external update preserved"
 done
 ISOLATED
