@@ -61,6 +61,10 @@ try {
         }
     }
     else { & $builtBinary --demo-dir $sampleRoot; if ($LASTEXITCODE -ne 0) { throw 'Sample generation failed' } }
+    # These editable examples are maintained alongside the README.
+    foreach ($name in '見積書.xlsx','見積書.xls','請求書.xlsx','案内状.docx','案内状.doc') {
+        Copy-Item -LiteralPath (Join-Path 'examples' $name) -Destination $sampleRoot
+    }
     $packagedBinary = Join-Path $bundle $binaryPath
     if ($IsMacOS) {
         New-Item -ItemType Directory -Path (Split-Path -Parent $packagedBinary) -Force | Out-Null

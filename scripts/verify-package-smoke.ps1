@@ -28,6 +28,8 @@ if ($fixtures.Count -ne $formats.Count) {
 }
 $output = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
 $outputs = @($formats | ForEach-Object { "$_.pdf" })
+$examples = @('見積書.xlsx','見積書.xls','請求書.xlsx','案内状.docx','案内状.doc')
+$outputs += @($examples | ForEach-Object { "$_.pdf" })
 if (!$Headless) { $outputs += 'spreadsheet.png' }
 foreach ($name in $outputs) {
     if (Test-Path -LiteralPath (Join-Path $output $name)) {
@@ -76,6 +78,16 @@ function Assert-FileHeader([string]$Path, [string]$Header) {
 }
 
 $localeArguments = @(if ($Locale) { '--locale'; $Locale })
+foreach ($name in $examples) {
+    $source = Join-Path $root 'examples' $name
+    $pdf = Join-Path $output "$name.pdf"
+    $summary = Invoke-PackagedWxele (@('--export-print', $source, $pdf) + $localeArguments)
+    if ($summary.Trim() -notmatch '^1 pages, [01] raster pages$') {
+        throw "Expected one printed page for $name. Got $summary"
+    }
+    Assert-FileHeader $pdf '255044462D'
+    Write-Output "$name $($summary.Trim())"
+}
 foreach ($format in $formats) {
     $pdf = Join-Path $output "$format.pdf"
     $summary = Invoke-PackagedWxele (@('--export-print', $fixtures[$format], $pdf) + $localeArguments)
