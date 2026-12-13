@@ -51,18 +51,14 @@ fn active(input: &str) -> Option<(usize, usize)> {
     Some((index, *arg))
 }
 
-pub(super) fn at_cursor(
-    input: &str,
-    cursor: Option<iced::widget::text_input::Cursor>,
-) -> Option<(String, String)> {
-    use iced::widget::text_input::{Value, cursor::State};
+pub(super) fn at_cursor(input: &str, cursor: Option<State>) -> Option<(String, String)> {
     if !input.starts_with('=') {
         return None;
     }
     let Some(cursor) = cursor else {
         return hint(input);
     };
-    let position = match cursor.state(&Value::new(input)) {
+    let position = match cursor {
         State::Index(i) => i,
         State::Selection { end, .. } => end,
     };
@@ -135,22 +131,37 @@ fn guides_follow_nested_calls_and_repeating_pairs() {
     }
 }
 
-pub(super) fn suggestions(
-    input: &str,
-    cursor: Option<iced::widget::text_input::Cursor>,
-) -> Vec<&'static str> {
-    use iced::widget::text_input::{Value, cursor::State};
+use iced::widget::text_input::cursor::State;
+
+fn split(input: &str, cursor: Option<State>) -> Option<(&str, &str, &str)> {
     if !input.starts_with('=') {
+        return None;
+    }
+    let left = match cursor {
+        Some(State::Selection { .. }) => return None,
+        Some(State::Index(i)) => prefix(input, i),
+        None => input,
+    };
+    let start = left.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let token = &left[start.len()..];
+    let right = &input[left.len()..];
+    let rest = right.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+    if rest.starts_with('(') {
+        return Some((start, token, rest));
+    }
+    if right != rest
+        || (!rest.is_empty()
+            && !rest.starts_with([',', ';', ')', '+', '-', '*', '/', '^', '&', '=', '<', '>']))
+    {
+        return None;
+    }
+    Some((start, token, rest))
+}
+
+pub(super) fn suggestions(input: &str, cursor: Option<State>) -> Vec<&'static str> {
+    let Some((start, token, _)) = split(input, cursor) else {
         return vec![];
-    }
-    if let Some(cursor) = cursor {
-        let value = Value::new(input);
-        if !matches!(cursor.state(&value), State::Index(i) if i == value.len()) {
-            return vec![];
-        }
-    }
-    let start = input.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-    let token = &input[start.len()..];
+    };
     if token.len() < 2
         || !start
             .trim_end()
@@ -171,9 +182,18 @@ pub(super) fn suggestions(
     names
 }
 
-pub(super) fn complete(input: &str, name: &str) -> String {
-    let start = input.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-    format!("{start}{name}(")
+pub(super) fn complete(input: &str, cursor: Option<State>, name: &str) -> Option<(String, usize)> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let (start, _, rest) = split(input, cursor)?;
+    let mut draft = format!("{start}{name}(");
+    let position = draft.graphemes(true).count();
+    if let Some(args) = rest.strip_prefix('(') {
+        draft.push_str(args);
+    } else if !rest.is_empty() {
+        draft.push(')');
+        draft.push_str(rest);
+    }
+    Some((draft, position))
 }
 
 #[test]
@@ -183,7 +203,10 @@ fn completion_only_changes_an_unquoted_function_prefix() {
         ["SUM", "SUMIF", "SUMIFS", "SUBTOTAL"]
     );
     assert_eq!(suggestions("=IF(A1, sumif", None), ["SUMIF", "SUMIFS"]);
-    assert_eq!(complete("=IF(A1, sumif", "SUMIFS"), "=IF(A1, SUMIFS(");
+    assert_eq!(
+        complete("=IF(A1, sumif", None, "SUMIFS").unwrap().0,
+        "=IF(A1, SUMIFS("
+    );
     assert_eq!(suggestions("='東京'!A2+ro", None)[0], "ROUND");
     for input in [
         "sum",
@@ -200,4 +223,24 @@ fn completion_only_changes_an_unquoted_function_prefix() {
     ] {
         assert!(suggestions(input, None).is_empty(), "{input}");
     }
+}
+
+#[test]
+fn repair_nested_function_preserves_arguments_and_cursor() {
+    use unicode_segmentation::UnicodeSegmentation;
+    let left = "=IF(A1=\"👩‍💻\",su";
+    let cursor = Some(State::Index(left.graphemes(true).count()));
+    let input = format!("{left}mm(B1:B3),0)");
+    assert_eq!(suggestions(&input, cursor)[0], "SUM");
+    let (fixed, i) = complete(&input, cursor, "SUM").unwrap();
+    assert_eq!(fixed, "=IF(A1=\"👩‍💻\",SUM(B1:B3),0)");
+    assert_eq!(prefix(&fixed, i), "=IF(A1=\"👩‍💻\",SUM(");
+    assert_eq!(
+        complete(&format!("{left},0)"), cursor, "SUM").unwrap().0,
+        "=IF(A1=\"👩‍💻\",SUM(),0)"
+    );
+    for suffix in ["1", "m2", "!A1", "_sales", "表"] {
+        assert!(suggestions(&format!("{left}{suffix}"), cursor).is_empty());
+    }
+    assert!(suggestions(&input, Some(State::Selection { start: 0, end: 2 })).is_empty());
 }

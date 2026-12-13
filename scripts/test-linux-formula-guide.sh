@@ -47,4 +47,22 @@ sleep 0.5
 actual=$(timeout 3 xclip -selection clipboard -o)
 printf 'Expected 500, copied %s\n' "$actual"
 test "$actual" = 500
+# Reopen a saved edit in D3 and change only its nested function.
+xdotool key --delay 140 Down F2
+sleep 0.4
+paste '=IFERROR(SUM(C2:C5),0)'
+xdotool key --delay 140 Return Up F2
+sleep 0.4
+xdotool key --delay 70 Home Right Right Right Right Right Right Right Right Right shift+Right shift+Right shift+Right
+sleep 0.3
+paste 'av'
+xdotool key Tab
+sleep 0.4
+# The caret must be inside AVERAGE, before the preserved range.
+paste '50,'
+xdotool key --delay 140 Return Up ctrl+c
+sleep 0.5
+actual=$(timeout 3 xclip -selection clipboard -o)
+printf 'Expected 210, copied %s\n' "$actual"
+test "$actual" = 210
 ISOLATED

@@ -39508,7 +39508,7 @@ pub struct App {
     grid_quick_entry: bool,
     entry_area: Option<PrintArea>,
     grid_inline_edit: bool,
-    formula_cursor: Option<text_input::Cursor>,
+    formula_cursor: Option<text_input::cursor::State>,
     grid_text_selection: Option<(usize, usize)>,
     grid_selection_dragging: bool,
     grid_context_menu: Option<GridContextMenu>,
@@ -47976,13 +47976,17 @@ impl App {
             Message::CompleteFunction(name) => {
                 if !self.doc().read_only && !self.ruby_preedit && self.cell_clipboard_available()
                     && formula_guide::suggestions(&self.cell_input, self.formula_cursor).contains(&name)
+                    && let Some((draft, position)) = formula_guide::complete(&self.cell_input, self.formula_cursor, name)
                 {
-                    let draft = formula_guide::complete(&self.cell_input, name);
                     let _ = self.update(Message::CellInput(draft));
-                    return self.focus_formula_reference();
+                    self.formula_cursor = Some(text_input::cursor::State::Index(position));
+                    return widget::operation::focus("cell-input")
+                        .chain(widget::operation::move_cursor_to("cell-input", position));
                 }
             }
-            Message::FormulaCursor(cursor) => self.formula_cursor = Some(cursor),
+            Message::FormulaCursor(cursor) => {
+                self.formula_cursor = Some(cursor.state(&text_input::Value::new(&self.cell_input)));
+            }
             Message::GridTextSelection(input, selection) => {
                 if input == self.cell_input {
                     self.grid_text_selection = selection.filter(|(start, end)| start < end);
