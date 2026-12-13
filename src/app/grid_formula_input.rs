@@ -82,6 +82,19 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
         viewport: &Rectangle,
     ) {
         type InputState = text_input::State<<Renderer as text::Renderer>::Paragraph>;
+        if self.selection_text.is_some()
+            && tree.children[0].state.downcast_ref::<InputState>().is_focused()
+            && let Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::Enter),
+                modifiers,
+                ..
+            }) = event
+            && modifiers.command() && !modifiers.alt() && !modifiers.shift()
+        {
+            shell.publish(Message::CommitRange);
+            shell.capture_event();
+            return;
+        }
         let release_focus = self.release_focus_on_submit
             && matches!(
                 event,

@@ -335,7 +335,7 @@ impl Parser {
         self.shift_cell(value, source, target, same, false)
     }
 
-    pub(super) fn shift_cell(
+    pub(crate) fn shift_cell(
         &mut self,
         value: &str,
         source: (&str, u32, u32),

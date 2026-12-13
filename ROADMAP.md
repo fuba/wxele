@@ -46,6 +46,8 @@
 
 ## 0.2 の現状
 
+- Ctrl+Enter で表示中の範囲に一括入力。scripts/test-linux-range-entry.sh で文字列と相対参照、取り消し・やり直し、XLSX と XLS の再読込、scripts/test-linux-column-filter.sh で絞り込み対象外の金額が変わらないことを確認。
+
 - CSV・TSV は新規ブックとして取り込み、現在のシートの表示値を書き出せる。Linux の仮想画面で scripts/test-linux-text-table.sh を実行し、CSV から両形式への出力、Ctrl+S での XLSX 保存、原本の保持、再読込後の品番と20桁の番号を確認した。保存先の指定は自動応答で代行した。
 
 - 列記号の右クリックから表示値で絞り込み、他の列と組み合わせる操作に対応。scripts/test-linux-column-filter.sh で東京と金額の2条件を選び、1列解除、全解除の各段階で表示セルをコピーして照合した。現在は表示用の条件で、ファイルには保存しない。

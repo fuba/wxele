@@ -95,6 +95,20 @@ printf '\357\273\277東京\t1000\r\n東京\t3000\r\n' >"$scratch/expected"
 cmp "$scratch/expected" "$scratch/table.tsv"
 echo 'CSV and TSV contain exactly the two visible records.'
 click 310 16
+# Fill the two Tokyo records with one edit. The hidden Osaka row must survive.
+click 165 225
+xdotool key shift+Down
+sleep 0.4
+xdotool type --delay 90 '777'
+sleep 0.3
+xdotool key ctrl+Return
+sleep 0.5
 choose 85 0
 check 85 地域
+click 165 225
+xdotool key --delay 100 Down shift+Down shift+Down shift+Down ctrl+c
+sleep 0.45
+result=$(timeout 3 xclip -selection clipboard -o)
+printf 'Amounts after Ctrl+Enter: %s\n' "$result"
+test "$result" = $'500\n777\n900\n777'
 ISOLATED

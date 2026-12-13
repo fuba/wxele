@@ -7,6 +7,7 @@ fn shape_factor_label(value: i32, reference: i32) -> String {
 mod chart_sheet;
 mod previous_version;
 mod delimited;
+mod range_entry;
 mod column_ruby;
 mod slide_show;
 mod auto_sum;
@@ -344,6 +345,29 @@ mod format_editor_tests {
         assert_eq!(selected_command(&app), Command::Copy);
         let _ = app.update(key(Named::Escape));
         assert!(app.grid_context_menu.is_none());
+    }
+
+    #[test]
+    fn range_entry_preserves_selection_styles_and_hidden_rows() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].heights.insert(2, 0.);
+        ss[0].ensure_cell(2, 2).input = "keep".into();
+        ss[0].ensure_cell(3, 3).style.bold = true;
+        app.select_cells((1, 2), (3, 3));
+        let _ = app.update(Message::GridType("=".into()));
+        assert_eq!(app.end, (3, 3));
+        let _ = app.update(Message::CellInput("=A1+$A$1".into()));
+        let _ = app.update(Message::CommitRange);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["B2"].input, "keep");
+        assert_eq!(ss[0].cells["C3"].input, "=B3+$A$1");
+        assert!(ss[0].cells["C3"].style.bold);
+        assert_eq!(app.end, (3, 3));
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert!(ss[0].cells["C3"].input.is_empty());
+        assert!(ss[0].cell(1, 2).is_none_or(|c| c.input.is_empty()));
     }
 
     #[test]
@@ -37595,6 +37619,7 @@ pub enum Message {
     GoToCellAddress,
     Commit,
     ApplyCellDraft,
+    CommitRange,
     CancelCellDraft,
     ToggleSheetNote,
     Editor(text_editor::Action),
@@ -46802,7 +46827,7 @@ impl App {
                 self.grid_quick_entry = false;
                 if self.selected != (row, column) {
                     self.select_cells((row, column), (row, column));
-                } else {
+                } else if replacement.is_none() {
                     self.extend_cell_selection(self.selected);
                 }
                 if !already_visible {
@@ -47745,6 +47770,18 @@ impl App {
                         iced::advanced::widget::operation::focusable::unfocus(),
                     );
                 }
+            }
+            Message::CommitRange => {
+                if self.ruby_preedit || !self.cell_clipboard_available() || self.doc().read_only {
+                    return Task::none();
+                }
+                if let Err(error) = self.commit_range() {
+                    self.status = error;
+                    return Task::none();
+                }
+                return iced::advanced::widget::operate(
+                    iced::advanced::widget::operation::focusable::unfocus(),
+                );
             }
             Message::Commit | Message::ApplyCellDraft | Message::CommitCellAcross { .. } => {
                 use crate::ui_abi::{
