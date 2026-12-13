@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [string]$Locale,
     [switch]$PortableFonts,
+    [switch]$MonthlySales,
     [switch]$PrintPreviews,
     [switch]$Headless
 )
@@ -31,6 +32,7 @@ if ($fixtures.Count -ne $formats.Count) {
 $output = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
 $outputs = @($formats | ForEach-Object { "$_.pdf" })
 $examples = @('見積書.xlsx','見積書.xls','請求書.xlsx','案内状.docx','案内状.doc','月次報告書.docx')
+if ($MonthlySales) { $examples += "売上月報.xlsx" }
 $outputs += @($examples | ForEach-Object { "$_.pdf" })
 if (!$Headless) { $outputs += 'spreadsheet.png' }
 foreach ($name in $outputs) {
@@ -97,6 +99,7 @@ foreach ($name in $examples) {
     $pdf = Join-Path $output "$name.pdf"
     $summary = Invoke-PackagedWxele (@('--export-print', $source, $pdf) + $localeArguments)
     $expected = if ($name -eq '月次報告書.docx') { '^2 pages, 0 raster pages$' } else { '^1 pages, [01] raster pages$' }
+    if ($name -eq "売上月報.xlsx") { $expected = '^3 pages, 0 raster pages$' }
     if ($summary.Trim() -notmatch $expected) {
         throw "Unexpected page count or rasterization for $name. Got $summary"
     }

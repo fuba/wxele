@@ -100,24 +100,50 @@ def page_commands(objects, page, path):
             yield line
 
 
+def check_monthly_sales(commands):
+    pages = []
+    for item in commands:
+        if isinstance(item, tuple) and item[0] == "page":
+            pages.append([])
+        elif isinstance(item, str):
+            pages[-1].append(item)
+    if len(pages) != 3:
+        raise ValueError("Expected two daily ledgers and one monthly summary")
+    for index, chunks in enumerate(pages[:2]):
+        text = "".join(chunks)
+        dates = re.findall(r"2026/04/(\d\d)", text)
+        expected = [f"{day:02}" for day in range(1 + index * 15, 16 + index * 15)]
+        if dates != expected or "日付数量単価金額" not in text or "#" in text:
+            raise ValueError(f"Daily ledger page {index + 1} has incorrect dates, headers or overflow")
+    summary = "".join(pages[2])
+    for label in ("上旬10,00010", "中旬10,00010", "下旬10,00010", "月合計30,00030", "旬別売上"):
+        if label not in summary:
+            raise ValueError(f"Monthly summary missing {label}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("first", type=Path)
     parser.add_argument("second", type=Path)
     parser.add_argument("--six-formats", action="store_true")
     parser.add_argument("--report", action="store_true")
+    parser.add_argument("--monthly-sales", action="store_true")
     parser.add_argument("--previews", action="store_true", help="Compare all -PrintPreviews PNGs byte for byte")
     args = parser.parse_args()
     extra = ("xlsx", "xls", "docx", "doc", "pptx", "ppt") if args.six_formats else ()
     failures = []
     if args.report:
         extra += ("月次報告書.docx",)
+    if args.monthly_sales:
+        extra += ("売上月報.xlsx",)
     for name in SAMPLES + extra:
         a, b = (list(commands(root / (name + ".pdf"))) for root in (args.first, args.second))
         if a != b:
             index = next((n for n, pair in enumerate(zip(a, b)) if pair[0] != pair[1]), min(len(a),len(b)))
             failures.append(f"{name}: command {index} differs: {a[index:index+1]} vs {b[index:index+1]}")
             continue
+        if name == "売上月報.xlsx":
+            check_monthly_sales(a)
         count = sum(len(item) for item in a if isinstance(item, str))
         if not count:
             raise SystemExit(f"{name}: no text")
