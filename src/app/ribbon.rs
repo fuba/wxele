@@ -3176,6 +3176,16 @@ impl App {
                         .spacing(4)
                         .align_y(iced::Alignment::Center),
                 );
+                header = header.push(
+                    row![
+                        print_checkbox(PrintToggle::CenterHorizontal, settings.center_horizontal)
+                            .on_toggle(Message::PreviewCenterHorizontal),
+                        print_checkbox(PrintToggle::CenterVertical, settings.center_vertical)
+                            .on_toggle(Message::PreviewCenterVertical),
+                    ]
+                    .spacing(8)
+                    .align_y(iced::Alignment::Center),
+                );
             }
         }
         let header: Element<'_, Message> = if split_tabs {

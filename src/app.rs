@@ -20072,6 +20072,45 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn preview_centering_is_independent_per_axis_and_per_sheet() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+        let mut other = Sheet::new("明細");
+        other.print.range = "A1:C10".into();
+        other.print.center_horizontal = false;
+        other.print.center_vertical = false;
+        other.ensure_cell(1, 1).input = "数量".into();
+        let original = sheets[0].print.clone();
+        sheets.push(other);
+        app.doc_mut().recalculate();
+        let _ = app.update(Message::PrintTarget(PrintTarget::Workbook));
+        assert!(app.build_preview(), "{}", app.status);
+        app.go_to_preview_page(app.pages.len() - 1);
+        for msg in [
+            Message::PreviewCenterHorizontal(true),
+            Message::PreviewCenterHorizontal(true),
+            Message::PreviewCenterVertical(true),
+        ] {
+            let _ = app.update(msg);
+            assert_eq!(app.preview_setup_sheet(), Some(1));
+        }
+        assert_eq!(app.tabs[0].undo.len(), 2);
+        let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+        assert_eq!(sheets[0].print, original);
+        assert!(sheets[1].print.center_horizontal && sheets[1].print.center_vertical);
+        app.clear_preview_pages();
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+        assert!(sheets[1].print.center_horizontal && !sheets[1].print.center_vertical);
+        app.doc_mut().read_only = true;
+        assert!(app.build_preview());
+        app.go_to_preview_page(app.pages.len() - 1);
+        let _ = app.update(Message::PreviewCenterHorizontal(false));
+        let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+        assert!(sheets[1].print.center_horizontal);
+    }
+
+    #[test]
     fn preview_scale_changes_only_displayed_sheet_and_keeps_preview_open() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
@@ -38780,6 +38819,8 @@ pub enum Message {
     PreviewZoom(PreviewZoom),
     PreviewScale(PreviewScale),
     PreviewLandscape(bool),
+    PreviewCenterHorizontal(bool),
+    PreviewCenterVertical(bool),
     PreviewPaper(String),
     PreviewMargin(PreviewMargin),
     PreviewWheel(crate::ui_abi::PreviewScroll, mouse::ScrollDelta),
@@ -52214,6 +52255,12 @@ impl App {
                         settings.automatic_paper = false;
                     });
                 }
+            }
+            Message::PreviewCenterHorizontal(center) => {
+                self.apply_preview_page_setup(|settings| settings.center_horizontal = center);
+            }
+            Message::PreviewCenterVertical(center) => {
+                self.apply_preview_page_setup(|settings| settings.center_vertical = center);
             }
             Message::PreviewLandscape(horizontal) => {
                 self.apply_preview_page_setup(|settings| settings.landscape = horizontal);

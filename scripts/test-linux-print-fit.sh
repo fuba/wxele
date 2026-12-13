@@ -42,6 +42,9 @@ keys() {
     xdotool key --delay 160 "$@"
     sleep 0.35
 }
+if [[ ${2:-} == center ]]; then
+    printf '東京,大阪\n100,200\n' >"$scratch/source.csv"
+else
 python3 - "$scratch/source.csv" <<'PY'
 import csv,sys
 with open(sys.argv[1],"w",encoding="utf8",newline="") as file:
@@ -50,6 +53,7 @@ with open(sys.argv[1],"w",encoding="utf8",newline="") as file:
     for row in range(1, 131):
         writer.writerow([f"R{row:03}C{col:02}" for col in range(1, 11)])
 PY
+fi
 launch "$scratch/source.csv" --ribbon "ページ レイアウト"
 book="$scratch/book.$BOOK_EXT"
 route=${2:-layout}
@@ -65,31 +69,38 @@ check_print() {
     if [[ $route != layout ]]; then
         keys ctrl+p
         sleep 0.7
-        # Select stock before changing the fit setting.
-        if [[ $route == paper ]]; then
+        if [[ $route == center ]]; then
             case "$2" in
-                wide) click 92 79; click 92 142 ;;
-                one) click 92 79; click 92 110 ;;
-                actual) click 1160 29; click 1160 123 ;;
+                horizontal|vertical) click 191 79 ;;
+                both|off) click 279 79 ;;
             esac
-        fi
-        if [[ $route == orientation ]]; then
+        else
+            # Select stock before changing the fit setting.
+            if [[ $route == paper ]]; then
+                case "$2" in
+                    wide) click 92 79; click 92 142 ;;
+                    one) click 92 79; click 92 110 ;;
+                    actual) click 1160 29; click 1160 123 ;;
+                esac
+            fi
+            if [[ $route == orientation ]]; then
+                case "$2" in
+                    wide) click 1395 29 ;;
+                    actual) click 1025 29 ;;
+                esac
+            fi
+            # Page navigation disappears when the previous fit leaves just one page.
+            if [[ $2 == actual ]]; then click 945 30; else click 1302 30; fi
             case "$2" in
-                wide) click 1395 29 ;;
-                actual) click 1025 29 ;;
+                actual) click 945 60 ;;
+                wide) click 1302 86 ;;
+                one) click 1302 117 ;;
             esac
-        fi
-        # Page navigation disappears when the previous fit leaves just one page.
-        if [[ $2 == actual ]]; then click 945 30; else click 1302 30; fi
-        case "$2" in
-            actual) click 945 60 ;;
-            wide) click 1302 86 ;;
-            one) click 1302 117 ;;
-        esac
-        sleep 0.8
-        if [[ $route == margins && $2 != one ]]; then
-            click 380 79
-            if [[ $2 == wide ]]; then click 380 221; else click 380 110; fi
+            sleep 0.8
+            if [[ $route == margins && $2 != one ]]; then
+                click 380 79
+                if [[ $2 == wide ]]; then click 380 221; else click 380 110; fi
+            fi
         fi
         export_file="$scratch/preview.pdf"
         click 105 28
@@ -144,6 +155,26 @@ if sys.argv[4] == "xls":
                     assert abs(float(x)-float(y)) <= 0.02, (a,b)
                     delta = max(delta, abs(float(x)-float(y)))
         print("Maximum BIFF8 coordinate change (pt):", delta)
+if sys.argv[3] == "center":
+    horizontal = mode in ("horizontal", "both")
+    vertical = mode in ("vertical", "both")
+    assert settings["center_horizontal"] == horizontal, settings
+    assert settings["center_vertical"] == vertical, settings
+    # The first clip is the printable area. Remaining clips include all four cells.
+    boxes = [list(map(float,op.split()[:-1])) for op in commands(root/"print.pdf")
+             if isinstance(op,bytes) and op.endswith(b" re")]
+    x,y,w,h = boxes[0]
+    cells = [b for b in boxes[1:] if b[2]<w and b[3]<h]
+    assert len(set(tuple(b) for b in cells)) >= 4, cells
+    left = min(b[0] for b in cells)-x
+    right = x+w-max(b[0]+b[2] for b in cells)
+    bottom = min(b[1] for b in cells)-y
+    top = y+h-max(b[1]+b[3] for b in cells)
+    print(mode, left, right, top, bottom)
+    assert right>10 and bottom>10
+    assert abs(left-(right if horizontal else 0))<0.02
+    assert abs(top-(bottom if vertical else 0))<0.02
+    sys.exit(0)
 landscape = sys.argv[3] == "orientation" and mode != "actual"
 assert settings["landscape"] == landscape, settings
 media = re.findall(rb"/MediaBox\s*\[0(?:\.0+)? 0(?:\.0+)? ([0-9.]+) ([0-9.]+)\]", (root/"print.pdf").read_bytes())
@@ -183,6 +214,10 @@ else:
 PY
     if [[ -n $fixtures ]]; then cp -- "$book" "$fixtures/fit-$2.$BOOK_EXT"; fi
 }
+if [[ $route == center ]]; then
+    for mode in horizontal both vertical off; do check_print 0 "$mode"; done
+    exit 0
+fi
 check_print 647 wide
 check_print 732 one
 check_print 553 actual
