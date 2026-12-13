@@ -27,10 +27,10 @@ move() {
 move 50 185
 xdotool click 1
 xdotool key Home Right Right
-move 460 86
+move 530 86
 xdotool click 1
 xdotool type --delay 80 25.4
-move 385 71
+move 450 71
 xdotool click 1
 sleep 1
 xdotool key ctrl+s
@@ -86,7 +86,7 @@ PY
 # Reopen the panel at the paragraph, resize, remove, then undo.
 move 50 185
 xdotool click 1
-move 540 72
+move 615 72
 xdotool click 1
 sleep 0.6
 move 1280 532
@@ -101,7 +101,7 @@ sleep 1
 "$1" --export-print "$book" "$scratch/wide.pdf"
 move 50 185
 xdotool click 1
-move 540 72
+move 615 72
 xdotool click 1
 sleep 0.6
 move 1275 575

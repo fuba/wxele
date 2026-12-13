@@ -436,6 +436,31 @@ pub(crate) fn insert(
     rows: usize,
     columns: usize,
 ) -> Result<usize> {
+    insert_cells(doc, after, rows, columns, None)
+}
+
+pub(crate) fn paste_table(
+    doc: &mut crate::model::Document,
+    after: usize,
+    text: &str,
+) -> Result<(usize, usize, usize)> {
+    if text.is_empty() {
+        return Err("貼り付ける表をコピーしてください".into());
+    }
+    let values = crate::sheet_clipboard::parse_text(text)?;
+    let rows = values.len();
+    let columns = values.first().map_or(0, Vec::len);
+    let first = insert_cells(doc, after, rows, columns, Some(values))?;
+    Ok((first, rows, columns))
+}
+
+fn insert_cells(
+    doc: &mut crate::model::Document,
+    after: usize,
+    rows: usize,
+    columns: usize,
+    values: Option<Vec<Vec<String>>>,
+) -> Result<usize> {
     use crate::model::*;
     if doc.read_only {
         return Err("読み取り専用の文書には表を挿入できません".into());
@@ -449,7 +474,7 @@ pub(crate) fn insert(
     let current = paragraphs.get(after).ok_or("挿入先の段落がありません")?;
     let mut style = current.style.clone();
     style.bold = false;
-    let cell = Paragraph {
+    let mut cell = Paragraph {
         text: String::new(),
         style,
         format: ParagraphFormat {
@@ -537,9 +562,17 @@ pub(crate) fn insert(
         used = next;
     }
     table.push(grid);
+    let mut values = values.into_iter().flatten().flatten();
     for _ in 0..rows {
         let mut row = table.new_child("tr");
         for _ in 0..columns {
+            cell.text = values.next().unwrap_or_default();
+            if cell.text.chars().any(|c| matches!(c as u32, 0..=8 | 11..=12 | 14..=31 | 65534..=65535)) {
+                return Err("表に文書で使用できない制御文字があります".into());
+            }
+            if cell.text.contains('\r') {
+                cell.text = cell.text.replace("\r\n", "\n").replace('\r', "\n");
+            }
             let mut tc = row.new_child("tc");
             tc.push(super::docx::paragraph(&cell));
             row.push(tc);

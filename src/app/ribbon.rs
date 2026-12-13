@@ -12412,7 +12412,14 @@ impl App {
                                     table_dimension(TableColumns, &self.word_table_columns, true),
                                 ]
                                 .spacing(4),
-                                command_toggle(Borders, label(InsertTable), submit.clone(), false)
+                                command_toggle(Borders, label(InsertTable), submit.clone(), false),
+                                hint(
+                                    command_toggle(
+                                        Sheet, label(PasteTable),
+                                        insert.enabled(PasteTable).then_some(Message::PasteWordTable), false,
+                                    ),
+                                    "コピーした表の表示値を段落の後に編集できる表として貼り付けます",
+                                )
                             ]
                             .spacing(5),
                         ));

@@ -6239,12 +6239,13 @@ pub extern "C" fn word_insert_states(editable: i32, paragraph: i32, selected: u3
         | TableRows.bit()
         | TableColumns.bit()
         | InsertTable.bit()
+        | WordInsertControl::PasteTable.bit()
         | WordInsertControl::InlinePicture.bit() | WordInsertControl::EditInlinePicture.bit();
     let visible = if paragraph != 0 { all } else { insert };
     let enabled = if editable == 0 {
         0
     } else if paragraph == 0 {
-        visible & !(InsertTable.bit() | WordInsertControl::InlinePicture.bit() | WordInsertControl::EditInlinePicture.bit())
+        visible & !(InsertTable.bit() | WordInsertControl::PasteTable.bit() | WordInsertControl::InlinePicture.bit() | WordInsertControl::EditInlinePicture.bit())
     } else {
         visible
     };
@@ -6277,6 +6278,7 @@ pub extern "C" fn word_insert_label(index: u32, hint: i32) -> u64 {
         TableRows => "行",
         TableColumns => "列",
         InsertTable => "表を挿入",
+        PasteTable => "表貼付",
         InlinePicture => "行内画像",
         EditInlinePicture => "画像編集",
     })

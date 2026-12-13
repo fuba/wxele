@@ -16969,6 +16969,54 @@ mod format_editor_tests {
         assert_eq!(app.tabs[app.active].undo.len(), before);
     }
     #[test]
+    fn paste_sheet_as_editable_word_table_preserves_display_values_and_history() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+        let sheet = &mut sheets[0];
+        sheet.ensure_cell(1, 1).input = "商品".into();
+        sheet.ensure_cell(1, 2).input = "売上".into();
+        sheet.ensure_cell(2, 1).input = "東京 & Hà Nội😀".into();
+        sheet.ensure_cell(2, 2).input = "=12*3".into();
+        sheet.ensure_cell(2, 2).style.number_format = "0.00".into();
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        app.select_cells((1, 1), (2, 2));
+        let _ = app.update(Message::Copy);
+        let _ = app.update(Message::New(Kind::Document));
+        let start = app.tabs[app.active].undo.len();
+        let _ = app.update(Message::PasteWordTable);
+        assert_eq!(app.tabs[app.active].undo.len(), start + 1, "{}", app.status);
+        assert_eq!(app.document_paragraph_index(), Some(1));
+        let _ = app.update(Message::Undo);
+        let Content::Text(p) = &app.doc().content else { panic!() };
+        assert_eq!(p.len(), 1);
+        let _ = app.update(Message::Redo);
+        let path = std::env::temp_dir().join(format!("table-{}.docx", new_chart_id()));
+        formats::save(&mut app.doc().clone(), &path).unwrap();
+        let reopened = formats::open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(formats::docx_tables::header_at(&reopened, 1).unwrap().is_some());
+        let Content::Text(p) = &reopened.content else { panic!() };
+        assert_eq!(p[1..5].iter().map(|v| v.text.as_str()).collect::<Vec<_>>(),
+            ["商品", "売上", "東京 & Hà Nội😀", "36.00"]);
+    }
+
+    #[test]
+    fn paste_word_table_handles_multiline_text_and_rejects_bad_input_atomically() {
+        use formats::docx_tables::paste_table;
+        let mut doc = Document::new(Kind::Document);
+        for text in ["", "a\t\"unfinished", "x\tbad\0", &"x\t".repeat(63)] {
+            assert!(paste_table(&mut doc, 0, text).is_err());
+            assert!(doc.word_document_xml.is_none());
+        }
+        let text = "001\t\"備考\r\n2行目\"\r\n=1+2\t\"a\tb\"";
+        assert_eq!(paste_table(&mut doc, 0, text).unwrap(), (1, 2, 2));
+        let Content::Text(p) = &doc.content else { panic!() };
+        assert_eq!(p[1..5].iter().map(|v| v.text.as_str()).collect::<Vec<_>>(),
+            ["001", "備考\n2行目", "=1+2", "a\tb"]);
+    }
+
+    #[test]
     fn table_insertion_ribbon_validates_and_restores_structure_on_undo_and_redo() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Document));
@@ -39666,6 +39714,7 @@ pub enum Message {
     WordTableCantSplit(bool),
     WordTableSize(bool, String),
     InsertWordTable,
+    PasteWordTable,
     WordPictureWidth(String),
     InsertWordPicture,
     BrowseWordPicture(i32),
@@ -54813,23 +54862,41 @@ impl App {
                     Err(error) => self.status = error,
                 }
             }
-            Message::InsertWordTable => {
+            Message::InsertWordTable | Message::PasteWordTable => {
                 if self.doc().read_only {
                     return Task::none();
                 }
                 let Some(index) = self.document_paragraph_index() else {
                     return Task::none();
                 };
-                let (Ok(rows), Ok(columns)) = (
-                    self.word_table_rows.trim().parse(),
-                    self.word_table_columns.trim().parse(),
-                ) else {
-                    self.status = "表の行数・列数に整数を入力してください".into();
-                    return Task::none();
-                };
                 let mut next = self.doc().clone();
-                match formats::insert_word_table(&mut next, index, rows, columns) {
-                    Ok(cell) => {
+                let result = if matches!(message, Message::PasteWordTable) {
+                    let text = if self.capture_path.is_some() {
+                        self.sheet_clipboard.as_ref().map(|(_, _, b)| b.text().to_owned())
+                    } else {
+                        if self.native_clipboard.is_none() {
+                            self.native_clipboard = arboard::Clipboard::new().ok();
+                        }
+                        self.native_clipboard.as_mut().and_then(|c| c.get().text().ok())
+                    };
+                    let Some(text) = text else {
+                        self.status = "表計算の範囲かタブ区切りの表をコピーしてください".into();
+                        return Task::none();
+                    };
+                    formats::docx_tables::paste_table(&mut next, index, &text)
+                } else {
+                    let (Ok(rows), Ok(columns)) = (
+                        self.word_table_rows.trim().parse(),
+                        self.word_table_columns.trim().parse(),
+                    ) else {
+                        self.status = "表の行数・列数に整数を入力してください".into();
+                        return Task::none();
+                    };
+                    formats::insert_word_table(&mut next, index, rows, columns)
+                        .map(|cell| (cell, rows, columns))
+                };
+                match result {
+                    Ok((cell, rows, columns)) => {
                         self.checkpoint(false);
                         *self.doc_mut() = next;
                         self.preview = false;

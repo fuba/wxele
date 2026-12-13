@@ -5023,6 +5023,10 @@ fn bundled_word_insert_states_follow_paragraph_selection_and_editability() {
     assert!(!empty.visible(KeepNext) && !empty.selected(KeepNext));
     assert!(empty.enabled(TableRows) && empty.visible(InsertTable));
     assert!(!empty.enabled(InsertTable));
+    assert!(!empty.enabled(PasteTable));
+    assert!(word_insert_states(true, true, 0).enabled(PasteTable));
+    assert!(!word_insert_states(false, true, 0).enabled(PasteTable));
+    assert_eq!(word_insert_label(PasteTable), "表貼付");
     assert!(word_insert_states(true, true, 0).enabled(InsertTable));
     assert!(!empty.enabled(InlinePicture));
     assert!(word_insert_states(true, true, 0).enabled(InlinePicture));
