@@ -99,4 +99,7 @@ for index, page in enumerate(pages[:2]):
 assert ("月合計33,20033" if existing else "月合計7,2009") in pages[2] and "旬別売上" in pages[2], pages[2]
 print("Monthly sales: pasted details, chart cache, totals and three printed pages verified.")
 PY
+if [[ -n ${WXELE_WORKFLOW_COPY:-} ]]; then
+    (set -C; cat "$book" >"$WXELE_WORKFLOW_COPY")
+fi
 ISOLATED

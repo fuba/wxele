@@ -93,4 +93,7 @@ with zipfile.ZipFile(sys.argv[1]) as book:
         assert row.get("customHeight", "0") in ("0", "false"), row.attrib
         print("Ruby row", index, "height", row.get("ht"))
 PY
+if [[ -n ${WXELE_WORKFLOW_COPY:-} ]]; then
+    (set -C; cat "$scratch/book.xlsx" >"$WXELE_WORKFLOW_COPY")
+fi
 ISOLATED

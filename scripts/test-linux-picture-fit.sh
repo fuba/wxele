@@ -143,4 +143,7 @@ assert edge["height"]==corner["height"]
 assert moved["from"]["column"]>edge["from"]["column"]
 assert (moved["width"],moved["height"])==(edge["width"],edge["height"])
 PY
+if [[ -n ${WXELE_WORKFLOW_COPY:-} ]]; then
+    (set -C; cat "$book" >"$WXELE_WORKFLOW_COPY")
+fi
 ISOLATED

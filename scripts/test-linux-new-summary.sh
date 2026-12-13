@@ -100,4 +100,7 @@ keys ctrl+Home Down Down Down Right Right Right ctrl+c
 actual=$(timeout 3 xclip -selection clipboard -o)
 echo "Recalculated total: $actual"
 test "$actual" = 1360
+if [[ -n ${WXELE_WORKFLOW_COPY:-} ]]; then
+    (set -C; cat "$book" >"$WXELE_WORKFLOW_COPY")
+fi
 ISOLATED

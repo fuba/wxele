@@ -6,6 +6,7 @@ Vector glyph outlines and printer output require separate visual checks.
 """
 import argparse
 import hashlib
+import json
 import re
 import zlib
 from pathlib import Path
@@ -120,7 +121,7 @@ def page_commands(objects, page, path):
             yield line
 
 
-def check_monthly_sales(commands):
+def check_monthly_sales(commands, edited=False):
     pages = []
     for item in commands:
         if isinstance(item, tuple) and item[0] == "page":
@@ -136,9 +137,56 @@ def check_monthly_sales(commands):
         if dates != expected or "日付数量単価金額" not in text or "#" in text:
             raise ValueError(f"Daily ledger page {index + 1} has incorrect dates, headers or overflow")
     summary = "".join(pages[2])
-    for label in ("上旬10,00010", "中旬10,00010", "下旬10,00010", "月合計30,00030", "旬別売上"):
+    first, total = ("上旬13,20013", "月合計33,20033") if edited else ("上旬10,00010", "月合計30,00030")
+    for label in (first, "中旬10,00010", "下旬10,00010", total, "旬別売上"):
         if label not in summary:
             raise ValueError(f"Monthly summary missing {label}")
+
+
+EDITED = {
+    "edited-estimate.xlsx": ("¥156,200", "5頁14,40072,000", "合計（税込）156,200"),
+    "edited-legacy.xls": ("¥176,000", "6頁15,00090,000", "合計（税込）176,000"),
+    "edited-roster.xlsx": ("青木あおきあおき上海", "佐藤さとうさとうViệt🦀", "山田やまだやまだ서울"),
+    "edited-summary.xlsx": ("鉛筆3120360", "定規2250500", "860"),
+    "edited-monthly.xlsx": (),
+}
+
+
+def compare_workbook(name, first, second):
+    # The full inspection includes host paths and file timestamps. Compare
+    # independently loaded sheet data and the byte identity of the inputs.
+    a, b = (json.loads((root / (name + ".json")).read_text(encoding="utf-8"))
+            for root in (first, second))
+    if len(a["source_sha256"]) != 32 or a["source_sha256"] != b["source_sha256"]:
+        raise ValueError(f"{name}: different source workbooks")
+    sheets, other = a["content"]["Sheets"], b["content"]["Sheets"]
+    if not sheets or len(sheets) != len(other):
+        raise ValueError(f"{name}: worksheet count mismatch")
+    for left, right in zip(sheets, other):
+        for key in ("name", "cells", "widths", "heights", "merges", "print",
+                    "pictures", "charts", "hidden_rows", "hidden_columns"):
+            if left[key] != right[key]:
+                raise ValueError(f"{name}: {left['name']} {key} differ")
+    print(f"{name}: matching source hash and worksheet data")
+
+
+def check_edited(name, ops):
+    if name == "edited-monthly.xlsx":
+        check_monthly_sales(ops, edited=True)
+        return
+    if sum(isinstance(op, tuple) and op[0] == "page" for op in ops) != 1:
+        raise ValueError(f"{name}: expected one printed page")
+    text = "".join(op for op in ops if isinstance(op, str))
+    for label in EDITED[name]:
+        if label not in text:
+            raise ValueError(f"{name}: missing {label!r} in {text!r}")
+    if name == "edited-estimate.xlsx":
+        index, = [i for i, op in enumerate(ops) if isinstance(op, tuple) and op[0] == "picture"]
+        if ops[index][3] is None or ops[index-1].split()[:4] != [b"72", b"0", b"0", b"45"]:
+            raise ValueError("Expected a transparent 25.4 mm image on the estimate")
+    if name == "edited-roster.xlsx":
+        if not text.index("青木") < text.index("佐藤") < text.index("山田"):
+            raise ValueError("Incorrect roster order")
 
 
 def check_center(mode, items):
@@ -248,6 +296,7 @@ def main():
     parser.add_argument("--six-formats", action="store_true")
     parser.add_argument("--report", action="store_true")
     parser.add_argument("--monthly-sales", action="store_true")
+    parser.add_argument("--edited-workbooks", action="store_true")
     parser.add_argument("--fit-workbooks", action="store_true")
     parser.add_argument("--print-layout-workbooks", action="store_true")
     parser.add_argument("--page-setup-workbooks", action="store_true")
@@ -259,6 +308,8 @@ def main():
         extra += ("月次報告書.docx",)
     if args.monthly_sales:
         extra += ("売上月報.xlsx",)
+    if args.edited_workbooks:
+        extra += tuple(EDITED)
     if args.fit_workbooks:
         extra += ("fit-wide.xlsx", "fit-one.xlsx", "fit-actual.xlsx")
     if args.page_setup_workbooks:
@@ -274,6 +325,9 @@ def main():
             index = next((n for n, pair in enumerate(zip(a, b)) if pair[0] != pair[1]), min(len(a),len(b)))
             failures.append(f"{name}: command {index} differs: {a[index:index+1]} vs {b[index:index+1]}")
             continue
+        if name in EDITED:
+            compare_workbook(name, args.first, args.second)
+            check_edited(name, a)
         if name == "売上月報.xlsx":
             check_monthly_sales(a)
         if name.startswith(("fit-", "paper-", "margins-")):

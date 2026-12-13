@@ -74,4 +74,7 @@ for key in a:
     assert a[key]["style"] == b[key]["style"], key
 print("All cell styles, formulas, merges and print settings retained.")
 CHECK
+if [[ -n ${WXELE_WORKFLOW_COPY:-} ]]; then
+    (set -C; cat "$book" >"$WXELE_WORKFLOW_COPY")
+fi
 ISOLATED

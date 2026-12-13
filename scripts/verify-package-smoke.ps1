@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [string]$Locale,
     [string]$FitWorkbooks,
+    [string]$EditedWorkbooks,
     [switch]$PortableFonts,
     [switch]$MonthlySales,
     [switch]$PrintPreviews,
@@ -38,6 +39,11 @@ $examples = @('見積書.xlsx','見積書.xls','請求書.xlsx','案内状.docx'
 if ($MonthlySales) { $examples += "売上月報.xlsx" }
 $fitSamples = @("fit-wide.xlsx", "fit-one.xlsx", "fit-actual.xlsx")
 if ($FitWorkbooks) { $examples += $fitSamples }
+$editedSamples = @('edited-estimate.xlsx', 'edited-roster.xlsx', 'edited-monthly.xlsx', 'edited-legacy.xls', 'edited-summary.xlsx')
+if ($EditedWorkbooks) {
+    $examples += $editedSamples
+    $outputs += @($editedSamples | ForEach-Object { "$_.json" })
+}
 $setupSamples = @()
 if ($IncludePrintLayout -and !$PageSetupWorkbooks) { throw 'Specify -PageSetupWorkbooks with -IncludePrintLayout.' }
 if ($PageSetupWorkbooks) {
@@ -121,6 +127,16 @@ function Export-PrintPreviews([string]$SourceFile, [string]$Sample, [string]$Sum
 $localeArguments = @(if ($Locale) { '--locale'; $Locale })
 foreach ($name in $examples) {
     $source = Join-Path $root 'examples' $name
+    if ($name -in $editedSamples) {
+        $source = (Get-Item -LiteralPath (Join-Path $EditedWorkbooks $name)).FullName
+        $expectedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $source).Hash
+        $model = Invoke-PackagedWxele @('--inspect', $source)
+        $inspected = $model | ConvertFrom-Json -AsHashtable
+        if (!$inspected.source_sha256 -or [Convert]::ToHexString([byte[]]$inspected.source_sha256) -cne $expectedHash) {
+            throw "Wrong source fingerprint for $name."
+        }
+        [IO.File]::WriteAllText((Join-Path $output "$name.json"), $model)
+    }
     if ($name -in $fitSamples) { $source = (Get-Item -LiteralPath (Join-Path $FitWorkbooks $name)).FullName }
     if ($name -in $setupSamples) {
         $route, $filename = $name.Split('-', 2)
@@ -130,7 +146,7 @@ foreach ($name in $examples) {
     $pdf = Join-Path $output "$name.pdf"
     $summary = Invoke-PackagedWxele (@('--export-print', $source, $pdf) + $localeArguments)
     $expected = if ($name -eq '月次報告書.docx') { '^2 pages, 0 raster pages$' } else { '^1 pages, [01] raster pages$' }
-    if ($name -eq "売上月報.xlsx") { $expected = '^3 pages, 0 raster pages$' }
+    if ($name -in @("売上月報.xlsx", "edited-monthly.xlsx")) { $expected = '^3 pages, 0 raster pages$' }
     if ($name -in $fitSamples -or $name -in $setupSamples) {
         $expected = if ($name -like "*-one.*" -or $name -like "center-*") { "^1 pages, 0 raster pages$" } else { "^([2-9]|[1-9][0-9]+) pages, 0 raster pages$" }
     }
@@ -139,6 +155,9 @@ foreach ($name in $examples) {
     }
     Assert-FileHeader $pdf '255044462D'
     Export-PrintPreviews $source $name $summary
+    if ($name -in $editedSamples -and (Get-FileHash -Algorithm SHA256 -LiteralPath $source).Hash -cne $expectedHash) {
+        throw "Source changed during export: $name"
+    }
     Write-Output "$name $($summary.Trim())"
 }
 foreach ($format in $formats) {
