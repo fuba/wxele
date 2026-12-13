@@ -131,7 +131,60 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         post(0x101, key, 0xc0000001 | (scan << 16));
         delay(350);
     };
-    if mode == "--sales-right" {
+    let mut owner = 0;
+    let tid = GetWindowThreadProcessId(w, &mut owner);
+    // Modifier state is local to the test thread and its own child only.
+    let original = GetThreadDesktop(GetCurrentThreadId());
+    if owner != pid || original.is_null() || SetThreadDesktop(desk) == 0 {
+        return false;
+    }
+    if matches!(mode, "--sales-mouse" | "--sales-handle" | "--sales-reverse") {
+        // Logical client coordinates for the sales fixture at standard UI scale.
+        let point = |x: isize, y: isize| ((y * dpi / 96) << 16) | (x * dpi / 96);
+        let drag = |x, y, ex, ey| {
+            let mut owner = 0;
+            GetWindowThreadProcessId(w, &mut owner);
+            if owner != pid {
+                return false;
+            }
+
+            // Queue the gesture together without moving the system pointer.
+            let start = point(x, y);
+            let end = point(ex, ey);
+            for (message, buttons, position) in [
+                (0x200, 0, start), // WM_MOUSEMOVE
+                (0x201, 1, start), // WM_LBUTTONDOWN
+                (0x200, 1, end),
+                (0x202, 0, end), // WM_LBUTTONUP
+            ] {
+                if PostMessageW(w, message, buttons, position) == 0 {
+                    eprintln!("Mouse message {message:#x}: {}", io::Error::last_os_error());
+                    return false;
+                }
+            }
+            delay(450);
+            true
+        };
+        let mut sent = drag(292, 254, 293, 254);
+        press(0x37, 8);
+        press(13, 28);
+        // Re-enter B2 at a distinct point. Winit suppresses identical moves,
+        // even if the private desktop sent a cursor leave between gestures.
+        if mode == "--sales-handle" {
+            sent &= drag(300, 255, 301, 255);
+            sent &= drag(337, 267, 337, 308);
+        } else if mode == "--sales-reverse" {
+            sent &= drag(300, 308, 301, 255);
+        } else {
+            sent &= drag(300, 255, 301, 308);
+        }
+        // Widen A by 40 logical pixels using its header boundary.
+        sent &= drag(252, 199, 292, 199);
+        if !sent {
+            SetThreadDesktop(original);
+            return false;
+        }
+    } else if mode == "--sales-right" {
         // Reopen at the saved selection B3 and move to E3.
         for _ in 0..3 {
             press(0x27, 0x14d);
@@ -142,15 +195,9 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             press(key, scan);
         }
         if !title(w).contains('*') {
+            SetThreadDesktop(original);
             return false;
         }
-    }
-    let mut owner = 0;
-    let tid = GetWindowThreadProcessId(w, &mut owner);
-    // Modifier state is local to the test thread and its own child only.
-    let original = GetThreadDesktop(GetCurrentThreadId());
-    if owner != pid || original.is_null() || SetThreadDesktop(desk) == 0 {
-        return false;
     }
     let ctrl = |key, scan| {
         if AttachThreadInput(GetCurrentThreadId(), tid, 1) == 0 {
@@ -171,7 +218,9 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         delay(120);
         AttachThreadInput(GetCurrentThreadId(), tid, 0) != 0 && cleared
     };
-    let filled = if mode == "--sales-right" {
+    let filled = if mode == "--sales-handle" {
+        true
+    } else if mode == "--sales-right" {
         ctrl(0x52, 0x13)
     } else {
         let ready = if mode == "--sales-clear" {
@@ -182,7 +231,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         } else {
             ctrl(0x44, 0x20)
         };
-        if ready && mode != "--sales" {
+        if ready && matches!(mode, "--sales-chain" | "--sales-clear") {
             for _ in 0..3 {
                 press(0x27, 0x14d);
             }
@@ -212,10 +261,10 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().collect();
     let editing = match &args[1..] {
         [_, _, _] => false,
-        [_, _, _, flag] if matches!(flag.as_str(), "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear") => true,
+        [_, _, _, flag] if matches!(flag.as_str(), "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--sales|--sales-right|--sales-chain|--sales-clear]",
+                "Usage: check.exe bundle input new-output-directory [--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse]",
             ))
         }
     };

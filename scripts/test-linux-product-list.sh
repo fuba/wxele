@@ -23,6 +23,26 @@ key() {
     xdotool key --delay 80 "$@"
     sleep 0.25
 }
+if [[ -n ${3:-} ]]; then
+    xdotool windowsize --sync "$window" 1460 940
+    sleep .5
+    drag() {
+        xdotool mousemove --window "$window" "$1" "$2" sleep .16 mousedown 1 sleep .15 mousemove --window "$window" "$3" "$4" sleep .16 mouseup 1 sleep .4
+    }
+    drag 292 254 293 254
+    key 7 Return
+    case "$3" in
+        mouse) drag 300 255 301 308 ;;
+        reverse) drag 300 308 301 255 ;;
+        handle) drag 300 255 301 255; drag 337 267 337 308 ;;
+        *) exit 2 ;;
+    esac
+    drag 252 199 292 199
+    if [[ $3 != handle ]]; then key ctrl+d; fi
+    save_changed_workbook "$book"
+    python3 scripts/verify_sales_edit.py "$book"
+    exit 0
+fi
 click() {
     xdotool mousemove --window "$window" "$1" "$2"
     sleep 0.1

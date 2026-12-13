@@ -923,11 +923,13 @@ OS のファイルダイアログが使えない場合は、アプリ内のフ�
 Windows の配布版を普段の画面に表示せずに検証する場合は、次のコマンドをリポジトリ直下で実行します。Windows 用 Rust と Python 3 を使います。`fixtures` には各形式のサンプルを `edited.xlsx`、`edited.xls`、`edited.docx`、`edited.doc`、`edited.pptx`、`edited.ppt` として用意し、最後の引数は未作成のディレクトリにします。
 
 ```powershell
-rustc --edition 2021 scripts/isolated-windows.rs -o isolated-windows.exe
-python scripts/test-windows-isolated.py ./isolated-windows.exe ./wxele-0.1.0-windows-x64 ./fixtures ./windows-gui-check
+rustc --edition 2021 -O scripts/isolated-windows.rs -o isolated-windows.exe
+python -B scripts/test-windows-isolated.py ./isolated-windows.exe ./wxele-0.1.0-windows-x64 ./fixtures ./windows-gui-check
 ```
 
 検証ごとに Win32 の専用デスクトップを作成し、画面を切り替えずに起動した Wxele のウィンドウだけにキー操作を送ります。売上集計のコピーで B2 に 7 を入力し、B3 で Ctrl+D、Ctrl+S を実行します。保存したブックのコピーを再度開き、E3 で Ctrl+R、Ctrl+S を実行します。さらにブックを開き直さずに Ctrl+D、右矢印3回、Ctrl+R と続ける操作と、削除・取り消し・やり直し後に同様に右へ移動する操作を検証します。保存後の XML から数式・計算結果・選択位置を確認します。6形式の画面 PNG も保存し、画像の形式と寸法を検査します。実際の IME 操作や描画の正しさは別途確認が必要です。
+
+Windows で上の Python コマンドに `--mouse` を追加すると、専用デスクトップ上の検証ウィンドウにマウスイベントを送ります。売上集計で B2 をクリックして数量を 7 に変更し、B2:B4 の順方向・逆方向のドラッグと Ctrl+D、またはフィルハンドルでコピーし、A 列の幅を広げます。保存後の選択、数量、数式、合計31,500、A・B 列の幅を検査します。非表示の環境ではクリックやドラッグが反映されない場合があり、失敗時は各操作の出力フォルダに残る `sales.xlsx` を調べます。実際のマウスでの確認は別途必要です。Linux では `bash scripts/test-linux-product-list.sh 展開先/wxele examples/売上集計.xlsx mouse` を使います。末尾は `reverse`、`handle` も指定できます。
 
 展開した配布物の起動と PDF 出力をまとめて確認するには、配布対象 OS のデスクトップで `scripts/verify-package-smoke.ps1` を実行します。`-Bundle` に展開先、`-InputFiles` に XLSX・XLS・DOCX・DOC・PPTX・PPT を各1件、`-OutputDirectory` に出力先を渡します。配布物の検証後、6形式の印刷 PDF を出力し、UTF-8 の CSV と UTF-16 の TSV で日本語、先頭ゼロ、引用符内の区切り文字を確認します。通常は表計算の起動画面も撮影します。画面を開かずに検証する場合は `-Headless` を指定します。OS 間で印刷 PDF を比較する場合は、文書が参照するフォントの版を揃え、両方で `-Locale ja-JP` のように同じロケールを指定できます。
 

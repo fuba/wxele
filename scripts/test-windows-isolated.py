@@ -1,43 +1,13 @@
 """Run on Windows or WSL from the project root with a precompiled test driver."""
 from pathlib import Path
+import argparse
 import struct
 import subprocess
 import sys
-import xml.etree.ElementTree as ET
-import zipfile
+from verify_sales_edit import verify
 
 
-def verify(book, right, cleared=False):
-    with zipfile.ZipFile(book) as archive:
-        sheets = [part for part in archive.namelist()
-                  if part.startswith("xl/worksheets/") and part.endswith(".xml")]
-        if len(sheets) != 1:
-            raise ValueError(f"{book}: expected one worksheet")
-        root = ET.fromstring(archive.read(sheets[0]))
-    cells = {cell.get("r"): (cell.findtext("{*}f"), cell.findtext("{*}v"))
-             for cell in root.findall(".//{*}c")}
-    expected = {"B2": (None, "7"), "B3": (None, "7"), "D2": ("B2*C2", "8400"),
-                "D3": ("B3*C3", "5600"), "D5": ("SUM(D2:D4)", "19000")}
-    if right:
-        expected["E3"] = ("C3*D3", "4480000")
-    elif "E3" in cells:
-        raise ValueError(f"{book}: unexpected fill before Ctrl+R")
-    if cleared:
-        del expected["B3"]
-        if cells.get("B3", (None, None)) != (None, None):
-            raise ValueError(f"{book}: B3 was not cleared")
-        expected.update({"D3": ("B3*C3", "0"), "D5": ("SUM(D2:D4)", "13400"),
-                         "E3": ("C3*D3", "0")})
-    for ref, value in expected.items():
-        if cells.get(ref) != value:
-            raise ValueError(f"{book}: {ref} expected {value}, got {cells.get(ref)}")
-    active = root.find(".//{*}selection").get("activeCell")
-    if active != ("E3" if right else "B3"):
-        raise ValueError(f"{book}: wrong active cell {active}")
-    print(f"{book}: formulas, cached values and selection {active} verified", flush=True)
-
-
-def main(driver, bundle, fixtures, output):
+def main(driver, bundle, fixtures, output, mouse):
     output.mkdir()
     def run(source, name, *flags):
         destination = output / name
@@ -65,10 +35,23 @@ def main(driver, bundle, fixtures, output):
         images.add(data)
     if len(images) < 3:
         raise ValueError("Expected distinct spreadsheet, document and slide views")
-    print("Six Windows GUI captures and four spreadsheet edits verified.")
+    print("Six Windows GUI captures and four keyboard edits verified.")
+    if mouse:
+        failures = []
+        for name in ("mouse", "reverse", "handle"):
+            try:
+                book = run(Path("examples/売上集計.xlsx"), name, "--sales-" + name) / "sales.xlsx"
+                verify(book, False, mouse=True)
+            except (ValueError, subprocess.SubprocessError) as error:
+                failures.append(f"{name}: {error}")
+        if failures:
+            sys.exit("\n".join(failures))
+        print("Forward and reverse selection, fill handle and column resizing verified.")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 5:
-        sys.exit("Usage: test-windows-isolated.py driver.exe bundle fixtures new-output-directory")
-    main(*map(Path, sys.argv[1:]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    for arg in ("driver", "bundle", "fixtures", "output"):
+        parser.add_argument(arg, type=Path)
+    parser.add_argument("--mouse", action="store_true", help="Also test synthetic mouse gestures")
+    main(**vars(parser.parse_args()))
