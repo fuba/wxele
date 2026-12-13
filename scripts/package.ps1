@@ -180,6 +180,15 @@ try {
     }
     if ($stage) { [IO.File]::Move($archiveDestination, $archive) }
     Write-Host "Package: $archive"
+    # Retention applies only to this checkout's local distribution tree.
+    $dist = [IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $PSScriptRoot) 'dist'))
+    if ($outputRoot -eq $dist -or $outputRoot.StartsWith($dist + [IO.Path]::DirectorySeparatorChar)) {
+        try {
+            & (Join-Path $PSScriptRoot 'prune-packages.ps1') -Apply
+        } catch {
+            Write-Warning "Package created, but retention cleanup failed: $_"
+        }
+    }
 } finally {
     try {
         if ($stage) {
