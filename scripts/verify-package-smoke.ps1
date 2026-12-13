@@ -13,7 +13,8 @@ param(
     [switch]$IncludePrintLayout,
     [string]$PageSetupWorkbooks,
     [string]$DraggedMargins,
-    [string]$EditedWordPicture
+    [string]$EditedWordPicture,
+    [switch]$LinkedReports
 )
 
 $ErrorActionPreference = 'Stop'
@@ -42,6 +43,11 @@ if ($MonthlySales) { $examples += "売上月報.xlsx" }
 $fitSamples = @("fit-wide.xlsx", "fit-one.xlsx", "fit-actual.xlsx")
 if ($FitWorkbooks) { $examples += $fitSamples }
 $editedSamples = @('edited-estimate.xlsx', 'edited-roster.xlsx', 'edited-monthly.xlsx', 'edited-legacy.xls', 'edited-summary.xlsx')
+$linkedSamples = @('linked.xlsx', 'linked.xls')
+if ($LinkedReports) {
+    if (!$EditedWorkbooks) { throw 'Specify -EditedWorkbooks with -LinkedReports.' }
+    $editedSamples += $linkedSamples
+}
 if ($EditedWorkbooks) {
     $examples += $editedSamples
     $outputs += @($editedSamples | ForEach-Object { "$_.json" })
@@ -122,13 +128,13 @@ function Assert-FileHeader([string]$Path, [string]$Header) {
     }
 }
 
-function Export-PrintPreviews([string]$SourceFile, [string]$Sample, [string]$Summary) {
+function Export-PrintPreviews([string]$SourceFile, [string]$Sample, [string]$Summary, [string[]]$Scope = @()) {
     if (!$PrintPreviews) { return }
     $count = [int]($Summary.Trim().Split(' ')[0])
     for ($page = 1; $page -le $count; $page++) {
         $preview = Join-Path $output "$Sample.page-$page.png"
         if (Test-Path -LiteralPath $preview) { throw "Output already exists: $preview" }
-        $null = Invoke-PackagedWxele (@('--render', $SourceFile, $preview, '--print-layout', '--page', "$page") + $localeArguments)
+        $null = Invoke-PackagedWxele (@('--render', $SourceFile, $preview, '--print-layout', '--page', "$page") + $Scope + $localeArguments)
         Assert-FileHeader $preview '89504E470D0A1A0A'
     }
 }
@@ -155,9 +161,10 @@ foreach ($name in $examples) {
         $source = (Get-Item -LiteralPath (Join-Path $PageSetupWorkbooks "$route-$ext" "fit-$filename")).FullName
     }
     $pdf = Join-Path $output "$name.pdf"
-    $summary = Invoke-PackagedWxele (@('--export-print', $source, $pdf) + $localeArguments)
+    $scopeArgs = @(if ($name -in $linkedSamples) { '--sheet'; '集計' })
+    $summary = Invoke-PackagedWxele (@('--export-print', $source, $pdf) + $scopeArgs + $localeArguments)
     $expected = if ($name -eq '月次報告書.docx') { '^2 pages, 0 raster pages$' } else { '^1 pages, [01] raster pages$' }
-    if ($name -in @("売上月報.xlsx", "edited-monthly.xlsx")) { $expected = '^3 pages, 0 raster pages$' }
+    if ($name -in $linkedSamples -or $name -in @("売上月報.xlsx", "edited-monthly.xlsx")) { $expected = '^3 pages, 0 raster pages$' }
     if ($name -in $fitSamples -or $name -in $setupSamples) {
         $expected = if ($name -like "*-one.*" -or $name -like "center-*") { "^1 pages, 0 raster pages$" } else { "^([2-9]|[1-9][0-9]+) pages, 0 raster pages$" }
     }
@@ -165,7 +172,7 @@ foreach ($name in $examples) {
         throw "Unexpected page count or rasterization for $name. Got $summary"
     }
     Assert-FileHeader $pdf '255044462D'
-    Export-PrintPreviews $source $name $summary
+    Export-PrintPreviews $source $name $summary $scopeArgs
     if ($name -in $editedSamples -and (Get-FileHash -Algorithm SHA256 -LiteralPath $source).Hash -cne $expectedHash) {
         throw "Source changed during export: $name"
     }

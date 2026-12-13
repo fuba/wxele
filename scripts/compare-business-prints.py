@@ -189,6 +189,23 @@ def compare_workbook(name, first, second):
     print(f"{name}: matching source hash and worksheet data")
 
 
+def check_linked_report(name, ops):
+    pages = []
+    for op in ops:
+        if isinstance(op, tuple) and op[0] == "page":
+            pages.append([])
+        elif isinstance(op, str):
+            pages[-1].append(op)
+    header = "項目合計"
+    text = ["".join(page) for page in pages]
+    if len(text) != 3 or not all(page.startswith(header) for page in text):
+        raise ValueError(f"{name}: expected three pages with repeated column headings")
+    label = "鳥取営業所向け年間保守サービス契約（機器の定期点検と夜間緊急対応を含む）"
+    expected = "手帳200鉛筆950" + "".join(f"{label}{n:02}12345" for n in range(1, 61))
+    if "".join(page[len(header):] for page in text) != expected:
+        raise ValueError(f"{name}: missing, duplicate or incorrect linked totals")
+
+
 def check_edited(name, ops):
     if name == "edited-monthly.xlsx":
         check_monthly_sales(ops, edited=True)
@@ -334,6 +351,7 @@ def main():
     parser.add_argument("--six-formats", action="store_true")
     parser.add_argument("--report", action="store_true")
     parser.add_argument("--monthly-sales", action="store_true")
+    parser.add_argument("--linked-reports", action="store_true")
     parser.add_argument("--edited-word-picture", action="store_true")
     parser.add_argument("--edited-workbooks", action="store_true")
     parser.add_argument("--fit-workbooks", action="store_true")
@@ -348,6 +366,9 @@ def main():
         extra += ("月次報告書.docx",)
     if args.monthly_sales:
         extra += ("売上月報.xlsx",)
+    linked = ("linked.xlsx", "linked.xls")
+    if args.linked_reports:
+        extra += linked
     if args.edited_word_picture:
         extra += ("edited-picture.docx",)
     if args.edited_workbooks:
@@ -369,6 +390,9 @@ def main():
             index = next((n for n, pair in enumerate(zip(a, b)) if pair[0] != pair[1]), min(len(a),len(b)))
             failures.append(f"{name}: command {index} differs: {a[index:index+1]} vs {b[index:index+1]}")
             continue
+        if name in linked:
+            compare_workbook(name, args.first, args.second)
+            check_linked_report(name, a)
         if name == "edited-picture.docx":
             check_edited_picture(name, args.first, args.second, a)
         if name in EDITED:

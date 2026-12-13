@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Retain the five verified editing results for cross-platform print checks.
+# Retain the verified editing results for cross-platform print checks.
 set -euo pipefail
 binary=$(realpath "${1:?Specify a Wxele executable}")
 output=$(realpath -m "${2:?Specify a new output directory}")
@@ -16,3 +16,5 @@ collect edited-roster.xlsx japanese-ime
 collect edited-monthly.xlsx monthly-sales existing
 collect edited-legacy.xls legacy-estimate
 collect edited-summary.xlsx new-summary
+collect linked.xlsx linked-summary xlsx
+collect linked.xls linked-summary xls
