@@ -1054,6 +1054,28 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn summary_source_uses_the_local_table_or_explicit_selection() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        for row in 3..=14 {
+            let label = if row == 14 { "合計" } else { "東京" };
+            sheets[0].ensure_cell(row, 4).set_input(label.into());
+            sheets[0].ensure_cell(row, 5).set_input("25".into());
+            sheets[0].ensure_cell(row, 7).set_input("別表".into());
+        }
+        app.doc_mut().recalculate();
+        app.select_cells((7, 5), (7, 5));
+        let _ = app.update(Message::DataPage(crate::ui_abi::DataPage::Summary));
+        assert_eq!(app.range, "D3:E13");
+        app.select_cells((14, 5), (5, 4));
+        let _ = app.update(Message::UseSelectedSource);
+        assert_eq!(app.range, "D5:E14");
+        app.select_cells((20, 1), (20, 1));
+        let _ = app.update(Message::UseSelectedSource);
+        assert_eq!(app.range, "");
+    }
+
+    #[test]
     fn summary_keeps_displayed_item_names_literal() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
@@ -38783,6 +38805,7 @@ pub enum Message {
     HeaderColorApply,
     Footer(String),
     Range(String),
+    UseSelectedSource,
     ChartKind(String),
     ChartSelect(usize),
     RemoveChart,
@@ -39922,6 +39945,7 @@ pub struct App {
     replacement: String,
     word_search_controls: bool,
     range: String,
+    source_sheet: Option<(usize, usize)>,
     filter: String,
     filter_active: bool,
     border_style: String,
@@ -41089,6 +41113,7 @@ impl App {
             replacement: String::new(),
             word_search_controls: false,
             range: "A1:B6".into(),
+            source_sheet: None,
             filter: String::new(),
             filter_active: false,
             border_style: "実線（細）".into(),
@@ -41551,6 +41576,7 @@ impl App {
     }
 
     fn sync(&mut self) {
+        self.source_sheet = None;
         self.formula_reference = None;
         self.formula_edit_origin = None;
         self.grid_body_size.set(None);
@@ -41814,6 +41840,12 @@ impl App {
     }
 
     fn sync_cell(&mut self) {
+        if self.source_sheet != Some((self.active, self.sheet))
+            && (self.ribbon_tab == "挿入" || (self.ribbon_tab == "データ"
+                && self.data_page == crate::ui_abi::DataPage::Summary))
+        {
+            self.use_selected_source(false);
+        }
         let date_system = self.doc().date_system;
         self.entry_area = None;
         self.grid_selection_dragging = false;
@@ -43024,6 +43056,30 @@ impl App {
                         || anchors.contains(&position)
                 }),
         )
+    }
+
+    fn use_selected_source(&mut self, report_error: bool) {
+        let Content::Sheets(sheets) = &self.doc().content else { return };
+        let Some(sheet) = sheets.get(self.sheet) else { return };
+        let area = if self.selected == self.end {
+            crate::sheet_clipboard::sorting::sort_region(
+                sheet, self.selected, self.doc().sheet_cell_limits(),
+            )
+        } else {
+            Ok(self.selected_range())
+        };
+        self.source_sheet = Some((self.active, self.sheet));
+        self.range = match area {
+            Ok((top, left, bottom, right)) => {
+                format!("{}:{}", address(top, left), address(bottom, right))
+            }
+            Err(_) => {
+                if report_error {
+                    self.status = "表の中のセルを選ぶか、集計範囲を直接指定してください".into();
+                }
+                String::new()
+            }
+        };
     }
 
     fn selected_range(&self) -> (u32, u32, u32, u32) {
@@ -47116,6 +47172,9 @@ impl App {
                             .status
                             .starts_with(formats::xlsx::UNRESOLVED_PRINT_TITLES);
                 self.show_ribbon_tab(name);
+                if name == "挿入" {
+                    self.use_selected_source(false);
+                }
                 self.ribbon_collapsed = ui_runtime::ribbon_collapsed(self.ribbon_collapsed, false);
                 if actions & crate::ui_abi::RIBBON_SELECT_INITIAL_PHONETIC != 0 {
                     self.select_initial_partial_phonetic();
@@ -47219,6 +47278,9 @@ impl App {
             }
             Message::DataPage(page) => {
                 self.data_page = page;
+                if page == crate::ui_abi::DataPage::Summary {
+                    self.use_selected_source(false);
+                }
                 return widget::operation::scroll_to(
                     ribbon::RIBBON_COMMANDS_SCROLL,
                     scrollable::AbsoluteOffset { x: 0., y: 0. },
@@ -56019,6 +56081,7 @@ impl App {
             }
             Message::RemoveWordHeaderRuby => return self.remove_word_header_ruby(),
             Message::Range(s) => self.range = s,
+            Message::UseSelectedSource => self.use_selected_source(true),
             Message::ChartKind(s) => self.chart_kind = s,
             Message::ChartChoice(s) => {
                 if let Some(i) = s

@@ -40,7 +40,7 @@ keys() {
     xdotool key --delay 160 "$@"
     sleep 0.35
 }
-printf '品番,金額\n00123,100\n=1+2,20\n00123,50\n' >"$scratch/source.csv"
+printf "品番,金額,,別表\n00123,100,,99\n=1+2,20\n00123,50\n=1+2,3\n00123,10\n=1+2,4\n00123,7\n合計,194\n" >"$scratch/source.csv"
 launch "$scratch/source.csv" --ribbon データ
 click() {
     xdotool mousemove --window "$window" "$1" "$2"
@@ -51,10 +51,16 @@ click() {
 # Open sheet management, return to Edit and create a summary.
 if (( width < 1280 )); then click 860 62; else click 1020 62; fi
 click 60 62
+keys ctrl+Home Down Right
 if (( width < 1280 )); then click 810 62; else click 940 62; fi
-click 140 49
-keys ctrl+a
-xdotool type --delay 100 'A1:B4'
+# The old A1:B6 default would omit rows 7 and 8. Use the detected table
+# directly, or request it again after overwriting the draft range.
+if (( width < 1280 )); then
+    click 140 49
+    keys ctrl+a
+    xdotool type --delay 100 "A1:B2"
+    click 145 99
+fi
 click 262 60
 keys ctrl+s
 for attempt in {1..60}; do
@@ -67,9 +73,10 @@ import json, sys
 sheets = json.load(open(sys.argv[1]))["content"]["Sheets"]
 assert sheets[-1]["name"] == "集計", [s["name"] for s in sheets]
 cells = sheets[-1]["cells"]
+assert not cells.get("A4", {}).get("input"), "Total row counted twice"
 pairs = {cells[f"A{n}"]["display"]: cells[f"B{n}"]["value"] for n in (2, 3)}
 print(pairs)
-assert pairs == {"00123": "150", "=1+2": "20"}
+assert pairs == {"00123": "167", "=1+2": "27"}
 assert all(cells[f"A{n}"]["value_type"] == 2 for n in (2, 3))
 PY
 ISOLATED

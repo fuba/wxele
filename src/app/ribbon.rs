@@ -13007,19 +13007,7 @@ impl App {
                                             .size(12)
                                             .padding(4)
                                             .width(150),
-                                        {
-                                            let (first_row, first_col, last_row, last_col) =
-                                                self.selected_range();
-                                            compact(
-                                                Sheet,
-                                                "選択範囲",
-                                                Message::Range(format!(
-                                                    "{}:{}",
-                                                    address(first_row, first_col),
-                                                    address(last_row, last_col)
-                                                )),
-                                            )
-                                        },
+                                        compact(Sheet, "選択範囲", Message::UseSelectedSource),
                                     ]
                                     .spacing(4)
                                     .align_y(iced::Alignment::Center),
@@ -15841,8 +15829,15 @@ impl App {
                         }
                         DataControl::SummaryGuide => {
                             let spec = ui_runtime::data_field(item);
-                            summary_fields =
-                                summary_fields.push(text(&spec.label).size(spec.text_size));
+                            summary_fields = summary_fields
+                                .push(text(&spec.label).size(spec.text_size))
+                                .push(hint(
+                                    button(text("選択範囲を使用").size(12))
+                                        .padding([2, 5])
+                                        .style(|_, status| toolbar_button(status))
+                                        .on_press(Message::UseSelectedSource),
+                                    "選択範囲を使用します。1セルの場合は周囲の表を検出し、末尾の合計行を除きます",
+                                ));
                         }
                         DataControl::Summarize => {
                             let spec = ui_runtime::data_button(item);
