@@ -635,6 +635,35 @@ pub(super) fn range_formatting<'a>(
 }
 
 impl App {
+    fn drawing_size_fields(&self) -> Element<'_, Message> {
+        let editable = !self.doc().read_only;
+        let field = |label: &'static str, value: &str, change: fn(String) -> Message| {
+            row![
+                text(label).size(13),
+                text_input("自動", value)
+                    .on_input_maybe(editable.then_some(change))
+                    .on_submit_maybe(editable.then_some(Message::ApplyDrawingSize))
+                    .size(14).padding(4).width(72),
+            ].spacing(4).align_y(iced::Alignment::Center)
+        };
+        column![
+            row![
+                text_input("左上セル", &self.chart_position)
+                    .on_input_maybe(editable.then_some(Message::ChartPosition))
+                    .size(13).padding(4).width(104),
+                hint(
+                    button(text("サイズ適用").size(13)).padding([3, 8])
+                        .on_press_maybe(editable.then_some(Message::ApplyDrawingSize)),
+                    "幅と高さを確定（Enter）。mm・cm・in・pt に対応。片方を空欄にすると縦横比を維持します。",
+                ),
+            ].spacing(6).align_y(iced::Alignment::Center),
+            row![
+                field("幅", &self.chart_width, Message::ChartWidth),
+                field("高さ", &self.chart_height, Message::ChartHeight),
+            ].spacing(6),
+        ].spacing(4).into()
+    }
+
     fn name_controls(&self) -> Element<'_, Message> {
         use crate::ui_abi::{
             NAMES_CONTEXT, NAMES_EDITABLE, NAMES_OPEN, NAMES_SELECTED, NAMES_VALID, NameControl::*,
@@ -14162,29 +14191,7 @@ impl App {
                             groups = groups.extend((!self.on_chart_sheet()).then(|| {
                                 group(
                                     "グラフ位置 / 大きさ pt",
-                                    column![
-                                        text_input("左上セル", &self.chart_position)
-                                            .on_input(Message::ChartPosition)
-                                            .size(11)
-                                            .padding(3)
-                                            .width(160),
-                                        row![
-                                            small_field(
-                                                "幅",
-                                                &self.chart_width,
-                                                Message::ChartWidth,
-                                                54.
-                                            ),
-                                            small_field(
-                                                "高さ",
-                                                &self.chart_height,
-                                                Message::ChartHeight,
-                                                54.
-                                            )
-                                        ]
-                                        .spacing(6)
-                                    ]
-                                    .spacing(4),
+                                    self.drawing_size_fields(),
                                 )
                             }));
                         }
@@ -14329,29 +14336,7 @@ impl App {
                             groups = groups
                                 .push(group(
                                     "画像位置 / 大きさ pt",
-                                    column![
-                                        text_input("左上セル", &self.chart_position)
-                                            .on_input(Message::ChartPosition)
-                                            .size(11)
-                                            .padding(3)
-                                            .width(160),
-                                        row![
-                                            small_field(
-                                                "幅",
-                                                &self.chart_width,
-                                                Message::ChartWidth,
-                                                54.
-                                            ),
-                                            small_field(
-                                                "高さ",
-                                                &self.chart_height,
-                                                Message::ChartHeight,
-                                                54.
-                                            )
-                                        ]
-                                        .spacing(6)
-                                    ]
-                                    .spacing(4),
+                                    self.drawing_size_fields(),
                                 ))
                                 .push(group(
                                     "トリミング %",
@@ -14624,29 +14609,7 @@ impl App {
                                 .push(separator())
                                 .push(group(
                                     "位置 / 大きさ pt",
-                                    column![
-                                        text_input("左上セル", &self.chart_position)
-                                            .on_input(Message::ChartPosition)
-                                            .size(11)
-                                            .padding(3)
-                                            .width(160),
-                                        row![
-                                            small_field(
-                                                "幅",
-                                                &self.chart_width,
-                                                Message::ChartWidth,
-                                                54.
-                                            ),
-                                            small_field(
-                                                "高さ",
-                                                &self.chart_height,
-                                                Message::ChartHeight,
-                                                54.
-                                            )
-                                        ]
-                                        .spacing(6)
-                                    ]
-                                    .spacing(4),
+                                    self.drawing_size_fields(),
                                 ))
                                 .push(separator())
                                 .push(group(

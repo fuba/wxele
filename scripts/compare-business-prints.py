@@ -63,6 +63,23 @@ def raster_glyph(objects, font, code):
     return ("glyph", drawing.replace(image[0], b"/Image Do"), size, pixels, alpha)
 
 
+def picture_data(objects, ref, *, mask=False):
+    obj = objects[ref]
+    header = obj.split(b"stream\n", 1)[0]
+    if b"/Subtype /Image" not in header:
+        raise ValueError("Expected a bitmap XObject")
+    alpha = None
+    ref_mask = re.search(rb"/SMask (\d+) 0 R", header)
+    if ref_mask:
+        if mask:
+            raise ValueError("Nested soft mask")
+        alpha = picture_data(objects, ref_mask[1], mask=True)
+        header = header.replace(ref_mask[0], b"/SMask")
+    # Compare decoded bytes, including alpha, independent of compression and IDs.
+    header = re.sub(rb"/Length \d+|/Filter /FlateDecode", b"", header)
+    return ("picture", b" ".join(header.split()), hashlib.sha256(stream(obj)).digest(), alpha)
+
+
 def page_commands(objects, page, path):
     yield re.search(rb"/MediaBox \[([^]]+)\]", page)[1]
     fonts = {}
@@ -94,6 +111,9 @@ def page_commands(objects, page, path):
         elif line.endswith(b" gs"):
             ref = re.search(re.escape(line[:-3]) + rb" (\d+) 0 R", page)[1]
             yield objects[ref]
+        elif re.fullmatch(rb"/Image\d+ Do", line):
+            ref = re.search(re.escape(line[:-3]) + rb" (\d+) 0 R", page)[1]
+            yield picture_data(objects, ref)
         elif line.endswith((b" TJ", b" Do", b" sh")):
             raise ValueError(f"Unsupported drawing command in {path}")
         else:

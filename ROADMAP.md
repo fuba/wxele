@@ -155,6 +155,7 @@
 
 - 「ファイル」から作成できる見積書と examples/見積書.xlsx を追加。数量・単価を変更し、XLSX 再読込後の税込合計 156,200 円、結合、罫線、A4 縦1ページを検証した。scripts/test-linux-estimate.sh では新規作成、保存、記入例の合計 143,000 円、印刷 PDF を確認。印影、Excel との比較と実機印刷は未確認。
 
+- scripts/test-linux-picture-fit.sh で見積書の透過画像を幅 25.4 mm・高さ自動に設定。数量 5・単価 14,400 円で保存し、再読込後の数式・セル書式・結合・印刷設定を確認。A4 縦1ページの PDF で税込 156,200 円と画像の 72 × 45 pt、画素と透明度マスクの一致を確認した。Excel や実機との比較は未実施。
 - 「挿入」→「枠内に配置」で選択範囲に画像を中央配置。scripts/test-linux-picture-fit.sh で見積書の B16:D19 に透過 PNG を配置し、保存後の印刷イメージと A4 一枚の出力を確認した。画像選択は自動応答。実際の印影を使った Excel 比較は未実施。
 - 旧帳票 XLS は Wxele で作成した examples/見積書.xls を使用。Linux 配布版で scripts/test-linux-legacy-estimate.sh を実行し、コピーの C14 を 4 から 6 に変更して同形式で保存した。再読込後に F14 の 90,000 円と C9 の 176,000 円、変更対象以外の入力と数式、全セルの書式、列幅・行高、結合、印刷設定の一致を確認。変更前後とも A1:F29 が A4 1ページ。Excel 作成原本での検証、Office での再読込と実機印刷は未確認。
 - scripts/test-linux-excel-charts.sh は [Apache POI の外部サンプル](research/compatibility-fixtures/apache-poi/README.md) から、作成アプリが Microsoft Excel と記録された SimpleChart.xls、SimpleScatterChart.xls、WithChart.xls を使用。Linux 仮想画面でコピーの Sheet1!B2 を 77 に変更し XLS で保存。Wxele 再読込後の他セル・グラフ系列・表示フラグ・印刷設定を比較し、棒・散布図・別シートの折れ線でグラフ単独の印刷画像が変化、各 PDF が1ページであることを確認。Excel での再読込と参照 PDF との一致は未確認。

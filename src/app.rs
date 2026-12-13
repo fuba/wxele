@@ -873,6 +873,24 @@ mod format_editor_tests {
             d,
             layout::Draw::Image { .. } | layout::Draw::AffineImage { .. }
         )));
+        let original = app.selected_anchor().unwrap();
+        let count = app.tabs[app.active].undo.len();
+        let _ = app.update(Message::ChartWidth("２５．４㎜".into()));
+        let _ = app.update(Message::ChartHeight("1m".into()));
+        let _ = app.update(Message::ApplyDrawingSize);
+        assert_eq!(app.selected_anchor().unwrap(), original);
+        assert_eq!(app.tabs[app.active].undo.len(), count);
+        let _ = app.update(Message::ChartHeight(String::new()));
+        assert_eq!(app.selected_anchor().unwrap(), original);
+        let _ = app.update(Message::ApplyDrawingSize);
+        assert_eq!(app.tabs[app.active].undo.len(), count + 1);
+        assert_eq!(app.chart_width, "72.0");
+        assert_eq!(app.chart_height, "36.0");
+        let _ = app.update(Message::ApplyDrawingSize);
+        assert_eq!(app.tabs[app.active].undo.len(), count + 1);
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+        assert_eq!(sheets[0].pictures[0].anchor, original);
         let _ = app.update(Message::Undo);
         let Content::Sheets(ss) = &app.doc().content else {
             unreachable!()
@@ -12858,8 +12876,8 @@ mod format_editor_tests {
         assert_eq!(app.tabs[0].undo.len(), undo_count);
         assert_eq!(bounds(app.doc()), original);
         let _ = app.update(Message::ChartPosition("D5".into()));
-        let _ = app.update(Message::ChartWidth("140".into()));
-        let _ = app.update(Message::ChartHeight("75".into()));
+        let _ = app.update(Message::ChartWidth("140pt".into()));
+        let _ = app.update(Message::ChartHeight("７５".into()));
         assert_eq!(bounds(app.doc()), original);
         let _ = app.update(Message::ApplyGroupPlacement);
         let edited = bounds(app.doc());
@@ -39338,6 +39356,7 @@ pub enum Message {
     ChartPosition(String),
     ChartWidth(String),
     ChartHeight(String),
+    ApplyDrawingSize,
     ChartTitleDraft(String),
     ChartPrintHeaderVariant(ChartPrintHeaderVariant),
     ChartPrintHeaderDraft(usize, String),
@@ -46605,18 +46624,6 @@ impl App {
         };
         let (row, column) =
             parse_address(self.chart_position.trim()).ok_or("左上セルが不正です")?;
-        let dimension = |value: &str| {
-            value
-                .trim()
-                .parse::<f32>()
-                .ok()
-                .filter(|v| (1. ..=10000.).contains(v))
-                .ok_or("幅と高さは 1〜10000 pt で指定してください")
-        };
-        let (width, height) = (
-            dimension(&self.chart_width)?,
-            dimension(&self.chart_height)?,
-        );
         let Content::Sheets(sheets) = &self.doc().content else {
             return Ok(());
         };
@@ -46627,6 +46634,7 @@ impl App {
         let [old_x, old_y, old_w, old_h] = original
             .bounds(sheet)
             .ok_or("図形グループの位置が不正です")?;
+        let [width, height] = self.drawing_size_points(old_w, old_h, [1., 1.])?;
         let old_cell = match original {
             DrawingAnchor::OneCell { from, .. } | DrawingAnchor::TwoCell { from, .. } => {
                 (from.row, from.column)
@@ -46760,8 +46768,8 @@ impl App {
             .get(i)
             .map(|chart| (GridDrawing::Chart(i), !chart.skip_print))
     }
-    fn set_selected_anchor(&mut self, anchor: DrawingAnchor) {
-        self.checkpoint(true);
+    fn set_selected_anchor(&mut self, anchor: DrawingAnchor, typing: bool) {
+        self.checkpoint(typing);
         let si = self.sheet;
         let (chart, picture, shape) = (
             self.selected_chart,
@@ -46829,7 +46837,7 @@ impl App {
                 height,
             },
         };
-        self.set_selected_anchor(anchor);
+        self.set_selected_anchor(anchor, false);
     }
     fn build_preview(&mut self) -> bool {
         self.build_preview_for(true)
@@ -56713,7 +56721,7 @@ impl App {
                     && let Some(bounds) = anchor.bounds(sheet)
                 {
                     let (r, c) = sheet.drawing_extent([bounds[0], bounds[1], 0.001, 0.001]);
-                    self.set_selected_anchor(anchor);
+                    self.set_selected_anchor(anchor, false);
                     self.chart_position = address(r, c);
                     if edges == [0, 0] {
                         self.status = format!("{name}を {} に移動しました", self.chart_position);
@@ -59811,26 +59819,15 @@ impl App {
                             },
                             width,
                             height,
-                        });
+                        }, true);
                     }
                 }
             }
-            Message::ChartWidth(s) => {
-                self.chart_width = s.clone();
-                if self.selected_group.is_some() {
-                    return Task::none();
-                }
-                if let Ok(v) = s.parse::<f32>() {
-                    self.resize_selected_drawing(Some(v), None);
-                }
-            }
-            Message::ChartHeight(s) => {
-                self.chart_height = s.clone();
-                if self.selected_group.is_some() {
-                    return Task::none();
-                }
-                if let Ok(v) = s.parse::<f32>() {
-                    self.resize_selected_drawing(None, Some(v));
+            Message::ChartWidth(s) => self.chart_width = s,
+            Message::ChartHeight(s) => self.chart_height = s,
+            Message::ApplyDrawingSize => {
+                if let Err(error) = self.apply_drawing_size() {
+                    self.status = error;
                 }
             }
             Message::PicturePath(s) => self.picture_path = s,

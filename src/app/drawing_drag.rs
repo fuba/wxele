@@ -337,3 +337,74 @@ fn shape_resize_tracks_visual_corners_and_preserves_diagonal_proportions() {
         }
     }
 }
+
+impl App {
+    pub(super) fn drawing_size_points(
+        &self,
+        w: f32,
+        h: f32,
+        min: [f32; 2],
+    ) -> crate::Result<[f32; 2]> {
+        let parse = |text: &str, old: f32| {
+            if text.trim().is_empty() {
+                Ok(None)
+            } else if text == format!("{old:.1}") {
+                // Keep the full precision of an untouched ribbon field.
+                Ok(Some(old))
+            } else {
+                crate::paper::margin_input_points(text)
+                    .map(Some)
+                    .ok_or("幅と高さは数値または単位付きで入力してください（例 18mm）")
+            }
+        };
+        let size = match (parse(&self.chart_width, w)?, parse(&self.chart_height, h)?) {
+            (Some(width), Some(height)) => [width, height],
+            (Some(width), None) => [width, h * (width / w)],
+            (None, Some(height)) => [w * (height / h), height],
+            (None, None) => return Err("幅または高さを指定してください".into()),
+        };
+        if size
+            .iter()
+            .zip(min)
+            .any(|(v, lower)| !(lower..=10000.).contains(v))
+        {
+            return Err(format!(
+                "幅は {}〜10000 pt、高さは {}〜10000 pt で指定してください",
+                min[0], min[1]
+            ));
+        }
+        Ok(size)
+    }
+
+    pub(super) fn apply_drawing_size(&mut self) -> crate::Result<()> {
+        if self.doc().read_only || self.selected_group.is_some() || self.on_chart_sheet() {
+            return Ok(());
+        }
+        let Content::Sheets(ss) = &self.doc().content else {
+            return Ok(());
+        };
+        let Some([_, _, w, h]) = self
+            .selected_anchor()
+            .and_then(|a| a.bounds(&ss[self.sheet]))
+        else {
+            return Ok(());
+        };
+        let min = if self.selected_chart.is_some() {
+            [64., 72.]
+        } else {
+            [1., 1.]
+        };
+        let [width, height] = self.drawing_size_points(w, h, min)?;
+        if [w, h] != [width, height] {
+            self.resize_selected_drawing(Some(width), Some(height));
+        }
+        self.chart_width = format!("{width:.1}");
+        self.chart_height = format!("{height:.1}");
+        self.status = format!(
+            "大きさ  {width:.2} × {height:.2} pt（{:.2} × {:.2} mm）",
+            width * 25.4 / 72.,
+            height * 25.4 / 72.
+        );
+        Ok(())
+    }
+}

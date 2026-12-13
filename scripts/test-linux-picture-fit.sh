@@ -53,9 +53,9 @@ drag() {
     "$binary" --inspect "$book" >"$scratch/$5.json"
 }
 binary=$1
-drag 396 841 316 791 corner
-drag 316 744 356 744 edge
-drag 240 740 440 740 moved
+drag 396 826 316 776 corner
+drag 316 729 356 729 edge
+drag 240 725 440 725 moved
 "$binary" --export-print "$book" "$scratch/moved.pdf" | grep '^1 pages,'
 if cmp -s "$out/fit.pdf" "$scratch/moved.pdf"; then echo "Picture did not move" >&2; exit 1; fi
 xdotool key --delay 250 ctrl+z ctrl+z ctrl+z ctrl+s
@@ -63,8 +63,67 @@ sleep .8
 "$binary" --inspect "$book" >"$scratch/restored.json"
 "$binary" --export-print "$book" "$scratch/restored.pdf" | grep '^1 pages,'
 cmp "$out/fit.pdf" "$scratch/restored.pdf"
-python3 - "$scratch" <<'PY'
-import json, pathlib, sys
+# Resize the restored picture via the ribbon and retain its original aspect.
+move 285 765
+xdotool click 1
+sleep .5
+move 385 80
+xdotool click 1 key ctrl+a
+xdotool type --delay 100 '25.4mm'
+move 492 80
+xdotool click 1 key --delay 150 ctrl+a BackSpace Return
+sleep .5
+xdotool key ctrl+s
+sleep .8
+"$binary" --inspect "$book" >"$scratch/metric.json"
+"$binary" --export-print "$book" "$scratch/metric.pdf" | grep '^1 pages,'
+if cmp -s "$out/fit.pdf" "$scratch/metric.pdf"; then echo 'Size unchanged in print' >&2; exit 1; fi
+# Change both quantity and price on the working copy after sizing the logo.
+edit_cell() {
+    move 62 "$3"
+    xdotool click 1 key ctrl+a
+    xdotool type --delay 80 "$1"
+    xdotool key Return
+    sleep .4
+    xdotool type --delay 100 "$2"
+    xdotool key Return
+    sleep .5
+}
+edit_cell C14 5 146
+edit_cell E14 14400 167
+xdotool key ctrl+s
+sleep .9
+"$binary" --inspect "$book" >"$scratch/edited.json"
+"$binary" --export-print "$book" "$scratch/edited.pdf" | grep '^1 pages,'
+python3 - "$scratch" "$out" <<'PY'
+import json, pathlib, runpy, sys
+root, out = map(pathlib.Path, sys.argv[1:])
+def sheet(version):
+    return json.loads((root / (version+".json")).read_text())["content"]["Sheets"][0]
+before, after = sheet("metric"), sheet("edited")
+for key in ("pictures", "print", "merges", "heights", "widths"):
+    assert before[key] == after[key], key
+for ref, cell in before["cells"].items():
+    new = after["cells"][ref]
+    assert cell["style"] == new["style"], ref
+    assert new["input"] == {"C14":"5", "E14":"14400"}.get(ref, cell["input"]), ref
+assert after["cells"]["F14"]["value"] == "72000"
+assert after["cells"]["C9"]["value"] == "156200"
+commands = runpy.run_path("scripts/compare-business-prints.py")["commands"]
+def printed_picture(path):
+    ops = list(commands(path))
+    assert ops[1] == b"0 0 595.28 841.89", ops[1]
+    index, = [i for i, op in enumerate(ops) if isinstance(op, tuple) and op[0]=="picture"]
+    assert ops[index][3] is not None, "transparency missing"
+    matrix = ops[index-1].split()
+    assert matrix[-1] == b"cm"
+    return ops[index], list(map(float, matrix[:-1])), "".join(x for x in ops if isinstance(x,str))
+original, _, _ = printed_picture(out / "fit.pdf")
+logo, matrix, text = printed_picture(root / "edited.pdf")
+assert logo == original
+assert matrix[:4] == [72,0,0,45], matrix
+assert "¥156,200" in text and "14,40072,000" in text, text
+print("A4 estimate: 156,200 yen, 25.4 mm transparent image, styles and formulas verified.")
 def anchor(version):
     sheet=json.loads((pathlib.Path(sys.argv[1])/(version+".json")).read_text())["content"]["Sheets"][0]
     assert len(sheet["pictures"])==1
@@ -73,6 +132,9 @@ def anchor(version):
 initial,corner,edge,moved,restored=map(anchor,("initial","corner","edge","moved","restored"))
 print(initial,corner,edge,moved)
 assert initial==restored
+metric=anchor("metric")
+assert metric["from"]==initial["from"]
+assert abs(metric["width"]-72)<.01 and abs(metric["height"]-45)<.01,metric
 assert initial["from"]==corner["from"]==edge["from"]
 assert abs(initial["width"]-60-corner["width"])<0.01
 assert abs(initial["width"]/initial["height"]-corner["width"]/corner["height"])<0.001
