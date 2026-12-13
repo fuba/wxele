@@ -1054,6 +1054,29 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn summary_keeps_displayed_item_names_literal() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        let labels = ["00123", "123", "=1+2", "'東京", "TRUE", "2024/02/29"];
+        for (index, label) in labels.iter().enumerate() {
+            let row = index as u32 + 1;
+            sheets[0].ensure_cell(row, 1).set_input(format!("'{label}"));
+            sheets[0].ensure_cell(row, 2).set_input("10".into());
+        }
+        app.sync_cell();
+        app.doc_mut().recalculate();
+        app.range = "A1:B6".into();
+        app.pivot();
+        let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+        let summary = &sheets[app.sheet];
+        for (i, label) in labels.into_iter().collect::<std::collections::BTreeSet<_>>().iter().enumerate() {
+            let item = summary.cell(i as u32 + 2, 1).unwrap();
+            assert_eq!(item.display, *label);
+            assert_eq!(item.value_type, 2);
+        }
+    }
+
+    #[test]
     fn grid_ime_only_starts_entry_on_an_unhandled_commit() {
         use iced::advanced::input_method::Event as Ime;
         use iced::event::Status;
@@ -38168,6 +38191,7 @@ pub enum Message {
     IgnorePrintArea(bool),
     TogglePrintSheet(String),
     RibbonTab(&'static str),
+    DataPage(crate::ui_abi::DataPage),
     ToggleRibbon,
     PortablePreference(bool),
     UiScale(UiScale),
@@ -40283,6 +40307,7 @@ pub struct App {
     word_header_ruby_alignment: Option<RubyAlignment>,
     word_header_ruby_size: Option<u16>,
     ribbon_tab: &'static str,
+    data_page: crate::ui_abi::DataPage,
     ribbon_prioritize_print_titles: bool,
     ribbon_collapsed: bool,
     portable_next: bool,
@@ -41488,6 +41513,7 @@ impl App {
             word_header_ruby_alignment: None,
             word_header_ruby_size: None,
             ribbon_tab: "ホーム",
+            data_page: Default::default(),
             ribbon_prioritize_print_titles: false,
             ribbon_collapsed: false,
             portable_next: false,
@@ -41516,6 +41542,9 @@ impl App {
     }
     fn show_ribbon_tab(&mut self, name: &'static str) {
         let changed = self.ribbon_tab != name;
+        if changed || name == "データ" {
+            self.data_page = Default::default();
+        }
         self.reveal_active_ribbon_tab |= changed;
         self.reset_ribbon_commands |= changed;
         self.ribbon_tab = name;
@@ -47187,6 +47216,13 @@ impl App {
                     Task::none()
                 };
                 return Task::batch([reveal, reset, sheet]);
+            }
+            Message::DataPage(page) => {
+                self.data_page = page;
+                return widget::operation::scroll_to(
+                    ribbon::RIBBON_COMMANDS_SCROLL,
+                    scrollable::AbsoluteOffset { x: 0., y: 0. },
+                );
             }
             Message::ScrollRibbon(direction) => {
                 return iced::advanced::widget::operate(ribbon::PageRibbonCommands::new(
@@ -64697,7 +64733,7 @@ impl App {
                 s.cells.insert(
                     address(i as u32 + 2, 1),
                     Cell {
-                        input: k,
+                        input: if k.is_empty() { k } else { format!("'{k}") },
                         ..Default::default()
                     },
                 );

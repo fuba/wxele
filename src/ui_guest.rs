@@ -3715,7 +3715,7 @@ pub extern "C" fn ribbon_command_layout(tab: i32, document_kind: i32, grouped_ch
     let caption_bottom_padding = 7;
     let height = match name {
         Some("ホーム") => ui_abi::HOME_GROUP_HEIGHT as u8 + 27 + caption_bottom_padding,
-        _ if fixed_height => 126,
+        _ if fixed_height => 102,
         _ if sheet_captioned => 160,
         Some("グラフの書式" | "グラフの系列") => 164,
         Some("図形の書式") if grouped_chart != 0 => 164,
@@ -5664,11 +5664,24 @@ pub extern "C" fn data_group_plan(available: u32, page: u32) -> u64 {
     if page >= 2 {
         return 0;
     }
+    let narrow = available & ui_abi::DATA_PAGE_NARROW != 0;
+    let page_kind = available >> ui_abi::DATA_PAGE_SHIFT;
+    let visible = |group: ui_abi::DataGroup| {
+        use ui_abi::DataPage;
+        match group {
+            Sort | Filter | Cleanup => page_kind == DataPage::Edit as u32,
+            Summary => page_kind == DataPage::Summary as u32,
+            Names | Table => page_kind == (if narrow { DataPage::Sheet } else { DataPage::Edit }) as u32,
+            Sheet => page_kind == DataPage::Sheet as u32,
+            _ => page_kind == DataPage::Pivot as u32,
+        }
+    };
     let mut plan = [0; 8];
     for (slot, group) in plan.iter_mut().zip(
         ui_abi::DataGroup::ALL
             .into_iter()
             .filter(|group| available & (1 << *group as u32) != 0)
+            .filter(|group| page_kind == 0 || visible(*group))
             .skip(page as usize * 8),
     ) {
         let separator = matches!(

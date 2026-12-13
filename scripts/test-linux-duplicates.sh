@@ -35,11 +35,11 @@ click() {
 click 255 49
 xdotool type --delay 120 'A,B'
 sleep 0.4
-click 174 291
+click 174 267
 click 558 67
 xdotool key ctrl+z
 sleep 0.45
-click 257 317
+click 257 293
 xdotool key ctrl+c
 sleep 0.4
 actual=$(timeout 3 xclip -selection clipboard -o)

@@ -7,7 +7,7 @@ click() {
     sleep 0.5
 }
 xdotool key --delay 100 ctrl+Home shift+Down shift+Down shift+Down shift+Right; sleep 0.6
-click 1324 182
+click 1324 158
 xdotool key --delay 100 ctrl+Home shift+Down shift+Down shift+Down shift+Right shift+Right
 sleep 0.5
 # An XLSX table adds a 121 px command group ahead of Sort.

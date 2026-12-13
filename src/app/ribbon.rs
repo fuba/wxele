@@ -3231,6 +3231,20 @@ impl App {
                         );
                         continue;
                     }
+                    if active_tab == "データ"
+                        && self.data_page != crate::ui_abi::DataPage::Pivot
+                        && self.preview_viewport.width >= 1024.
+                        && !self.name_editor.visible
+                    {
+                        ribbon = ribbon.push(
+                            container(controls)
+                                .padding(iced::Padding::ZERO.left(37))
+                                .height(layout.height)
+                                .width(Length::Fill)
+                                .style(|_| container::Style::default().background(RIBBON_SURFACE)),
+                        );
+                        continue;
+                    }
                     let mut controls = Some(controls);
                     let children = layout.children.map(|child| match child {
                         RIBBON_TAB_PREVIOUS => ribbon_scroll_button(
@@ -16068,7 +16082,21 @@ impl App {
                     .fold(0, |mask, (index, _)| mask | (1 << index));
                 let [body_height, caption_size, caption_gap, divider_height] =
                     ui_runtime::data_group_metrics();
-                for (item, separator_after) in ui_runtime::data_group_plan(available) {
+                use ui_abi::DataPage;
+                let page = self.data_page;
+                let narrow = self.preview_viewport.width < 1280.;
+                let plan = |page: DataPage| {
+                    ui_runtime::data_group_plan(
+                        available | ((page as u32) << ui_abi::DATA_PAGE_SHIFT)
+                            | if narrow { ui_abi::DATA_PAGE_NARROW } else { 0 },
+                    )
+                };
+                if page != DataPage::Edit {
+                    groups = groups
+                        .push(command(IconKind::MoveLeft, "戻る", Message::DataPage(DataPage::Edit)))
+                        .push(toolbar_divider(divider_height));
+                }
+                for (item, separator_after) in plan(page) {
                     let body = data_groups[item as usize]
                         .take()
                         .expect("one body per visible Data group");
@@ -16082,6 +16110,43 @@ impl App {
                     if separator_after {
                         groups = groups.push(toolbar_divider(divider_height));
                     }
+                }
+                if page == DataPage::Edit {
+                    let has_pivot = plan(DataPage::Pivot).next().is_some();
+                    let mut more = row![
+                        hint(
+                            command_toggle_button(
+                                IconKind::Aggregate,
+                                if narrow || has_pivot { "集計" } else { "集計・ピボット" },
+                                Some(Message::DataPage(DataPage::Summary)),
+                                false,
+                            ),
+                            "項目別集計・ピボットテーブルの作成",
+                        ),
+                        hint(
+                            command_toggle_button(
+                                IconKind::Sheet,
+                                if narrow { "管理" } else { "シート" },
+                                Some(Message::DataPage(DataPage::Sheet)),
+                                false,
+                            ),
+                            if narrow { "名前・テーブル・シートの管理" } else { "シート名と順序の変更" },
+                        ),
+                    ]
+                    .spacing(4);
+                    if has_pivot {
+                        more = more.push(command(
+                            IconKind::SheetHeadings,
+                            if narrow { "ピボット" } else { "ピボット設定" },
+                            Message::DataPage(DataPage::Pivot),
+                        ));
+                    }
+                    groups = groups.push(captioned_group_with_metrics(
+                        "その他の操作",
+                        row![widget::Space::new().height(body_height), more],
+                        caption_size,
+                        caption_gap,
+                    ));
                 }
             }
             "表示" => {

@@ -1341,7 +1341,7 @@ pub const DATA_CACHE_CAN_UNSCHEDULE: u8 = 2;
 pub const DATA_TABLE_HAS_PACKAGE: u8 = 1;
 pub const DATA_TABLE_HAS_ROWS: u8 = 2;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum DataGroup {
     PivotPrint,
@@ -1384,6 +1384,19 @@ pub const COLUMN_DELIMITERS: [(&str, char); 7] = [
     ("セミコロン", ';'), ("縦棒", '|'), ("読点", '、'),
 ];
 pub const DATA_GROUP_SEPARATOR: u8 = 0x80;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum DataPage {
+    #[default]
+    Edit = 1,
+    Summary,
+    Sheet,
+    Pivot,
+}
+
+pub const DATA_PAGE_SHIFT: u32 = 24;
+pub const DATA_PAGE_NARROW: u32 = 1 << 23;
 
 #[derive(Clone, Copy)]
 #[repr(u8)]

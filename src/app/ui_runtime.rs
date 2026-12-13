@@ -7610,6 +7610,33 @@ mod tests {
     }
 
     #[test]
+    fn data_pages_keep_every_available_command_group_once_at_both_widths() {
+        use crate::ui_abi::{DATA_PAGE_NARROW, DATA_PAGE_SHIFT, DataGroup::*, DataPage};
+        for narrow in [0, DATA_PAGE_NARROW] {
+            let available = (1 << DataGroup::ALL.len()) - 1;
+            let mut seen = 0;
+            for page in [DataPage::Edit, DataPage::Summary, DataPage::Sheet, DataPage::Pivot] {
+                let mask = available | narrow | ((page as u32) << DATA_PAGE_SHIFT);
+                let groups = data_group_plan(mask).map(|(group, _)| group).collect::<Vec<_>>();
+                match page {
+                    DataPage::Edit if narrow == 0 => assert_eq!(groups, [Names, Table, Sort, Filter, Cleanup]),
+                    DataPage::Edit => assert_eq!(groups, [Sort, Filter, Cleanup]),
+                    DataPage::Summary => assert_eq!(groups, [Summary]),
+                    DataPage::Sheet if narrow == 0 => assert_eq!(groups, [Sheet]),
+                    DataPage::Sheet => assert_eq!(groups, [Names, Table, Sheet]),
+                    DataPage::Pivot => assert!(groups.contains(&SelectedPivot)),
+                }
+                for group in groups {
+                    let bit = 1 << group as u32;
+                    assert_eq!(seen & bit, 0);
+                    seen |= bit;
+                }
+            }
+            assert_eq!(seen, available);
+        }
+    }
+
+    #[test]
     fn bundled_guest_orders_and_names_available_data_groups() {
         let plan = |mask| {
             data_group_plan(mask)
@@ -8793,7 +8820,7 @@ mod tests {
         );
         let view = ribbon_command_layout("表示", sheet, false);
         let data = ribbon_command_layout("データ", sheet, false);
-        assert_eq!((data.height, data.fixed_height, data.padding), (126, true, [7, 4]));
+        assert_eq!((data.height, data.fixed_height, data.padding), (102, true, [7, 4]));
         assert!(!view.fixed_height);
         assert!(ribbon_command_layout("セルの書式", sheet, false).horizontal_wheel);
         assert_eq!((view.height, view.padding), (160, [7, 7]));

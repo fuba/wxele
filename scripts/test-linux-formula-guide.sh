@@ -26,7 +26,7 @@ xdotool key Tab
 sleep 0.4
 if [[ ${2:-} == mouse ]]; then
     paste 'su'
-    for y in 183 256; do
+    for y in 159 232; do
         xdotool mousemove --window "$window" 870 "$y"
         sleep 0.3
         xdotool click 1
@@ -68,11 +68,11 @@ test "$actual" = 210
 # Replace just C2:C5 in =IFERROR(AVERAGE(50,C2:C5),0).
 xdotool key --delay 100 F2 End Left Left Left Left shift+Left shift+Left shift+Left shift+Left shift+Left
 sleep 0.4
-xdotool mousemove --window "$window" 257 293
+xdotool mousemove --window "$window" 257 269
 sleep 0.25
 xdotool mousedown 1
 sleep 0.25
-xdotool mousemove --window "$window" 257 343
+xdotool mousemove --window "$window" 257 319
 sleep 0.35
 xdotool mouseup 1
 sleep 0.45

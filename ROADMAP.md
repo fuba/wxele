@@ -60,6 +60,8 @@
 
 ## 0.2 の現状
 
+- データタブの高さを24論理px短縮。960・1024・1280論理px幅で表示を検査。scripts/test-linux-data-pages.sh でシート管理と集計を切り替え、品番「00123」「=1+2」と合計を保存後に検査。
+
 - 日付の直接入力と Ctrl+Enter での範囲入力に対応。和暦・全角数字、1900年・1904年基準、既存書式と入力規則を検証。scripts/test-linux-date-entry.sh で日付の差、XLSX 再読込、PDF の日付表示を確認。
 
 - Ctrl+Shift+V で計算結果や外部の表を貼り付け。scripts/test-linux-paste-values.sh でマウス・キーボードの両経路から品番、数式に似た文字列、金額と既存書式の XLSX 保存を確認。scripts/test-linux-numeric-validation.sh で違反を含む範囲の変更を拒否。

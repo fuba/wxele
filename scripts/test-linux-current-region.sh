@@ -20,7 +20,7 @@ click() {
     sleep 0.4
 }
 check() {
-    click 165 293
+    click 165 269
     xdotool key --delay 150 ctrl+a ctrl+c
     sleep 0.4
     actual=$(timeout 3 xclip -selection clipboard -o)
@@ -29,9 +29,9 @@ check() {
 }
 original=$'商品\t金額\n鉛筆\t50\n手帳\t300\n消しゴム\t80\n合計\t430'
 check "$original"
-click 165 293
-click 236 71
-click 202 62
+click 165 269
+click 144 71
+click 110 62
 check $'商品\t金額\n手帳\t300\n消しゴム\t80\n鉛筆\t50\n合計\t430'
 xdotool key ctrl+z
 sleep 0.4

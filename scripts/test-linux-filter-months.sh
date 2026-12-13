@@ -23,12 +23,12 @@ click() {
 xdotool key --delay 140 ctrl+Home Down shift+Down shift+Down shift+Down
 sleep 0.4
 click 825 63
-click 85 210 3
-click 140 333
-click 338 226
-click 145 434
+click 85 186 3
+click 140 309
+click 338 202
+click 145 410
 check_visible() {
-    click 225 239
+    click 225 215
     xdotool key --delay 130 "$@" ctrl+c
     sleep 0.4
     actual=$(timeout 3 xclip -selection clipboard -o)
@@ -37,11 +37,11 @@ check_visible() {
 check_visible shift+Down
 test "$actual" = $'鉛筆\nノート'
 # Reopen with the current month checked and add March.
-click 85 210 3
-click 140 333
-click 145 400
-click 145 467
-click 145 400
+click 85 186 3
+click 140 309
+click 145 376
+click 145 443
+click 145 376
 check_visible shift+Down shift+Down
 test "$actual" = $'鉛筆\n手帳\nノート'
 ISOLATED
