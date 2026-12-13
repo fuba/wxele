@@ -35,14 +35,20 @@ snapshot() {
     "$binary" --export-print "$book" "$scratch/$1.pdf"
 }
 snapshot initial
-xdotool mousemove --window "$window" 144 310 click 1
+offset=0
+if [[ ${2:-} == single ]]; then
+    xdotool mousemove --window "$window" 1383 15 click 1
+    sleep .6
+    offset=56
+fi
+xdotool mousemove --window "$window" 144 "$((310-offset))" click 1
 sleep .7
 drag() {
-    xdotool mousemove --window "$window" "$1" "$2"
+    xdotool mousemove --window "$window" "$1" "$(( $2 - offset ))"
     sleep .25
     xdotool mousedown 1
     sleep .2
-    xdotool mousemove --window "$window" "$3" "$4"
+    xdotool mousemove --window "$window" "$3" "$(( $4 - offset ))"
     sleep .4
     xdotool mouseup 1
     sleep .4

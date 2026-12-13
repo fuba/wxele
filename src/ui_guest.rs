@@ -3717,13 +3717,17 @@ pub extern "C" fn ribbon_command_layout(tab: i32, document_kind: i32, expanded: 
     let sheet_captioned = document_kind == 0 && matches!(name, Some("ページ レイアウト" | "表示"));
     let drawing = document_kind == 0
         && matches!(name, Some("グラフの書式" | "グラフの系列" | "図形の書式" | "画像の書式"));
-    let can_expand = drawing && name != Some("画像の書式");
+    let single = drawing && name != Some("グラフの系列")
+        && expanded & ui_abi::RIBBON_DRAW_SINGLE != 0;
+    let expanded = expanded & ui_abi::RIBBON_DRAW_EXPANDED != 0;
+    let can_expand = drawing && (single || name != Some("画像の書式"));
     let fixed_height = drawing || document_kind == 0 && name == Some("データ");
     // Leave room for captions above the overlaid horizontal scrollbar.
     let caption_bottom_padding = 7;
     let height = match name {
         Some("ホーム") => ui_abi::HOME_GROUP_HEIGHT as u8 + 27 + caption_bottom_padding,
-        _ if can_expand && expanded != 0 => 164,
+        _ if single && !expanded => ui_abi::SINGLE_ROW_DRAW_HEIGHT,
+        _ if can_expand && expanded => 164,
         _ if drawing => ui_abi::SHEET_COMMAND_HEIGHT,
         _ if fixed_height => 102,
         _ if sheet_captioned => 160,

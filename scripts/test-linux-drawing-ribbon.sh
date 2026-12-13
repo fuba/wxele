@@ -33,9 +33,15 @@ click() {
     xdotool mousemove --window "$window" "$(( $1 * scale / 100 ))" "$(( $2 * scale / 100 ))" click 1
     sleep .5
 }
+samples=(図形レイアウト グラフ配置)
+offset=0
+if [[ ${2:-} == single ]]; then
+    samples+=(画像とグラフ)
+    offset=56
+fi
 for scale in ${WXELE_TEST_SCALES:-100 125 150}; do
 export WINIT_X11_SCALE_FACTOR="$((scale / 100)).$((scale % 100))"
-for sample in 図形レイアウト グラフ配置; do
+for sample in "${samples[@]}"; do
     cp "examples/$sample.xlsx" "$scratch/$sample.xlsx"
     "$1" --open "$scratch/$sample.xlsx" &
     app=$!
@@ -46,8 +52,15 @@ for sample in 図形レイアウト グラフ配置; do
         if ((width == 1440)); then height=900; fi
         xdotool windowsize --sync "$window" "$((width * scale / 100))" "$((height * scale / 100))"
         sleep .8
+        if ((offset)) && [[ $(header) -gt $((150 * scale / 100)) ]]; then
+            click "$((width-77))" 15
+        fi
         home=$(header)
-        if [[ $sample == グラフ配置 ]]; then click 700 310; else click 144 310; fi
+        case $sample in
+            グラフ配置) click 700 "$((310-offset))" ;;
+            図形レイアウト) click 144 "$((310-offset))" ;;
+            画像とグラフ) click 180 390 ;;
+        esac
         selected=$(header)
         click "$((width-30))" 66
         expanded=$(header)
@@ -56,7 +69,7 @@ for sample in 図形レイアウト グラフ配置; do
         click 825 630
         returned=$(header)
         echo "$sample $width ${scale}% home=$home selected=$selected details=$expanded standard=$standard returned=$returned"
-        (( home >= 183 * scale / 100 && home <= 185 * scale / 100 ))
+        (( home >= (183-offset) * scale / 100 && home <= (185-offset) * scale / 100 ))
         [[ $selected == "$home" && $expanded -gt $home && $standard == "$home" && $returned == "$home" ]]
     done
     stop

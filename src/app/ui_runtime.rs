@@ -608,17 +608,25 @@ pub(super) struct RibbonCommandLayout {
     pub(super) padding: [u8; 2],
 }
 
-pub(super) fn ribbon_command_layout(
+#[cfg(test)]
+fn ribbon_command_layout(name: &str, kind: Kind, expanded: bool) -> RibbonCommandLayout {
+    ribbon_layout_for_mode(name, kind, expanded, false)
+}
+
+pub(super) fn ribbon_layout_for_mode(
     name: &str,
     kind: Kind,
     expanded: bool,
+    single_row: bool,
 ) -> RibbonCommandLayout {
+    let mode = i32::from(expanded) * crate::ui_abi::RIBBON_DRAW_EXPANDED
+        | i32::from(single_row) * crate::ui_abi::RIBBON_DRAW_SINGLE;
     let index = ribbon_tab_index(name).map_or(-1, |index| index as i32);
     let layout = UI.with_borrow_mut(|ui| {
         ui.command_layout
             .call(
                 &mut ui.store,
-                (index, document_kind_code(kind), i32::from(expanded)),
+                (index, document_kind_code(kind), mode),
             )
             .expect("read ribbon command layout in Wasm")
     });
@@ -8855,6 +8863,16 @@ mod tests {
             assert_eq!(normal.height, u32::from(crate::ui_abi::SHEET_COMMAND_HEIGHT));
             assert_eq!(details.height > normal.height, normal.can_expand);
         }
+        for tab in ["グラフの書式", "図形の書式", "画像の書式"] {
+            let compact = ribbon_layout_for_mode(tab, sheet, false, true);
+            let expanded = ribbon_layout_for_mode(tab, sheet, true, true);
+            assert_eq!(compact.height, u32::from(crate::ui_abi::SINGLE_ROW_DRAW_HEIGHT));
+            assert!(compact.can_expand && expanded.can_expand && expanded.height > compact.height);
+        }
+        assert_eq!(
+            ribbon_layout_for_mode("グラフの系列", sheet, false, true).height,
+            u32::from(crate::ui_abi::SHEET_COMMAND_HEIGHT),
+        );
         let view = ribbon_command_layout("表示", sheet, false);
         let data = ribbon_command_layout("データ", sheet, false);
         assert_eq!((data.height, data.fixed_height, data.padding), (102, true, [7, 4]));

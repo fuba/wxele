@@ -21,13 +21,19 @@ snapshot() {
     "$binary" --export-print "$book" "$scratch/$1-chart.pdf" --chart 1
 }
 snapshot initial
+offset=0
+if [[ ${2:-} == single ]]; then
+    xdotool mousemove --window "$window" 1383 15 click 1
+    sleep .6
+    offset=56
+fi
 # Resize from the bottom-right corner, then use only the left edge.
-xdotool mousemove --window "$window" 700 370 click 1
+xdotool mousemove --window "$window" 700 "$((370-offset))" click 1
 sleep .6
 # Check the actual X11 raster. Successful hit-testing alone does not prove that
 # the cell and chart images have not painted over the grips and new outline.
 check_overlay() {
-    python3 - "$window" "$1" <<'PY'
+    python3 - "$window" "$1" "$offset" <<'PY'
 import ctypes as c, sys
 x=c.CDLL("libX11.so.6")
 x.XOpenDisplay.restype=c.c_void_p
@@ -36,7 +42,7 @@ d=c.c_void_p(x.XOpenDisplay(None))
 im=c.c_void_p(x.XGetImage(d,int(sys.argv[1]),0,0,1460,940,-1,2))
 assert im.value
 def green(a,b):
-    v=x.XGetPixel(im,a,b)
+    v=x.XGetPixel(im,a,b-int(sys.argv[3]))
     return (v>>16)&255 < 60 and 105 < (v>>8)&255 < 175 and 75 < v&255 < 145
 if sys.argv[2]=="handles":
     for a in [669,882,1096]:
@@ -52,11 +58,11 @@ PY
 }
 check_overlay handles
 resize() {
-    xdotool mousemove --window "$window" "$1" "$2"
+    xdotool mousemove --window "$window" "$1" "$(( $2 - offset ))"
     sleep .25
     xdotool mousedown 1
     sleep .2
-    xdotool mousemove --window "$window" "$3" "$4"
+    xdotool mousemove --window "$window" "$3" "$(( $4 - offset ))"
     sleep .35
     if [[ "$5" == corner ]]; then check_overlay preview; fi
     xdotool mouseup 1
@@ -72,13 +78,13 @@ sleep .7
 snapshot restored
 cmp "$scratch/initial.pdf" "$scratch/restored.pdf"
 for mode in cancel move; do
-    xdotool mousemove --window "$window" 700 370 click 1
+    xdotool mousemove --window "$window" 700 "$((370-offset))" click 1
     sleep .6
-    xdotool mousemove --window "$window" 700 380
+    xdotool mousemove --window "$window" 700 "$((380-offset))"
     sleep .25
     xdotool mousedown 1
     sleep .2
-    xdotool mousemove --window "$window" 820 460
+    xdotool mousemove --window "$window" 820 "$((460-offset))"
     sleep .3
     if [[ $mode == cancel ]]; then xdotool key Escape; sleep .3; fi
     xdotool mouseup 1
@@ -117,4 +123,25 @@ for axis in ("row","column"):
 for size in ("width","height"):
     assert moved[size]==original[size]
 PY
+if (( offset )); then
+# Select the restored chart and change only the title from the single row.
+xdotool mousemove --window "$window" 700 "$((370-offset))" click 1
+sleep .6
+xdotool mousemove --window "$window" 104 62 click 1
+xdotool key --delay 100 ctrl+a
+printf '月次の売上比較' | xclip -selection clipboard -silent 2>"$scratch/paste.log"
+xdotool key ctrl+v
+sleep .4
+xdotool mousemove --window "$window" 302 60 click 1
+sleep .5
+xdotool key ctrl+s
+sleep .8
+snapshot title
+python3 - "$scratch/title.json" <<'PY'
+import json,sys
+chart=json.load(open(sys.argv[1]))["content"]["Sheets"][0]["charts"][0]
+print(chart["title"], chart["range"])
+assert chart["title"]=="月次の売上比較" and chart["range"]=="A2:D4"
+PY
+fi
 ISOLATED

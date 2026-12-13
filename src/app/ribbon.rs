@@ -3311,7 +3311,22 @@ impl App {
                     })
                     .into(),
                 RIBBON_REGION_COMMANDS => {
-                    let layout = ui_runtime::ribbon_command_layout(active_tab, kind, self.drawing_details);
+                    let layout = ui_runtime::ribbon_layout_for_mode(
+                        active_tab, kind, self.drawing_details, self.single_row_home,
+                    );
+                    let single_drawing = self.single_row_home && layout.can_expand
+                        && active_tab != "グラフの系列";
+                    if single_drawing && !self.drawing_details {
+                        ribbon = ribbon.push(
+                            container(self.single_row_drawing_controls(active_tab))
+                                .height(layout.height)
+                                .align_y(iced::Alignment::Center)
+                                .padding([0, 6])
+                                .width(Length::Fill)
+                                .style(|_| container::Style::default().background(RIBBON_SURFACE)),
+                        );
+                        continue;
+                    }
                     let controls = if layout.home {
                         self.home_controls(header_flags & crate::ui_abi::RIBBON_COMPACT_SHEET_HOME != 0)
                     } else {
@@ -3399,14 +3414,24 @@ impl App {
                     let mut commands = row(children).align_y(iced::Alignment::Center);
                     if layout.can_expand {
                         // Keep the toggle under the pointer while the ribbon opens.
-                        let toggle = command(
-                            if self.drawing_details { IconKind::MoveUp } else { IconKind::MoveDown },
-                            if self.drawing_details { "標準" } else { "詳細" },
-                            Message::ToggleDrawingDetails,
-                        );
+                        let toggle: Element<'_, Message> = if single_drawing {
+                            sheet_home_button(ui_runtime::toolbar_icon(IconKind::MoveUp), "1段表示",
+                                Some(Message::ToggleDrawingDetails), None).into()
+                        } else {
+                            command(
+                                if self.drawing_details { IconKind::MoveUp } else { IconKind::MoveDown },
+                                if self.drawing_details { "標準" } else { "詳細" },
+                                Message::ToggleDrawingDetails,
+                            )
+                        };
+                        let toggle_height = if single_drawing {
+                            crate::ui_abi::SINGLE_ROW_DRAW_HEIGHT
+                        } else {
+                            crate::ui_abi::SHEET_COMMAND_HEIGHT
+                        };
                         commands = commands.push(
                             container(container(toggle)
-                                .height(u32::from(crate::ui_abi::SHEET_COMMAND_HEIGHT))
+                                .height(u32::from(toggle_height))
                                 .align_y(iced::Alignment::Center))
                             .height(layout.height),
                         );
@@ -8035,6 +8060,71 @@ impl App {
             ]
             .spacing(2),
         )
+    }
+
+    fn single_row_drawing_controls(&self, tab: &str) -> Element<'_, Message> {
+        use crate::ui_abi::ChartSourceControl as C;
+        use IconKind::*;
+        let editable = !self.doc().read_only;
+        let action = |icon, label, message| {
+            sheet_home_button(ui_runtime::toolbar_icon(icon), label, editable.then_some(message), None)
+        };
+        let mut controls = row![].spacing(5).align_y(iced::Alignment::Center);
+        if tab == "画像の書式" {
+            controls = controls
+                .push(action(FlipHorizontal, "左右反転", Message::FlipPicture(true)))
+                .push(action(FlipVertical, "上下反転", Message::FlipPicture(false)))
+                .push(action(Picture, "グレー", Message::TogglePictureGrayscale))
+                .push(separator())
+                .push(action(Remove, "画像削除", Message::RemovePicture));
+        } else if tab == "図形の書式" {
+            let group = self.selected_group.is_some();
+            if !group && self.selected_shape_model().is_some() {
+                controls = controls.push(
+                    pick_list(
+                        crate::shapes::PRESETS.iter().map(|(name, _)| name.to_string()).collect::<Vec<_>>(),
+                        Some(self.shape_kind.clone()), Message::ShapeKind,
+                    ).text_size(14).padding(6).width(154)
+                ).push(action(Bold, "太字", Message::ShapeBold)).push(separator());
+            }
+            controls = controls
+                .push(action(FlipHorizontal, "左右反転", Message::FlipShape(true)))
+                .push(action(FlipVertical, "上下反転", Message::FlipShape(false)))
+                .push(separator())
+                .push(if group {
+                    action(Remove, "グループ削除", Message::RemoveDrawingGroup)
+                } else {
+                    action(Remove, "図形削除", Message::RemoveShape)
+                });
+        } else if let Some(selection) = self.selected_chart_print_target() {
+            let plan = ui_runtime::chart_source_plan(
+                crate::ui_abi::ChartSourceKind::Other, selection.1, self.doc().read_only,
+            );
+            controls = controls
+                .push(chart_title_editor(&self.chart_title_editor, C::Title,
+                    plan.editable.then_some(Message::ChartTitleEditor)))
+                .push(sheet_home_button(ui_runtime::toolbar_icon(Save), "タイトル適用",
+                    plan.editable.then_some(Message::ApplyChartTitle), None))
+                .push(separator())
+                .push(text_input(&plan.range.label, &self.chart_data_range)
+                    .on_input_maybe(plan.editable.then_some(Message::ChartRangeDraft))
+                    .on_submit_maybe(plan.editable.then_some(Message::ApplyChartRange))
+                    .size(14).padding(6).width(180))
+                .push(sheet_home_button(ui_runtime::toolbar_icon(Save), "範囲を適用",
+                    plan.editable.then_some(Message::ApplyChartRange), None))
+                .push(sheet_home_button(ui_runtime::toolbar_icon(Undo), "入力を戻す",
+                    Some(Message::ResetChartDrafts), None));
+            if !self.on_chart_sheet() {
+                controls = controls.push(separator())
+                    .push(sheet_home_button(ui_runtime::toolbar_icon(Preview), "印刷確認",
+                        Some(Message::PreviewTarget(PrintTarget::SelectedChart)), None))
+                    .push(action(Remove, "グラフ削除", Message::RemoveChart));
+            }
+        }
+        controls.push(widget::Space::new().width(Length::Fill))
+            .push(sheet_home_button(ui_runtime::toolbar_icon(MoveDown), "詳細",
+                Some(Message::ToggleDrawingDetails), None))
+            .into()
     }
 
     fn ribbon_controls(&self, active_tab: &'static str) -> Element<'_, Message> {
