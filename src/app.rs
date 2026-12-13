@@ -4931,6 +4931,43 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn filtered_print_omits_title_only_areas_and_resolves_live_titles() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+        let sheet = &mut sheets[0];
+        sheet.cells.clear();
+        for (row, value) in [(1, "Old"), (2, "Title"), (3, "West"), (4, "East")] {
+            sheet.ensure_cell(row, 1).input = value.into();
+        }
+        sheet.ensure_cell(1, 3).input = "2".into();
+        sheet.print.repeat_rows = "1:1".into();
+        sheet.print.print_title_formula = Some("OFFSET($1:$1,$C$1-1,0)".into());
+        sheet.print.range = "A1:A3,A4".into();
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        let _ = app.update(Message::Filter("@A=East".into()));
+        let _ = app.update(Message::ApplyFilter);
+        for scope in [PrintTarget::CurrentSheet, PrintTarget::Workbook] {
+            app.print_target = scope;
+            for physical in [false, true] {
+                assert!(app.build_preview_for(physical), "{}", app.status);
+                assert_eq!(app.pages.len(), 1);
+                let text: String = app.pages[0].draws.iter().filter_map(|draw| match draw {
+                    layout::Draw::Glyph(g) => Some(g.unicode.as_str()),
+                    _ => None,
+                }).collect();
+                assert_eq!(text.matches("Title").count(), 1, "{text}");
+                assert!(text.contains("East"), "{text}");
+                assert!(!text.contains("Old") && !text.contains("West"), "{text}");
+            }
+        }
+        let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+        assert_eq!(sheets[0].print.range, "A1:A3,A4");
+        assert_eq!(sheets[0].print.repeat_rows, "1:1");
+        assert!(sheets[0].print_view_matches.is_empty());
+    }
+
+    #[test]
     fn filtered_print_and_pdf_keep_titles_and_leave_the_sheet_intact() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
@@ -48293,7 +48330,7 @@ impl App {
                     (top, bottom)
                 });
                 if let Err(error) = row_filter::restrict_print_rows(
-                    &mut output[self.sheet], &rows, selection,
+                    doc, sheets, &mut output[self.sheet], &rows, selection,
                 ) {
                     self.clear_preview_pages();
                     self.status = error;

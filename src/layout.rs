@@ -9346,6 +9346,15 @@ fn sheet_print_rectangles(
             });
         }
 
+        // A repeated heading can make an otherwise excluded area printable.
+        // Check the fragments after resolving overlapping and dynamic ranges.
+        let matches = &sheet.print_view_matches;
+        if !matches.is_empty() {
+            remaining.retain(|&(first, _, last, _)| {
+                let start = matches.partition_point(|&row| row < first);
+                matches.get(start).is_some_and(|&row| row <= last)
+            });
+        }
         cells += remaining
             .iter()
             .copied()

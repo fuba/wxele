@@ -299,6 +299,8 @@ fn multi_filter_preserves_literals_blanks_and_other_columns() {
 // Use the sparse layout path so gaps between distant matches take no paper.
 // Preserve coordinates, calculated values, styles and drawing anchors.
 pub(super) fn restrict_print_rows(
+    doc: &super::Document,
+    sheets: &[Sheet],
     sheet: &mut Sheet,
     visible: &BTreeSet<u32>,
     selection: Option<(u32, u32)>,
@@ -312,8 +314,11 @@ pub(super) fn restrict_print_rows(
         .map(|&r| (r, sheet.row_height(r)))
         .collect::<std::collections::BTreeMap<_, _>>();
     if selection.is_none() {
+        let settings = crate::formats::xlsx::worksheet_print_settings(
+            sheet, sheets, doc.package.as_deref(), &doc.pivot_record_edits,
+        )?;
         for (first, last) in
-            crate::model::print_title_ranges(&sheet.print.repeat_rows, false).unwrap_or_default()
+            crate::model::print_title_ranges(&settings.repeat_rows, false).unwrap_or_default()
         {
             for row in first..=last {
                 let height = sheet.row_height(row);
@@ -323,6 +328,7 @@ pub(super) fn restrict_print_rows(
             }
         }
     }
+    sheet.print_view_matches = visible.iter().copied().collect();
     sheet.default_rows_hidden = true;
     sheet.heights = heights;
     Ok(())
@@ -366,7 +372,7 @@ pub(super) fn filtered_workbook(
                 omitted += 1;
                 continue;
             }
-            restrict_print_rows(&mut output[i], &matches, None)?;
+            restrict_print_rows(doc, sheets, &mut output[i], &matches, None)?;
         }
         included.push(i);
     }

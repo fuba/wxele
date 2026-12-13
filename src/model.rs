@@ -1748,6 +1748,9 @@ pub struct Sheet {
     /// Session-only search filter, independent of the workbook autoFilter.
     #[serde(skip)]
     pub(crate) view_filter: (String, bool),
+    /// Sorted matches before adding repeat titles, only on filtered print copies.
+    #[serde(skip)]
+    pub(crate) print_view_matches: Vec<u32>,
     #[serde(default, alias = "legacy_phonetic_defaults", skip_serializing_if = "Option::is_none")]
     pub(crate) phonetic_defaults: Option<SheetPhoneticDefaults>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -2152,6 +2155,7 @@ impl Sheet {
             frozen_panes: None,
             selection_end: None,
             view_filter: Default::default(),
+            print_view_matches: Vec::new(),
             inactive_pane_selections: BTreeMap::new(),
             name: name.into(),
             visibility: SheetVisibility::Visible,
