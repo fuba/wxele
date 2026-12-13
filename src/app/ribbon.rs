@@ -15954,7 +15954,10 @@ impl App {
                 );
                 data_groups[DataGroup::Sort as usize] = Some(sort_buttons.push(sort_fields).into());
                 data_groups[DataGroup::Filter as usize] =
-                    Some(row![filter_fields, filter_buttons].spacing(6).into());
+                    Some(row![filter_fields, filter_buttons,
+                        hint(command(IconKind::Remove, "重複削除", Message::RemoveDuplicates),
+                            "同じ行は最初の1件を残します。比較列はキー列（空欄なら全列）。1セル選択時は表の先頭行を見出しとして残します。")
+                    ].spacing(6).into());
                 data_groups[DataGroup::Summary as usize] = Some(
                     row![
                         summary_fields,

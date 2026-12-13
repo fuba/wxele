@@ -31018,6 +31018,39 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn duplicates_keep_first_row_and_shift_relative_formulas() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        let s = &mut ss[0];
+        s.cells.clear();
+        for (row, name, amount, total) in [
+            (1, "商品", "金額", "税込"), (2, "Café", "50", "=B2*2"),
+            (3, "CAFE\u{301}", "50", "999"), (4, "Café", "80", "=B4*2"),
+            (5, "合計", "=SUM(B2:B4)", "=SUM(C2:C4)"),
+        ] {
+            for (col, value) in [(1,name),(2,amount),(3,total)] {
+                s.ensure_cell(row, col).input = value.into();
+            }
+        }
+        s.ensure_cell(4, 5).input = "隣の表".into();
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        app.select_cells((3, 2), (3, 2));
+        let _ = app.update(Message::SortColumn("A,B".into()));
+        let _ = app.update(Message::RemoveDuplicates);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        let cells = &ss[0].cells;
+        assert_eq!(cells["C2"].input, "=B2*2");
+        assert_eq!(cells["C3"].input, "=B3*2");
+        assert!(!cells.contains_key("C4"));
+        assert_eq!(cells["C5"].display, "260");
+        assert_eq!(cells["E4"].input, "隣の表");
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cells["C3"].input, "999");
+    }
+
+    #[test]
     fn sorting_ribbon_options_history_and_noop() {
         let mut app = app();
         app.selected = (1, 1);
@@ -38164,6 +38197,7 @@ pub enum Message {
     ClearCellFormatting,
     Merge,
     Sort(bool),
+    RemoveDuplicates,
     SortHeader(bool),
     SortReading(bool),
     SortColumn(String),
@@ -51182,7 +51216,8 @@ impl App {
                 self.preview = false;
                 self.persist()
             }
-            Message::Sort(ascending) => self.sort(ascending),
+            Message::Sort(ascending) => self.sort(ascending, false),
+            Message::RemoveDuplicates => self.sort(true, true),
             Message::SortHeader(v) => self.sort_header = v,
             Message::SortReading(v) => self.sort_reading = v,
             Message::SortColumn(v) => self.sort_column = v,
@@ -63947,7 +63982,11 @@ impl App {
         }
         Task::none()
     }
-    fn sort(&mut self, ascending: bool) {
+    fn sort(&mut self, ascending: bool, unique: bool) {
+        if unique && self.filter_active {
+            self.status = "絞り込みを解除してから重複を削除してください".into();
+            return;
+        }
         if self.doc().read_only {
             return;
         }
@@ -63977,6 +64016,26 @@ impl App {
             }
         };
         let mut next = self.doc().clone();
+        if unique {
+            let keys = if self.sort_column.trim().is_empty() {
+                (selection.1..=selection.3).map(|c| (c, true)).collect()
+            } else { keys };
+            match crate::sheet_clipboard::sorting::remove_duplicates(
+                &mut next, self.sheet, selection, &keys, single || self.sort_header,
+            ) {
+                Ok(0) => self.status = "重複する行はありません".into(),
+                Ok(count) => {
+                    self.checkpoint_sheet_selection();
+                    self.tabs[self.active].doc = next;
+                    self.conditional_selected = None;
+                    self.sync_cell();
+                    self.persist();
+                    self.status = format!("重複する {count} 行を削除しました。最初の行を残しました");
+                }
+                Err(error) => self.status = error,
+            }
+            return;
+        }
         match crate::sheet_clipboard::sorting::apply_keys(
             &mut next,
             self.sheet,

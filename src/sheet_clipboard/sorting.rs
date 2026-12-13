@@ -256,6 +256,28 @@ pub(crate) fn apply_keys(
     header: bool,
     reading: bool,
 ) -> Result<bool> {
+    rearrange(doc, index, selection, keys, header, reading, false).map(|n| n != 0)
+}
+
+pub(crate) fn remove_duplicates(
+    doc: &mut Document,
+    index: usize,
+    selection: PrintArea,
+    keys: &[(u32, bool)],
+    header: bool,
+) -> Result<usize> {
+    rearrange(doc, index, selection, keys, header, false, true)
+}
+
+fn rearrange(
+    doc: &mut Document,
+    index: usize,
+    selection: PrintArea,
+    keys: &[(u32, bool)],
+    header: bool,
+    reading: bool,
+    unique: bool,
+) -> Result<usize> {
     validate(selection, doc.sheet_cell_limits())?;
     if keys.is_empty()
         || keys
@@ -287,31 +309,58 @@ pub(crate) fn apply_keys(
     // Stable passes from the least significant key. Move cells only once,
     // after all comparisons have used the original calculated values.
     let mut rows: Vec<_> = (area.0..=area.2).collect();
-    for &(column, ascending) in keys.iter().rev() {
-        let values: Vec<_> = (area.0..=area.2)
-            .map(|row| SortKey::for_cell(&effective(sheet, row, column), reading))
-            .collect();
-        rows.sort_by(|a, b| {
-            let left = &values[(*a - area.0) as usize];
-            let right = &values[(*b - area.0) as usize];
-            match (left, right) {
-                // Empty cells stay last in either direction.
-                (None, None) => Ordering::Equal,
-                (None, Some(_)) => Ordering::Greater,
-                (Some(_), None) => Ordering::Less,
-                (Some(a), Some(b)) => {
-                    let order = a.partial_cmp(b).unwrap_or(Ordering::Equal);
-                    if ascending { order } else { order.reverse() }
-                }
-            }
+    if unique {
+        if (area.0..=area.2).any(|r| sheet.row_hidden(r)) {
+            return Err("非表示行を再表示してから重複を削除してください".into());
+        }
+        let mut seen = std::collections::HashSet::new();
+        rows.retain(|&r| {
+            let key: Vec<_> = keys
+                .iter()
+                .map(|&(c, _)| {
+                    let cell = effective(sheet, r, c);
+                    match SortKey::for_cell(&cell, false) {
+                        None => (0, String::new()),
+                        Some(SortKey::Number(n)) => {
+                            (1, if n == 0. { "0".into() } else { n.to_string() })
+                        }
+                        Some(SortKey::Text(s, _)) => (2, s),
+                        Some(SortKey::Logical(s)) => (3, s),
+                        Some(SortKey::Error(s)) => (4, s),
+                    }
+                })
+                .collect();
+            seen.insert(key)
         });
+    } else {
+        for &(column, ascending) in keys.iter().rev() {
+            let values: Vec<_> = (area.0..=area.2)
+                .map(|row| SortKey::for_cell(&effective(sheet, row, column), reading))
+                .collect();
+            rows.sort_by(|a, b| {
+                let left = &values[(*a - area.0) as usize];
+                let right = &values[(*b - area.0) as usize];
+                match (left, right) {
+                    // Empty cells stay last in either direction.
+                    (None, None) => Ordering::Equal,
+                    (None, Some(_)) => Ordering::Greater,
+                    (Some(_), None) => Ordering::Less,
+                    (Some(a), Some(b)) => {
+                        let order = a.partial_cmp(b).unwrap_or(Ordering::Equal);
+                        if ascending { order } else { order.reverse() }
+                    }
+                }
+            });
+        }
     }
-    if rows
-        .iter()
-        .enumerate()
-        .all(|(i, r)| *r == area.0 + i as u32)
+    let removed = (area.2 - area.0 + 1) as usize - rows.len();
+    if removed == 0
+        && rows
+            .iter()
+            .enumerate()
+            .all(|(i, r)| *r == area.0 + i as u32)
     {
-        return Ok(false);
+        return Ok(0);
     }
     let mapping = rows
         .iter()
@@ -359,21 +408,20 @@ pub(crate) fn apply_keys(
     }
     let merges = merges
         .into_iter()
-        .map(|m| {
+        .filter_map(|m| {
             if contains(area, m) {
-                let r = mapping[&m.0];
-                (r, m.1, r, m.3)
+                mapping.get(&m.0).map(|&r| (r, m.1, r, m.3))
             } else {
-                m
+                Some(m)
             }
         })
         .map(rect_text)
         .collect();
     let mapped_row = |row, col| {
-        if (area.1..=area.3).contains(&col) {
-            mapping.get(&row).copied().unwrap_or(row)
+        if (area.1..=area.3).contains(&col) && (area.0..=area.2).contains(&row) {
+            mapping.get(&row).copied()
         } else {
-            row
+            Some(row)
         }
     };
     let original_sheets = sheets(doc)?;
@@ -384,12 +432,14 @@ pub(crate) fn apply_keys(
     let sorted_sheet = &mut ss[index];
     if let Some(package) = next.package.as_deref() {
         formats::xlsx::remap_sheet_notes(package, sorted_sheet, original_sheets, |row, col| {
-            Ok(Some((mapped_row(row, col), col)))
+            Ok(mapped_row(row, col).map(|r| (r, col)))
         })?;
     }
     for (cell, mut note) in std::mem::take(&mut sorted_sheet.legacy_notes) {
         let (row, col) = parse_address(&cell).ok_or("XLS 注釈のセル番地が不正です")?;
-        let target = mapped_row(row, col);
+        let Some(target) = mapped_row(row, col) else {
+            continue;
+        };
         translate_legacy_note(
             &mut note,
             (original_sheet, original_sheet),
@@ -398,6 +448,11 @@ pub(crate) fn apply_keys(
             doc.sheet_cell_limits(),
         );
         sorted_sheet.legacy_notes.insert(address(target, col), note);
+    }
+    for row in (area.0 + rows.len() as u32)..=area.2 {
+        for column in area.1..=area.3 {
+            sorted_sheet.cells.remove(&address(row, column));
+        }
     }
     sorted_sheet.merges = merges;
     sorted_sheet.conditional_rules = rules;
@@ -418,7 +473,7 @@ pub(crate) fn apply_keys(
             })?;
     }
     *doc = next;
-    Ok(true)
+    Ok(if unique { removed } else { 1 })
 }
 
 // Keep unannotated parts of names. Spreadsheet phonetic offsets count UTF-16 units.
