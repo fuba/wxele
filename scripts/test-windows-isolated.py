@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 
-def verify(book, right):
+def verify(book, right, cleared=False):
     with zipfile.ZipFile(book) as archive:
         sheets = [part for part in archive.namelist()
                   if part.startswith("xl/worksheets/") and part.endswith(".xml")]
@@ -22,6 +22,12 @@ def verify(book, right):
         expected["E3"] = ("C3*D3", "4480000")
     elif "E3" in cells:
         raise ValueError(f"{book}: unexpected fill before Ctrl+R")
+    if cleared:
+        del expected["B3"]
+        if cells.get("B3", (None, None)) != (None, None):
+            raise ValueError(f"{book}: B3 was not cleared")
+        expected.update({"D3": ("B3*C3", "0"), "D5": ("SUM(D2:D4)", "13400"),
+                         "E3": ("C3*D3", "0")})
     for ref, value in expected.items():
         if cells.get(ref) != value:
             raise ValueError(f"{book}: {ref} expected {value}, got {cells.get(ref)}")
@@ -44,6 +50,11 @@ def main(driver, bundle, fixtures, output):
     second = run(first, "right", "--sales-right") / "sales.xlsx"
     verify(second, True)
     verify(first, False)
+    # The formula bar retains focus after Enter. Test navigation without reopening.
+    chain = run(Path("examples/売上集計.xlsx"), "chain", "--sales-chain") / "sales.xlsx"
+    verify(chain, True)
+    clear = run(Path("examples/売上集計.xlsx"), "clear", "--sales-clear") / "sales.xlsx"
+    verify(clear, True, cleared=True)
     images = set()
     for ext in ("xlsx", "xls", "docx", "doc", "pptx", "ppt"):
         source = fixtures / ("edited." + ext)
@@ -54,7 +65,7 @@ def main(driver, bundle, fixtures, output):
         images.add(data)
     if len(images) < 3:
         raise ValueError("Expected distinct spreadsheet, document and slide views")
-    print("Six Windows GUI captures and both spreadsheet edits verified.")
+    print("Six Windows GUI captures and four spreadsheet edits verified.")
 
 
 if __name__ == "__main__":

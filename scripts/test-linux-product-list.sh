@@ -121,4 +121,34 @@ save_check WideItem
 grep -Fq '"display": "1680"' "$scratch/check.json"
 grep -A1 '"widths": {' "$scratch/check.json" | grep -Eq '"1": 18[45678][.,]'
 echo 'Resized column A after scrolling and selected its extended area.'
+# Enter leaves quick entry active. Ctrl+D must not divert arrows to the formula bar.
+key ctrl+Home Right Down 7 Return
+key ctrl+d Right Right Right ctrl+r
+save_check '=C3*D3'
+python3 - "$scratch/check.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as saved:
+    sheet = json.load(saved)["content"]["Sheets"][0]
+assert sheet["active_cell"] == [3, 5], sheet.get("active_cell")
+cells = sheet["cells"]
+assert cells["B2"]["input"] == cells["B3"]["input"] == "7"
+assert cells["E3"]["input"] == "=C3*D3"
+print("Verified quick entry and both fill directions without reopening.")
+PY
+# Edit B2, clear B3 twice, undo, redo, then fill E3 from D3 again.
+key ctrl+Home Right Down 8 Return
+key Delete Delete ctrl+z ctrl+y
+key Right Right Right ctrl+r
+save_check '=C3*D3'
+python3 - "$scratch/check.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as saved:
+    sheet = json.load(saved)["content"]["Sheets"][0]
+assert sheet["active_cell"] == [3, 5], sheet.get("active_cell")
+cells = sheet["cells"]
+assert cells["B2"]["input"] == "8"
+assert not cells.get("B3", {}).get("input")
+assert cells["E3"]["input"] == "=C3*D3"
+print("Verified quick entry after clear, empty clear, undo and redo.")
+PY
 ISOLATED

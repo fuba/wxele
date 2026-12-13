@@ -99,7 +99,7 @@ unsafe fn title(hwnd: Handle) -> String {
 fn delay(ms: u64) {
     std::thread::sleep(std::time::Duration::from_millis(ms));
 }
-unsafe fn edit(desk: Handle, pid: u32, right: bool) -> bool {
+unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     let mut target = Target {
         pid,
         window: null_mut(),
@@ -131,7 +131,7 @@ unsafe fn edit(desk: Handle, pid: u32, right: bool) -> bool {
         post(0x101, key, 0xc0000001 | (scan << 16));
         delay(350);
     };
-    if right {
+    if mode == "--sales-right" {
         // Reopen at the saved selection B3 and move to E3.
         for _ in 0..3 {
             press(0x27, 0x14d);
@@ -171,10 +171,25 @@ unsafe fn edit(desk: Handle, pid: u32, right: bool) -> bool {
         delay(120);
         AttachThreadInput(GetCurrentThreadId(), tid, 0) != 0 && cleared
     };
-    let filled = if right {
+    let filled = if mode == "--sales-right" {
         ctrl(0x52, 0x13)
     } else {
-        ctrl(0x44, 0x20)
+        let ready = if mode == "--sales-clear" {
+            // Delete, delete again on the empty cell, undo and redo.
+            press(0x2e, 0x153);
+            press(0x2e, 0x153);
+            ctrl(0x5a, 0x2c) && ctrl(0x59, 0x15)
+        } else {
+            ctrl(0x44, 0x20)
+        };
+        if ready && mode != "--sales" {
+            for _ in 0..3 {
+                press(0x27, 0x14d);
+            }
+            ctrl(0x52, 0x13)
+        } else {
+            ready
+        }
     };
     let ok = filled && title(w).contains('*') && ctrl(0x53, 0x1f);
     SetThreadDesktop(original);
@@ -197,10 +212,10 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().collect();
     let editing = match &args[1..] {
         [_, _, _] => false,
-        [_, _, _, flag] if matches!(flag.as_str(), "--sales" | "--sales-right") => true,
+        [_, _, _, flag] if matches!(flag.as_str(), "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--sales|--sales-right]",
+                "Usage: check.exe bundle input new-output-directory [--sales|--sales-right|--sales-chain|--sales-clear]",
             ))
         }
     };
@@ -266,7 +281,7 @@ fn main() -> io::Result<()> {
             return Err(error);
         }
         CloseHandle(child.thread);
-        let ok = !editing || edit(desk, child.pid, args[4] == "--sales-right");
+        let ok = !editing || edit(desk, child.pid, &args[4]);
         let result = WaitForSingleObject(child.process, if ok { 30000 } else { 0 });
         if result != 0 {
             TerminateProcess(child.process, 1);

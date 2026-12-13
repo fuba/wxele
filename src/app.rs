@@ -9319,6 +9319,50 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn quick_entry_survives_clear_empty_clear_undo_and_redo() {
+        let mut app = app();
+        let _ = app.update(Message::CellInput("7".into()));
+        let _ = app.update(Message::Commit);
+        assert_eq!(app.selected, (2, 1));
+        for action in [Message::Clear, Message::Clear, Message::Undo, Message::Redo] {
+            let _ = app.update(action);
+            assert!(app.grid_quick_entry);
+        }
+        let _ = app.update(Message::GridQuickArrow(
+            keyboard::Key::Named(keyboard::key::Named::ArrowRight),
+            keyboard::Modifiers::empty(),
+            Some(true),
+        ));
+        assert_eq!(app.selected, (2, 2));
+    }
+
+    #[test]
+    fn quick_entry_keeps_arrow_navigation_after_keyboard_fill() {
+        let mut app = app();
+        let _ = app.update(Message::Select(2, 2));
+        let _ = app.update(Message::CellInput("7".into()));
+        let _ = app.update(Message::Commit);
+        assert_eq!(app.selected, (3, 2));
+        for (key, expected) in [("d", (3, 3)), ("r", (3, 4))] {
+            let _ = app.update(Message::Key(
+                keyboard::Key::Character(key.into()),
+                keyboard::Modifiers::COMMAND,
+            ));
+            assert!(app.grid_quick_entry);
+            let _ = app.update(Message::GridQuickArrow(
+                keyboard::Key::Named(keyboard::key::Named::ArrowRight),
+                keyboard::Modifiers::empty(),
+                Some(true),
+            ));
+            assert_eq!(app.selected, expected);
+        }
+        let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+        for column in 2..=3 {
+            assert_eq!(sheets[0].cell(3, column).unwrap().input, "7");
+        }
+    }
+
+    #[test]
     fn keyboard_fill_borrows_visible_neighbors_and_keeps_the_destination_selected() {
         let mut app = app();
         let key = |letter: &'static str| Message::Key(
@@ -49781,6 +49825,7 @@ impl App {
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
                 }
+                let quick_entry = self.grid_quick_entry;
                 self.commit();
                 let mut next = self.doc().clone();
                 let result = crate::sheet_clipboard::CopyBuffer::copy(&next, self.sheet, source)
@@ -49803,6 +49848,7 @@ impl App {
                         self.sync_cell();
                         self.persist();
                         self.status = "選択範囲をコピーしました".into();
+                        return self.resume_grid_entry(quick_entry);
                     }
                     Err(error) => self.status = error,
                 }
@@ -50765,6 +50811,7 @@ impl App {
                     return Task::none();
                 }
                 self.word_typing_style = None;
+                let quick_entry = self.grid_quick_entry;
                 let undo = matches!(message, Message::Undo);
                 let tab = &mut self.tabs[self.active];
                 let mut current = tab.snapshot();
@@ -50984,6 +51031,7 @@ impl App {
                         self.clear_preview_pages();
                     }
                     self.persist();
+                    return self.resume_grid_entry(quick_entry);
                 }
             }
             Message::AutoSum => {
@@ -53286,6 +53334,7 @@ impl App {
                 if self.doc().read_only || self.on_chart_sheet() {
                     return Task::none();
                 }
+                let quick_entry = self.grid_quick_entry;
                 let si = self.sheet;
                 let (top, left, bottom, right) = self.selected_range();
                 let Content::Sheets(sheets) = &self.doc().content else {
@@ -53306,7 +53355,7 @@ impl App {
                     .any(|(address, cell)| target(address, cell))
                 {
                     self.sync_cell();
-                    return Task::none();
+                    return self.resume_grid_entry(quick_entry);
                 }
                 self.checkpoint_sheet_selection();
                 if let Content::Sheets(sheets) = &mut self.doc_mut().content {
@@ -53326,7 +53375,8 @@ impl App {
                 self.recalculate_with_sheet_dimensions();
                 self.sync_cell();
                 self.preview = false;
-                self.persist()
+                self.persist();
+                return self.resume_grid_entry(quick_entry);
             }
             Message::Merge => {
                 let action = match self.sheet_merge_action() {
@@ -66418,6 +66468,17 @@ impl App {
                 self.sync_cell();
             }
             self.cell_input = draft;
+        }
+    }
+
+    // Enter leaves the formula input focused. After sync_cell clears quick
+    // entry, route its arrow keys back to the grid and select the new value.
+    fn resume_grid_entry(&mut self, was_quick: bool) -> Task<Message> {
+        if was_quick && self.cell_clipboard_available() && !self.doc().read_only {
+            self.grid_quick_entry = true;
+            self.focus_cell_input()
+        } else {
+            Task::none()
         }
     }
 
