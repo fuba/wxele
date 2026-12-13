@@ -121,6 +121,29 @@ def check_monthly_sales(commands):
             raise ValueError(f"Monthly summary missing {label}")
 
 
+def check_fit_workbook(name, items):
+    pages = []
+    for index, item in enumerate(items):
+        if isinstance(item, tuple) and item[0] == "page":
+            _, _, width, height = map(float, items[index + 1].split())
+            if (width > height) != (name != "fit-actual.xlsx"):
+                raise ValueError(f"{name}: incorrect page orientation on page {item[1]+1}")
+            pages.append([])
+        elif isinstance(item, str):
+            pages[-1].append(item)
+    if (len(pages) == 1) != (name == "fit-one.xlsx"):
+        raise ValueError(f"{name}: unexpected page count {len(pages)}")
+    headers = [int(label) for page in pages for label in re.findall(r"項目(\d+)", "".join(page))]
+    if headers != list(range(1, 11)):
+        raise ValueError(f"{name}: incorrect column headers")
+    records = [re.findall(r"R(\d{3})C(\d{2})", "".join(page)) for page in pages]
+    expected = [(f"{row:03}", f"{col:02}") for row in range(1, 131) for col in range(1, 11)]
+    if sorted(cell for page in records for cell in page) != expected:
+        raise ValueError(f"{name}: missing or duplicated records")
+    if name == "fit-wide.xlsx" and any(len({col for _, col in page}) != 10 for page in records):
+        raise ValueError(f"{name}: all ten columns must appear on each page")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("first", type=Path)
@@ -128,6 +151,7 @@ def main():
     parser.add_argument("--six-formats", action="store_true")
     parser.add_argument("--report", action="store_true")
     parser.add_argument("--monthly-sales", action="store_true")
+    parser.add_argument("--fit-workbooks", action="store_true")
     parser.add_argument("--previews", action="store_true", help="Compare all -PrintPreviews PNGs byte for byte")
     args = parser.parse_args()
     extra = ("xlsx", "xls", "docx", "doc", "pptx", "ppt") if args.six_formats else ()
@@ -136,6 +160,8 @@ def main():
         extra += ("月次報告書.docx",)
     if args.monthly_sales:
         extra += ("売上月報.xlsx",)
+    if args.fit_workbooks:
+        extra += ("fit-wide.xlsx", "fit-one.xlsx", "fit-actual.xlsx")
     for name in SAMPLES + extra:
         a, b = (list(commands(root / (name + ".pdf"))) for root in (args.first, args.second))
         if a != b:
@@ -144,6 +170,8 @@ def main():
             continue
         if name == "売上月報.xlsx":
             check_monthly_sales(a)
+        if name.startswith("fit-"):
+            check_fit_workbook(name, a)
         count = sum(len(item) for item in a if isinstance(item, str))
         if not count:
             raise SystemExit(f"{name}: no text")

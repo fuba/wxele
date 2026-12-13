@@ -51,6 +51,8 @@ PY
 launch "$scratch/source.csv" --ribbon "ページ レイアウト"
 book="$scratch/book.xlsx"
 route=${2:-layout}
+fixtures=${3:-}
+if [[ -n $fixtures ]]; then mkdir -- "$fixtures"; fi
 click() {
     xdotool mousemove --window "$window" "$1" "$2"
     sleep 0.3
@@ -125,6 +127,7 @@ elif mode == 'wide':
 else:
     assert len(rows) > 1 and len({col for _,col in rows[0]}) < 10
 PY
+    if [[ -n $fixtures ]]; then cp -- "$book" "$fixtures/fit-$2.xlsx"; fi
 }
 check_print 647 wide
 check_print 732 one
