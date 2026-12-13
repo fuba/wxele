@@ -20,6 +20,7 @@ cleanup() {
         kill "$app" 2>/dev/null || true
         wait "$app" 2>/dev/null || true
     fi
+    chmod u+w "$XDG_STATE_HOME/wxele" 2>/dev/null || true
     rm -rf -- "$scratch"
 }
 trap cleanup EXIT
@@ -154,5 +155,44 @@ launch
 xdotool key ctrl+Home Down
 enter_value SecondItem
 grep -q UnsavedItem "$XDG_STATE_HOME/wxele/session.json"
+# Deny snapshot replacement without touching the original session contents.
+state_dir="$XDG_STATE_HOME/wxele"
+session="$state_dir/session.json"
+cp "$session" "$scratch/last-good.json"
+if (( EUID == 0 )); then
+    mv "$state_dir" "$scratch/held"
+    touch "$state_dir"
+else
+    chmod u-w "$state_dir"
+fi
+printf 'ThirdItem' | xclip -selection clipboard -i
+sleep 0.3
+xdotool key --delay 150 ctrl+shift+v
+sleep 0.8
+xdotool getwindowname "$window" | grep -F '自動復旧の保存失敗'
+# Another successful command must not clear the warning.
+xdotool key --delay 150 ctrl+c Down
+sleep 0.5
+timeout 3 xclip -selection clipboard -o | grep -F ThirdItem
+xdotool getwindowname "$window" | grep -F '自動復旧の保存失敗'
+if (( EUID == 0 )); then
+    unlink "$state_dir"
+    mv "$scratch/held" "$state_dir"
+else
+    chmod u+w "$state_dir"
+fi
+cmp "$session" "$scratch/last-good.json"
+enter_value FourthItem
+grep -q ThirdItem "$session"
+if [[ $(xdotool getwindowname "$window") == *自動復旧の保存失敗* ]]; then
+    echo "Warning remained after successful snapshot" >&2
+    exit 1
+fi
+crash
+launch
+xdotool key --delay 150 ctrl+Home Down Down ctrl+c
+sleep 0.5
+timeout 3 xclip -selection clipboard -o | grep -F ThirdItem
+echo "Snapshot failure preserved the previous copy and the next snapshot recovered pending edits."
 echo "Recovered edits in both existing and untitled workbooks."
 ISOLATED

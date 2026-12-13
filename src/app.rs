@@ -40879,6 +40879,7 @@ pub struct App {
     show_slide_canvas: bool,
     show_warnings: bool,
     status: String,
+    recovery_error: Option<String>,
     find: String,
     replacement: String,
     word_search_controls: bool,
@@ -42054,6 +42055,7 @@ impl App {
             show_slide_notes: false,
             show_slide_canvas: false,
             status,
+            recovery_error: None,
             show_warnings: false,
             find: String::new(),
             replacement: String::new(),
@@ -43480,9 +43482,11 @@ impl App {
             docs: self.tabs.iter().map(|t| &t.doc).collect(),
             active: self.active,
         };
-        if let Err(e) = write_recovery_session(&recovery_path(), &session) {
-            self.status = format!("自動復旧ファイルの保存に失敗しました。手動で保存してください（{e}）");
-        }
+        // Operation feedback can change immediately after persist(). Keep
+        // recovery failures visible until a complete snapshot succeeds.
+        self.recovery_error = write_recovery_session(&recovery_path(), &session)
+            .err()
+            .map(|e| format!("自動復旧ファイルの保存に失敗しました。手動で保存してください（{e}）"));
     }
     fn recalculate_with_sheet_dimensions(&mut self) {
         self.doc_mut().recalculate();
@@ -47815,7 +47819,8 @@ impl App {
             return format!("上映中 {} / {} — Wxele", show.position + 1, show.order.len());
         }
         format!(
-            "{}{}{} — Wxele",
+            "{}{}{}{} — Wxele",
+            if self.recovery_error.is_some() { "【自動復旧の保存失敗】" } else { "" },
             self.doc().title,
             if self.doc().dirty { " *" } else { "" },
             if self.doc().read_only {
@@ -66334,6 +66339,19 @@ impl App {
                     }
                 }
                 STATUS_NOTICE => {
+                    if let Some(error) = &self.recovery_error {
+                        status = status.push(widget::tooltip(
+                            text("復旧保存失敗・手動で保存")
+                                .size(layout.status_text_size)
+                                .color(Color::from_rgb8(194, 58, 38))
+                                .wrapping(text::Wrapping::None),
+                            container(text(error).size(12))
+                                .padding(6)
+                                .max_width(450)
+                                .style(container::rounded_box),
+                            widget::tooltip::Position::Top,
+                        ));
+                    }
                     if let Some((top, left, bottom, right)) = self.entry_area {
                         status = status.push(text(format!("入力範囲 {}:{}  ", address(top, left), address(bottom, right)))
                             .size(layout.status_text_size).wrapping(text::Wrapping::None));
