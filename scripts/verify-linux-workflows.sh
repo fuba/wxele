@@ -51,6 +51,7 @@ run_case() {
 run_case previous-formats "$fixtures"
 run_case sheet-duplicate
 run_case sheet-tab-copy
+run_case shape-drag textbox
 run_case formula-guide mouse
 run_case print-fit preview
 run_case print-fit orientation
@@ -71,7 +72,7 @@ for name in session-recovery previous-version product-list household; do
     run_case "$name" examples/売上集計.xlsx
 done
 for name in text-table column-filter filter-search search-options validation numeric-validation range-entry sequential-entry invoice roster monthly-sales \
-    invitation report word-shortcuts slide-show slide-navigation excel-pivots pivot-duplicate excel-charts chart-drag frozen-xls-chart legacy-estimate \
+    invitation report word-shortcuts slide-show slide-navigation excel-pivots pivot-duplicate excel-charts chart-drag shape-drag frozen-xls-chart legacy-estimate \
     new-summary data-pages filtered-summary date-entry print-fit paste-values auto-sum reading-order duplicates split-column convert-numbers convert-dates fill-blanks filter-months split-ruby font-preference current-region formula-guide filtered-pdf picture-fit estimate; do
     run_case "$name"
 done

@@ -56637,14 +56637,14 @@ impl App {
                 }
             }
             Message::DrawingDragEnd(object, start, current, edges) => {
-                if self.doc().read_only || self.on_chart_sheet() || DragObject::selected(self.selected_chart, self.selected_picture) != Some(object)
-                    || self.selected_group.is_some() || self.selected_shape.is_some()
+                if self.doc().read_only || self.on_chart_sheet() || DragObject::selected(self.selected_chart, self.selected_picture, self.selected_shape) != Some(object)
+                    || self.selected_group.is_some()
                 {
                     return Task::none();
                 }
                 let Content::Sheets(ss) = &self.doc().content else { return Task::none() };
                 let sheet = &ss[self.sheet];
-                let name = match object { DragObject::Chart(_) => "グラフ", DragObject::Picture(_) => "画像" };
+                let name = match object { DragObject::Chart(_) => "グラフ", DragObject::Picture(_) => "画像", DragObject::Shape(_) => "図形" };
                 let drag = DrawingDrag { object, start, current, edges };
                 if let Some(anchor) = drag.target(sheet, self.doc().sheet_cell_limits())
                     && let Some(bounds) = anchor.bounds(sheet)
@@ -70191,7 +70191,7 @@ impl canvas::Program<Message> for Grid<'_> {
             state.drawing_drag = None;
         }
         if matches!(event, canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)))
-            && let Some(object) = DragObject::selected(self.selected_chart, self.selected_picture)
+            && let Some(object) = DragObject::selected(self.selected_chart, self.selected_picture, self.selected_shape)
             && let Some(point) = cursor.position_in(bounds)
             && let Some(edges) = self.drawing_edge(point, bounds.size())
             && let Some(start) = cursor.position()
@@ -70200,7 +70200,7 @@ impl canvas::Program<Message> for Grid<'_> {
             return Some(canvas::Action::capture());
         }
         if let Some(mut drag) = state.drawing_drag {
-            if DragObject::selected(self.selected_chart, self.selected_picture) != Some(drag.object) || !self.resize_enabled
+            if DragObject::selected(self.selected_chart, self.selected_picture, self.selected_shape) != Some(drag.object) || !self.resize_enabled
                 || matches!(event, canvas::Event::Keyboard(keyboard::Event::KeyPressed {
                         key: keyboard::Key::Named(keyboard::key::Named::Escape), ..
                     }))
@@ -71327,11 +71327,12 @@ impl canvas::Program<Message> for Grid<'_> {
                 let object = match &message {
                     Message::ChartSelect(i) => Some(DragObject::Chart(*i)),
                     Message::PictureSelect(i) => Some(DragObject::Picture(*i)),
+                    Message::ShapeSelect(i) => Some(DragObject::Shape(*i)),
                     _ => None,
                 };
                 if self.resize_enabled && self.selected_group.is_none()
                     && let Some(object) = object
-                    && DragObject::selected(self.selected_chart, self.selected_picture) == Some(object)
+                    && DragObject::selected(self.selected_chart, self.selected_picture, self.selected_shape) == Some(object)
                     && let Some(start) = click_position
                 {
                     state.drawing_drag = Some(DrawingDrag { object, start, current: start, edges: [0, 0] });
@@ -72738,7 +72739,7 @@ impl canvas::Program<Message> for Grid<'_> {
             .or_else(|| self.selected_shape.map(GridDrawing::Shape));
         if let Some(rect) = selected_drawing
             .and_then(|drawing| {
-                let rect = self.object_rect(drawing, bounds.width)?;
+                let rect = self.selection_rect(drawing, bounds.width)?;
                 if self.sheet.frozen_panes.is_some() {
                     rect.intersection(&self.drawing_clip(drawing, bounds.size())?)
                 } else {

@@ -4,13 +4,19 @@ use super::*;
 pub enum DragObject {
     Chart(usize),
     Picture(usize),
+    Shape(usize),
 }
 
 impl DragObject {
-    pub(super) fn selected(chart: Option<usize>, picture: Option<usize>) -> Option<Self> {
-        match (chart, picture) {
-            (Some(i), None) => Some(Self::Chart(i)),
-            (None, Some(i)) => Some(Self::Picture(i)),
+    pub(super) fn selected(
+        chart: Option<usize>,
+        picture: Option<usize>,
+        shape: Option<usize>,
+    ) -> Option<Self> {
+        match (chart, picture, shape) {
+            (Some(i), None, None) => Some(Self::Chart(i)),
+            (None, Some(i), None) => Some(Self::Picture(i)),
+            (None, None, Some(i)) => Some(Self::Shape(i)),
             _ => None,
         }
     }
@@ -18,6 +24,7 @@ impl DragObject {
     pub(super) fn preview(self, sheet: &Sheet, bounds: [f32; 4]) -> [f32; 4] {
         match self {
             Self::Chart(_) => bounds,
+            Self::Shape(i) => rotated_bounds(bounds, sheet.shapes[i].rotation),
             Self::Picture(i) => rotated_bounds(bounds, sheet.pictures[i].rotation),
         }
     }
@@ -48,6 +55,7 @@ impl DrawingDrag {
         let anchor = match self.object {
             DragObject::Chart(i) => sheet.charts.get(i)?.placement(sheet, i),
             DragObject::Picture(i) => sheet.pictures.get(i)?.anchor.clone(),
+            DragObject::Shape(i) => sheet.shapes.get(i)?.anchor.clone(),
         };
         let [x, y, w, h] = anchor.bounds(sheet)?;
         // Grid coordinates are logical pixels. Worksheet drawing units are points.
@@ -57,14 +65,19 @@ impl DrawingDrag {
         let dy = delta.y * 0.75;
         let (left, top, width, height) = if self.edges == [0, 0] {
             ((x + dx).max(0.), (y + dy).max(0.), w, h)
-        } else if let DragObject::Picture(i) = self.object {
-            let rotation = sheet.pictures[i].rotation;
+        } else if let DragObject::Picture(i) | DragObject::Shape(i) = self.object {
+            let picture = matches!(self.object, DragObject::Picture(_));
+            let rotation = if picture {
+                sheet.pictures[i].rotation
+            } else {
+                sheet.shapes[i].rotation
+            };
             let [vx, vy, vw, vh] = rotated_bounds([x, y, w, h], rotation);
             if !rotation.is_finite() || w <= 0. || h <= 0. {
                 return None;
             }
             let vertical = self.edges[1];
-            if horizontal != 0 && vertical != 0 {
+            if horizontal != 0 && vertical != 0 && (picture || rotation.rem_euclid(90.) != 0.) {
                 // Project onto the displayed diagonal so a logo keeps its proportions.
                 let sx = f32::from(horizontal);
                 let sy = f32::from(vertical);
@@ -165,19 +178,39 @@ pub(super) fn interaction(edges: [i8; 2]) -> mouse::Interaction {
 }
 
 impl Grid<'_> {
+    pub(super) fn selection_rect(&self, drawing: GridDrawing, viewport: f32) -> Option<Rectangle> {
+        if let GridDrawing::Shape(i) = drawing {
+            let shape = self.sheet.shapes.get(i)?;
+            let anchor = shape.anchor.bounds(self.sheet)?;
+            return Some(self.drawing_visual_rect(
+                anchor,
+                rotated_bounds(anchor, shape.rotation),
+                viewport,
+            ));
+        }
+        self.object_rect(drawing, viewport)
+    }
+
     pub(super) fn drawing_handles(&self, viewport: iced::Size) -> Option<[(Point, [i8; 2]); 8]> {
         if !self.resize_enabled || self.selected_group.is_some() || self.formula_picking {
             return None;
         }
-        let (drawing, corners_only) =
-            match DragObject::selected(self.selected_chart, self.selected_picture)? {
-                DragObject::Chart(i) => (GridDrawing::Chart(i), false),
-                DragObject::Picture(i) => (
-                    GridDrawing::Picture(i),
-                    self.sheet.pictures.get(i)?.rotation.rem_euclid(90.) != 0.,
-                ),
-            };
-        let rect = self.object_rect(drawing, viewport.width)?;
+        let (drawing, corners_only) = match DragObject::selected(
+            self.selected_chart,
+            self.selected_picture,
+            self.selected_shape,
+        )? {
+            DragObject::Chart(i) => (GridDrawing::Chart(i), false),
+            DragObject::Shape(i) => (
+                GridDrawing::Shape(i),
+                self.sheet.shapes.get(i)?.rotation.rem_euclid(90.) != 0.,
+            ),
+            DragObject::Picture(i) => (
+                GridDrawing::Picture(i),
+                self.sheet.pictures.get(i)?.rotation.rem_euclid(90.) != 0.,
+            ),
+        };
+        let rect = self.selection_rect(drawing, viewport.width)?;
         let clip = self.drawing_clip(drawing, viewport)?;
         let center = rect.center();
         let mut handles = [(Point::ORIGIN, [0, 0]); 8];
@@ -257,4 +290,50 @@ fn resizing_stops_at_sheet_origin_and_minimum_size() {
     assert_eq!(resize_axis(10., 100., -1, 200., 64.), (46., 64.));
     assert_eq!(resize_axis(10., 100., 1, -100., 72.), (10., 72.));
     assert_eq!(resize_axis(10., 100., 1, 20000., 72.), (10., 10000.));
+}
+
+#[test]
+fn shape_resize_tracks_visual_corners_and_preserves_diagonal_proportions() {
+    for rotation in [0., 45., 90., 180., 270.] {
+        for rtl in [false, true] {
+            let mut sheet = Sheet::new("帳票");
+            sheet.right_to_left = rtl;
+            let mut shape = Shape::new(
+                "備考",
+                "rect",
+                DrawingAnchor::Absolute {
+                    x: 150.,
+                    y: 120.,
+                    width: 100.,
+                    height: 60.,
+                },
+                1,
+            );
+            shape.rotation = rotation;
+            sheet.shapes.push(shape);
+            let drag = DrawingDrag {
+                object: DragObject::Shape(0),
+                edges: [1, 1],
+                start: Point::ORIGIN,
+                current: Point::new(40., 20.),
+            };
+            let before = drag.object.preview(&sheet, [150., 120., 100., 60.]);
+            let resized = drag
+                .target(&sheet, (65536, 256))
+                .unwrap()
+                .bounds(&sheet)
+                .unwrap();
+            let after = drag.object.preview(&sheet, resized);
+            let fixed = |b: [f32; 4]| if rtl { b[0] + b[2] } else { b[0] };
+            assert!((fixed(before) - fixed(after)).abs() < 0.001);
+            assert!((before[1] - after[1]).abs() < 0.001);
+            if rotation == 45. {
+                assert!((resized[2] / resized[3] - 100. / 60.).abs() < 0.001);
+                assert!(after[2] > before[2]);
+            } else {
+                assert_eq!(after[2] - before[2], 30.);
+                assert_eq!(after[3] - before[3], 15.);
+            }
+        }
+    }
 }
