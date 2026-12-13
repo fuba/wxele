@@ -46993,7 +46993,15 @@ impl App {
                         Ok(doc) => doc,
                         Err(error) => { self.status = error; return Task::none(); }
                     },
-                    Message::NewMonthlySales => crate::monthly_sales::create(),
+                    Message::NewMonthlySales => {
+                        let doc = self.doc();
+                        let cell = match &doc.content {
+                            Content::Sheets(sheets) => sheets.get(self.sheet)
+                                .and_then(|s| s.cell(self.selected.0, self.selected.1)),
+                            _ => None,
+                        };
+                        crate::monthly_sales::for_selection(cell, doc.date_system)
+                    }
                     Message::NewReport => match report::create() {
                         Ok(doc) => doc,
                         Err(error) => { self.status = error; return Task::none(); }

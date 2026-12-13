@@ -40,6 +40,10 @@ run_case() {
 }
 run_case previous-formats "$fixtures"
 run_case formula-guide mouse
+run_case monthly-sales 2024-02
+run_case monthly-sales 2025-02
+run_case monthly-sales 2026-04
+run_case monthly-sales existing
 for name in session-recovery previous-version product-list household; do
     run_case "$name" examples/売上集計.xlsx
 done
