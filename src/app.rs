@@ -17006,11 +17006,11 @@ mod format_editor_tests {
         use formats::docx_tables::paste_table;
         let mut doc = Document::new(Kind::Document);
         for text in ["", "a\t\"unfinished", "x\tbad\0", &"x\t".repeat(63)] {
-            assert!(paste_table(&mut doc, 0, text).is_err());
+            assert!(paste_table(&mut doc, 0, text, None).is_err());
             assert!(doc.word_document_xml.is_none());
         }
         let text = "001\t\"備考\r\n2行目\"\r\n=1+2\t\"a\tb\"";
-        assert_eq!(paste_table(&mut doc, 0, text).unwrap(), (1, 2, 2));
+        assert_eq!(paste_table(&mut doc, 0, text, None).unwrap(), (1, 2, 2));
         let Content::Text(p) = &doc.content else { panic!() };
         assert_eq!(p[1..5].iter().map(|v| v.text.as_str()).collect::<Vec<_>>(),
             ["001", "備考\n2行目", "=1+2", "a\tb"]);
@@ -54871,19 +54871,23 @@ impl App {
                 };
                 let mut next = self.doc().clone();
                 let result = if matches!(message, Message::PasteWordTable) {
-                    let text = if self.capture_path.is_some() {
-                        self.sheet_clipboard.as_ref().map(|(_, _, b)| b.text().to_owned())
+                    let clipboard = if self.capture_path.is_some() {
+                        self.sheet_clipboard.as_ref().map(|(_, token, b)| {
+                            (b.text().to_owned(), Some(b.html(token)))
+                        })
                     } else {
                         if self.native_clipboard.is_none() {
                             self.native_clipboard = arboard::Clipboard::new().ok();
                         }
-                        self.native_clipboard.as_mut().and_then(|c| c.get().text().ok())
+                        self.native_clipboard.as_mut().and_then(|c| {
+                            Some((c.get().text().ok()?, c.get().html().ok()))
+                        })
                     };
-                    let Some(text) = text else {
+                    let Some((text, html)) = clipboard else {
                         self.status = "表計算の範囲かタブ区切りの表をコピーしてください".into();
                         return Task::none();
                     };
-                    formats::docx_tables::paste_table(&mut next, index, &text)
+                    formats::docx_tables::paste_table(&mut next, index, &text, html.as_deref())
                 } else {
                     let (Ok(rows), Ok(columns)) = (
                         self.word_table_rows.trim().parse(),

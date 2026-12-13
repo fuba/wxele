@@ -2767,6 +2767,66 @@ fn clipboard_table(html: &str, values: &[Vec<String>]) -> Option<ClipboardTable>
     Some(imported)
 }
 
+#[derive(Default)]
+pub(crate) struct WordCellFormat {
+    pub style: Option<Style>,
+    pub readings: Vec<PhoneticRun>,
+    pub reading_font: Option<Style>,
+    pub alignment: Option<PhoneticAlignment>,
+    pub span: usize,
+    pub vertical: Option<&'static str>,
+    pub covered: bool,
+}
+
+pub(crate) fn word_cell_formats(
+    html: &str,
+    values: &[Vec<String>],
+) -> Option<Vec<WordCellFormat>> {
+    let table = clipboard_table(html, values)?;
+    let width = values.first()?.len();
+    let mut cells = table.cells.into_iter().flatten().map(|mut cell| {
+        if cell.phonetic_hidden {
+            cell.runs.clear();
+        }
+        if let Some(kind) = cell.phonetic_type {
+            for run in &mut cell.runs {
+                run.text = kind.display(&run.text);
+            }
+        }
+        if let Some(alignment) = cell.alignment {
+            alignment.apply(cell.appearance.get_or_insert_with(Style::default));
+        }
+        if let Some(style) = &mut cell.appearance
+            && style.horizontal == "general" && cell.number.is_some()
+        {
+            style.horizontal = "right".into();
+        }
+        WordCellFormat {
+            style: cell.appearance,
+            readings: cell.runs,
+            reading_font: cell.phonetic_font,
+            alignment: cell.phonetic_alignment,
+            ..Default::default()
+        }
+    }).collect::<Vec<_>>();
+    for (top, left, bottom, right) in table.merges {
+        for row in top..=bottom {
+            let index = row * width + left;
+            cells[index].span = right - left + 1;
+            if top != bottom {
+                cells[index].vertical = Some(if row == top { "restart" } else { "continue" });
+                if row != top {
+                    cells[index].style = cells[top * width + left].style.clone();
+                }
+            }
+            for col in left + 1..=right {
+                cells[row * width + col].covered = true;
+            }
+        }
+    }
+    Some(cells)
+}
+
 pub(crate) fn paste_text_with_html(
     doc: &mut Document,
     index: usize,

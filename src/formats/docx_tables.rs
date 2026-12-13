@@ -436,13 +436,14 @@ pub(crate) fn insert(
     rows: usize,
     columns: usize,
 ) -> Result<usize> {
-    insert_cells(doc, after, rows, columns, None)
+    insert_cells(doc, after, rows, columns, None, None)
 }
 
 pub(crate) fn paste_table(
     doc: &mut crate::model::Document,
     after: usize,
     text: &str,
+    html: Option<&str>,
 ) -> Result<(usize, usize, usize)> {
     if text.is_empty() {
         return Err("貼り付ける表をコピーしてください".into());
@@ -450,8 +451,117 @@ pub(crate) fn paste_table(
     let values = crate::sheet_clipboard::parse_text(text)?;
     let rows = values.len();
     let columns = values.first().map_or(0, Vec::len);
-    let first = insert_cells(doc, after, rows, columns, Some(values))?;
+    let first = insert_cells(doc, after, rows, columns, Some(values), html)?;
     Ok((first, rows, columns))
+}
+
+#[test]
+fn pasted_sheet_table_round_trips_merged_cells_shading_and_ruby() {
+    use crate::model::{Content, Document, Kind, PhoneticRun, Style, ParagraphAlignment};
+    let mut source = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut source.content else { panic!() };
+    let sheet = &mut sheets[0];
+    sheet.merges.push("A1:B2".into());
+    let title = sheet.ensure_cell(1, 1);
+    title.input = "😀東京支店".into();
+    title.original_input = Some(title.input.clone());
+    title.style.bold = true;
+    title.style.horizontal = "center".into();
+    title.style.fill = Some([221, 238, 255]);
+    title.style.color = [10, 20, 30];
+    title.phonetic_text = Some("とうきょう".into());
+    title.show_phonetic = true;
+    title.phonetic_font = Some(Style { size: 6., ..Default::default() });
+    title.phonetic_runs = vec![PhoneticRun { start: 2, end: 4, text: "とうきょう".into() }];
+    sheet.ensure_cell(1, 3).input = "売上".into();
+    sheet.ensure_cell(2, 3).input = "=12*3".into();
+    source.recalculate();
+    let copy = crate::sheet_clipboard::CopyBuffer::copy(&source, 0, (1, 1, 2, 3)).unwrap();
+    let html = copy.html("test");
+    let mut doc = Document::new(Kind::Document);
+    paste_table(&mut doc, 0, copy.text(), Some(&html)).unwrap();
+    let package = super::docx::write(&doc).unwrap();
+    let root = package.get("word/document.xml").unwrap();
+    let tables = read(&root).unwrap();
+    let cell = &tables.tables[0].rows[0].cells[0];
+    assert_eq!((cell.span, cell.row_span), (2, 2));
+    assert!(cell.fill.is_some());
+    let xml = std::str::from_utf8(&package.parts["word/document.xml"]).unwrap();
+    assert!(xml.contains("とうきょう") && xml.contains("w:rubyBase") && xml.contains("DDEEFF"), "{xml}");
+    let reopened = super::docx::read(package).unwrap();
+    let Content::Text(p) = reopened.content else { panic!() };
+    assert_eq!(p[1].text, "😀東京支店");
+    assert!(p[1].style.bold);
+    assert_eq!(p[1].style.color, [10, 20, 30]);
+    assert_eq!(p[1].format.alignment, ParagraphAlignment::Center);
+    assert_eq!(p[4].text, "36");
+
+    let mut plain = Document::new(Kind::Document);
+    paste_table(&mut plain, 0, "別の表", Some(&html)).unwrap();
+    let Content::Text(p) = plain.content else { panic!() };
+    assert_eq!(p[1].text, "別の表");
+    assert!(!p[1].style.bold);
+}
+
+fn pasted_paragraph(
+    cell: &crate::model::Paragraph,
+    format: &crate::sheet_clipboard::WordCellFormat,
+) -> Element {
+    use super::{Node, word_selection::{RubyReading, new_ruby, valid_ruby_text}};
+    use crate::model::PhoneticAlignment;
+    let mut p = super::docx::paragraph(cell);
+    if format.readings.is_empty() {
+        return p;
+    }
+    // Clipboard readings use UTF-16 offsets. Split only at whole scalar boundaries.
+    let mut units = 0;
+    let mut offsets = std::collections::BTreeMap::new();
+    for (byte, ch) in cell.text.char_indices() {
+        offsets.insert(units, byte);
+        units += ch.len_utf16();
+    }
+    offsets.insert(units, cell.text.len());
+    let Some(Node::Element(run)) = p.children.pop() else { return p };
+    let fragment = |text: &str| {
+        let mut children = run.child_ns("rPr", W).cloned().map(Node::Element)
+            .into_iter().collect::<Vec<_>>();
+        children.extend(super::docx::text_nodes(&run, text, &[]));
+        run.clone_with_children(children)
+    };
+    let base_size = (cell.style.size * 2.).round().clamp(1., 2000.) as u16;
+    let font = format.reading_font.as_ref();
+    let mut cursor = 0;
+    for reading in &format.readings {
+        let (Some(&start), Some(&end)) = (offsets.get(&reading.start), offsets.get(&reading.end))
+            else { continue };
+        if start < cursor || start >= end || !valid_ruby_text(&reading.text)
+            || cell.text[start..end].contains(['\n', '\t'])
+        {
+            continue;
+        }
+        if cursor < start {
+            p.push(fragment(&cell.text[cursor..start]));
+        }
+        let ruby = new_ruby(&run, RubyReading {
+            text: &reading.text,
+            size: font.map(|f| (f.size * 2.).round() as u16),
+            raise_half_points: 0,
+            font: font.map(|f| f.font.as_str()).filter(|f| !f.is_empty()),
+            alignment: match format.alignment {
+                Some(PhoneticAlignment::Left) => "left",
+                Some(PhoneticAlignment::Distributed) => "distributeSpace",
+                _ => "center",
+            },
+            base_sizes: &[],
+            format_only: false,
+        }, base_size, vec![Node::Element(fragment(&cell.text[start..end]))]);
+        p.push(run.clone_with_children(vec![Node::Element(ruby)]));
+        cursor = end;
+    }
+    if cursor < cell.text.len() {
+        p.push(fragment(&cell.text[cursor..]));
+    }
+    p
 }
 
 fn insert_cells(
@@ -460,6 +570,7 @@ fn insert_cells(
     rows: usize,
     columns: usize,
     values: Option<Vec<Vec<String>>>,
+    html: Option<&str>,
 ) -> Result<usize> {
     use crate::model::*;
     if doc.read_only {
@@ -562,11 +673,32 @@ fn insert_cells(
         used = next;
     }
     table.push(grid);
+    let mut formats = html.and_then(|html| {
+        crate::sheet_clipboard::word_cell_formats(html, values.as_deref()?)
+    }).into_iter().flatten();
+    let default_style = cell.style.clone();
     let mut values = values.into_iter().flatten().flatten();
     for _ in 0..rows {
         let mut row = table.new_child("tr");
         for _ in 0..columns {
             cell.text = values.next().unwrap_or_default();
+            let format = formats.next().unwrap_or_default();
+            if format.covered {
+                continue;
+            }
+            cell.style = format.style.clone().unwrap_or_else(|| default_style.clone());
+            cell.format.alignment = match cell.style.horizontal.as_str() {
+                "center" | "centerContinuous" => ParagraphAlignment::Center,
+                "right" => ParagraphAlignment::Right,
+                "justify" => ParagraphAlignment::Justify,
+                "distributed" => ParagraphAlignment::Distributed,
+                _ => ParagraphAlignment::Left,
+            };
+            cell.style.underline = match cell.style.underline.as_str() {
+                "singleAccounting" => "single".into(),
+                "doubleAccounting" => "double".into(),
+                _ => cell.style.underline.clone(),
+            };
             if cell.text.chars().any(|c| matches!(c as u32, 0..=8 | 11..=12 | 14..=31 | 65534..=65535)) {
                 return Err("表に文書で使用できない制御文字があります".into());
             }
@@ -574,7 +706,21 @@ fn insert_cells(
                 cell.text = cell.text.replace("\r\n", "\n").replace('\r', "\n");
             }
             let mut tc = row.new_child("tc");
-            tc.push(super::docx::paragraph(&cell));
+            let mut props = tc.new_child("tcPr");
+            if format.span > 1 {
+                props.push(props.new_child("gridSpan").with("w:val", &format.span.to_string()));
+            }
+            if let Some(kind) = format.vertical {
+                props.push(props.new_child("vMerge").with("w:val", kind));
+            }
+            if let Some([r, g, b]) = format.style.as_ref().and_then(|s| s.fill) {
+                props.push(props.new_child("shd").with("w:val", "clear")
+                    .with("w:fill", &format!("{r:02X}{g:02X}{b:02X}")));
+            }
+            if !props.children.is_empty() {
+                tc.push(props);
+            }
+            tc.push(pasted_paragraph(&cell, &format));
             row.push(tc);
         }
         table.push(row);
