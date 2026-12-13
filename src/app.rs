@@ -56,25 +56,51 @@ enum SheetMergeAction {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PreviewMargin(u16);
+pub enum PreviewMargin {
+    Uniform(u16),
+    Normal,
+    Narrow,
+    Wide,
+}
 
 impl PreviewMargin {
-    const OPTIONS: [Self; 5] = [Self(100), Self(127), Self(150), Self(200), Self(250)];
+    const OPTIONS: [Self; 8] = [
+        Self::Uniform(100), Self::Uniform(127), Self::Uniform(150),
+        Self::Uniform(200), Self::Uniform(250),
+        Self::Normal, Self::Narrow, Self::Wide,
+    ];
 
-    fn points(self) -> f32 {
-        f32::from(self.0) * 72. / 254.
+    fn margins(self, current: PageMargins) -> PageMargins {
+        let (horizontal, vertical, edge) = match self {
+            Self::Normal => (50.4, 54., 21.6),
+            Self::Narrow => (18., 54., 21.6),
+            Self::Wide => (72., 72., 36.),
+            Self::Uniform(tenths) => {
+                let v = f32::from(tenths) * 72. / 254.;
+                return PageMargins { left: v, right: v, top: v, bottom: v, ..current };
+            }
+        };
+        PageMargins {
+            left: horizontal, right: horizontal, top: vertical, bottom: vertical,
+            header: edge, footer: edge,
+        }
     }
 
-    fn matches(self, margins: PageMargins) -> bool {
-        [margins.left, margins.right, margins.top, margins.bottom]
-            .iter()
-            .all(|side| (*side - self.points()).abs() < 0.001)
+    fn matches(self, m: PageMargins) -> bool {
+        let target = self.margins(m);
+        let sides = |v: PageMargins| [v.left, v.right, v.top, v.bottom, v.header, v.footer];
+        sides(m).into_iter().zip(sides(target)).all(|(a, b)| (a - b).abs() < 0.001)
     }
 }
 
 impl std::fmt::Display for PreviewMargin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} mm", f32::from(self.0) / 10.)
+        match self {
+            Self::Uniform(tenths) => write!(f, "{} mm", f32::from(*tenths) / 10.),
+            Self::Normal => f.write_str("標準"),
+            Self::Narrow => f.write_str("狭い"),
+            Self::Wide => f.write_str("広い"),
+        }
     }
 }
 
@@ -20622,7 +20648,7 @@ mod format_editor_tests {
         app.settings_mut().margins = Some(original);
         assert!(!PreviewMargin::OPTIONS.iter().any(|p| p.matches(original)));
         assert!(app.build_preview(), "{}", app.status);
-        let preset = PreviewMargin(200);
+        let preset = PreviewMargin::Uniform(200);
         let _ = app.update(Message::PreviewMargin(preset));
         assert!(app.preview);
         let updated = app.settings().page_margins();
@@ -20637,6 +20663,42 @@ mod format_editor_tests {
         assert!(app.build_preview());
         let _ = app.update(Message::PreviewMargin(preset));
         assert_eq!(app.settings().page_margins(), original);
+    }
+
+    #[test]
+    fn preview_margin_profiles_repaginate_and_round_trip_all_six_distances() {
+        for (preset, horizontal, vertical, edge) in [
+            (PreviewMargin::Normal, 50.4, 54., 21.6),
+            (PreviewMargin::Narrow, 18., 54., 21.6),
+            (PreviewMargin::Wide, 72., 72., 36.),
+        ] {
+            let mut app = app();
+            app.settings_mut().range = "A1:G90".into();
+            app.settings_mut().header = "&C月報".into();
+            let original = app.settings().page_margins();
+            assert!(app.build_preview(), "{}", app.status);
+            app.margin_drafts.fill(Some("31".into()));
+            let _ = app.update(Message::PreviewMargin(preset));
+            assert!(app.preview && !app.pages.is_empty(), "{}", app.status);
+            assert!(app.margin_drafts.iter().all(Option::is_none));
+            assert_eq!(app.settings().page_margins(), PageMargins {
+                left: horizontal, right: horizontal, top: vertical, bottom: vertical,
+                header: edge, footer: edge,
+            });
+            for ext in ["xls", "xlsx"] {
+                let path = std::env::temp_dir().join(format!("margin-{}.{ext}", new_chart_id()));
+                formats::save(&mut app.doc().clone(), &path).unwrap();
+                let reopened = formats::open(&path).unwrap();
+                std::fs::remove_file(path).unwrap();
+                let Content::Sheets(sheets) = reopened.content else { panic!() };
+                let margins = sheets[0].print.page_margins();
+                assert!(preset.matches(margins), "{ext}: {margins:?}");
+                assert_eq!(sheets[0].print.header, "&C月報");
+            }
+            app.clear_preview_pages();
+            let _ = app.update(Message::Undo);
+            assert_eq!(app.settings().page_margins(), original);
+        }
     }
 
     #[test]
@@ -47350,7 +47412,9 @@ impl App {
             settings.repeat_rows != original.repeat_rows,
             settings.repeat_columns != original.repeat_columns,
         ];
-        let margins_changed = settings.page_margins() != original.page_margins();
+        let margins = settings.page_margins();
+        let previous = original.page_margins();
+        let margins_changed = margins != previous;
         let paper_changed = settings.paper != original.paper
             || settings.custom_paper != original.custom_paper;
         let scale_changed = settings.scale != original.scale
@@ -47371,6 +47435,8 @@ impl App {
         if margins_changed && index == self.sheet {
             self.all_margins_draft = None;
             self.margin_drafts[..4].fill(None);
+            if margins.header != previous.header { self.margin_drafts[4] = None; }
+            if margins.footer != previous.footer { self.margin_drafts[5] = None; }
         }
         if paper_changed && index == self.sheet {
             self.sync_paper();
@@ -52975,7 +53041,12 @@ impl App {
             Message::PreviewMargin(preset) => {
                 self.apply_preview_page_setup(|settings| {
                     if !preset.matches(settings.page_margins()) {
-                        settings.set_body_margins(preset.points());
+                        let margins = preset.margins(settings.page_margins());
+                        if matches!(preset, PreviewMargin::Uniform(_)) {
+                            settings.set_body_margins(margins.left);
+                        } else {
+                            settings.margins = Some(margins);
+                        }
                     }
                 });
             }

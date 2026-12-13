@@ -3201,7 +3201,10 @@ impl App {
                     .width(108)
                     .style(toolbar_picker);
                 header = header.push(
-                    row![text("四辺の余白").size(13), picker]
+                    row![
+                        hint(text("印刷余白").size(13), "標準・狭い・広いはヘッダーとフッターの位置も変更します。mm 指定は上下左右のみ変更します"),
+                        picker
+                    ]
                         .spacing(4)
                         .align_y(iced::Alignment::Center),
                 );
