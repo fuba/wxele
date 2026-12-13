@@ -65,4 +65,27 @@ sleep 0.5
 actual=$(timeout 3 xclip -selection clipboard -o)
 printf 'Expected 210, copied %s\n' "$actual"
 test "$actual" = 210
+# Replace just C2:C5 in =IFERROR(AVERAGE(50,C2:C5),0).
+xdotool key --delay 100 F2 End Left Left Left Left shift+Left shift+Left shift+Left shift+Left shift+Left
+sleep 0.4
+xdotool mousemove --window "$window" 257 293
+sleep 0.25
+xdotool mousedown 1
+sleep 0.25
+xdotool mousemove --window "$window" 257 343
+sleep 0.35
+xdotool mouseup 1
+sleep 0.45
+xdotool key F4
+sleep 0.4
+xdotool key --delay 140 Return Up ctrl+c
+sleep 0.5
+actual=$(timeout 3 xclip -selection clipboard -o)
+printf 'Expected 237.5, copied %s\n' "$actual"
+test "$actual" = 237.5
+xdotool key --delay 150 F2 ctrl+a ctrl+c
+sleep 0.4
+formula=$(timeout 3 xclip -selection clipboard -o)
+printf 'Edited formula: %s\n' "$formula"
+test "$formula" = '=IFERROR(AVERAGE(50,$C$3:$C$5),0)'
 ISOLATED

@@ -1337,6 +1337,22 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn replace_formula_range_inside_existing_expression() {
+        use text_input::cursor::State;
+        let mut app = app();
+        let _ = app.update(Message::GridSelect(1, 4));
+        let _ = app.update(Message::CellInput("=IFERROR(SUM(A1:A2),0)".into()));
+        app.commit();
+        app.formula_cursor = Some(State::Selection { start: 18, end: 13 });
+        let _ = app.update(Message::GridSelect(2, 2));
+        let _ = app.update(Message::GridFinishDrag(Some((12, 2))));
+        assert_eq!(app.cell_input, "=IFERROR(SUM(B2:B12),0)");
+        let _ = app.update(Message::Key(keyboard::Key::Named(keyboard::key::Named::F4), keyboard::Modifiers::empty()));
+        assert_eq!(app.cell_input, "=IFERROR(SUM($B$2:$B$12),0)");
+        assert_eq!(app.selected, (1, 4));
+    }
+
+    #[test]
     fn dragging_a_formula_reference_keeps_the_editing_cell() {
         let mut app = app();
         if let Content::Sheets(sheets) = &mut app.doc_mut().content {
@@ -39321,6 +39337,7 @@ enum GroupChildSaveSource {
 #[derive(Clone, Copy)]
 struct FormulaReference {
     prefix_len: usize,
+    suffix_len: usize,
     sheet: usize,
     start: (u32, u32),
     end: (u32, u32),
@@ -47985,6 +48002,7 @@ impl App {
                 }
             }
             Message::FormulaCursor(cursor) => {
+                self.formula_reference = None;
                 self.formula_cursor = Some(cursor.state(&text_input::Value::new(&self.cell_input)));
             }
             Message::GridTextSelection(input, selection) => {
@@ -63581,10 +63599,15 @@ impl App {
         self.sync_cell();
     }
 
+    fn formula_slot(&self) -> (&str, usize) {
+        if let Some(reference) = self.formula_reference {
+            return (&self.cell_input[..reference.prefix_len], reference.suffix_len);
+        }
+        formula_guide::reference_slot(&self.cell_input, self.formula_cursor)
+    }
+
     fn formula_reference_prefix(&self) -> &str {
-        self.formula_reference
-            .and_then(|reference| self.cell_input.get(..reference.prefix_len))
-            .unwrap_or(&self.cell_input)
+        self.formula_slot().0
     }
 
     fn can_begin_formula_reference(&self) -> bool {
@@ -63601,7 +63624,9 @@ impl App {
                 if sheets.get(self.sheet).is_some_and(|sheet| {
                     sheet.chart_sheet_print.is_none()
                         && sheets[origin.sheet].cell(origin.selected.0, origin.selected.1)
-                            .is_none_or(|cell| !cell.has_user_input(&self.cell_input))
+                            .is_none_or(|cell| !cell.has_user_input(&self.cell_input)
+                                || matches!(self.formula_cursor, Some(text_input::cursor::State::Selection { .. }))
+                                || self.formula_reference.is_some())
                 }))
     }
 
@@ -63636,6 +63661,7 @@ impl App {
 
     fn show_formula_sheet(&mut self, sheet: usize) {
         let origin = self.formula_origin();
+        let cursor = self.formula_cursor;
         let draft = std::mem::take(&mut self.cell_input);
         let reference = self.formula_reference.take().map(|mut reference| {
             reference.dragging = false;
@@ -63643,6 +63669,7 @@ impl App {
         });
         self.show_workbook_sheet(sheet);
         self.cell_input = draft;
+        self.formula_cursor = cursor;
         self.formula_edit_origin = Some(origin);
         self.formula_reference = reference;
     }
@@ -63656,7 +63683,7 @@ impl App {
         if !self.can_begin_formula_reference() {
             return false;
         }
-        let prefix = self.formula_reference_prefix();
+        let (prefix, suffix_len) = self.formula_slot();
         let prefix_len = prefix.len();
         let endpoint_only = prefix.trim_end().ends_with(':');
         let start = if endpoint_only {
@@ -63669,6 +63696,7 @@ impl App {
         self.formula_reference = Some(FormulaReference {
             sheet: self.sheet,
             prefix_len,
+            suffix_len,
             start,
             end: cell,
             axis,
@@ -63704,12 +63732,13 @@ impl App {
         } else {
             None
         };
-        self.cell_input.truncate(reference.prefix_len);
-        if let Some(qualified) = qualified {
-            self.cell_input.push_str(&qualified);
-        }
-        self.cell_input.push_str(&reference.text());
-        self.formula_cursor = None;
+        use unicode_segmentation::UnicodeSegmentation;
+        let end = self.cell_input.len() - reference.suffix_len;
+        let text = format!("{}{}", qualified.unwrap_or_default(), reference.text());
+        self.cell_input.replace_range(reference.prefix_len..end, &text);
+        let position = self.cell_input[..reference.prefix_len + text.len()].graphemes(true).count();
+        self.formula_cursor = Some(text_input::cursor::State::Index(position));
+        self.grid_text_selection = None;
     }
 
     fn finish_formula_reference(&mut self, cell: Option<(u32, u32)>) -> bool {
@@ -63724,8 +63753,12 @@ impl App {
     }
 
     fn focus_formula_reference(&self) -> Task<Message> {
-        widget::operation::focus("cell-input")
-            .chain(widget::operation::move_cursor_to_end("cell-input"))
+        let focus = widget::operation::focus("cell-input");
+        if let Some(text_input::cursor::State::Index(position)) = self.formula_cursor {
+            focus.chain(widget::operation::move_cursor_to("cell-input", position))
+        } else {
+            focus.chain(widget::operation::move_cursor_to_end("cell-input"))
+        }
     }
 
     fn formula_origin(&self) -> FormulaEditOrigin {

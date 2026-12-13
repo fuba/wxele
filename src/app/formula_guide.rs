@@ -244,3 +244,25 @@ fn repair_nested_function_preserves_arguments_and_cursor() {
     }
     assert!(suggestions(&input, Some(State::Selection { start: 0, end: 2 })).is_empty());
 }
+
+pub(super) fn reference_slot(input: &str, cursor: Option<State>) -> (&str, usize) {
+    if !input.starts_with('=') {
+        return ("", 0);
+    }
+    let (left, right) = match cursor {
+        None => return (input, 0),
+        Some(State::Index(i)) => (i, i),
+        Some(State::Selection { start, end }) => (start.min(end), start.max(end)),
+    };
+    let before = prefix(input, left);
+    let after = &input[prefix(input, right).len()..];
+    let next = after.trim_start();
+    if !next.is_empty()
+        && !next.starts_with([
+            ',', ';', ')', '+', '-', '*', '/', '^', '&', '=', '<', '>', ':', '%',
+        ])
+    {
+        return ("", 0);
+    }
+    (before, after.len())
+}
