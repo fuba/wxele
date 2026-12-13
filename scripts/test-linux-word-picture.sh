@@ -132,4 +132,7 @@ with zipfile.ZipFile(root / "removed.docx") as z:
     assert b"wxele-picture-1.png" not in z.read("[Content_Types].xml")
 print("DOCX picture sidebar: resize, remove and undo verified.")
 PY
+if [[ -n ${WXELE_WORKFLOW_COPY:-} ]]; then
+    (set -C; cat "$book" >"$WXELE_WORKFLOW_COPY")
+fi
 ISOLATED

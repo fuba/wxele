@@ -905,6 +905,8 @@ OS のファイルダイアログが使えない場合は、アプリ内のフ�
 
 表計算の判定用5件は、Linux の仮想画面で `bash scripts/collect-linux-workbooks.sh 展開先/wxele 新規出力先` を実行して作成します。日本語 IME テストと同じ Xvfb・fcitx5・Anthy などの環境を使います。透過画像を配置した見積書、ルビ付き名簿、売上月報、旧 XLS 見積書、白紙から作った集計表の編集結果を同じ5ファイルのまま各 OS に渡してください。両環境で `verify-package-smoke.ps1` に `-EditedWorkbooks 新規出力先 -PortableFonts -PrintPreviews` を追加し、比較時に `--edited-workbooks --previews` を指定すると、元ファイルの SHA-256 と両 OS で読み取ったセル・書式・画像・グラフ・印刷設定を比較します。さらに印刷時の金額・氏名と読みの順序・月報の反復見出し・画像の寸法と透過マスクを検査します。検査結果には各ブックの内容とローカルパスを含む JSON が残ります。
 
+画像入りの案内状も比較できます。Linux で `WXELE_WORKFLOW_COPY="$PWD/edited-picture.docx" bash scripts/test-linux-word-picture.sh /path/to/wxele` を実行すると、透過画像を挿入してドラッグで拡大し、幅指定、削除、取り消しを行った DOCX を新規保存します。両 OS で同じファイルを使い、`verify-package-smoke.ps1` に `-EditedWordPicture edited-picture.docx -PortableFonts -PrintPreviews` を、比較時に `--edited-word-picture --previews` を追加してください。本文・画像の位置と印刷寸法・透過マスク・プレビューを比較します。
+
 全ページの印刷プレビューも比較する場合は、両環境の検査で `-PortableFonts -PrintPreviews` を指定し、比較時に `--six-formats --report --previews` を追加します。各ページをアプリの印刷レイアウトから1.5倍で描画し、PNGをバイト単位で比較します。PDFビューアーでの描画と実機の印刷結果は別途確認してください。
 
 売上月報の検査も行う場合は両環境で `-MonthlySales`、比較時に `--monthly-sales` を追加します。2026年4月の明細が15日ずつ2ページに分かれ、見出しが反復されること、3ページ目に各旬の売上と数量、月合計とグラフの表題があることを検査します。

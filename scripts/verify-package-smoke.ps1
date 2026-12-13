@@ -11,7 +11,8 @@ param(
     [switch]$PrintPreviews,
     [switch]$Headless,
     [switch]$IncludePrintLayout,
-    [string]$PageSetupWorkbooks
+    [string]$PageSetupWorkbooks,
+    [string]$EditedWordPicture
 )
 
 $ErrorActionPreference = 'Stop'
@@ -43,6 +44,11 @@ $editedSamples = @('edited-estimate.xlsx', 'edited-roster.xlsx', 'edited-monthly
 if ($EditedWorkbooks) {
     $examples += $editedSamples
     $outputs += @($editedSamples | ForEach-Object { "$_.json" })
+}
+$pictureSample = 'edited-picture.docx'
+if ($EditedWordPicture) {
+    $examples += $pictureSample
+    $outputs += "$pictureSample.json"
 }
 $setupSamples = @()
 if ($IncludePrintLayout -and !$PageSetupWorkbooks) { throw 'Specify -PageSetupWorkbooks with -IncludePrintLayout.' }
@@ -127,8 +133,9 @@ function Export-PrintPreviews([string]$SourceFile, [string]$Sample, [string]$Sum
 $localeArguments = @(if ($Locale) { '--locale'; $Locale })
 foreach ($name in $examples) {
     $source = Join-Path $root 'examples' $name
-    if ($name -in $editedSamples) {
-        $source = (Get-Item -LiteralPath (Join-Path $EditedWorkbooks $name)).FullName
+    if ($name -in $editedSamples -or $name -eq $pictureSample) {
+        $inputPath = if ($name -eq $pictureSample) { $EditedWordPicture } else { Join-Path $EditedWorkbooks $name }
+        $source = (Get-Item -LiteralPath $inputPath).FullName
         $expectedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $source).Hash
         $model = Invoke-PackagedWxele @('--inspect', $source)
         $inspected = $model | ConvertFrom-Json -AsHashtable

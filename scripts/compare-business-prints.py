@@ -152,6 +152,25 @@ EDITED = {
 }
 
 
+def check_edited_picture(name, first, second, ops):
+    a, b = (json.loads((root / (name + ".json")).read_text(encoding="utf-8"))
+            for root in (first, second))
+    if len(a["source_sha256"]) != 32 or a["source_sha256"] != b["source_sha256"]:
+        raise ValueError(f"{name}: different source documents")
+    paragraphs = a["content"]["Text"]
+    if paragraphs != b["content"]["Text"] or paragraphs[1]["text"] != "お取引先各位":
+        raise ValueError(f"{name}: unexpected paragraph content")
+    index, = [i for i, op in enumerate(ops) if isinstance(op, tuple) and op[0] == "picture"]
+    matrix = ops[index-1].split()
+    if ops[index][3] is None or matrix[-1] != b"cm" or len(matrix) != 7:
+        raise ValueError(f"{name}: missing transparency or transform")
+    if not all(abs(float(v)-expected) < 0.001 for v, expected in zip(matrix, [144, 0, 0, 90])):
+        raise ValueError(f"{name}: unexpected image dimensions {matrix}")
+    text = lambda part: "".join(op for op in part if isinstance(op, str)).replace(" ", "")
+    if not text(ops[:index]).endswith("お取") or not text(ops[index+1:]).startswith("引先各位"):
+        raise ValueError(f"{name}: incorrect picture position")
+
+
 def compare_workbook(name, first, second):
     # The full inspection includes host paths and file timestamps. Compare
     # independently loaded sheet data and the byte identity of the inputs.
@@ -296,6 +315,7 @@ def main():
     parser.add_argument("--six-formats", action="store_true")
     parser.add_argument("--report", action="store_true")
     parser.add_argument("--monthly-sales", action="store_true")
+    parser.add_argument("--edited-word-picture", action="store_true")
     parser.add_argument("--edited-workbooks", action="store_true")
     parser.add_argument("--fit-workbooks", action="store_true")
     parser.add_argument("--print-layout-workbooks", action="store_true")
@@ -308,6 +328,8 @@ def main():
         extra += ("月次報告書.docx",)
     if args.monthly_sales:
         extra += ("売上月報.xlsx",)
+    if args.edited_word_picture:
+        extra += ("edited-picture.docx",)
     if args.edited_workbooks:
         extra += tuple(EDITED)
     if args.fit_workbooks:
@@ -325,6 +347,8 @@ def main():
             index = next((n for n, pair in enumerate(zip(a, b)) if pair[0] != pair[1]), min(len(a),len(b)))
             failures.append(f"{name}: command {index} differs: {a[index:index+1]} vs {b[index:index+1]}")
             continue
+        if name == "edited-picture.docx":
+            check_edited_picture(name, args.first, args.second, a)
         if name in EDITED:
             compare_workbook(name, args.first, args.second)
             check_edited(name, a)
