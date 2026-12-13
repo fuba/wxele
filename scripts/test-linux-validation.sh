@@ -78,6 +78,11 @@ check_pair() {
 }
 original=$'大阪\t中文 / 한국어'
 check_pair "$original"
+# F2 accepts a product, so copying the city from E2 must be rejected.
+select_range F2
+xdotool key ctrl+r
+sleep 0.5
+check_pair "$original"
 printf '東京\tInvalid' | xclip -selection clipboard
 sleep 0.3
 xdotool key ctrl+v

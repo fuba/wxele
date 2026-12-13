@@ -50,6 +50,17 @@ if grep -Fq '"input": "=B4*C4"' "$scratch/check.json"; then
     echo 'Delete did not clear the target cells.' >&2
     exit 1
 fi
+# Fill D3 from D2, then move one column from the still-active D3 to E3.
+key ctrl+Home Down Right Right Right Down ctrl+d Right ctrl+r
+save_check '=C3*D3'
+grep -Fq '"input": "=B3*C3"' "$scratch/check.json"
+key ctrl+z ctrl+z
+save_check '=B2*C2'
+if grep -Eq '"input": "=(C3\*D3|B3\*C3)"' "$scratch/check.json"; then
+    echo 'Undo did not restore the single-cell fill destinations.' >&2
+    exit 1
+fi
+echo 'Filled from above and left without selecting the source cells.'
 key ctrl+Home Down Right Right Right
 key shift+Down shift+Down ctrl+d
 save_check '=B4*C4'

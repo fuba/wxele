@@ -9319,6 +9319,39 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn keyboard_fill_borrows_visible_neighbors_and_keeps_the_destination_selected() {
+        let mut app = app();
+        let key = |letter: &'static str| Message::Key(
+            keyboard::Key::Character(letter.into()),
+            keyboard::Modifiers::COMMAND,
+        );
+        let history = app.tabs[app.active].undo.len();
+        let _ = app.update(key("d"));
+        let _ = app.update(key("r"));
+        assert_eq!(app.tabs[app.active].undo.len(), history);
+        let _ = app.update(Message::Select(5, 5));
+        let _ = app.update(Message::CellInput("=D5+$A$1".into()));
+        app.commit();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        sheets[0].hidden_rows.insert(6);
+        sheets[0].hidden_columns.insert(6);
+        let _ = app.update(Message::Select(7, 5));
+        let _ = app.update(key("d"));
+        assert_eq!(app.selected_range(), (7, 5, 7, 5));
+        let _ = app.update(Message::Select(7, 7));
+        app.end = (5, 7);
+        let _ = app.update(key("r"));
+        assert_eq!((app.selected, app.end), ((7, 7), (5, 7)));
+        let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+        assert_eq!(sheets[0].cell(5, 7).unwrap().input, "=F5+$A$1");
+        assert_eq!(sheets[0].cell(7, 7).unwrap().input, "=F7+$A$1");
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+        assert!(sheets[0].cell(7, 7).is_none());
+        assert_eq!(sheets[0].cell(7, 5).unwrap().input, "=D7+$A$1");
+    }
+
+    #[test]
     fn keyboard_fill_copies_the_leading_edge_and_undoes_each_direction() {
         let mut app = app();
         let key = |letter: &'static str| Message::Key(
@@ -49760,8 +49793,12 @@ impl App {
                         }
                         self.checkpoint_sheet_selection();
                         self.tabs[self.active].doc = next;
-                        self.selected = (source.0.min(top), source.1.min(left));
-                        self.end = (source.2.max(bottom), source.3.max(right));
+                        // A one-row/column keyboard fill borrows its source from
+                        // outside the selection. Keep both ends of that selection.
+                        if !copy_only || self.selected_range() != target {
+                            self.selected = (source.0.min(top), source.1.min(left));
+                            self.end = (source.2.max(bottom), source.3.max(right));
+                        }
                         self.refresh_automatic_sheet_dimensions();
                         self.sync_cell();
                         self.persist();
@@ -65042,12 +65079,27 @@ impl App {
                                 (top, left + 1, bottom, right),
                             ),
                             _ => {
-                                self.status = if matches!(action, Shortcut::FillDown) {
-                                    "コピー元を含めて2行以上選択してください"
+                                let Content::Sheets(sheets) = &self.doc().content else {
+                                    return Task::none();
+                                };
+                                let sheet = &sheets[self.sheet];
+                                let down = matches!(action, Shortcut::FillDown);
+                                let source = if down {
+                                    sheet.visible_row_bounds(1, top.saturating_sub(1))
+                                        .map(|(_, row)| (row, left, row, right))
                                 } else {
-                                    "コピー元を含めて2列以上選択してください"
-                                }.into();
-                                return Task::none();
+                                    (1..left).rev().find(|&col| !sheet.column_hidden(col))
+                                        .map(|col| (top, col, bottom, col))
+                                };
+                                let Some(source) = source else {
+                                    self.status = if down {
+                                        "上にコピー元の行がありません"
+                                    } else {
+                                        "左にコピー元の列がありません"
+                                    }.into();
+                                    return Task::none();
+                                };
+                                (source, (top, left, bottom, right))
                             }
                         };
                         Message::GridFill { source, target, copy_only: true }
