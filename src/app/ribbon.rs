@@ -3260,6 +3260,10 @@ impl App {
                         );
                     }
                 }
+                header = header.push(
+                    print_checkbox(PrintToggle::MarginGuides, self.preview_margin_guides)
+                        .on_toggle(Message::PreviewMarginGuides),
+                );
             }
         }
         let header: Element<'_, Message> = if split_tabs {

@@ -20666,6 +20666,31 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn preview_margin_drag_commits_once_and_rejects_invalid_or_stale_changes() {
+        let mut app = app();
+        app.settings_mut().range = "A1:G80".into();
+        assert!(app.build_preview(), "{}", app.status);
+        let original = app.settings().page_margins();
+        let updated = PageMargins { left: 65., ..original };
+        let page = app.page_index;
+        let change = || Message::MovePreviewMargin(page, original, updated);
+        let _ = app.update(change());
+        assert_eq!(app.settings().page_margins(), original);
+        let _ = app.update(Message::PreviewMarginGuides(true));
+        let invalid = PageMargins { left: 5000., ..original };
+        let _ = app.update(Message::MovePreviewMargin(page, original, invalid));
+        assert_eq!(app.settings().page_margins(), original);
+        assert!(app.preview && app.tabs[0].undo.is_empty());
+        let _ = app.update(change());
+        assert_eq!(app.settings().page_margins(), updated);
+        let _ = app.update(Message::MovePreviewMargin(page, original, invalid));
+        assert_eq!(app.tabs[0].undo.len(), 1);
+        app.clear_preview_pages();
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.settings().page_margins(), original);
+    }
+
+    #[test]
     fn preview_margin_profiles_repaginate_and_round_trip_all_six_distances() {
         for (preset, horizontal, vertical, edge) in [
             (PreviewMargin::Normal, 50.4, 54., 21.6),
@@ -39506,6 +39531,8 @@ pub enum Message {
     PreviewZoom(PreviewZoom),
     PreviewScale(PreviewScale),
     PreviewLandscape(bool),
+    PreviewMarginGuides(bool),
+    MovePreviewMargin(usize, PageMargins, PageMargins),
     PreviewCenterHorizontal(bool),
     PreviewCenterVertical(bool),
     PreviewPaper(String),
@@ -41276,6 +41303,7 @@ pub struct App {
     pages: Vec<Page>,
     page_index: usize,
     preview_page_draft: String,
+    preview_margin_guides: bool,
     preview_zoom: PreviewZoom,
     preview_wheel_remainder: f32,
     slide_wheel_remainder: f32,
@@ -42483,6 +42511,7 @@ impl App {
             pages: vec![],
             page_index: 0,
             preview_page_draft: String::new(),
+            preview_margin_guides: false,
             preview_zoom: PreviewZoom::FIT,
             preview_wheel_remainder: 0.,
             slide_wheel_remainder: 0.,
@@ -53056,6 +53085,16 @@ impl App {
                         settings.paper = stock;
                         settings.custom_paper = None;
                         settings.automatic_paper = false;
+                    });
+                }
+            }
+            Message::PreviewMarginGuides(show) => self.preview_margin_guides = show,
+            Message::MovePreviewMargin(page, original, updated) => {
+                if self.preview_margin_guides && page == self.page_index {
+                    self.apply_preview_page_setup(|settings| {
+                        if settings.page_margins() == original && updated != original {
+                            settings.margins = Some(updated);
+                        }
                     });
                 }
             }
@@ -66628,6 +66667,14 @@ impl App {
             });
             let dimensions = [page.width, page.height];
             let zoom = self.preview_zoom;
+            let guides = if self.preview_margin_guides {
+                self.preview_setup_sheet().and_then(|index| match &self.doc().content {
+                    Content::Sheets(sheets) => Some(sheets[index].print.page_margins()),
+                    _ => None,
+                })
+            } else {
+                None
+            };
             let zooming = self.preview_zoom_modifier;
             let page_index = self.page_index;
             widget::responsive(move |size| {
@@ -66637,7 +66684,7 @@ impl App {
                 let [width, height] = layout.page;
                 let picture = image(handle.clone()).width(width).height(height);
                 let content: Element<'_, Message> = if let Some(grid) = &grid {
-                    let clicks = preview_wheel_zoom::CellClicks { page_index, dimensions, grid: grid.clone() };
+                    let clicks = preview_wheel_zoom::CellClicks { page_index, dimensions, grid: grid.clone(), guides };
                     widget::stack([Element::from(picture)])
                         .push(canvas(clicks).width(width).height(height)).into()
                 } else {

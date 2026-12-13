@@ -58,6 +58,8 @@ run_case preview-cell xls
 run_case preview-cell workbook
 run_case print-margins xlsx
 run_case print-margins xls
+run_case print-margins xls drag
+run_case print-margins xlsx drag
 run_case print-exclude xlsx
 run_case print-exclude xls
 run_case print-fit preview

@@ -5056,6 +5056,7 @@ pub extern "C" fn print_toggle(index: u32, part: u32) -> u64 {
         Fit => ("ページ数に合わせる", 16, 14),
         DifferentFirst => ("先頭別", 16, 14),
         DifferentOddEven => ("奇偶別", 16, 14),
+        MarginGuides => ("余白線", 16, 14),
         CenterHorizontal => ("左右中央", 16, 14),
         CenterVertical => ("上下中央", 16, 14),
         OverThenDown => ("右→下の順序", 16, 14),
