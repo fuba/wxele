@@ -42036,6 +42036,7 @@ impl App {
         if self.on_chart_sheet() {
             return;
         }
+        let quick_entry = self.grid_quick_entry;
         self.commit();
         let mut next = self.doc().clone();
         let filtered = match &self.doc().content {
@@ -42131,6 +42132,7 @@ impl App {
                 self.conditional_selected = None;
                 self.refresh_automatic_sheet_dimensions();
                 self.sync_cell();
+                self.grid_quick_entry = quick_entry;
                 self.persist();
                 self.status = if move_cells {
                     "セルを移動しました"
@@ -49137,43 +49139,50 @@ impl App {
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
                 }
-                if self.capture_path.is_none()
-                    && let Some((_, token, buffer)) = self.sheet_clipboard.as_ref()
-                    && !buffer.cut
-                {
-                    let is_current = self.native_clipboard.as_mut().is_some_and(|clipboard| {
-                        let Ok(text) = clipboard.get().text() else {
-                            return false;
-                        };
-                        let html = clipboard.get().html().ok();
-                        buffer.matches(token, &text, html.as_deref())
+                let mut external = None;
+                if self.capture_path.is_none() {
+                    if self.sheet_clipboard.is_none() && self.native_clipboard.is_none() {
+                        self.native_clipboard = arboard::Clipboard::new().ok();
+                    }
+                    let current = self.native_clipboard.as_mut().and_then(|clipboard| {
+                        let text = clipboard.get().text().ok()?;
+                        let html = self.sheet_clipboard.as_ref().and_then(|_| clipboard.get().html().ok());
+                        Some((text, html))
                     });
-                    if !is_current {
+                    let matches = self.sheet_clipboard.as_ref().is_some_and(|(_, token, buffer)| {
+                        current.as_ref().is_some_and(|(text, html)| buffer.matches(token, text, html.as_deref()))
+                    });
+                    if !matches {
                         self.sheet_clipboard = None;
-                        self.status = "貼り付けるセル範囲をもう一度コピーしてください".into();
-                        return Task::none();
+                        if matches!(part, PastePart::Value) {
+                            external = current.map(|(text, _)| text);
+                        }
+                        if external.is_none() {
+                            self.status = "貼り付けるセル範囲をもう一度コピーしてください".into();
+                            return Task::none();
+                        }
                     }
                 }
+                let quick_entry = self.grid_quick_entry;
                 self.commit();
-                let Some((_, _, buffer)) = self
-                    .sheet_clipboard
-                    .as_ref()
-                    .filter(|(_, _, buffer)| !buffer.cut)
-                else {
-                    return Task::none();
-                };
                 let mut next = self.doc().clone();
                 let filtered = match &self.doc().content {
                     Content::Sheets(sheets) => self.filtered_sheet_rows(&sheets[self.sheet]),
                     _ => None,
                 };
-                match buffer.paste_part(
-                    &mut next,
-                    self.sheet,
-                    self.selected_range(),
-                    part,
-                    filtered.as_deref(),
-                ) {
+                let result = if let Some(text) = external {
+                    crate::sheet_clipboard::paste_plain_values(
+                        &mut next, self.sheet, self.selected_range(), &text, filtered.as_deref(),
+                    )
+                } else if let Some((_, _, buffer)) = self.sheet_clipboard.as_ref().filter(|(_, _, b)| !b.cut) {
+                    buffer.paste_part(
+                        &mut next, self.sheet, self.selected_range(), part, filtered.as_deref(),
+                    )
+                } else {
+                    self.status = "値や書式を貼り付けるには切り取りではなくコピーしてください".into();
+                    return Task::none();
+                };
+                match result {
                     Ok(Some(area)) => {
                         next.recalculate();
                         if matches!(part, PastePart::Value)
@@ -49186,6 +49195,7 @@ impl App {
                         self.tabs[self.active].doc = next;
                         self.refresh_automatic_sheet_dimensions();
                         self.sync_cell();
+                        self.grid_quick_entry = quick_entry;
                         self.persist();
                         self.status = status.into();
                     }
@@ -62601,7 +62611,7 @@ impl App {
                         let mut chars = text.chars();
                         match (chars.next(), chars.next()) {
                             (Some('`'), None) if modifiers.alt() => 0,
-                            (Some(ch), None) => u32::from(ch),
+                            (Some(ch), None) => u32::from(ch.to_ascii_lowercase()),
                             _ => 0,
                         }
                     }
@@ -62721,6 +62731,11 @@ impl App {
                     }
                     Shortcut::CopyCells if !modifiers.alt() && self.cell_clipboard_available() => {
                         Message::Copy
+                    }
+                    Shortcut::PasteValues => {
+                        if modifiers.alt() || !self.cell_clipboard_available() || self.grid_inline_edit
+                            || self.ruby_preedit || self.can_begin_formula_reference() { return Task::none(); }
+                        Message::PasteCellValues
                     }
                     Shortcut::PasteCells if !modifiers.alt() && self.cell_clipboard_available() => {
                         Message::Paste

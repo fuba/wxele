@@ -48,7 +48,7 @@ paste() {
     select_range "${2:-H2:J2}"
     printf '%s' "$1" | xclip -selection clipboard
     sleep 0.3
-    xdotool key ctrl+v
+    xdotool key "${3:-ctrl+v}"
     sleep 0.5
 }
 paste $'10\t2.5\t東京'
@@ -63,6 +63,7 @@ paste $'1\t0\t大阪'
 paste $'2\t3\t東京都'
 paste $'8\t5\n4\t3' K2:L3
 paste $'9\t6\n2\t3' K2:L3
+paste $'9\t6\n2\t3' K2:L3 ctrl+shift+v
 select_range K4:L4
 xdotool type --delay 80 '7'
 xdotool key ctrl+Return

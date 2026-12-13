@@ -40,6 +40,7 @@ run_case() {
 }
 run_case previous-formats "$fixtures"
 run_case formula-guide mouse
+run_case paste-values keyboard
 run_case monthly-sales 2024-02
 run_case monthly-sales 2025-02
 run_case monthly-sales 2026-04
@@ -49,7 +50,7 @@ for name in session-recovery previous-version product-list household; do
 done
 for name in text-table column-filter filter-search validation numeric-validation range-entry sequential-entry invoice roster monthly-sales \
     invitation report word-shortcuts slide-show excel-pivots excel-charts legacy-estimate \
-    new-summary auto-sum reading-order duplicates split-column convert-numbers convert-dates filter-months split-ruby font-preference current-region formula-guide filtered-pdf picture-fit estimate; do
+    new-summary paste-values auto-sum reading-order duplicates split-column convert-numbers convert-dates filter-months split-ruby font-preference current-region formula-guide filtered-pdf picture-fit estimate; do
     run_case "$name"
 done
 echo "Passed $passed workflows, failed ${#failures[@]}"

@@ -194,7 +194,7 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
         {
             use crate::ui_abi::Shortcut;
             let message = match ui_runtime::keyboard_shortcut(
-                u32::from(letter),
+                u32::from(letter.to_ascii_lowercase()),
                 modifiers.control(),
                 modifiers.command(),
                 modifiers.shift(),
@@ -206,6 +206,7 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
                     *modifiers,
                 )),
                 Shortcut::PasteCells => Some(Message::Paste),
+                Shortcut::PasteValues => Some(Message::PasteCellValues),
                 _ => None,
             };
             if let Some(message) = message {

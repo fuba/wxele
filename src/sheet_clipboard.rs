@@ -244,6 +244,57 @@ impl CopyBuffer {
         part: PastePart,
         visible_rows: Option<&std::collections::BTreeSet<u32>>,
     ) -> Result<Option<PrintArea>> {
+        PartialSource::Cells(self, part).apply(document, sheet, selection, visible_rows)
+    }
+}
+
+pub(crate) fn paste_plain_values(
+    document: &mut Document,
+    sheet: usize,
+    selection: PrintArea,
+    text: &str,
+    visible_rows: Option<&std::collections::BTreeSet<u32>>,
+) -> Result<Option<PrintArea>> {
+    if text.is_empty() {
+        return Err("貼り付けるテキストがありません".into());
+    }
+    let rows = parse_text(text)?;
+    PartialSource::Plain(&rows).apply(document, sheet, selection, visible_rows)
+}
+
+// Keep identifiers, formulas and numbers beyond spreadsheet precision literal.
+fn plain_value_input(text: &str) -> String {
+    let unsigned = text.strip_prefix('-').unwrap_or(text);
+    let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    if text.is_empty()
+        || (!whole.is_empty()
+            && (whole == "0" || !whole.starts_with('0'))
+            && !unsigned.ends_with('.')
+            && whole.len() + fraction.len() <= 15
+            && whole
+                .bytes()
+                .chain(fraction.bytes())
+                .all(|c| c.is_ascii_digit()))
+    {
+        text.to_owned()
+    } else {
+        format!("'{text}")
+    }
+}
+
+enum PartialSource<'a> {
+    Cells(&'a CopyBuffer, PastePart),
+    Plain(&'a [Vec<String>]),
+}
+
+impl PartialSource<'_> {
+    fn apply(
+        &self,
+        document: &mut Document,
+        sheet: usize,
+        selection: PrintArea,
+        visible_rows: Option<&std::collections::BTreeSet<u32>>,
+    ) -> Result<Option<PrintArea>> {
         let limits = document.sheet_cell_limits();
         if visible_rows.is_some() {
             validate_bounds(selection, limits)?;
@@ -251,8 +302,10 @@ impl CopyBuffer {
             validate(selection, limits)?;
         }
         let (top, left, bottom, right) = selection;
-        let source_rows = self.area.2 - self.area.0 + 1;
-        let source_columns = self.area.3 - self.area.1 + 1;
+        let (source_rows, source_columns) = match self {
+            Self::Cells(copy, _) => (copy.area.2 - copy.area.0 + 1, copy.area.3 - copy.area.1 + 1),
+            Self::Plain(rows) => (rows.len() as u32, rows[0].len() as u32),
+        };
         let single = top == bottom && left == right;
         let (rows, right) = if single {
             let rows = if let Some(visible) = visible_rows {
@@ -293,9 +346,9 @@ impl CopyBuffer {
             for column in left..=right {
                 let index =
                     offset as u32 % source_rows * source_columns + (column - left) % source_columns;
-                let source = &self.cells[index as usize];
-                match part {
-                    PastePart::Style => {
+                match self {
+                    Self::Cells(copy, PastePart::Style) => {
+                        let source = &copy.cells[index as usize];
                         if sheet.cell_style(row, column).unwrap_or(&default_style) != &source.style
                         {
                             sheet
@@ -305,11 +358,20 @@ impl CopyBuffer {
                             changed = true;
                         }
                     }
-                    PastePart::Value => {
-                        let input = match source.value_type {
-                            2 => format!("'{}", source.value),
-                            1 | 4 | 16 => source.value.clone(),
-                            _ => String::new(),
+                    _ => {
+                        let input = match self {
+                            Self::Plain(rows) => plain_value_input(
+                                &rows[(index / source_columns) as usize]
+                                    [(index % source_columns) as usize],
+                            ),
+                            Self::Cells(copy, _) => {
+                                let source = &copy.cells[index as usize];
+                                match source.value_type {
+                                    2 => format!("'{}", source.value),
+                                    1 | 4 | 16 => source.value.clone(),
+                                    _ => String::new(),
+                                }
+                            }
                         };
                         if sheet
                             .cell(row, column)
@@ -3486,5 +3548,23 @@ fn filtered_copy_rejects_empty_ranges_and_partial_vertical_merges() {
     let visible = [2, 4].into_iter().collect();
     for area in [(1, 1, 1, 1), (4, 2, 4, 2)] {
         assert!(CopyBuffer::copy_visible(&doc, 0, area, Some(&visible)).is_err());
+    }
+}
+
+#[test]
+fn external_values_preserve_ids_and_do_not_evaluate_formulas() {
+    for text in [
+        "00123",
+        "=1+2",
+        "1234567890123456",
+        "-008",
+        "1E4",
+        "+81",
+        "漢字",
+    ] {
+        assert_eq!(plain_value_input(text), format!("'{text}"));
+    }
+    for text in ["", "-120", "0.5", "100", "-0.75"] {
+        assert_eq!(plain_value_input(text), text);
     }
 }

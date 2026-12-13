@@ -933,6 +933,7 @@ pub(super) fn keyboard_shortcut(key: u32, control: bool, command: bool, shift: b
         CellBold,
         CellItalic,
         CellUnderline,
+        PasteValues,
     ][action as usize]
 }
 
@@ -6995,6 +6996,7 @@ mod tests {
             ('b', false, CellBold),
             ('i', false, CellItalic),
             ('u', false, CellUnderline),
+            ('v', true, PasteValues),
             ('b', true, None),
             ('c', false, CopyCells),
             ('v', false, PasteCells),
@@ -7496,7 +7498,7 @@ mod tests {
     }
 
     #[test]
-    fn wasm_offers_partial_paste_only_for_an_editable_sheet_with_copied_cells() {
+    fn wasm_allows_external_values_but_limits_styles_to_copied_cells() {
         for kind in [Kind::Spreadsheet, Kind::Document, Kind::Presentation] {
             for read_only in [false, true] {
                 for copied in [false, true] {
@@ -7505,7 +7507,8 @@ mod tests {
                         .collect::<Vec<_>>();
                     if kind == Kind::Spreadsheet {
                         assert_eq!(partial.len(), 2);
-                        assert!(partial.iter().all(|(_, enabled)| *enabled == (!read_only && copied)));
+                        assert_eq!(partial[0].1, !read_only && copied);
+                        assert_eq!(partial[1].1, !read_only);
                         for ((item, _), width) in partial.into_iter().zip([72, 57]) {
                             let (button, help) = clipboard_button(item);
                             assert_eq!((button.width, button.height, button.text_size), (width, 60, 15.));

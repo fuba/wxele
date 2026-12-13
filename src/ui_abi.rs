@@ -847,6 +847,7 @@ pub enum Shortcut {
     CellBold,
     CellItalic,
     CellUnderline,
+    PasteValues,
 }
 
 #[derive(Clone, Copy)]

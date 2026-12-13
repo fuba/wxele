@@ -52,6 +52,8 @@
 
 ## 0.2 の現状
 
+- Ctrl+Shift+V で計算結果や外部の表を貼り付け。scripts/test-linux-paste-values.sh でマウス・キーボードの両経路から品番、数式に似た文字列、金額と既存書式の XLSX 保存を確認。scripts/test-linux-numeric-validation.sh で違反を含む範囲の変更を拒否。
+
 - 表計算の Ctrl+B・I・U に対応。scripts/test-linux-new-summary.sh で白紙ブックの入力、相対参照のコピー、オートSUM、混在範囲の書式と取り消し、XLSX 保存を確認。別プロセスで開き直して合計860を取得し、数量変更後の1,360への再計算も確認。
 
 - 「ファイル」から当月または選択セルの年月で売上月報を作成。scripts/test-linux-monthly-sales.sh で2024年2月、2025年2月、2026年4月（XLSXの日付セル）、12月と既存記入例を検証。月末を含む数量・単価を貼り付けて保存し、再読込後に集計と系列値、印刷時の見出し反復と全日付、3ページ構成を確認。

@@ -1888,6 +1888,7 @@ pub extern "C" fn keyboard_shortcut(key: u32, modifiers: u32) -> u32 {
         Some('u') if !shift => Shortcut::CellUnderline,
         Some('c') if !shift => Shortcut::CopyCells,
         Some('v') if !shift => Shortcut::PasteCells,
+        Some('v') => Shortcut::PasteValues,
         _ => Shortcut::None,
     };
     action as u32
@@ -5217,7 +5218,7 @@ pub extern "C" fn clipboard_commands(flags: u32) -> u64 {
     let cut = (flags & CLIPBOARD_CAN_CUT != 0).then_some(command(Cut, editable));
     let partial_paste = (flags & CLIPBOARD_SHEET != 0).then(|| {
         let enabled = editable && flags & CLIPBOARD_COPIED_CELLS != 0;
-        [command(PasteStyles, enabled), command(PasteValues, enabled)]
+        [command(PasteStyles, enabled), command(PasteValues, editable)]
     });
     [command(Paste, editable), command(Copy, true)]
         .into_iter()
@@ -5254,7 +5255,7 @@ pub extern "C" fn clipboard_button(index: u32, part: u32) -> u64 {
         Some(Copy) => ("コピー", &COPY, 68, "コピー"),
         Some(Cut) => ("切り取り", &CUT, 68, "切り取り"),
         Some(PasteStyles) => ("書式貼付", &TEXT_FORMAT_ICON, 48, "アプリでコピーしたセルの書式を貼り付けます"),
-        Some(PasteValues) => ("値貼付", &ZERO_ICON, 48, "アプリでコピーしたセルの値と計算結果を貼り付けます"),
+        Some(PasteValues) => ("値貼付", &ZERO_ICON, 48, "値と計算結果、または外部のテキストを貼り付けます（Ctrl+Shift+V）"),
         None => return 0,
     };
     match part {
