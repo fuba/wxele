@@ -1,10 +1,11 @@
-"""Compare the five single-page PDFs produced by verify-package-smoke.ps1.
+"""Compare business PDFs and optional six-format samples from verify-package-smoke.ps1.
 
-Only the Wxele writer's text and vector commands are supported. Font subset
+Supports Wxele text, vector commands and Type 3 raster glyphs. Font subset
 numbers can differ by platform, so compare mapped Unicode and font size.
-This is not a visual comparison of glyph outlines.
+Vector glyph outlines and printer output require separate visual checks.
 """
 import argparse
+import hashlib
 import re
 import zlib
 from pathlib import Path
@@ -38,12 +39,39 @@ def cid_bytes(literal):
 def commands(path):
     pdf = path.read_bytes()
     objects = dict(re.findall(rb"(?ms)^(\d+) 0 obj\n(.*?)\nendobj", pdf))
-    page, = (v for v in objects.values() if b"/Type /Page\n" in v)
+    tree, = (v for v in objects.values() if b"/Type /Pages\n" in v)
+    refs = re.findall(rb"(\d+) 0 R", re.search(rb"/Kids \[([^]]+)\]", tree)[1])
+    if not refs or len(refs) != int(re.search(rb"/Count (\d+)", tree)[1]):
+        raise ValueError(f"Unsupported page tree in {path}")
+    for index, ref in enumerate(refs):
+        yield ("page", index)
+        yield from page_commands(objects, objects[ref], path)
+
+
+def raster_glyph(objects, font, code):
+    glyph = re.search(rb"/g%d (\d+) 0 R" % code, font)[1]
+    drawing = stream(objects[glyph])
+    image = re.search(rb"/Image(\d+) Do", drawing)
+    if image is None:
+        return ("glyph", drawing)
+    resource = re.search(rb"/Image" + image[1] + rb" (\d+) 0 R", font)
+    obj = objects[resource[1]]
+    mask = re.search(rb"/SMask (\d+) 0 R", obj.split(b"stream\n", 1)[0])
+    pixels = hashlib.sha256(stream(obj)).hexdigest()
+    alpha = hashlib.sha256(stream(objects[mask[1]])).hexdigest() if mask else None
+    size = re.search(rb"/Width (\d+)\s+/Height (\d+)", obj).groups()
+    return ("glyph", drawing.replace(image[0], b"/Image Do"), size, pixels, alpha)
+
+
+def page_commands(objects, page, path):
     yield re.search(rb"/MediaBox \[([^]]+)\]", page)[1]
     fonts = {}
-    for name, ref in re.findall(rb"/(F\d+) (\d+) 0 R", page):
+    raster = {}
+    for name, ref in re.findall(rb"/((?:F|RasterText)\d+) (\d+) 0 R", page):
         cmap = stream(objects[re.search(rb"/ToUnicode (\d+) 0 R", objects[ref])[1]])
         fonts[name] = {}
+        if name.startswith(b"RasterText"):
+            raster[name] = objects[ref]
         for block in re.findall(rb"(?s)beginbfchar(.*?)endbfchar", cmap):
             for key, value in re.findall(rb"<(\w+)> <(\w+)>", block):
                 fonts[name][bytes.fromhex(key.decode())] = bytes.fromhex(value.decode()).decode("utf-16-be")
@@ -53,12 +81,16 @@ def commands(path):
         if line.endswith(b" Tf"):
             name, size, _ = line.split()
             font = fonts[name[1:]]
+            width = 1 if name.startswith(b"/RasterText") else 2
             yield size + b" Tf"
         elif line.endswith(b" Tj"):
             data = cid_bytes(line[:-3])
-            if not font or not data or len(data) % 2:
+            if not font or not data or len(data) % width:
                 raise ValueError(f"Unsupported font encoding in {path}")
-            yield "".join(font[data[i:i+2]] for i in range(0, len(data), 2))
+            if width == 1:
+                for code in data:
+                    yield raster_glyph(objects, raster[name[1:]], code)
+            yield "".join(font[data[i:i+width]] for i in range(0, len(data), width))
         elif line.endswith(b" gs"):
             ref = re.search(re.escape(line[:-3]) + rb" (\d+) 0 R", page)[1]
             yield objects[ref]
@@ -72,17 +104,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("first", type=Path)
     parser.add_argument("second", type=Path)
+    parser.add_argument("--six-formats", action="store_true")
     args = parser.parse_args()
-    for name in SAMPLES:
+    extra = ("xlsx", "xls", "docx", "doc", "pptx", "ppt") if args.six_formats else ()
+    failures = []
+    for name in SAMPLES + extra:
         a, b = (list(commands(root / (name + ".pdf"))) for root in (args.first, args.second))
         if a != b:
             index = next((n for n, pair in enumerate(zip(a, b)) if pair[0] != pair[1]), min(len(a),len(b)))
-            raise SystemExit(f"{name}: command {index} differs: {a[index:index+1]} vs {b[index:index+1]}")
+            failures.append(f"{name}: command {index} differs: {a[index:index+1]} vs {b[index:index+1]}")
+            continue
         count = sum(len(item) for item in a if isinstance(item, str))
         if not count:
             raise SystemExit(f"{name}: no text")
         print(f"{name}: {count} Unicode characters, matching print commands")
-
+    if failures:
+        raise SystemExit("\n".join(failures))
 
 if __name__ == "__main__":
     main()

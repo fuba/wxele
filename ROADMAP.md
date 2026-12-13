@@ -35,6 +35,7 @@
 
 ### 2026-12-13 の確認結果
 
+- 189201d9 の Windows・Linux x64 配布版で6形式と CSV・TSV を確認。Linux の仮想画面で26件に合格。compare-business-prints.py --six-formats で帳票5例と編集済み6形式を比較し、同一 OS の前版 41a2151c とは両方とも11例一致。OS 間は10例一致。残る DOCX は游ゴシックの有無により先頭行の位置に約1.7ptの差があり、Linux でも同じ書体を参照すると669項目すべて一致した。游ゴシックは配布物に含めていない。
 - 41a2151c の x64 配布版で Windows・Linux の6形式の照合値、PDF、CSV・TSV を確認。Linux は scripts/verify-linux-workflows.sh の25件に合格。scripts/compare-business-prints.py で見積書・請求書・案内状の5例、計1,636文字と描画指示を両OSで比較し一致。Linux は前版 de60b188 とも同じ5例で一致。Windows の GUI、フォントの字形、実機、macOS は今回の比較対象外。
 - 商品一覧の範囲置換、シート置換、ブック置換に対応。非表示行を除外する範囲置換と、全行を対象とするシート・ブック置換を区別する。
 - scripts/test-linux-product-list.sh は売上集計.xlsx のコピーを1280×720で編集する。3行の多言語テキストを貼り付け、削除した数式をCtrl+Dで復元し合計1,680を確認。Ctrl+Rで列をコピーして取り消し、Ctrl+Hで2件を一括置換して取り消した。スクロール後にA列の幅を広げ、広げた部分から入力して保存した。
