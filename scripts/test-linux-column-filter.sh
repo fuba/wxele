@@ -5,7 +5,7 @@ set -euo pipefail
 unset WAYLAND_DISPLAY
 scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
-printf '地域,金額\n大阪,500\n東京,1000\n大阪,900\n東京,3000\n' >"$scratch/input.csv"
+printf '地域,金額\n大阪,500\n東京,1000\n大阪,900\n東京,3000\n大阪,500\n' >"$scratch/input.csv"
 # Automate the output path only; all filtering and file writes use Wxele.
 export PATH="$scratch:$PATH" TABLE_TEST_OUTPUT="$scratch"
 cat >"$scratch/zenity" <<'PICKER'
@@ -110,13 +110,13 @@ check 85 東京
 choose 85 0
 check 85 地域
 click 165 225
-xdotool key --delay 100 Down shift+Down shift+Down shift+Down ctrl+c
+xdotool key --delay 100 Down shift+Down shift+Down shift+Down shift+Down ctrl+c
 sleep 0.45
 result=$(timeout 3 xclip -selection clipboard -o)
 printf 'Amounts after Ctrl+Enter: %s\n' "$result"
-test "$result" = $'500\n777\n900\n777'
+test "$result" = $'500\n777\n900\n777\n500'
 click 165 225
-xdotool key --delay 100 Down Down Down Down Down ctrl+c
+xdotool key --delay 100 Down Down Down Down Down Down ctrl+c
 sleep 0.45
 result=$(timeout 3 xclip -selection clipboard -o)
 printf 'SUM after clearing Tokyo filter: %s\n' "$result"

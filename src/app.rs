@@ -8748,13 +8748,13 @@ mod format_editor_tests {
     #[test]
     fn auto_sum_keeps_filtered_references_across_reload() {
         let mut app = app();
-        app.paste_sheet("East\t2\t10\nWest\t8\t90\nEast\t3\t20\nEast\t4\t30", None);
+        app.paste_sheet("East\t2\t10\nWest\t8\t90\nEast\t3\t20\nEast\t4\t30\nWest\t12\t80\nWest", None);
         let _ = app.update(Message::Filter("@A=East".into()));
         let _ = app.update(Message::ApplyFilter);
         app.select_cells((1, 1), (4, 3));
         app.insert_auto_sum().unwrap();
         assert!(app.filter_active);
-        assert!(app.status.contains("C5 = 60"), "{}", app.status);
+        assert!(app.status.contains("C7 = 60"), "{}", app.status);
         assert!(app.insert_auto_sum().is_err());
         for ext in ["xls", "xlsx"] {
             let path = std::env::temp_dir().join(format!("{}.{ext}", crate::model::new_chart_id()));
@@ -8762,12 +8762,12 @@ mod format_editor_tests {
             let doc = formats::open(&path).unwrap();
             std::fs::remove_file(path).unwrap();
             let Content::Sheets(ss) = &doc.content else { unreachable!() };
-            assert_eq!(ss[0].cells["B5"].value, "9");
-            assert_eq!(ss[0].cells["C5"].input, "=SUM(C1,C3:C4)");
+            assert_eq!(ss[0].cells["B7"].value, "9");
+            assert_eq!(ss[0].cells["C7"].input, "=SUM(C1,C3:C4)");
         }
         let _ = app.update(Message::Undo);
         let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
-        assert!(!ss[0].cells.contains_key("C5"));
+        assert!(!ss[0].cells.contains_key("C7"));
     }
 
     #[test]

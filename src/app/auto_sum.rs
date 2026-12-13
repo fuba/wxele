@@ -76,7 +76,33 @@ fn plan(
         }
     }
     let first = *starts.keys().next().ok_or("選択範囲に数値がありません")?;
-    let dest = last + 1;
+    // A filtered selection can end before the last underlying record.
+    // Never put a total into a blank amount cell belonging to a hidden record.
+    let mut dest = last + 1;
+    if let Some(rows) = visible {
+        let anchor = (*starts.get(&first).unwrap(), first);
+        let region = crate::sheet_clipboard::sorting::current_region(sheet, anchor, limits)
+            .map_err(|_| "合計欄を置く表の末尾を確認できません。範囲を確認してください")?;
+        if region.2 > last {
+            if rows.range(last + 1..=region.2).next().is_some() {
+                return Err("下に表示中の明細があります。表の末尾まで選択してください".into());
+            }
+            for r in last + 1..=region.2 {
+                for &c in starts.keys() {
+                    if let Some(cell) = sheet.cell(r, c) {
+                        let formula = cell.input.trim_start().to_ascii_uppercase();
+                        if formula.starts_with("=SUM(")
+                            || formula.starts_with("=SUBTOTAL(")
+                            || formula.starts_with("=AGGREGATE(")
+                        {
+                            return Err(format!("{} に集計式があります", address(r, c)));
+                        }
+                    }
+                }
+            }
+            dest = region.2 + 1;
+        }
+    }
     let mut formulas = Vec::new();
     for (column, start) in starts {
         if column != first + formulas.len() as u32 {
