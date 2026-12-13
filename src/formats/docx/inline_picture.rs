@@ -173,6 +173,7 @@ pub(crate) struct Selection {
     pub ordinal: usize,
     pub count: usize,
     pub offset: usize,
+    pub layout_index: usize,
     pub image: crate::header_footer::InlineImage,
     source: Vec<u8>,
 }
@@ -245,7 +246,19 @@ pub(crate) fn select(
             _ => None,
         })
         .sum();
+    // Count rendered inline objects, including those nested in links, before this run.
+    let mut prefix = p.clone();
+    prefix.children.truncate(index);
+    let layout_index = super::super::docx_headers::note_inline_pictures(
+        &package,
+        "word/document.xml",
+        &colors,
+        &prefix,
+    )
+    .inline
+    .len();
     Ok(Selection {
+        layout_index,
         paragraph,
         ordinal,
         count: choices.len(),

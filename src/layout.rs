@@ -4,7 +4,7 @@ mod word_text;
 const MAX_LAYOUT_PAGES: usize = 2000;
 const PAGE_LIMIT_ERROR: &str = "ページ数が2000を超えます。印刷範囲を狭めてください。";
 use crate::date_format::DateSystem;
-pub(crate) use word::{paragraph_widths, word_table_columns};
+pub(crate) use word::{paragraph_widths, word_picture_page, word_table_columns};
 pub(crate) use word_text::{
     add_word_break_opportunities, graphemes_crossing_line_breaks, keep_inline_groups_together,
 };

@@ -7,6 +7,7 @@ pub(super) struct Panel {
     selection: inline_picture::Selection,
     preview: image::Handle,
     pub width: String,
+    page: Option<PageView>,
 }
 
 impl App {
@@ -31,7 +32,24 @@ impl App {
                     image::Handle::from_rgba(data.width, data.height, data.pixels.clone())
                 };
                 let width = format!("{:.2}", selection.image.width * 25.4 / 72.);
+                let page = crate::layout::word_picture_page(
+                    &self.tabs[self.active].doc,
+                    &mut self.engine,
+                    &selection,
+                )
+                .map(|(index, page, rect)| {
+                    let scale = (2048. / page.width.max(page.height)).min(2.);
+                    let (w, h, pixels) = self.engine.raster(&page, scale);
+                    PageView {
+                        number: index + 1,
+                        size: Size::new(page.width, page.height),
+                        rect,
+                        width: selection.image.width,
+                        handle: image::Handle::from_rgba(w, h, pixels),
+                    }
+                });
                 self.word_picture_panel = Some(Panel {
+                    page,
                     selection,
                     preview,
                     width,
@@ -152,5 +170,207 @@ impl App {
                 .style(container::bordered_box)
                 .into(),
         )
+    }
+}
+
+use iced::{Color, Point, Rectangle, Renderer, Size, Theme, mouse, widget::canvas};
+
+struct PageView {
+    number: usize,
+    size: Size,
+    rect: [f32; 4],
+    width: f32,
+    handle: image::Handle,
+}
+
+impl App {
+    pub(super) fn picture_page_view(&self) -> Option<Element<'_, Message>> {
+        let page = self.word_picture_panel.as_ref()?.page.as_ref()?;
+        Some(column![
+            canvas(page).width(Length::Fill).height(Length::Fill),
+            container(text(format!("{} ページ　右端の青いハンドルをドラッグして幅を調整　「閉じる」で本文へ戻る",page.number)).size(14)).padding([6,12])
+        ].width(Length::Fill).height(Length::Fill).into())
+    }
+}
+
+impl PageView {
+    fn geometry(&self, size: Size) -> (Rectangle, Rectangle) {
+        let [x, y, w, h] = self.rect;
+        let scale = ((size.width - 32.) / self.size.width)
+            .min((size.height - 32.) / (h + 12.))
+            .clamp(0.01, 2.);
+        let width = self.size.width * scale;
+        let height = self.size.height * scale;
+        let left = (size.width - width) * 0.5;
+        let top = if height <= size.height - 24. {
+            (size.height - height) * 0.5
+        } else {
+            (size.height * 0.5 - (y + h * 0.5) * scale).clamp(size.height - height - 12., 12.)
+        };
+        (
+            Rectangle {
+                x: left,
+                y: top,
+                width,
+                height,
+            },
+            Rectangle {
+                x: left + x * scale,
+                y: top + y * scale,
+                width: w * scale,
+                height: h * scale,
+            },
+        )
+    }
+
+    fn hit(&self, size: Size, p: Point) -> bool {
+        let (_, r) = self.geometry(size);
+        (p.x - r.x - r.width).abs() <= 10. && (p.y - r.center_y()).abs() <= 12.
+    }
+}
+
+#[derive(Default)]
+struct Drag {
+    start: Option<(f32, f32)>,
+}
+
+impl canvas::Program<Message> for PageView {
+    type State = Drag;
+
+    fn update(
+        &self,
+        state: &mut Drag,
+        event: &canvas::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<canvas::Action<Message>> {
+        use mouse::{Button, Event};
+        let local = cursor.position_in(bounds);
+        match event {
+            canvas::Event::Mouse(Event::ButtonPressed(Button::Left)) => {
+                let p = local?;
+                if !self.hit(bounds.size(), p) {
+                    return None;
+                }
+                state.start = Some((p.x, 1.));
+                Some(canvas::Action::request_redraw().and_capture())
+            }
+            canvas::Event::Mouse(Event::CursorMoved { .. }) if state.start.is_some() => {
+                let (start, ratio) = state.start.as_mut()?;
+                let (_, r) = self.geometry(bounds.size());
+                *ratio = (1. + (local?.x - *start) / r.width).max(1. / self.width);
+                Some(canvas::Action::request_redraw().and_capture())
+            }
+            canvas::Event::Mouse(Event::ButtonReleased(Button::Left)) => {
+                let (_, ratio) = state.start.take()?;
+                if local.is_some() && (ratio - 1.).abs() * self.width > 0.1 {
+                    Some(
+                        canvas::Action::publish(Message::DragWordPicture(self.width * ratio))
+                            .and_capture(),
+                    )
+                } else {
+                    Some(canvas::Action::request_redraw().and_capture())
+                }
+            }
+            canvas::Event::Mouse(Event::CursorLeft)
+            | canvas::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                ..
+            }) => {
+                state.start.take()?;
+                Some(canvas::Action::request_redraw().and_capture())
+            }
+            _ => None,
+        }
+    }
+
+    fn draw(
+        &self,
+        state: &Drag,
+        renderer: &Renderer,
+        _: &Theme,
+        bounds: Rectangle,
+        _: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let (page, mut r) = self.geometry(bounds.size());
+        // tiny-skia composites images above vector geometry in the same frame.
+        // Keep the outline and handle in the page's image layer.
+        static BLUE: std::sync::OnceLock<image::Handle> = std::sync::OnceLock::new();
+        static TINT: std::sync::OnceLock<image::Handle> = std::sync::OnceLock::new();
+        let edge = BLUE.get_or_init(|| image::Handle::from_rgba(1, 1, vec![22, 103, 188, 255]));
+        frame.fill_rectangle(
+            Point::ORIGIN,
+            bounds.size(),
+            Color::from_rgb8(225, 230, 236),
+        );
+        frame.with_clip(Rectangle::with_size(bounds.size()), |f| {
+            f.draw_image(page, &self.handle);
+            if let Some((_, ratio)) = state.start {
+                r.width *= ratio;
+                r.height *= ratio;
+                let tint =
+                    TINT.get_or_init(|| image::Handle::from_rgba(1, 1, vec![22, 103, 188, 38]));
+                f.draw_image(r, tint);
+            }
+            let Rectangle {
+                x,
+                y,
+                width: w,
+                height: h,
+            } = r;
+            for rect in [
+                Rectangle {
+                    x: x - 1.,
+                    y: y - 1.,
+                    width: w + 2.,
+                    height: 2.,
+                },
+                Rectangle {
+                    x: x - 1.,
+                    y: y + h - 1.,
+                    width: w + 2.,
+                    height: 2.,
+                },
+                Rectangle {
+                    x: x - 1.,
+                    y,
+                    width: 2.,
+                    height: h,
+                },
+                Rectangle {
+                    x: x + w - 1.,
+                    y,
+                    width: 2.,
+                    height: h,
+                },
+                Rectangle {
+                    x: x + w - 6.,
+                    y: r.center_y() - 6.,
+                    width: 12.,
+                    height: 12.,
+                },
+            ] {
+                f.draw_image(rect, edge);
+            }
+        });
+        vec![frame.into_geometry()]
+    }
+
+    fn mouse_interaction(
+        &self,
+        state: &Drag,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if state.start.is_some()
+            || cursor
+                .position_in(bounds)
+                .is_some_and(|p| self.hit(bounds.size(), p))
+        {
+            mouse::Interaction::ResizingHorizontally
+        } else {
+            mouse::Interaction::default()
+        }
     }
 }

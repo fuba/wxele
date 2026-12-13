@@ -829,6 +829,42 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn word_picture_page_tracks_equal_images_and_restores_after_drag() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Document));
+        let mut doc = app.doc().clone();
+        doc.set_text("前後");
+        let raster = ::image::RgbaImage::from_pixel(80, 40, ::image::Rgba([10, 22, 123, 255]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        raster.write_to(&mut bytes, ::image::ImageFormat::Png).unwrap();
+        for offset in [0, "前".len()] {
+            formats::docx::inline_picture::insert(
+                &mut doc, 0, offset, bytes.get_ref().clone(), Some(72.),
+            ).unwrap();
+        }
+        let bounds = |doc: &Document, ordinal| {
+            let selected = formats::docx::inline_picture::select(doc, 0, ordinal, None).unwrap();
+            let (page, _, rect) = crate::layout::word_picture_page(
+                doc, &mut TextEngine::default(), &selected,
+            ).unwrap();
+            assert_eq!(page, 0);
+            rect
+        };
+        let first = bounds(&doc, 0);
+        let second = bounds(&doc, 1);
+        assert!(first[0] + first[2] < second[0], "{first:?} {second:?}");
+        *app.doc_mut() = doc;
+        app.sync();
+        let _ = app.update(Message::BrowseWordPicture(0));
+        let _ = app.update(Message::BrowseWordPicture(1));
+        let _ = app.update(Message::DragWordPicture(108.));
+        assert_eq!(bounds(app.doc(), 0)[2], first[2]);
+        assert_eq!(bounds(app.doc(), 1)[2..], [108., 54.]);
+        let _ = app.update(Message::Undo);
+        assert_eq!(bounds(app.doc(), 1), second);
+    }
+
+    #[test]
     fn word_inline_picture_preserves_unicode_position_size_and_history() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Document));
@@ -39341,6 +39377,7 @@ pub enum Message {
     CloseWordPicture,
     EditWordPictureWidth(String),
     ChangeWordPicture(bool),
+    DragWordPicture(f32),
     WordTableRow(WordTableRowEdit),
     WordTableCellFocus(usize),
     WordTableCellInput(usize, String),
@@ -54325,6 +54362,12 @@ impl App {
                 }
             }
             Message::ChangeWordPicture(remove) => self.change_word_picture(remove),
+            Message::DragWordPicture(width) => {
+                if let Some(panel) = &mut self.word_picture_panel {
+                    panel.width = crate::paper::custom_size_text(width);
+                    self.change_word_picture(false);
+                }
+            }
             Message::InsertWordPicture => {
                 if self.doc().read_only || self.doc().kind() != Kind::Document {
                     return Task::none();
@@ -67306,6 +67349,9 @@ impl App {
                 .into()
             }
             (WorkspacePane::Word, Content::Text(_)) => {
+                if let Some(page) = self.picture_page_view() {
+                    return row![page].extend(self.picture_sidebar()).height(Length::Fill).into();
+                }
                 let editor = text_editor(&self.editor)
                     .id("word-editor")
                     .highlight_with::<word_editor::WordHighlighter>(

@@ -2161,6 +2161,42 @@ pub(super) fn pages(
     paragraphs: &[Paragraph],
     engine: &mut TextEngine,
 ) -> Result<Vec<Page>> {
+    paginate_document(doc, paragraphs, engine, |_, _| {})
+}
+
+pub(crate) fn word_picture_page(
+    doc: &Document,
+    engine: &mut TextEngine,
+    selection: &crate::formats::docx::inline_picture::Selection,
+) -> Option<(usize, Page, [f32; 4])> {
+    let Content::Text(ps) = &doc.content else { return None };
+    let mut target = None;
+    let pages = paginate_document(doc, ps, engine, |blocks, pages| {
+        let Some(image) = blocks.pictures.get(selection.paragraph)
+            .and_then(|pictures| pictures.inline.iter().filter_map(|(_, image)| image.as_ref()).nth(selection.layout_index))
+        else { return };
+        if image.rotation != 0. || image.image.pixels != selection.image.image.pixels { return; }
+        for (index, page) in pages.iter().enumerate() {
+            for item in &page.draws {
+                if let Draw::Image { image: raster, x, y, w, h, rotation: 0. } = item
+                    && std::sync::Arc::ptr_eq(raster, &image.image)
+                {
+                    target = Some((index, [*x, *y, *w, *h]));
+                    return;
+                }
+            }
+        }
+    }).ok()?;
+    let (index, bounds) = target?;
+    Some((index, pages.into_iter().nth(index)?, bounds))
+}
+
+fn paginate_document(
+    doc: &Document,
+    paragraphs: &[Paragraph],
+    engine: &mut TextEngine,
+    mut located: impl FnMut(&tables::DocumentBlocks<'_>, &[Page]),
+) -> Result<Vec<Page>> {
     let sections = page_sections(doc, paragraphs.len())?;
     let has_headers = sections.iter().any(|section| section.headers.active());
     let mut page_numbers = notes::PageNumbers::new();
@@ -2341,6 +2377,7 @@ pub(super) fn pages(
         }
         let numbers_stable = resolved == page_numbers;
         if numbers_stable && (!has_headers || (stable && total == pages.len())) {
+            located(&content, &pages);
             return Ok(pages);
         }
         if !numbers_stable {

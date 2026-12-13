@@ -269,7 +269,7 @@ pub(super) struct DocumentBlocks<'a> {
     paragraphs: Cow<'a, [Paragraph]>,
     rich: Cow<'a, [Vec<crate::formats::word_runs::Span>]>,
     tables: Cow<'a, [Table]>,
-    pictures: Vec<crate::formats::docx_headers::BodyPictures>,
+    pub(super) pictures: Vec<crate::formats::docx_headers::BodyPictures>,
     settings: &'a Headers,
     notes: notes::PreparedNotes,
 }

@@ -55,6 +55,34 @@ matrix = ops[i-1].split()
 assert matrix[-1] == b"cm" and list(map(float, matrix[:4])) == [72, 0, 0, 45], matrix
 print("DOCX inline picture: Japanese cursor position, transparency and 25.4 mm PDF width verified.")
 PY
+# Drag the right edge in the page layout and check the saved print result.
+python3 - "$window" <<'PY'
+import ctypes as c, sys
+x = c.CDLL("libX11.so.6")
+x.XOpenDisplay.restype = x.XGetImage.restype = c.c_void_p
+display = c.c_void_p(x.XOpenDisplay(None))
+sample = c.c_void_p(x.XGetImage(display, int(sys.argv[1]), 276, 334, 1, 1, -1, 2))
+assert sample.value
+pixel = x.XGetPixel(sample, 0, 0) & 0xffffff
+assert pixel == 0x1667bc, f"Drag handle hidden: {pixel:06x}"
+PY
+move 276 334
+xdotool mousedown 1
+move 347 334
+xdotool mouseup 1
+sleep 0.7
+xdotool key ctrl+s
+sleep 1
+"$1" --export-print "$book" "$scratch/dragged.pdf"
+python3 - "$scratch/dragged.pdf" <<'PY'
+import sys, runpy
+from pathlib import Path
+ops = list(runpy.run_path("scripts/compare-business-prints.py")["commands"](Path(sys.argv[1])))
+i, = [i for i, op in enumerate(ops) if isinstance(op, tuple) and op[0] == "picture"]
+w, _, _, h = map(float, ops[i-1].split()[:4])
+assert abs(w - 108) < 1 and abs(h - w * 0.625) < 0.02, (w,h)
+print("Inline picture drag verified", w, h)
+PY
 # Reopen the panel at the paragraph, resize, remove, then undo.
 move 50 185
 xdotool click 1
@@ -96,7 +124,7 @@ for name in ["wide", "restored"]:
     ops = list(commands(root / (name + ".pdf")))
     i, = [i for i, op in enumerate(ops) if isinstance(op, tuple) and op[0] == "picture"]
     matrix = ops[i-1].split()
-    assert list(map(float, matrix[:4])) == [144, 0, 0, 90], (name, matrix)
+    assert all(abs(float(a)-b) < 0.001 for a, b in zip(matrix[:4], [144, 0, 0, 90], strict=True)), (name, matrix)
 with zipfile.ZipFile(root / "removed.docx") as z:
     assert b"wp:inline" not in z.read("word/document.xml")
     assert "word/media/wxele-picture-1.png" not in z.namelist()
