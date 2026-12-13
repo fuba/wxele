@@ -456,6 +456,45 @@ pub(crate) fn paste_table(
 }
 
 #[test]
+fn pasted_print_titles_only_repeat_a_complete_leading_block() {
+    use crate::model::{Content, Document, Kind};
+    use crate::sheet_clipboard::CopyBuffer;
+    let check = |titles: &str, visible: &[u32], merge: Option<&str>, expected: usize| {
+        let mut source = Document::new(Kind::Spreadsheet);
+        let Content::Sheets(sheets) = &mut source.content else { unreachable!() };
+        let sheet = &mut sheets[0];
+        sheet.print.repeat_rows = titles.into();
+        for row in 1..=6 {
+            sheet.ensure_cell(row, 1).input = format!("項目{row}");
+            sheet.ensure_cell(row, 2).input = row.to_string();
+        }
+        if let Some(area) = merge {
+            sheet.merges.push(area.into());
+        }
+        source.recalculate();
+        let selected = visible.iter().copied().collect();
+        let copy = CopyBuffer::copy_visible(&source, 0, (1, 1, 6, 2), Some(&selected)).unwrap();
+        let html = copy.html("test");
+        let mut doc = Document::new(Kind::Document);
+        paste_table(&mut doc, 0, copy.text(), Some(&html)).unwrap();
+        let package = super::docx::write(&doc).unwrap();
+        let tables = read(&package.get("word/document.xml").unwrap()).unwrap();
+        let rows = &tables.tables[0].rows;
+        assert_eq!(rows.len(), visible.len());
+        for (index, row) in rows.iter().enumerate() {
+            assert_eq!(row.header, index < expected, "{titles} {visible:?} {merge:?} row {index}");
+        }
+    };
+    check("1:2", &[1, 2, 3, 6], Some("A1:A2"), 2);
+    check("1:2", &[1, 3, 6], None, 1);
+    check("2:3", &[2, 3, 5], None, 2);
+    check("2:3", &[1, 2, 3, 5], None, 0);
+    check("1:2", &[1, 2, 3, 4], Some("A2:A3"), 0);
+    check("1:2", &[1, 2], None, 0);
+    check("1:1,3:3", &[1, 2, 3, 6], None, 1);
+}
+
+#[test]
 fn pasted_sheet_table_round_trips_merged_cells_shading_and_ruby() {
     use crate::model::{Content, Document, Kind, PhoneticRun, Style, ParagraphAlignment};
     let mut source = Document::new(Kind::Spreadsheet);
@@ -861,11 +900,17 @@ fn insert_cells(
         grid.push(grid.new_child("gridCol").with("w:w", &width.to_string()));
     }
     table.push(grid);
+    let header_rows = formats.header_rows;
     let mut formats = formats.cells.into_iter();
     let default_style = cell.style.clone();
     let mut values = values.into_iter().flatten().flatten();
-    for _ in 0..rows {
+    for index in 0..rows {
         let mut row = table.new_child("tr");
+        if index < header_rows {
+            let mut properties = row.new_child("trPr");
+            properties.push(properties.new_child("tblHeader"));
+            row.push(properties);
+        }
         for column in 0..columns {
             cell.text = values.next().unwrap_or_default();
             let format = formats.next().unwrap_or_default();

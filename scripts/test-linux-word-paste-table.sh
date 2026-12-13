@@ -27,10 +27,10 @@ launch() {
     sleep 1
 }
 export MODE=${2:-plain}
-if [[ $MODE == rich ]]; then
+if [[ $MODE == rich || $MODE == pages ]]; then
 # Supply known UTF-16 reading offsets and a merged heading in the source XLSX.
 python3 - "$scratch/table.xlsx" <<'PY'
-import sys, zipfile
+import os, sys, zipfile
 sheet = """<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
 <cols><col min="1" max="1" width="20" customWidth="1"/>
 <col min="2" max="3" width="10" customWidth="1"/></cols>
@@ -43,11 +43,22 @@ sheet = """<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/200
 <phoneticPr fontId="0" alignment="center" type="noConversion"/></is></c>
 <c r="B2"><v>3</v></c><c r="C2"><f>B2*120</f><v>360</v></c></row></sheetData>
 <mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells></worksheet>"""
+pages = os.environ["MODE"] == "pages"
+if pages:
+    detail = "".join(
+        f'<row r="{r}"><c r="A{r}" t="inlineStr"><is><t>明細{r:03}</t></is></c>'
+        f'<c r="B{r}"><v>1</v></c><c r="C{r}"><v>{r}</v></c></row>'
+        for r in range(3, 103)
+    )
+    sheet = sheet.replace("</sheetData>", detail + "</sheetData>")
 with zipfile.ZipFile("examples/売上集計.xlsx") as source, zipfile.ZipFile(sys.argv[1], "w") as dest:
     for name in source.namelist():
         data = source.read(name)
         if name == "xl/worksheets/wxele-sheet1.xml":
             data = sheet.encode()
+        if pages and name == "xl/workbook.xml":
+            titles = """<definedNames><definedName name="_xlnm.Print_Titles" localSheetId="0">'売上集計'!$1:$1</definedName></definedNames>"""
+            data = data.replace(b"</sheets>", b"</sheets>" + titles.encode())
         if name == "xl/styles.xml":
             data = data.replace(b"<bottom/>", b'<bottom style="double"><color rgb="FF346699"/></bottom>')
         dest.writestr(name, data)
@@ -81,7 +92,10 @@ table = root.find("{*}body/{*}tbl")
 assert table is not None
 rows = [["".join(t.text or "" for t in cell.iterfind(".//{*}t")) for cell in row.findall("{*}tc")]
         for row in table.findall("{*}tr")]
-rich = os.environ["MODE"] == "rich"
+pages = os.environ["MODE"] == "pages"
+rich = os.environ["MODE"] in ("rich", "pages")
+headers = [r.find("{*}trPr/{*}tblHeader") is not None for r in table.findall("{*}tr")]
+assert headers == [pages] + [False] * (len(rows) - 1), headers
 if rich:
     assert table.find("{*}tr/{*}tc/{*}p/{*}r/{*}rPr/{*}b") is not None, "Lost bold heading"
     assert table.find("{*}tr/{*}tc/{*}tcPr/{*}gridSpan") is not None
@@ -103,11 +117,27 @@ if rich:
     assert edge is not None and edge.get(val) == "double"
     assert edge.get(val.replace("}val", "}color")) == "346699"
     assert ruby.find("{*}rt/{*}r/{*}t").text == "えんぴつ"
-    assert rows == [["品名","合計"], ["😀えんぴつ鉛筆","3","360"]], rows
+    assert rows[:2] == [["品名","合計"], ["😀えんぴつ鉛筆","3","360"]], rows
 else:
     assert rows == [["品名","個数","合計"], ["鉛筆","3","360"]], rows
 commands = runpy.run_path("scripts/compare-business-prints.py")["commands"]
 items = list(commands(Path(sys.argv[2])))
+if pages:
+    assert len(rows) == 102
+    printed = []
+    for op in items:
+        if isinstance(op, tuple) and op[0] == "page":
+            printed.append("")
+        elif isinstance(op, str):
+            printed[-1] += op
+    relevant = [page for page in printed if "明細" in page]
+    assert len(relevant) >= 2
+    assert all(page.count("品名") == page.count("合計") == 1
+               and page.index("品名") < page.index("明細") for page in relevant), relevant
+    import re
+    details = re.findall(r"明細[0-9]+", "".join(printed))
+    assert details == [f"明細{r:03}1{r}" for r in range(3, 103)], details
+    print("Repeated merged header and 100 ordered detail lines verified across", len(relevant), "pages.")
 if rich:
     glyph = items.index("筆")
     assert items[glyph-4] == b"0.8 0.2 0.13333334 rg", items[glyph-4:glyph]

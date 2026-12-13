@@ -95,6 +95,7 @@ pub struct CopyBuffer {
     transpose_source: Option<(Vec<u32>, u32)>,
     compact_merges: Vec<PrintArea>,
     column_widths: Vec<f32>,
+    header_rows: usize,
     pub(crate) sheet_name: String,
     pub(crate) names: Vec<String>,
     pub(crate) cells: Vec<Cell>,
@@ -1145,7 +1146,19 @@ impl CopyBuffer {
             }
             lines.push(row.join("\t"));
         }
+        // Word can repeat only a leading block of rows. Count the rows actually
+        // copied, since a filter can omit rows from either end of the titles.
+        let titles = crate::model::print_title_ranges(&s.print.repeat_rows, false)
+            .unwrap_or_default();
+        let mut titles = titles.into_iter().peekable();
+        let header_rows = source_rows.iter().take_while(|&&row| {
+            while titles.peek().is_some_and(|&(_, end)| end < row) {
+                titles.next();
+            }
+            titles.peek().is_some_and(|&(start, _)| start <= row)
+        }).count();
         let mut buffer = Self {
+            header_rows,
             area,
             source_rows,
             transpose_source: None,
@@ -1317,8 +1330,13 @@ impl CopyBuffer {
         } else {
             String::new()
         };
+        let headers = if self.header_rows > 0 && self.header_rows < self.source_rows.len() {
+            format!(r#" data-wxele-header-rows="{}""#, self.header_rows)
+        } else {
+            String::new()
+        };
         let mut html = format!(
-            "<html><body><table data-wxele-copy=\"{}\" data-wxele-date-system=\"{epoch}\" data-wxele-widths=\"{widths}\" style=\"border-collapse:collapse\">",
+            "<html><body><table data-wxele-copy=\"{}\" data-wxele-date-system=\"{epoch}\" data-wxele-widths=\"{widths}\"{headers} style=\"border-collapse:collapse\">",
             escape(token)
         );
         let width = (self.area.3 - self.area.1 + 1) as usize;
@@ -1522,6 +1540,7 @@ impl CopyBuffer {
         }
         let mut rotated = self.clone();
         rotated.area = (1, 1, width, height);
+        rotated.header_rows = 0;
         let rows = std::mem::replace(&mut rotated.source_rows, (1..=width).collect());
         rotated.transpose_source = Some((rows, left));
         let mut cells = std::mem::take(&mut rotated.cells);
@@ -2564,6 +2583,7 @@ fn clipboard_appearance(cell: &formats::Element) -> Option<Style> {
 }
 
 struct ClipboardTable {
+    header_rows: usize,
     widths: Option<Vec<f32>>,
     cells: Vec<Vec<ClipboardCell>>,
     merges: Vec<(usize, usize, usize, usize)>,
@@ -2713,6 +2733,7 @@ fn clipboard_cell(
 fn clipboard_table(html: &str, values: &[Vec<String>]) -> Option<ClipboardTable> {
     if html.len() > MAX_TEXT
         || !(html.contains("<ruby>")
+            || html.contains(" data-wxele-header-rows=")
             || html.contains(" data-wxele-font=")
             || html.contains(" data-wxele-rich-text=")
             || html.contains(" data-wxele-alignment=")
@@ -2743,6 +2764,10 @@ fn clipboard_table(html: &str, values: &[Vec<String>]) -> Option<ClipboardTable>
             .map(str::parse::<f32>).collect::<std::result::Result<Vec<_>, _>>().ok())
         .filter(|v| v.len() == width && v.iter().all(|x| x.is_finite() && *x >= 0.));
     let mut imported = ClipboardTable {
+        header_rows: table.attr("data-wxele-header-rows")
+            .and_then(|raw| raw.parse::<usize>().ok())
+            .filter(|&count| count < height)
+            .unwrap_or(0),
         widths,
         cells: values
             .iter()
@@ -2807,6 +2832,7 @@ pub(crate) struct WordCellFormat {
 
 #[derive(Default)]
 pub(crate) struct WordTableFormat {
+    pub header_rows: usize,
     pub cells: Vec<WordCellFormat>,
     pub widths: Option<Vec<f32>>,
 }
@@ -2816,6 +2842,14 @@ pub(crate) fn word_cell_formats(
     values: &[Vec<String>],
 ) -> Option<WordTableFormat> {
     let table = clipboard_table(html, values)?;
+    // Repeating half of a vertical merge would detach its continuation cells.
+    let header_rows = if table.merges.iter().any(|&(top, _, bottom, _)| {
+        top < table.header_rows && bottom >= table.header_rows
+    }) {
+        0
+    } else {
+        table.header_rows
+    };
     let width = values.first()?.len();
     let mut cells = table.cells.into_iter().flatten().map(|mut cell| {
         if cell.phonetic_hidden {
@@ -2868,7 +2902,7 @@ pub(crate) fn word_cell_formats(
             }
         }
     }
-    Some(WordTableFormat { cells, widths: table.widths })
+    Some(WordTableFormat { header_rows, cells, widths: table.widths })
 }
 
 pub(crate) fn paste_text_with_html(

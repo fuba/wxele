@@ -81,6 +81,7 @@ run_case single-row-home
 run_case linked-summary xlsx refresh
 run_case linked-summary xls refresh
 run_case word-paste-table rich
+run_case word-paste-table pages
 run_case transpose xlsx
 run_case transpose xls
 run_case monthly-sales 2024-02
