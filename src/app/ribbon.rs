@@ -3162,6 +3162,20 @@ impl App {
                     .spacing(4)
                     .align_y(iced::Alignment::Center),
                 );
+                let margins = settings.page_margins();
+                let presets = super::PreviewMargin::OPTIONS;
+                let selected = presets.iter().copied().find(|p| p.matches(margins));
+                let picker = pick_list(presets, selected, Message::PreviewMargin)
+                    .placeholder("個別設定")
+                    .text_size(ui_runtime::preview_toolbar(kind, 0).text_size)
+                    .padding([4, 6])
+                    .width(108)
+                    .style(toolbar_picker);
+                header = header.push(
+                    row![text("四辺の余白").size(13), picker]
+                        .spacing(4)
+                        .align_y(iced::Alignment::Center),
+                );
             }
         }
         let header: Element<'_, Message> = if split_tabs {

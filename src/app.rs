@@ -52,6 +52,29 @@ enum SheetMergeAction {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreviewMargin(u16);
+
+impl PreviewMargin {
+    const OPTIONS: [Self; 5] = [Self(100), Self(127), Self(150), Self(200), Self(250)];
+
+    fn points(self) -> f32 {
+        f32::from(self.0) * 72. / 254.
+    }
+
+    fn matches(self, margins: PageMargins) -> bool {
+        [margins.left, margins.right, margins.top, margins.bottom]
+            .iter()
+            .all(|side| (*side - self.points()).abs() < 0.001)
+    }
+}
+
+impl std::fmt::Display for PreviewMargin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} mm", f32::from(self.0) / 10.)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewScale {
     Actual,
     Width,
@@ -19960,6 +19983,33 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn preview_margin_preserves_header_footer_and_undo_restores_asymmetry() {
+        let mut app = app();
+        app.settings_mut().range = "A1:H55".into();
+        let original = PageMargins {
+            left: 40., right: 30., top: 60., bottom: 50., header: 16., footer: 13.,
+        };
+        app.settings_mut().margins = Some(original);
+        assert!(!PreviewMargin::OPTIONS.iter().any(|p| p.matches(original)));
+        assert!(app.build_preview(), "{}", app.status);
+        let preset = PreviewMargin(200);
+        let _ = app.update(Message::PreviewMargin(preset));
+        assert!(app.preview);
+        let updated = app.settings().page_margins();
+        assert!(preset.matches(updated));
+        assert_eq!((updated.header, updated.footer), (16., 13.));
+        let _ = app.update(Message::PreviewMargin(preset));
+        assert_eq!(app.tabs[0].undo.len(), 1);
+        app.clear_preview_pages();
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.settings().page_margins(), original);
+        app.doc_mut().read_only = true;
+        assert!(app.build_preview());
+        let _ = app.update(Message::PreviewMargin(preset));
+        assert_eq!(app.settings().page_margins(), original);
+    }
+
+    #[test]
     fn preview_scale_changes_only_displayed_sheet_and_keeps_preview_open() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
@@ -38647,6 +38697,7 @@ pub enum Message {
     PreviewScale(PreviewScale),
     PreviewLandscape(bool),
     PreviewPaper(String),
+    PreviewMargin(PreviewMargin),
     PreviewWheel(crate::ui_abi::PreviewScroll, mouse::ScrollDelta),
     PreviewZoomWheel(f32, mouse::ScrollDelta),
     PreviewZoomModifier(bool),
@@ -46493,6 +46544,7 @@ impl App {
         let original = settings.clone();
         change(settings);
         if *settings == original { return; }
+        let margins_changed = settings.page_margins() != original.page_margins();
         let paper_changed = settings.paper != original.paper
             || settings.custom_paper != original.custom_paper;
         let scale_changed = settings.scale != original.scale
@@ -46505,6 +46557,10 @@ impl App {
         self.checkpoint(false);
         let Content::Sheets(sheets) = &mut self.doc_mut().content else { return };
         sheets[index].print = updated;
+        if margins_changed && index == self.sheet {
+            self.all_margins_draft = None;
+            self.margin_drafts[..4].fill(None);
+        }
         if paper_changed && index == self.sheet {
             self.sync_paper();
         }
@@ -52049,6 +52105,13 @@ impl App {
             }
             Message::PreviewPageDraft(value) => self.preview_page_draft = value,
             Message::PreviewScale(preset) => self.apply_preview_scale(preset),
+            Message::PreviewMargin(preset) => {
+                self.apply_preview_page_setup(|settings| {
+                    if !preset.matches(settings.page_margins()) {
+                        settings.set_body_margins(preset.points());
+                    }
+                });
+            }
             Message::PreviewPaper(stock) => {
                 if crate::paper::dimensions(&stock).is_some() {
                     self.apply_preview_page_setup(|settings| {
@@ -54810,14 +54873,7 @@ impl App {
                     return Task::none();
                 }
                 self.checkpoint(false);
-                let settings = self.settings_mut();
-                settings.margin = points;
-                if let Some(margins) = &mut settings.margins {
-                    margins.left = points;
-                    margins.right = points;
-                    margins.top = points;
-                    margins.bottom = points;
-                }
+                self.settings_mut().set_body_margins(points);
                 self.margin_drafts = Default::default();
                 self.clear_output_pagination();
                 self.persist();

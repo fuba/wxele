@@ -44,6 +44,8 @@ run_case print-fit preview
 run_case print-fit orientation
 run_case print-fit paper
 run_case print-fit paper "" xls
+run_case print-fit margins
+run_case print-fit margins "" xls
 run_case paste-values keyboard
 run_case monthly-sales 2024-02
 run_case monthly-sales 2025-02

@@ -2773,6 +2773,15 @@ impl PrintSettings {
         Ok(percent as u16)
     }
 
+    pub(crate) fn set_body_margins(&mut self, points: f32) {
+        self.margin = points;
+        if let Some(margins) = &mut self.margins {
+            margins.left = points;
+            margins.right = points;
+            margins.top = points;
+            margins.bottom = points;
+        }
+    }
     pub fn page_margins(&self) -> PageMargins {
         self.margins.unwrap_or(PageMargins {
             left: self.margin,

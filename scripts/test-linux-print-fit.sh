@@ -87,6 +87,10 @@ check_print() {
             one) click 1302 117 ;;
         esac
         sleep 0.8
+        if [[ $route == margins && $2 != one ]]; then
+            click 380 79
+            if [[ $2 == wide ]]; then click 380 221; else click 380 110; fi
+        fi
         export_file="$scratch/preview.pdf"
         click 105 28
         for attempt in {1..60}; do
@@ -107,7 +111,24 @@ check_print() {
 import json, pathlib, re, runpy, sys
 root = pathlib.Path(sys.argv[1])
 mode = sys.argv[2]
+settings = json.loads((root / "saved.json").read_text())["content"]["Sheets"][0]["print"]
 commands = runpy.run_path('scripts/compare-business-prints.py')['commands']
+if sys.argv[3] == "margins":
+    expected = (10 if mode == "actual" else 25) * 72 / 25.4
+    margins = settings.get("margins") or dict.fromkeys(("left","right","top","bottom"), settings["margin"])
+    for side in ("left","right","top","bottom"):
+        assert abs(margins[side] - expected) < 0.001, margins
+    # The first clip rectangle on each PDF page bounds the sheet body.
+    stream = iter(commands(root/"print.pdf"))
+    for op in stream:
+        if isinstance(op,tuple) and op[0] == "page":
+            _,_,w,h = map(float,next(stream).split())
+            assert next(stream) == b"q"
+            x,y,dx,dy,rect = next(stream).split()
+            assert rect == b"re"
+            edges = [float(x),float(y),w-float(x)-float(dx),h-float(y)-float(dy)]
+            assert all(abs(edge-expected) < 0.01 for edge in edges), edges
+    print("All four PDF margins (pt):", edges)
 if sys.argv[4] == "xls":
     assert (root / "book.xls").read_bytes()[:8] == bytes.fromhex("d0cf11e0a1b11ae1")
     if sys.argv[3] != "layout":
@@ -123,7 +144,6 @@ if sys.argv[4] == "xls":
                     assert abs(float(x)-float(y)) <= 0.02, (a,b)
                     delta = max(delta, abs(float(x)-float(y)))
         print("Maximum BIFF8 coordinate change (pt):", delta)
-settings = json.loads((root / 'saved.json').read_text())['content']['Sheets'][0]['print']
 landscape = sys.argv[3] == "orientation" and mode != "actual"
 assert settings["landscape"] == landscape, settings
 media = re.findall(rb"/MediaBox\s*\[0(?:\.0+)? 0(?:\.0+)? ([0-9.]+) ([0-9.]+)\]", (root/"print.pdf").read_bytes())
