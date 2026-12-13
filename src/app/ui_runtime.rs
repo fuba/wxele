@@ -7951,6 +7951,8 @@ mod tests {
                 (ReplaceArea as u8, false),
                 (ReplaceSheet as u8, false),
                 (ReplaceBook as u8, false),
+                (WholeCell as u8, true),
+                (SkipFormulas as u8, true),
             ]
         );
         assert_eq!(search_button(ReplaceAll).label, "全置換");

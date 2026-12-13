@@ -13,6 +13,7 @@ fn complete_graphemes(text: &str, range: &Range<usize>) -> bool {
 pub(crate) struct Search<'a> {
     needle: Cow<'a, str>,
     canonical: bool,
+    whole: bool,
 }
 
 impl<'a> Search<'a> {
@@ -22,7 +23,16 @@ impl<'a> Search<'a> {
         } else {
             Cow::Borrowed(needle)
         };
-        Self { needle, canonical }
+        Self { needle, canonical, whole: false }
+    }
+
+    pub(crate) fn whole_cell(mut self, enabled: bool) -> Self {
+        self.whole = enabled;
+        self
+    }
+
+    fn equals(&self, text: &str) -> bool {
+        text == self.needle || (self.canonical && text.nfc().eq(self.needle.chars()))
     }
 
     pub(crate) fn replace(&self, text: &str, replacement: &str) -> Option<String> {
@@ -54,6 +64,9 @@ impl<'a> Search<'a> {
     pub(crate) fn ranges(&self, text: &str) -> Vec<Range<usize>> {
         if self.needle.is_empty() {
             return Vec::new();
+        }
+        if self.whole {
+            return self.equals(text).then_some(0..text.len()).into_iter().collect();
         }
         let complete = |range: &Range<usize>| !self.canonical || complete_graphemes(text, range);
         if !self.canonical || is_nfc(text) {
@@ -104,6 +117,9 @@ impl<'a> Search<'a> {
     pub(crate) fn contains(&self, text: &str) -> bool {
         if self.needle.is_empty() {
             return false;
+        }
+        if self.whole {
+            return self.equals(text);
         }
         if !self.canonical || is_nfc(text) {
             return text

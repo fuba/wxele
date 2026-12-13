@@ -16540,6 +16540,21 @@ impl App {
                                     .width(spec.width)
                                     .into()
                             }
+                            S::WholeCell | S::SkipFormulas => {
+                                let spec = ui_runtime::search_field(item);
+                                let (checked, action): (bool, fn(bool) -> Message) = match item {
+                                    S::WholeCell => (self.search_whole_cell, Message::SearchWholeCell),
+                                    _ => (self.search_skip_formulas, Message::SearchSkipFormulas),
+                                };
+                                hint(
+                                    checkbox(checked)
+                                        .label(&spec.label)
+                                        .size(spec.height)
+                                        .text_size(spec.text_size)
+                                        .on_toggle_maybe(enabled.then_some(action)),
+                                    &spec.hint,
+                                )
+                            }
                             S::WordControls => {
                                 let spec = ui_runtime::search_field(item);
                                 hint(

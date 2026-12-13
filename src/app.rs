@@ -395,6 +395,41 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn whole_cell_search_skips_formulas_and_preserves_quoted_text_across_sheets() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss.push(Sheet::new("別紙"));
+        for sheet in ss {
+            for (row, value) in [(1, "がく"), (2, "=\"が\""), (3, "か\u{3099}"), (4, "'が")] {
+                sheet.ensure_cell(row, 2).input = value.into();
+            }
+        }
+        app.doc_mut().recalculate();
+        app.find = "が".into();
+        app.replacement = "001".into();
+        let _ = app.update(Message::SearchWholeCell(true));
+        let _ = app.update(Message::SearchSkipFormulas(true));
+        let _ = app.update(Message::FindNext);
+        assert_eq!(app.selected, (3, 2));
+        let _ = app.update(Message::Replace);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        for sheet in ss {
+            assert_eq!(sheet.cells["B1"].input, "がく");
+            assert_eq!(sheet.cells["B2"].input, "=\"が\"");
+            assert_eq!(sheet.cells["B3"].input, "001");
+            assert_eq!(sheet.cells["B4"].input, "'001");
+        }
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[1].cells["B3"].input, "か\u{3099}");
+        let _ = app.update(Message::SearchWholeCell(false));
+        let _ = app.update(Message::ReplaceSheet);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["B1"].input, "001く");
+        assert_eq!(ss[0].cells["B2"].input, "=\"が\"");
+    }
+
+    #[test]
     fn spreadsheet_replace_limits_scope_and_keeps_one_undo_step() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
@@ -38744,6 +38779,8 @@ pub enum Message {
     Find(String),
     Replacement(String),
     WordSearchControls(bool),
+    SearchWholeCell(bool),
+    SearchSkipFormulas(bool),
     FindNext,
     Replace,
     ReplaceArea,
@@ -40268,6 +40305,8 @@ pub struct App {
     find: String,
     replacement: String,
     word_search_controls: bool,
+    search_whole_cell: bool,
+    search_skip_formulas: bool,
     range: String,
     source_sheet: Option<(usize, usize)>,
     filter: String,
@@ -41438,6 +41477,8 @@ impl App {
             find: String::new(),
             replacement: String::new(),
             word_search_controls: false,
+            search_whole_cell: false,
+            search_skip_formulas: false,
             range: "A1:B6".into(),
             source_sheet: None,
             filter: String::new(),
@@ -49969,6 +50010,8 @@ impl App {
             Message::Paste | Message::Pasted(_) | Message::PastedRich(..) => {}
             Message::Find(s) => self.find = s,
             Message::Replacement(s) => self.replacement = s,
+            Message::SearchWholeCell(enabled) => self.search_whole_cell = enabled,
+            Message::SearchSkipFormulas(enabled) => self.search_skip_formulas = enabled,
             Message::WordSearchControls(enabled) => self.word_search_controls = enabled,
             Message::FindNext => return self.find_next(),
             Message::ReplaceWordSelection
@@ -49995,6 +50038,7 @@ impl App {
                     let mut sheet_changes = Vec::new();
                     let mut slide_changes = Vec::new();
                     if let Content::Sheets(sheets) = &self.doc().content {
+                        let search = search.whole_cell(self.search_whole_cell);
                         let mut compiler = match self
                             .is_legacy_xls()
                             .then(|| {
@@ -50022,11 +50066,23 @@ impl App {
                                 }) {
                                     continue;
                                 }
-                                let Some((input, ranges)) =
-                                    search.replace_with_ranges(&cell.input, &replacement)
+                                if self.search_skip_formulas && cell.input.starts_with('=') {
+                                    continue;
+                                }
+                                let quoted = self.search_whole_cell && cell.input.starts_with('\'');
+                                let source = if quoted { &cell.input[1..] } else { &cell.input };
+                                let Some((mut input, mut ranges)) =
+                                    search.replace_with_ranges(source, &replacement)
                                 else {
                                     continue;
                                 };
+                                if quoted {
+                                    if !input.is_empty() { input.insert(0, '\''); }
+                                    for range in &mut ranges {
+                                        range.start += 1;
+                                        range.end += 1;
+                                    }
+                                }
                                 if let Some(compiler) = &mut compiler
                                     && input.starts_with('=')
                                     && let Some((row, col)) = parse_address(address)
@@ -65058,12 +65114,20 @@ impl App {
         }
         let search = crate::text_search::Search::new(&self.find, true);
         if let Content::Sheets(ss) = &self.doc().content {
+            let search = search.whole_cell(self.search_whole_cell);
             let mut matches = ss[self.sheet]
                 .cells
                 .iter()
                 .filter(|(_, c)| {
-                    search.contains(&c.input)
-                        || (c.display != c.input && search.contains(&c.display))
+                    if self.search_skip_formulas && c.input.starts_with('=') {
+                        return false;
+                    }
+                    let source = if self.search_whole_cell {
+                        c.input.strip_prefix('\'').unwrap_or(&c.input)
+                    } else {
+                        &c.input
+                    };
+                    search.contains(source) || (c.display != source && search.contains(&c.display))
                 })
                 .filter_map(|(a, _)| parse_address(a))
                 .collect::<Vec<_>>();
