@@ -8746,6 +8746,31 @@ mod format_editor_tests {
         assert_eq!(app.selected, (200, 1));
     }
     #[test]
+    fn auto_sum_keeps_filtered_references_across_reload() {
+        let mut app = app();
+        app.paste_sheet("East\t2\t10\nWest\t8\t90\nEast\t3\t20\nEast\t4\t30", None);
+        let _ = app.update(Message::Filter("@A=East".into()));
+        let _ = app.update(Message::ApplyFilter);
+        app.select_cells((1, 1), (4, 3));
+        app.insert_auto_sum().unwrap();
+        assert!(app.filter_active);
+        assert!(app.status.contains("C5 = 60"), "{}", app.status);
+        assert!(app.insert_auto_sum().is_err());
+        for ext in ["xls", "xlsx"] {
+            let path = std::env::temp_dir().join(format!("{}.{ext}", crate::model::new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let doc = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let Content::Sheets(ss) = &doc.content else { unreachable!() };
+            assert_eq!(ss[0].cells["B5"].value, "9");
+            assert_eq!(ss[0].cells["C5"].input, "=SUM(C1,C3:C4)");
+        }
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert!(!ss[0].cells.contains_key("C5"));
+    }
+
+    #[test]
     fn auto_sum_handles_headers_and_multiple_columns_as_one_edit() {
         let mut app = app();
         app.paste_sheet("商品\t数量\t金額\n鉛筆\t2\t300\n手帳\t3\t750", None);
@@ -65293,7 +65318,11 @@ impl App {
                                     .style(|_, status| ribbon::toolbar_button(status))
                                     .on_press_maybe((!self.doc().read_only && self.cell_clipboard_available())
                                         .then_some(Message::AutoSum)),
-                                container(text("列ごとに合計。1行なら右へ、空きセルなら上か左を集計（Alt+=）").size(12))
+                                container(text(if self.filter_active && !self.filter.is_empty() {
+                                    "選択範囲の表示行を列ごとに合計。参照行は挿入時に固定（Alt+=）"
+                                } else {
+                                    "列ごとに合計。1行なら右へ、空きセルなら上か左を集計（Alt+=）"
+                                }).size(12))
                                     .padding(6).style(container::rounded_box),
                                 widget::tooltip::Position::Bottom,
                             ),

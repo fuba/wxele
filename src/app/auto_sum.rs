@@ -6,6 +6,7 @@ fn plan(
     sheet: &Sheet,
     (top, left, bottom, right): (u32, u32, u32, u32),
     limits: PointRC,
+    visible: Option<&std::collections::BTreeSet<u32>>,
 ) -> crate::Result<(PointRC, String)> {
     let blank = |r, c| {
         sheet
@@ -30,7 +31,7 @@ fn plan(
         Ok(())
     };
     let formula = |r, c, y, x| format!("=SUM({}:{})", address(r, c), address(y, x));
-    if top == bottom && left == right && blank(top, left) {
+    if visible.is_none() && top == bottom && left == right && blank(top, left) {
         check(top, left)?;
         let mut start = top;
         while start > 1 && numeric(start - 1, left) {
@@ -48,7 +49,7 @@ fn plan(
         }
         return Err("上または左に連続した数値がありません".into());
     }
-    if top == bottom && right > left {
+    if visible.is_none() && top == bottom && right > left {
         let dest = if blank(top, right) { right } else { right + 1 };
         let first = (left..dest)
             .find(|&c| numeric(top, c))
@@ -67,7 +68,9 @@ fn plan(
             continue;
         }
         last = last.max(r);
-        if numeric(r, c) {
+        if numeric(r, c)
+            && visible.is_none_or(|rows| rows.contains(&r) && sheet.column_width(c) > 0.)
+        {
             let first = starts.entry(c).or_insert(r);
             *first = (*first).min(r);
         }
@@ -80,7 +83,11 @@ fn plan(
             return Err("数値の列を連続して選択してください".into());
         }
         check(dest, column)?;
-        formulas.push(formula(start, column, last, column));
+        formulas.push(if let Some(rows) = visible {
+            filtered_formula(rows, start, last, column, limits.0 == 65536)?
+        } else {
+            formula(start, column, last, column)
+        });
     }
     Ok(((dest, first), formulas.join("\t")))
 }
@@ -90,31 +97,99 @@ impl App {
         if self.doc().read_only || !self.cell_clipboard_available() {
             return Err("編集可能なセルを選択してください".into());
         }
-        if self.filter_active && !self.filter.is_empty() {
-            return Err("SUM は絞り込み対象外の行も含みます。表示行だけの合計は画面下の「合計」をクリックしてコピーできます".into());
-        }
+
         self.check_cell_input()?;
         self.commit();
         let Content::Sheets(ss) = &self.doc().content else {
             unreachable!()
         };
+        let visible = self.filtered_sheet_rows(&ss[self.sheet]);
         let (at, formulas) = plan(
             &ss[self.sheet],
             self.selected_range(),
             self.doc().sheet_cell_limits(),
+            visible.as_deref(),
         )?;
         let mut next = self.doc().clone();
         let (row, col, last, right) =
             crate::sheet_clipboard::paste_text(&mut next, self.sheet, at, &formulas)?;
+        self.validate_transfer(&next, (row, col, last, right), None)?;
         self.checkpoint_sheet_selection();
         self.tabs[self.active].doc = next;
-        self.selected = (row, col);
-        self.end = (last, right);
+        if visible.is_none() {
+            self.selected = (row, col);
+            self.end = (last, right);
+        }
         self.refresh_automatic_sheet_dimensions();
         self.sync_cell();
         self.reveal_grid_cell(self.selected);
         self.persist();
-        self.status = "合計式を挿入しました（非表示の行・列を含む）".into();
+        self.status = if visible.is_some() {
+            let Content::Sheets(ss) = &self.doc().content else {
+                unreachable!()
+            };
+            let totals = (col..=right)
+                .take(4)
+                .map(|c| {
+                    format!(
+                        "{} = {}",
+                        address(row, c),
+                        ss[self.sheet]
+                            .cell(row, c)
+                            .map_or("", |v| v.display.as_str())
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("、");
+            format!(
+                "表示行の合計（参照行固定） {totals}{}",
+                if right - col >= 4 { " ほか" } else { "" }
+            )
+        } else {
+            "合計式を挿入しました（非表示の行・列を含む）".into()
+        };
         Ok(())
     }
+}
+
+fn filtered_formula(
+    rows: &std::collections::BTreeSet<u32>,
+    start: u32,
+    last: u32,
+    col: u32,
+    legacy: bool,
+) -> crate::Result<String> {
+    // The view filter is not stored in the workbook. Keep real references so
+    // edits recalculate in other spreadsheet applications as well.
+    let max_len = if legacy { 1024 } else { 8192 };
+    let mut refs = Vec::new();
+    let mut it = rows.range(start..=last).copied().peekable();
+    let mut bytes = 0;
+    while let Some(a) = it.next() {
+        let mut z = a;
+        while it.peek() == Some(&(z + 1)) {
+            z = it.next().unwrap();
+        }
+        let mut part = address(a, col);
+        if z > a {
+            part.push(':');
+            part.push_str(&address(z, col));
+        }
+        bytes += part.len() + 1;
+        if bytes > max_len {
+            return Err("合計式が長すぎます。範囲を小さくしてください".into());
+        }
+        refs.push(part);
+    }
+    // BIFF8 SUM supports at most 30 arguments.
+    let limit = if legacy { 30 } else { 255 };
+    let parts = refs
+        .chunks(limit)
+        .map(|chunk| format!("SUM({})", chunk.join(",")))
+        .collect::<Vec<_>>();
+    let result = format!("={}", parts.join("+"));
+    if result.len() > max_len {
+        return Err("合計式が長すぎます。範囲を小さくしてください".into());
+    }
+    Ok(result)
 }

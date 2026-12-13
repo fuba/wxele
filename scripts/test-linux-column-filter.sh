@@ -103,6 +103,10 @@ xdotool type --delay 90 '777'
 sleep 0.3
 xdotool key ctrl+Return
 sleep 0.5
+click 165 225
+xdotool key --delay 150 shift+Down alt+equal
+sleep 0.5
+check 85 東京
 choose 85 0
 check 85 地域
 click 165 225
@@ -111,4 +115,10 @@ sleep 0.45
 result=$(timeout 3 xclip -selection clipboard -o)
 printf 'Amounts after Ctrl+Enter: %s\n' "$result"
 test "$result" = $'500\n777\n900\n777'
+click 165 225
+xdotool key --delay 100 Down Down Down Down Down ctrl+c
+sleep 0.45
+result=$(timeout 3 xclip -selection clipboard -o)
+printf 'SUM after clearing Tokyo filter: %s\n' "$result"
+test "$result" = 1554
 ISOLATED
