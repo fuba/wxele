@@ -66,11 +66,25 @@ if grep -Fq '"input": "=C4*D4"' "$scratch/check.json"; then
     exit 1
 fi
 echo 'Copied formulas to the right and undid the fill.'
+key ctrl+Home Down
 key ctrl+h
 xdotool type --delay 80 Pen
 click 330 68
 xdotool type --delay 80 Ink
-click 477 68
+click 484 68
+save_check Ink東京
+grep -Fq 'Pen韓国' "$scratch/check.json"
+key ctrl+z
+save_check Pen東京
+echo 'Range replacement kept the second match intact.'
+click 568 68
+save_check Ink東京
+grep -Fq 'Ink韓国' "$scratch/check.json"
+key ctrl+z
+save_check Pen東京
+grep -Fq 'Pen韓国' "$scratch/check.json"
+echo 'Sheet replacement changed both rows.'
+click 660 68
 save_check Ink東京
 grep -Fq 'Ink韓国' "$scratch/check.json"
 key ctrl+z

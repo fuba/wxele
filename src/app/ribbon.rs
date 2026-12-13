@@ -16296,10 +16296,12 @@ impl App {
                                     &spec.hint,
                                 )
                             }
-                            S::FindNext | S::ReplaceSelection | S::ReplaceAll => {
+                            S::FindNext | S::ReplaceSelection | S::ReplaceAll | S::ReplaceArea | S::ReplaceSheet | S::ReplaceBook => {
                                 let message = match item {
                                     S::FindNext => Message::FindNext,
                                     S::ReplaceSelection => Message::ReplaceWordSelection,
+                                    S::ReplaceArea => Message::ReplaceArea,
+                                    S::ReplaceSheet => Message::ReplaceSheet,
                                     _ => Message::Replace,
                                 };
                                 let spec = ui_runtime::search_button(item);

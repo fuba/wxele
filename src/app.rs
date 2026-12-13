@@ -349,6 +349,37 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn spreadsheet_replace_limits_scope_and_keeps_one_undo_step() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        for (r, c) in [(1, 2), (2, 2), (1, 3)] {
+            ss[0].ensure_cell(r, c).input = "商品A".into();
+        }
+        ss[0].heights.insert(2, 0.);
+        let mut other = ss[0].clone();
+        other.name = "別紙".into();
+        ss.push(other);
+        app.doc_mut().recalculate();
+        app.select_cells((1, 2), (2, 2));
+        app.find = "商品A".into();
+        app.replacement = "商品B".into();
+        for (action, expected) in [
+            (Message::ReplaceArea, [1, 0]),
+            (Message::ReplaceSheet, [3, 0]),
+            (Message::Replace, [3, 3]),
+        ] {
+            let _ = app.update(action);
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            for (sheet, count) in ss.iter().zip(expected) {
+                assert_eq!(sheet.cells.values().filter(|c| c.input == "商品B").count(), count);
+            }
+            assert_eq!(app.tabs[0].undo.len(), 1);
+            let _ = app.update(Message::Undo);
+            assert!(app.tabs[0].undo.is_empty());
+        }
+    }
+
+    #[test]
     fn numeric_validation_checks_direct_and_atomic_paste() {
         let mut app = app();
         let mut package = formats::xlsx::write(app.doc()).unwrap();
@@ -37891,6 +37922,8 @@ pub enum Message {
     WordSearchControls(bool),
     FindNext,
     Replace,
+    ReplaceArea,
+    ReplaceSheet,
     ReplaceWordSelection,
     CellHorizontal(String),
     CellIndent(u8),
@@ -48788,7 +48821,12 @@ impl App {
                 return self.replace_word(true);
             }
             Message::ReplaceWordSelection => {}
-            Message::Replace => {
+            Message::Replace | Message::ReplaceArea | Message::ReplaceSheet => {
+                let area_only = matches!(message, Message::ReplaceArea);
+                let local = area_only || matches!(message, Message::ReplaceSheet);
+                if local && self.doc().kind() != Kind::Spreadsheet {
+                    return Task::none();
+                }
                 if self.doc().read_only {
                     return Task::none();
                 }
@@ -48814,8 +48852,20 @@ impl App {
                                 return Task::none();
                             }
                         };
+                        let (top, left, bottom, right) = self.selected_range();
                         for (index, sheet) in sheets.iter().enumerate() {
+                            if local && index != self.sheet {
+                                continue;
+                            }
+                            let visible = area_only.then(|| self.filtered_sheet_rows(sheet)).flatten();
                             for (address, cell) in &sheet.cells {
+                                if area_only && !parse_address(address).is_some_and(|(r, c)| {
+                                    (top..=bottom).contains(&r) && (left..=right).contains(&c)
+                                        && visible.as_ref().is_none_or(|rows| rows.contains(&r))
+                                        && sheet.row_height(r) > 0. && sheet.column_width(c) > 0.
+                                }) {
+                                    continue;
+                                }
                                 let Some((input, ranges)) =
                                     search.replace_with_ranges(&cell.input, &replacement)
                                 else {
@@ -48855,6 +48905,7 @@ impl App {
                         self.status = "置換対象がありません".into();
                         return Task::none();
                     }
+                    let count = sheet_changes.len();
                     if !slide_changes.is_empty() {
                         let mut staged = self.doc().clone();
                         let Content::Slides(slides) = &mut staged.content else {
@@ -48888,24 +48939,47 @@ impl App {
                         self.checkpoint(false);
                         self.doc_mut().content = staged.content;
                     } else {
-                        self.checkpoint(false);
-                        let Content::Sheets(sheets) = &mut self.doc_mut().content else {
+                        let mut next = self.doc().clone();
+                        let Content::Sheets(sheets) = &mut next.content else {
                             unreachable!()
                         };
+                        let mut changed = Vec::with_capacity(count);
                         for (index, address, input, ranges) in sheet_changes {
+                            if let Some((r, c)) = parse_address(&address) {
+                                changed.push((index, r, c));
+                            }
                             sheets[index]
                                 .cells
                                 .get_mut(&address)
                                 .unwrap()
                                 .set_replaced_input(input, &ranges, &replacement);
                         }
+                        next.recalculate();
+                        for (index, r, c) in changed {
+                            if let Err(error) = self.validate_block(index, &next, (r, c, r, c), None, false) {
+                                let Content::Sheets(ss) = &next.content else { unreachable!() };
+                                self.status = format!("{}  {error}", ss[index].name);
+                                return Task::none();
+                            }
+                        }
+                        self.checkpoint_sheet_selection();
+                        self.doc_mut().content = next.content;
                     }
-                    self.recalculate_with_sheet_dimensions();
+                    if count == 0 {
+                        self.recalculate_with_sheet_dimensions();
+                    } else {
+                        self.refresh_automatic_sheet_dimensions();
+                    }
                     self.editor = text_editor::Content::with_text(&self.doc().text());
                     self.sync_cell();
                     self.sync_slide();
                     self.preview = false;
-                    self.status = "置換しました".into();
+                    self.status = if count == 0 {
+                        "置換しました".into()
+                    } else {
+                        let scope = if area_only { "選択範囲" } else if local { "シート" } else { "ブック" };
+                        format!("{scope}の {count} セルを置換しました")
+                    };
                     self.persist();
                 }
             }

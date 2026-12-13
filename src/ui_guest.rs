@@ -6065,13 +6065,18 @@ pub extern "C" fn ribbon_search(kind: i32, has_query: i32, read_only: i32) -> u6
     use ui_abi::SearchControl::*;
     ui_abi::SearchControl::ALL
         .into_iter()
-        .filter(|item| kind == 1 || !matches!(item, ReplaceSelection | WordControls))
+        .filter(|item| match item {
+            ReplaceArea | ReplaceSheet | ReplaceBook => kind == 0,
+            ReplaceAll => kind != 0,
+            ReplaceSelection | WordControls => kind == 1,
+            _ => true,
+        })
         .enumerate()
         .fold(0, |plan, (index, item)| {
             let enabled = match item {
                 FindNext => has_query != 0,
                 Replacement => read_only == 0,
-                ReplaceSelection | ReplaceAll => read_only == 0 && has_query != 0,
+                ReplaceSelection | ReplaceAll | ReplaceArea | ReplaceSheet | ReplaceBook => read_only == 0 && has_query != 0,
                 Query | WordControls => true,
             };
             let code = (item as u8 + 1) | (u8::from(enabled) * ui_abi::RIBBON_CONTROL_ENABLED);
@@ -6106,6 +6111,9 @@ pub extern "C" fn search_button(index: u32, part: u32) -> u64 {
         FindNext => ("次を検索", &FIND),
         ReplaceSelection => ("選択を置換", &REPLACE),
         ReplaceAll => ("全置換", &REPLACE),
+        ReplaceArea => ("範囲置換", &REPLACE),
+        ReplaceSheet => ("シート置換", &REPLACE),
+        ReplaceBook => ("ブック置換", &REPLACE),
     };
     match part {
         0 => word_decoration_string(label),

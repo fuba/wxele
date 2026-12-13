@@ -1351,16 +1351,22 @@ pub enum SearchControl {
     ReplaceSelection,
     ReplaceAll,
     WordControls,
+    ReplaceArea,
+    ReplaceSheet,
+    ReplaceBook,
 }
 
 impl SearchControl {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::Query,
         Self::FindNext,
         Self::Replacement,
         Self::ReplaceSelection,
         Self::ReplaceAll,
         Self::WordControls,
+        Self::ReplaceArea,
+        Self::ReplaceSheet,
+        Self::ReplaceBook,
     ];
 }
 

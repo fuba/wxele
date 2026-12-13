@@ -7905,7 +7905,9 @@ mod tests {
                 (Query as u8, true),
                 (FindNext as u8, false),
                 (Replacement as u8, true),
-                (ReplaceAll as u8, false),
+                (ReplaceArea as u8, false),
+                (ReplaceSheet as u8, false),
+                (ReplaceBook as u8, false),
             ]
         );
         assert_eq!(search_button(ReplaceAll).label, "全置換");
