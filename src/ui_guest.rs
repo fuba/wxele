@@ -5930,7 +5930,7 @@ pub extern "C" fn data_controls(read_only: i32, active: i32, section: i32) -> u6
     if section == DataSection::Summary as i32 {
         return u64::from_le_bytes([
             (SummaryRange as u8 + 1) | enable_sort,
-            SummaryGuide as u8 + 1,
+            (SummaryDetails as u8 + 1) | enable_sort,
             (Summarize as u8 + 1) | enable_sort,
             (CreatePivot as u8 + 1) | enable_sort,
             0,
@@ -6062,7 +6062,7 @@ pub extern "C" fn data_button(index: u32, part: u32) -> u64 {
             Some(ApplyFilter) => ("適用", &FILTER, button_metrics),
             Some(ClearFilter) => ("解除", &FILTER, button_metrics),
             Some(SummaryRange) => ("範囲 A1:B6", &[], [112, 0, 0, 12, 4, 0, 0, 0]),
-            Some(SummaryGuide) => ("左端列で分類・右端列を合計", &[], [0, 0, 0, 9, 0, 0, 0, 0]),
+            Some(SummaryDetails) => ("統計も出力", &[], [0, 0, 0, 12, 0, 0, 0, 0]),
             Some(Summarize) => ("項目別集計", &SUM, [46, 29, 17, 8, 1, 2, 0, 0]),
             Some(CreatePivot) => ("ピボット作成", &SUM, [54, 29, 17, 8, 1, 2, 0, 0]),
             Some(PivotRows) => ("分類列", &[], pivot_input(42)),

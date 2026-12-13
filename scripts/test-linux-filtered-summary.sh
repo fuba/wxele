@@ -62,6 +62,8 @@ keys ctrl+Home shift+Down shift+Down shift+Right shift+Right
 check_copy $'鉛筆\t東京\t100\n手帳\t東京\t200\n手帳\t東京\t50'
 keys ctrl+Home
 click 999 61
+export MODE=${2:-basic}
+if [[ $MODE == details ]]; then click 102 75; fi
 click 255 61
 keys ctrl+Home shift+Down shift+Down shift+Right
 check_copy $'項目\t合計\n手帳\t250\n鉛筆\t100'
@@ -78,7 +80,7 @@ for attempt in {1..60}; do
 done
 "$binary" --inspect "$scratch/book.xlsx" >"$scratch/book.json"
 python3 - "$scratch/book.json" <<'PY'
-import json, sys
+import json, sys, os
 sheets = json.load(open(sys.argv[1]))["content"]["Sheets"]
 assert len(sheets) == 3, [s["name"] for s in sheets]
 for sheet, expected in zip(sheets[1:], [{"手帳":"250", "鉛筆":"100"}, {"手帳":"650", "鉛筆":"1000"}]):
@@ -86,5 +88,17 @@ for sheet, expected in zip(sheets[1:], [{"手帳":"250", "鉛筆":"100"}, {"手�
     totals = {cells[f"A{r}"]["display"]:cells[f"B{r}"]["value"] for r in [2, 3]}
     print(sheet["name"], totals)
     assert totals == expected
+    if os.environ["MODE"] == "details":
+        assert cells["A4"]["display"] == "総合計"
+        expected_stats = [350, 3, 350/3, 50, 200] if totals["手帳"] == "250" else [1650, 5, 330, 50, 900]
+        for col, number in zip("BCDEF", expected_stats):
+            assert abs(float(cells[col+"4"]["value"]) - number) < 1e-9, cells[col+"4"]
+        assert cells["F1"]["display"] == "最大"
+        assert cells["A1"]["style"]["bold"]
+        if totals["手帳"] == "250":
+            assert cells["D4"]["display"] == "116.67", cells["D4"]
+        else:
+            assert cells["B4"]["display"] == "1,650", cells["B4"]
+        print("Saved statistics verified", expected_stats)
 PY
 ISOLATED

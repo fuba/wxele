@@ -7932,7 +7932,7 @@ mod tests {
                 controls,
                 [
                     (SummaryRange as u8, !read_only),
-                    (SummaryGuide as u8, false),
+                    (SummaryDetails as u8, !read_only),
                     (Summarize as u8, !read_only),
                     (CreatePivot as u8, !read_only)
                 ]

@@ -15919,10 +15919,17 @@ impl App {
                                     .width(spec.width),
                             );
                         }
-                        DataControl::SummaryGuide => {
+                        DataControl::SummaryDetails => {
                             let spec = ui_runtime::data_field(item);
                             summary_fields = summary_fields
-                                .push(text(&spec.label).size(spec.text_size))
+                                .push(hint(
+                                    checkbox(self.summary_details)
+                                        .label(&spec.label)
+                                        .size(14)
+                                        .text_size(spec.text_size)
+                                        .on_toggle_maybe(enabled.then_some(Message::SummaryDetails)),
+                                    "項目別集計に数値の件数・平均・最小・最大と総合計行を追加します",
+                                ))
                                 .push(hint(
                                     button(text("選択範囲を使用").size(12))
                                         .padding([2, 5])
@@ -15936,7 +15943,7 @@ impl App {
                             summary_buttons = summary_buttons.push(hint(
                                 described_command(spec, enabled.then_some(Message::Pivot))
                                     .style(|_, status| command_style(status, false)),
-                                &spec.label,
+                                "左端列で分類して右端列の数値を集計し、新しいシートに出力します",
                             ));
                             summary_buttons = summary_buttons.push(hint(
                                 checkbox(self.summary_visible_only)

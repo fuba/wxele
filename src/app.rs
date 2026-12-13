@@ -1501,6 +1501,60 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn detailed_summary_uses_all_numeric_rows_for_overall_average_and_preserves_print_setup() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+        for (i, (name, number)) in [
+            ("A", "10"), ("A", "=2*10"), ("B", "-3"), ("B", "'120"),
+            ("B", "0"), ("B", "8"), ("B", "500"),
+        ].into_iter().enumerate() {
+            let row = i as u32 + 1;
+            sheets[0].ensure_cell(row, 1).set_input(name.into());
+            sheets[0].ensure_cell(row, 2).set_input(number.into());
+        }
+        sheets[0].hidden_rows.insert(7);
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        app.range = "A1:B7".into();
+        let _ = app.update(Message::SummaryDetails(true));
+        let _ = app.update(Message::Pivot);
+        assert_eq!(app.sheet, 1, "{}", app.status);
+        for ext in ["xlsx", "xls"] {
+            let path = std::env::temp_dir().join(format!("stats-{}.{ext}", new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let reopened = formats::open(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let Content::Sheets(sheets) = reopened.content else { panic!() };
+            let summary = &sheets[1];
+            assert_eq!(summary.cells["A4"].display, "総合計");
+            assert_eq!(summary.cells["F1"].display, "最大");
+            assert!(summary.cells["A4"].style.bold);
+            assert_eq!(summary.print.repeat_rows, "1:1", "{ext}");
+            assert!(summary.print.fit_width);
+            for (address, expected) in [
+                ("D2", 15.), ("C3", 3.), ("E3", -3.), ("F3", 8.),
+                ("B4", 35.), ("C4", 5.), ("D4", 7.), ("E4", -3.), ("F4", 20.),
+            ] {
+                assert_eq!(summary.cells[address].number(), Some(expected), "{ext} {address}");
+            }
+        }
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.sheet, 0);
+        let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+        assert_eq!(sheets.len(), 1);
+    }
+
+    #[test]
+    fn numeric_summary_preserves_small_balances_when_large_amounts_cancel() {
+        let mut stats = NumericSummary::default();
+        for n in [1e16, 0.25, -1e16] {
+            stats.add(n);
+        }
+        assert_eq!(stats.total(), 0.25);
+        assert_eq!(stats.count, 3);
+    }
+
+    #[test]
     fn summary_keeps_displayed_item_names_literal() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
@@ -40274,6 +40328,7 @@ pub enum Message {
     RemoveShape,
     Chart,
     Pivot,
+    SummaryDetails(bool),
     SummaryVisibleOnly(bool),
     PivotRefreshOnLoad(bool),
     ToggleSelectedPivotSchedule,
@@ -40764,6 +40819,65 @@ struct FilteredSheetRows {
     ordered: std::rc::Rc<[u32]>,
 }
 
+#[derive(Default)]
+struct NumericSummary {
+    count: u32,
+    sum: f64,
+    correction: f64,
+    min: f64,
+    max: f64,
+}
+
+impl NumericSummary {
+    fn add(&mut self, value: f64) {
+        if self.count == 0 {
+            self.min = value;
+            self.max = value;
+        }
+        self.min = self.min.min(value);
+        self.max = self.max.max(value);
+        self.count += 1;
+        // Neumaier summation retains small amounts across large cancellations.
+        let next = self.sum + value;
+        self.correction += if self.sum.abs() >= value.abs() {
+            (self.sum - next) + value
+        } else {
+            (value - next) + self.sum
+        };
+        self.sum = next;
+    }
+
+    fn total(&self) -> f64 {
+        self.sum + self.correction
+    }
+
+    fn write_row(&self, sheet: &mut Sheet, row: u32, label: String, details: bool) {
+        sheet.ensure_cell(row, 1).input = label;
+        if !details {
+            sheet.ensure_cell(row, 2).input = self.total().to_string();
+        } else {
+            let average = self.total() / f64::from(self.count);
+            for (col, value) in [
+                (2, self.total()), (3, f64::from(self.count)), (4, average),
+                (5, self.min), (6, self.max),
+            ] {
+                let cell = sheet.ensure_cell(row, col);
+                cell.input = value.to_string();
+                // Keep very small values visible and never round the underlying number.
+                cell.style.number_format = if value.abs() >= 1e9 {
+                    "0.00E+00"
+                } else if value.fract() == 0. {
+                    "#,##0"
+                } else if col == 4 && value.abs() >= 0.01 {
+                    "#,##0.00"
+                } else {
+                    "General"
+                }.into();
+            }
+        }
+    }
+}
+
 struct SelectionSummary {
     sheet: (usize, usize),
     selection: [(u32, u32); 2],
@@ -41028,6 +41142,7 @@ pub struct App {
     source_sheet: Option<(usize, usize)>,
     filter: String,
     filter_active: bool,
+    summary_details: bool,
     summary_visible_only: bool,
     border_style: String,
     border_color: String,
@@ -42206,6 +42321,7 @@ impl App {
             source_sheet: None,
             filter: String::new(),
             filter_active: false,
+            summary_details: false,
             summary_visible_only: true,
             border_style: "実線（細）".into(),
             border_color: "#000000".into(),
@@ -62413,6 +62529,7 @@ impl App {
                 }
             }
             Message::Pivot => self.pivot(),
+            Message::SummaryDetails(details) => self.summary_details = details,
             Message::SummaryVisibleOnly(visible) => self.summary_visible_only = visible,
             Message::PivotCreateColumn(index, text) => {
                 if let Some(column) = self.pivot_create_columns.get_mut(index) {
@@ -65346,9 +65463,7 @@ impl App {
         let (top, left, bottom, right) = self.selected_range();
         let filtered = self.filtered_sheet_rows(sheet);
         let mut count = 0;
-        let mut numbers = 0;
-        let mut sum = 0.0_f64;
-        let mut correction = 0.0;
+        let mut stats = NumericSummary::default();
         let row_visible = |row| {
             filtered.as_deref().is_none_or(|rows| rows.contains(&row)) && sheet.row_height(row) > 0.
         };
@@ -65358,15 +65473,7 @@ impl App {
             {
                 count += 1;
                 if let Some(number) = cell.number() {
-                    numbers += 1;
-                    // Neumaier summation retains small amounts across large cancellations.
-                    let next = sum + number;
-                    correction += if sum.abs() >= number.abs() {
-                        (sum - next) + number
-                    } else {
-                        (number - next) + sum
-                    };
-                    sum = next;
+                    stats.add(number);
                 }
             }
         };
@@ -65399,7 +65506,8 @@ impl App {
                 }
             }
         }
-        let sum = sum + correction;
+        let sum = stats.total();
+        let numbers = stats.count;
         let count_item = SummaryItem {
             label: "件数",
             caption: format!("件数 {count}"),
@@ -66294,8 +66402,9 @@ impl App {
             self.status = "集計範囲が大きすぎます".into();
             return;
         }
-        let mut matched = 0usize;
-        let mut sums = std::collections::BTreeMap::<String, f64>::new();
+        let details = self.summary_details;
+        let mut overall = NumericSummary::default();
+        let mut sums = std::collections::BTreeMap::<String, NumericSummary>::new();
         if let Content::Sheets(ss) = &self.doc().content {
             let sheet = &ss[self.sheet];
             let filtered = self.filtered_sheet_rows(sheet);
@@ -66308,8 +66417,8 @@ impl App {
                 }
                 if let Some(value) = sheet.cell(row, d).and_then(Cell::number) {
                     let key = sheet.cell(row, b).map(|c| c.display.clone()).unwrap_or_default();
-                    *sums.entry(key).or_default() += value;
-                    matched += 1;
+                    sums.entry(key).or_default().add(value);
+                    overall.add(value);
                 }
             }
         }
@@ -66317,6 +66426,15 @@ impl App {
             self.status = "右端列に数値がありません".into();
             return;
         }
+        if sums.len() + 1 + usize::from(details) > self.doc().sheet_cell_limits().0 as usize {
+            self.status = "集計結果がシートの行数の上限を超えます".into();
+            return;
+        }
+        if sums.values().any(|v| !v.total().is_finite()) || details && !overall.total().is_finite() {
+            self.status = "集計結果が数値の範囲を超えます".into();
+            return;
+        }
+        let matched = overall.count;
         self.checkpoint_sheet_selection();
         if let Content::Sheets(ss) = &mut self.doc_mut().content {
             let mut name = "集計".to_string();
@@ -66326,35 +66444,31 @@ impl App {
                 name = format!("集計{n}")
             }
             let mut s = Sheet::new(&name);
-            s.cells.insert(
-                "A1".into(),
-                Cell {
-                    input: "項目".into(),
-                    ..Default::default()
-                },
-            );
-            s.cells.insert(
-                "B1".into(),
-                Cell {
-                    input: "合計".into(),
-                    ..Default::default()
-                },
-            );
-            for (i, (k, v)) in sums.into_iter().enumerate() {
-                s.cells.insert(
-                    address(i as u32 + 2, 1),
-                    Cell {
-                        input: if k.is_empty() { k } else { format!("'{k}") },
-                        ..Default::default()
-                    },
-                );
-                s.cells.insert(
-                    address(i as u32 + 2, 2),
-                    Cell {
-                        input: v.to_string(),
-                        ..Default::default()
-                    },
-                );
+            let headers = ["項目", "合計", "件数", "平均", "最小", "最大"];
+            for (index, label) in headers.iter().take(if details { 6 } else { 2 }).enumerate() {
+                s.ensure_cell(1, index as u32 + 1).input = (*label).into();
+            }
+            let last = sums.len() as u32 + 2;
+            for (i, (key, stats)) in sums.into_iter().enumerate() {
+                let label = if key.is_empty() { key } else { format!("'{key}") };
+                stats.write_row(&mut s, i as u32 + 2, label, details);
+            }
+            if details {
+                overall.write_row(&mut s, last, "総合計".into(), true);
+                for (index, width) in [120., 90., 50., 85., 80., 80.].into_iter().enumerate() {
+                    let col = index as u32 + 1;
+                    s.widths.insert(col, width);
+                    let header = &mut s.ensure_cell(1, col).style;
+                    header.bold = true;
+                    header.fill = Some([28, 94, 79]);
+                    header.color = [255; 3];
+                    let total = &mut s.ensure_cell(last, col).style;
+                    total.bold = true;
+                    total.fill = Some([218, 239, 231]);
+                }
+                s.print.repeat_rows = "1:1".into();
+                s.print.fit_width = true;
+                s.print.fit_pages = Some([1, 0]);
             }
             ss.push(s);
             self.sheet = ss.len() - 1;
