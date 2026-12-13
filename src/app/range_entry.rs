@@ -31,6 +31,7 @@ impl App {
             .then(|| formats::XlsFormulaCompiler::for_document(doc, sheets))
             .transpose()?;
         let mut changes = Vec::new();
+        let mut accepted = Default::default();
         let mut count = 0u64;
         let mut bytes = 0usize;
         for r in top..=bottom {
@@ -62,6 +63,7 @@ impl App {
                 {
                     continue;
                 }
+                self.check_list_batch(index, r, c, &input, &mut accepted)?;
                 if let Some(compiler) = &mut legacy {
                     compiler.check_cell(&input, &sheet.name, r, c)?;
                 }

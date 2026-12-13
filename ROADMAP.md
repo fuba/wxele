@@ -49,6 +49,8 @@
 ## 0.2 の現状
 
 - Enter と Tab で選択範囲を縦・横に連続入力。scripts/test-linux-sequential-entry.sh で B2:C3 の4セルを順方向・逆方向に9回編集し、XLSX の再読込後に範囲内の値と入力セル数を確認。
+- XLSX のリスト入力規則を読み込み、数式バーに候補を表示。scripts/test-linux-validation.sh で直接指定の候補、範囲参照、多言語、先頭ゼロ、数式に見える文字列、停止指定、Ctrl+Enter の一括拒否、保存後の規則保持を検証。
+
 
 - Ctrl+Enter で表示中の範囲に一括入力。scripts/test-linux-range-entry.sh で文字列と相対参照、取り消し・やり直し、XLSX と XLS の再読込、scripts/test-linux-column-filter.sh で絞り込み対象外の金額が変わらないことを確認。
 

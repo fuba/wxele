@@ -7,6 +7,7 @@ fn shape_factor_label(value: i32, reference: i32) -> String {
 mod chart_sheet;
 mod previous_version;
 mod delimited;
+mod list_validation;
 mod range_entry;
 mod column_ruby;
 mod slide_show;
@@ -345,6 +346,54 @@ mod format_editor_tests {
         assert_eq!(selected_command(&app), Command::Copy);
         let _ = app.update(key(Named::Escape));
         assert!(app.grid_context_menu.is_none());
+    }
+
+    #[test]
+    fn validation_choices_and_range_entry_respect_each_destination() {
+        let mut app = app();
+        let mut package = formats::Package::default();
+        let xml = r#"<worksheet><dataValidations>
+            <dataValidation type="list" sqref="B1 D1" showErrorMessage="1">
+                <formula1>"東京,大阪,00123,=1+2"</formula1>
+            </dataValidation>
+            <dataValidation type="list" sqref="B2:B3" showErrorMessage="1">
+                <formula1>$A2</formula1>
+            </dataValidation>
+            <dataValidation type="list" sqref="C1" showErrorMessage="1" allowBlank="1">
+                <formula1>Cities</formula1>
+            </dataValidation>
+            <dataValidation type="list" sqref="C2" showDropDown="1">
+                <formula1>"Yes,No"</formula1>
+            </dataValidation>
+        </dataValidations></worksheet>"#;
+        package.parts.insert("xl/workbook.xml".into(), br#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><definedNames>
+            <definedName name="Cities">$A$2:$A$3</definedName>
+        </definedNames></workbook>"#.to_vec());
+        package.parts.insert("test.xml".into(), xml.as_bytes().to_vec());
+        app.doc_mut().package = Some(std::sync::Arc::new(package));
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].source_part = Some("test.xml".into());
+        ss[0].ensure_cell(2, 1).input = "京都".into();
+        ss[0].ensure_cell(3, 1).input = "大阪".into();
+        app.doc_mut().recalculate();
+        app.select_cells((1, 2), (2, 2));
+        app.cell_input = "東京".into();
+        assert!(app.commit_range().unwrap_err().contains("B2"));
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert!(ss[0].cell(1, 2).is_none());
+        app.cancel_cell_draft();
+        app.select_cells((1, 3), (1, 3));
+        assert_eq!(app.list_choices().unwrap(), ["京都", "大阪"]);
+        app.cell_input = "東京".into();
+        assert!(app.check_cell_input().is_err());
+        app.cancel_cell_draft();
+        app.select_cells((2, 3), (2, 3));
+        assert!(app.list_choices().is_none());
+        app.select_cells((3, 2), (3, 2));
+        assert_eq!(app.list_choices().unwrap(), ["大阪"]);
+        app.select_cells((1, 4), (1, 4));
+        let _ = app.update(Message::ChooseListValue("=1+2".into()));
+        assert_eq!(app.cell_input, "'=1+2");
     }
 
     #[test]
@@ -37709,6 +37758,7 @@ pub enum Message {
     NavigateSheetPhonetic(bool),
     SheetPhoneticBaseDraft(String),
     SheetPhoneticOccurrenceDraft(String),
+    ChooseListValue(String),
     AddColumnRuby,
     ApplySheetPhonetic,
     RemoveSheetPhonetic,
@@ -39156,6 +39206,7 @@ pub struct App {
     overflow_index: std::cell::RefCell<Option<SheetOverflowIndex>>,
     sheet_note_cache: std::cell::RefCell<Option<SheetNoteCache>>,
     show_sheet_note: bool,
+    validation_cache: std::cell::RefCell<list_validation::Cache>,
     filtered_rows_cache: std::cell::RefCell<Option<FilteredSheetRows>>,
     selection_summary_cache: std::cell::RefCell<Option<SelectionSummary>>,
     section_page_number_draft: Option<(usize, String)>,
@@ -40769,6 +40820,7 @@ impl App {
             overflow_index: Default::default(),
             sheet_note_cache: Default::default(),
             show_sheet_note: false,
+            validation_cache: Default::default(),
             filtered_rows_cache: Default::default(),
             selection_summary_cache: Default::default(),
             print_range_draft: String::new(),
@@ -41830,6 +41882,11 @@ impl App {
     }
 
     fn check_cell_input(&self) -> crate::Result<()> {
+        if !self.doc().read_only && self.cell_clipboard_available() {
+            let origin = self.formula_origin();
+            let (r, c) = origin.selected;
+            self.check_list_value(origin.sheet, r, c, &self.cell_input)?;
+        }
         if self.doc().is_legacy_xls() {
             self.check_xls_cell_input()?;
         }
@@ -41925,6 +41982,10 @@ impl App {
             false
         };
         if changed {
+            if let Err(error) = self.check_list_value(sheet, r, c, &input) {
+                self.status = error;
+                return;
+            }
             self.checkpoint_sheet_selection();
             if let Some(snapshot) = self.tabs[self.active].undo.last_mut() {
                 snapshot.edited_cell = Some((r, c));
@@ -46564,6 +46625,7 @@ impl App {
                 }
             }
             Message::Save | Message::SaveAs => {
+                if !self.doc().is_legacy_xls() && let Some(task) = self.rejected_cell_input() { return task; }
                 let selecting_path =
                     self.path.trim().is_empty() || matches!(message, Message::SaveAs);
                 let mut path = if selecting_path {
@@ -60812,6 +60874,16 @@ impl App {
                     _ => unreachable!(),
                 }
             }
+            Message::ChooseListValue(value) => {
+                if !self.doc().read_only && self.cell_clipboard_available()
+                    && self.list_choices().is_some_and(|items| items.contains(&value)) {
+                    self.cell_input = if Cell::needs_text_prefix(&value) && value.parse::<f64>().is_err()
+                        || value.starts_with('0') && value.len() > 1 && value.bytes().all(|b| b.is_ascii_digit()) {
+                        format!("'{value}")
+                    } else { value };
+                    return self.update(Message::ApplyCellDraft);
+                }
+            }
             Message::AddColumnRuby => {
                 if let Err(error) = self.add_column_ruby() {
                     self.status = error;
@@ -64536,8 +64608,8 @@ impl App {
                     let text_size = u32::from(text_size);
                     let (caption, help) = if mode == FORMULA_RUBY_ADD {
                         (
-                            ui_runtime::formula_ruby_label(mode, false),
-                            ui_runtime::formula_ruby_label(mode, true),
+                            ui_runtime::formula_bar_label(mode, false),
+                            ui_runtime::formula_bar_label(mode, true),
                         )
                     } else if matches!(mode, FORMULA_RUBY_VISIBLE | FORMULA_RUBY_HIDDEN)
                         && let Some(reading) = reading
@@ -64548,7 +64620,7 @@ impl App {
                         if graphemes.next().is_some() {
                             label.push('…');
                         }
-                        let prefix = ui_runtime::formula_ruby_label(mode, false);
+                        let prefix = ui_runtime::formula_bar_label(mode, false);
                         (format!("{prefix}  {label}"), reading.to_owned())
                     } else {
                         return None;
@@ -64565,7 +64637,7 @@ impl App {
                         widget::tooltip::Position::Bottom,
                     );
                     let visibility_button = (toggle != 0).then(|| {
-                        button(text(ui_runtime::formula_ruby_label(mode, true)).size(text_size))
+                        button(text(ui_runtime::formula_bar_label(mode, true)).size(text_size))
                             .height(u32::from(height))
                             .padding([u16::from(vertical), u16::from(toggle_side)])
                             .style(|_, status| ribbon::toolbar_button(status))
@@ -64952,6 +65024,11 @@ impl App {
                                 .on_press_maybe(pending_input.then_some(Message::ApplyCellDraft)),
                             text("ƒx").size(14).color(Color::from_rgb8(76, 85, 98)),
                             formula_input,
+                            (editable && self.cell_clipboard_available() && !self.ruby_preedit)
+                                .then(|| self.list_choices()).flatten().map(|items| {
+                                    widget::pick_list(items, None::<String>, Message::ChooseListValue)
+                                        .placeholder(ui_runtime::formula_bar_label(crate::ui_abi::FORMULA_LIST_CHOICE, false)).width(82).text_size(13).padding([4, 6])
+                                }),
                             widget::tooltip(
                                 button(text("Σ 合計").size(13))
                                     .padding([4, 6])
@@ -64967,11 +65044,11 @@ impl App {
                                 (right == left + 1 && !self.doc().read_only && self.cell_clipboard_available()).then(|| {
                                     let id = crate::ui_abi::FORMULA_RUBY_COLUMN;
                                     widget::tooltip(
-                                        button(text(ui_runtime::formula_ruby_label(id, false)).size(13))
+                                        button(text(ui_runtime::formula_bar_label(id, false)).size(13))
                                             .padding([4, 6])
                                             .style(|_, status| ribbon::toolbar_button(status))
                                             .on_press(Message::AddColumnRuby),
-                                        container(text(ui_runtime::formula_ruby_label(id, true)).size(12))
+                                        container(text(ui_runtime::formula_bar_label(id, true)).size(12))
                                             .padding(6).style(container::rounded_box),
                                         widget::tooltip::Position::Bottom,
                                     )

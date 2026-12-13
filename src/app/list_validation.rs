@@ -1,0 +1,234 @@
+use super::*;
+use std::rc::Rc;
+use std::sync::{Arc, Weak};
+
+#[derive(Default)]
+pub(super) struct Cache {
+    package: Weak<formats::Package>,
+    part: String,
+    rules: Rc<Vec<Rule>>,
+}
+
+struct Rule {
+    areas: Vec<PrintArea>,
+    source: String,
+    dropdown: bool,
+    stop: bool,
+    blank: bool,
+    error: String,
+}
+
+fn read(doc: &Document, index: usize, package: &formats::Package, part: &str) -> Vec<Rule> {
+    let Some(data) = package.parts.get(part) else {
+        return vec![];
+    };
+    if !data.windows(15).any(|s| s == b"dataValidations") {
+        return vec![];
+    }
+    let Ok(xml) = package.get(part) else {
+        return vec![];
+    };
+    let Some(validations) = xml.child("dataValidations") else {
+        return vec![];
+    };
+    let mut names = None;
+    let mut rules = vec![];
+    for node in validations
+        .elements()
+        .filter(|n| n.local() == "dataValidation" && n.attr("type") == Some("list"))
+    {
+        let Some(formula) = node.child("formula1") else {
+            continue;
+        };
+        let text = formula.text();
+        let mut source = text.trim().trim_start_matches('=').trim().to_owned();
+        if !source.starts_with('"') && !source.contains('!') && range(&source).is_none() {
+            let entries =
+                names.get_or_insert_with(|| crate::defined_names::list(doc).unwrap_or_default());
+            let Some(value) = [Some(index), None]
+                .into_iter()
+                .find_map(|scope| {
+                    entries
+                        .iter()
+                        .find(|e| e.key.scope == scope && e.key.name.eq_ignore_ascii_case(&source))
+                })
+                .and_then(|e| e.formula.as_ref())
+            else {
+                continue;
+            };
+            source = value.trim().trim_start_matches('=').trim().to_owned();
+        }
+        let areas: Vec<_> = node
+            .attr("sqref")
+            .unwrap_or_default()
+            .split_whitespace()
+            .filter_map(range)
+            .collect();
+        if areas.is_empty() {
+            continue;
+        }
+        let yes = |key| matches!(node.attr(key), Some("1" | "true"));
+        rules.push(Rule {
+            areas,
+            source,
+            dropdown: !yes("showDropDown"),
+            stop: yes("showErrorMessage") && node.attr("errorStyle").unwrap_or("stop") == "stop",
+            blank: yes("allowBlank"),
+            error: node
+                .attr("error")
+                .unwrap_or("リストの候補から選択してください")
+                .to_owned(),
+        });
+    }
+    rules
+}
+
+impl Rule {
+    fn choices(&self, sheets: &[Sheet], index: usize, row: u32, col: u32) -> Option<Vec<String>> {
+        if let Some(text) = self
+            .source
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+        {
+            return Some(text.split(',').map(|s| s.replace("\"\"", "\"")).collect());
+        }
+        let (sheet, reference) =
+            if let Some((name, reference)) = split_sheet_reference(&self.source) {
+                (
+                    sheets.iter().find(|s| s.name.eq_ignore_ascii_case(&name))?,
+                    reference,
+                )
+            } else {
+                (&sheets[index], self.source.as_str())
+            };
+        let (base_r, base_c, _, _) = self.areas[0];
+        let shift = |address: &str| -> Option<(u32, u32)> {
+            let (r, c) = parse_address(address)?;
+            let r = if address.trim_start_matches('$').contains('$') {
+                r
+            } else {
+                r.checked_add(row)?.checked_sub(base_r)?
+            };
+            let c = if address.starts_with('$') {
+                c
+            } else {
+                c.checked_add(col)?.checked_sub(base_c)?
+            };
+            (r > 0 && c > 0 && r <= 1048576 && c <= 16384).then_some((r, c))
+        };
+        let (a, b) = reference.split_once(':').unwrap_or((reference, reference));
+        let (r, c) = shift(a)?;
+        let (z, d) = shift(b)?;
+        if (r != z && c != d) || r.abs_diff(z).max(c.abs_diff(d)) >= 32767 {
+            return None;
+        }
+        let mut choices = Vec::new();
+        for row in r.min(z)..=r.max(z) {
+            for col in c.min(d)..=c.max(d) {
+                if let Some(cell) = sheet.cell(row, col)
+                    && !cell.value.is_empty()
+                {
+                    choices.push(cell.value.clone());
+                }
+            }
+        }
+        Some(choices)
+    }
+}
+
+impl App {
+    fn list_rules(&self, index: usize) -> Option<Rc<Vec<Rule>>> {
+        let doc = self.doc();
+        let Content::Sheets(ss) = &doc.content else {
+            return None;
+        };
+        let part = ss.get(index)?.source_part.as_ref()?;
+        let package = doc.package.as_ref()?;
+        let mut cache = self.validation_cache.borrow_mut();
+        if cache.part != *part || !cache.package.ptr_eq(&Arc::downgrade(package)) {
+            cache.rules = Rc::new(read(doc, index, package, part));
+            cache.package = Arc::downgrade(package);
+            cache.part = part.clone();
+        }
+        Some(cache.rules.clone())
+    }
+
+    pub(super) fn list_choices(&self) -> Option<Vec<String>> {
+        let Content::Sheets(ss) = &self.doc().content else {
+            return None;
+        };
+        let (r, c) = self.selected;
+        let rules = self.list_rules(self.sheet)?;
+        let rule = rules
+            .iter()
+            .find(|rule| rule.dropdown && rule.contains(r, c))?;
+        rule.choices(ss, self.sheet, r, c).filter(|v| !v.is_empty())
+    }
+
+    pub(super) fn check_list_value(
+        &self,
+        index: usize,
+        r: u32,
+        c: u32,
+        input: &str,
+    ) -> crate::Result<()> {
+        self.check_list_batch(index, r, c, input, &mut Default::default())
+    }
+
+    // A Ctrl+Enter transaction has one literal value, or formulas. Only
+    // invariant lists may reuse the verdict for subsequent destinations.
+    pub(super) fn check_list_batch(
+        &self,
+        index: usize,
+        r: u32,
+        c: u32,
+        input: &str,
+        accepted: &mut std::collections::BTreeSet<usize>,
+    ) -> crate::Result<()> {
+        let Some(rules) = self.list_rules(index) else {
+            return Ok(());
+        };
+        let Content::Sheets(ss) = &self.doc().content else {
+            return Ok(());
+        };
+        if rules.is_empty()
+            || input.starts_with('=')
+            || ss[index]
+                .cell(r, c)
+                .map_or(input.is_empty(), |v| v.has_user_input(input))
+        {
+            return Ok(());
+        }
+        let value = input.strip_prefix('\'').unwrap_or(input);
+        for (id, rule) in rules.iter().enumerate() {
+            if !rule.stop || accepted.contains(&id) || !rule.contains(r, c) {
+                continue;
+            }
+            if value.is_empty() && rule.blank {
+                continue;
+            }
+            if let Some(items) = rule.choices(ss, index, r, c)
+                && !items.iter().any(|s| s.eq_ignore_ascii_case(value))
+            {
+                return Err(format!("{}  {}", address(r, c), rule.error));
+            }
+            let reference = rule.source.rsplit('!').next().unwrap_or("");
+            if rule.source.starts_with('"')
+                || reference
+                    .split(':')
+                    .all(|part| part.starts_with('$') && part[1..].contains('$'))
+            {
+                accepted.insert(id);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Rule {
+    fn contains(&self, r: u32, c: u32) -> bool {
+        self.areas
+            .iter()
+            .any(|&(a, b, z, d)| (a..=z).contains(&r) && (b..=d).contains(&c))
+    }
+}

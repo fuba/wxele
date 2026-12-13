@@ -204,7 +204,7 @@ struct UiRuntime {
     grid_fill_range: TypedFunc<(u32, u32, u32, u32, u32, u32), u64>,
     grid_fill_handle: TypedFunc<(f32, f32, f32, f32, f32), u64>,
     formula_ruby_preview: TypedFunc<(i32, i32, i32, i32), u64>,
-    formula_ruby_label: TypedFunc<(u32, i32), u64>,
+    formula_bar_label: TypedFunc<(u32, i32), u64>,
     grid_fill_handle_hit: TypedFunc<(f32, f32, f32, f32, f32, f32, f32, i32), i32>,
     grid_dimension_resize: TypedFunc<(f32, f32, f32, f32, f32, i32), u64>,
     grid_handle_release: TypedFunc<(i32, i32, i32), u32>,
@@ -513,7 +513,7 @@ impl UiRuntime {
             grid_fill_range: instance.get_typed_func(&store, "grid_fill_range")?,
             grid_fill_handle: instance.get_typed_func(&store, "grid_fill_handle")?,
             formula_ruby_preview: instance.get_typed_func(&store, "formula_ruby_preview")?,
-            formula_ruby_label: instance.get_typed_func(&store, "formula_ruby_label")?,
+            formula_bar_label: instance.get_typed_func(&store, "formula_bar_label")?,
             grid_fill_handle_hit: instance.get_typed_func(&store, "grid_fill_handle_hit")?,
             grid_dimension_resize: instance.get_typed_func(&store, "grid_dimension_resize")?,
             grid_handle_release: instance.get_typed_func(&store, "grid_handle_release")?,
@@ -1249,12 +1249,12 @@ pub(super) fn formula_ruby_preview(
     })
 }
 
-pub(super) fn formula_ruby_label(mode: u8, detail: bool) -> String {
+pub(super) fn formula_bar_label(mode: u8, detail: bool) -> String {
     UI.with_borrow_mut(|ui| {
         let label = ui
-            .formula_ruby_label
+            .formula_bar_label
             .call(&mut ui.store, (mode.into(), detail.into()))
-            .expect("read formula bar ruby label in Wasm");
+            .expect("read formula bar label in Wasm");
         ui.text(label)
     })
 }
@@ -1280,8 +1280,8 @@ fn formula_ruby_preview_keeps_readings_visible_during_editing() {
         &formula_ruby_preview(true, true, false, false)[..2],
         &[FORMULA_RUBY_VISIBLE, 0]
     );
-    assert_eq!(formula_ruby_label(FORMULA_RUBY_HIDDEN, true), "表示");
-    assert_eq!(formula_ruby_label(FORMULA_RUBY_VISIBLE, true), "隠す");
+    assert_eq!(formula_bar_label(FORMULA_RUBY_HIDDEN, true), "表示");
+    assert_eq!(formula_bar_label(FORMULA_RUBY_VISIBLE, true), "隠す");
 }
 
 pub(super) fn grid_fill_handle(

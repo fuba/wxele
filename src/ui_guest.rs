@@ -2578,9 +2578,10 @@ pub extern "C" fn formula_ruby_preview(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn formula_ruby_label(mode: u32, detail: i32) -> u64 {
+pub extern "C" fn formula_bar_label(mode: u32, detail: i32) -> u64 {
     use ui_abi::{FORMULA_RUBY_ADD, FORMULA_RUBY_HIDDEN, FORMULA_RUBY_VISIBLE};
     let label = match (mode as u8, detail != 0) {
+        (ui_abi::FORMULA_LIST_CHOICE, _) => "候補",
         (ui_abi::FORMULA_RUBY_COLUMN, false) => "右列からルビ",
         (ui_abi::FORMULA_RUBY_COLUMN, true) => "右列の読みを左列に追加します。既存のルビと非表示行は保持します",
         (FORMULA_RUBY_ADD, false) => "ルビを追加",
