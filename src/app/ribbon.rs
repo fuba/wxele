@@ -16073,11 +16073,20 @@ impl App {
                     )
                 };
                 view_groups[G::Workspace as usize] = Some(group("作業領域", commands(false)));
-                view_groups[G::Pages as usize] = Some(group(
-                    "ページの表示",
-                    text(format!("開いているファイル: {}", self.tabs.len())).size(11),
+                let active = crate::font_assets::portable_enabled();
+                let preference = checkbox(self.portable_next)
+                    .label("次回から同梱のみ")
+                    .size(14)
+                    .text_size(12)
+                    .on_toggle(Message::PortablePreference);
+                view_groups[G::DocumentFonts as usize] = Some(group(
+                    "文書のフォント",
+                    column![
+                        text(if active { "現在：同梱のみ" } else { "現在：通常" }).size(12),
+                        hint(preference, "再起動後、文書の配置に同梱フォントだけを使います。指定書体の代替により改行やページ数が変わることがあります。"),
+                    ].spacing(3).width(132),
                 ));
-                view_groups[G::Window as usize] = Some(group("ウィンドウ", commands(true)));
+                view_groups[G::Window as usize] = Some(group(format!("ウィンドウ（{}）", self.tabs.len()), commands(true)));
                 if let Content::Sheets(ss) = &self.doc().content {
                     let reference = checkbox(self.doc().r1c1_headings)
                         .label("列見出しを番号で表示")

@@ -4,6 +4,10 @@ use std::sync::OnceLock;
 // Freeze the document font source before any of the per-format caches are built.
 static PORTABLE: OnceLock<Option<cosmic_text::fontdb::Database>> = OnceLock::new();
 
+pub fn portable_enabled() -> bool {
+    PORTABLE.get().is_some_and(Option::is_some)
+}
+
 pub fn use_portable_fonts() -> Result<(), String> {
     let mut db = cosmic_text::fontdb::Database::new();
     for path in paths() {

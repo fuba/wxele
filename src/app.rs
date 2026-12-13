@@ -37846,6 +37846,7 @@ pub enum Message {
     TogglePrintSheet(String),
     RibbonTab(&'static str),
     ToggleRibbon,
+    PortablePreference(bool),
     UiScale(UiScale),
     StepUiScale(i32),
     RevealGridAfterLayout(UiScale, iced::Size),
@@ -39948,6 +39949,7 @@ pub struct App {
     ribbon_tab: &'static str,
     ribbon_prioritize_print_titles: bool,
     ribbon_collapsed: bool,
+    portable_next: bool,
     ui_scale: UiScale,
     reveal_active_ribbon_tab: bool,
     reveal_active_sheet_tab: bool,
@@ -40032,6 +40034,11 @@ fn save_as_suggests_modern_extension_for_legacy_document() {
 }
 
 impl App {
+    pub fn portable_preference() -> bool {
+        std::fs::read_to_string(recovery_path().with_file_name("portable-fonts"))
+            .is_ok_and(|value| value.trim() == "true")
+    }
+
     pub fn ui_scale_factor(&self) -> f32 {
         self.ui_scale.factor()
     }
@@ -40477,6 +40484,12 @@ impl App {
         app.ribbon_collapsed = std::env::args().any(|a| a == "--collapsed")
             || (app.capture_path.is_none() && load_ribbon_preference());
         app.ui_scale = initial_ui_scale;
+        if app.capture_path.is_none() {
+            app.portable_next = Self::portable_preference();
+            if app.portable_next && !crate::font_assets::portable_enabled() {
+                app.status = "同梱フォントを読み込めないため、通常のフォント設定で起動しました。".into();
+            }
+        }
         app.reveal_active_ribbon_tab = true;
         if app.capture_path.is_some()
             && let Some(index) = std::env::args()
@@ -41139,6 +41152,7 @@ impl App {
             ribbon_tab: "ホーム",
             ribbon_prioritize_print_titles: false,
             ribbon_collapsed: false,
+            portable_next: false,
             ui_scale: UiScale::default(),
             reveal_active_ribbon_tab: false,
             reveal_active_sheet_tab: false,
@@ -46666,6 +46680,22 @@ impl App {
                     )
                 {
                     self.status = format!("リボンの表示設定を保存できません: {error}");
+                }
+            }
+            Message::PortablePreference(enabled) => {
+                if enabled && crate::font_assets::paths().is_empty() {
+                    self.status = "配布版の fonts フォルダーが見つかりません。".into();
+                } else if !cfg!(test) && self.capture_path.is_none()
+                    && let Err(error) = save_display_preference("portable-fonts", enabled.to_string().as_bytes())
+                {
+                    self.status = format!("フォント設定を保存できません: {error}");
+                } else {
+                    self.portable_next = enabled;
+                    self.status = if enabled == crate::font_assets::portable_enabled() {
+                        "現在と同じフォント設定で次回も起動します。"
+                    } else {
+                        "フォント設定は Wxele の再起動後に反映されます。"
+                    }.into();
                 }
             }
             Message::UiScale(scale) => {

@@ -306,6 +306,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "macos")]
     let _finder_open_handler = wxele::macos_open::install();
     let capture = args.iter().any(|arg| arg == "--capture");
+    if !capture && !wxele::font_assets::portable_enabled() && App::portable_preference() {
+        // A missing or damaged font folder must not prevent startup.
+        let _ = wxele::font_assets::use_portable_fonts();
+    }
     let initial_ui_scale = if capture {
         UiScale::default()
     } else {

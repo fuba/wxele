@@ -6302,7 +6302,7 @@ pub extern "C" fn ribbon_view_groups(kind: u32, flags: u32) -> u64 {
         .into_iter()
         .chain([Scale])
         .chain(button)
-        .chain([Workspace, Pages, Window])
+        .chain([Workspace, DocumentFonts, Window])
         .chain(sheets.then_some(sheet_groups).into_iter().flatten())
         .enumerate()
         .fold(0, |packed, (index, group)| packed | ((group as u64 + 1) << (index * 4)))

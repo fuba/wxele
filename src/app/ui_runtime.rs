@@ -7923,7 +7923,7 @@ mod tests {
     fn wasm_view_groups_keep_the_ruby_editor_first_and_sheet_specific() {
         use ViewGroup::*;
         use crate::ui_abi::view_flags::{CHART_SHEET, RUBY_EDITOR_OPEN};
-        let shell = [Scale, Workspace, Pages, Window];
+        let shell = [Scale, Workspace, DocumentFonts, Window];
         let sheet = [WorkbookHeadings, ColumnDirection, DisplayItems, Objects, Gridlines, SheetVisibility];
         let groups = |kind, flags| view_groups(kind, flags).collect::<Vec<_>>();
         assert_eq!(groups(Kind::Document, RUBY_EDITOR_OPEN), shell);
