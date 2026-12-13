@@ -1,21 +1,54 @@
 use super::*;
 
-#[derive(Clone, Copy)]
-pub(super) struct ChartDrag {
-    pub index: usize,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DragObject {
+    Chart(usize),
+    Picture(usize),
+}
+
+impl DragObject {
+    pub(super) fn selected(chart: Option<usize>, picture: Option<usize>) -> Option<Self> {
+        match (chart, picture) {
+            (Some(i), None) => Some(Self::Chart(i)),
+            (None, Some(i)) => Some(Self::Picture(i)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn preview(self, sheet: &Sheet, bounds: [f32; 4]) -> [f32; 4] {
+        match self {
+            Self::Chart(_) => bounds,
+            Self::Picture(i) => rotated_bounds(bounds, sheet.pictures[i].rotation),
+        }
+    }
+}
+
+fn rotated_bounds([x, y, w, h]: [f32; 4], rotation: f32) -> [f32; 4] {
+    let (s, c) = layout::rotation_trig(rotation);
+    let width = w * c.abs() + h * s.abs();
+    let height = h * c.abs() + w * s.abs();
+    [x + (w - width) / 2., y + (h - height) / 2., width, height]
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DrawingDrag {
+    pub object: DragObject,
     // Physical edges: -1 = left/top, +1 = right/bottom, [0, 0] = move.
     pub edges: [i8; 2],
     pub start: Point,
     pub current: Point,
 }
 
-impl ChartDrag {
+impl DrawingDrag {
     pub fn target(&self, sheet: &Sheet, limits: (u32, u32)) -> Option<DrawingAnchor> {
         let delta = self.current - self.start;
         if delta.x.hypot(delta.y) < 4. {
             return None;
         }
-        let anchor = sheet.charts.get(self.index)?.placement(sheet, self.index);
+        let anchor = match self.object {
+            DragObject::Chart(i) => sheet.charts.get(i)?.placement(sheet, i),
+            DragObject::Picture(i) => sheet.pictures.get(i)?.anchor.clone(),
+        };
         let [x, y, w, h] = anchor.bounds(sheet)?;
         // Grid coordinates are logical pixels. Worksheet drawing units are points.
         let rtl = sheet.right_to_left;
@@ -24,12 +57,53 @@ impl ChartDrag {
         let dy = delta.y * 0.75;
         let (left, top, width, height) = if self.edges == [0, 0] {
             ((x + dx).max(0.), (y + dy).max(0.), w, h)
+        } else if let DragObject::Picture(i) = self.object {
+            let rotation = sheet.pictures[i].rotation;
+            let [vx, vy, vw, vh] = rotated_bounds([x, y, w, h], rotation);
+            if !rotation.is_finite() || w <= 0. || h <= 0. {
+                return None;
+            }
+            let vertical = self.edges[1];
+            if horizontal != 0 && vertical != 0 {
+                // Project onto the displayed diagonal so a logo keeps its proportions.
+                let sx = f32::from(horizontal);
+                let sy = f32::from(vertical);
+                let scale = 1. + (sx * dx * vw + sy * dy * vh) / (vw * vw + vh * vh);
+                let scale = scale.clamp((1. / w.min(h)).min(1.), (10000. / w.max(h)).max(1.));
+                let cx = x + w / 2. + sx * vw * (scale - 1.) / 2.;
+                let cy = y + h / 2. + sy * vh * (scale - 1.) / 2.;
+                (
+                    cx - w * scale / 2.,
+                    cy - h * scale / 2.,
+                    w * scale,
+                    h * scale,
+                )
+            } else {
+                if rotation.rem_euclid(90.) != 0. {
+                    return None;
+                }
+                let (left, width) = resize_axis(vx, vw, horizontal, dx, 1.);
+                let (top, height) = resize_axis(vy, vh, vertical, dy, 1.);
+                if rotation.rem_euclid(180.) == 0. {
+                    (left, top, width, height)
+                } else {
+                    (
+                        left + (width - height) / 2.,
+                        top + (height - width) / 2.,
+                        height,
+                        width,
+                    )
+                }
+            }
         } else {
             let (left, width) = resize_axis(x, w, horizontal, dx, 64.);
             let (top, height) = resize_axis(y, h, self.edges[1], dy, 72.);
             (left, top, width, height)
         };
-        if [left, top, width, height] == [x, y, w, h]
+        if ![left, top, width, height].into_iter().all(f32::is_finite)
+            || left < 0.
+            || top < 0.
+            || [left, top, width, height] == [x, y, w, h]
             || left + width > sheet.column_x(limits.1 + 1)
             || top + height > sheet.row_y(limits.0 + 1)
         {
@@ -91,13 +165,20 @@ pub(super) fn interaction(edges: [i8; 2]) -> mouse::Interaction {
 }
 
 impl Grid<'_> {
-    pub(super) fn chart_handles(&self, viewport: iced::Size) -> Option<[(Point, [i8; 2]); 8]> {
+    pub(super) fn drawing_handles(&self, viewport: iced::Size) -> Option<[(Point, [i8; 2]); 8]> {
         if !self.resize_enabled || self.selected_group.is_some() || self.formula_picking {
             return None;
         }
-        let index = self.selected_chart?;
-        let rect = self.chart_rect(index, viewport.width)?;
-        let clip = self.drawing_clip(GridDrawing::Chart(index), viewport)?;
+        let (drawing, corners_only) =
+            match DragObject::selected(self.selected_chart, self.selected_picture)? {
+                DragObject::Chart(i) => (GridDrawing::Chart(i), false),
+                DragObject::Picture(i) => (
+                    GridDrawing::Picture(i),
+                    self.sheet.pictures.get(i)?.rotation.rem_euclid(90.) != 0.,
+                ),
+            };
+        let rect = self.object_rect(drawing, viewport.width)?;
+        let clip = self.drawing_clip(drawing, viewport)?;
         let center = rect.center();
         let mut handles = [(Point::ORIGIN, [0, 0]); 8];
         for (slot, [x, y]) in handles.iter_mut().zip([
@@ -110,6 +191,9 @@ impl Grid<'_> {
             [0, 1],
             [1, 1],
         ]) {
+            if (corners_only || rect.width < 24. || rect.height < 24.) && (x == 0 || y == 0) {
+                continue;
+            }
             let pt = Point::new(
                 center.x + f32::from(x) * rect.width / 2.,
                 center.y + f32::from(y) * rect.height / 2.,
@@ -121,8 +205,8 @@ impl Grid<'_> {
         Some(handles)
     }
 
-    pub(super) fn chart_edge(&self, point: Point, viewport: iced::Size) -> Option<[i8; 2]> {
-        self.chart_handles(viewport)?
+    pub(super) fn drawing_edge(&self, point: Point, viewport: iced::Size) -> Option<[i8; 2]> {
+        self.drawing_handles(viewport)?
             .into_iter()
             .find_map(|(p, edge)| {
                 (edge != [0, 0] && (p.x - point.x).abs() <= 6. && (p.y - point.y).abs() <= 6.)
@@ -149,8 +233,8 @@ fn resize_handles_fix_opposite_edges_for_both_sheet_directions() {
                 if [x, y] == [0, 0] {
                     continue;
                 }
-                let drag = ChartDrag {
-                    index: 0,
+                let drag = DrawingDrag {
+                    object: DragObject::Chart(0),
                     start: Point::ORIGIN,
                     current: Point::new(40., 20.),
                     edges: [x, y],
