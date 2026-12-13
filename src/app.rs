@@ -349,6 +349,51 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn list_validation_keeps_range_paste_and_cut_atomic() {
+        let mut app = app();
+        let mut package = formats::xlsx::write(app.doc()).unwrap();
+        let (_, part) = package.parts.iter_mut()
+            .find(|(key, _)| key.starts_with("xl/worksheets/") && key.ends_with(".xml"))
+            .unwrap();
+        let xml = std::str::from_utf8(part).unwrap();
+        *part = xml.replace("</worksheet>", r#"<dataValidations count="1">
+            <dataValidation type="list" sqref="B1:B4" showErrorMessage="1">
+                <formula1>"大阪,東京,5"</formula1>
+            </dataValidation></dataValidations></worksheet>"#).into_bytes();
+        app.tabs[0].doc = formats::xlsx::read(package).unwrap();
+        app.select_cells((1, 2), (1, 2));
+        app.paste_sheet("東京\n北海道", None);
+        assert!(app.status.contains("B2"), "{}", app.status);
+        assert!(app.tabs[0].undo.is_empty());
+        app.paste_sheet("大阪\n=2+3", None);
+        assert_eq!(app.tabs[0].undo.len(), 1, "{}", app.status);
+        app.select_cells((1, 1), (1, 1));
+        let _ = app.update(Message::Copy);
+        app.select_cells((1, 2), (1, 2));
+        let _ = app.update(Message::PasteCellValues);
+        assert_eq!(app.tabs[0].undo.len(), 1);
+        assert!(app.status.contains("B1"), "{}", app.status);
+        app.select_cells((1, 1), (1, 1));
+        let _ = app.update(Message::Cut);
+        let (_, token, buffer) = app.sheet_clipboard.as_ref().unwrap();
+        let paste = Message::PastedRich(buffer.text().into(), Some(buffer.html(token)));
+        app.select_cells((1, 2), (1, 2));
+        let _ = app.update(paste.clone());
+        assert!(app.status.contains("B1"), "{}", app.status);
+        assert!(!app.sheet_clipboard.as_ref().unwrap().2.cut_finished);
+        assert_eq!(app.tabs[0].undo.len(), 1);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["A1"].input, "-1250.5");
+        assert_eq!(ss[0].cells["B1"].value, "大阪");
+        app.select_cells((1, 3), (1, 3));
+        let _ = app.update(paste);
+        assert_eq!(app.tabs[0].undo.len(), 2, "{}", app.status);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["C1"].input, "-1250.5");
+        assert!(ss[0].cell(1, 1).is_none());
+    }
+
+    #[test]
     fn validation_choices_and_range_entry_respect_each_destination() {
         let mut app = app();
         let mut package = formats::Package::default();
@@ -41671,6 +41716,10 @@ impl App {
         };
         match result {
             Ok((a, b, z, d)) => {
+                if let Err(error) = self.validate_transfer(&next, (a, b, z, d), filtered.as_deref()) {
+                    self.status = error;
+                    return;
+                }
                 if !move_cells
                     || move_across_sheets
                     || self
@@ -47285,6 +47334,10 @@ impl App {
                     .and_then(|buffer| buffer.fill_into(&mut next, self.sheet, target, copy_only));
                 match result {
                     Ok((top, left, bottom, right)) => {
+                        if let Err(error) = self.validate_transfer(&next, (top, left, bottom, right), None) {
+                            self.status = error;
+                            return Task::none();
+                        }
                         self.checkpoint_sheet_selection();
                         self.tabs[self.active].doc = next;
                         self.selected = (source.0.min(top), source.1.min(left));
@@ -48610,15 +48663,22 @@ impl App {
                     part,
                     filtered.as_deref(),
                 ) {
-                    Ok(true) => {
+                    Ok(Some(area)) => {
+                        next.recalculate();
+                        if matches!(part, PastePart::Value)
+                            && let Err(error) = self.validate_transfer(&next, area, filtered.as_deref())
+                        {
+                            self.status = error;
+                            return Task::none();
+                        }
                         self.checkpoint_sheet_selection();
                         self.tabs[self.active].doc = next;
-                        self.recalculate_with_sheet_dimensions();
+                        self.refresh_automatic_sheet_dimensions();
                         self.sync_cell();
                         self.persist();
                         self.status = status.into();
                     }
-                    Ok(false) => {}
+                    Ok(None) => {}
                     Err(error) => self.status = error,
                 }
             }

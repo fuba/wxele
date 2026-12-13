@@ -58,11 +58,32 @@ pub fn move_range_between(
         }
         if let Some((package, part)) = doc.package.as_deref().zip(sheet.source_part.as_deref()) {
             let xml = package.get(part)?;
-            if ["tableParts", "dataValidations", "autoFilter", "extLst"]
+            if ["tableParts", "autoFilter", "extLst"]
                 .iter()
                 .any(|name| xml.child(name).is_some())
             {
-                return Err("テーブルや入力規則などがあるシートの範囲移動は未対応です".into());
+                return Err("テーブルや拡張機能などがあるシートの範囲移動は未対応です".into());
+            }
+            // Literal lists have no references to rewrite. Keep destination
+            // rules in place, but never silently strip a rule from its source.
+            if let Some(validations) = xml.child("dataValidations") {
+                for rule in validations.elements() {
+                    let literal = rule.child("formula1").is_some_and(|formula| {
+                        let text = formula.text();
+                        let text = text.trim();
+                        text.len() >= 2 && text.starts_with('"') && text.ends_with('"')
+                            && !text[1..text.len()-1].replace("\"\"", "").contains('"')
+                    });
+                    let sqref = rule.attr("sqref").unwrap_or_default();
+                    if rule.attr("type") != Some("list") || !literal
+                        || sqref.trim().is_empty() || sqref.split_whitespace().any(|part| {
+                            range(part).is_none_or(|rect|
+                                std::ptr::eq(original, sheet) && overlaps(rect, source))
+                        })
+                    {
+                        return Err("入力規則の移動や参照変更が必要なため、切り取りの代わりにコピーしてください".into());
+                    }
+                }
             }
         }
     }

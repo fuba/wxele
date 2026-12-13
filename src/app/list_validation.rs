@@ -212,12 +212,7 @@ impl App {
             {
                 return Err(format!("{}  {}", address(r, c), rule.error));
             }
-            let reference = rule.source.rsplit('!').next().unwrap_or("");
-            if rule.source.starts_with('"')
-                || reference
-                    .split(':')
-                    .all(|part| part.starts_with('$') && part[1..].contains('$'))
-            {
+            if rule.fixed_source() {
                 accepted.insert(id);
             }
         }
@@ -226,9 +221,91 @@ impl App {
 }
 
 impl Rule {
+    fn fixed_source(&self) -> bool {
+        let reference = self.source.rsplit('!').next().unwrap_or("");
+        self.source.starts_with('"')
+            || reference
+                .split(':')
+                .all(|part| part.starts_with('$') && part[1..].contains('$'))
+    }
     fn contains(&self, r: u32, c: u32) -> bool {
         self.areas
             .iter()
             .any(|&(a, b, z, d)| (a..=z).contains(&r) && (b..=d).contains(&c))
+    }
+}
+
+impl App {
+    // Check the fully recalculated candidate, including copied formulas and
+    // list sources updated by the same operation, before touching history.
+    pub(super) fn validate_transfer(
+        &self,
+        next: &Document,
+        (top, left, bottom, right): PrintArea,
+        visible: Option<&std::collections::BTreeSet<u32>>,
+    ) -> crate::Result<()> {
+        let Some(rules) = self.list_rules(self.sheet) else {
+            return Ok(());
+        };
+        let (Content::Sheets(before), Content::Sheets(after)) =
+            (&self.doc().content, &next.content)
+        else {
+            return Ok(());
+        };
+        let old = &before[self.sheet];
+        let new = &after[self.sheet];
+        for rule in rules.iter().filter(|rule| rule.stop) {
+            let mut fixed = None;
+            for &(a, b, z, d) in &rule.areas {
+                let rows = top.max(a)..=bottom.min(z);
+                let cols = left.max(b)..=right.min(d);
+                if rows.is_empty() || cols.is_empty() {
+                    continue;
+                }
+                let rows: Box<dyn Iterator<Item = u32> + '_> = match visible {
+                    Some(allowed) => Box::new(allowed.range(rows).copied()),
+                    None => Box::new(rows),
+                };
+                for r in rows {
+                    for c in cols.clone() {
+                        let dest = new.cell(r, c);
+                        if old.cell(r, c).map_or("", |v| v.input.as_str())
+                            == dest.map_or("", |v| v.input.as_str())
+                        {
+                            continue;
+                        }
+                        let value = dest.map_or("", |v| v.value.as_str());
+                        if value.is_empty() && rule.blank {
+                            continue;
+                        }
+                        let allowed = if rule.fixed_source() {
+                            let choices = fixed.get_or_insert_with(|| {
+                                rule.choices(after, self.sheet, r, c).map(|items| {
+                                    items
+                                        .into_iter()
+                                        .map(|v| v.to_ascii_lowercase())
+                                        .collect::<std::collections::HashSet<_>>()
+                                })
+                            });
+                            choices
+                                .as_ref()
+                                .is_none_or(|v| v.contains(&value.to_ascii_lowercase()))
+                        } else {
+                            rule.choices(after, self.sheet, r, c).is_none_or(|items| {
+                                items.iter().any(|s| s.eq_ignore_ascii_case(value))
+                            })
+                        };
+                        if !allowed {
+                            return Err(format!(
+                                "{}  {}（変更は適用されませんでした）",
+                                address(r, c),
+                                rule.error
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }

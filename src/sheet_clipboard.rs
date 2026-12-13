@@ -241,7 +241,7 @@ impl CopyBuffer {
         selection: PrintArea,
         part: PastePart,
         visible_rows: Option<&std::collections::BTreeSet<u32>>,
-    ) -> Result<bool> {
+    ) -> Result<Option<PrintArea>> {
         let limits = document.sheet_cell_limits();
         if visible_rows.is_some() {
             validate_bounds(selection, limits)?;
@@ -278,11 +278,12 @@ impl CopyBuffer {
             *rows.last().unwrap()
         };
         validate((top, left, last, right), limits)?;
+        let area = (rows[0], left, *rows.last().unwrap(), right);
         let Content::Sheets(sheets) = &mut document.content else {
-            return Ok(false);
+            return Ok(None);
         };
         let Some(sheet) = sheets.get_mut(sheet) else {
-            return Ok(false);
+            return Ok(None);
         };
         let default_style = Cell::default().style;
         let mut changed = false;
@@ -319,7 +320,7 @@ impl CopyBuffer {
                 }
             }
         }
-        Ok(changed)
+        Ok(changed.then_some(area))
     }
 }
 
@@ -337,7 +338,7 @@ fn values_only_paste_keeps_destination_format_and_value_types() {
     let copy = CopyBuffer::copy(&document, 0, (1, 1, 4, 1)).unwrap();
     assert!(
         copy.paste_part(&mut document, 0, (1, 2, 1, 2), PastePart::Value, None)
-            .unwrap()
+            .unwrap().is_some()
     );
     document.recalculate();
     let Content::Sheets(sheets) = &document.content else {
@@ -417,7 +418,7 @@ fn styles_only_paste_repeats_format_without_replacing_formulas() {
     let copy = CopyBuffer::copy(&document, 0, (1, 1, 1, 1)).unwrap();
     assert!(
         copy.paste_part(&mut document, 0, (2, 2, 3, 2), PastePart::Style, None)
-            .unwrap()
+            .unwrap().is_some()
     );
     let Content::Sheets(sheets) = &document.content else {
         unreachable!()
@@ -446,11 +447,11 @@ fn styles_only_paste_compares_the_effective_spreadsheet_style() {
     assert!(
         !copy
             .paste_part(&mut document, 0, (1, 2, 1, 2), PastePart::Style, None)
-            .unwrap()
+            .unwrap().is_some()
     );
     assert!(
         copy.paste_part(&mut document, 0, (1, 3, 1, 3), PastePart::Style, None)
-            .unwrap()
+            .unwrap().is_some()
     );
     let Content::Sheets(sheets) = &document.content else {
         unreachable!()

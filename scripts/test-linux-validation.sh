@@ -65,6 +65,33 @@ xdotool key ctrl+Return
 sleep 0.5
 xdotool key Escape
 sleep 0.5
+# A rejected two-column operation must leave both values untouched.
+check_pair() {
+    select_range E2:F2
+    xdotool key ctrl+c
+    sleep 0.4
+    actual=$(timeout 3 xclip -selection clipboard -o)
+    printf 'Read back: %s\n' "$actual"
+    test "$actual" = "$1"
+}
+original=$'大阪\t中文 / 한국어'
+check_pair "$original"
+printf '東京\tInvalid' | xclip -selection clipboard
+sleep 0.3
+xdotool key ctrl+v
+sleep 0.5
+check_pair "$original"
+xdotool key ctrl+r
+sleep 0.5
+check_pair "$original"
+printf '京都\tTiếng Việt' | xclip -selection clipboard
+sleep 0.3
+xdotool key ctrl+v
+sleep 0.5
+check_pair $'京都\tTiếng Việt'
+xdotool key ctrl+z
+sleep 0.5
+check_pair "$original"
 xdotool key ctrl+s
 sleep 1
 "$1" --inspect "$book" >"$scratch/book.json"
@@ -82,5 +109,45 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     rules = root.findall('.//{*}dataValidation')
     assert [r.get('sqref') for r in rules] == ['E2:E4','F2:F4']
     assert rules[1].findtext('{*}formula1') == '$A$2:$A$4'
+PY
+kill "$app"
+wait "$app" || true
+# Moving a source without validation is safe when only literal lists exist.
+python3 - "$book" "$scratch/cut.xlsx" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as src, zipfile.ZipFile(sys.argv[2], 'w') as out:
+    for name in src.namelist():
+        data = src.read(name)
+        if name.startswith('xl/worksheets/'):
+            data = data.replace(b'$A$2:$A$4', b'"A,B"')
+        out.writestr(name, data)
+PY
+export XDG_STATE_HOME="$scratch/cut-state"
+"$1" --open "$scratch/cut.xlsx" &
+app=$!
+window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
+xdotool windowfocus --sync "$window"
+xdotool windowsize --sync "$window" 1460 940
+sleep 1
+select_range A2
+xdotool key ctrl+x
+sleep 0.4
+select_range E2
+xdotool key ctrl+v
+sleep 0.5
+select_range G2
+xdotool key ctrl+v
+sleep 0.5
+xdotool key ctrl+s
+sleep 1
+"$1" --inspect "$scratch/cut.xlsx" >"$scratch/cut.json"
+python3 - "$scratch/cut.json" <<'PY'
+import sys, json
+with open(sys.argv[1], encoding='utf-8') as f:
+    cells = json.load(f)['content']['Sheets'][0]['cells']
+print({k:cells.get(k, {}).get('display') for k in ['A2','E2','G2']})
+assert not cells.get('A2', {}).get('input')
+assert cells['E2']['display'] == '大阪'
+assert cells['G2']['display'] == '日本語 🦀'
 PY
 ISOLATED
