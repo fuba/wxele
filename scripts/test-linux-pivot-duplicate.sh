@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export WXELE_SAVE_HELPER="$(dirname "$(realpath "$0")")/linux-save-check.sh"
 exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
 set -euo pipefail
 unset WAYLAND_DISPLAY
+source "$WXELE_SAVE_HELPER"
 scratch=$(mktemp -d)
 app=
 trap 'if [[ -n "$app" ]]; then kill "$app" 2>/dev/null || true; wait "$app" || true; fi; rm -rf -- "$scratch"' EXIT
@@ -57,8 +59,7 @@ select_cell B6 44
 xdotool key shift+F5
 sleep 1
 select_cell B6 121
-xdotool key ctrl+s
-sleep 1
+save_changed_workbook "$book"
 "$binary" --inspect "$book" >"$scratch/reopened.json"
 python3 - "$book" "$scratch/reopened.json" <<'CHECK'
 import json, posixpath, sys, zipfile, xml.etree.ElementTree as ET
@@ -105,8 +106,7 @@ xdotool windowfocus --sync "$window"
 sleep 1
 xdotool key --delay 150 ctrl+shift+F5
 sleep 1
-xdotool key ctrl+s
-sleep 1
+save_changed_workbook "$book"
 "$binary" --inspect "$book" >"$scratch/all.json"
 python3 - "$scratch/all.json" <<'CHECK'
 import json,sys
@@ -124,8 +124,7 @@ for step in 1 2 3; do click 1441 88; done
 click 464 70
 click 357 131
 sleep 0.8
-xdotool key ctrl+s
-sleep 1
+save_changed_workbook "$book"
 "$binary" --inspect "$book" >"$scratch/count.json"
 python3 - "$scratch/count.json" <<'CHECK'
 import json, sys

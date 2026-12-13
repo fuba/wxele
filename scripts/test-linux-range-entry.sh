@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export WXELE_SAVE_HELPER="$(dirname "$(realpath "$0")")/linux-save-check.sh"
 exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
 set -euo pipefail
 unset WAYLAND_DISPLAY
+source "$WXELE_SAVE_HELPER"
 binary=$1
 scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
@@ -55,8 +57,7 @@ xdotool key ctrl+z
 sleep 0.5
 xdotool key ctrl+y
 sleep 0.5
-xdotool key ctrl+s
-sleep 1
+save_changed_workbook "$scratch/book.xlsx"
 "$binary" --inspect "$scratch/book.xlsx" >"$scratch/book.json"
 for ref in B2 C2 B3 C3; do
     grep -Fq "\"input\": \"=$ref*2\"" "$scratch/book.json"
@@ -81,8 +82,7 @@ sleep 0.3
 xdotool key ctrl+Return
 sleep 0.5
 check $'2\n4\n6'
-xdotool key ctrl+s
-sleep 1
+save_changed_workbook "$scratch/estimate.xls"
 "$binary" --inspect "$scratch/estimate.xls" >"$scratch/estimate.json"
 python3 - "$scratch/estimate.json" <<'CHECK'
 import json, sys

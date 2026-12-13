@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export WXELE_SAVE_HELPER="$(dirname "$(realpath "$0")")/linux-save-check.sh"
 exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
 set -euo pipefail
 unset WAYLAND_DISPLAY
+source "$WXELE_SAVE_HELPER"
 binary=$1
 scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
@@ -67,8 +69,7 @@ xdotool key F3
 sleep 0.45
 field 340 Kobe
 click 485 67
-xdotool key ctrl+s
-sleep 1
+save_changed_workbook "$scratch/names.xlsx"
 "$binary" --inspect "$scratch/names.xlsx" >"$scratch/names.json"
 python3 - "$scratch/names.json" <<'PY'
 import json,sys

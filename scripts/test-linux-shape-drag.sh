@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export WXELE_SAVE_HELPER="$(dirname "$(realpath "$0")")/linux-save-check.sh"
 exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
 set -euo pipefail
 unset WAYLAND_DISPLAY
+source "$WXELE_SAVE_HELPER"
 binary=$1
 scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
@@ -44,8 +46,7 @@ drag() {
     sleep .4
     xdotool mouseup 1
     sleep .4
-    xdotool key ctrl+s
-    sleep .7
+    save_changed_workbook "$book"
     snapshot "$5"
 }
 # Change the two dimensions independently, then move the multilingual shape.
@@ -53,8 +54,8 @@ drag 311 374 331 406 corner
 drag 331 330 291 330 side
 drag 160 317 200 357 move
 cp "$book" "$scratch/moved.xlsx"
-xdotool key --delay 300 ctrl+z ctrl+z ctrl+z ctrl+s
-sleep .8
+xdotool key --delay 300 ctrl+z ctrl+z ctrl+z
+save_changed_workbook "$book"
 snapshot restored
 python3 - "$scratch" "${2:-shape}" <<'PY'
 import json, pathlib, sys, zipfile, xml.etree.ElementTree as ET

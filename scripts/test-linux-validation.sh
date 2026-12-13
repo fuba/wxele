@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export WXELE_SAVE_HELPER="$(dirname "$(realpath "$0")")/linux-save-check.sh"
 exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
 set -euo pipefail
 unset WAYLAND_DISPLAY
+source "$WXELE_SAVE_HELPER"
 scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
 book=$scratch/orders.xlsx
@@ -92,8 +94,7 @@ check_pair $'京都\tTiếng Việt'
 xdotool key ctrl+z
 sleep 0.5
 check_pair "$original"
-xdotool key ctrl+s
-sleep 1
+save_changed_workbook "$book"
 "$1" --inspect "$book" >"$scratch/book.json"
 python3 - "$book" "$scratch/book.json" <<'PY'
 import json, sys, zipfile, xml.etree.ElementTree as ET
@@ -138,8 +139,7 @@ sleep 0.5
 select_range G2
 xdotool key ctrl+v
 sleep 0.5
-xdotool key ctrl+s
-sleep 1
+save_changed_workbook "$scratch/cut.xlsx"
 "$1" --inspect "$scratch/cut.xlsx" >"$scratch/cut.json"
 python3 - "$scratch/cut.json" <<'PY'
 import sys, json

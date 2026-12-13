@@ -2,9 +2,11 @@
 set -euo pipefail
 
 # Fixture: examples/売上集計.xlsx. Never direct simulated input to the user's display.
+export WXELE_SAVE_HELPER="$(dirname "$(realpath "$0")")/linux-save-check.sh"
 exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
 set -euo pipefail
 unset WAYLAND_DISPLAY
+source "$WXELE_SAVE_HELPER"
 binary=$1
 scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
@@ -28,12 +30,9 @@ click() {
     sleep 0.2
 }
 save_check() {
-    key ctrl+s
-    for attempt in {1..30}; do
-        "$binary" --inspect "$book" > "$scratch/check.json"
-        if grep -Fq "\"input\": \"$1\"" "$scratch/check.json"; then return; fi
-        sleep 0.1
-    done
+    save_changed_workbook "$book"
+    "$binary" --inspect "$book" > "$scratch/check.json"
+    if grep -Fq "\"input\": \"$1\"" "$scratch/check.json"; then return; fi
     echo "Missing saved input: $1" >&2
     grep -E '"input"|"display"' "$scratch/check.json" >&2
     exit 1
