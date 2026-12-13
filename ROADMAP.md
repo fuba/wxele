@@ -35,6 +35,7 @@
 
 ### 2026-12-13 の確認結果
 
+- eee6f210 配布版の Linux 操作試験は50件すべて成功。別途、Linux X11 で名簿の日本語入力・ルビ・並べ替えと、6形式の IME 編集・同形式保存・再読込・印刷文字を確認。Windows・Linux x64 の同梱フォント使用時は PDF 16件とプレビュー32枚が一致。
 - 46dfa346 の Windows・Linux x64 配布版は同梱フォントで PDF 16件とプレビュー32枚が一致。Linux の一括試験は46/48件が成功し、数値変換とフォント設定は同じ配布版で個別再試験に成功。X11 の Fcitx 5 + Anthy で直接入力、F2、取り消しを確認。
 - 新規 XLSX の標準行高を再読込しても自動調整を維持。scripts/test-linux-japanese-ime.sh で既存の氏名を訂正し、保存・再読込後にルビ付与と読み順の並べ替えを行い、3行の高さ・読み・多言語の住所と PDF ページ数を検証。
 - e7a18221 の Windows・Linux x64 配布版で同梱フォントを使用。6形式、業務帳票7件、Linux 配布版のプレビューから保存した印刷設定別の XLSX 3件で、PDF 描画命令と全32ページのプレビュー PNG が一致。印刷設定別の3件は用紙の向き、列見出し10件、明細1,300件も照合。Linux 配布版の操作テストは47件合格。Windows は画面操作を除く。
@@ -128,6 +129,10 @@
 - scripts/test-linux-excel-charts.sh は [Apache POI の外部サンプル](research/compatibility-fixtures/apache-poi/README.md) から、作成アプリが Microsoft Excel と記録された SimpleChart.xls、SimpleScatterChart.xls、WithChart.xls を使用。Linux 仮想画面でコピーの Sheet1!B2 を 77 に変更し XLS で保存。Wxele 再読込後の他セル・グラフ系列・表示フラグ・印刷設定を比較し、棒・散布図・別シートの折れ線でグラフ単独の印刷画像が変化、各 PDF が1ページであることを確認。Excel での再読込と参照 PDF との一致は未確認。
 
 - scripts/test-linux-excel-pivots.sh で ExcelPivotTableSample.xlsx のコピーを編集。元データシートから Ctrl+Shift+F5 で一括再集計し、保存後の合計 80 と 121 を確認。さらに明細を変更して Shift+F5 で個別に再集計し、再読込後の合計 58 と 121 を確認。各保存後に2つのキャッシュの数値も直接照合した。
+
+### スライドの確認結果
+
+- PPT・PPTX のスライド表示で、ダブルクリックからのテキスト編集、F2 のタイトル編集、Esc での表示復帰、Page Up／Page Down、Ctrl+Home／Ctrl+End、ホイールによる移動を scripts/test-linux-slide-navigation.sh で検査。
 
 ### 文書の確認結果
 

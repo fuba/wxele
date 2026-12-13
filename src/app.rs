@@ -13789,6 +13789,39 @@ mod format_editor_tests {
         std::fs::remove_file(path).unwrap();
     }
     #[test]
+    fn slide_canvas_navigation_obeys_boundaries_and_preserves_edits() {
+        use keyboard::key::Named;
+        let mut app = app();
+        let key = |key, modifiers| Message::Key(keyboard::Key::Named(key), modifiers);
+        let plain = keyboard::Modifiers::empty();
+        let _ = app.update(Message::New(Kind::Presentation));
+        for _ in 0..2 {
+            let _ = app.update(Message::AddItem);
+        }
+        let _ = app.update(Message::ToggleSlideCanvas);
+        let _ = app.update(key(Named::PageDown, plain));
+        assert_eq!(app.slide, 2);
+        let _ = app.update(key(Named::PageUp, plain));
+        assert_eq!(app.slide, 1);
+        let _ = app.update(Message::SlideWheel(iced::mouse::ScrollDelta::Lines { x: 0., y: 1. }));
+        assert_eq!(app.slide, 0);
+        let _ = app.update(key(Named::End, keyboard::Modifiers::CTRL));
+        assert_eq!(app.slide, 2);
+        let _ = app.update(key(Named::Home, keyboard::Modifiers::CTRL));
+        assert_eq!(app.slide, 0);
+        let _ = app.update(key(Named::F2, plain));
+        assert!(!app.show_slide_canvas);
+        let _ = app.update(Message::SlideTitle("会議資料".into()));
+        let _ = app.update(Message::RubyPreedit(true));
+        let _ = app.update(key(Named::Escape, plain));
+        assert!(!app.show_slide_canvas);
+        let _ = app.update(Message::RubyPreedit(false));
+        let _ = app.update(key(Named::Escape, plain));
+        assert!(app.show_slide_canvas);
+        assert_eq!(app.slide_preview.as_ref().unwrap().slide.title, "会議資料");
+    }
+
+    #[test]
     fn slide_canvas_renders_the_selected_slide_and_keeps_text_edits_in_the_editor() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Presentation));
@@ -38399,6 +38432,8 @@ pub enum Message {
     ToggleSlideHidden,
     ToggleSlideNotes,
     ToggleSlideCanvas,
+    EditSlideTitle,
+    SlideWheel(iced::mouse::ScrollDelta),
     ResizeSlideNotes(widget::pane_grid::ResizeEvent),
     IncludeHiddenSlides(bool),
     SlideHandout(crate::slides::Handout),
@@ -40307,6 +40342,7 @@ pub struct App {
     preview_page_draft: String,
     preview_zoom: PreviewZoom,
     preview_wheel_remainder: f32,
+    slide_wheel_remainder: f32,
     preview_zoom_wheel_remainder: f32,
     preview_zoom_modifier: bool,
     preview_scroll_offset: scrollable::RelativeOffset,
@@ -41506,6 +41542,7 @@ impl App {
             preview_page_draft: String::new(),
             preview_zoom: PreviewZoom::FIT,
             preview_wheel_remainder: 0.,
+            slide_wheel_remainder: 0.,
             preview_zoom_wheel_remainder: 0.,
             preview_zoom_modifier: false,
             preview_scroll_offset: scrollable::RelativeOffset::START,
@@ -41647,6 +41684,7 @@ impl App {
         }
         self.show_slide_notes = false;
         self.show_slide_canvas = self.tabs[self.active].show_slide_canvas;
+        self.slide_wheel_remainder = 0.;
         self.include_hidden_slides = false;
         self.slide_print_target = SlidePrintTarget::All;
         self.slide_print_range.clear();
@@ -62736,8 +62774,35 @@ impl App {
                     self.refresh_slide_preview();
                 }
             }
+            Message::SlideWheel(delta) => {
+                if self.show_slide_canvas && !self.preview && !self.browser && !self.ruby_preedit
+                    && let Content::Slides(slides) = &self.doc().content
+                {
+                    let count = slides.len();
+                    let step = ui_runtime::preview_wheel(
+                        Some(crate::ui_abi::PreviewScroll::None),
+                        delta,
+                        &mut self.slide_wheel_remainder,
+                    );
+                    let index = self.slide.saturating_add_signed(step as isize);
+                    if index != self.slide && index < count {
+                        return self.update(Message::SlideSelect(index));
+                    }
+                }
+            }
+            Message::EditSlideTitle => {
+                if self.show_slide_canvas && !self.doc().read_only
+                    && !self.preview && !self.browser && !self.ruby_preedit
+                    && matches!(&self.doc().content, Content::Slides(s) if self.slide < s.len())
+                {
+                    let _ = self.update(Message::ToggleSlideCanvas);
+                    return widget::operation::focus("slide-title")
+                        .chain(widget::operation::select_all("slide-title"));
+                }
+            }
             Message::ToggleSlideCanvas => {
                 if self.doc().kind() == Kind::Presentation {
+                    self.slide_wheel_remainder = 0.;
                     self.show_slide_canvas = !self.show_slide_canvas;
                     self.tabs[self.active].show_slide_canvas = self.show_slide_canvas;
                     self.show_slide_notes = false;
@@ -63069,6 +63134,31 @@ impl App {
                     modifiers.command(),
                     modifiers.shift(),
                 );
+                if !self.preview && !self.browser && !self.ruby_preedit
+                    && !self.show_slide_notes && !modifiers.alt()
+                    && let Content::Slides(slides) = &self.doc().content
+                    && !slides.is_empty()
+                {
+                    if self.show_slide_canvas {
+                        let last = slides.len() - 1;
+                        let target = match action {
+                            Shortcut::EditCell if !self.doc().read_only => {
+                                return self.update(Message::EditSlideTitle);
+                            }
+                            Shortcut::PreviewPreviousPage if modifiers.is_empty() => Some(self.slide.saturating_sub(1)),
+                            Shortcut::PreviewNextPage if modifiers.is_empty() => Some((self.slide + 1).min(last)),
+                            Shortcut::PreviewFirstPage if !modifiers.shift() => Some(0),
+                            Shortcut::PreviewLastPage if !modifiers.shift() => Some(last),
+                            _ => None,
+                        };
+                        if let Some(index) = target {
+                            self.slide_wheel_remainder = 0.;
+                            return self.update(Message::SlideSelect(index));
+                        }
+                    } else if action == Shortcut::CancelCellDraft && self.ribbon_tab != "検索と置換" {
+                        return self.update(Message::ToggleSlideCanvas);
+                    }
+                }
                 return self.update(match action {
                     Shortcut::ToggleRibbon => Message::ToggleRibbon,
                     Shortcut::Save => Message::Save,
@@ -66379,12 +66469,18 @@ impl App {
                     .into()
             }
             (WorkspacePane::SlideCanvas, Content::Slides(_)) => {
-                self.slide_preview_image().unwrap_or_else(|| {
+                let preview = self.slide_preview_image().unwrap_or_else(|| {
                     container(text(&ui_runtime::slide_workspace_labels().empty_slide))
                         .center_x(Length::Fill)
                         .center_y(Length::Fill)
                         .into()
-                })
+                });
+                let area = widget::mouse_area(preview).on_scroll(Message::SlideWheel);
+                if self.doc().read_only {
+                    area.into()
+                } else {
+                    area.on_double_click(Message::ToggleSlideCanvas).into()
+                }
             }
             (
                 WorkspacePane::Slides
@@ -66480,6 +66576,7 @@ impl App {
                 } else {
                     let title = selected.map_or("", |slide| slide.title.as_str());
                     let mut title_input = text_input(&labels.title, title)
+                    .id("slide-title")
                         .size(layout.title_size)
                         .padding(layout.title_padding)
                         .style(|theme, status| {
