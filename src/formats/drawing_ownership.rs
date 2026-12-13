@@ -510,3 +510,69 @@ fn copying_extensionless_parts_keeps_their_directory_and_opaque_relationships() 
         Some("sibling.bin")
     );
 }
+
+/// Keep the layout/master shared, but detach editable slide content, charts,
+/// embedded workbooks and the notes page (which links back to its owner).
+pub(crate) fn duplicate_slide(doc: &mut Document, index: usize) -> Result<()> {
+    let Content::Slides(slides) = &mut doc.content else {
+        return Err("スライドを開いてください".into());
+    };
+    let mut slide = slides
+        .get(index)
+        .ok_or("スライドを選択してください")?
+        .clone();
+    if slide.legacy_ppt_id.is_some() && !doc.legacy_ppt_generated {
+        return Err("この旧 PPT は PPTX として別名保存してから複製してください".into());
+    }
+    slide.legacy_ppt_id = None;
+    if let Some(source) = slide.source_part.as_deref() {
+        let mut package = doc
+            .package
+            .as_deref()
+            .ok_or("スライドの原本がありません")?
+            .clone();
+        let mut copied = BTreeMap::new();
+        let target = copy_part(&mut package, source, true, &mut copied, 0)?;
+        if let Some(mut links) = relations(&package, &target)? {
+            for link in links.elements_mut().filter(|entry| {
+                entry.namespace_uri() == Some(P)
+                    && entry.local() == "Relationship"
+                    && entry.attr("TargetMode") != Some("External")
+            }) {
+                let kind = link
+                    .attr("Type")
+                    .unwrap_or_default()
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default();
+                let part = resolve_part(
+                    &target,
+                    link.attr("Target").ok_or("スライドの関連先がありません")?,
+                )?;
+                if kind == "slide" && part == source {
+                    link.set("Target", &format!("/{target}"));
+                } else if kind == "notesSlide" {
+                    let notes = copy_part(&mut package, &part, true, &mut copied, 1)?;
+                    if let Some(mut back) = relations(&package, &notes)? {
+                        for rel in back.elements_mut().filter(|r| {
+                            r.namespace_uri() == Some(P)
+                                && r.attr("Type").is_some_and(|t| t.ends_with("/slide"))
+                                && r.attr("TargetMode") != Some("External")
+                        }) {
+                            if resolve_part(&notes, rel.attr("Target").unwrap_or(""))? == source {
+                                rel.set("Target", &format!("/{target}"));
+                            }
+                        }
+                        package.put(&relpath(&notes), &back);
+                    }
+                    link.set("Target", &format!("/{notes}"));
+                }
+            }
+            package.put(&relpath(&target), &links);
+        }
+        slide.source_part = Some(target);
+        doc.package = Some(std::sync::Arc::new(package));
+    }
+    slides.insert(index + 1, slide);
+    Ok(())
+}

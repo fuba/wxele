@@ -13881,6 +13881,18 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn duplicate_slide_tracks_history() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Presentation));
+        let _ = app.update(Message::DuplicateSlide);
+        assert_eq!(app.slide, 1);
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.slide, 0);
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.slide, 1);
+    }
+
+    #[test]
     fn speaker_notes_can_be_created_on_a_new_slide_and_reopened() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Presentation));
@@ -38429,6 +38441,7 @@ pub enum Message {
     RemoveItem,
     MoveSheet(bool),
     MoveSlide(bool),
+    DuplicateSlide,
     ToggleSlideHidden,
     ToggleSlideNotes,
     ToggleSlideCanvas,
@@ -62841,6 +62854,27 @@ impl App {
                 }
                 .into();
             }
+            Message::DuplicateSlide => {
+                if self.doc().read_only || self.preview || self.browser || self.ruby_preedit {
+                    return Task::none();
+                }
+                let mut next = self.doc().clone();
+                if let Err(error) = formats::duplicate_slide(&mut next, self.slide) {
+                    self.status = error;
+                    return Task::none();
+                }
+                self.checkpoint(false);
+                if let Some(snapshot) = self.tabs[self.active].undo.last_mut() {
+                    snapshot.active_slide = Some(self.slide);
+                }
+                next.dirty = true;
+                self.tabs[self.active].doc = next;
+                self.slide += 1;
+                self.clear_output_pagination();
+                self.sync_slide();
+                self.status = format!("{} 枚目に複製しました", self.slide + 1);
+                self.persist();
+            }
             Message::MoveSlide(earlier) => {
                 let Content::Slides(slides) = &self.doc().content else {
                     return Task::none();
@@ -63142,6 +63176,7 @@ impl App {
                     if self.show_slide_canvas {
                         let last = slides.len() - 1;
                         let target = match action {
+                            Shortcut::FillDown => return self.update(Message::DuplicateSlide),
                             Shortcut::EditCell if !self.doc().read_only => {
                                 return self.update(Message::EditSlideTitle);
                             }

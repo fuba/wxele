@@ -1134,16 +1134,18 @@ pub enum ItemStructureButton {
     MoveLater,
     Hide,
     Show,
+    Duplicate,
 }
 
 impl ItemStructureButton {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Add,
         Self::Remove,
         Self::MoveEarlier,
         Self::MoveLater,
         Self::Hide,
         Self::Show,
+        Self::Duplicate,
     ];
 }
 

@@ -11361,3 +11361,36 @@ mod tests {
         );
     }
 }
+
+#[test]
+fn duplicate_slide_detaches_notes_after_reordering() {
+    let mut doc = Document::new(Kind::Presentation);
+    let Content::Slides(slides) = &mut doc.content else {
+        unreachable!()
+    };
+    slides[0].set_title("会議".into());
+    slides[0].notes = "原本".into();
+    let mut doc = read(write(&doc).unwrap()).unwrap();
+    super::duplicate_slide(&mut doc, 0).unwrap();
+    let Content::Slides(slides) = &mut doc.content else {
+        unreachable!()
+    };
+    slides[1].set_title("会議の複製".into());
+    slides[1].notes = "別のノート".into();
+    slides.swap(0, 1);
+    let saved = write(&doc).unwrap();
+    let reopened = read(saved.clone()).unwrap();
+    let Content::Slides(slides) = &reopened.content else {
+        unreachable!()
+    };
+    assert_eq!(slides.len(), 2);
+    for (slide, (title, note)) in slides.iter().zip([("会議の複製", "別のノート"), ("会議", "原本")]) {
+        assert_eq!(slide.title, title);
+        assert_eq!(slide.notes, note);
+        let part = slide.source_part.as_deref().unwrap();
+        let notes = notes_part(&saved, part).unwrap().unwrap();
+        let links = saved.get(&relationship_part(&notes)).unwrap();
+        let link = links.elements().find(|r| r.attr("Type").is_some_and(|t| t.ends_with("/slide"))).unwrap();
+        assert_eq!(resolve_part(&notes, link.attr("Target").unwrap()).unwrap(), part);
+    }
+}

@@ -12905,6 +12905,7 @@ impl App {
                         ) {
                             let message = match item {
                                 Button::Add => Message::AddItem,
+                                Button::Duplicate => Message::DuplicateSlide,
                                 Button::Remove => Message::RemoveItem,
                                 Button::MoveEarlier => Message::MoveSlide(true),
                                 Button::MoveLater => Message::MoveSlide(false),
@@ -12915,7 +12916,7 @@ impl App {
                                 .style(move |_, status| {
                                     command_style(status, item == Button::Show)
                                 });
-                            if matches!(item, Button::Add | Button::Remove) {
+                            if matches!(item, Button::Add | Button::Duplicate | Button::Remove) {
                                 items = items.push(control);
                             } else {
                                 order = order.push(control);

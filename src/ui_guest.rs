@@ -5290,7 +5290,7 @@ pub extern "C" fn slide_structure_commands(index: u32, count: u32, flags: u32) -
         command(MoveEarlier, selected && index > 0),
         command(MoveLater, selected && index + 1 < count),
         command(if hidden { Show } else { Hide }, selected),
-        0,
+        command(Duplicate, selected),
         0,
         0,
     ])
@@ -5444,6 +5444,7 @@ fn structure_button(index: u32, part: u32, sheet: bool) -> u64 {
         line(8, 11, 16, 11),
         line(12, 7, 12, 15),
     ];
+    const DUPLICATE: [[u8; 5]; 2] = [rectangle(3, 3, 13, 12), rectangle(8, 8, 13, 12)];
     const REMOVE: [[u8; 5]; 2] = [rectangle(3, 4, 18, 15), line(8, 11, 16, 11)];
     const EARLIER: [[u8; 5]; 3] = [line(6, 12, 20, 12), line(5, 12, 11, 6), line(5, 12, 11, 18)];
     const LATER: [[u8; 5]; 3] = [
@@ -5467,6 +5468,7 @@ fn structure_button(index: u32, part: u32, sheet: bool) -> u64 {
                 },
                 &ADD,
             ),
+            Some(Duplicate) => ("複製", &DUPLICATE),
             Some(Remove) => ("削除", &REMOVE),
             Some(MoveEarlier) => ("前へ移動", &EARLIER),
             Some(MoveLater) => ("後へ移動", &LATER),

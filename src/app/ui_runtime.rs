@@ -4137,6 +4137,7 @@ fn wasm_slide_structure_buttons_follow_selection_and_read_only_state() {
             (MoveEarlier, false),
             (MoveLater, false),
             (Hide, true),
+            (Duplicate, true),
         ]
     );
     assert_eq!(
@@ -4150,6 +4151,7 @@ fn wasm_slide_structure_buttons_follow_selection_and_read_only_state() {
             (MoveEarlier, true),
             (MoveLater, false),
             (Show, true),
+            (Duplicate, true),
         ]
     );
     assert!(plan(1, 2, true, true).iter().all(|(_, enabled)| !enabled));

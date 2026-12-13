@@ -1,6 +1,6 @@
 pub mod delimited;
 mod drawing_ownership;
-pub(crate) use drawing_ownership::isolate as isolate_shared_drawings;
+pub(crate) use drawing_ownership::{duplicate_slide, isolate as isolate_shared_drawings};
 pub(crate) mod charts;
 pub(crate) use charts::C15 as CHART_2012_NS;
 pub(crate) use charts::relpath;

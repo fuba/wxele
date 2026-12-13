@@ -133,6 +133,7 @@
 ### スライドの確認結果
 
 - PPT・PPTX のスライド表示で、ダブルクリックからのテキスト編集、F2 のタイトル編集、Esc での表示復帰、Page Up／Page Down、Ctrl+Home／Ctrl+End、ホイールによる移動を scripts/test-linux-slide-navigation.sh で検査。
+- スライド複製を挿入リボンと Ctrl+D に追加。PPTX のノート・画像・グラフ・埋め込みブックを複製し、レイアウトは共有する。
 
 ### 文書の確認結果
 

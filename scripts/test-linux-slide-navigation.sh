@@ -63,6 +63,10 @@ for ext in pptx ppt; do
     keys Escape ctrl+Home
     check_title "$first"
     cmp "$src" "$file"
+    if [[ $ext == pptx ]]; then
+        keys Escape ctrl+d
+        check_title "$first"
+    fi
     printf '東京会議' | xclip -selection clipboard -silent 2>"$scratch/clip.log"
     sleep 0.2
     keys ctrl+v Escape ctrl+s
@@ -72,10 +76,13 @@ for ext in pptx ppt; do
     done
     stop
     "$binary" --inspect "$file" >"$scratch/after.json"
-    python3 - "$scratch/after.json" "$second" <<'PY'
+    python3 - "$scratch/after.json" "$second" "$ext" <<'PY'
 import json, sys
 titles = [s["title"] for s in json.load(open(sys.argv[1]))["content"]["Slides"]]
-assert titles == ["東京会議", sys.argv[2]], titles
+expected = ["東京会議", sys.argv[2]]
+if sys.argv[3] == "pptx":
+    expected.insert(0, "Wxele")
+assert titles == expected, titles
 PY
 done
 ISOLATED
