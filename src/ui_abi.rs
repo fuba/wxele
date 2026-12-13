@@ -455,6 +455,7 @@ pub const STATUS_NOTICE: u8 = 2;
 pub const STATUS_PREVIEW: u8 = 3;
 pub const STATUS_RUBY: u8 = 4;
 pub const STATUS_WARNINGS: u8 = 5;
+pub const STATUS_CHARACTERS: u8 = 6;
 pub const WORKSPACE_REGION_RIBBON: usize = 1;
 pub const WORKSPACE_REGION_PRINT_WARNING: usize = 2;
 pub const WORKSPACE_REGION_PALETTE: usize = 3;

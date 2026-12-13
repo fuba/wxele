@@ -8578,7 +8578,7 @@ mod tests {
         );
         assert_eq!(
             items(Kind::Document, false, false),
-            [STATUS_NOTICE, STATUS_RUBY, STATUS_WARNINGS, 0]
+            [STATUS_CHARACTERS, STATUS_NOTICE, STATUS_RUBY, STATUS_WARNINGS]
         );
         assert_eq!(
             items(Kind::Spreadsheet, false, true),

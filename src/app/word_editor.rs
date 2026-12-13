@@ -193,6 +193,7 @@ impl super::App {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Line {
+    cumulative: [usize; 2],
     text: String,
     spans: Vec<(Range<usize>, Style)>,
     ruby: Vec<word_runs::RubyTarget>,
@@ -211,6 +212,7 @@ impl Settings {
             return Ok(Self::default());
         };
         let rich = word_runs::read(doc, paragraphs)?;
+        let mut cumulative = [0; 2];
         let mut lines = Vec::new();
         for (index, paragraph) in paragraphs.iter().enumerate() {
             let mut offset = 0;
@@ -256,7 +258,9 @@ impl Settings {
                         .map(|span| (span.range, span.style))
                         .collect()
                 };
+                count_characters(value, &mut cumulative);
                 lines.push(Line {
+                    cumulative,
                     text: value.into(),
                     spans,
                     ruby,
@@ -713,4 +717,63 @@ mod tests {
             Some([20, 30, 40, 255])
         );
     }
+}
+
+fn count_characters(text: &str, counts: &mut [usize; 2]) {
+    for cluster in text.graphemes(true) {
+        if cluster.chars().all(char::is_control) {
+            continue;
+        }
+        counts[0] += 1;
+        counts[1] += usize::from(!cluster.chars().all(char::is_whitespace));
+    }
+}
+
+impl Settings {
+    // Reuse the full-line totals computed with the editor's styled runs.
+    fn count_until(&self, at: Position) -> Option<[usize; 2]> {
+        let line = self.0.get(at.line)?;
+        if at.column == line.text.len() {
+            return Some(line.cumulative);
+        }
+        let mut counts = if at.line == 0 { [0; 2] } else { self.0[at.line - 1].cumulative };
+        count_characters(line.text.get(..at.column)?, &mut counts);
+        Some(counts)
+    }
+
+    pub(super) fn character_status(&self, cursor: Cursor) -> Option<(String, String)> {
+        let [total, compact] = self.0.last()?.cumulative;
+        let mut caption = format!("{total} 文字");
+        let mut detail = format!("本文  {total} 文字（空白を除くと {compact} 文字）");
+        if let Some(anchor) = cursor.selection.filter(|p| *p != cursor.position) {
+            let a = self.count_until(anchor)?;
+            let b = self.count_until(cursor.position)?;
+            let selected = a[0].abs_diff(b[0]);
+            caption = format!("{selected} / {caption}");
+            detail = format!("選択範囲  {selected} 文字（空白を除くと {} 文字）\n{detail}", a[1].abs_diff(b[1]));
+        }
+        Some((caption, detail))
+    }
+}
+
+#[test]
+fn counts_selected_unicode_clusters_across_lines_in_both_directions() {
+    let mut doc = Document::new(Kind::Document);
+    let first = "日　e\u{301}👩‍👩‍👦";
+    doc.set_text(&format!("{first}\n越 A"));
+    let settings = Settings::read(&doc).unwrap();
+    let a = Position { line: 0, column: "日".len() };
+    let b = Position { line: 1, column: "越 ".len() };
+    for (position, anchor) in [(a,b),(b,a)] {
+        let (caption, detail) = settings.character_status(Cursor {
+            position,
+            selection: Some(anchor),
+        }).unwrap();
+        assert_eq!(caption, "5 / 7 文字");
+        assert!(detail.contains("空白を除くと 3 文字"), "{detail}");
+        assert!(detail.contains("空白を除くと 5 文字"), "{detail}");
+    }
+    let mut counts = [0; 2];
+    count_characters("漢\t字\r\n\u{b}\u{c}", &mut counts);
+    assert_eq!(counts, [2, 2]);
 }

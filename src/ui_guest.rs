@@ -3271,11 +3271,11 @@ pub extern "C" fn workspace_layout(kind: i32, flags: i32) -> u64 {
             _ => ReadOnlySlideNotes,
         }
     };
-    use ui_abi::{STATUS_NOTICE, STATUS_PREVIEW, STATUS_RUBY, STATUS_SHEET, STATUS_WARNINGS};
+    use ui_abi::{STATUS_CHARACTERS, STATUS_NOTICE, STATUS_PREVIEW, STATUS_RUBY, STATUS_SHEET, STATUS_WARNINGS};
     let status = match pane {
         Spreadsheet => [STATUS_SHEET, STATUS_NOTICE, STATUS_WARNINGS, 0],
         PrintPreview => [STATUS_NOTICE, STATUS_PREVIEW, STATUS_WARNINGS, 0],
-        Word => [STATUS_NOTICE, STATUS_RUBY, STATUS_WARNINGS, 0],
+        Word => [STATUS_CHARACTERS, STATUS_NOTICE, STATUS_RUBY, STATUS_WARNINGS],
         _ => [STATUS_NOTICE, STATUS_WARNINGS, 0, 0],
     };
     u64::from_le_bytes([

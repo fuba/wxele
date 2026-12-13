@@ -64264,6 +64264,15 @@ impl App {
                         ));
                     }
                 }
+                crate::ui_abi::STATUS_CHARACTERS => {
+                    if let Some((caption, detail)) = self.word_editor.character_status(self.editor.cursor()) {
+                        status = status.push(widget::tooltip(
+                            text(caption).size(layout.status_text_size).wrapping(text::Wrapping::None),
+                            container(text(detail).size(12)).padding(6).style(container::rounded_box),
+                            widget::tooltip::Position::Top,
+                        )).push(widget::rule::vertical(1));
+                    }
+                }
                 STATUS_RUBY => {
                     if let Some(reading) = self.word_editor.ruby_at(self.editor.cursor()) {
                         status = status.push(widget::tooltip(
