@@ -4797,6 +4797,11 @@ pub extern "C" fn print_button(index: u32, part: u32) -> u64 {
         line(13, 20, 23, 20),
         line(18, 15, 18, 25),
     ];
+    static FIT_WIDE: [[u8; 5]; 8] = [
+        line(3, 4, 3, 20), line(21, 4, 21, 20), line(6, 12, 18, 12),
+        line(6, 12, 9, 9), line(6, 12, 9, 15), line(18, 12, 15, 9),
+        line(18, 12, 15, 15), line(4, 5, 20, 5),
+    ];
     static FIT_ICON: [[u8; 5]; 4] = [
         rectangle(3, 3, 20, 20),
         line(7, 7, 7, 17),
@@ -4833,6 +4838,8 @@ pub extern "C" fn print_button(index: u32, part: u32) -> u64 {
         RepeatSelectedColumns => "選択列",
         ClearUnsupportedTitles => "未対応見出しを解除",
         ApplyFitPages => "ページ適用",
+        FitOneWide => "横1枚",
+        FitOnePage => "1枚に収める",
         DefaultSlideShow => "既定",
     };
     match part {
@@ -4861,6 +4868,8 @@ pub extern "C" fn print_button(index: u32, part: u32) -> u64 {
             }
             ClearUnsupportedTitles => return icon_descriptor(&ERASE_ICON),
             ApplyFitPages => return icon_descriptor(&FIT_ICON),
+            FitOneWide => return icon_descriptor(&FIT_WIDE),
+            FitOnePage => return icon_descriptor(&PROPORTIONAL_ICON),
             DefaultSlideShow => return icon_descriptor(&DEFAULT_SHOW_ICON),
         } as i32),
         _ => 0,

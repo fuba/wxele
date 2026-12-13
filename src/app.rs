@@ -19738,6 +19738,31 @@ mod format_editor_tests {
         assert!(app.build_preview_for(false), "{}", app.status);
         assert_eq!(app.pages.len(), 1);
     }
+    #[test]
+    fn one_click_sheet_print_presets_keep_manual_settings_and_undo() {
+        let mut app = app();
+        app.settings_mut().range = "A1:H130".into();
+        app.settings_mut().scale = 0.8;
+        app.settings_mut().row_breaks = vec![12];
+        let _ = app.update(Message::FitPreset(false));
+        assert_eq!(app.settings().fit_pages, Some([1, 0]));
+        assert!(app.build_preview_for(true), "{}", app.status);
+        assert!(app.pages.len() > 1);
+        let _ = app.update(Message::FitPreset(true));
+        assert!(app.pages.is_empty());
+        assert_eq!(app.settings().fit_pages, Some([1, 1]));
+        assert!(app.build_preview_for(true), "{}", app.status);
+        assert_eq!(app.pages.len(), 1);
+        let _ = app.update(Message::FitPreset(true));
+        app.clear_preview_pages();
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.settings().fit_pages, Some([1, 0]));
+        let _ = app.update(Message::Undo);
+        assert!(!app.settings().fit_width);
+        assert_eq!(app.settings().scale, 0.8);
+        assert_eq!(app.settings().row_breaks, [12]);
+    }
+
 
     #[test]
     fn page_count_drafts_validate_and_apply_as_one_undoable_change() {
@@ -38332,6 +38357,7 @@ pub enum Message {
     FitWideDraft(String),
     FitTallDraft(String),
     ApplyFitPages,
+    FitPreset(bool),
     Grid(bool),
     PrintHeadings(bool),
     R1C1Headings(bool),
@@ -52003,6 +52029,14 @@ impl App {
             }
             Message::FitWideDraft(v) => self.fit_wide = v,
             Message::FitTallDraft(v) => self.fit_tall = v,
+            Message::FitPreset(one_page) => {
+                if self.doc().kind() != Kind::Spreadsheet || self.doc().read_only || self.on_chart_sheet() {
+                    return Task::none();
+                }
+                self.fit_wide = "1".into();
+                self.fit_tall = u32::from(one_page).to_string();
+                return self.update(Message::ApplyFitPages);
+            }
             Message::ApplyFitPages => {
                 if self.doc().kind() != Kind::Spreadsheet
                     || self.doc().read_only

@@ -11816,7 +11816,8 @@ impl App {
                             ]
                             .spacing(6).into()
                         },
-                        PrintGroup::Scale => row![
+                        PrintGroup::Scale => {
+                            let mut controls = row![
                                 column![
                                     print_input(PrintField::Scale, &self.scale_draft)
                                         .on_input_maybe(editable.then_some(Message::Scale))
@@ -11830,7 +11831,21 @@ impl App {
                                     Message::PrintActualSize,
                                 )
                             ]
-                            .spacing(5).into(),
+                                .spacing(5);
+                                if self.doc().kind() == Kind::Spreadsheet && !self.on_chart_sheet() {
+                                    for (item, one_page, help) in [
+                                        (PrintButton::FitOneWide, false, "横幅を1ページに収めます。縦は必要なページ数に分けます"),
+                                        (PrintButton::FitOnePage, true, "印刷範囲の横と縦をそれぞれ1ページに収めます"),
+                                    ] {
+                                        let selected = s.fit_width
+                                            && s.fit_pages.unwrap_or([1, 0]) == [1, u32::from(one_page)];
+                                        let action = print_control(item, Message::FitPreset(one_page))
+                                            .style(move |_, status| command_style(status, selected));
+                                        controls = controls.push(hint(action, help));
+                                    }
+                                }
+                                controls.into()
+                            },
                         PrintGroup::PaperSize => {
                             let current = word_page.as_ref()
                                 .filter(|(_, ordinal, _, _)| self.paper_draft_section != Some(*ordinal))
