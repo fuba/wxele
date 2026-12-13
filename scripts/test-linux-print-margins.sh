@@ -83,4 +83,7 @@ if sys.argv[2].endswith(".xlsx"):
         for side, inches in expected.items():
             assert math.isclose(float(raw.get(side)), inches, abs_tol=.00001)
 PY
+if [[ -n ${WXELE_WORKFLOW_COPY:-} ]]; then
+    (set -C; cat "$book" >"$WXELE_WORKFLOW_COPY")
+fi
 ISOLATED

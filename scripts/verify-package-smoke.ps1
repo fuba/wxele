@@ -12,6 +12,7 @@ param(
     [switch]$Headless,
     [switch]$IncludePrintLayout,
     [string]$PageSetupWorkbooks,
+    [string]$DraggedMargins,
     [string]$EditedWordPicture
 )
 
@@ -50,6 +51,8 @@ if ($EditedWordPicture) {
     $examples += $pictureSample
     $outputs += "$pictureSample.json"
 }
+$dragSamples = @('dragged.xlsx', 'dragged.xls')
+if ($DraggedMargins) { $examples += $dragSamples }
 $setupSamples = @()
 if ($IncludePrintLayout -and !$PageSetupWorkbooks) { throw 'Specify -PageSetupWorkbooks with -IncludePrintLayout.' }
 if ($PageSetupWorkbooks) {
@@ -144,6 +147,7 @@ foreach ($name in $examples) {
         }
         [IO.File]::WriteAllText((Join-Path $output "$name.json"), $model)
     }
+    if ($name -in $dragSamples) { $source = (Get-Item -LiteralPath (Join-Path $DraggedMargins $name)).FullName }
     if ($name -in $fitSamples) { $source = (Get-Item -LiteralPath (Join-Path $FitWorkbooks $name)).FullName }
     if ($name -in $setupSamples) {
         $route, $filename = $name.Split('-', 2)

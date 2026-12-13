@@ -936,6 +936,18 @@ mkdir print-settings && (
 
 左右・上下の中央配置と繰り返し見出しも比較する場合は、上記のループを新しいフォルダーで `for route in paper margins center titles` に変更します。計28ブックを生成し、両環境で `-IncludePrintLayout` を、比較時に `--print-layout-workbooks` を追加します。中央配置は表の両側の空き、見出しは各ページの内容と全1,300個の明細セルを検査します。
 
+プレビューでドラッグした余白を検証する場合は、次の手順で Linux の仮想画面から比較用ファイルを作ります。既存ファイルは上書きしません。
+
+```bash
+mkdir -p print-settings
+for ext in xlsx xls; do
+    WXELE_WORKFLOW_COPY="$PWD/print-settings/dragged.$ext" \
+        bash scripts/test-linux-print-margins.sh "$binary" "$ext" drag || exit 1
+done
+```
+
+同じ2ファイルを両環境で使い、配布版の検査に `-DraggedMargins print-settings`、比較に `--dragged-margins` を追加します。PDF の本文領域が左31 mm・上23.7 mm・右と下12.7 mm であることと、表の日本語と数量を検査します。
+
 ## ページ数を指定した自動縮小
 
 「レイアウト」（ページ レイアウト）の「横1枚」で横幅を1ページに収め、縦は必要な枚数に分けます。「1枚に収める」は縦横とも1ページに設定します。「原寸 100%」で通常倍率に戻ります。印刷範囲が複数ある場合は各範囲に適用します。最小倍率の10%でも収まらない場合は、印刷範囲かページ数を調整してください。

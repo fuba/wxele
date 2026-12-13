@@ -308,6 +308,25 @@ def check_fit_workbook(name, items):
             raise ValueError(f"{name}: incorrect cell order or page break on page {page}")
 
 
+def check_dragged_margins(name, items):
+    pages = [i for i, item in enumerate(items) if isinstance(item, tuple) and item[0] == "page"]
+    if len(pages) != 1:
+        raise ValueError(f"{name}: expected one page")
+    i = pages[0]
+    _, _, width, height = map(float, items[i + 1].split())
+    if abs(width - 595.28) > .01 or abs(height - 841.89) > .01:
+        raise ValueError(f"{name}: expected portrait A4")
+    x, y, dx, dy, op = items[i + 3].split()
+    edges = [float(x), float(y), width - float(x) - float(dx), height - float(y) - float(dy)]
+    # PDF clip coordinates start at the bottom left.
+    expected = [31 * 72 / 25.4, 36, 36, 23.7 * 72 / 25.4]
+    if op != b"re" or items[i + 4] != b"W" or any(abs(v - e) > .01 for v, e in zip(edges, expected)):
+        raise ValueError(f"{name}: wrong print clip {edges}, expected {expected}")
+    text = "".join(item for item in items if isinstance(item, str))
+    if any(label not in text for label in ("商品", "数量", "鉛筆", "3")):
+        raise ValueError(f"{name}: missing table text")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("first", type=Path)
@@ -319,6 +338,7 @@ def main():
     parser.add_argument("--edited-workbooks", action="store_true")
     parser.add_argument("--fit-workbooks", action="store_true")
     parser.add_argument("--print-layout-workbooks", action="store_true")
+    parser.add_argument("--dragged-margins", action="store_true")
     parser.add_argument("--page-setup-workbooks", action="store_true")
     parser.add_argument("--previews", action="store_true", help="Compare all -PrintPreviews PNGs byte for byte")
     args = parser.parse_args()
@@ -334,6 +354,8 @@ def main():
         extra += tuple(EDITED)
     if args.fit_workbooks:
         extra += ("fit-wide.xlsx", "fit-one.xlsx", "fit-actual.xlsx")
+    if args.dragged_margins:
+        extra += ("dragged.xlsx", "dragged.xls")
     if args.page_setup_workbooks:
         extra += tuple(f"{route}-{mode}.{ext}" for route in ("paper", "margins")
                        for mode in ("wide", "one", "actual") for ext in ("xlsx", "xls"))
@@ -356,6 +378,8 @@ def main():
             check_monthly_sales(a)
         if name.startswith(("fit-", "paper-", "margins-")):
             check_fit_workbook(name, a)
+        if name.startswith("dragged."):
+            check_dragged_margins(name, a)
         if name.startswith("center-"):
             check_center(Path(name).stem.split("-")[1], a)
         if name.startswith("titles-"):
