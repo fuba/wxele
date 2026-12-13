@@ -519,6 +519,7 @@ pub const GRID_INLINE_PADDING: [u16; 2] = [3, 4];
 pub const FORMULA_RUBY_ADD: u8 = 1;
 pub const FORMULA_RUBY_VISIBLE: u8 = 2;
 pub const FORMULA_RUBY_HIDDEN: u8 = 3;
+pub const FORMULA_RUBY_COLUMN: u8 = 4;
 pub const GRID_CELL_DRAG_CLEAR_CLICK: u32 = 2;
 pub const GRID_CONTEXT_COMMIT: u32 = 2;
 pub const RIBBON_CHART_SHEET: i32 = 1 << 15;

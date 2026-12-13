@@ -2581,6 +2581,8 @@ pub extern "C" fn formula_ruby_preview(
 pub extern "C" fn formula_ruby_label(mode: u32, detail: i32) -> u64 {
     use ui_abi::{FORMULA_RUBY_ADD, FORMULA_RUBY_HIDDEN, FORMULA_RUBY_VISIBLE};
     let label = match (mode as u8, detail != 0) {
+        (ui_abi::FORMULA_RUBY_COLUMN, false) => "右列からルビ",
+        (ui_abi::FORMULA_RUBY_COLUMN, true) => "右列の読みを左列に追加します。既存のルビと非表示行は保持します",
         (FORMULA_RUBY_ADD, false) => "ルビを追加",
         (FORMULA_RUBY_ADD, true) => "アクティブセルに読み仮名を追加します",
         (FORMULA_RUBY_VISIBLE, false) => "ルビ",

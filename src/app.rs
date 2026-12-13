@@ -7,6 +7,7 @@ fn shape_factor_label(value: i32, reference: i32) -> String {
 mod chart_sheet;
 mod previous_version;
 mod delimited;
+mod column_ruby;
 mod slide_show;
 mod auto_sum;
 mod estimate;
@@ -2368,6 +2369,28 @@ mod format_editor_tests {
             assert_eq!(cell.phonetic_type, Some(PhoneticType::Hiragana));
             assert_eq!(cell.phonetic_alignment, Some(PhoneticAlignment::Left));
         }
+    }
+
+    #[test]
+    fn roster_column_ruby_roundtrip() {
+        let mut app = app();
+        app.paste_sheet("氏名\tよみ\n山田\tやまだ\n青木🦀\tあおき", None);
+        app.add_column_ruby().unwrap();
+        assert!(app.add_column_ruby().is_err());
+        for ext in ["xlsx", "xls"] {
+            let path = std::env::temp_dir().join(format!("{}.{ext}", new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let doc = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let Content::Sheets(ss) = &doc.content else { panic!() };
+            assert!(!ss[0].cells["A1"].has_current_phonetic());
+            assert_eq!(ss[0].cells["A3"].phonetic_runs[0].end, 4);
+            assert_eq!(ss[0].cells["A2"].phonetic_runs[0].text, "やまだ");
+            assert_eq!(ss[0].cells["B3"].input, "あおき");
+        }
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert!(!ss[0].cells["A2"].has_current_phonetic());
     }
 
     #[test]
@@ -37630,6 +37653,7 @@ pub enum Message {
     NavigateSheetPhonetic(bool),
     SheetPhoneticBaseDraft(String),
     SheetPhoneticOccurrenceDraft(String),
+    AddColumnRuby,
     ApplySheetPhonetic,
     RemoveSheetPhonetic,
     SheetShowFormulas(bool),
@@ -60675,6 +60699,11 @@ impl App {
                     _ => unreachable!(),
                 }
             }
+            Message::AddColumnRuby => {
+                if let Err(error) = self.add_column_ruby() {
+                    self.status = error;
+                }
+            }
             Message::ApplySheetPhonetic | Message::RemoveSheetPhonetic => {
                 if self.doc().read_only {
                     return Task::none();
@@ -64815,6 +64844,21 @@ impl App {
                                     .padding(6).style(container::rounded_box),
                                 widget::tooltip::Position::Bottom,
                             ),
+                            {
+                                let (_, left, _, right) = self.selected_range();
+                                (right == left + 1 && !self.doc().read_only && self.cell_clipboard_available()).then(|| {
+                                    let id = crate::ui_abi::FORMULA_RUBY_COLUMN;
+                                    widget::tooltip(
+                                        button(text(ui_runtime::formula_ruby_label(id, false)).size(13))
+                                            .padding([4, 6])
+                                            .style(|_, status| ribbon::toolbar_button(status))
+                                            .on_press(Message::AddColumnRuby),
+                                        container(text(ui_runtime::formula_ruby_label(id, true)).size(12))
+                                            .padding(6).style(container::rounded_box),
+                                        widget::tooltip::Position::Bottom,
+                                    )
+                                })
+                            },
                             ruby_preview,
                             note_preview,
                         ]
