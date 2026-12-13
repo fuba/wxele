@@ -25,5 +25,7 @@ for ext in xlsx xls; do
     fi
 done
 if [[ ${3:-} == --extended ]]; then
-    collect pasted-table.docx word-paste-table pages
+    WXELE_EDITED_TABLE_DIR="$output" collect pasted-table.docx word-paste-table pages
+    test -s "$output/edited-table.docx"
+    test -s "$output/edited-table.doc"
 fi

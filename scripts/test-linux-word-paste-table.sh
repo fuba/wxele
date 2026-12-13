@@ -233,5 +233,10 @@ assert edited != printed("report.pdf")
 assert "最終明細102" in "".join(op for op in edited if isinstance(op, str))
 print("Last row edited in DOCX and DOC with matching print output.")
 PY
+    if [[ -n ${WXELE_EDITED_TABLE_DIR:-} ]]; then
+        (set -C
+         cat "$scratch/edited.docx" >"$WXELE_EDITED_TABLE_DIR/edited-table.docx"
+         cat "$TABLE_DOC" >"$WXELE_EDITED_TABLE_DIR/edited-table.doc")
+    fi
 fi
 ISOLATED

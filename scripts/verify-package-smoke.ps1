@@ -47,7 +47,8 @@ $editedSamples = @('edited-estimate.xlsx', 'edited-roster.xlsx', 'edited-monthly
 $linkedSamples = @('linked.xlsx', 'linked.xls')
 if ($ExtendedReports) {
     $linkedSamples += @('refreshed.xlsx', 'refreshed.xls')
-    $editedSamples += 'pasted-table.docx'
+    $tableSamples = @('pasted-table.docx', 'edited-table.docx', 'edited-table.doc')
+    $editedSamples += $tableSamples
 }
 if ($LinkedReports -or $ExtendedReports) {
     if (!$EditedWorkbooks) { throw 'Specify -EditedWorkbooks with -LinkedReports or -ExtendedReports.' }
@@ -170,7 +171,7 @@ foreach ($name in $examples) {
     $summary = Invoke-PackagedWxele (@('--export-print', $source, $pdf) + $scopeArgs + $localeArguments)
     $expected = if ($name -eq '月次報告書.docx') { '^2 pages, 0 raster pages$' } else { '^1 pages, [01] raster pages$' }
     if ($name -in $linkedSamples -or $name -in @("売上月報.xlsx", "edited-monthly.xlsx")) { $expected = '^3 pages, 0 raster pages$' }
-    if ($name -eq 'pasted-table.docx') { $expected = '^4 pages, 0 raster pages$' }
+    if ($ExtendedReports -and $name -in $tableSamples) { $expected = '^4 pages, 0 raster pages$' }
     if ($name -in $fitSamples -or $name -in $setupSamples) {
         $expected = if ($name -like "*-one.*" -or $name -like "center-*") { "^1 pages, 0 raster pages$" } else { "^([2-9]|[1-9][0-9]+) pages, 0 raster pages$" }
     }

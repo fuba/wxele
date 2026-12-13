@@ -212,6 +212,14 @@ def check_pasted_table(name, first, second, ops):
         raise ValueError(f"{name}: missing repeated header or detail rows")
     if "鉛筆" not in text[0] or "えんぴつ" not in text[0]:
         raise ValueError(f"{name}: missing Japanese text or ruby")
+    edited = name.startswith("edited-table.")
+    paragraphs = [p["text"] for p in a["content"]["Text"]]
+    if (paragraphs.count("最終明細102") != int(edited)
+            or paragraphs.count("明細102") != int(not edited)
+            or text[-1].count("最終明細102") != int(edited)):
+        raise ValueError(f"{name}: unexpected last detail row in document or print")
+    if name == "edited-table.doc" and ops != list(commands(first / "edited-table.docx.pdf")):
+        raise ValueError(f"{name}: DOC and DOCX print commands differ")
     if re.findall(r"明細[0-9]+", "".join(text)) != [f"明細{r:03}1{r}" for r in range(3, 103)]:
         raise ValueError(f"{name}: missing or incorrect quantities or amounts")
     top, middle, bottom, following = (baselines[i] for i in (0, 5, 6, 7))
@@ -405,7 +413,7 @@ def main():
     linked = ("linked.xlsx", "linked.xls")
     if args.extended_reports:
         linked += ("refreshed.xlsx", "refreshed.xls")
-        extra += ("pasted-table.docx",)
+        extra += ("pasted-table.docx", "edited-table.docx", "edited-table.doc")
     if args.linked_reports or args.extended_reports:
         extra += linked
     if args.edited_word_picture:
@@ -429,7 +437,7 @@ def main():
             index = next((n for n, pair in enumerate(zip(a, b)) if pair[0] != pair[1]), min(len(a),len(b)))
             failures.append(f"{name}: command {index} differs: {a[index:index+1]} vs {b[index:index+1]}")
             continue
-        if name == "pasted-table.docx":
+        if name in ("pasted-table.docx", "edited-table.docx", "edited-table.doc"):
             check_pasted_table(name, args.first, args.second, a)
         if name in linked:
             compare_workbook(name, args.first, args.second)
