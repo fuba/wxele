@@ -459,6 +459,17 @@ impl Element {
                 self.bindings.get(prefix).is_some_and(|bound| bound != uri)
             })
     }
+    pub(super) fn remove_revision_uids(&mut self) {
+        self.attrs.retain(|(key, _)| {
+            !key.strip_suffix(":uid").and_then(|prefix| self.bindings.get(prefix))
+                .is_some_and(|uri| matches!(uri.as_str(),
+                    "http://schemas.microsoft.com/office/spreadsheetml/2014/revision"
+                    | "http://schemas.microsoft.com/office/spreadsheetml/2016/revision3"))
+        });
+        for child in self.elements_mut() {
+            child.remove_revision_uids();
+        }
+    }
     pub fn remove_attribute(&mut self, key: &str) {
         let original = self
             .attribute_aliases

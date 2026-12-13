@@ -1,5 +1,5 @@
 use crate::Result;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 mod scopes;
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -20,7 +20,7 @@ pub(crate) struct References {
     new: String,
     names: BTreeSet<String>,
     deleted: Option<Vec<String>>,
-    tables: BTreeSet<String>,
+    tables: BTreeMap<String, Option<String>>,
 }
 fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
@@ -32,8 +32,18 @@ impl References {
             new: new.into(),
             names: names.map(|n| n.to_lowercase()).collect(),
             deleted: None,
-            tables: BTreeSet::new(),
+            tables: BTreeMap::new(),
         }
+    }
+    pub(crate) fn copy_table(&mut self, old: &str, new: &str) -> Result<()> {
+        if self
+            .tables
+            .insert(old.to_lowercase(), Some(new.into()))
+            .is_some()
+        {
+            return Err("テーブル名が重複しています".into());
+        }
+        Ok(())
     }
     pub fn deleting(names: &[String], index: usize, tables: &[String]) -> Self {
         Self {
@@ -41,7 +51,7 @@ impl References {
             new: String::new(),
             names: names.iter().map(|n| n.to_lowercase()).collect(),
             deleted: Some(names.to_vec()),
-            tables: tables.iter().map(|t| t.to_lowercase()).collect(),
+            tables: tables.iter().map(|t| (t.to_lowercase(), None)).collect(),
         }
     }
     pub fn is_deleting(&self) -> bool {
@@ -162,7 +172,11 @@ impl References {
                     continue;
                 }
             }
-            if t.kind == Kind::Atom && !external && self.tables.contains(&t.text.to_lowercase()) {
+            if t.kind == Kind::Atom
+                && !external
+                && !self.tables.is_empty()
+                && let Some(replacement) = self.tables.get(&t.text.to_lowercase())
+            {
                 let structured = i + 1 < ts.len()
                     && ts[i + 1].kind == Kind::Opaque
                     && value[ts[i + 1].start..].starts_with('[')
@@ -170,6 +184,11 @@ impl References {
                 let call = ts.get(i + 1).is_some_and(|t| &value[t.start..t.end] == "(");
                 let qualified = i > 0 && ts[i - 1].kind == Kind::Bang;
                 if call || (!structured && !qualified && scopes::local(value, &ts, i)?) {
+                    i += 1;
+                    continue;
+                }
+                if let Some(new) = replacement {
+                    replacements.push((t.start, t.end, new.clone()));
                     i += 1;
                     continue;
                 }

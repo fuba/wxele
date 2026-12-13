@@ -22,6 +22,98 @@ fn copy_name(sheets: &[Sheet], original: &str) -> String {
     }
     unreachable!()
 }
+// Reserve all table identities before rewriting any formulas, since tables
+// on the same sheet can refer to each other in either order.
+fn plan_tables(
+    package: &Package,
+    source: &str,
+    book: &Element,
+    refs: &mut References,
+) -> Result<BTreeMap<String, (u32, String)>> {
+    let mut pending = BTreeSet::new();
+    if let Some(links) = relations(package, source)? {
+        for link in links.elements().filter(|r| {
+            r.namespace_uri() == Some(P) && r.attr("Type").is_some_and(|t| t.ends_with("/table"))
+        }) {
+            if link.attr("TargetMode") == Some("External") {
+                return Err("外部テーブルは複製できません".into());
+            }
+            pending.insert(resolve_part(
+                source,
+                link.attr("Target").ok_or("テーブルの参照先がありません")?,
+            )?);
+        }
+    }
+    let mut plan = BTreeMap::new();
+    if pending.is_empty() {
+        return Ok(plan);
+    }
+    let mut used = BTreeSet::new();
+    let mut ids = BTreeSet::new();
+    if let Some(names) = book.child_ns("definedNames", NS) {
+        for name in names.elements().filter_map(|n| n.attr("name")) {
+            used.insert(name.to_lowercase());
+        }
+    }
+    let types = package.get("[Content_Types].xml")?;
+    for part in types
+        .elements()
+        .filter(|e| {
+            e.namespace_uri() == Some(T)
+                && e.attr("ContentType")
+                    .is_some_and(|s| s.ends_with(".spreadsheetml.table+xml"))
+        })
+        .filter_map(|e| e.attr("PartName"))
+    {
+        let table = package.get(part.trim_start_matches('/'))?;
+        ids.insert(
+            table
+                .attr("id")
+                .and_then(|v| v.parse::<u32>().ok())
+                .ok_or("テーブル番号が不正です")?,
+        );
+        for key in ["name", "displayName"] {
+            if let Some(value) = table.attr(key) {
+                used.insert(value.to_lowercase());
+            }
+        }
+    }
+    let mut candidates = (1..=u32::MAX).filter(|i| !ids.contains(i));
+    for part in pending {
+        let table = package.get(&part)?;
+        if !is_sheet_element(&table, "table")
+            || table.attr("tableType").is_some_and(|t| t != "worksheet")
+            || table.attr("connectionId").is_some()
+        {
+            return Err("外部データに接続されたテーブルは複製できません".into());
+        }
+        let old = table
+            .attr("displayName")
+            .ok_or("テーブルの表示名がありません")?;
+        let id = candidates.next().ok_or("テーブル番号が上限です")?;
+        let mut stem = String::new();
+        let mut length = 0;
+        for cluster in old.graphemes(true) {
+            length += cluster.encode_utf16().count();
+            if length > 240 {
+                break;
+            }
+            stem.push_str(cluster);
+        }
+        let new = (2u32..)
+            .map(|i| format!("{stem}_{i}"))
+            .find(|n| used.insert(n.to_lowercase()))
+            .ok_or("複製用のテーブル名がありません")?;
+        refs.copy_table(old, &new)?;
+        if let Some(alias) = table.attr("name")
+            && alias.to_lowercase() != old.to_lowercase()
+        {
+            refs.copy_table(alias, &new)?;
+        }
+        plan.insert(part, (id, new));
+    }
+    Ok(plan)
+}
 
 // Copy only the sheet's owned parts. Shared workbook resources (styles,
 // strings, theme) remain in place. Abort before committing an unknown graph.
@@ -54,7 +146,7 @@ fn clone_tree(
             if let Some(props) = root.child_ns_mut("sheetPr", NS) {
                 props.remove_attribute("codeName");
             }
-            root.remove_attribute("xr:uid");
+            root.remove_revision_uids();
         }
         package.put(&target, &root);
     } else {
@@ -83,7 +175,7 @@ fn clone_tree(
                 sheet_rename::xml(link, refs, Some(name))?;
                 continue;
             }
-            if !matches!(kind, "drawing" | "comments" | "vmlDrawing")
+            if !matches!(kind, "drawing" | "comments" | "vmlDrawing" | "table")
                 && !chart_asset(link.attr("Type").unwrap_or_default())
             {
                 return Err(format!("関連要素 {kind} を含むシートの複製には未対応です"));
@@ -117,7 +209,7 @@ pub(crate) fn duplicate_sheet(doc: &Document, index: usize) -> Result<Document> 
         return Err("このシートは複製できません".into());
     }
     let name = copy_name(sheets, &sheet.name);
-    let refs = References::new(sheets.iter().map(|s| s.name.clone()), &sheet.name, &name);
+    let mut refs = References::new(sheets.iter().map(|s| s.name.clone()), &sheet.name, &name);
     let staged = materialize_sheet_edit(doc)?;
     let mut package = staged
         .package
@@ -127,7 +219,7 @@ pub(crate) fn duplicate_sheet(doc: &Document, index: usize) -> Result<Document> 
     let mut book = package.get("xl/workbook.xml")?;
     let mut links = package.get("xl/_rels/workbook.xml.rels")?;
     let list = book
-        .child_ns_mut("sheets", NS)
+        .child_ns("sheets", NS)
         .ok_or("シート一覧がありません")?;
     let mut entry = list
         .elements()
@@ -151,7 +243,20 @@ pub(crate) fn duplicate_sheet(doc: &Document, index: usize) -> Result<Document> 
         "xl/workbook.xml",
         link.attr("Target").ok_or("シートの参照先がありません")?,
     )?;
-    let target = clone_tree(&mut package, &source, &refs, &name, &mut BTreeMap::new(), 0)?;
+    let tables = plan_tables(&package, &source, &book, &mut refs)?;
+    let mut copied = BTreeMap::new();
+    let target = clone_tree(&mut package, &source, &refs, &name, &mut copied, 0)?;
+    for (original, (id, display)) in tables {
+        let path = copied
+            .get(&original)
+            .ok_or("複製したテーブルがありません")?;
+        let mut table = package.get(path)?;
+        table.set("id", &id.to_string());
+        table.set("name", &display);
+        table.set("displayName", &display);
+        table.remove_revision_uids();
+        package.put(path, &table);
+    }
     let id = (1..)
         .map(|i| format!("rId{i}"))
         .find(|id| !links.elements().any(|e| e.attr("Id") == Some(id.as_str())))
@@ -169,7 +274,9 @@ pub(crate) fn duplicate_sheet(doc: &Document, index: usize) -> Result<Document> 
     entry.set("r:id", &id);
     entry.set("sheetId", &num.to_string());
     entry.set("name", &name);
-    list.push(entry);
+    book.child_ns_mut("sheets", NS)
+        .ok_or("シート一覧がありません")?
+        .push(entry);
     if let Some(names) = book.child_ns_mut("definedNames", NS) {
         let local = names
             .elements()
@@ -256,4 +363,80 @@ fn monthly_sheet_clone_keeps_its_own_chart_ranges() {
     };
     assert_eq!(sheets[1].charts.len(), 1);
     assert_eq!(sheets[2].charts.len(), 1);
+}
+
+#[test]
+fn worksheet_table_copy_is_independent_after_save_and_repeated_copy() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("research/compatibility-fixtures/apache-poi/ExcelPivotTableSample.xlsx");
+    let mut doc = crate::formats::open(&path).unwrap();
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    sheets[0].ensure_cell(2, 9).input = "=SUM(Tabelle1[Field2])".into();
+    let mut doc = duplicate_sheet(&doc, 0).unwrap();
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    sheets[3].ensure_cell(2, 6).input = "6".into();
+    let mut doc = duplicate_sheet(&doc, 0).unwrap();
+    let Content::Sheets(sheets) = &mut doc.content else {
+        unreachable!()
+    };
+    sheets[4].ensure_cell(2, 6).input = "9".into();
+    doc.recalculate();
+    let mut doc = xlsx::read(xlsx::write(&doc).unwrap()).unwrap();
+    doc.recalculate();
+    let Content::Sheets(sheets) = &doc.content else {
+        unreachable!()
+    };
+    for (index, table, value) in [
+        (0, "Tabelle1", "66"),
+        (3, "Tabelle1_2", "61"),
+        (4, "Tabelle1_3", "64"),
+    ] {
+        let cell = &sheets[index].cells["I2"];
+        assert_eq!(cell.input, format!("=SUM({table}[Field2])"));
+        assert_eq!(cell.display, value);
+    }
+    let package = doc.package.as_deref().unwrap();
+    let cache = package
+        .get("xl/pivotCache/pivotCacheDefinition2.xml")
+        .unwrap();
+    assert_eq!(
+        cache
+            .child("cacheSource")
+            .unwrap()
+            .child("worksheetSource")
+            .unwrap()
+            .attr("name"),
+        Some("Tabelle1")
+    );
+}
+
+#[test]
+fn table_copy_preserves_quoted_text_and_local_identifiers() {
+    let mut refs = References::new(["明細".into()].into_iter(), "明細", "明細 (2)");
+    refs.copy_table("Sales", "Sales_2").unwrap();
+    for (before, after) in [
+        (
+            "SUM(sales[Amount])+ROWS(Sales)",
+            "SUM(Sales_2[Amount])+ROWS(Sales_2)",
+        ),
+        (
+            "LET(Sales,1,Sales+SUM(Sales[Amount]))",
+            "LET(Sales,1,Sales+SUM(Sales_2[Amount]))",
+        ),
+        (
+            "SalesTax+\"Sales\"+Other[Sales]",
+            "SalesTax+\"Sales\"+Other[Sales]",
+        ),
+        ("[other.xlsx]Sales[Amount]", "[other.xlsx]Sales[Amount]"),
+        (
+            "'明細'!A1+SUM(Sales[[#Data],[Amount]])",
+            "'明細 (2)'!A1+SUM(Sales_2[[#Data],[Amount]])",
+        ),
+    ] {
+        assert_eq!(refs.formula(before).unwrap(), after);
+    }
 }

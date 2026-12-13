@@ -106,4 +106,56 @@ with zipfile.ZipFile(sys.argv[2]) as archive:
 print(charts)
 assert charts == {"'月報'!$B$2:$B$4":10000, "'月報 (2)'!$B$2:$B$4":6}
 PY
+export XDG_STATE_HOME="$scratch/state-table"
+source_book="$scratch/tables.xlsx"
+book="$scratch/tables-copy.xlsx"
+python3 - "$source_book" <<'PY'
+import re,sys,zipfile
+source="research/compatibility-fixtures/apache-poi/ExcelPivotTableSample.xlsx"
+with zipfile.ZipFile(source) as src, zipfile.ZipFile(sys.argv[1],"w") as dest:
+    for path in src.namelist():
+        data=src.read(path)
+        # Reserve the first suffix with another table on the same worksheet.
+        if path=="xl/tables/table1.xml":
+            extra=data.replace(b'Tabelle1',b'Tabelle1_2').replace(b'E1:G4',b'A1:C4')
+            extra=extra.replace(b'id="1"',b'id="3"',1)
+            dest.writestr("xl/tables/table2.xml",re.sub(rb' xr3?:uid="[^"]*"',b'',extra))
+        if path=="[Content_Types].xml":
+            entry=re.search(rb'<Override PartName="/xl/tables/table1.xml"[^>]*/>',data)[0]
+            data=data.replace(entry,entry+entry.replace(b'table1.xml',b'table2.xml'))
+        if path=="xl/worksheets/_rels/sheet1.xml.rels":
+            entry=re.search(rb'<Relationship Id="rId1"[^>]*/>',data)[0]
+            data=data.replace(entry,entry+entry.replace(b'table1.xml',b'table2.xml').replace(b'rId1',b'rId2'))
+        if path=="xl/workbook.xml":
+            data=data.replace(b'activeTab="2"', b'activeTab="0"')
+        if path=="xl/worksheets/sheet1.xml":
+            data=data.replace(b'<tableParts count="1">',b'<tableParts count="2"><tablePart r:id="rId2"/>')
+            row=data.index(b'</row>',data.index(b'<row r="2"'))
+            data=data[:row]+b'<c r="I2"><f>SUM(Tabelle1[Field2])+SUM(Tabelle1_2[Field2])</f><v>72</v></c>'+data[row:]
+        dest.writestr(path,data)
+PY
+cp "$source_book" "$book"
+duplicate_and_edit F2 11
+"$binary" --inspect "$book" >"$scratch/tables.json"
+python3 - "$scratch/tables.json" "$book" <<'PY'
+import json,sys,zipfile,xml.etree.ElementTree as ET
+sheets=json.load(open(sys.argv[1]))["content"]["Sheets"]
+assert len(sheets)==4,[s["name"] for s in sheets]
+for i,first,second,total in [(0,"Tabelle1","Tabelle1_2","72"),(3,"Tabelle1_3","Tabelle1_2_2","67")]:
+    cell=sheets[i]["cells"]["I2"]
+    print(sheets[i]["name"],cell["input"],cell["value"])
+    assert cell["input"]==f"=SUM({first}[Field2])+SUM({second}[Field2])" and cell["value"]==total
+with zipfile.ZipFile(sys.argv[2]) as archive:
+    tables=[ET.fromstring(archive.read(p)) for p in archive.namelist() if p.startswith("xl/tables/") and p.endswith(".xml")]
+    assert len(tables)==len({t.get("id") for t in tables})==4
+    names={"Tabelle1":"E1:G4","Tabelle1_2":"A1:C4","Tabelle1_3":"E1:G4","Tabelle1_2_2":"A1:C4"}
+    assert {t.get("displayName") for t in tables}==set(names)
+    for t in tables:
+        assert t.get("ref")==t.find("{*}autoFilter").get("ref")==names[t.get("displayName")]
+        assert t.find("{*}tableStyleInfo").get("name")=="TableStyleMedium2"
+        if t.get("displayName") in ("Tabelle1_3","Tabelle1_2_2"):
+            assert not any(key.endswith("}uid") for item in t.iter() for key in item.attrib)
+    cache=ET.fromstring(archive.read("xl/pivotCache/pivotCacheDefinition2.xml"))
+    assert cache.find(".//{*}worksheetSource").get("name")=="Tabelle1"
+PY
 ISOLATED
