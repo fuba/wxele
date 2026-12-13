@@ -4,6 +4,7 @@ fn shape_factor_label(value: i32, reference: i32) -> String {
     let percent = format!("{:.4}", f64::from(value) * 100. / f64::from(reference));
     format!("{}%", percent.trim_end_matches('0').trim_end_matches('.'))
 }
+mod chart_drag;
 mod chart_sheet;
 mod previous_version;
 mod delimited;
@@ -392,6 +393,40 @@ mod format_editor_tests {
         assert_eq!(selected_command(&app), Command::Copy);
         let _ = app.update(key(Named::Escape));
         assert!(app.grid_context_menu.is_none());
+    }
+
+    #[test]
+    fn chart_drag_moves_without_resizing_and_undo_restores_anchor() {
+        for rtl in [false, true] {
+            let mut app = app();
+            let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+            let sheet = &mut ss[0];
+            sheet.right_to_left = rtl;
+            sheet.frozen_panes = Some((1, 1));
+            let mut chart = Chart::new("売上", "棒", "A1:B2");
+            let original = DrawingAnchor::TwoCell {
+                from: AnchorPoint { row: 4, column: 4, x_offset: 5., y_offset: 2. },
+                to: AnchorPoint { row: 12, column: 9, x_offset: 1., y_offset: 1. },
+            };
+            let [x, y, w, h] = original.bounds(sheet).unwrap();
+            chart.anchor = Some(original.clone());
+            sheet.charts.push(chart);
+            let _ = app.update(Message::ChartSelect(0));
+            let start = Point::new(160., 100.);
+            let _ = app.update(Message::ChartMove(0, start, Point::new(162., 100.)));
+            assert!(app.tabs[0].undo.is_empty());
+            let _ = app.update(Message::ChartMove(0, start, Point::new(240., 140.)));
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            let anchor = ss[0].charts[0].anchor.as_ref().unwrap();
+            assert!(matches!(anchor, DrawingAnchor::TwoCell { .. }));
+            let expected = [x + if rtl { -60. } else { 60. }, y + 30., w, h];
+            for (a, b) in anchor.bounds(&ss[0]).unwrap().into_iter().zip(expected) {
+                assert!((a - b).abs() < 0.01);
+            }
+            let _ = app.update(Message::Undo);
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            assert_eq!(ss[0].charts[0].anchor.as_ref(), Some(&original));
+        }
     }
 
     #[test]
@@ -39206,6 +39241,7 @@ pub enum Message {
     UseSelectedSource,
     ChartKind(String),
     ChartSelect(usize),
+    ChartMove(usize, Point, Point),
     RemoveChart,
     GoToChartSource(ChartSourceLocation),
     ReturnToSourceChart,
@@ -56576,6 +56612,24 @@ impl App {
                     return self.update(Message::ChartSelect(i));
                 }
             }
+            Message::ChartMove(index, start, current) => {
+                if self.doc().read_only || self.on_chart_sheet() || self.selected_chart != Some(index)
+                    || self.selected_group.is_some() || self.selected_shape.is_some() || self.selected_picture.is_some()
+                {
+                    return Task::none();
+                }
+                let Content::Sheets(ss) = &self.doc().content else { return Task::none() };
+                let sheet = &ss[self.sheet];
+                let drag = chart_drag::ChartDrag { index, start, current };
+                if let Some(anchor) = drag.target(sheet, self.doc().sheet_cell_limits())
+                    && let Some(bounds) = anchor.bounds(sheet)
+                {
+                    let (r, c) = sheet.drawing_extent([bounds[0], bounds[1], 0.001, 0.001]);
+                    self.set_selected_anchor(anchor);
+                    self.chart_position = address(r, c);
+                    self.status = format!("グラフを {} に移動しました", self.chart_position);
+                }
+            }
             Message::ChartSelect(i) => {
                 self.selected_shape = None;
                 self.selected_group = None;
@@ -68540,6 +68594,7 @@ enum GridDrawing {
 }
 #[derive(Default)]
 struct GridState {
+    chart_drag: Option<chart_drag::ChartDrag>,
     sheet_identity: Option<(String, String)>,
     cell_image: std::cell::RefCell<Option<(u64, image::Handle)>>,
     rendered_shapes: std::cell::RefCell<Vec<(GridDrawing, Rectangle, image::Handle)>>,
@@ -70099,6 +70154,39 @@ impl canvas::Program<Message> for Grid<'_> {
                 ..GridState::default()
             };
         }
+        if matches!(event, canvas::Event::Window(iced::window::Event::Unfocused)
+            | canvas::Event::Mouse(mouse::Event::ButtonPressed(_)))
+        {
+            state.chart_drag = None;
+        }
+        if let Some(mut drag) = state.chart_drag {
+            if self.selected_chart != Some(drag.index) || !self.resize_enabled
+                || matches!(event, canvas::Event::Keyboard(keyboard::Event::KeyPressed {
+                        key: keyboard::Key::Named(keyboard::key::Named::Escape), ..
+                    }))
+            {
+                state.chart_drag = None;
+                return Some(canvas::Action::request_redraw().and_capture());
+            }
+            match event {
+                canvas::Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                    drag.current = *position;
+                    state.chart_drag = Some(drag);
+                    return Some(canvas::Action::request_redraw().and_capture());
+                }
+                canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                    state.chart_drag = None;
+                    if bounds.contains(drag.current) {
+                        return Some(canvas::Action::publish(Message::ChartMove(
+                            drag.index, drag.start, drag.current,
+                        )).and_capture());
+                    }
+                    return Some(canvas::Action::request_redraw().and_capture());
+                }
+                canvas::Event::Mouse(mouse::Event::WheelScrolled { .. }) => return Some(canvas::Action::capture()),
+                _ => {}
+            }
+        }
         let dragging = state.dragging
             || state.fill_drag.is_some()
             || state.dimension_drag.is_some()
@@ -71194,6 +71282,15 @@ impl canvas::Program<Message> for Grid<'_> {
                 state.edge_scroll_progress = None;
                 state.break_drag = Some(drag);
                 return Some(canvas::Action::capture());
+            }
+            (A::SelectDrawing, Hit::Drawing(Message::ChartSelect(index)))
+                if self.resize_enabled && self.selected_chart == Some(index) && self.selected_group.is_none() =>
+            {
+                if let Some(start) = click_position {
+                    state.chart_drag = Some(chart_drag::ChartDrag { index, start, current: start });
+                    return Some(canvas::Action::capture());
+                }
+                Some(Message::ChartSelect(index))
             }
             (A::SelectDrawing, Hit::Drawing(message)) => Some(message),
             (A::ShiftSelectCell, Hit::Cell(row, col)) => {
@@ -72306,6 +72403,19 @@ impl canvas::Program<Message> for Grid<'_> {
             );
             cache.retain(|(key, _)| visible_keys.contains(key));
         }
+        if let Some(drag) = state.chart_drag
+            && bounds.contains(drag.current)
+            && let Some(anchor) = drag.target(self.sheet, (self.row_limit, self.column_limit))
+            && let Some(area) = anchor.bounds(self.sheet)
+        {
+            let rect = self.drawing_rect(area, bounds.width);
+            let ink = Color::from_rgb8(0, 128, 91);
+            selection_overlay.fill_rectangle(rect.position(), rect.size(), Color { a: 0.12, ..ink });
+            selection_overlay.stroke(
+                &canvas::Path::rectangle(rect.position(), rect.size()),
+                canvas::Stroke::default().with_color(ink).with_width(2.),
+            );
+        }
         let mut geometry = vec![
             background,
             frame.into_geometry(),
@@ -72741,6 +72851,9 @@ impl canvas::Program<Message> for Grid<'_> {
         };
         if let Some(drag) = &state.break_drag {
             return page_break_cursor(drag.guide.column);
+        }
+        if state.chart_drag.is_some() {
+            return mouse::Interaction::Grabbing;
         }
         if state.fill_drag.is_some() || state.dragging {
             return mouse::Interaction::Crosshair;
