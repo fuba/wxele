@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
+for scope in sheet workbook; do
+export WXELE_TEST_SCOPE="$scope"
+xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
 set -euo pipefail
 unset WAYLAND_DISPLAY
 scratch=$(mktemp -d)
@@ -38,6 +40,10 @@ choose() {
 }
 choose 85 7
 click 238 16
+if [[ $WXELE_TEST_SCOPE == workbook ]]; then
+    click 1340 55
+    click 1340 117
+fi
 click 1073 85
 for i in {1..30}; do
     if test -s "$scratch/result.pdf"; then break; fi
@@ -47,5 +53,6 @@ test -s "$scratch/result.pdf"
 printf '東京,1000\n東京,3000\n' >"$scratch/expected.csv"
 "$1" --export "$scratch/expected.csv" "$scratch/expected.pdf"
 cmp "$scratch/result.pdf" "$scratch/expected.pdf"
-echo "Filtered export matches the two-record PDF byte for byte."
+echo "Filtered $WXELE_TEST_SCOPE export matches the two-record PDF byte for byte."
 ISOLATED
+done

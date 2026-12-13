@@ -9106,14 +9106,14 @@ impl App {
                             }
                         }
                         FileGroup::Output | FileGroup::SlideOutput => {
-                            let label = if kind == Kind::Spreadsheet && !self.on_chart_sheet()
+                            let label = if kind == Kind::Spreadsheet
                                 && self.filter_active && !self.filter.is_empty()
                             {
                                 match self.print_target {
                                     PrintTarget::CurrentSheet | PrintTarget::Selection =>
                                         "印刷・PDF（絞り込み中）",
                                     PrintTarget::Workbook | PrintTarget::ChosenSheets =>
-                                        "印刷・PDF（絞り込み対象外）",
+                                        "印刷・PDF（各表を絞り込み）",
                                     PrintTarget::SelectedChart => "グラフの出力",
                                 }
                             } else {

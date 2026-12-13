@@ -309,3 +309,66 @@ pub(super) fn restrict_print_rows(
     sheet.heights = heights;
     Ok(())
 }
+
+pub(super) fn filtered_workbook(
+    doc: &super::Document,
+    query: &str,
+    chosen: Option<&[usize]>,
+    ignore_print_area: bool,
+) -> crate::Result<(super::Document, Vec<usize>, usize)> {
+    let super::Content::Sheets(sheets) = &doc.content else {
+        unreachable!()
+    };
+    if let Some(indices) = chosen {
+        if indices.is_empty() {
+            return Err("出力するシートを選択してください".into());
+        }
+        if indices
+            .iter()
+            .any(|&i| !sheets.get(i).is_some_and(|s| s.visibility.visible()))
+        {
+            return Err("非表示シートは再表示してから印刷してください".into());
+        }
+    }
+    let mut filtered = doc.clone();
+    let super::Content::Sheets(output) = &mut filtered.content else {
+        unreachable!()
+    };
+    let mut included = Vec::new();
+    let mut omitted = 0;
+    for (i, sheet) in sheets.iter().enumerate() {
+        if !sheet.visibility.visible() || chosen.is_some_and(|ids| !ids.contains(&i)) {
+            continue;
+        }
+        if sheet.chart_sheet_print.is_none() {
+            let matches = rows(sheet, query);
+            if matches.is_empty()
+                || (!ignore_print_area && !matches_print_area(doc, i, sheets, &matches)?)
+            {
+                omitted += 1;
+                continue;
+            }
+            restrict_print_rows(&mut output[i], &matches, None)?;
+        }
+        included.push(i);
+    }
+    if included.is_empty() {
+        return Err("印刷範囲内に絞り込みと一致する行がありません。印刷範囲または絞り込み条件を変更してください".into());
+    }
+    Ok((filtered, included, omitted))
+}
+
+pub(super) fn matches_print_area(
+    doc: &super::Document,
+    index: usize,
+    sheets: &[Sheet],
+    rows: &BTreeSet<u32>,
+) -> crate::Result<bool> {
+    let regions =
+        crate::formats::xlsx::print_regions(doc.package.as_deref(), index, &sheets[index], sheets)?;
+    Ok(regions.areas.is_empty()
+        || regions.areas.iter().any(|region| {
+            let (first, _, last, _) = region.bounds((1_048_576, 16_384));
+            rows.range(first..=last).next().is_some()
+        }))
+}

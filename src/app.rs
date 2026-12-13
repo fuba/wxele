@@ -4069,6 +4069,45 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn filtered_workbook_respects_print_areas() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss.clear();
+        for name in ["First", "Second", "Third"] {
+            let mut s = Sheet::new(name);
+            s.ensure_cell(1, 1).input = name.into();
+            s.ensure_cell(2, 1).input = "West".into();
+            if name != "Third" {
+                s.ensure_cell(3, 1).input = "East".into();
+            }
+            s.print.repeat_rows = "1:1".into();
+            if name == "Second" {
+                s.print.range = "A1:A2".into();
+            }
+            ss.push(s);
+        }
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        let _ = app.update(Message::Filter("@A=East".into()));
+        let _ = app.update(Message::ApplyFilter);
+        app.print_target = PrintTarget::Workbook;
+        for physical in [true, false] {
+            assert!(app.build_preview_for(physical), "{}", app.status);
+            assert_eq!(app.pages.len(), 1);
+        }
+        app.print_target = PrintTarget::ChosenSheets;
+        app.print_sheet_names.insert("Second".into());
+        assert!(!app.build_preview());
+        assert!(app.pages.is_empty());
+        app.ignore_print_area = true;
+        assert!(app.build_preview());
+        assert_eq!(app.pages.len(), 1);
+        app.print_target = PrintTarget::Workbook;
+        assert!(app.build_preview());
+        assert_eq!(app.pages.len(), 2);
+    }
+
+    #[test]
     fn filtered_print_and_pdf_keep_titles_and_leave_the_sheet_intact() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
@@ -45822,7 +45861,7 @@ impl App {
         self.print_target =
             ui_runtime::effective_print_target(self.on_chart_sheet(), self.print_target);
         let mut chosen_sheets = Vec::new();
-        let scope = if let Content::Sheets(sheets) = &self.doc().content {
+        let mut scope = if let Content::Sheets(sheets) = &self.doc().content {
             match self.print_target {
                 PrintTarget::Workbook => layout::PrintScope::Workbook,
                 PrintTarget::CurrentSheet => layout::PrintScope::Sheet(self.sheet),
@@ -45878,29 +45917,22 @@ impl App {
         };
         let doc = &self.tabs[self.active].doc;
         let mut filtered;
+        let included;
         let doc = if self.filter_active && !self.filter.is_empty()
             && let Content::Sheets(sheets) = &doc.content
-            && !self.on_chart_sheet()
+            && (!self.on_chart_sheet() || matches!(self.print_target, PrintTarget::Workbook | PrintTarget::ChosenSheets))
             && self.print_target != PrintTarget::SelectedChart
         {
             if matches!(self.print_target, PrintTarget::CurrentSheet | PrintTarget::Selection) {
                 let rows = self.filtered_sheet_rows(&sheets[self.sheet]).unwrap();
                 if self.print_target == PrintTarget::CurrentSheet && !self.ignore_print_area {
-                    let resolved = formats::xlsx::print_regions(
-                        doc.package.as_deref(), self.sheet, &sheets[self.sheet], sheets,
-                    );
-                    match resolved {
+                    match row_filter::matches_print_area(doc, self.sheet, sheets, &rows) {
                         Err(error) => {
                             self.clear_preview_pages();
                             self.status = error;
                             return false;
                         }
-                        Ok(regions) if !regions.areas.is_empty()
-                            && !regions.areas.iter().any(|region| {
-                                let (first, _, last, _) = region.bounds((1_048_576, 16_384));
-                                rows.range(first..=last).next().is_some()
-                            }) =>
-                        {
+                        Ok(false) => {
                             self.clear_preview_pages();
                             self.status = "印刷範囲内に絞り込みと一致する行がありません。印刷範囲または絞り込み条件を変更してください".into();
                             return false;
@@ -45924,8 +45956,25 @@ impl App {
                 label.push_str("・絞り込み中");
                 &filtered
             } else {
-                label.push_str("・行フィルター対象外");
-                doc
+                let chosen = (self.print_target == PrintTarget::ChosenSheets)
+                    .then_some(chosen_sheets.as_slice());
+                match row_filter::filtered_workbook(doc, &self.filter, chosen, self.ignore_print_area) {
+                    Ok((copy, indices, omitted)) => {
+                        filtered = copy;
+                        included = indices;
+                        scope = layout::PrintScope::Sheets(&included);
+                        label.push_str("・絞り込み中");
+                        if omitted > 0 {
+                            label.push_str(&format!("・一致なし {omitted} シート除外"));
+                        }
+                        &filtered
+                    }
+                    Err(error) => {
+                        self.clear_preview_pages();
+                        self.status = error;
+                        return false;
+                    }
+                }
             }
         } else {
             doc
