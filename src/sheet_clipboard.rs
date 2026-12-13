@@ -952,6 +952,20 @@ fn validate_bounds((a, b, z, d): PrintArea, (last_row, last_col): (u32, u32)) ->
     Ok(())
 }
 
+fn row_bands(rows: &[u32], left: u32, right: u32) -> Vec<PrintArea> {
+    let mut bands: Vec<PrintArea> = Vec::new();
+    for &row in rows {
+        if let Some(last) = bands.last_mut()
+            && last.2 + 1 == row
+        {
+            last.2 = row;
+        } else {
+            bands.push((row, left, row, right));
+        }
+    }
+    bands
+}
+
 fn validate(area: PrintArea, limits: (u32, u32)) -> Result<()> {
     validate_bounds(area, limits)?;
     let (a, b, z, d) = area;
@@ -1790,20 +1804,10 @@ impl CopyBuffer {
         let (top, left, _, right) = area;
         let height = self.area.2 - self.area.0 + 1;
         let width = self.area.3 - self.area.1 + 1;
-        let mut bands: Vec<PrintArea> = Vec::new();
-        if let Some(rows) = visible_rows {
-            for &row in rows {
-                if let Some(band) = bands.last_mut()
-                    && band.2 + 1 == row
-                {
-                    band.2 = row;
-                } else {
-                    bands.push((row, left, row, right));
-                }
-            }
-        } else {
-            bands.push(area);
-        }
+        let bands = match visible_rows {
+            Some(rows) => row_bands(rows, left, right),
+            None => vec![area],
+        };
         let mut merges = merge_ranges(dest)?;
         let intersecting_band = |merge: PrintArea| {
             bands

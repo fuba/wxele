@@ -32568,6 +32568,65 @@ mod format_editor_tests {
         assert_eq!(app.tabs[0].undo.len(), n);
     }
     #[test]
+    fn filtered_sort_preserves_excluded_records_and_shifts_visible_formulas() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        let sheet = &mut sheets[0];
+        sheet.cells.clear();
+        sheet.ensure_cell(1, 1).input = "地域".into();
+        for (row, city, price, name, reading) in [
+            (2, "東京", "30", "山田", "やまだ"),
+            (3, "大阪", "10", "中村", "なかむら"),
+            (4, "東京", "20", "青木", "あおき"),
+        ] {
+            sheet.ensure_cell(row, 1).input = city.into();
+            sheet.ensure_cell(row, 2).input = price.into();
+            sheet.ensure_cell(row, 3).input = format!("=B{row}*{row}");
+            let cell = sheet.ensure_cell(row, 4);
+            cell.input = name.into();
+            cell.original_input = Some(name.into());
+            cell.phonetic_text = Some(reading.into());
+            cell.phonetic_runs = vec![PhoneticRun { start: 0, end: 2, text: reading.into() }];
+            cell.show_phonetic = true;
+            cell.style.bold = row == 3;
+        }
+        sheet.merges = vec!["D2:E2".into(), "D3:E3".into()];
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        let _ = app.update(Message::Filter("東京".into()));
+        let _ = app.update(Message::ApplyFilter);
+        app.select_cells((2, 1), (4, 5));
+        let _ = app.update(Message::SortColumn("B".into()));
+        let _ = app.update(Message::Sort(true));
+        let check = |doc: &Document| {
+            let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+            let sheet = &sheets[0];
+            let cells = &sheet.cells;
+            assert_eq!(cells["D2"].input, "青木");
+            assert_eq!(cells["C2"].input, "=B2*4");
+            assert_eq!(cells["D3"].input, "中村");
+            assert!(cells["D3"].style.bold);
+            assert_eq!(cells["C3"].input, "=B3*3");
+            assert_eq!(cells["D4"].phonetic_text.as_deref(), Some("やまだ"));
+            assert_eq!(cells["C4"].input, "=B4*2");
+            assert!(sheet.merges.iter().any(|m| m == "D3:E3"));
+            assert!(sheet.merges.iter().any(|m| m == "D4:E4"));
+        };
+        check(app.doc());
+        let path = std::env::temp_dir().join(format!("{}.xlsx", new_chart_id()));
+        formats::save(&mut app.doc().clone(), &path).unwrap();
+        let reopened = formats::open(&path);
+        std::fs::remove_file(path).unwrap();
+        check(&reopened.unwrap());
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+        assert_eq!(sheets[0].cells["D2"].input, "山田");
+        assert!(app.filter_active);
+        let _ = app.update(Message::Redo);
+        check(app.doc());
+    }
+
+    #[test]
     fn roster_reading_sort_keeps_names_readings_and_addresses_together() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else {
@@ -66819,6 +66878,8 @@ impl App {
             }
             return;
         }
+        let Content::Sheets(sheets) = &self.doc().content else { return };
+        let visible = self.filtered_sheet_rows(&sheets[self.sheet]);
         match crate::sheet_clipboard::sorting::apply_keys(
             &mut next,
             self.sheet,
@@ -66826,6 +66887,7 @@ impl App {
             &keys,
             self.sort_header,
             self.sort_reading,
+            visible.as_deref(),
         ) {
             Ok(true) => {
                 self.checkpoint_sheet_selection();

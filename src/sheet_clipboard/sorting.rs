@@ -245,6 +245,7 @@ pub fn apply(
         &[(options.column, options.ascending)],
         options.header,
         false,
+        None,
     )
 }
 
@@ -255,8 +256,9 @@ pub(crate) fn apply_keys(
     keys: &[(u32, bool)],
     header: bool,
     reading: bool,
+    visible: Option<&std::collections::BTreeSet<u32>>,
 ) -> Result<bool> {
-    rearrange(doc, index, selection, keys, header, reading, false).map(|n| n != 0)
+    rearrange(doc, index, selection, keys, header, reading, false, visible).map(|n| n != 0)
 }
 
 pub(crate) fn remove_duplicates(
@@ -266,7 +268,7 @@ pub(crate) fn remove_duplicates(
     keys: &[(u32, bool)],
     header: bool,
 ) -> Result<usize> {
-    rearrange(doc, index, selection, keys, header, false, true)
+    rearrange(doc, index, selection, keys, header, false, true, None)
 }
 
 fn rearrange(
@@ -277,6 +279,7 @@ fn rearrange(
     header: bool,
     reading: bool,
     unique: bool,
+    visible: Option<&std::collections::BTreeSet<u32>>,
 ) -> Result<usize> {
     validate(selection, doc.sheet_cell_limits())?;
     if keys.is_empty()
@@ -308,7 +311,12 @@ fn rearrange(
     }
     // Stable passes from the least significant key. Move cells only once,
     // after all comparisons have used the original calculated values.
-    let mut rows: Vec<_> = (area.0..=area.2).collect();
+    // Keep physical row numbers for relative references, notes and merge anchors.
+    let destinations: Vec<_> = crate::cells::format_rows(area.0, area.2, visible).collect();
+    if destinations.len() < 2 {
+        return Err("見出しを除いて表示行を2行以上選択してください".into());
+    }
+    let mut rows = destinations.clone();
     if unique {
         if (area.0..=area.2).any(|r| sheet.row_hidden(r)) {
             return Err("非表示行を再表示してから重複を削除してください".into());
@@ -335,7 +343,12 @@ fn rearrange(
     } else {
         for &(column, ascending) in keys.iter().rev() {
             let values: Vec<_> = (area.0..=area.2)
-                .map(|row| SortKey::for_cell(&effective(sheet, row, column), reading))
+                .map(|row| {
+                    if visible.is_some_and(|set| !set.contains(&row)) {
+                        return None;
+                    }
+                    SortKey::for_cell(&effective(sheet, row, column), reading)
+                })
                 .collect();
             rows.sort_by(|a, b| {
                 let left = &values[(*a - area.0) as usize];
@@ -353,20 +366,16 @@ fn rearrange(
             });
         }
     }
-    let removed = (area.2 - area.0 + 1) as usize - rows.len();
-    if removed == 0
-        && rows
-            .iter()
-            .enumerate()
-            .all(|(i, r)| *r == area.0 + i as u32)
-    {
+    let removed = destinations.len() - rows.len();
+    if rows == destinations {
         return Ok(0);
     }
     let mapping = rows
         .iter()
-        .enumerate()
-        .map(|(i, r)| (*r, area.0 + i as u32))
+        .copied()
+        .zip(destinations.iter().copied())
         .collect::<std::collections::BTreeMap<_, _>>();
+    let bands = row_bands(&destinations, area.1, area.3);
     let names = ss.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
     let mut parser = formulas::Parser::with_limits(names.clone(), doc.sheet_cell_limits());
     let mut changed = vec![];
@@ -382,7 +391,7 @@ fn rearrange(
             changed.push((to, c, cell));
         }
     }
-    let mut rules = rules::replace(sheet, &[area], &mut parser)?;
+    let mut rules = rules::replace(sheet, &bands, &mut parser)?;
     if !sheet.conditional_rules.is_empty() {
         for (&from, &to) in &mapping {
             let band = (from, area.1, from, area.3);
@@ -409,7 +418,7 @@ fn rearrange(
     let merges = merges
         .into_iter()
         .filter_map(|m| {
-            if contains(area, m) {
+            if contains(area, m) && visible.is_none_or(|set| set.contains(&m.0)) {
                 mapping.get(&m.0).map(|&r| (r, m.1, r, m.3))
             } else {
                 Some(m)
@@ -418,7 +427,9 @@ fn rearrange(
         .map(rect_text)
         .collect();
     let mapped_row = |row, col| {
-        if (area.1..=area.3).contains(&col) && (area.0..=area.2).contains(&row) {
+        if (area.1..=area.3).contains(&col) && (area.0..=area.2).contains(&row)
+            && visible.is_none_or(|set| set.contains(&row))
+        {
             mapping.get(&row).copied()
         } else {
             Some(row)
@@ -449,7 +460,7 @@ fn rearrange(
         );
         sorted_sheet.legacy_notes.insert(address(target, col), note);
     }
-    for row in (area.0 + rows.len() as u32)..=area.2 {
+    for &row in &destinations[rows.len()..] {
         for column in area.1..=area.3 {
             sorted_sheet.cells.remove(&address(row, column));
         }
@@ -621,8 +632,8 @@ fn sort_sales_by_region_amount_and_reading() {
         [(27, true), (2, false)]
     );
     let area = (1, 1, 6, 4);
-    assert!(apply_keys(&mut doc, 0, area, &[(1, true), (5, true)], true, true).is_err());
-    assert!(apply_keys(&mut doc, 0, area, &keys, true, true).unwrap());
+    assert!(apply_keys(&mut doc, 0, area, &[(1, true), (5, true)], true, true, None).is_err());
+    assert!(apply_keys(&mut doc, 0, area, &keys, true, true, None).unwrap());
     let Content::Sheets(ss) = &doc.content else {
         unreachable!()
     };
@@ -634,7 +645,7 @@ fn sort_sales_by_region_amount_and_reading() {
     assert_eq!(cells["D4"].display, "300");
     assert_eq!(cells["B5"].input, "");
     assert_eq!(cells["A6"].input, "B");
-    assert!(!apply_keys(&mut doc, 0, area, &keys, true, true).unwrap());
+    assert!(!apply_keys(&mut doc, 0, area, &keys, true, true, None).unwrap());
 }
 
 // Extend the rectangle across each occupied edge. Queue only newly included

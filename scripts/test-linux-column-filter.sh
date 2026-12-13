@@ -35,7 +35,12 @@ PICKER
     chmod +x "$scratch/zenity"
     book="$scratch/input.csv"
 fi
-"$1" --open "$book" --ribbon ホーム &
+tab=ホーム
+if [[ ${2:-} == sort ]]; then
+    tab=データ
+    printf '地域,金額\n大阪,500\n東京,3000\n大阪,900\n東京,1000\n大阪,500\n' >"$book"
+fi
+"$1" --open "$book" --ribbon "$tab" &
 app=$!
 trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; rm -rf -- "$scratch"' EXIT
 window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
@@ -95,6 +100,22 @@ assert [cells[k] for k in ("B2", "B3", "B4", "D2", "D3", "D4", "D5")] == [
 formulas = {c.get("r"): c.findtext("{*}f") for c in root.findall(".//{*}c")}
 assert "E3" not in cells and formulas["E2"] == "C2*D2" and formulas["E4"] == "C4*D4", formulas
 PY
+    exit 0
+fi
+if [[ ${2:-} == sort ]]; then
+    choose 85 7
+    check 85 東京
+    click 165 225
+    xdotool key --delay 130 shift+Down
+    sleep .4
+    click 152 63
+    choose 85 0
+    click 165 225
+    xdotool key --delay 100 Down shift+Down shift+Down shift+Down shift+Down ctrl+c
+    sleep .4
+    result=$(timeout 3 xclip -selection clipboard -o)
+    printf 'Values after filtered sort: %s\n' "$result"
+    test "$result" = $'500\n1000\n900\n3000\n500'
     exit 0
 fi
 if [[ ${2:-} == fill ]]; then
