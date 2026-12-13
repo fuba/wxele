@@ -2717,6 +2717,7 @@ pub extern "C" fn grid_commit_navigation(
     let [row, column, focus] = match mode {
         GRID_COMMIT_APPLY => [0, 0, 0],
         GRID_COMMIT_ENTER => [1, 0, u8::from(inline != 0)],
+        GRID_COMMIT_BACKENTER => [u8::MAX, 0, u8::from(inline != 0)],
         GRID_COMMIT_TAB if tab_allowed != 0 => [0, 1, 1],
         GRID_COMMIT_BACKTAB if tab_allowed != 0 => [0, u8::MAX, 1],
         _ => return 0,

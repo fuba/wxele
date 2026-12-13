@@ -89,9 +89,14 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
                 modifiers,
                 ..
             }) = event
-            && modifiers.command() && !modifiers.alt() && !modifiers.shift()
+            && (*modifiers == keyboard::Modifiers::SHIFT
+                || (modifiers.command() && !modifiers.alt() && !modifiers.shift()))
         {
-            shell.publish(Message::CommitRange);
+            shell.publish(if modifiers.shift() {
+                Message::CommitUp
+            } else {
+                Message::CommitRange
+            });
             shell.capture_event();
             return;
         }

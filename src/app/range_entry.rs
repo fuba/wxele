@@ -96,3 +96,86 @@ impl App {
         Ok(())
     }
 }
+
+impl App {
+    // Only the current cell is selected while cycling. Copy, delete and
+    // formatting must not accidentally affect the entire input block.
+    pub(super) fn range_entry_step(&self, (dy, dx): (i32, i32)) -> Option<(PrintArea, (u32, u32))> {
+        let area @ (top, left, bottom, right) =
+            self.entry_area.unwrap_or_else(|| self.selected_range());
+        let (row, col) = self.selected;
+        if !(top..=bottom).contains(&row)
+            || !(left..=right).contains(&col)
+            || (top == bottom && left == right)
+        {
+            return None;
+        }
+        let Content::Sheets(ss) = &self.doc().content else {
+            return None;
+        };
+        let sheet = &ss[self.sheet];
+        if sheet.merged_area_at(row, col) == Some(area) {
+            return None;
+        }
+        let filtered = self.filtered_sheet_rows(sheet);
+        let vertical = dy != 0;
+        let backwards = dy < 0 || dx < 0;
+        let (major, minor, first, last, low, high) = if vertical {
+            (col, row, left, right, top, bottom)
+        } else {
+            (row, col, top, bottom, left, right)
+        };
+        let visible = |is_row: bool, i| {
+            if is_row {
+                filtered.as_ref().is_none_or(|rows| rows.contains(&i)) && sheet.row_height(i) > 0.
+            } else {
+                sheet.column_width(i) > 0.
+            }
+        };
+        let span = last - first + 1;
+        let inner = high - low + 1;
+        // Walk the remaining part of this row/column first, then wrap
+        // once. Never materialize the cells of a whole selected sheet.
+        let advance = |pos: u32, start: u32, size: u32, n: u32| {
+            start + (pos - start + if backwards { size - n } else { n }) % size
+        };
+        let first_inner = if backwards { high } else { low };
+        let start_offset = if backwards { high - minor } else { minor - low };
+        let first_visible =
+            (0..inner).find(|&n| visible(vertical, advance(first_inner, low, inner, n)))?;
+        for outer in 0..=span {
+            let x = advance(major, first, span, outer);
+            if !visible(!vertical, x) {
+                continue;
+            }
+            let end = if outer == span { start_offset } else { inner };
+            let mut n = if outer == 0 {
+                start_offset + 1
+            } else {
+                first_visible
+            };
+            while n < end {
+                let y = advance(first_inner, low, inner, n);
+                n += 1;
+                if !visible(vertical, y) {
+                    continue;
+                }
+                let next = if vertical { (y, x) } else { (x, y) };
+                if let Some((r, c, z, d)) = sheet.merged_area_at(next.0, next.1)
+                    && (r, c) != next
+                {
+                    // A merged block has a single editable anchor.
+                    let (a, b) = if vertical { (r, z) } else { (c, d) };
+                    n = n.max(if backwards {
+                        high.saturating_sub(a)
+                    } else {
+                        b - low + 1
+                    });
+                    continue;
+                }
+                return Some((area, next));
+            }
+        }
+        None
+    }
+}

@@ -514,6 +514,7 @@ pub const GRID_COMMIT_APPLY: u32 = 1;
 pub const GRID_COMMIT_ENTER: u32 = 2;
 pub const GRID_COMMIT_TAB: u32 = 3;
 pub const GRID_COMMIT_BACKTAB: u32 = 4;
+pub const GRID_COMMIT_BACKENTER: u32 = 5;
 pub const GRID_FILL_HANDLE_SIZE: f32 = 6.;
 pub const GRID_INLINE_PADDING: [u16; 2] = [3, 4];
 pub const FORMULA_RUBY_ADD: u8 = 1;

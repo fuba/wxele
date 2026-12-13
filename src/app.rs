@@ -348,6 +348,35 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn sequential_entry_wraps_skips_hidden_cells_and_exits_on_selection() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].hidden_rows.insert(2);
+        ss[0].hidden_columns.insert(2);
+        app.select_cells((1, 1), (3, 3));
+        let tab = |backwards| Message::CommitCellAcross { backwards, focused: true };
+        for (message, expected) in [
+            (Message::Commit, (3, 1)),
+            (Message::Commit, (1, 3)),
+            (Message::CommitUp, (3, 1)),
+            (tab(true), (1, 3)),
+            (tab(false), (3, 1)),
+            (tab(false), (3, 3)),
+            (tab(false), (1, 1)),
+            (Message::CommitUp, (3, 3)),
+        ] {
+            let _ = app.update(message);
+            assert_eq!(app.selected, expected);
+            assert_eq!(app.end, expected);
+            assert_eq!(app.entry_area, Some((1, 1, 3, 3)));
+        }
+        app.select_cells((3, 3), (3, 3));
+        let _ = app.update(Message::Commit);
+        assert_eq!(app.selected, (4, 3));
+        assert_eq!(app.entry_area, None);
+    }
+
+    #[test]
     fn range_entry_preserves_selection_styles_and_hidden_rows() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
@@ -37618,6 +37647,7 @@ pub enum Message {
     SubmitCellAddress,
     GoToCellAddress,
     Commit,
+    CommitUp,
     ApplyCellDraft,
     CommitRange,
     CancelCellDraft,
@@ -39162,6 +39192,7 @@ pub struct App {
     formula_reference: Option<FormulaReference>,
     formula_edit_origin: Option<FormulaEditOrigin>,
     grid_quick_entry: bool,
+    entry_area: Option<PrintArea>,
     grid_inline_edit: bool,
     grid_text_selection: Option<(usize, usize)>,
     grid_selection_dragging: bool,
@@ -40287,6 +40318,7 @@ impl App {
             formula_reference: None,
             formula_edit_origin: None,
             grid_quick_entry: false,
+            entry_area: None,
             grid_inline_edit: false,
             grid_text_selection: None,
             grid_selection_dragging: false,
@@ -41038,6 +41070,7 @@ impl App {
     }
 
     fn sync_cell(&mut self) {
+        self.entry_area = None;
         self.grid_selection_dragging = false;
         self.grid_text_selection = None;
         self.formula_reference = None;
@@ -42242,6 +42275,7 @@ impl App {
     }
 
     fn extend_cell_selection(&mut self, end: (u32, u32)) {
+        self.entry_area = None;
         self.grid_context_menu = None;
         let end = match &self.doc().content {
             Content::Sheets(sheets)
@@ -47783,13 +47817,14 @@ impl App {
                     iced::advanced::widget::operation::focusable::unfocus(),
                 );
             }
-            Message::Commit | Message::ApplyCellDraft | Message::CommitCellAcross { .. } => {
+            Message::Commit | Message::CommitUp | Message::ApplyCellDraft | Message::CommitCellAcross { .. } => {
                 use crate::ui_abi::{
                     GRID_COMMIT_APPLY, GRID_COMMIT_BACKTAB, GRID_COMMIT_ENTER, GRID_COMMIT_TAB,
                 };
                 let (mode, tab_allowed) = match message {
                     Message::ApplyCellDraft => (GRID_COMMIT_APPLY, false),
                     Message::Commit => (GRID_COMMIT_ENTER, false),
+                    Message::CommitUp => (crate::ui_abi::GRID_COMMIT_BACKENTER, false),
                     Message::CommitCellAcross { backwards, focused } => (
                         if backwards {
                             GRID_COMMIT_BACKTAB
@@ -47822,6 +47857,15 @@ impl App {
                     return iced::advanced::widget::operate(
                         iced::advanced::widget::operation::focusable::unfocus(),
                     );
+                }
+                if let Some((area, next)) = self.range_entry_step(direction) {
+                    self.reveal_grid_cell(next);
+                    self.selected = next;
+                    self.end = next;
+                    self.sync_cell();
+                    self.entry_area = Some(area);
+                    self.grid_quick_entry = true;
+                    return self.focus_cell_input();
                 }
                 if let Some(next) = self.adjacent_grid_cell(self.selected, direction, 1, false) {
                     self.reveal_grid_cell(next);
@@ -62003,6 +62047,7 @@ impl App {
                             self.status = "切り取りを取り消しました".into();
                             return Task::none();
                         }
+                        self.entry_area = None;
                         if self.cancel_cell_draft() {
                             return Task::none();
                         }
@@ -63668,6 +63713,10 @@ impl App {
                     }
                 }
                 STATUS_NOTICE => {
+                    if let Some((top, left, bottom, right)) = self.entry_area {
+                        status = status.push(text(format!("入力範囲 {}:{}  ", address(top, left), address(bottom, right)))
+                            .size(layout.status_text_size).wrapping(text::Wrapping::None));
+                    }
                     status = status.push(widget::tooltip(
                         container(
                             text(&self.status)

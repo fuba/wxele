@@ -46,6 +46,8 @@
 
 ## 0.2 の現状
 
+- Enter と Tab で選択範囲を縦・横に連続入力。scripts/test-linux-sequential-entry.sh で B2:C3 の4セルを順方向・逆方向に9回編集し、XLSX の再読込後に範囲内の値と入力セル数を確認。
+
 - Ctrl+Enter で表示中の範囲に一括入力。scripts/test-linux-range-entry.sh で文字列と相対参照、取り消し・やり直し、XLSX と XLS の再読込、scripts/test-linux-column-filter.sh で絞り込み対象外の金額が変わらないことを確認。
 
 - CSV・TSV は新規ブックとして取り込み、現在のシートの表示値を書き出せる。Linux の仮想画面で scripts/test-linux-text-table.sh を実行し、CSV から両形式への出力、Ctrl+S での XLSX 保存、原本の保持、再読込後の品番と20桁の番号を確認した。保存先の指定は自動応答で代行した。
