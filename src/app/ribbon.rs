@@ -3046,6 +3046,20 @@ impl App {
                         menu_width: picker.menu_width,
                     })
                 }
+                HeaderItem::Collapse if compact_sheet && active_tab == "ホーム" => {
+                    let label = if self.single_row_home { "2段表示" } else { "1段表示" };
+                    row![
+                        hint(
+                            button(text(label).size(13))
+                                .height(SHEET_HEADER_HEIGHT)
+                                .padding([6, 8])
+                                .style(|_, status| toolbar_button(status))
+                                .on_press(Message::ToggleSingleRowHome),
+                            "ホームの段数を切り替えます",
+                        ),
+                        header_command(item, Some(Message::ToggleRibbon)),
+                    ].align_y(iced::Alignment::Center).into()
+                }
                 HeaderItem::Expand | HeaderItem::Collapse => {
                     header_command(item, Some(Message::ToggleRibbon))
                 }
@@ -16747,9 +16761,20 @@ impl App {
                 .as_ref()
                 .is_some_and(|(_, _, buffer)| !buffer.cut);
         let sheet_home = self.doc().kind() == Kind::Spreadsheet;
+        let single = sheet_home && self.single_row_home;
+        let short_row = single && narrow;
+        let narrow = narrow || single;
         let clipboard = ui_runtime::clipboard_commands(
                     self.doc().kind(), self.doc().read_only, cut_available, copied_cells,
                 )
+                    .filter(move |(item, _)| {
+                        use ClipboardButton::*;
+                        !single || match item {
+                            Paste | Copy => true,
+                            Cut | PasteValues | PasteTransposed => !short_row,
+                            PasteStyles => false,
+                        }
+                    })
                     .map(|(item, enabled)| {
                         let message = match item {
                             ClipboardButton::Paste => Message::Paste,
@@ -16776,7 +16801,9 @@ impl App {
                             help.as_str(),
                         )
                     });
-        groups = if sheet_home {
+        groups = if single {
+            groups.push(row![].spacing(2).extend(clipboard))
+        } else if sheet_home {
             groups.push(sheet_home_rows(clipboard, 3))
         } else {
             groups.push(home_group("クリップボード", row![].spacing(2).extend(clipboard)))
@@ -16929,7 +16956,11 @@ impl App {
                 .or_else(|| formatting.and_then(|format| format.font_color));
             let colors = [fill_color, text_color];
             let mut font_actions = row![].spacing(3).align_y(iced::Alignment::Center).extend(
-                ui_runtime::ribbon_home_formats(kind, HomeFormatGroup::Font)
+                ui_runtime::ribbon_home_formats(kind, if single {
+                    HomeFormatGroup::SingleRowFont
+                } else {
+                    HomeFormatGroup::Font
+                })
                     .map(|item| self.home_format_command(item, states, colors, narrow)),
             );
             let [name_draft, size_draft] = self.font_field_drafts;
@@ -16993,7 +17024,7 @@ impl App {
             ]
             .spacing(3)
             .align_y(iced::Alignment::Center);
-            if kind == Kind::Spreadsheet {
+            if kind == Kind::Spreadsheet && !single {
                 let scripts = ui_runtime::ribbon_home_formats(kind, HomeFormatGroup::Script)
                     .map(|item| self.home_format_command(item, states, [None; 2], narrow));
                 if narrow {
@@ -17002,7 +17033,9 @@ impl App {
                     font_actions = font_actions.push(separator()).extend(scripts);
                 }
             }
-            groups = if sheet_home {
+            groups = if single {
+                groups.push(separator()).push(font_inputs).push(font_actions)
+            } else if sheet_home {
                 groups.push(toolbar_divider(74)).push(
                     column![font_inputs, font_actions].spacing(4)
                 )
@@ -17171,7 +17204,11 @@ impl App {
                     _ => unreachable!("editor control in home ruby group"),
                 }
             });
-            let ruby = sheet_home_rows(ruby_controls, 2);
+            let ruby = if single {
+                row![].extend(ruby_controls.take(1)).into()
+            } else {
+                sheet_home_rows(ruby_controls, 2)
+            };
             let format = formatting.and_then(|range| range.number_format);
             let spec = ui_runtime::sheet_home_format_spec();
             let (format_editable, mixed) = ui_runtime::sheet_home_format_state(
@@ -17254,6 +17291,25 @@ impl App {
                 format_editable.then_some(Message::RibbonTab("セルの書式")),
                 None,
             ), &spec.details);
+            if single {
+                let align = ui_runtime::ribbon_home_formats(Kind::Spreadsheet, HomeFormatGroup::Horizontal)
+                    .map(|item| self.home_format_command(item, states, [None; 2], true));
+                let merge = if states.button(HomeFormat::UnmergeCells).0 {
+                    HomeFormat::UnmergeCells
+                } else {
+                    HomeFormat::MergeCells
+                };
+                groups = groups.push(separator()).extend(align)
+                    .push(self.home_format_command(HomeFormat::Wrap, states, [None; 2], true))
+                    .push(self.home_format_command(merge, states, [None; 2], true))
+                    .push(separator()).push(hint(format_control, &spec.group))
+                    .extend((!short_row).then_some(style_picker))
+                    .push(details).push(separator()).push(ruby);
+                if self.tabs[self.active].source_chart.is_some() {
+                    groups = groups.push(command(Undo, "グラフに戻る", Message::ReturnToSourceChart));
+                }
+                return groups.into();
+            }
             let format = column![hint(format_control, &spec.group), row![style_picker, details].spacing(4)]
                 .spacing(4).align_x(iced::Alignment::Center);
             let actions = |group| row![].spacing(2).extend(

@@ -7328,6 +7328,11 @@ mod tests {
             [Bold, Italic, Underline, Strike, TextColor, Fill, Borders]
         );
         assert_eq!(
+            ribbon_home_formats(Kind::Spreadsheet, HomeFormatGroup::SingleRowFont)
+                .collect::<Vec<_>>(),
+            [Bold, Italic, Underline, TextColor, Fill, Borders]
+        );
+        assert_eq!(
             ribbon_home_formats(Kind::Document, Font).collect::<Vec<_>>(),
             [
                 Bold,

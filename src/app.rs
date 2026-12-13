@@ -1442,6 +1442,20 @@ mod format_editor_tests {
         assert_eq!(app.status, "選択範囲が大きすぎます");
     }
 
+    #[test]
+    fn switching_home_rows_preserves_the_selection_and_formula_draft() {
+        let mut app = app();
+        let _ = app.update(Message::CellInput("=SUM(A3:A8)".into()));
+        let before = (app.sheet, app.selected, app.range.clone(), app.tabs[0].undo.len());
+        for single in [true, false] {
+            let _ = app.update(Message::ToggleSingleRowHome);
+            assert_eq!(app.single_row_home, single);
+            assert!(!app.ribbon_collapsed);
+            assert_eq!(app.cell_input, "=SUM(A3:A8)");
+            assert_eq!((app.sheet, app.selected, app.range.clone(), app.tabs[0].undo.len()), before);
+        }
+    }
+
     fn linked_source(label: &str) -> App {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
@@ -39384,6 +39398,7 @@ pub enum Message {
     RibbonTab(&'static str),
     DataPage(crate::ui_abi::DataPage),
     ToggleRibbon,
+    ToggleSingleRowHome,
     ToggleDrawingDetails,
     PortablePreference(bool),
     UiScale(UiScale),
@@ -41632,6 +41647,7 @@ pub struct App {
     ribbon_tab: &'static str,
     data_page: crate::ui_abi::DataPage,
     ribbon_prioritize_print_titles: bool,
+    single_row_home: bool,
     ribbon_collapsed: bool,
     drawing_details: bool,
     portable_next: bool,
@@ -42168,6 +42184,9 @@ impl App {
         }
         app.ribbon_collapsed = std::env::args().any(|a| a == "--collapsed")
             || (app.capture_path.is_none() && load_ribbon_preference());
+        app.single_row_home = app.capture_path.is_none()
+            && std::fs::read_to_string(recovery_path().with_file_name("sheet-home-single-row"))
+                .is_ok_and(|value| value.trim() == "true");
         app.ui_scale = initial_ui_scale;
         if app.capture_path.is_none() {
             app.portable_next = Self::portable_preference();
@@ -42850,6 +42869,7 @@ impl App {
             ribbon_tab: "ホーム",
             data_page: Default::default(),
             ribbon_prioritize_print_titles: false,
+            single_row_home: false,
             ribbon_collapsed: false,
             drawing_details: false,
             portable_next: false,
@@ -48526,6 +48546,21 @@ impl App {
                     return reveal.chain(widget::operation::focus("ribbon-find"));
                 }
                 return reveal;
+            }
+            Message::ToggleSingleRowHome => {
+                self.single_row_home = !self.single_row_home;
+                if !cfg!(test) && self.capture_path.is_none()
+                    && let Err(error) = save_display_preference(
+                        "sheet-home-single-row",
+                        if self.single_row_home { b"true" } else { b"false" },
+                    )
+                {
+                    self.status = format!("ホームの表示設定を保存できません: {error}");
+                }
+                return widget::operation::scroll_to(
+                    ribbon::RIBBON_COMMANDS_SCROLL,
+                    scrollable::AbsoluteOffset { x: 0., y: 0. },
+                );
             }
             Message::ToggleDrawingDetails => {
                 self.drawing_details = !self.drawing_details;

@@ -820,6 +820,8 @@ pub extern "C" fn ribbon_home_formats(kind: i32, group: i32) -> u64 {
     use ui_abi::HomeFormat::*;
     use ui_abi::HomeFormatGroup::{Font, Horizontal, Script, TextFit, Vertical};
     let items: &[ui_abi::HomeFormat] = match (kind, group) {
+        (0, g) if g == ui_abi::HomeFormatGroup::SingleRowFont as i32 =>
+            &[Bold, Italic, Underline, TextColor, Fill, Borders],
         (0, g) if g == Font as i32 => &[Bold, Italic, Underline, Strike, TextColor, Fill, Borders],
         (1, g) if g == Font as i32 => &[
             Bold,

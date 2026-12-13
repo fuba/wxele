@@ -732,6 +732,7 @@ pub enum HomeFormatGroup {
     Vertical,
     TextFit,
     Script,
+    SingleRowFont,
 }
 
 pub const HOME_READ_ONLY: u32 = 1;
