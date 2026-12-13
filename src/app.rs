@@ -1054,6 +1054,32 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn grid_ime_only_starts_entry_on_an_unhandled_commit() {
+        use iced::advanced::input_method::Event as Ime;
+        use iced::event::Status;
+        let mut app = app();
+        app.select_cells((2, 2), (2, 2));
+        let original = app.cell_input.clone();
+        let send = |app: &mut App, event, status| {
+            let message = App::event_message(iced::Event::InputMethod(event), status).unwrap();
+            let _ = app.update(message);
+        };
+        send(&mut app, Ime::Preedit("とう".into(), Some(0..6)), Status::Ignored);
+        assert!(app.ruby_preedit);
+        assert_eq!(app.cell_input, original);
+        send(&mut app, Ime::Preedit(String::new(), None), Status::Ignored);
+        assert!(!app.ruby_preedit);
+        assert!(app.grid_composition.is_none());
+        send(&mut app, Ime::Commit("東京".into()), Status::Captured);
+        assert_eq!(app.cell_input, original);
+        send(&mut app, Ime::Commit("東京".into()), Status::Ignored);
+        assert_eq!(app.cell_input, "東京");
+        assert_eq!(app.selected, (2, 2));
+        assert!(app.cancel_cell_draft());
+        assert_eq!(app.cell_input, original);
+    }
+
+    #[test]
     fn reading_submit_waits_until_ime_preedit_ends() {
         use iced::advanced::input_method::Event as ImeEvent;
         let mut app = app();
@@ -38578,6 +38604,8 @@ pub enum Message {
     NavigateWordRuby(bool),
     WordRubyDraft(String),
     RubyPreedit(bool),
+    GridComposition(iced::advanced::input_method::Preedit),
+    GridImeCommit(String),
     SubmitWordRuby,
     SubmitWordHeaderRuby,
     SubmitSheetPhonetic,
@@ -40199,6 +40227,7 @@ pub struct App {
     preview_zoom_modifier: bool,
     preview_scroll_offset: scrollable::RelativeOffset,
     ruby_preedit: bool,
+    grid_composition: Option<iced::advanced::input_method::Preedit>,
     preview_viewport: iced::Size,
     grid_page: std::cell::Cell<(usize, f32)>,
     grid_scroll_page: std::cell::Cell<(i32, i32)>,
@@ -41394,6 +41423,7 @@ impl App {
             preview_zoom_modifier: false,
             preview_scroll_offset: scrollable::RelativeOffset::START,
             ruby_preedit: false,
+            grid_composition: None,
             preview_viewport: iced::Size::ZERO,
             grid_page: std::cell::Cell::new((20, 480.)),
             grid_scroll_page: std::cell::Cell::new((20, 8)),
@@ -46738,6 +46768,21 @@ impl App {
     fn event_message(event: iced::Event, status: iced::event::Status) -> Option<Message> {
         use iced::advanced::input_method::Event as ImeEvent;
         if let iced::Event::InputMethod(event) = &event {
+            if status == iced::event::Status::Ignored {
+                match event {
+                    ImeEvent::Commit(text) if !text.is_empty() => {
+                        return Some(Message::GridImeCommit(text.to_string()));
+                    }
+                    ImeEvent::Preedit(content, selection) if !content.is_empty() => {
+                        return Some(Message::GridComposition(iced::advanced::input_method::Preedit {
+                            content: content.to_string(),
+                            selection: selection.clone(),
+                            text_size: Some(14.into()),
+                        }));
+                    }
+                    _ => {}
+                }
+            }
             return Some(Message::RubyPreedit(match event {
                 ImeEvent::Preedit(text, _) => !text.is_empty(),
                 ImeEvent::Opened | ImeEvent::Commit(_) | ImeEvent::Closed => false,
@@ -46954,9 +46999,24 @@ impl App {
             Message::StartShow(current) => return self.start_show(current),
             Message::ShowStep(_) => return Task::none(),
             Message::ToggleWarnings => self.show_warnings = !self.show_warnings,
-            Message::RubyPreedit(active) => self.ruby_preedit = active,
+            Message::RubyPreedit(active) => {
+                self.ruby_preedit = active;
+                self.grid_composition = None;
+            }
+            Message::GridComposition(preedit) => {
+                self.ruby_preedit = true;
+                self.grid_composition = Some(preedit);
+            }
+            Message::GridImeCommit(text) => {
+                self.ruby_preedit = false;
+                self.grid_composition = None;
+                if !self.grid_inline_edit && self.cell_clipboard_available() {
+                    return self.update(Message::GridType(text));
+                }
+            }
             Message::WindowUnfocused => {
                 self.ruby_preedit = false;
+                self.grid_composition = None;
                 self.grid_selection_dragging = false;
                 self.finish_formula_reference(None);
                 self.grid_context_menu = None;
@@ -65587,13 +65647,13 @@ impl App {
                     selected_group_child: self.selected_group_child.as_deref(),
                 };
                 let inline = self.grid_inline_edit && editable;
-                let stored_input = sheet
+                let input_unchanged = sheet
                     .cell(self.selected.0, self.selected.1)
-                    .map_or("", |cell| cell.input.as_str());
+                    .map_or(formula_value.is_empty(), |cell| cell.matches_editor(formula_value, self.doc().date_system));
                 let pending_input = editable
                     && self.cell_clipboard_available()
                     && !self.ruby_preedit
-                    && (inline || self.formula_edit_origin.is_some() || formula_value != stored_input);
+                    && (inline || self.formula_edit_origin.is_some() || !input_unchanged);
                 let functions = if pending_input {
                     formula_guide::suggestions(formula_value, self.formula_cursor)
                 } else {
@@ -65849,6 +65909,7 @@ impl App {
                                 style
                             });
                         let editor = container(Element::new(grid_formula_input::GridFormulaInput {
+                            grid_ime: None,
                             completion,
                             input: editor.into(),
                             cell_shortcuts: false,
@@ -66002,6 +66063,9 @@ impl App {
                     (row![grid, vertical], row![horizontal, corner])
                 };
                 let formula_input = grid_formula_input::GridFormulaInput {
+                    grid_ime: (editable && !inline && self.cell_clipboard_available()
+                        && self.grid_context_menu.is_none() && !self.sheet_tab_menu)
+                        .then_some(&self.grid_composition),
                     completion,
                     release_focus_on_submit: false,
                     selection_text: (editable && !inline && !self.ruby_preedit)
@@ -66009,7 +66073,7 @@ impl App {
                     cell_shortcuts: self.grid_quick_entry
                         && self.cell_clipboard_available()
                         && !self.ruby_preedit
-                        && formula_value == stored_input,
+                        && input_unchanged,
                     input: text_input(formula_hint, formula_value)
                         .id(if inline {
                             "cell-formula-display"
@@ -66029,6 +66093,7 @@ impl App {
                     container(
                         row![
                             Element::new(grid_formula_input::GridFormulaInput {
+                                grid_ime: None,
                                 completion: None,
                                 input: text_input("A1", &self.cell_address)
                                     .id("grid-cell-address")

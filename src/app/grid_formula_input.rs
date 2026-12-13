@@ -19,6 +19,7 @@ pub(super) fn entry_text<'a>(
 }
 
 pub(super) struct GridFormulaInput<'a> {
+    pub(super) grid_ime: Option<&'a Option<iced::advanced::input_method::Preedit>>,
     pub(super) input: Element<'a, Message>,
     pub(super) completion: Option<&'static str>,
     pub(super) cell_shortcuts: bool,
@@ -228,6 +229,30 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
             shell,
             viewport,
         );
+        // Arrow navigation can leave the grid without a focused text input.
+        // Keep XIM available there, using the formula bar as the composition anchor.
+        if let Some(composition) = self.grid_ime
+            && matches!(
+                event,
+                Event::Window(iced::window::Event::RedrawRequested(_))
+            )
+            && !tree.children[0]
+                .state
+                .downcast_ref::<InputState>()
+                .is_focused()
+        {
+            use iced::advanced::input_method::{InputMethod, Purpose};
+            let bounds = layout.bounds();
+            shell.request_input_method(&InputMethod::Enabled {
+                cursor: Rectangle {
+                    x: bounds.x + 6.,
+                    width: 1.,
+                    ..bounds
+                },
+                purpose: Purpose::Normal,
+                preedit: composition.as_ref().map(|text| text.as_ref()),
+            });
+        }
         if release_focus {
             // The next key may arrive before the app's focus operation runs.
             tree.children[0]
