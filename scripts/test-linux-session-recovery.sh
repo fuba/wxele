@@ -50,27 +50,67 @@ xdotool key ctrl+Home
 enter_value RecoveredItem
 crash
 cmp "$book" "$2"
+# Simulate migration of the pre-digest session format.
+python3 - "$XDG_STATE_HOME/wxele/session.json" "$book" <<'PY'
+import hashlib, json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    state = json.load(f)
+with open(sys.argv[2], "rb") as f:
+    assert bytes(state["docs"][0].pop("source_sha256")) == hashlib.sha256(f.read()).digest()
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    json.dump(state, f)
+PY
 launch
 xdotool key ctrl+s
 sleep 1
 "$binary" --inspect "$book" | grep -F RecoveredItem
 crash
+python3 - "$XDG_STATE_HOME/wxele/session.json" "$book" <<'PY'
+import hashlib, json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    state = json.load(f)
+with open(sys.argv[2], "rb") as f:
+    assert bytes(state["docs"][0]["source_sha256"]) == hashlib.sha256(f.read()).digest()
+PY
 # A saved tab should reopen the new disk version, not stale session cells.
-cp examples/請求書.xlsx "$book"
+# Pad the two valid ZIPs via the ZIP comment, then give them the same
+# timestamp. Only their contents distinguish the two workbooks.
+python3 - "$book" "$scratch/external.xlsx" <<'PY'
+import os, shutil, sys, zipfile
+files = ['examples/請求書.xlsx', 'examples/見積書.xlsx']
+size = max(map(os.path.getsize, files)) + 32
+for src, dst in zip(files, sys.argv[1:]):
+    shutil.copyfile(src, dst)
+    with zipfile.ZipFile(dst, 'a') as z:
+        z.comment += b' ' * (size - os.path.getsize(src))
+    os.utime(dst, (1700000000, 1700000000))
+    assert os.path.getsize(dst) == size
+PY
 launch
 xdotool key --delay 150 ctrl+Home ctrl+c
 sleep 0.5
 timeout 3 xclip -selection clipboard -o | grep -F '御 請 求 書'
 enter_value UnsavedInvoice
+# Switch the disk file during editing, then try to save and restart.
+cp -p "$scratch/external.xlsx" "$book"
+python3 - "$book" "$XDG_STATE_HOME/wxele/session.json" <<'PY'
+import hashlib, json, os, sys
+with open(sys.argv[2], encoding="utf-8") as f:
+    doc = json.load(f)["docs"][0]
+st = os.stat(sys.argv[1])
+assert doc["source_stamp"] == [st.st_size, st.st_mtime_ns]
+with open(sys.argv[1], 'rb') as f:
+    assert bytes(doc["source_sha256"]) != hashlib.sha256(f.read()).digest()
+PY
+xdotool key ctrl+s
+sleep 1
+cmp "$scratch/external.xlsx" "$book"
 crash
-# Replace the file while the draft is unsaved. Never splice the replacement
-# into the recovered workbook or overwrite it on Ctrl+S.
-cp examples/見積書.xlsx "$book"
 launch
 xdotool getwindowname "$window" | grep -F '復旧版'
 xdotool key ctrl+s
 sleep 0.8
-cmp "$book" examples/見積書.xlsx
+cmp "$book" "$scratch/external.xlsx"
 xdotool key ctrl+Home Down
 enter_value StillUnsaved
 crash
@@ -103,7 +143,7 @@ sleep 1
 grep -Fq UnsavedInvoice "$scratch/recovered.json"
 grep -Fq StillUnsaved "$scratch/recovered.json"
 grep -Fq 'お支払期限' "$scratch/recovered.json"
-cmp "$book" examples/見積書.xlsx
+cmp "$book" "$scratch/external.xlsx"
 echo "A changed original stayed intact; recovered the invoice as a new workbook."
 crash
 export XDG_STATE_HOME="$scratch/new-state"

@@ -3858,7 +3858,7 @@ fn write_xls_with_notes(doc: &mut Document, path: &Path) -> Result<()> {
             .map_err(|error| error.to_string())?;
     }
     let cursor = compound.into_inner();
-    atomic_write(path, &cursor.into_inner())?;
+    super::write_document_bytes(doc, path, &cursor.into_inner())?;
     if let Content::Sheets(sheets) = &mut doc.content {
         for ((sheet, saved), legend_layouts) in sheets
             .iter_mut()

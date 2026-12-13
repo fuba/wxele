@@ -39736,7 +39736,8 @@ impl App {
                     // Changed files must not supply XML or images to a recovered draft.
                     let original = match formats::open(path) {
                         Ok(file) if !doc.recovery_conflict && doc.source_stamp.is_some()
-                            && file.source_stamp == doc.source_stamp => file,
+                            && file.source_stamp == doc.source_stamp
+                            && doc.source_sha256.is_none_or(|hash| file.source_sha256 == Some(hash)) => file,
                         Ok(file) if !doc.dirty && !doc.recovery_conflict => {
                             tabs.push(Tab::new(file));
                             continue;

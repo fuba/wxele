@@ -7572,6 +7572,8 @@ pub struct Document {
     pub read_only: bool,
     #[serde(default)]
     pub source_stamp: Option<(u64, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_sha256: Option<[u8; 32]>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recovery_conflict: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -7735,6 +7737,7 @@ impl Document {
             package: None,
             read_only: false,
             source_stamp: None,
+            source_sha256: None,
             recovery_conflict: false,
             pivot_refresh_on_load: None,
             pivot_record_edits: BTreeMap::new(),

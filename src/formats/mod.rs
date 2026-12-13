@@ -439,9 +439,9 @@ impl Package {
         is_tag.then(|| language.to_owned())
     }
     pub fn write(&self, path: &Path) -> Result<()> {
-        self.write_with_replacement(path, true)
+        self.write_with_replacement(path, true, None)
     }
-    fn write_with_replacement(&self, path: &Path, replace: bool) -> Result<()> {
+    fn write_with_replacement(&self, path: &Path, replace: bool, source: Option<&Document>) -> Result<()> {
         let mut cursor = std::io::Cursor::new(Vec::new());
         {
             let mut zip = zip::ZipWriter::new(&mut cursor);
@@ -453,7 +453,7 @@ impl Package {
             }
             zip.finish().map_err(|e| e.to_string())?;
         }
-        atomic_write_with_replacement(path, &cursor.into_inner(), replace)
+        atomic_write_checked(path, &cursor.into_inner(), replace, source)
     }
 }
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -522,6 +522,14 @@ fn publish_new_file(temp: &Path, path: &Path) -> std::io::Result<()> {
 }
 
 pub(crate) fn atomic_write_with_replacement(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
+    atomic_write_checked(path, bytes, replace, None)
+}
+
+fn write_document_bytes(doc: &Document, path: &Path, bytes: &[u8]) -> Result<()> {
+    atomic_write_checked(path, bytes, true, Some(doc))
+}
+
+fn atomic_write_checked(path: &Path, bytes: &[u8], replace: bool, source: Option<&Document>) -> Result<()> {
     reject_readonly_destination(path)?;
     static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let parent = path
@@ -578,6 +586,10 @@ pub(crate) fn atomic_write_with_replacement(path: &Path, bytes: &[u8], replace: 
                 error.to_string()
             }
         });
+    }
+    if let Some(doc) = source && let Err(error) = check_overwrite(doc, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
     }
     if let Err(error) = reject_readonly_destination(path) {
         let _ = std::fs::remove_file(&tmp);
@@ -770,6 +782,7 @@ pub fn open(path: &Path) -> Result<Document> {
     if matches!(ext.as_str(), "csv" | "tsv") {
         return delimited::read(path, &ext);
     }
+    let initial_stamp = stamp(path);
     let mut doc = match ext.as_str() {
         "xlsx" => xlsx::read(Package::read(path)?)?,
         "docx" => docx::read(Package::read(path)?)?,
@@ -781,6 +794,10 @@ pub fn open(path: &Path) -> Result<Document> {
     };
     doc.path = Some(path.into());
     doc.source_stamp = stamp(path);
+    doc.source_sha256 = Some(file_sha256(path).map_err(|e| e.to_string())?);
+    if initial_stamp != doc.source_stamp || stamp(path) != initial_stamp {
+        return Err("読み込み中にファイルが変更されました。もう一度開いてください。".into());
+    }
     doc.read_only = filesystem_readonly(path);
     doc.title = path
         .file_name()
@@ -874,19 +891,7 @@ fn save_with_replacement(doc: &mut Document, path: &Path, replace: bool) -> Resu
         }
     }
     doc.recalculate();
-    if doc.path.as_ref().is_some_and(|p| {
-        p == path || std::fs::canonicalize(p)
-            .ok()
-            .zip(std::fs::canonicalize(path).ok())
-            .is_some_and(|(a, b)| a == b)
-    }) && (doc.recovery_conflict || (doc.source_stamp.is_some()
-        && stamp(path) != doc.source_stamp))
-    {
-        if matches!(path.try_exists(), Ok(false)) {
-            return Err("元ファイルが移動または削除されました。別名で保存してください。".into());
-        }
-        return Err("元ファイルが別のアプリで変更されました。上書きを中止しました。別名で保存してください。".into());
-    }
+    check_overwrite(doc, path)?;
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
@@ -984,7 +989,7 @@ fn save_with_replacement(doc: &mut Document, path: &Path, replace: bool) -> Resu
             )?;
         }
     }
-    package.write_with_replacement(path, replace)?;
+    package.write_with_replacement(path, replace, Some(doc))?;
     match doc.kind() {
         Kind::Spreadsheet => {
             let saved_doc = xlsx::read(package.clone())?;
@@ -1124,6 +1129,7 @@ fn reject_readonly_destination(path: &Path) -> Result<()> {
 
 fn update_saved_file(doc: &mut Document, path: &Path) {
     doc.source_stamp = stamp(path);
+    doc.source_sha256 = file_sha256(path).ok();
     doc.recovery_conflict = false;
     doc.read_only = filesystem_readonly(path);
     doc.path = Some(path.into());
@@ -1189,4 +1195,65 @@ pub fn resolve_part(base: &str, target: &str) -> Result<String> {
         }
     }
     Ok(out.join("/"))
+}
+
+fn file_sha256(path: &Path) -> std::io::Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => return Ok(hash.finalize().into()),
+            Ok(n) => hash.update(&buffer[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn source_matches(doc: &Document, path: &Path) -> bool {
+    !doc.recovery_conflict
+        && stamp(path) == doc.source_stamp
+        && doc.source_sha256.is_none_or(|expected| file_sha256(path).ok() == Some(expected))
+}
+
+fn check_overwrite(doc: &Document, path: &Path) -> Result<()> {
+    if doc.path.as_ref().is_some_and(|p| {
+        p == path || std::fs::canonicalize(p)
+            .ok()
+            .zip(std::fs::canonicalize(path).ok())
+            .is_some_and(|(a, b)| a == b)
+    }) && (doc.recovery_conflict || ((doc.source_stamp.is_some() || doc.source_sha256.is_some())
+        && !source_matches(doc, path)))
+    {
+        if matches!(path.try_exists(), Ok(false)) {
+            return Err("元ファイルが移動または削除されました。別名で保存してください。".into());
+        }
+        return Err("元ファイルが別のアプリで変更されました。上書きを中止しました。別名で保存してください。".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn detects_equal_size_replacement_with_restored_mtime() {
+    let dir = std::env::temp_dir().join(format!("wxele-stamp-{}", new_chart_id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("book.xlsx");
+    let mut doc = Document::new(Kind::Spreadsheet);
+    save(&mut doc, &path).unwrap();
+    assert_eq!(doc.source_sha256, Some(file_sha256(&path).unwrap()));
+    let mut doc = open(&path).unwrap();
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let mut external = std::fs::read(&path).unwrap();
+    external[0] ^= 1;
+    std::fs::write(&path, &external).unwrap();
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+    assert_eq!(doc.source_stamp, stamp(&path));
+    assert!(save(&mut doc, &path).is_err());
+    assert!(write_document_bytes(&doc, &path, b"late edit").is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), external);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
 }

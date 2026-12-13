@@ -6195,11 +6195,11 @@ fn write_generated_document(
         source
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("doc"))
-    }) && stamp(source) != doc.source_stamp
+    }) && !crate::formats::source_matches(doc, source)
     {
         return Err("保存中に元の DOC ファイルが変更されました。".into());
     }
-    atomic_write(path, bytes)?;
+    crate::formats::write_document_bytes(doc, path, bytes)?;
     doc.content = saved.content;
     doc.package = saved.package;
     doc.word_parts = saved.word_parts;
@@ -8362,7 +8362,7 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("doc"))
         })
         .ok_or("旧 DOC で保存するには元の DOC ファイルが必要です。")?;
-    if doc.source_stamp.is_none() || stamp(source) != doc.source_stamp {
+    if doc.source_stamp.is_none() || !crate::formats::source_matches(doc, source) {
         return Err(
             "元の DOC ファイルが変更されたか見つかりません。DOCX で保存してください。".into(),
         );
@@ -9041,10 +9041,10 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
             return Err(notes_error.into());
         }
     }
-    if stamp(source) != doc.source_stamp {
+    if !crate::formats::source_matches(doc, source) {
         return Err("保存中に元の DOC ファイルが変更されました。".into());
     }
-    atomic_write(path, &bytes)?;
+    crate::formats::write_document_bytes(doc, path, &bytes)?;
     if let Some(saved) = saved_projection {
         doc.package = saved.package;
         doc.word_parts = saved.word_parts;

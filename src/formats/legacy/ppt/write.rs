@@ -1252,7 +1252,7 @@ fn open_source(doc: &Document) -> Result<(&Path, cfb::CompoundFile<Cursor<Vec<u8
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("ppt"))
         })
         .ok_or("旧 ppt で保存するには元の PPT ファイルが必要です")?;
-    if doc.source_stamp.is_none() || stamp(source) != doc.source_stamp {
+    if doc.source_stamp.is_none() || !crate::formats::source_matches(doc, source) {
         return Err(
             "元の PPT ファイルが変更されたか見つかりません。PPTX で保存してください".into(),
         );
@@ -1265,7 +1265,7 @@ fn open_source(doc: &Document) -> Result<(&Path, cfb::CompoundFile<Cursor<Vec<u8
 pub(in crate::formats) fn validate_update(doc: &Document) -> Result<()> {
     let (source, mut file) = open_source(doc)?;
     update_presentation(&mut file, doc)?;
-    if stamp(source) != doc.source_stamp {
+    if !crate::formats::source_matches(doc, source) {
         return Err("検証中に元の PPT ファイルが変更されました".into());
     }
     Ok(())
@@ -1286,7 +1286,7 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
             &*doc
         };
         let (bytes, reopened) = new_presentation(source)?;
-        atomic_write(path, &bytes)?;
+        crate::formats::write_document_bytes(doc, path, &bytes)?;
         doc.content = reopened.content;
         doc.slide_size = reopened.slide_size;
         doc.slide_first_number = reopened.slide_first_number;
@@ -1304,10 +1304,10 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
         }
     }
     file.flush().map_err(|e| e.to_string())?;
-    if stamp(source) != doc.source_stamp {
+    if !crate::formats::source_matches(doc, source) {
         return Err("保存中に元の PPT ファイルが変更されました".into());
     }
-    atomic_write(path, &file.into_inner().into_inner())?;
+    crate::formats::write_document_bytes(doc, path, &file.into_inner().into_inner())?;
     doc.content = reopened.content;
     doc.slide_size = reopened.slide_size;
     doc.slide_first_number = reopened.slide_first_number;
