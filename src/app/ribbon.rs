@@ -3116,6 +3116,36 @@ impl App {
                 ));
             }
             header = header.push(scope);
+            if let Some(index) = self.preview_scale_sheet()
+                && let Content::Sheets(sheets) = &self.doc().content
+            {
+                use super::PreviewScale;
+                let settings = &sheets[index].print;
+                let active = if settings.fit_width {
+                    match settings.fit_pages.unwrap_or([1, 0]) {
+                        [1, 0] => Some(PreviewScale::Width),
+                        [1, 1] => Some(PreviewScale::Page),
+                        _ => None,
+                    }
+                } else {
+                    (settings.scale == 1.).then_some(PreviewScale::Actual)
+                };
+                let picker = pick_list(
+                    [PreviewScale::Actual, PreviewScale::Width, PreviewScale::Page],
+                    active,
+                    Message::PreviewScale,
+                )
+                .placeholder("印刷倍率")
+                .text_size(ui_runtime::preview_toolbar(kind, 0).text_size)
+                .padding([4, 6])
+                .width(142)
+                .style(toolbar_picker);
+                header = header.push(
+                    row![widget::Space::new().width(10), text("印刷倍率").size(13), picker]
+                        .spacing(4)
+                        .align_y(iced::Alignment::Center),
+                );
+            }
         }
         let header: Element<'_, Message> = if split_tabs {
             column![

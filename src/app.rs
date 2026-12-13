@@ -52,6 +52,25 @@ enum SheetMergeAction {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewScale {
+    Actual,
+    Width,
+    Page,
+}
+
+impl std::fmt::Display for PreviewScale {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::ui_abi::PrintButton;
+        let item = match self {
+            Self::Actual => PrintButton::ActualSize,
+            Self::Width => PrintButton::FitOneWide,
+            Self::Page => PrintButton::FitOnePage,
+        };
+        f.write_str(&ui_runtime::print_button(item).label)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PreviewZoom(u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19739,6 +19758,57 @@ mod format_editor_tests {
         assert_eq!(app.pages.len(), 1);
     }
     #[test]
+    fn impossible_preview_fit_preserves_sheet_pages_and_history() {
+        let mut app = app();
+        app.settings_mut().range = "A1:A1000".into();
+        assert!(app.build_preview(), "{}", app.status);
+        let count = app.pages.len();
+        assert!(count > 10);
+        let _ = app.update(Message::PrintPagesDraft("1".into()));
+        let _ = app.update(Message::ApplyPrintPages);
+        let before = serde_json::to_vec(app.doc()).unwrap();
+        let _ = app.update(Message::PreviewScale(PreviewScale::Page));
+        assert!(app.preview && app.preview_physical);
+        assert_eq!(app.pages.len(), count);
+        assert_eq!(app.print_pages_draft, "1");
+        assert_eq!(app.preview_page_selection, [0]);
+        assert_eq!(serde_json::to_vec(app.doc()).unwrap(), before);
+        assert!(app.tabs[0].undo.is_empty());
+        assert!(app.status.contains("10%"), "{}", app.status);
+    }
+
+    #[test]
+    fn preview_scale_changes_only_displayed_sheet_and_keeps_preview_open() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+        let mut other = Sheet::new("明細");
+        other.print.range = "A1:J130".into();
+        other.ensure_cell(1,1).input = "数量".into();
+        sheets.push(other);
+        app.doc_mut().recalculate();
+        let _ = app.update(Message::PrintTarget(PrintTarget::Workbook));
+        assert!(app.build_preview(), "{}", app.status);
+        let before = app.pages.len();
+        app.go_to_preview_page(before - 1);
+        assert_eq!(app.preview_scale_sheet(), Some(1));
+        app.print_pages_draft = "1".into();
+        let _ = app.update(Message::PreviewScale(PreviewScale::Page));
+        assert_eq!(app.preview_page_label(), Some("明細"));
+        assert!(app.pages.len() < before);
+        assert!(app.print_pages_draft.is_empty());
+        assert_eq!(app.sheet, 0);
+        assert!(!app.settings().fit_width);
+        let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+        assert_eq!(sheets[1].print.fit_pages, Some([1,1]));
+        let _ = app.update(Message::PreviewScale(PreviewScale::Page));
+        assert_eq!(app.tabs[0].undo.len(), 1);
+        app.clear_preview_pages();
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+        assert!(!sheets[1].print.fit_width);
+    }
+
+    #[test]
     fn one_click_sheet_print_presets_keep_manual_settings_and_undo() {
         let mut app = app();
         app.settings_mut().range = "A1:H130".into();
@@ -38328,6 +38398,7 @@ pub enum Message {
     Page(i32),
     PreviewPageDraft(String),
     PreviewZoom(PreviewZoom),
+    PreviewScale(PreviewScale),
     PreviewWheel(crate::ui_abi::PreviewScroll, mouse::ScrollDelta),
     PreviewZoomWheel(f32, mouse::ScrollDelta),
     PreviewZoomModifier(bool),
@@ -46084,6 +46155,47 @@ impl App {
         self.build_preview_with_anchor(physical, page_index, None, false)
     }
 
+    fn preview_scale_sheet(&self) -> Option<usize> {
+        if !self.preview_physical || self.doc().read_only || self.print_target == PrintTarget::SelectedChart {
+            return None;
+        }
+        let Content::Sheets(sheets) = &self.doc().content else { return None };
+        let label = self.preview_page_label()?;
+        sheets.iter().position(|s| s.name == label && s.chart_sheet_print.is_none())
+    }
+
+    fn apply_preview_scale(&mut self, preset: PreviewScale) {
+        let Some(index) = self.preview_scale_sheet() else { return };
+        let Content::Sheets(sheets) = &mut self.doc_mut().content else { return };
+        let settings = &mut sheets[index].print;
+        let original = settings.clone();
+        match preset {
+            PreviewScale::Actual => {
+                if !settings.fit_width && settings.scale == 1. { return; }
+                settings.fit_width = false;
+                settings.scale = 1.;
+            }
+            PreviewScale::Width | PreviewScale::Page => {
+                let target = [1, u32::from(preset == PreviewScale::Page)];
+                if settings.fit_width && settings.fit_pages.unwrap_or([1, 0]) == target { return; }
+                settings.fit_width = true;
+                settings.fit_pages = Some(target);
+            }
+        }
+        // Build first. A failed fit must not dirty the workbook or discard redo.
+        let success = self.refresh_sheet_print_scope();
+        let Content::Sheets(sheets) = &mut self.doc_mut().content else { return };
+        let updated = std::mem::replace(&mut sheets[index].print, original);
+        if !success { return; }
+        self.checkpoint(false);
+        let Content::Sheets(sheets) = &mut self.doc_mut().content else { return };
+        sheets[index].print = updated;
+        if index == self.sheet {
+            self.sync_fit();
+        }
+        self.persist();
+    }
+
     fn refresh_sheet_print_scope(&mut self) -> bool {
         let previous_range = std::mem::take(&mut self.print_pages_draft);
         if !self.preview {
@@ -51574,6 +51686,7 @@ impl App {
                 }
             }
             Message::PreviewPageDraft(value) => self.preview_page_draft = value,
+            Message::PreviewScale(preset) => self.apply_preview_scale(preset),
             Message::PreviewZoom(zoom) => {
                 if self.preview_zoom != zoom {
                     let offset = self.preview_scroll_offset;

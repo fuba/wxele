@@ -40,6 +40,7 @@ run_case() {
 }
 run_case previous-formats "$fixtures"
 run_case formula-guide mouse
+run_case print-fit preview
 run_case paste-values keyboard
 run_case monthly-sales 2024-02
 run_case monthly-sales 2025-02

@@ -13,6 +13,7 @@ cat >"$scratch/zenity" <<'PICKER'
 for arg do
     case "$arg" in
         --filename=*.xlsx) echo "$TABLE_TEST_OUTPUT/book.xlsx"; exit 0 ;;
+        --filename=*.pdf) echo "$TABLE_TEST_OUTPUT/preview.pdf"; exit 0 ;;
     esac
 done
 exit 1
@@ -49,15 +50,41 @@ with open(sys.argv[1],"w",encoding="utf8",newline="") as file:
 PY
 launch "$scratch/source.csv" --ribbon "ページ レイアウト"
 book="$scratch/book.xlsx"
-check_print() {
-    xdotool mousemove --window "$window" "$1" 83
+route=${2:-layout}
+click() {
+    xdotool mousemove --window "$window" "$1" "$2"
     sleep 0.3
     xdotool click 1
     sleep 0.6
+}
+check_print() {
+    if [[ $route == preview ]]; then
+        keys ctrl+p
+        sleep 0.7
+        # Page navigation disappears when the previous fit leaves just one page.
+        if [[ $2 == actual ]]; then click 945 30; else click 1302 30; fi
+        case "$2" in
+            actual) click 945 60 ;;
+            wide) click 1302 86 ;;
+            one) click 1302 117 ;;
+        esac
+        sleep 0.8
+        export_file="$scratch/preview.pdf"
+        click 105 28
+        for attempt in {1..60}; do
+            [[ -s $export_file ]] && break
+            sleep 0.15
+        done
+        mv "$export_file" "$scratch/$2.pdf"
+        keys ctrl+p
+    else
+        click "$1" 83
+    fi
     keys ctrl+s
     sleep 0.7
     "$binary" --inspect "$book" >"$scratch/saved.json"
     "$binary" --export-print "$book" "$scratch/print.pdf"
+    if [[ $route == preview ]]; then cmp "$scratch/$2.pdf" "$scratch/print.pdf"; fi
     python3 - "$scratch" "$2" <<'PY'
 import json, pathlib, re, runpy, sys
 root = pathlib.Path(sys.argv[1])
