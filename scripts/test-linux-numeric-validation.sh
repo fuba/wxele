@@ -73,6 +73,21 @@ xdotool key ctrl+Return
 sleep 0.5
 xdotool key Escape
 sleep 0.4
+# The previous edits are still unsaved. An invalid formula must block Save.
+cp "$book" "$scratch/original.xlsx"
+select_range H2
+xdotool type --delay 80 '=10+1'
+xdotool key ctrl+s
+sleep 1
+cmp "$scratch/original.xlsx" "$book"
+xdotool key Return
+sleep 0.5
+xdotool key Escape
+sleep 0.5
+select_range I2
+xdotool type --delay 80 '=5/2'
+xdotool key Return
+sleep 0.5
 xdotool key ctrl+s
 sleep 1
 "$1" --inspect "$book" >"$scratch/check.json"
@@ -83,6 +98,7 @@ with open(sys.argv[1], encoding='utf-8') as f:
 values = [cells[k]['value'] for k in ['H2','I2','J2']]
 print(values)
 assert values == ['10','2.5','東京']
+assert cells['I2']['input'].startswith('=')
 print([(k,cells[k]["value"]) for k in ["K2","L2","K3","L3"]])
 assert [cells[k]['value'] for k in ['K2','L2','K3','L3']] == ['8','5','4','3']
 assert [cells[k]['value'] for k in ['K4','L4']] == ['7','7']

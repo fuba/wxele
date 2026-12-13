@@ -181,20 +181,34 @@ impl App {
         r: u32,
         c: u32,
         input: &str,
-    ) -> crate::Result<()> {
+    ) -> crate::Result<Option<Box<Document>>> {
         let Some(rules) = self.list_rules(index) else {
-            return Ok(());
+            return Ok(None);
         };
         let Content::Sheets(ss) = &self.doc().content else {
-            return Ok(());
+            return Ok(None);
         };
         if rules.is_empty()
-            || input.starts_with('=')
             || ss[index]
                 .cell(r, c)
                 .map_or(input.is_empty(), |v| v.has_user_input(input))
         {
-            return Ok(());
+            return Ok(None);
+        }
+        if input.starts_with('=') {
+            if !rules.iter().any(|rule| rule.stop && rule.contains(r, c)) {
+                return Ok(None);
+            }
+            let mut next = Box::new(self.doc().clone());
+            let Content::Sheets(sheets) = &mut next.content else {
+                unreachable!()
+            };
+            sheets[index]
+                .ensure_cell(r, c)
+                .set_user_input(input.to_owned());
+            next.recalculate();
+            self.validate_block(index, &next, (r, c, r, c), None, false)?;
+            return Ok(Some(next));
         }
         let value = input.strip_prefix('\'').unwrap_or(input);
         for rule in rules.iter() {
@@ -220,7 +234,7 @@ impl App {
                 return Err(format!("{}  {}", address(r, c), rule.error));
             }
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -248,17 +262,18 @@ impl App {
         (top, left, bottom, right): PrintArea,
         visible: Option<&std::collections::BTreeSet<u32>>,
     ) -> crate::Result<()> {
-        self.validate_block(next, (top, left, bottom, right), visible, false)
+        self.validate_block(self.sheet, next, (top, left, bottom, right), visible, false)
     }
 
     pub(super) fn validate_block(
         &self,
+        index: usize,
         next: &Document,
         (top, left, bottom, right): PrintArea,
         visible: Option<&std::collections::BTreeSet<u32>>,
         skip_hidden: bool,
     ) -> crate::Result<()> {
-        let Some(rules) = self.list_rules(self.sheet) else {
+        let Some(rules) = self.list_rules(index) else {
             return Ok(());
         };
         let (Content::Sheets(before), Content::Sheets(after)) =
@@ -266,8 +281,8 @@ impl App {
         else {
             return Ok(());
         };
-        let old = &before[self.sheet];
-        let new = &after[self.sheet];
+        let old = &before[index];
+        let new = &after[index];
         for rule in rules.iter().filter(|rule| rule.stop) {
             let mut fixed = None;
             for &(a, b, z, d) in &rule.areas {
@@ -295,7 +310,7 @@ impl App {
 // The same order quantity can exceed a newly pasted stock limit.
 && rule.limit.as_ref().is_none_or(|limit| {
 std::iter::once(&limit.first).chain(limit.second.iter()).all(|bound|
-rule.resolve(bound,before,self.sheet,r,c)==rule.resolve(bound,after,self.sheet,r,c))
+rule.resolve(bound,before,index,r,c)==rule.resolve(bound,after,index,r,c))
 }) {
                             continue;
                         }
@@ -305,11 +320,11 @@ rule.resolve(bound,before,self.sheet,r,c)==rule.resolve(bound,after,self.sheet,r
                         }
                         let allowed = if let Some(limit) = &rule.limit {
                             limit.accepts(value, dest.is_some_and(|v| v.value_type == 1), |b| {
-                                rule.resolve(b, after, self.sheet, r, c)
+                                rule.resolve(b, after, index, r, c)
                             })
                         } else if rule.fixed_source() {
                             let choices = fixed.get_or_insert_with(|| {
-                                rule.choices(after, self.sheet, r, c).map(|items| {
+                                rule.choices(after, index, r, c).map(|items| {
                                     items
                                         .into_iter()
                                         .map(|v| v.to_ascii_lowercase())
@@ -320,7 +335,7 @@ rule.resolve(bound,before,self.sheet,r,c)==rule.resolve(bound,after,self.sheet,r
                                 .as_ref()
                                 .is_none_or(|v| v.contains(&value.to_ascii_lowercase()))
                         } else {
-                            rule.choices(after, self.sheet, r, c).is_none_or(|items| {
+                            rule.choices(after, index, r, c).is_none_or(|items| {
                                 items.iter().any(|s| s.eq_ignore_ascii_case(value))
                             })
                         };

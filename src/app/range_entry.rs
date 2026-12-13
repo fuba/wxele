@@ -97,7 +97,7 @@ impl App {
             if self.has_validation_in(area) {
                 let mut next = doc.clone();
                 apply(&mut next);
-                self.validate_block(&next, area, filter.as_deref(), true)?;
+                self.validate_block(index, &next, area, filter.as_deref(), true)?;
                 self.checkpoint_sheet_selection();
                 next.dirty = true;
                 self.tabs[self.active].doc = next;

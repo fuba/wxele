@@ -399,6 +399,20 @@ mod format_editor_tests {
         let _ = app.update(Message::CommitRange);
         assert!(app.status.contains("B1"), "{}", app.status);
         assert_eq!(app.tabs[0].undo.len(), 3);
+        app.cancel_cell_draft();
+        app.select_cells((1, 2), (1, 2));
+        let _ = app.update(Message::GridType("=".into()));
+        let _ = app.update(Message::CellInput("=10+1".into()));
+        let _ = app.update(Message::Commit);
+        assert_eq!(app.cell_input, "=10+1");
+        assert_eq!(app.selected, (1, 2));
+        assert_eq!(app.tabs[0].undo.len(), 3);
+        let _ = app.update(Message::CellInput("=10-1".into()));
+        let _ = app.update(Message::Commit);
+        assert_eq!(app.tabs[0].undo.len(), 4);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["B1"].value, "9");
+        assert_eq!(ss[0].cells["B1"].input, "=10-1");
     }
 
     #[test]
@@ -42084,20 +42098,28 @@ impl App {
             false
         };
         if changed {
-            if let Err(error) = self.check_list_value(sheet, r, c, &input) {
-                self.status = error;
-                return;
-            }
+            let validated = match self.check_list_value(sheet, r, c, &input) {
+                Ok(next) => next,
+                Err(error) => {
+                    self.status = error;
+                    return;
+                }
+            };
             self.checkpoint_sheet_selection();
             if let Some(snapshot) = self.tabs[self.active].undo.last_mut() {
                 snapshot.edited_cell = Some((r, c));
             }
-            if let Content::Sheets(s) = &mut self.doc_mut().content {
-                let cell = s[sheet].ensure_cell(r, c);
-                cell.set_user_input(input);
-            }
             self.clear_sheet_phonetic_drafts();
-            self.recalculate_with_sheet_dimensions();
+            if let Some(mut next) = validated {
+                next.dirty = true;
+                self.tabs[self.active].doc = *next;
+                self.refresh_automatic_sheet_dimensions();
+            } else {
+                if let Content::Sheets(s) = &mut self.doc_mut().content {
+                    s[sheet].ensure_cell(r, c).set_user_input(input);
+                }
+                self.recalculate_with_sheet_dimensions();
+            }
             self.persist();
         }
     }
