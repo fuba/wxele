@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [string]$Locale,
     [switch]$PortableFonts,
+    [switch]$PrintPreviews,
     [switch]$Headless
 )
 
@@ -79,6 +80,17 @@ function Assert-FileHeader([string]$Path, [string]$Header) {
     }
 }
 
+function Export-PrintPreviews([string]$SourceFile, [string]$Sample, [string]$Summary) {
+    if (!$PrintPreviews) { return }
+    $count = [int]($Summary.Trim().Split(' ')[0])
+    for ($page = 1; $page -le $count; $page++) {
+        $preview = Join-Path $output "$Sample.page-$page.png"
+        if (Test-Path -LiteralPath $preview) { throw "Output already exists: $preview" }
+        $null = Invoke-PackagedWxele (@('--render', $SourceFile, $preview, '--print-layout', '--page', "$page") + $localeArguments)
+        Assert-FileHeader $preview '89504E470D0A1A0A'
+    }
+}
+
 $localeArguments = @(if ($Locale) { '--locale'; $Locale })
 foreach ($name in $examples) {
     $source = Join-Path $root 'examples' $name
@@ -89,6 +101,7 @@ foreach ($name in $examples) {
         throw "Unexpected page count or rasterization for $name. Got $summary"
     }
     Assert-FileHeader $pdf '255044462D'
+    Export-PrintPreviews $source $name $summary
     Write-Output "$name $($summary.Trim())"
 }
 foreach ($format in $formats) {
@@ -104,6 +117,7 @@ foreach ($format in $formats) {
         throw "Missing print export summary for $format."
     }
     Assert-FileHeader $pdf '255044462D'
+    Export-PrintPreviews $fixtures[$format] $format $summary
     Write-Output "$format $($summary.Trim())"
 }
 

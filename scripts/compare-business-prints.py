@@ -106,6 +106,7 @@ def main():
     parser.add_argument("second", type=Path)
     parser.add_argument("--six-formats", action="store_true")
     parser.add_argument("--report", action="store_true")
+    parser.add_argument("--previews", action="store_true", help="Compare all -PrintPreviews PNGs byte for byte")
     args = parser.parse_args()
     extra = ("xlsx", "xls", "docx", "doc", "pptx", "ppt") if args.six_formats else ()
     failures = []
@@ -121,6 +122,15 @@ def main():
         if not count:
             raise SystemExit(f"{name}: no text")
         print(f"{name}: {count} Unicode characters, matching print commands")
+        if args.previews:
+            pages = sum(isinstance(item, tuple) and item[0] == "page" for item in a)
+            for page in range(1, pages + 1):
+                filename = f"{name}.page-{page}.png"
+                images = [(root / filename).read_bytes() for root in (args.first, args.second)]
+                if not images[0].startswith(b"\x89PNG\r\n\x1a\n") or images[0] != images[1]:
+                    failures.append(f"{filename}: preview PNG differs or is invalid")
+                else:
+                    print(f"{filename}: identical print preview PNG")
     if failures:
         raise SystemExit("\n".join(failures))
 
