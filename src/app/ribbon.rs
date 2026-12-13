@@ -16727,6 +16727,7 @@ impl App {
                             ClipboardButton::Copy => Message::Copy,
                             ClipboardButton::Cut => Message::Cut,
                             ClipboardButton::PasteStyles => Message::PasteCellStyles,
+                            ClipboardButton::PasteTransposed => Message::PasteTransposed,
                             ClipboardButton::PasteValues => Message::PasteCellValues,
                         };
                         let (spec, help) = ui_runtime::clipboard_button(item);

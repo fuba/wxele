@@ -39308,6 +39308,7 @@ pub enum Message {
     Paste,
     PasteCellStyles,
     PasteCellValues,
+    PasteTransposed,
     Pasted(Option<String>),
     PastedRich(String, Option<String>),
     Find(String),
@@ -50502,9 +50503,12 @@ impl App {
                 }
                 return iced::clipboard::read().map(Message::Pasted);
             }
-            Message::PasteCellStyles | Message::PasteCellValues => {
+            Message::PasteCellStyles | Message::PasteCellValues | Message::PasteTransposed => {
                 use crate::sheet_clipboard::PastePart;
-                let (part, status) = if matches!(message, Message::PasteCellValues) {
+                let transpose = matches!(message, Message::PasteTransposed);
+                let (part, status) = if transpose {
+                    (PastePart::Value, "行と列を入れ替えて貼り付けました")
+                } else if matches!(message, Message::PasteCellValues) {
                     (PastePart::Value, "セルの値を貼り付けました")
                 } else {
                     (PastePart::Style, "セルの書式を貼り付けました")
@@ -50547,13 +50551,25 @@ impl App {
                     _ => None,
                 };
                 let result = if let Some(text) = external {
-                    crate::sheet_clipboard::paste_plain_values(
+                    let paste = if transpose {
+                        crate::sheet_clipboard::paste_plain_transposed
+                    } else {
+                        crate::sheet_clipboard::paste_plain_values
+                    };
+                    paste(
                         &mut next, self.sheet, self.selected_range(), &text, filtered.as_deref(),
                     )
-                } else if let Some((_, _, buffer)) = self.sheet_clipboard.as_ref().filter(|(_, _, b)| !b.cut) {
-                    buffer.paste_part(
-                        &mut next, self.sheet, self.selected_range(), part, filtered.as_deref(),
-                    )
+                } else if let Some((origin, _, buffer)) = self.sheet_clipboard.as_ref().filter(|(_, _, b)| !b.cut) {
+                    if transpose {
+                        buffer.paste_transposed(
+                            &mut next, self.sheet, self.selected_range(), self.selected,
+                            origin == &self.tabs[self.active].id, filtered.as_deref(),
+                        ).map(Some)
+                    } else {
+                        buffer.paste_part(
+                            &mut next, self.sheet, self.selected_range(), part, filtered.as_deref(),
+                        )
+                    }
                 } else {
                     self.status = "値や書式を貼り付けるには切り取りではなくコピーしてください".into();
                     return Task::none();

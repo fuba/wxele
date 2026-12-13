@@ -91,6 +91,8 @@ fn append_clipboard_font_family(css: &mut String, font: &str) {
 pub struct CopyBuffer {
     pub area: PrintArea,
     source_rows: Vec<u32>,
+    // Original coordinates for formula translation in a transposed paste.
+    transpose_source: Option<(Vec<u32>, u32)>,
     compact_merges: Vec<PrintArea>,
     pub(crate) sheet_name: String,
     pub(crate) names: Vec<String>,
@@ -246,6 +248,30 @@ impl CopyBuffer {
     ) -> Result<Option<PrintArea>> {
         PartialSource::Cells(self, part).apply(document, sheet, selection, visible_rows)
     }
+}
+
+pub(crate) fn paste_plain_transposed(
+    document: &mut Document,
+    sheet: usize,
+    selection: PrintArea,
+    text: &str,
+    visible_rows: Option<&std::collections::BTreeSet<u32>>,
+) -> Result<Option<PrintArea>> {
+    let rows = parse_record(text, '\t', false)?;
+    let width = rows.first().map_or(0, Vec::len);
+    if text.is_empty() || rows.iter().any(|row| row.len() != width) {
+        return Err("列数がそろった表をコピーしてください".into());
+    }
+    if rows.len() > document.sheet_cell_limits().1 as usize {
+        return Err("行列を入れ替えると列数の上限を超えます".into());
+    }
+    let mut columns = vec![vec![]; width];
+    for row in rows {
+        for (column, value) in columns.iter_mut().zip(row) {
+            column.push(value);
+        }
+    }
+    PartialSource::Plain(&columns).apply(document, sheet, selection, visible_rows)
 }
 
 pub(crate) fn paste_plain_values(
@@ -419,6 +445,46 @@ fn values_only_paste_keeps_destination_format_and_value_types() {
         assert_eq!(cell.value_type, kind);
         assert!(cell.style.bold);
     }
+}
+
+#[test]
+fn transpose_visible_cells_between_books() {
+    let mut source = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut source.content else { unreachable!() };
+    let sheet = &mut sheets[0];
+    sheet.merges.push("B3:C3".into());
+    let title = sheet.ensure_cell(3, 2);
+    title.input = "東京".into();
+    title.original_input = Some(title.input.clone());
+    title.phonetic_text = Some("とうきょう".into());
+    title.style.fill = Some([11, 22, 33]);
+    sheet.ensure_cell(6, 4).input = "=C6+$A$1".into();
+    source.recalculate();
+    let visible = [3, 6].into_iter().collect();
+    let copy = CopyBuffer::copy_visible(&source, 0, (3, 2, 6, 4), Some(&visible)).unwrap();
+    let mut dest = Document::new(Kind::Spreadsheet);
+    let area = copy.paste_transposed(&mut dest, 0, (2, 5, 2, 5), (2, 5), false, None).unwrap();
+    assert_eq!(area, (2, 5, 4, 6));
+    let Content::Sheets(sheets) = &dest.content else { unreachable!() };
+    assert_eq!(sheets[0].merges, ["E2:E3"]);
+    let title = sheets[0].cell(2, 5).unwrap();
+    assert_eq!(title.phonetic_text.as_deref(), Some("とうきょう"));
+    assert_eq!(title.style.fill, Some([11, 22, 33]));
+    assert_eq!(sheets[0].cell(4, 6).unwrap().input, "=E4+$A$1");
+}
+
+#[test]
+fn transpose_external_table_preserves_literal_values() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let at = (1, 1, 1, 1);
+    assert!(paste_plain_transposed(&mut doc, 0, at, "a\tb\nc", None).is_err());
+    let area = paste_plain_transposed(&mut doc, 0, at, "1\t=1+1\t3\n004\t5\t東京", None).unwrap();
+    assert_eq!(area, Some((1, 1, 3, 2)));
+    doc.recalculate();
+    let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+    assert_eq!(sheets[0].cell(2, 1).unwrap().display, "=1+1");
+    assert_eq!(sheets[0].cell(1, 2).unwrap().display, "004");
+    assert_eq!(sheets[0].cell(3, 2).unwrap().display, "東京");
 }
 
 #[test]
@@ -1064,6 +1130,7 @@ impl CopyBuffer {
         let mut buffer = Self {
             area,
             source_rows,
+            transpose_source: None,
             compact_merges,
             sheet_name: s.name.clone(),
             names: ss.iter().map(|s| s.name.clone()).collect(),
@@ -1400,6 +1467,42 @@ impl CopyBuffer {
         ))
     }
 
+    pub(crate) fn paste_transposed(
+        &self,
+        doc: &mut Document,
+        index: usize,
+        selection: PrintArea,
+        active: (u32, u32),
+        same_document: bool,
+        visible: Option<&std::collections::BTreeSet<u32>>,
+    ) -> Result<PrintArea> {
+        if self.cut || !self.rules.is_empty() {
+            return Err("切り取りや条件付き書式を含む範囲は行列を入れ替えられません".into());
+        }
+        let (top, left, bottom, right) = self.area;
+        let height = bottom - top + 1;
+        let width = right - left + 1;
+        if height > doc.sheet_cell_limits().1 {
+            return Err("行列を入れ替えると列数の上限を超えます".into());
+        }
+        let mut rotated = self.clone();
+        rotated.area = (1, 1, width, height);
+        let rows = std::mem::replace(&mut rotated.source_rows, (1..=width).collect());
+        rotated.transpose_source = Some((rows, left));
+        let mut cells = std::mem::take(&mut rotated.cells);
+        rotated.cells.reserve(cells.len());
+        for c in 0..width {
+            for r in 0..height {
+                rotated.cells.push(std::mem::take(&mut cells[(r * width + c) as usize]));
+            }
+        }
+        rotated.merges = self.compact_merges.iter().map(|&(a, b, z, d)| {
+            (b - left + 1, a - top + 1, d - left + 1, z - top + 1)
+        }).collect();
+        rotated.compact_merges.clone_from(&rotated.merges);
+        rotated.paste_in_selection(doc, index, selection, active, same_document, visible)
+    }
+
     pub(crate) fn paste_in_selection(
         &self,
         doc: &mut Document,
@@ -1646,8 +1749,11 @@ impl CopyBuffer {
             let delta_row = (row_offset + phase.0) % height;
             let delta_column = (c - left + phase.1) % width;
             let source = &self.cells[(delta_row * width + delta_column) as usize];
-            let sr = self.source_rows[delta_row as usize];
-            let sc = self.area.1 + delta_column;
+            let (sr, sc) = if let Some((rows, left)) = &self.transpose_source {
+                (rows[delta_column as usize], *left + delta_row)
+            } else {
+                (self.source_rows[delta_row as usize], self.area.1 + delta_column)
+            };
             let input = if let Some(input) = series.and_then(|series| series.input(self.area, r, c))
             {
                 input?
@@ -1883,7 +1989,12 @@ pub fn parse_text(text: &str) -> Result<Vec<Vec<String>>> {
 }
 
 pub(crate) fn parse_delimited(text: &str, delimiter: char) -> Result<Vec<Vec<String>>> {
-    parse_record(text, delimiter, false)
+    let mut rows = parse_record(text, delimiter, false)?;
+    let width = rows.iter().map(Vec::len).max().unwrap_or(1);
+    for row in &mut rows {
+        row.resize(width, String::new());
+    }
+    Ok(rows)
 }
 
 fn parse_record(text: &str, delimiter: char, single: bool) -> Result<Vec<Vec<String>>> {
@@ -1950,9 +2061,6 @@ fn parse_record(text: &str, delimiter: char, single: bool) -> Result<Vec<Vec<Str
     let width = rows.iter().map(Vec::len).max().unwrap_or(1);
     if rows.len() as u64 * width as u64 > MAX_CELLS {
         return Err("貼り付けは10万セル以内で指定してください".into());
-    }
-    for row in &mut rows {
-        row.resize(width, String::new());
     }
     Ok(rows)
 }
