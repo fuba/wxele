@@ -9363,6 +9363,59 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn filtered_fill_uses_visible_series_positions_and_real_formula_addresses() {
+        let mut app = app();
+        for row in 1..=10 {
+            let label = if matches!(row, 1 | 3 | 4 | 7 | 9) { "東京" } else { "大阪" };
+            for (column, value) in [(1, label.to_owned()), (2, (row * 10).to_string()),
+                                    (3, format!("=B{row}")), (4, format!("保存{row}"))] {
+                let _ = app.update(Message::Select(row, column));
+                let _ = app.update(Message::CellInput(value));
+                app.commit();
+            }
+        }
+        let _ = app.update(Message::Filter("東京".into()));
+        let _ = app.update(Message::ApplyFilter);
+        let read = |app: &App, row, col| {
+            let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+            sheets[0].cell(row, col).unwrap().input.clone()
+        };
+        let _ = app.update(Message::GridFillDown { source: (1, 2, 3, 2), copy_only: false });
+        assert_eq!(read(&app, 4, 2), "50");
+        assert_eq!(read(&app, 7, 2), "70");
+        assert_eq!(read(&app, 9, 2), "90");
+        for row in [2, 5, 6, 8, 10] {
+            assert_eq!(read(&app, row, 2), (row * 10).to_string());
+        }
+        let _ = app.update(Message::Undo);
+        assert!(app.filter_active);
+        assert_eq!(read(&app, 4, 2), "40");
+        let _ = app.update(Message::GridFill {
+            source: (7, 2, 9, 2), target: (1, 2, 6, 2), copy_only: false,
+        });
+        assert_eq!(read(&app, 1, 2), "10");
+        assert_eq!(read(&app, 3, 2), "30");
+        assert_eq!(read(&app, 4, 2), "50");
+        assert_eq!(read(&app, 5, 2), "50");
+        let _ = app.update(Message::Select(7, 2));
+        let _ = app.update(Message::Key(
+            keyboard::Key::Character("d".into()), keyboard::Modifiers::COMMAND,
+        ));
+        assert_eq!(read(&app, 7, 2), "50");
+        let _ = app.update(Message::Select(1, 3));
+        app.end = (9, 4);
+        let _ = app.update(Message::Key(
+            keyboard::Key::Character("r".into()), keyboard::Modifiers::COMMAND,
+        ));
+        for row in [1, 3, 4, 7, 9] {
+            assert_eq!(read(&app, row, 4), format!("=C{row}"));
+        }
+        for row in [2, 5, 6, 8] {
+            assert_eq!(read(&app, row, 4), format!("保存{row}"));
+        }
+    }
+
+    #[test]
     fn keyboard_fill_borrows_visible_neighbors_and_keeps_the_destination_selected() {
         let mut app = app();
         let key = |letter: &'static str| Message::Key(
@@ -49803,7 +49856,10 @@ impl App {
                     return Task::none();
                 };
                 let Some(target) =
-                    fill_down_target(&sheets[self.sheet], source, self.doc().sheet_cell_limits())
+                    fill_down_target(
+                        &sheets[self.sheet], source, self.doc().sheet_cell_limits(),
+                        self.filtered_sheet_rows(&sheets[self.sheet]).as_deref(),
+                    )
                 else {
                     self.status = "隣の列に続きのデータがありません".into();
                     return Task::none();
@@ -49828,11 +49884,18 @@ impl App {
                 let quick_entry = self.grid_quick_entry;
                 self.commit();
                 let mut next = self.doc().clone();
-                let result = crate::sheet_clipboard::CopyBuffer::copy(&next, self.sheet, source)
-                    .and_then(|buffer| buffer.fill_into(&mut next, self.sheet, target, copy_only));
+                let Content::Sheets(sheets) = &next.content else { return Task::none() };
+                let rows = self.filtered_sheet_rows(&sheets[self.sheet]);
+                let visible = rows.as_deref();
+                let result = crate::sheet_clipboard::CopyBuffer::copy_visible(
+                    &next, self.sheet, source, visible,
+                ).and_then(|buffer| match visible {
+                    Some(_) => buffer.fill_visible(&mut next, self.sheet, target, copy_only, visible),
+                    None => buffer.fill_into(&mut next, self.sheet, target, copy_only),
+                });
                 match result {
                     Ok((top, left, bottom, right)) => {
-                        if let Err(error) = self.validate_transfer(&next, (top, left, bottom, right), None) {
+                        if let Err(error) = self.validate_transfer(&next, (top, left, bottom, right), visible) {
                             self.status = error;
                             return Task::none();
                         }
@@ -65135,8 +65198,12 @@ impl App {
                                 let sheet = &sheets[self.sheet];
                                 let down = matches!(action, Shortcut::FillDown);
                                 let source = if down {
-                                    sheet.visible_row_bounds(1, top.saturating_sub(1))
-                                        .map(|(_, row)| (row, left, row, right))
+                                    let previous = match self.filtered_sheet_rows(sheet) {
+                                        Some(rows) => rows.range(..top).next_back().copied(),
+                                        None => sheet.visible_row_bounds(1, top.saturating_sub(1))
+                                            .map(|(_, row)| row),
+                                    };
+                                    previous.map(|row| (row, left, row, right))
                                 } else {
                                     (1..left).rev().find(|&col| !sheet.column_hidden(col))
                                         .map(|col| (top, col, bottom, col))
@@ -67903,7 +67970,6 @@ impl App {
                     document_language,
                     fill_source: (editable
                         && !self.grid_inline_edit
-                        && filtered_rows.is_none()
                         && self.selected_chart.is_none()
                         && self.selected_picture.is_none()
                         && self.selected_shape.is_none()
@@ -71417,16 +71483,21 @@ fn dimension_resize_guide_tracks_the_clamped_size_and_press_offset() {
     assert_eq!(row.target(Point::new(0., 0.)), Some((8., 7.)));
 }
 
-fn fill_down_target(sheet: &Sheet, source: PrintArea, limits: (u32, u32)) -> Option<PrintArea> {
+fn fill_down_target(
+    sheet: &Sheet, source: PrintArea, limits: (u32, u32),
+    visible: Option<&std::collections::BTreeSet<u32>>,
+) -> Option<PrintArea> {
     let (_, left, bottom, right) = source;
     let previous = (1..left)
         .rev()
         .find(|&column| sheet.column_width(column) > 0.);
     let next = (right + 1..=limits.1).find(|&column| sheet.column_width(column) > 0.);
     [previous, next].into_iter().flatten().find_map(|column| {
-        let end = (bottom + 1..=limits.0)
-            .filter(|&row| sheet.row_height(row) > 0.)
-            .take_while(|&row| {
+        let rows: Box<dyn Iterator<Item = u32> + '_> = match visible {
+            Some(rows) => Box::new(rows.range(bottom + 1..).copied()),
+            None => Box::new((bottom + 1..=limits.0).filter(|&row| sheet.row_height(row) > 0.)),
+        };
+        let end = rows.take_while(|&row| {
                 sheet
                     .cell(row, column)
                     .is_some_and(|cell| !cell.input.is_empty())

@@ -82,6 +82,8 @@ run_case linked-summary xlsx refresh
 run_case linked-summary xls refresh
 run_case word-paste-table rich
 run_case word-paste-table pages
+run_case column-filter fill
+run_case column-filter workbook
 run_case transpose xlsx
 run_case transpose xls
 run_case monthly-sales 2024-02

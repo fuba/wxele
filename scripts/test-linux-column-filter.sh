@@ -5,10 +5,24 @@ set -euo pipefail
 unset WAYLAND_DISPLAY
 scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
-printf '地域,金額\n大阪,500\n東京,1000\n大阪,900\n東京,3000\n大阪,500\n' >"$scratch/input.csv"
-# Automate the output path only; all filtering and file writes use Wxele.
-export PATH="$scratch:$PATH" TABLE_TEST_OUTPUT="$scratch"
-cat >"$scratch/zenity" <<'PICKER'
+if [[ ${2:-} == workbook ]]; then
+    source scripts/linux-save-check.sh
+    book="$scratch/sales.xlsx"
+    python3 - "$book" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile('examples/売上集計.xlsx') as src, zipfile.ZipFile(sys.argv[1], "w") as dst:
+    for name in src.namelist():
+        data = src.read(name)
+        if name == "xl/worksheets/wxele-sheet1.xml":
+            for label, region in [("日本語 🦀","東京"), ("中文 / 한국어","大阪"), ("Tiếng Việt","東京")]:
+                data = data.replace(label.encode(), region.encode())
+        dst.writestr(name, data)
+PY
+else
+    printf '地域,金額\n大阪,500\n東京,1000\n大阪,900\n東京,3000\n大阪,500\n' >"$scratch/input.csv"
+    # Automate the output path only; all filtering and file writes use Wxele.
+    export PATH="$scratch:$PATH" TABLE_TEST_OUTPUT="$scratch"
+    cat >"$scratch/zenity" <<'PICKER'
 #!/bin/sh
 for arg do
     case "$arg" in
@@ -18,8 +32,10 @@ for arg do
 done
 exit 1
 PICKER
-chmod +x "$scratch/zenity"
-"$1" --open "$scratch/input.csv" --ribbon ホーム &
+    chmod +x "$scratch/zenity"
+    book="$scratch/input.csv"
+fi
+"$1" --open "$book" --ribbon ホーム &
 app=$!
 trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; rm -rf -- "$scratch"' EXIT
 window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
@@ -45,6 +61,59 @@ check() {
     echo "Expected $2, copied $result"
     test "$result" = "$2"
 }
+if [[ ${2:-} == workbook ]]; then
+    choose 85 8
+    check 85 東京
+    click 290 225
+    xdotool key --delay 140 shift+Down ctrl+d
+    sleep .5
+    # Fill E from D across the same gaps. Only the visible formulas may move.
+    click 495 225
+    xdotool key --delay 140 shift+Down shift+Right ctrl+r
+    sleep .5
+    save_changed_workbook "$book"
+    python3 - "$book" <<'PY'
+import sys, zipfile, xml.etree.ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as src:
+    root = ET.fromstring(src.read("xl/worksheets/wxele-sheet1.xml"))
+cells = {c.get("r"): c.findtext("{*}v") for c in root.findall(".//{*}c")}
+print(cells)
+assert [cells[k] for k in ("B2", "B3", "B4", "D2", "D3", "D4", "D5")] == [
+    "3", "5", "3", "3600", "4000", "7500", "15100"]
+formulas = {c.get("r"): c.findtext("{*}f") for c in root.findall(".//{*}c")}
+assert "E3" not in cells and formulas["E2"] == "C2*D2" and formulas["E4"] == "C4*D4", formulas
+PY
+    exit 0
+fi
+if [[ ${2:-} == fill ]]; then
+    for method in single range drag; do
+        choose 85 7
+        click 165 225
+        case "$method" in
+            single) xdotool key --delay 130 Down ctrl+d ;;
+            range) xdotool key --delay 130 shift+Down ctrl+d ;;
+            drag)
+                xdotool mousemove --window "$window" 214 240 sleep .2 mousedown 1 sleep .2 \
+                    mousemove --window "$window" 214 258 sleep .2 mouseup 1
+                ;;
+        esac
+        sleep .5
+        choose 85 0
+        click 165 225
+        xdotool key --delay 100 Down shift+Down shift+Down shift+Down shift+Down ctrl+c
+        sleep .4
+        result=$(timeout 3 xclip -selection clipboard -o)
+        printf 'Values after filtered %s fill: %s\n' "$method" "$result"
+        test "$result" = $'500\n1000\n900\n1000\n500'
+        xdotool key ctrl+z
+        sleep .5
+        click 165 225
+        xdotool key --delay 100 Down Down Down Down ctrl+c
+        sleep .4
+        test "$(timeout 3 xclip -selection clipboard -o)" = 3000
+    done
+    exit 0
+fi
 choose 85 7
 check 85 東京
 # The Osaka record between the two Tokyo rows must not be copied.

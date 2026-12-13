@@ -1632,8 +1632,28 @@ impl CopyBuffer {
         target: PrintArea,
         copy_only: bool,
     ) -> Result<PrintArea> {
-        validate(target, doc.sheet_cell_limits())?;
-        if overlaps(self.area, target) {
+        self.fill_visible(doc, index, target, copy_only, None)
+    }
+
+    pub(crate) fn fill_visible(
+        &self,
+        doc: &mut Document,
+        index: usize,
+        target: PrintArea,
+        copy_only: bool,
+        visible: Option<&std::collections::BTreeSet<u32>>,
+    ) -> Result<PrintArea> {
+        validate_bounds(target, doc.sheet_cell_limits())?;
+        let rows = visible.map(|visible| visible.range(target.0..=target.2)
+            .copied().take(MAX_CELLS as usize + 1).collect::<Vec<_>>());
+        let target = if let Some(rows) = rows.as_deref() {
+            let first = *rows.first().ok_or("コピー先に表示行がありません")?;
+            (first, target.1, *rows.last().unwrap(), target.3)
+        } else {
+            target
+        };
+        let source_bottom = *self.source_rows.last().unwrap();
+        if overlaps((self.area.0, self.area.1, source_bottom, self.area.3), target) {
             return Err("コピー元とコピー先が重なっています".into());
         }
         let (top, left, bottom, right) = target;
@@ -1643,7 +1663,7 @@ impl CopyBuffer {
             None
         } else if left == self.area.1 && right == self.area.3 && height > 1 {
             Some(self.fill_series(true, height, width))
-        } else if top == self.area.0 && bottom == self.area.2 && width > 1 {
+        } else if top == self.area.0 && bottom == source_bottom && width > 1 {
             Some(self.fill_series(false, height, width))
         } else {
             None
@@ -1662,12 +1682,12 @@ impl CopyBuffer {
             true,
             Some(FillPlacement {
                 phase: (
-                    phase(bottom - top + 1, height, bottom < self.area.0),
+                    phase(rows.as_ref().map_or(bottom - top + 1, |r| r.len() as u32), height, bottom < self.area.0),
                     phase(right - left + 1, width, right < self.area.1),
                 ),
                 series: series.as_ref(),
             }),
-            None,
+            rows.as_deref(),
         )
     }
 
@@ -1829,8 +1849,19 @@ impl CopyBuffer {
             } else {
                 (self.source_rows[delta_row as usize], self.area.1 + delta_column)
             };
-            let input = if let Some(input) = series.and_then(|series| series.input(self.area, r, c))
-            {
+            // Series advance by displayed rows. Formulas below still use real addresses.
+            let input = if let Some(input) = series.and_then(|series| {
+                let logical_row = if visible_rows.is_none() {
+                    r
+                } else if !series.along_rows {
+                    self.area.0 + row_offset
+                } else if top < self.area.0 {
+                    self.area.0 - pasted_rows + row_offset
+                } else {
+                    self.area.2 + 1 + row_offset
+                };
+                series.input(self.area, logical_row, c)
+            }) {
                 input?
             } else {
                 parser.shift_cell(
