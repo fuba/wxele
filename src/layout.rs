@@ -10640,6 +10640,59 @@ fn whole_axis_print_extent_only_includes_note_bounds_in_printed_bands() {
     );
 }
 
+/// An excluded rectangle can come back through either axis of a print title.
+/// Use the same per-area pivot overrides and title bands as the print renderer.
+pub(crate) fn validate_print_exclusion(
+    doc: &Document,
+    index: usize,
+    remaining: &[PrintRegion],
+    excluded: PrintArea,
+) -> Result<()> {
+    let Content::Sheets(sheets) = &doc.content else {
+        return Err("表計算ではありません".into());
+    };
+    let sheet = &sheets[index];
+    let package = doc.package.as_deref();
+    let settings = crate::formats::xlsx::worksheet_print_settings(
+        sheet, sheets, package, &doc.pivot_record_edits,
+    )?;
+    let pivots = pivot_field_titles(package, &doc.pivot_record_edits, sheet);
+    let limits = doc.sheet_cell_limits();
+    let (top, left, bottom, right) = excluded;
+    let whole_axis = (top == 1 && bottom == limits.0) || (left == 1 && right == limits.1);
+    let mut split_merges = Vec::new();
+    // Unlike ordinary cell selections, heading selections are not expanded
+    // around merged cells. Do not silently remove an adjacent row or column.
+    if whole_axis {
+        for reference in &sheet.merges {
+            let area @ (a,b,z,d) = range(reference).ok_or("結合セルの範囲が不正です")?;
+            if a <= bottom && top <= z && b <= right && left <= d
+                && !(top <= a && left <= b && z <= bottom && d <= right)
+            {
+                split_merges.push(area);
+            }
+        }
+    }
+    for region in remaining {
+        let area @ (a,b,z,d) = region.bounds(limits);
+        let (effective, _) = pivot_area_settings(&settings, area, &pivots)
+            .map_err(|error| print_title_error_for_sheet(sheet, error))?;
+        let rows = validated_print_title_ranges(&effective, false)?;
+        let columns = validated_print_title_ranges(&effective, true)?;
+        let touches = |(r1,c1,r2,c2): PrintArea| {
+            print_axis_spans(a, z, &rows).any(|span| span.start <= r2 && r1 < span.end)
+                && print_axis_spans(b, d, &columns).any(|span| span.start <= c2 && c1 < span.end)
+        };
+        if touches(excluded) {
+            return Err("選択したセルが繰り返し見出しに含まれるため除外できません。見出しの設定を確認してください".into());
+        }
+        if split_merges.iter().copied().any(touches) {
+            return Err("結合セルが印刷範囲の境界をまたぎます。結合セル全体を選んで除外してください".into());
+        }
+    }
+    Ok(())
+}
+
 fn print_axis_spans(
     first: u32,
     last: u32,

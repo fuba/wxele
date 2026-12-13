@@ -7226,6 +7226,79 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn exclusion_checks_printed_titles_before_changing_the_saved_range() {
+        use crate::sheet_edit::Axis;
+        for (column, trailing) in [(true, false), (false, false), (true, true), (false, true)] {
+            let mut app = app();
+            let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+            let sheet = &mut sheets[0];
+            let position = if trailing { 3 } else { 1 };
+            let (r, c) = if column { (2, position) } else { (position, 2) };
+            sheet.ensure_cell(r, c).input = "秘".into();
+            sheet.ensure_cell(2, 2).input = "表".into();
+            sheet.print.range = match (column, trailing) {
+                (true, false) => "B1:C3",
+                (true, true) => "A1:B3",
+                (false, false) => "A2:C3",
+                (false, true) => "A1:C2",
+            }.into();
+            if column {
+                sheet.print.repeat_columns = if trailing { "C:C" } else { "A:A" }.into();
+            } else {
+                sheet.print.repeat_rows = format!("{position}:{position}");
+            }
+            app.doc_mut().recalculate();
+            app.sync_cell();
+            app.print_target = PrintTarget::CurrentSheet;
+            // A print area alone does not suppress a repeated title outside it.
+            assert!(app.build_preview_for(false), "{}", app.status);
+            assert!(app.pages[0].draws.iter().any(|d| {
+                matches!(d, layout::Draw::Glyph(glyph) if glyph.unicode == "秘")
+            }), "column={column}, trailing={trailing}");
+            let _ = app.update(Message::PrintRange("A1:C3".into()));
+            let _ = app.update(Message::ApplyPrintRange);
+            let axis = if column { Axis::Column } else { Axis::Row };
+            let _ = app.update(Message::GridSelectDimension(axis, position));
+            let history = app.tabs[0].undo.len();
+            let _ = app.update(Message::ExcludeSelectionFromPrintRange);
+            assert!(app.status.contains("繰り返し見出し"), "{}", app.status);
+            assert_eq!(app.settings().range, "A1:C3");
+            assert_eq!(app.print_range_draft, "A1:C3");
+            assert_eq!(app.tabs[0].undo.len(), history);
+        }
+    }
+
+    #[test]
+    fn exclusion_rechecks_dynamic_titles_and_protects_partial_merges() {
+        use crate::sheet_edit::Axis;
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        let sheet = &mut sheets[0];
+        sheet.print.range = "A1:C4".into();
+        sheet.ensure_cell(1, 3).input = "2".into();
+        sheet.print.repeat_columns = "A:A".into();
+        sheet.print.print_title_formula = Some("OFFSET($A:$A,0,$C$1-1)".into());
+        sheet.merges.push("B3:C3".into());
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        let _ = app.update(Message::GridSelectDimension(Axis::Column, 2));
+        let _ = app.update(Message::ExcludeSelectionFromPrintRange);
+        assert!(app.status.contains("繰り返し見出し"), "{}", app.status);
+        let _ = app.update(Message::GridSelectDimension(Axis::Column, 3));
+        let _ = app.update(Message::ExcludeSelectionFromPrintRange);
+        assert!(app.status.contains("結合セル"), "{}", app.status);
+        assert_eq!(app.settings().range, "A1:C4");
+        app.select_cells((1, 3), (1, 3));
+        let _ = app.update(Message::CellInput("1".into()));
+        let _ = app.update(Message::Commit);
+        assert_eq!(app.effective_print_title_settings().unwrap().repeat_columns, "A:A");
+        let _ = app.update(Message::GridSelectDimension(Axis::Column, 2));
+        let _ = app.update(Message::GridExtendDimension(Axis::Column, 3));
+        let _ = app.update(Message::ExcludeSelectionFromPrintRange);
+        assert_eq!(app.settings().range, "A1:A4", "{}", app.status);
+    }
+
+    #[test]
     fn exclude_selected_cells_keeps_print_order_history_and_whole_axes() {
         use crate::sheet_edit::Axis;
         for extension in ["xls", "xlsx"] {
@@ -56259,7 +56332,10 @@ impl App {
                 let Content::Sheets(sheets) = &self.doc().content else { return Task::none() };
                 let sheet = &sheets[self.sheet];
                 let result = self.print_selection_area(sheet).and_then(|selection| {
-                    exclude_print_selection(sheet, selection, self.doc().sheet_cell_limits())
+                    let range = exclude_print_selection(sheet, selection, self.doc().sheet_cell_limits())?;
+                    let remaining = sheet_print_areas(&range, sheet)?;
+                    layout::validate_print_exclusion(self.doc(), self.sheet, &remaining, selection)?;
+                    Ok(range)
                 });
                 match result {
                     Ok(range) => {
@@ -67816,9 +67892,7 @@ fn exclude_print_selection(
     if remaining.is_empty() {
         return Err("印刷範囲が空になります。シート全体に戻すには「範囲を解除」を使ってください".into());
     }
-    let range = remaining.join(",");
-    sheet_print_areas(&range, sheet)?;
-    Ok(range)
+    Ok(remaining.join(","))
 }
 
 fn append_print_selection(

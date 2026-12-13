@@ -54,9 +54,26 @@ click() {
     sleep 0.6
 }
 click 984 119
-click 255 243
+# Repeating row 1 would bring excluded cells back onto the printed page.
+keys ctrl+p
+sleep 0.7
+click 485 79
+click 485 137
+keys ctrl+p
+click 23 270
 click 1090 59
 book="$scratch/book.$BOOK_EXT"
+save_changed_workbook "$book"
+"$binary" --inspect "$book" > "$scratch/guarded.json"
+python3 - "$scratch/guarded.json" <<'PY'
+import json,sys
+settings=json.load(open(sys.argv[1],encoding="utf8"))["content"]["Sheets"][0]["print"]
+assert settings["repeat_rows"] == "1:1", settings["repeat_rows"]
+assert settings["range"] == "A1:C3", settings["range"]
+print("Repeated heading protected from exclusion.")
+PY
+click 255 243
+click 1090 59
 save_changed_workbook "$book"
 "$binary" --inspect "$book" > "$scratch/result.json"
 "$binary" --export-print "$book" "$scratch/filtered.pdf"
