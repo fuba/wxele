@@ -5308,7 +5308,7 @@ pub extern "C" fn sheet_structure_commands(flags: u32) -> u32 {
     u32::from_le_bytes([
         1 | (u8::from(editable) * RIBBON_CONTROL_ENABLED),
         2 | (u8::from(editable && flags & 2 != 0) * RIBBON_CONTROL_ENABLED),
-        0,
+        (ui_abi::ItemStructureButton::Duplicate as u8 + 1) | (u8::from(editable) * RIBBON_CONTROL_ENABLED),
         0,
     ])
 }
@@ -5431,7 +5431,7 @@ pub extern "C" fn sheet_tab_style(flags: u32) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sheet_structure_button(index: u32, part: u32) -> u64 {
-    if index > 1 {
+    if index > 1 && index != ui_abi::ItemStructureButton::Duplicate as u32 {
         return 0;
     }
     structure_button(index, part, true)

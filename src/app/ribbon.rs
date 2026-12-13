@@ -12969,6 +12969,7 @@ impl App {
                                 .map(|(item, enabled)| {
                                     let message = match item {
                                         Button::Add => Message::AddItem,
+                                        Button::Duplicate => Message::DuplicateSheet,
                                         Button::Remove => Message::RemoveItem,
                                         _ => unreachable!("sheet structure button"),
                                     };

@@ -1,3 +1,5 @@
+mod worksheet;
+pub(crate) use worksheet::duplicate_sheet;
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 

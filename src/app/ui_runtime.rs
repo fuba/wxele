@@ -3598,7 +3598,7 @@ pub(super) fn sheet_structure_commands(
             .call(&mut ui.store, flags)
             .expect("build sheet structure ribbon in Wasm")
     });
-    ribbon_control_states(plan.to_le_bytes(), &ItemStructureButton::ALL[..2])
+    ribbon_control_states(plan.to_le_bytes(), &ItemStructureButton::ALL)
 }
 
 pub(super) struct SheetTabMenu {
@@ -3761,7 +3761,7 @@ pub(super) fn sheet_tab_style(active: bool, colored: bool) -> SheetTabStyle {
 }
 
 pub(super) fn sheet_structure_button(item: ItemStructureButton) -> &'static RibbonButton {
-    static BUTTONS: [OnceLock<RibbonButton>; 2] = [const { OnceLock::new() }; 2];
+    static BUTTONS: [OnceLock<RibbonButton>; ItemStructureButton::ALL.len()] = [const { OnceLock::new() }; ItemStructureButton::ALL.len()];
     BUTTONS[item as usize].get_or_init(|| {
         UI.with_borrow_mut(|ui| {
             let [label, metrics, icon] = [0, 1, 2].map(|part| {
@@ -3776,15 +3776,16 @@ pub(super) fn sheet_structure_button(item: ItemStructureButton) -> &'static Ribb
 
 #[test]
 fn wasm_sheet_commands_keep_a_visible_sheet_and_respect_read_only() {
-    use ItemStructureButton::{Add, Remove};
+    use ItemStructureButton::{Add, Duplicate, Remove};
     let commands = |read_only, other_visible| {
         sheet_structure_commands(read_only, other_visible).collect::<Vec<_>>()
     };
-    assert_eq!(commands(false, false), [(Add, true), (Remove, false)]);
-    assert_eq!(commands(false, true), [(Add, true), (Remove, true)]);
-    assert_eq!(commands(true, true), [(Add, false), (Remove, false)]);
+    assert_eq!(commands(false, false), [(Add, true), (Remove, false), (Duplicate, true)]);
+    assert_eq!(commands(false, true), [(Add, true), (Remove, true), (Duplicate, true)]);
+    assert_eq!(commands(true, true), [(Add, false), (Remove, false), (Duplicate, false)]);
     assert_eq!(sheet_structure_button(Add).label, "新規シート");
     assert_eq!(sheet_structure_button(Remove).label, "削除");
+    assert_eq!(sheet_structure_button(Duplicate).label, "複製");
     assert_eq!(sheet_tab_style(false, false).underline, 0);
     assert_eq!(sheet_tab_style(false, true).underline, 1);
     assert_eq!(sheet_tab_style(true, true).underline, 2);

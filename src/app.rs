@@ -21246,6 +21246,25 @@ mod format_editor_tests {
         assert_eq!(app.settings().first_page_number, None);
     }
     #[test]
+    fn duplicate_sheet_follows_history_and_respects_read_only() {
+        let mut app = app();
+        let first = app.sheet_name.clone();
+        let _ = app.update(Message::DuplicateSheet);
+        assert_eq!(app.sheet, 1, "{}", app.status);
+        assert_eq!(app.sheet_name, format!("{first} (2)"));
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.sheet, 0);
+        assert_eq!(app.sheet_name, first);
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.sheet, 1);
+        assert_eq!(app.sheet_name, format!("{first} (2)"));
+        app.doc_mut().read_only = true;
+        let _ = app.update(Message::DuplicateSheet);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss.len(), 2);
+    }
+
+    #[test]
     fn sheet_order_keeps_active_identity_copy_and_history_across_saves() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else {
@@ -38503,6 +38522,7 @@ pub enum Message {
     MoveSheet(bool),
     MoveSlide(bool),
     DuplicateSlide,
+    DuplicateSheet,
     ToggleSlideHidden,
     ToggleSlideNotes,
     ToggleSlideCanvas,
@@ -62989,6 +63009,37 @@ impl App {
                 self.persist();
                 self.status = format!("スライドを {} 番目に移動しました", to + 1);
             }
+            Message::DuplicateSheet => {
+                if self.doc().read_only || self.preview || self.browser || self.ruby_preedit {
+                    return Task::none();
+                }
+                if let Some(task) = self.rejected_cell_input() {
+                    return task;
+                }
+                self.commit();
+                let from = self.sheet;
+                match formats::duplicate_sheet(self.doc(), from) {
+                    Ok(next) => {
+                        let Content::Sheets(sheets) = &next.content else { unreachable!() };
+                        let to = sheets.len() - 1;
+                        self.checkpoint(false);
+                        if let Some(snap) = self.tabs[self.active].undo.last_mut() {
+                            snap.active_sheet = Some(from);
+                            snap.restore_sheet_tab_view = true;
+                        }
+                        self.tabs[self.active].doc = next;
+                        self.sheet = to;
+                        self.reveal_active_sheet_tab = true;
+                        self.restore_sheet_cursor();
+                        self.conditional_selected = None;
+                        self.sync_cell();
+                        self.clear_output_pagination();
+                        self.persist();
+                        self.status = "ブックの末尾にシートを複製しました".into();
+                    }
+                    Err(error) => self.status = error,
+                }
+            }
             Message::MoveSheet(_) | Message::DropSheetTab { .. } => {
                 if self.doc().read_only {
                     return Task::none();
@@ -65799,6 +65850,7 @@ impl App {
                         .into(),
                         SHEET_MENU_STRUCTURE_ROW => row![
                             action("追加", Message::AddItem, editable),
+                            action("複製", Message::DuplicateSheet, editable),
                             action(
                                 "非表示",
                                 Message::SetSheetVisibility(self.sheet, SheetVisibility::Hidden),

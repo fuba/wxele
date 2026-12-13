@@ -30,7 +30,7 @@ move 180 727
 xdotool mousedown 1
 move 440 835
 xdotool mouseup 1
-move 650 65
+move 700 65
 xdotool click 1
 sleep 1
 xdotool key ctrl+s
