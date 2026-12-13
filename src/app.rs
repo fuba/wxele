@@ -4765,6 +4765,45 @@ mod format_editor_tests {
         assert_eq!(app.cell_address, "B50");
         assert_eq!(app.tabs[0].undo.len(), history);
         assert!(!app.engine.capture_preview_grid);
+        let _ = app.update(Message::CellInput("修正".into()));
+        let _ = app.update(Message::Commit);
+        assert!(app.build_preview(), "{}", app.status);
+        assert_eq!(app.preview_page_label(), Some("別紙"));
+        assert_eq!(app.page_index, page);
+        assert!(app.tabs[0].preview_return.is_none());
+    }
+
+    #[test]
+    fn preview_return_follows_repagination_and_distinguishes_repeated_titles() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        let sheet = &mut sheets[0];
+        sheet.print.range = "A1:B3,A6:B8".into();
+        sheet.print.repeat_rows = "1:1".into();
+        for r in 1..=8 {
+            sheet.ensure_cell(r, 1).input = format!("品目{r}");
+        }
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        assert!(app.build_preview(), "{}", app.status);
+        assert_eq!(app.pages.len(), 2);
+        app.go_to_preview_page(1);
+        let _ = app.update(Message::PreviewCell(1, 1, 1));
+        assert!(app.build_preview(), "{}", app.status);
+        assert_eq!(app.page_index, 1, "repeated heading must return to page two");
+        let _ = app.update(Message::PreviewCell(1, 7, 1));
+        let _ = app.update(Message::PrintRange("A1:B3,A4:B5,A6:B8".into()));
+        let _ = app.update(Message::ApplyPrintRange);
+        assert!(app.build_preview(), "{}", app.status);
+        assert_eq!(app.page_index, 2, "row seven shifted to page three");
+        let _ = app.update(Message::PreviewCell(2, 7, 1));
+        app.print_pages_draft = "1".into();
+        assert!(app.build_preview(), "{}", app.status);
+        assert_eq!(app.page_index, 0, "explicit page selection takes priority");
+        app.clear_preview_pages();
+        app.print_pages_draft.clear();
+        assert!(app.build_preview(), "{}", app.status);
+        assert_eq!(app.page_index, 0);
     }
 
     #[test]
@@ -40182,6 +40221,7 @@ struct Snapshot {
 }
 struct Tab {
     id: String,
+    preview_return: Option<PreviewReturn>,
     doc: Document,
     show_slide_canvas: bool,
     source_chart: Option<ChartSourceOrigin>,
@@ -40190,11 +40230,40 @@ struct Tab {
     redo: Vec<Snapshot>,
     last_edit: Instant,
 }
+#[derive(Debug, Clone)]
+struct PreviewReturn {
+    sheet: String,
+    row: u32,
+    column: u32,
+    ordinal: usize,
+    target: PrintTarget,
+}
+
+impl PreviewReturn {
+    fn locate(&self, pages: &[layout::Page], target: PrintTarget) -> Option<usize> {
+        if self.target != target {
+            return None;
+        }
+        // Prefer the original sheet-local page when the same cell appears
+        // repeatedly as a print title or in several print areas.
+        pages.iter().enumerate()
+            .filter(|(_, page)| page.label == self.sheet)
+            .enumerate()
+            .filter(|(_, (_, page))| page.draws.iter().rev().any(|draw| {
+                matches!(draw, layout::Draw::PreviewGrid(grid)
+                    if grid.contains_cell(self.row, self.column))
+            }))
+            .min_by_key(|(ordinal, _)| ordinal.abs_diff(self.ordinal))
+            .map(|(_, (index, _))| index)
+    }
+}
+
 impl Tab {
     fn new(doc: Document) -> Self {
         let show_slide_canvas = doc.kind() == Kind::Presentation && doc.path.is_some();
         Self {
             id: new_chart_id(),
+            preview_return: None,
             doc,
             show_slide_canvas,
             source_chart: None,
@@ -47482,6 +47551,7 @@ impl App {
         } else {
             doc
         };
+        let resume = !self.preview && !keep_previous && anchor.is_none() && page_index == 0;
         let engine = self.output_locale_engine.as_mut().map_or(&mut self.engine, |(_, engine)| engine);
         engine.capture_preview_grid = doc.kind() == Kind::Spreadsheet;
         let preview_result = layout::pages_with_slide_selection(
@@ -47512,6 +47582,14 @@ impl App {
                             .map(|(index, _)| index)
                     })
                     .unwrap_or_else(|| page_index.min(self.pages.len().saturating_sub(1)));
+                if resume
+                    && let Some(place) = self.tabs[self.active].preview_return.take()
+                    && matches!(&self.tabs[self.active].doc.content, Content::Sheets(sheets)
+                        if sheets.get(self.sheet).is_some_and(|sheet| sheet.name == place.sheet))
+                    && let Some(index) = place.locate(&self.pages, self.print_target)
+                {
+                    self.page_index = index;
+                }
                 self.preview = true;
                 self.preview_physical = physical;
                 let selection = self.apply_preview_page_selection();
@@ -52936,8 +53014,16 @@ impl App {
                 };
                 let (r, c) = sheets[index].merged_area_at(row, column)
                     .map_or((row, column), |(a, b, _, _)| (a, b));
+                let destination = PreviewReturn {
+                    sheet: label.to_owned(),
+                    row,
+                    column,
+                    ordinal: self.pages[..page].iter().filter(|p| p.label == label).count(),
+                    target: self.print_target,
+                };
                 self.clear_preview_pages();
                 self.show_workbook_sheet(index);
+                self.tabs[self.active].preview_return = Some(destination);
                 self.select_cells((r, c), (r, c));
                 self.reveal_grid_cell((r, c));
                 self.grid_reveal_after_layout = true;

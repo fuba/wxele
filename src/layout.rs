@@ -402,6 +402,16 @@ pub struct SheetPreviewGrid {
 }
 
 impl SheetPreviewGrid {
+    pub(crate) fn contains_cell(&self, row: u32, column: u32) -> bool {
+        let [x, y, w, h] = self.clip;
+        let visible = |items: &[(u32, f32, f32)], id, start, span| {
+            items.iter().any(|&(index, edge, size)| {
+                index == id && size > 0. && edge < start + span && edge + size > start
+            })
+        };
+        visible(&self.rows, row, y, h) && visible(&self.columns, column, x, w)
+    }
+
     pub(crate) fn cell_at(&self, x: f32, y: f32) -> Option<(u32, u32)> {
         let [left, top, width, height] = self.clip;
         if !(left..left + width).contains(&x) || !(top..top + height).contains(&y) {

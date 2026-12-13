@@ -68,6 +68,18 @@ test "$actual" = "中旬"
 xdotool type --delay 80 Middle
 keys Return
 save_changed_workbook "$book"
+# Reopening print preview after saving should return to the edited cell's
+# page, even after Enter moved the active selection down by one row.
+keys ctrl+p
+sleep 1
+xdotool mousemove --window "$window" 490 190
+sleep 0.3
+xdotool click --repeat 2 --delay 140 1
+sleep 0.8
+keys ctrl+c
+actual=$(timeout 4 xclip -selection clipboard -o)
+echo "Preview after saving: $actual"
+test "$actual" = Middle
 "$binary" --inspect "$book" > "$scratch/result.json"
 python3 - "$scratch/result.json" <<'PY'
 import json, sys
