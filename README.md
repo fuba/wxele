@@ -925,6 +925,8 @@ OS のファイルダイアログが使えない場合は、アプリ内のフ�
 
 表計算の判定用7件は、Linux の仮想画面で `bash scripts/collect-linux-workbooks.sh 展開先/wxele 新規出力先` を実行して作成します。日本語 IME テストと同じ Xvfb・fcitx5・Anthy などの環境を使います。透過画像を配置した見積書、ルビ付き名簿、売上月報、旧 XLS 見積書、白紙から作った集計表、連動合計の XLSX・XLS の計7ファイルをそのまま各 OS に渡してください。両環境で `verify-package-smoke.ps1` に `-EditedWorkbooks 新規出力先 -LinkedReports -PortableFonts -PrintPreviews` を追加し、比較時に `--edited-workbooks --linked-reports --previews` を指定すると、元ファイルの SHA-256 と両 OS で読み取ったセル・書式・画像・グラフ・印刷設定を比較します。さらに印刷時の金額・氏名と読みの順序・月報の反復見出し・画像の寸法と透過マスクを検査します。検査結果には各ブックの内容とローカルパスを含む JSON が残ります。連動合計は「集計」シートを指定し、全3ページの見出し、62項目の並びと合計額を検証します。以前の5ファイルだけを使う場合は両方の連動合計オプションを省いてください。
 
+連動更新した XLSX・XLS と、表を貼り付けた DOCX も確認するには、`bash scripts/collect-linux-workbooks.sh 展開先/wxele 新規出力先 --extended` を使います。両 OS の検証で `-LinkedReports` を `-ExtendedReports` に、比較で `--linked-reports` を `--extended-reports` に変更します。元の7件に加えて、更新後の集計表で63項目の順序と合計額、DOCX で見出し反復・100件の明細・ルビ・行高72 pt・文字の縦位置を確認します。比較時はどちらの OS にも同じ入力ファイルを渡してください。
+
 画像入りの案内状も比較できます。Linux で `WXELE_WORKFLOW_COPY="$PWD/edited-picture.docx" bash scripts/test-linux-word-picture.sh /path/to/wxele` を実行すると、透過画像を挿入してドラッグで拡大し、幅指定、削除、取り消しを行った DOCX を新規保存します。両 OS で同じファイルを使い、`verify-package-smoke.ps1` に `-EditedWordPicture edited-picture.docx -PortableFonts -PrintPreviews` を、比較時に `--edited-word-picture --previews` を追加してください。本文・画像の位置と印刷寸法・透過マスク・プレビューを比較します。
 
 全ページの印刷プレビューも比較する場合は、両環境の検査で `-PortableFonts -PrintPreviews` を指定し、比較時に `--six-formats --report --previews` を追加します。各ページをアプリの印刷レイアウトから1.5倍で描画し、PNGをバイト単位で比較します。PDFビューアーでの描画と実機の印刷結果は別途確認してください。

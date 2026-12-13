@@ -180,4 +180,7 @@ for label in ["2027年1月18日", "品名", "鉛筆", "えんぴつ" if rich els
     assert label in text, (label, text)
 print("Spreadsheet selection, formula result, DOCX table and printed text verified.")
 PY
+if [[ -n ${WXELE_WORKFLOW_COPY:-} ]]; then
+    (set -C; cat "$book" >"$WXELE_WORKFLOW_COPY")
+fi
 ISOLATED

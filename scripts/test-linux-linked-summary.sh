@@ -104,5 +104,8 @@ for row, label, amount in [(2, "手帳", "200"), (3, "鉛筆", "1030"), (64, "�
     assert total["value"] == amount and "$C$66" in total["input"], (row, total["input"], total["value"])
 print("Reopened report extended without shifting existing totals.")
 PYTHON
+    if [[ -n ${WXELE_REFRESHED_COPY:-} ]]; then
+        (set -C; cat "$book" >"$WXELE_REFRESHED_COPY")
+    fi
 fi
 ISOLATED

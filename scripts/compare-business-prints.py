@@ -189,6 +189,37 @@ def compare_workbook(name, first, second):
     print(f"{name}: matching source hash and worksheet data")
 
 
+def check_pasted_table(name, first, second, ops):
+    a, b = (json.loads((root / (name + ".json")).read_text(encoding="utf-8"))
+            for root in (first, second))
+    if len(a["source_sha256"]) != 32 or a["source_sha256"] != b["source_sha256"]:
+        raise ValueError(f"{name}: different source documents")
+    if a["content"]["Text"] != b["content"]["Text"]:
+        raise ValueError(f"{name}: different table content")
+    pages = []
+    baselines = []
+    for i, op in enumerate(ops):
+        if isinstance(op, tuple) and op[0] == "page":
+            pages.append([])
+        elif isinstance(op, str):
+            pages[-1].append(op)
+            if op == "明" or baselines:
+                if len(baselines) < 8:
+                    baselines.append(float(ops[i-1].split()[-2]))
+    text = ["".join(page) for page in pages]
+    if len(text) != 4 or not all(page.count("品名合計") == 1 and "明細" in page
+                                 and page.index("品名合計") < page.index("明細") for page in text):
+        raise ValueError(f"{name}: missing repeated header or detail rows")
+    if "鉛筆" not in text[0] or "えんぴつ" not in text[0]:
+        raise ValueError(f"{name}: missing Japanese text or ruby")
+    if re.findall(r"明細[0-9]+", "".join(text)) != [f"明細{r:03}1{r}" for r in range(3, 103)]:
+        raise ValueError(f"{name}: missing or incorrect quantities or amounts")
+    top, middle, bottom, following = (baselines[i] for i in (0, 5, 6, 7))
+    if (abs(top - following - 72) >= 0.1 or min(top - middle, middle - bottom) <= 15
+            or abs((top + bottom) / 2 - middle) >= 3):
+        raise ValueError(f"{name}: row height or vertical alignment changed")
+
+
 def check_linked_report(name, ops):
     pages = []
     for op in ops:
@@ -201,7 +232,11 @@ def check_linked_report(name, ops):
     if len(text) != 3 or not all(page.startswith(header) for page in text):
         raise ValueError(f"{name}: expected three pages with repeated column headings")
     label = "鳥取営業所向け年間保守サービス契約（機器の定期点検と夜間緊急対応を含む）"
-    expected = "手帳200鉛筆950" + "".join(f"{label}{n:02}12345" for n in range(1, 61))
+    refreshed = name.startswith("refreshed.")
+    expected = "手帳200鉛筆1030" if refreshed else "手帳200鉛筆950"
+    expected += "".join(f"{label}{n:02}12345" for n in range(1, 61))
+    if refreshed:
+        expected += "付箋300"
     if "".join(page[len(header):] for page in text) != expected:
         raise ValueError(f"{name}: missing, duplicate or incorrect linked totals")
 
@@ -351,6 +386,7 @@ def main():
     parser.add_argument("--six-formats", action="store_true")
     parser.add_argument("--report", action="store_true")
     parser.add_argument("--monthly-sales", action="store_true")
+    parser.add_argument("--extended-reports", action="store_true")
     parser.add_argument("--linked-reports", action="store_true")
     parser.add_argument("--edited-word-picture", action="store_true")
     parser.add_argument("--edited-workbooks", action="store_true")
@@ -367,7 +403,10 @@ def main():
     if args.monthly_sales:
         extra += ("売上月報.xlsx",)
     linked = ("linked.xlsx", "linked.xls")
-    if args.linked_reports:
+    if args.extended_reports:
+        linked += ("refreshed.xlsx", "refreshed.xls")
+        extra += ("pasted-table.docx",)
+    if args.linked_reports or args.extended_reports:
         extra += linked
     if args.edited_word_picture:
         extra += ("edited-picture.docx",)
@@ -390,6 +429,8 @@ def main():
             index = next((n for n, pair in enumerate(zip(a, b)) if pair[0] != pair[1]), min(len(a),len(b)))
             failures.append(f"{name}: command {index} differs: {a[index:index+1]} vs {b[index:index+1]}")
             continue
+        if name == "pasted-table.docx":
+            check_pasted_table(name, args.first, args.second, a)
         if name in linked:
             compare_workbook(name, args.first, args.second)
             check_linked_report(name, a)

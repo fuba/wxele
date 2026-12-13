@@ -16,5 +16,14 @@ collect edited-roster.xlsx japanese-ime
 collect edited-monthly.xlsx monthly-sales existing
 collect edited-legacy.xls legacy-estimate
 collect edited-summary.xlsx new-summary
-collect linked.xlsx linked-summary xlsx
-collect linked.xls linked-summary xls
+for ext in xlsx xls; do
+    if [[ ${3:-} == --extended ]]; then
+        WXELE_REFRESHED_COPY="$output/refreshed.$ext" collect "linked.$ext" linked-summary "$ext" refresh
+        test -s "$output/refreshed.$ext"
+    else
+        collect "linked.$ext" linked-summary "$ext"
+    fi
+done
+if [[ ${3:-} == --extended ]]; then
+    collect pasted-table.docx word-paste-table pages
+fi
