@@ -130,7 +130,8 @@ import json, pathlib, re, runpy, sys
 root = pathlib.Path(sys.argv[1])
 mode = sys.argv[2]
 settings = json.loads((root / "saved.json").read_text())["content"]["Sheets"][0]["print"]
-commands = runpy.run_path('scripts/compare-business-prints.py')['commands']
+checks = runpy.run_path('scripts/compare-business-prints.py')
+commands = checks['commands']
 if sys.argv[3] == "margins":
     expected = (10 if mode == "actual" else 25) * 72 / 25.4
     margins = settings.get("margins") or dict.fromkeys(("left","right","top","bottom"), settings["margin"])
@@ -167,47 +168,14 @@ if sys.argv[3] == "center":
     vertical = mode in ("vertical", "both")
     assert settings["center_horizontal"] == horizontal, settings
     assert settings["center_vertical"] == vertical, settings
-    # The first clip is the printable area. Remaining clips include all four cells.
-    boxes = [list(map(float,op.split()[:-1])) for op in commands(root/"print.pdf")
-             if isinstance(op,bytes) and op.endswith(b" re")]
-    x,y,w,h = boxes[0]
-    cells = [b for b in boxes[1:] if b[2]<w and b[3]<h]
-    assert len(set(tuple(b) for b in cells)) >= 4, cells
-    left = min(b[0] for b in cells)-x
-    right = x+w-max(b[0]+b[2] for b in cells)
-    bottom = min(b[1] for b in cells)-y
-    top = y+h-max(b[1]+b[3] for b in cells)
-    print(mode, left, right, top, bottom)
-    assert right>10 and bottom>10
-    assert abs(left-(right if horizontal else 0))<0.02
-    assert abs(top-(bottom if vertical else 0))<0.02
+    checks["check_center"](mode, list(commands(root/"print.pdf")))
     sys.exit(0)
 if sys.argv[3] == "titles":
     repeat_rows = mode in ("rows", "both")
     repeat_columns = mode in ("columns", "both")
     assert settings["repeat_rows"] == ("1:1" if repeat_rows else ""), settings
     assert settings["repeat_columns"] == ("A:A" if repeat_columns else ""), settings
-    pages = []
-    for item in commands(root/"print.pdf"):
-        if isinstance(item,tuple) and item[0]=="page":
-            pages.append([])
-        elif isinstance(item,str):
-            pages[-1].append(item)
-    assert len(pages) >= 4, len(pages)
-    details = []
-    for page in pages:
-        text = "".join(page)
-        values = re.findall(r"R(\d{3})C(\d{2})", text)
-        assert values, text[:80]
-        rows = sorted({int(r) for r,c in values})
-        cols = sorted({int(c) for r,c in values})
-        assert len(values) == len(rows)*len(cols) == len(set(values))
-        assert (1 in cols) == (repeat_columns or 2 in cols), cols
-        headers = [int(n) for n in re.findall(r"項目(\d+)", text)]
-        assert headers == (cols if repeat_rows or 1 in rows else []), (headers, cols)
-        details.extend((int(r),int(c)) for r,c in values if c!="01" or 2 in cols)
-    assert sorted(details) == [(r,c) for r in range(1,131) for c in range(1,11)]
-    print(mode, len(pages), "pages with all 1300 detail cells")
+    checks["check_titles"](mode, list(commands(root/"print.pdf")))
     sys.exit(0)
 landscape = sys.argv[3] == "orientation" and mode != "actual"
 assert settings["landscape"] == landscape, settings

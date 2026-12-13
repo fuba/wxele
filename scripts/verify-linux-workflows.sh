@@ -25,9 +25,19 @@ for tool in xvfb-run xdotool xclip python3; do
 done
 unset WAYLAND_DISPLAY DISPLAY
 export ICED_BACKEND=tiny-skia
+# Optional independent lanes for isolated X servers. Run all lanes to cover the suite.
+lane=${WXELE_TEST_LANE:-1}
+lanes=${WXELE_TEST_LANES:-1}
+if ! [[ $lane =~ ^[1-9][0-9]?$ && $lanes =~ ^[1-9][0-9]?$ ]] || ((lane > lanes)); then
+    echo "Invalid test lane $lane of $lanes" >&2
+    exit 2
+fi
+case_number=0
 failures=()
 passed=0
 run_case() {
+    case_number=$((case_number + 1))
+    if (( (case_number - 1) % lanes != lane - 1 )); then return 0; fi
     local name=$1
     shift
     echo "Running $name"
@@ -69,6 +79,7 @@ if [[ ${WXELE_TEST_JAPANESE_IME:-0} == 1 ]]; then
     run_case japanese-ime
     run_case ime-roundtrip
 fi
+if ((passed == 0 && ${#failures[@]} == 0)); then echo "Empty test lane" >&2; exit 2; fi
 echo "Passed $passed workflows, failed ${#failures[@]}"
 if (( ${#failures[@]} )); then
     printf 'Failed workflow: %s\n' "${failures[@]}" >&2

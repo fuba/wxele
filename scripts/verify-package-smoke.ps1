@@ -9,6 +9,7 @@ param(
     [switch]$MonthlySales,
     [switch]$PrintPreviews,
     [switch]$Headless,
+    [switch]$IncludePrintLayout,
     [string]$PageSetupWorkbooks
 )
 
@@ -38,9 +39,18 @@ if ($MonthlySales) { $examples += "売上月報.xlsx" }
 $fitSamples = @("fit-wide.xlsx", "fit-one.xlsx", "fit-actual.xlsx")
 if ($FitWorkbooks) { $examples += $fitSamples }
 $setupSamples = @()
+if ($IncludePrintLayout -and !$PageSetupWorkbooks) { throw 'Specify -PageSetupWorkbooks with -IncludePrintLayout.' }
 if ($PageSetupWorkbooks) {
-    foreach ($route in 'paper','margins') {
-        foreach ($mode in 'wide','one','actual') {
+    $routes = [ordered]@{
+        paper = @('wide','one','actual')
+        margins = @('wide','one','actual')
+    }
+    if ($IncludePrintLayout) {
+        $routes['center'] = @('horizontal','both','vertical','off')
+        $routes['titles'] = @('rows','both','columns','off')
+    }
+    foreach ($route in $routes.Keys) {
+        foreach ($mode in $routes[$route]) {
             foreach ($ext in 'xlsx','xls') {
                 $setupSamples += "$route-$mode.$ext"
             }
@@ -122,7 +132,7 @@ foreach ($name in $examples) {
     $expected = if ($name -eq '月次報告書.docx') { '^2 pages, 0 raster pages$' } else { '^1 pages, [01] raster pages$' }
     if ($name -eq "売上月報.xlsx") { $expected = '^3 pages, 0 raster pages$' }
     if ($name -in $fitSamples -or $name -in $setupSamples) {
-        $expected = if ($name -like "*-one.*") { "^1 pages, 0 raster pages$" } else { "^([2-9]|[1-9][0-9]+) pages, 0 raster pages$" }
+        $expected = if ($name -like "*-one.*" -or $name -like "center-*") { "^1 pages, 0 raster pages$" } else { "^([2-9]|[1-9][0-9]+) pages, 0 raster pages$" }
     }
     if ($summary.Trim() -notmatch $expected) {
         throw "Unexpected page count or rasterization for $name. Got $summary"

@@ -121,6 +121,54 @@ def check_monthly_sales(commands):
             raise ValueError(f"Monthly summary missing {label}")
 
 
+def check_center(mode, items):
+    # The first clip is the printable area. The other clips bound four cells.
+    boxes = [list(map(float, op.split()[:-1])) for op in items
+             if isinstance(op, bytes) and op.endswith(b" re")]
+    if not boxes or sum(isinstance(item, tuple) and item[0] == "page" for item in items) != 1:
+        raise ValueError(f"{mode}: expected a printable table")
+    x, y, w, h = boxes[0]
+    cells = [b for b in boxes[1:] if b[2] < w and b[3] < h]
+    if len(set(map(tuple, cells))) < 4:
+        raise ValueError(f"{mode}: missing cell bounds")
+    left = min(b[0] for b in cells) - x
+    right = x + w - max(b[0] + b[2] for b in cells)
+    bottom = min(b[1] for b in cells) - y
+    top = y + h - max(b[1] + b[3] for b in cells)
+    horizontal = mode in ("horizontal", "both")
+    vertical = mode in ("vertical", "both")
+    if (right <= 10 or bottom <= 10 or abs(left - (right if horizontal else 0)) >= 0.02
+            or abs(top - (bottom if vertical else 0)) >= 0.02):
+        raise ValueError(f"{mode}: unexpected table padding {left}, {right}, {top}, {bottom}")
+
+
+def check_titles(mode, items):
+    pages = []
+    for item in items:
+        if isinstance(item, tuple) and item[0] == "page":
+            pages.append([])
+        elif isinstance(item, str):
+            pages[-1].append(item)
+    if len(pages) < 4:
+        raise ValueError(f"{mode}: too few pages for the repeat-title test")
+    details = []
+    for number, page in enumerate(pages, 1):
+        text = "".join(page)
+        values = re.findall(r"R(\d{3})C(\d{2})", text)
+        rows = {int(r) for r, c in values}
+        cols = sorted({int(c) for r, c in values})
+        if not values or not len(values) == len(rows) * len(cols) == len(set(values)):
+            raise ValueError(f"{mode}: missing or duplicate cells on page {number}")
+        if (1 in cols) != (mode in ("columns", "both") or 2 in cols):
+            raise ValueError(f"{mode}: wrong repeated column on page {number}")
+        headers = [int(n) for n in re.findall(r"項目(\d+)", text)]
+        if headers != (cols if mode in ("rows", "both") or 1 in rows else []):
+            raise ValueError(f"{mode}: wrong repeated row on page {number}")
+        details.extend((int(r), int(c)) for r, c in values if c != "01" or 2 in cols)
+    if sorted(details) != [(r, c) for r in range(1, 131) for c in range(1, 11)]:
+        raise ValueError(f"{mode}: expected all 1300 detail cells exactly once")
+
+
 def check_fit_workbook(name, items):
     route, mode = Path(name).stem.split('-')
     width, height = 595.28, 841.89
@@ -181,6 +229,7 @@ def main():
     parser.add_argument("--report", action="store_true")
     parser.add_argument("--monthly-sales", action="store_true")
     parser.add_argument("--fit-workbooks", action="store_true")
+    parser.add_argument("--print-layout-workbooks", action="store_true")
     parser.add_argument("--page-setup-workbooks", action="store_true")
     parser.add_argument("--previews", action="store_true", help="Compare all -PrintPreviews PNGs byte for byte")
     args = parser.parse_args()
@@ -195,6 +244,10 @@ def main():
     if args.page_setup_workbooks:
         extra += tuple(f"{route}-{mode}.{ext}" for route in ("paper", "margins")
                        for mode in ("wide", "one", "actual") for ext in ("xlsx", "xls"))
+    if args.print_layout_workbooks:
+        for route, modes in (("center", ("horizontal", "both", "vertical", "off")),
+                             ("titles", ("rows", "both", "columns", "off"))):
+            extra += tuple(f"{route}-{mode}.{ext}" for mode in modes for ext in ("xlsx", "xls"))
     for name in SAMPLES + extra:
         a, b = (list(commands(root / (name + ".pdf"))) for root in (args.first, args.second))
         if a != b:
@@ -205,6 +258,10 @@ def main():
             check_monthly_sales(a)
         if name.startswith(("fit-", "paper-", "margins-")):
             check_fit_workbook(name, a)
+        if name.startswith("center-"):
+            check_center(Path(name).stem.split("-")[1], a)
+        if name.startswith("titles-"):
+            check_titles(Path(name).stem.split("-")[1], a)
         count = sum(len(item) for item in a if isinstance(item, str))
         if not count:
             raise SystemExit(f"{name}: no text")

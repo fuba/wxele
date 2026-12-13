@@ -575,6 +575,8 @@ Linux / WSL の表計算 GUI テスト（`scripts/test-linux-*.sh`）は、`bash
 
 Linux で配布版の主要な操作をまとめて確認するには、リポジトリで `bash scripts/verify-linux-workflows.sh /path/to/wxele` を実行します。Xvfb、xdotool、xclip、Python 3 が必要です。付属サンプルの一時コピーを使用し、各テストが独立した仮想画面で動作します。6形式の保存テストに独自の資料を使う場合は `edited.xlsx`、`edited.xls`、`edited.docx`、`edited.doc`、`edited.pptx`、`edited.ppt` のあるフォルダーを第2引数に指定できます。
 
+操作テストを分割するときは、実行数を `WXELE_TEST_LANES`、担当番号を `WXELE_TEST_LANE` に設定します。例えば3分割なら、同じ配布版と同じ設定で担当番号1・2・3をそれぞれ実行し、全ての終了コードを確認してください。指定を省くと1回で全件を実行します。
+
 Windows で `WXELE_CARGO_WSL_TARGET` を指定すると、WSL の `target` と Cargo の共有キャッシュ `registry`・`git` を合算します。既定では WSL 内の `CARGO_HOME`（未設定なら `~/.cargo`）から共有キャッシュを探します。別の場所を計測する場合は `WXELE_CARGO_WSL_CACHE_DIRS` に WSL 内の絶対パスをコロン区切りで指定できます。計測対象の容量を固定の予約枠に重ねて含める必要はありません。
 
 通常の計測対象にキャッシュを追加するには、`WXELE_CARGO_EXTRA_CACHE_DIRS` に既存の絶対パスを指定します。複数のパスは Windows ではセミコロン、Linux / WSL ではコロンで区切ります。
@@ -913,6 +915,8 @@ mkdir print-settings && (
 ```
 
 作成したフォルダーを両環境の `verify-package-smoke.ps1` に `-PageSetupWorkbooks print-settings -PortableFonts -PrintPreviews` で渡します。比較スクリプトの `--page-setup-workbooks --previews` で、両環境の描画命令と画像の一致に加え、各ページの用紙寸法、余白設定を変更した帳票の四辺、1,300セルの内容と改ページを検査します。
+
+左右・上下の中央配置と繰り返し見出しも比較する場合は、上記のループを新しいフォルダーで `for route in paper margins center titles` に変更します。計28ブックを生成し、両環境で `-IncludePrintLayout` を、比較時に `--print-layout-workbooks` を追加します。中央配置は表の両側の空き、見出しは各ページの内容と全1,300個の明細セルを検査します。
 
 ## ページ数を指定した自動縮小
 
