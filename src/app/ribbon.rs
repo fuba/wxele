@@ -15811,7 +15811,7 @@ impl App {
                     }
                 }
                 let mut summary_fields = column![].spacing(6);
-                let mut summary_buttons = row![];
+                let mut summary_buttons = column![];
                 let mut pivot_buttons = row![];
                 for (item, enabled) in
                     ui_runtime::data_controls(self.doc().read_only, false, DataSection::Summary)
@@ -15845,6 +15845,14 @@ impl App {
                                 described_command(spec, enabled.then_some(Message::Pivot))
                                     .style(|_, status| command_style(status, false)),
                                 &spec.label,
+                            ));
+                            summary_buttons = summary_buttons.push(hint(
+                                checkbox(self.summary_visible_only)
+                                    .label("表示行のみ")
+                                    .size(14)
+                                    .text_size(12)
+                                    .on_toggle(Message::SummaryVisibleOnly),
+                                "項目別集計でフィルター対象外と非表示の行を除きます。ピボット作成には影響しません",
                             ));
                         }
                         DataControl::CreatePivot => {

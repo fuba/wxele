@@ -52,7 +52,7 @@ for name in session-recovery previous-version product-list household; do
 done
 for name in text-table column-filter filter-search validation numeric-validation range-entry sequential-entry invoice roster monthly-sales \
     invitation report word-shortcuts slide-show excel-pivots excel-charts legacy-estimate \
-    new-summary data-pages date-entry print-fit paste-values auto-sum reading-order duplicates split-column convert-numbers convert-dates filter-months split-ruby font-preference current-region formula-guide filtered-pdf picture-fit estimate; do
+    new-summary data-pages filtered-summary date-entry print-fit paste-values auto-sum reading-order duplicates split-column convert-numbers convert-dates filter-months split-ruby font-preference current-region formula-guide filtered-pdf picture-fit estimate; do
     run_case "$name"
 done
 if [[ ${WXELE_TEST_JAPANESE_IME:-0} == 1 ]]; then

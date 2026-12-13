@@ -1745,6 +1745,9 @@ impl Cell {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Sheet {
+    /// Session-only search filter, independent of the workbook autoFilter.
+    #[serde(skip)]
+    pub(crate) view_filter: (String, bool),
     #[serde(default, alias = "legacy_phonetic_defaults", skip_serializing_if = "Option::is_none")]
     pub(crate) phonetic_defaults: Option<SheetPhoneticDefaults>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -2148,6 +2151,7 @@ impl Sheet {
             view_origin: None,
             frozen_panes: None,
             selection_end: None,
+            view_filter: Default::default(),
             inactive_pane_selections: BTreeMap::new(),
             name: name.into(),
             visibility: SheetVisibility::Visible,

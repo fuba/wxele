@@ -1054,6 +1054,42 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn summary_filters_are_scoped_to_the_source_sheet_and_undoable() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        for (row, region, value) in [(1,"東京","10"), (2,"大阪","20"), (3,"東京","30")] {
+            sheets[0].ensure_cell(row, 1).set_input(region.into());
+            sheets[0].ensure_cell(row, 2).set_input(value.into());
+        }
+        sheets[0].hidden_rows.insert(3);
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        app.filter = "@A=東京".into();
+        let _ = app.update(Message::ApplyFilter);
+        app.range = "A1:B3".into();
+        app.pivot();
+        assert_eq!(app.sheet, 1);
+        assert!(!app.filter_active);
+        let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+        assert_eq!(sheets[1].cells["B2"].value, "10");
+        assert!(!sheets[1].cells.contains_key("B3"));
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.sheet, 0);
+        assert!(app.filter_active);
+        assert_eq!(app.filter, "@A=東京");
+        let _ = app.update(Message::SummaryVisibleOnly(false));
+        app.range = "A1:B3".into();
+        app.pivot();
+        let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+        assert_eq!(sheets[1].cells["B2"].value, "20");
+        assert_eq!(sheets[1].cells["B3"].value, "40");
+        app.show_workbook_sheet(0);
+        assert!(app.filter_active);
+        app.show_workbook_sheet(1);
+        assert!(!app.filter_active);
+    }
+
+    #[test]
     fn summary_source_uses_the_local_table_or_explicit_selection() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
@@ -39227,6 +39263,7 @@ pub enum Message {
     RemoveShape,
     Chart,
     Pivot,
+    SummaryVisibleOnly(bool),
     PivotRefreshOnLoad(bool),
     ToggleSelectedPivotSchedule,
     PivotTableChoice(String),
@@ -39312,7 +39349,6 @@ struct Snapshot {
 }
 struct Tab {
     id: String,
-    row_filter: (String, bool),
     doc: Document,
     show_slide_canvas: bool,
     source_chart: Option<ChartSourceOrigin>,
@@ -39326,7 +39362,6 @@ impl Tab {
         let show_slide_canvas = doc.kind() == Kind::Presentation && doc.path.is_some();
         Self {
             id: new_chart_id(),
-            row_filter: Default::default(),
             doc,
             show_slide_canvas,
             source_chart: None,
@@ -39948,6 +39983,7 @@ pub struct App {
     source_sheet: Option<(usize, usize)>,
     filter: String,
     filter_active: bool,
+    summary_visible_only: bool,
     border_style: String,
     border_color: String,
     cell_fill_color_drafts: [Option<String>; 2],
@@ -41116,6 +41152,7 @@ impl App {
             source_sheet: None,
             filter: String::new(),
             filter_active: false,
+            summary_visible_only: true,
             border_style: "実線（細）".into(),
             border_color: "#000000".into(),
             cell_fill_color_drafts: Default::default(),
@@ -41642,11 +41679,6 @@ impl App {
             .map(|p| p.display().to_string())
             .unwrap_or_default();
         self.sheet = self.doc().active_sheet_index().unwrap_or(0);
-        (self.filter, self.filter_active) = self.tabs[self.active].row_filter.clone();
-        self.filter_draft = None;
-        self.filter_values = Vec::new();
-        self.filter_search.clear();
-        self.filter_source = None;
         self.slide = 0;
         self.restore_sheet_cursor();
         self.editor = text_editor::Content::with_text(&self.doc().text());
@@ -41801,6 +41833,7 @@ impl App {
         }
     }
     fn restore_sheet_cursor(&mut self) {
+        self.restore_view_filter();
         let (rows, columns) = self.doc().sheet_cell_limits();
         let sheet = match &self.doc().content {
             Content::Sheets(sheets) => sheets.get(self.sheet),
@@ -49080,6 +49113,7 @@ impl App {
                         s.push(Sheet::new(&format!("Sheet{n}")));
                         self.sheet = s.len() - 1;
                         self.reveal_active_sheet_tab = true;
+                        self.restore_view_filter();
                     }
                     Content::Slides(s) => {
                         s.push(Slide {
@@ -61060,6 +61094,7 @@ impl App {
                 }
             }
             Message::Pivot => self.pivot(),
+            Message::SummaryVisibleOnly(visible) => self.summary_visible_only = visible,
             Message::PivotCreateColumn(index, text) => {
                 if let Some(column) = self.pivot_create_columns.get_mut(index) {
                     *column = text;
@@ -63738,11 +63773,27 @@ impl App {
         }
     }
 
+    fn restore_view_filter(&mut self) {
+        let saved = match &self.doc().content {
+            Content::Sheets(sheets) => sheets.get(self.sheet).map(|s| s.view_filter.clone()),
+            _ => None,
+        };
+        (self.filter, self.filter_active) = saved.unwrap_or_default();
+        self.filter_draft = None;
+        self.filter_values.clear();
+        self.filter_search.clear();
+        self.filter_source = None;
+        self.filtered_rows_cache.get_mut().take();
+    }
+
     fn reselect_after_filter(&mut self) {
-        if self.filter_active || self.tabs[self.active].row_filter.1 {
+        let Content::Sheets(sheets) = &mut self.tabs[self.active].doc.content else { return };
+        let Some(sheet) = sheets.get_mut(self.sheet) else { return };
+        let was_active = sheet.view_filter.1;
+        sheet.view_filter = (self.filter.clone(), self.filter_active);
+        if self.filter_active || was_active {
             self.clear_output_pagination();
         }
-        self.tabs[self.active].row_filter = (self.filter.clone(), self.filter_active);
         let Content::Sheets(sheets) = &self.doc().content else {
             return;
         };
@@ -64755,13 +64806,22 @@ impl App {
             self.status = "集計範囲が大きすぎます".into();
             return;
         }
+        let mut matched = 0usize;
         let mut sums = std::collections::BTreeMap::<String, f64>::new();
         if let Content::Sheets(ss) = &self.doc().content {
-            let s = &ss[self.sheet];
-            for r in a..=z {
-                let key = s.cell(r, b).map(|c| c.display.clone()).unwrap_or_default();
-                if let Some(value) = s.cell(r, d).and_then(|c| c.number()) {
-                    *sums.entry(key).or_default() += value
+            let sheet = &ss[self.sheet];
+            let filtered = self.filtered_sheet_rows(sheet);
+            for row in a..=z {
+                if self.summary_visible_only
+                    && (sheet.row_hidden(row)
+                        || filtered.as_ref().is_some_and(|rows| !rows.contains(&row)))
+                {
+                    continue;
+                }
+                if let Some(value) = sheet.cell(row, d).and_then(Cell::number) {
+                    let key = sheet.cell(row, b).map(|c| c.display.clone()).unwrap_or_default();
+                    *sums.entry(key).or_default() += value;
+                    matched += 1;
                 }
             }
         }
@@ -64769,7 +64829,7 @@ impl App {
             self.status = "右端列に数値がありません".into();
             return;
         }
-        self.checkpoint(false);
+        self.checkpoint_sheet_selection();
         if let Content::Sheets(ss) = &mut self.doc_mut().content {
             let mut name = "集計".to_string();
             let mut n = 1;
@@ -64812,9 +64872,11 @@ impl App {
             self.sheet = ss.len() - 1;
         }
         self.recalculate_with_sheet_dimensions();
+        self.restore_sheet_cursor();
+        self.reveal_active_sheet_tab = true;
         self.sync_cell();
-        self.status =
-            "集計シートを作成しました（ピボットキャッシュ形式ではなく値の集計です）".into();
+        let scope = if self.summary_visible_only { "表示行" } else { "全行" };
+        self.status = format!("{scope}の数値 {matched} 件を集計シートにまとめました");
         self.persist();
     }
     pub fn view(&self) -> Element<'_, Message> {
