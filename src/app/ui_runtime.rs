@@ -8136,6 +8136,7 @@ mod tests {
         assert_eq!(invalid_range(PartialBreakBeforeColumn), (true, true));
         assert_eq!(invalid_range(ResetBreaks), (true, false));
         assert_eq!(invalid_range(AddSelectionRange), (false, false));
+        assert_eq!(invalid_range(ExcludeSelectionRange), (false, false));
         assert_eq!(invalid_range(SelectionRange), (true, false));
         assert_eq!(invalid_range(ActualSize), (true, true));
         assert_eq!(invalid_range(ClearSelectionRange), (true, false));
@@ -8147,6 +8148,7 @@ mod tests {
         assert_eq!(fit_pages(ResetBreaks), (false, false));
         assert_eq!(fit_pages(ActualSize), (true, false));
         assert_eq!(fit_pages(AddSelectionRange), (true, false));
+        assert_eq!(fit_pages(ExcludeSelectionRange), (false, false));
         assert_eq!(fit_pages(ClearSelectionRange), (false, false));
         assert_eq!(fit_pages(ApplyRepeatTitles), (true, false));
         assert_eq!(fit_pages(ClearUnsupportedTitles), (false, false));

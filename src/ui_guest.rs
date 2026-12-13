@@ -4758,6 +4758,7 @@ pub extern "C" fn print_button_states(
     let mut enabled = if editable != 0 {
         let all = (1 << ui_abi::PrintButton::ALL.len()) - 1;
         all & !(if append_range == 0 { bit(AddSelectionRange) } else { 0 })
+            & !(if append_range == 0 || has_range == 0 { bit(ExcludeSelectionRange) } else { 0 })
             & !(if has_range == 0 { bit(ClearSelectionRange) } else { 0 })
     } else {
         bit(Preview) | bit(Print) | bit(Pdf) | bit(HeaderFormat)
@@ -4801,6 +4802,7 @@ pub extern "C" fn print_button(index: u32, part: u32) -> u64 {
         line(13, 3, 13, 23),
         line(3, 13, 23, 13),
     ];
+    static EXCLUDE_RANGE_ICON: [[u8; 5]; 2] = [rectangle(3, 3, 14, 14), line(13, 20, 23, 20)];
     static ADD_RANGE_ICON: [[u8; 5]; 3] = [
         rectangle(3, 3, 14, 14),
         line(13, 20, 23, 20),
@@ -4839,6 +4841,7 @@ pub extern "C" fn print_button(index: u32, part: u32) -> u64 {
         ApplySettings | ApplyBreaks | ApplyRepeatTitles => "適用",
         SelectionRange => "選択を指定",
         AddSelectionRange => "選択を追加",
+        ExcludeSelectionRange => "選択を除外",
         ClearSelectionRange => "範囲を解除",
         BreakBeforeRow | PartialBreakBeforeRow => "行の前",
         BreakBeforeColumn | PartialBreakBeforeColumn => "列の前",
@@ -4867,6 +4870,7 @@ pub extern "C" fn print_button(index: u32, part: u32) -> u64 {
             ChartActualSize => FileCommand::NewDocument,
             SelectionRange => return icon_descriptor(&RANGE_ICON),
             AddSelectionRange => return icon_descriptor(&ADD_RANGE_ICON),
+            ExcludeSelectionRange => return icon_descriptor(&EXCLUDE_RANGE_ICON),
             ClearSelectionRange => FileCommand::Close,
             BreakBeforeRow | BreakBeforeColumn | PartialBreakBeforeRow | PartialBreakBeforeColumn => {
                 FileCommand::NewBook

@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export WXELE_SAVE_HELPER="$(dirname "$(realpath "$0")")/linux-save-check.sh"
+exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
+set -euo pipefail
+unset WAYLAND_DISPLAY
+source "$WXELE_SAVE_HELPER"
+binary=$1
+scratch=$(mktemp -d)
+export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
+export PATH="$scratch:$PATH" TABLE_TEST_OUTPUT="$scratch"
+export BOOK_EXT=${2:-xlsx}
+[[ $BOOK_EXT == xls || $BOOK_EXT == xlsx ]] || exit 2
+# Supply only the filenames. The application still handles all file I/O.
+cat >"$scratch/zenity" <<'PICKER'
+#!/bin/sh
+for arg do
+    case "$arg" in
+        --filename=*.xlsx) echo "$TABLE_TEST_OUTPUT/book.$BOOK_EXT"; exit 0 ;;
+        --filename=*.pdf) echo "$TABLE_TEST_OUTPUT/preview.pdf"; exit 0 ;;
+    esac
+done
+exit 1
+PICKER
+chmod +x "$scratch/zenity"
+app=
+stop() {
+    if [[ -n $app ]]; then
+        kill "$app" 2>/dev/null || true
+        wait "$app" 2>/dev/null || true
+        app=
+    fi
+}
+trap 'stop; rm -rf -- "$scratch"' EXIT
+launch() {
+    "$binary" --open "$@" &
+    app=$!
+    window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
+    xdotool windowfocus --sync "$window"
+    xdotool windowsize --sync "$window" 1460 940
+    sleep 1
+}
+keys() {
+    xdotool key --delay 160 "$@"
+    sleep 0.35
+}
+printf '商品,数量,社内用\n鉛筆,12,PRIVATE\n手帳,24,OMIT\n' >"$scratch/source.csv"
+launch "$scratch/source.csv" --ribbon "ページ レイアウト"
+keys ctrl+Home shift+Right shift+Right shift+Down shift+Down
+click() {
+    xdotool mousemove --window "$window" "$1" "$2"
+    sleep 0.3
+    xdotool click 1
+    sleep 0.6
+}
+click 984 119
+click 255 243
+click 1090 59
+book="$scratch/book.$BOOK_EXT"
+save_changed_workbook "$book"
+"$binary" --inspect "$book" > "$scratch/result.json"
+"$binary" --export-print "$book" "$scratch/filtered.pdf"
+python3 - "$scratch" <<'PY'
+import json, pathlib, runpy, sys
+root = pathlib.Path(sys.argv[1])
+sheet = json.loads((root / "result.json").read_text())["content"]["Sheets"][0]
+assert sheet["print"]["range"] == "A1:B3", sheet["print"]["range"]
+assert sheet["cells"]["C2"]["display"] == "PRIVATE"
+ops = list(runpy.run_path("scripts/compare-business-prints.py")["commands"](root / "filtered.pdf"))
+text = "".join(x for x in ops if isinstance(x, str))
+assert all(s in text for s in ("商品","鉛筆","手帳","12","24")), text
+assert all(s not in text for s in ("社内用","PRIVATE","OMIT")), text
+print("Saved workbook keeps column C, printed output includes only columns A and B.")
+PY
+ISOLATED

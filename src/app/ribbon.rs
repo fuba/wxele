@@ -12094,6 +12094,10 @@ impl App {
                                 row![
                                     input,
                                     print_command(PrintButton::ApplySettings, Message::ApplyPrintRange),
+                                    hint(
+                                        print_command(PrintButton::ExcludeSelectionRange, Message::ExcludeSelectionFromPrintRange),
+                                        "現在の印刷範囲から選択したセルを除外します。分割された領域は別ページに印刷されます。",
+                                    ),
                                 ].spacing(3).align_y(iced::Alignment::Center),
                                 row![
                                     print_checkbox(PrintToggle::Fit, s.fit_width)

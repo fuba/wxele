@@ -1579,6 +1579,7 @@ pub enum PrintButton {
     ApplySettings,
     SelectionRange,
     AddSelectionRange,
+    ExcludeSelectionRange,
     ApplyFitPages,
     ApplyBreaks,
     DefaultSlideShow,
@@ -1605,7 +1606,7 @@ impl PrintButton {
     ];
     pub const HAS_BREAKS_FLAG: u32 = 1 << (2 * Self::BREAK_SELECTIONS.len());
     pub const UNSUPPORTED_TITLES_FLAG: u32 = Self::HAS_BREAKS_FLAG << 1;
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::Scale,
         Self::ActualSize,
         Self::PaperDimensions,
@@ -1619,6 +1620,7 @@ impl PrintButton {
         Self::ApplySettings,
         Self::SelectionRange,
         Self::AddSelectionRange,
+        Self::ExcludeSelectionRange,
         Self::ApplyFitPages,
         Self::ApplyBreaks,
         Self::DefaultSlideShow,

@@ -7226,6 +7226,48 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn exclude_selected_cells_keeps_print_order_history_and_whole_axes() {
+        use crate::sheet_edit::Axis;
+        for extension in ["xls", "xlsx"] {
+            let mut app = app();
+            let path = std::env::temp_dir().join(format!("exclude-{}.{extension}", new_chart_id()));
+            app.doc_mut().path = Some(path.clone());
+            let _ = app.update(Message::PrintRange("A1:E6,H2:H7".into()));
+            let _ = app.update(Message::ApplyPrintRange);
+            app.select_cells((3, 2), (4, 4));
+            let _ = app.update(Message::ExcludeSelectionFromPrintRange);
+            let expected = "A1:E2,A3:A4,E3:E4,A5:E6,H2:H7";
+            assert_eq!(app.settings().range, expected, "{}", app.status);
+            let _ = app.update(Message::Undo);
+            assert_eq!(app.settings().range, "A1:E6,H2:H7");
+            let _ = app.update(Message::Redo);
+            assert_eq!(app.settings().range, expected);
+            formats::save(app.doc_mut(), &path).unwrap();
+            let reopened = formats::open(&path).unwrap();
+            let Content::Sheets(ss) = &reopened.content else { unreachable!() };
+            assert_eq!(ss[0].print.range, expected);
+            let _ = app.update(Message::PrintRange("A:E".into()));
+            let _ = app.update(Message::ApplyPrintRange);
+            app.select_cells((2, 2), (3, 2));
+            let _ = app.update(Message::ExcludeSelectionFromPrintRange);
+            assert_eq!(app.settings().range, "A:E");
+            let _ = app.update(Message::GridSelectDimension(Axis::Column, 3));
+            let _ = app.update(Message::ExcludeSelectionFromPrintRange);
+            assert_eq!(app.settings().range, "A:B,D:E", "{}", app.status);
+            let history = app.tabs[0].undo.len();
+            let _ = app.update(Message::ExcludeSelectionFromPrintRange);
+            assert_eq!(app.tabs[0].undo.len(), history);
+            let _ = app.update(Message::GridSelectDimension(Axis::Column, 1));
+            let _ = app.update(Message::GridExtendDimension(Axis::Column, 5));
+            let _ = app.update(Message::ExcludeSelectionFromPrintRange);
+            assert_eq!(app.settings().range, "A:B,D:E");
+            assert!(app.status.contains("空になります"));
+            assert_eq!(app.tabs[0].undo.len(), history);
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
     fn setting_print_area_from_headings_preserves_whole_axis_references() {
         use crate::sheet_edit::Axis;
         for extension in ["xls", "xlsx"] {
@@ -39491,6 +39533,7 @@ pub enum Message {
     ClearPrintRange,
     UseSelectionAsPrintRange,
     AddSelectionToPrintRange,
+    ExcludeSelectionFromPrintRange,
     Header(String),
     HeaderEditFooter(bool),
     HeaderScaleWithDoc(bool),
@@ -56211,6 +56254,21 @@ impl App {
                         .reference(false);
                 return self.update(Message::ApplyPrintRange);
             }
+            Message::ExcludeSelectionFromPrintRange => {
+                if self.doc().read_only { return Task::none(); }
+                let Content::Sheets(sheets) = &self.doc().content else { return Task::none() };
+                let sheet = &sheets[self.sheet];
+                let result = self.print_selection_area(sheet).and_then(|selection| {
+                    exclude_print_selection(sheet, selection, self.doc().sheet_cell_limits())
+                });
+                match result {
+                    Ok(range) => {
+                        self.print_range_draft = range;
+                        return self.update(Message::ApplyPrintRange);
+                    }
+                    Err(error) => self.status = error,
+                }
+            }
             Message::AddSelectionToPrintRange => {
                 if self.doc().read_only {
                     return Task::none();
@@ -67721,6 +67779,46 @@ fn sheet_phonetic_matches(
             .ok()?;
         Some((start, boundaries[end].1))
     })
+}
+
+fn exclude_print_selection(
+    sheet: &Sheet,
+    selected: PrintArea,
+    limits: (u32, u32),
+) -> crate::Result<String> {
+    if sheet.print.unsupported_legacy_print_range.is_some() || sheet.print.range.is_empty() {
+        return Err("セル範囲を印刷範囲に指定してから除外してください".into());
+    }
+    let regions = sheet_print_areas(&sheet.print.range, sheet)
+        .map_err(|_| "名前や数式を含む印刷範囲からは除外できません。セル範囲を指定してください")?;
+    let mut changed = false;
+    let mut remaining = Vec::new();
+    for region in regions {
+        let original = region.bounds(limits);
+        let mut parts = Vec::new();
+        subtract_print_area(original, selected, &mut parts);
+        if parts.as_slice() == [original] {
+            remaining.push(region.reference(false));
+            continue;
+        }
+        changed = true;
+        for part in parts {
+            let next = PrintRegion::from_selection(part, limits);
+            if !matches!(region, PrintRegion::Cells(_)) && matches!(next, PrintRegion::Cells(_)) {
+                return Err("行全体または列全体の印刷範囲では、同じ向きの見出しを選択して除外してください".into());
+            }
+            remaining.push(next.reference(false));
+        }
+    }
+    if !changed {
+        return Err("選択したセルは印刷範囲に含まれていません".into());
+    }
+    if remaining.is_empty() {
+        return Err("印刷範囲が空になります。シート全体に戻すには「範囲を解除」を使ってください".into());
+    }
+    let range = remaining.join(",");
+    sheet_print_areas(&range, sheet)?;
+    Ok(range)
 }
 
 fn append_print_selection(
