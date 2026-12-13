@@ -667,6 +667,91 @@ fn pasted_paragraph(
     p
 }
 
+#[test]
+fn table_grid_preserves_total_width_and_reserves_space_for_narrow_cells() {
+    assert_eq!(table_grid(12000, 3, Some(&[2., 1., 1.])), [6000, 3000, 3000]);
+    assert_eq!(table_grid(12000, 3, Some(&[0., 1., 1.])), [140, 5930, 5930]);
+    assert_eq!(table_grid(420, 3, Some(&[0., 0., 0.])), [140; 3]);
+    for columns in 1..=63 {
+        let hints = (0..columns).map(|i| (i * i) as f32).collect::<Vec<_>>();
+        for total in [columns as u32 * 140, 9823, 15007] {
+            let grid = table_grid(total, columns, Some(&hints));
+            assert_eq!(grid.iter().sum::<u32>(), total);
+            assert!(grid.iter().all(|&width| width >= 140));
+        }
+    }
+}
+
+#[test]
+fn pasted_table_uses_destination_columns_and_gutter_and_rejects_invalid_hints() {
+    use crate::model::{Content, Document, Kind};
+    let mut source = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut source.content else { panic!() };
+    sheets[0].widths.insert(3, 120.);
+    sheets[0].widths.insert(4, 60.);
+    sheets[0].ensure_cell(2, 3).input = "品名".into();
+    sheets[0].ensure_cell(2, 4).input = "数量".into();
+    source.recalculate();
+    let copy = crate::sheet_clipboard::CopyBuffer::copy(&source, 0, (2, 3, 2, 4)).unwrap();
+    let html = copy.html("width");
+    for (hints, ratio) in [("120 60", 2.), ("NaN 60", 1.), ("45 -5", 1.), ("12", 1.)] {
+        let mut doc = Document::new(Kind::Document);
+        super::docx::set_section_equal_columns(&mut doc, 0, 2).unwrap();
+        super::docx::set_section_equal_column_gap(&mut doc, 0, 360).unwrap();
+        super::docx::set_section_gutter(&mut doc, 0, 240).unwrap();
+        let page = &doc.print;
+        let margins = page.page_margins();
+        let expected = (page.size().0 - margins.left - margins.right - 12. - 18.) / 2.;
+        let fragment = html.replace("120 60", hints);
+        paste_table(&mut doc, 0, copy.text(), Some(&fragment)).unwrap();
+        let package = super::docx::write(&doc).unwrap();
+        let tables = read(&package.get("word/document.xml").unwrap()).unwrap();
+        let grid = &tables.tables[0].grid;
+        assert!((grid.iter().sum::<f32>() - expected).abs() < 0.1, "{grid:?}, {expected}");
+        assert!((grid[0] / grid[1] - ratio).abs() < 0.002, "{hints}: {grid:?}");
+    }
+}
+
+// Widths are twips. Reserve the cell padding plus one point of content
+// for narrow columns, then distribute the remainder proportionally.
+fn table_grid(total: u32, columns: usize, hints: Option<&[f32]>) -> Vec<u32> {
+    const MIN: u32 = 140;
+    let weights = hints.filter(|v| v.len() == columns && v.iter().any(|&x| x > 0.))
+        .map(|v| v.iter().map(|&x| f64::from(x)).collect::<Vec<_>>())
+        .unwrap_or_else(|| vec![1.; columns]);
+    let mut remaining = total;
+    let mut widths = vec![0; columns];
+    loop {
+        let sum = weights.iter().zip(&widths).filter(|(_, w)| **w == 0)
+            .map(|(weight, _)| *weight).sum::<f64>();
+        let scale = f64::from(remaining) / sum;
+        let mut fixed = false;
+        for (&weight, width) in weights.iter().zip(&mut widths) {
+            if *width == 0 && weight * scale < f64::from(MIN) {
+                *width = MIN;
+                remaining -= MIN;
+                fixed = true;
+            }
+        }
+        if !fixed || remaining == 0 {
+            break;
+        }
+    }
+    let sum = weights.iter().zip(&widths).filter(|(_, w)| **w == 0)
+        .map(|(weight, _)| *weight).sum::<f64>();
+    let mut used = 0;
+    let mut cumulative = 0.;
+    for (&weight, width) in weights.iter().zip(&mut widths) {
+        if *width == 0 {
+            cumulative += weight;
+            let next = (cumulative / sum * f64::from(remaining)).round() as u32;
+            *width = next - used;
+            used = next;
+        }
+    }
+    widths
+}
+
 fn insert_cells(
     doc: &mut crate::model::Document,
     after: usize,
@@ -698,9 +783,8 @@ fn insert_cells(
         },
         page_break_before: false,
     };
-    let (width, _) = doc.print.size();
-    let margins = doc.print.page_margins();
-    let width = width - margins.left - margins.right;
+    // The paragraph can end a section. The inserted table belongs to the next one.
+    let width = super::docx::table_inline_extent(doc, after + 1)?;
     if !width.is_finite() || width / (columns as f32) < 7. {
         return Err("用紙の本文幅に対して列が多すぎます".into());
     }
@@ -743,10 +827,8 @@ fn insert_cells(
     );
     let formats = html.and_then(|html| {
         crate::sheet_clipboard::word_cell_formats(html, values.as_deref()?)
-    });
-    let has_lines = formats.as_ref().is_some_and(|cells| {
-        cells.iter().any(|cell| cell.borders != CellBorders::default())
-    });
+    }).unwrap_or_default();
+    let has_lines = formats.cells.iter().any(|cell| cell.borders != CellBorders::default());
     // Keep the default grid for unformatted lists, but do not invent lines
     // between cells when the source has an explicit border layout.
     let mut borders = properties.new_child("tblBorders");
@@ -774,22 +856,17 @@ fn insert_cells(
     table.push(properties);
     let mut grid = table.new_child("tblGrid");
     let total = (width * 20.).round() as u32;
-    let mut used = 0;
-    for column in 0..columns {
-        let next = ((column + 1) as f32 * total as f32 / columns as f32).round() as u32;
-        grid.push(
-            grid.new_child("gridCol")
-                .with("w:w", &(next - used).to_string()),
-        );
-        used = next;
+    let widths = table_grid(total, columns, formats.widths.as_deref());
+    for width in &widths {
+        grid.push(grid.new_child("gridCol").with("w:w", &width.to_string()));
     }
     table.push(grid);
-    let mut formats = formats.into_iter().flatten();
+    let mut formats = formats.cells.into_iter();
     let default_style = cell.style.clone();
     let mut values = values.into_iter().flatten().flatten();
     for _ in 0..rows {
         let mut row = table.new_child("tr");
-        for _ in 0..columns {
+        for column in 0..columns {
             cell.text = values.next().unwrap_or_default();
             let format = formats.next().unwrap_or_default();
             if format.covered {
@@ -813,6 +890,9 @@ fn insert_cells(
             }
             let mut tc = row.new_child("tc");
             let mut props = tc.new_child("tcPr");
+            let preferred = widths[column..column + format.span.max(1)].iter().sum::<u32>();
+            props.push(props.new_child("tcW").with("w:type", "dxa")
+                .with("w:w", &preferred.to_string()));
             if format.span > 1 {
                 props.push(props.new_child("gridSpan").with("w:val", &format.span.to_string()));
             }

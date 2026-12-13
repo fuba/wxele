@@ -94,6 +94,7 @@ pub struct CopyBuffer {
     // Original coordinates for formula translation in a transposed paste.
     transpose_source: Option<(Vec<u32>, u32)>,
     compact_merges: Vec<PrintArea>,
+    column_widths: Vec<f32>,
     pub(crate) sheet_name: String,
     pub(crate) names: Vec<String>,
     pub(crate) cells: Vec<Cell>,
@@ -1149,6 +1150,7 @@ impl CopyBuffer {
             source_rows,
             transpose_source: None,
             compact_merges,
+            column_widths: (area.1..=area.3).map(|c| s.stored_column_width(c)).collect(),
             sheet_name: s.name.clone(),
             names: ss.iter().map(|s| s.name.clone()).collect(),
             cells,
@@ -1308,8 +1310,15 @@ impl CopyBuffer {
             crate::date_format::DateSystem::Excel1900 => "1900",
             crate::date_format::DateSystem::Excel1904 => "1904",
         };
+        // DOCX tables support up to 63 columns. Keep these hints separate
+        // from the row data so a merged first row still has all column widths.
+        let widths = if self.column_widths.len() <= 63 {
+            self.column_widths.iter().map(f32::to_string).collect::<Vec<_>>().join(" ")
+        } else {
+            String::new()
+        };
         let mut html = format!(
-            "<html><body><table data-wxele-copy=\"{}\" data-wxele-date-system=\"{epoch}\" style=\"border-collapse:collapse\">",
+            "<html><body><table data-wxele-copy=\"{}\" data-wxele-date-system=\"{epoch}\" data-wxele-widths=\"{widths}\" style=\"border-collapse:collapse\">",
             escape(token)
         );
         let width = (self.area.3 - self.area.1 + 1) as usize;
@@ -2555,6 +2564,7 @@ fn clipboard_appearance(cell: &formats::Element) -> Option<Style> {
 }
 
 struct ClipboardTable {
+    widths: Option<Vec<f32>>,
     cells: Vec<Vec<ClipboardCell>>,
     merges: Vec<(usize, usize, usize, usize)>,
 }
@@ -2727,7 +2737,13 @@ fn clipboard_table(html: &str, values: &[Vec<String>]) -> Option<ClipboardTable>
         return None;
     }
     let mut occupied = vec![vec![false; width]; height];
+    let widths = table.attr("data-wxele-widths")
+        .filter(|raw| width <= 63 && raw.len() <= 4096)
+        .and_then(|raw| raw.split_ascii_whitespace()
+            .map(str::parse::<f32>).collect::<std::result::Result<Vec<_>, _>>().ok())
+        .filter(|v| v.len() == width && v.iter().all(|x| x.is_finite() && *x >= 0.));
     let mut imported = ClipboardTable {
+        widths,
         cells: values
             .iter()
             .map(|row| row.iter().map(|_| ClipboardCell::default()).collect())
@@ -2789,10 +2805,16 @@ pub(crate) struct WordCellFormat {
     pub covered: bool,
 }
 
+#[derive(Default)]
+pub(crate) struct WordTableFormat {
+    pub cells: Vec<WordCellFormat>,
+    pub widths: Option<Vec<f32>>,
+}
+
 pub(crate) fn word_cell_formats(
     html: &str,
     values: &[Vec<String>],
-) -> Option<Vec<WordCellFormat>> {
+) -> Option<WordTableFormat> {
     let table = clipboard_table(html, values)?;
     let width = values.first()?.len();
     let mut cells = table.cells.into_iter().flatten().map(|mut cell| {
@@ -2846,7 +2868,7 @@ pub(crate) fn word_cell_formats(
             }
         }
     }
-    Some(cells)
+    Some(WordTableFormat { cells, widths: table.widths })
 }
 
 pub(crate) fn paste_text_with_html(

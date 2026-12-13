@@ -1779,6 +1779,18 @@ fn document_top_gutter(doc: &Document) -> Result<bool> {
     Ok(false)
 }
 
+pub(super) fn table_inline_extent(doc: &Document, index: usize) -> Result<f32> {
+    let extent = section_inline_extent(doc, index)?;
+    let (_, columns) = section_column_settings(doc, index)?;
+    if columns.custom.is_empty() {
+        let count = columns.count.max(1) as f32;
+        Ok((extent - columns.gap * (count - 1.)) / count)
+    } else {
+        // A table may continue in any subsequent column.
+        Ok(columns.custom.iter().map(|&(width, _)| width).fold(extent, f32::min))
+    }
+}
+
 fn section_inline_extent(doc: &Document, index: usize) -> Result<f32> {
     let (width, height) = section_body_size(doc, index)?;
     Ok(if section_vertical(doc, index)? {

@@ -32,6 +32,8 @@ if [[ $MODE == rich ]]; then
 python3 - "$scratch/table.xlsx" <<'PY'
 import sys, zipfile
 sheet = """<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<cols><col min="1" max="1" width="20" customWidth="1"/>
+<col min="2" max="3" width="10" customWidth="1"/></cols>
 <sheetData><row r="1">
 <c r="A1" t="inlineStr"><is><t>品名</t></is></c>
 <c r="C1" s="1" t="inlineStr"><is><t>合計</t></is></c></row>
@@ -86,6 +88,13 @@ if rich:
     ruby = table.find(".//{*}ruby")
     assert ruby is not None, rows
     val = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}val"
+    width = val.replace("}val", "}w")
+    grid = [int(col.get(width)) for col in table.findall("{*}tblGrid/{*}gridCol")]
+    assert len(grid) == 3 and abs(grid[1]-grid[2]) <= 1 and 1.9 < grid[0]/grid[1] < 2.1, grid
+    assert sum(grid) == int(table.find("{*}tblPr/{*}tblW").get(width))
+    merged = table.find("{*}tr/{*}tc/{*}tcPr/{*}tcW")
+    assert int(merged.get(width)) == grid[0] + grid[1], grid
+    print("DOCX grid in twips:", grid)
     runs = ruby.findall("{*}rubyBase/{*}r")
     assert [r.find("{*}t").text for r in runs] == ["鉛", "筆"], ET.tostring(ruby, encoding="unicode")
     assert runs[1].find("{*}rPr/{*}i") is not None
@@ -105,6 +114,9 @@ if rich:
     strokes = [i for i, v in enumerate(items) if v == b"0.20392157 0.4 0.6 RG"]
     assert len(strokes) >= 2
     first, second = strokes[:2]
+    # The blue double border spans the third column, after the merged header.
+    x1, x2 = [float(items[first+i].split()[0]) for i in (2, 3)]
+    assert abs(abs(x2 - x1) - grid[2] / 20.) < .1, (x1, x2, grid)
     assert items[first+1] == items[second+1] == b"0.625 w"
     y1, y2 = [float(items[i+2].split()[1]) for i in (first, second)]
     assert abs(abs(y1 - y2) + .625 - 2.) < .15, (y1, y2)
