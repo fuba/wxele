@@ -189,3 +189,52 @@ fn amount_grammar_preserves_codes_and_rejects_bad_grouping() {
         assert_eq!(numeric_text(raw).unwrap().0, amount);
     }
 }
+
+pub(super) fn typed_date(
+    sheet: &Sheet,
+    row: u32,
+    col: u32,
+    input: &str,
+    system: crate::date_format::DateSystem,
+) -> Option<(String, String)> {
+    if input.len() < 8
+        || input.starts_with(['=', '\''])
+        || !input.contains(['/', '-', '年', '.', '．', '／', '－'])
+    {
+        return None;
+    }
+    let (value, mut format) = crate::date_format::imported_date(input, system)?;
+    if let Some(style) = sheet.cell_style(row, col) {
+        let current = &style.number_format;
+        if !current.is_empty() && !current.eq_ignore_ascii_case("General") {
+            if !crate::date_format::is_calendar_format(current) {
+                return None;
+            }
+            format.clone_from(current);
+        }
+    }
+    Some((value, format))
+}
+
+impl App {
+    pub(super) fn fit_typed_dates(
+        &mut self,
+        index: usize,
+        dates: &std::collections::BTreeSet<(u32, u32)>,
+    ) {
+        if dates.is_empty() {
+            return;
+        }
+        let doc = &mut self.tabs[self.active].doc;
+        if let Content::Sheets(sheets) = &mut doc.content {
+            if let Err(error) = self
+                .engine
+                .with_document_language(doc.package.as_deref(), |engine| {
+                    crate::cells::grow_converted_columns(&mut sheets[index], dates, engine)
+                })
+            {
+                self.status = error;
+            }
+        }
+    }
+}

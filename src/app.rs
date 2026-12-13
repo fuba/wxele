@@ -402,6 +402,36 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn date_entry_validates_serials_but_keeps_list_and_length_fields_literal() {
+        let mut app = app();
+        let mut package = formats::xlsx::write(app.doc()).unwrap();
+        let (_, part) = package.parts.iter_mut()
+            .find(|(key, _)| key.starts_with("xl/worksheets/") && key.ends_with(".xml"))
+            .unwrap();
+        *part = std::str::from_utf8(part).unwrap().replace("</worksheet>", r#"<dataValidations count="3">
+            <dataValidation type="list" sqref="B1" showErrorMessage="1">
+                <formula1>"2024/2/29,未定"</formula1></dataValidation>
+            <dataValidation type="textLength" operator="equal" sqref="C1" showErrorMessage="1">
+                <formula1>9</formula1></dataValidation>
+            <dataValidation type="whole" operator="equal" sqref="D1" showErrorMessage="1">
+                <formula1>45351</formula1></dataValidation>
+            </dataValidations></worksheet>"#).into_bytes();
+        app.tabs[0].doc = formats::xlsx::read(package).unwrap();
+        for col in 2..=4 {
+            app.select_cells((1, col), (1, col));
+            app.cell_input = "2024/2/29".into();
+            app.commit();
+        }
+        app.cell_input = "2024/3/1".into();
+        app.commit();
+        assert!(app.status.contains("D1"), "{}", app.status);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["B1"].value, "2024/2/29");
+        assert_eq!(ss[0].cells["C1"].value, "2024/2/29");
+        assert_eq!(ss[0].cells["D1"].value, "45351");
+    }
+
+    #[test]
     fn numeric_validation_checks_direct_and_atomic_paste() {
         let mut app = app();
         let mut package = formats::xlsx::write(app.doc()).unwrap();
@@ -31127,6 +31157,37 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn typed_dates_follow_epoch_and_preserve_text_cells_and_custom_formats() {
+        use crate::date_format::DateSystem;
+        for (system, serial) in [(DateSystem::Excel1900, "45351"), (DateSystem::Excel1904, "43889")] {
+            let mut app = app();
+            app.doc_mut().date_system = system;
+            let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+            ss[0].ensure_cell(1, 3).style.number_format = "@".into();
+            ss[0].ensure_cell(1, 4).style.number_format = "yyyy-mm-dd".into();
+            app.select_cells((1, 2), (1, 4));
+            app.cell_input = "令和６年２月２９日".into();
+            app.commit_range().unwrap();
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            assert_eq!(ss[0].cells["B1"].value, serial);
+            assert_eq!(ss[0].cells["C1"].value, "令和６年２月２９日");
+            assert_eq!(ss[0].cells["D1"].display, "2024-02-29");
+            let _ = app.update(Message::Undo);
+            app.select_cells((2, 2), (2, 2));
+            app.cell_input = "2024/2/29".into();
+            app.commit();
+            app.commit();
+            assert_eq!(app.tabs[0].undo.len(), 1);
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            assert_eq!(ss[0].cells["B2"].value, serial);
+            assert_eq!(ss[0].cells["B2"].display, "2024/02/29");
+            for raw in ["'2024/2/29", "2023/2/29", "02/03/04", "20260228"] {
+                assert!(convert_numbers::typed_date(&ss[0], 3, 2, raw, system).is_none());
+            }
+        }
+    }
+
+    #[test]
     fn converted_dates_fit_default_and_automatic_widths_but_keep_manual_layout() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
@@ -42552,10 +42613,22 @@ impl App {
                 self.tabs[self.active].doc = *next;
                 self.refresh_automatic_sheet_dimensions();
             } else {
+                let date = self.entry_date(sheet, r, c, &input);
+                let date_changed = date.is_some();
                 if let Content::Sheets(s) = &mut self.doc_mut().content {
-                    s[sheet].ensure_cell(r, c).set_user_input(input);
+                    if let Some((serial, format)) = date {
+                        let cell = s[sheet].ensure_cell(r, c);
+                        cell.style.number_format = format;
+                        cell.set_input(serial.clone());
+                        self.cell_input = serial;
+                    } else {
+                        s[sheet].ensure_cell(r, c).set_user_input(input);
+                    }
                 }
                 self.recalculate_with_sheet_dimensions();
+                if date_changed {
+                    self.fit_typed_dates(sheet, &[(r, c)].into());
+                }
             }
             self.persist();
         }

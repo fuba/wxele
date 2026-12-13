@@ -74,7 +74,8 @@ impl App {
                 if bytes > 32 * 1024 * 1024 {
                     return Err("一括入力する文字量が多すぎます。範囲を小さくしてください".into());
                 }
-                changes.push((r, c, input));
+                let date = self.entry_date(index, r, c, &input);
+                changes.push((r, c, input, date));
             }
         }
         if count == 0 {
@@ -82,13 +83,23 @@ impl App {
         }
         let changed = changes.len();
         if changed > 0 {
+            let dates = changes
+                .iter()
+                .filter_map(|(r, c, _, date)| date.is_some().then_some((*r, *c)))
+                .collect();
             let apply = |next: &mut Document| {
                 let Content::Sheets(sheets) = &mut next.content else {
                     unreachable!()
                 };
                 let sheet = &mut sheets[index];
-                for (r, c, input) in changes {
-                    sheet.ensure_cell(r, c).set_user_input(input);
+                for (r, c, input, date) in changes {
+                    let cell = sheet.ensure_cell(r, c);
+                    if let Some((serial, format)) = date {
+                        cell.style.number_format = format;
+                        cell.set_input(serial);
+                    } else {
+                        cell.set_user_input(input);
+                    }
                     sheet.track_cell_autofit_row(r, c);
                 }
                 next.recalculate();
@@ -106,6 +117,7 @@ impl App {
                 apply(self.doc_mut());
             }
             self.refresh_automatic_sheet_dimensions();
+            self.fit_typed_dates(index, &dates);
             self.persist();
         }
         self.formula_reference = None;

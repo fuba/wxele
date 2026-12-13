@@ -52,7 +52,7 @@ for name in session-recovery previous-version product-list household; do
 done
 for name in text-table column-filter filter-search validation numeric-validation range-entry sequential-entry invoice roster monthly-sales \
     invitation report word-shortcuts slide-show excel-pivots excel-charts legacy-estimate \
-    new-summary print-fit paste-values auto-sum reading-order duplicates split-column convert-numbers convert-dates filter-months split-ruby font-preference current-region formula-guide filtered-pdf picture-fit estimate; do
+    new-summary date-entry print-fit paste-values auto-sum reading-order duplicates split-column convert-numbers convert-dates filter-months split-ruby font-preference current-region formula-guide filtered-pdf picture-fit estimate; do
     run_case "$name"
 done
 echo "Passed $passed workflows, failed ${#failures[@]}"

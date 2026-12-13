@@ -175,6 +175,20 @@ impl App {
         rule.choices(ss, self.sheet, r, c).filter(|v| !v.is_empty())
     }
 
+    pub(super) fn entry_date(&self, index: usize, r: u32, c: u32, input: &str) -> Option<(String,String)> {
+        let Content::Sheets(sheets) = &self.doc().content else { return None };
+        let sheet = sheets.get(index)?;
+        let date = super::convert_numbers::typed_date(sheet, r, c, input, self.doc().date_system)?;
+        // List members and length-constrained fields are compared as typed.
+        if self.list_rules(index).is_some_and(|rules| rules.iter().any(|rule| {
+            rule.contains(r,c) && rule.limit.as_ref().is_none_or(|limit| limit.length)
+        })) {
+            let format = sheet.cell_style(r, c).map_or("General", |s| s.number_format.as_str());
+            return Some((format!("'{input}"), format.to_owned()));
+        }
+        Some(date)
+    }
+
     pub(super) fn check_list_value(
         &self,
         index: usize,
@@ -210,6 +224,8 @@ impl App {
             self.validate_block(index, &next, (r, c, r, c), None, false)?;
             return Ok(Some(next));
         }
+        let date = self.entry_date(index, r, c, input);
+        let input = date.as_ref().map_or(input, |(value, _)| value.as_str());
         let value = input.strip_prefix('\'').unwrap_or(input);
         for rule in rules.iter() {
             if !rule.stop || !rule.contains(r, c) {

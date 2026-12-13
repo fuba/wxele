@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+set -euo pipefail
+exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
+set -euo pipefail
+unset WAYLAND_DISPLAY
+binary=$1
+scratch=$(mktemp -d)
+export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
+export PATH="$scratch:$PATH" TABLE_TEST_OUTPUT="$scratch"
+# Supply only the filenames. The application still handles all file I/O.
+cat >"$scratch/zenity" <<'PICKER'
+#!/bin/sh
+for arg do
+    case "$arg" in
+        --filename=*.xlsx) echo "$TABLE_TEST_OUTPUT/book.xlsx"; exit 0 ;;
+    esac
+done
+exit 1
+PICKER
+chmod +x "$scratch/zenity"
+app=
+stop() {
+    if [[ -n $app ]]; then
+        kill "$app" 2>/dev/null || true
+        wait "$app" 2>/dev/null || true
+        app=
+    fi
+}
+trap 'stop; rm -rf -- "$scratch"' EXIT
+launch() {
+    "$binary" --open "$@" &
+    app=$!
+    window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
+    xdotool windowfocus --sync "$window"
+    xdotool windowsize --sync "$window" 1460 940
+    sleep 1
+}
+keys() {
+    xdotool key --delay 160 "$@"
+    sleep 0.35
+}
+printf '開始日,終了日,日数,備考\n' >"$scratch/source.csv"
+launch "$scratch/source.csv"
+enter() {
+    xdotool type --delay 100 "$1"
+    keys Return
+}
+keys ctrl+Home Down
+enter 2024/2/29
+keys Up Right
+enter 2024-03-02
+keys Up Right
+enter '=B2-A2'
+keys Up Right
+enter "'2024/2/29"
+keys ctrl+Home Down Down
+enter 2023/2/29
+keys ctrl+Home Down Down Down
+keys shift+Down
+xdotool type --delay 100 '2026/04/01'
+keys ctrl+Return
+keys ctrl+s
+book="$scratch/book.xlsx"
+for attempt in {1..60}; do
+    [[ -s $book ]] && break
+    sleep 0.15
+done
+"$binary" --inspect "$book" >"$scratch/book.json"
+"$binary" --export-print "$book" "$scratch/report.pdf"
+python3 - "$scratch" <<'PY'
+import json, pathlib, sys, runpy
+root = pathlib.Path(sys.argv[1])
+sheet = json.loads((root/"book.json").read_text())["content"]["Sheets"][0]
+cells = sheet["cells"]
+print({key:(cell["input"],cell["display"]) for key,cell in cells.items()})
+for key,expected in {"A2":"2024/02/29","B2":"2024-03-02","A4":"2026/04/01","A5":"2026/04/01"}.items():
+    assert cells[key]["value_type"] == 1 and cells[key]["display"] == expected, key
+assert cells["C2"]["value"] == "2"
+assert cells["D2"]["value_type"] == 2 and cells["D2"]["value"] == "2024/2/29"
+assert cells["A3"]["value_type"] == 2 and cells["A3"]["value"] == "2023/2/29"
+text = "".join(v for v in runpy.run_path("scripts/compare-business-prints.py")["commands"](root/"report.pdf") if isinstance(v,str))
+assert "2024/02/29" in text and "2024-03-02" in text and text.count("2026/04/01")==2, text
+PY
+ISOLATED
