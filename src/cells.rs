@@ -1061,7 +1061,7 @@ pub fn autofit_columns(
     let mut widths = measure_column_widths(
         sheet,
         engine,
-        |_, col| (first..=last).contains(&col) && can_fit(col),
+        |_, _, col| (first..=last).contains(&col) && can_fit(col),
         true,
     )?;
     let columns: Vec<_> = (first..=last)
@@ -1131,7 +1131,7 @@ fn grow_columns(
     let mut widths = measure_column_widths(
         sheet,
         engine,
-        |cell, col| includes_cell(cell) && columns.binary_search(&col).is_ok(),
+        |cell, _, col| includes_cell(cell) && columns.binary_search(&col).is_ok(),
         false,
     )?;
     fit_merged_column_widths(sheet, engine, &columns, true, includes_cell, &mut widths)?;
@@ -1156,7 +1156,7 @@ fn can_grow_column(cell: &Cell) -> bool {
 fn measure_column_widths(
     sheet: &Sheet,
     engine: &mut TextEngine,
-    includes_cell: impl Fn(&Cell, u32) -> bool,
+    includes_cell: impl Fn(&Cell, u32, u32) -> bool,
     use_displayed_formulas: bool,
 ) -> crate::Result<BTreeMap<u32, f32>> {
     let merges = merge_areas(sheet)?;
@@ -1181,7 +1181,7 @@ fn measure_column_widths(
             continue;
         }
         let cell = sheet.display_cell(r, c).unwrap_or(stored);
-        if !includes_cell(cell, c) {
+        if !includes_cell(cell, r, c) {
             continue;
         }
         let Some(w) = measured_cell_width(sheet, cell, addr, sheet.row_height(r), options, engine)?
@@ -8504,4 +8504,35 @@ fn printed_merged_edge_prioritizes_a_conditional_rule_over_unranked_formatting()
     assert!(strokes.iter().any(|stroke| {
         stroke.color == [color[0], color[1], color[2], 255] && stroke.dash == [2., 1.5]
     }));
+}
+
+/// Size newly converted values without shrinking columns, changing fixed
+/// widths, or measuring unrelated labels in the same column.
+pub(crate) fn grow_converted_columns(
+    sheet: &mut Sheet,
+    converted: &BTreeSet<(u32, u32)>,
+    engine: &mut TextEngine,
+) -> crate::Result<()> {
+    let widths = measure_column_widths(
+        sheet,
+        engine,
+        |cell, row, col| {
+            converted.contains(&(row, col))
+                && cell.value_type == 1
+                && sheet.widths.get(&col) == sheet.automatic_column_widths.get(&col)
+        },
+        false,
+    )?;
+    let mut changed = false;
+    for (col, width) in widths {
+        if width > sheet.stored_column_width(col) {
+            sheet.widths.insert(col, width);
+            sheet.automatic_column_widths.insert(col, width);
+            changed = true;
+        }
+    }
+    if changed {
+        refresh_automatic_row_heights(sheet, engine)?;
+    }
+    Ok(())
 }

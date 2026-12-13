@@ -53,7 +53,9 @@ sleep 1
 python3 - "$scratch/book.json" <<'PY'
 import json,sys
 with open(sys.argv[1], encoding='utf-8') as f:
-    cells = json.load(f)['content']['Sheets'][0]['cells']
+    sheet = json.load(f)['content']['Sheets'][0]
+cells = sheet["cells"]
+assert sheet["widths"]["2"] > sheet["default_column_width"], sheet.keys()
 print({k:(v['value'],v['value_type']) for k,v in cells.items()})
 from datetime import date
 for key,day,label in [

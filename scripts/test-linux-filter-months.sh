@@ -28,7 +28,7 @@ click 140 333
 click 338 226
 click 145 434
 check_visible() {
-    click 165 239
+    click 225 239
     xdotool key --delay 130 "$@" ctrl+c
     sleep 0.4
     actual=$(timeout 3 xclip -selection clipboard -o)

@@ -122,7 +122,9 @@ impl App {
         let Content::Sheets(sheets) = &mut next.content else {
             unreachable!()
         };
+        let mut converted = std::collections::BTreeSet::new();
         for (r, c, input, format) in updates {
+            converted.insert((r, c));
             let cell = sheets[self.sheet].ensure_cell(r, c);
             cell.set_input(input);
             if dates
@@ -141,6 +143,16 @@ impl App {
             Some(&rows),
             true,
         )?;
+        if let Content::Sheets(sheets) = &mut next.content {
+            self.engine
+                .with_document_language(next.package.as_deref(), |engine| {
+                    crate::cells::grow_converted_columns(
+                        &mut sheets[self.sheet],
+                        &converted,
+                        engine,
+                    )
+                })?;
+        }
         self.checkpoint_sheet_selection();
         self.tabs[self.active].doc = next;
         self.conditional_selected = None;

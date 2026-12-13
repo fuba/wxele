@@ -31019,6 +31019,39 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn converted_dates_fit_default_and_automatic_widths_but_keep_manual_layout() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        let sheet = &mut ss[0];
+        sheet.cells.clear();
+        sheet.default_column_width = 36.;
+        sheet.widths.clear();
+        sheet.widths.extend([(2, 36.), (3, 36.), (4, 300.)]);
+        sheet.automatic_column_widths.clear();
+        sheet.automatic_column_widths.extend([(3, 36.), (4, 300.)]);
+        sheet.ensure_cell(1, 1).input = "見出し".repeat(60);
+        for c in 1..=5 {
+            sheet.ensure_cell(2, c).input = "'2024-02-29 23:59".into();
+        }
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        app.select_cells((2, 1), (2, 4));
+        let _ = app.update(Message::ConvertDates);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        let width = ss[0].column_width(1);
+        assert!(width > 36. && width < 300., "{width}");
+        assert_eq!(ss[0].column_width(2), 36.);
+        assert_eq!(ss[0].column_width(3), width);
+        assert_eq!(ss[0].column_width(4), 300.);
+        assert_eq!(ss[0].column_width(5), 36.);
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert!(!ss[0].widths.contains_key(&1));
+        assert_eq!(ss[0].column_width(3), 36.);
+        assert_eq!(ss[0].cells["A2"].value_type, 2);
+    }
+
+    #[test]
     fn converting_amounts_recalculates_visible_rows_and_undoes_together() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
