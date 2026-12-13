@@ -14,6 +14,7 @@ mod slide_show;
 mod auto_sum;
 mod estimate;
 mod invitation;
+mod report;
 mod picture_fit;
 mod row_filter;
 mod chart_sources;
@@ -37846,6 +37847,7 @@ pub enum Message {
     NewEstimate,
     NewInvitation,
     NewInvoice,
+    NewReport,
     Switch(usize),
     Close(usize),
     ConfirmClose,
@@ -46575,6 +46577,7 @@ impl App {
                     NewEstimate => Message::NewEstimate,
                     NewInvitation => Message::NewInvitation,
                     NewInvoice => Message::NewInvoice,
+                    NewReport => Message::NewReport,
                     NewDocument => Message::New(Kind::Document),
                     NewSlides => Message::New(Kind::Presentation),
                     Open => Message::Open,
@@ -46792,7 +46795,7 @@ impl App {
                 }
                 return iced::exit();
             }
-            Message::New(_) | Message::NewEstimate | Message::NewInvitation | Message::NewInvoice => {
+            Message::New(_) | Message::NewEstimate | Message::NewInvitation | Message::NewInvoice | Message::NewReport => {
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
                 }
@@ -46800,6 +46803,10 @@ impl App {
                 let doc = match message {
                     Message::New(kind) => Document::new(kind),
                     Message::NewInvoice => match estimate::invoice(self.doc(), self.sheet) {
+                        Ok(doc) => doc,
+                        Err(error) => { self.status = error; return Task::none(); }
+                    },
+                    Message::NewReport => match report::create() {
                         Ok(doc) => doc,
                         Err(error) => { self.status = error; return Task::none(); }
                     },

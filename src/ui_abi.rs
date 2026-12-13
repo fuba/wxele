@@ -1862,6 +1862,7 @@ pub enum FileCommand {
     NewEstimate,
     NewInvitation,
     NewInvoice,
+    NewReport,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1885,6 +1886,7 @@ impl FileCommand {
             Self::NewEstimate,
             Self::NewInvitation,
             Self::NewInvoice,
+            Self::NewReport,
         ][code as usize - 1]
     }
 }

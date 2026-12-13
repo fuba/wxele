@@ -41,10 +41,10 @@ choose() {
 choose 85 7
 click 238 16
 if [[ $WXELE_TEST_SCOPE == workbook ]]; then
-    click 1340 55
-    click 1340 117
+    click 1399 55
+    click 1399 117
 fi
-click 1073 85
+click 1132 85
 for i in {1..30}; do
     if test -s "$scratch/result.pdf"; then break; fi
     sleep 0.1
