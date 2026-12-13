@@ -31176,6 +31176,11 @@ mod format_editor_tests {
             app.select_cells((2, 2), (2, 2));
             app.cell_input = "2024/2/29".into();
             app.commit();
+            assert_eq!(app.cell_input, "2024/02/29");
+            app.sync_cell();
+            app.cell_input = "2025".into();
+            assert!(app.cancel_cell_draft());
+            assert_eq!(app.cell_input, "2024/02/29");
             app.commit();
             assert_eq!(app.tabs[0].undo.len(), 1);
             let Content::Sheets(ss) = &app.doc().content else { panic!() };
@@ -41750,6 +41755,7 @@ impl App {
     }
 
     fn sync_cell(&mut self) {
+        let date_system = self.doc().date_system;
         self.entry_area = None;
         self.grid_selection_dragging = false;
         self.grid_text_selection = None;
@@ -41897,7 +41903,7 @@ impl App {
                 self.cell_gradient_stops = c
                     .and_then(|cell| cell.style.gradient_fill.as_ref())
                     .map_or_else(String::new, gradient_middle_labels);
-                self.cell_input = c.map(|c| c.input.clone()).unwrap_or_default();
+                self.cell_input = c.map(|c| c.editor_input(date_system)).unwrap_or_default();
                 self.number_format_draft = c
                     .map(|c| c.style.number_format.clone())
                     .unwrap_or_else(|| "General".into());
@@ -42041,7 +42047,7 @@ impl App {
         };
         use std::borrow::Cow;
         let changed = cell.map_or(!self.cell_input.is_empty(), |cell| {
-            !cell.has_user_input(&self.cell_input)
+            !cell.matches_editor(&self.cell_input, self.doc().date_system)
         });
         let (raw, kind, label) = if changed && !self.cell_input.is_empty() {
             let input = self.cell_input.as_str();
@@ -42519,7 +42525,7 @@ impl App {
             .cell(row, col)
             .cloned()
             .unwrap_or_else(|| sheet.blank_cell(row, col));
-        if cell.has_user_input(&self.cell_input) {
+        if cell.matches_editor(&self.cell_input, self.doc().date_system) {
             return Ok(());
         }
         cell.set_user_input(self.cell_input.clone());
@@ -42536,7 +42542,7 @@ impl App {
 
         let (row, col) = self.selected;
         let cell = sheet.cell(row, col);
-        if !self.doc().read_only && cell.is_none_or(|cell| !cell.has_user_input(&self.cell_input)) {
+        if !self.doc().read_only && cell.is_none_or(|cell| !cell.matches_editor(&self.cell_input, self.doc().date_system)) {
             if self.cell_input.is_empty() {
                 return None;
             }
@@ -42568,11 +42574,11 @@ impl App {
         };
         let original = sheets[self.sheet]
             .cell(self.selected.0, self.selected.1)
-            .map_or("", |cell| cell.input.as_str());
+            .map(|cell| cell.editor_input(self.doc().date_system)).unwrap_or_default();
         if self.cell_input == original {
             return inline;
         }
-        self.cell_input = original.into();
+        self.cell_input = original;
         self.status.clear();
         true
     }
@@ -42591,7 +42597,7 @@ impl App {
         let changed = if let Content::Sheets(s) = &self.doc().content {
             s.get(sheet)
                 .and_then(|s| s.cell(r, c))
-                .map_or(!input.is_empty(), |cell| !cell.has_user_input(&input))
+                .map_or(!input.is_empty(), |cell| !cell.matches_editor(&input, self.doc().date_system))
         } else {
             false
         };
@@ -42619,14 +42625,16 @@ impl App {
                     if let Some((serial, format)) = date {
                         let cell = s[sheet].ensure_cell(r, c);
                         cell.style.number_format = format;
-                        cell.set_input(serial.clone());
-                        self.cell_input = serial;
+                        cell.set_input(serial);
                     } else {
                         s[sheet].ensure_cell(r, c).set_user_input(input);
                     }
                 }
                 self.recalculate_with_sheet_dimensions();
                 if date_changed {
+                    if let Content::Sheets(s) = &self.doc().content {
+                        self.cell_input = s[sheet].cell(r, c).unwrap().editor_input(self.doc().date_system);
+                    }
                     self.fit_typed_dates(sheet, &[(r, c)].into());
                 }
             }
@@ -64133,7 +64141,7 @@ impl App {
                 if sheets.get(self.sheet).is_some_and(|sheet| {
                     sheet.chart_sheet_print.is_none()
                         && sheets[origin.sheet].cell(origin.selected.0, origin.selected.1)
-                            .is_none_or(|cell| !cell.has_user_input(&self.cell_input)
+                            .is_none_or(|cell| !cell.matches_editor(&self.cell_input, self.doc().date_system)
                                 || matches!(self.formula_cursor, Some(text_input::cursor::State::Selection { .. }))
                                 || self.formula_reference.is_some())
                 }))

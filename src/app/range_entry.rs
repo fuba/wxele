@@ -62,7 +62,7 @@ impl App {
                 };
                 if sheet
                     .cell(r, c)
-                    .map_or(input.is_empty(), |cell| cell.has_user_input(&input))
+                    .map_or(input.is_empty(), |cell| cell.matches_editor(&input, doc.date_system))
                 {
                     continue;
                 }

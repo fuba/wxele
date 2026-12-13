@@ -238,3 +238,55 @@ impl App {
         }
     }
 }
+
+impl Cell {
+    fn editable_date(&self, system: crate::date_format::DateSystem) -> Option<String> {
+        let serial = self.input.parse::<f64>().ok()?;
+        if self.value_type != 1
+            || !crate::date_format::is_calendar_format(&self.style.number_format)
+        {
+            return None;
+        }
+        // Keep the raw number if a whole-second editor would lose precision,
+        // or if the workbook date has no Gregorian equivalent (1900/02/29).
+        let text = crate::date_format::format_date(
+            serial,
+            if serial.fract() == 0. {
+                "yyyy/mm/dd"
+            } else {
+                "yyyy/mm/dd hh:mm:ss"
+            },
+            system,
+        )?;
+        let (encoded, _) = crate::date_format::imported_date(&text, system)?;
+        (encoded.parse::<f64>().ok()? == serial).then_some(text)
+    }
+
+    pub(super) fn editor_input(&self, system: crate::date_format::DateSystem) -> String {
+        self.editable_date(system)
+            .unwrap_or_else(|| self.input.clone())
+    }
+
+    pub(super) fn matches_editor(
+        &self,
+        text: &str,
+        system: crate::date_format::DateSystem,
+    ) -> bool {
+        self.has_user_input(text)
+            || (text.contains('/') && self.editable_date(system).as_deref() == Some(text))
+    }
+}
+
+#[test]
+fn editor_preserves_hidden_times_formulas_and_fractional_seconds() {
+    use crate::date_format::DateSystem::Excel1900;
+    let mut cell = Cell::default();
+    cell.style.number_format = "yyyy-mm-dd".into();
+    cell.value_type = 1;
+    cell.input = "45351.5".into();
+    assert_eq!(cell.editor_input(Excel1900), "2024/02/29 12:00:00");
+    for raw in ["=B1+1", "60", "45351.50000001"] {
+        cell.input = raw.into();
+        assert_eq!(cell.editor_input(Excel1900), raw);
+    }
+}

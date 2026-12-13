@@ -59,6 +59,9 @@ keys ctrl+Home Down Down Down
 keys shift+Down
 xdotool type --delay 100 '2026/04/01'
 keys ctrl+Return
+# Reopen the date in the inline editor and replace just the last day digit.
+keys ctrl+Home Down Down Down Down F2 End BackSpace
+enter 2
 keys ctrl+s
 book="$scratch/book.xlsx"
 for attempt in {1..60}; do
@@ -73,12 +76,12 @@ root = pathlib.Path(sys.argv[1])
 sheet = json.loads((root/"book.json").read_text())["content"]["Sheets"][0]
 cells = sheet["cells"]
 print({key:(cell["input"],cell["display"]) for key,cell in cells.items()})
-for key,expected in {"A2":"2024/02/29","B2":"2024-03-02","A4":"2026/04/01","A5":"2026/04/01"}.items():
+for key,expected in {"A2":"2024/02/29","B2":"2024-03-02","A4":"2026/04/01","A5":"2026/04/02"}.items():
     assert cells[key]["value_type"] == 1 and cells[key]["display"] == expected, key
 assert cells["C2"]["value"] == "2"
 assert cells["D2"]["value_type"] == 2 and cells["D2"]["value"] == "2024/2/29"
 assert cells["A3"]["value_type"] == 2 and cells["A3"]["value"] == "2023/2/29"
 text = "".join(v for v in runpy.run_path("scripts/compare-business-prints.py")["commands"](root/"report.pdf") if isinstance(v,str))
-assert "2024/02/29" in text and "2024-03-02" in text and text.count("2026/04/01")==2, text
+assert "2024/02/29" in text and "2024-03-02" in text and "2026/04/01" in text and "2026/04/02" in text, text
 PY
 ISOLATED

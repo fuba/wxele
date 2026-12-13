@@ -205,7 +205,7 @@ impl App {
         if rules.is_empty()
             || ss[index]
                 .cell(r, c)
-                .map_or(input.is_empty(), |v| v.has_user_input(input))
+                .map_or(input.is_empty(), |v| v.matches_editor(input, self.doc().date_system))
         {
             return Ok(None);
         }
