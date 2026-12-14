@@ -9,7 +9,18 @@ scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
 book="$scratch/monthly.xlsx"
 if [[ ${2:-} == existing ]]; then
-    cp examples/売上月報.xlsx "$book"
+    # A normal formula can carry an explicit type. Exercise both encodings
+    # within one workbook, including references from the summary sheet.
+    python3 - "$book" <<'PY'
+import re, sys, zipfile
+with zipfile.ZipFile("examples/売上月報.xlsx") as src, zipfile.ZipFile(sys.argv[1], "w") as dst:
+    for path in src.namelist():
+        data = src.read(path)
+        if path.startswith("xl/worksheets/") and path.endswith(".xml"):
+            data = re.sub(rb'<f>', b'<f t="normal">', data, count=1)
+        dst.writestr(path, data)
+PY
+    cp "$book" "$scratch/before.xlsx"
     "$binary" --open "$book" &
 else
     export OUT="$book" PATH="$scratch:$PATH"
@@ -60,7 +71,7 @@ sleep 0.8
 xdotool key ctrl+s
 for attempt in {1..60}; do
     sleep 0.15
-    if [[ -s "$book" ]] && ! cmp -s "$book" examples/売上月報.xlsx; then break; fi
+    if [[ -s "$book" ]] && ! cmp -s "$book" "$scratch/before.xlsx"; then break; fi
 done
 "$binary" --inspect "$book" >"$scratch/contents.json"
 "$binary" --export-print "$book" "$scratch/report.pdf"
@@ -79,10 +90,25 @@ assert detail["cells"]["D3"]["value"] == "1600"
 assert summary["cells"]["B5"]["value"] == ("33200" if existing else "7200"), summary["cells"]["B5"]
 assert summary["cells"]["C5"]["value"] == ("33" if existing else "9")
 with zipfile.ZipFile(root / "monthly.xlsx") as archive:
+    values = [13200, 10000, 10000] if existing else [5200, 0, 2000]
+    # Read the serialized values directly. Reopening in Wxele can mask stale caches.
+    sheets = [ET.fromstring(archive.read(name)) for name in sorted(archive.namelist())
+              if name.startswith("xl/worksheets/") and name.endswith(".xml")]
+    assert len(sheets) == 2
+    for sheet, expected in zip(sheets, [{"D2":3600, "D3":1600},
+                                       {"B2":values[0], "C2":13 if existing else 5,
+                                        "B5":sum(values), "C5":33 if existing else 9}], strict=True):
+        for address, amount in expected.items():
+            cell = sheet.find(f".//{{*}}c[@r='{address}']")
+            formula = cell.find("{*}f")
+            if existing and address in ("D2","B2"):
+                assert formula.get("t") == "normal", (address, formula.attrib)
+            value = cell.findtext("{*}v")
+            assert float(value) == amount, (address, value, amount)
     chart, = [key for key in archive.namelist() if key.startswith("xl/charts/") and key.endswith(".xml")]
     series = ET.fromstring(archive.read(chart)).find(".//{*}ser")
-    values = [float(item.text) for item in series.findall(".//{*}val//{*}v")]
-    assert values == ([13200, 10000, 10000] if existing else [5200, 0, 2000]), values
+    chart_values = [float(item.text) for item in series.findall(".//{*}val//{*}v")]
+    assert chart_values == values, chart_values
 pages = []
 for command in runpy.run_path("scripts/compare-business-prints.py")["commands"](root / "report.pdf"):
     if isinstance(command, tuple) and command[0] == "page":
@@ -97,7 +123,7 @@ for index, page in enumerate(pages[:2]):
     for day in range(1 + 15 * index, last + 1):
         assert f"{month}/{day:02}" in page
 assert ("月合計33,20033" if existing else "月合計7,2009") in pages[2] and "旬別売上" in pages[2], pages[2]
-print("Monthly sales: pasted details, chart cache, totals and three printed pages verified.")
+print("Monthly sales: pasted details, formula and chart caches, totals and three printed pages verified.")
 PY
 if [[ -n ${WXELE_WORKFLOW_COPY:-} ]]; then
     (set -C; cat "$book" >"$WXELE_WORKFLOW_COPY")

@@ -14342,7 +14342,8 @@ fn write_with_print_definitions(
                 && cell.original_style.as_ref() == Some(&cell.style)
             {
                 if cell.input.starts_with('=')
-                    && c.child_ns("f", NS).is_some_and(|f| f.attr("t").is_none())
+                    && c.child_ns("f", NS)
+                        .is_some_and(|f| matches!(f.attr("t"), None | Some("normal")))
                 {
                     formula_cache(&mut c, cell);
                 }
@@ -16775,6 +16776,46 @@ pub(crate) fn xlsx_formula_text<'a>(
         }
     }
     text
+}
+
+#[test]
+fn explicit_normal_formulas_refresh_cached_values_and_types_without_rewriting_formulas() {
+    let part = "xl/worksheets/wxele-sheet1.xml";
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+    let formulas = ["=A1*2", "=A1=0", r#"=IF(A1=0,"完了","処理中")"#, "=1/A1"];
+    sheets[0].ensure_cell(1, 1).input = "5".into();
+    for (i, formula) in formulas.iter().enumerate() {
+        sheets[0].ensure_cell(1, i as u32 + 2).input = formula.to_string();
+    }
+    doc.recalculate();
+    let mut package = write(&doc).unwrap();
+    let mut sheet = package.get(part).unwrap();
+    let row = sheet.child_ns_mut("sheetData", NS).unwrap().child_ns_mut("row", NS).unwrap();
+    for c in row.elements_mut() {
+        if let Some(f) = c.child_ns_mut("f", NS) {
+            f.set("t", "normal");
+            f.set("ca", "1");
+        }
+    }
+    package.put(part, &sheet);
+    let mut doc = read(package).unwrap();
+    let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+    sheets[0].ensure_cell(1, 1).input = "0".into();
+    doc.recalculate();
+    let sheet = write(&doc).unwrap().get(part).unwrap();
+    let row = sheet.child_ns("sheetData", NS).unwrap().child_ns("row", NS).unwrap();
+    let cells: Vec<_> = row.elements().filter(|c| c.child_ns("f", NS).is_some()).collect();
+    assert_eq!(cells.len(), formulas.len());
+    let expected = [(None, "0"), (Some("b"), "1"), (Some("str"), "完了"), (Some("e"), "#DIV/0!")];
+    for ((cell, formula), (kind, value)) in cells.iter().zip(formulas).zip(expected) {
+        let f = cell.child_ns("f", NS).unwrap();
+        assert_eq!(f.attr("t"), Some("normal"));
+        assert_eq!(f.attr("ca"), Some("1"));
+        assert_eq!(f.text(), &formula[1..]);
+        assert_eq!(cell.attr("t"), kind);
+        assert_eq!(cell.child_ns("v", NS).unwrap().text(), value);
+    }
 }
 
 fn formula_cache(c: &mut Element, cell: &Cell) {
