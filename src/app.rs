@@ -9988,6 +9988,37 @@ mod format_editor_tests {
         assert_eq!(app.selected, (200, 1));
     }
     #[test]
+    fn auto_sum_preserves_elapsed_hours_for_rows_columns_and_grand_totals() {
+        let mut app = app();
+        app.select_cells((1, 1), (3, 2));
+        app.cell_input = "8:30".into();
+        app.commit_range().unwrap();
+        app.select_cells((1, 1), (4, 3));
+        app.insert_auto_sum().unwrap();
+        for ext in ["xls", "xlsx"] {
+            let path = std::env::temp_dir().join(format!("{}.{ext}", crate::model::new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let doc = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let Content::Sheets(ss) = &doc.content else { panic!() };
+            for (key, expected) in [("C1", "17:00:00"), ("A4", "25:30:00"),
+                                    ("B4", "25:30:00"), ("C4", "51:00:00")] {
+                assert_eq!(ss[0].cells[key].display, expected, "{ext} {key}");
+            }
+        }
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        assert!(ss[0].cell(4, 3).is_none());
+        ss[0].ensure_cell(4, 1).style.number_format = "0.00".into();
+        ss[0].ensure_cell(2, 2).style.number_format = "General".into();
+        app.select_cells((1, 1), (3, 2));
+        app.insert_auto_sum().unwrap();
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["A4"].style.number_format, "0.00");
+        assert!(!crate::date_format::is_time_format(&ss[0].cells["B4"].style.number_format));
+    }
+
+    #[test]
     fn auto_sum_keeps_filtered_references_across_reload() {
         let mut app = app();
         app.paste_sheet("East\t2\t10\nWest\t8\t90\nEast\t3\t20\nEast\t4\t30\nWest\t12\t80\nWest", None);

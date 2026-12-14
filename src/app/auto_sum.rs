@@ -2,17 +2,38 @@ use super::*;
 
 type PointRC = (u32, u32);
 
+fn time_value(sheet: &Sheet, r: u32, c: u32) -> bool {
+    sheet.display_cell(r, c).is_some_and(|cell| {
+        crate::date_format::is_time_format(&cell.style.number_format)
+    })
+}
+
+// Style the working copy before paste recalculates it, so row totals can
+// also contribute their units to a grand total. Respect explicit formats.
+fn apply_elapsed(doc: &mut Document, index: usize, targets: &mut Vec<PointRC>) {
+    let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+    let sheet = &mut sheets[index];
+    for (r, c) in targets.drain(..) {
+        if sheet.cell_style(r, c).is_none_or(|style| {
+            style.number_format.is_empty() || style.number_format.eq_ignore_ascii_case("General")
+        }) {
+            sheet.ensure_cell(r, c).style.number_format = "[h]:mm:ss".into();
+        }
+    }
+}
+
 // A selected empty right edge requests row sums. Only infer this for a
 // dense rectangle of records, never for whole columns or a filtered view.
 fn row_totals(
     sheet: &Sheet,
     (top, left, bottom, right): crate::model::PrintArea,
     limits: PointRC,
+    elapsed: &mut Vec<PointRC>,
 ) -> crate::Result<Option<(PointRC, String, bool)>> {
     if top == bottom || right - left < 2 || bottom == limits.0 || right == limits.1 {
         return Ok(None);
     }
-    let mut rows = std::collections::BTreeSet::new();
+    let mut rows = std::collections::BTreeMap::new();
     let mut first = right;
     let mut last = left;
     let mut occupied = top;
@@ -27,12 +48,12 @@ fn row_totals(
         }
         occupied = occupied.max(r);
         if cell.number().is_some() {
-            rows.insert(r);
+            *rows.entry(r).or_insert(true) &= time_value(sheet, r, c);
             first = first.min(c);
             last = last.max(c);
         }
     }
-    let Some(&start) = rows.first() else { return Ok(None) };
+    let Some(&start) = rows.keys().next() else { return Ok(None) };
     if last != right - 1 || first == last || start > top + 1
         || bottom - occupied > 1 || rows.len() != (occupied - start + 1) as usize
     {
@@ -46,6 +67,9 @@ fn row_totals(
         {
             return Err(format!("{} に行合計を入れられません", address(r, right)));
         }
+        if rows[&r] {
+            elapsed.push((r, right));
+        }
         formulas.push(format!("=SUM({}:{})", address(r, first), address(r, last)));
     }
     Ok(Some(((start, right), formulas.join("\n"), occupied < bottom)))
@@ -55,6 +79,7 @@ fn plan(
     sheet: &Sheet,
     (top, left, bottom, right): (u32, u32, u32, u32),
     limits: PointRC,
+    elapsed: &mut Vec<PointRC>,
     visible: Option<&std::collections::BTreeSet<u32>>,
 ) -> crate::Result<(PointRC, String)> {
     let blank = |r, c| {
@@ -87,6 +112,9 @@ fn plan(
             start -= 1;
         }
         if start < top {
+            if (start..top).all(|r| time_value(sheet, r, left)) {
+                elapsed.push((top, left));
+            }
             return Ok(((top, left), formula(start, left, top - 1, left)));
         }
         let mut start = left;
@@ -94,6 +122,9 @@ fn plan(
             start -= 1;
         }
         if start < left {
+            if (start..left).all(|c| time_value(sheet, top, c)) {
+                elapsed.push((top, left));
+            }
             return Ok(((top, left), formula(top, start, top, left - 1)));
         }
         return Err("上または左に連続した数値がありません".into());
@@ -104,6 +135,9 @@ fn plan(
             .find(|&c| numeric(top, c))
             .ok_or("数値がありません")?;
         check(top, dest)?;
+        if (first..dest).filter(|&c| numeric(top, c)).all(|c| time_value(sheet, top, c)) {
+            elapsed.push((top, dest));
+        }
         return Ok(((top, dest), formula(top, first, top, dest - 1)));
     }
     // Only scan populated cells, including for a selection of entire columns.
@@ -120,7 +154,8 @@ fn plan(
         if numeric(r, c)
             && visible.is_none_or(|rows| rows.contains(&r) && sheet.column_width(c) > 0.)
         {
-            let first = starts.entry(c).or_insert(r);
+            let (first, times) = starts.entry(c).or_insert((r, true));
+            *times &= time_value(sheet, r, c);
             *first = (*first).min(r);
         }
     }
@@ -129,7 +164,7 @@ fn plan(
     // Never put a total into a blank amount cell belonging to a hidden record.
     let mut dest = last + 1;
     if let Some(rows) = visible {
-        let anchor = (*starts.get(&first).unwrap(), first);
+        let anchor = (starts[&first].0, first);
         let region = crate::sheet_clipboard::sorting::current_region(sheet, anchor, limits)
             .map_err(|_| "合計欄を置く表の末尾を確認できません。範囲を確認してください")?;
         if region.2 > last {
@@ -153,11 +188,14 @@ fn plan(
         }
     }
     let mut formulas = Vec::new();
-    for (column, start) in starts {
+    for (column, (start, times)) in starts {
         if column != first + formulas.len() as u32 {
             return Err("数値の列を連続して選択してください".into());
         }
         check(dest, column)?;
+        if times {
+            elapsed.push((dest, column));
+        }
         formulas.push(if let Some(rows) = visible {
             filtered_formula(rows, start, last, column, limits.0 == 65536)?
         } else {
@@ -184,15 +222,18 @@ impl App {
         let mut next = self.doc().clone();
         let mut targets = Vec::new();
         let mut both = false;
+        let mut elapsed = Vec::new();
         if visible.is_none()
-            && let Some((at, formulas, include_bottom)) = row_totals(&ss[self.sheet], area, limits)?
+            && let Some((at, formulas, include_bottom)) = row_totals(&ss[self.sheet], area, limits, &mut elapsed)?
         {
+            apply_elapsed(&mut next, self.sheet, &mut elapsed);
             targets.push(crate::sheet_clipboard::paste_text(&mut next, self.sheet, at, &formulas)?);
             both = include_bottom;
         }
         if targets.is_empty() || both {
             let Content::Sheets(sheets) = &next.content else { unreachable!() };
-            let (at, formulas) = plan(&sheets[self.sheet], area, limits, visible.as_deref())?;
+            let (at, formulas) = plan(&sheets[self.sheet], area, limits, &mut elapsed, visible.as_deref())?;
+            apply_elapsed(&mut next, self.sheet, &mut elapsed);
             targets.push(crate::sheet_clipboard::paste_text(&mut next, self.sheet, at, &formulas)?);
         }
         for &target in &targets {

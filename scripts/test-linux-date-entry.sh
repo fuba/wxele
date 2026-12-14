@@ -73,6 +73,13 @@ keys Up Right
 enter '=ROUND((B6-A6)*86400,0)'
 keys Up Right
 enter '=COUNT(A6:B6)'
+# Sum three workdays without wrapping at midnight.
+keys ctrl+Home Down Down Down Down Down Down
+keys shift+Down shift+Down
+xdotool type --delay 100 '8:30'
+keys ctrl+Return
+keys ctrl+Home Down Down Down Down Down Down
+keys shift+Down shift+Down alt+equal
 keys ctrl+s
 book="$scratch/book.xlsx"
 for attempt in {1..60}; do
@@ -92,11 +99,14 @@ for key,expected in {"A2":"2024/02/29","B2":"2024-03-02","A4":"2026/04/01","A5":
 assert cells["C2"]["value"] == "2"
 for key,expected in {"A6":"09:30","B6":"18:00:15"}.items():
     assert cells[key]["value_type"] == 1 and cells[key]["display"] == expected, key
+assert cells["A10"]["input"] == "=SUM(A7:A9)"
+assert cells["A10"]["display"] == "25:30:00", cells["A10"]
 assert cells["D6"]["value"] == "2", cells["D6"]
 assert cells["C6"]["value"] == "30615", cells["C6"]
 assert cells["D2"]["value_type"] == 2 and cells["D2"]["value"] == "2024/2/29"
 assert cells["A3"]["value_type"] == 2 and cells["A3"]["value"] == "2023/2/29"
 text = "".join(v for v in runpy.run_path("scripts/compare-business-prints.py")["commands"](root/"report.pdf") if isinstance(v,str))
+assert "25:30:00" in text, text
 assert "09:30" in text and "18:00:15" in text, text
 assert "2024/02/29" in text and "2024-03-02" in text and "2026/04/01" in text and "2026/04/02" in text, text
 PY
