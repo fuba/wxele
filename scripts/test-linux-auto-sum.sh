@@ -36,6 +36,15 @@ if [[ ${2:-} == saved-filter || ${2:-} == filtered-tail ]]; then
     # Select just the two visible prices. C5 must receive the total in both cases.
     xdotool key --delay 180 ctrl+Home Right Right Down shift+Down
     sleep 0.5
+    xdotool key ctrl+c
+    sleep 0.4
+    prices=$(timeout 3 xclip -selection clipboard -o)
+    printf 'Copied prices: %s\n' "$prices"
+    if [[ $2 == saved-filter ]]; then
+        test "$prices" = $'1200\n2500'
+    else
+        test "$prices" = $'1200\n800'
+    fi
     xdotool key --delay 150 alt+equal
     sleep 0.5
     save_changed_workbook "$book"

@@ -1150,6 +1150,31 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn saved_filter_clipboard_omits_excluded_records_and_keeps_formula_origins() {
+        let mut app = app();
+        app.capture_path = Some("no-native-clipboard.png".into());
+        app.paste_sheet("東京\t=LEN(A1)\n対象外\t=LEN(A2)\n大阪\t=LEN(A3)", None);
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        ss[0].hidden_rows.insert(2);
+        ss[0].filtered_print_rows.insert(2);
+        app.select_cells((1, 1), (3, 2));
+        let _ = app.update(Message::Cut);
+        assert!(app.status.contains("連続した表示行"), "{}", app.status);
+        assert!(app.sheet_clipboard.is_none());
+        let _ = app.update(Message::Copy);
+        let (_, token, buffer) = app.sheet_clipboard.as_ref().unwrap();
+        let text = buffer.text().to_owned();
+        let html = buffer.html(token);
+        assert_eq!(text, "東京\t2\n大阪\t2");
+        assert!(!html.contains("対象外"));
+        let _ = app.update(Message::New(Kind::Spreadsheet));
+        app.paste_sheet(&text, Some(&html));
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cells["B2"].input, "=LEN(A2)");
+        assert_eq!(ss[0].cells["A2"].input, "大阪");
+    }
+
+    #[test]
     fn copy_filtered_rows_between_tabs_preserves_source_view() {
         let mut app = app();
         app.capture_path = Some("no-native-clipboard.png".into());
@@ -52053,21 +52078,14 @@ impl App {
                     return Task::none();
                 }
                 self.commit();
-                if cut
-                    && let Content::Sheets(sheets) = &self.doc().content
-                    && let Some(rows) = self.filtered_sheet_rows(&sheets[self.sheet])
-                    && !crate::sheet_clipboard::paste_range_is_visible(&rows, self.selected_range())
-                {
-                    self.status = "切り取る範囲は連続した表示行を選んでください".into();
-                    return Task::none();
-                }
                 if let Content::Sheets(sheets) = &self.doc().content {
                     let visible = self.filtered_sheet_rows(&sheets[self.sheet]);
-                    match crate::sheet_clipboard::CopyBuffer::copy_visible(
+                    match crate::sheet_clipboard::CopyBuffer::copy_selection(
                         self.doc(),
                         self.sheet,
                         self.selected_range(),
                         visible.as_deref(),
+                        cut,
                     ) {
                         Ok(mut buffer) => {
                             buffer.cut = cut;

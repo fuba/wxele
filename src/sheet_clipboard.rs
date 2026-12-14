@@ -1068,14 +1068,15 @@ impl CopyBuffer {
         area: PrintArea,
         limits: (u32, u32),
     ) -> Result<PrintArea> {
-        Self::expand_visible(sheet, area, limits, None)
+        Self::expand_visible(sheet, area, limits, None, None)
     }
 
     fn expand_visible(
         sheet: &Sheet, mut area: PrintArea, limits: (u32, u32),
         visible: Option<&std::collections::BTreeSet<u32>>,
+        excluded: Option<&std::collections::BTreeSet<u32>>,
     ) -> Result<PrintArea> {
-        let check = if visible.is_some() { validate_bounds } else { validate };
+        let check = if visible.is_some() || excluded.is_some() { validate_bounds } else { validate };
         check(area, limits)?;
         let merges = merge_ranges(sheet)?;
         loop {
@@ -1083,6 +1084,9 @@ impl CopyBuffer {
             for &m in &merges {
                 if overlaps(area, m)
                     && visible.is_none_or(|rows| rows.range(area.0.max(m.0)..=area.2.min(m.2)).next().is_some())
+                    && excluded.is_none_or(|rows| {
+                        (area.0.max(m.0)..=area.2.min(m.2)).any(|r| !rows.contains(&r))
+                    })
                 {
                     area = (
                         area.0.min(m.0),
@@ -1108,14 +1112,44 @@ impl CopyBuffer {
         doc: &Document, index: usize, area: PrintArea,
         visible: Option<&std::collections::BTreeSet<u32>>,
     ) -> Result<Self> {
+        let sheet = sheets(doc)?.get(index).ok_or("シートがありません")?;
+        let original = Self::expand_visible(sheet, area, doc.sheet_cell_limits(), visible, None)?;
+        Self::collect_rows(doc, index, original, visible, None)
+    }
+
+    // Explicit clipboard operations respect saved AutoFilters. Internal
+    // rectangular copies (fill, cut validation) must keep physical row indices.
+    pub(crate) fn copy_selection(
+        doc: &Document, index: usize, area: PrintArea,
+        visible: Option<&std::collections::BTreeSet<u32>>, cut: bool,
+    ) -> Result<Self> {
+        let sheet = sheets(doc)?.get(index).ok_or("シートがありません")?;
+        // View filters already exclude rows hidden in the workbook.
+        let excluded = (visible.is_none() && !sheet.filtered_print_rows.is_empty())
+            .then_some(&sheet.filtered_print_rows);
+        let original = Self::expand_visible(sheet, area, doc.sheet_cell_limits(), visible, excluded)?;
+        if cut && (visible.is_some_and(|rows| !paste_range_is_visible(rows, original))
+            || excluded.is_some_and(|rows| rows.range(original.0..=original.2).next().is_some()))
+        {
+            return Err("切り取る範囲は連続した表示行を選んでください".into());
+        }
+        Self::collect_rows(doc, index, original, visible, excluded)
+    }
+
+    fn collect_rows(
+        doc: &Document, index: usize, original: PrintArea,
+        visible: Option<&std::collections::BTreeSet<u32>>,
+        excluded: Option<&std::collections::BTreeSet<u32>>,
+    ) -> Result<Self> {
         let ss = sheets(doc)?;
         let s = ss.get(index).ok_or("シートがありません")?;
         let limits = doc.sheet_cell_limits();
-        let original = Self::expand_visible(s, area, limits, visible)?;
+        let limit = MAX_CELLS as usize / (original.3 - original.1 + 1) as usize + 1;
         let source_rows: Vec<u32> = match visible {
-            Some(rows) => rows.range(original.0..=original.2).copied()
-                .take(MAX_CELLS as usize + 1).collect(),
-            None => (original.0..=original.2).collect(),
+            Some(rows) => rows.range(original.0..=original.2).copied().take(limit).collect(),
+            None => (original.0..=original.2)
+                .filter(|r| excluded.is_none_or(|rows| !rows.contains(r)))
+                .take(limit).collect(),
         };
         let &first = source_rows.first().ok_or("選択範囲に表示行がありません")?;
         let area = (first, original.1, first + source_rows.len() as u32 - 1, original.3);
@@ -3891,6 +3925,27 @@ fn filtered_copy_to_another_book_keeps_formula_origins_and_formats() {
     assert!(sheet.cell(8, 2).unwrap().style.bold);
     assert!(sheet.merges.iter().any(|m| m == "D8:E8"));
     assert!(sheet.conditional_rules.iter().any(|r| r.formulas == ["B8>10"]));
+}
+
+#[test]
+fn saved_filters_preserve_manual_hiding_and_reject_split_merges() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    let sheet = &mut ss[0];
+    for (row, name) in [(1, "商品"), (2, "手動"), (3, "除外")] {
+        sheet.ensure_cell(row, 1).input = name.into();
+    }
+    doc.recalculate();
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    ss[0].hidden_rows.extend([2, 3]);
+    ss[0].filtered_print_rows.insert(3);
+    let copy = |doc: &Document, area| CopyBuffer::copy_selection(doc, 0, area, None, false);
+    assert_eq!(copy(&doc, (1, 1, 3, 1)).unwrap().text(), "商品\n手動");
+    assert!(copy(&doc, (3, 1, 3, 1)).is_err());
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    ss[0].merges.push("A2:A3".into());
+    assert!(copy(&doc, (1, 1, 2, 1)).is_err());
+    assert!(CopyBuffer::copy_selection(&doc, 0, (1, 1, 2, 1), None, true).is_err());
 }
 
 #[test]
