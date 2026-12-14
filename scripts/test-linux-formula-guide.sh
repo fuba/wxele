@@ -110,4 +110,13 @@ check_formula '=maxi' 'C2:C5,A2:A5,"東京",B2:B5,"山田")' 300
 check_formula '=textj' '"・",TRUE,A2,B2)' 東京・佐藤
 check_formula '=DAY(eom' 'DATE(2024,2,1),0))' 29
 check_formula '=DAY(workday.i' 'DATE(2026,12,11),1,1))' 14
+# The cursor must be outside TODAY()/NOW() and inside YEAR() after Tab.
+check_formula '=YEAR(tod' ')' "$(date +%Y)"
+check_formula '=YEAR(now' ')' "$(date +%Y)"
+check_formula '=datedi' 'DATE(2020,4,1),DATE(2026,3,31),"Y")' 5
+check_formula '=asc' '"ＡＢＣ１２３")' ABC123
+check_formula '=dbc' '"ABC123")' ＡＢＣ１２３
+check_formula '=unich' '128512)' 😀
+check_formula '=textb' '"東京-本店","-")' 東京
+check_formula '=texta' '"東京-本店","-")' 本店
 ISOLATED

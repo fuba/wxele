@@ -1446,7 +1446,7 @@ pub fn apply(
             next.pivot_record_edits.remove(&part);
         }
     }
-    let mut calc = ironcalc_base::Model::new_empty("Edit", "en", "Asia/Tokyo", "en")?;
+    let mut calc = ironcalc_base::Model::new_empty("Edit", "en", "System", "en")?;
     for _ in 1..sheets.len() {
         calc.new_sheet();
     }

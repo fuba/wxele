@@ -8024,7 +8024,7 @@ impl Document {
                 })
                 .collect();
         }
-        let Ok(mut calc) = ironcalc_base::Model::new_empty("Wxele", "en", "Asia/Tokyo", "en")
+        let Ok(mut calc) = ironcalc_base::Model::new_empty("Wxele", "en", "System", "en")
         else {
             return BTreeMap::new();
         };
@@ -8833,7 +8833,7 @@ fn named_expression_aliases_have_reference_semantics() {
         },
     );
     assert!(is_absolute_name_expression(&node), "{node:?}");
-    let mut model = Model::new_empty("Names", "en", "Asia/Tokyo", "en").unwrap();
+    let mut model = Model::new_empty("Names", "en", "System", "en").unwrap();
     model.workbook.defined_names = definitions
         .into_iter()
         .map(|(name, _, formula)| DefinedName {

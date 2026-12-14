@@ -91,6 +91,9 @@ fn hint(input: &str) -> Option<(String, String)> {
     let (index, arg) = active(input)?;
     let name = FUNCTION_GUIDES[index].0;
     let guide = super::ui_runtime::formula_bar_label(FUNCTION_BASE + index as u8, false);
+    if FUNCTION_GUIDES[index].1.is_empty() {
+        return (arg == 0).then(|| (format!("{name}  引数なし"), format!("{name}()")));
+    }
     let parts: Vec<_> = guide.split(',').collect();
     let label = match parts.get(arg).copied() {
         Some(s) if s != "…" => s.to_owned(),
@@ -207,6 +210,13 @@ pub(super) fn complete(input: &str, cursor: Option<State>, name: &str) -> Option
     use unicode_segmentation::UnicodeSegmentation;
     let (start, _, rest) = split(input, cursor)?;
     let mut draft = format!("{start}{name}(");
+    let no_args = FUNCTION_GUIDES.iter().any(|&(f, args)| f == name && args.is_empty());
+    if no_args && (!rest.starts_with('(') || rest.starts_with("()")) {
+        draft.push(')');
+        let position = draft.graphemes(true).count();
+        draft.push_str(rest.strip_prefix("()").unwrap_or(rest));
+        return Some((draft, position));
+    }
     let position = draft.graphemes(true).count();
     if let Some(args) = rest.strip_prefix('(') {
         draft.push_str(args);
@@ -215,6 +225,18 @@ pub(super) fn complete(input: &str, cursor: Option<State>, name: &str) -> Option
         draft.push_str(rest);
     }
     Some((draft, position))
+}
+
+#[test]
+fn argumentless_calls_leave_the_cursor_after_the_closing_parenthesis() {
+    assert_eq!(suggestions("=tod", None), ["TODAY"]);
+    assert_eq!(complete("=tod", None, "TODAY").unwrap(), ("=TODAY()".into(), 8));
+    for expr in ["=INT(now)", "=INT(now())"] {
+        let result = complete(expr, Some(State::Index(8)), "NOW").unwrap();
+        assert_eq!(result, ("=INT(NOW())".into(), 10));
+    }
+    assert_eq!(hint("=now(").unwrap().0, "NOW  引数なし");
+    assert_eq!(hint("=datedif(A1,B1,").unwrap().0, "DATEDIF  単位");
 }
 
 #[test]

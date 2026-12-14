@@ -4098,7 +4098,7 @@ fn evaluate_filter_expression(
         return None;
     }
     if engine.is_none() {
-        *engine = ironcalc_base::Model::new_empty("Wxele", "en", "Asia/Tokyo", "en").ok();
+        *engine = ironcalc_base::Model::new_empty("Wxele", "en", "System", "en").ok();
     }
     let engine = engine.as_mut()?;
     let is_1904 = system == crate::date_format::DateSystem::Excel1904;

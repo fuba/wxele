@@ -40,12 +40,15 @@ run_case() {
     if (( (case_number - 1) % lanes != lane - 1 )); then return 0; fi
     local name=$1
     shift
-    echo "Running $name"
+    local label
+    printf -v label '%q ' "$name" "$@"
+    label=${label% }
+    echo "Running $label"
     if bash "scripts/test-linux-$name.sh" "$binary" "$@"; then
         passed=$((passed + 1))
     else
-        failures+=("$name")
-        echo "FAILED $name" >&2
+        failures+=("$label")
+        echo "FAILED $label" >&2
     fi
 }
 if ((lane == 1)); then
@@ -136,7 +139,8 @@ run_case monthly-sales 2025-02
 run_case monthly-sales 2026-04
 run_case monthly-sales existing
 run_case monthly-sales offline
-run_case date-shortcuts
+run_case date-shortcuts Asia/Tokyo
+run_case date-shortcuts Pacific/Honolulu
 for gesture in mouse reverse handle filter125 header125; do
     run_case product-list examples/売上集計.xlsx "$gesture"
 done
