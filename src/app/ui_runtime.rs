@@ -972,6 +972,12 @@ pub(super) fn keyboard_shortcut(key: u32, control: bool, command: bool, shift: b
         ShowRows,
         HideColumns,
         ShowColumns,
+        FormatGrouped,
+        FormatTime,
+        FormatDate,
+        FormatYen,
+        FormatPercent,
+        FormatScientific,
     ][action as usize]
 }
 
@@ -7045,7 +7051,13 @@ mod tests {
             ('0', false, HideColumns),
             ('0', true, ShowColumns),
             ('1', false, FormatCells),
-            ('1', true, None),
+            ('1', true, FormatGrouped),
+            ('2', true, FormatTime),
+            ('3', true, FormatDate),
+            ('4', true, FormatYen),
+            ('5', true, FormatPercent),
+            ('6', true, FormatScientific),
+            ('7', true, None),
             ('s', false, Save),
             ('s', true, SaveAs),
             ('o', false, Open),

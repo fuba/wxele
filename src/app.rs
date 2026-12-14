@@ -34299,6 +34299,30 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn format_shortcuts_preserve_formulas_and_respect_drafts_and_undo() {
+        use iced::keyboard::{Key, Modifiers};
+        let mut app = app();
+        app.select_cells((1, 1), (2, 1));
+        let key = || Message::Key(Key::Character("1".into()), Modifiers::COMMAND | Modifiers::SHIFT);
+        let snapshot = |app: &App| {
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            [1, 2].map(|row| {
+                let cell = ss[0].cell(row, 1).unwrap();
+                (cell.input.clone(), cell.style.number_format.clone())
+            })
+        };
+        let before = snapshot(&app);
+        let _ = app.update(key());
+        assert_eq!(snapshot(&app), before.clone().map(|(input, _)| (input, "#,##0.00".into())));
+        let _ = app.update(Message::Undo);
+        assert_eq!(snapshot(&app), before);
+        app.cell_input = "=1+".into();
+        let _ = app.update(key());
+        assert_eq!(snapshot(&app), before);
+        assert_eq!(app.cell_input, "=1+");
+    }
+
+    #[test]
     fn dimension_shortcuts_respect_drafts_selection_and_undo() {
         use iced::keyboard::{Key, Modifiers};
         let mut app = app();
@@ -67320,6 +67344,8 @@ impl App {
                     }
                     Shortcut::HideRows | Shortcut::ShowRows
                     | Shortcut::HideColumns | Shortcut::ShowColumns
+                    | Shortcut::FormatGrouped | Shortcut::FormatTime | Shortcut::FormatDate
+                    | Shortcut::FormatYen | Shortcut::FormatPercent | Shortcut::FormatScientific
                     | Shortcut::InsertToday | Shortcut::InsertCurrentTime => {
                         use crate::sheet_edit::Axis;
                         if modifiers.alt() || self.doc().read_only || !self.cell_clipboard_available()
@@ -67341,6 +67367,12 @@ impl App {
                             Shortcut::ShowRows => Message::SetDimensionHidden(Axis::Row, false),
                             Shortcut::HideColumns => Message::SetDimensionHidden(Axis::Column, true),
                             Shortcut::ShowColumns => Message::SetDimensionHidden(Axis::Column, false),
+                            Shortcut::FormatGrouped => Message::NumberFormat("#,##0.00".into()),
+                            Shortcut::FormatTime => Message::NumberFormat("hh:mm:ss".into()),
+                            Shortcut::FormatDate => Message::NumberFormat("yyyy/mm/dd".into()),
+                            Shortcut::FormatYen => Message::NumberFormat("[$¥-411]#,##0".into()),
+                            Shortcut::FormatPercent => Message::NumberFormat("0%".into()),
+                            Shortcut::FormatScientific => Message::NumberFormat("##0.0E+0".into()),
                             _ if self.selected_cell_editable(sheet) => {
                                 let pattern = if action == Shortcut::InsertToday { "%Y/%m/%d" } else { "%H:%M" };
                                 Message::GridType(chrono::Local::now().format(pattern).to_string())

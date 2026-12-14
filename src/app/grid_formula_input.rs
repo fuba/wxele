@@ -195,7 +195,9 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
         if cell_shortcuts
             && let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event
             && modifiers.command() && !modifiers.alt()
-            && matches!(key.as_ref(), keyboard::Key::Character(";" | ":" | "9" | "0"))
+            && (matches!(key.as_ref(), keyboard::Key::Character(";" | ":" | "9" | "0"))
+                || (modifiers.shift()
+                    && matches!(key.as_ref(), keyboard::Key::Character("1" | "2" | "3" | "4" | "5" | "6"))))
         {
             shell.publish(Message::Key(key.clone(), *modifiers));
             shell.capture_event();

@@ -958,6 +958,12 @@ pub enum Shortcut {
     ShowRows,
     HideColumns,
     ShowColumns,
+    FormatGrouped,
+    FormatTime,
+    FormatDate,
+    FormatYen,
+    FormatPercent,
+    FormatScientific,
 }
 
 #[derive(Clone, Copy)]
