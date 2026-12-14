@@ -968,6 +968,10 @@ pub(super) fn keyboard_shortcut(key: u32, control: bool, command: bool, shift: b
         RepeatSearch,
         InsertToday,
         InsertCurrentTime,
+        HideRows,
+        ShowRows,
+        HideColumns,
+        ShowColumns,
     ][action as usize]
 }
 
@@ -7036,6 +7040,10 @@ mod tests {
         assert_eq!(keyboard_shortcut(f5, true, true, true), RefreshAllPivots);
         assert_eq!(keyboard_shortcut(f5, false, true, true), RefreshAllPivots);
         for (key, shift, expected) in [
+            ('9', false, HideRows),
+            ('9', true, ShowRows),
+            ('0', false, HideColumns),
+            ('0', true, ShowColumns),
             ('1', false, FormatCells),
             ('1', true, None),
             ('s', false, Save),

@@ -951,6 +951,10 @@ pub enum Shortcut {
     RepeatSearch,
     InsertToday,
     InsertCurrentTime,
+    HideRows,
+    ShowRows,
+    HideColumns,
+    ShowColumns,
 }
 
 #[derive(Clone, Copy)]

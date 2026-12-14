@@ -34286,6 +34286,40 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn dimension_shortcuts_respect_drafts_selection_and_undo() {
+        use iced::keyboard::{Key, Modifiers};
+        let mut app = app();
+        app.select_cells((4, 3), (2, 2));
+        let key = |digit: &str, extra| {
+            Message::Key(Key::Character(digit.into()), Modifiers::COMMAND | extra)
+        };
+        let hidden = |app: &App| {
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            (ss[0].hidden_rows.clone(), ss[0].hidden_columns.clone())
+        };
+        let initial = hidden(&app);
+        let _ = app.update(key("9", Modifiers::empty()));
+        let rows = hidden(&app);
+        assert_eq!(rows.0, [2, 3, 4].into_iter().collect());
+        assert_eq!(rows.1, initial.1);
+        let _ = app.update(key("0", Modifiers::empty()));
+        assert_eq!(hidden(&app).1, [2, 3].into_iter().collect());
+        let _ = app.update(Message::Undo);
+        assert_eq!(hidden(&app), rows);
+        app.select_cells((1, 1), (5, 4));
+        let _ = app.update(key("9", Modifiers::SHIFT));
+        assert_eq!(hidden(&app), initial);
+        app.cell_input = "=SUM(".into();
+        let _ = app.update(key("0", Modifiers::empty()));
+        assert_eq!(hidden(&app), initial);
+        assert_eq!(app.cell_input, "=SUM(");
+        app.cell_input.clear();
+        app.doc_mut().read_only = true;
+        let _ = app.update(key("9", Modifiers::empty()));
+        assert_eq!(hidden(&app), initial);
+    }
+
+    #[test]
     fn date_and_time_shortcuts_start_cancelable_cell_drafts() {
         use iced::keyboard::{Key, Modifiers};
         let mut app = app();
@@ -67265,23 +67299,35 @@ impl App {
                     Shortcut::CutCells | Shortcut::CopyCells | Shortcut::PasteCells => {
                         return Task::none();
                     }
-                    Shortcut::InsertToday | Shortcut::InsertCurrentTime => {
-                        if modifiers.alt() || !self.cell_clipboard_available() || self.grid_inline_edit
-                            || self.ruby_preedit || self.formula_edit_origin.is_some()
+                    Shortcut::HideRows | Shortcut::ShowRows
+                    | Shortcut::HideColumns | Shortcut::ShowColumns
+                    | Shortcut::InsertToday | Shortcut::InsertCurrentTime => {
+                        use crate::sheet_edit::Axis;
+                        if modifiers.alt() || self.doc().read_only || !self.cell_clipboard_available()
+                            || self.grid_inline_edit || self.ruby_preedit || self.formula_edit_origin.is_some()
                         {
                             return Task::none();
                         }
                         let Content::Sheets(sheets) = &self.doc().content else { return Task::none() };
                         let sheet = &sheets[self.sheet];
                         let current = sheet.cell(self.selected.0, self.selected.1);
-                        if !self.selected_cell_editable(sheet) || !current.map_or(
+                        if !current.map_or(
                             self.cell_input.is_empty(),
                             |cell| cell.matches_editor(&self.cell_input, self.doc().date_system),
                         ) {
                             return Task::none();
                         }
-                        let pattern = if action == Shortcut::InsertToday { "%Y/%m/%d" } else { "%H:%M" };
-                        Message::GridType(chrono::Local::now().format(pattern).to_string())
+                        match action {
+                            Shortcut::HideRows => Message::SetDimensionHidden(Axis::Row, true),
+                            Shortcut::ShowRows => Message::SetDimensionHidden(Axis::Row, false),
+                            Shortcut::HideColumns => Message::SetDimensionHidden(Axis::Column, true),
+                            Shortcut::ShowColumns => Message::SetDimensionHidden(Axis::Column, false),
+                            _ if self.selected_cell_editable(sheet) => {
+                                let pattern = if action == Shortcut::InsertToday { "%Y/%m/%d" } else { "%H:%M" };
+                                Message::GridType(chrono::Local::now().format(pattern).to_string())
+                            }
+                            _ => return Task::none(),
+                        }
                     }
                     Shortcut::FillDown | Shortcut::FillRight => {
                         if modifiers.alt() || self.doc().read_only || !self.cell_clipboard_available()

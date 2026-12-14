@@ -1892,6 +1892,10 @@ pub extern "C" fn keyboard_shortcut(key: u32, modifiers: u32) -> u32 {
     let action = match char::from_u32(key) {
         Some(';') if !shift => Shortcut::InsertToday,
         Some(';' | ':') => Shortcut::InsertCurrentTime,
+        Some('9') if !shift => Shortcut::HideRows,
+        Some('0') if !shift => Shortcut::HideColumns,
+        Some('9') => Shortcut::ShowRows,
+        Some('0') => Shortcut::ShowColumns,
         Some('1') if !shift => Shortcut::FormatCells,
         Some('s') if shift => Shortcut::SaveAs,
         Some('s') => Shortcut::Save,
