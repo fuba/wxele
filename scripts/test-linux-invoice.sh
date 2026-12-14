@@ -17,7 +17,7 @@ chmod +x "$scratch/zenity"
 ext=${3:-xlsx}
 ribbon=ファイル
 amount=143000
-if [[ ${4:-} == detail || ${4:-} == pages || ${4:-} == compact ]]; then
+if [[ ${4:-} == detail || ${4:-} == pages || ${4:-} == compact || ${4:-} == context ]]; then
     ribbon=セルの書式
     amount=143330
     if [[ $4 == pages ]]; then amount=147400; fi
@@ -31,7 +31,7 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1460 940
 sleep 1
-if [[ ${4:-} == detail || ${4:-} == pages || ${4:-} == compact ]]; then
+if [[ ${4:-} == detail || ${4:-} == pages || ${4:-} == compact || ${4:-} == context ]]; then
     click() {
         xdotool mousemove --window "$window" "$1" "$2"
         sleep 0.22
@@ -50,13 +50,19 @@ if [[ ${4:-} == detail || ${4:-} == pages || ${4:-} == compact ]]; then
         compact) jump A14:A22 ;;
         *) jump A23 ;;
     esac
-    click 1440 106
-    click 1440 106
-    click 1440 106
+    if [[ $4 == context ]]; then
+        xdotool mousemove --window "$window" 20 250 click 3
+        sleep 0.5
+        click 95 370
+    else
+        click 1440 106
+        click 1440 106
+        click 1440 106
+    fi
     if [[ $4 == compact ]]; then
         click 690 118
     else
-        click 767 62
+        if [[ $4 != context ]]; then click 767 62; fi
         jump B23
         if [[ $4 == pages ]]; then
             printf '追加作業%02d\t1\t件\t100\n' {1..40}
@@ -81,7 +87,7 @@ for attempt in {1..40}; do
 done
 "$1" --inspect "$OUT/請求書.xlsx" >"$scratch/book.json"
 grep -Fq "\"value\": \"$amount\"" "$scratch/book.json"
-if [[ ${4:-} == detail || ${4:-} == pages ]]; then
+if [[ ${4:-} == detail || ${4:-} == pages || ${4:-} == context ]]; then
     grep -Fq "追加作業" "$scratch/book.json"
 fi
 grep -Fq "お支払期限　未入力" "$scratch/book.json"

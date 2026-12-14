@@ -1552,6 +1552,52 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn heading_menu_inserts_formulas_for_whole_selection_and_respects_limits() {
+        use crate::sheet_edit::Axis;
+        use crate::ui_abi::GridContextCommand as C;
+        for axis in [Axis::Row, Axis::Column] {
+            let mut app = app();
+            let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+            ss[0].cells.clear();
+            ss[0].ensure_cell(2, 2).input = "=A1".into();
+            app.doc_mut().recalculate();
+            let open = |app: &mut App, index| {
+                let _ = app.update(Message::OpenGridDimensionMenu {
+                    axis, index, point: iced::Point::new(40., 40.),
+                });
+                let Content::Sheets(ss) = &app.doc().content else { panic!() };
+                let commands = app.grid_context_commands(
+                    &ss[0], GridContextTarget::Dimension(axis, index), true,
+                ).commands;
+                assert_eq!(commands.len(), if axis == Axis::Row { 9 } else { 10 });
+                assert_eq!(commands.last().unwrap().0, C::ToggleGroup);
+                commands.contains(&(C::InsertFormulas, true))
+            };
+            assert!(!open(&mut app, 1));
+            let _ = app.update(Message::CloseGridContextMenu);
+            let (rows, cols) = app.doc().sheet_cell_limits();
+            let (start, end, addresses, expected) = match axis {
+                Axis::Row => ((3, 1), (4, cols), ["B3", "B4"], ["=A2", "=A3"]),
+                Axis::Column => ((1, 3), (rows, 4), ["C2", "D2"], ["=B1", "=C1"]),
+            };
+            app.select_cells(start, end);
+            assert!(open(&mut app, 4));
+            assert_eq!(app.selected_range(), (start.0, start.1, end.0, end.1));
+            let history = app.tabs[app.active].undo.len();
+            let _ = app.update(Message::GridContextCommand(C::InsertFormulas));
+            assert_eq!(app.tabs[app.active].undo.len(), history + 1, "{}", app.status);
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            for (addr, input) in addresses.into_iter().zip(expected) {
+                assert_eq!(ss[0].cells[addr].input, input);
+            }
+            let _ = app.update(Message::Undo);
+            assert_eq!(app.selected_range(), (start.0, start.1, end.0, end.1));
+            app.doc_mut().read_only = true;
+            assert!(!open(&mut app, 4));
+        }
+    }
+
+    #[test]
     fn heading_menu_groups_rows_and_toggles_the_clicked_summary() {
         use crate::sheet_edit::Axis;
         use crate::ui_abi::GridContextCommand as C;
@@ -45517,7 +45563,8 @@ impl App {
                     levels.get(&adjacent).copied().unwrap_or(0),
                 ]
             };
-        ui_runtime::dimension_enabled(
+        use crate::ui_abi::DimensionCommand as D;
+        let mut mask = ui_runtime::dimension_enabled(
             !self.doc().read_only,
             outline_selection(
                 &sheet.row_outline_levels,
@@ -45533,7 +45580,10 @@ impl App {
                 cursor.1,
                 sheet.outline_summary_right,
             ),
-        )
+        );
+        if top == 1 { mask &= !(1 << D::FormulaRows as u8); }
+        if left == 1 { mask &= !(1 << D::FormulaColumns as u8); }
+        mask
     }
 
     fn paste_rows(&self) -> crate::Result<Option<std::rc::Rc<std::collections::BTreeSet<u32>>>> {
@@ -51644,6 +51694,9 @@ impl App {
                     }
                     (C::ShowPhonetics | C::HidePhonetics, GridContextTarget::Cell(_)) => {
                         Message::SheetShowPhonetics(command == C::ShowPhonetics)
+                    }
+                    (C::InsertFormulas, GridContextTarget::Dimension(axis, _)) => {
+                        Message::InsertWithFormulas(axis)
                     }
                     (C::Insert | C::Delete, GridContextTarget::Dimension(Axis::Row, _)) => {
                         Message::EditRows(command == C::Delete)
