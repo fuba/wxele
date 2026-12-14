@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
+set -euo pipefail
+unset WAYLAND_DISPLAY
+scratch=$(mktemp -d)
+app=
+trap 'if [[ -n "$app" ]]; then kill "$app" 2>/dev/null || true; wait "$app" || true; fi; rm -rf -- "$scratch"' EXIT
+export XDG_CONFIG_HOME="$scratch/config" XDG_STATE_HOME="$scratch/state" ICED_BACKEND=tiny-skia
+book="$scratch/lists.docx"
+python3 - "$book" <<'PY'
+import sys, zipfile
+w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+r = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+rels = 'http://schemas.openxmlformats.org/package/2006/relationships'
+with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
+    types = ''.join(f'<Override PartName="/word/{path}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"/>' for path, kind in [('document','document.main'),('lists','numbering'),('styles','styles')])
+    z.writestr('[Content_Types].xml', f'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>{types}</Types>')
+    z.writestr('_rels/.rels', f'<Relationships xmlns="{rels}"><Relationship Id="doc" Type="{r}/officeDocument" Target="word/document.xml"/></Relationships>')
+    z.writestr('word/_rels/document.xml.rels', f'<Relationships xmlns="{rels}"><Relationship Id="ls" Type="{r}/numbering" Target="lists.xml"/><Relationship Id="st" Type="{r}/styles" Target="styles.xml"/></Relationships>')
+    z.writestr('word/styles.xml', f'<w:styles xmlns:w="{w}"><w:style w:type="paragraph" w:styleId="Dot"><w:name w:val="Dot"/><w:pPr><w:numPr><w:numId w:val="5"/></w:numPr></w:pPr></w:style></w:styles>')
+    levels = ''.join(f'<w:lvl w:ilvl="{i}"><w:start w:val="1"/><w:numFmt w:val="{fmt}"/><w:lvlText w:val="{pattern}"/><w:pPr><w:ind w:left="{720*(i+1)}" w:hanging="600"/></w:pPr></w:lvl>' for i,fmt,pattern in [(0,'decimal','%1.'),(1,'lowerLetter','%1.%2)'),(2,'japaneseCounting','第%3項')])
+    z.writestr('word/lists.xml', f'<w:numbering xmlns:w="{w}"><w:abstractNum w:abstractNumId="0">{levels}</w:abstractNum><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/></w:lvl></w:abstractNum><w:num w:numId="4"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="3"/></w:lvlOverride></w:num><w:num w:numId="5"><w:abstractNumId w:val="1"/></w:num></w:numbering>')
+    body = ''
+    for i, text in [(0,'Overview'),(1,'Plan'),(1,'Report'),(2,'資料'),(-1,'Note'),(0,'Next'),(1,'Again')]:
+        props = '<w:pStyle w:val="Dot"/>' if i < 0 else f'<w:numPr><w:ilvl w:val="{i}"/><w:numId w:val="4"/></w:numPr>'
+        if text == 'Next':
+            props = '<w:pageBreakBefore/>' + props
+        body += f'<w:p><w:pPr>{props}</w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>'
+    z.writestr('word/document.xml', f'<w:document xmlns:w="{w}"><w:body>{body}<w:sectPr/></w:body></w:document>')
+PY
+"$1" --export-print "$book" "$scratch/before.pdf"
+"$1" --open "$book" &
+app=$!
+window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
+xdotool windowfocus --sync "$window"
+xdotool windowsize --sync "$window" 1460 940
+sleep 1
+xdotool mousemove --window "$window" 700 350 click 1
+sleep 0.4
+xdotool key --delay 180 ctrl+Home End
+xdotool type --delay 120 'X'
+sleep 0.5
+xdotool key ctrl+s
+sleep 1
+"$1" --export-print "$book" "$scratch/after.pdf"
+cp "$book" "$scratch/edited.docx"
+xdotool key --delay 180 ctrl+Home End Return
+sleep 0.5
+xdotool type --delay 100 'Added'
+sleep 0.4
+xdotool key ctrl+s
+sleep 1
+"$1" --export-print "$book" "$scratch/split.pdf"
+python3 -B - "$scratch" <<'PY'
+from pathlib import Path
+import runpy,sys,zipfile,xml.etree.ElementTree as ET
+commands = runpy.run_path('scripts/compare-business-prints.py')['commands']
+root = Path(sys.argv[1])
+for name, suffix in [('before',''),('after','X')]:
+    text = ''.join(x for x in commands(root/(name+'.pdf')) if isinstance(x,str))
+    print(name,text)
+    assert text == '3.Overview'+suffix+'3.a)Plan3.b)Report第一項資料•Note4.Next4.a)Again', text
+text = ''.join(x for x in commands(root/'split.pdf') if isinstance(x,str))
+print('split', text)
+assert text == '3.OverviewX4.Added4.a)Plan4.b)Report第一項資料•Note5.Next5.a)Again', text
+with zipfile.ZipFile(root/'edited.docx') as book:
+    assert 'word/lists.xml' in book.namelist()
+    doc = ET.fromstring(book.read('word/document.xml'))
+    assert len(doc.findall('.//{*}numPr')) == 6
+    assert ''.join(t.text or '' for t in doc.findall('.//{*}t')) == 'OverviewXPlanReport資料NoteNextAgain'
+PY
+ISOLATED

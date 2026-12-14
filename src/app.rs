@@ -21416,6 +21416,8 @@ mod format_editor_tests {
             ps[1].format,
             ParagraphFormat {
                 word_right_to_left: false,
+                word_numbering: None,
+                word_list_marker: None,
                 suppress_line_numbers: false,
                 table_header: None,
                 table_cant_split: None,

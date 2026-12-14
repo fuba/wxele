@@ -446,6 +446,20 @@ fn clear_tab_matches_inherited_stop_in_equivalent_units() {
 }
 
 fn merge(target: &mut Element, source: &Element, toggles: bool) {
+    // A direct level can refine a list inherited from the paragraph style.
+    // Keep an explicit numId=0 so it can cancel inherited numbering.
+    if let Some(numbering) = child(source, "numPr") {
+        let mut effective = target.child_ns("numPr", W).cloned()
+            .unwrap_or_else(|| target.new_child("numPr"));
+        for key in ["ilvl", "numId"] {
+            if let Some(value) = child(numbering, key) {
+                effective.remove_ns(key, W);
+                effective.push(value.clone());
+            }
+        }
+        target.remove_ns("numPr", W);
+        target.push(effective);
+    }
     if let Some(borders) = child(source, "pBdr") {
         let mut effective = target
             .child_ns("pBdr", W)

@@ -2013,6 +2013,12 @@ fn word_columns_read_unit_qualified_widths_and_gaps() {
     assert!(section_columns(Some(&section)).is_err());
 }
 
+pub(crate) fn numbering_root(package: &Package) -> Result<Option<Element>> {
+    super::docx_theme::related_part(package, "numbering", "word/numbering.xml")?
+        .map(|path| package.get(&path))
+        .transpose()
+}
+
 pub fn read(p: Package) -> Result<Document> {
     let root = p.get("word/document.xml")?;
     let styles = Styles::read(&p)?;
@@ -2754,6 +2760,12 @@ pub(super) fn paragraph_format(e: &Element) -> ParagraphFormat {
     let Some(properties) = e.child_ns("pPr", W) else {
         return format;
     };
+    format.word_numbering = properties.child_ns("numPr", W).and_then(|num| {
+        let id = num.child_ns("numId", W)?.attr("w:val")?.parse::<u32>().ok()?;
+        let level = num.child_ns("ilvl", W).and_then(|e| e.attr("w:val"))
+            .unwrap_or("0").parse::<u8>().ok()?;
+        (id != 0 && level < 9).then_some((id, level))
+    });
     format.word_right_to_left = properties
         .child_ns("bidi", W)
         .is_some_and(super::docx_styles::on);
@@ -3466,6 +3478,15 @@ fn patch_paragraph_format_from(
         e.children.insert(0, Node::Element(e.new_child("pPr")));
     }
     let properties = e.child_ns_mut("pPr", W).unwrap();
+    if original.word_numbering != format.word_numbering {
+        let mut numbering = properties.child_ns("numPr", W).cloned()
+            .unwrap_or_else(|| properties.new_child("numPr"));
+        let (id, level) = format.word_numbering.unwrap_or_default();
+        set_value_property(&mut numbering, "ilvl", &level.to_string());
+        set_value_property(&mut numbering, "numId", &id.to_string());
+        properties.remove_ns("numPr", W);
+        properties.push(numbering);
+    }
     if original.outline_level != format.outline_level {
         set_value_property(
             properties,

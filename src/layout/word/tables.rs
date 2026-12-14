@@ -303,6 +303,12 @@ impl<'a> DocumentBlocks<'a> {
             }
         }
         let mut paragraphs = Cow::Borrowed(paragraphs);
+        if paragraphs.iter().any(|p| p.format.word_numbering.is_some())
+            && let Some(package) = crate::formats::word_package(doc)
+            && let Some(root) = crate::formats::docx::numbering_root(&package)?
+        {
+            super::lists::prepare(&root, paragraphs.to_mut());
+        }
         let mut notes = notes::prepare(
             doc,
             &mut paragraphs,

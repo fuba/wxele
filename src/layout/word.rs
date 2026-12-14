@@ -1,4 +1,5 @@
 mod headers;
+mod lists;
 pub(super) mod tables;
 use super::*;
 mod notes;
@@ -1377,6 +1378,32 @@ fn shape_segment(
         bool,
     ),
 ) -> Result<(Vec<Draw>, Vec<ShapedLine>)> {
+    let (mut draws, mut lines) = shape_body_segment(
+        engine, segment, segment_spans, paragraph, left_margin, available_width, first,
+        (tab_interval, grid_pitch, character_grid, expand_soft_break, implicit_decimal),
+    )?;
+    if first {
+        lists::draw_marker(engine, paragraph, left_margin, &mut draws, &mut lines);
+    }
+    Ok((draws, lines))
+}
+
+fn shape_body_segment(
+    engine: &mut TextEngine,
+    segment: &str,
+    segment_spans: &[crate::formats::word_runs::Span],
+    paragraph: &Paragraph,
+    left_margin: f32,
+    available_width: f32,
+    first: bool,
+    (tab_interval, grid_pitch, character_grid, expand_soft_break, implicit_decimal): (
+        f32,
+        Option<f32>,
+        Option<CharacterGrid>,
+        bool,
+        bool,
+    ),
+) -> Result<(Vec<Draw>, Vec<ShapedLine>)> {
     let style = &paragraph.style;
     let format = &paragraph.format;
     let indent = format.indent.points(style.size);
@@ -1775,6 +1802,9 @@ fn paragraph_blocks(
                     ),
                 )?
             };
+            if segment.is_empty() && first_content {
+                lists::draw_marker(engine, paragraph, left_margin, &mut draws, &mut lines);
+            }
             if fitted.is_some() {
                 draws = fit_table_text_lines(
                     draws,

@@ -6687,6 +6687,11 @@ fn empty_drawing_spacing(spacing: &[Option<DrawingTextMeasure>; 2]) -> bool {
 pub struct ParagraphFormat {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub word_right_to_left: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub word_numbering: Option<(u32, u8)>,
+    /// Computed for this layout pass only. Never inserted into editable text.
+    #[serde(skip)]
+    pub word_list_marker: Option<(String, f32)>,
     pub suppress_line_numbers: bool,
     /// Row property override, stored on the first paragraph of a table row.
     pub table_header: Option<bool>,
