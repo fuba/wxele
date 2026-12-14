@@ -1,6 +1,41 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# With no external workbook, exercise a deterministic pair of readings.
+if (( $# == 1 )); then
+    scratch=$(mktemp -d)
+    trap 'rm -rf -- "$scratch"' EXIT
+    python3 - "$scratch/readings.xlsx" <<'PY'
+import sys, zipfile
+rows = "".join(f'''<row r="{r}" ht="36" customHeight="1"><c r="A{r}" t="inlineStr" ph="1"><is>
+<t>{name}</t><rPh sb="0" eb="2"><t>{reading}</t></rPh>
+<phoneticPr fontId="0" type="Hiragana" alignment="center"/>
+</is></c></row>''' for r, name, reading in [(1, "山田", "やまだ"), (2, "花子", "はなこ")])
+sheet = f"""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<sheetData>{rows}</sheetData></worksheet>"""
+with zipfile.ZipFile("examples/売上集計.xlsx") as source, zipfile.ZipFile(sys.argv[1], "w") as dest:
+    for name in source.namelist():
+        dest.writestr(name, sheet if name == "xl/worksheets/wxele-sheet1.xml" else source.read(name))
+PY
+    for layout in wide narrow narrow125 narrow150; do
+        bash "$0" "$1" "$scratch/readings.xlsx" "$layout" >"$scratch/result.json"
+        python3 - "$scratch/result.json" "$layout" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as result:
+    snapshots = json.load(result)
+sizes = []
+for doc in snapshots:
+    cells = doc["content"]["Sheets"][0]["cells"]
+    pair = [cells["A1"], cells["A2"]]
+    assert [cell["phonetic_text"] for cell in pair] == ["やまだ", "はなこ"]
+    sizes.append([cell["phonetic_font"]["size"] for cell in pair])
+assert sizes == [[11, 4.5], [3.5, 3.5], [11, 4.5]], (sys.argv[2], sizes)
+print(sys.argv[2], sizes)
+PY
+    done
+    exit 0
+fi
+
 # Keep simulated input and clipboard operations on a dedicated X server.
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     # Some versions of xvfb-run combine stdout and stderr.
@@ -12,9 +47,9 @@ binary=$1
 sample=$2
 case "${3:-wide}" in
     wide) width=1460; height=940; ruby_x=1125; scale=100 ;;
-    narrow) width=960; height=600; ruby_x=848; scale=100 ;;
-    narrow125) width=960; height=600; ruby_x=848; scale=125 ;;
-    narrow150) width=960; height=600; ruby_x=848; scale=150 ;;
+    narrow) width=960; height=600; ruby_x=875; scale=100 ;;
+    narrow125) width=960; height=600; ruby_x=875; scale=125 ;;
+    narrow150) width=960; height=600; ruby_x=875; scale=150 ;;
     *) exit 2 ;;
 esac
 export WINIT_X11_SCALE_FACTOR="$((scale / 100)).$((scale % 100))"
@@ -40,7 +75,7 @@ move_pointer() {
 }
 
 focus_ruby_size() {
-    move_pointer "$ruby_x" 123
+    move_pointer "$ruby_x" 100
     xdotool click 1
 }
 
