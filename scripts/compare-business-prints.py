@@ -387,12 +387,24 @@ def check_dragged_margins(name, items):
         raise ValueError(f"{name}: missing table text")
 
 
+def print_pages(path):
+    result = []
+    for op in commands(path):
+        if isinstance(op, tuple) and op[0] == "page":
+            result.append([])
+        else:
+            result[-1].append(op)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("first", type=Path)
     parser.add_argument("second", type=Path)
     parser.add_argument("--six-formats", action="store_true")
     parser.add_argument("--report", action="store_true")
+    parser.add_argument("--page-parity", action="store_true")
+    parser.add_argument("--time-workbooks", action="store_true")
     parser.add_argument("--sales-tables", action="store_true")
     parser.add_argument("--monthly-sales", action="store_true")
     parser.add_argument("--extended-reports", action="store_true")
@@ -409,7 +421,7 @@ def main():
     failures = []
     if args.report:
         extra += ("月次報告書.docx",)
-    if args.monthly_sales:
+    if args.monthly_sales or args.page_parity:
         extra += ("売上月報.xlsx",)
     linked = ("linked.xlsx", "linked.xls")
     if args.extended_reports:
@@ -433,6 +445,13 @@ def main():
                              ("titles", ("rows", "both", "columns", "off"))):
             extra += tuple(f"{route}-{mode}.{ext}" for mode in modes for ext in ("xlsx", "xls"))
     totals = {"append": "13000", "paste": "13900", "unique": "8600", "header": "12600", "sort": "12600"}
+    clocks = {
+        "clock-entry.xlsx": ("09:30", "18:00:15", "25:30:00", "2026-04-02"),
+        "clock-converted.xlsx": ("168:30", "25:45:16", "00123", "12:60"),
+        "clock-summary.xlsx": ("25:30:00", "8:30:00", "8:00:00", "9:00:00"),
+    }
+    if args.time_workbooks:
+        extra += tuple(clocks)
     if args.sales_tables:
         extra += tuple(f"sales-{mode}-{part}" for mode in totals for part in ("sheet", "chart"))
     for name in SAMPLES + extra:
@@ -441,6 +460,11 @@ def main():
             index = next((n for n, pair in enumerate(zip(a, b)) if pair[0] != pair[1]), min(len(a),len(b)))
             failures.append(f"{name}: command {index} differs: {a[index:index+1]} vs {b[index:index+1]}")
             continue
+        if name in clocks:
+            text = "".join(item for item in a if isinstance(item, str))
+            missing = [value for value in clocks[name] if value not in text]
+            if missing or "###" in text:
+                failures.append(f"{name}: missing {missing} or clipped time values: {text}")
         if name.startswith("sales-"):
             _, mode, part = name.split("-")
             text = "".join(item for item in a if isinstance(item, str)).replace(",", "")
@@ -482,6 +506,15 @@ def main():
                     failures.append(f"{filename}: preview PNG differs or is invalid")
                 else:
                     print(f"{filename}: identical print preview PNG")
+    if args.page_parity:
+        full = print_pages(args.first / "売上月報.xlsx.pdf")
+        if len(full) != 3 or not all(full):
+            failures.append("Expected three nonempty monthly sales pages")
+        for offset, name in enumerate(("monthly-odd.pdf", "monthly-even.pdf")):
+            if any(print_pages(root / name) != full[offset::2] for root in (args.first, args.second)):
+                failures.append(f"{name}: output differs from the selected original pages")
+            else:
+                print(f"{name}: matching print commands for selected pages")
     if failures:
         raise SystemExit("\n".join(failures))
 

@@ -96,6 +96,9 @@ commands = runpy.run_path("scripts/compare-business-prints.py")["commands"]
 text = "".join(v for v in commands(pathlib.Path(sys.argv[2])) if isinstance(v, str))
 assert all(value in text for value in values) and "###" not in text, text
 PYH
+    if [[ -n ${WXELE_TEST_WORKBOOK:-} ]]; then
+        (set -C; cat "$scratch/book.xlsx" >"$WXELE_TEST_WORKBOOK")
+    fi
     exit 0
 fi
 keys ctrl+Home shift+Down shift+Down shift+Right

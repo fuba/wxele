@@ -121,4 +121,7 @@ assert "25:30:00" in text, text
 assert "09:30" in text and "18:00:15" in text, text
 assert "2024/02/29" in text and "2024-03-02" in text and "2026/04/01" in text and "2026/04/02" in text, text
 PY
+if [[ -n ${WXELE_TEST_WORKBOOK:-} ]]; then
+    (set -C; cat "$scratch/book.xlsx" >"$WXELE_TEST_WORKBOOK")
+fi
 ISOLATED

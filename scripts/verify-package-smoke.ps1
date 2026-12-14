@@ -8,7 +8,9 @@ param(
     [string]$EditedWorkbooks,
     [switch]$PortableFonts,
     [string]$SalesTableDirectory,
+    [string]$TimeWorkbookDirectory,
     [switch]$MonthlySales,
+    [switch]$PageParity,
     [switch]$PrintPreviews,
     [switch]$Headless,
     [switch]$IncludePrintLayout,
@@ -41,7 +43,7 @@ if ($fixtures.Count -ne $formats.Count) {
 $output = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
 $outputs = @($formats | ForEach-Object { "$_.pdf" })
 $examples = @('見積書.xlsx','見積書.xls','請求書.xlsx','案内状.docx','案内状.doc','月次報告書.docx')
-if ($MonthlySales) { $examples += "売上月報.xlsx" }
+if ($MonthlySales -or $PageParity) { $examples += "売上月報.xlsx" }
 $fitSamples = @("fit-wide.xlsx", "fit-one.xlsx", "fit-actual.xlsx")
 if ($FitWorkbooks) { $examples += $fitSamples }
 $editedSamples = @('edited-estimate.xlsx', 'edited-roster.xlsx', 'edited-monthly.xlsx', 'edited-legacy.xls', 'edited-summary.xlsx')
@@ -86,6 +88,12 @@ if ($PageSetupWorkbooks) {
     }
     $examples += $setupSamples
 }
+$timeSamples = @()
+if ($TimeWorkbookDirectory) {
+    $timeSamples = @('clock-entry.xlsx', 'clock-converted.xlsx', 'clock-summary.xlsx')
+    $examples += $timeSamples
+}
+if ($PageParity) { $outputs += @('monthly-odd.pdf', 'monthly-even.pdf') }
 $outputs += @($examples | ForEach-Object { "$_.pdf" })
 if (!$Headless) { $outputs += 'spreadsheet.png' }
 foreach ($name in $outputs) {
@@ -149,6 +157,9 @@ function Export-PrintPreviews([string]$SourceFile, [string]$Sample, [string]$Sum
 $localeArguments = @(if ($Locale) { '--locale'; $Locale })
 foreach ($name in $examples) {
     $source = Join-Path $root 'examples' $name
+    if ($name -in $timeSamples) {
+        $source = (Get-Item -LiteralPath (Join-Path $TimeWorkbookDirectory $name)).FullName
+    }
     if ($name -in $editedSamples -or $name -eq $pictureSample) {
         $inputPath = if ($name -eq $pictureSample) { $EditedWordPicture } else { Join-Path $EditedWorkbooks $name }
         $source = (Get-Item -LiteralPath $inputPath).FullName
@@ -168,7 +179,7 @@ foreach ($name in $examples) {
         $source = (Get-Item -LiteralPath (Join-Path $PageSetupWorkbooks "$route-$ext" "fit-$filename")).FullName
     }
     $pdf = Join-Path $output "$name.pdf"
-    $scopeArgs = @(if ($name -in $linkedSamples) { '--sheet'; '集計' })
+    $scopeArgs = @(if ($name -in $linkedSamples -or $name -eq 'clock-summary.xlsx') { '--sheet'; '集計' })
     $summary = Invoke-PackagedWxele (@('--export-print', $source, $pdf) + $scopeArgs + $localeArguments)
     $expected = if ($name -eq '月次報告書.docx') { '^2 pages, 0 raster pages$' } else { '^1 pages, [01] raster pages$' }
     if ($name -in $linkedSamples -or $name -in @("売上月報.xlsx", "edited-monthly.xlsx")) { $expected = '^3 pages, 0 raster pages$' }
@@ -222,6 +233,17 @@ try {
     }
 } finally {
     $scratch.Delete($true)
+}
+if ($PageParity) {
+    $source = Join-Path $root 'examples' '売上月報.xlsx'
+    foreach ($sample in 'monthly-odd', 'monthly-even') {
+        $pdf = Join-Path $output "$sample.pdf"
+        $parity, $count = if ($sample -eq 'monthly-odd') { '奇数'; 2 } else { '偶数'; 1 }
+        $summary = Invoke-PackagedWxele (@('--export-print', $source, $pdf, '--pages', $parity) + $localeArguments)
+        if ($summary.Trim() -notmatch "^$count pages, 0 raster pages$") { throw "$sample returned $summary" }
+        Assert-FileHeader $pdf '255044462D'
+        Write-Output "$sample verified"
+    }
 }
 if ($SalesTableDirectory) {
     foreach ($mode in 'append', 'paste', 'unique', 'header', 'sort') {

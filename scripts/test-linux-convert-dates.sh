@@ -99,4 +99,7 @@ for key,seconds,label in [
 for key,value in [('C2','2023/2/29'),('C3','01/02/03'),('G2','残す'),('F2','00123'),('F3','12:60')]:
     assert cells[key]['value_type']==2 and cells[key]['value']==value,key
 PY
+if [[ -n ${WXELE_TEST_WORKBOOK:-} ]]; then
+    (set -C; cat "$scratch/book.xlsx" >"$WXELE_TEST_WORKBOOK")
+fi
 ISOLATED

@@ -5,17 +5,7 @@ import subprocess
 import sys
 import tempfile
 
-commands = runpy.run_path(str(Path(__file__).with_name("compare-business-prints.py")))["commands"]
-
-
-def pages(path):
-    result = []
-    for op in commands(path):
-        if isinstance(op, tuple) and op[0] == "page":
-            result.append([])
-        else:
-            result[-1].append(op)
-    return result
+pages = runpy.run_path(str(Path(__file__).with_name("compare-business-prints.py")))["print_pages"]
 
 
 with tempfile.TemporaryDirectory() as temp:

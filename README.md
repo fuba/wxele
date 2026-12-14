@@ -976,6 +976,10 @@ Windows で上の Python コマンドに `--mouse` を追加すると、専用�
 
 全ページの印刷プレビューも比較する場合は、両環境の検査で `-PortableFonts -PrintPreviews` を指定し、比較時に `--six-formats --report --previews` を追加します。各ページをアプリの印刷レイアウトから1.5倍で描画し、PNGをバイト単位で比較します。PDFビューアーでの描画と実機の印刷結果は別途確認してください。
 
+勤務時間の印刷を比較するには、Linux の作業ツリーで `bash scripts/prepare-time-workbooks.sh <実行ファイル> <新しい出力ディレクトリ>` を実行します。仮想画面で直接入力、TSV の時刻変換、絞り込み集計を実行し、検証済みの XLSX 3件を保存します。同じ3件を両環境で使い、配布版の検査に `-TimeWorkbookDirectory <ディレクトリ> -PortableFonts -PrintPreviews`、比較に `--time-workbooks --previews` を追加します。
+
+売上月報の奇数・偶数指定も確認するには、両環境の検査に `-PageParity`、比較に `--page-parity` を追加します。全3ページの PDF を基準に、奇数は1・3ページ、偶数は2ページと描画命令が一致するかを検証します。
+
 売上テーブルの編集後の印刷も確認できます。空のディレクトリを用意し、Linux で `scripts/test-linux-table-sort.sh <実行ファイル> <操作> <ディレクトリ>/<操作>.xlsx` を実行します。操作は `append`、`paste`、`unique`、`header`、`sort` の5種類です。検証に通った5ファイルを両環境で共用し、配布版の検査に `-SalesTableDirectory <ディレクトリ> -PrintPreviews -PortableFonts`、比較に `--sales-tables --previews` を追加すると、表とグラフを個別に比較します。
 
 売上月報の検査も行う場合は両環境で `-MonthlySales`、比較時に `--monthly-sales` を追加します。2026年4月の明細が15日ずつ2ページに分かれ、見出しが反復されること、3ページ目に各旬の売上と数量、月合計とグラフの表題があることを検査します。
