@@ -86,6 +86,15 @@ if [[ $BOOK_EXT == current ]]; then
     choose_pages 65 # Both
     choose_pages 128 # Reverse
     export_preview reverse
+    # The first page in the reversed preview still has original number 2.
+    choose_pages 170 # From the displayed page to the end
+    export_preview from
+    choose_pages 191 # From the beginning through the displayed page
+    export_preview through
+    choose_pages 149 # Omit the second page
+    export_preview omit
+    choose_pages 149 # Refuse to remove the last remaining page
+    export_preview final
     python3 -B - "$scratch" <<'CHECK'
 import re, runpy, sys
 from pathlib import Path
@@ -98,8 +107,12 @@ assert pages(current) == [all_pages[1]], "current page was not the second page"
 assert pages(folder / "odd.pdf") == all_pages[:1]
 assert pages(folder / "even.pdf") == all_pages[1:]
 assert pages(folder / "reverse.pdf") == all_pages[::-1]
+assert pages(folder / "from.pdf") == all_pages[1:], "from displayed page"
+assert pages(folder / "through.pdf") == all_pages, "through displayed page"
+assert pages(folder / "omit.pdf") == all_pages[:1], "omit displayed page"
+assert pages(folder / "final.pdf") == all_pages[:1], "must not revert to all pages"
 assert re.findall(rb"/St (\d+)\b", current.read_bytes()) == [b"2"]
-print("Verified current, all, odd, even and reverse PDF output.")
+print("Verified current, all, odd, even, reverse, from, through and omitted PDF pages.")
 CHECK
     exit 0
 fi

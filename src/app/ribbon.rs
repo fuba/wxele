@@ -3158,6 +3158,9 @@ impl App {
                             (PreviewLabel::OddPages, PageOption::Odd),
                             (PreviewLabel::EvenPages, PageOption::Even),
                             (PreviewLabel::TogglePageOrder, PageOption::ToggleReverse),
+                            (PreviewLabel::ExcludeCurrentPage, PageOption::ExcludeCurrent),
+                            (PreviewLabel::FromCurrentPage, PageOption::FromCurrent),
+                            (PreviewLabel::ThroughCurrentPage, PageOption::ThroughCurrent),
                         ]
                         .map(|(id, option)| (ui_runtime::preview_label(kind, id), option));
                         let menu = pick_list(

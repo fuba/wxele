@@ -1581,6 +1581,9 @@ pub extern "C" fn preview_label(kind: i32, label: u32) -> u64 {
         id if id == OddPages as u32 => "奇数のみ",
         id if id == EvenPages as u32 => "偶数のみ",
         id if id == TogglePageOrder as u32 => "順序反転",
+        id if id == ExcludeCurrentPage as u32 => "この頁を除外",
+        id if id == FromCurrentPage as u32 => "ここから",
+        id if id == ThroughCurrentPage as u32 => "ここまで",
         id if id == CurrentOutputPageHint as u32 => "表示中の1ページだけを印刷・PDF出力の対象にします",
         _ => "",
     })

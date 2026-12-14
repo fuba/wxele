@@ -7195,6 +7195,19 @@ mod format_editor_tests {
         assert_eq!(app.preview_selection_position(), Some((2, 2)));
         let _ = app.update(Message::Page(-1));
         assert_eq!(app.page_index, 1);
+        use crate::printing::PageOption;
+        let _ = app.update(Message::ChangeOutputPages(PageOption::ExcludeCurrent));
+        assert_eq!(app.preview_page_selection, [0]);
+        assert_eq!(app.page_index, 0);
+        let prior_range = app.print_pages_draft.clone();
+        let _ = app.update(Message::ChangeOutputPages(PageOption::ExcludeCurrent));
+        assert_eq!(app.print_pages_draft, prior_range);
+        assert_eq!(app.preview_page_selection, [0]);
+        assert!(app.status.contains("除外できません"));
+        let _ = app.update(Message::ChangeOutputPages(PageOption::FromCurrent));
+        assert_eq!(app.preview_page_selection, [0, 1]);
+        let _ = app.update(Message::ChangeOutputPages(PageOption::ThroughCurrent));
+        assert_eq!(app.preview_page_selection, [0]);
         for (range, index) in [("奇数", 0), ("偶数 1-2", 1)] {
             let _ = app.update(Message::PrintPagesDraft(range.into()));
             let _ = app.update(Message::ApplyPrintPages);
@@ -59596,7 +59609,13 @@ impl App {
                 }
             }
             Message::ChangeOutputPages(option) => {
-                self.print_pages_draft = option.apply(&self.print_pages_draft);
+                match option.apply(&self.print_pages_draft, self.page_index, self.pages.len()) {
+                    Ok(value) => self.print_pages_draft = value,
+                    Err(error) => {
+                        self.status = error;
+                        return Task::none();
+                    }
+                }
                 return self.update(Message::ApplyPrintPages);
             }
             Message::SelectCurrentPrintPage => {

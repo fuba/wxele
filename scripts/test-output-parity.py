@@ -28,8 +28,10 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as output:
                  ("逆順　偶数", list(reversed(range(1, count, 2))))]
         if count > 1:
             cases.extend([("even ２：", [1]), ("odd 2", [])])
+        if count >= 2:
+            cases.extend([("2:", list(range(1, count))), (":1", [0])])
         if count >= 3:
-            cases.extend([("逆順 １、３", [2, 0]), ("reverse odd 1:2,2:", [2, 0]),
+            cases.extend([("1、3", [0, 2]), ("逆順 １、３", [2, 0]), ("reverse odd 1:2,2:", [2, 0]),
                           ("2:3", [1, 2]), ("奇数 １〜２、２：", [0, 2]),
                           ("逆順 偶数 １〜２、２：", [1])])
         for i, (spec, expected) in enumerate(cases):

@@ -200,9 +200,12 @@ pub enum PreviewLabel {
     OddPages,
     EvenPages,
     TogglePageOrder,
+    ExcludeCurrentPage,
+    FromCurrentPage,
+    ThroughCurrentPage,
 }
 impl PreviewLabel {
-    pub const COUNT: usize = Self::TogglePageOrder as usize + 1;
+    pub const COUNT: usize = Self::ThroughCurrentPage as usize + 1;
 }
 pub const PREVIEW_CAN_OUTPUT: u32 = 1;
 pub const PREVIEW_SHOW_PAGE_RANGE: u32 = 2;

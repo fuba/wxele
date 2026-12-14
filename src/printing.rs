@@ -434,23 +434,56 @@ pub enum PageOption {
     Odd,
     Even,
     ToggleReverse,
+    ExcludeCurrent,
+    FromCurrent,
+    ThroughCurrent,
 }
 
 impl PageOption {
-    pub(crate) fn apply(self, value: &str) -> String {
+    pub(crate) fn apply(self, value: &str, index: usize, count: usize) -> Result<String> {
         let (reverse, rest) = split_order(value);
-        let (_, range) = split_parity(rest);
+        let (parity, range) = split_parity(rest);
+        let edited;
         let (reverse, parity, range) = match self {
             Self::Both => (reverse, "", range),
             Self::Odd => (reverse, "奇数", range),
             Self::Even => (reverse, "偶数", range),
             Self::ToggleReverse => (!reverse, "", rest),
+            _ if index >= count || count > usize::from(u16::MAX) => {
+                return Err("表示中のページを指定できません".into());
+            }
+            Self::FromCurrent => return Ok(format!("{}:", index + 1)),
+            Self::ThroughCurrent => return Ok(format!(":{}", index + 1)),
+            Self::ExcludeCurrent => {
+                let selected = output_indices(value, count)?;
+                if !selected.contains(&index) {
+                    return Err("表示中のページが出力対象にありません".into());
+                }
+                if selected.len() == 1 {
+                    return Err("最後の1ページは除外できません".into());
+                }
+                // Remove from the underlying ranges, before applying parity. This
+                // keeps long odd/even selections within the 128-range limit.
+                let mut pages = plan::page_indices(count, &numeric_page_ranges(range, count)?)?;
+                pages.retain(|&page| page != index);
+                edited = spool_page_ranges(&pages);
+                let filter = match parity {
+                    Some(0) => "偶数",
+                    Some(_) => "奇数",
+                    None => "",
+                };
+                (reverse, filter, edited.as_str())
+            }
         };
-        [if reverse { "逆順" } else { "" }, parity, range]
+        let result = [if reverse { "逆順" } else { "" }, parity, range]
             .into_iter()
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
-            .join(" ")
+            .join(" ");
+        if matches!(self, Self::ExcludeCurrent) {
+            page_ranges(&result, count)?;
+        }
+        Ok(result)
     }
 }
 
@@ -680,7 +713,6 @@ struct SpoolBatch {
     options: Vec<String>,
 }
 
-#[cfg(any(test, not(windows)))]
 fn spool_page_ranges(indices: &[usize]) -> String {
     let mut ranges = Vec::new();
     for group in indices.chunk_by(|left, right| *right == *left + 1) {
@@ -2124,16 +2156,35 @@ mod tests {
     #[test]
     fn preview_menu_keeps_numeric_limits_across_manual_duplex_passes() {
         use super::PageOption::*;
-        let front = Odd.apply(" ２〜６、８ ");
+        let apply = |option: super::PageOption, text: &str| option.apply(text, 0, 8).unwrap();
+        let front = apply(Odd, " ２〜６、８ ");
         assert_eq!(output_indices(&front, 8).unwrap(), [2, 4]);
-        let back = ToggleReverse.apply(&Even.apply(&front));
+        let back = apply(ToggleReverse, &apply(Even, &front));
         assert_eq!(output_indices(&back, 8).unwrap(), [7, 5, 3, 1]);
-        assert_eq!(Both.apply(&back), "逆順 ２〜６、８");
-        assert_eq!(Both.apply(&ToggleReverse.apply(&back)), "２〜６、８");
-        assert_eq!(Odd.apply("REVERSE　Even 3:"), "逆順 奇数 3:");
-        assert_eq!(ToggleReverse.apply("逆順"), "");
-        assert!(output_indices(&Even.apply("1"), 8).is_err());
-        assert!(output_indices(&Both.apply("奇数 xyz"), 8).is_err());
+        assert_eq!(apply(Both, &back), "逆順 ２〜６、８");
+        assert_eq!(apply(Both, &apply(ToggleReverse, &back)), "２〜６、８");
+        assert_eq!(apply(Odd, "REVERSE　Even 3:"), "逆順 奇数 3:");
+        assert_eq!(apply(ToggleReverse, "逆順"), "");
+        assert!(output_indices(&apply(Even, "1"), 8).is_err());
+        assert!(output_indices(&apply(Both, "奇数 xyz"), 8).is_err());
+    }
+
+    #[test]
+    fn preview_page_edits_use_original_numbers_and_keep_exclusions_safe() {
+        use super::PageOption::*;
+        let omit = |text: &str, page, count| ExcludeCurrent.apply(text, page, count);
+        let range = omit("逆順 偶数 ２〜６、４〜８", 3, 8).unwrap();
+        assert_eq!(output_indices(&range, 8).unwrap(), [7, 5, 1]);
+        let range = omit(&range, 7, 8).unwrap();
+        assert_eq!(output_indices(&range, 8).unwrap(), [5, 1]);
+        assert!(omit("奇数", 0, 2).is_err());
+        assert!(omit("逆順 3:", 1, 5).is_err());
+        assert!(omit("invalid", 0, 3).is_err());
+        assert!(omit("", 0, 1).is_err());
+        let large = omit("odd", 200, 1000).unwrap();
+        assert_eq!(output_indices(&large, 1000).unwrap().len(), 499);
+        assert_eq!(FromCurrent.apply("奇数", 2, 6).unwrap(), "3:");
+        assert_eq!(ThroughCurrent.apply("逆順", 2, 6).unwrap(), ":3");
     }
 
     #[test]
