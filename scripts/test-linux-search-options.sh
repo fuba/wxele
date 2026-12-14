@@ -6,10 +6,11 @@ set -euo pipefail
 unset WAYLAND_DISPLAY
 source "$WXELE_SAVE_HELPER"
 binary=$1
+export SEARCH_MODE=${2:-exact}
 scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
 python3 - "$scratch/names.xlsx" <<'PY'
-import sys, zipfile
+import os, sys, zipfile
 sheet = """<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
 <sheetData>
 <row r="1"><c r="A1" t="inlineStr"><is><t>Tokyo</t></is></c></row>
@@ -21,6 +22,9 @@ other = sheet.replace("Tokyo2","Tokyo3").replace("Tokyo","Osaka")
 for row in (5, 6):
     extra = f'<row r="{row}"><c r="A{row}" t="inlineStr"><is><t>Osaka</t></is></c></row>'
     other = other.replace("</sheetData>", extra + "</sheetData>")
+if os.environ["SEARCH_MODE"] == "width":
+    sheet = sheet.replace("<t>Tokyo", "<t>Ｔｏｋｙｏ")
+    other = other.replace("<t>Osaka", "<t>Ｏｓａｋａ")
 with zipfile.ZipFile("examples/売上月報.xlsx") as source, zipfile.ZipFile(sys.argv[1],"w") as dest:
     for name in source.namelist():
         parts = {"xl/worksheets/wxele-sheet1.xml": sheet, "xl/worksheets/wxele-sheet2.xml": other}
@@ -45,6 +49,7 @@ field() {
     xdotool type --delay 80 "$2"
     sleep 0.3
 }
+if [[ $SEARCH_MODE == width ]]; then click 902 67; fi
 field 95 Tokyo 55
 field 340 Kyoto
 click 713 67
@@ -72,7 +77,7 @@ click 485 67
 save_changed_workbook "$scratch/names.xlsx"
 "$binary" --inspect "$scratch/names.xlsx" >"$scratch/names.json"
 python3 - "$scratch/names.json" <<'PY'
-import json,sys
+import json,sys,os
 sheets=json.load(open(sys.argv[1],encoding="utf8"))["content"]["Sheets"]
 cells=sheets[0]["cells"]
 actual=[cells[f"A{i}"]["input"] for i in range(1,5)]
@@ -80,8 +85,8 @@ print(actual)
 assert actual==["Kyoto","Osaka2",'="Tokyo"','="Tokyo2"']
 other=[sheets[1]["cells"][f"A{i}"]["input"] for i in range(1,5)]
 print(other)
-assert sheets[1]["cells"]["A5"]["input"]=="Osaka"
+assert sheets[1]["cells"]["A5"]["input"]==("Ｏｓａｋａ" if os.environ["SEARCH_MODE"]=="width" else "Osaka")
 assert sheets[1]["cells"]["A6"]["input"]=="Nara"
-assert other==["Kobe","Osaka3",'="Osaka"','="Osaka3"']
+assert other==["Kobe","Ｏｓａｋａ3" if os.environ["SEARCH_MODE"]=="width" else "Osaka3",'="Osaka"','="Osaka3"']
 PY
 ISOLATED

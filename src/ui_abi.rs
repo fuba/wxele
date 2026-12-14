@@ -1430,10 +1430,11 @@ pub enum SearchControl {
     SkipFormulas,
     BookSearch,
     WordWidth,
+    SheetWidth,
 }
 
 impl SearchControl {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Query,
         Self::FindNext,
         Self::Replacement,
@@ -1447,6 +1448,7 @@ impl SearchControl {
         Self::SkipFormulas,
         Self::BookSearch,
         Self::WordWidth,
+        Self::SheetWidth,
     ];
 }
 

@@ -15894,6 +15894,51 @@ mod format_editor_tests {
         assert_eq!(app.doc().text(), "猫 猫 猫");
     }
     #[test]
+    fn sheet_width_matching_preserves_ruby_and_skips_formulas() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        let cell = ss[0].ensure_cell(2, 1);
+        cell.input = "ｶﾞｲﾄﾞ東京①".into();
+        cell.original_input = Some(cell.input.clone());
+        cell.phonetic_text = Some("とうきょう".into());
+        cell.phonetic_runs = vec![PhoneticRun { start: 5, end: 7, text: "とうきょう".into() }];
+        cell.show_phonetic = true;
+        ss[0].ensure_cell(3, 1).input = "=\"ガイド\"".into();
+        ss[0].ensure_cell(4, 1).input = "'ｶﾞｲﾄﾞ".into();
+        app.doc_mut().recalculate();
+        let _ = app.update(Message::SearchSheetWidth(true));
+        assert!(!app.word_search_width);
+        let _ = app.update(Message::SearchSkipFormulas(true));
+        let _ = app.update(Message::SearchWholeCell(true));
+        let _ = app.update(Message::Find("ガイド".into()));
+        let _ = app.update(Message::FindNext);
+        assert_eq!(app.selected, (4, 1));
+        let _ = app.update(Message::SearchWholeCell(false));
+        let _ = app.update(Message::FindNext);
+        assert_eq!(app.selected, (2, 1));
+        let _ = app.update(Message::Replacement("案内".into()));
+        let _ = app.update(Message::ReplaceSheet);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["A2"].input, "案内東京①");
+        assert_eq!(ss[0].cells["A3"].input, "=\"ガイド\"");
+        assert_eq!(ss[0].cells["A4"].input, "'案内");
+        assert_eq!(ss[0].cells["A2"].phonetic_runs,
+            vec![PhoneticRun { start: 2, end: 4, text: "とうきょう".into() }]);
+        for ext in ["xlsx", "xls"] {
+            let path = std::env::temp_dir().join(format!("width-{}.{ext}", new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let doc = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let Content::Sheets(saved) = &doc.content else { panic!() };
+            assert_eq!(saved[0].cells["A2"].input, "案内東京①");
+            assert_eq!(saved[0].cells["A2"].phonetic_runs, ss[0].cells["A2"].phonetic_runs, "{ext}");
+        }
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["A2"].input, "ｶﾞｲﾄﾞ東京①");
+    }
+
+    #[test]
     fn sheet_find_and_replace_match_canonical_text_without_rewriting_neighbors() {
         let mut app = app();
         let original = "👩‍💻か\u{3099}東京が・a\u{301}";
@@ -40330,6 +40375,7 @@ pub enum Message {
     WordSearchControls(bool),
     WordSearchWidth(bool),
     SearchWholeCell(bool),
+    SearchSheetWidth(bool),
     SearchBook(bool),
     SearchSkipFormulas(bool),
     FindNext,
@@ -42035,6 +42081,7 @@ pub struct App {
     word_search_controls: bool,
     word_search_width: bool,
     search_whole_cell: bool,
+    search_sheet_width: bool,
     search_book: bool,
     search_skip_formulas: bool,
     range: String,
@@ -43219,6 +43266,7 @@ impl App {
             word_search_controls: false,
             word_search_width: false,
             search_whole_cell: false,
+            search_sheet_width: false,
             search_book: false,
             search_skip_formulas: false,
             range: "A1:B6".into(),
@@ -51870,6 +51918,7 @@ impl App {
             Message::Replacement(s) => self.replacement = s,
             Message::SearchBook(enabled) => self.search_book = enabled,
             Message::SearchWholeCell(enabled) => self.search_whole_cell = enabled,
+            Message::SearchSheetWidth(enabled) => self.search_sheet_width = enabled,
             Message::SearchSkipFormulas(enabled) => self.search_skip_formulas = enabled,
             Message::WordSearchControls(enabled) => {
                 self.word_search_controls = enabled;
@@ -51904,7 +51953,7 @@ impl App {
                     let mut sheet_changes = Vec::new();
                     let mut slide_changes = Vec::new();
                     if let Content::Sheets(sheets) = &self.doc().content {
-                        let search = search.whole_cell(self.search_whole_cell);
+                        let search = search.ignore_width(self.search_sheet_width).whole_cell(self.search_whole_cell);
                         let mut compiler = match self
                             .is_legacy_xls()
                             .then(|| {
@@ -67191,7 +67240,7 @@ impl App {
         }
         let search = crate::text_search::Search::new(&self.find, true);
         if let Content::Sheets(ss) = &self.doc().content {
-            let search = search.whole_cell(self.search_whole_cell);
+            let search = search.ignore_width(self.search_sheet_width).whole_cell(self.search_whole_cell);
             let current = (self.sheet, self.selected);
             let mut count = 0usize;
             let mut hidden = 0usize;
