@@ -16,12 +16,13 @@ def verify(book, right, cleared=False, mouse=False, filtered=False):
              for cell in root.findall(".//{*}c")}
     expected = {"B2": (None, "7"), "B3": (None, "7"), "D2": ("B2*C2", "8400"),
                 "D3": ("B3*C3", "5600"), "D5": ("SUM(D2:D4)", "19000")}
-    if filtered:
+    if filtered or mouse:
         for ref, label in {"A1": "商品", "B1": "数量", "A4": "Tiếng Việt"}.items():
             cell = root.find(f".//{{*}}c[@r='{ref}']")
             if cell is None or "".join(cell.itertext()) != label:
                 raise ValueError(f"{book}: expected {label!r} in {ref}")
-        # Only row 4 is visible. Hidden rows must remain unchanged and contribute to SUM.
+    if filtered:
+        # Hidden rows still contribute to SUM.
         expected = {"B2": (None, "3"), "B3": (None, "5"), "B4": (None, "7"),
                     "D2": ("B2*C2", "3600"), "D3": ("B3*C3", "4000"),
                     "D4": ("B4*C4", "17500"), "B5": ("SUM(B2:B4)", "15"),
@@ -39,7 +40,7 @@ def verify(book, right, cleared=False, mouse=False, filtered=False):
     if mouse:
         selection = root.find(".//{*}selection").attrib
         print(f"{book}: {selection}, quantities {[cells.get(ref) for ref in ('B2', 'B3', 'B4')]}", flush=True)
-        expected.update({"B4": (None, "7"), "D4": ("B4*C4", "17500"),
+        expected.update({"B4": (None, "7"), "B5": ("SUM(B2:B4)", "21"), "D4": ("B4*C4", "17500"),
                          "D5": ("SUM(D2:D4)", "31500")})
         if selection.get("sqref") != "B2:B4":
             raise ValueError(f"{book}: drag did not select B2:B4")
