@@ -3559,6 +3559,18 @@ fn local_source<'a>(
     }
 }
 
+fn table_source_area(table: &Element) -> Option<PrintArea> {
+    if table.local() != "table"
+        || table.attr("headerRowCount").is_some_and(|v| v.trim().parse::<u32>() != Ok(1))
+    {
+        return None;
+    }
+    let mut area = crate::model::range(table.attr("ref")?)?;
+    let totals = table.attr("totalsRowCount").unwrap_or("0").trim().parse::<u32>().ok()?;
+    area.2 = area.2.checked_sub(totals)?;
+    (area.2 > area.0).then_some(area)
+}
+
 fn table_source<'a>(
     package: &Package,
     edits: &std::collections::BTreeMap<String, String>,
@@ -3592,24 +3604,10 @@ fn table_source<'a>(
             {
                 continue;
             }
-            if found.is_some()
-                || table
-                    .attr("headerRowCount")
-                    .is_some_and(|value| value.trim().parse::<u32>() != Ok(1))
-            {
+            if found.is_some() {
                 return None;
             }
-            let mut area = crate::model::range(table.attr("ref")?)?;
-            let totals = table
-                .attr("totalsRowCount")
-                .unwrap_or("0")
-                .trim()
-                .parse::<u32>()
-                .ok()?;
-            area.2 = area.2.checked_sub(totals)?;
-            if area.2 <= area.0 {
-                return None;
-            }
+            let area = table_source_area(&table)?;
             found = Some((sheet_name, area));
         }
     }

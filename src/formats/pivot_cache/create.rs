@@ -29,6 +29,33 @@ struct PageCache {
     record_index: usize,
 }
 
+fn full_table_name(
+    doc: &Document,
+    book: &Element,
+    rels: &Element,
+    source: &Sheet,
+    area: PrintArea,
+) -> Option<String> {
+    let package = doc.package.as_deref()?;
+    let edits = &doc.pivot_record_edits;
+    let tables = super::worksheet_tables(package, source.source_part.as_deref()?, edits).ok()?;
+    let mut matches = tables.iter().filter(|(_, t)| super::table_source_area(t) == Some(area));
+    let (_, table) = matches.next()?;
+    let name = table.attr("displayName").or_else(|| table.attr("name"))?;
+    let folded = name.to_lowercase();
+    if matches.next().is_some()
+        || name.trim().is_empty()
+        || book.child("definedNames").is_some_and(|names| {
+            names.elements().any(|def| def.attr("name").is_some_and(|v| v.to_lowercase() == folded))
+        })
+    {
+        return None;
+    }
+    // Only bind if a workbook-wide lookup uniquely identifies this table.
+    let (sheet, bounds) = super::table_source(package, edits, rels, book, name, None)?;
+    (sheet == source.name && bounds == area).then(|| name.to_owned())
+}
+
 pub(crate) fn create_pivot(
     doc: &Document,
     sheet: usize,
@@ -480,12 +507,13 @@ pub(crate) fn create_pivot(
         crate::model::address(header, left),
         crate::model::address(last, right)
     );
-    origin.push(
-        origin
-            .new_child("worksheetSource")
-            .with("sheet", &source_name)
-            .with("ref", &range),
-    );
+    let worksheet = origin.new_child("worksheetSource");
+    let area = (header, left, last, right);
+    origin.push(if let Some(name) = full_table_name(&staged, &book, &book_rels, &sheets[sheet], area) {
+        worksheet.with("name", &name)
+    } else {
+        worksheet.with("sheet", &source_name).with("ref", &range)
+    });
     cache.push(origin);
     let mut fields = cache
         .new_child("cacheFields")

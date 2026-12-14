@@ -33589,6 +33589,41 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn new_pivot_tracks_appended_table_rows_only_for_complete_selection() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("research/compatibility-fixtures/apache-poi/ExcelPivotTableSample.xlsx");
+        let doc = formats::open(&path).unwrap();
+        let Content::Sheets(sheets) = &doc.content else { panic!() };
+        let index = sheets.iter().position(|s| {
+            s.source_part.as_deref() == Some("xl/worksheets/sheet1.xml")
+        }).unwrap();
+        let output = sheets.len();
+        for (right, expected) in [(7, 100.), (6, 66.)] {
+            let mut app = app();
+            let mut created = formats::pivot_cache::create_pivot(
+                &doc, index, (1, 5, 4, right), [5, 6], None,
+                (&[], Default::default()), formats::pivot_cache::Aggregate::Sum,
+            ).unwrap();
+            let file = std::env::temp_dir().join(format!("pivot-table-{}.xlsx", new_chart_id()));
+            formats::save(&mut created, &file).unwrap();
+            app.tabs[app.active].doc = formats::open(&file).unwrap();
+            app.sheet = index;
+            app.select_cells((5, 5), (5, 5));
+            app.paste_sheet("x\t34\t44879", None);
+            assert!(app.doc().pivot_record_edits.contains_key("xl/tables/table1.xml"), "{}", app.status);
+            app.sheet = output;
+            app.selected = (2, 2);
+            app.sync_cell();
+            let _ = app.update(Message::RefreshPivotTable);
+            formats::save(app.doc_mut(), &file).unwrap();
+            let reopened = formats::open(&file).unwrap();
+            std::fs::remove_file(file).unwrap();
+            let Content::Sheets(sheets) = &reopened.content else { panic!() };
+            assert_eq!(sheets[output].cells["B5"].number(), Some(expected), "{}", app.status);
+        }
+    }
+
+    #[test]
     fn table_paste_checks_every_destination_before_extending_and_undoes_as_one_edit() {
         let mut app = app();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
