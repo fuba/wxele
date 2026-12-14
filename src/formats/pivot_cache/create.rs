@@ -594,6 +594,7 @@ pub(crate) fn create_pivot(
         .with("cacheId", &cache_id.to_string())
         .with("dataCaption", "値")
         .with("grandTotalCaption", "総計")
+        .with("fieldPrintTitles", "1")
         .with("createdVersion", "6")
         .with("updatedVersion", "6")
         .with("minRefreshableVersion", "3");

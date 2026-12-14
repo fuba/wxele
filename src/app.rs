@@ -31730,6 +31730,8 @@ mod format_editor_tests {
         );
         let mut xml = app.doc().package.as_deref().unwrap().get(part).unwrap();
         xml.set("compact", "0");
+        // An existing report can repeat item labels without repeating field headings.
+        xml.set("fieldPrintTitles", "0");
         xml.set("outline", "0");
         let fields = xml.child_mut("rowFields").unwrap();
         fields.set("count", "2");
@@ -33611,6 +33613,8 @@ mod format_editor_tests {
         assert_eq!(app.sheet, output, "{}", app.status);
         let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
         sheets[output].print.range = "A1:B5".into();
+        sheets[output].print.fit_width = false;
+        sheets[output].print.row_breaks = vec![3];
         app.sheet = index;
         app.select_cells((5, 5), (5, 5));
         app.paste_sheet("東京\t34\t44879", None);
@@ -33625,9 +33629,31 @@ mod format_editor_tests {
         let file = std::env::temp_dir().join(format!("pivot-print-{}.xlsx", new_chart_id()));
         formats::save(app.doc_mut(), &file).unwrap();
         let reopened = formats::open(&file).unwrap();
-        std::fs::remove_file(file).unwrap();
+        std::fs::remove_file(&file).unwrap();
         let Content::Sheets(sheets) = &reopened.content else { panic!() };
         assert_eq!(sheets[output].print.range, "A1:B6");
+        let mut engine = layout::TextEngine::default();
+        let scope = layout::PrintScope::Sheet(output);
+        let pages = layout::print_pages_for(&reopened, &mut engine, scope).unwrap();
+        let texts: Vec<String> = pages.iter().map(|page| {
+            page.draws.iter().filter_map(|draw| match draw {
+                layout::Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                _ => None,
+            }).collect()
+        }).collect();
+        assert_eq!(texts.len(), 2, "{texts:?}");
+        for text in &texts {
+            assert_eq!(text.matches("Field1").count(), 1, "{texts:?}");
+        }
+        assert!(!texts[0].contains("総計"), "{texts:?}");
+        assert!(texts[1].contains("総計") && texts[1].contains("100"), "{texts:?}");
+        assert_eq!(texts.concat().matches("東京").count(), 1, "{texts:?}");
+        let pdf = file.with_extension("pdf");
+        crate::pdf::export(&pages, &mut engine, &pdf).unwrap();
+        if let Some(dir) = std::env::var_os("WXELE_PIVOT_PRINT_DIR") {
+            std::fs::copy(&pdf, std::path::PathBuf::from(dir).join("pivot.pdf")).unwrap();
+        }
+        std::fs::remove_file(pdf).unwrap();
     }
 
     #[test]

@@ -1483,7 +1483,8 @@ fn pivot_field_print_titles_repeat_within_the_table_after_saving() {
     let sheet_name = sheets[1].name.clone();
     assert_eq!(texts(&unresolved, sheet_scope), before);
     assert_eq!(texts(&unresolved, selection), before);
-    let xml = doc.package.as_deref().unwrap().get(part).unwrap();
+    let mut xml = doc.package.as_deref().unwrap().get(part).unwrap();
+    xml.set("fieldPrintTitles", "0");
     unresolved
         .pivot_record_edits
         .insert(part.clone(), String::from_utf8(xml.bytes()).unwrap());
