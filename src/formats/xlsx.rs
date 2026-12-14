@@ -1,3 +1,4 @@
+mod print_position;
 pub(crate) mod external;
 use super::*;
 use crate::header_footer::decode_xml_text as decode_xstring;
@@ -9125,9 +9126,9 @@ fn print_subtotal(term: &str) -> Option<(&str, &str)> {
 
 fn print_match(term: &str) -> Option<(&str, &str)> {
     let (name, arguments) = term.strip_suffix(')')?.split_once('(')?;
-    name.trim()
-        .eq_ignore_ascii_case("MATCH")
-        .then_some((name, arguments))
+    ["MATCH", "LOOKUP", "XMATCH", "_xlfn.XMATCH"]
+        .iter().any(|candidate| name.trim().eq_ignore_ascii_case(candidate))
+        .then_some((name.trim(), arguments))
 }
 
 fn print_value_lookup(term: &str) -> Option<(&str, &str)> {
@@ -9553,7 +9554,7 @@ fn checked_print_value(
     std::result::Result<ironcalc_base::cell::CellValue, ironcalc_base::expressions::token::Error>,
     bool,
 )> {
-    use ironcalc_base::{cell::CellValue, expressions::token::Error};
+    use ironcalc_base::cell::CellValue;
     if depth > PRINT_EXPRESSION_GROUP_LIMIT {
         return None;
     }
@@ -9573,10 +9574,9 @@ fn checked_print_value(
         && print_concatenation_parts(argument).is_none()
     {
         let sheet = sheet?;
-        let value = if name.trim().eq_ignore_ascii_case("MATCH") {
-            lookup_print_match(arguments, depth, sheet, leaf)?
+        let value = if print_match(argument).is_some() {
+            print_position::evaluate(name, arguments, depth, sheet, leaf)?
                 .map(|value| CellValue::Number(f64::from(value)))
-                .ok_or(Error::NA)
         } else {
             lookup_print_value(name, arguments, depth, sheet, leaf)?
         };
@@ -9695,11 +9695,9 @@ fn evaluate_print_arithmetic(
                 CellValue::String(_) => return None,
             };
             (number, true)
-        } else if let Some((_, arguments)) = print_match(term) {
-            let Some(position) = lookup_print_match(arguments, depth, sheet?, leaf)? else {
-                error.set(Some(Error::NA));
-                return None;
-            };
+        } else if let Some((name, arguments)) = print_match(term) {
+            let position = print_position::evaluate(name, arguments, depth, sheet?, leaf)?
+                .map_err(|cause| error.set(Some(cause))).ok()?;
             (f64::from(position), true)
         } else if let Some((_, arguments)) = print_subtotal(term) {
             let sheet = sheet?;
