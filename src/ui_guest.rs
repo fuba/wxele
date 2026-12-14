@@ -1562,7 +1562,7 @@ pub extern "C" fn preview_label(kind: i32, label: u32) -> u64 {
         id if id == FitPage as u32 => "全体表示",
         id if id == FitWidth as u32 => "幅に合わせる",
         id if id == OutputPages as u32 => "出力ページ",
-        id if id == OutputPagesHint as u32 => "出力ページを指定して Enter。例 2,4:。空欄で全ページ。",
+        id if id == OutputPagesHint as u32 => "出力ページを指定して Enter。例 2,4:、奇数、偶数 2-8。空欄で全ページ。",
         id if id == ClearOutputPagesHint as u32 => "ページ指定を解除して全ページに戻します",
         id if id == CompactPrevious as u32 => "前",
         id if id == CompactNext as u32 => "次",
@@ -4947,7 +4947,7 @@ pub extern "C" fn print_field(index: u32, part: u32) -> u64 {
         Duplex => ("片面・両面", 136, ""),
         HeaderVariant => ("ページ種別", 130, ""),
         HeaderColor => ("#RRGGBB", 100, ""),
-        OutputPages => ("全ページ", 112, "例 :2,4:"),
+        OutputPages => ("全ページ", 112, "例 2-4、奇数、偶数"),
         OutputLocale => (
             "字形は自動",
             112,

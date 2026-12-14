@@ -48,6 +48,9 @@ run_case() {
         echo "FAILED $name" >&2
     fi
 }
+if ((lane == 1)); then
+    python3 -B scripts/test-output-parity.py "$binary"
+fi
 run_case previous-formats "$fixtures"
 run_case sheet-duplicate
 run_case sheet-tab-copy

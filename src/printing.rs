@@ -398,6 +398,35 @@ pub fn print_to_cups_status(
 
 pub(crate) fn page_ranges(value: &str, page_count: usize) -> Result<Vec<(u16, u16)>> {
     let value = value.trim();
+    let end = value.find(char::is_whitespace).unwrap_or(value.len());
+    let parity = match &value[..end] {
+        "奇数" | "奇数ページ" => 1,
+        "偶数" | "偶数ページ" => 0,
+        word if word.eq_ignore_ascii_case("odd") => 1,
+        word if word.eq_ignore_ascii_case("even") => 0,
+        _ => return numeric_page_ranges(value, page_count),
+    };
+    if page_count > usize::from(u16::MAX) {
+        return Err("奇数・偶数の指定は全65535ページまでです".into());
+    }
+    // Normalize overlaps before filtering. Parity is based on the original
+    // preview positions, independent of the printed header page numbers.
+    let ranges = numeric_page_ranges(&value[end..], page_count)?;
+    let selected: Vec<_> = plan::page_indices(page_count, &ranges)?
+        .into_iter()
+        .map(|index| (index + 1) as u16)
+        .filter(|page| page % 2 == parity)
+        .map(|page| (page, page))
+        .collect();
+    // Empty ranges mean "all pages" downstream. Never silently print them.
+    if selected.is_empty() {
+        return Err("指定した範囲に該当するページがありません".into());
+    }
+    Ok(selected)
+}
+
+fn numeric_page_ranges(value: &str, page_count: usize) -> Result<Vec<(u16, u16)>> {
+    let value = value.trim();
     if value.is_empty() {
         return Ok(Vec::new());
     }
@@ -2025,6 +2054,26 @@ mod tests {
         );
         assert_eq!(spool_resolution(selected[0], None), Some([300, 300]));
         assert_eq!(spool_resolution(&pages[0], None), Some([600, 1200]));
+    }
+
+    #[test]
+    fn odd_and_even_pages_follow_preview_numbers_even_for_disjoint_ranges() {
+        for (input, pages) in [
+            ("奇数", vec![1, 3, 5, 7]),
+            ("偶数ページ", vec![2, 4, 6]),
+            ("Odd ５：、：３、３", vec![1, 3, 5, 7]),
+            ("EVEN 3-6", vec![4, 6]),
+            ("奇数　２〜６", vec![3, 5]),
+        ] {
+            let selected = page_ranges(input, 7).unwrap();
+            assert_eq!(selected, pages.into_iter().map(|n| (n, n)).collect::<Vec<_>>());
+        }
+        for input in ["偶数", "even 1", "odd 2", "奇数 偶数", "odd 1,"] {
+            assert!(page_ranges(input, 1).is_err(), "{input}");
+        }
+        assert_eq!(page_ranges("even", 600).unwrap().len(), 300);
+        assert_eq!(page_ranges("odd", 65535).unwrap().last(), Some(&(65535, 65535)));
+        assert!(page_ranges("even", 65536).is_err());
     }
 
     #[test]

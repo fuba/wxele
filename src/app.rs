@@ -6628,6 +6628,12 @@ mod format_editor_tests {
             })
             .collect();
         assert!(text.contains("追加の印刷ページ"));
+        for (range, index) in [("奇数", 0), ("偶数 1-2", 1)] {
+            let _ = app.update(Message::PrintPagesDraft(range.into()));
+            let _ = app.update(Message::ApplyPrintPages);
+            assert_eq!(app.preview_page_selection, [index]);
+            assert_eq!(app.page_index, index);
+        }
         let _ = app.update(Message::PrintPagesDraft("2".into()));
         let _ = app.update(Message::ApplyPrintPages);
         let _ = app.update(Message::IgnorePrintArea(true));
