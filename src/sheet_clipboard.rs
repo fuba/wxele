@@ -1030,7 +1030,7 @@ fn contains(a: PrintArea, b: PrintArea) -> bool {
 fn rect_text((a, b, z, d): PrintArea) -> String {
     format!("{}:{}", address(a, b), address(z, d))
 }
-fn merge_ranges(s: &Sheet) -> Result<Vec<PrintArea>> {
+pub(crate) fn merge_ranges(s: &Sheet) -> Result<Vec<PrintArea>> {
     s.merges
         .iter()
         .map(|m| range(m).ok_or_else(|| "結合範囲が不正です".into()))

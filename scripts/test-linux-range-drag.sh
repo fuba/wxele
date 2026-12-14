@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+set -euo pipefail
+exec xvfb-run -a -s '-screen 0 1440x900x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
+set -euo pipefail
+unset WAYLAND_DISPLAY
+scratch=$(mktemp -d)
+app=
+trap 'if [[ -n "$app" ]]; then kill "$app" 2>/dev/null || true; wait "$app" || true; fi; rm -rf -- "$scratch"' EXIT
+export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
+book="$scratch/move.xlsx"
+python3 - "$book" <<'PY'
+import sys, zipfile
+s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+rels = "http://schemas.openxmlformats.org/package/2006/relationships"
+with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
+    z.writestr('[Content_Types].xml', '''<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+    <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+    <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+    <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>''')
+    z.writestr('_rels/.rels', f'<Relationships xmlns="{rels}"><Relationship Id="id1" Type="{r}/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+    z.writestr('xl/_rels/workbook.xml.rels', f'<Relationships xmlns="{rels}"><Relationship Id="id1" Type="{r}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+    z.writestr('xl/workbook.xml', f'<workbook xmlns="{s}" xmlns:r="{r}"><sheets><sheet name="帳票" sheetId="1" r:id="id1"/></sheets></workbook>')
+    rows = ('<row r="1"><c r="A1"><v>7</v></c><c r="B1"><f>A1*3</f><v>21</v></c>'
+            '<c r="C1"><f>B1+1</f><v>22</v></c></row>'
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>商品</t></is></c></row>')
+    z.writestr('xl/worksheets/sheet1.xml', f'<worksheet xmlns="{s}"><sheetData>{rows}</sheetData></worksheet>')
+PY
+"$1" --open "$book" &
+app=$!
+window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
+xdotool windowfocus --sync "$window"
+xdotool windowsize --sync "$window" 1440 900
+sleep 1
+xdotool key --delay 180 ctrl+Home shift+Right shift+Down
+sleep 0.5
+read -r hx hy < <(python3 - "$window" <<'PY'
+import ctypes as c,sys
+x=c.CDLL('libX11.so.6')
+x.XOpenDisplay.restype=x.XGetImage.restype=c.c_void_p
+d=c.c_void_p(x.XOpenDisplay(None))
+im=c.c_void_p(x.XGetImage(d,int(sys.argv[1]),0,150,600,300,-1,2))
+assert im.value
+green={(i,j) for j in range(300) for i in range(600) if (x.XGetPixel(im,i,j)&0xffffff)==0x148c6e}
+handles=[(i,j) for i,j in green if all((i+a,j+b) in green for a in range(-2,3) for b in range(-2,3))]
+i,j=max(handles,key=lambda p:(p[1],p[0]))
+print(i,j+150)
+PY
+)
+drag() {
+    xdotool mousemove --window "$window" "$1" "$2"
+    sleep 0.3
+    xdotool mousedown 1
+    sleep 0.2
+    xdotool mousemove --window "$window" "$3" "$4"
+    sleep 0.4
+    if [[ ${5:-} == cancel ]]; then
+        xdotool key Escape
+        sleep 0.3
+    fi
+    xdotool mouseup 1
+    sleep 0.5
+}
+save() {
+    xdotool key ctrl+s
+    sleep 1
+    "$1" --inspect "$book" > "$scratch/$2.json"
+}
+# Grab inside the right edge above the handle. Default columns are 64 px.
+x=$((hx-1))
+y=$((hy-12))
+echo "Frame $x $y"
+# C1 contains a dependent formula. A failed drop must preserve the selection.
+drag "$x" "$y" "$((x+96))" "$y"
+save "$1" occupied
+drag "$x" "$y" "$((x+160))" "$y" cancel
+save "$1" cancelled
+drag "$x" "$y" "$((x+160))" "$y"
+save "$1" moved
+xdotool keydown ctrl
+sleep 0.3
+drag "$((x+192))" "$y" "$((x+165))" "$((y+60))"
+xdotool keyup ctrl
+save "$1" copied
+xdotool key ctrl+z
+sleep 0.5
+save "$1" undone
+xdotool key ctrl+z
+sleep 0.5
+save "$1" restored
+python3 - "$scratch" <<'PY'
+import json,sys,pathlib
+def cells(mode):
+    sheet=json.loads((pathlib.Path(sys.argv[1])/(mode+'.json')).read_text())['content']['Sheets'][0]
+    data={k:v['input'] for k,v in sheet['cells'].items() if v['input']}
+    print(mode,data)
+    return data
+moved=cells('moved')
+copied=cells('copied')
+assert cells('undone') == moved
+assert cells('occupied') == cells('cancelled') == cells('restored') == {'A1':'7','B1':'=A1*3','C1':'=B1+1','A2':'商品'}
+assert moved == {'D1':'7','E1':'=D1*3','C1':'=E1+1','D2':'商品'}
+assert copied == dict(moved,D4='7',E4='=D4*3',D5='商品')
+PY
+ISOLATED

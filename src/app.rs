@@ -11,6 +11,7 @@ mod previous_version;
 mod delimited;
 mod list_validation;
 mod fill_blanks;
+mod range_drag;
 mod range_entry;
 mod column_ruby;
 mod slide_show;
@@ -34058,6 +34059,44 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn dragging_a_frame_respects_occupied_and_hidden_cells_and_undo() {
+        let mut app = app();
+        app.select_cells((1,1), (2,1));
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        sheets[0].ensure_cell(2,2).input = "既存".into();
+        sheets[0].ensure_cell(1,5).input = "=A2".into();
+        sheets[0].hidden_columns.insert(3);
+        app.doc_mut().recalculate();
+        let drop = |col, copy| Message::GridFrameDrop {
+            source: (1,1,2,1), target: (1,col,2,col), copy,
+        };
+        let data = |app: &App, row, col| {
+            let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+            sheets[0].cell(row,col).map(|cell| cell.input.clone()).unwrap_or_default()
+        };
+        let history = app.tabs[0].undo.len();
+        for copy in [true, false] {
+            let _ = app.update(drop(2,copy));
+            assert!(app.status.contains("B2"));
+            assert_eq!(data(&app,2,2), "既存");
+            let _ = app.update(drop(3,copy));
+            assert!(app.status.contains("非表示"));
+            assert_eq!(app.tabs[0].undo.len(), history);
+            assert_eq!(app.selected_range(), (1,1,2,1));
+        }
+        let _ = app.update(drop(4,false));
+        assert_eq!(data(&app,1,5), "=D2");
+        assert_eq!(data(&app,1,1), "");
+        assert_eq!(app.selected_range(), (1,4,2,4));
+        let _ = app.update(Message::Undo);
+        assert_eq!(data(&app,1,5), "=A2");
+        assert_eq!(app.selected_range(), (1,1,2,1));
+        let _ = app.update(drop(4,true));
+        assert_eq!(data(&app,1,5), "=A2");
+        assert_eq!(data(&app,1,1), data(&app,1,4));
+    }
+
+    #[test]
     fn range_shortcuts_rotate_reveal_and_collapse_without_editing() {
         use keyboard::{Key, Modifiers, key::Named};
         let mut app = app();
@@ -41912,6 +41951,7 @@ pub enum Message {
     ColumnFilterSearch(String),
     OpenColumnFilter(u32, Option<Point>),
     ColumnFilterMatches,
+    GridFrameDrop { source: PrintArea, target: PrintArea, copy: bool },
     GridFill {
         source: PrintArea,
         target: PrintArea,
@@ -52298,6 +52338,18 @@ impl App {
                     _ => return Task::none(),
                 };
                 return self.update(message);
+            }
+            Message::GridFrameDrop { source, target, copy } => {
+                if self.cell_clipboard_available() && !self.doc().read_only
+                    && !self.grid_inline_edit && !self.ruby_preedit && !self.can_begin_formula_reference()
+                    && self.selected_range() == source
+                {
+                    if let Some(task) = self.rejected_cell_input() { return task; }
+                    self.commit();
+                    if let Err(error) = self.transfer_frame(source, target, copy) {
+                        self.status = error;
+                    }
+                }
             }
             Message::GridFillDown { source, copy_only } => {
                 if self.doc().read_only || self.on_chart_sheet() || self.preview || self.browser {
@@ -72990,6 +73042,7 @@ struct GridState {
     dragging: bool,
     drag_scroll_recheck: bool,
     selection_before_drag: Option<GridDragOrigin>,
+    frame_grab: Option<range_drag::Grab>,
     fill_drag: Option<(PrintArea, Option<PrintArea>)>,
     fill_copy_only: bool,
     fill_click: Option<(PrintArea, iced::advanced::mouse::Click)>,
@@ -73802,16 +73855,27 @@ impl Grid<'_> {
         )
     }
 
+    #[cfg(test)]
     fn fill_target(
         &self,
         bounds: Rectangle,
         point: Point,
         source: PrintArea,
     ) -> (Option<PrintArea>, (i32, i32)) {
+        self.range_drag_target(bounds, point, source, None)
+    }
+
+    fn range_drag_target(
+        &self,
+        bounds: Rectangle,
+        point: Point,
+        source: PrintArea,
+        grab: Option<range_drag::Grab>,
+    ) -> (Option<PrintArea>, (i32, i32)) {
         let body = self.grid_body(bounds);
         // A click and small movements over its hit target must stay a click,
         // even when the handle itself is inside the edge-scroll zone.
-        if body.width <= 0. || body.height <= 0. || self.fill_handle_hit(bounds, point) {
+        if body.width <= 0. || body.height <= 0. || (grab.is_none() && self.fill_handle_hit(bounds, point)) {
             return (None, (0, 0));
         }
         let (x, columns) = ui_runtime::grid_drag_edge(
@@ -73825,6 +73889,9 @@ impl Grid<'_> {
             return (None, (rows, columns));
         };
         let (rows, columns) = self.scroll_past_frozen_cells(body, point, cell, (rows, columns));
+        if let Some(grab) = grab {
+            return (self.frame_target(source, grab, cell, point), (rows, columns));
+        }
         let (row, column) = grid_navigation_destination(self.sheet, cell, false);
         let (first_row, first_column, last_row, last_column) = source;
         use crate::sheet_edit::Axis;
@@ -74707,6 +74774,7 @@ impl canvas::Program<Message> for Grid<'_> {
         {
             state.dragging = false;
             state.fill_drag = None;
+            state.frame_grab = None;
             state.dimension_drag = None;
             state.dimension_resize = None;
             state.break_drag = None;
@@ -74824,7 +74892,15 @@ impl canvas::Program<Message> for Grid<'_> {
                         .position()
                         .map(|position| Point::new(position.x - bounds.x, position.y - bounds.y));
                     let target =
-                        release.and_then(|point| self.fill_target(bounds, point, source).0);
+                        release.filter(|point| state.frame_grab.is_none() || self.grid_body(bounds).contains(*point))
+                            .and_then(|point| self.range_drag_target(bounds, point, source, state.frame_grab).0);
+                    if state.frame_grab.take().is_some() {
+                        return Some(target.map_or_else(canvas::Action::request_redraw, |target| {
+                            canvas::Action::publish(Message::GridFrameDrop {
+                                source, target, copy: state.fill_copy_only,
+                            })
+                        }).and_capture());
+                    }
                     let action = ui_runtime::grid_handle_release(
                         target.is_some(),
                         target.is_none()
@@ -74861,7 +74937,7 @@ impl canvas::Program<Message> for Grid<'_> {
                 | canvas::Event::Window(iced::window::Event::RedrawRequested(_)) => {
                     let position = cursor.position()?;
                     let point = Point::new(position.x - bounds.x, position.y - bounds.y);
-                    let (target, (rows, columns)) = self.fill_target(bounds, point, source);
+                    let (target, (rows, columns)) = self.range_drag_target(bounds, point, source, state.frame_grab);
                     if target.is_some() || !self.fill_handle_hit(bounds, point) {
                         state.fill_click = None;
                     }
@@ -74909,6 +74985,7 @@ impl canvas::Program<Message> for Grid<'_> {
                     ..
                 }) => {
                     state.fill_drag = None;
+                    state.frame_grab = None;
                     state.edge_scroll_progress = None;
                     state.drag_scroll_recheck = false;
                     state.fill_click = None;
@@ -74937,6 +75014,7 @@ impl canvas::Program<Message> for Grid<'_> {
                 .map(|(_, click)| click);
             let click = iced::advanced::mouse::Click::new(point, mouse::Button::Left, previous);
             state.fill_click = Some((source, click));
+            state.frame_grab = None;
             state.fill_drag = Some((source, None));
             state.edge_scroll_progress = None;
             state.drag_scroll_recheck = false;
@@ -74947,6 +75025,18 @@ impl canvas::Program<Message> for Grid<'_> {
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
         ) {
             state.fill_click = None;
+            if !state.shift_down && let (Some(source), Some(point)) = (self.fill_source, point)
+                && let Some(grab) = self.frame_grab(bounds, point)
+                && self.drawing_at(state, point, bounds.width).is_none()
+            {
+                state.dragging = false;
+                state.cell_click = None;
+                state.frame_grab = Some(grab);
+                state.fill_drag = Some((source, None));
+                state.edge_scroll_progress = None;
+                state.drag_scroll_recheck = false;
+                return Some(canvas::Action::request_redraw().and_capture());
+            }
         }
         if (state.dragging || state.dimension_drag.is_some())
             && matches!(
@@ -77356,6 +77446,9 @@ impl canvas::Program<Message> for Grid<'_> {
         {
             return drawing_drag::interaction(edges);
         }
+        if state.frame_grab.is_some() && state.fill_drag.is_some() {
+            return mouse::Interaction::Grabbing;
+        }
         if state.fill_drag.is_some() || state.dragging {
             return mouse::Interaction::Crosshair;
         }
@@ -77376,6 +77469,9 @@ impl canvas::Program<Message> for Grid<'_> {
             }
             if self.fill_handle_hit(bounds, point) {
                 return mouse::Interaction::Crosshair;
+            }
+            if !state.shift_down && self.frame_grab(bounds, point).is_some() {
+                return mouse::Interaction::Grab;
             }
             if !state.shift_down
                 && let Some((axis, _)) = self.dimension_boundary_at(point, bounds)

@@ -1,0 +1,120 @@
+//! Move or duplicate a selection by its frame, without replacing the clipboard.
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(super) struct Grab {
+    point: Point,
+    row: u32,
+    column: u32,
+}
+
+impl Grid<'_> {
+    pub(super) fn frame_grab(&self, bounds: Rectangle, point: Point) -> Option<Grab> {
+        let (top, left, bottom, right) = self.fill_source?;
+        if self.formula_picking || !self.grid_body(bounds).contains(point)
+            || self.fill_handle_hit(bounds, point)
+        {
+            return None;
+        }
+        let rtl = self.sheet.right_to_left;
+        // Only actual selection edges are handles, never viewport clipping edges.
+        let edge = |items: Vec<(u32, f32, f32)>, lo, hi, pos: f32, reversed| {
+            items.into_iter().find_map(|(index, start, size)| {
+                if index < lo || index > hi || pos < start - 1. || pos >= start + size + 1. {
+                    return None;
+                }
+                let leading = if reversed { start + size } else { start };
+                let trailing = if reversed { start } else { start + size };
+                let on_edge = (index == lo && (pos - leading).abs() <= 2.)
+                    || (index == hi && (pos - trailing).abs() <= 2.);
+                Some((index, on_edge))
+            })
+        };
+        let (row, y) = edge(self.visible_rows(bounds.height), top, bottom, point.y, false)?;
+        let (column, x) = edge(self.columns(bounds.width), left, right, point.x, rtl)?;
+        (x || y).then_some(Grab { point, row: row - top, column: column - left })
+    }
+
+    pub(super) fn frame_target(&self, source: PrintArea, grab: Grab, cell: (u32,u32), point: Point)
+        -> Option<PrintArea>
+    {
+        if self.fill_source != Some(source) || point.distance(grab.point) < 4. { return None; }
+        let top = cell.0.checked_sub(grab.row)?;
+        let left = cell.1.checked_sub(grab.column)?;
+        let bottom = top + source.2 - source.0;
+        let right = left + source.3 - source.1;
+        let area = (top, left, bottom, right);
+        (top > 0 && left > 0 && bottom <= self.row_limit && right <= self.column_limit
+            && area != source).then_some(area)
+    }
+}
+
+impl App {
+    pub(super) fn transfer_frame(&mut self, source: PrintArea, target: PrintArea, copy: bool)
+        -> crate::Result<()>
+    {
+        use crate::sheet_clipboard::{CopyBuffer, MAX_CELLS, move_range, paste_range_is_visible};
+        if self.doc().read_only || !self.cell_clipboard_available() || self.grid_inline_edit
+            || self.selected_range() != source || source == target
+        {
+            return Ok(());
+        }
+        let Content::Sheets(sheets) = &self.doc().content else { return Ok(()) };
+        let sheet = &sheets[self.sheet];
+        let limits = self.doc().sheet_cell_limits();
+        let filtered = self.filtered_sheet_rows(sheet);
+        for area @ (a,b,z,d) in [source, target] {
+            if a == 0 || b == 0 || z < a || d < b || z > limits.0 || d > limits.1
+                || u64::from(z-a+1) * u64::from(d-b+1) > MAX_CELLS
+            {
+                return Err("ドラッグできるセル範囲を超えています".into());
+            }
+            if self.paste_crosses_saved_filter(area)
+                || filtered.as_ref().is_some_and(|rows| !paste_range_is_visible(rows, area))
+                || (a..=z).any(|r| sheet.row_height(r) <= 0.)
+                || (b..=d).any(|c| sheet.column_width(c) <= 0.)
+            {
+                return Err("非表示の行や列を含む範囲はドラッグできません".into());
+            }
+        }
+        let (a,b,z,d) = target;
+        if z-a != source.2-source.0 || d-b != source.3-source.1 {
+            return Err("移動先の範囲が一致しません".into());
+        }
+        for r in a..=z {
+            for c in b..=d {
+                if !copy && (source.0..=source.2).contains(&r) && (source.1..=source.3).contains(&c) {
+                    continue;
+                }
+                if sheet.cell(r,c).is_some_and(|cell| !cell.input.is_empty()) {
+                    return Err(format!("{} にデータがあります。空いている範囲にドラッグしてください", address(r,c)));
+                }
+            }
+        }
+        let intersects = |(r, c, y, x): PrintArea| r <= z && y >= a && c <= d && x >= b;
+        if crate::sheet_clipboard::merge_ranges(sheet)?.into_iter().any(intersects) {
+            return Err("移動先に結合セルがあるため変更しませんでした".into());
+        }
+        if let Some(package) = self.doc().package.as_deref()
+            && formats::xlsx::has_cell_annotations_matching(package, sheet, intersects)?
+        {
+            return Err("移動先にメモまたはリンクがあるため変更しませんでした".into());
+        }
+        let mut next = self.doc().clone();
+        if copy {
+            CopyBuffer::copy(self.doc(), self.sheet, source)?.paste(&mut next, self.sheet, (a,b), true)?;
+        } else {
+            move_range(&mut next, self.sheet, source, (a,b))?;
+        }
+        self.validate_transfer(&next, target, None)?;
+        self.checkpoint_sheet_selection();
+        self.tabs[self.active].doc = next;
+        self.selected = (a,b);
+        self.end = (z,d);
+        self.refresh_automatic_sheet_dimensions();
+        self.sync_cell();
+        self.persist();
+        self.status = if copy { "セルをコピーしました" } else { "セルを移動しました" }.into();
+        Ok(())
+    }
+}
