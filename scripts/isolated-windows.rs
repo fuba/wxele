@@ -152,8 +152,11 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     if owner != pid || original.is_null() || SetThreadDesktop(desk) == 0 {
         return false;
     }
-    let preview = matches!(mode, "--preview-current" | "--preview-all");
+    let preview = matches!(mode, "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both");
     if preview || matches!(mode, "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header") {
+        // Let the initial workbook render finish before the first grid click.
+        // A visible top-level window can still be displaying the start screen.
+        delay(900);
         // Logical client coordinates for the sales fixture at standard UI scale.
         let point = |x: isize, y: isize| ((y * dpi / 96) << 16) | (x * dpi / 96);
         let drag = |x, y, ex, ey| {
@@ -194,8 +197,27 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             }
             delay(650);
             let click = |x, y| drag(x, y, x, y);
+            // "even" selects page 2. Clearing it must allow landscape,
+            // which removes that page from the two-page portrait fixture.
+            let choose = || match mode {
+                "--preview-current" => click(362, 21),
+                "--preview-even" | "--preview-clear" => {
+                    if !click(295, 18) {
+                        return false;
+                    }
+                    for (key, scan) in [(0x45, 18), (0x56, 47), (0x45, 18), (0x4e, 49), (13, 28)] {
+                        press(key, scan);
+                    }
+                    mode == "--preview-even" || click(362, 21)
+                }
+                "--preview-menu-even" | "--preview-menu-both" => {
+                    let pages = |y| click(295, 44) && click(295, y);
+                    pages(107) && (mode == "--preview-menu-even" || pages(65))
+                }
+                _ => true,
+            };
             if !click(513, 21)
-                || (mode == "--preview-current" && !click(362, 21))
+                || !choose()
                 || !click(687, 79)
                 || !click(209, 79)
             {
@@ -420,10 +442,10 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().collect();
     let editing = match &args[1..] {
         [_, _, _] => false,
-        [_, _, _, flag] if matches!(flag.as_str(), "--preview-current" | "--preview-all" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") => true,
+        [_, _, _, flag] if matches!(flag.as_str(), "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--preview-current|--preview-all|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
+                "Usage: check.exe bundle input new-output-directory [--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
             ))
         }
     };
@@ -441,7 +463,7 @@ fn main() -> io::Result<()> {
         std::fs::copy(input, &copy)?;
         let tab = match args[4].as_str() {
             "--sales-filter-header" => " --ribbon データ",
-            "--preview-current" | "--preview-all" => " --preview",
+            "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" => " --preview",
             _ => "",
         };
         wide(&format!(

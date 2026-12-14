@@ -9,7 +9,9 @@ import tempfile
 pages = runpy.run_path(str(Path(__file__).with_name("compare-business-prints.py")))["print_pages"]
 
 
-with tempfile.TemporaryDirectory() as temp:
+# Keep output paths relative so a Windows build can also be exercised from WSL.
+with tempfile.TemporaryDirectory(dir=Path.cwd()) as output:
+    temp = Path(output).relative_to(Path.cwd())
     for source, count in [
         (Path("examples/売上月報.xlsx"), 3),
         (Path("examples/月次報告書.docx"), 2),
@@ -27,13 +29,15 @@ with tempfile.TemporaryDirectory() as temp:
         if count > 1:
             cases.extend([("even ２：", [1]), ("odd 2", [])])
         if count >= 3:
-            cases.extend([("逆順 １、３", [2, 0]), ("reverse odd 1:2,2:", [2, 0])])
+            cases.extend([("逆順 １、３", [2, 0]), ("reverse odd 1:2,2:", [2, 0]),
+                          ("2:3", [1, 2]), ("奇数 １〜２、２：", [0, 2]),
+                          ("逆順 偶数 １〜２、２：", [1])])
         for i, (spec, expected) in enumerate(cases):
-            dest = Path(temp) / f"{sample}-{i}.pdf"
+            dest = temp / f"{sample}-{i}.pdf"
             args = [sys.argv[1], "--export-print", source, dest]
             if spec:
                 args.extend(["--pages", spec])
-            run = subprocess.run(args, capture_output=True, timeout=45)
+            run = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=45)
             if not expected:
                 if run.returncode == 0 or dest.exists():
                     raise ValueError(f"{sample}: empty selection produced output")
@@ -44,9 +48,11 @@ with tempfile.TemporaryDirectory() as temp:
                 full = actual
                 if len(full) != count or not all(full) or (count > 1 and full[0] == full[1]):
                     raise ValueError(f"{sample}: unexpected reference pages")
-            if len(expected) > 1 and expected[0] > expected[-1]:
+            if expected != list(range(len(expected))):
                 labels = [int(n) for n in re.findall(rb"/St (\d+)\b", dest.read_bytes())]
-                if labels != [n + 1 for n in expected]:
+                starts = [n + 1 for j, n in enumerate(expected)
+                          if j == 0 or n != expected[j - 1] + 1]
+                if labels != starts:
                     raise ValueError(f"{sample}: unexpected original page labels {labels}")
             if actual != [full[n] for n in expected]:
                 raise ValueError(f"{sample}: page content changed for {spec}")

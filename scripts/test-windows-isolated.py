@@ -51,20 +51,20 @@ def preview_fixture(path):
             target.writestr(part, data)
 
 
-def verify_preview(book, current):
+def verify_preview(book, requires_second_page):
     with zipfile.ZipFile(book) as archive:
         sheet = ET.fromstring(archive.read("xl/worksheets/wxele-sheet1.xml"))
     options = sheet.find("{*}printOptions")
     setup = sheet.find("{*}pageSetup")
     if options is None or options.get("horizontalCentered") != "1":
         raise ValueError("preview centering was not saved")
-    expected = "portrait" if current else "landscape"
+    expected = "portrait" if requires_second_page else "landscape"
     if setup is None or setup.get("orientation") != expected:
         raise ValueError(f"{book}: expected {expected} after changing orientation")
     print(f"{book}: centering and {expected} preview verified")
 
 
-def main(driver, bundle, fixtures, output, mouse):
+def main(driver, bundle, fixtures, output, mouse, preview_menu):
     output.mkdir()
     def run(source, name, *flags):
         destination = output / name
@@ -145,10 +145,15 @@ def main(driver, bundle, fixtures, output, mouse):
     if mouse:
         source = output / "preview.xlsx"
         preview_fixture(source)
-        for name in ("preview-all", "preview-current"):
+        cases = ["preview-all", "preview-current", "preview-even", "preview-clear"]
+        if preview_menu:
+            cases.extend(["preview-menu-even", "preview-menu-both"])
+        for name in cases:
             try:
                 book = run(source, name, "--" + name) / "sales.xlsx"
-                verify_preview(book, current=name == "preview-current")
+                verify_preview(book, requires_second_page=name in (
+                    "preview-current", "preview-even", "preview-menu-even"
+                ))
             except check_errors as error:
                 failures.append(f"{name}: {error}")
         for name in ("filter", "filter-click", "filter-header", "mouse", "reverse", "handle"):
@@ -170,4 +175,8 @@ if __name__ == "__main__":
     for arg in ("driver", "bundle", "fixtures", "output"):
         parser.add_argument(arg, type=Path)
     parser.add_argument("--mouse", action="store_true", help="Also test synthetic mouse gestures")
-    main(**vars(parser.parse_args()))
+    parser.add_argument("--preview-menu", action="store_true",
+                        help="Also diagnose preview popup clicks on the private desktop")
+    args = parser.parse_args()
+    main(args.driver, args.bundle, args.fixtures, args.output,
+         args.mouse or args.preview_menu, args.preview_menu)
