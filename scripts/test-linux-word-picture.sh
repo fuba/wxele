@@ -175,4 +175,60 @@ matrix = ops[i-1].split()
 assert all(abs(float(a)-b) < 0.001 for a, b in zip(matrix[:4], [45, 0, 0, 90], strict=True)), matrix
 print("Inline picture replacement verified in DOCX and PDF.")
 PY
+move 50 185
+xdotool click 1
+move 615 72
+xdotool click 1
+sleep 0.6
+move 1280 666
+xdotool click 1
+xdotool type --delay 60 Figure1
+xdotool key Return
+sleep 0.7
+xdotool key ctrl+s
+sleep 1
+python3 - "$book" "$scratch" "$1" <<'PY'
+from pathlib import Path
+from xml.etree import ElementTree as ET
+import sys, zipfile, runpy, subprocess
+book, scratch, app = map(Path, sys.argv[1:])
+pages = runpy.run_path("scripts/compare-business-prints.py")["print_pages"]
+with zipfile.ZipFile(book) as z:
+    parts = {name:z.read(name) for name in z.namelist()}
+w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+root = ET.fromstring(parts["word/document.xml"])
+first, photo, caption = root.findall(".//{*}body/{*}p")[:3]
+assert photo.find(".//{*}drawing") is not None
+assert photo.find("./{*}pPr/{*}keepNext") is not None
+assert caption.find("./{*}pPr/{*}jc").get(w+"val") == "center"
+assert "".join(caption.itertext()).strip() == "Figure1"
+def placement(path):
+    pdf = path.with_suffix(".pdf")
+    subprocess.run([app,"--export-print",path,pdf],check=True,stdout=subprocess.DEVNULL)
+    result = pages(pdf)
+    image, = [i for i,ops in enumerate(result)
+              if any(isinstance(o,tuple) and o[0]=="picture" for o in ops)]
+    label, = [i for i,ops in enumerate(result)
+              if "Figure1" in "".join(o for o in ops if isinstance(o,str))]
+    return image,label
+assert placement(book) == (0,0)
+# Leave room for the picture alone, then compare with keepNext disabled.
+ET.register_namespace("w",w[1:-1])
+ET.register_namespace("r","http://schemas.openxmlformats.org/officeDocument/2006/relationships")
+def probe(enabled, space):
+    first.find("./{*}pPr/{*}spacing").set(w+"after",str(space))
+    photo.find("./{*}pPr/{*}keepNext").set(w+"val",str(enabled))
+    path = scratch/"boundary.docx"
+    with zipfile.ZipFile(path,"w") as z:
+        for name,data in parts.items():
+            z.writestr(name, ET.tostring(root) if name=="word/document.xml" else data)
+    return placement(path)
+for space in range(13200,11999,-100):
+    if probe(0,space)==(0,1):
+        assert probe(1,space)==(1,1)
+        print("DOCX caption verified with page-boundary control at",space,"twips")
+        break
+else:
+    raise AssertionError("No isolated caption in control document")
+PY
 ISOLATED

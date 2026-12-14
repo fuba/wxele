@@ -7,6 +7,7 @@ pub(super) struct Panel {
     selection: inline_picture::Selection,
     preview: image::Handle,
     pub width: String,
+    pub caption: String,
     page: Option<PageView>,
 }
 
@@ -51,6 +52,7 @@ impl App {
                 self.word_picture_panel = Some(Panel {
                     page,
                     selection,
+                    caption: String::new(),
                     preview,
                     width,
                 });
@@ -75,6 +77,36 @@ impl App {
                 None,
             );
         }
+    }
+
+    pub(super) fn caption_word_picture(&mut self) {
+        let Some(panel) = &self.word_picture_panel else { return };
+        let mut next = self.doc().clone();
+        if let Err(error) = inline_picture::caption(&mut next, &panel.selection, &panel.caption) {
+            self.status = error;
+            return;
+        }
+        let position = match &next.content {
+            crate::model::Content::Text(ps) => {
+                let i = panel.selection.paragraph + 1;
+                iced::widget::text_editor::Position {
+                    line: ps[..i].iter().map(|p| 1 + p.text.matches('\n').count()).sum(),
+                    column: ps[i].text.len(),
+                }
+            }
+            _ => return,
+        };
+        self.checkpoint(false);
+        *self.doc_mut() = next;
+        self.preview = false;
+        self.sync();
+        self.editor.move_to(iced::widget::text_editor::Cursor {
+            position,
+            selection: None,
+        });
+        self.sync_paragraph_format();
+        self.status = "画像の段落の下に図の説明を追加しました".into();
+        self.persist();
     }
 
     pub(super) fn replace_word_picture(&mut self) {
@@ -183,7 +215,12 @@ impl App {
             button("本文から削除")
                 .style(button::danger)
                 .on_press(Message::ChangeWordPicture(true)),
-            button("画像を差し替え…").on_press(Message::ReplaceWordPicture)
+            button("画像を差し替え…").on_press(Message::ReplaceWordPicture),
+            text_input("例  図1　売上推移", &panel.caption)
+                .on_input(Message::WordPictureCaption)
+                .on_submit(Message::InsertWordPictureCaption),
+            button("段落の下に説明を追加")
+                .on_press_maybe((!panel.caption.trim().is_empty()).then_some(Message::InsertWordPictureCaption))
         ]
         .spacing(12)
         .padding(12);

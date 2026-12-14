@@ -471,3 +471,69 @@ fn discard_unshared_image(
     }
     Ok(())
 }
+
+pub(crate) fn caption(doc: &mut Document, selection: &Selection, label: &str) -> Result<()> {
+    let index = selection.paragraph;
+    let label = label.trim();
+    if label.is_empty() || label.chars().any(char::is_control) {
+        return Err("図の説明を1行で入力してください".into());
+    }
+    if doc.read_only || section_vertical(doc, index)? {
+        return Err("横書きの編集可能な本文で図の説明を追加してください".into());
+    }
+    let mut package = write(doc)?;
+    let mut root = package.get("word/document.xml")?;
+    let body = root.child_ns_mut("body", W).ok_or(UNSUPPORTED)?;
+    let mut paragraphs = Vec::new();
+    body_paragraphs(body, &mut paragraphs);
+    let target = *paragraphs.get(index).ok_or(UNSUPPORTED)?;
+    let pos = body.children.iter().position(|node| {
+        matches!(node, Node::Element(e) if std::ptr::eq(e, target))
+    }).ok_or("表やコンテンツ枠の中には図の説明を追加できません")?;
+    if target.child_ns("pPr", W).is_some_and(|p| p.child_ns("sectPr", W).is_some()) {
+        return Err("セクション区切りと同じ段落には図の説明を追加できません".into());
+    }
+    let (_, drawing) = pictures(target).nth(selection.ordinal).ok_or(UNSUPPORTED)?;
+    if drawing.bytes() != selection.source {
+        return Err("画像が変更されました。選択し直してください".into());
+    }
+    let mut depth = 0usize;
+    for p in &paragraphs[..=index] {
+        let mut fields = Vec::new();
+        p.all("fldChar", &mut fields);
+        for field in fields {
+            match field.attr("w:fldCharType") {
+                Some("begin") => depth += 1,
+                Some("end") => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+    }
+    if depth != 0 {
+        return Err("フィールドの途中には図の説明を追加できません".into());
+    }
+    let Node::Element(p) = &mut body.children[pos] else { unreachable!() };
+    if p.child_ns("pPr", W).is_none() {
+        p.children.insert(0, Node::Element(p.new_child("pPr")));
+    }
+    let props = p.child_ns_mut("pPr", W).unwrap();
+    set_value_property(props, "keepNext", "1");
+    order_paragraph_properties(props);
+    let mut format = ParagraphFormat::default();
+    format.alignment = ParagraphAlignment::Center;
+    format.pagination.keep_lines = true;
+    let caption = paragraph(&Paragraph {
+        text: label.into(),
+        style: Style { size: 10., ..Default::default() },
+        format,
+        page_break_before: false,
+    });
+    body.children.insert(pos + 1, Node::Element(caption));
+    package.put("word/document.xml", &root);
+    let xml = String::from_utf8(root.bytes()).expect("XML is UTF-8");
+    let parsed = read(package)?;
+    doc.content = parsed.content;
+    doc.word_document_xml = Some(std::sync::Arc::new(xml));
+    doc.dirty = true;
+    Ok(())
+}

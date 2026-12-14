@@ -945,6 +945,21 @@ mod format_editor_tests {
         assert_eq!(bounds(app.doc(), 1)[2..], [108., 54.]);
         let _ = app.update(Message::Undo);
         assert_eq!(bounds(app.doc(), 1), second);
+        let _ = app.update(Message::BrowseWordPicture(0));
+        let _ = app.update(Message::WordPictureCaption("図1　写真 <A> 🌸".into()));
+        let _ = app.update(Message::InsertWordPictureCaption);
+        assert!(app.status.contains("説明を追加"), "{}", app.status);
+        assert_eq!(app.document_paragraph_index(), Some(1));
+        let Content::Text(ps) = &app.doc().content else { unreachable!() };
+        assert_eq!(ps[1].text, "図1　写真 <A> 🌸");
+        assert!(ps[0].format.pagination.keep_next);
+        assert!(ps[1].format.pagination.keep_lines);
+        assert_eq!(ps[1].format.alignment, crate::model::ParagraphAlignment::Center);
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.editor.text(), "前後");
+        assert_eq!(bounds(app.doc(), 1), second);
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.editor.text(), "前後\n図1　写真 <A> 🌸");
     }
 
     #[test]
@@ -41789,6 +41804,8 @@ pub enum Message {
     EditWordPictureWidth(String),
     ChangeWordPicture(bool),
     ReplaceWordPicture,
+    WordPictureCaption(String),
+    InsertWordPictureCaption,
     DragWordPicture(f32),
     WordTableRow(WordTableRowEdit),
     WordTableCellFocus(usize),
@@ -57338,6 +57355,12 @@ impl App {
                     panel.width = width;
                 }
             }
+            Message::WordPictureCaption(label) => {
+                if let Some(panel) = &mut self.word_picture_panel {
+                    panel.caption = label;
+                }
+            }
+            Message::InsertWordPictureCaption => self.caption_word_picture(),
             Message::ReplaceWordPicture => self.replace_word_picture(),
             Message::ChangeWordPicture(remove) => self.change_word_picture(remove),
             Message::DragWordPicture(width) => {
