@@ -1,3 +1,4 @@
+pub(crate) use word::editor_labels;
 mod font_fallback;
 mod word;
 mod word_text;

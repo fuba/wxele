@@ -1,3 +1,4 @@
+pub(crate) use lists::editor_labels;
 mod headers;
 mod lists;
 pub(super) mod tables;

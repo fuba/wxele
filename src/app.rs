@@ -21328,11 +21328,16 @@ mod format_editor_tests {
         select(&mut app, 0, 2);
         let _ = app.update(Message::WordList(Decimal));
         assert_eq!(output(app.doc()), "1.Alpha2.BetaGammaDelta");
+        assert_eq!(app.word_editor.marker(1), Some("2."));
+        assert_eq!(app.word_editor.marker(2), None);
         let _ = app.update(Message::Undo);
         assert_eq!(numbering(app.doc()), vec![None; 4]);
+        assert_eq!(app.word_editor.padding().left, 10.);
         assert!(!app.doc().word_parts.contains_key("word/numbering.xml"));
         let _ = app.update(Message::Redo);
         assert_eq!(output(app.doc()), "1.Alpha2.BetaGammaDelta");
+        assert_eq!(app.word_editor.marker(1), Some("2."));
+        assert_eq!(app.word_editor.marker(2), None);
         select(&mut app, 1, 2);
         let _ = app.update(Message::WordList(Demote));
         assert_eq!(output(app.doc()), "1.Alpha1.BetaGammaDelta");
@@ -21343,6 +21348,8 @@ mod format_editor_tests {
         for (kind, marker) in [(Bullet, "•"), (Alphabet, "a)"), (Japanese, "第一項")] {
             select(&mut app, 1, 2);
             let _ = app.update(Message::WordList(kind));
+            assert_eq!(app.word_editor.marker(1), Some(marker));
+            assert_eq!(app.word_editor.marker(2), Some("2."));
             let package = formats::docx::write(app.doc()).unwrap();
             let rels = package.get("word/_rels/document.xml.rels").unwrap();
             assert_eq!(rels.elements().filter(|e| e.attr("Type").is_some_and(|s| s.ends_with("/numbering"))).count(), 1);
@@ -58448,7 +58455,7 @@ impl App {
                         self.checkpoint(false);
                         self.tabs[self.active].doc = next;
                         self.clear_preview_pages();
-                        self.status = "リストを更新しました。印刷プレビューで番号を確認できます".into();
+                        self.status = "リストを更新しました".into();
                         self.persist();
                     }
                     Ok(false) => {}
@@ -71225,7 +71232,7 @@ impl App {
                     .on_action(Message::Editor)
                     .key_binding(word_editor::binding)
                     .size(16)
-                    .padding([6, 10])
+                    .padding(self.word_editor.padding())
                     .style(|theme, status| {
                         let mut style = text_editor::default(theme, status);
                         style.background = iced::Background::Color(Color::WHITE);
@@ -71236,7 +71243,7 @@ impl App {
                     .height(Length::Fill);
                 column![]
                     .extend(self.word_table_panel())
-                    .push(row![editor].extend(self.picture_sidebar()).height(Length::Fill))
+                    .push(row![self.word_editor.decorate(editor.into())].extend(self.picture_sidebar()).height(Length::Fill))
                     .height(Length::Fill)
                     .into()
             }

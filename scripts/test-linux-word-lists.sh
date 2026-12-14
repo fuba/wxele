@@ -36,8 +36,32 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1460 940
 sleep 1
+# This fixture keeps a three-character Japanese marker on an untouched
+# paragraph. The gutter stays the same width throughout the edits.
+check_labels() {
+echo "Checking visible list markers: $1"
+python3 - "$window" "$1" <<'PY'
+import ctypes as c, sys
+x = c.CDLL("libX11.so.6")
+x.XOpenDisplay.restype = x.XGetImage.restype = c.c_void_p
+display = c.c_void_p(x.XOpenDisplay(None))
+sample = c.c_void_p(x.XGetImage(display, int(sys.argv[1]), 0, 150, 64, 180, -1, 2))
+assert sample.value
+for row, expected in enumerate(sys.argv[2]):
+    top = round(2 + row * 20.8)
+    ink = [i for j in range(top, top+20) for i in range(5,63)
+           if (x.XGetPixel(sample,i,j) & 255) < 140]
+    actual = '-' if not ink else 'J' if min(ink) < 25 else 'L' if min(ink) < 42 else 'N'
+    assert actual == expected, (row, expected, actual, min(ink,default=None))
+PY
+}
+check_labels NLLJNNL
 xdotool mousemove --window "$window" 700 350 click 1
 sleep 0.4
+xdotool key --delay 180 ctrl+a ctrl+c
+sleep 0.4
+copied=$(timeout 3 xclip -selection clipboard -o | tr -d '\r')
+[[ "$copied" == $'Overview\nPlan\nReport\n資料\nNote\nNext\nAgain' ]] || { printf '%q\n' "$copied"; exit 1; }
 xdotool key --delay 180 ctrl+Home End
 xdotool type --delay 120 'X'
 sleep 0.5
@@ -51,6 +75,7 @@ xdotool type --delay 100 'Added'
 sleep 0.4
 xdotool key ctrl+s
 sleep 1
+check_labels NNLLJNNL
 "$1" --export-print "$book" "$scratch/split.pdf"
 # Replace the first two paragraphs only. A selection ending at the
 # beginning of the third paragraph must leave its list reference intact.
@@ -66,12 +91,14 @@ click 238 86
 click 230 198
 xdotool key ctrl+s
 sleep 1
+check_labels JJLLJNNL
 "$1" --export-print "$book" "$scratch/japanese.pdf"
 cp "$book" "$scratch/japanese.docx"
 click 238 86
 click 230 313
 xdotool key ctrl+s
 sleep 1
+check_labels --LLJNNL
 "$1" --export-print "$book" "$scratch/cleared.pdf"
 python3 -B - "$scratch" <<'PY'
 from pathlib import Path
@@ -102,4 +129,22 @@ with zipfile.ZipFile(root/'edited.docx') as book:
     assert len(doc.findall('.//{*}numPr')) == 6
     assert ''.join(t.text or '' for t in doc.findall('.//{*}t')) == 'OverviewXPlanReport資料NoteNextAgain'
 PY
+# A paragraph taller than the viewport keeps a single marker, even after
+# scrolling its first wrapped line offscreen and returning to the beginning.
+xdotool mousemove --window "$window" 700 350 click 1
+xdotool key --delay 150 ctrl+Home Down Down Home
+python3 -c 'print("wrapped text " * 1200, end="")' | xclip -selection clipboard -silent 2>/dev/null
+xdotool key ctrl+v
+sleep 1
+xdotool key ctrl+Home
+sleep 0.7
+check_labels --L-----
+xdotool key Page_Down
+sleep 0.4
+xdotool click --repeat 5 --delay 100 5
+sleep 0.7
+check_labels --------
+xdotool key ctrl+Home
+sleep 0.7
+check_labels --L-----
 ISOLATED

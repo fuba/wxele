@@ -204,6 +204,7 @@ impl super::App {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Line {
+    marker: Option<String>,
     cumulative: [usize; 2],
     text: String,
     spans: Vec<(Range<usize>, Style)>,
@@ -211,7 +212,7 @@ struct Line {
     empty_style: Style,
 }
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Settings(Arc<Vec<Line>>);
+pub(super) struct Settings(Arc<Vec<Line>>, usize);
 impl Settings {
     pub(super) fn matches_paragraph_style(&self, line: usize, style: &Style) -> bool {
         self.0
@@ -223,9 +224,16 @@ impl Settings {
             return Ok(Self::default());
         };
         let rich = word_runs::read(doc, paragraphs)?;
+        let mut labels = crate::layout::editor_labels(doc, paragraphs).into_iter();
+        let mut width = 0;
         let mut cumulative = [0; 2];
         let mut lines = Vec::new();
         for (index, paragraph) in paragraphs.iter().enumerate() {
+            let mut marker = labels.next().flatten();
+            if let Some(label) = &marker {
+                let pixels: usize = label.chars().map(|c| if c.is_ascii() { 10 } else { 17 }).sum();
+                width = width.max((pixels + 10).clamp(34, 150));
+            }
             let mut offset = 0;
             for value in paragraph.text.split('\n') {
                 let range = offset..offset + value.len();
@@ -271,6 +279,7 @@ impl Settings {
                 };
                 count_characters(value, &mut cumulative);
                 lines.push(Line {
+                    marker: marker.take(),
                     cumulative,
                     text: value.into(),
                     spans,
@@ -280,7 +289,7 @@ impl Settings {
                 offset += value.len() + 1;
             }
         }
-        Ok(Self(Arc::new(lines)))
+        Ok(Self(Arc::new(lines), width))
     }
     pub(super) fn ruby_at(&self, cursor: Cursor) -> Option<&str> {
         self.ruby_run_at(cursor).map(|ruby| ruby.reading.as_str())
@@ -788,3 +797,4 @@ fn counts_selected_unicode_clusters_across_lines_in_both_directions() {
     count_characters("漢\t字\r\n\u{b}\u{c}", &mut counts);
     assert_eq!(counts, [2, 2]);
 }
+mod gutter;

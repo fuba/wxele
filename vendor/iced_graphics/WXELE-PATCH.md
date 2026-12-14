@@ -27,3 +27,8 @@ render references surviving an editor edit and drop. Actual Iced GPU captures of
 the document and slide views provide visual verification.
 
 No JavaScript, Node.js, C/C++ renderer, or new runtime engine is introduced.
+
+The scoped visible_line_starts helper reports the first shaped row of each
+visible logical line during editor drawing. The DOCX gutter uses those positions
+to follow wrapping and scrolling without inserting labels into editable text.
+No positions or document data are retained after the draw call.

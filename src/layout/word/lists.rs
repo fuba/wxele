@@ -92,7 +92,7 @@ impl List<'_> {
     }
 }
 
-pub(super) fn prepare(root: &Element, paragraphs: &mut [Paragraph]) {
+fn counter<'a>(root: &'a Element) -> impl FnMut(Option<(u32, u8)>) -> Option<(String, Level<'a>, u8)> {
     let mut definitions = HashMap::new();
     let mut instances = HashMap::new();
     for element in root.elements().filter(|e| e.namespace_uri() == Some(W)) {
@@ -106,11 +106,10 @@ pub(super) fn prepare(root: &Element, paragraphs: &mut [Paragraph]) {
         }
     }
     let mut lists = HashMap::new();
-    for paragraph in paragraphs {
-        let Some((id, depth)) = paragraph.format.word_numbering else { continue };
-        let Some(instance) = instances.get(&id) else { continue };
-        let Some(base) = val(instance, "abstractNumId")
-            .and_then(|v| definitions.get(&v.parse::<u32>().ok()?)) else { continue };
+    move |numbering| {
+        let (id, depth) = numbering?;
+        let instance = instances.get(&id)?;
+        let base = definitions.get(&val(instance, "abstractNumId")?.parse::<u32>().ok()?)?;
         let list = lists.entry(id).or_insert_with(|| {
             let mut list = List::default();
             for (node, tag) in [(base, "lvl"), (instance, "lvlOverride")] {
@@ -128,9 +127,28 @@ pub(super) fn prepare(root: &Element, paragraphs: &mut [Paragraph]) {
             list
         });
         let index = usize::from(depth);
-        let Some(&level) = list.levels.get(index) else { continue };
-        if level.base.is_none() && level.custom.is_none() { continue; }
-        let marker = list.next(index);
+        let level = *list.levels.get(index)?;
+        if level.base.is_none() && level.custom.is_none() { return None; }
+        Some((list.next(index), level, depth))
+    }
+}
+
+pub(crate) fn editor_labels(doc: &crate::model::Document, paragraphs: &[Paragraph]) -> Vec<Option<String>> {
+    if !paragraphs.iter().any(|p| p.format.word_numbering.is_some()) {
+        return Vec::new();
+    }
+    let Some(root) = crate::formats::word_package(doc)
+        .and_then(|package| crate::formats::docx::numbering_root(&package).ok().flatten())
+    else { return Vec::new() };
+    let mut next = counter(&root);
+    paragraphs.iter().map(|p| next(p.format.word_numbering)
+        .map(|item| item.0).filter(|s| !s.is_empty())).collect()
+}
+
+pub(super) fn prepare(root: &Element, paragraphs: &mut [Paragraph]) {
+    let mut next = counter(root);
+    for paragraph in paragraphs {
+        let Some((marker, level, depth)) = next(paragraph.format.word_numbering) else { continue };
         let indent = &mut paragraph.format.indent;
         let ind = level.child("pPr").and_then(|p| p.child_ns("ind", W));
         let length = |attr| ind?.attr(attr)?.parse::<f32>().ok()

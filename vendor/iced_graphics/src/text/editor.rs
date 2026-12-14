@@ -13,6 +13,26 @@ use std::borrow::Cow;
 use std::fmt;
 use std::sync::{self, Arc, RwLock};
 
+type LinePositions = Vec<(usize, f32, f32)>;
+
+std::thread_local! {
+    static POSITIONS: std::cell::RefCell<Option<LinePositions>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Draw one editor and return its visible paragraph starts as (line, top, height).
+/// Coordinates are relative to the padded text area.
+pub fn visible_line_starts(draw: impl FnOnce()) -> Vec<(usize, f32, f32)> {
+    struct Restore(Option<LinePositions>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            POSITIONS.set(self.0.take());
+        }
+    }
+    let _restore = Restore(POSITIONS.replace(Some(Vec::new())));
+    draw();
+    POSITIONS.take().unwrap_or_default()
+}
+
 /// A multi-line text editor.
 #[derive(Debug, PartialEq)]
 pub struct Editor(Option<Arc<Internal>>);
@@ -44,6 +64,19 @@ impl Editor {
     /// when creating a rendering tree.
     pub fn downgrade(&self) -> Weak {
         let editor = self.internal();
+
+        POSITIONS.with_borrow_mut(|positions| {
+            if let Some(lines) = positions {
+                let buffer = self.buffer();
+                for run in buffer.layout_runs() {
+                    let first = buffer.lines[run.line_i].layout_opt()
+                        .and_then(|rows| rows.first());
+                    if first.is_some_and(|row| std::ptr::eq(row.glyphs.as_slice(), run.glyphs)) {
+                        lines.push((run.line_i, run.line_top, run.line_height));
+                    }
+                }
+            }
+        });
 
         Weak {
             raw: Arc::downgrade(editor),
