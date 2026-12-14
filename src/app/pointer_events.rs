@@ -1,5 +1,5 @@
 use super::{Element, Message, Renderer, Theme};
-use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, renderer, widget};
+use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer, widget};
 use iced::{Event, Length, Rectangle, Size};
 
 #[derive(Default)]
@@ -109,13 +109,17 @@ impl Widget<Message, Theme, Renderer> for PointerEvents<'_> {
         viewport: &Rectangle,
         translation: iced::Vector,
     ) -> Option<iced::advanced::overlay::Element<'b, Message, Theme, Renderer>> {
-        self.content.as_widget_mut().overlay(
+        let inner = self.content.as_widget_mut().overlay(
             &mut tree.children[0],
             layout,
             renderer,
             viewport,
             translation,
-        )
+        )?;
+        Some(overlay::Element::new(Box::new(PointerOverlay {
+            inner,
+            pending: None,
+        })))
     }
 
     fn mouse_interaction(
@@ -133,6 +137,74 @@ impl Widget<Message, Theme, Renderer> for PointerEvents<'_> {
             viewport,
             renderer,
         )
+    }
+}
+
+// Iced dispatches popup events before the widget tree. Track the position
+// within this overlay batch separately: a menu can extend past its ribbon
+// and must never inherit the click that opened it.
+struct PointerOverlay<'a> {
+    inner: overlay::Element<'a, Message, Theme, Renderer>,
+    pending: Option<iced::Point>,
+}
+
+impl overlay::Overlay<Message, Theme, Renderer> for PointerOverlay<'_> {
+    fn layout(&mut self, renderer: &Renderer, bounds: Size) -> layout::Node {
+        self.inner.as_overlay_mut().layout(renderer, bounds)
+    }
+
+    fn draw(
+        &self,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+    ) {
+        self.inner.as_overlay().draw(renderer, theme, style, layout, cursor);
+    }
+
+    fn operate(
+        &mut self,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn widget::Operation,
+    ) {
+        self.inner.as_overlay_mut().operate(layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let cursor = super::canvas_event_cursor(event, cursor, layout.bounds(), false, &mut self.pending);
+        self.inner.as_overlay_mut().update(event, layout, cursor, renderer, clipboard, shell);
+    }
+
+    fn mouse_interaction(
+        &self,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.inner.as_overlay().mouse_interaction(layout, cursor, renderer)
+    }
+
+    fn overlay<'a>(
+        &'a mut self,
+        layout: Layout<'a>,
+        renderer: &Renderer,
+    ) -> Option<overlay::Element<'a, Message, Theme, Renderer>> {
+        self.inner.as_overlay_mut().overlay(layout, renderer)
+    }
+
+    fn index(&self) -> f32 {
+        self.inner.as_overlay().index()
     }
 }
 

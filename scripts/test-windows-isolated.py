@@ -64,7 +64,7 @@ def verify_preview(book, requires_second_page):
     print(f"{book}: centering and {expected} preview verified")
 
 
-def main(driver, bundle, fixtures, output, mouse, preview_menu):
+def main(driver, bundle, fixtures, output, mouse):
     output.mkdir()
     def run(source, name, *flags):
         destination = output / name
@@ -146,8 +146,7 @@ def main(driver, bundle, fixtures, output, mouse, preview_menu):
         source = output / "preview.xlsx"
         preview_fixture(source)
         cases = ["preview-all", "preview-current", "preview-even", "preview-clear"]
-        if preview_menu:
-            cases.extend(["preview-menu-even", "preview-menu-both"])
+        cases.extend(["preview-menu-even", "preview-menu-both"])
         for name in cases:
             try:
                 book = run(source, name, "--" + name) / "sales.xlsx"
@@ -167,7 +166,7 @@ def main(driver, bundle, fixtures, output, mouse, preview_menu):
         sys.exit("\n".join(failures))
     print("Six Windows GUI captures and ten keyboard edits verified.")
     if mouse:
-        print("Column filters, forward and reverse selection, fill handle and column resizing verified.")
+        print("Preview page menu, column filters, forward and reverse selection, fill handle and column resizing verified.")
 
 
 if __name__ == "__main__":
@@ -175,8 +174,6 @@ if __name__ == "__main__":
     for arg in ("driver", "bundle", "fixtures", "output"):
         parser.add_argument(arg, type=Path)
     parser.add_argument("--mouse", action="store_true", help="Also test synthetic mouse gestures")
-    parser.add_argument("--preview-menu", action="store_true",
-                        help="Also diagnose preview popup clicks on the private desktop")
-    args = parser.parse_args()
-    main(args.driver, args.bundle, args.fixtures, args.output,
-         args.mouse or args.preview_menu, args.preview_menu)
+    parser.add_argument("--preview-menu", dest="mouse", action="store_true",
+                        help="Alias for --mouse, which now includes preview menus")
+    main(**vars(parser.parse_args()))
