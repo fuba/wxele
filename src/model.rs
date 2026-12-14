@@ -1844,6 +1844,8 @@ pub struct Sheet {
     pub hidden_rows: BTreeSet<u32>,
     #[serde(skip)]
     pub(crate) filtered_print_rows: BTreeSet<u32>,
+    #[serde(skip)]
+    pub(crate) saved_filter_bodies: Vec<PrintArea>,
     #[serde(default)]
     pub hidden_columns: BTreeSet<u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -2184,6 +2186,7 @@ impl Sheet {
             default_column_width: default_column_width(),
             hidden_rows: BTreeSet::new(),
             filtered_print_rows: BTreeSet::new(),
+            saved_filter_bodies: Vec::new(),
             hidden_columns: BTreeSet::new(),
             column_outline_levels: BTreeMap::new(),
             collapsed_columns: BTreeSet::new(),
@@ -7981,6 +7984,7 @@ impl Document {
             sheet.date_system = self.date_system;
             sheet.normal_font.clone_from(&normal_font);
             sheet.filtered_print_rows.clear();
+            sheet.saved_filter_bodies.clear();
             if !sheet.pivot_missing_cells.is_empty() {
                 sheet.pivot_missing_cells = Default::default();
             }
@@ -8045,7 +8049,7 @@ impl Document {
             calc = model;
         }
         if let Some(package) = self.package.as_deref() {
-            let (tables, filtered_rows) = crate::formats::pivot_cache::calculation_tables(
+            let (tables, filtered_rows, bodies) = crate::formats::pivot_cache::calculation_tables(
                 package,
                 &self.pivot_record_edits,
                 sheets,
@@ -8066,6 +8070,11 @@ impl Document {
                     && let Some(sheet) = sheets.get_mut(sheet as usize)
                 {
                     sheet.filtered_print_rows.insert(row as u32);
+                }
+            }
+            if input.is_none() {
+                for (index, body) in bodies {
+                    sheets[index].saved_filter_bodies.push(body);
                 }
             }
             calc.set_subtotal_filtered_rows(filtered_rows);

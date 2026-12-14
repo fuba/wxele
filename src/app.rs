@@ -10233,7 +10233,7 @@ mod format_editor_tests {
         package.put(part, &sheet);
         let mut doc = xlsx::read(package).unwrap();
         doc.recalculate();
-        for (start, end) in [((6, 2), (6, 2)), ((1, 2), (5, 2))] {
+        for (start, end) in [((6, 2), (6, 2)), ((1, 2), (5, 2)), ((2, 2), (4, 2))] {
             app.tabs[app.active].doc = doc.clone();
             app.sync_cell();
             app.select_cells(start, end);
@@ -10248,6 +10248,25 @@ mod format_editor_tests {
             let Content::Sheets(ss) = &saved.content else { unreachable!() };
             assert_eq!(ss[0].cells["B6"].value, "630");
         }
+    }
+
+    #[test]
+    fn auto_sum_includes_hidden_edges_but_preserves_existing_totals() {
+        let mut app = app();
+        app.paste_sheet("地域\t金額\n西\t90\n東\t2\n東\t3\n西\t40\n合計\t=SUM(B2:B5)", None);
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        ss[0].hidden_rows.extend([2, 5]);
+        ss[0].filtered_print_rows.extend([2, 5]);
+        ss[0].saved_filter_bodies.push((2, 1, 5, 2));
+        app.select_cells((3, 2), (4, 2));
+        assert!(app.insert_auto_sum().unwrap_err().contains("B6"));
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        assert_eq!(ss[0].cells["B6"].input, "=SUM(B2:B5)");
+        ss[0].cells.remove("B6");
+        app.insert_auto_sum().unwrap();
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cells["B6"].input, "=SUBTOTAL(109,B2:B5)");
+        assert_eq!(ss[0].cells["B6"].value, "5");
     }
 
     #[test]

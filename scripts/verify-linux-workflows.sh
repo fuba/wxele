@@ -94,6 +94,7 @@ run_case table-sort unique
 run_case table-sort append
 run_case table-sort paste
 run_case auto-sum saved-filter
+run_case auto-sum filtered-tail
 run_case column-filter keyboard
 run_case column-filter sort
 run_case column-filter fill

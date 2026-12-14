@@ -4303,8 +4303,10 @@ pub(crate) fn calculation_tables(
 ) -> (
     std::collections::HashMap<String, ironcalc_base::types::Table>,
     std::collections::HashMap<(u32, i32), bool>,
+    Vec<(usize, crate::model::PrintArea)>,
 ) {
     use ironcalc_base::types::{Table, TableColumn};
+    let mut bodies = Vec::new();
     let mut result = std::collections::HashMap::new();
     let mut filtered_rows = std::collections::HashMap::new();
     let mut constants = FilterConstants::default();
@@ -4350,6 +4352,10 @@ pub(crate) fn calculation_tables(
                     .flatten();
                 if let Some(first) = u32::checked_add(top, headers).filter(|&first| first <= bottom)
                 {
+                    // Exclude both the header and any table totals from the data body.
+                    if sheet.hidden_rows.range(first..=bottom).next().is_some() {
+                        bodies.push((sheet_index, (first, bounds.1, bottom, bounds.3)));
+                    }
                     for &row in sheet.hidden_rows.range(first..=bottom) {
                         let filtered = !filters.as_ref().is_some_and(|filters| {
                             !filters.is_empty()
@@ -4450,7 +4456,7 @@ pub(crate) fn calculation_tables(
             );
         }
     }
-    (result, filtered_rows)
+    (result, filtered_rows, bodies)
 }
 
 fn totals_reference(formula: &str) -> Option<(&str, Option<u32>, &str)> {
