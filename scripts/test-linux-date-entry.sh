@@ -62,6 +62,17 @@ keys ctrl+Return
 # Reopen the date in the inline editor and replace just the last day digit.
 keys ctrl+Home Down Down Down Down F2 End BackSpace
 enter 2
+# A6:B6 contain clock values. Edit the minutes through F2 before subtracting.
+keys ctrl+Home Down Down Down Down Down
+enter 9:31
+keys Up F2 End BackSpace
+enter 0
+keys Up Right
+enter 18:00:15
+keys Up Right
+enter '=ROUND((B6-A6)*86400,0)'
+keys Up Right
+enter '=COUNT(A6:B6)'
 keys ctrl+s
 book="$scratch/book.xlsx"
 for attempt in {1..60}; do
@@ -79,9 +90,14 @@ print({key:(cell["input"],cell["display"]) for key,cell in cells.items()})
 for key,expected in {"A2":"2024/02/29","B2":"2024-03-02","A4":"2026/04/01","A5":"2026/04/02"}.items():
     assert cells[key]["value_type"] == 1 and cells[key]["display"] == expected, key
 assert cells["C2"]["value"] == "2"
+for key,expected in {"A6":"09:30","B6":"18:00:15"}.items():
+    assert cells[key]["value_type"] == 1 and cells[key]["display"] == expected, key
+assert cells["D6"]["value"] == "2", cells["D6"]
+assert cells["C6"]["value"] == "30615", cells["C6"]
 assert cells["D2"]["value_type"] == 2 and cells["D2"]["value"] == "2024/2/29"
 assert cells["A3"]["value_type"] == 2 and cells["A3"]["value"] == "2023/2/29"
 text = "".join(v for v in runpy.run_path("scripts/compare-business-prints.py")["commands"](root/"report.pdf") if isinstance(v,str))
+assert "09:30" in text and "18:00:15" in text, text
 assert "2024/02/29" in text and "2024-03-02" in text and "2026/04/01" in text and "2026/04/02" in text, text
 PY
 ISOLATED

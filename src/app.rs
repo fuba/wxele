@@ -32923,6 +32923,48 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn clock_entries_are_numeric_across_epochs_and_roundtrip_both_excel_formats() {
+        use crate::date_format::DateSystem;
+        for system in [DateSystem::Excel1900, DateSystem::Excel1904] {
+            let mut app = app();
+            app.doc_mut().date_system = system;
+            let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+            ss[0].ensure_cell(1, 3).style.number_format = "@".into();
+            ss[0].ensure_cell(1, 4).style.number_format = "hh:mm".into();
+            app.select_cells((1, 1), (1, 4));
+            app.cell_input = "９：３０：１５".into();
+            app.commit_range().unwrap();
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            assert_eq!(ss[0].cells["A1"].display, "09:30:15");
+            assert_eq!(ss[0].cells["C1"].value, "９：３０：１５");
+            assert_eq!(ss[0].cells["D1"].display, "09:30");
+            assert_eq!(ss[0].cells["D1"].editor_input(system), "09:30:15");
+            let _ = app.update(Message::Undo);
+            for (col, input) in [(1, "9:30"), (2, "18:00:15"), (3, "'9:30"), (4, "00:00")] {
+                app.select_cells((2, col), (2, col));
+                app.cell_input = input.into();
+                app.commit();
+            }
+            for ext in ["xls", "xlsx"] {
+                let path = std::env::temp_dir().join(format!("{}.{ext}", crate::model::new_chart_id()));
+                formats::save(&mut app.doc().clone(), &path).unwrap();
+                let doc = formats::open(&path).unwrap();
+                std::fs::remove_file(path).unwrap();
+                let Content::Sheets(ss) = &doc.content else { panic!() };
+                for (key, display) in [("A2", "09:30"), ("B2", "18:00:15"), ("D2", "00:00")] {
+                    let cell = &ss[0].cells[key];
+                    assert_eq!(cell.value_type, 1, "{ext} {key}");
+                    assert_eq!(cell.display, display, "{ext} {key}");
+                }
+                assert_eq!(ss[0].cells["C2"].value_type, 2);
+            }
+        }
+        for bad in ["24:00", "1:60", "12:00:60", "1:2", "+1:00", "1:00:", "1:2:3"] {
+            assert!(crate::date_format::typed_time(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
     fn typed_dates_follow_epoch_and_preserve_text_cells_and_custom_formats() {
         use crate::date_format::DateSystem;
         for (system, serial) in [(DateSystem::Excel1900, "45351"), (DateSystem::Excel1904, "43889")] {

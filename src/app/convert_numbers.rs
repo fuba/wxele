@@ -197,17 +197,26 @@ pub(super) fn typed_date(
     input: &str,
     system: crate::date_format::DateSystem,
 ) -> Option<(String, String)> {
-    if input.len() < 8
-        || input.starts_with(['=', '\''])
-        || !input.contains(['/', '-', '年', '.', '．', '／', '－'])
-    {
+    if input.starts_with(['=', '\'']) {
         return None;
     }
-    let (value, mut format) = crate::date_format::imported_date(input, system)?;
+    let time = !input.contains(['/', '-', '年', '.', '．', '／', '－']);
+    let (value, mut format) = if time {
+        if !input.contains([':', '：']) {
+            return None;
+        }
+        crate::date_format::typed_time(input)?
+    } else {
+        crate::date_format::imported_date(input, system)?
+    };
     if let Some(style) = sheet.cell_style(row, col) {
         let current = &style.number_format;
         if !current.is_empty() && !current.eq_ignore_ascii_case("General") {
-            if !crate::date_format::is_calendar_format(current) {
+            if !(if time {
+                crate::date_format::is_time_format(current)
+            } else {
+                crate::date_format::is_calendar_format(current)
+            }) {
                 return None;
             }
             format.clone_from(current);
@@ -242,6 +251,17 @@ impl App {
 impl Cell {
     fn editable_date(&self, system: crate::date_format::DateSystem) -> Option<String> {
         let serial = self.input.parse::<f64>().ok()?;
+        if self.value_type == 1 && (0.0..1.0).contains(&serial)
+            && crate::date_format::is_time_format(&self.style.number_format)
+        {
+            for format in ["hh:mm", "hh:mm:ss"] {
+                let text = crate::date_format::format_date(serial, format, system)?;
+                if crate::date_format::typed_time(&text)?.0.parse::<f64>().ok()? == serial {
+                    return Some(text);
+                }
+            }
+            return None;
+        }
         if self.value_type != 1
             || !crate::date_format::is_calendar_format(&self.style.number_format)
         {
@@ -273,7 +293,7 @@ impl Cell {
         system: crate::date_format::DateSystem,
     ) -> bool {
         self.has_user_input(text)
-            || (text.contains('/') && self.editable_date(system).as_deref() == Some(text))
+            || (text.contains(['/', ':']) && self.editable_date(system).as_deref() == Some(text))
     }
 }
 

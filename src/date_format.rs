@@ -512,6 +512,37 @@ fn is_minute_field(tokens: &[Token], index: usize, width: usize) -> bool {
             || tokens[index + 1..].iter().find_map(field) == Some('s'))
 }
 
+pub(crate) fn is_time_format(format: &str) -> bool {
+    !is_calendar_format(format) && tokens(format).is_some_and(|(tokens, _)| {
+        tokens.iter().any(|t| matches!(t, Token::Field('h' | 's', _) | Token::Elapsed(..)))
+    })
+}
+
+// Keep clock entry separate from date import: identifiers in CSV and
+// existing text cells must not change type merely because they contain ':'.
+pub(crate) fn typed_time(input: &str) -> Option<(String, String)> {
+    let text: String = input.trim().chars().map(|ch| match ch {
+        '０'..='９' | '：' => char::from_u32(ch as u32 - 0xfee0).unwrap(),
+        _ => ch,
+    }).collect();
+    let mut fields = text.split(':');
+    let hour = fields.next()?;
+    let minute = fields.next()?;
+    let second = fields.next();
+    if fields.next().is_some() || !(1..=2).contains(&hour.len())
+        || minute.len() != 2 || second.is_some_and(|s| s.len() != 2)
+        || !text.bytes().all(|b| b.is_ascii_digit() || b == b':')
+    {
+        return None;
+    }
+    let time = chrono::NaiveTime::from_hms_opt(
+        hour.parse().ok()?, minute.parse().ok()?, second.unwrap_or("00").parse().ok()?,
+    )?;
+    let serial = f64::from(time.num_seconds_from_midnight()) / 86400.;
+    let format = if second.is_some() { "hh:mm:ss" } else { "hh:mm" };
+    Some((serial.to_string(), format.into()))
+}
+
 pub(crate) fn is_calendar_format(format: &str) -> bool {
     tokens(format).is_some_and(|(tokens, _)| {
         tokens.iter().enumerate().any(|(index, token)| match token {
