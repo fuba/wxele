@@ -10952,6 +10952,51 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn auto_sum_avoids_counting_detail_and_subtotals_twice() {
+        let mut app = app();
+        app.paste_sheet("明細\t一月\t二月\t合計\n東\t2\t10\n西\t3\t20\n小計\t=ROUND(SUBTOTAL(9,B2:B3),0)\t=SUBTOTAL(9,C2:C3)", None);
+        app.select_cells((1, 1), (5, 4));
+        app.insert_auto_sum().unwrap();
+        assert!(app.status.contains("SUBTOTAL"), "{}", app.status);
+        for ext in ["xls", "xlsx"] {
+            let path = std::env::temp_dir().join(format!("total-{}.{ext}", new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let mut doc = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            doc.recalculate();
+            let Content::Sheets(ss) = &doc.content else { unreachable!() };
+            for (key, value) in [("D2", 12.), ("D3", 23.), ("D4", 35.), ("B5", 5.), ("C5", 30.), ("D5", 35.)] {
+                let cell = &ss[0].cells[key];
+                assert_eq!(cell.number(), Some(value), "{ext} {key} {}", cell.input);
+            }
+        }
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert!(ss[0].cell(5, 4).is_none_or(|cell| cell.input.is_empty()));
+        app.select_cells((5, 2), (5, 2));
+        app.insert_auto_sum().unwrap();
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cells["B5"].input, "=SUBTOTAL(9,B2:B4)");
+    }
+
+    #[test]
+    fn auto_sum_handles_filtered_subtotals_and_summary_only_rows() {
+        let mut app = app();
+        app.paste_sheet("East\t2\nWest\t8\nEast\t3\nEast\t=SUBTOTAL(9,B1:B3)\t=SUBTOTAL(9,B1:B2)", None);
+        app.select_cells((4, 2), (4, 3));
+        app.insert_auto_sum().unwrap();
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cells["D4"].number(), Some(23.));
+        let _ = app.update(Message::Filter("@A=East".into()));
+        let _ = app.update(Message::ApplyFilter);
+        app.select_cells((1, 2), (4, 2));
+        app.insert_auto_sum().unwrap();
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cells["B5"].input, "=SUBTOTAL(9,B1,B3:B4)");
+        assert_eq!(ss[0].cells["B5"].number(), Some(5.));
+    }
+
+    #[test]
     fn auto_sum_keeps_filtered_references_across_reload() {
         let mut app = app();
         app.paste_sheet("East\t2\t10\nWest\t8\t90\nEast\t3\t20\nEast\t4\t30\nWest\t12\t80\nWest", None);

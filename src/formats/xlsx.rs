@@ -8989,7 +8989,7 @@ fn print_conditional_aggregate(term: &str) -> Option<(&str, &str)> {
 
 // Dynamic print ranges evaluate stored cell values without IronCalc's AST.
 // Match the same nested subtotal rule while ignoring quoted text and sheet names.
-fn print_cell_contains_subtotal(formula: &str) -> bool {
+pub(crate) fn cell_contains_subtotal(formula: &str) -> bool {
     use ironcalc_base::expressions::{
         lexer::{Lexer, LexerMode},
         token::TokenType,
@@ -9665,7 +9665,7 @@ fn evaluate_print_arithmetic(
                 for (row, _, cell) in print_cells_with_position(data_sheet, bounds) {
                     if data_sheet.row_hidden(row)
                         && (skip_hidden || data_sheet.filtered_print_rows.contains(&row))
-                        || cell.input.strip_prefix('=').is_some_and(print_cell_contains_subtotal)
+                        || cell.input.strip_prefix('=').is_some_and(cell_contains_subtotal)
                     {
                         continue;
                     }
@@ -11120,9 +11120,9 @@ fn wrapped_subtotals_do_not_inflate_grand_totals_or_print_height() {
         }
         assert_eq!(print_regions(None, 0, sheet, sheets).unwrap().areas, [PrintRegion::Cells((1, 2, 6, 2))]);
     }
-    assert!(!print_cell_contains_subtotal("'SUBTOTAL('!A1"));
-    assert!(!print_cell_contains_subtotal("OtherSUBTOTAL(A1)"));
-    assert!(print_cell_contains_subtotal("ROUND(subtotal(9,A1:A2),0)"));
+    assert!(!cell_contains_subtotal("'SUBTOTAL('!A1"));
+    assert!(!cell_contains_subtotal("OtherSUBTOTAL(A1)"));
+    assert!(cell_contains_subtotal("ROUND(subtotal(9,A1:A2),0)"));
 }
 
 #[test]

@@ -31,6 +31,32 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1460 940
 sleep 1
+if [[ ${2:-} == subtotals ]]; then
+    # Add a subtotal row and ask for both the row and column totals.
+    xdotool key --delay 150 ctrl+Home Down Down Down
+    printf '小計\t=ROUND(SUBTOTAL(9,B2:B3),0)\t=SUBTOTAL(9,C2:C3)' | xclip -selection clipboard
+    sleep 0.4
+    xdotool key ctrl+v
+    sleep 0.7
+    xdotool key --delay 150 ctrl+Home Right Down shift+Right shift+Right shift+Down shift+Down shift+Down alt+equal
+    sleep 0.8
+    xdotool key ctrl+c
+    sleep 0.5
+    actual=$(timeout 3 xclip -selection clipboard -o)
+    printf 'Totals with subtotals: %s\n' "$actual"
+    test "$actual" = $'2\t300\t302\n3\t750\t753\n5\t1050\t1055\n5\t1050\t1055'
+    xdotool key ctrl+s
+    sleep 1
+    "$binary" --inspect "$scratch/book.xlsx" >"$scratch/book.json"
+    python3 - "$scratch/book.json" <<'PY'
+import json, sys
+cells = json.load(open(sys.argv[1]))['content']['Sheets'][0]['cells']
+for key, area, expected in [('B5','B2:B4','5'), ('C5','C2:C4','1050'), ('D5','B2:C4','1055')]:
+    assert cells[key]['input'] == f'=SUBTOTAL(9,{area})', cells[key]['input']
+    assert cells[key]['value'] == expected, cells[key]['value']
+PY
+    exit 0
+fi
 if [[ ${2:-} == saved-filter || ${2:-} == filtered-tail ]]; then
     source scripts/linux-save-check.sh
     # Select just the two visible prices. C5 must receive the total in both cases.

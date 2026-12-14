@@ -2,6 +2,39 @@ use super::*;
 
 type PointRC = (u32, u32);
 
+// A selection made solely of subtotal values is itself a summary table.
+// Only skip nested totals when the selection also contains numeric detail.
+#[derive(Default, Clone, Copy)]
+struct Inputs {
+    detail: bool,
+    subtotal: bool,
+}
+
+impl Inputs {
+    fn include(&mut self, cell: &Cell) {
+        if cell.input.strip_prefix('=').is_some_and(formats::xlsx::cell_contains_subtotal) {
+            self.subtotal = true;
+        } else if cell.number().is_some() {
+            self.detail = true;
+        }
+    }
+
+    fn mixed(self) -> bool {
+        self.detail && self.subtotal
+    }
+
+    fn formula(self, start: PointRC, end: PointRC, filtered: bool) -> String {
+        let range = format!("{}:{}", address(start.0, start.1), address(end.0, end.1));
+        if filtered {
+            format!("=SUBTOTAL(109,{range})")
+        } else if self.mixed() {
+            format!("=SUBTOTAL(9,{range})")
+        } else {
+            format!("=SUM({range})")
+        }
+    }
+}
+
 // An empty inline string in XLSX is stored with just the text prefix.
 // Never overwrite a formula whose result happens to be an empty string.
 fn vacant(cell: &Cell) -> bool {
@@ -40,6 +73,7 @@ fn row_totals(
         return Ok(None);
     }
     let mut rows = std::collections::BTreeMap::new();
+    let mut row_inputs = std::collections::BTreeMap::<u32, Inputs>::new();
     let mut first = right;
     let mut last = left;
     let mut occupied = top;
@@ -53,6 +87,7 @@ fn row_totals(
             continue;
         }
         occupied = occupied.max(r);
+        row_inputs.entry(r).or_default().include(cell);
         if cell.number().is_some() {
             *rows.entry(r).or_insert(true) &= time_value(sheet, r, c);
             first = first.min(c);
@@ -76,7 +111,7 @@ fn row_totals(
         if rows[&r] {
             elapsed.push((r, right));
         }
-        formulas.push(format!("=SUM({}:{})", address(r, first), address(r, last)));
+        formulas.push(row_inputs[&r].formula((r, first), (r, last), false));
     }
     Ok(Some(((start, right), formulas.join("\n"), occupied < bottom)))
 }
@@ -113,12 +148,15 @@ fn plan(
     let formula = |r, c, y, x| {
         // Saved Excel filters have a persistent hidden-row mask. A transient
         // Wxele filter instead uses explicit references in filtered_formula.
-        let range = format!("{}:{}", address(r, c), address(y, x));
-        if c == x && sheet.filtered_print_rows.range(r..=y).next().is_some() {
-            format!("=SUBTOTAL(109,{range})")
-        } else {
-            format!("=SUM({range})")
+        let mut inputs = Inputs::default();
+        for row in r..=y {
+            for col in c..=x {
+                if let Some(cell) = sheet.display_cell(row, col) {
+                    inputs.include(cell);
+                }
+            }
         }
+        inputs.formula((r, c), (y, x), c == x && sheet.filtered_print_rows.range(r..=y).next().is_some())
     };
     if visible.is_none() && top == bottom && left == right && blank(top, left) {
         check(top, left)?;
@@ -169,6 +207,7 @@ fn plan(
     }
     // Only scan populated cells, including for a selection of entire columns.
     let mut starts = std::collections::BTreeMap::new();
+    let mut inputs = std::collections::BTreeMap::<u32, Inputs>::new();
     let mut last = top;
     for key in sheet.cells.keys().chain(sheet.pivot_missing_cells.keys()) {
         let Some((r, c)) = parse_address(key) else {
@@ -178,9 +217,13 @@ fn plan(
             continue;
         }
         last = last.max(r);
-        if numeric(r, c)
-            && visible.is_none_or(|rows| rows.contains(&r) && sheet.column_width(c) > 0.)
-        {
+        if visible.is_some_and(|rows| !rows.contains(&r) || sheet.column_width(c) <= 0.) {
+            continue;
+        }
+        if let Some(cell) = sheet.display_cell(r, c) {
+            inputs.entry(c).or_default().include(cell);
+        }
+        if numeric(r, c) {
             let (first, times) = starts.entry(c).or_insert((r, true));
             *times &= time_value(sheet, r, c);
             *first = (*first).min(r);
@@ -218,7 +261,7 @@ fn plan(
                     if let Some(cell) = sheet.cell(r, c) {
                         let formula = cell.input.trim_start().to_ascii_uppercase();
                         if formula.starts_with("=SUM(")
-                            || formula.starts_with("=SUBTOTAL(")
+                            || formula.strip_prefix('=').is_some_and(formats::xlsx::cell_contains_subtotal)
                             || formula.starts_with("=AGGREGATE(")
                         {
                             return Err(format!("{} に集計式があります", address(r, c)));
@@ -239,9 +282,10 @@ fn plan(
             elapsed.push((dest, column));
         }
         formulas.push(if let Some(rows) = visible {
-            filtered_formula(rows, start, last, column, limits.0 == 65536)?
+            filtered_formula(rows, start, last, column, limits.0 == 65536, inputs[&column].mixed())?
         } else {
-            formula(start, column, last, column)
+            let filtered = sheet.filtered_print_rows.range(start..=last).next().is_some();
+            inputs[&column].formula((start, column), (last, column), filtered)
         });
     }
     Ok(((dest, first), formulas.join("\t")))
@@ -265,18 +309,29 @@ impl App {
         let mut targets = Vec::new();
         let mut both = false;
         let mut subtotal = false;
+        let mut mixed = false;
         let mut elapsed = Vec::new();
         if visible.is_none()
             && let Some((at, formulas, include_bottom)) = row_totals(&ss[self.sheet], area, limits, &mut elapsed)?
         {
             apply_elapsed(&mut next, self.sheet, &mut elapsed);
             targets.push(crate::sheet_clipboard::paste_text(&mut next, self.sheet, at, &formulas)?);
+            mixed = formulas.contains("=SUBTOTAL(9,");
             both = include_bottom;
         }
         if targets.is_empty() || both {
             let Content::Sheets(sheets) = &next.content else { unreachable!() };
-            let (at, formulas) = plan(&sheets[self.sheet], area, limits, &mut elapsed, visible.as_deref())?;
-            subtotal = formulas.split('\t').any(|f| f.starts_with("=SUBTOTAL("));
+            let (at, mut formulas) = plan(&sheets[self.sheet], area, limits, &mut elapsed, visible.as_deref())?;
+            subtotal = formulas.contains("=SUBTOTAL(109,");
+            mixed |= formulas.contains("=SUBTOTAL(9,");
+            if both && mixed {
+                // The new right column can contain SUM formulas over subtotal
+                // rows. Compute the corner from the original detail instead.
+                let (prefix, _) = formulas.rsplit_once('\t').ok_or("総計の対象列がありません")?;
+                let mode = if subtotal { 109 } else { 9 };
+                formulas = format!("{prefix}\t=SUBTOTAL({mode},{}:{})",
+                    address(area.0, at.1), address(at.0 - 1, area.3 - 1));
+            }
             apply_elapsed(&mut next, self.sheet, &mut elapsed);
             targets.push(crate::sheet_clipboard::paste_text(&mut next, self.sheet, at, &formulas)?);
         }
@@ -317,6 +372,8 @@ impl App {
             )
         } else if subtotal {
             "絞り込み済みの列に SUBTOTAL を挿入しました（非表示の行を除く）".into()
+        } else if mixed {
+            "明細と小計が混在する範囲に SUBTOTAL を挿入しました（小計を除く）".into()
         } else {
             "合計式を挿入しました（非表示の行・列を含む）".into()
         };
@@ -330,6 +387,7 @@ fn filtered_formula(
     last: u32,
     col: u32,
     legacy: bool,
+    mixed: bool,
 ) -> crate::Result<String> {
     // The view filter is not stored in the workbook. Keep real references so
     // edits recalculate in other spreadsheet applications as well.
@@ -353,11 +411,12 @@ fn filtered_formula(
         }
         refs.push(part);
     }
-    // BIFF8 SUM supports at most 30 arguments.
-    let limit = if legacy { 30 } else { 255 };
+    // SUBTOTAL reserves one argument for its operation number.
+    let limit = (if legacy { 30 } else { 255 }) - usize::from(mixed);
+    let prefix = if mixed { "SUBTOTAL(9," } else { "SUM(" };
     let parts = refs
         .chunks(limit)
-        .map(|chunk| format!("SUM({})", chunk.join(",")))
+        .map(|chunk| format!("{prefix}{})", chunk.join(",")))
         .collect::<Vec<_>>();
     let result = format!("={}", parts.join("+"));
     if result.len() > max_len {
