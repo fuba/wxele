@@ -71230,7 +71230,7 @@ impl App {
                         word_editor::format,
                     )
                     .on_action(Message::Editor)
-                    .key_binding(word_editor::binding)
+                    .key_binding(|event| word_editor::binding(self, event))
                     .size(16)
                     .padding(self.word_editor.padding())
                     .style(|theme, status| {

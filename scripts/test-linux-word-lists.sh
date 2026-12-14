@@ -45,7 +45,7 @@ import ctypes as c, sys
 x = c.CDLL("libX11.so.6")
 x.XOpenDisplay.restype = x.XGetImage.restype = c.c_void_p
 display = c.c_void_p(x.XOpenDisplay(None))
-sample = c.c_void_p(x.XGetImage(display, int(sys.argv[1]), 0, 150, 64, 180, -1, 2))
+sample = c.c_void_p(x.XGetImage(display, int(sys.argv[1]), 0, 150, 64, 200, -1, 2))
 assert sample.value
 for row, expected in enumerate(sys.argv[2]):
     top = round(2 + row * 20.8)
@@ -128,6 +128,46 @@ with zipfile.ZipFile(root/'edited.docx') as book:
     doc = ET.fromstring(book.read('word/document.xml'))
     assert len(doc.findall('.//{*}numPr')) == 6
     assert ''.join(t.text or '' for t in doc.findall('.//{*}t')) == 'OverviewXPlanReport資料NoteNextAgain'
+PY
+# Change two selected items, then a single item. Check that neither
+# keyboard navigation nor deleting a marker changes the paragraph text.
+xdotool mousemove --window "$window" 700 350 click 1
+xdotool key --delay 180 ctrl+Home Down Down Home shift+Down shift+Down Tab
+sleep 0.5
+check_labels --JJJNNL
+xdotool key shift+Tab
+sleep 0.5
+check_labels --LLJNNL
+xdotool key --delay 180 ctrl+Home Down Down Home BackSpace
+sleep 0.5
+check_labels --NLJNNL
+xdotool key BackSpace
+sleep 0.5
+check_labels ---LJNNL
+xdotool key --delay 300 ctrl+z ctrl+z
+sleep 0.5
+check_labels --LLJNNL
+# Again starts at level 1. Enter adds one item, promotes it, then exits.
+xdotool key --delay 250 ctrl+End Return
+sleep 0.5
+check_labels --LLJNNLL
+xdotool key Return
+sleep 0.5
+check_labels --LLJNNLN
+xdotool key Return
+sleep 0.5
+check_labels --LLJNNL-
+xdotool type --delay 100 'Plain'
+xdotool key ctrl+s
+sleep 1
+python3 - "$book" <<'PY'
+import sys, zipfile, xml.etree.ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as book:
+    ps = ET.fromstring(book.read('word/document.xml')).findall('.//{*}body/{*}p')
+    text = [''.join(t.text or '' for t in p.findall('.//{*}t')) for p in ps]
+    assert text == ['OverviewX','Added','Plan','Report','資料','Note','Next','Again','Plain'], text
+    num = ps[-1].find('./{*}pPr/{*}numPr/{*}numId')
+    assert num is None or list(num.attrib.values()) == ['0'], ET.tostring(ps[-1])
 PY
 # A paragraph taller than the viewport keeps a single marker, even after
 # scrolling its first wrapped line offscreen and returning to the beginning.

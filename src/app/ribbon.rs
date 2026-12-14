@@ -2063,6 +2063,11 @@ impl App {
             .unwrap_or(fallback)
     }
     pub(super) fn document_paragraph_index(&self) -> Option<usize> {
+        self.document_paragraph_position().map(|(index, _)| index)
+    }
+
+    /// Paragraph index and logical line within it (after manual breaks).
+    pub(super) fn document_paragraph_position(&self) -> Option<(usize, usize)> {
         let Content::Text(paragraphs) = &self.doc().content else {
             return None;
         };
@@ -2070,11 +2075,11 @@ impl App {
         for (index, paragraph) in paragraphs.iter().enumerate() {
             let lines = paragraph.text.bytes().filter(|ch| *ch == b'\n').count() + 1;
             if line < lines {
-                return Some(index);
+                return Some((index, line));
             }
             line -= lines;
         }
-        paragraphs.len().checked_sub(1)
+        paragraphs.len().checked_sub(1).map(|index| (index, line))
     }
     fn picture_luminance_controls(&self) -> Element<'_, Message> {
         group(

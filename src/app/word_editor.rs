@@ -7,10 +7,50 @@ use iced::{
 };
 use std::{ops::Range, sync::Arc};
 
-pub(super) fn binding(event: text_editor::KeyPress) -> Option<text_editor::Binding<super::Message>> {
+impl super::App {
+    fn list_key(&self, key: iced::keyboard::key::Named, shift: bool)
+        -> Option<crate::formats::docx::lists::Action>
+    {
+        use crate::formats::docx::lists::Action::*;
+        use iced::keyboard::key::Named;
+        if self.doc().read_only || !matches!(key, Named::Tab | Named::Enter | Named::Backspace)
+            || (shift && key != Named::Tab)
+        {
+            return None;
+        }
+        let Content::Text(paragraphs) = &self.doc().content else { return None };
+        let cursor = self.editor.cursor();
+        if cursor.selection.is_some_and(|anchor| anchor != cursor.position) {
+            if key != Named::Tab { return None; }
+            let selected = paragraphs.get(self.document_paragraph_range()?)?;
+            return selected.iter().all(|p| p.format.word_numbering.is_some())
+                .then_some(if shift { Promote } else { Demote });
+        }
+        if cursor.position.column != 0 { return None; }
+        // A soft break starts a visual line, not a new list item.
+        let (index, 0) = self.document_paragraph_position()? else { return None };
+        let paragraph = paragraphs.get(index)?;
+        let (_, level) = paragraph.format.word_numbering?;
+        match key {
+            Named::Tab => Some(if shift { Promote } else { Demote }),
+            Named::Enter if !paragraph.text.is_empty() => None,
+            Named::Enter | Named::Backspace => Some(if level == 0 { Clear } else { Promote }),
+            _ => None,
+        }
+    }
+}
+
+pub(super) fn binding(app: &super::App, event: text_editor::KeyPress) -> Option<text_editor::Binding<super::Message>> {
     use crate::ui_abi::WordShortcut as W;
     use iced::keyboard::{Key, Modifiers, key::Named};
     use super::Message;
+    if matches!(event.status, text_editor::Status::Focused { .. })
+        && (event.modifiers.is_empty() || event.modifiers == Modifiers::SHIFT)
+        && let Key::Named(key) = event.key.as_ref()
+        && let Some(action) = app.list_key(key, event.modifiers.shift())
+    {
+        return Some(text_editor::Binding::Custom(Message::WordList(action)));
+    }
     if matches!(event.status, text_editor::Status::Focused { .. })
         && (event.modifiers == Modifiers::COMMAND || (event.modifiers == Modifiers::SHIFT
             && matches!(event.key.as_ref(), Key::Named(Named::Enter))))
@@ -493,6 +533,37 @@ pub(super) fn format(style: &Style, _: &Theme) -> Format<Font> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_keys_respect_soft_breaks_selections_and_protected_documents() {
+        use crate::app::{App, Message, Tab};
+        use crate::formats::docx::lists::Action::*;
+        use iced::keyboard::key::Named;
+        let mut doc = Document::new(Kind::Document);
+        doc.set_text("東京大阪\n次");
+        let mut app = App::from_tabs(vec![Tab::new(doc)], 0, String::new(),
+            Default::default(), Some("list-key-test.png".into()));
+        let move_to = |app: &mut App, line, column, selection| {
+            app.editor.move_to(Cursor { position: Position { line, column }, selection });
+        };
+        move_to(&mut app, 0, 0, None);
+        assert_eq!(app.list_key(Named::Tab, false), None);
+        let _ = app.update(Message::WordList(Decimal));
+        assert_eq!(app.list_key(Named::Tab, false), Some(Demote));
+        assert_eq!(app.list_key(Named::Backspace, false), Some(Clear));
+        assert_eq!(app.list_key(Named::Enter, false), None);
+        move_to(&mut app, 0, "東京".len(), None);
+        assert_eq!(app.list_key(Named::Tab, false), None);
+        let _ = app.update(Message::InsertWordSoftBreak);
+        assert_eq!(app.list_key(Named::Backspace, false), None);
+        assert_eq!(app.list_key(Named::Tab, true), None);
+        move_to(&mut app, 0, 0, Some(Position { line: 2, column: "次".len() }));
+        assert_eq!(app.list_key(Named::Tab, false), None);
+        assert_eq!(app.list_key(Named::Backspace, false), None);
+        move_to(&mut app, 0, 0, None);
+        app.doc_mut().read_only = true;
+        assert_eq!(app.list_key(Named::Backspace, false), None);
+    }
 
     #[test]
     fn editor_uses_available_family_names_and_falls_back_for_missing_fonts() {
