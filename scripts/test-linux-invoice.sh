@@ -15,14 +15,46 @@ echo "$OUT/請求書.xlsx"
 PICKER
 chmod +x "$scratch/zenity"
 ext=${3:-xlsx}
+ribbon=ファイル
+amount=143000
+if [[ ${4:-} == detail ]]; then
+    ribbon=セルの書式
+    amount=143330
+fi
 cp "examples/見積書.$ext" "$scratch/source.$ext"
-"$1" --open "$scratch/source.$ext" --ribbon ファイル &
+"$1" --open "$scratch/source.$ext" --ribbon "$ribbon" &
 app=$!
 trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; rm -rf -- "$scratch"' EXIT
 window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1460 940
 sleep 1
+if [[ ${4:-} == detail ]]; then
+    click() {
+        xdotool mousemove --window "$window" "$1" "$2"
+        sleep 0.22
+        xdotool click 1
+        sleep 0.45
+    }
+    jump() {
+        click 54 188
+        xdotool key ctrl+a
+        xdotool type "$1"
+        xdotool key Return
+        sleep 0.4
+    }
+    jump A23
+    click 1440 106
+    click 1440 106
+    click 1440 106
+    click 767 62
+    jump B23
+    printf '追加作業\t3\t件\t100' | xclip -selection clipboard -silent 2>"$scratch/clip.log"
+    sleep 0.2
+    xdotool key ctrl+v
+    sleep 0.8
+    click 242 16
+fi
 xdotool mousemove --window "$window" 368 85
 sleep 0.3
 xdotool click 1
@@ -34,7 +66,10 @@ for attempt in {1..40}; do
     sleep 0.1
 done
 "$1" --inspect "$OUT/請求書.xlsx" >"$scratch/book.json"
-grep -Fq '"value": "143000"' "$scratch/book.json"
+grep -Fq "\"value\": \"$amount\"" "$scratch/book.json"
+if [[ ${4:-} == detail ]]; then
+    grep -Fq "追加作業" "$scratch/book.json"
+fi
 grep -Fq "お支払期限　未入力" "$scratch/book.json"
 grep -Fq "企画・構成" "$scratch/book.json"
 cmp "examples/見積書.$ext" "$scratch/source.$ext"

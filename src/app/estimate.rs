@@ -252,11 +252,33 @@ pub(super) fn invoice(source: &Document, index: usize) -> crate::Result<Document
             }
         }
     }
-    for (r, c) in [(3, 1), (5, 1), (4, 5), (5, 5), (6, 5), (7, 5), (24, 3)]
+    let mut subtotal = 23;
+    if let Some(source) = original {
+        let mut totals = source.cells.iter().filter_map(|(addr, cell)| {
+            if cell.display != "小計" { return None; }
+            let (row, col) = crate::model::parse_address(addr)?;
+            (row >= 23 && col == 4
+                && source.cell(row + 1, 4).is_some_and(|v| v.display == "消費税")
+                && source.cell(row + 2, 4).is_some_and(|v| v.display == "合計（税込）"))
+                .then_some(row)
+        });
+        subtotal = totals.next().ok_or(mismatch)?;
+        if totals.next().is_some() { return Err(mismatch.into()); }
+    }
+    if subtotal > 23 {
+        use crate::sheet_edit::{self, Action, Axis};
+        sheet_edit::apply(&mut doc, 0, Axis::Row, Action::InsertFormulas, 23, subtotal - 23)?;
+    }
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    let sheet = &mut ss[0];
+    for row in 23..subtotal {
+        sheet.ensure_cell(row, 1).set_input((row - 12).to_string());
+    }
+    for (r, c) in [(3, 1), (5, 1), (4, 5), (5, 5), (6, 5), (7, 5), (subtotal + 1, 3)]
         .into_iter()
-        .chain((13..=22).flat_map(|r| (2..=5).map(move |c| (r, c))))
+        .chain((13..subtotal).flat_map(|r| (2..=5).map(move |c| (r, c))))
     {
-        if original.is_none() && r == 24 {
+        if original.is_none() && r == subtotal + 1 {
             continue;
         }
         let input = match original.and_then(|s| s.cell(r, c)) {
@@ -271,7 +293,7 @@ pub(super) fn invoice(source: &Document, index: usize) -> crate::Result<Document
         let Content::Sheets(ss) = &doc.content else {
             unreachable!()
         };
-        for r in 13..=25 {
+        for r in 13..=subtotal + 2 {
             let val = |sheet: &Sheet| {
                 sheet
                     .cell(r, 6)

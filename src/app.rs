@@ -1049,6 +1049,84 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn formula_rows_extend_estimate_amounts_totals_and_print_range_together() {
+        let mut app = app();
+        let _ = app.update(Message::NewEstimate);
+        app.select_cells((14, 1), (15, 1));
+        let start = app.tabs[app.active].undo.len();
+        let _ = app.update(Message::InsertWithFormulas(crate::sheet_edit::Axis::Row));
+        assert_eq!(app.tabs[app.active].undo.len(), start + 1, "{}", app.status);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].print.range, "A1:F31");
+        for row in [14, 15] {
+            assert!(ss[0].cell(row, 3).unwrap().input.is_empty());
+            assert!(ss[0].cell(row, 6).unwrap().input.contains(&format!("C{row}")));
+            assert_eq!(ss[0].cell(row, 6).unwrap().style, ss[0].cells["F13"].style);
+        }
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].print.range, "A1:F29");
+        let _ = app.update(Message::Redo);
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        for row in [14, 15] {
+            ss[0].ensure_cell(row, 3).input = "2".into();
+            ss[0].ensure_cell(row, 5).input = "1000".into();
+        }
+        app.doc_mut().recalculate();
+        for ext in ["xlsx", "xls"] {
+            let file = std::env::temp_dir().join(format!("insert-{}.{ext}", new_chart_id()));
+            formats::save(&mut app.doc().clone(), &file).unwrap();
+            let saved = formats::open(&file).unwrap();
+            std::fs::remove_file(file).unwrap();
+            let Content::Sheets(ss) = &saved.content else { panic!() };
+            assert_eq!(ss[0].cells["F27"].number(), Some(147400.), "{ext}");
+            assert_eq!(ss[0].cells["C9"].number(), Some(147400.), "{ext}");
+            assert_eq!(ss[0].print.range, "A1:F31");
+            let invoice = estimate::invoice(&saved, 0).unwrap();
+            let Content::Sheets(bill) = &invoice.content else { panic!() };
+            assert_eq!(bill[0].cells["C9"].number(), Some(147400.), "{ext}");
+            assert_eq!(bill[0].cells["A24"].number(), Some(12.));
+            assert_eq!(bill[0].cells["A29"].display, "お振込先");
+            assert_eq!(bill[0].print.range, "A1:F31");
+        }
+    }
+
+    #[test]
+    fn inserting_immediately_before_estimate_subtotal_includes_new_detail() {
+        let mut app = app();
+        let _ = app.update(Message::NewEstimate);
+        app.select_cells((23, 1), (23, 1));
+        let _ = app.update(Message::InsertWithFormulas(crate::sheet_edit::Axis::Row));
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        assert_eq!(ss[0].cells["F24"].input, "=SUM(F13:F23)");
+        ss[0].ensure_cell(23, 3).input = "3".into();
+        ss[0].ensure_cell(23, 5).input = "100".into();
+        app.doc_mut().recalculate();
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["C9"].number(), Some(143330.));
+    }
+
+    #[test]
+    fn formula_columns_shift_mixed_references_and_reject_missing_source() {
+        use crate::sheet_edit::Axis;
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].cells.clear();
+        ss[0].ensure_cell(1, 2).input = "入力値".into();
+        ss[0].ensure_cell(2, 2).input = "=B1+$A2+B$3+$D$1".into();
+        app.doc_mut().recalculate();
+        app.select_cells((1, 2), (1, 2));
+        let start = app.tabs[app.active].undo.len();
+        let _ = app.update(Message::InsertWithFormulas(Axis::Column));
+        assert_eq!(app.tabs[app.active].undo.len(), start);
+        app.select_cells((1, 3), (1, 3));
+        let _ = app.update(Message::InsertWithFormulas(Axis::Column));
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert!(ss[0].cells["C1"].input.is_empty());
+        assert_eq!(ss[0].cells["C2"].input, "=C1+$A2+C$3+$E$1");
+    }
+
+    #[test]
     fn fitted_estimate_picture_survives_save_print_and_undo() {
         let mut app = app();
         let _ = app.update(Message::NewEstimate);
@@ -41286,6 +41364,7 @@ pub enum Message {
     AutoFitColumns,
     GridAutoFit(crate::sheet_edit::Axis, u32),
     GridResizeDimension(crate::sheet_edit::Axis, u32, f32),
+    InsertWithFormulas(crate::sheet_edit::Axis),
     EditRows(bool),
     EditColumns(bool),
     SetDimensionHidden(crate::sheet_edit::Axis, bool),
@@ -50211,6 +50290,7 @@ impl App {
                 | Message::AddConditional
                 | Message::UpdateConditional
                 | Message::Merge
+                | Message::InsertWithFormulas(_)
                 | Message::EditRows(_)
                 | Message::EditColumns(_)
                 | Message::ToggleDimensionGroup(..)
@@ -54032,12 +54112,14 @@ impl App {
                 }
                 self.persist();
             }
-            Message::EditRows(delete) | Message::EditColumns(delete) => {
+            Message::EditRows(_) | Message::EditColumns(_) | Message::InsertWithFormulas(_) => {
                 self.commit();
-                let axis = if matches!(message, Message::EditRows(_)) {
-                    crate::sheet_edit::Axis::Row
-                } else {
-                    crate::sheet_edit::Axis::Column
+                use crate::sheet_edit::{Action, Axis};
+                let (axis, action) = match message {
+                    Message::InsertWithFormulas(axis) => (axis, Action::InsertFormulas),
+                    Message::EditRows(delete) => (Axis::Row, if delete { Action::Delete } else { Action::Insert }),
+                    Message::EditColumns(delete) => (Axis::Column, if delete { Action::Delete } else { Action::Insert }),
+                    _ => unreachable!(),
                 };
                 let (a, b, z, d) = self.selected_range();
                 let (at, count) = match axis {
@@ -54049,11 +54131,7 @@ impl App {
                     &mut next,
                     self.sheet,
                     axis,
-                    if delete {
-                        crate::sheet_edit::Action::Delete
-                    } else {
-                        crate::sheet_edit::Action::Insert
-                    },
+                    action,
                     at,
                     count,
                 ) {

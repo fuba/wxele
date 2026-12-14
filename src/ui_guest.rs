@@ -5165,6 +5165,8 @@ pub extern "C" fn dimension_groups() -> u64 {
     [
         InsertRows,
         DeleteRows,
+        FormulaRows,
+        FormulaColumns,
         InsertColumns,
         DeleteColumns,
         GroupRows,
@@ -5181,7 +5183,7 @@ pub extern "C" fn dimension_groups() -> u64 {
     .into_iter()
     .enumerate()
     .fold(0, |layout, (index, item)| {
-        layout | ((item as u64 + 1) << (index * 4))
+        layout | ((item as u64) << (index * 4))
     })
 }
 
@@ -5224,6 +5226,8 @@ pub extern "C" fn dimension_button(index: u32, part: u32) -> u64 {
     let (label, icon): (&str, &[[u8; 5]]) = match ui_abi::DimensionCommand::ALL.get(index as usize)
     {
         Some(InsertRows) => ("行を挿入", &PLUS),
+        Some(FormulaRows) => ("式付き行", &PLUS),
+        Some(FormulaColumns) => ("式付き列", &PLUS),
         Some(DeleteRows) => ("行を削除", &MINUS),
         Some(InsertColumns) => ("列を挿入", &PLUS),
         Some(DeleteColumns) => ("列を削除", &MINUS),

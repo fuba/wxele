@@ -11,6 +11,7 @@ pub enum Axis {
 #[derive(Clone, Copy, Debug)]
 pub enum Action {
     Insert,
+    InsertFormulas,
     Delete,
 }
 
@@ -1039,6 +1040,49 @@ fn move_hyperlink_location(
     };
     Ok(Some(format!("{prefix}{reference}")))
 }
+// Insertion at the outer edge of a range normally leaves it unchanged.
+// For formula-bearing details, include them in an immediately adjacent total.
+fn extend_detail_total(
+    formula: &str,
+    axis: Axis,
+    donor: (u32, u32),
+    count: u32,
+) -> Option<String> {
+    let (function, args) = formula.strip_prefix('=')?.strip_suffix(')')?.split_once('(')?;
+    let (prefix, reference) = match function.to_ascii_uppercase().as_str() {
+        "SUM" | "COUNT" | "COUNTA" | "AVERAGE" | "MAX" | "MIN" => (String::new(), args),
+        "SUBTOTAL" => {
+            let (code, reference) = args.split_once(',')?;
+            if !matches!(code.parse::<u32>().ok()?, 1..=11 | 101..=111) { return None; }
+            (format!("{code},"), reference)
+        }
+        _ => return None,
+    };
+    let (start, end) = reference.split_once(':')?;
+    let (r, c) = parse_address(start)?;
+    if parse_address(end)? != donor { return None; }
+    let (row, col) = match axis {
+        Axis::Row if r <= donor.0 && c == donor.1 => (donor.0 + count, c),
+        Axis::Column if r == donor.0 && c <= donor.1 => (r, donor.1 + count),
+        _ => return None,
+    };
+    let col_lock = if end.starts_with('$') { "$" } else { "" };
+    let row_lock = if end.trim_start_matches('$').contains('$') { "$" } else { "" };
+    let letters = column_heading(col, false);
+    Some(format!("={function}({prefix}{start}:{col_lock}{letters}{row_lock}{row})"))
+}
+
+#[test]
+fn detail_totals_only_extend_single_aligned_ranges() {
+    let rows = |s| extend_detail_total(s, Axis::Row, (5, 2), 3);
+    assert_eq!(rows("=SUBTOTAL(109,$B2:$B$5)").as_deref(), Some("=SUBTOTAL(109,$B2:$B$8)"));
+    assert_eq!(extend_detail_total("=SUM(A5:B5)", Axis::Column, (5, 2), 1).as_deref(), Some("=SUM(A5:C5)"));
+    for s in ["=SUM(A1:B5)", "=SUM(B1:B4)", "=SUM(B2:B5,10)", "=SUM(B2:B5)*2",
+              "=SUM(Sheet2!B2:B5)", "=PRODUCTX(B2:B5)", "=SUBTOTAL(99,B2:B5)"] {
+        assert_eq!(rows(s), None, "{s}");
+    }
+}
+
 pub fn apply(
     doc: &mut Document,
     sheet: usize,
@@ -1432,9 +1476,9 @@ pub fn apply(
         }
     }
     match (axis, action) {
-        (Axis::Row, Action::Insert) => calc.insert_rows(sheet as u32, at as i32, count as i32)?,
+        (Axis::Row, Action::Insert | Action::InsertFormulas) => calc.insert_rows(sheet as u32, at as i32, count as i32)?,
         (Axis::Row, Action::Delete) => calc.delete_rows(sheet as u32, at as i32, count as i32)?,
-        (Axis::Column, Action::Insert) => {
+        (Axis::Column, Action::Insert | Action::InsertFormulas) => {
             calc.insert_columns(sheet as u32, at as i32, count as i32)?
         }
         (Axis::Column, Action::Delete) => {
@@ -1789,6 +1833,55 @@ pub fn apply(
                     changed_title_formulas.insert(index);
                 }
             }
+        }
+    }
+    if matches!(action, Action::InsertFormulas) {
+        let Content::Sheets(out) = &mut next.content else { unreachable!() };
+        let dest = &mut out[sheet];
+        // Use the already relocated references as the copy source, just as
+        // inserting first and then filling formulas would do.
+        let mut parser = crate::sheet_clipboard::formulas::Parser::with_limits(
+            sheets.iter().map(|s| s.name.clone()).collect(),
+            (row_limit, column_limit),
+        );
+        let mut filled = 0;
+        for (addr, source) in &target.cells {
+            if !source.input.starts_with('=') { continue; }
+            let (r, c) = parse_address(addr).ok_or("セル位置が不正です")?;
+            let along = if axis == Axis::Row { r } else { c };
+            if along + 1 != at { continue; }
+            let formula = dest.cells[addr].input.clone();
+            for pos in at..at + count {
+                let (row, col) = if axis == Axis::Row { (pos, c) } else { (r, pos) };
+                let shifted = parser.shift_cell(
+                    &formula, (&dest.name, r, c), (&dest.name, row, col), true, true,
+                )?;
+                if let Some(compiler) = &mut legacy_compiler {
+                    compiler.check_cell(&shifted, &dest.name, row, col)?;
+                }
+                let cell = dest.ensure_cell(row, col);
+                if !cell.input.is_empty() {
+                    return Err("挿入先にテーブルのデータがあります".into());
+                }
+                cell.input = shifted;
+                filled += 1;
+            }
+            let (tr, tc) = if axis == Axis::Row { (at + count, c) } else { (r, at + count) };
+            if let Some(total) = dest.cell(tr, tc)
+                && let Some(updated) = extend_detail_total(&total.input, axis, (r, c), count)
+            {
+                if let Some(compiler) = &mut legacy_compiler {
+                    compiler.check_cell(&updated, &dest.name, tr, tc)?;
+                }
+                dest.ensure_cell(tr, tc).input = updated;
+            }
+        }
+        if filled == 0 {
+            return Err(if axis == Axis::Row {
+                "直上の行にコピーできる数式がありません"
+            } else {
+                "左隣の列にコピーできる数式がありません"
+            }.into());
         }
     }
     next.dirty = true;

@@ -10389,6 +10389,8 @@ impl App {
                                         .extend(items.iter().map(|&item| {
                                             let message = match item {
                                                 InsertRows => Message::EditRows(false),
+                                                FormulaRows => Message::InsertWithFormulas(Axis::Row),
+                                                FormulaColumns => Message::InsertWithFormulas(Axis::Column),
                                                 DeleteRows => Message::EditRows(true),
                                                 InsertColumns => Message::EditColumns(false),
                                                 DeleteColumns => Message::EditColumns(true),
@@ -10432,7 +10434,11 @@ impl App {
                                                         .then_some(message),
                                                 )
                                                 .style(|_, status| command_style(status, false)),
-                                                &spec.label,
+                                                match item {
+                                                    FormulaRows => "直上の行の数式と書式を引き継いで行を挿入",
+                                                    FormulaColumns => "左隣の列の数式と書式を引き継いで列を挿入",
+                                                    _ => &spec.label,
+                                                },
                                             )
                                         }))
                                         .into()

@@ -1081,6 +1081,8 @@ pub const EMBEDDED_CHART_PRINT_EDITABLE: u64 = 1 << 1;
 pub enum DimensionCommand {
     InsertRows,
     DeleteRows,
+    FormulaRows,
+    FormulaColumns,
     InsertColumns,
     DeleteColumns,
     GroupRows,
@@ -1096,9 +1098,11 @@ pub enum DimensionCommand {
 }
 
 impl DimensionCommand {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 16] = [
         Self::InsertRows,
         Self::DeleteRows,
+        Self::FormulaRows,
+        Self::FormulaColumns,
         Self::InsertColumns,
         Self::DeleteColumns,
         Self::GroupRows,

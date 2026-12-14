@@ -3504,8 +3504,8 @@ pub(super) fn view_button(item: ViewButton) -> &'static RibbonButton {
     })
 }
 
-pub(super) fn dimension_groups() -> &'static [[DimensionCommand; 2]; 7] {
-    static GROUPS: OnceLock<[[DimensionCommand; 2]; 7]> = OnceLock::new();
+pub(super) fn dimension_groups() -> &'static [[DimensionCommand; 2]; 8] {
+    static GROUPS: OnceLock<[[DimensionCommand; 2]; 8]> = OnceLock::new();
     GROUPS.get_or_init(|| {
         let packed = UI.with_borrow_mut(|ui| {
             ui.dimension_groups
@@ -3515,7 +3515,7 @@ pub(super) fn dimension_groups() -> &'static [[DimensionCommand; 2]; 7] {
         std::array::from_fn(|group| {
             std::array::from_fn(|slot| {
                 let code = ((packed >> (group * 8 + slot * 4)) & 15) as usize;
-                DimensionCommand::ALL[code - 1]
+                DimensionCommand::ALL[code]
             })
         })
     })
