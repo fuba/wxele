@@ -393,6 +393,7 @@ def main():
     parser.add_argument("second", type=Path)
     parser.add_argument("--six-formats", action="store_true")
     parser.add_argument("--report", action="store_true")
+    parser.add_argument("--sales-tables", action="store_true")
     parser.add_argument("--monthly-sales", action="store_true")
     parser.add_argument("--extended-reports", action="store_true")
     parser.add_argument("--linked-reports", action="store_true")
@@ -431,12 +432,23 @@ def main():
         for route, modes in (("center", ("horizontal", "both", "vertical", "off")),
                              ("titles", ("rows", "both", "columns", "off"))):
             extra += tuple(f"{route}-{mode}.{ext}" for mode in modes for ext in ("xlsx", "xls"))
+    totals = {"append": "13000", "paste": "13900", "unique": "8600", "header": "12600", "sort": "12600"}
+    if args.sales_tables:
+        extra += tuple(f"sales-{mode}-{part}" for mode in totals for part in ("sheet", "chart"))
     for name in SAMPLES + extra:
         a, b = (list(commands(root / (name + ".pdf"))) for root in (args.first, args.second))
         if a != b:
             index = next((n for n, pair in enumerate(zip(a, b)) if pair[0] != pair[1]), min(len(a),len(b)))
             failures.append(f"{name}: command {index} differs: {a[index:index+1]} vs {b[index:index+1]}")
             continue
+        if name.startswith("sales-"):
+            _, mode, part = name.split("-")
+            text = "".join(item for item in a if isinstance(item, str)).replace(",", "")
+            if part == "chart":
+                if "販売実績" in text or "日本語" not in text:
+                    failures.append(f"{name}: missing category or included totals row")
+            elif text.count("販売実績") != 1 or totals[mode] not in text or "999" in text:
+                failures.append(f"{name}: incorrect total or print area")
         if name in ("pasted-table.docx", "edited-table.docx", "edited-table.doc"):
             check_pasted_table(name, args.first, args.second, a)
         if name in linked:

@@ -7,6 +7,7 @@ param(
     [string]$FitWorkbooks,
     [string]$EditedWorkbooks,
     [switch]$PortableFonts,
+    [string]$SalesTableDirectory,
     [switch]$MonthlySales,
     [switch]$PrintPreviews,
     [switch]$Headless,
@@ -221,6 +222,22 @@ try {
     }
 } finally {
     $scratch.Delete($true)
+}
+if ($SalesTableDirectory) {
+    foreach ($mode in 'append', 'paste', 'unique', 'header', 'sort') {
+        $source = (Resolve-Path -LiteralPath (Join-Path $SalesTableDirectory "$mode.xlsx")).Path
+        foreach ($part in 'sheet', 'chart') {
+            $sample = "sales-$mode-$part"
+            $scopeArgs = @(if ($part -eq 'chart') { '--chart'; '1' })
+            $pdf = Join-Path $output "$sample.pdf"
+            if (Test-Path -LiteralPath $pdf) { throw "Output already exists: $pdf" }
+            $summary = Invoke-PackagedWxele (@('--export-print', $source, $pdf) + $scopeArgs + $localeArguments)
+            if ($summary.Trim() -notmatch '^1 pages, [01] raster pages$') { throw "$sample returned $summary" }
+            Assert-FileHeader $pdf '25504446'
+            Export-PrintPreviews $source $sample $summary $scopeArgs
+            Write-Output "$sample verified"
+        }
+    }
 }
 if ($Headless) { return }
 $capture = Join-Path $output 'spreadsheet.png'

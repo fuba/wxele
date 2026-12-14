@@ -968,6 +968,8 @@ Windows で上の Python コマンドに `--mouse` を追加すると、専用�
 
 全ページの印刷プレビューも比較する場合は、両環境の検査で `-PortableFonts -PrintPreviews` を指定し、比較時に `--six-formats --report --previews` を追加します。各ページをアプリの印刷レイアウトから1.5倍で描画し、PNGをバイト単位で比較します。PDFビューアーでの描画と実機の印刷結果は別途確認してください。
 
+売上テーブルの編集後の印刷も確認できます。空のディレクトリを用意し、Linux で `scripts/test-linux-table-sort.sh <実行ファイル> <操作> <ディレクトリ>/<操作>.xlsx` を実行します。操作は `append`、`paste`、`unique`、`header`、`sort` の5種類です。検証に通った5ファイルを両環境で共用し、配布版の検査に `-SalesTableDirectory <ディレクトリ> -PrintPreviews -PortableFonts`、比較に `--sales-tables --previews` を追加すると、表とグラフを個別に比較します。
+
 売上月報の検査も行う場合は両環境で `-MonthlySales`、比較時に `--monthly-sales` を追加します。2026年4月の明細が15日ずつ2ページに分かれ、見出しが反復されること、3ページ目に各旬の売上と数量、月合計とグラフの表題があることを検査します。
 
 印刷プレビューで変更した倍率と用紙の向きも比較できます。Linux で `bash scripts/test-linux-print-fit.sh 実行ファイル orientation 新規保存先` を実行し、作成した3ブックを両環境の検査に `-FitWorkbooks 保存先` で渡します。比較時に `--fit-workbooks` を指定すると、横向きの横1枚・1枚指定と縦向きの原寸について、各ページの向き、明細1,300件の過不足、横1枚での全列出力を検査します。

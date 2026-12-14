@@ -71,4 +71,8 @@ print("Printed cells:", text)
 assert text.count("販売実績") == 1 and total in text.replace(",", "") and "999" not in text
 PY
 python3 scripts/table_sales_fixture.py verify "$book" "${2:-sort}"
+# Preserve only verified workbooks when requested for cross-platform printing.
+if [[ -n ${3:-} ]]; then
+    (set -C; cat "$book" >"$3")
+fi
 ISOLATED
