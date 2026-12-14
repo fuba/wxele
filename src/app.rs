@@ -32985,6 +32985,37 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn convert_work_hours_keeps_total_hours_editable_after_excel_roundtrip() {
+        let mut app = app();
+        app.paste_sheet("'１６８：３０：１５\t'9:00\t'007:30\t'1:60", None);
+        let _ = app.update(Message::ConvertDates);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["A1"].display, "168:30:15");
+        assert_eq!(ss[0].cells["B1"].display, "09:00");
+        assert_eq!(ss[0].cells["C1"].value_type, 2);
+        assert_eq!(ss[0].cells["D1"].value_type, 2);
+        app.select_cells((1, 1), (1, 1));
+        assert_eq!(app.cell_input, "168:30:15");
+        app.cell_input = "１７０：４５：３０".into();
+        app.commit();
+        for ext in ["xls", "xlsx"] {
+            let path = std::env::temp_dir().join(format!("{}.{ext}", crate::model::new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let doc = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let Content::Sheets(ss) = &doc.content else { panic!() };
+            let cell = &ss[0].cells["A1"];
+            assert_eq!(cell.display, "170:45:30", "{ext}");
+            assert_eq!(cell.editor_input(doc.date_system), "170:45:30", "{ext}");
+        }
+        let _ = app.update(Message::Undo);
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["A1"].value, "１６８：３０：１５");
+        assert_eq!(ss[0].cells["A1"].value_type, 2);
+    }
+
+    #[test]
     fn clock_entries_are_numeric_across_epochs_and_roundtrip_both_excel_formats() {
         use crate::date_format::DateSystem;
         for system in [DateSystem::Excel1900, DateSystem::Excel1904] {
@@ -53945,7 +53976,7 @@ impl App {
             }
             Message::ConvertNumbers | Message::ConvertDates => {
                 let dates = matches!(message, Message::ConvertDates);
-                let kind = if dates { "日付" } else { "数値" };
+                let kind = if dates { "日付・時刻" } else { "数値" };
                 if self.doc().read_only || !self.cell_clipboard_available() { return Task::none(); }
                 if let Some(task) = self.rejected_cell_input() { return task; }
                 self.commit();

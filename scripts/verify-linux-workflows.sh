@@ -79,6 +79,7 @@ run_case print-fit center "" xls
 run_case print-fit titles
 run_case print-fit titles "" xls
 run_case paste-values keyboard
+run_case convert-dates tsv
 run_case filtered-summary details
 run_case single-row-home
 run_case linked-summary xlsx refresh

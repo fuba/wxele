@@ -96,6 +96,7 @@ impl App {
             let raw = cell.input.strip_prefix('\'').unwrap_or(&cell.input);
             let converted = if dates {
                 crate::date_format::imported_date(raw, self.doc().date_system)
+                    .or_else(|| crate::date_format::parse_time_entry(raw, true))
             } else {
                 numeric_text(raw)
             };
@@ -205,7 +206,11 @@ pub(super) fn typed_date(
         if !input.contains([':', '：']) {
             return None;
         }
-        crate::date_format::typed_time(input)?
+        if sheet.cell_style(row, col).is_some_and(|s| crate::date_format::elapsed_format(&s.number_format)) {
+            crate::date_format::parse_time_entry(input, true)?
+        } else {
+            crate::date_format::typed_time(input)?
+        }
     } else {
         crate::date_format::imported_date(input, system)?
     };
@@ -251,6 +256,13 @@ impl App {
 impl Cell {
     fn editable_date(&self, system: crate::date_format::DateSystem) -> Option<String> {
         let serial = self.input.parse::<f64>().ok()?;
+        if self.value_type == 1 && serial >= 1.
+            && crate::date_format::elapsed_format(&self.style.number_format)
+        {
+            let text = crate::date_format::format_date(serial, "[h]:mm:ss", system)?;
+            let (raw, _) = crate::date_format::parse_time_entry(&text, true)?;
+            return (raw.parse::<f64>().ok()? == serial).then_some(text);
+        }
         if self.value_type == 1 && (0.0..1.0).contains(&serial)
             && crate::date_format::is_time_format(&self.style.number_format)
         {

@@ -16306,12 +16306,12 @@ impl App {
                             "表示中の文字列を数値に変換します。先頭ゼロ付きの番号や16桁以上の数字は残します。"),
                         hint(button(column![
                                 text("Y/M/D").size(15),
-                                text("日付に変換").size(12),
+                                text("日付・時刻").size(12),
                             ].align_x(iced::Alignment::Center))
                             .padding([2, 5])
                             .style(|_, status| toolbar_button(status))
                             .on_press_maybe((!self.doc().read_only).then_some(Message::ConvertDates)),
-                            "表示中の文字列を日付に変換します。例  2026/4/1、令和8年4月1日、2026-04-01 09:30"),
+                            "表示中の文字列を日付・時刻・経過時間に変換します。例  令和8年4月1日、9:30、168:30"),
                         hint(button(column![
                                 text("↓").size(15),
                                 text("空欄補完").size(12),
