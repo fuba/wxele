@@ -8,6 +8,7 @@ pub(super) struct Panel {
     preview: image::Handle,
     pub width: String,
     pub caption: String,
+    pub description: String,
     page: Option<PageView>,
 }
 
@@ -51,6 +52,7 @@ impl App {
                 });
                 self.word_picture_panel = Some(Panel {
                     page,
+                    description: selection.description.clone(),
                     selection,
                     caption: String::new(),
                     preview,
@@ -109,6 +111,33 @@ impl App {
         self.persist();
     }
 
+    fn commit_picture_edit(&mut self, next: crate::model::Document, status: &str) {
+        let Some(old) = self.word_picture_panel.take() else { return };
+        let s = old.selection;
+        self.checkpoint(false);
+        *self.doc_mut() = next;
+        self.persist();
+        self.status = status.into();
+        self.show_word_picture(s.paragraph, s.ordinal, None);
+        if let Some(panel) = &mut self.word_picture_panel {
+            panel.caption = old.caption;
+            panel.description = old.description;
+        }
+    }
+
+    pub(super) fn describe_word_picture(&mut self) {
+        let Some(panel) = &self.word_picture_panel else { return };
+        if panel.description == panel.selection.description {
+            return;
+        }
+        let mut next = self.doc().clone();
+        if let Err(error) = inline_picture::describe(&mut next, &panel.selection, &panel.description) {
+            self.status = error;
+            return;
+        }
+        self.commit_picture_edit(next, "画像の代替テキストを更新しました");
+    }
+
     pub(super) fn replace_word_picture(&mut self) {
         if self.doc().read_only || self.word_picture_panel.is_none() {
             return;
@@ -116,7 +145,6 @@ impl App {
         let Some(path) = self.choose_picture_path() else { return };
         let Some(panel) = &self.word_picture_panel else { return };
         let s = &panel.selection;
-        let (p, n) = (s.paragraph, s.ordinal);
         let mut next = self.doc().clone();
         if let Err(error) = crate::pictures::read_file(&path)
             .and_then(|data| inline_picture::replace(&mut next, s, data))
@@ -124,12 +152,7 @@ impl App {
             self.status = error;
             return;
         }
-        self.checkpoint(false);
-        *self.doc_mut() = next;
-        self.persist();
-        self.word_picture_panel = None;
-        self.status = "元の範囲に収まるように画像を差し替えました".into();
-        self.show_word_picture(p, n, None);
+        self.commit_picture_edit(next, "元の範囲に収まるように画像を差し替えました");
     }
 
     pub(super) fn change_word_picture(&mut self, remove: bool) {
@@ -152,18 +175,16 @@ impl App {
             self.status = error;
             return;
         }
+        if !remove {
+            self.commit_picture_edit(next, "画像の幅を変更しました");
+            return;
+        }
         self.checkpoint(false);
         *self.doc_mut() = next;
         self.persist();
-        self.word_picture_panel = None;
-        self.status = if remove {
-            "本文から画像を削除しました"
-        } else {
-            "画像の幅を変更しました"
-        }
-        .into();
-        if !remove || count > 1 {
-            self.show_word_picture(p, n.min(count - 1 - usize::from(remove)), None);
+        self.status = "本文から画像を削除しました".into();
+        if count > 1 {
+            self.show_word_picture(p, n.min(count - 2), None);
         }
     }
 
@@ -220,7 +241,14 @@ impl App {
                 .on_input(Message::WordPictureCaption)
                 .on_submit(Message::InsertWordPictureCaption),
             button("段落の下に説明を追加")
-                .on_press_maybe((!panel.caption.trim().is_empty()).then_some(Message::InsertWordPictureCaption))
+                .on_press_maybe((!panel.caption.trim().is_empty()).then_some(Message::InsertWordPictureCaption)),
+            text("代替テキスト（読み上げ用）").size(14),
+            text_input("画像の内容", &panel.description)
+                .on_input(Message::WordPictureDescription)
+                .on_submit(Message::ApplyWordPictureDescription),
+            button("代替テキストを適用").on_press_maybe(
+                (panel.description != s.description).then_some(Message::ApplyWordPictureDescription)
+            )
         ]
         .spacing(12)
         .padding(12);

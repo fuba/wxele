@@ -1033,9 +1033,21 @@ mod format_editor_tests {
         let _ = app.update(Message::BrowseWordPicture(0));
         assert!(app.word_picture_panel.is_some(), "{}", app.status);
         let _ = app.update(Message::BrowseWordPicture(1));
+        let alt = "印影 <社名> & \"営業部\" 🌸";
+        let _ = app.update(Message::WordPictureDescription(alt.into()));
+        let _ = app.update(Message::WordPictureCaption("図1 写真".into()));
         let _ = app.update(Message::EditWordPictureWidth("50.8".into()));
         let _ = app.update(Message::ChangeWordPicture(false));
         let select = formats::docx::inline_picture::select;
+        assert!(select(app.doc(), 0, 1, None).unwrap().description.is_empty());
+        let _ = app.update(Message::ApplyWordPictureDescription);
+        assert_eq!(select(app.doc(), 0, 1, None).unwrap().description, alt);
+        assert!(select(app.doc(), 0, 0, None).unwrap().description.is_empty());
+        let _ = app.update(Message::WordPictureDescription(String::new()));
+        let _ = app.update(Message::ApplyWordPictureDescription);
+        assert!(select(app.doc(), 0, 1, None).unwrap().description.is_empty());
+        let _ = app.update(Message::WordPictureDescription(alt.into()));
+        let _ = app.update(Message::ApplyWordPictureDescription);
         let second = select(app.doc(), 0, 1, None).unwrap();
         assert!((second.image.width - 144.).abs() < 0.01);
         assert!((second.image.height - 96.).abs() < 0.01);
@@ -1057,6 +1069,8 @@ mod format_editor_tests {
         check(&swapped, 2);
         let replaced = select(&swapped, 0, 1, None).unwrap();
         assert_eq!(replaced.offset, second.offset);
+        assert_eq!(replaced.description, alt);
+        assert_eq!(app.word_picture_panel.as_ref().unwrap().caption, "図1 写真");
         assert!((replaced.image.width - 144.).abs() < 0.01);
         assert!((replaced.image.height - 72.).abs() < 0.01);
         assert!(!formats::word_package(&swapped).unwrap().parts.contains_key(&media));
@@ -41805,6 +41819,8 @@ pub enum Message {
     ChangeWordPicture(bool),
     ReplaceWordPicture,
     WordPictureCaption(String),
+    WordPictureDescription(String),
+    ApplyWordPictureDescription,
     InsertWordPictureCaption,
     DragWordPicture(f32),
     WordTableRow(WordTableRowEdit),
@@ -57355,6 +57371,12 @@ impl App {
                     panel.width = width;
                 }
             }
+            Message::WordPictureDescription(label) => {
+                if let Some(panel) = &mut self.word_picture_panel {
+                    panel.description = label;
+                }
+            }
+            Message::ApplyWordPictureDescription => self.describe_word_picture(),
             Message::WordPictureCaption(label) => {
                 if let Some(panel) = &mut self.word_picture_panel {
                     panel.caption = label;

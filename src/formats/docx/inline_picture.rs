@@ -184,6 +184,7 @@ pub(crate) struct Selection {
     pub offset: usize,
     pub layout_index: usize,
     pub image: crate::header_footer::InlineImage,
+    pub description: String,
     source: Vec<u8>,
 }
 
@@ -273,6 +274,10 @@ pub(crate) fn select(
         count: choices.len(),
         offset,
         image,
+        description: drawing.child_ns("inline", WP)
+            .and_then(|i| i.child_ns("docPr", WP))
+            .and_then(|pr| pr.attr("descr"))
+            .unwrap_or_default().to_owned(),
         source: drawing.bytes(),
     })
 }
@@ -534,6 +539,47 @@ pub(crate) fn caption(doc: &mut Document, selection: &Selection, label: &str) ->
     let parsed = read(package)?;
     doc.content = parsed.content;
     doc.word_document_xml = Some(std::sync::Arc::new(xml));
+    doc.dirty = true;
+    Ok(())
+}
+
+pub(crate) fn describe(doc: &mut Document, selection: &Selection, text: &str) -> Result<()> {
+    if doc.read_only {
+        return Err("読み取り専用の文書です".into());
+    }
+    if text.chars().any(|c| c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}')) {
+        return Err("代替テキストは制御文字を含まない1行で入力してください".into());
+    }
+    let mut root = write(doc)?.get("word/document.xml")?;
+    let mut position = 0;
+    let mut found = false;
+    visit_body_paragraphs_mut(root.child_ns_mut("body", W).ok_or(UNSUPPORTED)?, &mut |p| {
+        if position == selection.paragraph {
+            let (child, drawing) = pictures(p).nth(selection.ordinal).ok_or(UNSUPPORTED)?;
+            if drawing.bytes() != selection.source {
+                return Err("画像が変更されました。選択し直してください".into());
+            }
+            let Node::Element(run) = &mut p.children[child] else { unreachable!() };
+            let props = run.child_ns_mut("drawing", W)
+                .and_then(|d| d.child_ns_mut("inline", WP))
+                .and_then(|i| i.child_ns_mut("docPr", WP))
+                .ok_or("この画像の代替テキストは編集できません")?;
+            if text.is_empty() {
+                props.remove_attribute("descr");
+            } else {
+                props.set("descr", text);
+            }
+            found = true;
+        }
+        position += 1;
+        Ok(())
+    })?;
+    if !found {
+        return Err(UNSUPPORTED.into());
+    }
+    doc.word_document_xml = Some(std::sync::Arc::new(
+        String::from_utf8(root.bytes()).expect("XML is UTF-8"),
+    ));
     doc.dirty = true;
     Ok(())
 }

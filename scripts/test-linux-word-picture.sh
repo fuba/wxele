@@ -183,6 +183,14 @@ sleep 0.6
 move 1280 666
 xdotool click 1
 xdotool type --delay 60 Figure1
+move 1290 787
+xdotool click 1
+xdotool type --delay 60 PortraitAlt
+xdotool key Return
+sleep 0.7
+# Applying metadata should preserve the pending caption.
+move 1280 666
+xdotool click 1
 xdotool key Return
 sleep 0.7
 xdotool key ctrl+s
@@ -199,6 +207,7 @@ w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 root = ET.fromstring(parts["word/document.xml"])
 first, photo, caption = root.findall(".//{*}body/{*}p")[:3]
 assert photo.find(".//{*}drawing") is not None
+assert photo.find(".//{*}docPr").get("descr") == "PortraitAlt"
 assert photo.find("./{*}pPr/{*}keepNext") is not None
 assert caption.find("./{*}pPr/{*}jc").get(w+"val") == "center"
 assert "".join(caption.itertext()).strip() == "Figure1"
@@ -206,6 +215,7 @@ def placement(path):
     pdf = path.with_suffix(".pdf")
     subprocess.run([app,"--export-print",path,pdf],check=True,stdout=subprocess.DEVNULL)
     result = pages(pdf)
+    assert "PortraitAlt" not in "".join(op for page in result for op in page if isinstance(op,str))
     image, = [i for i,ops in enumerate(result)
               if any(isinstance(o,tuple) and o[0]=="picture" for o in ops)]
     label, = [i for i,ops in enumerate(result)
