@@ -56,7 +56,7 @@ save_changed_workbook "$book"
 "$1" --export-print "$book" "$scratch/sales.pdf" | grep '^1 pages,'
 "$1" --export-print "$book" "$scratch/chart.pdf" --chart 1 | grep '^1 pages,'
 if [[ -n ${3:-} ]]; then
-    python3 scripts/table_numeric_chart.py verify "$book" "$3" "$2"
+    python3 scripts/table_numeric_chart.py verify "$book" "$3" "$2" "$scratch/chart.pdf"
     exit 0
 fi
 python3 - "$scratch/sales.pdf" "${2:-sort}" <<'PY'

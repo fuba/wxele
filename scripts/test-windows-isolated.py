@@ -103,6 +103,23 @@ def main(driver, bundle, fixtures, output, mouse):
         table_sales_fixture.verify(appended, "append")
     except check_errors as error:
         failures.append(f"table: {error}")
+    # Check the actual plotted points as well as formula references and caches.
+    fixture = Path(__file__).with_name("table_numeric_chart.py")
+    for kind in ("scatter", "bubble"):
+        try:
+            source = output / f"{kind}-source.xlsx"
+            table_sales_fixture.create(source, "append")
+            subprocess.run([sys.executable, fixture, "create", source, kind, "append"],
+                           check=True, stdin=subprocess.DEVNULL, timeout=30)
+            saved = run(source, kind, "--table-append") / "sales.xlsx"
+            pdf = saved.with_suffix(".pdf")
+            subprocess.run([bundle / "wxele.exe", "--portable-fonts", "--export-print",
+                            saved, pdf, "--chart", "1"],
+                           check=True, stdin=subprocess.DEVNULL, timeout=60)
+            subprocess.run([sys.executable, fixture, "verify", saved, kind, "append", pdf],
+                           check=True, stdin=subprocess.DEVNULL, timeout=30)
+        except check_errors as error:
+            failures.append(f"{kind}: {error}")
     try:
         filtered = run(sample, "filter-key", "--sales-filter-key") / "sales.xlsx"
         verify(filtered, False, filtered=True)
