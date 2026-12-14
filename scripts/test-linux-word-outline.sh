@@ -41,6 +41,13 @@ key ctrl+Home
 for i in {1..8}; do key Down; done
 click 110 86
 click 78 177
+# Jump back from the second heading, then type without refocusing the body.
+click 775 25
+click 300 80
+click 225 116
+printf '改訂・' | xclip -selection clipboard -silent 2>"$scratch/clipboard.log"
+sleep 0.2
+key ctrl+v
 key ctrl+s
 sleep 1
 "$1" --export-print "$book" "$out/notice.pdf"
@@ -53,7 +60,7 @@ for index, p in enumerate(doc.findall('./{*}body/{*}p')):
     level = p.find('./{*}pPr/{*}outlineLvl')
     if level is not None:
         levels[index] = ("".join(p.itertext()), int(level.attrib["{http://schemas.openxmlformats.org/wordprocessingml/2006/main}val"]))
-assert levels == {4: ("新製品発表会のご案内", 0), 8: ("記", 1)}, levels
+assert levels == {4: ("改訂・新製品発表会のご案内", 0), 8: ("記", 1)}, levels
 pdf = open(sys.argv[2], "rb").read()
 objects = dict(re.findall(rb"(?ms)^(\d+) 0 obj\n(.*?)\nendobj", pdf))
 def bookmark(title):

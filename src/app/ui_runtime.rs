@@ -8028,7 +8028,8 @@ mod tests {
         let shell = [Scale, Workspace, DocumentFonts, Window];
         let sheet = [WorkbookHeadings, ColumnDirection, DisplayItems, Objects, Gridlines, SheetVisibility];
         let groups = |kind, flags| view_groups(kind, flags).collect::<Vec<_>>();
-        assert_eq!(groups(Kind::Document, RUBY_EDITOR_OPEN), shell);
+        assert_eq!(groups(Kind::Document, RUBY_EDITOR_OPEN),
+            [Scale, WordOutline, Workspace, DocumentFonts, Window]);
         assert_eq!(groups(Kind::Presentation, 0), shell);
         assert_eq!(
             groups(Kind::Spreadsheet, CHART_SHEET | RUBY_EDITOR_OPEN),

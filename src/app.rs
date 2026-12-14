@@ -20692,6 +20692,32 @@ mod format_editor_tests {
         assert_eq!(ps[1].format.line, Some(ParagraphLineSpacing::Exact(20.)));
     }
     #[test]
+    fn word_heading_navigation_accounts_for_soft_breaks_and_duplicate_titles() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Document));
+        let _ = app.update(Message::Editor(text_editor::Action::Edit(
+            text_editor::Edit::Paste(std::sync::Arc::new("章\n本文\n章".into())),
+        )));
+        let Content::Text(ps) = &mut app.doc_mut().content else { panic!() };
+        ps[0].format.outline_level = Some(0);
+        ps[1].text = "本文\n続き".into();
+        ps[2].format.outline_level = Some(1);
+        app.editor = text_editor::Content::with_text(&app.doc().text());
+        let history = app.tabs[app.active].undo.len();
+        let _ = app.update(Message::GoToHeading(2));
+        let cursor = app.editor.cursor();
+        assert_eq!((cursor.position.line, cursor.position.column), (3, 0));
+        assert!(cursor.selection.is_none());
+        for index in [1, 99] {
+            let _ = app.update(Message::GoToHeading(index));
+            assert_eq!(app.document_paragraph_index(), Some(2));
+        }
+        let _ = app.update(Message::GoToHeading(0));
+        assert_eq!(app.editor.cursor().position.line, 0);
+        assert_eq!(app.tabs[app.active].undo.len(), history);
+    }
+
+    #[test]
     fn word_outline_selection_roundtrips_and_creates_pdf_bookmarks() {
         use text_editor::{Cursor, Position};
         let mut app = app();
@@ -41426,6 +41452,7 @@ pub enum Message {
     WordCharacterSnapToGrid(bool),
     WordCharacterFormat(formats::word_headers::Format),
     FocusWordRuby,
+    GoToHeading(usize),
     NavigateWordRuby(bool),
     WordRubyDraft(String),
     RubyPreedit(bool),
@@ -56025,6 +56052,26 @@ impl App {
                     ))
                     .chain(widget::operation::focus("ribbon-word-ruby-reading"))
                     .chain(widget::operation::select_all("ribbon-word-ruby-reading"));
+                }
+            }
+            Message::GoToHeading(index) => {
+                if let Content::Text(paragraphs) = &self.doc().content
+                    && let Some(heading) = paragraphs.get(index)
+                    && heading.format.outline_level.is_some()
+                    && !heading.text.trim().is_empty()
+                {
+                    let line = index + paragraphs[..index].iter()
+                        .map(|p| p.text.matches('\n').count()).sum::<usize>();
+                    self.editor.move_to(text_editor::Cursor {
+                        position: text_editor::Position { line, column: 0 },
+                        selection: None,
+                    });
+                    self.word_typing_style = None;
+                    self.preview = false;
+                    self.browser = false;
+                    self.sync_paragraph_format();
+                    self.sync_word_ruby();
+                    return self.word_editor_focus();
                 }
             }
             Message::NavigateWordRuby(forward) => {

@@ -14,6 +14,18 @@ const RIBBON_FIELD_PADDING: [u16; 2] = [
     crate::ui_abi::RIBBON_FIELD_PADDING[1] as u16,
 ];
 
+#[derive(Clone, PartialEq)]
+struct HeadingChoice {
+    paragraph: usize,
+    label: String,
+}
+
+impl std::fmt::Display for HeadingChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
 enum SheetCellSample {
     Ruby {
         cell: Box<Cell>,
@@ -16493,6 +16505,34 @@ impl App {
                 {
                     view_groups[G::RubyEditor as usize] =
                         Some(self.sheet_phonetic_group(&sheets[self.sheet]));
+                }
+                if let Content::Text(paragraphs) = &self.doc().content {
+                    use unicode_segmentation::UnicodeSegmentation;
+                    let choices: Vec<_> = paragraphs.iter().enumerate().filter_map(|(paragraph, p)| {
+                        let level = p.format.outline_level?;
+                        let title = p.text.split_whitespace().collect::<Vec<_>>().join(" ");
+                        if title.is_empty() { return None; }
+                        let mut chars = title.graphemes(true);
+                        let mut short: String = chars.by_ref().take(14).collect();
+                        if chars.next().is_some() { short.push('…'); }
+                        let indent = " ".repeat(usize::from(level));
+                        let label = format!("{indent}{}  {short}  (¶{})", level + 1, paragraph + 1);
+                        Some(HeadingChoice { paragraph, label })
+                    }).collect();
+                    let current = self.document_paragraph_index().and_then(|index| {
+                        choices.iter().rev().find(|item| item.paragraph <= index).cloned()
+                    });
+                    let hint = if choices.is_empty() { "見出しなし" } else { "見出しを選択" };
+                    view_groups[G::WordOutline as usize] = Some(group(
+                        "見出しへ移動",
+                        row![pick_list(choices, current, |choice| Message::GoToHeading(choice.paragraph))
+                            .placeholder(hint)
+                            .text_size(15)
+                            .padding(5)
+                            .width(336)]
+                            .height(60)
+                            .align_y(iced::Alignment::Center),
+                    ));
                 }
                 view_groups[G::Scale as usize] = Some(group(
                     "画面の倍率",

@@ -1551,10 +1551,11 @@ pub enum ViewGroup {
     Objects,
     Gridlines,
     SheetVisibility,
+    WordOutline,
 }
 
 impl ViewGroup {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Scale,
         Self::RubyButton,
         Self::RubyEditor,
@@ -1567,6 +1568,7 @@ impl ViewGroup {
         Self::Objects,
         Self::Gridlines,
         Self::SheetVisibility,
+        Self::WordOutline,
     ];
 }
 
