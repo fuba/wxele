@@ -45,6 +45,12 @@ fn active(input: &str) -> Option<(usize, usize)> {
         .iter()
         .rev()
         .find(|(open, name, _)| *open == '(' && !name.is_empty())?;
+    let mut name = *name;
+    for prefix in ["_xlfn.", "_xlws."] {
+        if name.get(..prefix.len()).is_some_and(|s| s.eq_ignore_ascii_case(prefix)) {
+            name = &name[prefix.len()..];
+        }
+    }
     let index = FUNCTION_GUIDES
         .iter()
         .position(|(f, _)| name.eq_ignore_ascii_case(f))?;
@@ -113,6 +119,15 @@ fn guides_follow_nested_calls_and_repeating_pairs() {
     assert_eq!(label("=IF(A1,ROUND(SUM(A1,B1),0),"), "IF  [偽の場合]");
     assert_eq!(label("=COUNTIFS(A:A,1,B:B,2,"), "COUNTIFS  条件範囲3");
     assert_eq!(label("=SUM({1,2;3,4},表[金額,税込],"), "SUM  数値3");
+    assert_eq!(label("=_xlfn.XLOOKUP(A1,B:B,C:C,"), "XLOOKUP  [見つからない場合]");
+    assert_eq!(label("=_xlfn._xlws.FILTER(A:A,"), "FILTER  条件");
+    assert_eq!(label("=IFS(A1>0,1,A1<0,"), "IFS  結果2");
+    assert_eq!(label(r#"=TEXTJOIN(",",TRUE,A1,B1,"#), "TEXTJOIN  文字列3");
+    assert_eq!(label("=MAXIFS(D:D,A:A,1,B:B,"), "MAXIFS  条件2");
+    assert_eq!(label("=WORKDAY.INTL(A1,3,1,"), "WORKDAY.INTL  [祭日]");
+    assert_eq!(suggestions("=workday.i", None), ["WORKDAY.INTL"]);
+    assert_eq!(suggestions("=xlo", None), ["XLOOKUP"]);
+    assert!(suggestions("=user.XLO", None).is_empty());
     for input in [
         "SUM(",
         "=SUM()",
@@ -142,10 +157,10 @@ fn split(input: &str, cursor: Option<State>) -> Option<(&str, &str, &str)> {
         Some(State::Index(i)) => prefix(input, i),
         None => input,
     };
-    let start = left.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let start = left.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '.');
     let token = &left[start.len()..];
     let right = &input[left.len()..];
-    let rest = right.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+    let rest = right.trim_start_matches(|c: char| c.is_ascii_alphabetic() || c == '.');
     if rest.starts_with('(') {
         return Some((start, token, rest));
     }
@@ -179,6 +194,12 @@ pub(super) fn suggestions(input: &str, cursor: Option<State>) -> Vec<&'static st
         })
         .collect();
     names.sort_unstable_by_key(|s| (s.len(), *s));
+    // Preserve the established Tab shortcut when ROW and ROWS also match.
+    if token.eq_ignore_ascii_case("ro") {
+        if let Some(i) = names.iter().position(|name| *name == "ROUND") {
+            names[..=i].rotate_right(1);
+        }
+    }
     names
 }
 
@@ -200,7 +221,7 @@ pub(super) fn complete(input: &str, cursor: Option<State>, name: &str) -> Option
 fn completion_only_changes_an_unquoted_function_prefix() {
     assert_eq!(
         suggestions("=su", None),
-        ["SUM", "SUMIF", "SUMIFS", "SUBTOTAL"]
+        ["SUM", "SUMIF", "SUMIFS", "SUBTOTAL", "SUBSTITUTE", "SUMPRODUCT"]
     );
     assert_eq!(suggestions("=IF(A1, sumif", None), ["SUMIF", "SUMIFS"]);
     assert_eq!(

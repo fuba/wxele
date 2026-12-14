@@ -91,4 +91,23 @@ xdotool key --delay 140 Return Up ctrl+c
 expect_copy 237.5
 xdotool key --delay 150 F2 ctrl+a ctrl+c
 expect_copy '=IFERROR(AVERAGE(50,$C$3:$C$5),0)'
+xdotool key Escape
+sleep 0.4
+check_formula() {
+    xdotool key --delay 140 Down F2
+    sleep 0.4
+    paste "$1"
+    xdotool key Tab
+    sleep 0.4
+    paste "$2"
+    xdotool key --delay 140 Return Up ctrl+c
+    expect_copy "$3"
+}
+# Repeated salesperson, reverse search and a missing key.
+check_formula '=xlo' '"佐藤",B2:B5,C2:C5,0,0,-1)' 400
+check_formula '=xlo' '"未登録",B2:B5,C2:C5,"該当なし")' 該当なし
+check_formula '=maxi' 'C2:C5,A2:A5,"東京",B2:B5,"山田")' 300
+check_formula '=textj' '"・",TRUE,A2,B2)' 東京・佐藤
+check_formula '=DAY(eom' 'DATE(2024,2,1),0))' 29
+check_formula '=DAY(workday.i' 'DATE(2026,12,11),1,1))' 14
 ISOLATED
