@@ -220,10 +220,18 @@ impl App {
             && let Content::Text(paragraphs) = &mut next.content
             && paragraphs.len() == count + 1
         {
-            if paragraphs[index + 1].text.is_empty() {
-                paragraphs[index + 1].format.outline_level = None;
+            let body = if paragraphs[index + 1].text.is_empty() {
+                Some(index + 1)
             } else if paragraphs[index].text.is_empty() {
-                paragraphs[index].format.outline_level = None;
+                Some(index)
+            } else {
+                None
+            };
+            if let Some(body) = body {
+                let format = &mut paragraphs[body].format;
+                format.outline_level = None;
+                format.pagination.keep_next = false;
+                format.pagination.keep_lines = false;
             }
         }
         self.checkpoint(group);
@@ -996,6 +1004,8 @@ mod tests {
         for ext in ["docx", "doc"] {
             let mut app = app("概要\n次章");
             let _ = app.update(Message::ParagraphOutline(Some(1)));
+            let _ = app.update(Message::ParagraphPagination(0, true));
+            let _ = app.update(Message::ParagraphPagination(1, true));
             let path = std::env::temp_dir().join(format!("heading-{}.{ext}", new_chart_id()));
             formats::save(app.doc_mut(), &path).unwrap();
             *app.doc_mut() = formats::open(&path).unwrap();
@@ -1016,8 +1026,36 @@ mod tests {
             std::fs::remove_file(path).unwrap();
             let Content::Text(ps) = &reopened.content else { panic!() };
             assert_eq!(reopened.text(), "概要\n文\n次章");
+            assert!(ps[0].format.pagination.keep_next && ps[0].format.pagination.keep_lines);
+            assert!(!ps[1].format.pagination.keep_next && !ps[1].format.pagination.keep_lines);
             assert_eq!(ps.iter().map(|p| p.format.outline_level).collect::<Vec<_>>(),
                 [Some(1), None, None], "{ext}");
+        }
+    }
+
+    #[test]
+    fn heading_keeps_its_new_body_but_not_the_following_section() {
+        let mut app = app("前\n章\n次");
+        app.editor.move_to(text_editor::Cursor {
+            position: text_editor::Position { line: 1, column: "章".len() },
+            selection: None,
+        });
+        let _ = app.update(Message::ParagraphOutline(Some(0)));
+        let _ = app.update(Message::ParagraphPagination(0, true));
+        action(&mut app, text_editor::Action::Edit(text_editor::Edit::Enter));
+        action(&mut app, text_editor::Action::Edit(text_editor::Edit::Insert('文')));
+        for (height, expected) in [(210., vec!["前章文", "次"]), (280., vec!["前", "章文", "次"])] {
+            let Content::Text(ps) = &mut app.doc_mut().content else { panic!() };
+            for p in ps {
+                p.format.line = Some(ParagraphLineSpacing::Exact(height));
+                p.format.ignore_document_grid = true;
+            }
+            let pages = crate::layout::pages(app.doc(), &mut crate::layout::TextEngine::default()).unwrap();
+            let printed = pages.iter().map(|page| page.draws.iter().filter_map(|draw| match draw {
+                crate::layout::Draw::Glyph(g) => Some(g.unicode.as_str()),
+                _ => None,
+            }).collect::<String>()).collect::<Vec<_>>();
+            assert_eq!(printed, expected, "{height}");
         }
     }
 

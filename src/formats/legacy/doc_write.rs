@@ -4399,13 +4399,13 @@ fn generated_edit_document(doc: &Document) -> Result<Document> {
         {
             element.remove_ns("pStyle", W);
         }
-        // With only the generated Normal style, an explicit body level
-        // cancels no inherited heading. The binary reader omits that default.
+        // With only the generated Normal style these explicit defaults
+        // cancel no inherited properties. The binary reader omits them.
         if element.local() == "pPr" && element.child_ns("pStyle", W).is_none() {
             element.children.retain(|node| !matches!(node, Node::Element(e)
-                if e.namespace_uri() == Some(W) && e.local() == "outlineLvl"
-                    && e.attr("w:val") == Some("9") && e.attrs.len() == 1
-                    && e.children.is_empty()));
+                if e.namespace_uri() == Some(W) && e.attrs.len() == 1
+                    && e.children.is_empty() && matches!((e.local(), e.attr("w:val")),
+                        ("outlineLvl", Some("9")) | ("keepNext" | "keepLines", Some("0")))));
         }
         for child in element.elements_mut() {
             remove_normal(child, normal);
