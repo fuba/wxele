@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export WXELE_SAVE_HELPER="$(dirname "$(realpath "$0")")/linux-save-check.sh"
 exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
 set -euo pipefail
 unset WAYLAND_DISPLAY
+source "$WXELE_SAVE_HELPER"
 scratch=$(mktemp -d)
 app=
 trap 'if [[ -n "$app" ]]; then kill "$app" 2>/dev/null || true; wait "$app" || true; fi; rm -rf -- "$scratch"' EXIT
@@ -39,14 +41,26 @@ for name in SimpleChart SimpleScatterChart WithChart; do
     xdotool type --delay 100 B2
     xdotool key Return
     sleep 0.4
+    case $name in
+        SimpleChart) value=4 ;;
+        SimpleScatterChart) value=0.5 ;;
+        WithChart) value=12 ;;
+    esac
     xdotool key ctrl+c
-    sleep 0.4
-    timeout 3 xclip -selection clipboard -o
-    echo
+    deadline=$((SECONDS + 5))
+    while :; do
+        copied=$(timeout 1 xclip -selection clipboard -o 2>/dev/null) || copied=
+        if [[ $copied == "$value" ]]; then break; fi
+        if (( SECONDS >= deadline )); then
+            echo "$name B2 expected $value, copied '$copied'" >&2
+            exit 1
+        fi
+        sleep 0.12
+    done
+    echo "$copied"
     xdotool key --delay 150 7 7 Return
     sleep 0.5
-    xdotool key ctrl+s
-    sleep 2
+    save_changed_workbook "$book"
     kill "$app"
     wait "$app" || true
     app=

@@ -3434,8 +3434,17 @@ impl App {
                         controls.into()
                     };
                     if layout.home && compact_sheet {
+                        // Match the contextual drawing strip even when the font's
+                        // natural line height rounds down by one logical pixel.
+                        let height = if self.single_row_home {
+                            crate::ui_abi::SINGLE_ROW_DRAW_HEIGHT
+                        } else {
+                            crate::ui_abi::SHEET_COMMAND_HEIGHT
+                        };
                         ribbon = ribbon.push(
                             container(controls)
+                                .height(u32::from(height))
+                                .align_y(iced::Alignment::Center)
                                 .padding([3, 6])
                                 .width(Length::Fill)
                                 .style(|_| container::Style::default().background(RIBBON_SURFACE)),

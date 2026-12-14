@@ -930,6 +930,8 @@ pub enum Shortcut {
     CellUnderline,
     PasteValues,
     RepeatSearch,
+    InsertToday,
+    InsertCurrentTime,
 }
 
 #[derive(Clone, Copy)]

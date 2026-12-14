@@ -34286,6 +34286,32 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn date_and_time_shortcuts_start_cancelable_cell_drafts() {
+        use iced::keyboard::{Key, Modifiers};
+        let mut app = app();
+        app.select_cells((1, 2), (1, 2));
+        let stamp = |key: &str| Message::Key(Key::Character(key.into()), Modifiers::COMMAND);
+        let _ = app.update(stamp(";"));
+        assert!(chrono::NaiveDate::parse_from_str(&app.cell_input, "%Y/%m/%d").is_ok());
+        let draft = app.cell_input.clone();
+        let _ = app.update(stamp(":"));
+        assert_eq!(app.cell_input, draft);
+        assert!(app.cancel_cell_draft());
+        assert!(app.cell_input.is_empty());
+        let _ = app.update(stamp(":"));
+        assert!(chrono::NaiveTime::parse_from_str(&app.cell_input, "%H:%M").is_ok());
+        app.commit();
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["B1"].value_type, 1);
+        assert!(!ss[0].cells["B1"].input.starts_with('='));
+        let _ = app.update(Message::Undo);
+        app.doc_mut().read_only = true;
+        let before = app.cell_input.clone();
+        let _ = app.update(stamp(";"));
+        assert_eq!(app.cell_input, before);
+    }
+
+    #[test]
     fn typed_dates_follow_epoch_and_preserve_text_cells_and_custom_formats() {
         use crate::date_format::DateSystem;
         for (system, serial) in [(DateSystem::Excel1900, "45351"), (DateSystem::Excel1904, "43889")] {
@@ -67238,6 +67264,24 @@ impl App {
                     }
                     Shortcut::CutCells | Shortcut::CopyCells | Shortcut::PasteCells => {
                         return Task::none();
+                    }
+                    Shortcut::InsertToday | Shortcut::InsertCurrentTime => {
+                        if modifiers.alt() || !self.cell_clipboard_available() || self.grid_inline_edit
+                            || self.ruby_preedit || self.formula_edit_origin.is_some()
+                        {
+                            return Task::none();
+                        }
+                        let Content::Sheets(sheets) = &self.doc().content else { return Task::none() };
+                        let sheet = &sheets[self.sheet];
+                        let current = sheet.cell(self.selected.0, self.selected.1);
+                        if !self.selected_cell_editable(sheet) || !current.map_or(
+                            self.cell_input.is_empty(),
+                            |cell| cell.matches_editor(&self.cell_input, self.doc().date_system),
+                        ) {
+                            return Task::none();
+                        }
+                        let pattern = if action == Shortcut::InsertToday { "%Y/%m/%d" } else { "%H:%M" };
+                        Message::GridType(chrono::Local::now().format(pattern).to_string())
                     }
                     Shortcut::FillDown | Shortcut::FillRight => {
                         if modifiers.alt() || self.doc().read_only || !self.cell_clipboard_available()

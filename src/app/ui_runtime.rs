@@ -966,6 +966,8 @@ pub(super) fn keyboard_shortcut(key: u32, control: bool, command: bool, shift: b
         CellUnderline,
         PasteValues,
         RepeatSearch,
+        InsertToday,
+        InsertCurrentTime,
     ][action as usize]
 }
 
@@ -7047,6 +7049,9 @@ mod tests {
             ('h', false, Find),
             ('d', false, FillDown),
             ('r', false, FillRight),
+            (';', false, InsertToday),
+            (';', true, InsertCurrentTime),
+            (':', false, InsertCurrentTime),
             ('d', true, None),
             ('r', true, None),
             ('x', false, CutCells),
