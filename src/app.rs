@@ -5065,6 +5065,45 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn filtered_monthly_print_repeats_headings_on_record_pages_only() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        let sheet = &mut ss[0];
+        sheet.cells.clear();
+        sheet.print.range = "A1:B31".into();
+        sheet.print.fit_width = false;
+        sheet.print.repeat_rows = "1:1".into();
+        sheet.print.row_breaks = vec![16, 24];
+        for (row, value) in [(1, "Region"), (2, "West"), (17, "East"), (25, "East")] {
+            sheet.ensure_cell(row, 1).input = value.into();
+            sheet.ensure_cell(row, 2).input = format!("ID{row}");
+        }
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        let _ = app.update(Message::Filter("@A=East".into()));
+        let _ = app.update(Message::ApplyFilter);
+        for scope in [PrintTarget::CurrentSheet, PrintTarget::Workbook] {
+            app.print_target = scope;
+            for physical in [false, true] {
+                assert!(app.build_preview_for(physical), "{}", app.status);
+                assert_eq!(app.pages.len(), 2);
+                for (page, id) in app.pages.iter().zip(["ID17", "ID25"]) {
+                    let text: String = page.draws.iter().filter_map(|draw| match draw {
+                        layout::Draw::Glyph(g) => Some(g.unicode.as_str()),
+                        _ => None,
+                    }).collect();
+                    assert_eq!(text.matches("Region").count(), 1, "{text}");
+                    assert_eq!(text.matches("East").count(), 1, "{text}");
+                    assert!(text.contains(id) && !text.contains("West"), "{text}");
+                }
+            }
+        }
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].print.row_breaks, [16, 24]);
+        assert!(!ss[0].default_rows_hidden);
+    }
+
+    #[test]
     fn filtered_print_and_pdf_keep_titles_and_leave_the_sheet_intact() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };

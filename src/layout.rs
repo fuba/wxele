@@ -10933,6 +10933,36 @@ fn area_breaks(
 }
 
 #[test]
+fn filtered_print_skips_title_only_breaks_and_keeps_breaks_between_records() {
+    let mut sheet = Sheet::new("月報");
+    sheet.print.fit_width = false;
+    sheet.print.repeat_rows = "1:1".into();
+    sheet.default_rows_hidden = true;
+    sheet.heights.extend([(1, 24.), (17, 18.), (19, 18.), (25, 18.)]);
+    sheet.print_view_matches = vec![17, 19, 25];
+    sheet.print.row_breaks = vec![16, 20];
+    sheet.print.partial_row_breaks = vec![PartialPageBreak {
+        position: 10,
+        first: 1,
+        last: 2,
+    }];
+    let plan = |sheet: &Sheet, area, limit| {
+        plan_sheet_area(sheet, &sheet.print, area, [500., 700.], limit).unwrap().0
+    };
+    assert_eq!(plan(&sheet, (1, 1, 31, 4), 2), [(1, 1, 20, 5), (20, 1, 32, 5)]);
+    assert!(plan(&sheet, (1, 1, 16, 4), 1).is_empty());
+    assert_eq!(plan(&sheet, (1, 1, 19, 4), 1), [(1, 1, 20, 5)]);
+    // Keeping a non-repeating first row must also keep it with the records.
+    sheet.print.repeat_rows.clear();
+    sheet.view_filter_header = true;
+    assert_eq!(plan(&sheet, (1, 1, 19, 4), 1), [(1, 1, 20, 5)]);
+    // Normal workbooks continue to honor the saved breaks.
+    sheet.print_view_matches.clear();
+    sheet.print.partial_row_breaks.clear();
+    assert_eq!(plan(&sheet, (1, 1, 31, 4), 3).len(), 3);
+}
+
+#[test]
 fn whole_print_breaks_share_the_edge_of_the_previous_visible_row_and_column() {
     let mut sheet = Sheet::new("印刷");
     sheet.hidden_rows.extend([1, 3, 4, 6]);
@@ -11604,7 +11634,7 @@ fn plan_sheet_area(
     if rows.len() > row_limit {
         return Err("印刷範囲が大きすぎます（100万セルまで）".into());
     }
-    let (partial_rows, partial_columns) = if settings.fit_width {
+    let (mut partial_rows, partial_columns) = if settings.fit_width {
         Default::default()
     } else {
         (
@@ -11612,7 +11642,7 @@ fn plan_sheet_area(
             join_break_segments(&settings.partial_column_breaks, (r1, r2), &rows, &columns),
         )
     };
-    let (row_breaks, column_breaks) = if settings.fit_width {
+    let (mut row_breaks, column_breaks) = if settings.fit_width {
         Default::default()
     } else {
         (
@@ -11620,12 +11650,35 @@ fn plan_sheet_area(
             area_breaks(&settings.column_breaks, &partial_columns, &rows, &columns),
         )
     };
+    // Filtered print copies keep titles visible for layout. A manual break
+    // before the first matching record must not strand them on a separate page.
+    let matches = &sheet.print_view_matches;
+    let first = matches.partition_point(|&row| row < r1);
+    let last = matches.partition_point(|&row| row <= r2);
+    let records = &matches[first..last];
+    if !matches.is_empty() {
+        let Some(&start) = records.first() else {
+            return Ok((Vec::new(), 1.));
+        };
+        row_breaks.retain(|&position| position >= start);
+        partial_rows.retain(|segment| segment.position >= start);
+    }
     let visible = |indices: &[(u32, f32)], range: std::ops::Range<u32>| {
         indices
             .get(indices.partition_point(|&(index, _)| index < range.start))
             .is_some_and(|&(index, _)| index < range.end)
     };
-    let visible_rows = |range| visible(&rows, range);
+    // Count only body records for page eligibility, including partial breaks.
+    // Title heights above still participate in scaling and cell placement.
+    let visible_rows = |range: std::ops::Range<u32>| {
+        if !records.is_empty() {
+            let next = records.partition_point(|&row| row < range.start);
+            if !records.get(next).is_some_and(|&row| row < range.end) {
+                return false;
+            }
+        }
+        visible(&rows, range)
+    };
     let visible_columns = |range| visible(&columns, range);
     let headings_only = settings.headings && (rows.is_empty() != columns.is_empty());
     let has_visible_body = |(r, c, end_row, end_col): PrintArea| {

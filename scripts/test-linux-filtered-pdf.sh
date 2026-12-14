@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-for scope in sheet workbook sheet-header workbook-header; do
+for scope in sheet workbook sheet-header workbook-header monthly; do
 export WXELE_TEST_SCOPE="$scope"
 xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
 set -euo pipefail
@@ -20,7 +20,11 @@ done
 exit 1
 PICKER
 chmod +x "$scratch/zenity"
-"$1" --open "$scratch/input.csv" --ribbon ホーム &
+if [[ $WXELE_TEST_SCOPE == monthly ]]; then
+    "$1" --open examples/売上月報.xlsx --ribbon データ &
+else
+    "$1" --open "$scratch/input.csv" --ribbon ホーム &
+fi
 app=$!
 trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; rm -rf -- "$scratch"' EXIT
 window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
@@ -38,7 +42,17 @@ choose() {
     click "$(($1 + 55))" 322
     click "$(($1 + 55))" "$((220 + 34 * $2))"
 }
-choose 85 7
+if [[ $WXELE_TEST_SCOPE == monthly ]]; then
+    # The first 15 days end at a manual page break. Keep April 16-30.
+    click 525 51
+    printf '@A>=46128' | xclip -selection clipboard
+    sleep .3
+    xdotool key ctrl+v
+    sleep .4
+    click 614 60
+else
+    choose 85 7
+fi
 if [[ $WXELE_TEST_SCOPE == *-header ]]; then
     click 745 16
     click 395 78
@@ -55,6 +69,20 @@ for i in {1..30}; do
     sleep 0.1
 done
 test -s "$scratch/result.pdf"
+if [[ $WXELE_TEST_SCOPE == monthly ]]; then
+    "$1" --export-print examples/売上月報.xlsx "$scratch/full.pdf"
+    python3 - "$scratch" <<'PYTHON'
+from pathlib import Path
+import runpy, sys
+pages = runpy.run_path("scripts/compare-business-prints.py")["print_pages"]
+root = Path(sys.argv[1])
+full, actual = pages(root / "full.pdf"), pages(root / "result.pdf")
+print("Monthly detail pages after filtering:", len(actual))
+if len(full) != 3 or actual != [full[1]]:
+    raise ValueError("Expected only the second detail page, including its heading")
+PYTHON
+    exit 0
+fi
 printf '東京,1000\n東京,3000\n' >>"$scratch/expected.csv"
 "$1" --export "$scratch/expected.csv" "$scratch/expected.pdf"
 cmp "$scratch/result.pdf" "$scratch/expected.pdf"
