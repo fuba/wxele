@@ -973,6 +973,8 @@ python -B scripts/test-windows-isolated.py ./isolated-windows.exe ./wxele-0.1.0-
 ```
 
 Windows のキーボード検証には、Alt+↓ で「Tiếng Việt」に絞り込んで数量を変更する操作と、末尾の明細が非表示の表で Alt+= を押して合計を入れる操作も含みます。後者は Linux でも `bash scripts/test-linux-auto-sum.sh 展開先/wxele filtered-tail` で実行できます。保存後の絞り込み条件、非表示行、単価、合計式と計算結果を検査します。
+F2 で「日本語 🦀」を編集し、空白だけを Alt+Enter で改行に置き換えます。保存後の XLSX を展開して、改行位置、絵文字、折り返し設定、行高を確認します。
+
 
 Windows と Linux では共通の売上表を使い、Tab で1行追加して数量4、単価100を入力します。保存した XLSX から明細の金額400、合計13,000、テーブル、フィルター、印刷範囲、グラフ3系列の参照と点数を確認します。Linux では `bash scripts/test-linux-table-sort.sh 展開先/wxele append` で帳票とグラフ単独の PDF も検査できます。
 

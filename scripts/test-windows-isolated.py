@@ -4,9 +4,35 @@ import argparse
 import struct
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
+import zipfile
 from verify_sales_edit import verify
 import table_sales_fixture
 import saved_filter_fixture
+
+
+def verify_line_break(book):
+    with zipfile.ZipFile(book) as archive:
+        sheet, = [part for part in archive.namelist()
+                  if part.startswith("xl/worksheets/") and part.endswith(".xml")]
+        root = ET.fromstring(archive.read(sheet))
+        styles = ET.fromstring(archive.read("xl/styles.xml"))
+    cell = root.find(".//{*}c[@r='A2']")
+    if cell is None:
+        raise ValueError("missing product name")
+    value = "".join(t.text or "" for t in cell.iterfind(".//{*}t"))
+    if value != "日本語\n🦀":
+        raise ValueError(f"unexpected multiline product name {value!r}")
+    rows = {r.get("r"): float(r.get("ht", "0")) for r in root.findall(".//{*}row")}
+    if rows.get("2", 0) <= max(24, rows.get("3", 0)):
+        raise ValueError(f"unexpected row heights {rows}")
+    formats = styles.findall("{*}cellXfs/{*}xf")
+    index = int(cell.get("s", "0"))
+    if not 0 <= index < len(formats) or not any(
+        a.get("wrapText") in ("1", "true") for a in formats[index].findall("{*}alignment")
+    ):
+        raise ValueError("missing text wrapping on A2")
+    print(f"{book}: Alt+Enter, Japanese and emoji, wrap and row height verified")
 
 
 def main(driver, bundle, fixtures, output, mouse):
@@ -28,6 +54,11 @@ def main(driver, bundle, fixtures, output, mouse):
         verify(first, False)
     except check_errors as error:
         failures.append(f"down/right: {error}")
+
+    try:
+        verify_line_break(run(sample, "line-break", "--line-break") / "sales.xlsx")
+    except check_errors as error:
+        failures.append(f"line-break: {error}")
 
     # Keep exercising independent workflows if one simulated gesture is missed.
     for name in ("chain", "clear"):
@@ -92,7 +123,7 @@ def main(driver, bundle, fixtures, output, mouse):
                 failures.append(f"{name}: {error}")
     if failures:
         sys.exit("\n".join(failures))
-    print("Six Windows GUI captures and nine keyboard edits verified.")
+    print("Six Windows GUI captures and ten keyboard edits verified.")
     if mouse:
         print("Column filters, forward and reverse selection, fill handle and column resizing verified.")
 

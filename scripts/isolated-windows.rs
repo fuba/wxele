@@ -227,6 +227,11 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
                 return false;
             }
         }
+    } else if mode == "--line-break" {
+        // Edit A2 and select the space immediately before the crab emoji.
+        for (key, scan) in [(0x28, 0x150), (0x71, 0x3c), (0x23, 0x14f), (0x25, 0x14b)] {
+            press(key, scan);
+        }
     } else if mode == "--table-append" {
         // A1 -> C4, enter the price, then Tab past the calculated column.
         for (key, scan) in [
@@ -293,12 +298,17 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         let released = send(0x101, key, 0xc0000001 | (scan << 16));
         delay(300);
         let cleared = SetKeyboardState([0; 256].as_ptr()) != 0;
-        post(0x101, modifier, 0xc0000001 | (code << 16));
-        delay(120);
-        AttachThreadInput(GetCurrentThreadId(), tid, 0) != 0 && cleared && pressed && released
+        // Finish releasing the modifier before detaching the private queues.
+        let modifier_up = send(0x101, modifier, 0xc0000001 | (code << 16));
+        delay(350);
+        AttachThreadInput(GetCurrentThreadId(), tid, 0) != 0 && cleared && pressed && released && modifier_up
     };
     let ctrl = |key, scan| chord(0x11, key, scan);
-    let filled = if matches!(mode, "--sales-filter-clear" | "--sales-filter-fill") {
+    let filled = if mode == "--line-break" {
+        let inserted = chord(0x10, 0x25, 0x14b) && chord(0x12, 13, 28);
+        press(13, 28);
+        inserted
+    } else if matches!(mode, "--sales-filter-clear" | "--sales-filter-fill") {
         let selected = chord(0x10, 0x28, 0x150);
         if mode == "--sales-filter-fill" {
             selected && ctrl(0x44, 0x20)
@@ -330,10 +340,14 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             ctrl(0x44, 0x20)
         };
         if ready && matches!(mode, "--sales-chain" | "--sales-clear") {
-            for _ in 0..3 {
-                press(0x27, 0x14d);
-            }
-            ctrl(0x52, 0x13)
+            // Ctrl+R is synchronous. Do not let it overtake a queued arrow.
+            let moved = (0..3).all(|_| {
+                let down = SendMessageTimeoutW(w, 0x100, 0x27, 0x014d0001, 2, 1500, null_mut());
+                let up = SendMessageTimeoutW(w, 0x101, 0x27, 0xc14d0001, 2, 1500, null_mut());
+                delay(450);
+                down != 0 && up != 0
+            });
+            moved && ctrl(0x52, 0x13)
         } else {
             ready
         }
@@ -378,10 +392,10 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().collect();
     let editing = match &args[1..] {
         [_, _, _] => false,
-        [_, _, _, flag] if matches!(flag.as_str(), "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") => true,
+        [_, _, _, flag] if matches!(flag.as_str(), "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
+                "Usage: check.exe bundle input new-output-directory [--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
             ))
         }
     };
