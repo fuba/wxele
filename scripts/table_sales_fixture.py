@@ -17,7 +17,16 @@ def create(path, mode):
                     xml = xml.replace('<c r="B3" s="2"><v>5</v>', '<c r="B3" s="2"><v>3</v>')
                 xml = xml.replace("合計", "販売実績").replace('ref="A1:D5"', 'ref="A1:E5"')
                 xml = xml.replace('</row><row r="4"', '<c r="E3"><v>999</v></c></row><row r="4"')
-                rules = """<dataValidations count="2">
+                rules = """<conditionalFormatting sqref="D2:D4">
+                    <cfRule type="colorScale" priority="1"><colorScale>
+                        <cfvo type="min"/><cfvo type="max"/>
+                        <color rgb="FFFFE2E2"/><color rgb="FF93D399"/>
+                    </colorScale></cfRule>
+                </conditionalFormatting>
+                <conditionalFormatting sqref="B2:B4 H2:H3">
+                    <cfRule type="duplicateValues" priority="2"/>
+                </conditionalFormatting>
+                <dataValidations count="2">
                     <dataValidation type="whole" sqref="B2:B4 H2:H3" showErrorMessage="1">
                         <formula1>1</formula1><formula2>10</formula2>
                     </dataValidation>
@@ -53,6 +62,11 @@ def verify(path, mode):
         append = mode == "append"
         paste = mode == "paste"
         end = 7 if paste else 6 if append else 4 if unique else 5
+        groups = sheet.findall("{*}conditionalFormatting")
+        refs = {g.find("{*}cfRule").get("type"): g.get("sqref") for g in groups}
+        assert len(groups) == 2 and refs == {
+            "colorScale": f"D2:D{end-1}", "duplicateValues": f"B2:B{end-1} H2:H3"
+        }, refs
         rules = sheet.findall(".//{*}dataValidation")
         refs = [r.get("sqref") for r in rules]
         assert refs == [f"B2:B{end-1} H2:H3", f"C2:C{end-1}"], refs

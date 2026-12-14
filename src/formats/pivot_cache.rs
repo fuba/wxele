@@ -4501,7 +4501,7 @@ fn resize_totals_formula(
 pub(crate) struct TableResize {
     record_print_range: Option<String>,
     validation_sheet: Option<(String, Element)>,
-    chart_records: Option<(PrintArea, u32)>,
+    record_bounds: Option<(PrintArea, u32)>,
     pub part: String,
     pub table: Element,
     pub totals_move: Option<(u32, u32, u32, u32)>,
@@ -4525,8 +4525,9 @@ impl TableResize {
             }
         }
         if let Content::Sheets(sheets) = &mut doc.content {
-            if let Some((old, last)) = self.chart_records {
+            if let Some((old, last)) = self.record_bounds {
                 super::charts::resize_record_charts(sheets, sheet, old, last);
+                resize_record_rules(&mut sheets[sheet], old, last);
             }
             if let Some(range) = self.record_print_range {
                 sheets[sheet].print.range = range;
@@ -4573,7 +4574,7 @@ pub(crate) fn resize_table_records(
         let totals = u32::from(plan.totals_move.is_some());
         let body = (old.0 + headers, old.1, old.2 - totals, old.3);
         let last = bottom - totals;
-        plan.chart_records = Some((body, last));
+        plan.record_bounds = Some((body, last));
         if let Some(package) = doc.package.as_deref()
             && let Some(part) = sheets[index].source_part.as_deref()
             && let Some(bytes) = package.parts.get(part)
@@ -4586,6 +4587,26 @@ pub(crate) fn resize_table_records(
         }
     }
     Ok(resize)
+}
+
+fn resize_record_rules(sheet: &mut Sheet, (first, left, last, right): PrintArea, bottom: u32) {
+    use crate::model::{address, range};
+    for rule in &mut sheet.conditional_rules {
+        let mut changed = false;
+        let areas: Vec<_> = rule.range.split_whitespace().map(|token| {
+            if let Some((a, b, z, d)) = range(token)
+                && a == first && z == last && b >= left && d <= right
+            {
+                changed = true;
+                format!("{}:{}", address(a, b), address(bottom, d))
+            } else {
+                token.to_owned()
+            }
+        }).collect();
+        if changed {
+            rule.range = areas.join(" ");
+        }
+    }
 }
 
 /// Extend only full detail-column rules. Keep formula anchors and other
@@ -4916,7 +4937,7 @@ pub(crate) fn resize_table_rows(
     Ok(Some(TableResize {
         record_print_range: None,
         validation_sheet: None,
-        chart_records: None,
+        record_bounds: None,
         part: path,
         table,
         totals_move,

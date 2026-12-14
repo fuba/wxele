@@ -32774,6 +32774,10 @@ mod format_editor_tests {
         sheet.ensure_cell(6, 7).input = "既存".into();
         sheet.ensure_cell(1, 10).input = "東京".into();
         sheet.ensure_cell(2, 10).input = "大阪".into();
+        sheet.conditional_rules.push(ConditionalRule {
+            range: "E2:E4".into(),
+            ..Default::default()
+        });
         doc.recalculate();
         app.tabs[app.active].doc = doc;
         app.sheet = index;
@@ -32795,9 +32799,11 @@ mod format_editor_tests {
         assert!(app.doc().pivot_record_edits[part].contains("E1:G6"));
         let Content::Sheets(sheets) = &app.doc().content else { panic!() };
         assert_eq!(sheets[index].cells["E6"].input, "大阪");
+        assert_eq!(sheets[index].conditional_rules[0].range, "E2:E6");
         let _ = app.update(Message::Undo);
         assert!(!app.doc().pivot_record_edits.contains_key(part));
         let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+        assert_eq!(sheets[index].conditional_rules[0].range, "E2:E4");
         assert!(sheets[index].cell(5, 5).is_none());
         let _ = app.update(Message::Redo);
         assert!(app.doc().pivot_record_edits[part].contains("E1:G6"));
@@ -44185,15 +44191,21 @@ impl App {
         let mut move_across_sheets = false;
         let copied = self.sheet_clipboard.as_ref()
             .filter(|(_, token, buffer)| buffer.matches(token, text, html));
-        if filtered.is_none() && self.selected == self.end
+        let extended_rules = if filtered.is_none() && self.selected == self.end
             && !copied.is_some_and(|(_, _, buffer)| buffer.cut)
-            && let Err(error) = range_entry::prepare_table_paste(
-                &mut next, self.sheet, self.selected, copied.map(|(_, _, buffer)| buffer), text,
-            )
         {
-            self.status = error;
-            return;
-        }
+            match range_entry::prepare_table_paste(
+                &mut next, self.sheet, self.selected, copied.map(|(_, _, buffer)| buffer), text,
+            ) {
+                Ok(rules) => rules,
+                Err(error) => {
+                    self.status = error;
+                    return;
+                }
+            }
+        } else {
+            Vec::new()
+        };
         let result = if let Some((origin, _, buffer)) = copied {
             let same_document = origin == &self.tabs[self.active].id;
             if buffer.cut {
@@ -44251,6 +44263,12 @@ impl App {
         };
         match result {
             Ok((a, b, z, d)) => {
+                if !extended_rules.is_empty() && let Content::Sheets(sheets) = &mut next.content {
+                    let rules = &mut sheets[self.sheet].conditional_rules;
+                    rules.extend(extended_rules);
+                    rules.sort_by_key(|rule| rule.priority);
+                    next.recalculate();
+                }
                 if let Err(error) = self.validate_transfer(&next, (a, b, z, d), filtered.as_deref()) {
                     self.status = error;
                     return;

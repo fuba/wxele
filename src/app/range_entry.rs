@@ -323,22 +323,22 @@ pub(super) fn prepare_table_paste(
     at: (u32, u32),
     buffer: Option<&crate::sheet_clipboard::CopyBuffer>,
     text: &str,
-) -> crate::Result<()> {
+) -> crate::Result<Vec<ConditionalRule>> {
     let (row, col) = at;
     let (Content::Sheets(sheets), Some(package)) = (&doc.content, doc.package.as_deref()) else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let sheet = &sheets[index];
     if row < 2 || !sheet.source_part.as_deref().is_some_and(|part| {
         package.parts.contains_key(&formats::charts::relpath(part))
     }) {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let above = (row - 1, col, row - 1, col);
     let Ok(Some(table)) = crate::sheet_clipboard::sorting::table_sort_body(doc, sheet, above)
-        else { return Ok(()) };
+        else { return Ok(Vec::new()) };
     if table.body.2 + 1 != row || (table.area.2 < row && col != table.body.1) {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let (height, width) = if let Some(buffer) = buffer {
         let area = buffer.area_at(at)?;
@@ -348,11 +348,28 @@ pub(super) fn prepare_table_paste(
         (rows.len() as u32, rows[0].len() as u32)
     };
     if height == 1 && width == 1 {
-        return Ok(());
+        return Ok(Vec::new());
     }
     if width > table.body.3 - col + 1 {
         return Err("貼り付ける明細がテーブルの右端を超えます".into());
     }
-    plan_table_append(doc, index, table, height)?.apply(doc, index);
-    Ok(())
+    let plan = plan_table_append(doc, index, table, height)?;
+    let ranges = buffer.filter(|copy| copy.rules.is_empty()).map(|_| {
+        sheet.conditional_rules.iter().map(|rule| rule.range.clone()).collect::<Vec<_>>()
+    });
+    plan.apply(doc, index);
+    // Ordinary full-cell paste removes destination rules. Set aside the
+    // newly extended ones when the clipboard supplies no replacement rules.
+    let mut extended = Vec::new();
+    if let Some(ranges) = ranges && let Content::Sheets(sheets) = &mut doc.content {
+        let rules = &mut sheets[index].conditional_rules;
+        for (rule, old) in std::mem::take(rules).into_iter().zip(ranges) {
+            if rule.range == old {
+                rules.push(rule);
+            } else {
+                extended.push(rule);
+            }
+        }
+    }
+    Ok(extended)
 }

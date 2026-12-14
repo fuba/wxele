@@ -391,11 +391,27 @@ fn rearrange(
             changed.push((to, c, cell));
         }
     }
-    let mut rules = rules::replace(sheet, &bands, &mut parser)?;
-    if !sheet.conditional_rules.is_empty() {
+    // A rule covering every sorted row compares the same population after
+    // reordering. Splitting it per row would break ranks, scales and duplicates.
+    let mut moving = Sheet::new(&sheet.name);
+    let mut rules = Vec::new();
+    for rule in &sheet.conditional_rules {
+        let uniform = rule.range.split_whitespace().all(|token| {
+            range(token).is_some_and(|bounds| {
+                !overlaps(bounds, area) || (bounds.0 <= area.0 && bounds.2 >= area.2)
+            })
+        });
+        if uniform {
+            rules.push(rule.clone());
+        } else {
+            moving.conditional_rules.push(rule.clone());
+        }
+    }
+    if !moving.conditional_rules.is_empty() {
+        rules.extend(rules::replace(&moving, &bands, &mut parser)?);
         for (&from, &to) in &mapping {
             let band = (from, area.1, from, area.3);
-            for rule in rules::copy(sheet, band, &names, doc.sheet_cell_limits())? {
+            for rule in rules::copy(&moving, band, &names, doc.sheet_cell_limits())? {
                 rules.push(rules::shift(
                     &rule,
                     &sheet.name,
