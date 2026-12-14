@@ -6671,6 +6671,8 @@ mod tests {
         let readings = SHEET_RUBY_HAS_RANGE_READINGS;
         assert!(matches!(controls(readings).as_slice(),
             [(HomeEdit, true), (HomeShow, false), (Size, false), (HomeAutoFit, false)]));
+        assert!(matches!(controls(SHEET_RUBY_EDITABLE).as_slice(),
+            [(HomeEdit, true), (HomeShow, false), (Size, false), (HomeAutoFit, true)]));
         assert!(matches!(controls(SHEET_RUBY_EDITABLE | readings | SHEET_RUBY_MIXED_VISIBILITY).as_slice(),
             [(HomeEdit, true), (HomeMixed, true), (Size, true), (HomeAutoFit, true)]));
         assert!(controls(SHEET_RUBY_EDITABLE | readings | SHEET_RUBY_CHART_SHEET)

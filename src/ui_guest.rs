@@ -531,7 +531,7 @@ pub extern "C" fn sheet_ruby_controls(state: u32) -> u64 {
             control(HomeEdit, sheet),
             control(visibility, enabled),
             control(Size, enabled),
-            control(HomeAutoFit, enabled),
+            control(HomeAutoFit, sheet && editable),
         ]));
     }
     if has(SHEET_RUBY_NAVIGATION) {

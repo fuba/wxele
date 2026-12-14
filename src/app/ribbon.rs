@@ -1039,7 +1039,7 @@ impl App {
         };
         let input = hint(
             text_input(placeholder, &value)
-                .width(spec.width)
+                .width(if caption { 56 } else { spec.width })
                 .size(spec.text_size)
                 .padding(spec.padding)
                 .on_input_maybe(enabled.then_some(Message::SheetPhoneticSizeDraft))
@@ -1047,8 +1047,8 @@ impl App {
             &spec.hint,
         );
         if caption {
-            column![text(spec.label.as_str()).size(spec.text_size), input]
-                .spacing(3)
+            column![input, text(spec.label.as_str()).size(12)]
+                .spacing(6)
                 .align_x(iced::Alignment::Center)
                 .into()
         } else {

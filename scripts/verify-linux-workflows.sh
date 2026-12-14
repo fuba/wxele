@@ -88,6 +88,7 @@ run_case filtered-summary details
 run_case filtered-summary hours
 run_case search-options width
 run_case single-row-home
+run_case home-width
 run_case linked-summary xlsx refresh
 run_case linked-summary xls refresh
 run_case word-paste-table rich
