@@ -4399,6 +4399,14 @@ fn generated_edit_document(doc: &Document) -> Result<Document> {
         {
             element.remove_ns("pStyle", W);
         }
+        // With only the generated Normal style, an explicit body level
+        // cancels no inherited heading. The binary reader omits that default.
+        if element.local() == "pPr" && element.child_ns("pStyle", W).is_none() {
+            element.children.retain(|node| !matches!(node, Node::Element(e)
+                if e.namespace_uri() == Some(W) && e.local() == "outlineLvl"
+                    && e.attr("w:val") == Some("9") && e.attrs.len() == 1
+                    && e.children.is_empty()));
+        }
         for child in element.elements_mut() {
             remove_normal(child, normal);
         }
@@ -8377,8 +8385,14 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
                 .map(|(end, _)| *end).collect()
         }))
     };
+    // Inserting or deleting paragraphs changes the paragraph marks in the
+    // middle of the piece table. Only rebuild verified Wxele documents.
+    let changed_paragraph_structure = matches!((&original.content, &doc.content),
+        (Content::Text(old), Content::Text(new))
+            if old.len() != new.len() && !new.starts_with(old));
     if (section_boundaries(&original)? != section_boundaries(doc)?
-        || generated_table_shape(&original)? != generated_table_shape(doc)?)
+        || generated_table_shape(&original)? != generated_table_shape(doc)?
+        || changed_paragraph_structure)
         && (generated || matches_generated_doc_without_marker(&bytes, &original, source)?)
     {
         let mut rebuilt = generated_edit_document(doc)?;

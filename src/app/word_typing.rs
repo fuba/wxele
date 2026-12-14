@@ -164,6 +164,15 @@ impl App {
             .word_text_selection()
             .map(|range| range.start)
             .or_else(|| offset(&before, cursor.position));
+        let split_heading = if paragraph_break && !soft_break && selected.is_none()
+            && let Some(index) = self.document_paragraph_index()
+            && let Content::Text(old) = &self.doc().content
+            && old[index].format.outline_level.is_some()
+        {
+            Some((index, old.len()))
+        } else {
+            None
+        };
         self.editor.perform(action);
         let value = self.editor.text();
         if value == before && (!insertion || selected.is_none()) {
@@ -204,6 +213,18 @@ impl App {
             self.editor.move_to(cursor);
             self.status = error;
             return;
+        }
+        // Enter at a heading boundary starts body text. A soft break or a
+        // split between two nonempty fragments retains the heading level.
+        if let Some((index, count)) = split_heading
+            && let Content::Text(paragraphs) = &mut next.content
+            && paragraphs.len() == count + 1
+        {
+            if paragraphs[index + 1].text.is_empty() {
+                paragraphs[index + 1].format.outline_level = None;
+            } else if paragraphs[index].text.is_empty() {
+                paragraphs[index].format.outline_level = None;
+            }
         }
         self.checkpoint(group);
         self.tabs[self.active].doc = next;
@@ -970,6 +991,59 @@ mod tests {
             [4, 5]
         );
     }
+    #[test]
+    fn enter_at_heading_boundary_keeps_new_body_out_of_bookmarks() {
+        for ext in ["docx", "doc"] {
+            let mut app = app("概要\n次章");
+            let _ = app.update(Message::ParagraphOutline(Some(1)));
+            let path = std::env::temp_dir().join(format!("heading-{}.{ext}", new_chart_id()));
+            formats::save(app.doc_mut(), &path).unwrap();
+            *app.doc_mut() = formats::open(&path).unwrap();
+            app.sync();
+            action(&mut app, text_editor::Action::Move(text_editor::Motion::End));
+            action(&mut app, text_editor::Action::Edit(text_editor::Edit::Enter));
+            assert_eq!(app.doc().text(), "概要\n\n次章", "{ext}: {}", app.status);
+            let _ = app.update(Message::Undo);
+            assert_eq!(app.doc().text(), "概要\n次章");
+            let _ = app.update(Message::Redo);
+            app.editor.move_to(text_editor::Cursor {
+                position: text_editor::Position { line: 1, column: 0 },
+                selection: None,
+            });
+            action(&mut app, text_editor::Action::Edit(text_editor::Edit::Insert('文')));
+            formats::save(app.doc_mut(), &path).unwrap();
+            let reopened = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let Content::Text(ps) = &reopened.content else { panic!() };
+            assert_eq!(reopened.text(), "概要\n文\n次章");
+            assert_eq!(ps.iter().map(|p| p.format.outline_level).collect::<Vec<_>>(),
+                [Some(1), None, None], "{ext}");
+        }
+    }
+
+    #[test]
+    fn heading_split_preserves_text_levels_and_soft_breaks() {
+        for (column, soft, expected) in [
+            (0, false, vec![None, Some(2)]),
+            ("東".len(), false, vec![Some(2), Some(2)]),
+            ("東京".len(), true, vec![Some(2)]),
+        ] {
+            let mut app = app("東京");
+            let _ = app.update(Message::ParagraphOutline(Some(2)));
+            app.editor.move_to(text_editor::Cursor {
+                position: text_editor::Position { line: 0, column },
+                selection: None,
+            });
+            if soft {
+                let _ = app.update(Message::InsertWordSoftBreak);
+            } else {
+                action(&mut app, text_editor::Action::Edit(text_editor::Edit::Enter));
+            }
+            let Content::Text(ps) = &app.doc().content else { panic!() };
+            assert_eq!(ps.iter().map(|p| p.format.outline_level).collect::<Vec<_>>(), expected);
+        }
+    }
+
     #[test]
     fn soft_break_preserves_paragraph_and_history() {
         let mut app = app("東京大阪\n次");

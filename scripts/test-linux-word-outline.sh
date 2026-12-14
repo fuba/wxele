@@ -48,6 +48,11 @@ click 225 116
 printf '改訂・' | xclip -selection clipboard -silent 2>"$scratch/clipboard.log"
 sleep 0.2
 key ctrl+v
+key End
+key Return
+printf '開催概要は以下のとおりです。' | xclip -selection clipboard -silent 2>>"$scratch/clipboard.log"
+sleep 0.2
+key ctrl+v
 key ctrl+s
 sleep 1
 "$1" --export-print "$book" "$out/notice.pdf"
@@ -58,9 +63,10 @@ doc=ET.fromstring(ZipFile(sys.argv[1]).read("word/document.xml"))
 levels = {}
 for index, p in enumerate(doc.findall('./{*}body/{*}p')):
     level = p.find('./{*}pPr/{*}outlineLvl')
-    if level is not None:
+    if level is not None and level.get("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}val") != "9":
         levels[index] = ("".join(p.itertext()), int(level.attrib["{http://schemas.openxmlformats.org/wordprocessingml/2006/main}val"]))
-assert levels == {4: ("改訂・新製品発表会のご案内", 0), 8: ("記", 1)}, levels
+assert levels == {4: ("改訂・新製品発表会のご案内", 0), 9: ("記", 1)}, levels
+assert "".join(doc.findall('./{*}body/{*}p')[5].itertext()) == "開催概要は以下のとおりです。"
 pdf = open(sys.argv[2], "rb").read()
 objects = dict(re.findall(rb"(?ms)^(\d+) 0 obj\n(.*?)\nendobj", pdf))
 def bookmark(title):
@@ -68,7 +74,7 @@ def bookmark(title):
     match, = [(number, obj) for number, obj in objects.items() if token in obj]
     return match
 parent, heading = bookmark(levels[4][0])
-child, item = bookmark(levels[8][0])
+child, item = bookmark(levels[9][0])
 assert b"/Parent " + parent + b" 0 R" in item
 assert b"/First " + child + b" 0 R" in heading
 def destination(obj):
