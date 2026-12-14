@@ -32720,6 +32720,52 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn table_paste_checks_every_destination_before_extending_and_undoes_as_one_edit() {
+        let mut app = app();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("research/compatibility-fixtures/apache-poi/ExcelPivotTableSample.xlsx");
+        let mut doc = formats::open(&path).unwrap();
+        let Content::Sheets(sheets) = &mut doc.content else { panic!() };
+        let index = sheets.iter().position(|s| {
+            s.source_part.as_deref() == Some("xl/worksheets/sheet1.xml")
+        }).unwrap();
+        let sheet = &mut sheets[index];
+        for addr in ["E5", "F5", "G5", "E6", "F6", "G6"] {
+            sheet.cells.remove(addr);
+        }
+        sheet.ensure_cell(6, 7).input = "既存".into();
+        sheet.ensure_cell(1, 10).input = "東京".into();
+        sheet.ensure_cell(2, 10).input = "大阪".into();
+        doc.recalculate();
+        app.tabs[app.active].doc = doc;
+        app.sheet = index;
+        app.select_cells((5, 5), (5, 5));
+        let part = "xl/tables/table1.xml";
+        app.paste_sheet("東京\n大阪", None);
+        assert!(app.status.contains("直下"), "{}", app.status);
+        assert!(!app.doc().pivot_record_edits.contains_key(part));
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+        assert!(sheets[index].cell(5, 5).is_none());
+        assert_eq!(sheets[index].cells["G6"].input, "既存");
+        sheets[index].cells.remove("G6");
+        app.select_cells((1, 10), (2, 10));
+        let _ = app.update(Message::Copy);
+        let (_, token, buffer) = app.sheet_clipboard.as_ref().unwrap();
+        let paste = Message::PastedRich(buffer.text().to_owned(), Some(buffer.html(token)));
+        app.select_cells((5, 5), (5, 5));
+        let _ = app.update(paste);
+        assert!(app.doc().pivot_record_edits[part].contains("E1:G6"));
+        let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+        assert_eq!(sheets[index].cells["E6"].input, "大阪");
+        let _ = app.update(Message::Undo);
+        assert!(!app.doc().pivot_record_edits.contains_key(part));
+        let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+        assert!(sheets[index].cell(5, 5).is_none());
+        let _ = app.update(Message::Redo);
+        assert!(app.doc().pivot_record_edits[part].contains("E1:G6"));
+    }
+
+    #[test]
     fn tab_wraps_in_table_and_appends_only_into_a_free_row() {
         let mut app = app();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -44099,11 +44145,18 @@ impl App {
         };
         let mut move_cells = false;
         let mut move_across_sheets = false;
-        let result = if let Some((origin, _, buffer)) = self
-            .sheet_clipboard
-            .as_ref()
-            .filter(|(_, token, buffer)| buffer.matches(token, text, html))
+        let copied = self.sheet_clipboard.as_ref()
+            .filter(|(_, token, buffer)| buffer.matches(token, text, html));
+        if filtered.is_none() && self.selected == self.end
+            && !copied.is_some_and(|(_, _, buffer)| buffer.cut)
+            && let Err(error) = range_entry::prepare_table_paste(
+                &mut next, self.sheet, self.selected, copied.map(|(_, _, buffer)| buffer), text,
+            )
         {
+            self.status = error;
+            return;
+        }
+        let result = if let Some((origin, _, buffer)) = copied {
             let same_document = origin == &self.tabs[self.active].id;
             if buffer.cut {
                 move_cells = true;

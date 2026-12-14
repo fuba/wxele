@@ -170,31 +170,10 @@ impl App {
         if row < last {
             return Ok((row + 1..=last).find(|&r| !sheet.row_hidden(r)).map(|r| (r, start)));
         }
-        let (top, _, bottom, _) = table.area;
-        let target = bottom + 1;
-        if target > doc.sheet_cell_limits().0 || sheet.row_hidden(target) || sheet.row_hidden(last + 1) {
-            return Err("テーブルの下に表示できる行がありません".into());
-        }
-        if (left..=right).any(|c| sheet.cell(target, c).is_some_and(formats::pivot_cache::has_table_cell_data))
-            || formats::xlsx::has_cell_annotations(package, sheet, (target, left, target, right))?
-        {
-            return Err("テーブル直下にデータ、メモまたはリンクがあるため行を追加できません".into());
-        }
-        let Some(resize) = formats::pivot_cache::resize_table_rows(
-            doc, index, (top, left, target, right),
-        )? else { return Ok(None) };
+        let append = plan_table_append(doc, index, table, 1)?;
         let next = last + 1;
-        let styles: Vec<_> = (left..=right)
-            .filter(|&c| next != target || sheet.cell(next, c).is_none())
-            .filter_map(|c| sheet.cell_style(last, c).map(|style| (c, style.clone())))
-            .collect();
         self.checkpoint_sheet_selection();
-        resize.apply(self.doc_mut(), index);
-        if let Content::Sheets(sheets) = &mut self.doc_mut().content {
-            for (c, style) in styles {
-                sheets[index].ensure_cell(next, c).style = style;
-            }
-        }
+        append.apply(self.doc_mut(), index);
         self.recalculate_with_sheet_dimensions();
         self.persist();
         self.status = "テーブルに明細行を追加しました".into();
@@ -279,4 +258,101 @@ impl App {
         }
         None
     }
+}
+
+struct TableAppend {
+    resize: formats::pivot_cache::TableResize,
+    styles: Vec<(u32, u32, Style)>,
+}
+
+impl TableAppend {
+    fn apply(self, doc: &mut Document, index: usize) {
+        self.resize.apply(doc, index);
+        if let Content::Sheets(sheets) = &mut doc.content {
+            for (row, col, style) in self.styles {
+                sheets[index].ensure_cell(row, col).style = style;
+            }
+        }
+    }
+}
+
+fn plan_table_append(
+    doc: &Document,
+    index: usize,
+    table: crate::sheet_clipboard::sorting::SortTable,
+    count: u32,
+) -> crate::Result<TableAppend> {
+    let (Content::Sheets(sheets), Some(package)) = (&doc.content, doc.package.as_deref()) else {
+        return Err("XLSX テーブルを選択してください".into());
+    };
+    let sheet = &sheets[index];
+    let (top, left, bottom, right) = table.area;
+    let last = table.body.2;
+    let target = bottom.checked_add(count).ok_or("行数が上限を超えています")?;
+    if target > doc.sheet_cell_limits().0 || (last + 1..=target).any(|r| sheet.row_hidden(r)) {
+        return Err("テーブルの下に表示できる行がありません".into());
+    }
+    if u64::from(count) * u64::from(right - left + 1) > crate::sheet_clipboard::MAX_CELLS {
+        return Err("一度に追加できる明細は10万セルまでです".into());
+    }
+    if (bottom + 1..=target).any(|r| (left..=right).any(|c| {
+        sheet.cell(r, c).is_some_and(formats::pivot_cache::has_table_cell_data)
+    })) || formats::xlsx::has_cell_annotations(package, sheet, (bottom + 1, left, target, right))? {
+        return Err("テーブル直下にデータ、メモまたはリンクがあるため行を追加できません".into());
+    }
+    let resize = formats::pivot_cache::resize_table_rows(doc, index, (top, left, target, right))?
+        .ok_or("テーブルの行数を変更できません")?;
+    let mut styles = Vec::new();
+    for c in left..=right {
+        if let Some(style) = sheet.cell_style(last, c) {
+            for r in last + 1..=last + count {
+                if r <= bottom || sheet.cell(r, c).is_none() {
+                    styles.push((r, c, style.clone()));
+                }
+            }
+        }
+    }
+    Ok(TableAppend { resize, styles })
+}
+
+/// Expand only for a block starting immediately after the last data row.
+/// The caller passes a working copy so later validation can reject the entire paste.
+pub(super) fn prepare_table_paste(
+    doc: &mut Document,
+    index: usize,
+    at: (u32, u32),
+    buffer: Option<&crate::sheet_clipboard::CopyBuffer>,
+    text: &str,
+) -> crate::Result<()> {
+    let (row, col) = at;
+    let (Content::Sheets(sheets), Some(package)) = (&doc.content, doc.package.as_deref()) else {
+        return Ok(());
+    };
+    let sheet = &sheets[index];
+    if row < 2 || !sheet.source_part.as_deref().is_some_and(|part| {
+        package.parts.contains_key(&formats::charts::relpath(part))
+    }) {
+        return Ok(());
+    }
+    let above = (row - 1, col, row - 1, col);
+    let Ok(Some(table)) = crate::sheet_clipboard::sorting::table_sort_body(doc, sheet, above)
+        else { return Ok(()) };
+    if table.body.2 + 1 != row || (table.area.2 < row && col != table.body.1) {
+        return Ok(());
+    }
+    let (height, width) = if let Some(buffer) = buffer {
+        let area = buffer.area_at(at)?;
+        (area.2 - row + 1, area.3 - col + 1)
+    } else {
+        let rows = crate::sheet_clipboard::parse_text(text)?;
+        (rows.len() as u32, rows[0].len() as u32)
+    };
+    if height == 1 && width == 1 {
+        return Ok(());
+    }
+    if width > table.body.3 - col + 1 {
+        return Err("貼り付ける明細がテーブルの右端を超えます".into());
+    }
+    plan_table_append(doc, index, table, height)?.apply(doc, index);
+    Ok(())
 }

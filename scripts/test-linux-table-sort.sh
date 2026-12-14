@@ -27,7 +27,7 @@ with zipfile.ZipFile("examples/売上集計.xlsx") as src, zipfile.ZipFile(sys.a
         dst.writestr(name, xml)
     dst.writestr("xl/worksheets/_rels/wxele-sheet1.xml.rels", f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdTable" Type="{rel}/table" Target="../tables/table1.xml"/></Relationships>')
     columns = "".join(f'<tableColumn id="{i}" name="{label}"/>' for i, label in enumerate(["商品","数量","単価","金額"], 1))
-    if sys.argv[2] == "append":
+    if sys.argv[2] in ("append", "paste"):
         columns = columns.replace('name="金額"/>', 'name="金額"><calculatedColumnFormula>B2*C2</calculatedColumnFormula></tableColumn>')
     dst.writestr("xl/tables/table1.xml", f'<table xmlns="{ns}" id="1" name="Sales" displayName="Sales" ref="A1:D5" totalsRowCount="1"><autoFilter ref="A1:D4"/><tableColumns count="4">{columns}</tableColumns></table>')
 PY
@@ -43,7 +43,12 @@ if [[ ${2:-} == header ]]; then
 fi
 # Click a unit price, then Ascending.
 xdotool mousemove --window "$window" 393 225 sleep .3 click 1 sleep .6
-if [[ ${2:-} == append ]]; then
+if [[ ${2:-} == paste ]]; then
+    xdotool key --delay 150 ctrl+Home Down Down Down Down
+    printf '東京\t4\t100\nViệt 🦀\t6\t150' | xclip -selection clipboard -in
+    sleep .4
+    xdotool key ctrl+v sleep .9 key ctrl+z sleep .6 key ctrl+y sleep .6
+elif [[ ${2:-} == append ]]; then
     # Enter the last price, then Tab across the formula column to a new record.
     xdotool key --delay 160 ctrl+Home Down Down Down Right Right
     xdotool type --delay 100 2500
@@ -68,7 +73,8 @@ with zipfile.ZipFile(sys.argv[1]) as book:
     table = ET.fromstring(book.read("xl/tables/table1.xml"))
     unique = sys.argv[2] == "unique"
     append = sys.argv[2] == "append"
-    end = 6 if append else 4 if unique else 5
+    paste = sys.argv[2] == "paste"
+    end = 7 if paste else 6 if append else 4 if unique else 5
     assert table.get("ref") == f"A1:D{end}", table.attrib
     assert table.find("{*}autoFilter").get("ref") == f"A1:D{end-1}"
     assert table.get("totalsRowCount") == "1"
@@ -79,6 +85,16 @@ def value(address):
     if cell.get("t") == "s":
         cell = shared[int(cell.findtext("{*}v"))]
     return cell.findtext(".//{*}t") or cell.findtext("{*}v")
+if paste:
+    assert [value(f"{col}5") for col in "ABCD"] == ["東京", "4", "100", "400"]
+    assert [value(f"{col}6") for col in "ABCD"] == ["Việt 🦀", "6", "150", "900"]
+    assert value("A7") == "販売実績" and value("B7") == "20" and value("D7") == "13900"
+    for row in (5,6):
+        assert cells[f"D{row}"].findtext("{*}f") == f"B{row}*C{row}"
+    for col in "BD":
+        assert cells[col+"7"].findtext("{*}f") == f"SUM({col}2:{col}6)"
+    print("Verified two pasted records, calculated amounts and moved totals after undo/redo")
+    sys.exit()
 if append:
     assert [value(f"{col}5") for col in "ABCD"] == ["Sales", "4", "100", "400"]
     assert value("A6") == "販売実績" and value("B6") == "14" and value("D6") == "13000"
