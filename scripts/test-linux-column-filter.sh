@@ -66,6 +66,23 @@ check() {
     echo "Expected $2, copied $result"
     test "$result" = "$2"
 }
+if [[ ${2:-} == keyboard ]]; then
+    # The last distinct region is 東京. Verify both visible records and
+    # clear the filter via the first enabled menu entry.
+    xdotool key --delay 220 ctrl+Home alt+Down End Return
+    sleep 0.5
+    xdotool key --delay 180 ctrl+Home Right shift+Down ctrl+c
+    sleep 0.4
+    result=$(timeout 3 xclip -selection clipboard -o)
+    printf 'Filtered amounts: %s\n' "$result"
+    test "$result" = $'1000\n3000'
+    xdotool key --delay 220 ctrl+Home alt+Down Home Return
+    sleep 0.5
+    xdotool key --delay 180 ctrl+Home ctrl+c
+    sleep 0.4
+    test "$(timeout 3 xclip -selection clipboard -o)" = 地域
+    exit 0
+fi
 if [[ ${2:-} == workbook ]]; then
     choose 85 8
     check 85 東京

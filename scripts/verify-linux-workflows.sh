@@ -93,6 +93,7 @@ run_case table-sort header
 run_case table-sort unique
 run_case table-sort append
 run_case table-sort paste
+run_case column-filter keyboard
 run_case column-filter sort
 run_case column-filter fill
 run_case column-filter workbook

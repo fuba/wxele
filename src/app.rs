@@ -377,6 +377,34 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn alt_down_filters_the_current_column_without_moving_the_selection() {
+        use keyboard::key::Named;
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+        sheets[0].ensure_cell(1, 2).input = "大阪".into();
+        sheets[0].ensure_cell(2, 2).input = "東京".into();
+        app.doc_mut().recalculate();
+        let _ = app.update(Message::Select(2, 2));
+        let open = || Message::Key(keyboard::Key::Named(Named::ArrowDown), keyboard::Modifiers::ALT);
+        let key = |k| Message::Key(keyboard::Key::Named(k), keyboard::Modifiers::empty());
+        let _ = app.update(open());
+        assert!(matches!(app.grid_context_menu, Some(GridContextMenu {
+            target: GridContextTarget::Filter(2, 0), point: None, ..
+        })));
+        let _ = app.update(key(Named::End));
+        let _ = app.update(key(Named::Enter));
+        assert_eq!(app.filter, "@B=東京");
+        assert_eq!(app.selected, (2, 2));
+        let _ = app.update(open());
+        let _ = app.update(key(Named::Escape));
+        assert!(app.grid_context_menu.is_none());
+        assert_eq!(app.filter, "@B=東京");
+        app.grid_inline_edit = true;
+        let _ = app.update(open());
+        assert!(app.grid_context_menu.is_none());
+    }
+
+    #[test]
     fn grid_context_menu_keyboard_selects_commands_without_moving_cells() {
         use crate::ui_abi::GridContextCommand as Command;
         use keyboard::key::Named;
@@ -1169,7 +1197,7 @@ mod format_editor_tests {
         let _ = app.update(Message::ApplyFilter);
         let open = |app: &mut App| {
             let selection = app.selected_range();
-            let _ = app.update(Message::OpenColumnFilter(1, iced::Point::new(110., 14.)));
+            let _ = app.update(Message::OpenColumnFilter(1, Some(iced::Point::new(110., 14.))));
             assert_eq!(app.selected_range(), selection);
             let _ = app.update(Message::ColumnFilterSearch("ガイド;a".into()));
         };
@@ -40436,7 +40464,7 @@ pub enum Message {
     ColumnFilterItem(usize),
     ToggleFilterMonths,
     ColumnFilterSearch(String),
-    OpenColumnFilter(u32, Point),
+    OpenColumnFilter(u32, Option<Point>),
     ColumnFilterMatches,
     GridFill {
         source: PrintArea,
@@ -50534,7 +50562,7 @@ impl App {
                 self.grid_inline_edit = false;
                 self.grid_quick_entry = false;
                 self.grid_context_menu = Some(GridContextMenu {
-                    point: Some(point),
+                    point,
                     target: GridContextTarget::Dimension(crate::sheet_edit::Axis::Column, col),
                     active: None,
                 });
@@ -65773,6 +65801,17 @@ impl App {
                     KEY_TAB, Shortcut,
                 };
                 use keyboard::key::Named;
+                if modifiers == keyboard::Modifiers::ALT
+                    && matches!(key.as_ref(), keyboard::Key::Named(Named::ArrowDown))
+                    && self.cell_clipboard_available()
+                    && self.grid_context_menu.is_none()
+                    && !self.sheet_tab_menu
+                    && !self.ruby_preedit
+                    && !self.grid_inline_edit
+                    && !self.show_sheet_note
+                {
+                    return self.update(Message::OpenColumnFilter(self.selected.1, None));
+                }
                 if self.show_sheet_note
                     && !self.ruby_preedit
                     && modifiers.is_empty()
@@ -73771,7 +73810,7 @@ impl canvas::Program<Message> for Grid<'_> {
                 && let Some((_, x, w)) = self.columns(bounds.width).into_iter().find(|&(col, _, _)| col == index)
                 && self.filter_button(x, w, bounds).is_some_and(|button| button.contains(point))
             {
-                return Some(canvas::Action::publish(Message::OpenColumnFilter(index, point)).and_capture());
+                return Some(canvas::Action::publish(Message::OpenColumnFilter(index, Some(point))).and_capture());
             }
             state.dimension_drag = Some((axis, Some(index)));
             state.selection_before_drag = Some(GridDragOrigin {
