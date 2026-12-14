@@ -84,6 +84,7 @@ run_case word-paste-table rich
 run_case word-paste-table pages
 run_case table-sort
 run_case table-sort header
+run_case table-sort unique
 run_case column-filter sort
 run_case column-filter fill
 run_case column-filter workbook

@@ -688,13 +688,19 @@ pub(crate) fn current_region(
     Ok((top, left, bottom, right))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct SortTable {
+    pub area: PrintArea,
+    pub body: PrintArea,
+}
+
 /// Return the data rows of a structured table for automatic range selection.
 /// Explicit subranges keep the user's choice of rows and columns.
 pub(crate) fn table_sort_body(
     doc: &Document,
     sheet: &Sheet,
     selected: PrintArea,
-) -> Result<Option<PrintArea>> {
+) -> Result<Option<SortTable>> {
     let (Some(package), Some(part)) = (doc.package.as_deref(), sheet.source_part.as_deref()) else {
         return Ok(None);
     };
@@ -723,7 +729,10 @@ pub(crate) fn table_sort_body(
         if body.is_some() {
             return Err("選択したセルに複数のテーブルが重なっています".into());
         }
-        body = Some((area.0 + headers, area.1, area.2 - totals, area.3));
+        body = Some(SortTable {
+            area,
+            body: (area.0 + headers, area.1, area.2 - totals, area.3),
+        });
     }
     Ok(body)
 }
@@ -755,7 +764,9 @@ fn table_body_respects_current_metadata_including_headerless_resized_tables() {
     let sheet = sheets.iter().find(|s| {
         s.source_part.as_deref() == Some("xl/worksheets/sheet1.xml")
     }).unwrap();
-    let body = |doc: &Document, area| table_sort_body(doc, sheet, area);
+    let body = |doc: &Document, area| {
+        table_sort_body(doc, sheet, area).map(|table| table.map(|t| t.body))
+    };
     assert_eq!(body(&doc, (2, 6, 2, 6)).unwrap(), Some((2, 5, 4, 7)));
     assert_eq!(body(&doc, (1, 5, 4, 7)).unwrap(), Some((2, 5, 4, 7)));
     assert_eq!(body(&doc, (2, 6, 3, 6)).unwrap(), None);

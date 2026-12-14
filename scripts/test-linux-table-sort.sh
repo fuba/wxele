@@ -9,7 +9,7 @@ scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
 book="$scratch/sales.xlsx"
 trap 'if [[ -n ${app:-} ]]; then kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; fi; rm -rf -- "$scratch"' EXIT
-python3 - "$book" <<'PY'
+python3 - "$book" "${2:-sort}" <<'PY'
 import sys, zipfile
 rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -17,6 +17,8 @@ with zipfile.ZipFile("examples/売上集計.xlsx") as src, zipfile.ZipFile(sys.a
     for name in src.namelist():
         xml = src.read(name).decode()
         if name == "xl/worksheets/wxele-sheet1.xml":
+            if sys.argv[2] == "unique":
+                xml = xml.replace('<c r="B3" s="2"><v>5</v>', '<c r="B3" s="2"><v>3</v>')
             xml = xml.replace("合計", "販売実績").replace('ref="A1:D5"', 'ref="A1:E5"')
             xml = xml.replace('</row><row r="4"', '<c r="E3"><v>999</v></c></row><row r="4"')
             xml = xml.replace("</worksheet>", f'<tableParts xmlns:r="{rel}" count="1"><tablePart r:id="rIdTable"/></tableParts></worksheet>')
@@ -39,14 +41,23 @@ if [[ ${2:-} == header ]]; then
 fi
 # Click a unit price, then Ascending.
 xdotool mousemove --window "$window" 393 225 sleep .3 click 1 sleep .6
-xdotool mousemove --window "$window" 273 63 sleep .3 click 1 sleep .7
+if [[ ${2:-} == unique ]]; then
+    xdotool mousemove --window "$window" 393 49 click 1 sleep .3 key b sleep .4
+    xdotool mousemove --window "$window" 683 60 sleep .3 click 1 sleep .7
+    xdotool key ctrl+z sleep .6 key ctrl+y sleep .6
+else
+    xdotool mousemove --window "$window" 273 63 sleep .3 click 1 sleep .7
+fi
 save_changed_workbook "$book"
-python3 - "$book" <<'PY'
+python3 - "$book" "${2:-sort}" <<'PY'
 import sys, zipfile, xml.etree.ElementTree as ET
 with zipfile.ZipFile(sys.argv[1]) as book:
     sheet = ET.fromstring(book.read("xl/worksheets/wxele-sheet1.xml"))
     table = ET.fromstring(book.read("xl/tables/table1.xml"))
-    assert table.get("ref") == "A1:D5" and table.get("totalsRowCount") == "1"
+    unique = sys.argv[2] == "unique"
+    assert table.get("ref") == ("A1:D4" if unique else "A1:D5"), table.attrib
+    assert table.find("{*}autoFilter").get("ref") == ("A1:D3" if unique else "A1:D4")
+    assert table.get("totalsRowCount") == "1"
     shared = list(ET.fromstring(book.read("xl/sharedStrings.xml"))) if "xl/sharedStrings.xml" in book.namelist() else []
 cells = {cell.get("r"): cell for cell in sheet.findall(".//{*}c")}
 def value(address):
@@ -54,6 +65,15 @@ def value(address):
     if cell.get("t") == "s":
         cell = shared[int(cell.findtext("{*}v"))]
     return cell.findtext(".//{*}t") or cell.findtext("{*}v")
+if unique:
+    assert [value(f"A{row}") for row in range(1,5)] == ["商品", "日本語 🦀", "Tiếng Việt", "販売実績"]
+    assert value("E3") == "999" and value("D4") == "8600" and value("B4") == "5"
+    assert cells["D3"].findtext("{*}f") == "B3*C3"
+    for col in "BD":
+        assert cells[col+"4"].findtext("{*}f") == f"SUM({col}2:{col}3)"
+        assert col+"5" not in cells
+    print("Verified smaller table, filter, moved formulas and totals after undo/redo")
+    sys.exit()
 labels = [value(f"A{row}") for row in range(1,6)]
 print(labels)
 assert labels == ["商品", "中文 / 한국어", "日本語 🦀", "Tiếng Việt", "販売実績"]

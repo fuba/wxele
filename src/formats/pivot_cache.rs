@@ -4453,12 +4453,15 @@ pub(crate) fn calculation_tables(
     (result, filtered_rows)
 }
 
-fn subtotal_reference(formula: &str) -> Option<(&str, u32, &str)> {
+fn totals_reference(formula: &str) -> Option<(&str, Option<u32>, &str)> {
     let (function, args) = formula.trim().strip_suffix(')')?.split_once('(')?;
-    if !function
-        .trim()
-        .trim_start_matches('=')
-        .eq_ignore_ascii_case("SUBTOTAL")
+    let name = function.trim().strip_prefix('=').unwrap_or(function.trim());
+    if ["SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA"]
+        .iter().any(|candidate| name.eq_ignore_ascii_case(candidate))
+    {
+        return Some((function.trim(), None, args.trim()));
+    }
+    if !name.eq_ignore_ascii_case("SUBTOTAL")
     {
         return None;
     }
@@ -4467,17 +4470,17 @@ fn subtotal_reference(formula: &str) -> Option<(&str, u32, &str)> {
     if !(1..=11).contains(&code) && !(101..=111).contains(&code) {
         return None;
     }
-    Some((function.trim(), code, reference.trim()))
+    Some((function.trim(), Some(code), reference.trim()))
 }
 
-fn resize_subtotal_formula(
+fn resize_totals_formula(
     formula: &str,
     first_row: u32,
     column: u32,
     old_last: u32,
     new_last: u32,
 ) -> Option<String> {
-    let (function, code, reference) = subtotal_reference(formula)?;
+    let (function, code, reference) = totals_reference(formula)?;
     if crate::model::range(reference)? != (first_row, column, old_last, column) {
         return None;
     }
@@ -4488,8 +4491,9 @@ fn resize_subtotal_formula(
         return None;
     }
     let end_column = last.trim_end_matches(|ch: char| ch.is_ascii_digit());
+    let prefix = code.map_or_else(String::new, |n| format!("{n},"));
     Some(format!(
-        "{}({code},{first}:{end_column}{new_last})",
+        "{}({prefix}{first}:{end_column}{new_last})",
         function.trim()
     ))
 }
@@ -4552,7 +4556,7 @@ pub(crate) fn resize_table_rows(
         .as_deref()
         .ok_or("XLSX のテーブルを選択してください")?;
     let (top, left, bottom, right) = area;
-    if top >= bottom {
+    if top > bottom {
         return Err("テーブルの見出しと1行以上のデータを選択してください".into());
     }
     let tables = worksheet_tables(package, part, &doc.pivot_record_edits)?;
@@ -4574,12 +4578,16 @@ pub(crate) fn resize_table_rows(
     if old == area {
         return Ok(None);
     }
+    let headers = match table.attr("headerRowCount").unwrap_or("1").trim().parse::<u32>() {
+        Ok(n @ 0..=1) => n,
+        _ => return Err("テーブルの見出し行数が不正です".into()),
+    };
+    if top + headers > bottom {
+        return Err("テーブルには明細行が必要です".into());
+    }
     if table
         .attr("tableType")
         .is_some_and(|kind| kind != "worksheet")
-        || table
-            .attr("headerRowCount")
-            .is_some_and(|count| count.trim().parse::<u32>() != Ok(1))
         || table.child("extLst").is_some()
         || table.child("sortState").is_some()
     {
@@ -4593,8 +4601,8 @@ pub(crate) fn resize_table_rows(
         .parse::<u32>()
     {
         Ok(0) => None,
-        Ok(1) if top + 1 < bottom && old.0 + 1 < old.2 => {
-            let unsupported = "集計行の式は、同じデータ列全体を参照する SUBTOTAL に対応しています";
+        Ok(1) if top + headers < bottom && old.0 + headers < old.2 => {
+            let unsupported = "集計行の式は、同じ明細列全体を参照する SUBTOTAL、SUM、AVERAGE、MIN、MAX、COUNT、COUNTA に対応しています";
             let table_name = table
                 .attr("displayName")
                 .or_else(|| table.attr("name"))
@@ -4610,7 +4618,7 @@ pub(crate) fn resize_table_rows(
                 if let (Some(name), Some(Some(field)), Some((_, _, reference))) = (
                     table_name.as_deref(),
                     fields.get((column - left) as usize),
-                    subtotal_reference(formula),
+                    totals_reference(formula),
                 ) && !field.contains(['[', ']', '\'', '#', '@'])
                     && [
                         format!("{name}[{field}]"),
@@ -4621,7 +4629,7 @@ pub(crate) fn resize_table_rows(
                 {
                     return Some(formula.to_owned());
                 }
-                resize_subtotal_formula(formula, top + 1, column, old.2 - 1, bottom - 1)
+                resize_totals_formula(formula, top + headers, column, old.2 - 1, bottom - 1)
             };
             for col in left..=right {
                 if let Some(cell) = sheet
@@ -4732,7 +4740,7 @@ pub(crate) fn resize_table_rows(
             for row in old_data_end + 1..=new_data_end {
                 let mut translated = parser.shift(
                     &formula,
-                    (&sheet.name, top + 1, col),
+                    (&sheet.name, top + headers, col),
                     (&sheet.name, row, col),
                     true,
                 )?;
@@ -12420,5 +12428,23 @@ mod tests {
         sheets[0].ensure_cell(3, 1).input = "別分類".into();
         changed.recalculate();
         assert!(prepare_refresh(&changed, 0, (4, 4)).is_err());
+    }
+}
+
+#[test]
+fn totals_resize_preserves_anchors_and_rejects_partial_or_cross_column_inputs() {
+    for function in ["SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA"] {
+        let input = format!("={function}($B$2:B$8)");
+        assert_eq!(
+            resize_totals_formula(&input, 2, 2, 8, 3),
+            Some(format!("={function}($B$2:B$3)"))
+        );
+    }
+    assert_eq!(
+        resize_totals_formula("SUBTOTAL(109,B1:B8)", 1, 2, 8, 1).as_deref(),
+        Some("SUBTOTAL(109,B1:B1)")
+    );
+    for formula in ["=SUM(B3:B8)", "=SUM(A2:A8)", "=SUM(B2:B8,4)", "=SUM(B2:B8)+1"] {
+        assert!(resize_totals_formula(formula, 2, 2, 8, 3).is_none());
     }
 }

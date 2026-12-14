@@ -16291,7 +16291,7 @@ impl App {
                     Some(row![filter_fields, filter_buttons].spacing(6).into());
                 data_groups[DataGroup::Cleanup as usize] = Some(row![
                         hint(command(IconKind::Remove, "重複削除", Message::RemoveDuplicates),
-                            "同じ行は最初の1件を残します。比較列はキー列（空欄なら全列）。1セル選択時は表の先頭行を見出しとして残します。")
+                            "同じ行は最初の1件を残します。比較列はキー列（空欄なら全列）。XLSX テーブル内の1セルを選ぶと、明細を詰めてテーブル範囲も縮めます。")
                         , hint(pick_list(crate::ui_abi::COLUMN_DELIMITERS.map(|(label,_)| label),
                             None::<&'static str>, Message::SplitColumn)
                             .placeholder("列に分割").width(110).text_size(13).padding([5, 6]),

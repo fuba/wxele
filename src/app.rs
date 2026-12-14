@@ -66881,8 +66881,8 @@ impl App {
                 return;
             }
         };
-        let selection = if let Some(body) = table {
-            body
+        let selection = if let Some(table) = table {
+            table.body
         } else if single {
             match crate::sheet_clipboard::sorting::sort_region(
                 &sheets[self.sheet], self.selected, self.doc().sheet_cell_limits(),
@@ -66915,6 +66915,22 @@ impl App {
             ) {
                 Ok(0) => self.status = "重複する行はありません".into(),
                 Ok(count) => {
+                    // Commit the data and the table metadata as one undoable edit.
+                    if let Some(table) = table {
+                        let (top, left, bottom, right) = table.area;
+                        let area = (top, left, bottom - count as u32, right);
+                        match formats::pivot_cache::resize_table_rows(&next, self.sheet, area) {
+                            Ok(Some(resize)) => {
+                                resize.apply(&mut next, self.sheet);
+                                next.recalculate();
+                            }
+                            Ok(None) => return,
+                            Err(error) => {
+                                self.status = format!("重複を削除できません。{error}");
+                                return;
+                            }
+                        }
+                    }
                     self.checkpoint_sheet_selection();
                     self.tabs[self.active].doc = next;
                     self.conditional_selected = None;
