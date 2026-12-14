@@ -76,6 +76,39 @@ fn place(p: &mut Element, text: &str, offset: usize, run: Element) -> Result<()>
     Ok(())
 }
 
+fn attach(package: &mut Package, data: Vec<u8>) -> Result<String> {
+    let (ext, mime) = if data.starts_with(b"\x89PNG") {
+        ("png", "image/png")
+    } else {
+        ("jpg", "image/jpeg")
+    };
+    let mut rels = word_headers::relationships(package)?;
+    let path = (1..)
+        .map(|i| format!("word/media/wxele-picture-{i}.{ext}"))
+        .find(|path| {
+            !package
+                .parts
+                .keys()
+                .any(|key| key.eq_ignore_ascii_case(path))
+        })
+        .unwrap();
+    let rid = word_headers::add_relation(&mut rels, "image", &path);
+    package.put("word/_rels/document.xml.rels", &rels);
+    add_type(package, &format!("/{path}"), mime)?;
+    package.parts.insert(path, data);
+    Ok(rid)
+}
+
+fn store_parts(doc: &mut Document, package: &Package) {
+    for (name, bytes) in &package.parts {
+        if name != "word/document.xml"
+            && doc.package.as_ref().and_then(|p| p.parts.get(name)) != Some(bytes)
+        {
+            doc.word_parts.insert(name.clone(), bytes.clone());
+        }
+    }
+}
+
 pub(crate) fn insert(
     doc: &mut Document,
     index: usize,
@@ -104,11 +137,6 @@ pub(crate) fn insert(
         (width * 12700.).round() as u32,
         (height * 12700.).round() as u32,
     );
-    let (ext, mime) = if data.starts_with(b"\x89PNG") {
-        ("png", "image/png")
-    } else {
-        ("jpg", "image/jpeg")
-    };
     let mut package = write(doc)?;
     let mut root = package.get("word/document.xml")?;
     let mut properties = vec![];
@@ -120,17 +148,7 @@ pub(crate) fn insert(
     let id = (1..=u32::MAX)
         .find(|id| !ids.contains(id))
         .ok_or(UNSUPPORTED)?;
-    let mut rels = word_headers::relationships(&package)?;
-    let path = (1..)
-        .map(|i| format!("word/media/wxele-picture-{i}.{ext}"))
-        .find(|path| {
-            !package
-                .parts
-                .keys()
-                .any(|key| key.eq_ignore_ascii_case(path))
-        })
-        .unwrap();
-    let rid = word_headers::add_relation(&mut rels, "image", &path);
+    let rid = attach(&mut package, data)?;
     let run = xml::parse(format!(r#"<w:r xmlns:w="{W}" xmlns:wp="{WP}" xmlns:a="{A}" xmlns:pic="{PIC}" xmlns:r="{R}">
 <w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/>
 <wp:docPr id="{id}" name="Picture {id}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr>
@@ -151,16 +169,7 @@ pub(crate) fn insert(
     if pending.is_some() || position != paragraphs.len() {
         return Err(UNSUPPORTED.into());
     }
-    package.put("word/_rels/document.xml.rels", &rels);
-    add_type(&mut package, &format!("/{path}"), mime)?;
-    package.parts.insert(path, data);
-    for (name, bytes) in package.parts {
-        if name != "word/document.xml"
-            && doc.package.as_ref().and_then(|p| p.parts.get(&name)) != Some(&bytes)
-        {
-            doc.word_parts.insert(name, bytes);
-        }
-    }
+    store_parts(doc, &package);
     doc.word_document_xml = Some(std::sync::Arc::new(
         String::from_utf8(root.bytes()).expect("XML is UTF-8"),
     ));
@@ -269,12 +278,31 @@ pub(crate) fn select(
 }
 
 pub(crate) fn change(doc: &mut Document, selection: &Selection, width: Option<f32>) -> Result<()> {
+    edit(doc, selection, width, None)
+}
+
+pub(crate) fn replace(doc: &mut Document, selection: &Selection, data: Vec<u8>) -> Result<()> {
+    let image = crate::pictures::decode_embedded(&data)?;
+    let ratio = image.height as f32 / image.width as f32;
+    let width = selection.image.width.min(selection.image.height / ratio);
+    edit(doc, selection, Some(width), Some((data, ratio)))
+}
+
+fn edit(
+    doc: &mut Document,
+    selection: &Selection,
+    width: Option<f32>,
+    replacement: Option<(Vec<u8>, f32)>,
+) -> Result<()> {
     let index = selection.paragraph;
     if doc.read_only || section_vertical(doc, index)? {
         return Err(UNSUPPORTED.into());
     }
     let dimensions = if let Some(width) = width {
-        let height = width * selection.image.height / selection.image.width;
+        let height = match &replacement {
+            Some((_, ratio)) => width * ratio,
+            None => width * selection.image.height / selection.image.width,
+        };
         let available = crate::layout::paragraph_widths(doc, index..index + 1)?[0];
         let (_, page_height) = section_body_size(doc, index)?;
         if !(1.0..=available).contains(&width) || !(0.01..=page_height - 18.).contains(&height) {
@@ -287,7 +315,8 @@ pub(crate) fn change(doc: &mut Document, selection: &Selection, width: Option<f3
     } else {
         None
     };
-    let package = write(doc)?;
+    let mut package = write(doc)?;
+    let new_id = replacement.map(|(data, _)| attach(&mut package, data)).transpose()?;
     let mut root = package.get("word/document.xml")?;
     let mut removed = None;
     let mut position = 0;
@@ -309,11 +338,23 @@ pub(crate) fn change(doc: &mut Document, selection: &Selection, width: Option<f3
                 let extent = inline.child_ns_mut("extent", WP).ok_or(UNSUPPORTED)?;
                 extent.set("cx", &cx.to_string());
                 extent.set("cy", &cy.to_string());
-                let transform = inline
+                let picture = inline
                     .child_ns_mut("graphic", A)
                     .and_then(|g| g.child_ns_mut("graphicData", A))
                     .and_then(|g| g.child_ns_mut("pic", PIC))
-                    .and_then(|g| g.child_ns_mut("spPr", PIC))
+                    .ok_or(UNSUPPORTED)?;
+                if let Some(id) = &new_id {
+                    let blip = picture.child_ns_mut("blipFill", PIC)
+                        .and_then(|f| f.child_ns_mut("blip", A))
+                        .ok_or(UNSUPPORTED)?;
+                    if blip.attr("r:link").is_some() || blip.elements().any(|e| e.local() == "extLst") {
+                        return Err("リンク画像や代替画像を含む図は差し替えできません".into());
+                    }
+                    removed = Some(blip.attr("r:embed").ok_or(UNSUPPORTED)?.to_owned());
+                    blip.set("r:embed", id);
+                }
+                let transform = picture
+                    .child_ns_mut("spPr", PIC)
                     .and_then(|g| g.child_ns_mut("xfrm", A))
                     .and_then(|g| g.child_ns_mut("ext", A))
                     .ok_or(UNSUPPORTED)?;
@@ -333,11 +374,14 @@ pub(crate) fn change(doc: &mut Document, selection: &Selection, width: Option<f3
         position += 1;
         Ok(())
     })?;
-    if let Some(id) = removed {
-        discard_unshared_image(doc, &package, &root, &id)?;
-    }
     if !changed {
         return Err(UNSUPPORTED.into());
+    }
+    if new_id.is_some() {
+        store_parts(doc, &package);
+    }
+    if let Some(id) = removed {
+        discard_unshared_image(doc, &package, &root, &id)?;
     }
     doc.word_document_xml = Some(std::sync::Arc::new(
         String::from_utf8(root.bytes()).expect("XML is UTF-8"),

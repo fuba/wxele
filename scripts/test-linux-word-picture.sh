@@ -5,7 +5,8 @@ set -euo pipefail
 unset WAYLAND_DISPLAY
 scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
-export PATH="$scratch:$PATH" IMAGE_PATH="$PWD/examples/透過画像.png"
+export PATH="$scratch:$PATH" IMAGE_PATH="$scratch/image.png"
+cp examples/透過画像.png "$IMAGE_PATH"
 cat >"$scratch/zenity" <<'PICKER'
 #!/bin/sh
 echo "$IMAGE_PATH"
@@ -135,4 +136,43 @@ PY
 if [[ -n ${WXELE_WORKFLOW_COPY:-} ]]; then
     (set -C; cat "$book" >"$WXELE_WORKFLOW_COPY")
 fi
+# Replace a landscape image with a portrait without moving the surrounding text.
+python3 - "$IMAGE_PATH" <<'PY'
+import struct, sys, zlib
+def chunk(tag, data):
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+with open(sys.argv[1], "wb") as f:
+    f.write(b"\x89PNG\r\n\x1a\n")
+    f.write(chunk(b"IHDR", struct.pack(">2I5B", 20, 40, 8, 2, 0, 0, 0)))
+    f.write(chunk(b"IDAT", zlib.compress((b"\0" + b"\x12\x56\x78" * 20) * 40)))
+    f.write(chunk(b"IEND", b""))
+PY
+move 50 185
+xdotool click 1
+move 615 72
+xdotool click 1
+sleep 0.6
+move 1280 618
+xdotool click 1
+sleep 0.8
+xdotool key ctrl+s
+sleep 1
+"$1" --export-print "$book" "$scratch/replaced.pdf"
+python3 - "$book" "$scratch/replaced.pdf" "$IMAGE_PATH" <<'PY'
+import sys, runpy, zipfile
+from pathlib import Path
+from xml.etree import ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as z:
+    assert "word/media/wxele-picture-1.png" not in z.namelist(), z.namelist()
+    assert z.read("word/media/wxele-picture-2.png") == Path(sys.argv[3]).read_bytes()
+    para = ET.fromstring(z.read("word/document.xml")).findall(".//{*}body/{*}p")[1]
+    parts = ["@" if node.tag.endswith("}drawing") else node.text or ""
+             for node in para.iter() if node.tag.endswith(("}drawing", "}t"))]
+    assert "".join(parts) == "お取@引先各位", parts
+ops = list(runpy.run_path("scripts/compare-business-prints.py")["commands"](Path(sys.argv[2])))
+i, = [i for i, op in enumerate(ops) if isinstance(op, tuple) and op[0] == "picture"]
+matrix = ops[i-1].split()
+assert all(abs(float(a)-b) < 0.001 for a, b in zip(matrix[:4], [45, 0, 0, 90], strict=True)), matrix
+print("Inline picture replacement verified in DOCX and PDF.")
+PY
 ISOLATED

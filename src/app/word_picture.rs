@@ -77,6 +77,29 @@ impl App {
         }
     }
 
+    pub(super) fn replace_word_picture(&mut self) {
+        if self.doc().read_only || self.word_picture_panel.is_none() {
+            return;
+        }
+        let Some(path) = self.choose_picture_path() else { return };
+        let Some(panel) = &self.word_picture_panel else { return };
+        let s = &panel.selection;
+        let (p, n) = (s.paragraph, s.ordinal);
+        let mut next = self.doc().clone();
+        if let Err(error) = crate::pictures::read_file(&path)
+            .and_then(|data| inline_picture::replace(&mut next, s, data))
+        {
+            self.status = error;
+            return;
+        }
+        self.checkpoint(false);
+        *self.doc_mut() = next;
+        self.persist();
+        self.word_picture_panel = None;
+        self.status = "元の範囲に収まるように画像を差し替えました".into();
+        self.show_word_picture(p, n, None);
+    }
+
     pub(super) fn change_word_picture(&mut self, remove: bool) {
         let Some(panel) = &self.word_picture_panel else {
             return;
@@ -159,7 +182,8 @@ impl App {
             .spacing(8),
             button("本文から削除")
                 .style(button::danger)
-                .on_press(Message::ChangeWordPicture(true))
+                .on_press(Message::ChangeWordPicture(true)),
+            button("画像を差し替え…").on_press(Message::ReplaceWordPicture)
         ]
         .spacing(12)
         .padding(12);

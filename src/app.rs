@@ -1033,6 +1033,22 @@ mod format_editor_tests {
         formats::docx::inline_picture::change(&mut shared, &second, None).unwrap();
         assert!(formats::word_package(&shared).unwrap().parts.contains_key(&media));
         check(&shared, 1);
+        let _ = app.update(Message::PicturePath(png.to_string_lossy().into_owned()));
+        let _ = app.update(Message::ReplaceWordPicture);
+        assert!(app.status.contains("差し替えました"), "{}", app.status);
+        let swapped = dir.join("差替.docx");
+        formats::save(&mut app.doc().clone(), &swapped).unwrap();
+        let swapped = formats::open(&swapped).unwrap();
+        check(&swapped, 2);
+        let replaced = select(&swapped, 0, 1, None).unwrap();
+        assert_eq!(replaced.offset, second.offset);
+        assert!((replaced.image.width - 144.).abs() < 0.01);
+        assert!((replaced.image.height - 72.).abs() < 0.01);
+        assert!(!formats::word_package(&swapped).unwrap().parts.contains_key(&media));
+        let _ = app.update(Message::Undo);
+        assert!((select(app.doc(), 0, 1, None).unwrap().image.height - 96.).abs() < 0.01);
+        let _ = app.update(Message::BrowseWordPicture(0));
+        let _ = app.update(Message::BrowseWordPicture(1));
         let _ = app.update(Message::ChangeWordPicture(true));
         check(app.doc(), 1);
         let deleted = dir.join("削除.docx");
@@ -41772,6 +41788,7 @@ pub enum Message {
     CloseWordPicture,
     EditWordPictureWidth(String),
     ChangeWordPicture(bool),
+    ReplaceWordPicture,
     DragWordPicture(f32),
     WordTableRow(WordTableRowEdit),
     WordTableCellFocus(usize),
@@ -57321,6 +57338,7 @@ impl App {
                     panel.width = width;
                 }
             }
+            Message::ReplaceWordPicture => self.replace_word_picture(),
             Message::ChangeWordPicture(remove) => self.change_word_picture(remove),
             Message::DragWordPicture(width) => {
                 if let Some(panel) = &mut self.word_picture_panel {
