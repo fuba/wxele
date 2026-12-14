@@ -4716,6 +4716,15 @@ fn resize_record_validations(
 }
 
 fn record_print_range(sheet: &Sheet, old: PrintArea, bottom: u32) -> Result<Option<String>> {
+    resized_report_range(sheet, old, bottom, old.3)
+}
+
+fn resized_report_range(
+    sheet: &Sheet,
+    old: PrintArea,
+    bottom: u32,
+    end_col: u32,
+) -> Result<Option<String>> {
     use crate::model::{PrintRegion, sheet_print_areas};
     let original = &sheet.print.range;
     // Leave named ranges and formulas to the normal print-area resolver.
@@ -4727,14 +4736,15 @@ fn record_print_range(sheet: &Sheet, old: PrintArea, bottom: u32) -> Result<Opti
         if top > old.0 || (left, last, right) != (old.1, old.2, old.3) {
             continue;
         }
-        if bottom > last && regions.iter().any(|other| {
+        if (bottom > last || end_col > right) && regions.iter().any(|other| {
             let (a, b, z, d) = other.bounds((1_048_576, 16_384));
-            a <= bottom && z > last && b <= right && d >= left
+            a <= bottom && z >= top && b <= end_col && d >= left
+                && (z.min(bottom) > last || d.min(end_col) > right)
         }) {
             // Do not print part of another saved area twice.
             continue;
         }
-        updated[i] = PrintRegion::Cells((top, left, bottom, right)).reference(false);
+        updated[i] = PrintRegion::Cells((top, left, bottom, end_col)).reference(false);
         changed = true;
     }
     if !changed {
@@ -12663,6 +12673,9 @@ fn record_print_range_tracks_only_the_report_ending_at_the_table() {
     sheet.print.range = "H2:J8,B1:E10".into();
     assert_eq!(record_print_range(&sheet, table, 12).unwrap().as_deref(), Some("H2:J8,B1:E12"));
     assert_eq!(record_print_range(&sheet, table, 8).unwrap().as_deref(), Some("H2:J8,B1:E8"));
+    assert_eq!(resized_report_range(&sheet, table, 13, 7).unwrap().as_deref(), Some("H2:J8,B1:G13"));
+    assert_eq!(resized_report_range(&sheet, table, 10, 8).unwrap(), None);
+    assert_eq!(resized_report_range(&sheet, table, 8, 4).unwrap().as_deref(), Some("H2:J8,B1:D8"));
     for area in ["", "A1:E10", "B5:E10", "B4:E8", "B:E", "1:10", "B4:E10,B11:D20",
                  "OFFSET($B$4,0,0,7,4)", "SalesReport"] {
         sheet.print.range = area.into();

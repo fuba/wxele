@@ -1067,6 +1067,7 @@ pub(crate) struct RefreshPlan {
     errors: BTreeMap<usize, Vec<OutputError>>,
     formats: Vec<(usize, u32, u32, String)>,
     labels: Vec<(usize, u32, u32, OutputLabel)>,
+    report_sizes: Vec<(usize, PrintArea, PrintArea)>,
     expansions: Vec<PivotExpansion>,
     contractions: Vec<PivotContraction>,
 }
@@ -1186,6 +1187,12 @@ impl RefreshPlan {
     fn apply_cells(&self, sheets: &mut [Sheet]) {
         apply_contractions(sheets, &self.contractions);
         apply_expansion_styles(sheets, &self.expansions);
+        for &(index, old, new) in &self.report_sizes {
+            let sheet = &mut sheets[index];
+            if let Ok(Some(range)) = resized_report_range(sheet, old, new.2, new.3) {
+                sheet.print.range = range;
+            }
+        }
         for &(sheet, row, col, ref label) in &self.labels {
             label.apply(sheets[sheet].ensure_cell(row, col));
         }
@@ -1303,6 +1310,7 @@ fn pivot_result_writes_clear_stale_phonetics() {
         errors: BTreeMap::from([(0, vec![(2, 2, "#DIV/0!")])]),
         formats: vec![(0, 2, 1, "0\"件\"".into())],
         labels: Vec::new(),
+        report_sizes: Vec::new(),
         expansions: Vec::new(),
         contractions: Vec::new(),
     };
@@ -2048,6 +2056,7 @@ fn prepare_refresh_batch(doc: &Document, scope: RefreshScope<'_>) -> Result<Refr
         errors: BTreeMap::new(),
         formats: Vec::new(),
         labels: Vec::new(),
+        report_sizes: Vec::new(),
         expansions: Vec::new(),
         contractions: Vec::new(),
     };
@@ -2151,6 +2160,7 @@ fn prepare_refresh_batch(doc: &Document, scope: RefreshScope<'_>) -> Result<Refr
         }
         combined.labels.extend(plan.labels);
         combined.formats.extend(plan.formats);
+        combined.report_sizes.extend(plan.report_sizes);
         combined.contractions.extend(plan.contractions);
     }
     if let RefreshScope::Selected(parts) = scope
@@ -2633,6 +2643,7 @@ fn prepare_refresh_with_edit(
     let mut formats = Vec::new();
     let mut labels = Vec::new();
     let mut expanded_axis = BTreeMap::<usize, Vec<RowKey>>::new();
+    let mut report_sizes = Vec::new();
     let mut expansions: Vec<PivotExpansion> = Vec::new();
     let mut contractions = Vec::new();
     for (index, area, part, table, mut fields) in destinations {
@@ -3365,6 +3376,15 @@ fn prepare_refresh_with_edit(
                     changed = true;
                 }
             }
+            if changed
+                && let Some(new) = table.child("location")
+                    .and_then(|location| location.attr("ref"))
+                    .and_then(crate::model::range)
+                && (area.0, area.1) == (new.0, new.1)
+                && area != new
+            {
+                report_sizes.push((index, area, new));
+            }
             if changed {
                 parts.insert(
                     part.clone(),
@@ -3568,6 +3588,7 @@ fn prepare_refresh_with_edit(
         errors,
         formats,
         labels,
+        report_sizes,
         expansions,
         contractions,
     };

@@ -33609,6 +33609,8 @@ mod format_editor_tests {
         let _ = app.update(Message::PivotCreateColumn(1, "F".into()));
         let _ = app.update(Message::CreatePivot);
         assert_eq!(app.sheet, output, "{}", app.status);
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+        sheets[output].print.range = "A1:B5".into();
         app.sheet = index;
         app.select_cells((5, 5), (5, 5));
         app.paste_sheet("東京\t34\t44879", None);
@@ -33619,6 +33621,13 @@ mod format_editor_tests {
         let cells = &sheets[output].cells;
         assert_eq!(cells.get("B6").and_then(|c| c.number()), Some(100.), "{}", app.status);
         assert!(cells.values().any(|cell| cell.value == "東京"));
+        assert_eq!(sheets[output].print.range, "A1:B6");
+        let file = std::env::temp_dir().join(format!("pivot-print-{}.xlsx", new_chart_id()));
+        formats::save(app.doc_mut(), &file).unwrap();
+        let reopened = formats::open(&file).unwrap();
+        std::fs::remove_file(file).unwrap();
+        let Content::Sheets(sheets) = &reopened.content else { panic!() };
+        assert_eq!(sheets[output].print.range, "A1:B6");
     }
 
     #[test]
