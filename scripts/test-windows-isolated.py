@@ -80,7 +80,7 @@ def date_fixture(path):
             target.writestr(part, data)
 
 
-def verify_date_edit(book, hide):
+def verify_date_edit(book, hide, percent=False):
     with zipfile.ZipFile(book) as archive:
         assert "xl/styles.xml" not in archive.namelist()
         sheet = ET.fromstring(archive.read("xl/worksheets/wxele-sheet1.xml"))
@@ -91,10 +91,12 @@ def verify_date_edit(book, hide):
     assert cell.findtext("{*}f") == "DATE(2024,1,1)"
     xf = styles.find("{*}cellXfs")[int(cell.get("s"))]
     formats = {num.get("numFmtId"): num.get("formatCode") for num in styles.findall("{*}numFmts/{*}numFmt")}
-    assert formats[xf.get("numFmtId")] == "yyyy/mm/dd"
+    number = xf.get("numFmtId")
+    actual = formats.get(number, {"9": "0%"}.get(number))
+    assert actual == ("0%" if percent else "yyyy/mm/dd"), (number, actual)
     font = styles.find("{*}fonts")[int(xf.get("fontId", "0"))]
     bold = font.find("{*}b")
-    assert (bold is not None and bold.get("val", "1") not in ("0", "false")) == (not hide)
+    assert (bold is not None and bold.get("val", "1") not in ("0", "false")) == (not hide and not percent)
     rows = {int(r.get("r")) for r in sheet.findall(".//{*}row") if r.get("hidden") in ("1", "true")}
     columns = {i for col in sheet.findall(".//{*}col") if col.get("hidden") in ("1", "true")
                for i in range(int(col.get("min")), int(col.get("max"))+1)}
@@ -115,9 +117,10 @@ def main(driver, bundle, fixtures, output, mouse):
     check_errors = (AssertionError, ValueError, OSError, subprocess.SubprocessError)
     dates = output / "dates.xlsx"
     date_fixture(dates)
-    for mode in ("style-date", "hide-dimensions"):
+    for mode in ("style-date", "hide-dimensions", "format-percent"):
         try:
-            verify_date_edit(run(dates, mode, "--" + mode) / "sales.xlsx", mode == "hide-dimensions")
+            verify_date_edit(run(dates, mode, "--" + mode) / "sales.xlsx",
+                             mode == "hide-dimensions", mode == "format-percent")
         except check_errors as error:
             failures.append(f"{mode}: {error}")
     sample = Path("examples/売上集計.xlsx")

@@ -298,7 +298,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         for (key, scan) in [(0x28, 0x150), (0x71, 0x3c), (0x23, 0x14f), (0x25, 0x14b)] {
             press(key, scan);
         }
-    } else if matches!(mode, "--hide-dimensions" | "--style-date") {
+    } else if matches!(mode, "--hide-dimensions" | "--style-date" | "--format-percent") {
         // Start at A1. Move to the date in B3.
         for (key, scan) in [(0x28, 0x150), (0x28, 0x150), (0x27, 0x14d)] {
             press(key, scan);
@@ -341,7 +341,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             return false;
         }
     }
-    let chord = |modifier: usize, key, scan: isize| {
+    let modified_key = |modifier: usize, key, scan: isize, shift: bool| {
         let (left, code) = match modifier {
             0x10 => (0xa0, 0x2a), // Shift
             0x11 => (0xa2, 0x1d), // Ctrl
@@ -354,6 +354,10 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         let mut keys = [0u8; 256];
         keys[modifier] = 128;
         keys[left] = 128;
+        if shift {
+            keys[0x10] = 128;
+            keys[0xa0] = 128;
+        }
         if SetKeyboardState(keys.as_ptr()) == 0 {
             AttachThreadInput(GetCurrentThreadId(), tid, 0);
             return false;
@@ -364,20 +368,25 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             SendMessageTimeoutW(w, msg, vk, data, 2, 1500, null_mut()) != 0
         };
         let pressed = send(0x100, modifier, 1 | (code << 16))
+            && (!shift || send(0x100, 0x10, 0x2a0001))
             && SetKeyboardState(keys.as_ptr()) != 0
             && send(0x100, key, 1 | (scan << 16));
         let released = send(0x101, key, 0xc0000001 | (scan << 16));
         delay(300);
         let cleared = SetKeyboardState([0; 256].as_ptr()) != 0;
         // Finish releasing the modifier before detaching the private queues.
-        let modifier_up = send(0x101, modifier, 0xc0000001 | (code << 16));
+        let modifier_up = (!shift || send(0x101, 0x10, 0xc02a0001))
+            && send(0x101, modifier, 0xc0000001 | (code << 16));
         delay(350);
         AttachThreadInput(GetCurrentThreadId(), tid, 0) != 0 && cleared && pressed && released && modifier_up
     };
+    let chord = |modifier, key, scan| modified_key(modifier, key, scan, false);
     let ctrl = |key, scan| chord(0x11, key, scan);
     let filled = if mode == "--hide-dimensions" {
         chord(0x10, 0x28, 0x150) && chord(0x10, 0x27, 0x14d)
             && ctrl(0x39, 0x0a) && ctrl(0x30, 0x0b)
+    } else if mode == "--format-percent" {
+        modified_key(0x11, 0x35, 0x06, true)
     } else if mode == "--style-date" {
         ctrl(0x42, 0x30)
     } else if preview || bubble {
@@ -470,10 +479,10 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().collect();
     let editing = match &args[1..] {
         [_, _, _] => false,
-        [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--bubble-zero" | "--bubble-na" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") => true,
+        [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--hide-dimensions|--style-date|--bubble-zero|--bubble-na|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
+                "Usage: check.exe bundle input new-output-directory [--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
             ))
         }
     };
