@@ -23,6 +23,10 @@ chmod +x "$scratch/zenity"
 roster_mode=${2:-basic}
 if [[ $roster_mode == multiline ]]; then
     printf '氏名,住所,備考\n青木,"東京都千代田区\n丸の内1丁目","確認済み\n要返信"\n山田,大阪,不要\n' >"$scratch/input.csv"
+elif [[ $roster_mode == break || $roster_mode == inline ]]; then
+    address=東京x丸内
+    if [[ $roster_mode == inline ]]; then address=東京丸内; fi
+    printf '氏名,住所,備考\n青木,%s,確認済み\n山田,大阪,不要\n' "$address" >"$scratch/input.csv"
 elif [[ $roster_mode == paste ]]; then
     printf '氏名,住所,備考\n青木,東京,確認済み\n山田,大阪,不要\n' >"$scratch/input.csv"
 elif [[ $roster_mode == names ]]; then
@@ -45,7 +49,21 @@ if [[ $roster_mode == paste ]]; then
     sleep 0.6
     printf '氏名,住所,備考\n青木,"東京\n丸の内","確認済み\n要返信"\n山田,大阪,不要\n' >"$scratch/expected.csv"
 fi
-if [[ $roster_mode == multiline || $roster_mode == paste ]]; then
+if [[ $roster_mode == break || $roster_mode == inline ]]; then
+    xdotool key --delay 120 ctrl+Home Down Right
+    if [[ $roster_mode == break ]]; then
+        xdotool mousemove --window "$window" 267 166 click 1
+    else
+        xdotool key F2
+    fi
+    sleep 0.5
+    xdotool key --delay 150 End Left Left
+    if [[ $roster_mode == break ]]; then xdotool key --delay 150 shift+Left; fi
+    xdotool key --delay 150 alt+Return 3 Return
+    sleep 0.5
+    printf '氏名,住所,備考\n青木,"東京\n3丸内",確認済み\n山田,大阪,不要\n' >"$scratch/expected.csv"
+fi
+if [[ $roster_mode == multiline || -f $scratch/expected.csv ]]; then
     xdotool key ctrl+s
     for _ in {1..60}; do
         [[ -s "$scratch/book.xlsx" ]] && break
@@ -60,7 +78,7 @@ with zipfile.ZipFile(sys.argv[1]) as book:
     assert heights['2'] > max(24, heights['1'], heights['3']), heights
 CHECK
     expected="$scratch/input.csv"
-    if [[ $roster_mode == paste ]]; then expected="$scratch/expected.csv"; fi
+    if [[ -f $scratch/expected.csv ]]; then expected="$scratch/expected.csv"; fi
     "$binary" --render "$expected" "$scratch/input.png" --print-layout
     "$binary" --render "$scratch/book.xlsx" "$scratch/book.png" --print-layout
     if [[ $roster_mode == paste ]]; then

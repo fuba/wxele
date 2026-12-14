@@ -37,6 +37,20 @@ fn formula_display_preserves_break_positions_and_literal_arrows() {
     assert_eq!(display.len(), text_input::Value::new(original).len());
 }
 
+fn insert_break(input: &str, cursor: text_input::Cursor) -> (String, usize) {
+    use text_input::cursor::State;
+    let mut value = text_input::Value::new(input);
+    let at = match cursor.state(&value) {
+        State::Index(at) => at,
+        State::Selection { start, end } => {
+            value.remove_many(start.min(end), start.max(end));
+            start.min(end)
+        }
+    };
+    value.insert(at, '\n');
+    (value.to_string(), at + 1)
+}
+
 pub(super) struct GridFormulaInput<'a> {
     pub(super) grid_ime: Option<&'a Option<iced::advanced::input_method::Preedit>>,
     pub(super) input: text_input::TextInput<'a, Message, Theme, Renderer>,
@@ -111,6 +125,23 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
             && matches!(event, Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::Tab), modifiers, .. }) if modifiers.is_empty())
         {
             shell.publish(Message::CompleteFunction(name));
+            shell.capture_event();
+            return;
+        }
+        if let Some(input) = self.selection_text
+            && let Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::Enter),
+                modifiers,
+                ..
+            }) = event
+            && *modifiers == keyboard::Modifiers::ALT
+            && self.grid_ime.is_none_or(Option::is_none)
+            && tree.children[0].state.downcast_ref::<InputState>().is_focused()
+        {
+            let state = tree.children[0].state.downcast_mut::<InputState>();
+            let (draft, at) = insert_break(input, state.cursor());
+            state.move_cursor_to(at);
+            shell.publish(Message::CellInput(draft));
             shell.capture_event();
             return;
         }

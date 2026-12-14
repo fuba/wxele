@@ -10374,6 +10374,24 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn multiline_entry_grows_and_undo_restores_the_previous_cell() {
+        let mut app = app();
+        app.capture_path = Some("no-native-clipboard.png".into());
+        app.tabs[app.active].doc = Document::new(Kind::Spreadsheet);
+        app.sync_cell();
+        app.select_cells((1, 1), (1, 1));
+        let _ = app.update(Message::CellInput("𠮷野👩‍💻\n東京".into()));
+        let _ = app.update(Message::ApplyCellDraft);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert!(ss[0].cell(1, 1).unwrap().style.wrap);
+        assert!(ss[0].row_height(1) > ss[0].default_row_height);
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert!(ss[0].cell(1, 1).is_none());
+        assert!(!ss[0].heights.contains_key(&1));
+    }
+
+    #[test]
     fn plain_multiline_paste_fits_only_automatic_rows_and_undo_restores_layout() {
         let mut app = app();
         app.capture_path = Some("no-native-clipboard.png".into());
@@ -45426,6 +45444,16 @@ impl App {
         true
     }
 
+    fn wrap_multiline_entry(sheet: &mut Sheet, row: u32, col: u32) {
+        if let Some(cell) = sheet.cell(row, col)
+            && !cell.input.starts_with('=')
+            && cell.input.contains(['\r', '\n'])
+        {
+            sheet.ensure_cell(row, col).style.wrap = true;
+            sheet.track_cell_autofit_row(row, col);
+        }
+    }
+
     fn commit(&mut self) {
         self.grid_text_selection = None;
         self.formula_cursor = None;
@@ -45458,6 +45486,9 @@ impl App {
             }
             self.clear_sheet_phonetic_drafts();
             if let Some(mut next) = validated {
+                if let Content::Sheets(s) = &mut next.content {
+                    Self::wrap_multiline_entry(&mut s[sheet], r, c);
+                }
                 next.dirty = true;
                 self.tabs[self.active].doc = *next;
                 self.refresh_automatic_sheet_dimensions();
@@ -45471,6 +45502,7 @@ impl App {
                         cell.set_input(serial);
                     } else {
                         s[sheet].ensure_cell(r, c).set_user_input(input);
+                        Self::wrap_multiline_entry(&mut s[sheet], r, c);
                     }
                 }
                 self.recalculate_with_sheet_dimensions();
