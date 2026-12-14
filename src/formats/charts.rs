@@ -3421,6 +3421,49 @@ fn chart_workbook_series_sources(
         .collect()
 }
 
+// Numeric series store their authoritative X/Y/size references in chart XML.
+// Validate every dimension before changing any of them, so a partial window or
+// a name on one axis cannot leave points paired with unrelated records.
+fn resized_numeric_records(
+    chart: &Chart,
+    sheet: &Sheet,
+    column: impl Fn(&str) -> Option<u32>,
+    first: u32,
+    last: u32,
+) -> Option<Vec<u8>> {
+    let (group, fields): (_, &[_]) = match chart.kind.as_str() {
+        "散布図" => ("scatterChart", &["xVal", "yVal"]),
+        "バブル" => ("bubbleChart", &["xVal", "yVal", "bubbleSize"]),
+        _ => return None,
+    };
+    let mut xml = super::xml::parse(chart.source_xml.as_deref()?).ok()?;
+    let group = xml.child_ns_mut("chart", C)?
+        .child_ns_mut("plotArea", C)?
+        .child_ns_mut(group, C)?;
+    let mut changed = false;
+    for series in group.elements_mut().filter(|e| e.local() == "ser" && e.namespace_uri() == Some(C)) {
+        let columns = fields.iter().map(|&field| {
+            let reference = scatter_value_reference(series.child_ns(field, C)?, field == "xVal")?;
+            let formula = reference.child_ns("f", C)?;
+            if formula.elements().next().is_some() {
+                return None;
+            }
+            Some((reference.local().to_owned(), column(&formula.text())?))
+        }).collect::<Option<Vec<_>>>();
+        let Some(columns) = columns else { continue };
+        for (&field, (kind, col)) in fields.iter().zip(columns) {
+            let reference = series.child_ns_mut(field, C)?.child_ns_mut(&kind, C)?;
+            let formula = reference.child_ns_mut("f", C)?;
+            formula.children.retain(|n| !matches!(n, Node::Text(_)));
+            let range = scatter_reference_formula(sheet, (first, col, last, col));
+            formula.children.push(Node::Text(range));
+            refresh_reference_cache(reference, sheet);
+        }
+        changed = true;
+    }
+    changed.then(|| xml.bytes())
+}
+
 /// Keep series that use exactly the table's detail rows aligned with record edits.
 /// Titles, named formulas, and intentionally shorter windows stay independent.
 pub(crate) fn resize_record_charts(
@@ -3429,7 +3472,7 @@ pub(crate) fn resize_record_charts(
     (first, left, last, right): PrintArea,
     new_last: u32,
 ) {
-    if new_last < first || new_last - first >= 10_000 {
+    if new_last == last || new_last < first || new_last - first >= 10_000 {
         return;
     }
     let data = &sheets[source];
@@ -3437,12 +3480,19 @@ pub(crate) fn resize_record_charts(
         let (a, b, z, d) = local_formula_area(formula, data)?;
         (a == first && z == last && b == d && (left..=right).contains(&b)).then_some(b)
     };
+    let mut numeric = Vec::new();
     let mut updates = Vec::new();
     for (owner, sheet) in sheets.iter().enumerate() {
         for (frame, chart) in sheet.charts.iter().enumerate() {
+            if chart.prefer_cached_points || !chart.shared_axis_series.is_empty() {
+                continue;
+            }
+            if let Some(xml) = resized_numeric_records(chart, data, column, first, new_last) {
+                numeric.push((owner, frame, xml));
+                continue;
+            }
             let pie = matches!(chart.kind.as_str(), "円" | "ドーナツ");
-            if chart.prefer_cached_points || !chart.shared_axis_series.is_empty()
-                || !(pie || matches!(chart.kind.as_str(), "棒" | "横棒" | "折れ線" | "面" | "レーダー"))
+            if !(pie || matches!(chart.kind.as_str(), "棒" | "横棒" | "折れ線" | "面" | "レーダー"))
             {
                 continue;
             }
@@ -3462,6 +3512,11 @@ pub(crate) fn resize_record_charts(
                 updates.push((owner, frame, index, pie, local, area, [formula(cat), formula(val)]));
             }
         }
+    }
+    for (owner, frame, xml) in numeric {
+        let chart = &mut sheets[owner].charts[frame];
+        chart.source_xml = Some(xml.into());
+        chart.edits.restore_source = true;
     }
     for (owner, frame, i, pie, local, area, formulas) in updates {
         let chart = &mut sheets[owner].charts[frame];
@@ -20098,5 +20153,61 @@ fn resized_record_series_preserve_partial_windows_and_other_sheets() {
         let remote = &sheets.last().unwrap().charts[0];
         assert_eq!(remote.edits.series[&0].source_ranges.as_ref().unwrap()[1],
             format!("'複数系列'!$B$2:$B${new}"));
+    }
+}
+
+#[test]
+fn numeric_record_series_follow_complete_columns_as_a_unit() {
+    for (kind, group) in [("散布図", "scatterChart"), ("バブル", "bubbleChart")] {
+        let mut data = Sheet::new("売'上");
+        for row in 2..=5 {
+            for col in 1..=3 {
+                let cell = data.ensure_cell(row, col);
+                cell.value_type = 1;
+                cell.value = (row * 10 + col).to_string();
+            }
+        }
+        let mut chart: Chart = serde_json::from_value(serde_json::json!({
+            "kind": kind, "title": "売上", "range": ""
+        })).unwrap();
+        let series = |partial| {
+            let mut xml = String::from("<c:ser>");
+            for (field, col) in [("xVal", "A"), ("yVal", "B"), ("bubbleSize", "C")] {
+                if field == "bubbleSize" && kind == "散布図" {
+                    break;
+                }
+                let end = if partial && col == if kind == "散布図" { "B" } else { "C" } { 2 } else { 3 };
+                xml.push_str(&format!(
+                    "<c:{field}><c:numRef><c:f>'売''上'!${col}$2:${col}${end}</c:f></c:numRef></c:{field}>"
+                ));
+            }
+            xml + "<c:extLst/></c:ser>"
+        };
+        chart.source_xml = Some(format!(
+            r#"<c:chartSpace xmlns:c="{C}"><c:chart><c:plotArea><c:{group}>{}{}</c:{group}></c:plotArea></c:chart></c:chartSpace>"#,
+            series(false), series(true)
+        ).into_bytes().into());
+        let mut report = Sheet::new("報告");
+        report.charts.push(chart);
+        let mut sheets = [data, report];
+        for (old, end) in [(3, 5), (5, 2)] {
+            resize_record_charts(&mut sheets, 0, (2, 1, old, 3), end);
+            let chart = &sheets[1].charts[0];
+            assert!(chart.edits.restore_source);
+            let source = std::str::from_utf8(chart.source_xml.as_ref().unwrap()).unwrap();
+            assert_eq!(source.matches("extLst").count(), 2);
+            let expected = |col| format!("'売''上'!${col}$2:${col}${end}");
+            if kind == "散布図" {
+                assert_eq!(scatter_series_ranges(chart, 0).unwrap(), [expected("A"), expected("B")]);
+                assert_eq!(scatter_series_ranges(chart, 1).unwrap()[0], "'売''上'!$A$2:$A$3");
+            } else {
+                assert_eq!(bubble_series_ranges(chart, 0).unwrap(), [expected("A"), expected("B"), expected("C")]);
+                assert_eq!(bubble_series_ranges(chart, 1).unwrap()[0], "'売''上'!$A$2:$A$3");
+            }
+            let values = scatter_chart_data(chart, &sheets).unwrap();
+            assert_eq!(values.points[0].len(), (end - 1) as usize);
+            let n = f64::from(end * 10);
+            assert_eq!(values.points[0].last(), Some(&Some([n + 1., n + 2.])));
+        }
     }
 }
