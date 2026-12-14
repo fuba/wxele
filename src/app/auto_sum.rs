@@ -2,6 +2,12 @@ use super::*;
 
 type PointRC = (u32, u32);
 
+// An empty inline string in XLSX is stored with just the text prefix.
+// Never overwrite a formula whose result happens to be an empty string.
+fn vacant(cell: &Cell) -> bool {
+    matches!(cell.input.as_str(), "" | "'") && cell.display.is_empty()
+}
+
 fn time_value(sheet: &Sheet, r: u32, c: u32) -> bool {
     sheet.display_cell(r, c).is_some_and(|cell| {
         crate::date_format::is_time_format(&cell.style.number_format)
@@ -43,7 +49,7 @@ fn row_totals(
             continue;
         }
         let Some(cell) = sheet.display_cell(r, c) else { continue };
-        if cell.input.is_empty() && cell.display.is_empty() {
+        if vacant(cell) {
             continue;
         }
         occupied = occupied.max(r);
@@ -61,7 +67,7 @@ fn row_totals(
     }
     let mut formulas = Vec::new();
     for r in start..=occupied {
-        if sheet.display_cell(r, right).is_some_and(|v| !v.input.is_empty() || !v.display.is_empty())
+        if sheet.display_cell(r, right).is_some_and(|v| !vacant(v))
             || sheet.merged_area_at(r, right).is_some()
             || sheet.row_height(r) <= 0. || sheet.column_width(right) <= 0.
         {
@@ -85,7 +91,7 @@ fn plan(
     let blank = |r, c| {
         sheet
             .display_cell(r, c)
-            .is_none_or(|cell| cell.input.is_empty() && cell.display.is_empty())
+            .is_none_or(vacant)
     };
     let numeric = |r, c| sheet.display_cell(r, c).and_then(Cell::number).is_some();
     let check = |r, c| -> crate::Result<()> {
@@ -104,7 +110,16 @@ fn plan(
         }
         Ok(())
     };
-    let formula = |r, c, y, x| format!("=SUM({}:{})", address(r, c), address(y, x));
+    let formula = |r, c, y, x| {
+        // Saved Excel filters have a persistent hidden-row mask. A transient
+        // Wxele filter instead uses explicit references in filtered_formula.
+        let range = format!("{}:{}", address(r, c), address(y, x));
+        if c == x && sheet.filtered_print_rows.range(r..=y).next().is_some() {
+            format!("=SUBTOTAL(109,{range})")
+        } else {
+            format!("=SUM({range})")
+        }
+    };
     if visible.is_none() && top == bottom && left == right && blank(top, left) {
         check(top, left)?;
         let mut start = top;
@@ -222,6 +237,7 @@ impl App {
         let mut next = self.doc().clone();
         let mut targets = Vec::new();
         let mut both = false;
+        let mut subtotal = false;
         let mut elapsed = Vec::new();
         if visible.is_none()
             && let Some((at, formulas, include_bottom)) = row_totals(&ss[self.sheet], area, limits, &mut elapsed)?
@@ -233,6 +249,7 @@ impl App {
         if targets.is_empty() || both {
             let Content::Sheets(sheets) = &next.content else { unreachable!() };
             let (at, formulas) = plan(&sheets[self.sheet], area, limits, &mut elapsed, visible.as_deref())?;
+            subtotal = formulas.split('\t').any(|f| f.starts_with("=SUBTOTAL("));
             apply_elapsed(&mut next, self.sheet, &mut elapsed);
             targets.push(crate::sheet_clipboard::paste_text(&mut next, self.sheet, at, &formulas)?);
         }
@@ -271,6 +288,8 @@ impl App {
                 "表示行の合計（参照行固定） {totals}{}",
                 if right - col >= 4 { " ほか" } else { "" }
             )
+        } else if subtotal {
+            "絞り込み済みの列に SUBTOTAL を挿入しました（非表示の行を除く）".into()
         } else {
             "合計式を挿入しました（非表示の行・列を含む）".into()
         };

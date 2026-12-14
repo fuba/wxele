@@ -10214,6 +10214,43 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn auto_sum_respects_saved_excel_filters_across_reload() {
+        use crate::formats::{Element, xlsx};
+        let mut app = app();
+        app.paste_sheet("地域\t金額\n東京\t10\n大阪\t500\n東京\t20\n東京\t100", None);
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        sheets[0].hidden_rows.extend([3, 5]);
+        let mut package = xlsx::write(app.doc()).unwrap();
+        let part = "xl/worksheets/wxele-sheet1.xml";
+        let mut sheet = package.get(part).unwrap();
+        let mut filter = Element::new("autoFilter").with("ref", "A1:B5");
+        let mut column = Element::new("filterColumn").with("colId", "0");
+        let mut conditions = Element::new("filters");
+        conditions.push(Element::new("filter").with("val", "東京"));
+        column.push(conditions);
+        filter.push(column);
+        sheet.push(filter);
+        package.put(part, &sheet);
+        let mut doc = xlsx::read(package).unwrap();
+        doc.recalculate();
+        for (start, end) in [((6, 2), (6, 2)), ((1, 2), (5, 2))] {
+            app.tabs[app.active].doc = doc.clone();
+            app.sync_cell();
+            app.select_cells(start, end);
+            app.insert_auto_sum().unwrap();
+            assert!(app.status.contains("SUBTOTAL"), "{}", app.status);
+            let mut saved = xlsx::read(xlsx::write(app.doc()).unwrap()).unwrap();
+            let Content::Sheets(ss) = &mut saved.content else { unreachable!() };
+            assert_eq!(ss[0].cells["B6"].input, "=SUBTOTAL(109,B2:B5)");
+            assert_eq!(ss[0].cells["B6"].value, "30");
+            ss[0].hidden_rows.clear();
+            saved.recalculate();
+            let Content::Sheets(ss) = &saved.content else { unreachable!() };
+            assert_eq!(ss[0].cells["B6"].value, "630");
+        }
+    }
+
+    #[test]
     fn auto_sum_keeps_filtered_references_across_reload() {
         let mut app = app();
         app.paste_sheet("East\t2\t10\nWest\t8\t90\nEast\t3\t20\nEast\t4\t30\nWest\t12\t80\nWest", None);

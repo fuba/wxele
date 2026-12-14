@@ -19,13 +19,51 @@ exit 1
 PICKER
 chmod +x "$scratch/zenity"
 printf '商品,数量,金額\n鉛筆,2,300\n手帳,3,750\n' >"$scratch/input.csv"
-"$binary" --open "$scratch/input.csv" &
+book="$scratch/input.csv"
+if [[ ${2:-} == saved-filter ]]; then
+    book="$scratch/filtered.xlsx"
+    python3 - "$book" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile('examples/売上集計.xlsx') as src, zipfile.ZipFile(sys.argv[1], 'w') as dst:
+    for name in src.namelist():
+        data = src.read(name)
+        if name == 'xl/worksheets/wxele-sheet1.xml':
+            data = data.replace(b'<row r="3" hidden="0"', b'<row r="3" hidden="1"')
+            data = data.replace(b'</sheetData>', b'</sheetData><autoFilter ref="A1:D4">'
+                b'<filterColumn colId="1"><filters><filter val="3"/><filter val="2"/>'
+                b'</filters></filterColumn></autoFilter>')
+        dst.writestr(name, data)
+PY
+fi
+"$binary" --open "$book" &
 app=$!
 trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; rm -rf -- "$scratch"' EXIT
 window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1460 940
 sleep 1
+if [[ ${2:-} == saved-filter ]]; then
+    source scripts/linux-save-check.sh
+    # C5 is empty. One Down skips the hidden third row.
+    xdotool key --delay 180 ctrl+Home Right Right Down shift+Down
+    sleep 0.5
+    xdotool key --delay 150 alt+equal
+    sleep 0.5
+    save_changed_workbook "$book"
+    python3 - "$book" <<'PY'
+import sys, zipfile, xml.etree.ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as z:
+    sheet = ET.fromstring(z.read('xl/worksheets/wxele-sheet1.xml'))
+assert sheet.find('{*}autoFilter').get('ref') == 'A1:D4'
+assert sheet.find(".//{*}row[@r='3']").get('hidden') == '1'
+for ref, formula, value in [('C5', 'SUBTOTAL(109,C2:C4)', '3700'), ('D5', 'SUM(D2:D4)', '12600')]:
+    cell = sheet.find(f".//{{*}}c[@r='{ref}']")
+    actual = (cell.findtext('{*}f'), cell.findtext('{*}v'))
+    print(ref, actual)
+    assert actual == (formula, value)
+PY
+    exit 0
+fi
 xdotool key --delay 150 ctrl+a alt+equal
 sleep 0.6
 xdotool key ctrl+c
