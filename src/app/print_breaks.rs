@@ -64,6 +64,40 @@ pub(super) fn normalize_reference_input(value: &str) -> std::borrow::Cow<'_, str
     value
 }
 
+/// Convert a local reference to the axis used by the print title field.
+/// Keep the file parser strict: these shorthands only apply to user input.
+pub(super) fn title_reference(
+    input: &str,
+    columns: bool,
+    limits: (u32, u32),
+) -> Option<String> {
+    let normalized = normalize_reference_input(input);
+    let text = normalized.trim();
+    let axis = if columns { repeat_columns } else { repeat_range };
+    let explicit = if text.contains(':') {
+        text.to_owned()
+    } else {
+        format!("{text}:{text}")
+    };
+    if axis(&explicit).is_some() {
+        return Some(explicit);
+    }
+    let cell = |address: &str| {
+        let name = address.strip_prefix('$').unwrap_or(address);
+        let split = name.find(|c: char| !c.is_ascii_alphabetic())?;
+        let row = &name[split..];
+        let row = row.strip_prefix('$').unwrap_or(row);
+        if split == 0 || row.is_empty() || !row.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let (r, c) = parse_address(address)?;
+        (r <= limits.0 && c <= limits.1).then_some(if columns { c } else { r })
+    };
+    let (a, b) = text.split_once(':').unwrap_or((text, text));
+    let (a, b) = (cell(a)?, cell(b)?);
+    Some(crate::model::print_title_text([(a.min(b), a.max(b))], columns))
+}
+
 pub(super) struct PageGuideLabel {
     pub index: usize,
     pub number: i64,

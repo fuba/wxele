@@ -6985,6 +6985,81 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn print_title_fields_accept_single_labels_and_cell_blocks() {
+        let mut app = app();
+        let _ = app.update(Message::RepeatRows("＄１、＄Ｈ＄３：＄Ａ＄２".into()));
+        let _ = app.update(Message::ApplyRepeatTitles(false));
+        assert_eq!(app.settings().repeat_rows, "1:3");
+        let _ = app.update(Message::RepeatColumns("Ａ、Ｃ２０：Ｂ１".into()));
+        let _ = app.update(Message::ApplyRepeatTitles(true));
+        assert_eq!(app.settings().repeat_columns, "A:C");
+        app.doc_mut().path = Some(PathBuf::from("book.xls"));
+        let history = app.tabs[0].undo.len();
+        for invalid in ["A1:IW2", "B2:B65537", "A1:2", "$A$$2", "1,,3", "A:B"] {
+            let _ = app.update(Message::RepeatRows(invalid.into()));
+            let _ = app.update(Message::ApplyRepeatTitles(false));
+            assert_eq!(app.settings().repeat_rows, "1:3", "{invalid}");
+        }
+        assert_eq!(app.tabs[0].undo.len(), history);
+        let _ = app.update(Message::RepeatRows("B4".into()));
+        let _ = app.update(Message::ApplyRepeatTitles(false));
+        assert_eq!(app.settings().repeat_rows, "4:4");
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.settings().repeat_rows, "1:3");
+    }
+
+    #[test]
+    fn repeated_cell_blocks_reach_all_four_printed_pages_after_save() {
+        for extension in ["xlsx", "xls"] {
+            let mut app = app();
+            let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+            let sheet = &mut sheets[0];
+            sheet.cells.clear();
+            sheet.print.range = "B2:C3".into();
+            sheet.print.fit_width = false;
+            sheet.print.row_breaks = vec![2];
+            sheet.print.column_breaks = vec![2];
+            for (r, c, text) in [
+                (1, 1, "ID"), (1, 2, "East"), (1, 3, "West"),
+                (2, 1, "Jan"), (3, 1, "Feb"),
+                (2, 2, "11"), (2, 3, "12"), (3, 2, "21"), (3, 3, "22"),
+            ] {
+                sheet.ensure_cell(r, c).input = text.into();
+            }
+            app.doc_mut().recalculate();
+            let _ = app.update(Message::RepeatRows("Ａ１：Ｃ１".into()));
+            let _ = app.update(Message::ApplyRepeatTitles(false));
+            let _ = app.update(Message::RepeatColumns("$A$1:$A$3".into()));
+            let _ = app.update(Message::ApplyRepeatTitles(true));
+            let path = std::env::temp_dir().join(format!(
+                "wxele-heading-blocks-{}.{extension}", new_chart_id()
+            ));
+            formats::save(app.doc_mut(), &path).unwrap();
+            let saved = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let pages = layout::pages(&saved, &mut layout::TextEngine::default()).unwrap();
+            let mut labels = pages.iter().map(|page| {
+                let mut text = page.draws.iter().filter_map(|draw| match draw {
+                    layout::Draw::Glyph(g) => Some(g.unicode.as_str()),
+                    _ => None,
+                }).collect::<String>();
+                text.retain(|c| !c.is_whitespace());
+                let mut found = String::new();
+                for label in ["ID", "East", "West", "Jan", "Feb", "11", "12", "21", "22"] {
+                    if text.contains(label) {
+                        found.push_str(label);
+                        text = text.replacen(label, "", 1);
+                    }
+                }
+                assert!(text.is_empty(), "{extension}: unexpected or duplicate text {text}");
+                found
+            }).collect::<Vec<_>>();
+            labels.sort();
+            assert_eq!(labels, ["IDEastFeb21", "IDEastJan11", "IDWestFeb22", "IDWestJan12"], "{extension}");
+        }
+    }
+
+    #[test]
     fn repeat_titles_apply_after_validation_and_survive_xlsx_save() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -58914,17 +58989,16 @@ impl App {
                                 normalized.as_deref().unwrap_or(member),
                                 sheet_name,
                             )?;
-                            let reference = print_breaks::normalize_reference_input(reference);
-                            (!reference.trim().is_empty()).then(|| reference.into_owned())
+                            print_breaks::title_reference(reference, column, doc.sheet_cell_limits())
                         })
                         .collect();
                     let Some(ranges) = references
                         .and_then(|references| print_title_ranges(&references.join(","), column))
                     else {
                         self.status = if column {
-                            "繰り返し列を A:B,D:E の形式で指定してください"
+                            "繰り返し列は A、A:B,D:E または A1:B20 のように指定してください"
                         } else {
-                            "繰り返し行を 1:2,4:5 の形式で指定してください"
+                            "繰り返し行は 1、1:2,4:5 または A1:H2 のように指定してください"
                         }
                         .into();
                         return Task::none();
