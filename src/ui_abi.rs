@@ -1740,6 +1740,7 @@ pub enum PrintButton {
     ClearUnsupportedTitles,
     FitOneWide,
     FitOnePage,
+    LastDataRow,
 }
 
 impl PrintButton {
@@ -1751,7 +1752,7 @@ impl PrintButton {
     ];
     pub const HAS_BREAKS_FLAG: u32 = 1 << (2 * Self::BREAK_SELECTIONS.len());
     pub const UNSUPPORTED_TITLES_FLAG: u32 = Self::HAS_BREAKS_FLAG << 1;
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::Scale,
         Self::ActualSize,
         Self::PaperDimensions,
@@ -1781,6 +1782,7 @@ impl PrintButton {
         Self::ClearUnsupportedTitles,
         Self::FitOneWide,
         Self::FitOnePage,
+        Self::LastDataRow,
     ];
 }
 

@@ -53,6 +53,34 @@ click() {
     xdotool click 1
     sleep 0.6
 }
+if [[ ${3:-} == last-row ]]; then
+    # Only select the first two headers. The generated range must grow past
+    # that row, skip the private column and follow a new entry after a gap.
+    keys ctrl+Home shift+Right
+    click 966 59
+    book="$scratch/book.xlsx"
+    save_changed_workbook "$book"
+    "$binary" --export-print "$book" "$scratch/before.pdf"
+    keys ctrl+Home Down Down Down Down 0 Return
+    save_changed_workbook "$book"
+    "$binary" --export-print "$book" "$scratch/after.pdf"
+    python3 -B - "$scratch" <<'PY'
+from pathlib import Path
+import runpy, sys, zipfile, xml.etree.ElementTree as ET
+root = Path(sys.argv[1])
+commands = runpy.run_path('scripts/compare-business-prints.py')['commands']
+with zipfile.ZipFile(root/'book.xlsx') as z:
+    names = ET.fromstring(z.read('xl/workbook.xml')).findall('.//{*}definedName')
+    formula, = [n.text for n in names if n.get('name') == '_xlnm.Print_Area']
+    print(formula)
+    assert 'LOOKUP(' in formula and 'COLUMNS(' in formula
+for mode, suffix in [('before',''), ('after','0')]:
+    text = ''.join(v for v in commands(root/(mode+'.pdf')) if isinstance(v,str))
+    print(mode, text)
+    assert text == '商品数量鉛筆12手帳24'+suffix, text
+PY
+    exit 0
+fi
 click 984 119
 # Repeating row 1 would bring excluded cells back onto the printed page.
 keys ctrl+p

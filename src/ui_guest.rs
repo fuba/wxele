@@ -4863,6 +4863,10 @@ pub extern "C" fn print_button(index: u32, part: u32) -> u64 {
         line(13, 3, 13, 23),
         line(3, 13, 23, 13),
     ];
+    static LAST_DATA_ROW_ICON: [[u8; 5]; 5] = [
+        rectangle(3, 2, 18, 4), line(12, 8, 12, 18),
+        line(7, 13, 12, 18), line(17, 13, 12, 18), line(3, 21, 21, 21),
+    ];
     static EXCLUDE_RANGE_ICON: [[u8; 5]; 2] = [rectangle(3, 3, 14, 14), line(13, 20, 23, 20)];
     static ADD_RANGE_ICON: [[u8; 5]; 3] = [
         rectangle(3, 3, 14, 14),
@@ -4900,6 +4904,7 @@ pub extern "C" fn print_button(index: u32, part: u32) -> u64 {
         ChartProportional => "縦横比を維持",
         ChartActualSize => "実寸",
         ApplySettings | ApplyBreaks | ApplyRepeatTitles => "適用",
+        LastDataRow => "最終行",
         SelectionRange => "選択を指定",
         AddSelectionRange => "選択を追加",
         ExcludeSelectionRange => "選択を除外",
@@ -4929,6 +4934,7 @@ pub extern "C" fn print_button(index: u32, part: u32) -> u64 {
             ChartFillPage => return icon_descriptor(&FILL_PAGE_ICON),
             ChartProportional => return icon_descriptor(&PROPORTIONAL_ICON),
             ChartActualSize => FileCommand::NewDocument,
+            LastDataRow => return icon_descriptor(&LAST_DATA_ROW_ICON),
             SelectionRange => return icon_descriptor(&RANGE_ICON),
             AddSelectionRange => return icon_descriptor(&ADD_RANGE_ICON),
             ExcludeSelectionRange => return icon_descriptor(&EXCLUDE_RANGE_ICON),
@@ -4971,10 +4977,10 @@ pub extern "C" fn print_field(index: u32, part: u32) -> u64 {
     let (label, width, hint) = match item {
         Range => (
             "範囲の指定なし",
-            205,
+            145,
             "複数範囲はカンマで区切ります（例 A1:F20,H:J,22:25）。空欄で適用すると指定を解除します。",
         ),
-        LegacyRange => ("未対応のXLS印刷範囲", 205, ""),
+        LegacyRange => ("未対応のXLS印刷範囲", 145, ""),
         FitWide => ("横", 65, "空欄または0は横のページ数を制限しません"),
         FitTall => ("縦", 65, "空欄または0は縦のページ数を制限しません"),
         RepeatRows => ("繰り返す行 1:2", 165, ""),

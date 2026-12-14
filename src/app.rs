@@ -8199,6 +8199,41 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn last_row_command_tracks_selected_width_data_and_history() {
+        let mut app = app();
+        let area = |doc: &Document| {
+            let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+            formats::xlsx::print_regions(doc.package.as_deref(), 0, &sheets[0], sheets).unwrap().areas
+        };
+        app.selected = (5, 4);
+        app.end = (3, 2);
+        let _ = app.update(Message::PrintThroughLastRow);
+        assert!(app.settings().range.starts_with("OFFSET($B$3,"), "{}", app.status);
+        assert_eq!(area(app.doc()), [PrintRegion::Cells((3, 2, 3, 4))]);
+        let formula = app.settings().range.clone();
+        let _ = app.update(Message::Undo);
+        assert!(app.settings().range.is_empty());
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.print_range_draft, formula);
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        sheets[0].ensure_cell(12, 2).input = "0".into();
+        sheets[0].ensure_cell(14, 3).input = "他列".into();
+        app.doc_mut().recalculate();
+        let mut reopened = formats::xlsx::read(formats::xlsx::write(app.doc()).unwrap()).unwrap();
+        reopened.recalculate();
+        assert_eq!(area(&reopened), [PrintRegion::Cells((3, 2, 12, 4))]);
+        let history = app.tabs[0].undo.len();
+        app.selected = (1, 1);
+        app.end = (1, app.doc().sheet_cell_limits().1);
+        let _ = app.update(Message::PrintThroughLastRow);
+        app.end = (1, 2);
+        app.doc_mut().path = Some(PathBuf::from("book.xls"));
+        let _ = app.update(Message::PrintThroughLastRow);
+        assert_eq!(app.tabs[0].undo.len(), history);
+        assert_eq!(app.settings().range, formula);
+    }
+
+    #[test]
     fn print_commands_include_the_full_extent_of_selected_merged_cells() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -42372,6 +42407,7 @@ pub enum Message {
     ApplyPrintRange,
     ClearPrintRange,
     UseSelectionAsPrintRange,
+    PrintThroughLastRow,
     AddSelectionToPrintRange,
     ExcludeSelectionFromPrintRange,
     Header(String),
@@ -59716,6 +59752,32 @@ impl App {
                 self.persist();
             }
             Message::PrintRange(s) => self.print_range_draft = s,
+            Message::PrintThroughLastRow => {
+                if self.doc().read_only || self.is_legacy_xls() {
+                    return Task::none();
+                }
+                let Content::Sheets(sheets) = &self.doc().content else { return Task::none() };
+                let area = match self.print_selection_area(&sheets[self.sheet]) {
+                    Ok(area) => area,
+                    Err(error) => {
+                        self.status = error;
+                        return Task::none();
+                    }
+                };
+                let (top, left, _, right) = area;
+                if left == 1 && right == self.doc().sheet_cell_limits().1 {
+                    self.status = "印刷する列をセル範囲または列見出しで選択してください".into();
+                    return Task::none();
+                }
+                let anchor = format!("${}${top}", column_heading(left, false));
+                let column = PrintRegion::Columns(left, left).reference(true);
+                let header = PrintRegion::Cells((top, left, top, right)).reference(true);
+                // Keep the start and width as references so structural edits move them too.
+                self.print_range_draft = format!(
+                    r#"OFFSET({anchor},0,0,MAX(1,IFERROR(LOOKUP(2,1/({column}<>""),ROW({column})),0)-ROW({anchor})+1),COLUMNS({header}))"#
+                );
+                return self.update(Message::ApplyPrintRange);
+            }
             Message::UseSelectionAsPrintRange => {
                 if self.doc().read_only {
                     return Task::none();

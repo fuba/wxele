@@ -12347,6 +12347,14 @@ impl App {
                             column![
                                 row![
                                     input,
+                                    hint(
+                                        described_command(
+                                            ui_runtime::print_button(PrintButton::LastDataRow),
+                                            (print_state(PrintButton::LastDataRow).0 && !self.is_legacy_xls())
+                                                .then_some(Message::PrintThroughLastRow),
+                                        ),
+                                        "選択の先頭行から左端列の最終入力行まで、選択した列幅で印刷範囲を置き換えます。空欄のみなら先頭行を印刷します（XLSX）。",
+                                    ),
                                     print_command(PrintButton::ApplySettings, Message::ApplyPrintRange),
                                     hint(
                                         print_command(PrintButton::ExcludeSelectionRange, Message::ExcludeSelectionFromPrintRange),
