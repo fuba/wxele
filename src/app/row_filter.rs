@@ -143,6 +143,14 @@ pub(super) fn rows(sheet: &Sheet, query: &str) -> BTreeSet<u32> {
 
 pub(super) const PAGE: usize = 12;
 
+pub(super) fn active_columns(query: &str) -> BTreeSet<u32> {
+    query.strip_prefix('@').and_then(|spec| {
+        spec.split(';')
+            .map(|part| Condition::parse(part).map(|condition| condition.column))
+            .collect::<Option<BTreeSet<_>>>()
+    }).unwrap_or_default()
+}
+
 pub(super) fn values(sheet: &Sheet, column: u32) -> Vec<String> {
     let rows: BTreeSet<_> = sheet
         .cells

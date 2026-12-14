@@ -1141,8 +1141,6 @@ mod format_editor_tests {
 
     #[test]
     fn filter_matches_span_pages_and_preserve_unrelated_choices() {
-        use crate::sheet_edit::Axis;
-        use crate::ui_abi::GridContextCommand as C;
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
         for row in 1..=20 {
@@ -1159,10 +1157,9 @@ mod format_editor_tests {
         let _ = app.update(Message::Filter("@B=東京".into()));
         let _ = app.update(Message::ApplyFilter);
         let open = |app: &mut App| {
-            let _ = app.update(Message::OpenGridDimensionMenu {
-                axis: Axis::Column, index: 1, point: iced::Point::new(110., 14.),
-            });
-            let _ = app.update(Message::GridContextCommand(C::FilterColumn));
+            let selection = app.selected_range();
+            let _ = app.update(Message::OpenColumnFilter(1, iced::Point::new(110., 14.)));
+            assert_eq!(app.selected_range(), selection);
             let _ = app.update(Message::ColumnFilterSearch("ガイド;a".into()));
         };
         open(&mut app);
@@ -1171,6 +1168,9 @@ mod format_editor_tests {
         let _ = app.update(Message::ColumnFilterMatches);
         let Content::Sheets(ss) = &app.doc().content else { panic!() };
         let rows = app.filtered_sheet_rows(&ss[0]).unwrap();
+        assert!(ss[0].view_filter.1);
+        assert_eq!(super::row_filter::active_columns(&ss[0].view_filter.0), std::collections::BTreeSet::from([1, 2]));
+        assert!(super::row_filter::active_columns("@A=foo;invalid").is_empty());
         assert_eq!(rows.len(), 18);
         assert!(rows.contains(&2) && rows.contains(&20) && !rows.contains(&8));
         open(&mut app);
@@ -10890,6 +10890,12 @@ mod format_editor_tests {
             selected_group: None,
             selected_group_child: None,
         };
+        let bounds = iced::Rectangle::new(Point::ORIGIN, iced::Size::new(450., 200.));
+        let button = grid.filter_button(100., 80., bounds).unwrap();
+        assert_eq!(button.x, 106.);
+        assert!(grid.filter_button(100., 40., bounds).is_none());
+        assert!(grid.filter_button(-5., 80., bounds).is_none());
+        assert!(Grid { formula_picking: true, ..grid.clone() }.filter_button(100., 80., bounds).is_none());
         assert!(sheets[0].right_to_left);
         let columns = grid.columns(300.);
         assert!(columns[0].1 > columns[1].1);
@@ -40338,6 +40344,7 @@ pub enum Message {
     ColumnFilterItem(usize),
     ToggleFilterMonths,
     ColumnFilterSearch(String),
+    OpenColumnFilter(u32, Point),
     ColumnFilterMatches,
     GridFill {
         source: PrintArea,
@@ -50417,6 +50424,28 @@ impl App {
                     target: GridContextTarget::Filter(col, 0), active: None, ..menu
                 });
                 return iced::advanced::widget::operate(RevealGridContextItem(0));
+            }
+            Message::OpenColumnFilter(col, point) => {
+                if self.can_begin_formula_reference() || !ui_runtime::grid_context_open_allowed(
+                    self.doc().kind(), self.on_chart_sheet(), self.preview, self.browser,
+                ) {
+                    return Task::none();
+                }
+                if let Some(task) = self.rejected_cell_input() {
+                    return task;
+                }
+                if self.grid_inline_edit {
+                    self.commit();
+                }
+                self.grid_selection_dragging = false;
+                self.grid_inline_edit = false;
+                self.grid_quick_entry = false;
+                self.grid_context_menu = Some(GridContextMenu {
+                    point: Some(point),
+                    target: GridContextTarget::Dimension(crate::sheet_edit::Axis::Column, col),
+                    active: None,
+                });
+                return self.update(Message::GridContextCommand(crate::ui_abi::GridContextCommand::FilterColumn));
             }
             Message::ColumnFilterMatches => {
                 if !matches!(self.grid_context_menu.as_ref().map(|m| m.target),
@@ -71864,6 +71893,16 @@ impl Grid<'_> {
             )
         })
     }
+    fn filter_button(&self, x: f32, width: f32, bounds: Rectangle) -> Option<Rectangle> {
+        let left = self.body_left();
+        let right = left + bounds.width - self.heading_width();
+        let height = self.heading_corner(bounds.width)?.height;
+        if self.formula_picking || width < 62. || x < left || x + width > right || height < 18. {
+            return None;
+        }
+        let edge = if self.sheet.right_to_left { x + 6. } else { x + width - 24. };
+        Some(Rectangle::new(Point::new(edge, (height - 18.) / 2.), iced::Size::new(18., 18.)))
+    }
     fn dimension_heading_at(
         &self,
         point: Point,
@@ -73617,6 +73656,12 @@ impl canvas::Program<Message> for Grid<'_> {
             state.cell_click = None;
             state.dragging = false;
             state.edge_scroll_at = None;
+            if matches!(axis, crate::sheet_edit::Axis::Column) && !state.shift_down
+                && let Some((_, x, w)) = self.columns(bounds.width).into_iter().find(|&(col, _, _)| col == index)
+                && self.filter_button(x, w, bounds).is_some_and(|button| button.contains(point))
+            {
+                return Some(canvas::Action::publish(Message::OpenColumnFilter(index, point)).and_capture());
+            }
             state.dimension_drag = Some((axis, Some(index)));
             state.selection_before_drag = Some(GridDragOrigin {
                 selection: [self.selected, self.end],
@@ -73933,6 +73978,8 @@ impl canvas::Program<Message> for Grid<'_> {
             });
             frame.fill(&marker, ink);
         }
+        let (query, enabled) = &self.sheet.view_filter;
+        let filters = if *enabled { row_filter::active_columns(query) } else { Default::default() };
         for (c, x, w) in cols.iter().filter(|_| self.sheet.show_headings) {
             let selected = (heading_left..=heading_right).contains(c);
             let left = x.max(body_left);
@@ -73982,6 +74029,30 @@ impl canvas::Program<Message> for Grid<'_> {
                     ..Default::default()
                 });
             });
+            let filtered = filters.contains(c);
+            let hovered = hovered_heading == Some((crate::sheet_edit::Axis::Column, *c));
+            if (filtered || hovered) && let Some(button) = self.filter_button(*x, *w, bounds) {
+                let green = Color::from_rgb8(13, 110, 76);
+                let background = if filtered { green } else { Color::from_rgb8(224, 234, 241) };
+                frame.fill_rectangle(button.position(), button.size(), background);
+                let at = |dx, dy| Point::new(button.x + dx, button.y + dy);
+                let icon = canvas::Path::new(|path| {
+                    path.move_to(at(4., 6.));
+                    path.line_to(at(14., 6.));
+                    if filtered {
+                        path.line_to(at(10., 10.));
+                        path.line_to(at(10., 14.));
+                        path.line_to(at(8., 13.));
+                        path.line_to(at(8., 10.));
+                    } else {
+                        path.line_to(at(9., 12.));
+                    }
+                    path.close();
+                });
+                frame.fill(&icon, if filtered { Color::WHITE } else { Color::from_rgb8(46, 67, 83) });
+            } else if filtered {
+                frame.fill_rectangle(Point::new(left, 0.), iced::Size::new(width, 3.), Color::from_rgb8(13, 110, 76));
+            }
         }
         // Cache the shared print-layout surface separately from selection and drawing overlays.
         if body_width > 0. && body_height > 0. {

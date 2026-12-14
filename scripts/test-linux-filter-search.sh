@@ -28,8 +28,7 @@ check() {
     test "$result" = "$2"
 }
 open_filter() {
-    click "$1" 199 3
-    click "$(($1 + 55))" 322
+    click "$(($1 + 27))" 199
 }
 open_filter 85
 printf 'ｉＴＥｍ４７' | xclip -selection clipboard
@@ -58,7 +57,7 @@ check 165 東京32
 open_filter 85
 xdotool type --delay 90 'item4'
 sleep 0.45
-click 327 220
+click 354 220
 check 85 Item40
 xdotool key --delay 150 ctrl+Home ctrl+shift+Down ctrl+c
 sleep .45
