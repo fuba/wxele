@@ -39,7 +39,7 @@ fn array_node_to_calc_result(node: &ArrayNode, cell: CellReferenceIndex) -> Calc
 /// A two dimensional table for the LOOKUP family of functions. It abstracts over
 /// the two possible sources, a range reference or an in-formula array literal, so
 /// the lookup logic can be written once for both.
-enum LookupTable {
+pub(super) enum LookupTable {
     Range {
         left: CellReferenceIndex,
         right: CellReferenceIndex,
@@ -48,14 +48,14 @@ enum LookupTable {
 }
 
 impl LookupTable {
-    fn rows(&self) -> i32 {
+    pub(super) fn rows(&self) -> i32 {
         match self {
             LookupTable::Range { left, right } => right.row - left.row + 1,
             LookupTable::Array(array) => array.len() as i32,
         }
     }
 
-    fn columns(&self) -> i32 {
+    pub(super) fn columns(&self) -> i32 {
         match self {
             LookupTable::Range { left, right } => right.column - left.column + 1,
             LookupTable::Array(array) => array.first().map_or(0, |row| row.len()) as i32,
@@ -64,7 +64,7 @@ impl LookupTable {
 
     /// Returns the value at the 0-based `(row, column)` offset within the table.
     /// Callers must ensure the offsets are within bounds.
-    fn get(
+    pub(super) fn get(
         &self,
         model: &mut Model,
         row: i32,
@@ -84,14 +84,14 @@ impl LookupTable {
     }
 
     /// Materializes the first row of the table (the search vector for HLOOKUP).
-    fn first_row(&self, model: &mut Model, cell: CellReferenceIndex) -> Vec<CalcResult> {
+    pub(super) fn first_row(&self, model: &mut Model, cell: CellReferenceIndex) -> Vec<CalcResult> {
         (0..self.columns())
             .map(|column| self.get(model, 0, column, cell))
             .collect()
     }
 
     /// Materializes the first column of the table (the search vector for VLOOKUP).
-    fn first_column(&self, model: &mut Model, cell: CellReferenceIndex) -> Vec<CalcResult> {
+    pub(super) fn first_column(&self, model: &mut Model, cell: CellReferenceIndex) -> Vec<CalcResult> {
         (0..self.rows())
             .map(|row| self.get(model, row, 0, cell))
             .collect()

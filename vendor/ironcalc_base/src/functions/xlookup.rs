@@ -212,162 +212,77 @@ impl<'a> Model<'a> {
             // default
             SearchMode::StartAtFirstItem
         };
-        // lookup_array
-        match self.evaluate_node_in_context(&args[1], cell) {
-            CalcResult::Range { left, right } => {
-                let is_row_vector = if left.row == right.row {
-                    false
-                } else if left.column == right.column {
-                    true
-                } else {
-                    // second argument must be a vector
-                    return CalcResult::Error {
-                        error: Error::ERROR,
-                        origin: cell,
-                        message: "Second argument must be a vector".to_string(),
-                    };
-                };
-                // return array
-                match self.evaluate_node_in_context(&args[2], cell) {
-                    CalcResult::Range {
-                        left: result_left,
-                        right: result_right,
-                    } => {
-                        if result_right.row - result_left.row != right.row - left.row
-                            || result_right.column - result_left.column
-                                != right.column - left.column
-                        {
-                            return CalcResult::Error {
-                                error: Error::VALUE,
-                                origin: cell,
-                                message: "Arrays must be of the same size".to_string(),
-                            };
-                        }
-                        let mut row2 = right.row;
-                        let row1 = left.row;
-                        let mut column2 = right.column;
-                        let column1 = left.column;
-
-                        match self.clip_to_used_area(left.sheet, row1, column1, row2, column2) {
-                            Ok((r, c)) => {
-                                row2 = r;
-                                column2 = c;
-                            }
-                            Err(message) => {
-                                return CalcResult::new_error(Error::ERROR, cell, message)
-                            }
-                        }
-                        let left = CellReferenceIndex {
-                            sheet: left.sheet,
-                            column: column1,
-                            row: row1,
-                        };
-                        let right = CellReferenceIndex {
-                            sheet: left.sheet,
-                            column: column2,
-                            row: row2,
-                        };
-                        match search_mode {
-                            SearchMode::StartAtFirstItem | SearchMode::StartAtLastItem => {
-                                let array = &self.prepare_array(&left, &right, is_row_vector);
-                                match linear_search(&lookup_value, array, search_mode, match_mode) {
-                                    Some(index) => {
-                                        let row_index =
-                                            if is_row_vector { index as i32 } else { 0 };
-                                        let column_index =
-                                            if is_row_vector { 0 } else { index as i32 };
-                                        self.evaluate_cell(CellReferenceIndex {
-                                            sheet: result_left.sheet,
-                                            row: result_left.row + row_index,
-                                            column: result_left.column + column_index,
-                                        })
-                                    }
-                                    None => if_not_found,
-                                }
-                            }
-                            SearchMode::BinarySearchAscending
-                            | SearchMode::BinarySearchDescending => {
-                                let index = if match_mode == MatchMode::ExactMatchLarger {
-                                    if search_mode == SearchMode::BinarySearchAscending {
-                                        binary_search_or_greater(
-                                            &lookup_value,
-                                            &self.prepare_array(&left, &right, is_row_vector),
-                                        )
-                                    } else {
-                                        binary_search_descending_or_greater(
-                                            &lookup_value,
-                                            &self.prepare_array(&left, &right, is_row_vector),
-                                        )
-                                    }
-                                } else if search_mode == SearchMode::BinarySearchAscending {
-                                    binary_search_or_smaller(
-                                        &lookup_value,
-                                        &self.prepare_array(&left, &right, is_row_vector),
-                                    )
-                                } else {
-                                    binary_search_descending_or_smaller(
-                                        &lookup_value,
-                                        &self.prepare_array(&left, &right, is_row_vector),
-                                    )
-                                };
-                                match index {
-                                    None => if_not_found,
-                                    Some(l) => {
-                                        let row =
-                                            result_left.row + if is_row_vector { l } else { 0 };
-                                        let column =
-                                            result_left.column + if is_row_vector { 0 } else { l };
-                                        if match_mode == MatchMode::ExactMatch {
-                                            let value = self.evaluate_cell(CellReferenceIndex {
-                                                sheet: left.sheet,
-                                                row: left.row + if is_row_vector { l } else { 0 },
-                                                column: left.column
-                                                    + if is_row_vector { 0 } else { l },
-                                            });
-                                            if compare_values(&value, &lookup_value) == 0 {
-                                                self.evaluate_cell(CellReferenceIndex {
-                                                    sheet: result_left.sheet,
-                                                    row,
-                                                    column,
-                                                })
-                                            } else {
-                                                if_not_found
-                                            }
-                                        } else if match_mode == MatchMode::ExactMatchSmaller
-                                            || match_mode == MatchMode::ExactMatchLarger
-                                        {
-                                            self.evaluate_cell(CellReferenceIndex {
-                                                sheet: result_left.sheet,
-                                                row,
-                                                column,
-                                            })
-                                        } else {
-                                            CalcResult::Error {
-                                                error: Error::VALUE,
-                                                origin: cell,
-                                                message: "Cannot use wildcard in binary search"
-                                                    .to_string(),
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    error @ CalcResult::Error { .. } => error,
-                    _ => CalcResult::Error {
-                        error: Error::VALUE,
-                        origin: cell,
-                        message: "Range expected".to_string(),
-                    },
-                }
+        use super::lookup_and_reference::LookupTable;
+        // Wxele: use the same table abstraction as VLOOKUP for inline arrays,
+        // embedded external prices and ordinary worksheet references.
+        let table = |value: CalcResult| match value {
+            CalcResult::Range { left, right } => Ok(LookupTable::Range { left, right }),
+            CalcResult::Array(rows) if !rows.is_empty()
+                && !rows[0].is_empty() && rows.iter().all(|row| row.len() == rows[0].len()) =>
+            {
+                Ok(LookupTable::Array(rows))
             }
-            error @ CalcResult::Error { .. } => error,
-            _ => CalcResult::Error {
-                error: Error::NA,
-                origin: cell,
-                message: "Range expected".to_string(),
-            },
+            error @ CalcResult::Error { .. } => Err(error),
+            _ => Err(CalcResult::new_error(Error::VALUE, cell, "Expected a vector".into())),
+        };
+        let mut keys = match table(self.evaluate_node_in_context(&args[1], cell)) {
+            Ok(keys) => keys,
+            Err(error) => return error,
+        };
+        let results = match table(self.evaluate_node_in_context(&args[2], cell)) {
+            Ok(values) => values,
+            Err(error) => return error,
+        };
+        if (keys.rows(), keys.columns()) != (results.rows(), results.columns())
+            || (keys.rows() != 1 && keys.columns() != 1)
+        {
+            return CalcResult::new_error(Error::VALUE, cell, "Expected equal vectors".into());
+        }
+        let vertical = keys.rows() != 1;
+        if let LookupTable::Range { left, right } = &mut keys {
+            match self.clip_to_used_area(left.sheet, left.row, left.column, right.row, right.column) {
+                Ok((row, column)) => {
+                    right.row = row;
+                    right.column = column;
+                }
+                Err(message) => return CalcResult::new_error(Error::ERROR, cell, message),
+            }
+        }
+        let array = if let LookupTable::Range { left, right } = &keys {
+            self.prepare_array(left, right, vertical)
+        } else if vertical {
+            keys.first_column(self, cell)
+        } else {
+            keys.first_row(self, cell)
+        };
+        if array.is_empty() {
+            return if_not_found;
+        }
+        let index = match search_mode {
+            SearchMode::StartAtFirstItem | SearchMode::StartAtLastItem => {
+                linear_search(&lookup_value, &array, search_mode, match_mode)
+            }
+            SearchMode::BinarySearchAscending | SearchMode::BinarySearchDescending => {
+                if match_mode == MatchMode::WildcardMatch {
+                    return CalcResult::new_error(Error::VALUE, cell, "Wildcard in binary search".into());
+                }
+                let ascending = search_mode == SearchMode::BinarySearchAscending;
+                let larger = match_mode == MatchMode::ExactMatchLarger;
+                match (ascending, larger) {
+                    (true, true) => binary_search_or_greater(&lookup_value, &array),
+                    (true, false) => binary_search_or_smaller(&lookup_value, &array),
+                    (false, true) => binary_search_descending_or_greater(&lookup_value, &array),
+                    (false, false) => binary_search_descending_or_smaller(&lookup_value, &array),
+                }
+                .map(|i| i as usize)
+                .filter(|&i| i < array.len() && (match_mode != MatchMode::ExactMatch
+                    || compare_values(&array[i], &lookup_value) == 0))
+            }
+        };
+        match index {
+            Some(i) if vertical => results.get(self, i as i32, 0, cell),
+            Some(i) => results.get(self, 0, i as i32, cell),
+            None => if_not_found,
         }
     }
 }

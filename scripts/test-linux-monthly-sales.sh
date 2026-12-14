@@ -41,13 +41,27 @@ with zipfile.ZipFile("examples/売上月報.xlsx") as src, zipfile.ZipFile(sys.a
                 # The stored total is stale. Only the embedded price and the
                 # locally edited quantity can produce the new amount.
                 data = data.replace(b'>B2*C2</f>', b'>B2*[1]Prices!$B9</f>')
+                data = data.replace(b'<f>B6*C6</f><v>1000</v>',
+                                    b'<f>B6*SUM([1]Prices!B6:B7)</f><v>1</v>')
+                data = data.replace(b'<f>B7*C7</f><v>1000</v>',
+                                    b'<f>B7*VLOOKUP("P03",[1]Prices!A6:B8,2,FALSE)</f><v>1</v>')
+                data = data.replace(b'<f>B8*C8</f><v>1000</v>',
+                                    b'<f>B8*_xlfn.XLOOKUP("P03",[1]Prices!A6:A8,[1]Prices!B6:B8)</f><v>1</v>')
                 for row,formula in [(4,'<f t="shared" si="2" ref="C4:C5">[1]Prices!$B2</f>'),(5,'<f t="shared" si="2"/>')]:
                     tag = f'<c r="C{row}" s="4">'.encode()
                     assert tag in data
                     data = data.replace(tag, tag + formula.encode())
         dst.writestr(path, data)
     if offline:
-        dst.writestr("xl/"+link, f'<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="{rel}"><externalBook r:id="rId1"><sheetNames><sheetName val="Prices"/></sheetNames><sheetDataSet><sheetData sheetId="0"><row r="9"><cell r="B9"><v>1200</v></cell></row></sheetData></sheetDataSet></externalBook></externalLink>')
+        rows = "".join(
+            f'<row r="{r}"><cell r="A{r}" t="str"><v>P0{r-5}</v></cell>'
+            f'<cell r="B{r}"><v>{price}</v></cell></row>'
+            for r,price in enumerate([450,550,1000,1200],6)
+        )
+        dst.writestr("xl/"+link,
+            f'<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="{rel}">'
+            f'<externalBook r:id="rId1"><sheetNames><sheetName val="Prices"/></sheetNames>'
+            f'<sheetDataSet><sheetData sheetId="0">{rows}</sheetData></sheetDataSet></externalBook></externalLink>')
         dst.writestr("xl/externalLinks/_rels/externalLink1.xml.rels", f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rel}/externalLinkPath" Target="offline-prices.xlsx" TargetMode="External"/></Relationships>')
 PY
     cp "$book" "$scratch/before.xlsx"
@@ -130,6 +144,13 @@ with zipfile.ZipFile(root / "monthly.xlsx") as archive:
         assert b"Prices" in archive.read("xl/externalLinks/externalLink1.xml")
         assert sheets[0].find(".//{*}c[@r='D2']/{*}f").text == "B2*[1]Prices!$B9"
         assert b"<v>1200</v>" in archive.read("xl/externalLinks/externalLink1.xml")
+        for row, expected in [(6,'B6*SUM([1]Prices!B6:B7)'),
+                              (7,'B7*VLOOKUP("P03",[1]Prices!A6:B8,2,FALSE)'),
+                              (8,'B8*_xlfn.XLOOKUP("P03",[1]Prices!A6:A8,[1]Prices!B6:B8)')]:
+            cell = sheets[0].find(f".//{{*}}c[@r='D{row}']")
+            assert cell.findtext("{*}f") == expected
+            assert cell.findtext("{*}v") == "1000"
+            assert detail["cells"][f"D{row}"]["value"] == "1000"
         for row in (4,5):
             cell = sheets[0].find(f".//{{*}}c[@r='C{row}']")
             assert cell.findtext("{*}f") == f"[1]Prices!$B{row-2}"

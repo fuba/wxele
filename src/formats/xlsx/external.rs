@@ -78,6 +78,38 @@ fn read_book(package: &Package, index: u32) -> Option<Cells> {
     Some(values)
 }
 
+// Expand only complete rectangles. An absent external cache entry cannot
+// safely be interpreted as a blank or as a zero price.
+fn array_constant(values: &Cells, sheet: String, operand: &str) -> Option<String> {
+    let (top, left, bottom, right) = crate::model::range(operand)?;
+    let count = u64::from(bottom - top + 1) * u64::from(right - left + 1);
+    if count > values.len() as u64 || count > 65_536 {
+        return None;
+    }
+    let mut output = String::from("{");
+    let mut key = (sheet, String::new());
+    for row in top..=bottom {
+        if row > top {
+            output.push(';');
+        }
+        for column in left..=right {
+            if column > left {
+                output.push(',');
+            }
+            key.1 = crate::model::address(row, column);
+            let literal = values.get(&key)?;
+            // Scalar numbers are parenthesized for operator precedence.
+            let value = literal.strip_prefix('(').and_then(|v| v.strip_suffix(')')).unwrap_or(literal);
+            if output.len() + value.len() > 1_048_576 {
+                return None;
+            }
+            output.push_str(value);
+        }
+    }
+    output.push('}');
+    Some(output)
+}
+
 impl OfflineLinks {
     pub(crate) fn substitute(&mut self, package: &Package, input: &str) -> Option<(String, bool)> {
         let formula = input.strip_prefix('=')?;
@@ -97,20 +129,33 @@ impl OfflineLinks {
             match next_token(&mut lexer)? {
                 TokenType::EOF => break,
                 TokenType::Illegal(_) => return None,
-                TokenType::Reference { sheet: Some(_), .. } => {}
+                TokenType::Reference { sheet: Some(_), .. }
+                | TokenType::Range { sheet: Some(_), .. } => {}
                 _ => continue,
             }
             let end = offsets[lexer.get_position() as usize];
             let token = formula[start..end].trim();
-            let Some(operand) = super::external_cell_operand(token) else { continue };
+            let (first, last) = match token.rsplit_once('!')?.1.split_once(':') {
+                Some((_, end)) => (&token[..token.len() - end.len() - 1], Some(end)),
+                None => (token, None),
+            };
+            let Some(operand) = super::external_cell_operand(first) else { continue };
             let scope = token.rsplit_once('!')?.0.trim_matches('\'');
             let (book, sheet) = scope.strip_prefix('[')?.split_once(']')?;
             let index = book.parse::<u32>().ok()?;
             let values = self.books.entry(index)
                 .or_insert_with(|| read_book(package, index).unwrap_or_default());
-            let key = (sheet.replace("''", "'").to_lowercase(), operand.replace('$', "").to_ascii_uppercase());
+            let sheet = sheet.replace("''", "'").to_lowercase();
+            let array;
+            let literal = if let Some(last) = last {
+                array = array_constant(values, sheet, &format!("{operand}:{last}"));
+                array.as_deref()
+            } else {
+                let key = (sheet, operand.replace('$', "").to_ascii_uppercase());
+                values.get(&key).map(String::as_str)
+            };
             output.push_str(&formula[copied..start]);
-            if let Some(value) = values.get(&key) {
+            if let Some(value) = literal {
                 output.push_str(value);
             } else {
                 missing = true;
@@ -141,8 +186,8 @@ fn local_edits_recalculate_shared_external_prices_without_opening_the_other_book
     package.parts.insert("xl/externalLinks/ext.xml".into(), format!(r#"<externalLink xmlns="{NS}">
         <externalBook><sheetNames><sheetName val="Prices"/><sheetName val="東京 店"/></sheetNames>
         <sheetDataSet>
-          <sheetData sheetId="0"><row r="2"><cell r="B2"><v>1200</v></cell></row>
-            <row r="3"><cell r="B3"><v>800</v></cell></row></sheetData>
+          <sheetData sheetId="0"><row r="2"><cell r="A2" t="str"><v>鉛筆</v></cell><cell r="B2"><v>1200</v></cell></row>
+            <row r="3"><cell r="A3" t="str"><v>用紙</v></cell><cell r="B3"><v>800</v></cell></row></sheetData>
           <sheetData sheetId="1"><row r="1"><cell r="B1" t="str"><v>=A1"東京"</v></cell></row></sheetData>
         </sheetDataSet></externalBook></externalLink>"#).into_bytes());
     let part = "xl/worksheets/wxele-sheet1.xml";
@@ -153,6 +198,17 @@ fn local_edits_recalculate_shared_external_prices_without_opening_the_other_book
         <c r="D1"><f>'[1]東京 店'!B1&amp;"!"</f></c>
         <c r="E1"><f>A1*[1]Prices!Z99</f><v>500</v></c>
         <c r="F1"><f>"[1]Prices!B2"</f></c>
+        <c r="G1"><f>SUM([1]Prices!$B$2:$B$3)*A1</f></c>
+        <c r="H1"><f>VLOOKUP("用紙",'[1]Prices'!A2:B3,2,FALSE)</f></c>
+        <c r="I1"><f>SUM([1]Prices!B2:B4)</f><v>2000</v></c>
+        <c r="J1"><f>_xlfn.XLOOKUP("鉛筆",[1]Prices!A2:A3,[1]Prices!B2:B3)</f></c>
+        <c r="K1"><f>SUM([1]Prices!A1:XFD1048576)</f></c>
+        <c r="L1"><f>SUM(A1:A2)+SUM([1]Prices!B2:B3)</f></c>
+        <c r="M1"><f>_xlfn.XLOOKUP(800,[1]Prices!B2:B3,A1:A2)</f></c>
+        <c r="N1"><f>_xlfn.XLOOKUP(2,{{1,2,2}},{{10,20,30}},0,0,-1)</f></c>
+        <c r="O1"><f>_xlfn.XLOOKUP(2,{{1,2,3}},{{10,20,30}},0,0,2)</f></c>
+        <c r="P1"><f>_xlfn.XLOOKUP(4,{{3,2,1}},{{30,20,10}},-1,0,-2)</f></c>
+        <c r="Q1"><f>_xlfn.XLOOKUP(2,A1:A2,[1]Prices!B2:B3)</f></c>
       </row><row r="2"><c r="A2"><v>2</v></c><c r="B2"><f t="shared" si="2"/></c></row>
       </sheetData></worksheet>"#).into_bytes());
     let mut doc = super::read(package).unwrap();
@@ -164,6 +220,17 @@ fn local_edits_recalculate_shared_external_prices_without_opening_the_other_book
     assert_eq!(cells["D1"].value, "=A1\"東京\"!");
     assert_eq!(cells["E1"].value, "#REF!");
     assert_eq!(cells["F1"].value, "[1]Prices!B2");
+    assert_eq!(cells["G1"].value, "6000");
+    assert_eq!(cells["H1"].value, "800");
+    assert_eq!(cells["I1"].value, "#REF!");
+    assert_eq!(cells["J1"].value, "1200");
+    assert_eq!(cells["K1"].value, "#REF!");
+    assert_eq!(cells["L1"].value, "2005");
+    assert_eq!(cells["M1"].value, "2");
+    assert_eq!(cells["N1"].value, "30");
+    assert_eq!(cells["O1"].value, "20");
+    assert_eq!(cells["P1"].value, "-1");
+    assert_eq!(cells["Q1"].value, "800");
     sheets[0].ensure_cell(1, 1).input = "4".into();
     doc.recalculate();
     let saved = super::write(&doc).unwrap();
@@ -176,4 +243,6 @@ fn local_edits_recalculate_shared_external_prices_without_opening_the_other_book
     let Content::Sheets(sheets) = &reopened.content else { unreachable!() };
     assert_eq!(sheets[0].cells["B1"].input, "=A1*[1]Prices!$B2");
     assert_eq!(sheets[0].cells["C1"].value, "6400");
+    assert_eq!(sheets[0].cells["G1"].input, "=SUM([1]Prices!$B$2:$B$3)*A1");
+    assert_eq!(sheets[0].cells["G1"].value, "8000");
 }
