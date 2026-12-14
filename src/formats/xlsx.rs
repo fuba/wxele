@@ -3011,7 +3011,7 @@ pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) 
         rebuilt = candidate;
     }
     let source = normalized_source.as_ref().unwrap_or(source);
-    let styles = source.get("xl/styles.xml").ok();
+    let styles = styles_part(source).and_then(|part| source.get(&part)).ok();
     let colors = super::colors::WorkbookColors::read(source, styles.as_ref());
     let digit_width = column_digit_width(&colors, styles.as_ref());
     let active_worksheet = (|| {
@@ -4431,27 +4431,53 @@ fn write_cell_text_runs(item: &mut Element, text: &str, runs: &[CellTextRun]) ->
     Ok(())
 }
 
-fn shared_string_part(rels: &Element) -> Result<String> {
+fn linked_workbook_part(rels: &Element, kind: &str, label: &str) -> Result<Option<String>> {
     let mut links = rels.elements().filter(|link| {
-        link.local() == "Relationship"
-            && matches!(link.attr("Type"), Some(
-                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings"
-                | "http://purl.oclc.org/ooxml/officeDocument/relationships/sharedStrings"
-            ))
+        link.local() == "Relationship" && link.attr("Type").is_some_and(|uri| {
+            uri.strip_prefix("http://schemas.openxmlformats.org/officeDocument/2006/relationships/")
+                .or_else(|| uri.strip_prefix("http://purl.oclc.org/ooxml/officeDocument/relationships/"))
+                == Some(kind)
+        })
     });
-    let Some(link) = links.next() else {
-        // Some producers omit the relationship for the conventional location.
-        return Ok("xl/sharedStrings.xml".into());
-    };
+    let Some(link) = links.next() else { return Ok(None) };
     if links.next().is_some() {
-        return Err("共有文字列の参照先が複数あります".into());
+        return Err(format!("{label}の参照先が複数あります"));
     }
     if !matches!(link.attr("TargetMode"), None | Some("Internal")) {
-        return Err("外部の共有文字列は開けません".into());
+        return Err(format!("外部の{label}は開けません"));
     }
     let target = link.attr("Target").filter(|s| !s.is_empty())
-        .ok_or("共有文字列の参照先がありません")?;
-    resolve_part("xl/workbook.xml", target)
+        .ok_or_else(|| format!("{label}の参照先がありません"))?;
+    resolve_part("xl/workbook.xml", target).map(Some)
+}
+
+fn shared_string_part(rels: &Element) -> Result<String> {
+    Ok(linked_workbook_part(rels, "sharedStrings", "共有文字列")?
+        .unwrap_or_else(|| "xl/sharedStrings.xml".into()))
+}
+
+const DEFAULT_STYLES_PART: &str = "xl/styles.xml";
+
+pub(super) fn styles_part(package: &Package) -> Result<String> {
+    let name = "xl/_rels/workbook.xml.rels";
+    if !package.parts.contains_key(name) {
+        return Ok(DEFAULT_STYLES_PART.into());
+    }
+    Ok(linked_workbook_part(&package.get(name)?, "styles", "ブック書式")?
+        .unwrap_or_else(|| DEFAULT_STYLES_PART.into()))
+}
+
+fn workbook_styles(package: &Package, rels: &Element) -> Result<(String, Option<Element>)> {
+    let linked = linked_workbook_part(rels, "styles", "ブック書式")?;
+    if linked.is_none() && !package.parts.contains_key(DEFAULT_STYLES_PART) {
+        return Ok((DEFAULT_STYLES_PART.into(), None));
+    }
+    let part = linked.unwrap_or_else(|| DEFAULT_STYLES_PART.into());
+    let styles = package.get(&part).map_err(|e| format!("ブック書式 {part}: {e}"))?;
+    if styles.local() != "styleSheet" || styles.namespace_uri().is_some_and(|ns| ns != NS) {
+        return Err(format!("ブック書式の形式が不正です: {part}"));
+    }
+    Ok((part, Some(styles)))
 }
 
 fn shared_string_table(package: &Package, part: &str) -> Result<Option<Element>> {
@@ -4468,6 +4494,48 @@ fn shared_string_table(package: &Package, part: &str) -> Result<Option<Element>>
         return Err(format!("共有文字列の形式が不正です: {part}"));
     }
     Ok(Some(table))
+}
+
+#[test]
+fn relocated_workbook_styles_survive_edits_and_clipboard_comparison() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+    let amount = sheets[0].ensure_cell(1, 1);
+    amount.input = "1234567".into();
+    amount.style.number_format = "#,##0".into();
+    doc.recalculate();
+    let original = write(&doc).unwrap();
+    let mut moved = original.clone();
+    let path = "xl/layout/number.xml";
+    let bytes = moved.parts.remove(DEFAULT_STYLES_PART).unwrap();
+    moved.parts.insert(path.into(), bytes);
+    let rels_path = "xl/_rels/workbook.xml.rels";
+    let mut rels = moved.get(rels_path).unwrap();
+    let link = rels.elements_mut()
+        .find(|e| e.attr("Type").is_some_and(|ty| ty.ends_with("/styles"))).unwrap();
+    link.set("Target", "layout/number.xml");
+    moved.put(rels_path, &rels);
+    let mut types = moved.get("[Content_Types].xml").unwrap();
+    types.elements_mut().find(|e| e.attr("PartName") == Some("/xl/styles.xml"))
+        .unwrap().set("PartName", &format!("/{path}"));
+    moved.put("[Content_Types].xml", &types);
+    assert!(super::clipboard_styles_match(&original, &moved));
+    assert!(super::clipboard_styles_match(&moved, &original));
+    let mut with_dependencies = moved.clone();
+    with_dependencies.parts.insert(super::charts::relpath(path), Vec::new());
+    assert!(!super::clipboard_styles_match(&with_dependencies, &original));
+    let mut edited = read(moved).unwrap();
+    let Content::Sheets(sheets) = &mut edited.content else { unreachable!() };
+    sheets[0].ensure_cell(1, 1).style.bold = true;
+    let saved = write(&edited).unwrap();
+    assert!(saved.parts.contains_key(path));
+    assert!(!saved.parts.contains_key(DEFAULT_STYLES_PART));
+    let mut reopened = read(saved).unwrap();
+    reopened.recalculate();
+    let Content::Sheets(sheets) = &reopened.content else { unreachable!() };
+    let cell = &sheets[0].cells["A1"];
+    assert!(cell.style.bold);
+    assert_eq!(cell.display, "1,234,567");
 }
 
 #[test]
@@ -4543,7 +4611,7 @@ pub fn read(mut p: Package) -> Result<Document> {
         crate::date_format::DateSystem::Excel1900
     };
     let rels = p.get("xl/_rels/workbook.xml.rels")?;
-    let styles = p.get("xl/styles.xml").ok();
+    let (_, styles) = workbook_styles(&p, &rels)?;
     let colors = super::colors::WorkbookColors::read(&p, styles.as_ref());
     let shared_part = shared_string_part(&rels)?;
     let shared = shared_string_table(&p, &shared_part)?
@@ -7470,7 +7538,7 @@ pub(super) fn import_xls_notes(document: &mut Document) -> Result<()> {
     let Content::Sheets(sheets) = &mut document.content else {
         return Ok(());
     };
-    let styles = package.get("xl/styles.xml").ok();
+    let styles = package.get(&styles_part(package)?).ok();
     let colors = super::colors::WorkbookColors::read(package, styles.as_ref());
     for sheet in sheets {
         let Some(part) = sheet.source_part.as_deref() else {
@@ -7590,7 +7658,7 @@ pub(crate) fn printable_notes(
     {
         return Err("セルの注釈パーツが不正です".into());
     }
-    let styles = package.get("xl/styles.xml").ok();
+    let styles = package.get(&styles_part(package)?).ok();
     let colors = super::colors::WorkbookColors::read(package, styles.as_ref());
     let size = note_print_text_size(mode);
     let base_style = Style {
@@ -13850,7 +13918,7 @@ pub(super) fn rebuild_for_xls_comparison(d: &Document, source: &Package) -> Resu
     }
     rebuilt.put(part, &new_types);
     if let Content::Sheets(sheets) = &d.content {
-        let styles = source.get("xl/styles.xml").ok();
+        let styles = styles_part(source).and_then(|part| source.get(&part)).ok();
         let colors = super::colors::WorkbookColors::read(source, styles.as_ref());
         for sheet in sheets {
             let Some(part) = sheet.source_part.as_deref() else {
@@ -14114,9 +14182,9 @@ fn write_with_print_definitions(
         )
     });
     let mut sheet_nodes = Vec::with_capacity(sheets.len());
-    let mut styles = p
-        .get("xl/styles.xml")
-        .unwrap_or_else(|_| default_workbook_styles(d.workbook_normal_font.as_ref()));
+    let (style_path, stylesheet) = workbook_styles(&p, &relationships)?;
+    let mut styles = stylesheet
+        .unwrap_or_else(|| default_workbook_styles(d.workbook_normal_font.as_ref()));
     book.ensure_namespace("", NS);
     book.ensure_namespace(
         "r",
@@ -15715,10 +15783,10 @@ fn write_with_print_definitions(
         }
     }
     if !implicit_styles {
-        p.put("xl/styles.xml", &styles);
+        p.put(&style_path, &styles);
         add_type(
             &mut p,
-            "/xl/styles.xml",
+            &format!("/{style_path}"),
             "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml",
         )?;
     }

@@ -370,7 +370,7 @@ pub(crate) fn style_choices(
     for preset in builtin_pivot_styles().elements() {
         names.insert(preset.local().to_owned());
     }
-    if let Ok(styles) = cache_xml(package, &doc.pivot_record_edits, "xl/styles.xml") {
+    if let Ok(styles) = style_xml(package, &doc.pivot_record_edits) {
         names.extend(
             custom_pivot_styles(&styles)
                 .filter_map(|node| node.attr("name"))
@@ -433,7 +433,7 @@ pub(crate) fn edit_style(
     }
     if let PivotStyleEdit::Name(PivotStyleChoice::Named(name)) = &edit
         && builtin_pivot_styles().child(name).is_none()
-        && !cache_xml(package, &doc.pivot_record_edits, "xl/styles.xml").is_ok_and(|styles| {
+        && !style_xml(package, &doc.pivot_record_edits).is_ok_and(|styles| {
             custom_pivot_styles(&styles).any(|style| style.attr("name") == Some(name.as_str()))
         })
     {
@@ -487,7 +487,7 @@ pub(crate) fn display_styles(
     edits: &BTreeMap<String, String>,
     sheets: &[Sheet],
 ) -> BTreeMap<usize, BTreeMap<String, DifferentialStyle>> {
-    let Ok(styles) = package.get("xl/styles.xml") else {
+    let Ok(styles) = style_xml(package, edits) else {
         return BTreeMap::new();
     };
     let colors = super::colors::WorkbookColors::read(package, Some(&styles));
@@ -1001,7 +1001,7 @@ pub(crate) fn value_number_format_choices(
     let styles = doc
         .package
         .as_deref()
-        .and_then(|package| cache_xml(package, &doc.pivot_record_edits, "xl/styles.xml").ok());
+        .and_then(|package| style_xml(package, &doc.pivot_record_edits).ok());
     let mut ids: std::collections::BTreeSet<u32> = ["numFmts", "cellXfs"]
         .into_iter()
         .filter_map(|name| styles.as_ref()?.child(name))
@@ -3294,6 +3294,10 @@ pub(crate) fn toggle_selected_schedule(
         }
     }
     Ok((enabled, edits))
+}
+
+fn style_xml(package: &Package, edits: &BTreeMap<String, String>) -> Result<Element> {
+    cache_xml(package, edits, &super::xlsx::styles_part(package)?)
 }
 
 fn cache_xml(

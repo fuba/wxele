@@ -144,6 +144,7 @@ run_case date-shortcuts Pacific/Honolulu
 run_case hide-dimensions
 run_case xlsx-source
 run_case shared-strings
+run_case workbook-styles
 for gesture in mouse reverse handle filter125 header125; do
     run_case product-list examples/売上集計.xlsx "$gesture"
 done

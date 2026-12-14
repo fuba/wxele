@@ -142,8 +142,11 @@ pub fn edit_word_table_column(
     docx_tables::edit_column(doc, paragraph, edit)
 }
 pub(crate) fn clipboard_styles_match(source: &Package, target: &Package) -> bool {
-    if source.parts.contains_key("xl/_rels/styles.xml.rels")
-        || target.parts.contains_key("xl/_rels/styles.xml.rels")
+    let (Ok(from), Ok(to)) = (xlsx::styles_part(source), xlsx::styles_part(target)) else {
+        return false;
+    };
+    if source.parts.contains_key(&charts::relpath(&from))
+        || target.parts.contains_key(&charts::relpath(&to))
     {
         return false;
     }
@@ -168,7 +171,7 @@ pub(crate) fn clipboard_styles_match(source: &Package, target: &Package) -> bool
     if theme_targets(source) != theme_targets(target) {
         return false;
     }
-    let (Ok(old), Ok(new)) = (source.get("xl/styles.xml"), target.get("xl/styles.xml")) else {
+    let (Ok(old), Ok(new)) = (source.get(&from), target.get(&to)) else {
         return false;
     };
     if old.attrs != new.attrs {
