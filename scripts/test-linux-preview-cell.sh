@@ -10,7 +10,7 @@ scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
 export PATH="$scratch:$PATH" TABLE_TEST_OUTPUT="$scratch"
 export BOOK_EXT=${2:-xlsx}
-[[ $BOOK_EXT == xls || $BOOK_EXT == xlsx || $BOOK_EXT == workbook ]] || exit 2
+[[ $BOOK_EXT == xls || $BOOK_EXT == xlsx || $BOOK_EXT == workbook || $BOOK_EXT == current ]] || exit 2
 # Supply only the filenames. The application still handles all file I/O.
 cat >"$scratch/zenity" <<'PICKER'
 #!/bin/sh
@@ -44,6 +44,44 @@ keys() {
     xdotool key --delay 160 "$@"
     sleep 0.35
 }
+if [[ $BOOK_EXT == current ]]; then
+    launch "${3:-examples/売上月報.xlsx}" --preview
+    click_preview() {
+        xdotool mousemove --window "$window" "$1" 23 click 1
+        sleep 0.7
+    }
+    export_preview() {
+        click_preview 104
+        for _ in {1..80}; do
+            if [[ -s $scratch/preview.pdf ]] && tail -c 32 "$scratch/preview.pdf" | grep -q '%%EOF'; then
+                mv "$scratch/preview.pdf" "$scratch/$1.pdf"
+                return
+            fi
+            sleep 0.1
+        done
+        echo "No complete PDF for $1" >&2
+        return 1
+    }
+    xdotool mousemove --window "$window" 687 420 click 5
+    sleep 0.8
+    click_preview 410 # Current page only
+    export_preview current
+    click_preview 410 # Clear
+    export_preview all
+    python3 -B - "$scratch" <<'CHECK'
+import re, runpy, sys
+from pathlib import Path
+pages = runpy.run_path("scripts/compare-business-prints.py")["print_pages"]
+folder = Path(sys.argv[1])
+all_pages = pages(folder / "all.pdf")
+current = folder / "current.pdf"
+assert len(all_pages) == 2 and all_pages[0] != all_pages[1]
+assert pages(current) == [all_pages[1]], "current page was not the second page"
+assert re.findall(rb"/St (\d+)\b", current.read_bytes()) == [b"2"]
+print("Preview selected only page 2, preserved its label and cleared back to both pages.")
+CHECK
+    exit 0
+fi
 if [[ $BOOK_EXT == workbook ]]; then
     # Start on 明細, navigate to 月報 via the workbook preview.
     book="$scratch/monthly.xlsx"

@@ -3156,17 +3156,20 @@ impl App {
                         .spacing(2)
                         .align_x(iced::Alignment::Center);
                         actions = actions.push(output_pages);
-                        if compact.is_none() || can_clear_page_range {
-                            actions = actions.push(hint(
-                                command_toggle(
-                                    IconKind::Erase,
-                                    "解除",
-                                    can_clear_page_range.then_some(Message::ClearPrintPages),
-                                    false,
-                                ),
-                                ui_runtime::preview_label(kind, PreviewLabel::ClearOutputPagesHint),
-                            ));
-                        }
+                        let (icon, caption, action, help) = if can_clear_page_range {
+                            (IconKind::Erase, "解除", Message::ClearPrintPages, PreviewLabel::ClearOutputPagesHint)
+                        } else {
+                            (
+                                IconKind::Sheet,
+                                ui_runtime::preview_label(kind, PreviewLabel::CurrentOutputPage),
+                                Message::SelectCurrentPrintPage,
+                                PreviewLabel::CurrentOutputPageHint,
+                            )
+                        };
+                        actions = actions.push(hint(
+                            command_toggle_button(icon, caption, Some(action), false),
+                            ui_runtime::preview_label(kind, help),
+                        ));
                     }
                     actions.into()
                 }

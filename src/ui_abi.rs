@@ -194,9 +194,11 @@ pub enum PreviewLabel {
     CompactPrevious,
     CompactNext,
     CompactEdit,
+    CurrentOutputPage,
+    CurrentOutputPageHint,
 }
 impl PreviewLabel {
-    pub const COUNT: usize = Self::CompactEdit as usize + 1;
+    pub const COUNT: usize = Self::CurrentOutputPageHint as usize + 1;
 }
 pub const PREVIEW_CAN_OUTPUT: u32 = 1;
 pub const PREVIEW_SHOW_PAGE_RANGE: u32 = 2;

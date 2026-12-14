@@ -6868,6 +6868,14 @@ mod format_editor_tests {
             })
             .collect();
         assert!(text.contains("追加の印刷ページ"));
+        let _ = app.update(Message::SelectCurrentPrintPage);
+        assert_eq!(app.print_pages_draft, "2");
+        assert_eq!(app.preview_page_selection, [1]);
+        let _ = app.update(Message::Page(-1));
+        assert_eq!(app.page_index, 1);
+        let _ = app.update(Message::ClearPrintPages);
+        assert!(app.preview_page_selection.is_empty());
+        assert_eq!(app.page_index, 1);
         let _ = app.update(Message::PrintPagesDraft("逆順".into()));
         let _ = app.update(Message::ApplyPrintPages);
         assert_eq!(app.preview_page_selection, [1, 0]);
@@ -41295,6 +41303,7 @@ pub enum Message {
     OutputLocaleDraft(String),
     ApplyOutputLocale,
     ClearPrintPages,
+    SelectCurrentPrintPage,
     ApplyPrintPages,
     #[cfg(not(windows))]
     RefreshPrintDestinations,
@@ -58837,6 +58846,12 @@ impl App {
                     if self.preview {
                         self.build_preview_at(self.preview_physical, self.page_index);
                     }
+                }
+            }
+            Message::SelectCurrentPrintPage => {
+                if self.preview && self.page_index < self.pages.len() {
+                    self.print_pages_draft = (self.page_index + 1).to_string();
+                    return self.update(Message::ApplyPrintPages);
                 }
             }
             Message::ClearPrintPages => {
