@@ -63,6 +63,19 @@ CHECK
     if [[ $roster_mode == paste ]]; then expected="$scratch/expected.csv"; fi
     "$binary" --render "$expected" "$scratch/input.png" --print-layout
     "$binary" --render "$scratch/book.xlsx" "$scratch/book.png" --print-layout
+    if [[ $roster_mode == paste ]]; then
+        # The one-line formula bar must copy real line breaks and edit
+        # after the break without replacing it with the display marker.
+        xdotool mousemove --window "$window" 267 166 click 1
+        sleep 0.4
+        xdotool key --delay 120 ctrl+a ctrl+c
+        sleep 0.3
+        test "$(timeout 3 xclip -selection clipboard -o)" = $'東京\n丸の内'
+        xdotool key --delay 120 End 2 ctrl+a ctrl+c
+        sleep 0.3
+        test "$(timeout 3 xclip -selection clipboard -o)" = $'東京\n丸の内2'
+        xdotool key Escape
+    fi
     cmp "$scratch/input.png" "$scratch/book.png"
 else
     source scripts/verify-roster-edit.sh

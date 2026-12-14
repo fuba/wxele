@@ -69626,7 +69626,8 @@ impl App {
                         let editor = container(Element::new(grid_formula_input::GridFormulaInput {
                             grid_ime: None,
                             completion,
-                            input: editor.into(),
+                            input: editor,
+                            display: grid_formula_input::single_line_display(&self.cell_input),
                             cell_shortcuts: false,
                             selection_text: Some(&self.cell_input),
                             release_focus_on_submit: false,
@@ -69804,6 +69805,7 @@ impl App {
                         && self.cell_clipboard_available()
                         && !self.ruby_preedit
                         && input_unchanged,
+                    display: grid_formula_input::single_line_display(formula_value),
                     input: text_input(formula_hint, formula_value)
                         .id(if inline {
                             "cell-formula-display"
@@ -69814,8 +69816,7 @@ impl App {
                         .on_submit_maybe((editable && !inline).then_some(Message::Commit))
                         .size(14)
                         .line_height(text::LineHeight::Absolute(20.into()))
-                        .padding([5, 6])
-                        .into(),
+                        .padding([5, 6]),
                 };
                 let formula_input = Element::new(formula_input);
 
@@ -69832,8 +69833,8 @@ impl App {
                                     .size(14)
                                     .line_height(text::LineHeight::Absolute(20.into()))
                                     .padding([5, 6])
-                                    .width(ui_runtime::grid_address_width(&self.cell_address))
-                                    .into(),
+                                    .width(ui_runtime::grid_address_width(&self.cell_address)),
+                                display: None,
                                 cell_shortcuts: false,
                                 selection_text: None,
                                 release_focus_on_submit: true,

@@ -1,4 +1,4 @@
-use super::{Element, Message, Renderer, Theme, ui_runtime};
+use super::{Message, Renderer, Theme, ui_runtime};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, renderer, text, widget};
 use iced::{Event, Length, Rectangle, Size, keyboard, widget::text_input};
 
@@ -18,9 +18,29 @@ pub(super) fn entry_text<'a>(
     text.filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
 }
 
+// Only override shaping. The editor, selection, clipboard and IME still use
+// the original text. CRLF occupies one grapheme and needs just one marker.
+pub(super) fn single_line_display(value: &str) -> Option<text_input::Value> {
+    if !value.contains(['\r', '\n']) {
+        return None;
+    }
+    let display = value.replace("\r\n", "↵").replace(['\r', '\n'], "↵");
+    Some(text_input::Value::new(&display))
+}
+
+#[test]
+fn formula_display_preserves_break_positions_and_literal_arrows() {
+    assert!(single_line_display("=SUM(A1:A2)").is_none());
+    let original = "東京\r\n𠮷野\n👩‍💻↵\rViệt";
+    let display = single_line_display(original).unwrap();
+    assert_eq!(display.to_string(), "東京↵𠮷野↵👩‍💻↵↵Việt");
+    assert_eq!(display.len(), text_input::Value::new(original).len());
+}
+
 pub(super) struct GridFormulaInput<'a> {
     pub(super) grid_ime: Option<&'a Option<iced::advanced::input_method::Preedit>>,
-    pub(super) input: Element<'a, Message>,
+    pub(super) input: text_input::TextInput<'a, Message, Theme, Renderer>,
+    pub(super) display: Option<text_input::Value>,
     pub(super) completion: Option<&'static str>,
     pub(super) cell_shortcuts: bool,
     pub(super) selection_text: Option<&'a str>,
@@ -29,15 +49,15 @@ pub(super) struct GridFormulaInput<'a> {
 
 impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
     fn size(&self) -> Size<Length> {
-        self.input.as_widget().size()
+        Widget::size(&self.input)
     }
 
     fn children(&self) -> Vec<widget::Tree> {
-        vec![widget::Tree::new(&self.input)]
+        vec![widget::Tree::new(&self.input as &dyn Widget<Message, Theme, Renderer>)]
     }
 
     fn diff(&self, tree: &mut widget::Tree) {
-        tree.diff_children(std::slice::from_ref(&self.input));
+        tree.children[0].diff(&self.input as &dyn Widget<Message, Theme, Renderer>);
     }
 
     fn layout(
@@ -47,8 +67,7 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
         limits: &layout::Limits,
     ) -> layout::Node {
         self.input
-            .as_widget_mut()
-            .layout(&mut tree.children[0], renderer, limits)
+            .layout(&mut tree.children[0], renderer, limits, self.display.as_ref())
     }
 
     fn draw(
@@ -56,18 +75,18 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
         tree: &widget::Tree,
         renderer: &mut Renderer,
         theme: &Theme,
-        style: &renderer::Style,
+        _style: &renderer::Style,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        self.input.as_widget().draw(
+        self.input.draw(
             &tree.children[0],
             renderer,
             theme,
-            style,
             layout,
             cursor,
+            self.display.as_ref(),
             viewport,
         );
     }
@@ -219,7 +238,7 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
         let before = self
             .selection_text
             .map(|_| tree.children[0].state.downcast_ref::<InputState>().cursor());
-        self.input.as_widget_mut().update(
+        self.input.update(
             &mut tree.children[0],
             event,
             layout,
@@ -283,7 +302,6 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
         operation: &mut dyn widget::Operation,
     ) {
         self.input
-            .as_widget_mut()
             .operate(&mut tree.children[0], layout, renderer, operation);
     }
 
@@ -295,7 +313,7 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        self.input.as_widget().mouse_interaction(
+        self.input.mouse_interaction(
             &tree.children[0],
             layout,
             cursor,
