@@ -23,11 +23,19 @@ with zipfile.ZipFile("examples/売上集計.xlsx") as src, zipfile.ZipFile(sys.a
                 xml = xml.replace('<c r="B3" s="2"><v>5</v>', '<c r="B3" s="2"><v>3</v>')
             xml = xml.replace("合計", "販売実績").replace('ref="A1:D5"', 'ref="A1:E5"')
             xml = xml.replace('</row><row r="4"', '<c r="E3"><v>999</v></c></row><row r="4"')
-            xml = xml.replace("</worksheet>", f'<tableParts xmlns:r="{rel}" count="1"><tablePart r:id="rIdTable"/></tableParts></worksheet>')
+            xml = xml.replace("</worksheet>", f'<drawing xmlns:r="{rel}" r:id="rIdDrawing"/><tableParts xmlns:r="{rel}" count="1"><tablePart r:id="rIdTable"/></tableParts></worksheet>')
         if name == "[Content_Types].xml":
+            xml = xml.replace("</Types>", '<Override PartName="/xl/charts/wxele-chart0-0.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/><Override PartName="/xl/drawings/wxele-drawing0.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>')
             xml = xml.replace("</Types>", '<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/></Types>')
         dst.writestr(name, xml)
-    dst.writestr("xl/worksheets/_rels/wxele-sheet1.xml.rels", f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdTable" Type="{rel}/table" Target="../tables/table1.xml"/></Relationships>')
+    dst.writestr("xl/worksheets/_rels/wxele-sheet1.xml.rels", f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdDrawing" Type="{rel}/drawing" Target="../drawings/wxele-drawing0.xml"/><Relationship Id="rIdTable" Type="{rel}/table" Target="../tables/table1.xml"/></Relationships>')
+    with zipfile.ZipFile("examples/凡例上-棒.xlsx") as charts:
+        for part in charts.namelist():
+            if part.startswith("xl/drawings/"):
+                dst.writestr(part, charts.read(part))
+            if part.startswith("xl/charts/"):
+                xml = charts.read(part).decode().replace("複数系列", "売上集計")
+                dst.writestr(part, xml.replace("$5</c:f>", "$4</c:f>"))
     columns = "".join(f'<tableColumn id="{i}" name="{label}"/>' for i, label in enumerate(["商品","数量","単価","金額"], 1))
     if sys.argv[2] in ("append", "paste"):
         columns = columns.replace('name="金額"/>', 'name="金額"><calculatedColumnFormula>B2*C2</calculatedColumnFormula></tableColumn>')
@@ -69,11 +77,20 @@ else
 fi
 save_changed_workbook "$book"
 "$1" --export-print "$book" "$scratch/sales.pdf" | grep '^1 pages,'
+"$1" --export-print "$book" "$scratch/chart.pdf" --chart 1 | grep '^1 pages,'
 python3 - "$scratch/sales.pdf" "${2:-sort}" <<'PY'
 import pathlib, runpy, sys
 commands = runpy.run_path('scripts/compare-business-prints.py')['commands']
 text = ''.join(s for s in commands(pathlib.Path(sys.argv[1])) if isinstance(s, str))
 total = {"paste": "13900", "append": "13000", "unique": "8600"}.get(sys.argv[2], "12600")
+chart = ''.join(s for s in commands(pathlib.Path(sys.argv[1]).with_name("chart.pdf")) if isinstance(s, str))
+print("Printed chart:", chart)
+assert "販売実績" not in chart and "日本語" in chart and "Tiếng Việt" in chart
+assert ("中文" in chart) == (sys.argv[2] != "unique")
+if sys.argv[2] == "paste":
+    assert "東京" in chart and "Việt 🦀" in chart
+elif sys.argv[2] == "append":
+    assert "Sales" in chart
 print("Printed cells:", text)
 assert text.count("販売実績") == 1 and total in text.replace(",", "") and "999" not in text
 PY
@@ -86,6 +103,18 @@ with zipfile.ZipFile(sys.argv[1]) as book:
     append = sys.argv[2] == "append"
     paste = sys.argv[2] == "paste"
     end = 7 if paste else 6 if append else 4 if unique else 5
+    chart = ET.fromstring(book.read("xl/charts/wxele-chart0-0.xml"))
+    series = chart.findall(".//{*}ser")
+    assert len(series) == 3
+    for item, column in zip(series, "BCD"):
+        for field, letter in [("cat", "A"), ("val", column)]:
+            source = item.find("{*}" + field)
+            ref = source.findtext(".//{*}f")
+            assert ref.endswith(f"!${letter}$2:${letter}${end-1}"), ref
+            assert int(source.find(".//{*}ptCount").get("val")) == end-2
+    amounts = [float(pt.findtext("{*}v")) for pt in series[2].find("{*}val").findall(".//{*}pt")]
+    print("Chart amounts", amounts)
+    assert sum(amounts) == (13900 if paste else 13000 if append else 8600 if unique else 12600)
     workbook = ET.fromstring(book.read("xl/workbook.xml"))
     area = workbook.find(".//{*}definedName[@name='_xlnm.Print_Area']").text
     assert area.endswith(f"!$A$1:$D${end}"), area

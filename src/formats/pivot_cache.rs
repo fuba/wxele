@@ -4500,6 +4500,7 @@ fn resize_totals_formula(
 
 pub(crate) struct TableResize {
     record_print_range: Option<String>,
+    chart_records: Option<(PrintArea, u32)>,
     pub part: String,
     pub table: Element,
     pub totals_move: Option<(u32, u32, u32, u32)>,
@@ -4523,6 +4524,9 @@ impl TableResize {
             }
         }
         if let Content::Sheets(sheets) = &mut doc.content {
+            if let Some((old, last)) = self.chart_records {
+                super::charts::resize_record_charts(sheets, sheet, old, last);
+            }
             if let Some(range) = self.record_print_range {
                 sheets[sheet].print.range = range;
             }
@@ -4558,6 +4562,13 @@ pub(crate) fn resize_table_records(
         && let Content::Sheets(sheets) = &doc.content
     {
         plan.record_print_range = record_print_range(&sheets[index], old, bottom)?;
+        let headers = plan.table.attr("headerRowCount")
+            .and_then(|value| value.trim().parse::<u32>().ok()).unwrap_or(1);
+        let totals = u32::from(plan.totals_move.is_some());
+        plan.chart_records = Some((
+            (old.0 + headers, old.1, old.2 - totals, old.3),
+            bottom - totals,
+        ));
     }
     Ok(resize)
 }
@@ -4846,6 +4857,7 @@ pub(crate) fn resize_table_rows(
     table.set("ref", &reference);
     Ok(Some(TableResize {
         record_print_range: None,
+        chart_records: None,
         part: path,
         table,
         totals_move,

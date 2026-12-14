@@ -3421,6 +3421,82 @@ fn chart_workbook_series_sources(
         .collect()
 }
 
+/// Keep series that use exactly the table's detail rows aligned with record edits.
+/// Titles, named formulas, and intentionally shorter windows stay independent.
+pub(crate) fn resize_record_charts(
+    sheets: &mut [Sheet],
+    source: usize,
+    (first, left, last, right): PrintArea,
+    new_last: u32,
+) {
+    if new_last < first || new_last - first >= 10_000 {
+        return;
+    }
+    let data = &sheets[source];
+    let column = |formula: &str| {
+        let (a, b, z, d) = local_formula_area(formula, data)?;
+        (a == first && z == last && b == d && (left..=right).contains(&b)).then_some(b)
+    };
+    let mut updates = Vec::new();
+    for (owner, sheet) in sheets.iter().enumerate() {
+        for (frame, chart) in sheet.charts.iter().enumerate() {
+            let pie = matches!(chart.kind.as_str(), "円" | "ドーナツ");
+            if chart.prefer_cached_points || !chart.shared_axis_series.is_empty()
+                || !(pie || matches!(chart.kind.as_str(), "棒" | "横棒" | "折れ線" | "面" | "レーダー"))
+            {
+                continue;
+            }
+            let count = if pie { 1 + chart.pie.doughnut_rings.len() } else { chart.series.len().max(1) };
+            for index in 0..count {
+                let Some(([categories, values], false)) = referenced_series_ranges(chart, sheet, index)
+                    else { continue };
+                let (Some(cat), Some(val)) = (column(&categories), column(&values)) else {
+                    continue;
+                };
+                let local = owner == source && cat <= val;
+                if !local && (pie || index >= chart.series.len()) {
+                    continue;
+                }
+                let formula = |c| scatter_reference_formula(data, (first, c, new_last, c));
+                let area = format!("{}:{}", address(first, cat), address(new_last, val));
+                updates.push((owner, frame, index, pie, local, area, [formula(cat), formula(val)]));
+            }
+        }
+    }
+    for (owner, frame, i, pie, local, area, formulas) in updates {
+        let chart = &mut sheets[owner].charts[frame];
+        if !local {
+            let edit = chart.edits.series.entry(i).or_default();
+            edit.source_ranges = Some(formulas);
+            edit.range = false;
+            chart.series[i].range = None;
+            if i == 0 {
+                chart.range.clear();
+                chart.edits.range = false;
+            }
+            continue;
+        }
+        if let Some(edit) = chart.edits.series.get_mut(&i) {
+            edit.source_ranges = None;
+        }
+        if i == 0 {
+            chart.range.clone_from(&area);
+            chart.edits.range = true;
+        }
+        if pie {
+            if i > 0 {
+                chart.pie.doughnut_rings[i - 1].range = Some(area);
+                chart.edits.pie_ring_ranges.insert(i);
+            }
+        } else if let Some(series) = chart.series.get_mut(i) {
+            series.range = Some(area);
+            if i > 0 {
+                chart.edits.series.entry(i).or_default().range = true;
+            }
+        }
+    }
+}
+
 pub(crate) fn referenced_series_ranges(
     chart: &Chart,
     sheet: &Sheet,
@@ -19997,4 +20073,30 @@ fn update_series_details(
         target.children.insert(pos, Node::Element(fill));
     }
     Ok(())
+}
+
+#[test]
+fn resized_record_series_preserve_partial_windows_and_other_sheets() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/凡例上-棒.xlsx");
+    let mut doc = crate::formats::open(&path).unwrap();
+    let Content::Sheets(sheets) = &mut doc.content else { panic!() };
+    let mut other = Sheet::new("別表");
+    let mut remote = sheets[0].charts[0].clone();
+    let edits = remote.edits.series.entry(0).or_default();
+    edits.source_ranges = Some(["'複数系列'!$A$2:$A$5".into(), "'複数系列'!$B$2:$B$5".into()]);
+    other.charts.push(remote);
+    sheets.push(other);
+    let chart = &mut sheets[0].charts[0];
+    chart.series[1].range = Some("A2:C3".into());
+    chart.edits.series.entry(1).or_default().range = true;
+    for (old, new) in [(5, 7), (7, 4)] {
+        resize_record_charts(sheets, 0, (2, 1, old, 4), new);
+        let chart = &sheets[0].charts[0];
+        assert_eq!(chart.range, format!("A2:B{new}"));
+        assert_eq!(chart.series[1].range.as_deref(), Some("A2:C3"));
+        assert_eq!(chart.series[2].range, Some(format!("A2:D{new}")));
+        let remote = &sheets.last().unwrap().charts[0];
+        assert_eq!(remote.edits.series[&0].source_ranges.as_ref().unwrap()[1],
+            format!("'複数系列'!$B$2:$B${new}"));
+    }
 }
