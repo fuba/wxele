@@ -9644,6 +9644,37 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn external_times_and_dates_obey_filtered_destinations_and_text_formats() {
+        use crate::date_format::DateSystem;
+        for (system, serial) in [(DateSystem::Excel1900, "45351"), (DateSystem::Excel1904, "43889")] {
+            let mut app = app();
+            app.doc_mut().date_system = system;
+            app.paste_sheet("対象\n保留\n対象", None);
+            let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+            ss[0].ensure_cell(3, 3).style.number_format = "@".into();
+            ss[0].ensure_cell(2, 2).set_input("既存".into());
+            let _ = app.update(Message::Filter("対象".into()));
+            let _ = app.update(Message::ApplyFilter);
+            app.select_cells((1, 2), (1, 2));
+            app.paste_sheet("２０２４／２／２９\t９：３０\t'09:30\n12:00\t09:30\tX-2024-02-29", None);
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            let cells = &ss[0].cells;
+            assert_eq!(cells["B1"].value, serial);
+            assert_eq!(cells["C1"].display, "09:30");
+            assert_eq!(cells["C1"].value_type, 1);
+            assert_eq!(cells["D1"].value_type, 2);
+            assert_eq!(cells["B2"].input, "既存");
+            assert_eq!(cells["B3"].value, "0.5");
+            assert_eq!(cells["C3"].value_type, 2);
+            assert_eq!(cells["D3"].input, "X-2024-02-29");
+            let _ = app.update(Message::Undo);
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            assert!(ss[0].cell(1, 2).is_none());
+            assert_eq!(ss[0].cells["C3"].style.number_format, "@");
+        }
+    }
+
+    #[test]
     fn full_cell_paste_skips_filtered_rows_and_preserves_formula_offsets() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -44296,6 +44327,7 @@ impl App {
         let quick_entry = self.grid_quick_entry;
         self.commit();
         let mut next = self.doc().clone();
+        let mut converted = std::collections::BTreeSet::new();
         let filtered = match &self.doc().content {
             Content::Sheets(sheets) => self.filtered_sheet_rows(&sheets[self.sheet]),
             _ => None,
@@ -44365,13 +44397,20 @@ impl App {
                 )
             }
         } else {
-            crate::sheet_clipboard::paste_text_with_html(
+            crate::sheet_clipboard::paste_external_cells(
                 &mut next,
                 self.sheet,
                 self.selected,
                 text,
                 html,
                 filtered.as_deref(),
+                |row, col, value| {
+                    let entry = self.entry_date(self.sheet, row, col, value)?;
+                    if !entry.0.starts_with('\'') {
+                        converted.insert((row, col));
+                    }
+                    Some(entry)
+                },
             )
         };
         match result {
@@ -44406,6 +44445,7 @@ impl App {
                 self.selected_shape = None;
                 self.selected_group = None;
                 self.conditional_selected = None;
+                self.fit_typed_dates(self.sheet, &converted);
                 self.refresh_automatic_sheet_dimensions();
                 self.sync_cell();
                 self.grid_quick_entry = quick_entry;

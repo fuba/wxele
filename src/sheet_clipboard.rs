@@ -2980,10 +2980,24 @@ pub(crate) fn word_cell_formats(
 pub(crate) fn paste_text_with_html(
     doc: &mut Document,
     index: usize,
+    at: (u32, u32),
+    text: &str,
+    html: Option<&str>,
+    visible_rows: Option<&std::collections::BTreeSet<u32>>,
+) -> Result<PrintArea> {
+    paste_external_cells(doc, index, at, text, html, visible_rows, |_, _, _| None)
+}
+
+// Only infer types for unannotated text supplied by the user. Internal
+// operations such as formula insertion and fill use the literal wrapper.
+pub(crate) fn paste_external_cells(
+    doc: &mut Document,
+    index: usize,
     mut at: (u32, u32),
     text: &str,
     html: Option<&str>,
     visible_rows: Option<&std::collections::BTreeSet<u32>>,
+    mut infer: impl FnMut(u32, u32, &str) -> Option<(String, String)>,
 ) -> Result<PrintArea> {
     let rows = parse_text(text)?;
     let mut imported = html.and_then(|html| clipboard_table(html, &rows));
@@ -3162,7 +3176,10 @@ pub(crate) fn paste_text_with_html(
                 }
             } else {
                 if let Some((input, format)) =
-                    number.and_then(|number| number.into_input(date_system))
+                    match number {
+                        Some(number) => number.into_input(date_system),
+                        None => infer(row, col, &value),
+                    }
                 {
                     cell.style.number_format = format;
                     cell.set_input(input);
