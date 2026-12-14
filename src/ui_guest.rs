@@ -483,6 +483,8 @@ pub extern "C" fn word_outline_label(index: u32) -> u64 {
     let labels = [
         "本文", "見出し 1", "見出し 2", "見出し 3", "見出し 4",
         "見出し 5", "見出し 6", "見出し 7", "見出し 8", "見出し 9",
+        "• 箇条書き", "1. 数字", "a) 英字", "第一項 和数字",
+        "前のリストを続ける", "階層を下げる", "階層を上げる", "リスト解除",
     ];
     word_decoration_string(labels.get(index as usize).copied().unwrap_or(""))
 }

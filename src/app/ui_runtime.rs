@@ -911,6 +911,19 @@ pub(super) fn word_outline_labels() -> [&'static str; 10] {
     })
 }
 
+pub(super) fn word_list_labels() -> [&'static str; 8] {
+    static LABELS: [OnceLock<String>; 8] = [const { OnceLock::new() }; 8];
+    std::array::from_fn(|index| {
+        LABELS[index].get_or_init(|| {
+            UI.with_borrow_mut(|ui| {
+                let label = ui.word_outline_label.call(&mut ui.store, 10 + index as u32)
+                    .expect("read list command from Wasm");
+                ui.text(label)
+            })
+        }).as_str()
+    })
+}
+
 pub(super) fn word_shortcut(key: char) -> crate::ui_abi::WordShortcut {
     use crate::ui_abi::WordShortcut::*;
     let index = UI.with_borrow_mut(|ui| {

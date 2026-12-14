@@ -8357,6 +8357,11 @@ fn relocated_body_ruby(
 }
 
 pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
+    if let Content::Text(ps) = &doc.content
+        && ps.iter().any(|p| p.format.word_numbering.is_some())
+    {
+        return Err("段落番号と箇条書きを保持するため、DOCX で保存してください".into());
+    }
     let extension = doc.path.as_deref().and_then(Path::extension);
     if doc.path.is_none() || extension.is_some_and(|ext| ext.eq_ignore_ascii_case("docx")) {
         return save_generated_document(doc, path);

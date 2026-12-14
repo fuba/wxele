@@ -30,7 +30,7 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
     z.writestr('word/document.xml', f'<w:document xmlns:w="{w}"><w:body>{body}<w:sectPr/></w:body></w:document>')
 PY
 "$1" --export-print "$book" "$scratch/before.pdf"
-"$1" --open "$book" &
+"$1" --open "$book" --ribbon 段落の書式 &
 app=$!
 window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
@@ -52,6 +52,27 @@ sleep 0.4
 xdotool key ctrl+s
 sleep 1
 "$1" --export-print "$book" "$scratch/split.pdf"
+# Replace the first two paragraphs only. A selection ending at the
+# beginning of the third paragraph must leave its list reference intact.
+xdotool key --delay 180 ctrl+Home shift+Down shift+Down
+sleep 0.5
+click() {
+    xdotool mousemove --window "$window" "$1" "$2"
+    sleep 0.25
+    xdotool click 1
+    sleep 0.5
+}
+click 238 86
+click 230 198
+xdotool key ctrl+s
+sleep 1
+"$1" --export-print "$book" "$scratch/japanese.pdf"
+cp "$book" "$scratch/japanese.docx"
+click 238 86
+click 230 313
+xdotool key ctrl+s
+sleep 1
+"$1" --export-print "$book" "$scratch/cleared.pdf"
 python3 -B - "$scratch" <<'PY'
 from pathlib import Path
 import runpy,sys,zipfile,xml.etree.ElementTree as ET
@@ -64,6 +85,17 @@ for name, suffix in [('before',''),('after','X')]:
 text = ''.join(x for x in commands(root/'split.pdf') if isinstance(x,str))
 print('split', text)
 assert text == '3.OverviewX4.Added4.a)Plan4.b)Report第一項資料•Note5.Next5.a)Again', text
+for mode, prefix in [('japanese','第一項OverviewX第二項Added'), ('cleared','OverviewXAdded')]:
+    text = ''.join(x for x in commands(root/(mode+'.pdf')) if isinstance(x,str))
+    print(mode, text)
+    assert text.startswith(prefix+'3.a)Plan3.b)Report第一項資料•Note'), text
+with zipfile.ZipFile(root/'japanese.docx') as book:
+    assert 'word/numbering.xml' not in book.namelist()
+    lists = ET.fromstring(book.read('word/lists.xml'))
+    assert len(lists.findall('{*}num')) == 3
+    assert len(lists.findall('{*}abstractNum')) == 3
+    rels = ET.fromstring(book.read('word/_rels/document.xml.rels'))
+    assert [r.get('Target') for r in rels if r.get('Type').endswith('/numbering')] == ['lists.xml']
 with zipfile.ZipFile(root/'edited.docx') as book:
     assert 'word/lists.xml' in book.namelist()
     doc = ET.fromstring(book.read('word/document.xml'))

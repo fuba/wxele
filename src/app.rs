@@ -21299,6 +21299,63 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn word_list_commands_roundtrip_selection_levels_continuation_and_undo() {
+        use formats::docx::lists::Action::*;
+        use text_editor::{Cursor, Position};
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Document));
+        let _ = app.update(Message::Editor(text_editor::Action::Edit(
+            text_editor::Edit::Paste(std::sync::Arc::new("Alpha\nBeta\nGamma\nDelta".into())),
+        )));
+        let select = |app: &mut App, first, last| {
+            app.editor.move_to(Cursor {
+                position: Position { line: first, column: 0 },
+                selection: Some(Position { line: last, column: 0 }),
+            });
+        };
+        let numbering = |doc: &Document| {
+            let Content::Text(ps) = &doc.content else { panic!() };
+            ps.iter().map(|p| p.format.word_numbering).collect::<Vec<_>>()
+        };
+        let output = |doc: &Document| {
+            layout::pages(doc, &mut layout::TextEngine::default()).unwrap()
+                .iter().flat_map(|p| &p.draws).filter_map(|d| match d {
+                    layout::Draw::Glyph(g) => Some(g.unicode.as_str()),
+                    _ => None,
+                }).collect::<String>()
+        };
+        assert_eq!(ui_runtime::word_list_labels()[1], "1. 数字");
+        select(&mut app, 0, 2);
+        let _ = app.update(Message::WordList(Decimal));
+        assert_eq!(output(app.doc()), "1.Alpha2.BetaGammaDelta");
+        let _ = app.update(Message::Undo);
+        assert_eq!(numbering(app.doc()), vec![None; 4]);
+        assert!(!app.doc().word_parts.contains_key("word/numbering.xml"));
+        let _ = app.update(Message::Redo);
+        assert_eq!(output(app.doc()), "1.Alpha2.BetaGammaDelta");
+        select(&mut app, 1, 2);
+        let _ = app.update(Message::WordList(Demote));
+        assert_eq!(output(app.doc()), "1.Alpha1.BetaGammaDelta");
+        let _ = app.update(Message::WordList(Promote));
+        select(&mut app, 2, 3);
+        let _ = app.update(Message::WordList(Continue));
+        assert_eq!(output(app.doc()), "1.Alpha2.Beta3.GammaDelta");
+        for (kind, marker) in [(Bullet, "•"), (Alphabet, "a)"), (Japanese, "第一項")] {
+            select(&mut app, 1, 2);
+            let _ = app.update(Message::WordList(kind));
+            let package = formats::docx::write(app.doc()).unwrap();
+            let rels = package.get("word/_rels/document.xml.rels").unwrap();
+            assert_eq!(rels.elements().filter(|e| e.attr("Type").is_some_and(|s| s.ends_with("/numbering"))).count(), 1);
+            let reopened = formats::docx::read(package).unwrap();
+            assert_eq!(output(&reopened), format!("1.Alpha{marker}Beta2.GammaDelta"));
+            assert_eq!(numbering(&reopened), numbering(app.doc()));
+        }
+        select(&mut app, 0, 3);
+        let _ = app.update(Message::WordList(Clear));
+        assert_eq!(output(app.doc()), "AlphaBetaGammaDelta");
+    }
+
+    #[test]
     fn word_outline_selection_roundtrips_and_creates_pdf_bookmarks() {
         use text_editor::{Cursor, Position};
         let mut app = app();
@@ -42139,6 +42196,7 @@ pub enum Message {
     },
     ParagraphAlign(ParagraphAlignment),
     ParagraphOutline(Option<u8>),
+    WordList(formats::docx::lists::Action),
     WordParagraphDirection(bool),
     ParagraphContextualSpacing(bool),
     ParagraphWordWrap(Option<bool>),
@@ -58376,6 +58434,25 @@ impl App {
                     }
                     self.paragraph_spacing_units[side] = unit;
                     self.paragraph_spacing_dirty[side] = true;
+                }
+            }
+            Message::WordList(action) => {
+                if self.doc().read_only {
+                    self.status = "読み取り専用の文書です".into();
+                    return Task::none();
+                }
+                let Some(range) = self.document_paragraph_range() else { return Task::none() };
+                let mut next = self.doc().clone();
+                match formats::docx::lists::apply(&mut next, range, action) {
+                    Ok(true) => {
+                        self.checkpoint(false);
+                        self.tabs[self.active].doc = next;
+                        self.clear_preview_pages();
+                        self.status = "リストを更新しました。印刷プレビューで番号を確認できます".into();
+                        self.persist();
+                    }
+                    Ok(false) => {}
+                    Err(error) => self.status = error,
                 }
             }
             Message::ParagraphOutline(level) => {

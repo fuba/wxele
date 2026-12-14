@@ -9567,6 +9567,23 @@ impl App {
                     ))
                     .push(separator())
                     .push(group(
+                        "箇条書き・段落番号",
+                        row![{
+                            let labels = ui_runtime::word_list_labels();
+                            pick_list(labels, None::<&'static str>, move |label| {
+                                let i = labels.iter().position(|&v| v == label).unwrap();
+                                Message::WordList(formats::docx::lists::ACTIONS[i])
+                            })
+                            .placeholder("リストの設定")
+                            .text_size(15)
+                            .padding(5)
+                            .width(170)
+                        }]
+                        .height(60)
+                        .align_y(iced::Alignment::Center),
+                    ))
+                    .push(separator())
+                    .push(group(
                         "折り返し",
                         row![
                             command_toggle(
