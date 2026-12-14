@@ -384,6 +384,9 @@ impl PartialSource<'_> {
                                 .ensure_cell(row, column)
                                 .style
                                 .clone_from(&source.style);
+                            if source.style.wrap {
+                                sheet.track_cell_autofit_row(row, column);
+                            }
                             changed = true;
                         }
                     }
@@ -406,7 +409,11 @@ impl PartialSource<'_> {
                             .cell(row, column)
                             .map_or(!input.is_empty(), |cell| cell.input != input)
                         {
-                            sheet.ensure_cell(row, column).set_input(input);
+                            let cell = sheet.ensure_cell(row, column);
+                            cell.set_input(input);
+                            if cell.style.wrap {
+                                sheet.track_cell_autofit_row(row, column);
+                            }
                             changed = true;
                         }
                     }
@@ -415,6 +422,39 @@ impl PartialSource<'_> {
         }
         Ok(changed.then_some(area))
     }
+}
+
+#[test]
+fn wrapped_cells_fit_after_copy_partial_paste_move_and_sort() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    let sheet = &mut ss[0];
+    let text = "東京\n丸の内";
+    let cell = sheet.ensure_cell(1, 2);
+    cell.input = text.into();
+    cell.style.wrap = true;
+    sheet.ensure_cell(3, 2).style.wrap = true;
+    sheet.ensure_cell(4, 2).input = text.into();
+    sheet.ensure_cell(5, 1).input = "2".into();
+    sheet.ensure_cell(6, 1).input = "1".into();
+    sheet.ensure_cell(6, 2).input = "大阪".into();
+    doc.recalculate();
+    let copy = CopyBuffer::copy(&doc, 0, (1, 2, 1, 2)).unwrap();
+    copy.paste(&mut doc, 0, (2, 2), true).unwrap();
+    copy.paste_part(&mut doc, 0, (3, 2, 3, 2), PastePart::Value, None).unwrap();
+    copy.paste_part(&mut doc, 0, (4, 2, 4, 2), PastePart::Style, None).unwrap();
+    move_range(&mut doc, 0, (1, 2, 1, 2), (5, 2)).unwrap();
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    crate::cells::refresh_automatic_dimensions(&mut ss[0], &mut crate::layout::TextEngine::default()).unwrap();
+    for row in 2..=5 {
+        assert!(ss[0].row_height(row) > ss[0].default_row_height, "row {row}");
+    }
+    sorting::apply(&mut doc, 0, (5, 1, 6, 2), sorting::Options {
+        column: 1, ascending: true, header: false,
+    }).unwrap();
+    let Content::Sheets(ss) = &doc.content else { unreachable!() };
+    assert_eq!(ss[0].cells["B6"].display, text);
+    assert!(ss[0].row_height(6) > ss[0].row_height(5));
 }
 
 #[test]
@@ -2042,7 +2082,7 @@ impl CopyBuffer {
         let s = &mut ss[index];
         s.merges = merges.into_iter().map(rect_text).collect();
         for (row, col, a, c) in cells {
-            if c.show_phonetic {
+            if c.show_phonetic || c.style.wrap {
                 s.track_cell_autofit_row(row, col);
             }
             s.cells.insert(a, c);
@@ -3236,11 +3276,8 @@ pub(crate) fn paste_external_cells(
             }
             // Preserve explicit clipboard alignment and leave formula source
             // line breaks alone. Plain table fields need a visible second line.
-            if imported.is_none()
-                && !cell.input.starts_with('=')
-                && cell.input.contains(['\r', '\n'])
-            {
-                cell.style.wrap = true;
+            if imported.is_none() {
+                cell.wrap_multiline_text();
             }
             if cell.show_phonetic || cell.style.wrap {
                 sheet.track_cell_autofit_row(row, col);

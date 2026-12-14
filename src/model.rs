@@ -1558,6 +1558,12 @@ impl Cell {
         }
     }
 
+    pub(crate) fn wrap_multiline_text(&mut self) {
+        if !self.input.starts_with('=') && self.input.contains(['\r', '\n']) {
+            self.style.wrap = true;
+        }
+    }
+
     pub(crate) fn set_user_input(&mut self, mut input: String) {
         if self.quote_text_input(&input) {
             input.insert(0, '\'');

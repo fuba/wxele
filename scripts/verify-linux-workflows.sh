@@ -99,6 +99,7 @@ run_case roster multiline
 run_case roster paste
 run_case roster break
 run_case roster inline
+run_case roster range
 run_case unfilter sheet
 run_case unfilter table
 run_case auto-sum saved-filter

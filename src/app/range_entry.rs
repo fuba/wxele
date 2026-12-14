@@ -99,6 +99,7 @@ impl App {
                         cell.set_input(serial);
                     } else {
                         cell.set_user_input(input);
+                        cell.wrap_multiline_text();
                     }
                     sheet.track_cell_autofit_row(r, c);
                 }

@@ -214,9 +214,9 @@ pub fn move_range_between(
     let sheet = &mut sheets[to];
     sheet.merges = merged.into_iter().map(rect_text).collect();
     for (row, col, cell) in moved {
-        let has_phonetic = cell.has_current_phonetic();
+        let needs_fit = cell.style.wrap || cell.has_current_phonetic();
         sheet.cells.insert(address(row, col), cell);
-        if has_phonetic {
+        if needs_fit {
             sheet.track_cell_autofit_row(row, col);
         }
     }

@@ -483,17 +483,17 @@ fn rearrange(
     }
     sorted_sheet.merges = merges;
     sorted_sheet.conditional_rules = rules;
-    let mut refit_phonetic_rows = false;
+    let mut refit_rows = false;
     for (row, column, cell) in changed {
-        if cell.shows_current_phonetic() {
+        if cell.style.wrap || cell.shows_current_phonetic() {
             sorted_sheet.track_cell_autofit_row(row, column);
-            refit_phonetic_rows = true;
+            refit_rows = true;
         }
         sorted_sheet.cells.insert(address(row, column), cell);
     }
     next.dirty = true;
     next.recalculate();
-    if refit_phonetic_rows && let Content::Sheets(sheets) = &mut next.content {
+    if refit_rows && let Content::Sheets(sheets) = &mut next.content {
         crate::layout::TextEngine::default()
             .with_document_language(next.package.as_deref(), |engine| {
                 crate::cells::refresh_automatic_row_heights(&mut sheets[index], engine)

@@ -845,6 +845,34 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn multiline_range_entry_fits_visible_rows_and_preserves_fixed_dimensions() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].heights.extend([(2, 0.), (3, 19.)]);
+        ss[0].ensure_cell(2, 2).input = "keep".into();
+        ss[0].ensure_cell(3, 3).style.bold = true;
+        app.select_cells((1, 2), (3, 3));
+        let _ = app.update(Message::CellInput("東京\n丸の内".into()));
+        let _ = app.update(Message::CommitRange);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        for row in [1, 3] {
+            for col in [2, 3] {
+                let cell = ss[0].cell(row, col).unwrap();
+                assert!(cell.style.wrap);
+                assert_eq!(cell.display, "東京\n丸の内");
+            }
+        }
+        assert!(ss[0].cells["C3"].style.bold);
+        assert_eq!(ss[0].cells["B2"].input, "keep");
+        assert!(ss[0].row_height(1) > ss[0].default_row_height);
+        assert_eq!(ss[0].row_height(3), 19.);
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert!(!ss[0].heights.contains_key(&1));
+        assert!(!ss[0].cells["C3"].style.wrap);
+    }
+
+    #[test]
     fn range_entry_preserves_selection_styles_and_hidden_rows() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
@@ -45445,11 +45473,9 @@ impl App {
     }
 
     fn wrap_multiline_entry(sheet: &mut Sheet, row: u32, col: u32) {
-        if let Some(cell) = sheet.cell(row, col)
-            && !cell.input.starts_with('=')
-            && cell.input.contains(['\r', '\n'])
-        {
-            sheet.ensure_cell(row, col).style.wrap = true;
+        let cell = sheet.ensure_cell(row, col);
+        cell.wrap_multiline_text();
+        if cell.style.wrap {
             sheet.track_cell_autofit_row(row, col);
         }
     }

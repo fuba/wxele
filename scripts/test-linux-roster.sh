@@ -23,6 +23,8 @@ chmod +x "$scratch/zenity"
 roster_mode=${2:-basic}
 if [[ $roster_mode == multiline ]]; then
     printf '氏名,住所,備考\n青木,"東京都千代田区\n丸の内1丁目","確認済み\n要返信"\n山田,大阪,不要\n' >"$scratch/input.csv"
+elif [[ $roster_mode == range ]]; then
+    printf '氏名,住所,備考\n青木,東京丸内,確認済み\n山田,大阪,不要\n' >"$scratch/input.csv"
 elif [[ $roster_mode == break || $roster_mode == inline ]]; then
     address=東京x丸内
     if [[ $roster_mode == inline ]]; then address=東京丸内; fi
@@ -63,6 +65,14 @@ if [[ $roster_mode == break || $roster_mode == inline ]]; then
     sleep 0.5
     printf '氏名,住所,備考\n青木,"東京\n3丸内",確認済み\n山田,大阪,不要\n' >"$scratch/expected.csv"
 fi
+if [[ $roster_mode == range ]]; then
+    xdotool key --delay 150 ctrl+Home Down Right shift+Right shift+Down
+    xdotool mousemove --window "$window" 267 166 click 1
+    sleep 0.5
+    xdotool key --delay 150 End Left Left alt+Return ctrl+Return
+    sleep 0.5
+    printf '氏名,住所,備考\n青木,"東京\n丸内","東京\n丸内"\n山田,"東京\n丸内","東京\n丸内"\n' >"$scratch/expected.csv"
+fi
 if [[ $roster_mode == multiline || -f $scratch/expected.csv ]]; then
     xdotool key ctrl+s
     for _ in {1..60}; do
@@ -70,12 +80,20 @@ if [[ $roster_mode == multiline || -f $scratch/expected.csv ]]; then
         sleep 0.1
     done
     cmp "$scratch/input.csv" "$scratch/original"
-    python3 - "$scratch/book.xlsx" <<'CHECK'
+    python3 - "$scratch/book.xlsx" "$roster_mode" <<'CHECK'
 import sys, zipfile, xml.etree.ElementTree as ET
 with zipfile.ZipFile(sys.argv[1]) as book:
     sheet = ET.fromstring(book.read(next(n for n in book.namelist() if n.startswith('xl/worksheets/') and n.endswith('.xml'))))
     heights = {row.get('r'): float(row.get('ht', '0')) for row in sheet.findall('.//{*}row')}
-    assert heights['2'] > max(24, heights['1'], heights['3']), heights
+    if sys.argv[2] == "range":
+        assert min(heights['2'], heights['3']) > max(24, heights['1']), heights
+        styles = ET.fromstring(book.read("xl/styles.xml")).findall("{*}cellXfs/{*}xf")
+        for ref in ("B2", "C2", "B3", "C3"):
+            cell = sheet.find(f".//{{*}}c[@r='{ref}']")
+            style = styles[int(cell.get("s", "0"))]
+            assert any(a.get("wrapText") == "1" for a in style.findall("{*}alignment")), ref
+    else:
+        assert heights['2'] > max(24, heights['1'], heights['3']), heights
 CHECK
     expected="$scratch/input.csv"
     if [[ -f $scratch/expected.csv ]]; then expected="$scratch/expected.csv"; fi
