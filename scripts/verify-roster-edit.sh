@@ -23,11 +23,6 @@ if [[ ${roster_mode:-basic} == names ]]; then
 else
     test "$actual" = $'氏名\tよみ\t住所\n青木\tあおき\t上海\n佐藤\tさとう\tViệt🦀\n山田\tやまだ\t서울'
 fi
-if [[ ${roster_mode:-basic} == names ]]; then
-    # Auto-fit the reading column at the B/C header boundary.
-    xdotool mousemove --window "$window" 214 198 click --repeat 2 --delay 140 1
-    sleep 0.5
-fi
 xdotool key ctrl+s
 sleep 1
 cmp "$scratch/input.csv" "$scratch/original"

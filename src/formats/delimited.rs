@@ -79,6 +79,9 @@ pub(super) fn read(path: &Path, extension: &str) -> Result<Document> {
     doc.title = format!("{}（取り込み）", path.file_name().unwrap_or_default().to_string_lossy());
     doc.dirty = true;
     doc.recalculate();
+    if let Content::Sheets(sheets) = &mut doc.content {
+        crate::cells::fit_imported_fields(&mut sheets[0])?;
+    }
     Ok(doc)
 }
 
@@ -131,6 +134,18 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn import_fits_readings_and_bounds_long_notes() {
+        let mut sheet = Sheet::new("名簿");
+        sheet.ensure_cell(1, 1).display = "佐藤 一郎".into();
+        sheet.ensure_cell(1, 2).display = "さとう　いちろう".into();
+        sheet.ensure_cell(1, 3).display = "備考".repeat(200);
+        crate::cells::fit_imported_fields(&mut sheet).unwrap();
+        assert_eq!(sheet.column_width(1), sheet.default_column_width);
+        assert!(sheet.column_width(2) > sheet.default_column_width);
+        assert_eq!(sheet.column_width(3), 240.);
+    }
+
+    #[test]
     fn import_detaches_source_and_preserves_identifiers_and_multiline_fields() {
         let dir = std::env::temp_dir().join(crate::model::new_chart_id());
         fs::create_dir(&dir).unwrap();
@@ -144,6 +159,8 @@ mod tests {
         assert_eq!(sheet.cell(2, 1).unwrap().display, "00123");
         assert_eq!(sheet.cell(2, 4).unwrap().display, "=2+2");
         assert_eq!(sheet.cell(3, 1).unwrap().display, "12345678901234567890");
+        assert!(sheet.column_width(1) > sheet.default_column_width);
+        assert_eq!(sheet.column_width(3), sheet.default_column_width);
         assert_eq!(encode(sheet, "csv", None).unwrap(), source.as_bytes());
         sheet.ensure_cell(4, 3).input = "=SUM(C2:C3)".into();
         let book = dir.join("商品.xlsx");
@@ -154,6 +171,8 @@ mod tests {
         assert_eq!(sheet.cell(2, 1).unwrap().display, "00123");
         assert_eq!(sheet.cell(2, 4).unwrap().display, "=2+2");
         assert_eq!(sheet.cell(3, 1).unwrap().display, "12345678901234567890");
+        assert!(sheet.column_width(1) > sheet.default_column_width);
+        assert_eq!(sheet.column_width(3), sheet.default_column_width);
         let tsv = dir.join("商品.tsv");
         fs::write(&tsv, encode(sheet, "tsv", None).unwrap()).unwrap();
         let Content::Sheets(imported) = formats::open(&tsv).unwrap().content else { unreachable!() };

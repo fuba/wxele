@@ -8592,6 +8592,17 @@ fn printed_merged_edge_prioritizes_a_conditional_rule_over_unranked_formatting()
 
 /// Size newly converted values without shrinking columns, changing fixed
 /// widths, or measuring unrelated labels in the same column.
+/// Delimited files have no saved layout. Keep narrow fields at the default
+/// and leave room for neighbouring columns even with long free-form notes.
+pub(crate) fn fit_imported_fields(sheet: &mut Sheet) -> crate::Result<()> {
+    let mut engine = TextEngine::default();
+    let mut widths = measure_column_widths(sheet, &mut engine, |_, _, _| true, false)?;
+    for width in widths.values_mut() {
+        *width = width.min(240.);
+    }
+    apply_column_growth(sheet, widths, &mut engine)
+}
+
 pub(crate) fn grow_converted_columns(
     sheet: &mut Sheet,
     converted: &BTreeSet<(u32, u32)>,
@@ -8607,6 +8618,14 @@ pub(crate) fn grow_converted_columns(
         },
         false,
     )?;
+    apply_column_growth(sheet, widths, engine)
+}
+
+fn apply_column_growth(
+    sheet: &mut Sheet,
+    widths: BTreeMap<u32, f32>,
+    engine: &mut TextEngine,
+) -> crate::Result<()> {
     let mut changed = false;
     for (col, width) in widths {
         if width > sheet.stored_column_width(col) {
