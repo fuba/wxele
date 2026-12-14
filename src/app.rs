@@ -1140,6 +1140,57 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn filter_matches_span_pages_and_preserve_unrelated_choices() {
+        use crate::sheet_edit::Axis;
+        use crate::ui_abi::GridContextCommand as C;
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+        for row in 1..=20 {
+            let name = match row {
+                1 => "別件".to_string(),
+                2 => "ｶﾞｲﾄﾞ;Ａ|２".to_string(),
+                _ => format!("ガイド;A|{row}"),
+            };
+            sheets[0].ensure_cell(row, 1).input = name;
+            sheets[0].ensure_cell(row, 2).input = if row == 8 { "大阪" } else { "東京" }.into();
+        }
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        let _ = app.update(Message::Filter("@B=東京".into()));
+        let _ = app.update(Message::ApplyFilter);
+        let open = |app: &mut App| {
+            let _ = app.update(Message::OpenGridDimensionMenu {
+                axis: Axis::Column, index: 1, point: iced::Point::new(110., 14.),
+            });
+            let _ = app.update(Message::GridContextCommand(C::FilterColumn));
+            let _ = app.update(Message::ColumnFilterSearch("ガイド;a".into()));
+        };
+        open(&mut app);
+        assert_eq!(app.filter_values.len(), 19);
+        let _ = app.update(Message::ColumnFilterItem(3));
+        let _ = app.update(Message::ColumnFilterMatches);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        let rows = app.filtered_sheet_rows(&ss[0]).unwrap();
+        assert_eq!(rows.len(), 18);
+        assert!(rows.contains(&2) && rows.contains(&20) && !rows.contains(&8));
+        open(&mut app);
+        let _ = app.update(Message::ColumnFilterItem(4));
+        assert_eq!(app.filter_draft.as_ref().unwrap().len(), 19);
+        let _ = app.update(Message::ColumnFilterSearch("別件".into()));
+        assert_eq!(app.filter_values, ["別件"]);
+        let _ = app.update(Message::ColumnFilterItem(5));
+        let _ = app.update(Message::ColumnFilterSearch("ｶﾞｲﾄﾞ".into()));
+        let _ = app.update(Message::ColumnFilterMatches);
+        assert_eq!(app.filter_draft.as_ref().unwrap().len(), 1);
+        let _ = app.update(Message::ColumnFilterMatches);
+        assert_eq!(app.filter_draft.as_ref().unwrap().len(), 20);
+        let _ = app.update(Message::ColumnFilterMatches);
+        let _ = app.update(Message::ColumnFilterItem(4));
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(app.filtered_sheet_rows(&ss[0]).unwrap().len(), 1);
+    }
+
+    #[test]
     fn column_heading_selects_values_and_clears_one_column() {
         use crate::sheet_edit::Axis;
         use crate::ui_abi::GridContextCommand as C;
@@ -40287,6 +40338,7 @@ pub enum Message {
     ColumnFilterItem(usize),
     ToggleFilterMonths,
     ColumnFilterSearch(String),
+    ColumnFilterMatches,
     GridFill {
         source: PrintArea,
         target: PrintArea,
@@ -50358,13 +50410,34 @@ impl App {
                 } else {
                     let source = self.filter_source.get_or_insert_with(|| std::mem::take(&mut self.filter_values));
                     let needle = self.filter_search.to_lowercase();
-                    let search = crate::text_search::Search::new(&needle, true);
+                    let search = crate::text_search::Search::new(&needle, true).ignore_width(true);
                     self.filter_values = source.iter().filter(|s| search.contains(&s.to_lowercase())).cloned().collect();
                 }
                 self.grid_context_menu = Some(GridContextMenu {
                     target: GridContextTarget::Filter(col, 0), active: None, ..menu
                 });
                 return iced::advanced::widget::operate(RevealGridContextItem(0));
+            }
+            Message::ColumnFilterMatches => {
+                if !matches!(self.grid_context_menu.as_ref().map(|m| m.target),
+                    Some(GridContextTarget::Filter(..)))
+                    || self.filter_search.is_empty() || self.filter_values.is_empty()
+                {
+                    return Task::none();
+                }
+                // Use the complete result set, including candidates on other pages.
+                if let Some(draft) = &mut self.filter_draft {
+                    if self.filter_values.iter().all(|value| draft.contains(value)) {
+                        for value in &self.filter_values {
+                            draft.remove(value);
+                        }
+                    } else {
+                        draft.extend(self.filter_values.iter().cloned());
+                    }
+                    return widget::operation::focus("column-filter-search");
+                }
+                self.filter_draft = Some(self.filter_values.iter().cloned().collect());
+                return self.update(Message::ColumnFilterItem(4));
             }
             Message::ColumnFilterItem(index) => {
                 let Some(menu) = self.grid_context_menu else { return Task::none() };
@@ -69127,7 +69200,17 @@ impl App {
                                 button(text(if active { "値別" } else { "月別" }).size(13))
                                     .padding([4,6]).on_press(Message::ToggleFilterMonths)
                             });
-                            column![container(row![field, toggle].spacing(3)).height(item_height), menu].into()
+                            let matches = (!self.filter_search.is_empty() && self.filter_values.len() > 1)
+                                .then(|| {
+                                    let label = match &self.filter_draft {
+                                        None => "一致全件",
+                                        Some(set) if self.filter_values.iter().all(|v| set.contains(v)) => "全件外す",
+                                        Some(_) => "全件追加",
+                                    };
+                                    button(text(label).size(12)).padding([4, 5])
+                                        .on_press(Message::ColumnFilterMatches)
+                                });
+                            column![container(row![field, matches, toggle].spacing(3)).height(item_height), menu].into()
                         } else {
                             menu
                         };
