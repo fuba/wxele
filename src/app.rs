@@ -10952,6 +10952,60 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn quick_aggregates_use_detail_for_two_way_results_and_roundtrip() {
+        use crate::ui_abi::QuickAggregate::*;
+        for (op, name, expected) in [
+            (Average, "AVERAGE", 8.), (Count, "COUNT", 3.),
+            (Max, "MAX", 18.), (Min, "MIN", 2.),
+        ] {
+            let mut app = app();
+            app.paste_sheet("商品\t一月\t二月\n東\t2\t4\n西\t18\t未定", None);
+            app.select_cells((2, 2), (4, 4));
+            let _ = app.update(Message::QuickAggregate(op));
+            for ext in ["xls", "xlsx"] {
+                let path = std::env::temp_dir().join(format!("agg-{}.{ext}", new_chart_id()));
+                formats::save(&mut app.doc().clone(), &path).unwrap();
+                let mut doc = formats::open(&path).unwrap();
+                std::fs::remove_file(path).unwrap();
+                doc.recalculate();
+                let Content::Sheets(ss) = &doc.content else { unreachable!() };
+                let cell = &ss[0].cells["D4"];
+                assert_eq!(cell.input, format!("={name}(B2:C3)"), "{ext}");
+                assert_eq!(cell.number(), Some(expected), "{name} {ext}");
+            }
+            let _ = app.update(Message::Undo);
+            let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+            for key in ["D2","D3","B4","C4","D4"] {
+                assert!(ss[0].cells.get(key).is_none_or(|c| c.input.is_empty()));
+            }
+        }
+    }
+
+    #[test]
+    fn quick_aggregates_use_visible_records_and_skip_subtotals() {
+        use crate::ui_abi::QuickAggregate::*;
+        for (op, code, expected) in [(Average, 1, 15.), (Count, 2, 2.), (Max, 4, 20.), (Min, 5, 10.)] {
+            let mut app = app();
+            app.tabs[app.active].doc = saved_filter_workbook();
+            app.sync_cell();
+            app.select_cells((2, 2), (4, 2));
+            app.insert_aggregate(op).unwrap();
+            let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+            assert_eq!(ss[0].cells["B6"].input, format!("=SUBTOTAL({},B2:B5)", 100 + code));
+            assert_eq!(ss[0].cells["B6"].number(), Some(expected));
+            let mut other = super::format_editor_tests::app();
+            other.paste_sheet("East\t10\nWest\t80\nEast\t20\nEast\t=SUBTOTAL(9,B1:B3)", None);
+            let _ = other.update(Message::Filter("@A=East".into()));
+            let _ = other.update(Message::ApplyFilter);
+            other.select_cells((1, 2), (4, 2));
+            other.insert_aggregate(op).unwrap();
+            let Content::Sheets(ss) = &other.doc().content else { unreachable!() };
+            assert_eq!(ss[0].cells["B5"].input, format!("=SUBTOTAL({code},B1,B3:B4)"));
+            assert_eq!(ss[0].cells["B5"].number(), Some(expected));
+        }
+    }
+
+    #[test]
     fn auto_sum_avoids_counting_detail_and_subtotals_twice() {
         let mut app = app();
         app.paste_sheet("明細\t一月\t二月\t合計\n東\t2\t10\n西\t3\t20\n小計\t=ROUND(SUBTOTAL(9,B2:B3),0)\t=SUBTOTAL(9,C2:C3)", None);
@@ -41553,6 +41607,7 @@ pub enum Message {
     StartShow(bool),
     ShowStep(crate::ui_abi::ShowAction),
     AutoSum,
+    QuickAggregate(crate::ui_abi::QuickAggregate),
     CopySummary(&'static str, String),
     FileRibbon(crate::ui_abi::FileCommand),
     PrintTarget(PrintTarget),
@@ -53293,8 +53348,12 @@ impl App {
                     return self.resume_grid_entry(quick_entry);
                 }
             }
-            Message::AutoSum => {
-                if let Err(error) = self.insert_auto_sum() {
+            Message::AutoSum | Message::QuickAggregate(_) => {
+                let result = match message {
+                    Message::QuickAggregate(op) => self.insert_aggregate(op),
+                    _ => self.insert_auto_sum(),
+                };
+                if let Err(error) = result {
                     self.status = error;
                 } else {
                     return iced::advanced::widget::operate(
@@ -70942,6 +71001,21 @@ impl App {
                                     widget::pick_list(items, None::<String>, Message::ChooseListValue)
                                         .placeholder(ui_runtime::formula_bar_label(crate::ui_abi::FORMULA_LIST_CHOICE, false)).width(82).text_size(13).padding([4, 6])
                                 }),
+                            (editable && self.cell_clipboard_available() && !self.ruby_preedit).then(|| {
+                                use crate::ui_abi::{FORMULA_AGGREGATE, QuickAggregate::*};
+                                widget::tooltip(
+                                    widget::pick_list(
+                                        [Average, Count, Max, Min],
+                                        None::<crate::ui_abi::QuickAggregate>,
+                                        Message::QuickAggregate,
+                                    )
+                                    .placeholder(ui_runtime::formula_bar_label(FORMULA_AGGREGATE, false))
+                                    .width(94).text_size(13).padding([4, 5]),
+                                    container(text(ui_runtime::formula_bar_label(FORMULA_AGGREGATE, true)).size(12))
+                                        .padding(6).style(container::rounded_box),
+                                    widget::tooltip::Position::Bottom,
+                                )
+                            }),
                             widget::tooltip(
                                 button(text("Σ 合計").size(13))
                                     .padding([4, 6])

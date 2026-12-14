@@ -1,4 +1,29 @@
 use super::*;
+use crate::ui_abi::QuickAggregate;
+
+impl std::fmt::Display for QuickAggregate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let id = crate::ui_abi::FORMULA_AGGREGATE + *self as u8;
+        f.write_str(&ui_runtime::formula_bar_label(id, false))
+    }
+}
+
+impl QuickAggregate {
+    fn expression(self, refs: &str, filtered: bool, mixed: bool) -> String {
+        if filtered || mixed {
+            let code = self as u8 + if filtered { 100 } else { 0 };
+            return format!("SUBTOTAL({code},{refs})");
+        }
+        let name = match self {
+            Self::Average => "AVERAGE",
+            Self::Count => "COUNT",
+            Self::Max => "MAX",
+            Self::Min => "MIN",
+            Self::Sum => "SUM",
+        };
+        format!("{name}({refs})")
+    }
+}
 
 type PointRC = (u32, u32);
 
@@ -23,15 +48,9 @@ impl Inputs {
         self.detail && self.subtotal
     }
 
-    fn formula(self, start: PointRC, end: PointRC, filtered: bool) -> String {
+    fn formula(self, op: QuickAggregate, start: PointRC, end: PointRC, filtered: bool) -> String {
         let range = format!("{}:{}", address(start.0, start.1), address(end.0, end.1));
-        if filtered {
-            format!("=SUBTOTAL(109,{range})")
-        } else if self.mixed() {
-            format!("=SUBTOTAL(9,{range})")
-        } else {
-            format!("=SUM({range})")
-        }
+        format!("={}", op.expression(&range, filtered, self.mixed()))
     }
 }
 
@@ -64,6 +83,7 @@ fn apply_elapsed(doc: &mut Document, index: usize, targets: &mut Vec<PointRC>) {
 // A selected empty right edge requests row sums. Only infer this for a
 // dense rectangle of records, never for whole columns or a filtered view.
 fn row_totals(
+    op: QuickAggregate,
     sheet: &Sheet,
     (top, left, bottom, right): crate::model::PrintArea,
     limits: PointRC,
@@ -106,17 +126,18 @@ fn row_totals(
             || sheet.merged_area_at(r, right).is_some()
             || sheet.row_height(r) <= 0. || sheet.column_width(right) <= 0.
         {
-            return Err(format!("{} に行合計を入れられません", address(r, right)));
+            return Err(format!("{} に行集計式を入れられません", address(r, right)));
         }
         if rows[&r] {
             elapsed.push((r, right));
         }
-        formulas.push(row_inputs[&r].formula((r, first), (r, last), false));
+        formulas.push(row_inputs[&r].formula(op, (r, first), (r, last), false));
     }
     Ok(Some(((start, right), formulas.join("\n"), occupied < bottom)))
 }
 
 fn plan(
+    op: QuickAggregate,
     sheet: &Sheet,
     (top, left, bottom, right): (u32, u32, u32, u32),
     limits: PointRC,
@@ -131,7 +152,7 @@ fn plan(
     let numeric = |r, c| sheet.display_cell(r, c).and_then(Cell::number).is_some();
     let check = |r, c| -> crate::Result<()> {
         if r > limits.0 || c > limits.1 {
-            return Err("合計を入れる空きセルがありません".into());
+            return Err("集計式を入れる空きセルがありません".into());
         }
         if !blank(r, c)
             || sheet.merged_area_at(r, c).is_some()
@@ -139,7 +160,7 @@ fn plan(
             || sheet.column_width(c) <= 0.
         {
             return Err(format!(
-                "{} に合計を入れられません。表示中の未結合の空きセルを使ってください",
+                "{} に集計式を入れられません。表示中の未結合の空きセルを使ってください",
                 address(r, c)
             ));
         }
@@ -156,7 +177,7 @@ fn plan(
                 }
             }
         }
-        inputs.formula((r, c), (y, x), c == x && sheet.filtered_print_rows.range(r..=y).next().is_some())
+        inputs.formula(op, (r, c), (y, x), c == x && sheet.filtered_print_rows.range(r..=y).next().is_some())
     };
     if visible.is_none() && top == bottom && left == right && blank(top, left) {
         check(top, left)?;
@@ -251,7 +272,7 @@ fn plan(
     if let Some(rows) = visible {
         let anchor = (starts[&first].0, first);
         let region = crate::sheet_clipboard::sorting::current_region(sheet, anchor, limits)
-            .map_err(|_| "合計欄を置く表の末尾を確認できません。範囲を確認してください")?;
+            .map_err(|_| "集計欄を置く表の末尾を確認できません。範囲を確認してください")?;
         if region.2 > last {
             if rows.range(last + 1..=region.2).next().is_some() {
                 return Err("下に表示中の明細があります。表の末尾まで選択してください".into());
@@ -282,10 +303,10 @@ fn plan(
             elapsed.push((dest, column));
         }
         formulas.push(if let Some(rows) = visible {
-            filtered_formula(rows, start, last, column, limits.0 == 65536, inputs[&column].mixed())?
+            filtered_formula(op, rows, start, last, column, limits.0 == 65536, inputs[&column].mixed())?
         } else {
             let filtered = sheet.filtered_print_rows.range(start..=last).next().is_some();
-            inputs[&column].formula((start, column), (last, column), filtered)
+            inputs[&column].formula(op, (start, column), (last, column), filtered)
         });
     }
     Ok(((dest, first), formulas.join("\t")))
@@ -293,6 +314,10 @@ fn plan(
 
 impl App {
     pub(super) fn insert_auto_sum(&mut self) -> crate::Result<()> {
+        self.insert_aggregate(QuickAggregate::Sum)
+    }
+
+    pub(super) fn insert_aggregate(&mut self, op: QuickAggregate) -> crate::Result<()> {
         if self.doc().read_only || !self.cell_clipboard_available() {
             return Err("編集可能なセルを選択してください".into());
         }
@@ -312,27 +337,31 @@ impl App {
         let mut mixed = false;
         let mut elapsed = Vec::new();
         if visible.is_none()
-            && let Some((at, formulas, include_bottom)) = row_totals(&ss[self.sheet], area, limits, &mut elapsed)?
+            && let Some((at, formulas, include_bottom)) = row_totals(op, &ss[self.sheet], area, limits, &mut elapsed)?
         {
-            apply_elapsed(&mut next, self.sheet, &mut elapsed);
+            if op != QuickAggregate::Count {
+                apply_elapsed(&mut next, self.sheet, &mut elapsed);
+            }
             targets.push(crate::sheet_clipboard::paste_text(&mut next, self.sheet, at, &formulas)?);
-            mixed = formulas.contains("=SUBTOTAL(9,");
+            mixed = formulas.contains(&format!("SUBTOTAL({},", op as u8));
             both = include_bottom;
         }
         if targets.is_empty() || both {
             let Content::Sheets(sheets) = &next.content else { unreachable!() };
-            let (at, mut formulas) = plan(&sheets[self.sheet], area, limits, &mut elapsed, visible.as_deref())?;
-            subtotal = formulas.contains("=SUBTOTAL(109,");
-            mixed |= formulas.contains("=SUBTOTAL(9,");
-            if both && mixed {
+            let (at, mut formulas) = plan(op, &sheets[self.sheet], area, limits, &mut elapsed, visible.as_deref())?;
+            subtotal = formulas.contains(&format!("SUBTOTAL({},", 100 + op as u8));
+            mixed |= formulas.contains(&format!("SUBTOTAL({},", op as u8));
+            if both && (mixed || op != QuickAggregate::Sum) {
                 // The new right column can contain SUM formulas over subtotal
                 // rows. Compute the corner from the original detail instead.
                 let (prefix, _) = formulas.rsplit_once('\t').ok_or("総計の対象列がありません")?;
-                let mode = if subtotal { 109 } else { 9 };
-                formulas = format!("{prefix}\t=SUBTOTAL({mode},{}:{})",
-                    address(area.0, at.1), address(at.0 - 1, area.3 - 1));
+                // COUNT and AVERAGE must operate on the source cells, too.
+                let range = format!("{}:{}", address(area.0, at.1), address(at.0 - 1, area.3 - 1));
+                formulas = format!("{prefix}\t={}", op.expression(&range, subtotal, mixed));
             }
-            apply_elapsed(&mut next, self.sheet, &mut elapsed);
+            if op != QuickAggregate::Count {
+                apply_elapsed(&mut next, self.sheet, &mut elapsed);
+            }
             targets.push(crate::sheet_clipboard::paste_text(&mut next, self.sheet, at, &formulas)?);
         }
         for &target in &targets {
@@ -367,7 +396,7 @@ impl App {
                 .collect::<Vec<_>>()
                 .join("、");
             format!(
-                "表示行の合計（参照行固定） {totals}{}",
+                "表示行の{op}（参照行固定） {totals}{}",
                 if right - col >= 4 { " ほか" } else { "" }
             )
         } else if subtotal {
@@ -375,13 +404,14 @@ impl App {
         } else if mixed {
             "明細と小計が混在する範囲に SUBTOTAL を挿入しました（小計を除く）".into()
         } else {
-            "合計式を挿入しました（非表示の行・列を含む）".into()
+            format!("{op}の式を挿入しました（非表示の行・列を含む）")
         };
         Ok(())
     }
 }
 
 fn filtered_formula(
+    op: QuickAggregate,
     rows: &std::collections::BTreeSet<u32>,
     start: u32,
     last: u32,
@@ -407,20 +437,37 @@ fn filtered_formula(
         }
         bytes += part.len() + 1;
         if bytes > max_len {
-            return Err("合計式が長すぎます。範囲を小さくしてください".into());
+            return Err("集計式が長すぎます。範囲を小さくしてください".into());
         }
         refs.push(part);
     }
     // SUBTOTAL reserves one argument for its operation number.
     let limit = (if legacy { 30 } else { 255 }) - usize::from(mixed);
-    let prefix = if mixed { "SUBTOTAL(9," } else { "SUM(" };
+    // An empty group returns 0 for MIN/MAX, and averaging partial means
+    // would give groups with different sample sizes equal weight.
+    if refs.len() > limit && !matches!(op, QuickAggregate::Sum | QuickAggregate::Count) {
+        return Err("集計の参照範囲が多すぎます。範囲を小さくしてください".into());
+    }
     let parts = refs
         .chunks(limit)
-        .map(|chunk| format!("{prefix}{})", chunk.join(",")))
+        .map(|chunk| op.expression(&chunk.join(","), false, mixed))
         .collect::<Vec<_>>();
     let result = format!("={}", parts.join("+"));
     if result.len() > max_len {
-        return Err("合計式が長すぎます。範囲を小さくしてください".into());
+        return Err("集計式が長すぎます。範囲を小さくしてください".into());
     }
     Ok(result)
+}
+
+#[test]
+fn fragmented_legacy_aggregates_only_split_additive_operations() {
+    use QuickAggregate::*;
+    let rows = (1..=61).step_by(2).collect();
+    for op in [Average, Min, Max] {
+        assert!(filtered_formula(op, &rows, 1, 61, 2, true, false).is_err());
+        assert!(filtered_formula(op, &rows, 1, 59, 2, true, false).is_ok());
+        assert!(filtered_formula(op, &rows, 1, 59, 2, true, true).is_err());
+    }
+    let count = filtered_formula(Count, &rows, 1, 61, 2, true, false).unwrap();
+    assert!(count.ends_with("B59)+COUNT(B61)"));
 }

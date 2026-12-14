@@ -2631,6 +2631,13 @@ pub extern "C" fn formula_bar_label(mode: u32, detail: i32) -> u64 {
             .get((id - ui_abi::FUNCTION_BASE) as usize)
             .map_or("", |(_, guide)| *guide),
         (ui_abi::FORMULA_LIST_CHOICE, _) => "候補",
+        (ui_abi::FORMULA_AGGREGATE, false) => "集計",
+        (ui_abi::FORMULA_AGGREGATE, true) => "選択範囲の平均・数値の件数・最大値・最小値を挿入",
+        (id, _) if id == ui_abi::FORMULA_AGGREGATE + ui_abi::QuickAggregate::Average as u8 => "平均",
+        (id, _) if id == ui_abi::FORMULA_AGGREGATE + ui_abi::QuickAggregate::Count as u8 => "数値の件数",
+        (id, _) if id == ui_abi::FORMULA_AGGREGATE + ui_abi::QuickAggregate::Max as u8 => "最大値",
+        (id, _) if id == ui_abi::FORMULA_AGGREGATE + ui_abi::QuickAggregate::Min as u8 => "最小値",
+        (id, _) if id == ui_abi::FORMULA_AGGREGATE + ui_abi::QuickAggregate::Sum as u8 => "合計",
         (ui_abi::FORMULA_RUBY_COLUMN, false) => "右列からルビ",
         (ui_abi::FORMULA_RUBY_COLUMN, true) => "右列の読みを左列に追加します。既存のルビと非表示行は保持します",
         (FORMULA_RUBY_ADD, false) => "ルビを追加",

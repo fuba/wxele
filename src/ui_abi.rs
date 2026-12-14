@@ -538,6 +538,17 @@ pub const FORMULA_RUBY_VISIBLE: u8 = 2;
 pub const FORMULA_RUBY_HIDDEN: u8 = 3;
 pub const FORMULA_RUBY_COLUMN: u8 = 4;
 pub const FORMULA_LIST_CHOICE: u8 = 5;
+pub const FORMULA_AGGREGATE: u8 = 6;
+// The discriminant doubles as the Excel SUBTOTAL function number.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickAggregate {
+    Average = 1,
+    Count = 2,
+    Max = 4,
+    Min = 5,
+    Sum = 9,
+}
 pub const FUNCTION_BASE: u8 = 32;
 pub const FUNCTION_GUIDES: &[(&str, &str)] = &[
     ("SUMIFS", "合計範囲,条件範囲1,条件1,…"),

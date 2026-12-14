@@ -31,6 +31,38 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1460 940
 sleep 1
+if [[ ${2:-} == aggregates ]]; then
+    for option in 0 1 2 3; do
+        xdotool key --delay 180 ctrl+Home ctrl+a
+        sleep 0.4
+        xdotool mousemove --window "$window" 1255 167 click 1
+        sleep 0.4
+        xdotool mousemove --window "$window" 1255 "$((192 + option * 25))"
+        sleep 0.25
+        xdotool click 1
+        sleep 0.7
+        xdotool key ctrl+c
+        sleep 0.45
+        actual=$(timeout 3 xclip -selection clipboard -o)
+        printf 'Aggregate %s: %s\n' "$option" "$actual"
+        case $option in
+            0) test "$actual" = $'2.5\t525' ;;
+            1) test "$actual" = $'2\t2' ;;
+            2) test "$actual" = $'3\t750' ;;
+            3) test "$actual" = $'2\t300' ;;
+        esac
+        if [[ $option != 3 ]]; then
+            xdotool key ctrl+z
+            sleep 0.5
+        fi
+    done
+    xdotool key ctrl+s
+    sleep 1
+    "$binary" --inspect "$scratch/book.xlsx" >"$scratch/book.json"
+    grep -Fq '"input": "=MIN(B2:B3)"' "$scratch/book.json"
+    grep -Fq '"input": "=MIN(C2:C3)"' "$scratch/book.json"
+    exit 0
+fi
 if [[ ${2:-} == subtotals ]]; then
     # Add a subtotal row and ask for both the row and column totals.
     xdotool key --delay 150 ctrl+Home Down Down Down
