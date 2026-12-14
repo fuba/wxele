@@ -39,6 +39,43 @@ keys() {
     xdotool key --delay 160 "$@"
     sleep 0.35
 }
+if [[ ${2:-} == saved-filter ]]; then
+    source scripts/linux-save-check.sh
+    book="$scratch/filtered.xlsx"
+    python3 -B scripts/saved_filter_fixture.py create "$book" saved-filter
+    launch "$book"
+    prices() {
+        printf '%s' "$1" | xclip -selection clipboard -i
+        sleep 0.35
+        keys ctrl+Home Right Right Down "$2"
+        sleep 0.5
+    }
+    verify() {
+        save_changed_workbook "$book"
+        python3 - "$book" "$@" <<'PY'
+import sys, zipfile, xml.etree.ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as z:
+    sheet = ET.fromstring(z.read('xl/worksheets/wxele-sheet1.xml'))
+cells = {c.get('r'): c.findtext('{*}v') for c in sheet.findall('.//{*}c')}
+actual = [cells.get(key) for key in ('C2','C3','C4','C5','D5')]
+print('Prices, blank total cell, grand total:', actual)
+assert actual == [sys.argv[2], '800', sys.argv[3], None, sys.argv[4]]
+assert sheet.find(".//{*}row[@r='3']").get('hidden') == '1'
+assert sheet.find('{*}autoFilter').get('ref') == 'A1:D4'
+PY
+    }
+    prices $'100\n200' ctrl+v
+    verify 100 200 4700
+    prices $'500\n600' ctrl+shift+v
+    verify 500 600 6700
+    keys ctrl+z
+    verify 100 200 4700
+    # A rejected overflow must not consume an undo step or touch C5.
+    prices $'1\n2\n3\n4' ctrl+v
+    keys ctrl+z
+    verify 1200 2500 12600
+    exit 0
+fi
 printf '商品,数量,単価,売上\n鉛筆,3,120,\n定規,2,250,\n' >"$scratch/source.csv"
 launch "$scratch/source.csv"
 keys ctrl+Home Down Right Right Right

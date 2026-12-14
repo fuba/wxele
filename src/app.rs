@@ -10238,8 +10238,7 @@ mod format_editor_tests {
         assert!(!crate::date_format::is_time_format(&ss[0].cells["B4"].style.number_format));
     }
 
-    #[test]
-    fn auto_sum_respects_saved_excel_filters_across_reload() {
+    fn saved_filter_workbook() -> Document {
         use crate::formats::{Element, xlsx};
         let mut app = app();
         app.paste_sheet("地域\t金額\n東京\t10\n大阪\t500\n東京\t20\n東京\t100", None);
@@ -10258,6 +10257,60 @@ mod format_editor_tests {
         package.put(part, &sheet);
         let mut doc = xlsx::read(package).unwrap();
         doc.recalculate();
+        doc
+    }
+
+    #[test]
+    fn saved_filter_pastes_skip_hidden_rows_and_stop_before_totals() {
+        let mut app = app();
+        app.capture_path = Some("no-native-clipboard.png".into());
+        app.tabs[app.active].doc = saved_filter_workbook();
+        app.sync_cell();
+        let amounts = |app: &App| {
+            let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+            [2, 3, 4, 5].map(|r| ss[0].cell(r, 2).unwrap().input.clone())
+        };
+        app.select_cells((2, 2), (2, 2));
+        app.paste_sheet("11\n22\n33", None);
+        assert!(app.status.contains("行が足りません"), "{}", app.status);
+        assert_eq!(amounts(&app), ["10", "500", "20", "100"]);
+        app.paste_sheet("11\n22", None);
+        assert_eq!(amounts(&app), ["11", "500", "22", "100"]);
+        let _ = app.update(Message::Undo);
+        assert_eq!(amounts(&app), ["10", "500", "20", "100"]);
+        app.select_cells((2, 2), (2, 2));
+        let _ = app.update(Message::Copy);
+        app.select_cells((2, 2), (4, 2));
+        let _ = app.update(Message::PasteCellValues);
+        assert_eq!(amounts(&app), ["10", "500", "10", "100"]);
+        let _ = app.update(Message::Undo);
+        assert_eq!(amounts(&app), ["10", "500", "20", "100"]);
+    }
+
+    #[test]
+    fn saved_filter_internal_paste_repeats_only_on_visible_records() {
+        let mut app = app();
+        app.capture_path = Some("no-native-clipboard.png".into());
+        app.tabs[app.active].doc = saved_filter_workbook();
+        app.sync_cell();
+        app.select_cells((2, 2), (2, 2));
+        let _ = app.update(Message::Copy);
+        let (_, token, buffer) = app.sheet_clipboard.as_ref().unwrap();
+        let text = buffer.text().to_owned();
+        let html = buffer.html(token);
+        app.select_cells((2, 2), (4, 2));
+        app.paste_sheet(&text, Some(&html));
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cells["B4"].input, "10", "{}", app.status);
+        assert_eq!(ss[0].cells["B3"].input, "500");
+        assert_eq!(ss[0].cells["B2"].input, "10");
+    }
+
+    #[test]
+    fn auto_sum_respects_saved_excel_filters_across_reload() {
+        use crate::formats::xlsx;
+        let mut app = app();
+        let doc = saved_filter_workbook();
         for (start, end) in [((6, 2), (6, 2)), ((1, 2), (5, 2)), ((2, 2), (4, 2))] {
             app.tabs[app.active].doc = doc.clone();
             app.sync_cell();
@@ -44782,6 +44835,42 @@ impl App {
         )
     }
 
+    fn paste_rows(&self) -> crate::Result<Option<std::rc::Rc<std::collections::BTreeSet<u32>>>> {
+        let Content::Sheets(sheets) = &self.doc().content else { return Ok(None) };
+        let sheet = &sheets[self.sheet];
+        let view = self.filtered_sheet_rows(sheet);
+        let (row, col) = self.selected;
+        let Some(&(first, _, last, _)) = sheet.saved_filter_bodies.iter().find(|&&(a, b, z, d)| {
+            (a..=z).contains(&row) && (b..=d).contains(&col)
+                && sheet.filtered_print_rows.range(a..=z).next().is_some()
+        }) else { return Ok(view) };
+        // Keep the destination mask tied to the pre-edit sheet. Recalculation
+        // can change whether a record matches the saved criteria.
+        let (top, _, bottom, _) = self.selected_range();
+        if top < first || bottom > last {
+            return Err("絞り込み中の表の明細だけを選択してください".into());
+        }
+        let mut rows = std::collections::BTreeSet::new();
+        for r in top..=last {
+            if sheet.row_hidden(r) || view.as_ref().is_some_and(|v| !v.contains(&r)) {
+                continue;
+            }
+            if rows.len() as u64 == crate::sheet_clipboard::MAX_CELLS {
+                if r <= bottom {
+                    return Err("貼り付けは10万セル以内で指定してください".into());
+                }
+                break;
+            }
+            rows.insert(r);
+        }
+        Ok(Some(std::rc::Rc::new(rows)))
+    }
+
+    fn paste_crosses_saved_filter(&self, area: PrintArea) -> bool {
+        let Content::Sheets(sheets) = &self.doc().content else { return false };
+        sheets[self.sheet].filtered_print_rows.range(area.0..=area.2).next().is_some()
+    }
+
     fn paste_sheet(&mut self, text: &str, html: Option<&str>) {
         if self.on_chart_sheet() {
             return;
@@ -44790,9 +44879,12 @@ impl App {
         self.commit();
         let mut next = self.doc().clone();
         let mut converted = std::collections::BTreeSet::new();
-        let filtered = match &self.doc().content {
-            Content::Sheets(sheets) => self.filtered_sheet_rows(&sheets[self.sheet]),
-            _ => None,
+        let filtered = match self.paste_rows() {
+            Ok(rows) => rows,
+            Err(error) => {
+                self.status = error;
+                return;
+            }
         };
         let mut move_cells = false;
         let mut move_across_sheets = false;
@@ -44877,6 +44969,10 @@ impl App {
         };
         match result {
             Ok((a, b, z, d)) => {
+                if filtered.is_none() && self.paste_crosses_saved_filter((a, b, z, d)) {
+                    self.status = "絞り込み中の表の明細を選んで貼り付けてください".into();
+                    return;
+                }
                 if !extended_rules.is_empty() && let Content::Sheets(sheets) = &mut next.content {
                     let rules = &mut sheets[self.sheet].conditional_rules;
                     rules.extend(extended_rules);
@@ -52195,9 +52291,12 @@ impl App {
                 let quick_entry = self.grid_quick_entry;
                 self.commit();
                 let mut next = self.doc().clone();
-                let filtered = match &self.doc().content {
-                    Content::Sheets(sheets) => self.filtered_sheet_rows(&sheets[self.sheet]),
-                    _ => None,
+                let filtered = match self.paste_rows() {
+                    Ok(rows) => rows,
+                    Err(error) => {
+                        self.status = error;
+                        return Task::none();
+                    }
                 };
                 let result = if let Some(text) = external {
                     let paste = if transpose {
@@ -52225,6 +52324,10 @@ impl App {
                 };
                 match result {
                     Ok(Some(area)) => {
+                        if filtered.is_none() && self.paste_crosses_saved_filter(area) {
+                            self.status = "絞り込み中の表の明細を選んで貼り付けてください".into();
+                            return Task::none();
+                        }
                         next.recalculate();
                         if matches!(part, PastePart::Value)
                             && let Err(error) = self.validate_transfer(&next, area, filtered.as_deref())
