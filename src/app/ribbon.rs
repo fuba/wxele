@@ -16741,15 +16741,16 @@ impl App {
                                     &spec.hint,
                                 )
                             }
-                            S::WordControls => {
+                            S::WordControls | S::WordWidth => {
+                                let width = matches!(item, S::WordWidth);
                                 let spec = ui_runtime::search_field(item);
                                 hint(
-                                    checkbox(self.word_search_controls)
+                                    checkbox(if width { self.word_search_width } else { self.word_search_controls })
                                         .label(&spec.label)
                                         .size(spec.height)
                                         .text_size(spec.text_size)
                                         .on_toggle_maybe(
-                                            enabled.then_some(Message::WordSearchControls),
+                                            enabled.then_some(if width { Message::WordSearchWidth } else { Message::WordSearchControls }),
                                         ),
                                     &spec.hint,
                                 )

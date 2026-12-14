@@ -6143,7 +6143,7 @@ pub extern "C" fn ribbon_search(kind: i32, has_query: i32, read_only: i32) -> u6
         .filter(|item| match item {
             ReplaceArea | ReplaceSheet | ReplaceBook | WholeCell | SkipFormulas | BookSearch => kind == 0,
             ReplaceAll => kind != 0,
-            ReplaceSelection | WordControls => kind == 1,
+            ReplaceSelection | WordControls | WordWidth => kind == 1,
             _ => true,
         })
         .fold(0, |plan, item| {
@@ -6151,7 +6151,7 @@ pub extern "C" fn ribbon_search(kind: i32, has_query: i32, read_only: i32) -> u6
                 FindNext => has_query != 0,
                 Replacement => read_only == 0,
                 ReplaceSelection | ReplaceAll | ReplaceArea | ReplaceSheet | ReplaceBook => read_only == 0 && has_query != 0,
-                Query | WordControls | WholeCell | SkipFormulas | BookSearch => true,
+                Query | WordControls | WordWidth | WholeCell | SkipFormulas | BookSearch => true,
             };
             // Two bits per control in ABI order: absent, disabled, enabled.
             plan | ((1 + u64::from(enabled)) << (item as u32 * 2))
@@ -6172,8 +6172,9 @@ pub extern "C" fn search_button(index: u32, part: u32) -> u64 {
     let (label, icon): (&str, &[[u8; 5]]) = match item {
         Query => return input("検索する文字列"),
         Replacement => return input("置換後の文字列"),
-        WholeCell | SkipFormulas | BookSearch => {
+        WholeCell | SkipFormulas | BookSearch | WordWidth => {
             let (label, hint) = match item {
+                WordWidth => ("全半角を無視", "英数字・記号・空白・カタカナの全角と半角を同じ文字として検索・置換します"),
                 BookSearch => ("ブック内を検索", "表示シートを順に検索します。非表示シートは一致数だけを表示します"),
                 WholeCell => ("完全一致", "セル全体が一致する場合だけ検索・置換します"),
                 _ => ("数式を除外", "数式とその計算結果を検索・置換の対象から外します"),

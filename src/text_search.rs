@@ -14,6 +14,7 @@ pub(crate) struct Search<'a> {
     needle: Cow<'a, str>,
     canonical: bool,
     whole: bool,
+    ignore_width: bool,
 }
 
 impl<'a> Search<'a> {
@@ -23,7 +24,26 @@ impl<'a> Search<'a> {
         } else {
             Cow::Borrowed(needle)
         };
-        Self { needle, canonical, whole: false }
+        Self { needle, canonical, whole: false, ignore_width: false }
+    }
+
+    pub(crate) fn ignore_width(mut self, enabled: bool) -> Self {
+        if enabled {
+            self.ignore_width = true;
+            self.needle = Cow::Owned(Self::fold_width(&self.needle).collect());
+        }
+        self
+    }
+
+    // Restrict compatibility decomposition to width variants. NFKC over
+    // the entire paragraph would also turn ① into 1 and ㍿ into 株式会社.
+    fn fold_width(text: &str) -> impl Iterator<Item = char> + '_ {
+        text.chars().map(|ch| match ch {
+            '！'..='～' => char::from_u32(ch as u32 - 0xfee0).unwrap(),
+            '　' => ' ',
+            '｡'..='ﾟ' | '￠'..='￦' => std::iter::once(ch).nfkc().next().unwrap(),
+            _ => ch,
+        }).nfc()
     }
 
     pub(crate) fn whole_cell(mut self, enabled: bool) -> Self {
@@ -32,6 +52,9 @@ impl<'a> Search<'a> {
     }
 
     fn equals(&self, text: &str) -> bool {
+        if self.ignore_width {
+            return Self::fold_width(text).eq(self.needle.chars());
+        }
         text == self.needle || (self.canonical && text.nfc().eq(self.needle.chars()))
     }
 
@@ -69,7 +92,7 @@ impl<'a> Search<'a> {
             return self.equals(text).then_some(0..text.len()).into_iter().collect();
         }
         let complete = |range: &Range<usize>| !self.canonical || complete_graphemes(text, range);
-        if !self.canonical || is_nfc(text) {
+        if !self.ignore_width && (!self.canonical || is_nfc(text)) {
             return text
                 .match_indices(self.needle.as_ref())
                 .map(|(start, value)| start..start + value.len())
@@ -80,7 +103,11 @@ impl<'a> Search<'a> {
         let mut changes = Vec::new();
         for (start, cluster) in text.grapheme_indices(true) {
             let normalized_start = normalized.len();
-            normalized.extend(cluster.nfc());
+            if self.ignore_width {
+                normalized.extend(Self::fold_width(cluster));
+            } else {
+                normalized.extend(cluster.nfc());
+            }
             if normalized[normalized_start..] != *cluster {
                 changes.push((
                     normalized_start..normalized.len(),
@@ -121,7 +148,7 @@ impl<'a> Search<'a> {
         if self.whole {
             return self.equals(text);
         }
-        if !self.canonical || is_nfc(text) {
+        if !self.ignore_width && (!self.canonical || is_nfc(text)) {
             return text
                 .match_indices(self.needle.as_ref())
                 .any(|(start, value)| {
@@ -145,4 +172,16 @@ fn canonical_search_preserves_emoji_and_ideographic_variation_sequences() {
         assert_eq!(Search::new("🇯🇵", true).ranges(&text).len(), 1);
         assert_eq!(Search::new("👩", false).ranges(&text).len(), 2);
     }
+}
+
+#[test]
+fn width_matching_preserves_unrelated_compatibility_chars_and_graphemes() {
+    let fold = |query| Search::new(query, true).ignore_width(true);
+    assert!(!Search::new("ABC", true).contains("ＡＢＣ"));
+    assert!(!fold("株式会社").contains("㍿"));
+    assert!(!fold("1").contains("①"));
+    assert!(!fold("ｶ").contains("ガ"));
+    assert!(!fold("👩").contains("👩‍💻"));
+    assert!(fold("ﾊﾟﾝ").whole_cell(true).contains("パン"));
+    assert_eq!(fold("Ａ ガ").replace("①A　ｶﾞ👩‍💻Ａ ガ㍿", "本").unwrap(), "①本👩‍💻本㍿");
 }

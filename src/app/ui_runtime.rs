@@ -7976,6 +7976,7 @@ mod tests {
                 (ReplaceSelection as u8, false),
                 (ReplaceAll as u8, false),
                 (WordControls as u8, true),
+                (WordWidth as u8, true),
             ]
         );
         assert_eq!(

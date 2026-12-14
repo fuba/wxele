@@ -16101,6 +16101,36 @@ mod format_editor_tests {
         }
     }
     #[test]
+    fn word_width_search_preserves_original_offsets_and_replaces_in_both_formats() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Document));
+        let original = "👩‍💻 ① Ａ１　ｶﾞｲﾄﾞ / A1 ガイド ㍿";
+        app.doc_mut().set_text(original);
+        app.sync();
+        let _ = app.update(Message::Find("A1 ガイド".into()));
+        let _ = app.update(Message::Replacement("案内".into()));
+        let _ = app.update(Message::WordSearchWidth(true));
+        let _ = app.update(Message::FindNext);
+        assert_eq!(app.editor.selection().as_deref(), Some("Ａ１　ｶﾞｲﾄﾞ"));
+        let _ = app.update(Message::ReplaceWordSelection);
+        assert_eq!(app.doc().text(), "👩‍💻 ① 案内 / A1 ガイド ㍿");
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.doc().text(), original);
+        let _ = app.update(Message::Replace);
+        let expected = "👩‍💻 ① 案内 / 案内 ㍿";
+        assert_eq!(app.doc().text(), expected);
+        for ext in ["docx", "doc"] {
+            let path = std::env::temp_dir().join(format!("width-{}.{ext}", new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let doc = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(doc.text(), expected, "{ext}");
+        }
+        let _ = app.update(Message::WordSearchControls(true));
+        assert!(!app.word_search_width);
+    }
+
+    #[test]
     fn word_find_selects_next_unicode_match_and_wraps_without_editing() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Document));
@@ -40298,6 +40328,7 @@ pub enum Message {
     Find(String),
     Replacement(String),
     WordSearchControls(bool),
+    WordSearchWidth(bool),
     SearchWholeCell(bool),
     SearchBook(bool),
     SearchSkipFormulas(bool),
@@ -42002,6 +42033,7 @@ pub struct App {
     find: String,
     replacement: String,
     word_search_controls: bool,
+    word_search_width: bool,
     search_whole_cell: bool,
     search_book: bool,
     search_skip_formulas: bool,
@@ -43185,6 +43217,7 @@ impl App {
             find: String::new(),
             replacement: String::new(),
             word_search_controls: false,
+            word_search_width: false,
             search_whole_cell: false,
             search_book: false,
             search_skip_formulas: false,
@@ -51838,7 +51871,14 @@ impl App {
             Message::SearchBook(enabled) => self.search_book = enabled,
             Message::SearchWholeCell(enabled) => self.search_whole_cell = enabled,
             Message::SearchSkipFormulas(enabled) => self.search_skip_formulas = enabled,
-            Message::WordSearchControls(enabled) => self.word_search_controls = enabled,
+            Message::WordSearchControls(enabled) => {
+                self.word_search_controls = enabled;
+                if enabled { self.word_search_width = false; }
+            }
+            Message::WordSearchWidth(enabled) => {
+                self.word_search_width = enabled;
+                if enabled { self.word_search_controls = false; }
+            }
             Message::FindNext => return self.find_match(false),
             Message::ReplaceWordSelection
                 if self.doc().kind() == Kind::Document && !self.doc().read_only =>

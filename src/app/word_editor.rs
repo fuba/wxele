@@ -107,7 +107,8 @@ impl super::App {
         }
         let find = self.word_search_value(&self.find);
         let replacement = self.word_search_value(&self.replacement);
-        let search = Search::new(&find, !self.word_search_controls);
+        let search = Search::new(&find, !self.word_search_controls)
+            .ignore_width(self.word_search_width);
         let mut next = self.doc().clone();
         let caret = selection
             .as_ref()
@@ -150,7 +151,8 @@ impl super::App {
             return iced::Task::none();
         };
         let find = self.word_search_value(&self.find);
-        let search = Search::new(&find, !self.word_search_controls);
+        let search = Search::new(&find, !self.word_search_controls)
+            .ignore_width(self.word_search_width);
         let text = self.doc().text();
         let cursor = self.editor.cursor();
         let endpoints = cursor
