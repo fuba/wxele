@@ -12697,6 +12697,56 @@ fn noncanonical_xlsx_row_numbers_preserve_hidden_print_titles() {
 
 /// Materialize the entire shared group before any member can be edited or deleted.
 /// A two-pass scan also handles producers that put the master after its dependents.
+#[test]
+fn shared_formulas_translate_only_references_in_excel_expressions() {
+    let mut calc = ironcalc_base::Model::new_empty("Import", "en", "UTC", "en").unwrap();
+    let mut root = xml::parse(format!(r#"<worksheet xmlns="{NS}"><sheetData>
+        <row r="3"><c r="E3"><f t="shared" si="4"/></c></row>
+        <row r="2"><c r="D2"><f t="shared" si="4" ref="D2:E3">_xlfn.IFNA('売上 ! 4月'!B2 * $C2 + SUM(Sales[金額],B$2:$C$7) + LOG10(100),"B2")</f></c></row>
+        </sheetData></worksheet>"#).as_bytes()).unwrap();
+    assert!(expand_shared_formulas(&mut root, &mut calc, 0).unwrap());
+    let mut formulas = Vec::new();
+    root.all("f", &mut formulas);
+    assert_eq!(formulas[0].text(), r#"_xlfn.IFNA('売上 ! 4月'!C3 * $C3 + SUM(Sales[金額],C$2:$C$7) + LOG10(100),"B2")"#);
+    assert!(formulas.iter().all(|f| f.attr("si").is_none() && f.attr("t").is_none()));
+}
+
+// Only translate A1 operands. Re-serializing the whole expression can strip
+// Excel function prefixes, or leave every reference unchanged if a structured
+// reference cannot be resolved before the workbook tables have been loaded.
+fn shared_reference_spans(formula: &str) -> Result<Vec<std::ops::Range<usize>>> {
+    use ironcalc_base::expressions::{
+        lexer::{Lexer, LexerMode},
+        token::TokenType,
+    };
+    let mut lexer = Lexer::new(
+        formula,
+        LexerMode::A1,
+        ironcalc_base::locale::get_locale("en")?,
+        ironcalc_base::language::get_language("en")?,
+    );
+    let offsets: Vec<_> = formula.char_indices().map(|(i, _)| i)
+        .chain(std::iter::once(formula.len())).collect();
+    let mut spans = Vec::new();
+    loop {
+        let start = offsets[lexer.get_position() as usize];
+        match lexer.next_token() {
+            TokenType::EOF => return Ok(spans),
+            TokenType::Reference { .. } | TokenType::Range { .. } => {
+                let end = offsets[lexer.get_position() as usize];
+                let token = &formula[start..end];
+                // Preserve the original qualification, including quoting.
+                let operand = token.rsplit('!').next().unwrap().trim_start();
+                spans.push(end - operand.len()..end - operand.len() + operand.trim_end().len());
+            }
+            TokenType::Illegal(_) | TokenType::LeftBracket | TokenType::RightBracket => {
+                return Err("共有数式の参照を安全に展開できません".into());
+            }
+            _ => {}
+        }
+    }
+}
+
 fn expand_shared_formulas(
     root: &mut Element,
     calc: &mut ironcalc_base::Model,
@@ -12719,8 +12769,10 @@ fn expand_shared_formulas(
                         .attr("r")
                         .and_then(parse_address)
                         .ok_or("共有数式の位置が不正です")?;
+                    let formula = f.text();
+                    let spans = shared_reference_spans(&formula)?;
                     if masters
-                        .insert(si.to_owned(), (addr, format!("={}", f.text())))
+                        .insert(si.to_owned(), (addr, formula, spans))
                         .is_some()
                     {
                         return Err("共有数式の親が重複しています".into());
@@ -12740,7 +12792,7 @@ fn expand_shared_formulas(
                 continue;
             };
             let si = f.attr("si").ok_or("共有数式の識別子がありません")?;
-            let ((r, c), formula) = masters.get(si).ok_or("共有数式の親がありません")?;
+            let ((r, c), formula, spans) = masters.get(si).ok_or("共有数式の親がありません")?;
             let (tr, tc) = cell
                 .attr("r")
                 .and_then(parse_address)
@@ -12755,15 +12807,22 @@ fn expand_shared_formulas(
                 row: tr as i32,
                 column: tc as i32,
             };
-            let expanded = if (*r, *c) == (tr, tc) {
-                formula.clone()
-            } else {
-                calc.extend_copied_value(formula, &source, &target)?
-            };
+            let mut expanded = String::with_capacity(formula.len());
+            let mut copied = 0;
+            if (*r, *c) != (tr, tc) {
+                for span in spans {
+                    expanded.push_str(&formula[copied..span.start]);
+                    let operand = &formula[span.clone()];
+                    let shifted = calc.extend_copied_value(&format!("={operand}"), &source, &target)?;
+                    expanded.push_str(shifted.strip_prefix('=').ok_or("共有数式の参照が不正です")?);
+                    copied = span.end;
+                }
+            }
+            expanded.push_str(&formula[copied..]);
             let f = cell.child_ns_mut("f", NS).unwrap();
             f.attrs
                 .retain(|(k, _)| !matches!(k.as_str(), "t" | "si" | "ref"));
-            f.children = vec![Node::Text(expanded.trim_start_matches('=').into())];
+            f.children = vec![Node::Text(expanded)];
             changed = true;
         }
     }

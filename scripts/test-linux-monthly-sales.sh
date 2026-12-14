@@ -18,6 +18,10 @@ with zipfile.ZipFile("examples/売上月報.xlsx") as src, zipfile.ZipFile(sys.a
         data = src.read(path)
         if path.startswith("xl/worksheets/") and path.endswith(".xml"):
             data = re.sub(rb'<f>', b'<f t="normal">', data, count=1)
+            # Put the master after its follower to exercise negative offsets.
+            data = data.replace(b'<f>B3*C3</f>', b'<f t="shared" si="1"/>')
+            data = data.replace(b'<f>B4*C4</f>',
+                                b'<f t="shared" si="1" ref="D3:D4">_xlfn.IFNA(B4*$C4,0)</f>')
         dst.writestr(path, data)
 PY
     cp "$book" "$scratch/before.xlsx"
@@ -103,6 +107,9 @@ with zipfile.ZipFile(root / "monthly.xlsx") as archive:
             formula = cell.find("{*}f")
             if existing and address in ("D2","B2"):
                 assert formula.get("t") == "normal", (address, formula.attrib)
+            if existing and address == "D3":
+                assert formula.text == "_xlfn.IFNA(B3*$C3,0)", formula.text
+                assert not {"t","si","ref"}.intersection(formula.attrib)
             value = cell.findtext("{*}v")
             assert float(value) == amount, (address, value, amount)
     chart, = [key for key in archive.namelist() if key.startswith("xl/charts/") and key.endswith(".xml")]
