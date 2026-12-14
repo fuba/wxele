@@ -65,6 +65,44 @@ def verify_preview(book, requires_second_page):
     print(f"{book}: centering and {expected} preview verified")
 
 
+def date_fixture(path):
+    with zipfile.ZipFile("examples/日付と時刻.xlsx") as source, zipfile.ZipFile(
+        path, "x", zipfile.ZIP_DEFLATED
+    ) as target:
+        for part in source.namelist():
+            data = source.read(part)
+            if part == "xl/styles.xml":
+                part = "xl/format/cells.xml"
+            elif part == "xl/_rels/workbook.xml.rels":
+                data = data.replace(b'Target="styles.xml"', b'Target="format/cells.xml"')
+            elif part == "[Content_Types].xml":
+                data = data.replace(b'/xl/styles.xml', b'/xl/format/cells.xml')
+            target.writestr(part, data)
+
+
+def verify_date_edit(book, hide):
+    with zipfile.ZipFile(book) as archive:
+        assert "xl/styles.xml" not in archive.namelist()
+        sheet = ET.fromstring(archive.read("xl/worksheets/wxele-sheet1.xml"))
+        styles = ET.fromstring(archive.read("xl/format/cells.xml"))
+        links = ET.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
+    assert [link.get("Target") for link in links if link.get("Type", "").endswith("/styles")] == ["format/cells.xml"]
+    cell = sheet.find(".//{*}c[@r='B3']")
+    assert cell.findtext("{*}f") == "DATE(2024,1,1)"
+    xf = styles.find("{*}cellXfs")[int(cell.get("s"))]
+    formats = {num.get("numFmtId"): num.get("formatCode") for num in styles.findall("{*}numFmts/{*}numFmt")}
+    assert formats[xf.get("numFmtId")] == "yyyy/mm/dd"
+    font = styles.find("{*}fonts")[int(xf.get("fontId", "0"))]
+    bold = font.find("{*}b")
+    assert (bold is not None and bold.get("val", "1") not in ("0", "false")) == (not hide)
+    rows = {int(r.get("r")) for r in sheet.findall(".//{*}row") if r.get("hidden") in ("1", "true")}
+    columns = {i for col in sheet.findall(".//{*}col") if col.get("hidden") in ("1", "true")
+               for i in range(int(col.get("min")), int(col.get("max"))+1)}
+    assert rows == ({3, 4} if hide else set()), rows
+    assert columns == ({2, 3} if hide else set()), columns
+    print(f"{book}: date, bold, hidden rows and columns verified")
+
+
 def main(driver, bundle, fixtures, output, mouse):
     output.mkdir()
     def run(source, name, *flags):
@@ -75,6 +113,13 @@ def main(driver, bundle, fixtures, output, mouse):
 
     failures = []
     check_errors = (AssertionError, ValueError, OSError, subprocess.SubprocessError)
+    dates = output / "dates.xlsx"
+    date_fixture(dates)
+    for mode in ("style-date", "hide-dimensions"):
+        try:
+            verify_date_edit(run(dates, mode, "--" + mode) / "sales.xlsx", mode == "hide-dimensions")
+        except check_errors as error:
+            failures.append(f"{mode}: {error}")
     sample = Path("examples/売上集計.xlsx")
     try:
         first = run(sample, "down", "--sales") / "sales.xlsx"
@@ -185,12 +230,13 @@ def main(driver, bundle, fixtures, output, mouse):
         source = output / "preview.xlsx"
         preview_fixture(source)
         cases = ["preview-all", "preview-current", "preview-even", "preview-clear"]
-        cases.extend(["preview-menu-even", "preview-menu-both"])
+        cases.extend(["preview-menu-even", "preview-menu-both", "preview-menu-from",
+                      "preview-menu-through", "preview-menu-omit"])
         for name in cases:
             try:
                 book = run(source, name, "--" + name) / "sales.xlsx"
                 verify_preview(book, requires_second_page=name in (
-                    "preview-current", "preview-even", "preview-menu-even"
+                    "preview-current", "preview-even", "preview-menu-even", "preview-menu-from", "preview-menu-through"
                 ))
             except check_errors as error:
                 failures.append(f"{name}: {error}")
@@ -203,7 +249,7 @@ def main(driver, bundle, fixtures, output, mouse):
                 failures.append(f"{name}: {error}")
     if failures:
         sys.exit("\n".join(failures))
-    print("Six Windows GUI captures and ten keyboard edits verified.")
+    print("Six Windows GUI captures and twelve keyboard edits verified.")
     if mouse:
         print("Preview page menu, column filters, forward and reverse selection, fill handle and column resizing verified.")
 

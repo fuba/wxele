@@ -152,7 +152,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     if owner != pid || original.is_null() || SetThreadDesktop(desk) == 0 {
         return false;
     }
-    let preview = matches!(mode, "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both");
+    let preview = matches!(mode, "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit");
     let bubble = matches!(mode, "--bubble-zero" | "--bubble-na");
     if preview || bubble || matches!(mode, "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header") {
         // Let the initial workbook render finish before the first grid click.
@@ -181,7 +181,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
                     return false;
                 }
             }
-            delay(450);
+            delay(if preview { 800 } else { 450 });
             true
         };
         if preview || bubble {
@@ -223,9 +223,14 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
                     }
                     mode == "--preview-even" || click(362, 21)
                 }
-                "--preview-menu-even" | "--preview-menu-both" => {
+                "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" => {
                     let pages = |y| click(295, 44) && click(295, y);
-                    pages(107) && (mode == "--preview-menu-even" || pages(65))
+                    match mode {
+                        "--preview-menu-from" => pages(170),
+                        "--preview-menu-through" => pages(191),
+                        "--preview-menu-omit" => pages(170) && pages(191) && pages(149),
+                        _ => pages(107) && (mode == "--preview-menu-even" || pages(65)),
+                    }
                 }
                 _ => true,
             };
@@ -291,6 +296,11 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     } else if mode == "--line-break" {
         // Edit A2 and select the space immediately before the crab emoji.
         for (key, scan) in [(0x28, 0x150), (0x71, 0x3c), (0x23, 0x14f), (0x25, 0x14b)] {
+            press(key, scan);
+        }
+    } else if matches!(mode, "--hide-dimensions" | "--style-date") {
+        // Start at A1. Move to the date in B3.
+        for (key, scan) in [(0x28, 0x150), (0x28, 0x150), (0x27, 0x14d)] {
             press(key, scan);
         }
     } else if mode == "--table-append" {
@@ -365,7 +375,12 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         AttachThreadInput(GetCurrentThreadId(), tid, 0) != 0 && cleared && pressed && released && modifier_up
     };
     let ctrl = |key, scan| chord(0x11, key, scan);
-    let filled = if preview || bubble {
+    let filled = if mode == "--hide-dimensions" {
+        chord(0x10, 0x28, 0x150) && chord(0x10, 0x27, 0x14d)
+            && ctrl(0x39, 0x0a) && ctrl(0x30, 0x0b)
+    } else if mode == "--style-date" {
+        ctrl(0x42, 0x30)
+    } else if preview || bubble {
         true
     } else if mode == "--line-break" {
         let inserted = chord(0x10, 0x25, 0x14b) && chord(0x12, 13, 28);
@@ -455,10 +470,10 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().collect();
     let editing = match &args[1..] {
         [_, _, _] => false,
-        [_, _, _, flag] if matches!(flag.as_str(), "--bubble-zero" | "--bubble-na" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") => true,
+        [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--bubble-zero" | "--bubble-na" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--bubble-zero|--bubble-na|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
+                "Usage: check.exe bundle input new-output-directory [--hide-dimensions|--style-date|--bubble-zero|--bubble-na|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
             ))
         }
     };
@@ -476,7 +491,7 @@ fn main() -> io::Result<()> {
         std::fs::copy(input, &copy)?;
         let tab = match args[4].as_str() {
             "--sales-filter-header" => " --ribbon データ",
-            "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" => " --preview",
+            "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" => " --preview",
             _ => "",
         };
         wide(&format!(
