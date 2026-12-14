@@ -1,5 +1,38 @@
 use super::*;
 
+// A space in both columns is an explicit boundary. Excel stores offsets in
+// UTF-16 units, and the reading itself is the concatenation of the runs.
+fn aligned_runs(base: &str, reading: &str) -> Vec<PhoneticRun> {
+    use unicode_segmentation::UnicodeSegmentation;
+
+    let whole = || vec![PhoneticRun {
+        start: 0,
+        end: base.encode_utf16().count(),
+        text: reading.to_owned(),
+    }];
+    if !base.contains([' ', '　']) || !reading.contains([' ', '　'])
+        || base.contains(['\n', '\r', '\t'])
+    {
+        return whole();
+    }
+    let mut parts = reading.split([' ', '　']).filter(|s| !s.is_empty());
+    let mut runs = Vec::new();
+    let mut start = None;
+    let mut offset = 0;
+    for cluster in base.graphemes(true).chain(std::iter::once(" ")) {
+        if matches!(cluster, " " | "　") {
+            if let Some(begin) = start.take() {
+                let Some(text) = parts.next() else { return whole() };
+                runs.push(PhoneticRun { start: begin, end: offset, text: text.to_owned() });
+            }
+        } else if start.is_none() {
+            start = Some(offset);
+        }
+        offset += cluster.encode_utf16().count();
+    }
+    if runs.len() < 2 || parts.next().is_some() { whole() } else { runs }
+}
+
 impl App {
     pub(super) fn add_column_ruby(&mut self) -> crate::Result<()> {
         if !self.cell_clipboard_available() || self.doc().read_only {
@@ -58,8 +91,10 @@ impl App {
             if base.trim().is_empty() {
                 continue;
             }
+            let runs = aligned_runs(base, reading);
+            let units: usize = runs.iter().map(|run| run.text.encode_utf16().count()).sum();
             if !valid_sheet_phonetic_reading(reading)
-                || (legacy && 16 + 2 * reading.encode_utf16().count() > usize::from(u16::MAX))
+                || (legacy && 10 + 6 * runs.len() + 2 * units > usize::from(u16::MAX))
             {
                 return Err(format!(
                     "{} の読み仮名を確認してください",
@@ -71,14 +106,7 @@ impl App {
             {
                 return Err(format!("{} 行目の結合を解除してください", row));
             }
-            changes.push((
-                row,
-                PhoneticRun {
-                    start: 0,
-                    end: base.encode_utf16().count(),
-                    text: reading.to_owned(),
-                },
-            ));
+            changes.push((row, runs));
         }
         let count = changes.len();
         if count == 0 {
@@ -90,12 +118,12 @@ impl App {
         };
         let sheet = &mut sheets[index];
         let defaults = sheet.phonetic_defaults.clone();
-        for (row, run) in changes {
+        for (row, runs) in changes {
             let cell = sheet.ensure_cell(row, left);
             cell.original_input = Some(cell.input.clone());
             cell.xls_phonetic_extension = None;
-            cell.phonetic_text = Some(run.text.clone());
-            cell.phonetic_runs = vec![run];
+            cell.phonetic_text = Some(runs.iter().map(|run| run.text.as_str()).collect());
+            cell.phonetic_runs = runs;
             if let Some(defaults) = defaults.clone() {
                 defaults.apply_to_new_reading(cell);
             }

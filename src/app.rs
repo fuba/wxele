@@ -3590,6 +3590,29 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn roster_column_ruby_aligns_spaced_names_in_both_excel_formats() {
+        let mut app = app();
+        app.paste_sheet("氏名\tよみ\n山田　花子\tやまだ はなこ\n𠮷野  太郎\tよしの　たろう\n青木 一郎\tあおき いち ろう", None);
+        app.add_column_ruby().unwrap();
+        for ext in ["xlsx", "xls"] {
+            let path = std::env::temp_dir().join(format!("{}.{ext}", new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let doc = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let Content::Sheets(ss) = &doc.content else { unreachable!() };
+            let runs = |key: &str| ss[0].cells[key].phonetic_runs.iter()
+                .map(|run| (run.start, run.end, run.text.as_str())).collect::<Vec<_>>();
+            assert_eq!(runs("A2"), [(0, 2, "やまだ"), (3, 5, "はなこ")]);
+            assert_eq!(runs("A3"), [(0, 3, "よしの"), (5, 7, "たろう")]);
+            assert_eq!(runs("A4"), [(0, 5, "あおき いち ろう")]);
+            assert_eq!(ss[0].cells["B3"].input, "よしの　たろう");
+        }
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert!(!ss[0].cells["A3"].has_current_phonetic());
+    }
+
+    #[test]
     fn roster_column_ruby_roundtrip() {
         let mut app = app();
         app.paste_sheet("氏名\tよみ\n山田\tやまだ\n青木🦀\tあおき", None);

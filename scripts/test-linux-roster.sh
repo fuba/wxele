@@ -20,7 +20,12 @@ done
 exit 1
 PICKER
 chmod +x "$scratch/zenity"
-printf "氏名,よみ,住所\n山田,やまだ,서울\n佐藤,さとう,Việt🦀\n青木,あおき,上海\n" >"$scratch/input.csv"
+roster_mode=${2:-basic}
+if [[ $roster_mode == names ]]; then
+    printf '氏名,よみ,住所\n山田　花子,やまだ はなこ,서울\n佐藤 一郎,さとう　いちろう,Việt🦀\n青木　優,あおき ゆう,上海\n' >"$scratch/input.csv"
+else
+    printf "氏名,よみ,住所\n山田,やまだ,서울\n佐藤,さとう,Việt🦀\n青木,あおき,上海\n" >"$scratch/input.csv"
+fi
 cp "$scratch/input.csv" "$scratch/original"
 "$binary" --open "$scratch/input.csv" --ribbon データ &
 app=$!
@@ -30,4 +35,7 @@ xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1460 940
 sleep 1
 source scripts/verify-roster-edit.sh
+if [[ -n ${WXELE_WORKFLOW_COPY:-} ]]; then
+    (set -C; cat "$scratch/book.xlsx" >"$WXELE_WORKFLOW_COPY")
+fi
 ISOLATED
