@@ -16726,11 +16726,12 @@ impl App {
                                     .width(spec.width)
                                     .into()
                             }
-                            S::WholeCell | S::SkipFormulas | S::SheetWidth => {
+                            S::WholeCell | S::SkipFormulas | S::SheetWidth | S::SlideWidth => {
                                 let spec = ui_runtime::search_field(item);
                                 let (checked, action): (bool, fn(bool) -> Message) = match item {
                                     S::WholeCell => (self.search_whole_cell, Message::SearchWholeCell),
                                     S::SheetWidth => (self.search_sheet_width, Message::SearchSheetWidth),
+                                    S::SlideWidth => (self.search_slide_width, Message::SearchSlideWidth),
                                     _ => (self.search_skip_formulas, Message::SearchSkipFormulas),
                                 };
                                 hint(

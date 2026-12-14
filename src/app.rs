@@ -16087,6 +16087,57 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn normalize_slide_width_in_titles_bodies_and_notes_after_reopening() {
+        for ext in ["pptx", "ppt"] {
+            let mut app = app();
+            let _ = app.update(Message::New(Kind::Presentation));
+            let Content::Slides(slides) = &mut app.doc_mut().content else { panic!() };
+            slides[0].set_title("Ａ１　ｶﾞｲﾄﾞ".into());
+            slides[0].body = "A1 ガイド／Ａ１　ガイド①".into();
+            slides[0].notes = "配布資料 Ａ１　ｶﾞｲﾄﾞ".into();
+            let path = std::env::temp_dir().join(format!("width-{}.{ext}", new_chart_id()));
+            formats::save(app.doc_mut(), &path).unwrap();
+            app.open_file(path.clone());
+            let _ = app.update(Message::Find("A1 ガイド".into()));
+            let _ = app.update(Message::Replacement("A1 ガイド".into()));
+            let _ = app.update(Message::SearchSlideWidth(true));
+            let _ = app.update(Message::FindNext);
+            assert!(app.status.starts_with("4 件一致"), "{ext} {}", app.status);
+            let history = app.tabs[app.active].undo.len();
+            let _ = app.update(Message::Replace);
+            assert_eq!(app.tabs[app.active].undo.len(), history + 1, "{ext} {}", app.status);
+            let _ = app.update(Message::Replace);
+            assert_eq!(app.tabs[app.active].undo.len(), history + 1);
+            let _ = app.update(Message::Undo);
+            let Content::Slides(slides) = &app.doc().content else { panic!() };
+            assert_eq!(slides[0].title, "Ａ１　ｶﾞｲﾄﾞ");
+            let _ = app.update(Message::Redo);
+            formats::save(app.doc_mut(), &path).unwrap();
+            let reopened = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let Content::Slides(slides) = &reopened.content else { panic!() };
+            assert_eq!(slides[0].title, "A1 ガイド", "{ext}");
+            assert_eq!(slides[0].body, "A1 ガイド／A1 ガイド①", "{ext}");
+            assert_eq!(slides[0].notes, "配布資料 A1 ガイド", "{ext}");
+        }
+    }
+
+    #[test]
+    fn same_query_and_replacement_can_standardize_sheet_width() {
+        let mut app = app();
+        app.paste_sheet("ＡＢＣ\tABC\tＡＢＣＤ", None);
+        let _ = app.update(Message::Find("ABC".into()));
+        let _ = app.update(Message::Replacement("ABC".into()));
+        let _ = app.update(Message::SearchWholeCell(true));
+        let _ = app.update(Message::SearchSheetWidth(true));
+        let _ = app.update(Message::ReplaceSheet);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["A1"].input, "ABC");
+        assert_eq!(ss[0].cells["B1"].input, "ABC");
+        assert_eq!(ss[0].cells["C1"].input, "ＡＢＣＤ");
+    }
+
+    #[test]
     fn slide_find_wraps_and_replace_keeps_the_surrounding_unicode() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Presentation));
@@ -40376,6 +40427,7 @@ pub enum Message {
     WordSearchWidth(bool),
     SearchWholeCell(bool),
     SearchSheetWidth(bool),
+    SearchSlideWidth(bool),
     SearchBook(bool),
     SearchSkipFormulas(bool),
     FindNext,
@@ -42082,6 +42134,7 @@ pub struct App {
     word_search_width: bool,
     search_whole_cell: bool,
     search_sheet_width: bool,
+    search_slide_width: bool,
     search_book: bool,
     search_skip_formulas: bool,
     range: String,
@@ -43267,6 +43320,7 @@ impl App {
             word_search_width: false,
             search_whole_cell: false,
             search_sheet_width: false,
+            search_slide_width: false,
             search_book: false,
             search_skip_formulas: false,
             range: "A1:B6".into(),
@@ -51919,6 +51973,7 @@ impl App {
             Message::SearchBook(enabled) => self.search_book = enabled,
             Message::SearchWholeCell(enabled) => self.search_whole_cell = enabled,
             Message::SearchSheetWidth(enabled) => self.search_sheet_width = enabled,
+            Message::SearchSlideWidth(enabled) => self.search_slide_width = enabled,
             Message::SearchSkipFormulas(enabled) => self.search_skip_formulas = enabled,
             Message::WordSearchControls(enabled) => {
                 self.word_search_controls = enabled;
@@ -51947,13 +52002,18 @@ impl App {
                 if self.doc().kind() == Kind::Document {
                     return self.replace_word(false);
                 }
-                if !self.find.is_empty() && self.find != self.replacement {
+                let width = match self.doc().kind() {
+                    Kind::Spreadsheet => self.search_sheet_width,
+                    Kind::Presentation => self.search_slide_width,
+                    Kind::Document => unreachable!(),
+                };
+                if !self.find.is_empty() && (width || self.find != self.replacement) {
                     let (find, replacement) = (self.find.clone(), self.replacement.clone());
-                    let search = crate::text_search::Search::new(&find, true);
+                    let search = crate::text_search::Search::new(&find, true).ignore_width(width);
                     let mut sheet_changes = Vec::new();
                     let mut slide_changes = Vec::new();
                     if let Content::Sheets(sheets) = &self.doc().content {
-                        let search = search.ignore_width(self.search_sheet_width).whole_cell(self.search_whole_cell);
+                        let search = search.whole_cell(self.search_whole_cell);
                         let mut compiler = match self
                             .is_legacy_xls()
                             .then(|| {
@@ -67298,6 +67358,7 @@ impl App {
                 self.status = "見つかりませんでした".into();
             }
         } else if let Content::Slides(slides) = &self.doc().content {
+            let search = search.ignore_width(self.search_slide_width);
             let mut count = 0;
             let mut first = None;
             let mut next = None;
