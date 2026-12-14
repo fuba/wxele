@@ -13,28 +13,10 @@ binary=$1
 book="$scratch/sales.xlsx"
 python3 scripts/table_sales_fixture.py create "$scratch/source.xlsx" sort
 python3 scripts/table_numeric_chart.py create "$scratch/source.xlsx" bubble sort
-python3 - "$scratch/source.xlsx" "$book" <<'PY'
-import re, sys, zipfile
-with zipfile.ZipFile(sys.argv[1]) as src, zipfile.ZipFile(sys.argv[2], "x") as dst:
-    for name in src.namelist():
-        data = src.read(name)
-        if name == "xl/worksheets/wxele-sheet1.xml":
-            for row, value in [(2, '<c r="D2"><v>0</v></c>'), (3, ''),
-                               (4, '<c r="D4" t="e"><v>#N/A</v></c>')]:
-                data, count = re.subn(f'<c r="D{row}"[^>]*>.*?</c>'.encode(), value.encode(), data)
-                assert count == 1
-        dst.writestr(name, data)
-PY
+python3 -B scripts/bubble_blanks.py create "$scratch/source.xlsx" "$book"
 check_points() {
     "$binary" --export-print "$book" "$scratch/chart-$1.pdf" --chart 1
-    python3 - "$scratch/chart-$1.pdf" "$1" <<'PY'
-from pathlib import Path
-import runpy, sys
-ops = runpy.run_path("scripts/compare-business-prints.py")["commands"](Path(sys.argv[1]))
-curves = sum(isinstance(op, bytes) and op.endswith(b" c") for op in ops)
-assert curves == int(sys.argv[2]) * 4, (curves, sys.argv[2])
-print("Printed bubbles:", curves // 4)
-PY
+    python3 -B scripts/bubble_blanks.py verify "$book" "$scratch/chart-$1.pdf" "$1"
 }
 check_points 1
 "$binary" --open "$book" &

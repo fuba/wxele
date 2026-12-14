@@ -153,7 +153,8 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         return false;
     }
     let preview = matches!(mode, "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both");
-    if preview || matches!(mode, "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header") {
+    let bubble = matches!(mode, "--bubble-zero" | "--bubble-na");
+    if preview || bubble || matches!(mode, "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header") {
         // Let the initial workbook render finish before the first grid click.
         // A visible top-level window can still be displaying the start screen.
         delay(900);
@@ -183,8 +184,8 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             delay(450);
             true
         };
-        if preview {
-            // Keep the private test window at the compact preview width.
+        if preview || bubble {
+            // Use the minimum logical width for preview and chart commands.
             let mut outer = [0; 4];
             let target = (960 * dpi / 96) as i32;
             if GetWindowRect(w, outer.as_mut_ptr()) == 0
@@ -196,7 +197,19 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
                 return false;
             }
             delay(650);
-            let click = |x, y| drag(x, y, x, y);
+        }
+        let click = |x, y| drag(x, y, x, y);
+        if bubble {
+            // Select chart, reveal Series, choose Zero, optionally include #N/A.
+            if !click(480, 525) || !click(899, 19) || !click(808, 19)
+                || !click(612, 48) || !click(612, 94)
+                || (mode == "--bubble-na" && !click(557, 71))
+                || !click(731, 73) || !click(731, 119) || !click(703, 97)
+            {
+                SetThreadDesktop(original);
+                return false;
+            }
+        } else if preview {
             // "even" selects page 2. Clearing it must allow landscape,
             // which removes that page from the two-page portrait fixture.
             let choose = || match mode {
@@ -352,7 +365,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         AttachThreadInput(GetCurrentThreadId(), tid, 0) != 0 && cleared && pressed && released && modifier_up
     };
     let ctrl = |key, scan| chord(0x11, key, scan);
-    let filled = if preview {
+    let filled = if preview || bubble {
         true
     } else if mode == "--line-break" {
         let inserted = chord(0x10, 0x25, 0x14b) && chord(0x12, 13, 28);
@@ -442,10 +455,10 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().collect();
     let editing = match &args[1..] {
         [_, _, _] => false,
-        [_, _, _, flag] if matches!(flag.as_str(), "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") => true,
+        [_, _, _, flag] if matches!(flag.as_str(), "--bubble-zero" | "--bubble-na" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
+                "Usage: check.exe bundle input new-output-directory [--bubble-zero|--bubble-na|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
             ))
         }
     };

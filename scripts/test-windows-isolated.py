@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from verify_sales_edit import verify
 import table_sales_fixture
+import bubble_blanks
 import saved_filter_fixture
 
 
@@ -160,6 +161,27 @@ def main(driver, bundle, fixtures, output, mouse):
     if len(images) < 3:
         failures.append("Expected distinct spreadsheet, document and slide views")
     if mouse:
+        numeric = output / "bubble-blank-source.xlsx"
+        blanks = output / "bubble-blanks.xlsx"
+        table_sales_fixture.create(numeric, "sort")
+        subprocess.run([sys.executable, fixture, "create", numeric, "bubble", "sort"],
+                       check=True, stdin=subprocess.DEVNULL, timeout=30)
+        bubble_blanks.create(numeric, blanks)
+        for name, expected in (("original", 1), ("bubble-zero", 2), ("bubble-na", 3)):
+            try:
+                saved = blanks if expected == 1 else run(blanks, name, "--" + name) / "sales.xlsx"
+                pdf = output / f"{name}.pdf"
+                subprocess.run([bundle / "wxele.exe", "--portable-fonts", "--export-print",
+                                saved, pdf, "--chart", "1"],
+                               check=True, stdin=subprocess.DEVNULL, timeout=60)
+                bubble_blanks.verify(saved, pdf, expected)
+                if expected > 1:
+                    with zipfile.ZipFile(saved) as archive:
+                        xml = ET.fromstring(archive.read("xl/charts/wxele-chart0-0.xml"))
+                    assert xml.find(".//{*}sizeRepresents").get("val") == "w"
+                    assert xml.find(".//{*}showNegBubbles").get("val") == "1"
+            except check_errors as error:
+                failures.append(f"{name}: {error}")
         source = output / "preview.xlsx"
         preview_fixture(source)
         cases = ["preview-all", "preview-current", "preview-even", "preview-clear"]
