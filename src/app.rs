@@ -66871,8 +66871,19 @@ impl App {
         }
         self.commit();
         let single = self.selected == self.end;
-        let selection = if single {
-            let Content::Sheets(sheets) = &self.doc().content else { return };
+        let Content::Sheets(sheets) = &self.doc().content else { return };
+        let table = match crate::sheet_clipboard::sorting::table_sort_body(
+            self.doc(), &sheets[self.sheet], self.selected_range(),
+        ) {
+            Ok(body) => body,
+            Err(error) => {
+                self.status = error;
+                return;
+            }
+        };
+        let selection = if let Some(body) = table {
+            body
+        } else if single {
             match crate::sheet_clipboard::sorting::sort_region(
                 &sheets[self.sheet], self.selected, self.doc().sheet_cell_limits(),
             ) {
@@ -66900,7 +66911,7 @@ impl App {
                 (selection.1..=selection.3).map(|c| (c, true)).collect()
             } else { keys };
             match crate::sheet_clipboard::sorting::remove_duplicates(
-                &mut next, self.sheet, selection, &keys, single || self.sort_header,
+                &mut next, self.sheet, selection, &keys, table.is_none() && (single || self.sort_header),
             ) {
                 Ok(0) => self.status = "重複する行はありません".into(),
                 Ok(count) => {
@@ -66915,14 +66926,13 @@ impl App {
             }
             return;
         }
-        let Content::Sheets(sheets) = &self.doc().content else { return };
         let visible = self.filtered_sheet_rows(&sheets[self.sheet]);
         match crate::sheet_clipboard::sorting::apply_keys(
             &mut next,
             self.sheet,
             selection,
             &keys,
-            self.sort_header,
+            table.is_none() && self.sort_header,
             self.sort_reading,
             visible.as_deref(),
         ) {

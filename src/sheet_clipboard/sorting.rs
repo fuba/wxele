@@ -688,6 +688,46 @@ pub(crate) fn current_region(
     Ok((top, left, bottom, right))
 }
 
+/// Return the data rows of a structured table for automatic range selection.
+/// Explicit subranges keep the user's choice of rows and columns.
+pub(crate) fn table_sort_body(
+    doc: &Document,
+    sheet: &Sheet,
+    selected: PrintArea,
+) -> Result<Option<PrintArea>> {
+    let (Some(package), Some(part)) = (doc.package.as_deref(), sheet.source_part.as_deref()) else {
+        return Ok(None);
+    };
+    let single = selected.0 == selected.2 && selected.1 == selected.3;
+    let mut body = None;
+    for (_, table) in crate::formats::pivot_cache::worksheet_tables(
+        package, part, &doc.pivot_record_edits,
+    )? {
+        let area = table.attr("ref").and_then(range).ok_or("テーブル範囲が不正です")?;
+        if !(selected == area || single && contains(area, selected)) {
+            continue;
+        }
+        let count = |name: &str, default: u32| {
+            table.attr(name).map_or(Ok(default), |value| {
+                value.trim().parse::<u32>().map_err(|_| "テーブルの行数が不正です")
+            })
+        };
+        let headers = count("headerRowCount", 1)?;
+        let totals = count("totalsRowCount", 0)?;
+        if headers.saturating_add(totals) >= area.2 - area.0 + 1 {
+            return Err("テーブルに明細行がありません".into());
+        }
+        if single && selected.0 > area.2 - totals {
+            return Err("合計行以外のセルを選択してください".into());
+        }
+        if body.is_some() {
+            return Err("選択したセルに複数のテーブルが重なっています".into());
+        }
+        body = Some((area.0 + headers, area.1, area.2 - totals, area.3));
+    }
+    Ok(body)
+}
+
 pub(crate) fn sort_region(sheet: &Sheet, at: (u32, u32), limits: (u32, u32)) -> Result<PrintArea> {
     let mut area = current_region(sheet, at, limits)?;
     if area.2 > area.0
@@ -704,4 +744,28 @@ pub(crate) fn sort_region(sheet: &Sheet, at: (u32, u32), limits: (u32, u32)) -> 
         return Err("合計行以外のセルを選択してください".into());
     }
     Ok(area)
+}
+
+#[test]
+fn table_body_respects_current_metadata_including_headerless_resized_tables() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("research/compatibility-fixtures/apache-poi/ExcelPivotTableSample.xlsx");
+    let mut doc = crate::formats::open(&path).unwrap();
+    let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+    let sheet = sheets.iter().find(|s| {
+        s.source_part.as_deref() == Some("xl/worksheets/sheet1.xml")
+    }).unwrap();
+    let body = |doc: &Document, area| table_sort_body(doc, sheet, area);
+    assert_eq!(body(&doc, (2, 6, 2, 6)).unwrap(), Some((2, 5, 4, 7)));
+    assert_eq!(body(&doc, (1, 5, 4, 7)).unwrap(), Some((2, 5, 4, 7)));
+    assert_eq!(body(&doc, (2, 6, 3, 6)).unwrap(), None);
+    assert_eq!(body(&doc, (3, 8, 3, 8)).unwrap(), None);
+    let part = "xl/tables/table1.xml";
+    let mut table = doc.package.as_deref().unwrap().get(part).unwrap();
+    table.set("ref", "E1:G6");
+    table.set("headerRowCount", "0");
+    table.set("totalsRowCount", "1");
+    doc.pivot_record_edits.insert(part.into(), String::from_utf8(table.bytes()).unwrap());
+    assert_eq!(body(&doc, (5, 5, 5, 5)).unwrap(), Some((1, 5, 5, 7)));
+    assert!(body(&doc, (6, 6, 6, 6)).is_err());
 }

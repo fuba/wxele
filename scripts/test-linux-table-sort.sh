@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# A defined XLSX table must not absorb the adjoining column or its own totals.
+set -euo pipefail
+exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
+set -euo pipefail
+unset WAYLAND_DISPLAY
+source scripts/linux-save-check.sh
+scratch=$(mktemp -d)
+export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
+book="$scratch/sales.xlsx"
+trap 'if [[ -n ${app:-} ]]; then kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; fi; rm -rf -- "$scratch"' EXIT
+python3 - "$book" <<'PY'
+import sys, zipfile
+rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+with zipfile.ZipFile("examples/売上集計.xlsx") as src, zipfile.ZipFile(sys.argv[1], "w") as dst:
+    for name in src.namelist():
+        xml = src.read(name).decode()
+        if name == "xl/worksheets/wxele-sheet1.xml":
+            xml = xml.replace("合計", "販売実績").replace('ref="A1:D5"', 'ref="A1:E5"')
+            xml = xml.replace('</row><row r="4"', '<c r="E3"><v>999</v></c></row><row r="4"')
+            xml = xml.replace("</worksheet>", f'<tableParts xmlns:r="{rel}" count="1"><tablePart r:id="rIdTable"/></tableParts></worksheet>')
+        if name == "[Content_Types].xml":
+            xml = xml.replace("</Types>", '<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/></Types>')
+        dst.writestr(name, xml)
+    dst.writestr("xl/worksheets/_rels/wxele-sheet1.xml.rels", f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdTable" Type="{rel}/table" Target="../tables/table1.xml"/></Relationships>')
+    columns = "".join(f'<tableColumn id="{i}" name="{label}"/>' for i, label in enumerate(["商品","数量","単価","金額"], 1))
+    dst.writestr("xl/tables/table1.xml", f'<table xmlns="{ns}" id="1" name="Sales" displayName="Sales" ref="A1:D5" totalsRowCount="1"><autoFilter ref="A1:D4"/><tableColumns count="4">{columns}</tableColumns></table>')
+PY
+"$1" --open "$book" --ribbon データ &
+app=$!
+window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
+xdotool windowfocus --sync "$window"
+xdotool windowsize --sync "$window" 1280 850
+sleep 1
+# Explicitly enabling headers must not skip the first record a second time.
+if [[ ${2:-} == header ]]; then
+    xdotool mousemove --window "$window" 357 71 sleep .3 click 1 sleep .5
+fi
+# Click a unit price, then Ascending.
+xdotool mousemove --window "$window" 393 225 sleep .3 click 1 sleep .6
+xdotool mousemove --window "$window" 273 63 sleep .3 click 1 sleep .7
+save_changed_workbook "$book"
+python3 - "$book" <<'PY'
+import sys, zipfile, xml.etree.ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as book:
+    sheet = ET.fromstring(book.read("xl/worksheets/wxele-sheet1.xml"))
+    table = ET.fromstring(book.read("xl/tables/table1.xml"))
+    assert table.get("ref") == "A1:D5" and table.get("totalsRowCount") == "1"
+    shared = list(ET.fromstring(book.read("xl/sharedStrings.xml"))) if "xl/sharedStrings.xml" in book.namelist() else []
+cells = {cell.get("r"): cell for cell in sheet.findall(".//{*}c")}
+def value(address):
+    cell = cells[address]
+    if cell.get("t") == "s":
+        cell = shared[int(cell.findtext("{*}v"))]
+    return cell.findtext(".//{*}t") or cell.findtext("{*}v")
+labels = [value(f"A{row}") for row in range(1,6)]
+print(labels)
+assert labels == ["商品", "中文 / 한국어", "日本語 🦀", "Tiếng Việt", "販売実績"]
+assert value("E3") == "999" and value("D5") == "12600"
+for row in range(2,5):
+    assert cells[f"D{row}"].findtext("{*}f") == f"B{row}*C{row}"
+PY
+ISOLATED
