@@ -10674,6 +10674,76 @@ mod format_editor_tests {
         assert_eq!(app.selected, (200, 1));
     }
     #[test]
+    fn aggregate_result_units_survive_xls_and_xlsx_without_changing_values() {
+        use crate::ui_abi::QuickAggregate::*;
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        ss[0].cells.clear();
+        for (column, format, inputs) in [
+            (1, "yyyy/mm/dd", ["45292", "45294"]),
+            (2, "[$¥-411]#,##0", ["100", "101"]),
+            (3, "0%", ["0.24", "0.25"]),
+            (4, "hh:mm", ["0.25", "0.5"]),
+            (5, "#,##0", ["1000", "2001"]),
+        ] {
+            for (row, value) in [1, 2].into_iter().zip(inputs) {
+                let cell = ss[0].ensure_cell(row, column);
+                cell.input = value.into();
+                cell.style.number_format = format.into();
+            }
+        }
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        for (op, expected) in [
+            (Average, ["2024/01/02", "¥100.50", "24.50%", "09:00", "1,500.50"]),
+            (Min, ["2024/01/01", "¥100", "24%", "06:00", "1,000"]),
+            (Max, ["2024/01/03", "¥101", "25%", "12:00", "2,001"]),
+            (Count, ["2", "2", "2", "2", "2"]),
+            (Sum, ["90586", "¥201", "49%", "18:00:00", "3,001"]),
+        ] {
+            app.select_cells((1, 1), (2, 5));
+            app.insert_aggregate(op).unwrap();
+            for ext in ["xls", "xlsx"] {
+                let path = std::env::temp_dir().join(format!("units-{}.{ext}", new_chart_id()));
+                formats::save(&mut app.doc().clone(), &path).unwrap();
+                let mut doc = formats::open(&path).unwrap();
+                std::fs::remove_file(path).unwrap();
+                doc.recalculate();
+                let Content::Sheets(ss) = &doc.content else { unreachable!() };
+                for (column, display) in (1..=5).zip(expected) {
+                    let cell = ss[0].cell(3, column).unwrap();
+                    assert!(cell.input.starts_with('='));
+                    assert_eq!(cell.display, display, "{ext} {op} {column} {}", cell.style.number_format);
+                }
+            }
+            let _ = app.update(Message::Undo);
+        }
+    }
+
+    #[test]
+    fn aggregate_units_respect_explicit_output_and_mixed_sources() {
+        use crate::ui_abi::QuickAggregate::*;
+        let mut app = app();
+        app.paste_sheet("10\t20\n30\t40", None);
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        for c in [1, 2] {
+            ss[0].ensure_cell(1, c).style.number_format = "0%".into();
+        }
+        ss[0].ensure_cell(2, 2).style.number_format = "0%".into();
+        ss[0].ensure_cell(3, 2).style.number_format = "0.00".into();
+        app.select_cells((1, 1), (2, 2));
+        app.insert_aggregate(Min).unwrap();
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cells["A3"].display, "10");
+        assert_eq!(ss[0].cells["B3"].display, "20.00");
+        let _ = app.update(Message::Undo);
+        app.select_cells((1, 3), (1, 3));
+        app.insert_aggregate(Max).unwrap();
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cells["C1"].style.number_format, "0%");
+    }
+
+    #[test]
     fn auto_sum_preserves_elapsed_hours_for_rows_columns_and_grand_totals() {
         let mut app = app();
         app.select_cells((1, 1), (3, 2));

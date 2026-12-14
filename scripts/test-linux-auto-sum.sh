@@ -31,6 +31,34 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1460 940
 sleep 1
+if [[ ${2:-} == aggregate-units ]]; then
+    # Average two whole-yen amounts. The result needs fractional precision.
+    xdotool key --delay 190 ctrl+Home Right Down shift+Down ctrl+shift+4
+    sleep 0.4
+    xdotool key --delay 180 ctrl+Home ctrl+a
+    sleep 0.6
+    xdotool mousemove --window "$window" 1255 167 click 1
+    sleep 0.4
+    xdotool mousemove --window "$window" 1255 192
+    sleep 0.3
+    xdotool click 1
+    sleep 0.7
+    xdotool key ctrl+s
+    sleep 1
+    "$binary" --inspect "$scratch/book.xlsx" >"$scratch/book.json"
+    python3 - "$scratch/book.json" <<'PY'
+import json, sys
+cells = json.load(open(sys.argv[1]))['content']['Sheets'][0]['cells']
+for key in ['B2', 'B3', 'B4']:
+    cell = cells[key]
+    print(key, cell['input'], cell['value'], cell['display'])
+assert cells['B4']['input'] == '=AVERAGE(B2:B3)'
+assert cells['B4']['value'] == '2.5'
+assert cells['B4']['display'] == '¥2.50'
+assert [cells[k]['display'] for k in ('B2', 'B3')] == ['¥2', '¥3']
+PY
+    exit 0
+fi
 if [[ ${2:-} == aggregates ]]; then
     for option in 0 1 2 3; do
         xdotool key --delay 180 ctrl+Home ctrl+a

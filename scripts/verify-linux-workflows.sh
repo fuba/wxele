@@ -120,6 +120,7 @@ run_case roster range
 run_case unfilter sheet
 run_case unfilter table
 run_case auto-sum aggregates
+run_case auto-sum aggregate-units
 run_case auto-sum subtotals
 run_case auto-sum saved-filter
 run_case auto-sum filtered-tail

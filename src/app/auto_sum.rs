@@ -30,17 +30,61 @@ type PointRC = (u32, u32);
 // A selection made solely of subtotal values is itself a summary table.
 // Only skip nested totals when the selection also contains numeric detail.
 #[derive(Default, Clone, Copy)]
-struct Inputs {
+struct Inputs<'a> {
+    common: Option<&'a str>,
+    times_only: bool,
     detail: bool,
     subtotal: bool,
 }
 
-impl Inputs {
-    fn include(&mut self, cell: &Cell) {
+impl<'a> Inputs<'a> {
+    fn include(&mut self, cell: &'a Cell) {
+        if cell.number().is_some() {
+            let code = cell.style.number_format.as_str();
+            if let Some(previous) = self.common {
+                if previous != code {
+                    self.common = Some("");
+                    self.times_only &= crate::date_format::is_time_format(code);
+                }
+            } else {
+                self.common = Some(code);
+                self.times_only = crate::date_format::is_time_format(code);
+            }
+        }
         if cell.input.strip_prefix('=').is_some_and(formats::xlsx::cell_contains_subtotal) {
             self.subtotal = true;
         } else if cell.number().is_some() {
             self.detail = true;
+        }
+    }
+
+    fn output_format(self, op: QuickAggregate) -> Option<&'a str> {
+        use QuickAggregate::*;
+        let code = self.common?;
+        if op == Count {
+            return None;
+        }
+        if self.times_only && (op == Sum || code.is_empty()) {
+            return Some("[h]:mm:ss");
+        }
+        if code.is_empty() || code == "@" || code.eq_ignore_ascii_case("General")
+            || (op == Sum && crate::number_format::has_calendar_section(code))
+        {
+            return None;
+        }
+        // Whole-unit input does not imply a whole-unit mean.
+        Some(match (op, code) {
+            (Average, "0") => "0.00",
+            (Average, "#,##0") => "#,##0.00",
+            (Average, "0%") => "0.00%",
+            (Average, "[$¥-411]#,##0") => "[$¥-411]#,##0.00",
+            _ => code,
+        })
+    }
+
+    fn queue_format(self, op: QuickAggregate, target: PointRC, formats: &mut OutputFormats) {
+        if let Some(code) = self.output_format(op) {
+            formats.push((target, code.to_owned()));
         }
     }
 
@@ -60,22 +104,18 @@ fn vacant(cell: &Cell) -> bool {
     matches!(cell.input.as_str(), "" | "'") && cell.display.is_empty()
 }
 
-fn time_value(sheet: &Sheet, r: u32, c: u32) -> bool {
-    sheet.display_cell(r, c).is_some_and(|cell| {
-        crate::date_format::is_time_format(&cell.style.number_format)
-    })
-}
+type OutputFormats = Vec<(PointRC, String)>;
 
 // Style the working copy before paste recalculates it, so row totals can
 // also contribute their units to a grand total. Respect explicit formats.
-fn apply_elapsed(doc: &mut Document, index: usize, targets: &mut Vec<PointRC>) {
+fn apply_formats(doc: &mut Document, index: usize, targets: &mut OutputFormats) {
     let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
     let sheet = &mut sheets[index];
-    for (r, c) in targets.drain(..) {
+    for ((r, c), code) in targets.drain(..) {
         if sheet.cell_style(r, c).is_none_or(|style| {
             style.number_format.is_empty() || style.number_format.eq_ignore_ascii_case("General")
         }) {
-            sheet.ensure_cell(r, c).style.number_format = "[h]:mm:ss".into();
+            sheet.ensure_cell(r, c).style.number_format = code;
         }
     }
 }
@@ -87,12 +127,12 @@ fn row_totals(
     sheet: &Sheet,
     (top, left, bottom, right): crate::model::PrintArea,
     limits: PointRC,
-    elapsed: &mut Vec<PointRC>,
+    formats: &mut OutputFormats,
 ) -> crate::Result<Option<(PointRC, String, bool)>> {
     if top == bottom || right - left < 2 || bottom == limits.0 || right == limits.1 {
         return Ok(None);
     }
-    let mut rows = std::collections::BTreeMap::new();
+    let mut rows = std::collections::BTreeSet::new();
     let mut row_inputs = std::collections::BTreeMap::<u32, Inputs>::new();
     let mut first = right;
     let mut last = left;
@@ -109,12 +149,12 @@ fn row_totals(
         occupied = occupied.max(r);
         row_inputs.entry(r).or_default().include(cell);
         if cell.number().is_some() {
-            *rows.entry(r).or_insert(true) &= time_value(sheet, r, c);
+            rows.insert(r);
             first = first.min(c);
             last = last.max(c);
         }
     }
-    let Some(&start) = rows.keys().next() else { return Ok(None) };
+    let Some(&start) = rows.first() else { return Ok(None) };
     if last != right - 1 || first == last || start > top + 1
         || bottom - occupied > 1 || rows.len() != (occupied - start + 1) as usize
     {
@@ -128,9 +168,7 @@ fn row_totals(
         {
             return Err(format!("{} に行集計式を入れられません", address(r, right)));
         }
-        if rows[&r] {
-            elapsed.push((r, right));
-        }
+        row_inputs[&r].queue_format(op, (r, right), formats);
         formulas.push(row_inputs[&r].formula(op, (r, first), (r, last), false));
     }
     Ok(Some(((start, right), formulas.join("\n"), occupied < bottom)))
@@ -141,7 +179,7 @@ fn plan(
     sheet: &Sheet,
     (top, left, bottom, right): (u32, u32, u32, u32),
     limits: PointRC,
-    elapsed: &mut Vec<PointRC>,
+    formats: &mut OutputFormats,
     visible: Option<&std::collections::BTreeSet<u32>>,
 ) -> crate::Result<(PointRC, String)> {
     let blank = |r, c| {
@@ -166,7 +204,7 @@ fn plan(
         }
         Ok(())
     };
-    let formula = |r, c, y, x| {
+    let mut formula = |r, c, y, x, target| {
         // Saved Excel filters have a persistent hidden-row mask. A transient
         // Wxele filter instead uses explicit references in filtered_formula.
         let mut inputs = Inputs::default();
@@ -177,6 +215,7 @@ fn plan(
                 }
             }
         }
+        inputs.queue_format(op, target, formats);
         inputs.formula(op, (r, c), (y, x), c == x && sheet.filtered_print_rows.range(r..=y).next().is_some())
     };
     if visible.is_none() && top == bottom && left == right && blank(top, left) {
@@ -185,12 +224,8 @@ fn plan(
             && last == top - 1
         {
             // Do not stop at a missing value or include a numeric heading.
-            let mut numbers = (first..=last).filter(|&r| numeric(r, left)).peekable();
-            if numbers.peek().is_some() {
-                if numbers.all(|r| time_value(sheet, r, left)) {
-                    elapsed.push((top, left));
-                }
-                return Ok(((top, left), formula(first, left, last, left)));
+            if (first..=last).any(|r| numeric(r, left)) {
+                return Ok(((top, left), formula(first, left, last, left, (top, left))));
             }
         }
         let mut start = top;
@@ -198,20 +233,14 @@ fn plan(
             start -= 1;
         }
         if start < top {
-            if (start..top).all(|r| time_value(sheet, r, left)) {
-                elapsed.push((top, left));
-            }
-            return Ok(((top, left), formula(start, left, top - 1, left)));
+            return Ok(((top, left), formula(start, left, top - 1, left, (top, left))));
         }
         let mut start = left;
         while start > 1 && numeric(top, start - 1) {
             start -= 1;
         }
         if start < left {
-            if (start..left).all(|c| time_value(sheet, top, c)) {
-                elapsed.push((top, left));
-            }
-            return Ok(((top, left), formula(top, start, top, left - 1)));
+            return Ok(((top, left), formula(top, start, top, left - 1, (top, left))));
         }
         return Err("上または左に連続した数値がありません".into());
     }
@@ -221,10 +250,7 @@ fn plan(
             .find(|&c| numeric(top, c))
             .ok_or("数値がありません")?;
         check(top, dest)?;
-        if (first..dest).filter(|&c| numeric(top, c)).all(|c| time_value(sheet, top, c)) {
-            elapsed.push((top, dest));
-        }
-        return Ok(((top, dest), formula(top, first, top, dest - 1)));
+        return Ok(((top, dest), formula(top, first, top, dest - 1, (top, dest))));
     }
     // Only scan populated cells, including for a selection of entire columns.
     let mut starts = std::collections::BTreeMap::new();
@@ -245,8 +271,7 @@ fn plan(
             inputs.entry(c).or_default().include(cell);
         }
         if numeric(r, c) {
-            let (first, times) = starts.entry(c).or_insert((r, true));
-            *times &= time_value(sheet, r, c);
+            let first = starts.entry(c).or_insert(r);
             *first = (*first).min(r);
         }
     }
@@ -255,14 +280,14 @@ fn plan(
     // Never put a total into a blank amount cell belonging to a hidden record.
     if visible.is_none()
         && let Some((begin, end)) = row_filter::filtered_body(sheet, first, *starts.keys().next_back().unwrap(), last)
-        && starts.values().all(|&(r, _)| r >= begin)
+        && starts.values().all(|&r| r >= begin)
     {
         // Only extend through hidden records. Never absorb visible data
         // outside the selection, even when a second table is adjacent.
         if (last + 1..=end).all(|r| sheet.row_hidden(r)) {
             last = end;
         }
-        for (start, _) in starts.values_mut() {
+        for start in starts.values_mut() {
             if (begin..*start).all(|r| r >= top || sheet.row_hidden(r)) {
                 *start = begin;
             }
@@ -270,7 +295,7 @@ fn plan(
     }
     let mut dest = last + 1;
     if let Some(rows) = visible {
-        let anchor = (starts[&first].0, first);
+        let anchor = (starts[&first], first);
         let region = crate::sheet_clipboard::sorting::current_region(sheet, anchor, limits)
             .map_err(|_| "集計欄を置く表の末尾を確認できません。範囲を確認してください")?;
         if region.2 > last {
@@ -294,14 +319,12 @@ fn plan(
         }
     }
     let mut formulas = Vec::new();
-    for (column, (start, times)) in starts {
+    for (column, start) in starts {
         if column != first + formulas.len() as u32 {
             return Err("数値の列を連続して選択してください".into());
         }
         check(dest, column)?;
-        if times {
-            elapsed.push((dest, column));
-        }
+        inputs[&column].queue_format(op, (dest, column), formats);
         formulas.push(if let Some(rows) = visible {
             filtered_formula(op, rows, start, last, column, limits.0 == 65536, inputs[&column].mixed())?
         } else {
@@ -335,20 +358,18 @@ impl App {
         let mut both = false;
         let mut subtotal = false;
         let mut mixed = false;
-        let mut elapsed = Vec::new();
+        let mut formats = Vec::new();
         if visible.is_none()
-            && let Some((at, formulas, include_bottom)) = row_totals(op, &ss[self.sheet], area, limits, &mut elapsed)?
+            && let Some((at, formulas, include_bottom)) = row_totals(op, &ss[self.sheet], area, limits, &mut formats)?
         {
-            if op != QuickAggregate::Count {
-                apply_elapsed(&mut next, self.sheet, &mut elapsed);
-            }
+            apply_formats(&mut next, self.sheet, &mut formats);
             targets.push(crate::sheet_clipboard::paste_text(&mut next, self.sheet, at, &formulas)?);
             mixed = formulas.contains(&format!("SUBTOTAL({},", op as u8));
             both = include_bottom;
         }
         if targets.is_empty() || both {
             let Content::Sheets(sheets) = &next.content else { unreachable!() };
-            let (at, mut formulas) = plan(op, &sheets[self.sheet], area, limits, &mut elapsed, visible.as_deref())?;
+            let (at, mut formulas) = plan(op, &sheets[self.sheet], area, limits, &mut formats, visible.as_deref())?;
             subtotal = formulas.contains(&format!("SUBTOTAL({},", 100 + op as u8));
             mixed |= formulas.contains(&format!("SUBTOTAL({},", op as u8));
             if both && (mixed || op != QuickAggregate::Sum) {
@@ -359,9 +380,7 @@ impl App {
                 let range = format!("{}:{}", address(area.0, at.1), address(at.0 - 1, area.3 - 1));
                 formulas = format!("{prefix}\t={}", op.expression(&range, subtotal, mixed));
             }
-            if op != QuickAggregate::Count {
-                apply_elapsed(&mut next, self.sheet, &mut elapsed);
-            }
+            apply_formats(&mut next, self.sheet, &mut formats);
             targets.push(crate::sheet_clipboard::paste_text(&mut next, self.sheet, at, &formulas)?);
         }
         for &target in &targets {
