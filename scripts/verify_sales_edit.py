@@ -5,7 +5,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 
-def verify(book, right, cleared=False, mouse=False):
+def verify(book, right, cleared=False, mouse=False, filtered=False):
     with zipfile.ZipFile(book) as archive:
         sheets = [part for part in archive.namelist()
                   if part.startswith("xl/worksheets/") and part.endswith(".xml")]
@@ -16,6 +16,12 @@ def verify(book, right, cleared=False, mouse=False):
              for cell in root.findall(".//{*}c")}
     expected = {"B2": (None, "7"), "B3": (None, "7"), "D2": ("B2*C2", "8400"),
                 "D3": ("B3*C3", "5600"), "D5": ("SUM(D2:D4)", "19000")}
+    if filtered:
+        # Only row 4 is visible. Hidden rows must remain unchanged and contribute to SUM.
+        expected = {"B2": (None, "3"), "B3": (None, "5"), "B4": (None, "7"),
+                    "D2": ("B2*C2", "3600"), "D3": ("B3*C3", "4000"),
+                    "D4": ("B4*C4", "17500"), "B5": ("SUM(B2:B4)", "15"),
+                    "D5": ("SUM(D2:D4)", "25100")}
     if right:
         expected["E3"] = ("C3*D3", "4480000")
     elif "E3" in cells:
@@ -42,7 +48,7 @@ def verify(book, right, cleared=False, mouse=False):
         if cells.get(ref) != value:
             raise ValueError(f"{book}: {ref} expected {value}, got {cells.get(ref)}")
     active = root.find(".//{*}selection").get("activeCell")
-    if active != ("B2" if mouse else "E3" if right else "B3"):
+    if active != ("B4" if filtered else "B2" if mouse else "E3" if right else "B3"):
         raise ValueError(f"{book}: wrong active cell {active}")
     print(f"{book}: formulas, cached values and selection {active} verified", flush=True)
 

@@ -138,7 +138,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     if owner != pid || original.is_null() || SetThreadDesktop(desk) == 0 {
         return false;
     }
-    if matches!(mode, "--sales-mouse" | "--sales-handle" | "--sales-reverse") {
+    if matches!(mode, "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter") {
         // Logical client coordinates for the sales fixture at standard UI scale.
         let point = |x: isize, y: isize| ((y * dpi / 96) << 16) | (x * dpi / 96);
         let drag = |x, y, ex, ey| {
@@ -165,24 +165,42 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             delay(450);
             true
         };
-        let mut sent = drag(292, 254, 293, 254);
-        press(0x37, 8);
-        press(13, 28);
-        // Re-enter B2 at a distinct point. Winit suppresses identical moves,
-        // even if the private desktop sent a cursor leave between gestures.
-        if mode == "--sales-handle" {
-            sent &= drag(300, 255, 301, 255);
-            sent &= drag(337, 267, 337, 308);
-        } else if mode == "--sales-reverse" {
-            sent &= drag(300, 308, 301, 255);
+        if mode == "--sales-filter" {
+            // Click the A heading filter. Home selects the first enabled command
+            // (multi-select), Down reaches Tiếng Việt. Edit the first visible quantity.
+            if !drag(237, 199, 238, 199) {
+                SetThreadDesktop(original);
+                return false;
+            }
+            press(0x24, 0x147);
+            press(0x28, 0x150);
+            press(13, 28);
+            if !drag(292, 225, 293, 225) {
+                SetThreadDesktop(original);
+                return false;
+            }
+            press(0x37, 8);
+            press(13, 28);
         } else {
-            sent &= drag(300, 255, 301, 308);
-        }
-        // Widen A by 40 logical pixels using its header boundary.
-        sent &= drag(252, 199, 292, 199);
-        if !sent {
-            SetThreadDesktop(original);
-            return false;
+            let mut sent = drag(292, 254, 293, 254);
+            press(0x37, 8);
+            press(13, 28);
+            // Re-enter B2 at a distinct point. Winit suppresses identical moves,
+            // even if the private desktop sent a cursor leave between gestures.
+            if mode == "--sales-handle" {
+                sent &= drag(300, 255, 301, 255);
+                sent &= drag(337, 267, 337, 308);
+            } else if mode == "--sales-reverse" {
+                sent &= drag(300, 308, 301, 255);
+            } else {
+                sent &= drag(300, 255, 301, 308);
+            }
+            // Widen A by 40 logical pixels using its header boundary.
+            sent &= drag(252, 199, 292, 199);
+            if !sent {
+                SetThreadDesktop(original);
+                return false;
+            }
         }
     } else if mode == "--table-append" {
         // A1 -> C4, enter the price, then Tab past the calculated column.
@@ -229,7 +247,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         delay(120);
         AttachThreadInput(GetCurrentThreadId(), tid, 0) != 0 && cleared
     };
-    let filled = if matches!(mode, "--sales-handle" | "--table-append") {
+    let filled = if matches!(mode, "--sales-handle" | "--sales-filter" | "--table-append") {
         true
     } else if mode == "--sales-right" {
         ctrl(0x52, 0x13)
@@ -251,7 +269,18 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             ready
         }
     };
-    let ok = filled && title(w).contains('*') && ctrl(0x53, 0x1f);
+    // Wait for the edit to reach the window title before requesting Save.
+    let dirty = filled && (0..30).any(|_| {
+        if title(w).contains('*') {
+            return true;
+        }
+        delay(100);
+        false
+    });
+    if !dirty {
+        eprintln!("{mode}: edit not confirmed before save, title={}", title(w));
+    }
+    let ok = dirty && ctrl(0x53, 0x1f);
     SetThreadDesktop(original);
     if !ok {
         return false;
@@ -272,10 +301,10 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().collect();
     let editing = match &args[1..] {
         [_, _, _] => false,
-        [_, _, _, flag] if matches!(flag.as_str(), "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--table-append") => true,
+        [_, _, _, flag] if matches!(flag.as_str(), "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--table-append") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--table-append]",
+                "Usage: check.exe bundle input new-output-directory [--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-filter|--table-append]",
             ))
         }
     };

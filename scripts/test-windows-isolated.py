@@ -42,6 +42,8 @@ def main(driver, bundle, fixtures, output, mouse):
         raise ValueError("Expected distinct spreadsheet, document and slide views")
     print("Six Windows GUI captures and five keyboard edits verified.")
     if mouse:
+        filtered = run(Path("examples/売上集計.xlsx"), "filter", "--sales-filter") / "sales.xlsx"
+        verify(filtered, False, filtered=True)
         failures = []
         for name in ("mouse", "reverse", "handle"):
             try:
