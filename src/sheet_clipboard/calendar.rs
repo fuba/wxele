@@ -42,7 +42,7 @@ pub(super) fn detect<'a>(
 ) -> Option<FillLane<'a>> {
     let first = cell_at(0);
     if first.value_type == 2 {
-        return weekday(length, cell_at);
+        return labels(length, cell_at);
     }
     let serial = |cell: &Cell| {
         if cell.value_type != 1 || cell.input.starts_with('=')
@@ -82,29 +82,87 @@ pub(super) fn detect<'a>(
     Some(FillLane::Months(MonthSeries { system, first_month, step, day, time: start.fract() }))
 }
 
-fn weekday<'a>(length: u32, cell_at: impl Fn(u32) -> &'a Cell) -> Option<FillLane<'a>> {
-    const LISTS: &[[&str; 7]] = &[
-        ["日", "月", "火", "水", "木", "金", "土"],
-        ["日曜", "月曜", "火曜", "水曜", "木曜", "金曜", "土曜"],
-        ["日曜日", "月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日"],
-        ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
-        ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
-    ];
-    let first = cell_at(0).input.as_str();
-    let (list, start) = LISTS.iter().find_map(|list| {
-        Some((list, list.iter().position(|&name| name == first)? as i64))
-    })?;
-    let mut step = 1;
-    for i in 0..length {
-        let cell = cell_at(i);
-        if cell.value_type != 2 || cell.has_current_phonetic() || !cell.rich_text_runs.is_empty() {
-            return None;
+// Each list is a closed cycle. Only explicit year labels carry into a new
+// year. A bare "Q4" wraps to "Q1" without changing the text format.
+const CYCLES: &[&[&str]] = &[
+    &["日", "月", "火", "水", "木", "金", "土"],
+    &["日曜", "月曜", "火曜", "水曜", "木曜", "金曜", "土曜"],
+    &["日曜日", "月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日"],
+    &["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+    &["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
+    &["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"],
+    &["01月", "02月", "03月", "04月", "05月", "06月", "07月", "08月", "09月", "10月", "11月", "12月"],
+    &["１月", "２月", "３月", "４月", "５月", "６月", "７月", "８月", "９月", "１０月", "１１月", "１２月"],
+    &["０１月", "０２月", "０３月", "０４月", "０５月", "０６月", "０７月", "０８月", "０９月", "１０月", "１１月", "１２月"],
+    &["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
+    &["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
+    &["Q1", "Q2", "Q3", "Q4"],
+    &["Ｑ１", "Ｑ２", "Ｑ３", "Ｑ４"],
+    &["第1四半期", "第2四半期", "第3四半期", "第4四半期"],
+    &["第１四半期", "第２四半期", "第３四半期", "第４四半期"],
+];
+
+pub(super) struct LabelSeries {
+    names: &'static [&'static str],
+    year_separator: Option<&'static str>,
+    start: i64,
+    step: i64,
+}
+
+impl LabelSeries {
+    pub(super) fn input(&self, offset: i64) -> Option<String> {
+        let index = self.start + self.step * offset;
+        let count = self.names.len() as i64;
+        let label = self.names[index.rem_euclid(count) as usize];
+        if let Some(separator) = self.year_separator {
+            let year = index.div_euclid(count);
+            if !(1..=9999).contains(&year) { return None; }
+            Some(format!("{year:04}{separator}{label}"))
+        } else {
+            Some(label.to_owned())
         }
-        let index = list.iter().position(|&name| name == cell.input)? as i64;
-        if i == 1 { step = index - start; }
-        if (start + step * i64::from(i)).rem_euclid(7) != index { return None; }
     }
-    Some(FillLane::Weekday(list, start, step))
+}
+
+fn label_parts(cell: &Cell) -> Option<(i64, Option<&'static str>, &str)> {
+    if cell.value_type != 2 || cell.has_current_phonetic() || !cell.rich_text_runs.is_empty() {
+        return None;
+    }
+    let text = cell.input.as_str();
+    if let Some(digits) = text.get(..4).filter(|s| s.bytes().all(|b| b.is_ascii_digit())) {
+        let year = digits.parse::<i64>().ok()?;
+        if year == 0 { return None; }
+        for sep in ["年度", "年", "-", " "] {
+            if let Some(label) = text[4..].strip_prefix(sep) {
+                if (sep == "年" && label.ends_with('月')) || label.ends_with("四半期")
+                    || label.starts_with(['Q', 'Ｑ'])
+                {
+                    return Some((year, Some(sep), label));
+                }
+            }
+        }
+    }
+    Some((0, None, text))
+}
+
+fn labels<'a>(length: u32, cell_at: impl Fn(u32) -> &'a Cell) -> Option<FillLane<'a>> {
+    let (year, separator, first) = label_parts(cell_at(0))?;
+    CYCLES.iter().find_map(|&names| {
+        let count = names.len() as i64;
+        let start = year * count + names.iter().position(|&name| name == first)? as i64;
+        let mut step = 1;
+        for i in 1..length {
+            let (year, sep, text) = label_parts(cell_at(i))?;
+            if sep != separator { return None; }
+            let index = year * count + names.iter().position(|&name| name == text)? as i64;
+            if i == 1 { step = index - start; }
+            let expected = start + step * i64::from(i);
+            if index != if sep.is_some() { expected } else { expected.rem_euclid(count) } {
+                return None;
+            }
+        }
+        Some(FillLane::Labels(LabelSeries { names, year_separator: separator, start, step }))
+    })
 }
 
 #[cfg(test)]
@@ -170,6 +228,43 @@ mod tests {
             for (row, value) in [(1,day), (2,"59"), (3,weekday), (4,"'金"), (5,"=1+2")] {
                 assert_eq!(sheets[0].cell(row,col).unwrap().input, value);
             }
+        }
+    }
+}
+
+#[test]
+fn period_headers_fill_forward_and_backward_without_changing_product_codes() {
+    use crate::{model::{Document, Content, Kind}, sheet_clipboard::CopyBuffer};
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+    let cases = [
+        ("11月","12月","10月","1月"),
+        ("１２月","０１月","１１月","０２月"),
+        ("2024年12月","2025年1月","2024年11月","2025年2月"),
+        ("2024年度第3四半期","2024年度第4四半期","2024年度第2四半期","2025年度第1四半期"),
+        ("2025-Q1","2024-Q4","2025-Q2","2024-Q3"),
+        ("第４四半期","第１四半期","第３四半期","第２四半期"),
+        ("Q2","Q4","Q4","Q2"),
+        ("Oct","Dec","Aug","Feb"),
+        ("November","December","October","January"),
+        ("商品011","商品012","商品010","商品013"),
+    ];
+    for (i, (a,b,_,_)) in cases.iter().enumerate() {
+        let row = i as u32 + 1;
+        sheets[0].ensure_cell(row,2).input = a.to_string();
+        sheets[0].ensure_cell(row,3).input = b.to_string();
+    }
+    doc.recalculate();
+    let last = cases.len() as u32;
+    let buffer = CopyBuffer::copy(&doc, 0, (1,2,last,3)).unwrap();
+    for col in [1,4,5] {
+        buffer.fill_into(&mut doc, 0, (1,col,last,col), col == 5).unwrap();
+    }
+    doc.recalculate();
+    let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+    for (i, (a,_,before,after)) in cases.iter().enumerate() {
+        for (col, expected) in [(1,before),(4,after),(5,a)] {
+            assert_eq!(&sheets[0].cell(i as u32+1,col).unwrap().input, expected, "{a}");
         }
     }
 }

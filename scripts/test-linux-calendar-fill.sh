@@ -27,7 +27,9 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
         if row <= 2:
             day, weekday = [('2024-01-31','土曜日'), ('2024-02-29','日曜日')][row-1]
             values = f'<c r="A{row}" t="d"><v>{day}</v></c><c r="B{row}" t="inlineStr"><is><t>{weekday}</t></is></c>'
-        rows += f'<row r="{row}">{values}<c r="C{row}"><v>{row}</v></c></row>'
+            for col, label in [('C',f'{10+row}月'), ('D',f'2024年度第{2+row}四半期'), ('E',f'2024年{10+row}月')]:
+                values += f'<c r="{col}{row}" t="inlineStr"><is><t>{label}</t></is></c>'
+        rows += f'<row r="{row}">{values}<c r="F{row}"><v>{row}</v></c></row>'
     z.writestr('xl/worksheets/sheet1.xml', f'<worksheet xmlns="{s}"><sheetData>{rows}</sheetData></worksheet>')
 PY
 "$1" --open "$book" &
@@ -36,7 +38,7 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1440 900
 sleep 1
-xdotool key --delay 180 ctrl+Home shift+Right shift+Down
+xdotool key --delay 180 ctrl+Home shift+Right shift+Right shift+Right shift+Right shift+Down
 sleep 0.5
 read -r hx hy < <(python3 - "$window" <<'PY'
 import ctypes as c,sys
@@ -63,14 +65,17 @@ python3 - "$scratch/result.json" <<'PY'
 import datetime,json,sys
 cells=json.load(open(sys.argv[1]))['content']['Sheets'][0]['cells']
 for i in range(1,6):
-    print(i,[(cells.get(k+str(i),{}).get('input'),cells.get(k+str(i),{}).get('display')) for k in 'AB'])
+    print(i,[(cells.get(k+str(i),{}).get('input'),cells.get(k+str(i),{}).get('display')) for k in 'ABCDE'])
 for row,day,weekday in [(3,'2024-03-31','月曜日'),(4,'2024-04-30','火曜日'),(5,'2024-05-31','水曜日')]:
     assert cells[f'B{row}']['display']==weekday
+    assert cells[f'C{row}']['display']==f'{row-2}月'
+    assert cells[f'D{row}']['display']==f'2025年度第{row-2}四半期'
+    assert cells[f'E{row}']['display']==f'2025年{row-2}月'
     assert cells[f'A{row}']['display']==day
     assert float(cells[f'A{row}']['input'])==(datetime.date.fromisoformat(day)-datetime.date(1899,12,30)).days
 PY
 # Reuse the same two seed rows and explicitly request a plain repeated copy.
-xdotool key --delay 250 ctrl+z ctrl+Home shift+Right shift+Down
+xdotool key --delay 250 ctrl+z ctrl+Home shift+Right shift+Right shift+Right shift+Right shift+Down
 sleep 0.5
 xdotool mousemove --window "$window" "$hx" "$hy"
 xdotool keydown ctrl
@@ -89,7 +94,7 @@ sleep 1
 python3 - "$scratch/repeat.json" <<'PY'
 import json, sys
 cells=json.load(open(sys.argv[1]))['content']['Sheets'][0]['cells']
-for k in 'AB':
+for k in 'ABCDE':
     for row in [1,2]:
         assert cells[f'{k}{row+2}']['display']==cells[f'{k}{row}']['display'], (k,row)
     assert not cells.get(k+'5',{}).get('input')

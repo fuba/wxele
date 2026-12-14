@@ -124,7 +124,7 @@ struct FillSeries<'a> {
 enum FillLane<'a> {
     Numeric(f64, f64),
     Months(calendar::MonthSeries),
-    Weekday(&'static [&'static str; 7], i64, i64),
+    Labels(calendar::LabelSeries),
     Text(TextNumber<'a>, i128, usize),
 }
 
@@ -202,9 +202,8 @@ impl FillSeries<'_> {
         Some(match lane {
             FillLane::Months(series) => series.input(offset)
                 .ok_or_else(|| "日付がブックの日付範囲を超えています".into()),
-            FillLane::Weekday(names, first, step) => {
-                Ok(names[(first + step * offset).rem_euclid(7) as usize].to_owned())
-            }
+            FillLane::Labels(series) => series.input(offset)
+                .ok_or_else(|| "年が1～9999の範囲を超えています".into()),
             FillLane::Numeric(first, step) => {
                 let value = step.mul_add(offset as f64, *first);
                 if !value.is_finite() {
