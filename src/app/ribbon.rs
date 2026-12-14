@@ -9529,15 +9529,17 @@ impl App {
                 });
                 groups = groups
                     .push(group(
-                        "見出しレベル",
+                        "見出し階層",
                         row![pick_list(labels, current, move |label| {
                             let index = labels.iter().position(|&value| value == label).unwrap();
                             Message::ParagraphOutline((index as u8).checked_sub(1))
                         })
                         .placeholder("混在")
-                        .text_size(13)
-                        .padding(4)
-                        .width(100)],
+                        .text_size(16)
+                        .padding(5)
+                        .width(108)]
+                        .height(60)
+                        .align_y(iced::Alignment::Center),
                     ))
                     .push(separator())
                     .push(group(
