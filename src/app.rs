@@ -20692,6 +20692,52 @@ mod format_editor_tests {
         assert_eq!(ps[1].format.line, Some(ParagraphLineSpacing::Exact(20.)));
     }
     #[test]
+    fn word_outline_selection_roundtrips_and_creates_pdf_bookmarks() {
+        use text_editor::{Cursor, Position};
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Document));
+        let _ = app.update(Message::Editor(text_editor::Action::Edit(
+            text_editor::Edit::Paste(std::sync::Arc::new("報告書\n実績\n説明".into())),
+        )));
+        assert_eq!(ui_runtime::word_outline_labels()[9], "見出し 9");
+        app.editor.move_to(Cursor {
+            position: Position { line: 2, column: 0 },
+            selection: Some(Position { line: 0, column: 0 }),
+        });
+        let start = app.tabs[app.active].undo.len();
+        for _ in 0..2 {
+            let _ = app.update(Message::ParagraphOutline(Some(1)));
+        }
+        assert_eq!(app.tabs[app.active].undo.len(), start + 1);
+        let _ = app.update(Message::ParagraphOutline(None));
+        let Content::Text(ps) = &app.doc().content else { panic!() };
+        assert!(ps.iter().all(|p| p.format.outline_level.is_none()));
+        let _ = app.update(Message::Undo);
+        app.editor.move_to(Cursor {
+            position: Position { line: 0, column: 0 },
+            selection: None,
+        });
+        let _ = app.update(Message::ParagraphOutline(Some(0)));
+        let mut reopened = formats::docx::read(formats::docx::write(app.doc()).unwrap()).unwrap();
+        reopened.recalculate();
+        let Content::Text(ps) = &reopened.content else { panic!() };
+        assert_eq!(ps.iter().map(|p| p.format.outline_level).collect::<Vec<_>>(),
+            [Some(0), Some(1), None]);
+        let mut engine = layout::TextEngine::default();
+        let pages = layout::print_pages_for(&reopened, &mut engine, layout::PrintScope::Workbook).unwrap();
+        let entries = pages.iter().flat_map(|page| &page.draws).filter_map(|draw| match draw {
+            layout::Draw::OutlineHeading { title, level, .. } => Some((title.as_str(), *level)),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert_eq!(entries, [("報告書", 0), ("実績", 1)]);
+        let pdf = std::env::temp_dir().join(format!("outline-{}.pdf", new_chart_id()));
+        crate::pdf::export(&pages, &mut engine, &pdf).unwrap();
+        let bytes = std::fs::read(&pdf).unwrap();
+        std::fs::remove_file(pdf).unwrap();
+        assert!(bytes.windows(9).any(|w| w == b"/Outlines"));
+    }
+
+    #[test]
     fn word_paragraph_direction_updates_the_current_paragraph_and_roundtrips() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Document));
@@ -41371,6 +41417,7 @@ pub enum Message {
         right_to_left: Option<bool>,
     },
     ParagraphAlign(ParagraphAlignment),
+    ParagraphOutline(Option<u8>),
     WordParagraphDirection(bool),
     ParagraphContextualSpacing(bool),
     ParagraphWordWrap(Option<bool>),
@@ -57556,6 +57603,28 @@ impl App {
                     }
                     self.paragraph_spacing_units[side] = unit;
                     self.paragraph_spacing_dirty[side] = true;
+                }
+            }
+            Message::ParagraphOutline(level) => {
+                if self.doc().read_only {
+                    self.status = "読み取り専用の文書です".into();
+                    return Task::none();
+                }
+                if level.is_none_or(|value| value < 9)
+                    && let Some(range) = self.document_paragraph_range()
+                    && let Content::Text(paragraphs) = &self.doc().content
+                    && paragraphs[range.clone()]
+                        .iter()
+                        .any(|p| p.format.outline_level != level)
+                {
+                    self.checkpoint(false);
+                    if let Content::Text(paragraphs) = &mut self.doc_mut().content {
+                        for paragraph in &mut paragraphs[range] {
+                            paragraph.format.outline_level = level;
+                        }
+                    }
+                    self.preview = false;
+                    self.persist();
                 }
             }
             Message::ParagraphAlign(alignment) => {

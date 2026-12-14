@@ -479,6 +479,15 @@ pub extern "C" fn chart_trendline_spec(index: u32, part: u32) -> u64 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn word_outline_label(index: u32) -> u64 {
+    let labels = [
+        "本文", "見出し 1", "見出し 2", "見出し 3", "見出し 4",
+        "見出し 5", "見出し 6", "見出し 7", "見出し 8", "見出し 9",
+    ];
+    word_decoration_string(labels.get(index as usize).copied().unwrap_or(""))
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn word_paragraph_direction(index: u32, part: u32) -> u64 {
     static LTR: [[u8; 5]; 5] = [
         line(4, 5, 20, 5),

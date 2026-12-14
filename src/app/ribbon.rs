@@ -9519,7 +9519,27 @@ impl App {
             "段落の書式" => {
                 let line_breaking_enabled =
                     !self.doc().read_only && self.document_paragraph_range().is_some();
+                let labels = ui_runtime::word_outline_labels();
+                let current = self.document_paragraph_range().and_then(|range| {
+                    let Content::Text(paragraphs) = &self.doc().content else { return None };
+                    let mut levels = paragraphs[range].iter().map(|p| p.format.outline_level);
+                    let level = levels.next()?;
+                    if !levels.all(|value| value == level) { return None; }
+                    labels.get(level.map_or(0, |n| usize::from(n) + 1)).copied()
+                });
                 groups = groups
+                    .push(group(
+                        "見出しレベル",
+                        row![pick_list(labels, current, move |label| {
+                            let index = labels.iter().position(|&value| value == label).unwrap();
+                            Message::ParagraphOutline((index as u8).checked_sub(1))
+                        })
+                        .placeholder("混在")
+                        .text_size(13)
+                        .padding(4)
+                        .width(100)],
+                    ))
+                    .push(separator())
                     .push(group(
                         "折り返し",
                         row![

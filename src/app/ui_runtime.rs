@@ -235,6 +235,7 @@ struct UiRuntime {
     sheet_scroll_track: TypedFunc<(f32, f32, f32, i32), i32>,
     sheet_scroll_seek: TypedFunc<(f32, f32, f32, u32, i32), u32>,
     shortcut: TypedFunc<(u32, u32), u32>,
+    word_outline_label: TypedFunc<u32, u64>,
     word_shortcut: TypedFunc<u32, u32>,
     show_target: TypedFunc<(u32, u32, u32), u32>,
     preview_page: TypedFunc<(u64, u64, i32), u64>,
@@ -552,6 +553,7 @@ impl UiRuntime {
             sheet_scroll_track: instance.get_typed_func(&store, "sheet_scroll_track")?,
             sheet_scroll_seek: instance.get_typed_func(&store, "sheet_scroll_seek")?,
             shortcut: instance.get_typed_func(&store, "keyboard_shortcut")?,
+            word_outline_label: instance.get_typed_func(&store, "word_outline_label")?,
             word_shortcut: instance.get_typed_func(&store, "word_shortcut")?,
             show_target: instance.get_typed_func(&store, "show_target")?,
             preview_page: instance.get_typed_func(&store, "preview_page")?,
@@ -891,6 +893,19 @@ pub(super) fn preview_layout(page: [f32; 2], viewport: [f32; 2], zoom: u32) -> P
             background: *background,
             raster_scale: pixels(raster_scale),
         }
+    })
+}
+
+pub(super) fn word_outline_labels() -> [&'static str; 10] {
+    static LABELS: [OnceLock<String>; 10] = [const { OnceLock::new() }; 10];
+    std::array::from_fn(|index| {
+        LABELS[index].get_or_init(|| {
+            UI.with_borrow_mut(|ui| {
+                let label = ui.word_outline_label.call(&mut ui.store, index as u32)
+                    .expect("read paragraph outline level from Wasm");
+                ui.text(label)
+            })
+        }).as_str()
     })
 }
 
