@@ -17961,13 +17961,15 @@ pub(super) fn header_footer_element(root: &Element, print: &PrintSettings) -> El
             }
             continue;
         };
+        let codes = crate::header_footer::field_codes(value);
+        let value = codes.as_ref();
         let child = element
             .elements_mut()
             .find(|child| child.local() == *name && child.namespace_uri() == namespace.as_deref());
         let preserve_space = value.starts_with(char::is_whitespace)
             || value.ends_with(char::is_whitespace);
         if let Some(child) = child {
-            if crate::header_footer::decode_xml_text(&child.text()) != *value {
+            if crate::header_footer::decode_xml_text(&child.text()) != value {
                 child.children = vec![Node::Text(crate::header_footer::encode_xml_text(value))];
                 if preserve_space {
                     child.set("xml:space", "preserve");

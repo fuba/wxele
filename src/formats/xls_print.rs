@@ -1602,6 +1602,7 @@ pub(super) fn write(
         }
     }
     for (id, value) in [(0x14, &p.header), (0x15, &p.footer)] {
+        let value = crate::header_footer::field_codes(value);
         let units: Vec<_> = value.encode_utf16().collect();
         if units.len() > 255 {
             return Err("xls ヘッダー/フッターはUTF-16で255文字以内です".into());
@@ -2230,6 +2231,7 @@ pub(super) fn write_header_footer(sheet: &Sheet, out: &mut Vec<u8>) -> Result<()
         | (u16::from(p.header_align_with_margins) << 3);
     payload[28..30].copy_from_slice(&flags.to_le_bytes());
     for (i, text) in values.into_iter().enumerate() {
+        let text = crate::header_footer::field_codes(text);
         let units = text.encode_utf16().collect::<Vec<_>>();
         if units.len() > 255 {
             return Err("xls 先頭/偶数ヘッダーはUTF-16で255文字以内です".into());

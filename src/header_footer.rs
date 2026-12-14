@@ -513,6 +513,54 @@ fn picture_codes_follow_header_parsing_after_an_unclosed_font() {
     assert!(!has_picture_at("&L&\"A&G,Bold\"タイトル", 0));
 }
 
+/// Accept named fields pasted from a page setup editor. Skip escaped ampersands
+/// and quoted font names. Bound the lookahead even for incomplete fields.
+pub(crate) fn field_codes(value: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    if !value.contains("&[") {
+        return Cow::Borrowed(value);
+    }
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.char_indices();
+    let mut copied = 0;
+    while let Some((start, ch)) = chars.next() {
+        if ch != '&' {
+            continue;
+        }
+        match chars.next() {
+            Some((_, '"')) => {
+                chars.by_ref().find(|&(_, c)| c == '"');
+            }
+            Some((_, '[')) => {
+                let tail = chars.as_str();
+                let Some(end) = tail.bytes().take(48).position(|b| b == b']') else {
+                    continue;
+                };
+                let code = match tail[..end].to_ascii_lowercase().as_str() {
+                    "page" | "ページ番号" | "ページ" => "&P",
+                    "pages" | "総ページ数" | "ページ数" => "&N",
+                    "sheet" | "tab" | "シート名" => "&A",
+                    "file" | "ファイル名" => "&F",
+                    "path" | "パス" => "&Z",
+                    "date" | "日付" => "&D",
+                    "time" | "時刻" => "&T",
+                    _ => continue,
+                };
+                out.push_str(&value[copied..start]);
+                out.push_str(code);
+                copied = start + 2 + end + 1;
+                chars.by_ref().find(|&(_, c)| c == ']');
+            }
+            _ => {}
+        }
+    }
+    if copied == 0 {
+        return Cow::Borrowed(value);
+    }
+    out.push_str(&value[copied..]);
+    Cow::Owned(out)
+}
+
 pub(crate) fn parse_with_images(
     value: &str,
     fields: &Fields<'_>,
@@ -524,6 +572,8 @@ pub(crate) fn parse_with_images(
     if value.len() > 65536 {
         return Err("ヘッダー/フッターが64KiBを超えます".into());
     }
+    let expanded = field_codes(value);
+    let value = expanded.as_ref();
     let mut sections: [Vec<(Run, Option<&ThemeFont>)>; 3] = Default::default();
     let mut styles = [base_style(), base_style(), base_style()];
     let mut theme_fonts = [None; 3];
@@ -596,6 +646,7 @@ pub(crate) fn parse_with_images(
                     *script = 0;
                 }
             }
+            '[' => literal = Some("&[".into()),
             '&' => literal = Some("&".to_string()),
             'P' | 'N' => {
                 let page_number = code == 'P';
@@ -2403,6 +2454,28 @@ fn oversized_footer_image_keeps_right_and_bottom_anchors() {
 
 #[cfg(test)]
 #[test]
+fn named_fields_respect_literals_font_names_and_offsets() {
+    assert_eq!(
+        field_codes(r#"&L&"A&[Page],Bold"&&[Page] &&&[Time]&R&[Path]&[File] &[Tab] &[Date]"#),
+        r#"&L&"A&[Page],Bold"&&[Page] &&&T&R&Z&F &A &D"#,
+    );
+    let fields = Fields {
+        page: 3, total: 7, sheet: "売上", file: "a.xls", directory: "",
+        date: "2026/12/15", time: "12:30",
+    };
+    let runs = parse(
+        "&C&[シート名] &[PAGE]+2/&[総ページ数] &&[Page] &[不明] &[日付] &[時刻]",
+        &fields,
+        &Theme::new(None),
+    ).unwrap();
+    assert_eq!(
+        runs[1].iter().map(|r| r.text.as_str()).collect::<String>(),
+        "売上 5/7 &[Page] &[不明] 2026/12/15 12:30"
+    );
+}
+
+#[cfg(test)]
+#[test]
 fn spreadsheet_numbering_and_header_variants_follow_the_print_scope_after_reload() {
     let mut original = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut original.content else {
@@ -2413,12 +2486,12 @@ fn spreadsheet_numbering_and_header_variants_follow_the_print_scope_after_reload
     first.range = "A1:C1".into();
     first.column_breaks = vec![1, 2];
     first.first_page_number = Some(32_767);
-    first.header = "&CODD &P/&N".into();
+    first.header = "&CODD &[Page]/&[Pages]".into();
     first.header_footer_variants = Some(HeaderFooterVariants {
         different_first: true,
         different_odd_even: true,
-        first_header: "&CFIRST &P/&N".into(),
-        even_header: "&CEVEN &P/&N".into(),
+        first_header: "&CFIRST &[ページ番号]/&[総ページ数]".into(),
+        even_header: "&CEVEN &[Page]/&N".into(),
         ..Default::default()
     });
     let mut next = Sheet::new("続き");
@@ -2461,6 +2534,11 @@ fn spreadsheet_numbering_and_header_variants_follow_the_print_scope_after_reload
         let mut doc = original.clone();
         crate::formats::save(&mut doc, &path).unwrap();
         let doc = crate::formats::open(&path).unwrap();
+        let Content::Sheets(saved) = &doc.content else { unreachable!() };
+        assert_eq!(saved[0].print.header, "&CODD &P/&N");
+        let variants = saved[0].print.header_footer_variants.as_ref().unwrap();
+        assert_eq!(variants.first_header, "&CFIRST &P/&N");
+        assert_eq!(variants.even_header, "&CEVEN &P/&N");
         assert_eq!(
             text(&crate::layout::pages(&doc, &mut engine).unwrap()),
             [
