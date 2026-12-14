@@ -10261,6 +10261,37 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn saved_filter_clear_preserves_excluded_values_and_styles() {
+        let mut app = app();
+        app.tabs[app.active].doc = saved_filter_workbook();
+        app.sync_cell();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        for r in 2..=4 {
+            ss[0].ensure_cell(r, 2).style.bold = true;
+        }
+        app.select_cells((2, 2), (4, 2));
+        let _ = app.update(Message::ClearCellFormatting);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!([2,3,4].map(|r| ss[0].cell(r,2).unwrap().style.bold), [false,true,false]);
+        let _ = app.update(Message::Clear);
+        let _ = app.update(Message::Clear);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cells["B3"].input, "500");
+        assert!(ss[0].cells["B3"].style.bold);
+        for row in [2,4] {
+            assert!(ss[0].cell(row, 2).is_none_or(|c| c.input.is_empty()));
+        }
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cells["B2"].input, "10");
+        assert_eq!(ss[0].cells["B4"].input, "20");
+        assert!(!ss[0].cells["B4"].style.bold);
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert!(ss[0].cells["B4"].style.bold);
+    }
+
+    #[test]
     fn saved_filter_pastes_skip_hidden_rows_and_stop_before_totals() {
         let mut app = app();
         app.capture_path = Some("no-native-clipboard.png".into());
@@ -54412,11 +54443,15 @@ impl App {
                 let (top, left, bottom, right) = self.selected_range();
                 let (rows, columns) = self.doc().sheet_cell_limits();
                 let visible = self.filtered_sheet_rows(sheet);
-                let allowed = |row: &u32| visible.as_ref().is_none_or(|rows| rows.contains(row));
+                let allowed = |row: &u32, excluded: &std::collections::BTreeSet<u32>| {
+                    !excluded.contains(row) && visible.as_ref().is_none_or(|rows| rows.contains(row))
+                };
                 let clear_rows = left == 1 && right == columns;
-                let clear_columns = visible.is_none() && top == 1 && bottom == rows;
+                // Removing the column default would also restyle excluded records.
+                let clear_columns = visible.is_none() && sheet.filtered_print_rows.is_empty()
+                    && top == 1 && bottom == rows;
                 let clears_defaults = (clear_rows
-                    && sheet.row_styles.range(top..=bottom).any(|(row, _)| allowed(row)))
+                    && sheet.row_styles.range(top..=bottom).any(|(row, _)| allowed(row, &sheet.filtered_print_rows)))
                     || (clear_columns && sheet.column_styles.range(left..=right).next().is_some());
                 let merge_anchors =
                     crate::cells::intersecting_merge_anchors(sheet, (top, left, bottom, right));
@@ -54426,7 +54461,7 @@ impl App {
                     .iter()
                     .filter_map(|(address, cell)| {
                         let (row, col) = parse_address(address)?;
-                        if !allowed(&row) || !(merge_anchors.contains(&(row, col))
+                        if !allowed(&row, &sheet.filtered_print_rows) || !(merge_anchors.contains(&(row, col))
                             || (top..=bottom).contains(&row) && (left..=right).contains(&col))
                         {
                             return None;
@@ -54455,7 +54490,7 @@ impl App {
                     if clear_rows {
                         sheet
                             .row_styles
-                            .retain(|row, _| !allowed(row) || !(top..=bottom).contains(row));
+                            .retain(|row, _| !allowed(row, &sheet.filtered_print_rows) || !(top..=bottom).contains(row));
                     }
                     if clear_columns {
                         sheet
@@ -54483,26 +54518,28 @@ impl App {
                     return Task::none();
                 };
                 let filtered = self.filtered_sheet_rows(&sheets[si]);
-                let target = |address: &str, cell: &Cell| {
+                let target = |address: &str, cell: &Cell, excluded: &std::collections::BTreeSet<u32>| {
                     (!cell.input.is_empty() || cell.phonetic_text.is_some())
                         && parse_address(address).is_some_and(|(row, col)| {
                             (top..=bottom).contains(&row)
                                 && (left..=right).contains(&col)
+                                && !excluded.contains(&row)
                                 && filtered.as_ref().is_none_or(|rows| rows.contains(&row))
                         })
                 };
                 if !sheets[si]
                     .cells
                     .iter()
-                    .any(|(address, cell)| target(address, cell))
+                    .any(|(address, cell)| target(address, cell, &sheets[si].filtered_print_rows))
                 {
                     self.sync_cell();
                     return self.resume_grid_entry(quick_entry);
                 }
                 self.checkpoint_sheet_selection();
                 if let Content::Sheets(sheets) = &mut self.doc_mut().content {
-                    for (address, cell) in &mut sheets[si].cells {
-                        if !target(address, cell) {
+                    let sheet = &mut sheets[si];
+                    for (address, cell) in &mut sheet.cells {
+                        if !target(address, cell, &sheet.filtered_print_rows) {
                             continue;
                         }
                         if cell.input.starts_with('=') {

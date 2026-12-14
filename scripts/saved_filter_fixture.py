@@ -18,7 +18,7 @@ def create(book, tail):
             dst.writestr(name, data)
 
 
-def verify(book, tail):
+def verify(book, tail, cleared=False):
     with zipfile.ZipFile(book) as z:
         sheet = ET.fromstring(z.read('xl/worksheets/wxele-sheet1.xml'))
     def check(label, actual, expected):
@@ -35,6 +35,14 @@ def verify(book, tail):
     total = '2000' if tail else '3700'
     cells = {c.get('r'): (c.findtext('{*}f'), c.findtext('{*}v'))
              for c in sheet.findall('.//{*}c')}
+    if cleared:
+        check("selection", sheet.find(".//{*}selection").get("sqref"), "C2:C4")
+        for row, value in enumerate((None, '800', None), 2):
+            check(f"C{row}", cells.get(f"C{row}", (None, None)), (None, value))
+            check(f"D{row}", cells.get(f"D{row}"), (f"B{row}*C{row}", '4000' if row == 3 else '0'))
+        check("D5", cells.get("D5"), ("SUM(D2:D4)", "4000"))
+        print("Filtered clear preserved C3 and total 4000", flush=True)
+        return
     for row, value in enumerate(('1200', '800', '2500'), 2):
         check(f"C{row}", cells.get(f"C{row}"), (None, value))
     for ref, formula, value in [('C5', 'SUBTOTAL(109,C2:C4)', total), ('D5', 'SUM(D2:D4)', '12600')]:

@@ -240,6 +240,11 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         }
     } else if mode == "--sales-filter-key" {
         // Start at A1. Open the menu after setting up the private key state.
+    } else if mode == "--sales-filter-clear" {
+        // Start at C2. Shift+Down will extend to C4 across hidden row 3.
+        for (key, scan) in [(0x27, 0x14d), (0x27, 0x14d), (0x28, 0x150)] {
+            press(key, scan);
+        }
     } else if mode == "--sales-subtotal" {
         // C5, below the saved auto-filter. Down skips the hidden last row.
         for (key, scan) in [(0x27, 0x14d), (0x27, 0x14d), (0x28, 0x150), (0x28, 0x150), (0x28, 0x150)] {
@@ -260,8 +265,13 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             return false;
         }
     }
-    let chord = |alt: bool, key, scan: isize| {
-        let (modifier, left, code) = if alt { (0x12, 0xa4, 0x38) } else { (0x11, 0xa2, 0x1d) };
+    let chord = |modifier: usize, key, scan: isize| {
+        let (left, code) = match modifier {
+            0x10 => (0xa0, 0x2a), // Shift
+            0x11 => (0xa2, 0x1d), // Ctrl
+            0x12 => (0xa4, 0x38), // Alt
+            _ => return false,
+        };
         if AttachThreadInput(GetCurrentThreadId(), tid, 1) == 0 {
             return false;
         }
@@ -287,16 +297,21 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         delay(120);
         AttachThreadInput(GetCurrentThreadId(), tid, 0) != 0 && cleared && pressed && released
     };
-    let ctrl = |key, scan| chord(false, key, scan);
-    let filled = if mode == "--sales-filter-key" {
-        let opened = chord(true, 0x28, 0x150);
+    let ctrl = |key, scan| chord(0x11, key, scan);
+    let filled = if mode == "--sales-filter-clear" {
+        let selected = chord(0x10, 0x28, 0x150);
+        press(0x2e, 0x153);
+        press(0x2e, 0x153);
+        selected
+    } else if mode == "--sales-filter-key" {
+        let opened = chord(0x12, 0x28, 0x150);
         // Home, Down, Enter chooses Tiếng Việt. Edit its quantity in B4.
         for (key, scan) in [(0x24, 0x147), (0x28, 0x150), (13, 28), (0x27, 0x14d), (0x37, 8), (13, 28)] {
             press(key, scan);
         }
         opened
     } else if mode == "--sales-subtotal" {
-        chord(true, 0xbb, 0x0d)
+        chord(0x12, 0xbb, 0x0d)
     } else if matches!(mode, "--sales-handle" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") {
         true
     } else if mode == "--sales-right" {
@@ -359,10 +374,10 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().collect();
     let editing = match &args[1..] {
         [_, _, _] => false,
-        [_, _, _, flag] if matches!(flag.as_str(), "--sales-filter-key" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") => true,
+        [_, _, _, flag] if matches!(flag.as_str(), "--sales-filter-clear" | "--sales-filter-key" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
+                "Usage: check.exe bundle input new-output-directory [--sales-filter-clear|--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
             ))
         }
     };

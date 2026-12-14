@@ -59,7 +59,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
 cells = {c.get('r'): c.findtext('{*}v') for c in sheet.findall('.//{*}c')}
 actual = [cells.get(key) for key in ('C2','C3','C4','C5','D5')]
 print('Prices, blank total cell, grand total:', actual)
-assert actual == [sys.argv[2], '800', sys.argv[3], None, sys.argv[4]]
+assert actual == [sys.argv[2] or None, '800', sys.argv[3] or None, None, sys.argv[4]]
 assert sheet.find(".//{*}row[@r='3']").get('hidden') == '1'
 assert sheet.find('{*}autoFilter').get('ref') == 'A1:D4'
 PY
@@ -72,6 +72,11 @@ PY
     verify 100 200 4700
     # A rejected overflow must not consume an undo step or touch C5.
     prices $'1\n2\n3\n4' ctrl+v
+    keys ctrl+z
+    verify 1200 2500 12600
+    # Select C2:C4 across the excluded row. Clearing twice is one undo step.
+    keys ctrl+Home Right Right Down shift+Down Delete Delete
+    verify '' '' 4000
     keys ctrl+z
     verify 1200 2500 12600
     exit 0

@@ -55,6 +55,13 @@ def main(driver, bundle, fixtures, output, mouse):
         saved_filter_fixture.verify(subtotal, tail=True)
     except check_errors as error:
         failures.append(f"AutoSum: {error}")
+    try:
+        source = output / "clear-source.xlsx"
+        saved_filter_fixture.create(source, tail=False)
+        cleared = run(source, "filter-clear", "--sales-filter-clear") / "sales.xlsx"
+        saved_filter_fixture.verify(cleared, tail=False, cleared=True)
+    except check_errors as error:
+        failures.append(f"filtered clear: {error}")
     images = set()
     for ext in ("xlsx", "xls", "docx", "doc", "pptx", "ppt"):
         source = fixtures / ("edited." + ext)
@@ -78,7 +85,7 @@ def main(driver, bundle, fixtures, output, mouse):
                 failures.append(f"{name}: {error}")
     if failures:
         sys.exit("\n".join(failures))
-    print("Six Windows GUI captures and seven keyboard edits verified.")
+    print("Six Windows GUI captures and eight keyboard edits verified.")
     if mouse:
         print("Column filters, forward and reverse selection, fill handle and column resizing verified.")
 
