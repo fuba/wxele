@@ -8092,6 +8092,7 @@ impl Document {
         let is_1904 = self.date_system == crate::date_format::DateSystem::Excel1904;
         calc.set_date_system_1904(is_1904);
         let mut phonetics = std::collections::HashMap::new();
+        let mut links = crate::formats::xlsx::external::OfflineLinks::default();
         let mut external_cached = 0usize;
         let mut external_missing = 0usize;
         calc.set_text_number_formatter(if is_1904 {
@@ -8125,6 +8126,7 @@ impl Document {
             }
             for (addr, cell) in &sheet.cells {
                 if let Some((r, c)) = parse_address(addr) {
+                    let resolved;
                     let mut value = cell.input.as_str();
                     if cell.original_input.as_deref() == Some(value)
                         && cell.source_sheet_part.is_none()
@@ -8144,6 +8146,16 @@ impl Document {
                                 "#REF!"
                             }
                         };
+                    } else if let Some(package) = self.package.as_deref()
+                        && let Some((formula, missing)) = links.substitute(package, value)
+                    {
+                        if missing {
+                            external_missing += 1;
+                        } else {
+                            external_cached += 1;
+                        }
+                        resolved = formula;
+                        value = &resolved;
                     }
                     let _ = calc.set_user_input(i as u32, r as i32, c as i32, value.to_owned());
                     if cell.original_input.as_deref() == Some(cell.input.as_str())

@@ -1,3 +1,4 @@
+pub(crate) mod external;
 use super::*;
 use crate::header_footer::decode_xml_text as decode_xstring;
 use std::collections::BTreeSet;
@@ -12760,7 +12761,7 @@ fn shared_reference_spans(formula: &str) -> Result<Vec<std::ops::Range<usize>>> 
     let mut spans = Vec::new();
     loop {
         let start = offsets[lexer.get_position() as usize];
-        match lexer.next_token() {
+        match external::next_token(&mut lexer).ok_or("共有数式の外部参照を展開できません")? {
             TokenType::EOF => return Ok(spans),
             TokenType::Reference { .. } | TokenType::Range { .. } => {
                 let end = offsets[lexer.get_position() as usize];

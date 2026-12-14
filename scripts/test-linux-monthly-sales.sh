@@ -38,13 +38,16 @@ with zipfile.ZipFile("examples/売上月報.xlsx") as src, zipfile.ZipFile(sys.a
             elif path == "[Content_Types].xml":
                 data = data.replace(b"</Types>", f'<Override PartName="/xl/{link}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml"/></Types>'.encode())
             elif path == "xl/worksheets/wxele-sheet1.xml":
+                # The stored total is stale. Only the embedded price and the
+                # locally edited quantity can produce the new amount.
+                data = data.replace(b'>B2*C2</f>', b'>B2*[1]Prices!$B9</f>')
                 for row,formula in [(4,'<f t="shared" si="2" ref="C4:C5">[1]Prices!$B2</f>'),(5,'<f t="shared" si="2"/>')]:
                     tag = f'<c r="C{row}" s="4">'.encode()
                     assert tag in data
                     data = data.replace(tag, tag + formula.encode())
         dst.writestr(path, data)
     if offline:
-        dst.writestr("xl/"+link, f'<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="{rel}"><externalBook r:id="rId1"><sheetNames><sheetName val="Prices"/></sheetNames></externalBook></externalLink>')
+        dst.writestr("xl/"+link, f'<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="{rel}"><externalBook r:id="rId1"><sheetNames><sheetName val="Prices"/></sheetNames><sheetDataSet><sheetData sheetId="0"><row r="9"><cell r="B9"><v>1200</v></cell></row></sheetData></sheetDataSet></externalBook></externalLink>')
         dst.writestr("xl/externalLinks/_rels/externalLink1.xml.rels", f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rel}/externalLinkPath" Target="offline-prices.xlsx" TargetMode="External"/></Relationships>')
 PY
     cp "$book" "$scratch/before.xlsx"
@@ -125,6 +128,8 @@ with zipfile.ZipFile(root / "monthly.xlsx") as archive:
     if os.getenv("WXELE_TEST_OFFLINE_PRICES") == "1":
         assert b"offline-prices.xlsx" in archive.read("xl/externalLinks/_rels/externalLink1.xml.rels")
         assert b"Prices" in archive.read("xl/externalLinks/externalLink1.xml")
+        assert sheets[0].find(".//{*}c[@r='D2']/{*}f").text == "B2*[1]Prices!$B9"
+        assert b"<v>1200</v>" in archive.read("xl/externalLinks/externalLink1.xml")
         for row in (4,5):
             cell = sheets[0].find(f".//{{*}}c[@r='C{row}']")
             assert cell.findtext("{*}f") == f"[1]Prices!$B{row-2}"
