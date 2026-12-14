@@ -17734,7 +17734,12 @@ fn append_style(root: &mut Element, c: &Cell, has_style_source: bool) -> Result<
         xf.set("fillId", &i.to_string());
         xf.set("applyFill", "1");
     }
-    if original.is_none_or(|o| o.number_format != style.number_format) {
+    // ISO date cells (t="d") may have a General XF. Once rewritten as a
+    // serial, a copied cell needs the inferred calendar format explicitly.
+    if original.is_none_or(|o| o.number_format != style.number_format)
+        || (matches!(xf.attr("numFmtId"), None | Some("0"))
+            && crate::date_format::is_calendar_format(&style.number_format))
+    {
         let format_id = register_number_format(root, &style.number_format)?;
         xf.set("numFmtId", &format_id.to_string());
         xf.set("applyNumberFormat", "1");

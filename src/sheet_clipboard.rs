@@ -1,3 +1,4 @@
+mod calendar;
 use crate::{Result, formats, model::*};
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -122,6 +123,8 @@ struct FillSeries<'a> {
 
 enum FillLane<'a> {
     Numeric(f64, f64),
+    Months(calendar::MonthSeries),
+    Weekday(&'static [&'static str; 7], i64, i64),
     Text(TextNumber<'a>, i128, usize),
 }
 
@@ -197,6 +200,11 @@ impl FillSeries<'_> {
         };
         let lane = self.lanes.get(lane as usize)?.as_ref()?;
         Some(match lane {
+            FillLane::Months(series) => series.input(offset)
+                .ok_or_else(|| "日付がブックの日付範囲を超えています".into()),
+            FillLane::Weekday(names, first, step) => {
+                Ok(names[(first + step * offset).rem_euclid(7) as usize].to_owned())
+            }
             FillLane::Numeric(first, step) => {
                 let value = step.mul_add(offset as f64, *first);
                 if !value.is_finite() {
@@ -1749,9 +1757,9 @@ impl CopyBuffer {
         let width = self.area.3 - self.area.1 + 1;
         let series = if copy_only || !self.merges.is_empty() {
             None
-        } else if left == self.area.1 && right == self.area.3 && height > 1 {
+        } else if left == self.area.1 && right == self.area.3 {
             Some(self.fill_series(true, height, width))
-        } else if top == self.area.0 && bottom == source_bottom && width > 1 {
+        } else if top == self.area.0 && bottom == source_bottom {
             Some(self.fill_series(false, height, width))
         } else {
             None
@@ -1795,6 +1803,10 @@ impl CopyBuffer {
                     };
                     &self.cells[index as usize]
                 };
+                if let Some(calendar) = calendar::detect(self.date_system, length, cell_at) {
+                    return Some(calendar);
+                }
+                if length == 1 { return None; }
                 if cell_at(0).value_type == 2 {
                     let values = (0..length)
                         .map(|position| TextNumber::parse(cell_at(position)))

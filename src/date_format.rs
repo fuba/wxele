@@ -35,7 +35,7 @@ impl DateSystem {
         }
     }
 
-    fn serial(self, date: NaiveDate) -> Option<f64> {
+    pub(crate) fn serial(self, date: NaiveDate) -> Option<f64> {
         match self {
             Self::Excel1900 => excel1900_serial(date),
             Self::Excel1904 => {
