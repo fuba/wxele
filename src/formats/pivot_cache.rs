@@ -4500,6 +4500,7 @@ fn resize_totals_formula(
 
 pub(crate) struct TableResize {
     record_print_range: Option<String>,
+    validation_sheet: Option<(String, Element)>,
     chart_records: Option<(PrintArea, u32)>,
     pub part: String,
     pub table: Element,
@@ -4534,6 +4535,11 @@ impl TableResize {
                 sheets[sheet].ensure_cell(row, column).input = formula;
             }
         }
+        if let Some((part, xml)) = self.validation_sheet
+            && let Some(package) = doc.package.as_mut()
+        {
+            std::sync::Arc::make_mut(package).put(&part, &xml);
+        }
         doc.pivot_record_edits.insert(
             self.part,
             String::from_utf8(self.table.bytes()).expect("XML is UTF-8"),
@@ -4565,12 +4571,64 @@ pub(crate) fn resize_table_records(
         let headers = plan.table.attr("headerRowCount")
             .and_then(|value| value.trim().parse::<u32>().ok()).unwrap_or(1);
         let totals = u32::from(plan.totals_move.is_some());
-        plan.chart_records = Some((
-            (old.0 + headers, old.1, old.2 - totals, old.3),
-            bottom - totals,
-        ));
+        let body = (old.0 + headers, old.1, old.2 - totals, old.3);
+        let last = bottom - totals;
+        plan.chart_records = Some((body, last));
+        if let Some(package) = doc.package.as_deref()
+            && let Some(part) = sheets[index].source_part.as_deref()
+            && let Some(bytes) = package.parts.get(part)
+            && bytes.windows(15).any(|w| w == b"dataValidations")
+        {
+            let mut xml = package.get(part)?;
+            if resize_record_validations(&mut xml, body, last)? {
+                plan.validation_sheet = Some((part.to_owned(), xml));
+            }
+        }
     }
     Ok(resize)
+}
+
+/// Extend only full detail-column rules. Keep formula anchors and other
+/// sqref members intact, including rules shared with unrelated tables.
+fn resize_record_validations(
+    xml: &mut Element,
+    (first, left, last, right): PrintArea,
+    bottom: u32,
+) -> Result<bool> {
+    use crate::model::{address, range};
+    let Some(rules) = xml.child_mut("dataValidations") else { return Ok(false) };
+    let areas: Vec<_> = rules.elements()
+        .filter(|node| node.local() == "dataValidation")
+        .filter_map(|node| node.attr("sqref"))
+        .flat_map(str::split_whitespace)
+        .filter_map(range)
+        .collect();
+    let mut changed = false;
+    for node in rules.elements_mut().filter(|node| node.local() == "dataValidation") {
+        let Some(original) = node.attr("sqref") else { continue };
+        let mut references = Vec::new();
+        let mut edited = false;
+        for token in original.split_whitespace() {
+            if let Some((a, b, z, d)) = range(token)
+                && a == first && z == last && b >= left && d <= right
+            {
+                if bottom > last && areas.iter().any(|&(r, c, end, col)| {
+                    r <= bottom && end > last && c <= d && col >= b
+                }) {
+                    return Err("追加先に別の入力規則があります。入力規則の範囲を確認してください".into());
+                }
+                references.push(format!("{}:{}", address(a, b), address(bottom, d)));
+                edited = true;
+            } else {
+                references.push(token.to_owned());
+            }
+        }
+        if edited {
+            node.set("sqref", &references.join(" "));
+            changed = true;
+        }
+    }
+    Ok(changed)
 }
 
 fn record_print_range(sheet: &Sheet, old: PrintArea, bottom: u32) -> Result<Option<String>> {
@@ -4857,6 +4915,7 @@ pub(crate) fn resize_table_rows(
     table.set("ref", &reference);
     Ok(Some(TableResize {
         record_print_range: None,
+        validation_sheet: None,
         chart_records: None,
         part: path,
         table,

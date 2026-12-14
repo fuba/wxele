@@ -24,6 +24,13 @@ fi
 xdotool mousemove --window "$window" 393 225 sleep .3 click 1 sleep .6
 if [[ ${2:-} == paste ]]; then
     xdotool key --delay 150 ctrl+Home Down Down Down Down
+    # The second new quantity exceeds the table's limit. Neither row may be added.
+    printf '東京\t4\t100\n大阪\t11\t150' | xclip -selection clipboard -in
+    sleep .4
+    xdotool key ctrl+v sleep .9 key ctrl+c sleep .5
+    copied=$(timeout 4 xclip -selection clipboard -o)
+    echo "After rejected paste: $copied"
+    test "$copied" = "販売実績"
     printf '東京\t4\t100\nViệt 🦀\t6\t150' | xclip -selection clipboard -in
     sleep .4
     xdotool key ctrl+v sleep .9 key ctrl+z sleep .6 key ctrl+y sleep .6

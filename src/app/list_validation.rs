@@ -148,7 +148,10 @@ impl Rule {
 
 impl App {
     fn list_rules(&self, index: usize) -> Option<Rc<Vec<Rule>>> {
-        let doc = self.doc();
+        self.list_rules_for(self.doc(), index)
+    }
+
+    fn list_rules_for(&self, doc: &Document, index: usize) -> Option<Rc<Vec<Rule>>> {
         let Content::Sheets(ss) = &doc.content else {
             return None;
         };
@@ -289,7 +292,7 @@ impl App {
         visible: Option<&std::collections::BTreeSet<u32>>,
         skip_hidden: bool,
     ) -> crate::Result<()> {
-        let Some(rules) = self.list_rules(index) else {
+        let Some(rules) = self.list_rules_for(next, index) else {
             return Ok(());
         };
         let (Content::Sheets(before), Content::Sheets(after)) =

@@ -17,6 +17,15 @@ def create(path, mode):
                     xml = xml.replace('<c r="B3" s="2"><v>5</v>', '<c r="B3" s="2"><v>3</v>')
                 xml = xml.replace("合計", "販売実績").replace('ref="A1:D5"', 'ref="A1:E5"')
                 xml = xml.replace('</row><row r="4"', '<c r="E3"><v>999</v></c></row><row r="4"')
+                rules = """<dataValidations count="2">
+                    <dataValidation type="whole" sqref="B2:B4 H2:H3" showErrorMessage="1">
+                        <formula1>1</formula1><formula2>10</formula2>
+                    </dataValidation>
+                    <dataValidation type="list" sqref="C2:C4">
+                        <formula1>"100,150,800,1200,2500"</formula1>
+                    </dataValidation>
+                </dataValidations>"""
+                xml = xml.replace("<printOptions", rules + "<printOptions")
                 xml = xml.replace("</worksheet>", f'<drawing xmlns:r="{rel}" r:id="rIdDrawing"/><tableParts xmlns:r="{rel}" count="1"><tablePart r:id="rIdTable"/></tableParts></worksheet>')
             if name == "[Content_Types].xml":
                 xml = xml.replace("</Types>", '<Override PartName="/xl/charts/wxele-chart0-0.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/><Override PartName="/xl/drawings/wxele-drawing0.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>')
@@ -44,6 +53,11 @@ def verify(path, mode):
         append = mode == "append"
         paste = mode == "paste"
         end = 7 if paste else 6 if append else 4 if unique else 5
+        rules = sheet.findall(".//{*}dataValidation")
+        refs = [r.get("sqref") for r in rules]
+        assert refs == [f"B2:B{end-1} H2:H3", f"C2:C{end-1}"], refs
+        assert rules[0].findtext("{*}formula2") == "10"
+        assert rules[1].findtext("{*}formula1") == '"100,150,800,1200,2500"'
         chart = ET.fromstring(book.read("xl/charts/wxele-chart0-0.xml"))
         series = chart.findall(".//{*}ser")
         assert len(series) == 3

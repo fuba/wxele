@@ -32720,6 +32720,44 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn appended_table_rows_validate_before_paste_and_keep_dropdown_history() {
+        let mut app = app();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("research/compatibility-fixtures/apache-poi/ExcelPivotTableSample.xlsx");
+        let mut doc = formats::open(&path).unwrap();
+        let part = "xl/worksheets/sheet1.xml";
+        let package = std::sync::Arc::make_mut(doc.package.as_mut().unwrap());
+        let mut xml = package.get(part).unwrap();
+        let mut rules = xml.new_child("dataValidations").with("count", "1");
+        let mut rule = xml.new_child("dataValidation").with("type", "list")
+            .with("sqref", "E2:E4").with("showErrorMessage", "1");
+        rule.push(xml.value_child("formula1", r#""東京,大阪""#));
+        rules.push(rule);
+        xml.push(rules);
+        package.put(part, &xml);
+        let Content::Sheets(sheets) = &mut doc.content else { panic!() };
+        let index = sheets.iter().position(|s| s.source_part.as_deref() == Some(part)).unwrap();
+        for addr in ["E5", "F5", "G5", "E6", "F6", "G6"] {
+            sheets[index].cells.remove(addr);
+        }
+        app.tabs[app.active].doc = doc;
+        app.sheet = index;
+        app.select_cells((5, 5), (5, 5));
+        let history = app.tabs[app.active].undo.len();
+        assert!(app.list_choices().is_none());
+        app.paste_sheet("東京\n京都", None);
+        assert_eq!(app.tabs[app.active].undo.len(), history, "{}", app.status);
+        assert!(app.list_choices().is_none());
+        app.paste_sheet("東京\n大阪", None);
+        assert_eq!(app.list_choices().unwrap(), ["東京", "大阪"]);
+        assert!(app.check_list_value(index, 6, 5, "京都").is_err());
+        let _ = app.update(Message::Undo);
+        assert!(app.list_choices().is_none());
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.list_choices().unwrap(), ["東京", "大阪"]);
+    }
+
+    #[test]
     fn table_paste_checks_every_destination_before_extending_and_undoes_as_one_edit() {
         let mut app = app();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
