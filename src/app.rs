@@ -34058,6 +34058,48 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn range_shortcuts_rotate_reveal_and_collapse_without_editing() {
+        use keyboard::{Key, Modifiers, key::Named};
+        let mut app = app();
+        let corner = || Message::Key(Key::Character(".".into()), Modifiers::COMMAND);
+        let backspace = |mods| Message::Key(Key::Named(Named::Backspace), mods);
+        app.select_cells((1, 1), (40, 6));
+        let history = app.tabs[0].undo.len();
+        for expected in [(1,6), (40,6), (40,1), (1,1)] {
+            let _ = app.update(corner());
+            assert_eq!(app.selected, expected);
+            assert_eq!(app.selected_range(), (1,1,40,6));
+        }
+        app.row_offset = 100;
+        app.col_offset = 100;
+        let _ = app.update(backspace(Modifiers::COMMAND));
+        assert_eq!((app.row_offset, app.col_offset), (0,0));
+        assert_eq!(app.selected_range(), (1,1,40,6));
+        let _ = app.update(corner());
+        let _ = app.update(backspace(Modifiers::SHIFT));
+        assert_eq!(app.selected_range(), (1,6,1,6));
+        app.select_cells((1,1), (1,3));
+        let _ = app.update(corner());
+        assert_eq!(app.selected, (1,3));
+        let _ = app.update(corner());
+        assert_eq!(app.selected, (1,1));
+        app.select_cells((1,1), (3,4));
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        sheets[0].right_to_left = true;
+        let _ = app.update(corner());
+        assert_eq!(app.selected, (3,1));
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        sheets[0].hidden_columns.insert(4);
+        let _ = app.update(corner());
+        assert_eq!(app.selected, (1,1));
+        app.grid_inline_edit = true;
+        let _ = app.update(corner());
+        let _ = app.update(backspace(Modifiers::SHIFT));
+        assert_eq!(app.selected_range(), (1,1,3,4));
+        assert_eq!(app.tabs[0].undo.len(), history);
+    }
+
+    #[test]
     fn select_region_then_entire_sheet_from_grid_focus() {
         let mut app = app();
         let key = || Message::Key(keyboard::Key::Character("a".into()), keyboard::Modifiers::COMMAND);
@@ -67583,6 +67625,7 @@ impl App {
                     keyboard::Key::Named(Named::F3) if !modifiers.alt() => crate::ui_abi::KEY_F3,
                     keyboard::Key::Named(Named::F4) if modifiers.is_empty() => KEY_F4,
                     keyboard::Key::Named(Named::F5) if !modifiers.alt() => crate::ui_abi::KEY_F5,
+                    keyboard::Key::Named(Named::Backspace) if !modifiers.alt() => crate::ui_abi::KEY_BACKSPACE,
                     keyboard::Key::Named(keyboard::key::Named::Tab) if !modifiers.alt() => KEY_TAB,
                     keyboard::Key::Named(keyboard::key::Named::ArrowUp) if !modifiers.alt() => {
                         KEY_ARROW_UP
@@ -67727,6 +67770,30 @@ impl App {
                             return Task::none();
                         }
                         self.cell_font_shortcut(action)
+                    }
+                    Shortcut::NextCorner | Shortcut::RevealCell | Shortcut::CollapseRange => {
+                        if modifiers.alt() || !self.cell_clipboard_available() || self.ruby_preedit
+                            || self.grid_inline_edit || self.can_begin_formula_reference()
+                        {
+                            return Task::none();
+                        }
+                        if action == Shortcut::RevealCell {
+                            self.reveal_grid_cell(self.selected);
+                            return Task::none();
+                        }
+                        if let Some(task) = self.rejected_cell_input() { return task; }
+                        let quick = self.grid_quick_entry;
+                        self.commit();
+                        let (active, opposite) = if action == Shortcut::CollapseRange {
+                            (self.selected, self.selected)
+                        } else {
+                            self.next_range_corner()
+                        };
+                        self.selected = active;
+                        self.end = opposite;
+                        self.sync_cell();
+                        self.reveal_grid_cell(active);
+                        return self.resume_grid_entry(quick);
                     }
                     Shortcut::SelectRegion => {
                         if !modifiers.alt() && self.cell_clipboard_available()

@@ -36,4 +36,20 @@ check $'商品\t金額\n手帳\t300\n消しゴム\t80\n鉛筆\t50\n合計\t430'
 xdotool key ctrl+z
 sleep 0.4
 check "$original"
+# Rotate inside the same block. Copying must still include every cell.
+click 165 269
+xdotool key --delay 180 ctrl+a ctrl+period ctrl+c
+sleep 0.4
+test "$(timeout 3 xclip -selection clipboard -o)" = "$original"
+xdotool key --delay 180 ctrl+period ctrl+BackSpace shift+BackSpace ctrl+c
+sleep 0.4
+actual=$(timeout 3 xclip -selection clipboard -o)
+echo "Bottom right: $actual"
+test "$actual" = "430"
+# A single-column range has two distinct corners.
+xdotool key --delay 180 ctrl+Home shift+Down shift+Down ctrl+period shift+BackSpace ctrl+c
+sleep 0.4
+actual=$(timeout 3 xclip -selection clipboard -o)
+echo "Bottom left: $actual"
+test "$actual" = "手帳"
 ISOLATED

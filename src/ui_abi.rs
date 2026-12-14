@@ -890,6 +890,7 @@ pub const KEY_F1: u32 = 0x11_0000;
 pub const KEY_DELETE: u32 = 0x11_0001;
 pub const KEY_ESCAPE: u32 = 0x11_0002;
 pub const KEY_F2: u32 = 0x11_0003;
+pub const KEY_BACKSPACE: u32 = 0x11_0010;
 pub const KEY_TAB: u32 = 0x11_0004;
 pub const KEY_ARROW_UP: u32 = 0x11_0005;
 pub const KEY_ARROW_DOWN: u32 = 0x11_0006;
@@ -975,6 +976,9 @@ pub enum Shortcut {
     FormatYen,
     FormatPercent,
     FormatScientific,
+    NextCorner,
+    RevealCell,
+    CollapseRange,
 }
 
 #[derive(Clone, Copy)]

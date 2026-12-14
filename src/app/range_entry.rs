@@ -1,6 +1,40 @@
 use super::*;
 
 impl App {
+    /// Keep opposite endpoints so copying and formatting still use the entire range.
+    pub(super) fn next_range_corner(&self) -> ((u32, u32), (u32, u32)) {
+        let Content::Sheets(sheets) = &self.doc().content else { return (self.selected, self.end) };
+        let sheet = &sheets[self.sheet];
+        let area @ (top, left, bottom, right) =
+            self.entry_area.unwrap_or_else(|| self.selected_range());
+        let corners = [(top, left), (top, right), (bottom, right), (bottom, left)];
+        let current = corners.iter().position(|&p| p == self.selected);
+        let filtered = self.filtered_sheet_rows(sheet);
+        for step in 1..=4 {
+            let i = current.map_or(step - 1, |i| if sheet.right_to_left {
+                (i + 4 - step) % 4
+            } else {
+                (i + step) % 4
+            });
+            let (row, col) = corners[i];
+            if (row, col) == self.selected || sheet.row_height(row) <= 0.
+                || sheet.column_width(col) <= 0.
+                || filtered.as_ref().is_some_and(|rows| !rows.contains(&row))
+            {
+                continue;
+            }
+            let active = sheet.merged_area_at(row, col)
+                .map_or((row, col), |(r, c, _, _)| (r, c));
+            let opposite = corners[(i + 2) % 4];
+            if active != self.selected
+                && expand_grid_selection(sheet, grid_rect(active, opposite), self.doc().sheet_cell_limits()) == area
+            {
+                return (active, opposite);
+            }
+        }
+        (self.selected, self.end)
+    }
+
     pub(super) fn commit_range(&mut self) -> crate::Result<()> {
         if self.doc().is_legacy_xls() {
             self.check_xls_cell_input()?;
