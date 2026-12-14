@@ -1082,12 +1082,43 @@ mod format_editor_tests {
             assert_eq!(ss[0].cells["F27"].number(), Some(147400.), "{ext}");
             assert_eq!(ss[0].cells["C9"].number(), Some(147400.), "{ext}");
             assert_eq!(ss[0].print.range, "A1:F31");
+            for row in 13..=24 {
+                assert_eq!(ss[0].cell(row, 1).unwrap().number(), Some(f64::from(row - 12)), "{ext}");
+            }
             let invoice = estimate::invoice(&saved, 0).unwrap();
             let Content::Sheets(bill) = &invoice.content else { panic!() };
             assert_eq!(bill[0].cells["C9"].number(), Some(147400.), "{ext}");
             assert_eq!(bill[0].cells["A24"].number(), Some(12.));
             assert_eq!(bill[0].cells["A29"].display, "お振込先");
             assert_eq!(bill[0].print.range, "A1:F31");
+        }
+    }
+
+    #[test]
+    fn invoice_renumbers_after_middle_deletion_without_overwriting_custom_ids() {
+        let mut app = app();
+        let _ = app.update(Message::NewInvoice);
+        app.select_cells((14, 1), (15, 1));
+        let _ = app.update(Message::EditRows(true));
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["A14"].number(), Some(2.));
+        assert_eq!(ss[0].cells["A20"].number(), Some(8.));
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["A22"].number(), Some(10.));
+
+        for id in ["管理001", "", "=1+1", "'2"] {
+            let _ = app.update(Message::NewEstimate);
+            let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+            ss[0].ensure_cell(14, 1).set_input(id.into());
+            app.doc_mut().recalculate();
+            app.select_cells((15, 1), (15, 1));
+            let _ = app.update(Message::InsertWithFormulas(crate::sheet_edit::Axis::Row));
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            assert_eq!(ss[0].cells["A14"].input, id);
+            let expected = if id.starts_with('=') { id } else { "" };
+            assert_eq!(ss[0].cells["A15"].input, expected, "{id}");
+            assert_eq!(ss[0].cells["A16"].number(), Some(3.));
         }
     }
 
@@ -54246,7 +54277,7 @@ impl App {
                 ) {
                     Ok(()) => {
                         if matches!((axis, action), (Axis::Row, Action::InsertFormulas | Action::Delete)) {
-                            estimate::paginate_resized_details(self.doc(), &mut next, self.sheet);
+                            estimate::resize_details(self.doc(), &mut next, self.sheet, at);
                         }
                         self.checkpoint_sheet_selection();
                         self.tabs[self.active].doc = next;

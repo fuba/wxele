@@ -258,7 +258,60 @@ fn form_pages(sheet: &Sheet) -> Option<crate::model::PrintSettings> {
     Some(print)
 }
 
-pub(super) fn paginate_resized_details(before: &Document, after: &mut Document, index: usize) {
+fn subtotal_row(sheet: &Sheet) -> Option<u32> {
+    let mut totals = sheet.cells.iter().filter_map(|(addr, cell)| {
+        if cell.display != "小計" { return None; }
+        let (row, col) = crate::model::parse_address(addr)?;
+        (row >= 14 && col == 4
+            && sheet.cell(row + 1, 4).is_some_and(|v| v.display == "消費税")
+            && sheet.cell(row + 2, 4).is_some_and(|v| v.display == "合計（税込）"))
+            .then_some(row)
+    });
+    let first = totals.next()?;
+    totals.next().is_none().then_some(first)
+}
+
+fn renumber_details(old: &Sheet, new: &mut Sheet, at: u32) -> bool {
+    if at < 13
+        || !matches!(old.cell(1, 1).map(|c| c.display.as_str()), Some("御 見 積 書" | "御 請 求 書"))
+        || !["No.", "品名・内容", "数量", "単位", "単価", "金額"].iter().enumerate()
+            .all(|(i, label)| old.cell(12, i as u32 + 1).is_some_and(|c| c.display == *label))
+    {
+        return false;
+    }
+    let (Some(before), Some(after)) = (subtotal_row(old), subtotal_row(new)) else {
+        return false;
+    };
+    // Do not renumber custom identifiers, blank numbers or formula-based IDs.
+    if before == after || at > before.min(after)
+        || !(13..before).all(|r| old.cell(r, 1).is_some_and(|c| {
+            c.input == (r - 12).to_string() && c.display == c.input
+        }))
+    {
+        return false;
+    }
+    let mut changed = false;
+    for row in at..after {
+        let cell = new.ensure_cell(row, 1);
+        let number = (row - 12).to_string();
+        if cell.input != number {
+            cell.set_input(number);
+            changed = true;
+        }
+    }
+    changed
+}
+
+pub(super) fn resize_details(before: &Document, after: &mut Document, index: usize, at: u32) {
+    let (Content::Sheets(old), Content::Sheets(new)) = (&before.content, &mut after.content)
+        else { return };
+    if renumber_details(&old[index], &mut new[index], at) {
+        after.recalculate();
+    }
+    paginate_resized_details(before, after, index);
+}
+
+fn paginate_resized_details(before: &Document, after: &mut Document, index: usize) {
     let (Content::Sheets(old), Content::Sheets(new)) = (&before.content, &mut after.content)
         else { return };
     let sheet = &old[index];
@@ -314,19 +367,10 @@ pub(super) fn invoice(source: &Document, index: usize) -> crate::Result<Document
             }
         }
     }
-    let mut subtotal = 23;
-    if let Some(source) = original {
-        let mut totals = source.cells.iter().filter_map(|(addr, cell)| {
-            if cell.display != "小計" { return None; }
-            let (row, col) = crate::model::parse_address(addr)?;
-            (row >= 14 && col == 4
-                && source.cell(row + 1, 4).is_some_and(|v| v.display == "消費税")
-                && source.cell(row + 2, 4).is_some_and(|v| v.display == "合計（税込）"))
-                .then_some(row)
-        });
-        subtotal = totals.next().ok_or(mismatch)?;
-        if totals.next().is_some() { return Err(mismatch.into()); }
-    }
+    let subtotal = match original {
+        Some(source) => subtotal_row(source).ok_or(mismatch)?,
+        None => 23,
+    };
     if subtotal != 23 {
         use crate::sheet_edit::{self, Action, Axis};
         let (action, at) = if subtotal > 23 {
