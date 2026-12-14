@@ -2,6 +2,55 @@ use super::*;
 
 type PointRC = (u32, u32);
 
+// A selected empty right edge requests row sums. Only infer this for a
+// dense rectangle of records, never for whole columns or a filtered view.
+fn row_totals(
+    sheet: &Sheet,
+    (top, left, bottom, right): crate::model::PrintArea,
+    limits: PointRC,
+) -> crate::Result<Option<(PointRC, String, bool)>> {
+    if top == bottom || right - left < 2 || bottom == limits.0 || right == limits.1 {
+        return Ok(None);
+    }
+    let mut rows = std::collections::BTreeSet::new();
+    let mut first = right;
+    let mut last = left;
+    let mut occupied = top;
+    for key in sheet.cells.keys().chain(sheet.pivot_missing_cells.keys()) {
+        let Some((r, c)) = parse_address(key) else { continue };
+        if !(top..=bottom).contains(&r) || !(left..=right).contains(&c) {
+            continue;
+        }
+        let Some(cell) = sheet.display_cell(r, c) else { continue };
+        if cell.input.is_empty() && cell.display.is_empty() {
+            continue;
+        }
+        occupied = occupied.max(r);
+        if cell.number().is_some() {
+            rows.insert(r);
+            first = first.min(c);
+            last = last.max(c);
+        }
+    }
+    let Some(&start) = rows.first() else { return Ok(None) };
+    if last != right - 1 || first == last || start > top + 1
+        || bottom - occupied > 1 || rows.len() != (occupied - start + 1) as usize
+    {
+        return Ok(None);
+    }
+    let mut formulas = Vec::new();
+    for r in start..=occupied {
+        if sheet.display_cell(r, right).is_some_and(|v| !v.input.is_empty() || !v.display.is_empty())
+            || sheet.merged_area_at(r, right).is_some()
+            || sheet.row_height(r) <= 0. || sheet.column_width(right) <= 0.
+        {
+            return Err(format!("{} に行合計を入れられません", address(r, right)));
+        }
+        formulas.push(format!("=SUM({}:{})", address(r, first), address(r, last)));
+    }
+    Ok(Some(((start, right), formulas.join("\n"), occupied < bottom)))
+}
+
 fn plan(
     sheet: &Sheet,
     (top, left, bottom, right): (u32, u32, u32, u32),
@@ -130,16 +179,26 @@ impl App {
             unreachable!()
         };
         let visible = self.filtered_sheet_rows(&ss[self.sheet]);
-        let (at, formulas) = plan(
-            &ss[self.sheet],
-            self.selected_range(),
-            self.doc().sheet_cell_limits(),
-            visible.as_deref(),
-        )?;
+        let area = self.selected_range();
+        let limits = self.doc().sheet_cell_limits();
         let mut next = self.doc().clone();
-        let (row, col, last, right) =
-            crate::sheet_clipboard::paste_text(&mut next, self.sheet, at, &formulas)?;
-        self.validate_transfer(&next, (row, col, last, right), None)?;
+        let mut targets = Vec::new();
+        let mut both = false;
+        if visible.is_none()
+            && let Some((at, formulas, include_bottom)) = row_totals(&ss[self.sheet], area, limits)?
+        {
+            targets.push(crate::sheet_clipboard::paste_text(&mut next, self.sheet, at, &formulas)?);
+            both = include_bottom;
+        }
+        if targets.is_empty() || both {
+            let Content::Sheets(sheets) = &next.content else { unreachable!() };
+            let (at, formulas) = plan(&sheets[self.sheet], area, limits, visible.as_deref())?;
+            targets.push(crate::sheet_clipboard::paste_text(&mut next, self.sheet, at, &formulas)?);
+        }
+        for &target in &targets {
+            self.validate_transfer(&next, target, None)?;
+        }
+        let (row, col, last, right) = if both { area } else { targets[0] };
         self.checkpoint_sheet_selection();
         self.tabs[self.active].doc = next;
         if visible.is_none() {

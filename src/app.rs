@@ -10007,6 +10007,40 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn auto_sum_fills_right_edge_and_optional_bottom_as_one_edit() {
+        let mut app = app();
+        app.paste_sheet("商品\t一月\t二月\t合計\n鉛筆\t2\t300\n手帳\t3\t750", None);
+        app.select_cells((1, 1), (3, 4));
+        app.insert_auto_sum().unwrap();
+        assert_eq!((app.selected, app.end), ((2, 4), (3, 4)));
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cells["D2"].value, "302");
+        assert!(!ss[0].cells.contains_key("B4"));
+        let _ = app.update(Message::Undo);
+        app.select_cells((1, 1), (4, 4));
+        app.insert_auto_sum().unwrap();
+        for ext in ["xls", "xlsx"] {
+            let path = std::env::temp_dir().join(format!("{}.{ext}", crate::model::new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let doc = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let Content::Sheets(ss) = &doc.content else { unreachable!() };
+            for (key, expected) in [("D2", "302"), ("D3", "753"), ("B4", "5"),
+                                    ("C4", "1050"), ("D4", "1055")] {
+                assert_eq!(ss[0].cells[key].value, expected, "{ext} {key}");
+            }
+            assert_eq!(ss[0].cells["D3"].input, "=SUM(B3:C3)");
+            assert_eq!(ss[0].cells["D4"].input, "=SUM(D2:D3)");
+        }
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cells["D1"].input, "合計");
+        for key in ["D2", "D3", "B4", "C4", "D4"] {
+            assert!(ss[0].cells.get(key).is_none_or(|c| c.input.is_empty()));
+        }
+    }
+
+    #[test]
     fn auto_sum_handles_headers_and_multiple_columns_as_one_edit() {
         let mut app = app();
         app.paste_sheet("商品\t数量\t金額\n鉛筆\t2\t300\n手帳\t3\t750", None);

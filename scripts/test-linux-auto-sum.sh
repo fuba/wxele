@@ -35,6 +35,18 @@ printf 'AutoSum: %s\n' "$actual"
 test "$actual" = $'5\t1050'
 xdotool key ctrl+z
 sleep 0.5
+# Select B2:D4 including both empty edges.
+xdotool mousemove --window "$window" 165 252 click 1
+sleep 0.4
+xdotool key --delay 150 shift+Right shift+Right shift+Down shift+Down alt+equal
+sleep 0.6
+xdotool key ctrl+c
+sleep 0.5
+actual=$(timeout 3 xclip -selection clipboard -o)
+printf 'Two-way totals: %s\n' "$actual"
+test "$actual" = $'2\t300\t302\n3\t750\t753\n5\t1050\t1055'
+xdotool key ctrl+z
+sleep 0.5
 xdotool mousemove --window "$window" 85 225 click 1
 sleep 0.4
 xdotool key ctrl+a
