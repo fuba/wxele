@@ -4526,12 +4526,12 @@ impl App {
         let editable = !self.doc().read_only;
         let include_hidden = checkbox(!chart.pie.visible_only)
             .label("非表示行・列を含める")
-            .size(13)
-            .text_size(10)
+            .size(15)
+            .text_size(12)
             .on_toggle_maybe(editable.then_some(Message::ChartIncludeHidden));
         let mut controls = column![].spacing(3);
         if chart.kind == "バブル" {
-            let options = ["座標を除外", "ゼロとして描く"];
+            let options = ["点を除外", "ゼロとして描く"];
             let selected = options[usize::from(chart.blank_mode == ChartBlankMode::Zero)];
             let choices = if editable { options.to_vec() } else { vec![selected] };
             controls = controls.push(hint(
@@ -4542,7 +4542,7 @@ impl App {
                         ChartBlankMode::Gap
                     })
                 })
-                .text_size(11)
+                .text_size(13)
                 .padding(3)
                 .width(110),
                 "X値・Y値が空白の点の扱いです。大きさが空白の点は表示しません。",
@@ -4565,7 +4565,7 @@ impl App {
             modes.retain(|mode| editable || *mode == selected);
             controls = controls.push(
                 pick_list(modes, Some(selected), Message::ChartBlankMode)
-                    .text_size(11)
+                    .text_size(13)
                     .padding(3)
                     .width(110),
             );
@@ -4574,12 +4574,16 @@ impl App {
             controls = controls.push(
                 checkbox(chart.na_as_blank)
                     .label("#N/A を空白扱い")
-                    .size(13)
-                    .text_size(10)
+                    .size(15)
+                    .text_size(12)
                     .on_toggle_maybe(editable.then_some(Message::ChartNaAsBlank)),
             );
         }
-        group("空白セルと非表示データ", controls.push(include_hidden))
+        if chart.kind == "バブル" {
+            captioned_group_with_metrics("空白・非表示", controls.push(include_hidden), 13, 3)
+        } else {
+            group("空白セルと非表示データ", controls.push(include_hidden))
+        }
     }
 
     fn chart_category_tick_controls(&self, chart: &Chart) -> Vec<Element<'_, Message>> {
@@ -4925,49 +4929,45 @@ impl App {
         formats::bubble_options(chart).map(|(_, by_area, negative)| {
             let [
                 editable,
-                area_selected,
+                _area_selected,
                 diameter_selected,
                 negative_selected,
             ] = ui_runtime::chart_bubble_states(!self.doc().read_only, by_area, negative);
             let spec = ui_runtime::chart_bubble_spec;
             let scale = spec(1);
             let apply = editable.then_some(Message::ApplyBubbleScale);
-            group(
+            let area = spec(3).label.as_str();
+            let diameter = spec(4).label.as_str();
+            let selected = if diameter_selected { diameter } else { area };
+            let options = if editable { vec![area, diameter] } else { vec![selected] };
+            captioned_group_with_metrics(
                 &spec(0).label,
-                column![
-                    row![
+                row![
+                    column![
                         text_input(&scale.label, &self.bubble_scale_draft)
                             .on_input_maybe(editable.then_some(Message::BubbleScaleDraft))
                             .on_submit_maybe(apply.clone())
-                            .size(scale.text_size)
-                            .padding(scale.padding)
+                            .size(13)
+                            .padding([3, 5])
                             .width(scale.width),
-                        compact_toggle(Save, &spec(2).label, apply, false),
-                    ]
-                    .spacing(3),
-                    row![
-                        compact_toggle(
-                            Save,
-                            &spec(3).label,
-                            editable.then_some(Message::BubbleArea(true)),
-                            area_selected
-                        ),
-                        compact_toggle(
-                            Save,
-                            &spec(4).label,
-                            editable.then_some(Message::BubbleArea(false)),
-                            diameter_selected
-                        ),
-                        compact_toggle(
-                            Save,
-                            &spec(5).label,
-                            editable.then_some(Message::BubbleShowNegative(!negative)),
-                            negative_selected
-                        ),
-                    ]
-                    .spacing(3),
+                        pick_list(options, Some(selected), move |choice| {
+                            Message::BubbleArea(choice == area)
+                        })
+                        .text_size(13)
+                        .padding([3, 5])
+                        .width(scale.width),
+                        checkbox(negative_selected)
+                            .label(spec(5).label.as_str())
+                            .size(14)
+                            .text_size(12)
+                            .on_toggle_maybe(editable.then_some(Message::BubbleShowNegative)),
+                    ].spacing(3),
+                    compact_toggle(Save, &spec(2).label, apply, false),
                 ]
-                .spacing(3),
+                .spacing(4)
+                .align_y(iced::Alignment::Center),
+                13,
+                3,
             )
         })
     }
@@ -5091,12 +5091,13 @@ impl App {
         let selected = choices.get(source_index).cloned();
         let editable = selected.is_some() && !self.doc().read_only;
         let apply = editable.then_some(Message::ApplyScatterSeriesRanges);
+        let bubble = chart.kind == "バブル";
         let selector = group(
             "編集する系列",
             pick_list(choices, selected, Message::ChartSeriesChoice)
                 .text_size(14)
                 .padding([4, 6])
-                .width(175),
+                .width(if bubble { 144 } else { 175 }),
         );
         let field = |index: usize, label, placeholder| {
             series_reference_field(
@@ -5106,6 +5107,7 @@ impl App {
                         editable.then_some(move |value| Message::ScatterSeriesRange(index, value)),
                     )
                     .on_submit_maybe(apply.clone()),
+                bubble,
             )
         };
         let numeric = matches!(chart.kind.as_str(), "散布図" | "バブル");
@@ -5132,48 +5134,36 @@ impl App {
                     },
                 )
             };
-            let mut fields = row![
-                column![
-                    category,
-                    field(
-                        1,
-                        if numeric { "Y" } else { "値" },
-                        if numeric {
-                            "Y範囲 / 名前"
-                        } else {
-                            "値の範囲 / 名前"
-                        }
-                    ),
-                ]
-                .spacing(3)
-            ]
-            .spacing(4);
-            if chart.kind == "バブル" {
-                fields = fields.push(
-                    column![
-                        series_reference_field(
-                            "サイズ",
-                            text_input("範囲 / 名前", &self.bubble_size_range)
-                                .on_input_maybe(editable.then_some(Message::BubbleSizeRange))
-                                .on_submit_maybe(apply.clone()),
-                        ),
-                        compact_toggle(IconKind::Save, "範囲を適用", apply, false),
-                    ]
-                    .spacing(3),
-                );
-            } else {
-                fields = fields.push(compact_toggle(IconKind::Save, "範囲を適用", apply, false));
+            let values = field(
+                1,
+                if numeric { "Y" } else { "値" },
+                if numeric { "Y範囲 / 名前" } else { "値の範囲 / 名前" },
+            );
+            let mut inputs = column![category, values].spacing(3);
+            if bubble {
+                inputs = inputs.push(series_reference_field(
+                    "サイズ",
+                    text_input("範囲 / 名前", &self.bubble_size_range)
+                        .on_input_maybe(editable.then_some(Message::BubbleSizeRange))
+                        .on_submit_maybe(apply.clone()),
+                    true,
+                ));
             }
-            controls = controls.push(group(
-                if chart.kind == "バブル" {
-                    "X・Y・サイズの参照範囲"
-                } else if numeric {
-                    "X・Yの参照範囲"
-                } else {
-                    "項目と値の参照範囲"
-                },
-                fields,
-            ));
+            let fields = row![
+                inputs,
+                compact_toggle(IconKind::Save, "範囲を適用", apply, false),
+            ]
+            .spacing(4)
+            .align_y(iced::Alignment::Center);
+            if bubble {
+                controls = controls
+                    .push(captioned_group_with_metrics("X・Y・サイズの参照範囲", fields, 13, 3))
+                    .push(self.chart_data_visibility_controls(chart))
+                    .extend(self.bubble_display_controls(chart));
+            } else {
+                let label = if numeric { "X・Yの参照範囲" } else { "項目と値の参照範囲" };
+                controls = controls.push(group(label, fields));
+            }
         }
         Some(controls.into())
     }
@@ -5198,6 +5188,7 @@ impl App {
                         editable.then_some(move |value| Message::ScatterSeriesRange(index, value)),
                     )
                     .on_submit_maybe(apply.clone()),
+                bubble,
             )
         };
         group(
@@ -5214,6 +5205,7 @@ impl App {
                             text_input("範囲 / 名前", &self.bubble_size_range)
                                 .on_input_maybe(editable.then_some(Message::BubbleSizeRange))
                                 .on_submit_maybe(apply.clone()),
+                            bubble,
                         )
                         .into()
                     }))
@@ -8377,18 +8369,25 @@ impl App {
                 ));
             }
         }
+        if active_tab == "グラフの系列"
+            && let Some(controls) = self.chart_series_source_controls()
+        {
+            groups = groups.push(controls);
+        }
         if matches!(self.ribbon_tab, "グラフの書式" | "グラフの系列")
             && self.selected_chart_print_target().is_some()
             && !self.on_chart_sheet()
         {
-            groups = groups.push(separator()).push(group(
-                "選択したグラフ",
+            groups = groups.push(separator()).push(captioned_group_with_metrics(
+                "グラフ",
                 command_toggle(
                     Remove,
                     "グラフ削除",
                     (!self.doc().read_only).then_some(Message::RemoveChart),
                     false,
                 ),
+                13,
+                3,
             ));
         }
         if let Some(chart) = grouped_chart_series {
@@ -8623,9 +8622,6 @@ impl App {
             }
 
             "グラフの系列" => {
-                if let Some(controls) = self.chart_series_source_controls() {
-                    groups = groups.push(controls).push(separator());
-                }
                 if let Some(controls) = self.additional_chart_source_controls() {
                     groups = groups.push(controls).push(separator());
                 }
@@ -9000,9 +8996,7 @@ impl App {
                     groups = groups.extend(self.chart_grouping_controls(chart));
                     groups = groups
                         .extend(self.series_legend_control(chart))
-                        .push(if chart.kind == "バブル" {
-                            self.chart_data_visibility_controls(chart)
-                        } else if matches!(chart.kind.as_str(), "折れ線" | "面" | "レーダー") {
+                        .push(if matches!(chart.kind.as_str(), "折れ線" | "面" | "レーダー") {
                             let (modes, blank_mode) = if matches!(chart.kind.as_str(), "折れ線" | "レーダー") {
                                 (vec![ChartBlankMode::Gap, ChartBlankMode::Zero, ChartBlankMode::Span], chart.blank_mode)
                             } else if chart.grouping == BarGrouping::Clustered {
@@ -9274,7 +9268,6 @@ impl App {
                             .spacing(3),
                         ))
                         .push(separator())
-                        .extend(self.bubble_display_controls(chart))
                         .extend((chart.kind == "バブル").then(|| self.chart_error_bar_controls(chart)).flatten())
                         .extend(self.current_chart_series().filter(|series| series.range.is_some()).map(|_| group(
                             "項目列〜数値列 / 最大1万行",
@@ -17780,10 +17773,11 @@ fn toolbar_picker(theme: &Theme, status: pick_list::Status) -> pick_list::Style 
 fn series_reference_field<'a>(
     label: &'a str,
     input: widget::TextInput<'a, Message>,
+    compact: bool,
 ) -> widget::Row<'a, Message> {
     row![
         text(label).size(12).width(42),
-        input.size(14).padding([4, 6]).width(224),
+        input.size(14).padding([if compact { 2 } else { 4 }, 6]).width(224),
     ]
     .spacing(3)
     .align_y(iced::Alignment::Center)

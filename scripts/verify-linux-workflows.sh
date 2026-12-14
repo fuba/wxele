@@ -106,6 +106,8 @@ run_case table-sort unique scatter
 run_case table-sort paste bubble
 run_case table-sort unique bubble
 run_case bubble-blanks
+run_case bubble-blanks 125
+run_case bubble-blanks 150
 run_case roster names
 run_case roster multiline
 run_case roster paste
