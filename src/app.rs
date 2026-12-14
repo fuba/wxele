@@ -27,7 +27,7 @@ mod formula_guide;
 mod grid_formula_input;
 mod name_editor;
 mod preview_wheel_zoom;
-mod grid_menu;
+mod pointer_events;
 mod print_breaks;
 mod ribbon;
 mod series;
@@ -68024,7 +68024,9 @@ impl App {
         );
         let mut regions: [Option<Element<'_, Message>>; WORKSPACE_REGION_STATUS + 1] =
             [const { None }; WORKSPACE_REGION_STATUS + 1];
-        regions[WORKSPACE_REGION_RIBBON] = Some(self.ribbon_view(layout.pane));
+        regions[WORKSPACE_REGION_RIBBON] = Some(Element::new(pointer_events::PointerEvents {
+            content: self.ribbon_view(layout.pane),
+        }));
         let accessory_state = (u32::from(self.browser) * ACCESSORY_BROWSER)
             | (u32::from(self.preview) * ACCESSORY_PREVIEW)
             | (u32::from(self.on_chart_sheet()) * ACCESSORY_CHART_SHEET)
@@ -69373,7 +69375,7 @@ impl App {
                             .on_press(Message::Noop)
                             .on_right_press(Message::CloseGridContextMenu)
                             .on_scroll(|_| Message::Noop);
-                        let menu = Element::new(grid_menu::GridMenu { content: menu.into() });
+                        let menu = Element::new(pointer_events::PointerEvents { content: menu.into() });
                         layers = layers.push(widget::pin(menu).position(position));
                     }
                     layers.into()

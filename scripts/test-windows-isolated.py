@@ -56,7 +56,7 @@ def main(driver, bundle, fixtures, output, mouse):
     if len(images) < 3:
         failures.append("Expected distinct spreadsheet, document and slide views")
     if mouse:
-        for name in ("filter", "filter-click", "mouse", "reverse", "handle"):
+        for name in ("filter", "filter-click", "filter-header", "mouse", "reverse", "handle"):
             try:
                 book = run(sample, name, "--sales-" + name) / "sales.xlsx"
                 filtered = name.startswith("filter")

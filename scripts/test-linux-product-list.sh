@@ -8,14 +8,16 @@ set -euo pipefail
 unset WAYLAND_DISPLAY
 source "$WXELE_SAVE_HELPER"
 binary=$1
-if [[ ${3:-} == filter125 ]]; then
+tab=ホーム
+if [[ ${3:-} == header125 ]]; then tab=データ; fi
+if [[ ${3:-} == filter125 || ${3:-} == header125 ]]; then
     export WINIT_X11_SCALE_FACTOR=1.25
 fi
 scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
 book=$scratch/products.xlsx
 cp -- "$2" "$book"
-"$binary" --open "$book" --ribbon ホーム &
+"$binary" --open "$book" --ribbon "$tab" &
 app=$!
 trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; rm -rf -- "$scratch"' EXIT
 window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
@@ -32,15 +34,30 @@ if [[ -n ${3:-} ]]; then
     drag() {
         xdotool mousemove --window "$window" "$1" "$2" sleep .16 mousedown 1 sleep .15 mousemove --window "$window" "$3" "$4" sleep .16 mouseup 1 sleep .4
     }
-    if [[ $3 == filter125 ]]; then
+    if [[ $3 == filter125 || $3 == header125 ]]; then
         # Physical X11 coordinates at 125% scale. Select Tiếng Việt, then B4.
-        for point in '296 248' '362 487' '365 281'; do
-            read -r x y <<< "$point"
-            xdotool mousemove --window "$window" "$x" "$y" sleep .15 click 1 sleep .45
-        done
+        click_cell() {
+            xdotool mousemove --window "$window" "$1" "$2" sleep .15 click 1 sleep .45
+        }
+        if [[ $3 == header125 ]]; then
+            click_cell 337 95
+            click_cell 296 232
+            click_cell 362 471
+            click_cell 365 271
+            key ctrl+c
+            [[ $(timeout 3 xclip -selection clipboard -o) == 数量 ]] || {
+                echo "The quantity heading is missing after filtering" >&2
+                exit 1
+            }
+            click_cell 365 301
+        else
+            click_cell 296 248
+            click_cell 362 487
+            click_cell 365 281
+        fi
         key ctrl+c
         [[ $(timeout 3 xclip -selection clipboard -o) == 2 ]] || {
-            echo "The first visible quantity should be 2 before editing" >&2
+            echo "Expected the filtered B4 quantity to be 2 before editing" >&2
             exit 1
         }
         key 7 Return

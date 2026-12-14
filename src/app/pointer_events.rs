@@ -5,11 +5,11 @@ use iced::{Event, Length, Rectangle, Size};
 #[derive(Default)]
 struct PendingPointer(Option<iced::Point>);
 
-pub(super) struct GridMenu<'a> {
+pub(super) struct PointerEvents<'a> {
     pub(super) content: Element<'a, Message>,
 }
 
-impl Widget<Message, Theme, Renderer> for GridMenu<'_> {
+impl Widget<Message, Theme, Renderer> for PointerEvents<'_> {
     fn tag(&self) -> widget::tree::Tag {
         widget::tree::Tag::of::<PendingPointer>()
     }
@@ -73,9 +73,8 @@ impl Widget<Message, Theme, Renderer> for GridMenu<'_> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        // A batch may end with CursorLeft. Iced then supplies an unavailable
-        // cursor even to earlier presses. Match the sheet canvas so the menu
-        // gets first refusal at the event position before the underlying grid.
+        // A batch ending in CursorLeft can supply an unavailable cursor to
+        // earlier presses. Use the same event positions as the sheet canvas.
         let pending = &mut tree.state.downcast_mut::<PendingPointer>().0;
         let cursor = super::canvas_event_cursor(event, cursor, layout.bounds(), false, pending);
         self.content.as_widget_mut().update(
@@ -100,6 +99,23 @@ impl Widget<Message, Theme, Renderer> for GridMenu<'_> {
         self.content
             .as_widget_mut()
             .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut widget::Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: iced::Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, Message, Theme, Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
     }
 
     fn mouse_interaction(

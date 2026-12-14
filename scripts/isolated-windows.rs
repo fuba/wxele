@@ -72,6 +72,7 @@ extern "system" {
     ) -> i32;
     fn GetWindowThreadProcessId(hwnd: Handle, pid: *mut u32) -> u32;
     fn IsWindowVisible(hwnd: Handle) -> i32;
+    fn GetClientRect(hwnd: Handle, rect: *mut i32) -> i32;
     fn SendMessageTimeoutW(
         hwnd: Handle, msg: u32, key: usize, data: isize,
         flags: u32, timeout: u32, result: *mut usize,
@@ -121,7 +122,12 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     }
     delay(1200);
     let dpi = GetDpiForWindow(w) as isize;
-    println!("{} dpi={dpi}", title(w));
+    let mut rect = [0i32; 4];
+    if dpi == 0 || GetClientRect(w, rect.as_mut_ptr()) == 0 {
+        return false;
+    }
+    let width = (rect[2] - rect[0]) as isize * 96 / dpi;
+    println!("{} dpi={dpi} width={width}", title(w));
     let post = |msg, key, data| {
         let mut owner = 0;
         GetWindowThreadProcessId(w, &mut owner);
@@ -144,7 +150,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     if owner != pid || original.is_null() || SetThreadDesktop(desk) == 0 {
         return false;
     }
-    if matches!(mode, "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click") {
+    if matches!(mode, "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header") {
         // Logical client coordinates for the sales fixture at standard UI scale.
         let point = |x: isize, y: isize| ((y * dpi / 96) << 16) | (x * dpi / 96);
         let drag = |x, y, ex, ey| {
@@ -171,14 +177,20 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             delay(450);
             true
         };
-        if matches!(mode, "--sales-filter" | "--sales-filter-click") {
-            // Select Tiếng Việt, then edit the first visible quantity.
-            if !drag(237, 199, 238, 199) {
+        if matches!(mode, "--sales-filter" | "--sales-filter-click" | "--sales-filter-header") {
+            // On the Data tab, keep the first row and edit the second visible
+            // row. With the header hidden the same record is at the top.
+            let keep = mode == "--sales-filter-header";
+            let heading = if keep { 186 } else { 199 };
+            let quantity = if keep { 241 } else { 225 };
+            // The Data ribbon moves Names and Table off this page below 1280.
+            let header_x = if width < 1280 { 269 } else { 481 };
+            if (keep && !drag(header_x, 75, header_x + 1, 75)) || !drag(237, heading, 238, heading) {
                 SetThreadDesktop(original);
                 return false;
             }
-            if mode == "--sales-filter-click" {
-                if !drag(290, 390, 291, 390) {
+            if mode != "--sales-filter" {
+                if !drag(290, heading + 191, 291, heading + 191) {
                     SetThreadDesktop(original);
                     return false;
                 }
@@ -188,7 +200,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
                 press(0x28, 0x150);
                 press(13, 28);
             }
-            if !drag(292, 225, 293, 225) {
+            if !drag(292, quantity, 293, quantity) {
                 SetThreadDesktop(original);
                 return false;
             }
@@ -267,7 +279,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         delay(120);
         AttachThreadInput(GetCurrentThreadId(), tid, 0) != 0 && cleared && pressed && released
     };
-    let filled = if matches!(mode, "--sales-handle" | "--sales-filter" | "--sales-filter-click" | "--table-append") {
+    let filled = if matches!(mode, "--sales-handle" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") {
         true
     } else if mode == "--sales-right" {
         ctrl(0x52, 0x13)
@@ -329,10 +341,10 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().collect();
     let editing = match &args[1..] {
         [_, _, _] => false,
-        [_, _, _, flag] if matches!(flag.as_str(), "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--table-append") => true,
+        [_, _, _, flag] if matches!(flag.as_str(), "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-filter|--sales-filter-click|--table-append]",
+                "Usage: check.exe bundle input new-output-directory [--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
             ))
         }
     };
@@ -348,8 +360,9 @@ fn main() -> io::Result<()> {
     let mut command = if editing {
         let copy = out.join("sales.xlsx");
         std::fs::copy(input, &copy)?;
+        let tab = if args[4] == "--sales-filter-header" { " --ribbon データ" } else { "" };
         wide(&format!(
-            r#""{}" --portable-fonts --open "{}""#,
+            r#""{}" --portable-fonts --open "{}"{tab}"#,
             exe.display(),
             copy.display()
         ))
