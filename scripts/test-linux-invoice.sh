@@ -17,9 +17,10 @@ chmod +x "$scratch/zenity"
 ext=${3:-xlsx}
 ribbon=ファイル
 amount=143000
-if [[ ${4:-} == detail ]]; then
+if [[ ${4:-} == detail || ${4:-} == pages ]]; then
     ribbon=セルの書式
     amount=143330
+    if [[ $4 == pages ]]; then amount=147400; fi
 fi
 cp "examples/見積書.$ext" "$scratch/source.$ext"
 "$1" --open "$scratch/source.$ext" --ribbon "$ribbon" &
@@ -29,7 +30,7 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1460 940
 sleep 1
-if [[ ${4:-} == detail ]]; then
+if [[ ${4:-} == detail || ${4:-} == pages ]]; then
     click() {
         xdotool mousemove --window "$window" "$1" "$2"
         sleep 0.22
@@ -43,13 +44,17 @@ if [[ ${4:-} == detail ]]; then
         xdotool key Return
         sleep 0.4
     }
-    jump A23
+    if [[ $4 == pages ]]; then jump A23:A62; else jump A23; fi
     click 1440 106
     click 1440 106
     click 1440 106
     click 767 62
     jump B23
-    printf '追加作業\t3\t件\t100' | xclip -selection clipboard -silent 2>"$scratch/clip.log"
+    if [[ $4 == pages ]]; then
+        printf '追加作業%02d\t1\t件\t100\n' {1..40}
+    else
+        printf '追加作業\t3\t件\t100'
+    fi | xclip -selection clipboard -silent 2>"$scratch/clip.log"
     sleep 0.2
     xdotool key ctrl+v
     sleep 0.8
@@ -67,13 +72,35 @@ for attempt in {1..40}; do
 done
 "$1" --inspect "$OUT/請求書.xlsx" >"$scratch/book.json"
 grep -Fq "\"value\": \"$amount\"" "$scratch/book.json"
-if [[ ${4:-} == detail ]]; then
+if [[ ${4:-} == detail || ${4:-} == pages ]]; then
     grep -Fq "追加作業" "$scratch/book.json"
 fi
 grep -Fq "お支払期限　未入力" "$scratch/book.json"
 grep -Fq "企画・構成" "$scratch/book.json"
 cmp "examples/見積書.$ext" "$scratch/source.$ext"
 "$1" --render "$OUT/請求書.xlsx" "$OUT/請求書.png" --print-layout
-"$1" --export-print "$OUT/請求書.xlsx" "$OUT/請求書.pdf" | grep '^1 pages,'
+if [[ ${4:-} == pages ]]; then
+    "$1" --export-print "$OUT/請求書.xlsx" "$OUT/請求書.pdf"
+    python3 -B - "$OUT/請求書.pdf" <<'CHECK'
+import runpy, sys
+from pathlib import Path
+commands = runpy.run_path("scripts/compare-business-prints.py")["commands"]
+pages = []
+for op in commands(Path(sys.argv[1])):
+    if isinstance(op, tuple) and op[0] == "page":
+        pages.append("")
+    elif isinstance(op, str):
+        pages[-1] += op
+assert len(pages) >= 2, pages
+assert all(page.count("品名・内容") == 1 for page in pages), pages
+for n in range(1, 41):
+    assert "".join(pages).count(f"追加作業{n:02}") == 1, pages
+for label in ["追加作業40", "小計", "消費税", "147,400", "お振込先"]:
+    assert label in pages[-1], pages
+print("Repeated headings, 40 added items, totals and payment details verified")
+CHECK
+else
+    "$1" --export-print "$OUT/請求書.xlsx" "$OUT/請求書.pdf" | grep '^1 pages,'
+fi
 grep -aFq "/MediaBox [0 0 595.28 841.89]" "$OUT/請求書.pdf"
 ISOLATED

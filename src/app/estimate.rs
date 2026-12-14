@@ -216,6 +216,68 @@ fn estimate_reprices_and_round_trips_on_one_a4_page() {
     assert!((pages[0].width - 595.).abs() < 1. && (pages[0].height - 842.).abs() < 1.);
 }
 
+fn form_area(sheet: &Sheet) -> Option<crate::model::PrintArea> {
+    let area @ (1, 1, end, 6) = crate::model::range(&sheet.print.range)? else { return None };
+    if end < 29
+        || !matches!(sheet.cell(1, 1)?.display.as_str(), "御 見 積 書" | "御 請 求 書")
+        || sheet.cell(12, 2)?.display != "品名・内容"
+        || sheet.cell(end - 6, 4)?.display != "小計"
+        || sheet.cell(end - 4, 4)?.display != "合計（税込）"
+    {
+        return None;
+    }
+    Some(area)
+}
+
+fn form_pages(sheet: &Sheet) -> Option<crate::model::PrintSettings> {
+    use crate::layout::measure_sheet_range;
+    let area = form_area(sheet)?;
+    let mut print = sheet.print.clone();
+    print.fit_width = true;
+    print.fit_pages = Some([1, 1]);
+    print.repeat_rows.clear();
+    print.row_breaks.clear();
+    let (_, single) = measure_sheet_range(sheet, &print, area).ok()?;
+    if single >= 0.85 { return Some(print); }
+
+    print.fit_pages = Some([1, 0]);
+    print.repeat_rows = "12:12".into();
+    let (_, width_scale) = measure_sheet_range(sheet, &print, area).ok()?;
+    // Manual page breaks require percentage mode. Leave room for rounding
+    // column widths during XLS and XLSX serialization.
+    print.scale = (width_scale * 100. - 1.).round().clamp(10., 100.) / 100.;
+    print.fit_width = false;
+    print.fit_pages = None;
+    let (pages, _) = measure_sheet_range(sheet, &print, area).ok()?;
+    let last_details = area.2 - 8;
+    if pages.last()?.0 > last_details {
+        print.row_breaks.push(last_details - 1);
+        let (revised, _) = measure_sheet_range(sheet, &print, area).ok()?;
+        if revised.last()?.0 > last_details { print.row_breaks.clear(); }
+    }
+    Some(print)
+}
+
+pub(super) fn paginate_inserted_details(before: &Document, after: &mut Document, index: usize) {
+    let (Content::Sheets(old), Content::Sheets(new)) = (&before.content, &mut after.content)
+        else { return };
+    let sheet = &old[index];
+    let p = &sheet.print;
+    if p.paper != "A4" || p.landscape || p.custom_paper.is_some()
+        || !p.repeat_columns.is_empty() || p.print_title_formula.is_some()
+        || !p.partial_row_breaks.is_empty() || !p.partial_column_breaks.is_empty()
+        || !p.column_breaks.is_empty() || form_area(sheet).is_none()
+    {
+        return;
+    }
+    let standard = p.fit_width && p.fit_pages == Some([1, 1])
+        && p.repeat_rows.is_empty() && p.row_breaks.is_empty();
+    if !standard && form_pages(sheet).as_ref() != Some(p) { return; }
+    if let Some(print) = form_pages(&new[index]) {
+        new[index].print = print;
+    }
+}
+
 pub(super) fn invoice(source: &Document, index: usize) -> crate::Result<Document> {
     let original = match &source.content {
         Content::Sheets(ss) => ss
@@ -304,6 +366,12 @@ pub(super) fn invoice(source: &Document, index: usize) -> crate::Result<Document
                 return Err(mismatch.into());
             }
         }
+    }
+    if subtotal > 23
+        && let Content::Sheets(ss) = &mut doc.content
+        && let Some(print) = form_pages(&ss[0])
+    {
+        ss[0].print = print;
     }
     Ok(doc)
 }

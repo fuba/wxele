@@ -11606,6 +11606,17 @@ fn plan_sheet_print_tiles(
     Ok((tiles, scale))
 }
 
+/// Measure an explicit worksheet range with the same printable bounds as output.
+pub(crate) fn measure_sheet_range(
+    sheet: &Sheet,
+    settings: &PrintSettings,
+    area: PrintArea,
+) -> Result<(Vec<PrintArea>, f32)> {
+    let (w, h) = settings.size();
+    let m = sheet_page_margins(sheet, settings, w, h)?;
+    plan_sheet_area(sheet, settings, area, [w - m.left - m.right, h - m.top - m.bottom], MAX_LAYOUT_PAGES)
+}
+
 fn plan_sheet_area(
     sheet: &Sheet,
     settings: &PrintSettings,

@@ -1092,6 +1092,65 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn long_estimate_and_invoice_repeat_detail_headings_and_keep_the_totals_together() {
+        let mut app = app();
+        let _ = app.update(Message::NewEstimate);
+        app.select_cells((23, 1), (62, 1));
+        let _ = app.update(Message::InsertWithFormulas(crate::sheet_edit::Axis::Row));
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        assert_eq!(ss[0].print.repeat_rows, "12:12");
+        for r in 23..63 {
+            ss[0].ensure_cell(r, 2).input = format!("明細品{r}");
+            ss[0].ensure_cell(r, 3).input = "1".into();
+            ss[0].ensure_cell(r, 5).input = "100".into();
+        }
+        app.doc_mut().recalculate();
+        let bill = estimate::invoice(app.doc(), 0).unwrap();
+        let mut engine = crate::layout::TextEngine::default();
+        for source in [app.doc(), &bill] {
+            for ext in ["xlsx", "xls"] {
+                let file = std::env::temp_dir().join(format!("paged-{}.{ext}", new_chart_id()));
+                formats::save(&mut source.clone(), &file).unwrap();
+                let saved = formats::open(&file).unwrap();
+                std::fs::remove_file(file).unwrap();
+                let pages = crate::layout::print_pages_for(
+                    &saved, &mut engine, crate::layout::PrintScope::Workbook,
+                ).unwrap();
+                let texts: Vec<String> = pages.iter().map(|page| page.draws.iter().filter_map(|d| match d {
+                    crate::layout::Draw::Glyph(g) => Some(g.unicode.as_str()),
+                    _ => None,
+                }).collect()).collect();
+                assert!(texts.len() > 1, "{ext} {texts:?}");
+                for text in &texts {
+                    assert_eq!(text.matches("品名・内容").count(), 1, "{ext} {texts:?}");
+                }
+                let last = texts.last().unwrap();
+                for text in ["明細品62", "小計", "消費税", "147,400"] {
+                    assert!(last.contains(text), "{ext} {texts:?}");
+                }
+                assert_eq!(texts.concat().matches("明細品").count(), 40, "{ext} {texts:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn formula_insert_preserves_custom_estimate_page_settings() {
+        let mut app = app();
+        let _ = app.update(Message::NewEstimate);
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].print.fit_width = false;
+        ss[0].print.scale = 0.75;
+        ss[0].print.row_breaks = vec![18];
+        app.select_cells((23, 1), (62, 1));
+        let _ = app.update(Message::InsertWithFormulas(crate::sheet_edit::Axis::Row));
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].print.range, "A1:F69");
+        assert_eq!(ss[0].print.row_breaks, [18]);
+        assert_eq!(ss[0].print.scale, 0.75);
+        assert!(ss[0].print.repeat_rows.is_empty());
+    }
+
+    #[test]
     fn inserting_immediately_before_estimate_subtotal_includes_new_detail() {
         let mut app = app();
         let _ = app.update(Message::NewEstimate);
@@ -54136,6 +54195,9 @@ impl App {
                     count,
                 ) {
                     Ok(()) => {
+                        if matches!((axis, action), (Axis::Row, Action::InsertFormulas)) {
+                            estimate::paginate_inserted_details(self.doc(), &mut next, self.sheet);
+                        }
                         self.checkpoint_sheet_selection();
                         self.tabs[self.active].doc = next;
                         self.selected_picture = None;
