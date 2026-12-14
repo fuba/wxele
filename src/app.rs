@@ -41353,6 +41353,7 @@ pub enum Message {
     OutputLocaleDraft(String),
     ApplyOutputLocale,
     ClearPrintPages,
+    ChangeOutputPages(crate::printing::PageOption),
     SelectCurrentPrintPage,
     ApplyPrintPages,
     #[cfg(not(windows))]
@@ -58913,6 +58914,10 @@ impl App {
                         self.build_preview_at(self.preview_physical, self.page_index);
                     }
                 }
+            }
+            Message::ChangeOutputPages(option) => {
+                self.print_pages_draft = option.apply(&self.print_pages_draft);
+                return self.update(Message::ApplyPrintPages);
             }
             Message::SelectCurrentPrintPage => {
                 if self.preview && self.page_index < self.pages.len() {

@@ -73,6 +73,19 @@ if [[ $BOOK_EXT == current ]]; then
     export_preview current
     click_preview 410 # Clear
     export_preview all
+    choose_pages() {
+        xdotool mousemove --window "$window" 333 44 sleep .2 click 1
+        sleep .3
+        xdotool mousemove --window "$window" 333 "$1" sleep .2 click 1
+        sleep .7
+    }
+    choose_pages 86 # Odd
+    export_preview odd
+    choose_pages 107 # Even
+    export_preview even
+    choose_pages 65 # Both
+    choose_pages 128 # Reverse
+    export_preview reverse
     python3 -B - "$scratch" <<'CHECK'
 import re, runpy, sys
 from pathlib import Path
@@ -82,8 +95,11 @@ all_pages = pages(folder / "all.pdf")
 current = folder / "current.pdf"
 assert len(all_pages) == 2 and all_pages[0] != all_pages[1], len(all_pages)
 assert pages(current) == [all_pages[1]], "current page was not the second page"
+assert pages(folder / "odd.pdf") == all_pages[:1]
+assert pages(folder / "even.pdf") == all_pages[1:]
+assert pages(folder / "reverse.pdf") == all_pages[::-1]
 assert re.findall(rb"/St (\d+)\b", current.read_bytes()) == [b"2"]
-print("Preview selected only page 2, preserved its label and cleared back to both pages.")
+print("Verified current, all, odd, even and reverse PDF output.")
 CHECK
     exit 0
 fi

@@ -416,22 +416,56 @@ pub(crate) fn output_indices(value: &str, page_count: usize) -> Result<Vec<usize
     Ok(indices)
 }
 
-pub(crate) fn page_ranges(value: &str, page_count: usize) -> Result<Vec<(u16, u16)>> {
-    let (_, value) = split_order(value);
+fn split_parity(value: &str) -> (Option<u16>, &str) {
     let end = value.find(char::is_whitespace).unwrap_or(value.len());
     let parity = match &value[..end] {
         "奇数" | "奇数ページ" => 1,
         "偶数" | "偶数ページ" => 0,
         word if word.eq_ignore_ascii_case("odd") => 1,
         word if word.eq_ignore_ascii_case("even") => 0,
-        _ => return numeric_page_ranges(value, page_count),
+        _ => return (None, value),
+    };
+    (Some(parity), value[end..].trim_start())
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum PageOption {
+    Both,
+    Odd,
+    Even,
+    ToggleReverse,
+}
+
+impl PageOption {
+    pub(crate) fn apply(self, value: &str) -> String {
+        let (reverse, rest) = split_order(value);
+        let (_, range) = split_parity(rest);
+        let (reverse, parity, range) = match self {
+            Self::Both => (reverse, "", range),
+            Self::Odd => (reverse, "奇数", range),
+            Self::Even => (reverse, "偶数", range),
+            Self::ToggleReverse => (!reverse, "", rest),
+        };
+        [if reverse { "逆順" } else { "" }, parity, range]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+pub(crate) fn page_ranges(value: &str, page_count: usize) -> Result<Vec<(u16, u16)>> {
+    let (_, value) = split_order(value);
+    let (parity, range) = split_parity(value);
+    let Some(parity) = parity else {
+        return numeric_page_ranges(range, page_count);
     };
     if page_count > usize::from(u16::MAX) {
         return Err("奇数・偶数の指定は全65535ページまでです".into());
     }
     // Normalize overlaps before filtering. Parity is based on the original
     // preview positions, independent of the printed header page numbers.
-    let ranges = numeric_page_ranges(&value[end..], page_count)?;
+    let ranges = numeric_page_ranges(range, page_count)?;
     let selected: Vec<_> = plan::page_indices(page_count, &ranges)?
         .into_iter()
         .map(|index| (index + 1) as u16)
@@ -2085,6 +2119,21 @@ mod tests {
         for invalid in ["逆順 偶数 1", "reverse reverse", "逆順 0", "reverse 3-1"] {
             assert!(output_indices(invalid, 4).is_err());
         }
+    }
+
+    #[test]
+    fn preview_menu_keeps_numeric_limits_across_manual_duplex_passes() {
+        use super::PageOption::*;
+        let front = Odd.apply(" ２〜６、８ ");
+        assert_eq!(output_indices(&front, 8).unwrap(), [2, 4]);
+        let back = ToggleReverse.apply(&Even.apply(&front));
+        assert_eq!(output_indices(&back, 8).unwrap(), [7, 5, 3, 1]);
+        assert_eq!(Both.apply(&back), "逆順 ２〜６、８");
+        assert_eq!(Both.apply(&ToggleReverse.apply(&back)), "２〜６、８");
+        assert_eq!(Odd.apply("REVERSE　Even 3:"), "逆順 奇数 3:");
+        assert_eq!(ToggleReverse.apply("逆順"), "");
+        assert!(output_indices(&Even.apply("1"), 8).is_err());
+        assert!(output_indices(&Both.apply("奇数 xyz"), 8).is_err());
     }
 
     #[test]

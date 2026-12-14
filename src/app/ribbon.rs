@@ -3140,6 +3140,32 @@ impl App {
                     if show_page_range {
                         let kind = self.doc().kind();
                         let label = ui_runtime::preview_label(kind, PreviewLabel::OutputPages);
+                        use crate::printing::PageOption;
+                        let choices = [
+                            (PreviewLabel::BothPages, PageOption::Both),
+                            (PreviewLabel::OddPages, PageOption::Odd),
+                            (PreviewLabel::EvenPages, PageOption::Even),
+                            (PreviewLabel::TogglePageOrder, PageOption::ToggleReverse),
+                        ]
+                        .map(|(id, option)| (ui_runtime::preview_label(kind, id), option));
+                        let menu = pick_list(
+                            choices.map(|(name, _)| name),
+                            None::<&str>,
+                            move |name| {
+                                let (_, option) = choices
+                                    .iter()
+                                    .find(|(item, _)| *item == name)
+                                    .expect("selected output page option");
+                                Message::ChangeOutputPages(*option)
+                            },
+                        )
+                        .placeholder(label)
+                        .width(compact.as_ref().map_or_else(
+                            || ui_runtime::print_field(PrintField::OutputPages).width,
+                            |widths| widths.output_pages,
+                        ))
+                        .padding([2, 3])
+                        .text_size(13);
                         let output_pages = column![
                             hint(
                                 preview_input(
@@ -3151,7 +3177,7 @@ impl App {
                                 .on_submit(Message::ApplyPrintPages),
                                 ui_runtime::preview_label(kind, PreviewLabel::OutputPagesHint),
                             ),
-                            text(label).size(ui_runtime::preview_toolbar(kind, 0).counter_size),
+                            menu,
                         ]
                         .spacing(2)
                         .align_x(iced::Alignment::Center);

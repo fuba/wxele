@@ -1568,6 +1568,10 @@ pub extern "C" fn preview_label(kind: i32, label: u32) -> u64 {
         id if id == CompactNext as u32 => "次",
         id if id == CompactEdit as u32 => "戻る",
         id if id == CurrentOutputPage as u32 => "現在",
+        id if id == BothPages as u32 => "奇偶両方",
+        id if id == OddPages as u32 => "奇数のみ",
+        id if id == EvenPages as u32 => "偶数のみ",
+        id if id == TogglePageOrder as u32 => "順序反転",
         id if id == CurrentOutputPageHint as u32 => "表示中の1ページだけを印刷・PDF出力の対象にします",
         _ => "",
     })
