@@ -8,6 +8,9 @@ set -euo pipefail
 unset WAYLAND_DISPLAY
 source "$WXELE_SAVE_HELPER"
 binary=$1
+if [[ ${3:-} == filter125 ]]; then
+    export WINIT_X11_SCALE_FACTOR=1.25
+fi
 scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
 book=$scratch/products.xlsx
@@ -29,6 +32,22 @@ if [[ -n ${3:-} ]]; then
     drag() {
         xdotool mousemove --window "$window" "$1" "$2" sleep .16 mousedown 1 sleep .15 mousemove --window "$window" "$3" "$4" sleep .16 mouseup 1 sleep .4
     }
+    if [[ $3 == filter125 ]]; then
+        # Physical X11 coordinates at 125% scale. Select Tiếng Việt, then B4.
+        for point in '296 248' '362 487' '365 281'; do
+            read -r x y <<< "$point"
+            xdotool mousemove --window "$window" "$x" "$y" sleep .15 click 1 sleep .45
+        done
+        key ctrl+c
+        [[ $(timeout 3 xclip -selection clipboard -o) == 2 ]] || {
+            echo "The first visible quantity should be 2 before editing" >&2
+            exit 1
+        }
+        key 7 Return
+        save_changed_workbook "$book"
+        python3 scripts/verify_sales_edit.py "$book" --filtered
+        exit 0
+    fi
     drag 292 254 293 254
     key 7 Return
     case "$3" in

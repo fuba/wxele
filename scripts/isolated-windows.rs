@@ -72,6 +72,10 @@ extern "system" {
     ) -> i32;
     fn GetWindowThreadProcessId(hwnd: Handle, pid: *mut u32) -> u32;
     fn IsWindowVisible(hwnd: Handle) -> i32;
+    fn SendMessageTimeoutW(
+        hwnd: Handle, msg: u32, key: usize, data: isize,
+        flags: u32, timeout: u32, result: *mut usize,
+    ) -> isize;
     fn PostMessageW(hwnd: Handle, msg: u32, key: usize, data: isize) -> i32;
     fn SetProcessDpiAwarenessContext(value: isize) -> i32;
     fn GetThreadDesktop(id: u32) -> Handle;
@@ -122,7 +126,9 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         let mut owner = 0;
         GetWindowThreadProcessId(w, &mut owner);
         if owner == pid {
-            PostMessageW(w, msg, key, data);
+            if PostMessageW(w, msg, key, data) == 0 {
+                eprintln!("Message {msg:#x} failed: {}", io::Error::last_os_error());
+            }
         }
     };
     let press = |key, scan: isize| {
@@ -138,7 +144,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     if owner != pid || original.is_null() || SetThreadDesktop(desk) == 0 {
         return false;
     }
-    if matches!(mode, "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter") {
+    if matches!(mode, "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click") {
         // Logical client coordinates for the sales fixture at standard UI scale.
         let point = |x: isize, y: isize| ((y * dpi / 96) << 16) | (x * dpi / 96);
         let drag = |x, y, ex, ey| {
@@ -165,16 +171,23 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             delay(450);
             true
         };
-        if mode == "--sales-filter" {
-            // Click the A heading filter. Home selects the first enabled command
-            // (multi-select), Down reaches Tiếng Việt. Edit the first visible quantity.
+        if matches!(mode, "--sales-filter" | "--sales-filter-click") {
+            // Select Tiếng Việt, then edit the first visible quantity.
             if !drag(237, 199, 238, 199) {
                 SetThreadDesktop(original);
                 return false;
             }
-            press(0x24, 0x147);
-            press(0x28, 0x150);
-            press(13, 28);
+            if mode == "--sales-filter-click" {
+                if !drag(290, 390, 291, 390) {
+                    SetThreadDesktop(original);
+                    return false;
+                }
+            } else {
+                // Home reaches multi-select, the first enabled command.
+                press(0x24, 0x147);
+                press(0x28, 0x150);
+                press(13, 28);
+            }
             if !drag(292, 225, 293, 225) {
                 SetThreadDesktop(original);
                 return false;
@@ -228,7 +241,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             return false;
         }
     }
-    let ctrl = |key, scan| {
+    let ctrl = |key, scan: isize| {
         if AttachThreadInput(GetCurrentThreadId(), tid, 1) == 0 {
             return false;
         }
@@ -239,15 +252,22 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             AttachThreadInput(GetCurrentThreadId(), tid, 0);
             return false;
         }
-        post(0x100, 0x11, 0x1d0001);
-        delay(120);
-        press(key, scan);
+        // Handle the chord synchronously on this private desktop. Queued
+        // letter messages can otherwise be translated after Ctrl is lost.
+        let send = |msg, vk, data| {
+            SendMessageTimeoutW(w, msg, vk, data, 2, 1500, null_mut()) != 0
+        };
+        let pressed = send(0x100, 0x11, 0x1d0001)
+            && SetKeyboardState(keys.as_ptr()) != 0
+            && send(0x100, key, 1 | (scan << 16));
+        let released = send(0x101, key, 0xc0000001 | (scan << 16));
+        delay(300);
         let cleared = SetKeyboardState([0; 256].as_ptr()) != 0;
         post(0x101, 0x11, 0xc01d0001);
         delay(120);
-        AttachThreadInput(GetCurrentThreadId(), tid, 0) != 0 && cleared
+        AttachThreadInput(GetCurrentThreadId(), tid, 0) != 0 && cleared && pressed && released
     };
-    let filled = if matches!(mode, "--sales-handle" | "--sales-filter" | "--table-append") {
+    let filled = if matches!(mode, "--sales-handle" | "--sales-filter" | "--sales-filter-click" | "--table-append") {
         true
     } else if mode == "--sales-right" {
         ctrl(0x52, 0x13)
@@ -280,7 +300,14 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     if !dirty {
         eprintln!("{mode}: edit not confirmed before save, title={}", title(w));
     }
+    // Allow the Enter commit and its focus change to settle before Ctrl+S.
+    if dirty {
+        delay(450);
+    }
     let ok = dirty && ctrl(0x53, 0x1f);
+    if dirty && !ok {
+        eprintln!("{mode}: Ctrl+S input failed: {}", io::Error::last_os_error());
+    }
     SetThreadDesktop(original);
     if !ok {
         return false;
@@ -294,6 +321,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         }
         delay(100);
     }
+    eprintln!("{mode}: save not confirmed, title={}", title(w));
     false
 }
 
@@ -301,10 +329,10 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().collect();
     let editing = match &args[1..] {
         [_, _, _] => false,
-        [_, _, _, flag] if matches!(flag.as_str(), "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--table-append") => true,
+        [_, _, _, flag] if matches!(flag.as_str(), "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--table-append") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-filter|--table-append]",
+                "Usage: check.exe bundle input new-output-directory [--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-filter|--sales-filter-click|--table-append]",
             ))
         }
     };

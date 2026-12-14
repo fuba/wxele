@@ -16,44 +16,58 @@ def main(driver, bundle, fixtures, output, mouse):
                        stdin=subprocess.DEVNULL, timeout=65)
         return destination
 
-    first = run(Path("examples/売上集計.xlsx"), "down", "--sales") / "sales.xlsx"
-    verify(first, False)
-    second = run(first, "right", "--sales-right") / "sales.xlsx"
-    verify(second, True)
-    verify(first, False)
-    # The formula bar retains focus after Enter. Test navigation without reopening.
-    chain = run(Path("examples/売上集計.xlsx"), "chain", "--sales-chain") / "sales.xlsx"
-    verify(chain, True)
-    clear = run(Path("examples/売上集計.xlsx"), "clear", "--sales-clear") / "sales.xlsx"
-    verify(clear, True, cleared=True)
+    failures = []
+    check_errors = (AssertionError, ValueError, OSError, subprocess.SubprocessError)
+    sample = Path("examples/売上集計.xlsx")
+    try:
+        first = run(sample, "down", "--sales") / "sales.xlsx"
+        verify(first, False)
+        second = run(first, "right", "--sales-right") / "sales.xlsx"
+        verify(second, True)
+        verify(first, False)
+    except check_errors as error:
+        failures.append(f"down/right: {error}")
+
+    # Keep exercising independent workflows if one simulated gesture is missed.
+    for name in ("chain", "clear"):
+        try:
+            book = run(sample, name, "--sales-" + name) / "sales.xlsx"
+            verify(book, True, cleared=name == "clear")
+        except check_errors as error:
+            failures.append(f"{name}: {error}")
     table = output / "table-source.xlsx"
     table_sales_fixture.create(table, "append")
-    appended = run(table, "table", "--table-append") / "sales.xlsx"
-    table_sales_fixture.verify(appended, "append")
+    try:
+        appended = run(table, "table", "--table-append") / "sales.xlsx"
+        table_sales_fixture.verify(appended, "append")
+    except check_errors as error:
+        failures.append(f"table: {error}")
     images = set()
     for ext in ("xlsx", "xls", "docx", "doc", "pptx", "ppt"):
         source = fixtures / ("edited." + ext)
-        data = (run(source, ext) / "view.png").read_bytes()
-        if (not data.startswith(b"\x89PNG\r\n\x1a\n") or len(data) < 10000
-                or min(struct.unpack(">II", data[16:24])) < 500):
-            raise ValueError(f"{ext}: invalid window capture")
-        images.add(data)
+        try:
+            data = (run(source, ext) / "view.png").read_bytes()
+            if (not data.startswith(b"\x89PNG\r\n\x1a\n") or len(data) < 10000
+                    or min(struct.unpack(">II", data[16:24])) < 500):
+                raise ValueError(f"{ext}: invalid window capture")
+            images.add(data)
+        except check_errors as error:
+            failures.append(f"{ext}: {error}")
     if len(images) < 3:
-        raise ValueError("Expected distinct spreadsheet, document and slide views")
+        failures.append("Expected distinct spreadsheet, document and slide views")
+    if mouse:
+        for name in ("filter", "filter-click", "mouse", "reverse", "handle"):
+            try:
+                book = run(sample, name, "--sales-" + name) / "sales.xlsx"
+                filtered = name.startswith("filter")
+                verify(book, False, mouse=not filtered, filtered=filtered)
+            except check_errors as error:
+                failures.append(f"{name}: {error}")
+    if failures:
+        sys.exit("\n".join(failures))
     print("Six Windows GUI captures and five keyboard edits verified.")
     if mouse:
-        filtered = run(Path("examples/売上集計.xlsx"), "filter", "--sales-filter") / "sales.xlsx"
-        verify(filtered, False, filtered=True)
-        failures = []
-        for name in ("mouse", "reverse", "handle"):
-            try:
-                book = run(Path("examples/売上集計.xlsx"), name, "--sales-" + name) / "sales.xlsx"
-                verify(book, False, mouse=True)
-            except (ValueError, subprocess.SubprocessError) as error:
-                failures.append(f"{name}: {error}")
-        if failures:
-            sys.exit("\n".join(failures))
-        print("Forward and reverse selection, fill handle and column resizing verified.")
+        print("Column filters, forward and reverse selection, fill handle and column resizing verified.")
 
 
 if __name__ == "__main__":

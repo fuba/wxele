@@ -1,6 +1,6 @@
 """Validate the saved sales worksheet independently of the application."""
 from pathlib import Path
-import sys
+import argparse
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -17,6 +17,10 @@ def verify(book, right, cleared=False, mouse=False, filtered=False):
     expected = {"B2": (None, "7"), "B3": (None, "7"), "D2": ("B2*C2", "8400"),
                 "D3": ("B3*C3", "5600"), "D5": ("SUM(D2:D4)", "19000")}
     if filtered:
+        for ref, label in {"A1": "商品", "B1": "数量", "A4": "Tiếng Việt"}.items():
+            cell = root.find(f".//{{*}}c[@r='{ref}']")
+            if cell is None or "".join(cell.itertext()) != label:
+                raise ValueError(f"{book}: expected {label!r} in {ref}")
         # Only row 4 is visible. Hidden rows must remain unchanged and contribute to SUM.
         expected = {"B2": (None, "3"), "B3": (None, "5"), "B4": (None, "7"),
                     "D2": ("B2*C2", "3600"), "D3": ("B3*C3", "4000"),
@@ -54,4 +58,8 @@ def verify(book, right, cleared=False, mouse=False, filtered=False):
 
 
 if __name__ == "__main__":
-    verify(Path(sys.argv[1]), False, mouse=True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("book", type=Path)
+    parser.add_argument("--filtered", action="store_true")
+    args = parser.parse_args()
+    verify(args.book, False, mouse=not args.filtered, filtered=args.filtered)

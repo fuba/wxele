@@ -27,6 +27,7 @@ mod formula_guide;
 mod grid_formula_input;
 mod name_editor;
 mod preview_wheel_zoom;
+mod grid_menu;
 mod print_breaks;
 mod ribbon;
 mod series;
@@ -69265,6 +69266,7 @@ impl App {
                             .on_press(Message::Noop)
                             .on_right_press(Message::CloseGridContextMenu)
                             .on_scroll(|_| Message::Noop);
+                        let menu = Element::new(grid_menu::GridMenu { content: menu.into() });
                         layers = layers.push(widget::pin(menu).position(position));
                     }
                     layers.into()
