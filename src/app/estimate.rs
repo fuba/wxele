@@ -209,6 +209,10 @@ fn estimate_reprices_and_round_trips_on_one_a4_page() {
     )
     .unwrap();
     assert_eq!(pages.len(), 1);
+    // One opaque band across all six headings, without fractional cell seams.
+    assert!(pages[0].draws.iter().any(|draw| matches!(draw,
+        layout::Draw::Rect { color, w, h, .. } if *color == INK && *w > 480. && *h > 20.
+    )));
     assert!((pages[0].width - 595.).abs() < 1. && (pages[0].height - 842.).abs() < 1.);
 }
 

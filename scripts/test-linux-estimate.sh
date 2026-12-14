@@ -36,4 +36,55 @@ done
 grep -Fq '"value": "143000"' "$scratch/book.json"
 "$1" --render "$OUT/見積書.xlsx" "$OUT/見積書.png" --print-layout
 "$1" --export-print "$OUT/見積書.xlsx" "$OUT/見積書.pdf" | grep '^1 pages,'
+# Reopen a copy so the template output remains available for comparison.
+kill "$app"
+wait "$app" || true
+source scripts/linux-save-check.sh
+book="$scratch/repriced.xlsx"
+cp "$OUT/見積書.xlsx" "$book"
+"$1" --open "$book" &
+app=$!
+window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
+xdotool windowfocus --sync "$window"
+xdotool windowsize --sync "$window" 1460 940
+sleep 1
+edit() {
+    xdotool mousemove --window "$window" 63 167
+    sleep 0.25
+    xdotool click 1
+    sleep 0.25
+    xdotool key ctrl+a
+    xdotool type --delay 100 "$1"
+    xdotool key Return
+    sleep 0.5
+    xdotool key --delay 150 ctrl+c
+    sleep 0.35
+    current=$(timeout 3 xclip -selection clipboard -o)
+    printf '%s: %s -> %s\n' "$1" "$current" "$3"
+    test "$current" = "$2"
+    xdotool type --delay 160 "$3"
+    xdotool key Return
+    sleep 0.5
+}
+edit C14 4 6
+edit E14 15,000 12000
+save_changed_workbook "$book"
+python3 - "$book" <<'PY'
+import sys, zipfile, xml.etree.ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as z:
+    sheet = ET.fromstring(z.read("xl/worksheets/wxele-sheet1.xml"))
+    styles = ET.fromstring(z.read("xl/styles.xml"))
+    cells = {c.get("r"): c for c in sheet.findall(".//{*}c")}
+    for ref, value in {"C14":6, "E14":12000, "F14":72000, "F23":142000,
+                       "F24":14200, "F25":156200, "C9":156200}.items():
+        actual = cells[ref].findtext("{*}v")
+        assert actual == str(value), (ref, actual, value)
+    assert sheet.find(".//{*}mergeCell[@ref='C9:F9']") is not None
+    style = styles.find("{*}cellXfs")[int(cells["F14"].get("s"))]
+    border = styles.find("{*}borders")[int(style.get("borderId"))]
+    assert border.find("{*}bottom").get("style") == "thin"
+    assert sheet.find("{*}pageSetup").get("paperSize") == "9"
+    print("Repriced estimate: 156200, A4, merged title and line borders verified")
+PY
+"$1" --export-print "$book" "$scratch/repriced.pdf" | grep '^1 pages,'
 ISOLATED

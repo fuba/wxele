@@ -7522,6 +7522,80 @@ pub(crate) fn sheet_draws_with_print_options(
     )
 }
 
+// Fractional edges antialiased separately let the page show through. Emit
+// a single opaque rectangle for each contiguous, uniform background. Borders
+// and grid lines are still calculated per cell and painted above this layer.
+#[derive(Default)]
+struct SolidBands {
+    row: Vec<(usize, [f32; 4], [u8; 3])>,
+    previous: Vec<Option<usize>>,
+}
+
+impl SolidBands {
+    fn push(&mut self, column: usize, [x, y, w, h]: [f32; 4], color: [u8; 3]) {
+        if let Some((_, [left, _, width, _], previous)) = self.row.last_mut()
+            && *previous == color
+        {
+            let right = *left + *width;
+            if (right - x).abs() < 0.0005 {
+                *width = x + w - *left;
+                return;
+            }
+            if (*left - (x + w)).abs() < 0.0005 {
+                *left = x;
+                *width = right - x;
+                return;
+            }
+        }
+        self.row.push((column, [x, y, w, h], color));
+    }
+
+    fn finish_row(&mut self, fills: &mut Vec<Draw>) {
+        for (column, [x, y, w, h], color) in self.row.drain(..) {
+            if column >= self.previous.len() {
+                self.previous.resize(column + 1, None);
+            }
+            if let Some(index) = self.previous[column]
+                && let Draw::Rect { x: left, y: top, w: width, h: height, color: above } = &mut fills[index]
+                && *above == color && *left == x && *width == w
+                && (*top + *height - y).abs() < 0.0005
+            {
+                *height = y + h - *top;
+                continue;
+            }
+            self.previous[column] = Some(fills.len());
+            fills.push(Draw::Rect { x, y, w, h, color });
+        }
+    }
+}
+
+#[test]
+fn uniform_cell_fills_join_at_fractional_edges_in_both_directions() {
+    let mut sheet = Sheet::new("印刷");
+    let ink = [24, 54, 76];
+    for row in 1..=2 {
+        for col in [1, 2, 4] {
+            sheet.ensure_cell(row, col).style.fill = Some(ink);
+        }
+    }
+    sheet.ensure_cell(2, 4).style.fill = Some([48, 72, 90]);
+    let mut engine = TextEngine::default();
+    for rtl in [false, true] {
+        sheet.right_to_left = rtl;
+        let mut columns = [(1, 0.25, 20.5), (2, 20.75, 31.5), (3, 52.25, 10.), (4, 62.25, 5.)];
+        if rtl {
+            columns[0] = (1, 31.75, 20.5);
+            columns[1] = (2, 0.25, 31.5);
+        }
+        let draws = sheet_draws(&sheet, &[(1, 1.5, 12.25), (2, 13.75, 16.5)], &columns, &mut engine, 1., false);
+        let rects: Vec<_> = draws.iter().filter_map(|d| match d {
+            Draw::Rect { x, y, w, h, color } if *color == ink => Some([*x, *y, *w, *h]),
+            _ => None,
+        }).collect();
+        assert_eq!(rects, [[0.25, 1.5, 52., 28.75], [62.25, 1.5, 5., 12.25]]);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn sheet_draws_with_options(
     (sheet, merges_by_row): (&Sheet, &mut MergeRows),
@@ -7536,6 +7610,7 @@ fn sheet_draws_with_options(
     let normal_spaces = normal_indent_spaces(sheet, engine).map(|width| width * scale);
     let mut merges = Vec::new();
     let (mut fills, mut texts, mut diagonals) = (vec![], vec![], vec![]);
+    let mut solid_bands = SolidBands::default();
     let black_text = |mut draws: Vec<Draw>| {
         if options.black_and_white {
             for draw in &mut draws {
@@ -7961,13 +8036,7 @@ fn sheet_draws_with_options(
                         }
                     }
                 } else if let CellFill::Solid(color) = fill {
-                    fills.push(Draw::Rect {
-                        x,
-                        y,
-                        w,
-                        h,
-                        color: *color,
-                    });
+                    solid_bands.push(ci, [x, y, w, h], *color);
                 }
             }
             let (logical_left, logical_right) = if sheet.right_to_left { (d, b) } else { (b, d) };
@@ -8267,6 +8336,7 @@ fn sheet_draws_with_options(
                 }
             }
         }
+        solid_bands.finish_row(&mut fills);
     }
     let mut out = fills;
     out.extend(
