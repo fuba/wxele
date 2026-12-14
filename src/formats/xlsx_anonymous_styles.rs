@@ -484,8 +484,10 @@ fn same_style_tables_except_cell_formats_and_fonts(original: &Element, generated
 fn phonetic_font_parts(package: &Package) -> Option<(Vec<(&str, Element)>, BTreeSet<usize>)> {
     let mut parts = Vec::new();
     let mut used = BTreeSet::new();
+    let rels = package.get("xl/_rels/workbook.xml.rels").ok()?;
+    let shared_part = super::shared_string_part(&rels).ok()?;
     for name in package.parts.keys().filter(|name| {
-        name.as_str() == "xl/sharedStrings.xml"
+        name.as_str() == shared_part
             || (name.starts_with("xl/worksheets/") && name.ends_with(".xml"))
     }) {
         let root = package.get(name).ok()?;

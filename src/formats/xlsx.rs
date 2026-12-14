@@ -4431,6 +4431,106 @@ fn write_cell_text_runs(item: &mut Element, text: &str, runs: &[CellTextRun]) ->
     Ok(())
 }
 
+fn shared_string_part(rels: &Element) -> Result<String> {
+    let mut links = rels.elements().filter(|link| {
+        link.local() == "Relationship"
+            && matches!(link.attr("Type"), Some(
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings"
+                | "http://purl.oclc.org/ooxml/officeDocument/relationships/sharedStrings"
+            ))
+    });
+    let Some(link) = links.next() else {
+        // Some producers omit the relationship for the conventional location.
+        return Ok("xl/sharedStrings.xml".into());
+    };
+    if links.next().is_some() {
+        return Err("共有文字列の参照先が複数あります".into());
+    }
+    if !matches!(link.attr("TargetMode"), None | Some("Internal")) {
+        return Err("外部の共有文字列は開けません".into());
+    }
+    let target = link.attr("Target").filter(|s| !s.is_empty())
+        .ok_or("共有文字列の参照先がありません")?;
+    resolve_part("xl/workbook.xml", target)
+}
+
+fn shared_string_table(package: &Package, part: &str) -> Result<Option<Element>> {
+    if !package.parts.contains_key(part) {
+        return Ok(None);
+    }
+    let mut table = package.get(part).map_err(|e| format!("共有文字列 {part}: {e}"))?;
+    // Accept legacy unqualified sst trees without counting extension elements.
+    if table.name == "sst" && table.namespace_uri().is_none() {
+        table.set("xmlns", NS);
+        table.resolve_created_namespaces();
+    }
+    if !is_sheet_element(&table, "sst") {
+        return Err(format!("共有文字列の形式が不正です: {part}"));
+    }
+    Ok(Some(table))
+}
+
+#[test]
+fn shared_strings_follow_the_internal_workbook_link_only() {
+    let resolve = |targets: &[&str]| {
+        let mut rels = Element::new("Relationships");
+        for target in targets {
+            rels.push(Element::new("Relationship")
+                .with("Type", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings")
+                .with("Target", target));
+        }
+        shared_string_part(&rels)
+    };
+    assert_eq!(resolve(&[]).unwrap(), "xl/sharedStrings.xml");
+    assert_eq!(resolve(&["../strings/ja.xml"]).unwrap(), "strings/ja.xml");
+    assert_eq!(resolve(&["/xl/data/items.xml"]).unwrap(), "xl/data/items.xml");
+    assert!(resolve(&["../../strings.xml"]).is_err());
+    assert!(resolve(&["one.xml", "two.xml"]).is_err());
+    assert!(resolve(&[""]).is_err());
+}
+
+#[test]
+fn relocated_shared_strings_preserve_indices_and_ruby_on_edit() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+    sheets[0].ensure_cell(1, 1).input = "元".into();
+    let mut package = write(&doc).unwrap();
+    let rels_part = "xl/_rels/workbook.xml.rels";
+    let mut rels = package.get(rels_part).unwrap();
+    rels.push(rels.new_child("Relationship")
+        .with("Id", "strings")
+        .with("Type", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings")
+        .with("Target", "data/text.xml"));
+    package.put(rels_part, &rels);
+    let part = "xl/worksheets/wxele-sheet1.xml";
+    let mut root = package.get(part).unwrap();
+    let row = root.child_ns_mut("sheetData", NS).unwrap().child_ns_mut("row", NS).unwrap();
+    *row.child_ns_mut("c", NS).unwrap() = xml::parse(
+        format!(r#"<c xmlns="{NS}" r="A1" t="s"><v> 1 </v></c>"#).as_bytes()
+    ).unwrap();
+    package.put(part, &root);
+    let error = read(package.clone()).err().unwrap();
+    assert!(error.contains("!A1") && error.contains("共有文字列"), "{error}");
+    let table = |xml: &str| super::xml::parse(
+        format!(r#"<sst xmlns="{NS}" xmlns:x="urn:test">{xml}</sst>"#).as_bytes()
+    ).unwrap();
+    package.put("xl/sharedStrings.xml", &table("<si><t>元</t></si><si><t>別</t></si>"));
+    package.put("xl/data/text.xml", &table("<si><t>東京</t></si><x:si/>"));
+    assert!(read(package.clone()).is_err());
+    package.put("xl/data/text.xml", &table(
+        r#"<si><t>東京</t></si><x:si/><si><t>大阪</t><rPh sb="0" eb="2"><t>オオサカ</t></rPh><phoneticPr fontId="0"/></si>"#
+    ));
+    let mut opened = read(package).unwrap();
+    let Content::Sheets(sheets) = &mut opened.content else { unreachable!() };
+    sheets[0].ensure_cell(1, 2).input = "42".into();
+    let saved = read(write(&opened).unwrap()).unwrap();
+    let Content::Sheets(sheets) = &saved.content else { unreachable!() };
+    let cell = &sheets[0].cells["A1"];
+    assert_eq!(cell.input, "大阪");
+    assert_eq!(cell.phonetic_text.as_deref(), Some("オオサカ"));
+    assert_eq!(sheets[0].cells["B1"].input, "42");
+}
+
 pub fn read(mut p: Package) -> Result<Document> {
     let book = p.get("xl/workbook.xml")?;
     let view_id = primary_workbook_view(&book);
@@ -4445,12 +4545,11 @@ pub fn read(mut p: Package) -> Result<Document> {
     let rels = p.get("xl/_rels/workbook.xml.rels")?;
     let styles = p.get("xl/styles.xml").ok();
     let colors = super::colors::WorkbookColors::read(&p, styles.as_ref());
-    let shared = p
-        .get("xl/sharedStrings.xml")
-        .ok()
+    let shared_part = shared_string_part(&rels)?;
+    let shared = shared_string_table(&p, &shared_part)?
         .map(|e| {
             e.elements()
-                .filter(|element| element.local() == "si")
+                .filter(|element| is_sheet_element(element, "si"))
                 .map(|element| (cell_string(element), cell_text_runs(element, &colors)))
                 .collect::<Vec<_>>()
         })
@@ -4772,6 +4871,16 @@ pub fn read(mut p: Package) -> Result<Document> {
                             }
                             _ => {}
                         }
+                        let shared_item = if c.attr("t") == Some("s") && !value.is_empty() {
+                            Some(value.parse::<usize>().ok()
+                                .and_then(|index| shared.get(index))
+                                .ok_or_else(|| format!(
+                                    "{}!{addr}: 共有文字列の番号が不正です（{} 件、参照先 {shared_part}）",
+                                    sheet.name, shared.len()
+                                ))?)
+                        } else {
+                            None
+                        };
                         let date_format = if c.attr("t") == Some("d") && !value.is_empty() {
                             let (serial, format) =
                                 crate::date_format::iso_cell_in(&value, date_system).ok_or_else(
@@ -4794,11 +4903,8 @@ pub fn read(mut p: Package) -> Result<Document> {
                         } else {
                             match c.attr("t").unwrap_or("") {
                                 "s" => {
-                                    let (text, reading, runs, properties) = value
-                                        .parse::<usize>()
-                                        .ok()
-                                        .and_then(|i| shared.get(i))
-                                        .map(|(value, _)| value)
+                                    let (text, reading, runs, properties) = shared_item
+                                    .map(|(value, _)| value)
                                         .cloned()
                                         .unwrap_or_default();
                                     phonetic_text = reading;
@@ -4835,11 +4941,8 @@ pub fn read(mut p: Package) -> Result<Document> {
                             Vec::new()
                         } else {
                             match c.attr("t") {
-                                Some("s") => value
-                                    .parse::<usize>()
-                                    .ok()
-                                    .and_then(|index| shared.get(index))
-                                    .map(|(_, runs)| runs.clone())
+                                Some("s") => shared_item
+                                .map(|(_, runs)| runs.clone())
                                     .unwrap_or_default(),
                                 Some("inlineStr") => inline_text
                                     .map(|element| cell_text_runs(element, &colors))
@@ -4863,8 +4966,7 @@ pub fn read(mut p: Package) -> Result<Document> {
                                         Some(value.clone())
                                     }
                                     Some("str") => Some(format!("'{value}")),
-                                    Some("s") => shared
-                                        .get(value.parse::<usize>().ok()?)
+                                    Some("s") => shared_item
                                         .map(|((text, ..), _)| format!("'{text}")),
                                     Some("b") if matches!(value.as_str(), "0" | "false") => {
                                         Some("FALSE".into())
@@ -14041,20 +14143,21 @@ fn write_with_print_definitions(
     let normal_font_id = normal_style_font_index(&styles);
     let normal_font_id = if normal_font_id < original_font_count { normal_font_id } else { 0 };
     let normal_font_id = normal_font_id.to_string();
-    let mut shared_strings = p.get("xl/sharedStrings.xml").ok();
+    let shared_part = shared_string_part(&relationships)?;
+    let mut shared_strings = shared_string_table(&p, &shared_part)?;
     if let Some(strings) = &mut shared_strings {
         let mut repaired = false;
-        for item in strings.elements_mut().filter(|item| item.local() == "si") {
+        for item in strings.elements_mut().filter(|item| is_sheet_element(item, "si")) {
             repaired |= repair_phonetic_font_id(item, original_font_count, &normal_font_id);
         }
         if repaired {
-            p.put("xl/sharedStrings.xml", strings);
+            p.put(&shared_part, strings);
         }
     }
     let shared_items: Vec<_> = shared_strings
         .iter()
         .flat_map(Element::elements)
-        .filter(|element| element.local() == "si")
+        .filter(|element| is_sheet_element(element, "si"))
         .collect();
     let mut default_style_cache = BTreeMap::new();
     let default_colors = super::colors::WorkbookColors::read(&p, Some(&styles));
