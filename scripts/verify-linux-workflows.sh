@@ -96,6 +96,7 @@ run_case table-sort append
 run_case table-sort paste
 run_case roster names
 run_case roster multiline
+run_case roster paste
 run_case unfilter sheet
 run_case unfilter table
 run_case auto-sum saved-filter

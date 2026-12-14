@@ -3234,7 +3234,15 @@ pub(crate) fn paste_external_cells(
             if let Some(compiler) = &mut legacy_compiler {
                 compiler.check_cell(&cell.input, &dest.name, row, col)?;
             }
-            if cell.show_phonetic {
+            // Preserve explicit clipboard alignment and leave formula source
+            // line breaks alone. Plain table fields need a visible second line.
+            if imported.is_none()
+                && !cell.input.starts_with('=')
+                && cell.input.contains(['\r', '\n'])
+            {
+                cell.style.wrap = true;
+            }
+            if cell.show_phonetic || cell.style.wrap {
                 sheet.track_cell_autofit_row(row, col);
             }
         }

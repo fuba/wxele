@@ -10374,6 +10374,36 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn plain_multiline_paste_fits_only_automatic_rows_and_undo_restores_layout() {
+        let mut app = app();
+        app.capture_path = Some("no-native-clipboard.png".into());
+        let mut doc = Document::new(Kind::Spreadsheet);
+        let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+        ss[0].widths.insert(2, 120.);
+        ss[0].heights.insert(3, 22.);
+        app.tabs[app.active].doc = doc;
+        app.sync_cell();
+        app.select_cells((1, 1), (1, 1));
+        app.paste_sheet("氏名\t住所\n青木\t\"東京都千代田区\n丸の内1丁目\"\n山田\t\"大阪\n梅田\"", None);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        let sheet = &ss[0];
+        assert_eq!(sheet.cell(2, 2).unwrap().display, "東京都千代田区\n丸の内1丁目");
+        assert!(sheet.cell(2, 2).unwrap().style.wrap);
+        assert!(!sheet.cell(2, 1).unwrap().style.wrap);
+        assert!(sheet.row_height(2) > sheet.row_height(1));
+        assert_eq!(sheet.row_height(3), 22.);
+        assert_eq!(sheet.column_width(2), 120.);
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert!(ss[0].cell(2, 2).is_none());
+        assert!(!ss[0].heights.contains_key(&2));
+        assert_eq!(ss[0].row_height(3), 22.);
+        let _ = app.update(Message::Redo);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert!(ss[0].row_height(2) > ss[0].row_height(1));
+    }
+
+    #[test]
     fn saved_filter_pastes_skip_hidden_rows_and_stop_before_totals() {
         let mut app = app();
         app.capture_path = Some("no-native-clipboard.png".into());
