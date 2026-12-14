@@ -22,20 +22,7 @@ printf '商品,数量,金額\n鉛筆,2,300\n手帳,3,750\n' >"$scratch/input.csv
 book="$scratch/input.csv"
 if [[ ${2:-} == saved-filter || ${2:-} == filtered-tail ]]; then
     book="$scratch/filtered.xlsx"
-    python3 - "$book" "$2" <<'PY'
-import sys, zipfile
-with zipfile.ZipFile('examples/売上集計.xlsx') as src, zipfile.ZipFile(sys.argv[1], 'w') as dst:
-    for name in src.namelist():
-        data = src.read(name)
-        if name == 'xl/worksheets/wxele-sheet1.xml':
-            row, other = (4, 5) if sys.argv[2] == 'filtered-tail' else (3, 2)
-            data = data.replace(f'<row r="{row}" hidden="0"'.encode(),
-                                f'<row r="{row}" hidden="1"'.encode())
-            data = data.replace(b'</sheetData>', b'</sheetData><autoFilter ref="A1:D4">'
-                b'<filterColumn colId="1"><filters><filter val="3"/><filter val="%d"/>'
-                b'</filters></filterColumn></autoFilter>' % other)
-        dst.writestr(name, data)
-PY
+    python3 -B scripts/saved_filter_fixture.py create "$book" "$2"
 fi
 "$binary" --open "$book" &
 app=$!
@@ -52,20 +39,7 @@ if [[ ${2:-} == saved-filter || ${2:-} == filtered-tail ]]; then
     xdotool key --delay 150 alt+equal
     sleep 0.5
     save_changed_workbook "$book"
-    python3 - "$book" "$2" <<'PY'
-import sys, zipfile, xml.etree.ElementTree as ET
-with zipfile.ZipFile(sys.argv[1]) as z:
-    sheet = ET.fromstring(z.read('xl/worksheets/wxele-sheet1.xml'))
-assert sheet.find('{*}autoFilter').get('ref') == 'A1:D4'
-row, total = (4, '2000') if sys.argv[2] == 'filtered-tail' else (3, '3700')
-assert sheet.find(f".//{{*}}row[@r='{row}']").get('hidden') == '1'
-assert sheet.find(".//{*}c[@r='C4']/{*}v").text == '2500'
-for ref, formula, value in [('C5', 'SUBTOTAL(109,C2:C4)', total), ('D5', 'SUM(D2:D4)', '12600')]:
-    cell = sheet.find(f".//{{*}}c[@r='{ref}']")
-    actual = (cell.findtext('{*}f'), cell.findtext('{*}v'))
-    print(ref, actual)
-    assert actual == (formula, value)
-PY
+    python3 -B scripts/saved_filter_fixture.py verify "$book" "$2"
     exit 0
 fi
 xdotool key --delay 150 ctrl+a alt+equal

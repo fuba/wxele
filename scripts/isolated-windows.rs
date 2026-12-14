@@ -238,6 +238,13 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         ] {
             press(key, scan);
         }
+    } else if mode == "--sales-filter-key" {
+        // Start at A1. Open the menu after setting up the private key state.
+    } else if mode == "--sales-subtotal" {
+        // C5, below the saved auto-filter. Down skips the hidden last row.
+        for (key, scan) in [(0x27, 0x14d), (0x27, 0x14d), (0x28, 0x150), (0x28, 0x150), (0x28, 0x150)] {
+            press(key, scan);
+        }
     } else if mode == "--sales-right" {
         // Reopen at the saved selection B3 and move to E3.
         for _ in 0..3 {
@@ -253,33 +260,44 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             return false;
         }
     }
-    let ctrl = |key, scan: isize| {
+    let chord = |alt: bool, key, scan: isize| {
+        let (modifier, left, code) = if alt { (0x12, 0xa4, 0x38) } else { (0x11, 0xa2, 0x1d) };
         if AttachThreadInput(GetCurrentThreadId(), tid, 1) == 0 {
             return false;
         }
         let mut keys = [0u8; 256];
-        keys[0x11] = 128;
-        keys[0xa2] = 128;
+        keys[modifier] = 128;
+        keys[left] = 128;
         if SetKeyboardState(keys.as_ptr()) == 0 {
             AttachThreadInput(GetCurrentThreadId(), tid, 0);
             return false;
         }
         // Handle the chord synchronously on this private desktop. Queued
-        // letter messages can otherwise be translated after Ctrl is lost.
+        // letter messages can otherwise be translated after the modifier is lost.
         let send = |msg, vk, data| {
             SendMessageTimeoutW(w, msg, vk, data, 2, 1500, null_mut()) != 0
         };
-        let pressed = send(0x100, 0x11, 0x1d0001)
+        let pressed = send(0x100, modifier, 1 | (code << 16))
             && SetKeyboardState(keys.as_ptr()) != 0
             && send(0x100, key, 1 | (scan << 16));
         let released = send(0x101, key, 0xc0000001 | (scan << 16));
         delay(300);
         let cleared = SetKeyboardState([0; 256].as_ptr()) != 0;
-        post(0x101, 0x11, 0xc01d0001);
+        post(0x101, modifier, 0xc0000001 | (code << 16));
         delay(120);
         AttachThreadInput(GetCurrentThreadId(), tid, 0) != 0 && cleared && pressed && released
     };
-    let filled = if matches!(mode, "--sales-handle" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") {
+    let ctrl = |key, scan| chord(false, key, scan);
+    let filled = if mode == "--sales-filter-key" {
+        let opened = chord(true, 0x28, 0x150);
+        // Home, Down, Enter chooses Tiếng Việt. Edit its quantity in B4.
+        for (key, scan) in [(0x24, 0x147), (0x28, 0x150), (13, 28), (0x27, 0x14d), (0x37, 8), (13, 28)] {
+            press(key, scan);
+        }
+        opened
+    } else if mode == "--sales-subtotal" {
+        chord(true, 0xbb, 0x0d)
+    } else if matches!(mode, "--sales-handle" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") {
         true
     } else if mode == "--sales-right" {
         ctrl(0x52, 0x13)
@@ -341,10 +359,10 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().collect();
     let editing = match &args[1..] {
         [_, _, _] => false,
-        [_, _, _, flag] if matches!(flag.as_str(), "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") => true,
+        [_, _, _, flag] if matches!(flag.as_str(), "--sales-filter-key" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
+                "Usage: check.exe bundle input new-output-directory [--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
             ))
         }
     };

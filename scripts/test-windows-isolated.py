@@ -6,6 +6,7 @@ import subprocess
 import sys
 from verify_sales_edit import verify
 import table_sales_fixture
+import saved_filter_fixture
 
 
 def main(driver, bundle, fixtures, output, mouse):
@@ -42,6 +43,18 @@ def main(driver, bundle, fixtures, output, mouse):
         table_sales_fixture.verify(appended, "append")
     except check_errors as error:
         failures.append(f"table: {error}")
+    try:
+        filtered = run(sample, "filter-key", "--sales-filter-key") / "sales.xlsx"
+        verify(filtered, False, filtered=True)
+    except check_errors as error:
+        failures.append(f"keyboard filter: {error}")
+    try:
+        source = output / "filtered.xlsx"
+        saved_filter_fixture.create(source, tail=True)
+        subtotal = run(source, "subtotal", "--sales-subtotal") / "sales.xlsx"
+        saved_filter_fixture.verify(subtotal, tail=True)
+    except check_errors as error:
+        failures.append(f"AutoSum: {error}")
     images = set()
     for ext in ("xlsx", "xls", "docx", "doc", "pptx", "ppt"):
         source = fixtures / ("edited." + ext)
@@ -65,7 +78,7 @@ def main(driver, bundle, fixtures, output, mouse):
                 failures.append(f"{name}: {error}")
     if failures:
         sys.exit("\n".join(failures))
-    print("Six Windows GUI captures and five keyboard edits verified.")
+    print("Six Windows GUI captures and seven keyboard edits verified.")
     if mouse:
         print("Column filters, forward and reverse selection, fill handle and column resizing verified.")
 
