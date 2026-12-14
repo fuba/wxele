@@ -17,10 +17,11 @@ chmod +x "$scratch/zenity"
 ext=${3:-xlsx}
 ribbon=ファイル
 amount=143000
-if [[ ${4:-} == detail || ${4:-} == pages ]]; then
+if [[ ${4:-} == detail || ${4:-} == pages || ${4:-} == compact ]]; then
     ribbon=セルの書式
     amount=143330
     if [[ $4 == pages ]]; then amount=147400; fi
+    if [[ $4 == compact ]]; then amount=33000; fi
 fi
 cp "examples/見積書.$ext" "$scratch/source.$ext"
 "$1" --open "$scratch/source.$ext" --ribbon "$ribbon" &
@@ -30,7 +31,7 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1460 940
 sleep 1
-if [[ ${4:-} == detail || ${4:-} == pages ]]; then
+if [[ ${4:-} == detail || ${4:-} == pages || ${4:-} == compact ]]; then
     click() {
         xdotool mousemove --window "$window" "$1" "$2"
         sleep 0.22
@@ -44,20 +45,28 @@ if [[ ${4:-} == detail || ${4:-} == pages ]]; then
         xdotool key Return
         sleep 0.4
     }
-    if [[ $4 == pages ]]; then jump A23:A62; else jump A23; fi
+    case $4 in
+        pages) jump A23:A62 ;;
+        compact) jump A14:A22 ;;
+        *) jump A23 ;;
+    esac
     click 1440 106
     click 1440 106
     click 1440 106
-    click 767 62
-    jump B23
-    if [[ $4 == pages ]]; then
-        printf '追加作業%02d\t1\t件\t100\n' {1..40}
+    if [[ $4 == compact ]]; then
+        click 690 118
     else
-        printf '追加作業\t3\t件\t100'
-    fi | xclip -selection clipboard -silent 2>"$scratch/clip.log"
-    sleep 0.2
-    xdotool key ctrl+v
-    sleep 0.8
+        click 767 62
+        jump B23
+        if [[ $4 == pages ]]; then
+            printf '追加作業%02d\t1\t件\t100\n' {1..40}
+        else
+            printf '追加作業\t3\t件\t100'
+        fi | xclip -selection clipboard -silent 2>"$scratch/clip.log"
+        sleep 0.2
+        xdotool key ctrl+v
+        sleep 0.8
+    fi
     click 242 16
 fi
 xdotool mousemove --window "$window" 368 85
@@ -79,9 +88,9 @@ grep -Fq "お支払期限　未入力" "$scratch/book.json"
 grep -Fq "企画・構成" "$scratch/book.json"
 cmp "examples/見積書.$ext" "$scratch/source.$ext"
 "$1" --render "$OUT/請求書.xlsx" "$OUT/請求書.png" --print-layout
-if [[ ${4:-} == pages ]]; then
+if [[ ${4:-} == pages || ${4:-} == compact ]]; then
     "$1" --export-print "$OUT/請求書.xlsx" "$OUT/請求書.pdf"
-    python3 -B - "$OUT/請求書.pdf" <<'CHECK'
+    python3 -B - "$OUT/請求書.pdf" "$4" <<'CHECK'
 import runpy, sys
 from pathlib import Path
 commands = runpy.run_path("scripts/compare-business-prints.py")["commands"]
@@ -91,6 +100,12 @@ for op in commands(Path(sys.argv[1])):
         pages.append("")
     elif isinstance(op, str):
         pages[-1] += op
+if sys.argv[2] == "compact":
+    assert len(pages) == 1, pages
+    assert all(label in pages[0] for label in ["企画・構成", "33,000", "消費税", "お振込先"]), pages
+    assert not any(label in pages[0] for label in ["デザイン制作", "印刷・製本"]), pages
+    print("Single-item invoice verified")
+    sys.exit(0)
 assert len(pages) >= 2, pages
 assert all(page.count("品名・内容") == 1 for page in pages), pages
 for n in range(1, 41):

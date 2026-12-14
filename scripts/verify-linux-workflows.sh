@@ -128,6 +128,8 @@ run_case invoice "" xlsx detail
 run_case invoice "" xls detail
 run_case invoice "" xlsx pages
 run_case invoice "" xls pages
+run_case invoice "" xlsx compact
+run_case invoice "" xls compact
 run_case monthly-sales 2024-02
 run_case monthly-sales 2025-02
 run_case monthly-sales 2026-04

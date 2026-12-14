@@ -218,7 +218,7 @@ fn estimate_reprices_and_round_trips_on_one_a4_page() {
 
 fn form_area(sheet: &Sheet) -> Option<crate::model::PrintArea> {
     let area @ (1, 1, end, 6) = crate::model::range(&sheet.print.range)? else { return None };
-    if end < 29
+    if end < 20
         || !matches!(sheet.cell(1, 1)?.display.as_str(), "御 見 積 書" | "御 請 求 書")
         || sheet.cell(12, 2)?.display != "品名・内容"
         || sheet.cell(end - 6, 4)?.display != "小計"
@@ -258,7 +258,7 @@ fn form_pages(sheet: &Sheet) -> Option<crate::model::PrintSettings> {
     Some(print)
 }
 
-pub(super) fn paginate_inserted_details(before: &Document, after: &mut Document, index: usize) {
+pub(super) fn paginate_resized_details(before: &Document, after: &mut Document, index: usize) {
     let (Content::Sheets(old), Content::Sheets(new)) = (&before.content, &mut after.content)
         else { return };
     let sheet = &old[index];
@@ -319,7 +319,7 @@ pub(super) fn invoice(source: &Document, index: usize) -> crate::Result<Document
         let mut totals = source.cells.iter().filter_map(|(addr, cell)| {
             if cell.display != "小計" { return None; }
             let (row, col) = crate::model::parse_address(addr)?;
-            (row >= 23 && col == 4
+            (row >= 14 && col == 4
                 && source.cell(row + 1, 4).is_some_and(|v| v.display == "消費税")
                 && source.cell(row + 2, 4).is_some_and(|v| v.display == "合計（税込）"))
                 .then_some(row)
@@ -327,9 +327,14 @@ pub(super) fn invoice(source: &Document, index: usize) -> crate::Result<Document
         subtotal = totals.next().ok_or(mismatch)?;
         if totals.next().is_some() { return Err(mismatch.into()); }
     }
-    if subtotal > 23 {
+    if subtotal != 23 {
         use crate::sheet_edit::{self, Action, Axis};
-        sheet_edit::apply(&mut doc, 0, Axis::Row, Action::InsertFormulas, 23, subtotal - 23)?;
+        let (action, at) = if subtotal > 23 {
+            (Action::InsertFormulas, 23)
+        } else {
+            (Action::Delete, subtotal)
+        };
+        sheet_edit::apply(&mut doc, 0, Axis::Row, action, at, subtotal.abs_diff(23))?;
     }
     let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
     let sheet = &mut ss[0];
@@ -355,6 +360,11 @@ pub(super) fn invoice(source: &Document, index: usize) -> crate::Result<Document
         let Content::Sheets(ss) = &doc.content else {
             unreachable!()
         };
+        let quoted = s.cell(9, 3).and_then(|cell| cell.number());
+        let billed = ss[0].cell(9, 3).and_then(|cell| cell.number());
+        if quoted.is_none() || quoted != billed {
+            return Err(mismatch.into());
+        }
         for r in 13..=subtotal + 2 {
             let val = |sheet: &Sheet| {
                 sheet

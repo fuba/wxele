@@ -1092,6 +1092,56 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn compact_estimates_transfer_one_or_three_items_and_verify_headline_totals() {
+        for (last, total) in [(13, 33000.), (15, 143000.)] {
+            let mut app = app();
+            let _ = app.update(Message::NewEstimate);
+            app.select_cells((last + 1, 1), (22, 1));
+            let _ = app.update(Message::EditRows(true));
+            for ext in ["xlsx", "xls"] {
+                let path = std::env::temp_dir().join(format!("short-{}.{ext}", new_chart_id()));
+                formats::save(&mut app.doc().clone(), &path).unwrap();
+                let mut estimate = formats::open(&path).unwrap();
+                std::fs::remove_file(&path).unwrap();
+                let mut bill = estimate::invoice(&estimate, 0).unwrap();
+                formats::save(&mut bill, &path).unwrap();
+                let saved = formats::open(&path).unwrap();
+                std::fs::remove_file(&path).unwrap();
+                let Content::Sheets(ss) = &saved.content else { panic!() };
+                let s = &ss[0];
+                assert_eq!(s.print.range, format!("A1:F{}", last + 7));
+                assert_eq!(s.cell(last + 1, 4).unwrap().display, "小計");
+                assert_eq!(s.cell(last + 3, 6).unwrap().number(), Some(total));
+                assert_eq!(s.cells["C9"].number(), Some(total));
+                assert_eq!(s.cell(last + 5, 1).unwrap().display, "お振込先");
+                let Content::Sheets(ss) = &mut estimate.content else { panic!() };
+                ss[0].ensure_cell(9, 3).set_input("999".into());
+                estimate.recalculate();
+                assert!(estimate::invoice(&estimate, 0).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn removing_added_details_restores_single_page_and_undo_restores_titles() {
+        let mut app = app();
+        let _ = app.update(Message::NewEstimate);
+        app.select_cells((23, 1), (62, 1));
+        let _ = app.update(Message::InsertWithFormulas(crate::sheet_edit::Axis::Row));
+        app.select_cells((23, 1), (62, 1));
+        let _ = app.update(Message::EditRows(true));
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        let print = &ss[0].print;
+        assert_eq!(print.range, "A1:F29");
+        assert!(print.fit_width && print.fit_pages == Some([1, 1]));
+        assert!(print.repeat_rows.is_empty() && print.row_breaks.is_empty());
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].print.repeat_rows, "12:12");
+        assert_eq!(ss[0].print.range, "A1:F69");
+    }
+
+    #[test]
     fn long_estimate_and_invoice_repeat_detail_headings_and_keep_the_totals_together() {
         let mut app = app();
         let _ = app.update(Message::NewEstimate);
@@ -54195,8 +54245,8 @@ impl App {
                     count,
                 ) {
                     Ok(()) => {
-                        if matches!((axis, action), (Axis::Row, Action::InsertFormulas)) {
-                            estimate::paginate_inserted_details(self.doc(), &mut next, self.sheet);
+                        if matches!((axis, action), (Axis::Row, Action::InsertFormulas | Action::Delete)) {
+                            estimate::paginate_resized_details(self.doc(), &mut next, self.sheet);
                         }
                         self.checkpoint_sheet_selection();
                         self.tabs[self.active].doc = next;
