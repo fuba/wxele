@@ -13148,6 +13148,21 @@ mod format_editor_tests {
             rows: vec![1, 2],
             ..last_column
         };
+        let mut wide = drag_grid.sheet.clone();
+        wide.frozen_panes = Some((0, 1));
+        wide.hidden_columns.extend([3, 6]);
+        wide.default_column_width = 75.;
+        wide.widths.insert(4, 300.);
+        let narrow = Grid {
+            sheet: &wide,
+            offset: 4,
+            ..drag_grid.clone()
+        };
+        let heading = narrow.heading_width();
+        assert_eq!(narrow.wheel_columns(3, heading + 320.), 2);
+        assert_eq!(narrow.wheel_columns(-3, heading + 320.), -1);
+        assert_eq!(narrow.wheel_columns(-3, heading + 620.), -2);
+        assert_eq!(narrow.wheel_columns(6, heading + 420.), 6);
         let first_heading = Point::new(first_cell.x, 15.);
         let axis = crate::sheet_edit::Axis::Column;
         let mut heading_edge = GridState {
@@ -72879,6 +72894,27 @@ impl Grid<'_> {
             rtl,
         )
     }
+    fn wheel_columns(&self, step: i32, width: f32) -> i32 {
+        if step.unsigned_abs() < 2 {
+            return step;
+        }
+        let frozen = self.sheet.frozen_panes.unwrap_or_default().1.min(self.column_limit - 1);
+        let space = self.column_axis(width).0 - (1..=frozen).map(|c| self.width(c)).sum::<f32>();
+        let offset = self.offset.clamp(frozen, self.column_limit);
+        let mut widths = [f32::INFINITY; 3];
+        let mut fill = |cols: &mut dyn Iterator<Item = u32>| {
+            for (slot, w) in widths.iter_mut().zip(cols.map(|c| self.width(c)).filter(|w| *w > 0.)) {
+                *slot = w;
+            }
+        };
+        if step > 0 {
+            fill(&mut (offset + 1..=self.column_limit));
+        } else {
+            fill(&mut (frozen + 1..=offset).rev());
+        }
+        ui_runtime::grid_wheel_columns(step, space, widths)
+    }
+
     fn grid_columns(&self) -> impl Iterator<Item = u32> {
         grid_column_indices(self.sheet, self.offset, self.column_limit)
     }
@@ -74411,6 +74447,10 @@ impl canvas::Program<Message> for Grid<'_> {
                 mode,
                 self.sheet.right_to_left,
             );
+            let columns = match delta {
+                mouse::ScrollDelta::Lines { .. } => self.wheel_columns(columns, bounds.width),
+                mouse::ScrollDelta::Pixels { .. } => columns,
+            };
             let has_step = rows != 0 || columns != 0;
             // Keep the press origin during a gesture until the viewport moves.
             if !selecting || has_step {

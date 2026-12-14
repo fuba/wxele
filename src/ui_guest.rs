@@ -3172,6 +3172,19 @@ pub extern "C" fn sheet_scroll_seek(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn grid_wheel_columns(step: i32, space: f32, a: f32, b: f32, c: f32) -> i32 {
+    // Always allow one column, even when it fills the entire viewport.
+    let count = if a + b > space {
+        1
+    } else if a + b + c > space {
+        2
+    } else {
+        3
+    };
+    step / 3 * count + (step % 3).clamp(-count, count)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn grid_wheel_axes(
     x: f32,
     y: f32,

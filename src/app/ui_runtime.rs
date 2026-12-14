@@ -218,6 +218,7 @@ struct UiRuntime {
     grid_context_selection_actions: TypedFunc<(u32, u32, u32, u32, u32, u32, i32, i32), u32>,
     grid_context_reveal_offset: TypedFunc<(u32, f32, f32, f32), f32>,
     grid_context_key_item: TypedFunc<(u32, u32, i32, u32), i32>,
+    grid_wheel_columns: TypedFunc<(i32, f32, f32, f32, f32), i32>,
     grid_wheel_axes: TypedFunc<GridWheelArgs, u64>,
     grid_break_drag_scroll: TypedFunc<(f32, f32, f32, f32, i32), i32>,
     grid_break_drag_target_allowed: TypedFunc<(f32, f32, f32, f32, i32), i32>,
@@ -533,6 +534,7 @@ impl UiRuntime {
             grid_context_key_item: instance.get_typed_func(&store, "grid_context_key_item")?,
             grid_context_reveal_offset: instance
                 .get_typed_func(&store, "grid_context_reveal_offset")?,
+            grid_wheel_columns: instance.get_typed_func(&store, "grid_wheel_columns")?,
             grid_wheel_axes: instance.get_typed_func(&store, "grid_wheel_axes")?,
             grid_break_drag_scroll: instance.get_typed_func(&store, "grid_break_drag_scroll")?,
             grid_break_drag_target_allowed: instance
@@ -2201,6 +2203,14 @@ pub(super) enum GridWheelMode {
     Zoom,
     RowScrollbar,
     ColumnScrollbar,
+}
+
+pub(super) fn grid_wheel_columns(step: i32, space: f32, [a, b, c]: [f32; 3]) -> i32 {
+    UI.with_borrow_mut(|ui| {
+        ui.grid_wheel_columns
+            .call(&mut ui.store, (step, space, a, b, c))
+            .expect("grid wheel columns")
+    })
 }
 
 pub(super) fn grid_wheel_axes(
