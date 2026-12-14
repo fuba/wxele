@@ -104,6 +104,17 @@ impl<'a> Condition<'a> {
 }
 
 pub(super) fn rows(sheet: &Sheet, query: &str) -> BTreeSet<u32> {
+    let mut rows = matching_rows(sheet, query);
+    if sheet.view_filter_header {
+        rows.remove(&1);
+        if !rows.is_empty() && sheet.row_height(1) > 0. {
+            rows.insert(1);
+        }
+    }
+    rows
+}
+
+fn matching_rows(sheet: &Sheet, query: &str) -> BTreeSet<u32> {
     if let Some(spec) = query.strip_prefix('@')
         && let Some(conditions) = spec
             .split(';')
@@ -159,7 +170,7 @@ pub(super) fn values(sheet: &Sheet, column: u32) -> Vec<String> {
         .filter_map(|(address, _)| parse_address(address).map(|p| p.0))
         .collect();
     rows.into_iter()
-        .filter(|&r| sheet.row_height(r) > 0.)
+        .filter(|&r| !(r == 1 && sheet.view_filter_header) && sheet.row_height(r) > 0.)
         .map(|r| {
             sheet
                 .display_cell(r, column)
@@ -314,7 +325,7 @@ pub(super) fn restrict_print_rows(
     selection: Option<(u32, u32)>,
 ) -> crate::Result<()> {
     let (top, bottom) = selection.unwrap_or((1, 1_048_576));
-    if visible.range(top..=bottom).next().is_none() {
+    if !visible.range(top..=bottom).any(|&r| r != 1 || !sheet.view_filter_header) {
         return Err("印刷対象に絞り込みと一致する行がありません".into());
     }
     let mut heights = visible
@@ -336,7 +347,11 @@ pub(super) fn restrict_print_rows(
             }
         }
     }
-    sheet.print_view_matches = visible.iter().copied().collect();
+    sheet.print_view_matches = visible
+        .iter()
+        .copied()
+        .filter(|&r| r != 1 || !sheet.view_filter_header)
+        .collect();
     sheet.default_rows_hidden = true;
     sheet.heights = heights;
     Ok(())
@@ -401,7 +416,7 @@ pub(super) fn matches_print_area(
     Ok(regions.areas.is_empty()
         || regions.areas.iter().any(|region| {
             let (first, _, last, _) = region.bounds((1_048_576, 16_384));
-            rows.range(first..=last).next().is_some()
+            rows.range(first..=last).any(|&r| r != 1 || !sheets[index].view_filter_header)
         }))
 }
 
@@ -427,7 +442,7 @@ pub(super) fn months(sheet: &Sheet, col: u32) -> Vec<String> {
         .iter()
         .filter_map(|(addr, cell)| {
             let (r, c) = parse_address(addr)?;
-            if c != col || sheet.row_height(r) <= 0. {
+            if c != col || (r == 1 && sheet.view_filter_header) || sheet.row_height(r) <= 0. {
                 return None;
             }
             month_key(cell, sheet.date_system)

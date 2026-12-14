@@ -1103,6 +1103,16 @@ mod format_editor_tests {
                 format!("\u{feff}東京{sep}4\r\n東京{sep}120000\r\n"));
             std::fs::remove_file(path).unwrap();
         }
+        let _ = app.update(Message::FilterHeader(true));
+        let path = dir.join("headings.tsv");
+        app.write_table(&path, "tsv");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(),
+            "\u{feff}地域\t2\r\n東京\t4\r\n東京\t120000\r\n");
+        std::fs::remove_file(path).unwrap();
+        let _ = app.update(Message::Filter("@A=地域".into()));
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert!(app.filtered_sheet_rows(&ss[0]).unwrap().is_empty());
+        assert!(!super::row_filter::values(&ss[0], 1).contains(&"地域".to_string()));
         let _ = app.update(Message::Filter("@A=京都".into()));
         let path = dir.join("empty.csv");
         app.write_table(&path, "csv");
@@ -32926,6 +32936,48 @@ mod format_editor_tests {
         assert_eq!(app.tabs[0].undo.len(), n);
     }
     #[test]
+    fn filter_header_stays_above_sorted_records_and_prints_only_once() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        let sheet = &mut ss[0];
+        sheet.cells.clear();
+        for (r, label, n) in [(1, "Region", "999"), (2, "East", "30"), (3, "West", "10"), (4, "East", "20")] {
+            sheet.ensure_cell(r, 1).input = label.into();
+            sheet.ensure_cell(r, 2).input = n.into();
+        }
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        let _ = app.update(Message::FilterHeader(true));
+        let _ = app.update(Message::Filter("@A=East".into()));
+        let _ = app.update(Message::ApplyFilter);
+        app.select_cells((1, 1), (4, 2));
+        let _ = app.update(Message::SortHeader(false));
+        let _ = app.update(Message::SortColumn("B".into()));
+        let _ = app.update(Message::Sort(true));
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!([1, 2, 3, 4].map(|r| ss[0].cell(r, 2).unwrap().input.as_str()), ["999", "20", "10", "30"]);
+        for physical in [true, false] {
+            assert!(app.build_preview_for(physical), "{}", app.status);
+            let text = app.pages.iter().flat_map(|p| &p.draws).filter_map(|d| match d {
+                layout::Draw::Glyph(g) => Some(g.unicode.as_str()),
+                _ => None,
+            }).collect::<String>();
+            assert_eq!(text.matches("Region").count(), 1, "{text}");
+            assert!(!text.contains("West"), "{text}");
+        }
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].print.range = "A1:B1".into();
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        let visible = app.filtered_sheet_rows(&ss[0]).unwrap();
+        assert!(!super::row_filter::matches_print_area(app.doc(), 0, ss, &visible).unwrap());
+        let mut copy = ss[0].clone();
+        assert!(super::row_filter::restrict_print_rows(app.doc(), ss, &mut copy, &visible, Some((1, 1))).is_err());
+        let _ = app.update(Message::FilterHeader(false));
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert!(!app.filtered_sheet_rows(&ss[0]).unwrap().contains(&1));
+    }
+
+    #[test]
     fn filtered_sort_preserves_excluded_records_and_shifts_visible_formulas() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
@@ -40609,6 +40661,7 @@ pub enum Message {
     SortReading(bool),
     SortColumn(String),
     Filter(String),
+    FilterHeader(bool),
     ApplyFilter,
     Preview,
     PreviewTarget(PrintTarget),
@@ -54313,6 +54366,19 @@ impl App {
                 self.filter = s;
                 self.reselect_after_filter();
             }
+            Message::FilterHeader(keep) => {
+                if self.filter_active {
+                    if let Some(task) = self.rejected_cell_input() {
+                        return task;
+                    }
+                    self.commit();
+                }
+                let Content::Sheets(sheets) = &mut self.tabs[self.active].doc.content else {
+                    return Task::none();
+                };
+                sheets[self.sheet].view_filter_header = keep;
+                self.reselect_after_filter();
+            }
             Message::ApplyFilter => {
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
@@ -67587,7 +67653,8 @@ impl App {
             self.sheet,
             selection,
             &keys,
-            table.is_none() && self.sort_header,
+            table.is_none() && (self.sort_header
+                || (selection.0 == 1 && visible.is_some() && sheets[self.sheet].view_filter_header)),
             self.sort_reading,
             visible.as_deref(),
         ) {
@@ -67707,6 +67774,7 @@ impl App {
             for row in a..=z {
                 if self.summary_visible_only
                     && (sheet.row_hidden(row)
+                        || (row == 1 && sheet.view_filter_header && filtered.is_some())
                         || filtered.as_ref().is_some_and(|rows| !rows.contains(&row)))
                 {
                     if linked {

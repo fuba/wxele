@@ -36,6 +36,13 @@ check_visible() {
 }
 check_visible shift+Down
 test "$actual" = $'鉛筆\nノート'
+# The first row is a label, not a date. Toggle it without changing the month.
+click 395 78
+check_visible shift+Down shift+Down
+test "$actual" = $'品名\n鉛筆\nノート'
+click 395 78
+check_visible shift+Down
+test "$actual" = $'鉛筆\nノート'
 # Reopen with the current month checked and add March.
 click 85 186 3
 click 140 309

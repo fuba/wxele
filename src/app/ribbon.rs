@@ -16023,8 +16023,19 @@ impl App {
                         }
                         DataControl::FilterInactive | DataControl::FilterActive => {
                             let spec = ui_runtime::data_field(item);
-                            filter_fields =
-                                filter_fields.push(text(&spec.label).size(spec.text_size));
+                            let keep = matches!(&self.doc().content, Content::Sheets(ss)
+                                if ss.get(self.sheet).is_some_and(|sheet| sheet.view_filter_header));
+                            filter_fields = filter_fields.push(widget::tooltip(
+                                checkbox(keep)
+                                    .label("1行目を残す")
+                                    .size(16)
+                                    .spacing(5)
+                                    .text_size(12)
+                                    .on_toggle(Message::FilterHeader),
+                                container(text(format!("{}\n1行目を見出しとして、抽出した行と一緒に表示・出力します。", spec.label))
+                                    .size(12)).padding(7).style(container::rounded_box),
+                                widget::tooltip::Position::Bottom,
+                            ));
                         }
                         DataControl::ApplyFilter | DataControl::ClearFilter => {
                             let spec = ui_runtime::data_button(item);

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-for scope in sheet workbook; do
+for scope in sheet workbook sheet-header workbook-header; do
 export WXELE_TEST_SCOPE="$scope"
 xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
 set -euo pipefail
@@ -39,8 +39,13 @@ choose() {
     click "$(($1 + 55))" "$((220 + 34 * $2))"
 }
 choose 85 7
+if [[ $WXELE_TEST_SCOPE == *-header ]]; then
+    click 745 16
+    click 395 78
+    printf '地域,金額\n' >"$scratch/expected.csv"
+fi
 click 238 16
-if [[ $WXELE_TEST_SCOPE == workbook ]]; then
+if [[ $WXELE_TEST_SCOPE == workbook* ]]; then
     click 1461 55
     click 1461 117
 fi
@@ -50,7 +55,7 @@ for i in {1..30}; do
     sleep 0.1
 done
 test -s "$scratch/result.pdf"
-printf '東京,1000\n東京,3000\n' >"$scratch/expected.csv"
+printf '東京,1000\n東京,3000\n' >>"$scratch/expected.csv"
 "$1" --export "$scratch/expected.csv" "$scratch/expected.pdf"
 cmp "$scratch/result.pdf" "$scratch/expected.pdf"
 echo "Filtered $WXELE_TEST_SCOPE export matches the two-record PDF byte for byte."

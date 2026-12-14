@@ -1748,6 +1748,9 @@ pub struct Sheet {
     /// Session-only search filter, independent of the workbook autoFilter.
     #[serde(skip)]
     pub(crate) view_filter: (String, bool),
+    /// Include row one with matching data, without changing workbook metadata.
+    #[serde(skip)]
+    pub(crate) view_filter_header: bool,
     /// Sorted matches before adding repeat titles, only on filtered print copies.
     #[serde(skip)]
     pub(crate) print_view_matches: Vec<u32>,
@@ -2155,6 +2158,7 @@ impl Sheet {
             frozen_panes: None,
             selection_end: None,
             view_filter: Default::default(),
+            view_filter_header: false,
             print_view_matches: Vec::new(),
             inactive_pane_selections: BTreeMap::new(),
             name: name.into(),
