@@ -4707,7 +4707,9 @@ pub fn read(mut p: Package) -> Result<Document> {
                 sheet.source_rows_tracked = true;
                 for row in data.elements().filter(|e| is_sheet_element(e, "row")) {
                     if let Some(r) = row.attr("r").and_then(|r| r.parse::<u32>().ok()) {
-                        sheet.source_rows.insert(r, r);
+                        if sheet.source_rows.insert(r, r).is_some() {
+                            return Err(format!("{}: 行番号 {r} が重複しています", sheet.name));
+                        }
                         if let Some(level) = row
                             .attr("outlineLevel")
                             .and_then(|value| value.trim().parse::<u8>().ok())
@@ -4881,7 +4883,7 @@ pub fn read(mut p: Package) -> Result<Document> {
                             .or_else(|| phonetic_text.as_ref().and_then(|_| sheet_phonetics.clone()));
                         let phonetic_font = phonetic_properties.as_ref().and_then(resolve_phonetic_font);
                         let phonetic_properties = phonetic_properties.unwrap_or_default();
-                        sheet.cells.insert(
+                        if sheet.cells.insert(
                             addr.into(),
                             Cell {
                                 display_color: None,
@@ -4913,7 +4915,9 @@ pub fn read(mut p: Package) -> Result<Document> {
                                 style,
                                 source_style,
                             },
-                        );
+                        ).is_some() {
+                            return Err(format!("{}: セル番地 {addr} が重複しています", sheet.name));
+                        }
                     }
                 }
             }
@@ -12560,6 +12564,29 @@ fn resolve_implicit_addresses(root: &mut Element) -> Result<bool> {
 }
 
 #[test]
+fn repeated_explicit_addresses_cannot_overwrite_original_cell_or_row() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+    sheets[0].ensure_cell(1, 1).input = "原本".into();
+    let package = write(&doc).unwrap();
+    let part = "xl/worksheets/wxele-sheet1.xml";
+    for (duplicate_row, expected) in [(false, "セル番地 A1"), (true, "行番号 1")] {
+        let mut copy = package.clone();
+        let mut root = copy.get(part).unwrap();
+        let data = root.child_ns_mut("sheetData", NS).unwrap();
+        if duplicate_row {
+            data.push(data.new_child("row").with("r", "001").with("hidden", "1"));
+        } else {
+            let row = data.child_ns_mut("row", NS).unwrap();
+            row.push(row.new_child("c").with("r", "A1"));
+        }
+        copy.put(part, &root);
+        let err = read(copy).err().expect("ambiguous source must be rejected");
+        assert!(err.contains(expected), "{err}");
+    }
+}
+
+#[test]
 fn noncanonical_cell_addresses_use_the_same_keys_for_reading_and_saving() {
     let mut doc = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut doc.content else {
@@ -13483,6 +13510,25 @@ fn write_legacy_notes(
     Ok(())
 }
 
+fn index_source_cells(data: Option<&Element>) -> std::collections::HashMap<&str, &Element> {
+    data.into_iter()
+        .flat_map(|data| data.elements())
+        .filter(|row| is_sheet_element(row, "row"))
+        .flat_map(|row| row.elements())
+        .filter(|cell| is_sheet_element(cell, "c"))
+        .filter_map(|cell| Some((cell.attr("r")?, cell)))
+        .collect()
+}
+
+fn row_without_cells(row: &Element) -> Element {
+    row.clone_with_children(
+        row.children.iter()
+            .filter(|node| !matches!(node, Node::Element(e) if is_sheet_element(e, "c")))
+            .cloned()
+            .collect(),
+    )
+}
+
 pub fn write(d: &Document) -> Result<Package> {
     if matches!(&d.content, Content::Sheets(sheets) if sheets.iter().any(|sheet| !sheet.xls_header_pictures.is_empty()))
     {
@@ -14307,6 +14353,13 @@ fn write_with_print_definitions(
                     .insert(part, source.get(part)?.child_ns("sheetData", NS).cloned());
             }
         }
+        // Source addresses refer to the original worksheet, including after
+        // a cross-sheet move. Borrow the XML nodes until sheetData is rebuilt.
+        let source_cells = index_source_cells(old_data.as_ref());
+        let foreign_cells: BTreeMap<_, _> = foreign_sheet_data.iter()
+            .map(|(&part, data)| (part, index_source_cells(data.as_ref())))
+            .collect();
+        let mut original_rows = std::collections::HashMap::new();
         let mut rows: BTreeMap<u32, Element> = BTreeMap::new();
         let row_targets: BTreeMap<u32, u32> = sheet
             .source_rows
@@ -14316,6 +14369,7 @@ fn write_with_print_definitions(
         if let Some(old) = &old_data {
             for row in old.elements().filter(|e| is_sheet_element(e, "row")) {
                 if let Some(r) = row.attr("r").and_then(|s| s.parse::<u32>().ok()) {
+                    original_rows.insert(r, row);
                     let target = if !sheet.source_rows_tracked {
                         Some(r)
                     } else {
@@ -14324,9 +14378,8 @@ fn write_with_print_definitions(
                     let Some(r) = target else {
                         continue;
                     };
-                    let mut row = row.clone();
+                    let mut row = row_without_cells(row);
                     row.set("r", &r.to_string());
-                    row.remove_ns("c", NS);
                     rows.insert(r, row);
                 }
             }
@@ -14342,43 +14395,28 @@ fn write_with_print_definitions(
                 continue;
             };
             let row = rows.entry(r).or_insert_with(|| {
-                let mut row = old_data
-                    .as_ref()
-                    .and_then(|e| {
-                        let source = if !sheet.source_rows_tracked {
-                            Some(r)
-                        } else {
-                            sheet.source_rows.get(&r).copied()
-                        };
-                        e.elements()
-                            .filter(|e| is_sheet_element(e, "row"))
-                            .find(|e| e.attr("r").and_then(|v| v.parse::<u32>().ok()) == source)
-                    })
-                    .cloned()
-                    .unwrap_or_else(|| root.new_child("row").with("r", &r.to_string()));
-                row.remove_ns("c", NS);
+                let source = if sheet.source_rows_tracked {
+                    sheet.source_rows.get(&r).copied()
+                } else {
+                    Some(r)
+                };
+                let mut row = source
+                    .and_then(|number| original_rows.get(&number))
+                    .map(|row| row_without_cells(row))
+                    .unwrap_or_else(|| root.new_child("row"));
+                row.set("r", &r.to_string());
                 row
             });
             let source_address = cell.source_address.as_deref().unwrap_or(addr);
-            let source_row = parse_address(source_address).map(|p| p.0).unwrap_or(r);
-            let cell_source_data = cell
-                .source_sheet_part
-                .as_deref()
-                .map_or(old_data.as_ref(), |part| {
-                    foreign_sheet_data.get(part).and_then(Option::as_ref)
-                });
-            let source_cell = cell_source_data
-                .filter(|_| cell.source_address.is_some() || cell.original_input.is_some())
-                .and_then(|d| {
-                    d.elements()
-                        .filter(|e| is_sheet_element(e, "row"))
-                        .find(|e| e.attr("r") == Some(source_row.to_string().as_str()))
-                })
-                .and_then(|row| {
-                    row.elements()
-                        .find(|c| is_sheet_element(c, "c") && c.attr("r") == Some(source_address))
-                })
-                .cloned();
+            let source_cell = if cell.source_address.is_some() || cell.original_input.is_some() {
+                let index = match cell.source_sheet_part.as_deref() {
+                    Some(part) => foreign_cells.get(part),
+                    None => Some(&source_cells),
+                };
+                index.and_then(|cells| cells.get(source_address)).copied().cloned()
+            } else {
+                None
+            };
             let has_source = source_cell.is_some();
             let mut c = source_cell.unwrap_or_else(|| row.new_child("c").with("r", addr));
             if let Some(inline) = c.child_ns_mut("is", NS) {
