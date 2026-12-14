@@ -8981,10 +8981,113 @@ fn print_cells_with_position(
 fn print_conditional_aggregate(term: &str) -> Option<(&str, &str)> {
     let (name, arguments) = term.strip_suffix(')')?.split_once('(')?;
     let name = name.trim();
-    ["COUNTIF", "SUMIF", "AVERAGEIF"]
+    ["COUNTIF", "SUMIF", "AVERAGEIF", "COUNTIFS", "SUMIFS", "AVERAGEIFS"]
         .iter()
         .any(|function| name.eq_ignore_ascii_case(function))
         .then_some((name, arguments))
+}
+
+// Keep only offsets whose result differs from an entirely empty row/column.
+// This includes empty intersections of whole-column ranges without allocating
+// a bitmap for every possible worksheet cell.
+fn print_multiple_criteria(
+    name: &str,
+    arguments: &[&str],
+    depth: usize,
+    sheet: &Sheet,
+    leaf: &PrintExpressionSource<'_>,
+    error: &std::cell::Cell<Option<ironcalc_base::expressions::token::Error>>,
+) -> Option<f64> {
+    use ironcalc_base::{cell::CellValue, expressions::token::Error};
+    use std::collections::HashSet;
+    let locale = ironcalc_base::locale::get_locale("en").ok()?;
+    let (values, pairs) = if name.eq_ignore_ascii_case("COUNTIFS") {
+        (None, arguments)
+    } else {
+        let (reference, pairs) = arguments.split_first()?;
+        (Some(leaf.region(sheet, reference)?), pairs)
+    };
+    if pairs.is_empty() || pairs.len() % 2 != 0 || pairs.len() > 254 {
+        return None;
+    }
+    let dimensions = |region: PrintRegion| {
+        let (top, left, bottom, right) = region.bounds((1_048_576, 16_384));
+        (bottom - top + 1, right - left + 1)
+    };
+    let mut shape = values.map(|(_, region)| dimensions(region));
+    let mut default = true;
+    let mut exceptions = HashSet::new();
+    for pair in pairs.chunks_exact(2) {
+        let (source, region) = leaf.region(sheet, pair[0])?;
+        if *shape.get_or_insert(dimensions(region)) != dimensions(region) {
+            error.set(Some(Error::VALUE));
+            return None;
+        }
+        let criterion = match checked_print_value(pair[1], depth + 1, Some(sheet), leaf)?.0 {
+            Ok(CellValue::None) => CellValue::Number(0.),
+            Ok(value) => value,
+            Err(cause) => {
+                error.set(Some(cause));
+                return None;
+            }
+        };
+        let bounds = region.bounds((1_048_576, 16_384));
+        ironcalc_base::with_cell_criterion(criterion, locale, |matches| {
+            let empty = matches(Ok(CellValue::None));
+            if empty {
+                // Implicit blanks pass this condition. Exclude explicit failures.
+                for (row, col, cell) in print_cells_with_position(source, bounds) {
+                    if !matches(print_cell_value(cell)) {
+                        let offset = (row - bounds.0, col - bounds.1);
+                        if default {
+                            exceptions.insert(offset);
+                        } else {
+                            exceptions.remove(&offset);
+                        }
+                    }
+                }
+            } else {
+                // Only stored cells can survive this intersection.
+                exceptions = print_cells_with_position(source, bounds)
+                    .filter_map(|(row, col, cell)| {
+                        let offset = (row - bounds.0, col - bounds.1);
+                        (default != exceptions.contains(&offset) && matches(print_cell_value(cell)))
+                            .then_some(offset)
+                    }).collect();
+                default = false;
+            }
+        });
+    }
+    let Some((source, region)) = values else {
+        let (rows, columns) = shape?;
+        let n = exceptions.len() as f64;
+        return Some(if default { f64::from(rows) * f64::from(columns) - n } else { n });
+    };
+    let bounds = region.bounds((1_048_576, 16_384));
+    let mut total = ironcalc_base::ScaledSum::ZERO;
+    let mut count = 0_u64;
+    for (row, col, cell) in print_cells_with_position(source, bounds) {
+        if default == exceptions.contains(&(row - bounds.0, col - bounds.1)) {
+            continue;
+        }
+        match print_cell_value(cell) {
+            Ok(CellValue::Number(value)) => {
+                total.add(value);
+                count += 1;
+            }
+            Ok(_) => {}
+            Err(cause) => {
+                error.set(Some(cause));
+                return None;
+            }
+        }
+    }
+    let average = name.eq_ignore_ascii_case("AVERAGEIFS");
+    if average && count == 0 {
+        error.set(Some(Error::DIV));
+        return None;
+    }
+    Some(total.divided_by(if average { count as f64 } else { 1. }))
 }
 
 // Dynamic print ranges evaluate stored cell values without IronCalc's AST.
@@ -9713,81 +9816,85 @@ fn evaluate_print_arithmetic(
             use ironcalc_base::cell::CellValue;
             let sheet = sheet?;
             let arguments = defined_areas(arguments);
-            let count_only = name.eq_ignore_ascii_case("COUNTIF");
-            let average = name.eq_ignore_ascii_case("AVERAGEIF");
-            let (reference, criterion, value_range) = match arguments.as_slice() {
-                [reference, criterion] => (*reference, *criterion, None),
-                [reference, criterion, value_range] if !count_only => {
-                    (*reference, *criterion, Some(*value_range))
-                }
-                _ => return None,
-            };
-            let (criteria_sheet, region) = leaf.region(sheet, reference)?;
-            let (criterion, _) = checked_print_value(criterion, depth + 1, Some(sheet), leaf)?;
-            let criterion = match criterion {
-                Ok(CellValue::None) => CellValue::Number(0.),
-                Ok(value) => value,
-                Err(cause) => {
-                    error.set(Some(cause));
-                    return None;
-                }
-            };
-            let (top, left, bottom, right) = region.bounds((1_048_576, 16_384));
-            let locale = ironcalc_base::locale::get_locale("en").ok()?;
-            let value = if !count_only {
-                let (value_sheet, value_top, value_left) = if let Some(reference) = value_range {
-                    let (value_sheet, region) = leaf.region(sheet, reference)?;
-                    let (row, col, _, _) = region.bounds((1_048_576, 16_384));
-                    (value_sheet, row, col)
-                } else {
-                    (criteria_sheet, top, left)
-                };
-                let bounds = (
-                    value_top,
-                    value_left,
-                    (value_top + bottom - top).min(1_048_576),
-                    (value_left + right - left).min(16_384),
-                );
-                ironcalc_base::with_cell_criterion(criterion, locale, |matches| {
-                    let mut total = ironcalc_base::ScaledSum::ZERO;
-                    let mut count = 0_u64;
-                    for (row, col, cell) in print_cells_with_position(value_sheet, bounds) {
-                        let tested = criteria_sheet
-                            .cell(top + row - value_top, left + col - value_left)
-                            .map_or(Ok(CellValue::None), print_cell_value);
-                        if (average && matches!(tested, Ok(CellValue::Boolean(_))))
-                            || !matches(tested)
-                        {
-                            continue;
-                        }
-                        match print_cell_value(cell) {
-                            Ok(CellValue::Number(value)) => {
-                                total.add(value);
-                                count += 1;
-                            }
-                            Ok(_) => {}
-                            Err(value_error) => {
-                                error.set(Some(value_error));
-                                return None;
-                            }
-                        }
+            if name.ends_with(['S', 's']) {
+                (print_multiple_criteria(name, &arguments, depth, sheet, leaf, error)?, true)
+            } else {
+                let count_only = name.eq_ignore_ascii_case("COUNTIF");
+                let average = name.eq_ignore_ascii_case("AVERAGEIF");
+                let (reference, criterion, value_range) = match arguments.as_slice() {
+                    [reference, criterion] => (*reference, *criterion, None),
+                    [reference, criterion, value_range] if !count_only => {
+                        (*reference, *criterion, Some(*value_range))
                     }
-                    if average && count == 0 {
-                        error.set(Some(Error::DIV));
+                    _ => return None,
+                };
+                let (criteria_sheet, region) = leaf.region(sheet, reference)?;
+                let (criterion, _) = checked_print_value(criterion, depth + 1, Some(sheet), leaf)?;
+                let criterion = match criterion {
+                    Ok(CellValue::None) => CellValue::Number(0.),
+                    Ok(value) => value,
+                    Err(cause) => {
+                        error.set(Some(cause));
                         return None;
                     }
-                    Some(total.divided_by(if average { count as f64 } else { 1. }))
-                })?
-            } else {
-                let capacity = u64::from(bottom - top + 1) * u64::from(right - left + 1);
-                ironcalc_base::count_matching_cells(
-                    criterion,
-                    print_region_cells(criteria_sheet, region).map(print_cell_value),
-                    capacity,
-                    locale,
-                ) as f64
-            };
-            (value, true)
+                };
+                let (top, left, bottom, right) = region.bounds((1_048_576, 16_384));
+                let locale = ironcalc_base::locale::get_locale("en").ok()?;
+                let value = if !count_only {
+                    let (value_sheet, value_top, value_left) = if let Some(reference) = value_range {
+                        let (value_sheet, region) = leaf.region(sheet, reference)?;
+                        let (row, col, _, _) = region.bounds((1_048_576, 16_384));
+                        (value_sheet, row, col)
+                    } else {
+                        (criteria_sheet, top, left)
+                    };
+                    let bounds = (
+                        value_top,
+                        value_left,
+                        (value_top + bottom - top).min(1_048_576),
+                        (value_left + right - left).min(16_384),
+                    );
+                    ironcalc_base::with_cell_criterion(criterion, locale, |matches| {
+                        let mut total = ironcalc_base::ScaledSum::ZERO;
+                        let mut count = 0_u64;
+                        for (row, col, cell) in print_cells_with_position(value_sheet, bounds) {
+                            let tested = criteria_sheet
+                                .cell(top + row - value_top, left + col - value_left)
+                                .map_or(Ok(CellValue::None), print_cell_value);
+                            if (average && matches!(tested, Ok(CellValue::Boolean(_))))
+                                || !matches(tested)
+                            {
+                                continue;
+                            }
+                            match print_cell_value(cell) {
+                                Ok(CellValue::Number(value)) => {
+                                    total.add(value);
+                                    count += 1;
+                                }
+                                Ok(_) => {}
+                                Err(value_error) => {
+                                    error.set(Some(value_error));
+                                    return None;
+                                }
+                            }
+                        }
+                        if average && count == 0 {
+                            error.set(Some(Error::DIV));
+                            return None;
+                        }
+                        Some(total.divided_by(if average { count as f64 } else { 1. }))
+                    })?
+                } else {
+                    let capacity = u64::from(bottom - top + 1) * u64::from(right - left + 1);
+                    ironcalc_base::count_matching_cells(
+                        criterion,
+                        print_region_cells(criteria_sheet, region).map(print_cell_value),
+                        capacity,
+                        locale,
+                    ) as f64
+                };
+                (value, true)
+            }
         } else if let Some((name, arguments)) = print_text_function(term) {
             use ironcalc_base::{cell::CellValue, number_format::to_precision};
             let arguments = defined_areas(arguments);
@@ -11004,6 +11111,67 @@ fn named_print_area_controls_follow_other_sheet_edits() {
             [PrintRegion::Cells((1, 1, 1, 1))]
         );
     }
+}
+
+#[test]
+fn multiple_criteria_drive_print_height_after_reopening_and_editing() {
+    let mut doc = Document::new(crate::model::Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+    let formula = r#"OFFSET($A$1,0,0,1+COUNTIFS(明細!$A:$A,"東京*",明細!$B:$B,">0"),1)"#;
+    sheets[0].print.range = formula.into();
+    for (row, value) in [(1, "Header"), (2, "One"), (3, "Two"), (4, "Three")] {
+        sheets[0].ensure_cell(row, 1).input = value.into();
+    }
+    let mut controls = Sheet::new("明細");
+    for (row, city, amount) in [(1,"東京西","2"), (2,"大阪","99"), (3,"東京東","4"), (4,"東京南","0")] {
+        controls.ensure_cell(row, 1).input = city.into();
+        controls.ensure_cell(row, 2).input = amount.into();
+    }
+    controls.visibility = crate::model::SheetVisibility::Hidden;
+    sheets.push(controls);
+    doc.recalculate();
+    let mut doc = read(write(&doc).unwrap()).unwrap();
+    doc.recalculate();
+    let printed = |doc: &Document| {
+        crate::layout::pages(doc, &mut crate::layout::TextEngine::default()).unwrap()
+            .iter().flat_map(|p| &p.draws).filter_map(|d| match d {
+                crate::layout::Draw::Glyph(g) => Some(g.unicode.as_str()),
+                _ => None,
+            }).collect::<String>()
+    };
+    assert_eq!(printed(&doc), "HeaderOneTwo");
+    let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+    assert_eq!(sheets[0].print.range, formula);
+    sheets[1].ensure_cell(4, 2).input = "1".into();
+    doc.recalculate();
+    assert_eq!(printed(&doc), "HeaderOneTwoThree");
+}
+
+#[test]
+fn multiple_print_criteria_align_sparse_offsets_and_propagate_errors() {
+    let mut doc = Document::new(crate::model::Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+    let sheet = &mut sheets[0];
+    for (row, col, value) in [
+        (1,1,"東京"), (2,1,"大阪"), (3,1,"東京"), (4,1,"東京"),
+        (3,2,"2"), (4,2,"=NA()"), (5,2,"4"), (6,2,"8"),
+        (7,3,"対象"), (8,3,"対象"), (9,3,"対象"), (10,3,"除外"),
+        (1,4,"東京"),
+    ] {
+        sheet.ensure_cell(row, col).input = value.into();
+    }
+    doc.recalculate();
+    let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+    let eval = |s: &str| dynamic_print_dimension_in_book(&sheets[0], sheets, Some(&s), 0).map(|v| v.0);
+    for (function, expected) in [("SUMIFS", 6), ("averageifs", 3)] {
+        assert_eq!(eval(&format!(r#"{function}($B$3:$B$6,$A$1:$A$4,$D$1,$C$7:$C$10,"対象")"#)), Some(expected));
+    }
+    assert_eq!(eval(r#"COUNTIFS($A:$A,"",$D:$D,"")"#), Some(1_048_572));
+    assert_eq!(eval(r#"COUNTIFS($D:$D,"",$A:$A,"東京")"#), Some(2));
+    assert_eq!(eval(r#"COUNTIFS($A:$A,"東京",$D:$D,"")"#), Some(2));
+    assert_eq!(eval(r#"IFERROR(COUNTIFS($A$1:$A$3,"東京",$D:$D,""),7)"#), Some(7));
+    assert_eq!(eval(r#"IFERROR(AVERAGEIFS($B$3:$B$6,$A$1:$A$4,"京都"),9)"#), Some(9));
+    assert_eq!(eval(r#"IFNA(SUMIFS($B$3:$B$6,$A$1:$A$4,"大阪"),8)"#), Some(8));
 }
 
 #[test]
