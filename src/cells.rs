@@ -1159,6 +1159,16 @@ fn measure_column_widths(
     includes_cell: impl Fn(&Cell, u32, u32) -> bool,
     use_displayed_formulas: bool,
 ) -> crate::Result<BTreeMap<u32, f32>> {
+    measure_columns_with(sheet, engine, includes_cell, use_displayed_formulas, |_, _, _, width| width)
+}
+
+fn measure_columns_with(
+    sheet: &Sheet,
+    engine: &mut TextEngine,
+    includes_cell: impl Fn(&Cell, u32, u32) -> bool,
+    use_displayed_formulas: bool,
+    mut adjust_width: impl FnMut(&Cell, u32, u32, f32) -> f32,
+) -> crate::Result<BTreeMap<u32, f32>> {
     let merges = merge_areas(sheet)?;
     let mut widths = BTreeMap::<u32, f32>::new();
     let mut options = CellPrintOptions::editing(sheet);
@@ -1193,6 +1203,7 @@ fn measure_column_widths(
             return Err("列幅を計算できません".into());
         }
         let width = ((w / 0.75).ceil() * 0.75).min(MAX_COLUMN_WIDTH);
+        let width = adjust_width(cell, r, c, width);
         let old = widths.entry(c).or_insert(MIN_COLUMN_WIDTH);
         *old = old.max(width);
     }
@@ -8596,11 +8607,31 @@ fn printed_merged_edge_prioritizes_a_conditional_rule_over_unranked_formatting()
 /// and leave room for neighbouring columns even with long free-form notes.
 pub(crate) fn fit_imported_fields(sheet: &mut Sheet) -> crate::Result<()> {
     let mut engine = TextEngine::default();
-    let mut widths = measure_column_widths(sheet, &mut engine, |_, _, _| true, false)?;
-    for width in widths.values_mut() {
-        *width = width.min(240.);
+    const MAX_IMPORT_WIDTH: f32 = 240.;
+    let mut wrap = Vec::new();
+    let widths = measure_columns_with(
+        sheet,
+        &mut engine,
+        |_, _, _| true,
+        false,
+        |cell, row, col, width| {
+            let multiline = cell.display.contains(['\r', '\n']);
+            if multiline || width > MAX_IMPORT_WIDTH {
+                wrap.push((row, col));
+            }
+            // Screen glyph advances round differently from print metrics.
+            // Leave one em so a hard line break does not become two at 96 dpi.
+            let extra = if multiline { cell.style.size } else { 0. };
+            (width + extra).min(MAX_IMPORT_WIDTH)
+        },
+    )?;
+    apply_column_growth(sheet, widths, &mut engine)?;
+    let mut rows = BTreeSet::new();
+    for (row, col) in wrap {
+        sheet.ensure_cell(row, col).style.wrap = true;
+        rows.insert(row);
     }
-    apply_column_growth(sheet, widths, &mut engine)
+    fit_row_heights(sheet, &mut engine, rows, true, false)
 }
 
 pub(crate) fn grow_converted_columns(

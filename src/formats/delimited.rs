@@ -139,10 +139,17 @@ mod tests {
         sheet.ensure_cell(1, 1).display = "佐藤 一郎".into();
         sheet.ensure_cell(1, 2).display = "さとう　いちろう".into();
         sheet.ensure_cell(1, 3).display = "備考".repeat(200);
+        sheet.ensure_cell(2, 4).display = "東京都千代田区".into();
+        sheet.ensure_cell(2, 5).display = "東京都千代田区\n丸の内1丁目".into();
         crate::cells::fit_imported_fields(&mut sheet).unwrap();
         assert_eq!(sheet.column_width(1), sheet.default_column_width);
         assert!(sheet.column_width(2) > sheet.default_column_width);
         assert_eq!(sheet.column_width(3), 240.);
+        assert!(sheet.column_width(5) >= sheet.column_width(4) + 10.);
+        assert!(sheet.row_height(2) > sheet.default_row_height);
+        assert!(sheet.cell(1, 3).unwrap().style.wrap);
+        assert!(!sheet.cell(1, 2).unwrap().style.wrap);
+        assert!(sheet.row_height(1) > sheet.default_row_height);
     }
 
     #[test]
@@ -161,6 +168,8 @@ mod tests {
         assert_eq!(sheet.cell(3, 1).unwrap().display, "12345678901234567890");
         assert!(sheet.column_width(1) > sheet.default_column_width);
         assert_eq!(sheet.column_width(3), sheet.default_column_width);
+        assert!(sheet.cell(2, 2).unwrap().style.wrap);
+        assert!(sheet.row_height(2) > sheet.row_height(1));
         assert_eq!(encode(sheet, "csv", None).unwrap(), source.as_bytes());
         sheet.ensure_cell(4, 3).input = "=SUM(C2:C3)".into();
         let book = dir.join("商品.xlsx");
@@ -173,9 +182,13 @@ mod tests {
         assert_eq!(sheet.cell(3, 1).unwrap().display, "12345678901234567890");
         assert!(sheet.column_width(1) > sheet.default_column_width);
         assert_eq!(sheet.column_width(3), sheet.default_column_width);
+        assert!(sheet.cell(2, 2).unwrap().style.wrap);
+        assert!(sheet.row_height(2) > sheet.row_height(1));
         let tsv = dir.join("商品.tsv");
         fs::write(&tsv, encode(sheet, "tsv", None).unwrap()).unwrap();
         let Content::Sheets(imported) = formats::open(&tsv).unwrap().content else { unreachable!() };
+        assert!(imported[0].cell(2, 2).unwrap().style.wrap);
+        assert!(imported[0].row_height(2) > imported[0].row_height(1));
         assert_eq!(imported[0].cell(4, 3).unwrap().input, "150");
         assert_eq!(imported[0].cell(2, 2).unwrap().display, "東京,大阪\n\"引用\"");
         assert_eq!(fs::read(&path).unwrap(), source.as_bytes());
