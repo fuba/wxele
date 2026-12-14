@@ -216,6 +216,38 @@ foreach ($format in $formats) {
 
 $scratch = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName()))
 try {
+    # No cached values. The package must calculate all three cells at open.
+    $clockBook = Join-Path $scratch.FullName 'local-clock.xlsx'
+    Copy-Item -LiteralPath (Join-Path $root 'examples' '見積書.xlsx') -Destination $clockBook
+    $zip = [IO.Compression.ZipFile]::Open($clockBook, [IO.Compression.ZipArchiveMode]::Update)
+    try {
+        $sheet = @($zip.Entries | Where-Object { $_.FullName -match '^xl/worksheets/[^/]+[.]xml$' })
+        if ($sheet.Count -ne 1) { throw 'Expected one worksheet in the estimate template' }
+        $part = $sheet[0].FullName
+        $sheet[0].Delete()
+        $writer = [IO.StreamWriter]::new($zip.CreateEntry($part).Open(), [Text.UTF8Encoding]::new($false))
+        try {
+            $writer.Write(@'
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<sheetData><row r="1">
+<c r="A1"><f>TODAY()</f></c>
+<c r="B1"><f>NOW()</f></c>
+<c r="C1"><f>ASC("ＡＢＣ１２３")&amp;DBCS("abc")</f></c>
+</row></sheetData></worksheet>
+'@)
+        } finally { $writer.Dispose() }
+    } finally { $zip.Dispose() }
+    $before = [datetime]::Now.AddSeconds(-1).ToOADate()
+    $clock = Invoke-PackagedWxele @('--inspect', $clockBook) | ConvertFrom-Json
+    $after = [datetime]::Now.AddSeconds(1).ToOADate()
+    $cells = $clock.content.Sheets[0].cells
+    $today = [double]$cells.A1.value
+    $now = [double]$cells.B1.value
+    if ($today -notin @([math]::Floor($before), [math]::Floor($after)) -or
+        -not ($now -ge $before -and $now -le $after) -or $cells.C1.value -cne 'ABC123ａｂｃ') {
+        throw "Packaged formula check failed: TODAY=$today NOW=$now ASC/DBCS=$($cells.C1.value) expected local time $before..$after"
+    }
+    Write-Host 'Local TODAY/NOW and Japanese width conversions verified'
     foreach ($ext in 'csv','tsv') {
         $sep = if ($ext -eq 'csv') { ',' } else { "`t" }
         $file = Join-Path $scratch.FullName "sales.$ext"

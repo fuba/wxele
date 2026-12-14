@@ -80,3 +80,9 @@ through edits and save/reopen. The application uses linear arrays for chart
 series and preserves sparse numeric point indices. Regression coverage is in
 `src/chart_names.rs`, `src/app/series.rs`, `src/app.rs`, and the additional chart
 series tests.
+
+On desktop platforms the internal time zone name `System` selects the local
+clock via chrono for TODAY and NOW. Explicit IANA zones keep their own offsets.
+Wxele uses System for calculation, worksheet edits and pivot calculations.
+The package smoke test checks uncached formulas against local time. The Linux
+date shortcut workflow also checks both XLSX and XLS in Tokyo and Honolulu.
