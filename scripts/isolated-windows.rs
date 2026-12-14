@@ -184,6 +184,17 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             SetThreadDesktop(original);
             return false;
         }
+    } else if mode == "--table-append" {
+        // A1 -> C4, enter the price, then Tab past the calculated column.
+        for (key, scan) in [
+            (0x28, 0x150), (0x28, 0x150), (0x28, 0x150), (0x27, 0x14d), (0x27, 0x14d),
+            (0x32, 3), (0x35, 6), (0x30, 11), (0x30, 11), (9, 15), (9, 15),
+            // sales, 4, 100
+            (0x53, 31), (0x41, 30), (0x4c, 38), (0x45, 18), (0x53, 31),
+            (9, 15), (0x34, 5), (9, 15), (0x31, 2), (0x30, 11), (0x30, 11), (13, 28),
+        ] {
+            press(key, scan);
+        }
     } else if mode == "--sales-right" {
         // Reopen at the saved selection B3 and move to E3.
         for _ in 0..3 {
@@ -218,7 +229,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         delay(120);
         AttachThreadInput(GetCurrentThreadId(), tid, 0) != 0 && cleared
     };
-    let filled = if mode == "--sales-handle" {
+    let filled = if matches!(mode, "--sales-handle" | "--table-append") {
         true
     } else if mode == "--sales-right" {
         ctrl(0x52, 0x13)
@@ -261,10 +272,10 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().collect();
     let editing = match &args[1..] {
         [_, _, _] => false,
-        [_, _, _, flag] if matches!(flag.as_str(), "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse") => true,
+        [_, _, _, flag] if matches!(flag.as_str(), "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--table-append") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse]",
+                "Usage: check.exe bundle input new-output-directory [--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--table-append]",
             ))
         }
     };

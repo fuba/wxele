@@ -5,6 +5,7 @@ import struct
 import subprocess
 import sys
 from verify_sales_edit import verify
+import table_sales_fixture
 
 
 def main(driver, bundle, fixtures, output, mouse):
@@ -25,6 +26,10 @@ def main(driver, bundle, fixtures, output, mouse):
     verify(chain, True)
     clear = run(Path("examples/売上集計.xlsx"), "clear", "--sales-clear") / "sales.xlsx"
     verify(clear, True, cleared=True)
+    table = output / "table-source.xlsx"
+    table_sales_fixture.create(table, "append")
+    appended = run(table, "table", "--table-append") / "sales.xlsx"
+    table_sales_fixture.verify(appended, "append")
     images = set()
     for ext in ("xlsx", "xls", "docx", "doc", "pptx", "ppt"):
         source = fixtures / ("edited." + ext)
@@ -35,7 +40,7 @@ def main(driver, bundle, fixtures, output, mouse):
         images.add(data)
     if len(images) < 3:
         raise ValueError("Expected distinct spreadsheet, document and slide views")
-    print("Six Windows GUI captures and four keyboard edits verified.")
+    print("Six Windows GUI captures and five keyboard edits verified.")
     if mouse:
         failures = []
         for name in ("mouse", "reverse", "handle"):
