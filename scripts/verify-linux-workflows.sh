@@ -135,6 +135,7 @@ run_case monthly-sales 2024-02
 run_case monthly-sales 2025-02
 run_case monthly-sales 2026-04
 run_case monthly-sales existing
+run_case monthly-sales offline
 for gesture in mouse reverse handle filter125 header125; do
     run_case product-list examples/売上集計.xlsx "$gesture"
 done

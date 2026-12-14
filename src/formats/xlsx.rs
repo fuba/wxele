@@ -12711,10 +12711,40 @@ fn shared_formulas_translate_only_references_in_excel_expressions() {
     assert!(formulas.iter().all(|f| f.attr("si").is_none() && f.attr("t").is_none()));
 }
 
+// Only a single external cell can be treated as a saved constant. Compound
+// formulas may also depend on local edits and must not reuse an old total.
+pub(crate) fn external_cell_operand(formula: &str) -> Option<&str> {
+    let formula = formula.trim();
+    if !formula.starts_with(['[', '\'']) {
+        return None;
+    }
+    let (scope, operand) = formula.rsplit_once('!')?;
+    let quoted = scope.starts_with('\'');
+    let scope = if quoted {
+        scope.strip_prefix('\'')?.strip_suffix('\'')?
+    } else {
+        scope
+    };
+    let (book, sheet) = scope.strip_prefix('[')?.split_once(']')?;
+    if book.is_empty() || !book.bytes().all(|b| b.is_ascii_digit()) || book.parse::<u32>().ok()? == 0
+        || sheet.is_empty() || sheet.contains(['[', ']', ':', '/', '*', '?', '\\'])
+        || (quoted && sheet.replace("''", "").contains('\''))
+        || (!quoted && !sheet.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.')))
+    {
+        return None;
+    }
+    parse_address(operand)?;
+    Some(operand)
+}
+
 // Only translate A1 operands. Re-serializing the whole expression can strip
 // Excel function prefixes, or leave every reference unchanged if a structured
 // reference cannot be resolved before the workbook tables have been loaded.
 fn shared_reference_spans(formula: &str) -> Result<Vec<std::ops::Range<usize>>> {
+    if let Some(operand) = external_cell_operand(formula) {
+        let end = formula.trim_end().len();
+        return Ok(std::iter::once(end - operand.len()..end).collect());
+    }
     use ironcalc_base::expressions::{
         lexer::{Lexer, LexerMode},
         token::TokenType,
@@ -14403,6 +14433,7 @@ fn write_with_print_definitions(
                 if cell.input.starts_with('=')
                     && c.child_ns("f", NS)
                         .is_some_and(|f| matches!(f.attr("t"), None | Some("normal")))
+                    && external_cell_operand(&cell.input[1..]).is_none()
                 {
                     formula_cache(&mut c, cell);
                 }
@@ -18968,4 +18999,51 @@ fn default_style_id(
     )?;
     cache.insert(key, id);
     Ok(id)
+}
+
+#[test]
+fn external_cell_links_keep_offline_values_and_recalculate_local_dependents() {
+    let mut package = write(&Document::new(Kind::Spreadsheet)).unwrap();
+    let part = "xl/worksheets/wxele-sheet1.xml";
+    let xml = format!(r#"<worksheet xmlns="{NS}"><sheetData>
+        <row r="1">
+          <c r="A1"><f t="shared" si="1" ref="A1:A2">[1]Sales!$D4</f><v>180</v></c>
+          <c r="B1"><v>2</v></c>
+          <c r="C1"><f>SUM(A1:A2)*B1</f><v>0</v></c>
+          <c r="D1" t="str"><f>'[2]支店 1'!A1</f><v>=東京</v></c>
+          <c r="E1"><f>[1]Sales!F1</f></c>
+          <c r="F1" t="b"><f>[1]Sales!G1</f><v>1</v></c>
+        </row>
+        <row r="2"><c r="A2"><f t="shared" si="1"/><v>220</v></c></row>
+        </sheetData></worksheet>"#);
+    package.parts.insert(part.into(), xml.into_bytes());
+    let mut doc = read(package).unwrap();
+    doc.recalculate();
+    let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+    let cells = &sheets[0].cells;
+    assert_eq!(cells["A2"].input, "=[1]Sales!$D5");
+    assert_eq!(cells["C1"].value, "800");
+    assert_eq!(cells["D1"].value, "=東京");
+    assert_eq!(cells["E1"].value, "#REF!");
+    assert_eq!(cells["E1"].value_type, 16);
+    assert_eq!(cells["F1"].value, "TRUE");
+    sheets[0].ensure_cell(1, 2).input = "3".into();
+    doc.recalculate();
+    assert_eq!(doc.warnings.iter().filter(|w| w.starts_with("外部ブック参照: ")).count(), 1);
+    let saved = write(&doc).unwrap();
+    let root = saved.get(part).unwrap();
+    let first = root.child_ns("sheetData", NS).unwrap().child_ns("row", NS).unwrap();
+    let cell = |addr: &str| first.elements().find(|c| c.attr("r") == Some(addr)).unwrap();
+    assert_eq!(cell("A1").child_ns("v", NS).unwrap().text(), "180");
+    assert_eq!(cell("C1").child_ns("v", NS).unwrap().text(), "1200");
+    assert!(cell("E1").child_ns("v", NS).is_none());
+    let mut reopened = read(saved).unwrap();
+    let Content::Sheets(sheets) = &mut reopened.content else { unreachable!() };
+    sheets[0].ensure_cell(1, 1).input = "20".into();
+    reopened.recalculate();
+    let Content::Sheets(sheets) = &reopened.content else { unreachable!() };
+    assert_eq!(sheets[0].cells["C1"].value, "720");
+    for local in ["[0]Sales!D4", "[1]Sales!D4+B2", "'明細'!D4", "Table[A1]", "[1]Sales!D4:D8"] {
+        assert!(external_cell_operand(local).is_none());
+    }
 }

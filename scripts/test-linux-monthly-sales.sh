@@ -5,6 +5,11 @@ set -euo pipefail
 unset WAYLAND_DISPLAY
 binary=$1
 period=${2:-2026-12}
+if [[ $period == offline ]]; then
+    export WXELE_TEST_OFFLINE_PRICES=1
+    period=existing
+    set -- "$binary" existing
+fi
 scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
 book="$scratch/monthly.xlsx"
@@ -12,7 +17,10 @@ if [[ ${2:-} == existing ]]; then
     # A normal formula can carry an explicit type. Exercise both encodings
     # within one workbook, including references from the summary sheet.
     python3 - "$book" <<'PY'
-import re, sys, zipfile
+import os, re, sys, zipfile
+offline = os.getenv("WXELE_TEST_OFFLINE_PRICES") == "1"
+rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+link = "externalLinks/externalLink1.xml"
 with zipfile.ZipFile("examples/売上月報.xlsx") as src, zipfile.ZipFile(sys.argv[1], "w") as dst:
     for path in src.namelist():
         data = src.read(path)
@@ -22,7 +30,22 @@ with zipfile.ZipFile("examples/売上月報.xlsx") as src, zipfile.ZipFile(sys.a
             data = data.replace(b'<f>B3*C3</f>', b'<f t="shared" si="1"/>')
             data = data.replace(b'<f>B4*C4</f>',
                                 b'<f t="shared" si="1" ref="D3:D4">_xlfn.IFNA(B4*$C4,0)</f>')
+        if offline:
+            if path == "xl/workbook.xml":
+                data = data.replace(b"</sheets>", b'</sheets><externalReferences><externalReference r:id="prices"/></externalReferences>')
+            elif path == "xl/_rels/workbook.xml.rels":
+                data = data.replace(b"</Relationships>", f'<Relationship Id="prices" Type="{rel}/externalLink" Target="{link}"/></Relationships>'.encode())
+            elif path == "[Content_Types].xml":
+                data = data.replace(b"</Types>", f'<Override PartName="/xl/{link}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml"/></Types>'.encode())
+            elif path == "xl/worksheets/wxele-sheet1.xml":
+                for row,formula in [(4,'<f t="shared" si="2" ref="C4:C5">[1]Prices!$B2</f>'),(5,'<f t="shared" si="2"/>')]:
+                    tag = f'<c r="C{row}" s="4">'.encode()
+                    assert tag in data
+                    data = data.replace(tag, tag + formula.encode())
         dst.writestr(path, data)
+    if offline:
+        dst.writestr("xl/"+link, f'<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="{rel}"><externalBook r:id="rId1"><sheetNames><sheetName val="Prices"/></sheetNames></externalBook></externalLink>')
+        dst.writestr("xl/externalLinks/_rels/externalLink1.xml.rels", f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rel}/externalLinkPath" Target="offline-prices.xlsx" TargetMode="External"/></Relationships>')
 PY
     cp "$book" "$scratch/before.xlsx"
     "$binary" --open "$book" &
@@ -80,7 +103,7 @@ done
 "$binary" --inspect "$book" >"$scratch/contents.json"
 "$binary" --export-print "$book" "$scratch/report.pdf"
 python3 - "$scratch" "$period" <<'PY'
-import json, pathlib, runpy, sys, zipfile
+import json, os, pathlib, runpy, sys, zipfile
 import xml.etree.ElementTree as ET
 
 root = pathlib.Path(sys.argv[1])
@@ -99,6 +122,14 @@ with zipfile.ZipFile(root / "monthly.xlsx") as archive:
     sheets = [ET.fromstring(archive.read(name)) for name in sorted(archive.namelist())
               if name.startswith("xl/worksheets/") and name.endswith(".xml")]
     assert len(sheets) == 2
+    if os.getenv("WXELE_TEST_OFFLINE_PRICES") == "1":
+        assert b"offline-prices.xlsx" in archive.read("xl/externalLinks/_rels/externalLink1.xml.rels")
+        assert b"Prices" in archive.read("xl/externalLinks/externalLink1.xml")
+        for row in (4,5):
+            cell = sheets[0].find(f".//{{*}}c[@r='C{row}']")
+            assert cell.findtext("{*}f") == f"[1]Prices!$B{row-2}"
+            assert cell.findtext("{*}v") == "1000"
+            assert detail["cells"][f"D{row}"]["value"] == "1000"
     for sheet, expected in zip(sheets, [{"D2":3600, "D3":1600},
                                        {"B2":values[0], "C2":13 if existing else 5,
                                         "B5":sum(values), "C5":33 if existing else 9}], strict=True):

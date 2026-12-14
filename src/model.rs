@@ -8092,6 +8092,8 @@ impl Document {
         let is_1904 = self.date_system == crate::date_format::DateSystem::Excel1904;
         calc.set_date_system_1904(is_1904);
         let mut phonetics = std::collections::HashMap::new();
+        let mut external_cached = 0usize;
+        let mut external_missing = 0usize;
         calc.set_text_number_formatter(if is_1904 {
             crate::number_format::date_for_text_1904
         } else {
@@ -8123,7 +8125,27 @@ impl Document {
             }
             for (addr, cell) in &sheet.cells {
                 if let Some((r, c)) = parse_address(addr) {
-                    let _ = calc.set_user_input(i as u32, r as i32, c as i32, cell.input.clone());
+                    let mut value = cell.input.as_str();
+                    if cell.original_input.as_deref() == Some(value)
+                        && cell.source_sheet_part.is_none()
+                        && value.strip_prefix('=').and_then(crate::formats::xlsx::external_cell_operand).is_some()
+                        && let Some(saved) = cell.source_address.as_ref()
+                            .and_then(|source| sheet.saved_formula_filter_values.get(source))
+                    {
+                        // Never interpret a cached string as a formula or open the linked file.
+                        value = match saved.as_deref() {
+                            Some(v) if v.starts_with('\'') || matches!(v, "TRUE" | "FALSE")
+                                || v.starts_with('#') || v.parse::<f64>().is_ok_and(f64::is_finite) => {
+                                external_cached += 1;
+                                v
+                            }
+                            _ => {
+                                external_missing += 1;
+                                "#REF!"
+                            }
+                        };
+                    }
+                    let _ = calc.set_user_input(i as u32, r as i32, c as i32, value.to_owned());
                     if cell.original_input.as_deref() == Some(cell.input.as_str())
                         && let Some(reading) = &cell.phonetic_text
                     {
@@ -8137,6 +8159,14 @@ impl Document {
                         );
                     }
                 }
+            }
+        }
+        if input.is_none() {
+            self.warnings.retain(|w| !w.starts_with("外部ブック参照: "));
+            if external_cached + external_missing > 0 {
+                self.warnings.push(format!(
+                    "外部ブック参照: リンク先は更新していません。保存済みの値を使用 {external_cached} 件、値なし {external_missing} 件（#REF!）"
+                ));
             }
         }
         calc.set_phonetic_text(phonetics);
