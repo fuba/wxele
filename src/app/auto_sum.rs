@@ -81,16 +81,6 @@ fn row_totals(
     Ok(Some(((start, right), formulas.join("\n"), occupied < bottom)))
 }
 
-// Keep inferred references inside one saved Excel filter. A hidden row
-// elsewhere on the sheet is not enough to extend a selection.
-fn filtered_body(sheet: &Sheet, left: u32, right: u32, row: u32) -> Option<(u32, u32)> {
-    sheet.saved_filter_bodies.iter().find_map(|&(first, a, last, b)| {
-        (a <= left && right <= b && (first..=last).contains(&row)
-            && sheet.filtered_print_rows.range(first..=last).next().is_some())
-            .then_some((first, last))
-    })
-}
-
 fn plan(
     sheet: &Sheet,
     (top, left, bottom, right): (u32, u32, u32, u32),
@@ -132,7 +122,7 @@ fn plan(
     };
     if visible.is_none() && top == bottom && left == right && blank(top, left) {
         check(top, left)?;
-        if let Some((first, last)) = filtered_body(sheet, left, left, top - 1)
+        if let Some((first, last)) = row_filter::filtered_body(sheet, left, left, top - 1)
             && last == top - 1
         {
             // Do not stop at a missing value or include a numeric heading.
@@ -200,7 +190,7 @@ fn plan(
     // A filtered selection can end before the last underlying record.
     // Never put a total into a blank amount cell belonging to a hidden record.
     if visible.is_none()
-        && let Some((begin, end)) = filtered_body(sheet, first, *starts.keys().next_back().unwrap(), last)
+        && let Some((begin, end)) = row_filter::filtered_body(sheet, first, *starts.keys().next_back().unwrap(), last)
         && starts.values().all(|&(r, _)| r >= begin)
     {
         // Only extend through hidden records. Never absorb visible data

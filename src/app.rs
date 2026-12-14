@@ -10261,6 +10261,33 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn saved_filter_fill_skips_excluded_records_and_stops_before_totals() {
+        let mut app = app();
+        app.tabs[app.active].doc = saved_filter_workbook();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        ss[0].ensure_cell(6, 1).input = "合計".into();
+        ss[0].ensure_cell(6, 2).input = "=SUM(B2:B5)".into();
+        ss[0].ensure_cell(2, 2).input = "=LEN(A2)".into();
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        app.select_cells((2, 2), (2, 2));
+        let _ = app.update(Message::GridFillDown { source: (2, 2, 2, 2), copy_only: false });
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cells["B3"].input, "500");
+        assert_eq!(ss[0].cells["B4"].input, "=LEN(A4)");
+        assert_eq!(ss[0].cells["B5"].input, "100");
+        assert_eq!(ss[0].cells["B6"].input, "=SUM(B2:B5)");
+        assert_eq!(ss[0].cells["B6"].value, "604");
+        let _ = app.update(Message::Undo);
+        app.select_cells((2, 1), (4, 2));
+        let _ = app.update(Message::Key(keyboard::Key::Character("r".into()), keyboard::Modifiers::COMMAND));
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cells["B2"].input, "東京");
+        assert_eq!(ss[0].cells["B3"].input, "500");
+        assert_eq!(ss[0].cells["B4"].input, "東京");
+    }
+
+    #[test]
     fn saved_filter_clear_preserves_excluded_values_and_styles() {
         let mut app = app();
         app.tabs[app.active].doc = saved_filter_workbook();
@@ -50965,7 +50992,14 @@ impl App {
                 self.commit();
                 let mut next = self.doc().clone();
                 let Content::Sheets(sheets) = &next.content else { return Task::none() };
-                let rows = self.filtered_sheet_rows(&sheets[self.sheet]);
+                let sheet = &sheets[self.sheet];
+                let rows = match row_filter::fill_rows(sheet, source, target, self.filtered_sheet_rows(sheet)) {
+                    Ok(rows) => rows,
+                    Err(error) => {
+                        self.status = error;
+                        return Task::none();
+                    }
+                };
                 let visible = rows.as_deref();
                 let result = crate::sheet_clipboard::CopyBuffer::copy_visible(
                     &next, self.sheet, source, visible,
@@ -72711,14 +72745,19 @@ fn fill_down_target(
     visible: Option<&std::collections::BTreeSet<u32>>,
 ) -> Option<PrintArea> {
     let (_, left, bottom, right) = source;
+    let end_row = row_filter::filtered_body(sheet, left, right, bottom)
+        .map_or(limits.0, |(_, last)| last.min(limits.0));
+    if bottom >= end_row {
+        return None;
+    }
     let previous = (1..left)
         .rev()
         .find(|&column| sheet.column_width(column) > 0.);
     let next = (right + 1..=limits.1).find(|&column| sheet.column_width(column) > 0.);
     [previous, next].into_iter().flatten().find_map(|column| {
         let rows: Box<dyn Iterator<Item = u32> + '_> = match visible {
-            Some(rows) => Box::new(rows.range(bottom + 1..).copied()),
-            None => Box::new((bottom + 1..=limits.0).filter(|&row| sheet.row_height(row) > 0.)),
+            Some(rows) => Box::new(rows.range(bottom + 1..=end_row).copied()),
+            None => Box::new((bottom + 1..=end_row).filter(|&row| sheet.row_height(row) > 0.)),
         };
         let end = rows.take_while(|&row| {
                 sheet

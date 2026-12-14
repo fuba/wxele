@@ -62,6 +62,13 @@ def main(driver, bundle, fixtures, output, mouse):
         saved_filter_fixture.verify(cleared, tail=False, cleared=True)
     except check_errors as error:
         failures.append(f"filtered clear: {error}")
+    try:
+        source = output / "fill-source.xlsx"
+        saved_filter_fixture.create(source, tail=False)
+        filled = run(source, "filter-fill", "--sales-filter-fill") / "sales.xlsx"
+        saved_filter_fixture.verify(filled, tail=False, filled=True)
+    except check_errors as error:
+        failures.append(f"filtered fill: {error}")
     images = set()
     for ext in ("xlsx", "xls", "docx", "doc", "pptx", "ppt"):
         source = fixtures / ("edited." + ext)
@@ -85,7 +92,7 @@ def main(driver, bundle, fixtures, output, mouse):
                 failures.append(f"{name}: {error}")
     if failures:
         sys.exit("\n".join(failures))
-    print("Six Windows GUI captures and eight keyboard edits verified.")
+    print("Six Windows GUI captures and nine keyboard edits verified.")
     if mouse:
         print("Column filters, forward and reverse selection, fill handle and column resizing verified.")
 

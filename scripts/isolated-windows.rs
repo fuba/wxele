@@ -240,7 +240,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         }
     } else if mode == "--sales-filter-key" {
         // Start at A1. Open the menu after setting up the private key state.
-    } else if mode == "--sales-filter-clear" {
+    } else if matches!(mode, "--sales-filter-clear" | "--sales-filter-fill") {
         // Start at C2. Shift+Down will extend to C4 across hidden row 3.
         for (key, scan) in [(0x27, 0x14d), (0x27, 0x14d), (0x28, 0x150)] {
             press(key, scan);
@@ -298,11 +298,15 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         AttachThreadInput(GetCurrentThreadId(), tid, 0) != 0 && cleared && pressed && released
     };
     let ctrl = |key, scan| chord(0x11, key, scan);
-    let filled = if mode == "--sales-filter-clear" {
+    let filled = if matches!(mode, "--sales-filter-clear" | "--sales-filter-fill") {
         let selected = chord(0x10, 0x28, 0x150);
-        press(0x2e, 0x153);
-        press(0x2e, 0x153);
-        selected
+        if mode == "--sales-filter-fill" {
+            selected && ctrl(0x44, 0x20)
+        } else {
+            press(0x2e, 0x153);
+            press(0x2e, 0x153);
+            selected
+        }
     } else if mode == "--sales-filter-key" {
         let opened = chord(0x12, 0x28, 0x150);
         // Home, Down, Enter chooses Tiếng Việt. Edit its quantity in B4.
@@ -374,10 +378,10 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().collect();
     let editing = match &args[1..] {
         [_, _, _] => false,
-        [_, _, _, flag] if matches!(flag.as_str(), "--sales-filter-clear" | "--sales-filter-key" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") => true,
+        [_, _, _, flag] if matches!(flag.as_str(), "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--sales-filter-clear|--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
+                "Usage: check.exe bundle input new-output-directory [--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
             ))
         }
     };

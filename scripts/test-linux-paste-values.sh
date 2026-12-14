@@ -79,6 +79,10 @@ PY
     verify '' '' 4000
     keys ctrl+z
     verify 1200 2500 12600
+    keys ctrl+Home Right Right Down shift+Down ctrl+d
+    verify 1200 1200 10000
+    keys ctrl+z
+    verify 1200 2500 12600
     exit 0
 fi
 printf '商品,数量,単価,売上\n鉛筆,3,120,\n定規,2,250,\n' >"$scratch/source.csv"

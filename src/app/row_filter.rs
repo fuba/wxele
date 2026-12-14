@@ -103,6 +103,48 @@ impl<'a> Condition<'a> {
     }
 }
 
+// Keep inferred references inside one saved Excel filter. A hidden row
+// elsewhere on the sheet is not enough to extend a selection.
+pub(super) fn filtered_body(sheet: &Sheet, left: u32, right: u32, row: u32) -> Option<(u32, u32)> {
+    sheet.saved_filter_bodies.iter().find_map(|&(first, a, last, b)| {
+        (a <= left && right <= b && (first..=last).contains(&row)
+            && sheet.filtered_print_rows.range(first..=last).next().is_some())
+            .then_some((first, last))
+    })
+}
+
+// Reuse the view mask when present: it already omits hidden records.
+// For saved Excel filters, materialize only the two bands used by this fill.
+pub(super) fn fill_rows(
+    sheet: &Sheet,
+    source: crate::model::PrintArea,
+    target: crate::model::PrintArea,
+    view: Option<std::rc::Rc<BTreeSet<u32>>>,
+) -> crate::Result<Option<std::rc::Rc<BTreeSet<u32>>>> {
+    if view.is_some() || sheet.filtered_print_rows.is_empty() {
+        return Ok(view);
+    }
+    let mut rows = BTreeSet::new();
+    for (top, left, bottom, right) in [source, target] {
+        if top == 0 || left == 0 || bottom < top || right < left || bottom > 1_048_576 {
+            return Err("フィルの範囲が正しくありません".into());
+        }
+        let limit = crate::sheet_clipboard::MAX_CELLS / u64::from(right - left + 1);
+        let mut count = 0;
+        for row in top..=bottom {
+            if sheet.row_hidden(row) {
+                continue;
+            }
+            count += 1;
+            if count > limit {
+                return Err("フィルは10万セル以内で指定してください".into());
+            }
+            rows.insert(row);
+        }
+    }
+    Ok(Some(std::rc::Rc::new(rows)))
+}
+
 pub(super) fn rows(sheet: &Sheet, query: &str) -> BTreeSet<u32> {
     let mut rows = matching_rows(sheet, query);
     if sheet.view_filter_header {
