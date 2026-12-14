@@ -1690,6 +1690,41 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn time_summaries_show_elapsed_hours_and_copy_the_original_number() {
+        for (linked, details) in [(false, false), (true, false), (false, true)] {
+            let mut app = app();
+            app.paste_sheet("A\t8:30\nA\t9:00\nA\t8:00\nB\t7:30", None);
+            app.select_cells((1, 2), (3, 2));
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            let items = app.sheet_summary_items(&ss[0]).unwrap();
+            assert_eq!(items[0].caption, "平均 8:30:00");
+            assert_eq!(items[1].caption, "件数 3");
+            assert_eq!(items[2].caption, "合計 25:30:00");
+            assert_eq!(items[2].value, "1.0625");
+            app.range = "A1:B4".into();
+            app.summary_details = details;
+            app.group_summary(if linked { GroupSummaryMode::Linked } else { GroupSummaryMode::Snapshot });
+            assert_eq!(app.sheet, 1, "{}", app.status);
+            for ext in ["xlsx", "xls"] {
+                let path = std::env::temp_dir().join(format!("hours-{}.{ext}", new_chart_id()));
+                formats::save(&mut app.doc().clone(), &path).unwrap();
+                let reopened = formats::open(&path).unwrap();
+                std::fs::remove_file(path).unwrap();
+                let Content::Sheets(ss) = &reopened.content else { panic!() };
+                let cells = &ss[1].cells;
+                assert_eq!(cells["B2"].display, "25:30:00", "{ext}, linked={linked}");
+                assert_eq!(cells["B2"].input.starts_with('='), linked);
+                if details {
+                    for (key, expected) in [("B4", "33:00:00"), ("C4", "4"), ("D4", "8:15:00"),
+                                            ("E4", "7:30:00"), ("F4", "9:00:00")] {
+                        assert_eq!(cells[key].display, expected, "{ext} {key}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn detailed_summary_uses_all_numeric_rows_for_overall_average_and_preserves_print_setup() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
@@ -66412,6 +66447,7 @@ impl App {
         let filtered = self.filtered_sheet_rows(sheet);
         let mut count = 0;
         let mut stats = NumericSummary::default();
+        let mut times = true;
         let row_visible = |row| {
             filtered.as_deref().is_none_or(|rows| rows.contains(&row)) && sheet.row_height(row) > 0.
         };
@@ -66421,6 +66457,9 @@ impl App {
             {
                 count += 1;
                 if let Some(number) = cell.number() {
+                    if times {
+                        times = crate::date_format::is_time_format(&cell.style.number_format);
+                    }
                     stats.add(number);
                 }
             }
@@ -66463,6 +66502,14 @@ impl App {
         };
         let items = if numbers > 0 && sum.is_finite() {
             let concise = |value: f64| {
+                if times && value >= 0.
+                    && let Some(text) = crate::date_format::format_date(
+                        value, "[h]:mm:ss", self.doc().date_system,
+                    )
+                    && !text.contains('#')
+                {
+                    return text;
+                }
                 if value != 0. && !(1e-9..1e12).contains(&value.abs()) {
                     format!("{value:.6e}")
                 } else {
@@ -67399,6 +67446,7 @@ impl App {
         }
         let details = !linked && self.summary_details;
         let mut overall = NumericSummary::default();
+        let mut times = true;
         let mut sums = std::collections::BTreeMap::<String, NumericSummary>::new();
         if let Content::Sheets(ss) = &self.doc().content {
             let sheet = &ss[self.sheet];
@@ -67414,7 +67462,12 @@ impl App {
                     }
                     continue;
                 }
-                if let Some(value) = sheet.cell(row, d).and_then(Cell::number) {
+                if let Some(cell) = sheet.cell(row, d)
+                    && let Some(value) = cell.number()
+                {
+                    if times {
+                        times = crate::date_format::is_time_format(&cell.style.number_format);
+                    }
                     let key = sheet.cell(row, b).map(|c| c.display.clone()).unwrap_or_default();
                     sums.entry(key).or_default().add(value);
                     overall.add(value);
@@ -67537,6 +67590,15 @@ impl App {
             }
             if linked {
                 output.ensure_cell(row, 2).set_input(ranges.formula(row, z));
+            }
+        }
+        // Refresh keeps user-defined styles on existing linked rows.
+        if times {
+            let last = order.len() as u32 + 1 + u32::from(details);
+            for row in previous as u32 + 2..=last {
+                for col in if details { &[2, 4, 5, 6][..] } else { &[2][..] } {
+                    output.ensure_cell(row, *col).style.number_format = "[h]:mm:ss".into();
+                }
             }
         }
         if linked {

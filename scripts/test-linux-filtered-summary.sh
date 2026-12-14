@@ -4,7 +4,8 @@ exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'IS
 set -euo pipefail
 unset WAYLAND_DISPLAY
 binary=$1
-width=${2:-1280}
+width=1280
+export MODE=${2:-basic}
 scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
 export PATH="$scratch:$PATH" TABLE_TEST_OUTPUT="$scratch"
@@ -54,21 +55,57 @@ check_copy() {
     printf '%s\n' "$actual"
     test "$actual" = "$1"
 }
+if [[ $MODE == hours ]]; then
+    keys ctrl+Home Down Right Right
+    printf '8:30\n7:00\n9:00\n8:00\n5:00' | xclip -selection clipboard -i
+    keys ctrl+v ctrl+Home
+fi
 click 402 51
 printf '@B=東京' | xclip -selection clipboard -silent 2>"$scratch/paste.log"
 keys ctrl+v
 click 492 60
 keys ctrl+Home shift+Down shift+Down shift+Right shift+Right
-check_copy $'鉛筆\t東京\t100\n手帳\t東京\t200\n手帳\t東京\t50'
+if [[ $MODE == hours ]]; then
+    check_copy $'鉛筆\t東京\t08:30\n手帳\t東京\t09:00\n手帳\t東京\t08:00'
+else
+    check_copy $'鉛筆\t東京\t100\n手帳\t東京\t200\n手帳\t東京\t50'
+fi
 keys ctrl+Home
 click 999 61
-export MODE=${2:-basic}
-if [[ $MODE == details ]]; then click 102 75; fi
+if [[ $MODE == details || $MODE == hours ]]; then click 102 75; fi
 click 255 61
+if [[ $MODE == hours ]]; then
+    keys ctrl+s
+    for attempt in {1..60}; do
+        [[ -s $scratch/book.xlsx ]] && break
+        sleep 0.15
+    done
+    "$binary" --inspect "$scratch/book.xlsx" >"$scratch/book.json"
+    "$binary" --export-print "$scratch/book.xlsx" "$scratch/report.pdf" --sheet 集計 | grep '^1 pages,'
+    python3 - "$scratch/book.json" "$scratch/report.pdf" <<'PYH'
+import json,sys
+with open(sys.argv[1]) as f:
+    sheet = json.load(f)["content"]["Sheets"][1]
+cells = sheet["cells"]
+values = [cells[c+"4"]["display"] for c in "BCDEF"]
+print(values)
+assert values == ["25:30:00", "3", "8:30:00", "8:00:00", "9:00:00"], values
+assert cells["B4"]["value_type"] == 1
+import pathlib,runpy
+commands = runpy.run_path("scripts/compare-business-prints.py")["commands"]
+text = "".join(v for v in commands(pathlib.Path(sys.argv[2])) if isinstance(v, str))
+assert all(value in text for value in values) and "###" not in text, text
+PYH
+    exit 0
+fi
 keys ctrl+Home shift+Down shift+Down shift+Right
 check_copy $'項目\t合計\n手帳\t250\n鉛筆\t100'
 keys ctrl+Page_Up ctrl+Home shift+Down shift+Down shift+Right shift+Right
-check_copy $'鉛筆\t東京\t100\n手帳\t東京\t200\n手帳\t東京\t50'
+if [[ $MODE == hours ]]; then
+    check_copy $'鉛筆\t東京\t08:30\n手帳\t東京\t09:00\n手帳\t東京\t08:00'
+else
+    check_copy $'鉛筆\t東京\t100\n手帳\t東京\t200\n手帳\t東京\t50'
+fi
 keys ctrl+Home
 click 145 99
 click 230 105
