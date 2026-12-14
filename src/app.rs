@@ -33589,6 +33589,39 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn pivot_from_one_table_cell_excludes_neighbors_and_grows_for_new_categories() {
+        let mut app = app();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("research/compatibility-fixtures/apache-poi/ExcelPivotTableSample.xlsx");
+        let mut doc = formats::open(&path).unwrap();
+        let Content::Sheets(sheets) = &mut doc.content else { panic!() };
+        let index = sheets.iter().position(|s| {
+            s.source_part.as_deref() == Some("xl/worksheets/sheet1.xml")
+        }).unwrap();
+        let output = sheets.len();
+        sheets[index].ensure_cell(2, 8).input = "範囲外".into();
+        doc.recalculate();
+        app.tabs[app.active].doc = doc;
+        app.sheet = index;
+        app.select_cells((2, 6), (2, 6));
+        let _ = app.update(Message::UseSelectedSource);
+        assert_eq!(app.range, "E1:G4");
+        let _ = app.update(Message::PivotCreateColumn(1, "F".into()));
+        let _ = app.update(Message::CreatePivot);
+        assert_eq!(app.sheet, output, "{}", app.status);
+        app.sheet = index;
+        app.select_cells((5, 5), (5, 5));
+        app.paste_sheet("東京\t34\t44879", None);
+        app.sheet = output;
+        app.select_cells((2, 2), (2, 2));
+        let _ = app.update(Message::RefreshPivotTable);
+        let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+        let cells = &sheets[output].cells;
+        assert_eq!(cells.get("B6").and_then(|c| c.number()), Some(100.), "{}", app.status);
+        assert!(cells.values().any(|cell| cell.value == "東京"));
+    }
+
+    #[test]
     fn new_pivot_tracks_appended_table_rows_only_for_complete_selection() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("research/compatibility-fixtures/apache-poi/ExcelPivotTableSample.xlsx");
@@ -46023,9 +46056,13 @@ impl App {
         let Content::Sheets(sheets) = &self.doc().content else { return };
         let Some(sheet) = sheets.get(self.sheet) else { return };
         let area = if self.selected == self.end {
-            crate::sheet_clipboard::sorting::sort_region(
-                sheet, self.selected, self.doc().sheet_cell_limits(),
-            )
+            use crate::sheet_clipboard::sorting::{sort_region, table_sort_body};
+            let cell = grid_rect(self.selected, self.selected);
+            match table_sort_body(self.doc(), sheet, cell) {
+                Ok(Some(table)) => Ok((table.area.0, table.area.1, table.body.2, table.area.3)),
+                Ok(None) => sort_region(sheet, self.selected, self.doc().sheet_cell_limits()),
+                Err(error) => Err(error),
+            }
         } else {
             Ok(self.selected_range())
         };
