@@ -16,6 +16,8 @@ ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 with zipfile.ZipFile("examples/売上集計.xlsx") as src, zipfile.ZipFile(sys.argv[1], "w") as dst:
     for name in src.namelist():
         xml = src.read(name).decode()
+        if name == "xl/workbook.xml":
+            xml = xml.replace("</sheets>", """</sheets><definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">'売上集計'!$A$1:$D$5</definedName></definedNames>""")
         if name == "xl/worksheets/wxele-sheet1.xml":
             if sys.argv[2] == "unique":
                 xml = xml.replace('<c r="B3" s="2"><v>5</v>', '<c r="B3" s="2"><v>3</v>')
@@ -66,6 +68,15 @@ else
     xdotool mousemove --window "$window" 273 63 sleep .3 click 1 sleep .7
 fi
 save_changed_workbook "$book"
+"$1" --export-print "$book" "$scratch/sales.pdf" | grep '^1 pages,'
+python3 - "$scratch/sales.pdf" "${2:-sort}" <<'PY'
+import pathlib, runpy, sys
+commands = runpy.run_path('scripts/compare-business-prints.py')['commands']
+text = ''.join(s for s in commands(pathlib.Path(sys.argv[1])) if isinstance(s, str))
+total = {"paste": "13900", "append": "13000", "unique": "8600"}.get(sys.argv[2], "12600")
+print("Printed cells:", text)
+assert text.count("販売実績") == 1 and total in text.replace(",", "") and "999" not in text
+PY
 python3 - "$book" "${2:-sort}" <<'PY'
 import sys, zipfile, xml.etree.ElementTree as ET
 with zipfile.ZipFile(sys.argv[1]) as book:
@@ -75,6 +86,9 @@ with zipfile.ZipFile(sys.argv[1]) as book:
     append = sys.argv[2] == "append"
     paste = sys.argv[2] == "paste"
     end = 7 if paste else 6 if append else 4 if unique else 5
+    workbook = ET.fromstring(book.read("xl/workbook.xml"))
+    area = workbook.find(".//{*}definedName[@name='_xlnm.Print_Area']").text
+    assert area.endswith(f"!$A$1:$D${end}"), area
     assert table.get("ref") == f"A1:D{end}", table.attrib
     assert table.find("{*}autoFilter").get("ref") == f"A1:D{end-1}"
     assert table.get("totalsRowCount") == "1"

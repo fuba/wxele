@@ -67015,9 +67015,10 @@ impl App {
                 Ok(count) => {
                     // Commit the data and the table metadata as one undoable edit.
                     if let Some(table) = table {
-                        let (top, left, bottom, right) = table.area;
-                        let area = (top, left, bottom - count as u32, right);
-                        match formats::pivot_cache::resize_table_rows(&next, self.sheet, area) {
+                        let bottom = table.area.2 - count as u32;
+                        match formats::pivot_cache::resize_table_records(
+                            &next, self.sheet, table.area, bottom,
+                        ) {
                             Ok(Some(resize)) => {
                                 resize.apply(&mut next, self.sheet);
                                 next.recalculate();

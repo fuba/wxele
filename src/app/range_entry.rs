@@ -286,7 +286,7 @@ fn plan_table_append(
         return Err("XLSX テーブルを選択してください".into());
     };
     let sheet = &sheets[index];
-    let (top, left, bottom, right) = table.area;
+    let (_, left, bottom, right) = table.area;
     let last = table.body.2;
     let target = bottom.checked_add(count).ok_or("行数が上限を超えています")?;
     if target > doc.sheet_cell_limits().0 || (last + 1..=target).any(|r| sheet.row_hidden(r)) {
@@ -300,7 +300,7 @@ fn plan_table_append(
     })) || formats::xlsx::has_cell_annotations(package, sheet, (bottom + 1, left, target, right))? {
         return Err("テーブル直下にデータ、メモまたはリンクがあるため行を追加できません".into());
     }
-    let resize = formats::pivot_cache::resize_table_rows(doc, index, (top, left, target, right))?
+    let resize = formats::pivot_cache::resize_table_records(doc, index, table.area, target)?
         .ok_or("テーブルの行数を変更できません")?;
     let mut styles = Vec::new();
     for c in left..=right {

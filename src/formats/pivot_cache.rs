@@ -4499,6 +4499,7 @@ fn resize_totals_formula(
 }
 
 pub(crate) struct TableResize {
+    record_print_range: Option<String>,
     pub part: String,
     pub table: Element,
     pub totals_move: Option<(u32, u32, u32, u32)>,
@@ -4522,6 +4523,9 @@ impl TableResize {
             }
         }
         if let Content::Sheets(sheets) = &mut doc.content {
+            if let Some(range) = self.record_print_range {
+                sheets[sheet].print.range = range;
+            }
             for (row, column, formula) in self.calculated_cells {
                 sheets[sheet].ensure_cell(row, column).input = formula;
             }
@@ -4539,6 +4543,53 @@ pub(crate) fn has_table_cell_data(cell: &Cell) -> bool {
         || !cell.rich_text_runs.is_empty()
         || cell.phonetic_text.is_some()
         || !cell.phonetic_runs.is_empty()
+}
+
+/// Only record edits move the printed bottom edge. Manually resizing a
+/// table can leave ordinary cells below the table that still need printing.
+pub(crate) fn resize_table_records(
+    doc: &Document,
+    index: usize,
+    old: PrintArea,
+    bottom: u32,
+) -> Result<Option<TableResize>> {
+    let mut resize = resize_table_rows(doc, index, (old.0, old.1, bottom, old.3))?;
+    if let Some(plan) = &mut resize
+        && let Content::Sheets(sheets) = &doc.content
+    {
+        plan.record_print_range = record_print_range(&sheets[index], old, bottom)?;
+    }
+    Ok(resize)
+}
+
+fn record_print_range(sheet: &Sheet, old: PrintArea, bottom: u32) -> Result<Option<String>> {
+    use crate::model::{PrintRegion, sheet_print_areas};
+    let original = &sheet.print.range;
+    // Leave named ranges and formulas to the normal print-area resolver.
+    let Ok(regions) = sheet_print_areas(original, sheet) else { return Ok(None) };
+    let mut updated: Vec<_> = original.split(',').map(str::to_owned).collect();
+    let mut changed = false;
+    for (i, &region) in regions.iter().enumerate() {
+        let PrintRegion::Cells((top, left, last, right)) = region else { continue };
+        if top > old.0 || (left, last, right) != (old.1, old.2, old.3) {
+            continue;
+        }
+        if bottom > last && regions.iter().any(|other| {
+            let (a, b, z, d) = other.bounds((1_048_576, 16_384));
+            a <= bottom && z > last && b <= right && d >= left
+        }) {
+            // Do not print part of another saved area twice.
+            continue;
+        }
+        updated[i] = PrintRegion::Cells((top, left, bottom, right)).reference(false);
+        changed = true;
+    }
+    if !changed {
+        return Ok(None);
+    }
+    let value = updated.join(",");
+    sheet_print_areas(&value, sheet)?;
+    Ok(Some(value))
 }
 
 pub(crate) fn resize_table_rows(
@@ -4794,6 +4845,7 @@ pub(crate) fn resize_table_rows(
     }
     table.set("ref", &reference);
     Ok(Some(TableResize {
+        record_print_range: None,
         part: path,
         table,
         totals_move,
@@ -12446,5 +12498,19 @@ fn totals_resize_preserves_anchors_and_rejects_partial_or_cross_column_inputs() 
     );
     for formula in ["=SUM(B3:B8)", "=SUM(A2:A8)", "=SUM(B2:B8,4)", "=SUM(B2:B8)+1"] {
         assert!(resize_totals_formula(formula, 2, 2, 8, 3).is_none());
+    }
+}
+
+#[test]
+fn record_print_range_tracks_only_the_report_ending_at_the_table() {
+    let mut sheet = Sheet::new("売上");
+    let table = (4, 2, 10, 5);
+    sheet.print.range = "H2:J8,B1:E10".into();
+    assert_eq!(record_print_range(&sheet, table, 12).unwrap().as_deref(), Some("H2:J8,B1:E12"));
+    assert_eq!(record_print_range(&sheet, table, 8).unwrap().as_deref(), Some("H2:J8,B1:E8"));
+    for area in ["", "A1:E10", "B5:E10", "B4:E8", "B:E", "1:10", "B4:E10,B11:D20",
+                 "OFFSET($B$4,0,0,7,4)", "SalesReport"] {
+        sheet.print.range = area.into();
+        assert_eq!(record_print_range(&sheet, table, 12).unwrap(), None, "{area}");
     }
 }
