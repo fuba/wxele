@@ -681,11 +681,10 @@ pub(crate) fn export_page_range_with_replacement(
     range: &str,
     replace: bool,
 ) -> Result<(usize, usize)> {
-    let ranges = crate::printing::page_ranges(range, pages.len())?;
-    if ranges.is_empty() {
+    if range.trim().is_empty() {
         return Ok((pages.len(), export_pdf(pages, engine, path, &[], None, replace)?));
     }
-    let indices = crate::printing::plan::page_indices(pages.len(), &ranges)?;
+    let indices = crate::printing::output_indices(range, pages.len())?;
     let selected: Vec<_> = indices.iter().map(|&index| &pages[index]).collect();
     let raster = export_pdf(&selected, engine, path, &indices, Some(pages), replace)?;
     Ok((selected.len(), raster))
@@ -716,11 +715,15 @@ fn export_pdf(
     original_pages: Option<&[Page]>,
     replace: bool,
 ) -> Result<usize> {
+    let reversed = original_indices.first() > original_indices.last();
     if !original_indices.is_empty()
         && (original_indices.len() != pages.len()
-            || !original_indices.windows(2).all(|pair| pair[0] < pair[1])
+            || !original_indices.windows(2).all(|pair| {
+                if reversed { pair[0] > pair[1] } else { pair[0] < pair[1] }
+            })
             || original_indices
-                .last()
+                .iter()
+                .max()
                 .is_some_and(|&last| last >= i32::MAX as usize))
     {
         return Err("PDF の元ページ番号が不正です".into());
@@ -1696,7 +1699,12 @@ fn export_pdf(
     let mut outline_entries = Vec::new();
     let mut next_source_page = 0;
     let mut skipped_level = u8::MAX;
-    for (index, (page, &target)) in pages.iter().zip(&page_ids).enumerate() {
+    // Preserve the heading hierarchy in document order, linking each heading
+    // to its actual output page even when the physical pages run backwards.
+    for position in 0..pages.len() {
+        let index = if reversed { pages.len() - 1 - position } else { position };
+        let page = &pages[index];
+        let target = page_ids[index];
         if let Some(original) = original_pages {
             let source = original_indices[index];
             for draw in original[next_source_page..source]

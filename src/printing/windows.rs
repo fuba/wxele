@@ -493,11 +493,12 @@ pub(crate) fn print_job(
     pages: &[Page],
     engine: &mut TextEngine,
     copies: Option<u16>,
-    ranges: &[(u16, u16)],
+    page_range: &str,
     _destination: Option<&str>,
 ) -> Result<super::PrintReport> {
     plan::validate_page_count(pages.len())?;
-    let selected = plan::page_indices(pages.len(), ranges)?;
+    let ranges = super::page_ranges(page_range, pages.len())?;
+    let selected = plan::page_indices(pages.len(), &ranges)?;
     // The dialog can represent any contiguous selection, including overlapping
     // or adjacent intervals entered in the ribbon.
     let dialog_range = if ranges.is_empty() {
@@ -535,13 +536,16 @@ pub(crate) fn print_job(
     }
     let copies = resources.0.nCopies;
     let collate = resources.0.Flags & PD_COLLATE != 0;
-    let selected = if fixed_selection {
+    let mut selected = if fixed_selection {
         selected
     } else if resources.0.Flags & PD_PAGENUMS != 0 {
         plan::page_indices(pages.len(), &[(resources.0.nFromPage, resources.0.nToPage)])?
     } else {
         plan::page_indices(pages.len(), &[])?
     };
+    if super::split_order(page_range).0 {
+        selected.reverse();
+    }
     plan::validate_paper(pages, selected.iter().copied())?;
     validate_page_resolutions(pages, &selected)?;
     let counts = plan::selected_copies(
@@ -641,8 +645,7 @@ pub fn verify_virtual_pdf_range_with_copies(
     copies: Option<u16>,
 ) -> Result<Vec<VirtualPrintPage>> {
     plan::validate(pages)?;
-    let ranges = super::page_ranges(page_range, pages.len())?;
-    let selected = plan::page_indices(pages.len(), &ranges)?;
+    let selected = super::output_indices(page_range, pages.len())?;
     let counts = copies
         .map(|copies| {
             plan::selected_copies(selected.iter().map(|&index| &pages[index]), Some(copies), 1)

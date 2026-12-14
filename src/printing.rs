@@ -359,7 +359,7 @@ pub fn print(pages: &[Page], engine: &mut TextEngine) -> Result<()> {
 }
 
 pub fn print_with_copies(pages: &[Page], engine: &mut TextEngine, copies: u16) -> Result<()> {
-    print_job(pages, engine, Some(copies), &[], None).map(|_| ())
+    print_job(pages, engine, Some(copies), "", None).map(|_| ())
 }
 
 #[cfg(not(windows))]
@@ -392,12 +392,32 @@ pub fn print_to_cups_status(
     copies: Option<u16>,
     page_range: &str,
 ) -> Result<String> {
-    let ranges = page_ranges(page_range, pages.len())?;
-    print_job(pages, engine, copies, &ranges, Some(destination)).map(|report| report.status())
+    print_job(pages, engine, copies, page_range, Some(destination)).map(|report| report.status())
+}
+
+fn split_order(value: &str) -> (bool, &str) {
+    let value = value.trim();
+    let end = value.find(char::is_whitespace).unwrap_or(value.len());
+    let prefix = &value[..end];
+    if prefix == "逆順" || prefix.eq_ignore_ascii_case("reverse") {
+        (true, value[end..].trim_start())
+    } else {
+        (false, value)
+    }
+}
+
+/// Apply output order after resolving parity, duplicate and overlapping pages.
+pub(crate) fn output_indices(value: &str, page_count: usize) -> Result<Vec<usize>> {
+    let ranges = page_ranges(value, page_count)?;
+    let mut indices = plan::page_indices(page_count, &ranges)?;
+    if split_order(value).0 {
+        indices.reverse();
+    }
+    Ok(indices)
 }
 
 pub(crate) fn page_ranges(value: &str, page_count: usize) -> Result<Vec<(u16, u16)>> {
-    let value = value.trim();
+    let (_, value) = split_order(value);
     let end = value.find(char::is_whitespace).unwrap_or(value.len());
     let parity = match &value[..end] {
         "奇数" | "奇数ページ" => 1,
@@ -994,12 +1014,12 @@ pub(crate) fn print_job(
     pages: &[Page],
     engine: &mut TextEngine,
     copies: Option<u16>,
-    ranges: &[(u16, u16)],
+    page_range: &str,
     destination: Option<&str>,
 ) -> Result<PrintReport> {
     validate_print_destination(destination)?;
     plan::validate_page_count(pages.len())?;
-    let indices = plan::page_indices(pages.len(), ranges)?;
+    let indices = output_indices(page_range, pages.len())?;
     plan::validate_paper(pages, indices.iter().copied())?;
     let pages: Vec<_> = indices.iter().map(|&index| &pages[index]).collect();
     let counts = plan::selected_copies(pages.iter().copied(), copies, 1)?;
@@ -2054,6 +2074,17 @@ mod tests {
         );
         assert_eq!(spool_resolution(selected[0], None), Some([300, 300]));
         assert_eq!(spool_resolution(&pages[0], None), Some([600, 1200]));
+    }
+
+    #[test]
+    fn reverse_order_is_applied_after_selection() {
+        assert_eq!(output_indices("逆順", 3).unwrap(), [2, 1, 0]);
+        assert_eq!(output_indices("逆順　偶数 ２〜８", 9).unwrap(), [7, 5, 3, 1]);
+        assert_eq!(output_indices("Reverse odd 1,3-6,5:", 7).unwrap(), [6, 4, 2, 0]);
+        assert_eq!(output_indices("reverse 1,3,2", 5).unwrap(), [2, 1, 0]);
+        for invalid in ["逆順 偶数 1", "reverse reverse", "逆順 0", "reverse 3-1"] {
+            assert!(output_indices(invalid, 4).is_err());
+        }
     }
 
     #[test]

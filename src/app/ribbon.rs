@@ -2827,10 +2827,7 @@ impl App {
             (page_number, page_count)
         } else {
             (
-                self.preview_page_selection
-                    .binary_search(&self.page_index)
-                    .unwrap_or(0)
-                    + 1,
+                self.selection_index(self.page_index).unwrap_or(0) + 1,
                 self.preview_page_selection.len(),
             )
         };

@@ -1,5 +1,6 @@
-"""Compare odd/even PDF selections with the same pages in the full print job."""
+"""Compare reverse and odd/even PDF selections with the same pages in the full print job."""
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
@@ -19,9 +20,14 @@ with tempfile.TemporaryDirectory() as temp:
     ]:
         sample = source.name
         cases = [("", list(range(count))), ("奇数", list(range(0, count, 2))),
-                 ("偶数", list(range(1, count, 2)))]
+                 ("偶数", list(range(1, count, 2))),
+                 ("逆順", list(reversed(range(count)))),
+                 ("reverse odd", list(reversed(range(0, count, 2)))),
+                 ("逆順　偶数", list(reversed(range(1, count, 2))))]
         if count > 1:
             cases.extend([("even ２：", [1]), ("odd 2", [])])
+        if count >= 3:
+            cases.extend([("逆順 １、３", [2, 0]), ("reverse odd 1:2,2:", [2, 0])])
         for i, (spec, expected) in enumerate(cases):
             dest = Path(temp) / f"{sample}-{i}.pdf"
             args = [sys.argv[1], "--export-print", source, dest]
@@ -38,6 +44,10 @@ with tempfile.TemporaryDirectory() as temp:
                 full = actual
                 if len(full) != count or not all(full) or (count > 1 and full[0] == full[1]):
                     raise ValueError(f"{sample}: unexpected reference pages")
+            if len(expected) > 1 and expected[0] > expected[-1]:
+                labels = [int(n) for n in re.findall(rb"/St (\d+)\b", dest.read_bytes())]
+                if labels != [n + 1 for n in expected]:
+                    raise ValueError(f"{sample}: unexpected original page labels {labels}")
             if actual != [full[n] for n in expected]:
                 raise ValueError(f"{sample}: page content changed for {spec}")
-        print(f"{sample}: odd/even print commands and empty selection verified")
+        print(f"{sample}: reverse and odd/even print commands and empty selection verified")

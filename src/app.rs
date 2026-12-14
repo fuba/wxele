@@ -6868,6 +6868,16 @@ mod format_editor_tests {
             })
             .collect();
         assert!(text.contains("追加の印刷ページ"));
+        let _ = app.update(Message::PrintPagesDraft("逆順".into()));
+        let _ = app.update(Message::ApplyPrintPages);
+        assert_eq!(app.preview_page_selection, [1, 0]);
+        assert_eq!(app.page_index, 1);
+        assert_eq!(app.preview_selection_position(), Some((1, 2)));
+        let _ = app.update(Message::Page(1));
+        assert_eq!(app.page_index, 0);
+        assert_eq!(app.preview_selection_position(), Some((2, 2)));
+        let _ = app.update(Message::Page(-1));
+        assert_eq!(app.page_index, 1);
         for (range, index) in [("奇数", 0), ("偶数 1-2", 1)] {
             let _ = app.update(Message::PrintPagesDraft(range.into()));
             let _ = app.update(Message::ApplyPrintPages);
@@ -49500,16 +49510,28 @@ impl App {
             }
         }
     }
+    fn selection_index(&self, page: usize) -> Result<usize, usize> {
+        let pages = &self.preview_page_selection;
+        if pages.first() > pages.last() {
+            pages.binary_search_by(|candidate| page.cmp(candidate))
+        } else {
+            pages.binary_search(&page)
+        }
+    }
+
     fn apply_preview_page_selection(&mut self) -> crate::Result<()> {
-        let ranges = crate::printing::page_ranges(&self.print_pages_draft, self.pages.len())?;
-        self.preview_page_selection = if ranges.is_empty() {
+        let selection = if self.print_pages_draft.trim().is_empty() {
             Vec::new()
         } else {
-            crate::printing::plan::page_indices(self.pages.len(), &ranges)?
+            crate::printing::output_indices(&self.print_pages_draft, self.pages.len())?
         };
+        if selection.first() > selection.last() && self.preview_page_selection != selection {
+            self.page_index = selection[0];
+        }
+        self.preview_page_selection = selection;
         self.preview_wheel_remainder = 0.;
         if !self.preview_page_selection.is_empty()
-            && let Err(next) = self.preview_page_selection.binary_search(&self.page_index)
+            && let Err(next) = self.selection_index(self.page_index)
         {
             self.page_index =
                 self.preview_page_selection[next.min(self.preview_page_selection.len() - 1)];
@@ -49517,9 +49539,11 @@ impl App {
         Ok(())
     }
     fn preview_locations(&self) -> Vec<PreviewLocation> {
-        let visible_pages = self.pages.iter().enumerate().filter(|(index, _)| {
-            self.preview_page_selection.is_empty()
-                || self.preview_page_selection.binary_search(index).is_ok()
+        let selection = &self.preview_page_selection;
+        let count = if selection.is_empty() { self.pages.len() } else { selection.len() };
+        let visible_pages = (0..count).filter_map(|position| {
+            let index = selection.get(position).copied().unwrap_or(position);
+            self.pages.get(index).map(|page| (index, page))
         });
         if self.doc().kind() == Kind::Spreadsheet {
             let mut locations = Vec::new();
@@ -49551,11 +49575,10 @@ impl App {
 
     fn preview_selection_position(&self) -> Option<(usize, usize)> {
         let count = self.preview_page_selection.len();
-        if count == 0 || count == self.pages.len() {
+        if count == 0 || (count == self.pages.len() && self.preview_page_selection.first() == Some(&0)) {
             return None;
         }
-        self.preview_page_selection
-            .binary_search(&self.page_index)
+        self.selection_index(self.page_index)
             .ok()
             .map(|index| (index + 1, count))
     }
@@ -49565,7 +49588,7 @@ impl App {
             return;
         }
         if !self.preview_page_selection.is_empty()
-            && self.preview_page_selection.binary_search(&index).is_err()
+            && self.selection_index(index).is_err()
         {
             self.status = "指定したページは現在の印刷範囲に含まれていません".into();
             return;
@@ -54981,10 +55004,7 @@ impl App {
                 let next = if self.preview_page_selection.is_empty() {
                     ui_runtime::preview_page(self.page_index, self.pages.len(), delta)
                 } else {
-                    let current = self
-                        .preview_page_selection
-                        .binary_search(&self.page_index)
-                        .unwrap_or(0);
+                    let current = self.selection_index(self.page_index).unwrap_or(0);
                     let next =
                         ui_runtime::preview_page(current, self.preview_page_selection.len(), delta);
                     self.preview_page_selection[next]
@@ -55199,19 +55219,15 @@ impl App {
                 let destination = None;
                 let copies =
                     (self.doc().kind() == Kind::Presentation).then(|| self.doc().print.copies);
-                let result =
-                    crate::printing::page_ranges(&self.print_pages_draft, self.pages.len())
-                        .and_then(|ranges| {
-                            crate::printing::print_job(
-                                &self.pages,
-                                self.output_locale_engine
-                                    .as_mut()
-                                    .map_or(&mut self.engine, |(_, engine)| engine),
-                                copies,
-                                &ranges,
-                                destination,
-                            )
-                        });
+                let result = crate::printing::print_job(
+                    &self.pages,
+                    self.output_locale_engine
+                        .as_mut()
+                        .map_or(&mut self.engine, |(_, engine)| engine),
+                    copies,
+                    &self.print_pages_draft,
+                    destination,
+                );
                 self.status = match result {
                     Ok(report) => report.status(),
                     Err(e) => format!("印刷: {e}"),
