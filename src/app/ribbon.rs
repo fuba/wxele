@@ -4530,7 +4530,24 @@ impl App {
             .text_size(10)
             .on_toggle_maybe(editable.then_some(Message::ChartIncludeHidden));
         let mut controls = column![].spacing(3);
-        if matches!(chart.kind.as_str(), "折れ線" | "面" | "散布図" | "レーダー") {
+        if chart.kind == "バブル" {
+            let options = ["座標を除外", "ゼロとして描く"];
+            let selected = options[usize::from(chart.blank_mode == ChartBlankMode::Zero)];
+            let choices = if editable { options.to_vec() } else { vec![selected] };
+            controls = controls.push(hint(
+                pick_list(choices, Some(selected), move |label| {
+                    Message::ChartBlankMode(if label == options[1] {
+                        ChartBlankMode::Zero
+                    } else {
+                        ChartBlankMode::Gap
+                    })
+                })
+                .text_size(11)
+                .padding(3)
+                .width(110),
+                "X値・Y値が空白の点の扱いです。大きさが空白の点は表示しません。",
+            ));
+        } else if matches!(chart.kind.as_str(), "折れ線" | "面" | "散布図" | "レーダー") {
             let mut modes = vec![ChartBlankMode::Gap, ChartBlankMode::Zero];
             if matches!(chart.kind.as_str(), "折れ線" | "レーダー")
                 || chart.kind == "散布図"
@@ -4553,7 +4570,7 @@ impl App {
                     .width(110),
             );
         }
-        if matches!(chart.kind.as_str(), "折れ線" | "散布図" | "レーダー") {
+        if matches!(chart.kind.as_str(), "折れ線" | "散布図" | "バブル" | "レーダー") {
             controls = controls.push(
                 checkbox(chart.na_as_blank)
                     .label("#N/A を空白扱い")
@@ -8983,7 +9000,9 @@ impl App {
                     groups = groups.extend(self.chart_grouping_controls(chart));
                     groups = groups
                         .extend(self.series_legend_control(chart))
-                        .push(if matches!(chart.kind.as_str(), "折れ線" | "面" | "レーダー") {
+                        .push(if chart.kind == "バブル" {
+                            self.chart_data_visibility_controls(chart)
+                        } else if matches!(chart.kind.as_str(), "折れ線" | "面" | "レーダー") {
                             let (modes, blank_mode) = if matches!(chart.kind.as_str(), "折れ線" | "レーダー") {
                                 (vec![ChartBlankMode::Gap, ChartBlankMode::Zero, ChartBlankMode::Span], chart.blank_mode)
                             } else if chart.grouping == BarGrouping::Clustered {

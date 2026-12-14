@@ -37347,6 +37347,51 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn bubble_blank_coordinates_and_missing_sizes_round_trip() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+        for r in 1..=5 {
+            for c in 1..=3 {
+                sheets[0].ensure_cell(r, c).input = (r * 10 + c).to_string();
+            }
+        }
+        sheets[0].ensure_cell(1, 2).input = "0".into();
+        sheets[0].ensure_cell(5, 2).input = "=NA()".into();
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        let _ = app.update(Message::ChartKind("バブル".into()));
+        app.range = "A1:C5".into();
+        let _ = app.update(Message::Chart);
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+        for address in ["A2", "B3", "C4"] {
+            sheets[0].cells.remove(address);
+        }
+        app.doc_mut().recalculate();
+        let points = |doc: &Document| {
+            let Content::Sheets(sheets) = &doc.content else { panic!() };
+            formats::scatter_chart_data(&sheets[0].charts[0], sheets).unwrap().points.remove(0)
+        };
+        let gap = [Some([11., 0.]), None, None, None, None];
+        assert_eq!(points(app.doc()), gap);
+        let _ = app.update(Message::ChartBlankMode(ChartBlankMode::Zero));
+        let zero = [Some([11., 0.]), Some([0., 22.]), Some([31., 0.]), None, None];
+        assert_eq!(points(app.doc()), zero);
+        let _ = app.update(Message::Undo);
+        assert_eq!(points(app.doc()), gap);
+        let _ = app.update(Message::Redo);
+        assert_eq!(points(app.doc()), zero);
+        let _ = app.update(Message::ChartNaAsBlank(true));
+        let mut expected = zero;
+        expected[4] = Some([51., 0.]);
+        assert_eq!(points(app.doc()), expected);
+        let path = std::env::temp_dir().join(format!("wxele-bubble-blanks-{}.xlsx", new_chart_id()));
+        formats::save(app.doc_mut(), &path).unwrap();
+        let loaded = formats::open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(points(&loaded), expected);
+    }
+
+    #[test]
     fn bubble_creation_uses_three_selected_columns() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else {
@@ -60039,7 +60084,7 @@ impl App {
                 if let Some(selection) = self.editable_chart_frame_selection()
                     && let Content::Sheets(sheets) = &self.doc().content
                     && let Some(chart) = sheets[self.sheet].chart_for_print(selection)
-                    && matches!(chart.kind.as_str(), "折れ線" | "散布図" | "レーダー")
+                    && matches!(chart.kind.as_str(), "折れ線" | "散布図" | "バブル" | "レーダー")
                     && chart.na_as_blank != enabled
                 {
                     self.checkpoint(false);
@@ -60055,7 +60100,7 @@ impl App {
                 if let Some(selection) = self.editable_chart_frame_selection()
                     && let Content::Sheets(sheets) = &self.doc().content
                     && let Some(chart) = sheets[self.sheet].chart_for_print(selection)
-                    && matches!(chart.kind.as_str(), "折れ線" | "面" | "散布図" | "レーダー")
+                    && matches!(chart.kind.as_str(), "折れ線" | "面" | "散布図" | "バブル" | "レーダー")
                     && chart.blank_mode != mode
                 {
                     self.checkpoint(false);

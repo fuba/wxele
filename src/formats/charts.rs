@@ -17780,7 +17780,7 @@ fn update_chart_data_visibility(xml: &mut Element, chart: &Chart, rebound: bool)
         changed = true;
     }
     if chart.edits.blank_mode
-        || rebound && matches!(chart.kind.as_str(), "折れ線" | "面" | "散布図" | "レーダー")
+        || rebound && matches!(chart.kind.as_str(), "折れ線" | "面" | "散布図" | "バブル" | "レーダー")
     {
         update_blank_mode(xml, chart.blank_mode)?;
         changed = true;
