@@ -4533,7 +4533,7 @@ impl TableResize {
     }
 }
 
-fn has_table_cell_data(cell: &Cell) -> bool {
+pub(crate) fn has_table_cell_data(cell: &Cell) -> bool {
     !cell.input.is_empty()
         || !cell.value.is_empty()
         || !cell.rich_text_runs.is_empty()

@@ -27,6 +27,8 @@ with zipfile.ZipFile("examples/売上集計.xlsx") as src, zipfile.ZipFile(sys.a
         dst.writestr(name, xml)
     dst.writestr("xl/worksheets/_rels/wxele-sheet1.xml.rels", f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdTable" Type="{rel}/table" Target="../tables/table1.xml"/></Relationships>')
     columns = "".join(f'<tableColumn id="{i}" name="{label}"/>' for i, label in enumerate(["商品","数量","単価","金額"], 1))
+    if sys.argv[2] == "append":
+        columns = columns.replace('name="金額"/>', 'name="金額"><calculatedColumnFormula>B2*C2</calculatedColumnFormula></tableColumn>')
     dst.writestr("xl/tables/table1.xml", f'<table xmlns="{ns}" id="1" name="Sales" displayName="Sales" ref="A1:D5" totalsRowCount="1"><autoFilter ref="A1:D4"/><tableColumns count="4">{columns}</tableColumns></table>')
 PY
 "$1" --open "$book" --ribbon データ &
@@ -41,7 +43,17 @@ if [[ ${2:-} == header ]]; then
 fi
 # Click a unit price, then Ascending.
 xdotool mousemove --window "$window" 393 225 sleep .3 click 1 sleep .6
-if [[ ${2:-} == unique ]]; then
+if [[ ${2:-} == append ]]; then
+    # Enter the last price, then Tab across the formula column to a new record.
+    xdotool key --delay 160 ctrl+Home Down Down Down Right Right
+    xdotool type --delay 100 2500
+    xdotool key --delay 350 Tab Tab
+    sleep .6
+    xdotool type --delay 100 Sales
+    xdotool key Tab sleep .4 key 4 sleep .3 key Tab sleep .4
+    xdotool type --delay 90 100
+    xdotool key Return sleep .6
+elif [[ ${2:-} == unique ]]; then
     xdotool mousemove --window "$window" 393 49 click 1 sleep .3 key b sleep .4
     xdotool mousemove --window "$window" 683 60 sleep .3 click 1 sleep .7
     xdotool key ctrl+z sleep .6 key ctrl+y sleep .6
@@ -55,8 +67,10 @@ with zipfile.ZipFile(sys.argv[1]) as book:
     sheet = ET.fromstring(book.read("xl/worksheets/wxele-sheet1.xml"))
     table = ET.fromstring(book.read("xl/tables/table1.xml"))
     unique = sys.argv[2] == "unique"
-    assert table.get("ref") == ("A1:D4" if unique else "A1:D5"), table.attrib
-    assert table.find("{*}autoFilter").get("ref") == ("A1:D3" if unique else "A1:D4")
+    append = sys.argv[2] == "append"
+    end = 6 if append else 4 if unique else 5
+    assert table.get("ref") == f"A1:D{end}", table.attrib
+    assert table.find("{*}autoFilter").get("ref") == f"A1:D{end-1}"
     assert table.get("totalsRowCount") == "1"
     shared = list(ET.fromstring(book.read("xl/sharedStrings.xml"))) if "xl/sharedStrings.xml" in book.namelist() else []
 cells = {cell.get("r"): cell for cell in sheet.findall(".//{*}c")}
@@ -65,6 +79,14 @@ def value(address):
     if cell.get("t") == "s":
         cell = shared[int(cell.findtext("{*}v"))]
     return cell.findtext(".//{*}t") or cell.findtext("{*}v")
+if append:
+    assert [value(f"{col}5") for col in "ABCD"] == ["Sales", "4", "100", "400"]
+    assert value("A6") == "販売実績" and value("B6") == "14" and value("D6") == "13000"
+    assert cells["D5"].findtext("{*}f") == "B5*C5"
+    for col in "BD":
+        assert cells[col+"6"].findtext("{*}f") == f"SUM({col}2:{col}5)"
+    print("Verified Tab append, calculated column, filter and totals")
+    sys.exit()
 if unique:
     assert [value(f"A{row}") for row in range(1,5)] == ["商品", "日本語 🦀", "Tiếng Việt", "販売実績"]
     assert value("E3") == "999" and value("D4") == "8600" and value("B4") == "5"

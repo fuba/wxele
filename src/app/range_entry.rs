@@ -131,6 +131,76 @@ impl App {
 impl App {
     // Only the current cell is selected while cycling. Copy, delete and
     // formatting must not accidentally affect the entire input block.
+    /// Tab wraps between records. Extending the table is a separate undo step
+    /// from the cell edit that was just committed.
+    pub(super) fn table_tab_step(&mut self, dx: i32) -> crate::Result<Option<(u32, u32)>> {
+        if dx == 0 || self.selected != self.end || self.entry_area.is_some()
+            || self.filter_active || self.doc().read_only
+        {
+            return Ok(None);
+        }
+        let index = self.sheet;
+        let doc = self.doc();
+        let (Content::Sheets(sheets), Some(package)) = (&doc.content, doc.package.as_deref()) else {
+            return Ok(None);
+        };
+        let sheet = &sheets[index];
+        let Some(part) = sheet.source_part.as_deref() else { return Ok(None) };
+        // Avoid parsing the sheet XML on every Tab in workbooks without tables.
+        if !package.parts.contains_key(&formats::charts::relpath(part)) {
+            return Ok(None);
+        }
+        let (row, col) = self.selected;
+        let Ok(Some(table)) = crate::sheet_clipboard::sorting::table_sort_body(
+            doc, sheet, (row, col, row, col),
+        ) else { return Ok(None) };
+        let (first, left, last, right) = table.body;
+        if row < first || sheet.merged_area_at(row, col).is_some() {
+            return Ok(None);
+        }
+        let mut columns = (left..=right).filter(|&c| !sheet.column_hidden(c));
+        let Some(start) = columns.next() else { return Ok(None) };
+        let end = columns.next_back().unwrap_or(start);
+        if dx < 0 && col == start {
+            return Ok((first..row).rev().find(|&r| !sheet.row_hidden(r)).map(|r| (r, end)));
+        }
+        if dx < 0 || col != end {
+            return Ok(None);
+        }
+        if row < last {
+            return Ok((row + 1..=last).find(|&r| !sheet.row_hidden(r)).map(|r| (r, start)));
+        }
+        let (top, _, bottom, _) = table.area;
+        let target = bottom + 1;
+        if target > doc.sheet_cell_limits().0 || sheet.row_hidden(target) || sheet.row_hidden(last + 1) {
+            return Err("テーブルの下に表示できる行がありません".into());
+        }
+        if (left..=right).any(|c| sheet.cell(target, c).is_some_and(formats::pivot_cache::has_table_cell_data))
+            || formats::xlsx::has_cell_annotations(package, sheet, (target, left, target, right))?
+        {
+            return Err("テーブル直下にデータ、メモまたはリンクがあるため行を追加できません".into());
+        }
+        let Some(resize) = formats::pivot_cache::resize_table_rows(
+            doc, index, (top, left, target, right),
+        )? else { return Ok(None) };
+        let next = last + 1;
+        let styles: Vec<_> = (left..=right)
+            .filter(|&c| next != target || sheet.cell(next, c).is_none())
+            .filter_map(|c| sheet.cell_style(last, c).map(|style| (c, style.clone())))
+            .collect();
+        self.checkpoint_sheet_selection();
+        resize.apply(self.doc_mut(), index);
+        if let Content::Sheets(sheets) = &mut self.doc_mut().content {
+            for (c, style) in styles {
+                sheets[index].ensure_cell(next, c).style = style;
+            }
+        }
+        self.recalculate_with_sheet_dimensions();
+        self.persist();
+        self.status = "テーブルに明細行を追加しました".into();
+        Ok(Some((next, start)))
+    }
+
     pub(super) fn range_entry_step(&self, (dy, dx): (i32, i32)) -> Option<(PrintArea, (u32, u32))> {
         let area @ (top, left, bottom, right) =
             self.entry_area.unwrap_or_else(|| self.selected_range());

@@ -32720,6 +32720,43 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn tab_wraps_in_table_and_appends_only_into_a_free_row() {
+        let mut app = app();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("research/compatibility-fixtures/apache-poi/ExcelPivotTableSample.xlsx");
+        let mut doc = formats::open(&path).unwrap();
+        let Content::Sheets(sheets) = &mut doc.content else { panic!() };
+        let index = sheets.iter().position(|s| {
+            s.source_part.as_deref() == Some("xl/worksheets/sheet1.xml")
+        }).unwrap();
+        sheets[index].ensure_cell(5, 6).input = "保護".into();
+        app.tabs[app.active].doc = doc;
+        app.sheet = index;
+        let tab = |backwards| Message::CommitCellAcross { backwards, focused: true };
+        app.select_cells((2, 7), (2, 7));
+        let _ = app.update(tab(false));
+        assert_eq!(app.selected, (3, 5));
+        let _ = app.update(tab(true));
+        assert_eq!(app.selected, (2, 7));
+        app.select_cells((4, 7), (4, 7));
+        let _ = app.update(tab(false));
+        assert!(app.status.contains("直下"), "{}", app.status);
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+        assert_eq!(sheets[index].cells["F5"].input, "保護");
+        for address in ["E5", "F5", "G5"] {
+            sheets[index].cells.remove(address);
+        }
+        let _ = app.update(tab(false));
+        assert_eq!(app.selected, (5, 5), "{}", app.status);
+        let part = "xl/tables/table1.xml";
+        assert!(app.doc().pivot_record_edits[part].contains("E1:G5"));
+        let _ = app.update(Message::Undo);
+        assert!(!app.doc().pivot_record_edits.contains_key(part));
+        let _ = app.update(Message::Redo);
+        assert!(app.doc().pivot_record_edits[part].contains("E1:G5"));
+    }
+
+    #[test]
     fn single_cell_sort_expands_table_without_moving_total_or_neighbors() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
@@ -50739,7 +50776,15 @@ impl App {
                     self.grid_quick_entry = true;
                     return self.focus_cell_input();
                 }
-                if let Some(next) = self.adjacent_grid_cell(self.selected, direction, 1, false) {
+                let next = match self.table_tab_step(direction.1) {
+                    Ok(Some(cell)) => Some(cell),
+                    Ok(None) => self.adjacent_grid_cell(self.selected, direction, 1, false),
+                    Err(error) => {
+                        self.status = error;
+                        None
+                    }
+                };
+                if let Some(next) = next {
                     self.reveal_grid_cell(next);
                     self.selected = next;
                 }
