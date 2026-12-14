@@ -65,6 +65,11 @@ if [[ $BOOK_EXT == current ]]; then
     xdotool mousemove --window "$window" 687 420 click 5
     sleep 0.8
     click_preview 410 # Current page only
+    if [[ -z ${3:-} ]]; then
+        # Change horizontal centering without losing the single-page selection.
+        xdotool mousemove --window "$window" 442 79 sleep 0.3 click 1
+        sleep 0.8
+    fi
     export_preview current
     click_preview 410 # Clear
     export_preview all
@@ -75,7 +80,7 @@ pages = runpy.run_path("scripts/compare-business-prints.py")["print_pages"]
 folder = Path(sys.argv[1])
 all_pages = pages(folder / "all.pdf")
 current = folder / "current.pdf"
-assert len(all_pages) == 2 and all_pages[0] != all_pages[1]
+assert len(all_pages) == 2 and all_pages[0] != all_pages[1], len(all_pages)
 assert pages(current) == [all_pages[1]], "current page was not the second page"
 assert re.findall(rb"/St (\d+)\b", current.read_bytes()) == [b"2"]
 print("Preview selected only page 2, preserved its label and cleared back to both pages.")

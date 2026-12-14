@@ -21858,6 +21858,56 @@ mod format_editor_tests {
         assert_eq!(app.pages.len(), 1);
     }
     #[test]
+    fn preview_setup_keeps_selected_page_or_rejects_retargeting_without_history() {
+        let mut app = app();
+        app.settings_mut().range = "A1:A110".into();
+        assert!(app.build_preview(), "{}", app.status);
+        assert!(app.pages.len() >= 2);
+        app.go_to_preview_page(1);
+        let _ = app.update(Message::SelectCurrentPrintPage);
+        let _ = app.update(Message::PreviewCenterHorizontal(true));
+        assert_eq!(app.print_pages_draft, "2");
+        assert_eq!(app.preview_page_selection, [1]);
+        let before = serde_json::to_vec(app.doc()).unwrap();
+        let history = app.tabs[0].undo.len();
+        let _ = app.update(Message::PreviewScale(PreviewScale::Page));
+        assert!(app.status.contains("ページ指定を解除"), "{}", app.status);
+        assert_eq!(serde_json::to_vec(app.doc()).unwrap(), before);
+        assert_eq!(app.tabs[0].undo.len(), history);
+        assert_eq!(app.page_index, 1);
+        assert_eq!(app.preview_page_selection, [1]);
+        let _ = app.update(Message::ClearPrintPages);
+        let _ = app.update(Message::PreviewScale(PreviewScale::Page));
+        assert_eq!(app.pages.len(), 1);
+        assert_eq!(app.tabs[0].undo.len(), history + 1);
+    }
+
+    #[test]
+    fn workbook_fit_does_not_redirect_current_page_to_the_next_sheet() {
+        let mut app = app();
+        app.settings_mut().range = "A1:A110".into();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+        let mut other = Sheet::new("別の請求先");
+        other.ensure_cell(1, 1).input = "請求書".into();
+        sheets.push(other);
+        app.doc_mut().recalculate();
+        let _ = app.update(Message::PrintTarget(PrintTarget::Workbook));
+        assert!(app.build_preview(), "{}", app.status);
+        assert!(app.pages.len() > 2);
+        app.go_to_preview_page(1);
+        let label = app.pages[1].label.clone();
+        assert_ne!(label, "別の請求先");
+        let _ = app.update(Message::SelectCurrentPrintPage);
+        let _ = app.update(Message::PreviewScale(PreviewScale::Page));
+        assert!(app.status.contains("ページ指定を解除"), "{}", app.status);
+        assert_eq!(app.pages[1].label, label);
+        assert_eq!(app.preview_page_selection, [1]);
+        let _ = app.update(Message::ClearPrintPages);
+        let _ = app.update(Message::PreviewScale(PreviewScale::Page));
+        assert_eq!(app.pages[1].label, "別の請求先");
+    }
+
+    #[test]
     fn impossible_preview_fit_preserves_sheet_pages_and_history() {
         let mut app = app();
         app.settings_mut().range = "A1:A1000".into();
@@ -49238,7 +49288,7 @@ impl App {
         let scale_changed = settings.scale != original.scale
             || settings.fit_width != original.fit_width || settings.fit_pages != original.fit_pages;
         // Build first. A failed fit must not dirty the workbook or discard redo.
-        let success = self.refresh_sheet_print_scope();
+        let success = self.refresh_sheet_print_scope(true);
         let Content::Sheets(sheets) = &mut self.doc_mut().content else { return };
         let updated = std::mem::replace(&mut sheets[index].print, original);
         if !success { return; }
@@ -49265,8 +49315,14 @@ impl App {
         self.persist();
     }
 
-    fn refresh_sheet_print_scope(&mut self) -> bool {
-        let previous_range = std::mem::take(&mut self.print_pages_draft);
+    fn refresh_sheet_print_scope(&mut self, keep_applied_pages: bool) -> bool {
+        // A scope switch invalidates page numbers. A live layout edit should
+        // keep an applied selection, but never silently apply an unsubmitted draft.
+        let preserve = keep_applied_pages && self.preview
+            && !self.preview_page_selection.is_empty()
+            && crate::printing::output_indices(&self.print_pages_draft, self.pages.len())
+                .is_ok_and(|indices| indices == self.preview_page_selection);
+        let previous_range = (!preserve).then(|| std::mem::take(&mut self.print_pages_draft));
         if !self.preview {
             return true;
         }
@@ -49278,8 +49334,8 @@ impl App {
             (label.to_owned(), ordinal)
         });
         let rebuilt = self.build_preview_with_anchor(true, self.page_index, anchor, true);
-        if !rebuilt {
-            self.print_pages_draft = previous_range;
+        if !rebuilt && let Some(range) = previous_range {
+            self.print_pages_draft = range;
         }
         rebuilt
     }
@@ -49315,6 +49371,7 @@ impl App {
             self.status = error;
             return false;
         }
+        let start_at_first = !self.preview || self.preview_page_selection.is_empty();
         self.commit();
         if !keep_previous {
             self.clear_preview_pages();
@@ -49455,6 +49512,15 @@ impl App {
         engine.capture_preview_grid = false;
         match preview_result {
             Ok(p) => {
+                if keep_previous && anchor.is_some() && !self.print_pages_draft.trim().is_empty() {
+                    let same_selection = crate::printing::output_indices(&self.print_pages_draft, p.len())
+                        .is_ok_and(|indices| indices == self.preview_page_selection
+                            && indices.iter().all(|&i| self.pages[i].label == p[i].label));
+                    if !same_selection {
+                        self.status = "出力ページが変わるため設定を変更できません。ページ指定を解除してから変更してください。".into();
+                        return false;
+                    }
+                }
                 if keep_previous {
                     self.clear_preview_pages();
                 }
@@ -49481,7 +49547,7 @@ impl App {
                 }
                 self.preview = true;
                 self.preview_physical = physical;
-                let selection = self.apply_preview_page_selection();
+                let selection = self.apply_preview_page_selection(start_at_first);
                 self.render_page();
                 self.status = selection.err().unwrap_or_else(|| {
                     let count = if self.preview_page_selection.is_empty() {
@@ -49528,13 +49594,13 @@ impl App {
         }
     }
 
-    fn apply_preview_page_selection(&mut self) -> crate::Result<()> {
+    fn apply_preview_page_selection(&mut self, start_at_first: bool) -> crate::Result<()> {
         let selection = if self.print_pages_draft.trim().is_empty() {
             Vec::new()
         } else {
             crate::printing::output_indices(&self.print_pages_draft, self.pages.len())?
         };
-        if selection.first() > selection.last() && self.preview_page_selection != selection {
+        if start_at_first && selection.first() > selection.last() && self.preview_page_selection != selection {
             self.page_index = selection[0];
         }
         self.preview_page_selection = selection;
@@ -54987,7 +55053,7 @@ impl App {
             }
             Message::IgnorePrintArea(value) => {
                 let previous = std::mem::replace(&mut self.ignore_print_area, value);
-                if value != previous && !self.refresh_sheet_print_scope() {
+                if value != previous && !self.refresh_sheet_print_scope(false) {
                     self.ignore_print_area = previous;
                 }
             }
@@ -54997,7 +55063,7 @@ impl App {
                     self.print_sheet_names.insert(name.clone());
                 }
                 if self.print_target == PrintTarget::ChosenSheets
-                    && !self.refresh_sheet_print_scope()
+                    && !self.refresh_sheet_print_scope(false)
                 {
                     if removed {
                         self.print_sheet_names.insert(name);
@@ -58861,7 +58927,7 @@ impl App {
             Message::ApplyPrintPages => {
                 if self.preview {
                     let previous_page = self.page_index;
-                    match self.apply_preview_page_selection() {
+                    match self.apply_preview_page_selection(true) {
                         Ok(()) => {
                             if previous_page != self.page_index {
                                 self.render_page();
