@@ -1,6 +1,7 @@
 """Run on Windows or WSL from the project root with a precompiled test driver."""
 from pathlib import Path
 import argparse
+import re
 import struct
 import subprocess
 import sys
@@ -33,6 +34,34 @@ def verify_line_break(book):
     ):
         raise ValueError("missing text wrapping on A2")
     print(f"{book}: Alt+Enter, Japanese and emoji, wrap and row height verified")
+
+
+def preview_fixture(path):
+    # A4: wide enough to put the totals on page 2 in portrait only.
+    with zipfile.ZipFile("examples/売上月報.xlsx") as source, zipfile.ZipFile(
+        path, "x", zipfile.ZIP_DEFLATED
+    ) as target:
+        for part in source.namelist():
+            data = source.read(part)
+            if part == "xl/worksheets/wxele-sheet1.xml":
+                data = re.sub(rb"<rowBreaks.*?</rowBreaks>", b"", data)
+                data = data.replace(b'width="20"', b'width="35"')
+            elif part == "xl/workbook.xml":
+                data = data.replace(b"$D$31", b"$D$20")
+            target.writestr(part, data)
+
+
+def verify_preview(book, current):
+    with zipfile.ZipFile(book) as archive:
+        sheet = ET.fromstring(archive.read("xl/worksheets/wxele-sheet1.xml"))
+    options = sheet.find("{*}printOptions")
+    setup = sheet.find("{*}pageSetup")
+    if options is None or options.get("horizontalCentered") != "1":
+        raise ValueError("preview centering was not saved")
+    expected = "portrait" if current else "landscape"
+    if setup is None or setup.get("orientation") != expected:
+        raise ValueError(f"{book}: expected {expected} after changing orientation")
+    print(f"{book}: centering and {expected} preview verified")
 
 
 def main(driver, bundle, fixtures, output, mouse):
@@ -114,6 +143,14 @@ def main(driver, bundle, fixtures, output, mouse):
     if len(images) < 3:
         failures.append("Expected distinct spreadsheet, document and slide views")
     if mouse:
+        source = output / "preview.xlsx"
+        preview_fixture(source)
+        for name in ("preview-all", "preview-current"):
+            try:
+                book = run(source, name, "--" + name) / "sales.xlsx"
+                verify_preview(book, current=name == "preview-current")
+            except check_errors as error:
+                failures.append(f"{name}: {error}")
         for name in ("filter", "filter-click", "filter-header", "mouse", "reverse", "handle"):
             try:
                 book = run(sample, name, "--sales-" + name) / "sales.xlsx"

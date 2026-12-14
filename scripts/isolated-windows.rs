@@ -72,6 +72,8 @@ extern "system" {
     ) -> i32;
     fn GetWindowThreadProcessId(hwnd: Handle, pid: *mut u32) -> u32;
     fn IsWindowVisible(hwnd: Handle) -> i32;
+    fn GetWindowRect(hwnd: Handle, rect: *mut i32) -> i32;
+    fn SetWindowPos(hwnd: Handle, after: Handle, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32;
     fn GetClientRect(hwnd: Handle, rect: *mut i32) -> i32;
     fn SendMessageTimeoutW(
         hwnd: Handle, msg: u32, key: usize, data: isize,
@@ -150,7 +152,8 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     if owner != pid || original.is_null() || SetThreadDesktop(desk) == 0 {
         return false;
     }
-    if matches!(mode, "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header") {
+    let preview = matches!(mode, "--preview-current" | "--preview-all");
+    if preview || matches!(mode, "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header") {
         // Logical client coordinates for the sales fixture at standard UI scale.
         let point = |x: isize, y: isize| ((y * dpi / 96) << 16) | (x * dpi / 96);
         let drag = |x, y, ex, ey| {
@@ -177,7 +180,30 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             delay(450);
             true
         };
-        if matches!(mode, "--sales-filter" | "--sales-filter-click" | "--sales-filter-header") {
+        if preview {
+            // Keep the private test window at the compact preview width.
+            let mut outer = [0; 4];
+            let target = (960 * dpi / 96) as i32;
+            if GetWindowRect(w, outer.as_mut_ptr()) == 0
+                || SetWindowPos(w, null_mut(), 0, 0,
+                    outer[2] - outer[0] + target - (rect[2] - rect[0]),
+                    outer[3] - outer[1], 0x16) == 0
+            {
+                SetThreadDesktop(original);
+                return false;
+            }
+            delay(650);
+            let click = |x, y| drag(x, y, x, y);
+            if !click(513, 21)
+                || (mode == "--preview-current" && !click(362, 21))
+                || !click(687, 79)
+                || !click(209, 79)
+            {
+                SetThreadDesktop(original);
+                return false;
+            }
+            press(0x1b, 1);
+        } else if matches!(mode, "--sales-filter" | "--sales-filter-click" | "--sales-filter-header") {
             // On the Data tab, keep the first row and edit the second visible
             // row. With the header hidden the same record is at the top.
             let keep = mode == "--sales-filter-header";
@@ -304,7 +330,9 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         AttachThreadInput(GetCurrentThreadId(), tid, 0) != 0 && cleared && pressed && released && modifier_up
     };
     let ctrl = |key, scan| chord(0x11, key, scan);
-    let filled = if mode == "--line-break" {
+    let filled = if preview {
+        true
+    } else if mode == "--line-break" {
         let inserted = chord(0x10, 0x25, 0x14b) && chord(0x12, 13, 28);
         press(13, 28);
         inserted
@@ -392,10 +420,10 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().collect();
     let editing = match &args[1..] {
         [_, _, _] => false,
-        [_, _, _, flag] if matches!(flag.as_str(), "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") => true,
+        [_, _, _, flag] if matches!(flag.as_str(), "--preview-current" | "--preview-all" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
+                "Usage: check.exe bundle input new-output-directory [--preview-current|--preview-all|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
             ))
         }
     };
@@ -411,7 +439,11 @@ fn main() -> io::Result<()> {
     let mut command = if editing {
         let copy = out.join("sales.xlsx");
         std::fs::copy(input, &copy)?;
-        let tab = if args[4] == "--sales-filter-header" { " --ribbon データ" } else { "" };
+        let tab = match args[4].as_str() {
+            "--sales-filter-header" => " --ribbon データ",
+            "--preview-current" | "--preview-all" => " --preview",
+            _ => "",
+        };
         wide(&format!(
             r#""{}" --portable-fonts --open "{}"{tab}"#,
             exe.display(),
