@@ -86,3 +86,9 @@ clock via chrono for TODAY and NOW. Explicit IANA zones keep their own offsets.
 Wxele uses System for calculation, worksheet edits and pivot calculations.
 The package smoke test checks uncached formulas against local time. The Linux
 date shortcut workflow also checks both XLSX and XLS in Tokyo and Honolulu.
+
+SUBTOTAL checks the parsed expressions of referenced cells for nested
+subtotals inside functions and operators. This prevents a rounded or
+error-handled subtotal from being added again by an enclosing total.
+The application tests XLS and XLSX round trips in `src/app.rs` and
+`src/formats/xlsx.rs`, including manual row hiding and print area sizing.

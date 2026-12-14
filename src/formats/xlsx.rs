@@ -8987,6 +8987,32 @@ fn print_conditional_aggregate(term: &str) -> Option<(&str, &str)> {
         .then_some((name, arguments))
 }
 
+// Dynamic print ranges evaluate stored cell values without IronCalc's AST.
+// Match the same nested subtotal rule while ignoring quoted text and sheet names.
+fn print_cell_contains_subtotal(formula: &str) -> bool {
+    use ironcalc_base::expressions::{
+        lexer::{Lexer, LexerMode},
+        token::TokenType,
+    };
+    if !formula.as_bytes().windows(8).any(|w| w.eq_ignore_ascii_case(b"SUBTOTAL")) {
+        return false;
+    }
+    let mut lexer = Lexer::new(
+        formula,
+        LexerMode::A1,
+        ironcalc_base::locale::get_locale("en").unwrap(),
+        ironcalc_base::language::get_language("en").unwrap(),
+    );
+    loop {
+        match lexer.next_token() {
+            TokenType::Ident(name) if name.eq_ignore_ascii_case("SUBTOTAL")
+                && matches!(lexer.peek_token(), TokenType::LeftParenthesis) => return true,
+            TokenType::EOF | TokenType::Illegal(_) => return false,
+            _ => {}
+        }
+    }
+}
+
 fn print_subtotal(term: &str) -> Option<(&str, &str)> {
     let (name, arguments) = term.trim().strip_suffix(')')?.split_once('(')?;
     name.trim()
@@ -9639,7 +9665,7 @@ fn evaluate_print_arithmetic(
                 for (row, _, cell) in print_cells_with_position(data_sheet, bounds) {
                     if data_sheet.row_hidden(row)
                         && (skip_hidden || data_sheet.filtered_print_rows.contains(&row))
-                        || cell.input.strip_prefix('=').is_some_and(nested_subtotal)
+                        || cell.input.strip_prefix('=').is_some_and(print_cell_contains_subtotal)
                     {
                         continue;
                     }
@@ -11065,6 +11091,38 @@ fn print_aggregates_use_ranges_and_text_criteria_on_other_sheets() {
         unreachable!()
     };
     assert_eq!(regions(sheets), [PrintRegion::Cells((1, 1, 32, 1))]);
+}
+
+#[test]
+fn wrapped_subtotals_do_not_inflate_grand_totals_or_print_height() {
+    let mut doc = Document::new(crate::model::Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+    let sheet = &mut sheets[0];
+    sheet.print.range = "OFFSET($B$1,0,0,SUBTOTAL(109,$A$1:$A$6),1)".into();
+    for (row, input) in [
+        (1, "2"), (2, "3"), (3, "=ROUND(SUBTOTAL(9,A1:A2),0)"),
+        (4, "=IFERROR(SUBTOTAL(109,A1:A2),0)"), (5, "=1*SUBTOTAL(9,A1:A2)"),
+        (6, r#"=IF("SUBTOTAL("="",0,1)"#),
+        (7, "=SUBTOTAL(109,A1:A6)"), (8, "=SUBTOTAL(2,A1:A6)"),
+        (9, "=SUBTOTAL(103,A1:A6)"), (10, "=SUM(A1:A6)"),
+    ] {
+        sheet.ensure_cell(row, 1).input = input.into();
+    }
+    doc.recalculate();
+    let mut saved = read(write(&doc).unwrap()).unwrap();
+    saved.recalculate();
+    for book in [&doc, &saved] {
+        let Content::Sheets(sheets) = &book.content else { unreachable!() };
+        let sheet = &sheets[0];
+        for (row, expected) in [(3, 5.), (4, 5.), (5, 5.), (6, 1.), (7, 6.), (8, 3.), (9, 3.), (10, 21.)] {
+            let cell = sheet.cell(row, 1).unwrap();
+            assert_eq!(cell.number(), Some(expected), "{}: {}", cell.input, cell.display);
+        }
+        assert_eq!(print_regions(None, 0, sheet, sheets).unwrap().areas, [PrintRegion::Cells((1, 2, 6, 2))]);
+    }
+    assert!(!print_cell_contains_subtotal("'SUBTOTAL('!A1"));
+    assert!(!print_cell_contains_subtotal("OtherSUBTOTAL(A1)"));
+    assert!(print_cell_contains_subtotal("ROUND(subtotal(9,A1:A2),0)"));
 }
 
 #[test]

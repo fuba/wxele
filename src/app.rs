@@ -23995,6 +23995,32 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn xls_subtotals_skip_rounded_subtotals_when_detail_rows_are_hidden() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        let sheet = &mut sheets[0];
+        for (row, value) in [
+            (1, "10"), (2, "30"), (3, "=ROUND(SUBTOTAL(9,A1:A2),0)"),
+            (4, "=SUBTOTAL(109,A1:A3)"), (5, "=SUBTOTAL(9,A1:A3)"),
+        ] {
+            sheet.ensure_cell(row, 1).input = value.into();
+        }
+        sheet.hidden_rows.insert(2);
+        app.doc_mut().recalculate();
+        let path = std::env::temp_dir().join(format!("wxele-nested-{}.xls", new_chart_id()));
+        formats::save(app.doc_mut(), &path).unwrap();
+        let mut doc = formats::open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        doc.recalculate();
+        let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+        for (row, value) in [(3, 40.), (4, 10.), (5, 40.)] {
+            let cell = sheets[0].cell(row, 1).unwrap();
+            assert!(cell.input.starts_with('='), "{}", cell.input);
+            assert_eq!(cell.number(), Some(value), "{}", cell.input);
+        }
+    }
+
+    #[test]
     fn collapsing_and_expanding_row_groups_updates_subtotals_immediately() {
         use crate::sheet_edit::Axis;
         let mut app = app();

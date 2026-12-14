@@ -20,6 +20,33 @@ enum SubTotalMode {
     SkipHidden,
 }
 
+// A referenced cell can wrap its subtotal in ROUND, IFERROR or arithmetic.
+// Inspect the expression, never string literals or the calculated value.
+fn contains_subtotal(node: &Node) -> bool {
+    match node {
+        Node::FunctionKind { kind: Function::Subtotal, .. } => true,
+        Node::FunctionKind { args, .. } | Node::NamedFunctionKind { args, .. } => {
+            args.iter().any(contains_subtotal)
+        }
+        Node::OpRangeKind { left, right }
+        | Node::OpConcatenateKind { left, right }
+        | Node::OpSumKind { left, right, .. }
+        | Node::OpProductKind { left, right, .. }
+        | Node::OpPowerKind { left, right }
+        | Node::CompareKind { left, right, .. } => {
+            contains_subtotal(left) || contains_subtotal(right)
+        }
+        Node::UnaryKind { right, .. }
+        | Node::ImplicitIntersection { child: right, .. }
+        | Node::SpillRangeOperator { child: right }
+        | Node::LambdaDefKind { body: right, .. } => contains_subtotal(right),
+        Node::LambdaCallKind { lambda, args } => {
+            contains_subtotal(lambda) || args.iter().any(contains_subtotal)
+        }
+        _ => false,
+    }
+}
+
 impl<'a> Model<'a> {
     fn subtotal_excluded_rows(
         &self,
@@ -80,13 +107,7 @@ impl<'a> Model<'a> {
         match cell.get_formula() {
             Some(f) => {
                 let node: &Node = &self.parsed_formulas[sheet_index as usize][f as usize].0;
-                matches!(
-                    node,
-                    Node::FunctionKind {
-                        kind: Function::Subtotal,
-                        args: _
-                    }
-                )
+                contains_subtotal(node)
             }
             None => false,
         }
