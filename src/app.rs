@@ -10261,6 +10261,38 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn clearing_saved_filter_keeps_manual_hiding_and_recalculates_after_save() {
+        use crate::formats::xlsx;
+        let mut app = app();
+        app.tabs[app.active].doc = saved_filter_workbook();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        ss[0].ensure_cell(6, 2).input = "=SUBTOTAL(109,B2:B5)".into();
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        let _ = app.update(Message::OpenColumnFilter(1, None));
+        let _ = app.update(Message::ColumnFilterItem(0));
+        assert!(app.doc().dirty);
+        let check = |app: &App, cleared: bool| {
+            let package = xlsx::write(app.doc()).unwrap();
+            let root = package.get("xl/worksheets/wxele-sheet1.xml").unwrap();
+            let filter = root.child("autoFilter").unwrap();
+            assert_eq!(filter.attr("ref"), Some("A1:B5"));
+            assert_eq!(filter.child("filterColumn").unwrap().child("filters").is_none(), cleared);
+            let mut doc = xlsx::read(package).unwrap();
+            doc.recalculate();
+            let Content::Sheets(ss) = &doc.content else { unreachable!() };
+            assert_eq!(ss[0].hidden_rows.contains(&3), !cleared);
+            assert!(ss[0].hidden_rows.contains(&5));
+            assert_eq!(ss[0].cells["B6"].value, if cleared { "530" } else { "30" });
+        };
+        check(&app, true);
+        let _ = app.update(Message::Undo);
+        check(&app, false);
+        let _ = app.update(Message::Redo);
+        check(&app, true);
+    }
+
+    #[test]
     fn saved_filter_fill_skips_excluded_records_and_stops_before_totals() {
         let mut app = app();
         app.tabs[app.active].doc = saved_filter_workbook();
@@ -44795,7 +44827,8 @@ impl App {
                     axis: None, editable: false,
                     commands: (0..5 + count).map(|i| {
                         let enabled = match i {
-                            0 => self.filter_active,
+                            0 => self.filter_active || (!self.doc().read_only
+                                && !sheet.saved_filter_bodies.is_empty()),
                             1 => clear,
                             2 => start > 0,
                             3 => start + count < self.filter_values.len(),
@@ -50830,6 +50863,30 @@ impl App {
                 let Content::Sheets(sheets) = &self.doc().content else { return Task::none() };
                 if !self.grid_context_commands(&sheets[self.sheet], menu.target, false)
                     .commands.get(index).is_some_and(|item| item.1) {
+                    return Task::none();
+                }
+                if index == 0 && !self.filter_active {
+                    let mut next = self.doc().clone();
+                    match formats::pivot_cache::clear_saved_filters(&mut next, self.sheet) {
+                        Ok(count) => {
+                            self.checkpoint_sheet_selection();
+                            next.dirty = true;
+                            self.tabs[self.active].doc = next;
+                            self.grid_context_menu = None;
+                            self.filter_values.clear();
+                            self.filter_search.clear();
+                            self.filter_source = None;
+                            self.filter_draft = None;
+                            self.clear_output_pagination();
+                            self.sync_cell();
+                            self.persist();
+                            self.status = format!("Excelの絞り込みを解除し、{count}行を再表示しました");
+                        }
+                        Err(error) => {
+                            self.grid_context_menu = None;
+                            self.status = error;
+                        }
+                    }
                     return Task::none();
                 }
                 if matches!(index, 2 | 3) {
@@ -69575,7 +69632,11 @@ impl App {
                             |(index, (command, enabled))| {
                                 let active = menu.active == Some(index);
                                 let label = if let GridContextTarget::Filter(_, start) = menu.target {
-                                    row_filter::label(&self.filter_values, start, index, self.filter_draft.as_ref())
+                                    if index == 0 && enabled && !self.filter_active {
+                                        "Excelの絞り込みを解除".to_owned()
+                                    } else {
+                                        row_filter::label(&self.filter_values, start, index, self.filter_draft.as_ref())
+                                    }
                                 } else {
                                     ui_runtime::grid_context_label(
                                         command,

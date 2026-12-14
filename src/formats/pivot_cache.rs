@@ -4296,6 +4296,65 @@ impl TableFilter {
     }
 }
 
+// Keep the dropdowns, filter range, sort order and extension metadata intact.
+pub(crate) fn clear_filter_conditions(root: &mut Element) {
+    let ns = super::xlsx::NS;
+    if let Some(props) = root.child_ns_mut("sheetPr", ns) {
+        props.remove_attribute("filterMode");
+    }
+    if let Some(filter) = root.child_ns_mut("autoFilter", ns) {
+        for column in filter.elements_mut().filter(|e| e.local() == "filterColumn") {
+            for condition in ["filters", "customFilters", "dynamicFilter", "top10", "colorFilter", "iconFilter"] {
+                column.remove_ns(condition, ns);
+            }
+        }
+    }
+}
+
+pub(crate) fn clear_saved_filters(doc: &mut Document, index: usize) -> Result<usize> {
+    let Content::Sheets(sheets) = &mut doc.content else { return Err("シートがありません".into()) };
+    let sheet = &mut sheets[index];
+    let package = doc.package.as_deref().ok_or("元のブックがありません")?;
+    let part = sheet.source_part.as_deref().ok_or("元のシートがありません")?;
+    let worksheet = package.get(part)?;
+    if doc.read_only || worksheet.child("sheetProtection").is_some() {
+        return Err("保護されたシートの絞り込みは解除できません".into());
+    }
+    let has_conditions = |root: &Element| -> Result<bool> {
+        let Some(filter) = root.child_ns("autoFilter", super::xlsx::NS) else { return Ok(false) };
+        if !filter.elements().any(|c| c.local() == "filterColumn" && c.elements().next().is_some()) {
+            return Ok(false);
+        }
+        let supported = filter.attr("ref").and_then(crate::model::range)
+            .and_then(|bounds| table_filters(filter, bounds, sheet.date_system));
+        if supported.is_none_or(|conditions| conditions.is_empty()) {
+            return Err("手動で非表示にした行と区別できない絞り込み条件があります".into());
+        }
+        Ok(true)
+    };
+    let worksheet_filter = has_conditions(&worksheet)?;
+    let mut edits = Vec::new();
+    for (path, mut table) in worksheet_tables(package, part, &doc.pivot_record_edits)? {
+        if has_conditions(&table)? {
+            clear_filter_conditions(&mut table);
+            edits.push((path, String::from_utf8(table.bytes()).map_err(|e| e.to_string())?));
+        }
+    }
+    if !worksheet_filter && edits.is_empty() {
+        return Err("解除する絞り込み条件がありません".into());
+    }
+    // Never expand collapsed outline groups as a side effect of clearing a filter.
+    let before = sheet.hidden_rows.len();
+    sheet.hidden_rows.retain(|r| !sheet.filtered_print_rows.contains(r)
+        || sheet.individually_hidden_outline_rows.contains(r)
+        || sheet.row_outline_levels.get(r).is_some_and(|level| *level > 0));
+    let restored = before - sheet.hidden_rows.len();
+    sheet.clear_saved_filter = true;
+    doc.pivot_record_edits.extend(edits);
+    doc.recalculate();
+    Ok(restored)
+}
+
 pub(crate) fn calculation_tables(
     package: &Package,
     edits: &std::collections::BTreeMap<String, String>,
@@ -4373,7 +4432,7 @@ pub(crate) fn calculation_tables(
             }
             active
         };
-        if !sheet.hidden_rows.is_empty()
+        if !sheet.clear_saved_filter && !sheet.hidden_rows.is_empty()
             && let Ok(worksheet) = package.get(part)
             && let Some(filter) = worksheet.child("autoFilter")
             && let Some(bounds) = filter.attr("ref").and_then(crate::model::range)

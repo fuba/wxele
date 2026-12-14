@@ -14080,6 +14080,9 @@ fn write_with_print_definitions(
         {
             root.ensure_namespace("r", OFFICE_REL);
         }
+        if sheet.clear_saved_filter {
+            super::pivot_cache::clear_filter_conditions(&mut root);
+        }
         write_imported_tab_color(&mut root, sheet);
         let outline_view_override = sheet.show_outline_symbols != outline_symbols_default(&root);
         if has_custom_view(sheet)

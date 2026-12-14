@@ -1847,6 +1847,8 @@ pub struct Sheet {
     #[serde(skip)]
     pub(crate) saved_filter_bodies: Vec<PrintArea>,
     #[serde(default)]
+    pub(crate) clear_saved_filter: bool,
+    #[serde(default)]
     pub hidden_columns: BTreeSet<u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) column_outline_levels: BTreeMap<u32, u8>,
@@ -2187,6 +2189,7 @@ impl Sheet {
             hidden_rows: BTreeSet::new(),
             filtered_print_rows: BTreeSet::new(),
             saved_filter_bodies: Vec::new(),
+            clear_saved_filter: false,
             hidden_columns: BTreeSet::new(),
             column_outline_levels: BTreeMap::new(),
             collapsed_columns: BTreeSet::new(),
