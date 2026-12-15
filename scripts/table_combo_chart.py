@@ -9,14 +9,16 @@ import zipfile
 import table_sales_fixture
 
 
-def create(book, hierarchical=False):
+def create(book, categories="combo"):
     tmp = book.with_suffix(".tmp")
     with zipfile.ZipFile(book) as src, zipfile.ZipFile(tmp, "x") as dst:
         for name in src.namelist():
             data = src.read(name)
             if name == "xl/charts/wxele-chart0-0.xml":
                 xml = data.decode()
-                if hierarchical:
+                if categories == "ordinal":
+                    xml = re.sub("<c:cat>.*?</c:cat>", "", xml, flags=re.S)
+                elif categories == "hierarchy":
                     labels = ('<c:cat><c:multiLvlStrRef><c:f>売上集計!$A$2:$B$4</c:f>'
                               '<c:multiLvlStrCache><c:ptCount val="3"/><c:lvl/><c:lvl/>'
                               '</c:multiLvlStrCache></c:multiLvlStrRef></c:cat>')
@@ -29,8 +31,8 @@ def create(book, hierarchical=False):
     tmp.replace(book)
 
 
-def verify(book, mode, pdf, hierarchical=False):
-    table_sales_fixture.verify(book, mode, hierarchical)
+def verify(book, mode, pdf, categories="combo"):
+    table_sales_fixture.verify(book, mode, categories)
     with zipfile.ZipFile(book) as src:
         chart = ET.fromstring(src.read("xl/charts/wxele-chart0-0.xml"))
     for group, ids in [("barChart", ["0", "1"]), ("lineChart", ["2"])]:
@@ -68,6 +70,10 @@ def verify(book, mode, pdf, hierarchical=False):
         assert abs(end[1] - zero - scale * amounts[index+1]) < 0.01, (end, amounts)
     print("Verified", len(amounts), "line points in PDF")
     print("Combination chart:", text)
+    if categories == "ordinal":
+        labels = "".join(str(i+1) for i in range(len(amounts)))
+        assert labels + "数量" in text and "日本語" not in text, text
+        return
     assert "販売実績" not in text and "日本語" in text and "Tiếng Việt" in text
     assert ("中文" in text) == (mode != "unique")
     if mode == "paste":
@@ -80,8 +86,8 @@ def verify(book, mode, pdf, hierarchical=False):
 
 if __name__ == "__main__":
     if sys.argv[1] == "create":
-        create(Path(sys.argv[2]), sys.argv[-1] == "hierarchy")
+        create(Path(sys.argv[2]), sys.argv[-1])
     elif sys.argv[1] == "verify":
-        verify(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]), sys.argv[-1] == "hierarchy")
+        verify(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]), sys.argv[-1])
     else:
         raise ValueError(sys.argv[1])

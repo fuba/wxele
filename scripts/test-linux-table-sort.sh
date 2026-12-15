@@ -10,7 +10,7 @@ export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BA
 book="$scratch/sales.xlsx"
 trap 'if [[ -n ${app:-} ]]; then kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; fi; rm -rf -- "$scratch"' EXIT
 python3 scripts/table_sales_fixture.py create "$book" "${2:-sort}"
-if [[ ${3:-} == combo || ${3:-} == hierarchy ]]; then
+if [[ ${3:-} =~ ^(combo|hierarchy|ordinal)$ ]]; then
     python3 -B scripts/table_combo_chart.py create "$book" "$3"
 elif [[ -n ${3:-} ]]; then python3 scripts/table_numeric_chart.py create "$book" "$3" "$2"; fi
 "$1" --open "$book" --ribbon データ &
@@ -57,8 +57,9 @@ fi
 save_changed_workbook "$book"
 "$1" --export-print "$book" "$scratch/sales.pdf" | grep '^1 pages,'
 "$1" --export-print "$book" "$scratch/chart.pdf" --chart 1 | grep '^1 pages,'
-if [[ ${3:-} == combo || ${3:-} == hierarchy ]]; then
+if [[ ${3:-} =~ ^(combo|hierarchy|ordinal)$ ]]; then
     python3 -B scripts/table_combo_chart.py verify "$book" "$2" "$scratch/chart.pdf" "$3"
+    if [[ $3 == ordinal ]]; then exit 0; fi
 elif [[ -n ${3:-} ]]; then
     python3 scripts/table_numeric_chart.py verify "$book" "$3" "$2" "$scratch/chart.pdf"
     exit 0

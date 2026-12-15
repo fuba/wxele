@@ -3491,6 +3491,22 @@ fn resize_combination_records(
                 && chart_series_id(node) == Some(id)
         })?;
         let Some(source) = member.source.as_mut() else { continue };
+        // A missing cat element requests ordinal labels. Never turn those
+        // into a reference to a neighbouring column during table edits.
+        if series.child_ns("cat", C).is_none() {
+            let Some(values) = &mut source.values else { continue };
+            let Some(reference) = series.child_ns_mut("val", C)
+                .and_then(|v| v.child_ns_mut("numRef", C)) else { continue };
+            let Some(formula) = reference.child_ns_mut("f", C) else { continue };
+            if formula.elements().next().is_some() { continue; }
+            let Some(col) = column(&formula.text()) else { continue };
+            values.area = (first, col, last, col);
+            formula.children.retain(|n| !matches!(n, Node::Text(_)));
+            formula.children.push(Node::Text(scatter_reference_formula(data, values.area)));
+            refresh_reference_cache(reference, data);
+            changed = true;
+            continue;
+        }
         if let (Some(levels), Some(values)) = (&mut source.category_levels, &mut source.values) {
             let formula = |field: &str, kind: &str| {
                 let node = series.child_ns(field, C)?.child_ns(kind, C)?.child_ns("f", C)?;
@@ -3597,6 +3613,14 @@ pub(crate) fn resize_record_charts(
             for index in 0..count {
                 let Some(([categories, values], hierarchical)) = referenced_series_ranges(chart, sheet, index)
                     else { continue };
+                if categories.is_empty() {
+                    if !pie && index < chart.series.len() && let Some(val) = column(&values) {
+                        let formula = scatter_reference_formula(data, (first, val, new_last, val));
+                        updates.push((owner, frame, index, false, false, String::new(),
+                            [String::new(), formula]));
+                    }
+                    continue;
+                }
                 if hierarchical {
                     if !pie && index < chart.series.len()
                         && let Some(ranges) = hierarchy(&categories, &values)

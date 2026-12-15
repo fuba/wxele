@@ -54,7 +54,8 @@ def create(path, mode):
         dst.writestr("xl/tables/table1.xml", f'<table xmlns="{ns}" id="1" name="Sales" displayName="Sales" ref="A1:D5" totalsRowCount="1"><autoFilter ref="A1:D4"/><tableColumns count="4">{columns}</tableColumns></table>')
 
 
-def verify(path, mode, hierarchical=False):
+def verify(path, mode, categories="combo"):
+    hierarchical = categories == "hierarchy"
     with zipfile.ZipFile(path) as book:
         sheet = ET.fromstring(book.read("xl/worksheets/wxele-sheet1.xml"))
         table = ET.fromstring(book.read("xl/tables/table1.xml"))
@@ -78,6 +79,9 @@ def verify(path, mode, hierarchical=False):
         for item, column in zip(series, "BCD"):
             for field, letter in [("cat", "A"), ("val", column)]:
                 source = item.find("{*}" + field)
+                if field == "cat" and categories == "ordinal":
+                    assert source is None
+                    continue
                 ref = source.findtext(".//{*}f")
                 last = "B" if hierarchical and field == "cat" else letter
                 if hierarchical and field == "cat":
@@ -102,6 +106,8 @@ def verify(path, mode, hierarchical=False):
         return cell.findtext(".//{*}t") or cell.findtext("{*}v")
     labels = [value(f"A{row}") for row in range(2, end)]
     for item in series:
+        if categories == "ordinal":
+            continue
         cat = item.find("{*}cat")
         if hierarchical:
             detail, parent = cat.findall(".//{*}lvl")

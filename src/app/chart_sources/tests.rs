@@ -3511,3 +3511,49 @@ fn table_edits_resize_hierarchical_chart_labels_and_value_caches_together() {
         }
     }
 }
+
+#[test]
+fn table_edits_keep_ordinal_categories_and_leave_partial_series_alone() {
+    for partial in [false, true] {
+        let f = fixture("lineChart", false);
+        let mut package = Package::read(&f.path).unwrap();
+        let mut xml = package.get(&f.part).unwrap();
+        let plot = xml.child_mut("chart").unwrap().child_mut("plotArea").unwrap();
+        for kind in ["barChart", "lineChart"] {
+            let series = plot.child_mut(kind).unwrap().child_mut("ser").unwrap();
+            series.remove("cat");
+            if partial {
+                let node = series.child_mut("val").unwrap().child_mut("numRef").unwrap();
+                let formula = node.child_mut("f").unwrap();
+                formula.children = vec![Node::Text(formula.text().replace("$4", "$3"))];
+            }
+        }
+        package.put(&f.part, &xml);
+        package.write(&f.path).unwrap();
+        for (old, last) in [(4, 6), (6, 2)] {
+            let mut doc = formats::open(&f.path).unwrap();
+            let Content::Sheets(sheets) = &mut doc.content else { panic!() };
+            for row in 5..=6 {
+                for col in 2..=3 {
+                    sheets[0].ensure_cell(row, col).input = (row * col).to_string();
+                }
+            }
+            formats::charts::resize_record_charts(sheets, 0, (1, 1, old, 3), last);
+            doc.recalculate();
+            doc.dirty = true;
+            formats::save(&mut doc, &f.path).unwrap();
+            let xml = Package::read(&f.path).unwrap().get(&f.part).unwrap();
+            for kind in ["barChart", "lineChart"] {
+                let series = xml.child("chart").unwrap().child("plotArea").unwrap()
+                    .child(kind).unwrap().child("ser").unwrap();
+                assert!(series.child("cat").is_none());
+                let values = series.child("val").unwrap().child("numRef").unwrap();
+                let formula = values.child("f").unwrap().text();
+                let expected = if partial { 3 } else { last };
+                assert!(formula.ends_with(&format!("${expected}")), "{kind} {formula} {expected}");
+                let count = values.child("numCache").unwrap().child("ptCount").unwrap();
+                assert_eq!(count.attr("val"), Some(expected.to_string().as_str()));
+            }
+        }
+    }
+}
