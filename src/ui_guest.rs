@@ -5329,7 +5329,7 @@ pub extern "C" fn clipboard_commands(flags: u32) -> u64 {
     let cut = (flags & CLIPBOARD_CAN_CUT != 0).then_some(command(Cut, editable));
     let partial_paste = (flags & CLIPBOARD_SHEET != 0).then(|| {
         let enabled = editable && flags & CLIPBOARD_COPIED_CELLS != 0;
-        [command(PasteStyles, enabled), command(PasteValues, editable), command(PasteTransposed, editable)]
+        [command(PasteStyles, enabled), command(PasteValues, editable), command(PasteTransposed, editable), command(PasteFormulas, enabled)]
     });
     [command(Paste, editable), command(Copy, true)]
         .into_iter()
@@ -5342,6 +5342,15 @@ pub extern "C" fn clipboard_commands(flags: u32) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn clipboard_button(index: u32, part: u32) -> u64 {
     use ui_abi::ClipboardButton::*;
+    static FORMULAS: [[u8; 5]; 7] = [
+        line(15, 4, 12, 3),
+        line(12, 3, 10, 5),
+        line(10, 5, 7, 19),
+        line(7, 19, 4, 21),
+        line(5, 10, 14, 10),
+        line(13, 13, 21, 21),
+        line(21, 13, 13, 21),
+    ];
     static TRANSPOSE: [[u8; 5]; 7] = [
         rectangle(3, 3, 20, 6),
         line(10, 3, 10, 9),
@@ -5382,6 +5391,7 @@ pub extern "C" fn clipboard_button(index: u32, part: u32) -> u64 {
         Some(Paste) => ("貼り付け", &PASTE, 68, "貼り付け"),
         Some(Copy) => ("コピー", &COPY, 68, "コピー"),
         Some(Cut) => ("切り取り", &CUT, 68, "切り取り"),
+        Some(PasteFormulas) => ("数式貼付", &FORMULAS, 48, "貼り付け先の書式を残して数式と定数を貼り付けます"),
         Some(PasteStyles) => ("書式貼付", &TEXT_FORMAT_ICON, 48, "アプリでコピーしたセルの書式を貼り付けます"),
         Some(PasteTransposed) => ("行列入替", &TRANSPOSE, 48, "行と列を入れ替えて貼り付けます。外部テキストは値として貼り付けます"),
         Some(PasteValues) => ("値貼付", &VALUES, 48, "値と計算結果、または外部のテキストを貼り付けます（Ctrl+Shift+V）"),

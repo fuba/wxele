@@ -135,6 +135,30 @@ keys Return
 keys ctrl+b
 keys Up ctrl+c
 keys Down
+if [[ ${2:-} == formulas ]]; then
+    xdotool mousemove --window "$window" 148 110 sleep .25 click 1
+    sleep .6
+    keys ctrl+z
+    keys ctrl+y
+    keys ctrl+s
+    book="$scratch/book.xlsx"
+    for attempt in {1..60}; do
+        [[ -s $book ]] && break
+        sleep .15
+    done
+    "$binary" --inspect "$book" >"$scratch/book.json"
+    python3 - "$scratch/book.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    cells = json.load(f)["content"]["Sheets"][0]["cells"]
+for key, formula, value in [('D2', '=B2*C2', '360'), ('D3', '=B3*C3', '500')]:
+    cell = cells[key]
+    print(key, cell["input"], cell["value"], cell["style"]["bold"])
+    assert cell["input"] == formula and cell["value"] == value
+    assert cell["style"]["bold"] == (key == 'D3')
+PY
+    exit 0
+fi
 keys ctrl+shift+v
 sleep 1
 # Replace a still-active internal copy with tab-separated external values.

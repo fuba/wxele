@@ -7623,14 +7623,15 @@ mod tests {
             for read_only in [false, true] {
                 for copied in [false, true] {
                     let partial = clipboard_commands(kind, read_only, copied, copied)
-                        .filter(|(item, _)| matches!(item, ClipboardButton::PasteStyles | ClipboardButton::PasteValues | ClipboardButton::PasteTransposed))
+                        .filter(|(item, _)| matches!(item, ClipboardButton::PasteStyles | ClipboardButton::PasteValues | ClipboardButton::PasteTransposed | ClipboardButton::PasteFormulas))
                         .collect::<Vec<_>>();
                     if kind == Kind::Spreadsheet {
-                        assert_eq!(partial.len(), 3);
+                        assert_eq!(partial.len(), 4);
+                        assert_eq!(partial[3].1, !read_only && copied);
                         assert_eq!(partial[2].1, !read_only);
                         assert_eq!(partial[0].1, !read_only && copied);
                         assert_eq!(partial[1].1, !read_only);
-                        for ((item, _), width) in partial.into_iter().zip([72, 57, 72]) {
+                        for ((item, _), width) in partial.into_iter().zip([72, 57, 72, 72]) {
                             let (button, help) = clipboard_button(item);
                             assert_eq!((button.width, button.height, button.text_size), (width, 60, 15.));
                             assert!(!help.is_empty() && !button.icon.is_empty());

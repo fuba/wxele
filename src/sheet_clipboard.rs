@@ -274,6 +274,7 @@ impl FillSeries<'_> {
 
 #[derive(Clone, Copy)]
 pub(crate) enum PastePart {
+    Formula { same_document: bool },
     Style,
     Value,
 }
@@ -308,6 +309,67 @@ impl CopyBuffer {
             }
         }
         Ok(converted)
+    }
+
+    fn formula_inputs(
+        &self,
+        document: &Document,
+        sheet: usize,
+        rows: &[u32],
+        left: u32,
+        right: u32,
+        same_document: bool,
+    ) -> Result<Vec<String>> {
+        if self.incomplete_array || !self.arrays.is_empty() {
+            return Err("配列数式は通常の貼り付けか値貼付を使用してください".into());
+        }
+        let ss = sheets(document)?;
+        let dest = ss.get(sheet).ok_or("シートがありません")?;
+        let merges = merge_ranges(dest)?;
+        for band in row_bands(rows, left, right) {
+            dest.check_result_range(band)?;
+            if merges.iter().any(|&merge| overlaps(merge, band)) {
+                return Err("数式貼付の前に貼り付け先のセル結合を解除してください".into());
+            }
+        }
+        let mut names = self.names.clone();
+        for s in ss {
+            if !names.contains(&s.name) {
+                names.push(s.name.clone());
+            }
+        }
+        let mut parser = formulas::Parser::with_limits(names, document.sheet_cell_limits());
+        let mut legacy = document.is_legacy_xls()
+            .then(|| formats::XlsFormulaCompiler::for_document(document, ss))
+            .transpose()?;
+        let dates = self.converted_dates(document.date_system, false)?;
+        let width = self.area.3 - self.area.1 + 1;
+        let mut inputs = Vec::new();
+        // Resolve all references before writing. Filtered rows can be non-contiguous
+        // on both sides, so use the original and destination worksheet coordinates.
+        for (offset, &row) in rows.iter().enumerate() {
+            let source_row = offset % self.source_rows.len();
+            for column in left..=right {
+                let dx = (column - left) % width;
+                let index = source_row * width as usize + dx as usize;
+                let input = if let Some(date) = dates.get(&index) {
+                    date.clone()
+                } else {
+                    parser.shift_cell(
+                        &self.cells[index].input,
+                        (&self.sheet_name, self.source_rows[source_row], self.area.1 + dx),
+                        (&dest.name, row, column),
+                        same_document,
+                        legacy.is_some(),
+                    )?
+                };
+                if let Some(compiler) = &mut legacy {
+                    compiler.check_cell(&input, &dest.name, row, column)?;
+                }
+                inputs.push(input);
+            }
+        }
+        Ok(inputs)
     }
 
     pub(crate) fn paste_part(
@@ -432,6 +494,12 @@ impl PartialSource<'_> {
         };
         validate((top, left, last, right), limits)?;
         let area = (rows[0], left, *rows.last().unwrap(), right);
+        let mut formulas = match self {
+            Self::Cells(copy, PastePart::Formula { same_document }) => {
+                copy.formula_inputs(document, sheet, &rows, left, right, *same_document)?
+            }
+            _ => Vec::new(),
+        }.into_iter();
         let Content::Sheets(sheets) = &mut document.content else {
             return Ok(None);
         };
@@ -469,6 +537,9 @@ impl PartialSource<'_> {
                                 &rows[(index / source_columns) as usize]
                                     [(index % source_columns) as usize],
                             ),
+                            Self::Cells(_, PastePart::Formula { .. }) => {
+                                formulas.next().expect("one input per target cell")
+                            }
                             Self::Cells(copy, _) => {
                                 let source = &copy.cells[index as usize];
                                 match source.value_type {
@@ -590,6 +661,54 @@ fn out_of_epoch_dates_abort_the_entire_paste() {
     assert!(copy.paste_part(&mut dest, 0, (1, 1, 1, 1), PastePart::Value, None).is_err());
     let Content::Sheets(ss) = &dest.content else { unreachable!() };
     assert!(ss[0].cell(1, 1).is_none());
+}
+
+#[test]
+fn paste_formulas_rebases_visible_rows_and_preserves_target_styles() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    let sheet = &mut ss[0];
+    sheet.ensure_cell(1, 1).input = "10".into();
+    sheet.ensure_cell(2, 1).input = "3".into();
+    let formula = sheet.ensure_cell(2, 2);
+    formula.input = "=A2*$A$1".into();
+    formula.style.bold = true;
+    for row in 4..=6 {
+        let cell = sheet.ensure_cell(row, 4);
+        cell.style.italic = true;
+        cell.style.number_format = "0.00".into();
+        cell.input = "99".into();
+    }
+    doc.recalculate();
+    let copy = CopyBuffer::copy(&doc, 0, (2, 1, 2, 2)).unwrap();
+    let visible = [4, 6].into_iter().collect();
+    let part = PastePart::Formula { same_document: true };
+    copy.paste_part(&mut doc, 0, (4, 3, 6, 4), part, Some(&visible)).unwrap();
+    doc.recalculate();
+    let Content::Sheets(ss) = &doc.content else { unreachable!() };
+    assert_eq!(ss[0].cell(5, 4).unwrap().input, "99");
+    for row in [4, 6] {
+        let cell = ss[0].cell(row, 4).unwrap();
+        assert_eq!(cell.input, format!("=C{row}*$A$1"));
+        assert_eq!(cell.display, "30.00");
+        assert!(cell.style.italic && !cell.style.bold);
+    }
+}
+
+#[test]
+fn formula_paste_rejects_cross_book_sheet_links_before_writing_constants() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    let name = ss[0].name.clone();
+    ss[0].ensure_cell(1, 1).input = "10".into();
+    ss[0].ensure_cell(1, 2).input = format!("='{name}'!A1");
+    doc.recalculate();
+    let copy = CopyBuffer::copy(&doc, 0, (1, 1, 1, 2)).unwrap();
+    let mut dest = Document::new(Kind::Spreadsheet);
+    let part = PastePart::Formula { same_document: false };
+    assert!(copy.paste_part(&mut dest, 0, (2, 1, 2, 1), part, None).is_err());
+    let Content::Sheets(ss) = &dest.content else { unreachable!() };
+    assert!(ss[0].cell(2, 1).is_none());
 }
 
 #[test]

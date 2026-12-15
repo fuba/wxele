@@ -17099,7 +17099,7 @@ impl App {
                         !single || match item {
                             Paste | Copy => true,
                             Cut | PasteValues | PasteTransposed => !short_row,
-                            PasteStyles => false,
+                            PasteStyles | PasteFormulas => false,
                         }
                     })
                     .map(|(item, enabled)| {
@@ -17107,6 +17107,7 @@ impl App {
                             ClipboardButton::Paste => Message::Paste,
                             ClipboardButton::Copy => Message::Copy,
                             ClipboardButton::Cut => Message::Cut,
+                            ClipboardButton::PasteFormulas => Message::PasteCellFormulas,
                             ClipboardButton::PasteStyles => Message::PasteCellStyles,
                             ClipboardButton::PasteTransposed => Message::PasteTransposed,
                             ClipboardButton::PasteValues => Message::PasteCellValues,
@@ -17114,12 +17115,21 @@ impl App {
                         let (spec, help) = ui_runtime::clipboard_button(item);
                         let action = enabled.then_some(message);
                         let control = if sheet_home {
-                            let label = match (narrow, item) {
-                                (true, ClipboardButton::Paste) => "貼付",
-                                (true, ClipboardButton::Cut) => "切取",
-                                _ => &spec.label,
+                            // Keep the two-row clipboard group at 160 px, including
+                            // the three 2 px gaps, so formatting tools stay in reach.
+                            let (label, width) = match item {
+                                ClipboardButton::PasteStyles if !single => ("書式", Some(33)),
+                                ClipboardButton::PasteValues if !single => ("値", Some(32)),
+                                ClipboardButton::PasteFormulas => ("数式", Some(33)),
+                                ClipboardButton::Paste if narrow => ("貼付", None),
+                                ClipboardButton::Cut if narrow => ("切取", None),
+                                _ => (spec.label.as_str(), None),
                             };
-                            sheet_home_button(&spec.raster, label, action, None)
+                            let button = sheet_home_button(&spec.raster, label, action, None);
+                            match width {
+                                Some(px) => button.width(px as u32),
+                                None => button,
+                            }
                         } else {
                             described_command(spec, action)
                         };

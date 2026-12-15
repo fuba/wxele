@@ -42333,6 +42333,7 @@ pub enum Message {
     Cut,
     Paste,
     PasteCellStyles,
+    PasteCellFormulas,
     PasteCellValues,
     PasteTransposed,
     Pasted(Option<String>),
@@ -54046,11 +54047,15 @@ impl App {
                 }
                 return iced::clipboard::read().map(Message::Pasted);
             }
-            Message::PasteCellStyles | Message::PasteCellValues | Message::PasteTransposed => {
+            Message::PasteCellStyles | Message::PasteCellValues | Message::PasteCellFormulas | Message::PasteTransposed => {
                 use crate::sheet_clipboard::PastePart;
                 let transpose = matches!(message, Message::PasteTransposed);
                 let (part, status) = if transpose {
                     (PastePart::Value, "行と列を入れ替えて貼り付けました")
+                } else if matches!(message, Message::PasteCellFormulas) {
+                    let same_document = self.sheet_clipboard.as_ref()
+                        .is_some_and(|(id, _, _)| id == &self.tabs[self.active].id);
+                    (PastePart::Formula { same_document }, "貼り付け先の書式を残して数式と定数を貼り付けました")
                 } else if matches!(message, Message::PasteCellValues) {
                     (PastePart::Value, "セルの値を貼り付けました")
                 } else {
@@ -54117,7 +54122,7 @@ impl App {
                         )
                     }
                 } else {
-                    self.status = "値や書式を貼り付けるには切り取りではなくコピーしてください".into();
+                    self.status = "値・数式・書式を貼り付けるには切り取りではなくコピーしてください".into();
                     return Task::none();
                 };
                 match result {
@@ -54127,7 +54132,7 @@ impl App {
                             return Task::none();
                         }
                         next.recalculate();
-                        if matches!(part, PastePart::Value)
+                        if !matches!(part, PastePart::Style)
                             && let Err(error) = self.validate_transfer(&next, area, filtered.as_deref())
                         {
                             self.status = error;

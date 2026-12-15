@@ -1249,16 +1249,18 @@ pub enum ClipboardButton {
     PasteStyles,
     PasteValues,
     PasteTransposed,
+    PasteFormulas,
 }
 
 impl ClipboardButton {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Paste,
         Self::Copy,
         Self::Cut,
         Self::PasteStyles,
         Self::PasteValues,
         Self::PasteTransposed,
+        Self::PasteFormulas,
     ];
 }
 
