@@ -9186,9 +9186,54 @@ pub(crate) fn cell_contains_subtotal(formula: &str) -> bool {
 
 fn print_subtotal(term: &str) -> Option<(&str, &str)> {
     let (name, arguments) = term.trim().strip_suffix(')')?.split_once('(')?;
-    name.trim()
-        .eq_ignore_ascii_case("SUBTOTAL")
+    ["SUBTOTAL", "AGGREGATE", "_xlfn.AGGREGATE"]
+        .iter()
+        .any(|function| name.trim().eq_ignore_ascii_case(function))
         .then_some((name, arguments))
+}
+
+fn print_order_statistic(
+    mode: i32,
+    mut values: Vec<f64>,
+    k: f64,
+) -> std::result::Result<f64, ironcalc_base::expressions::token::Error> {
+    use ironcalc_base::expressions::token::Error;
+    if mode == 113 {
+        // Equal frequencies are resolved in reference order.
+        let mut counts = std::collections::HashMap::new();
+        for &v in &values {
+            *counts.entry(v.to_bits()).or_insert(0usize) += 1;
+        }
+        let max = counts.values().copied().max().unwrap_or(0);
+        if max < 2 {
+            return Err(Error::NA);
+        }
+        return values.into_iter().find(|v| counts[&v.to_bits()] == max).ok_or(Error::NA);
+    }
+    if values.is_empty() || !k.is_finite() {
+        return Err(Error::NUM);
+    }
+    let n = values.len() as f64;
+    let rank = match mode {
+        112 => (n - 1.) / 2.,
+        114 => n - k.trunc(),
+        115 => k.trunc() - 1.,
+        116 => k * (n - 1.),
+        117 => k.trunc() / 4. * (n - 1.),
+        118 => k * (n + 1.) - 1.,
+        119 => k.trunc() / 4. * (n + 1.) - 1.,
+        _ => return Err(Error::VALUE),
+    };
+    if !(0.0..=n - 1.).contains(&rank)
+        || mode == 116 && !(0.0..=1.0).contains(&k)
+        || mode == 117 && !(0.0..=4.0).contains(&k.trunc())
+    {
+        return Err(Error::NUM);
+    }
+    values.sort_unstable_by(f64::total_cmp);
+    let low = values[rank.floor() as usize];
+    let high = values[rank.ceil() as usize];
+    Ok(low * (1. - rank.fract()) + high * rank.fract())
 }
 
 fn print_match(term: &str) -> Option<(&str, &str)> {
@@ -9766,7 +9811,7 @@ fn evaluate_print_arithmetic(
             let position = print_position::evaluate(name, arguments, depth, sheet?, leaf)?
                 .map_err(|cause| error.set(Some(cause))).ok()?;
             (f64::from(position), true)
-        } else if let Some((_, arguments)) = print_subtotal(term) {
+        } else if let Some((name, arguments)) = print_subtotal(term) {
             let sheet = sheet?;
             let arguments = defined_areas(arguments);
             let [mode, references @ ..] = arguments.as_slice() else {
@@ -9777,14 +9822,43 @@ fn evaluate_print_arithmetic(
             }
             let (mode, _) = evaluate_print_arithmetic(mode, depth + 1, Some(sheet), leaf, error)?;
             let mode = mode.trunc() as i32;
-            let (mode, skip_hidden) = match mode {
-                1..=11 => (mode + 100, false),
-                101..=111 => (mode, true),
-                _ => {
+            let aggregate = !name.trim().eq_ignore_ascii_case("SUBTOTAL");
+            let mut k = 0.;
+            let (mode, options, references) = if aggregate {
+                let [options, inputs @ ..] = references else {
+                    error.set(Some(Error::VALUE));
+                    return None;
+                };
+                let options = evaluate_print_arithmetic(options, depth + 1, Some(sheet), leaf, error)?.0.trunc() as i32;
+                if !(0..=7).contains(&options) || !(1..=19).contains(&mode) || inputs.is_empty() {
                     error.set(Some(Error::VALUE));
                     return None;
                 }
+                let inputs = if mode >= 14 {
+                    if inputs.len() != 2 {
+                        error.set(Some(Error::VALUE));
+                        return None;
+                    }
+                    k = evaluate_print_arithmetic(inputs[1], depth + 1, Some(sheet), leaf, error)?.0;
+                    &inputs[..1]
+                } else {
+                    inputs
+                };
+                (mode + 100, options, inputs)
+            } else {
+                match mode {
+                    1..=11 => (mode + 100, 0, references),
+                    101..=111 => (mode, 1, references),
+                    _ => {
+                        error.set(Some(Error::VALUE));
+                        return None;
+                    }
+                }
             };
+            let skip_hidden = options & 1 != 0;
+            let skip_errors = options & 2 != 0;
+            let skip_nested = options & 4 == 0;
+            let mut numbers = Vec::new();
             let mut total = ironcalc_base::ScaledSum::ZERO;
             let mut product = ironcalc_base::ScaledProduct::ONE;
             let mut dispersion = ironcalc_base::ScaledDispersion::default();
@@ -9796,6 +9870,7 @@ fn evaluate_print_arithmetic(
                 105 => extreme = Some(extreme.map_or(value, |old| value.min(old))),
                 106 => product.multiply(ironcalc_base::ScaledProduct::from_value(value)),
                 107 | 108 | 110 | 111 => dispersion.add(value),
+                112..=119 => numbers.push(value),
                 _ => {}
             };
             let nested_subtotal = |formula: &str| {
@@ -9810,12 +9885,13 @@ fn evaluate_print_arithmetic(
                     leaf.region(sheet, without_outer_print_groups(reference))
                 else {
                     use ironcalc_base::cell::CellValue;
-                    if reference.is_empty() || nested_subtotal(reference) {
+                    if reference.is_empty() || skip_nested && nested_subtotal(reference) {
                         continue;
                     }
                     let (value, _) = checked_print_value(reference, depth + 1, Some(sheet), leaf)?;
                     match value {
                         Ok(CellValue::None) => {}
+                        Err(_) if skip_errors => {}
                         _ if mode == 103 => count += 1,
                         Ok(CellValue::Number(value)) => {
                             count += 1;
@@ -9830,11 +9906,24 @@ fn evaluate_print_arithmetic(
                     continue;
                 };
                 let bounds = region.bounds((1_048_576, 16_384));
-                for (row, _, cell) in print_cells_with_position(data_sheet, bounds) {
+                let cells = print_cells_with_position(data_sheet, bounds);
+                // Sheet addresses are stored as text. MODE needs row-major order
+                // for ties, while the other totals can stream sparse cells.
+                let cells: Box<dyn Iterator<Item = _> + '_> = if mode == 113 {
+                    let mut ordered: Vec<_> = cells.collect();
+                    ordered.sort_unstable_by_key(|&(r, c, _)| (r, c));
+                    Box::new(ordered.into_iter())
+                } else {
+                    Box::new(cells)
+                };
+                for (row, _, cell) in cells {
                     if data_sheet.row_hidden(row)
                         && (skip_hidden || data_sheet.filtered_print_rows.contains(&row))
-                        || cell.input.strip_prefix('=').is_some_and(cell_contains_subtotal)
+                        || skip_nested && cell.input.strip_prefix('=').is_some_and(cell_contains_subtotal)
                     {
+                        continue;
+                    }
+                    if skip_errors && cell.value_type == 16 {
                         continue;
                     }
                     if mode == 103 {
@@ -9874,6 +9963,8 @@ fn evaluate_print_arithmetic(
                     error.set(Some(Error::DIV));
                     return None;
                 }
+                112..=119 => print_order_statistic(mode, numbers, k)
+                    .map_err(|cause| error.set(Some(cause))).ok()?,
                 _ => dispersion.result(matches!(mode, 107 | 110), matches!(mode, 107 | 108)),
             };
             (value, true)
@@ -11357,6 +11448,55 @@ fn print_aggregates_use_ranges_and_text_criteria_on_other_sheets() {
         unreachable!()
     };
     assert_eq!(regions(sheets), [PrintRegion::Cells((1, 1, 32, 1))]);
+}
+
+#[test]
+fn aggregate_print_height_matches_cells_after_reopen() {
+    let mut doc = Document::new(crate::model::Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+    let sheet = &mut sheets[0];
+    for (index, value) in ["2", "4", "4", "8", "9", "=SUBTOTAL(9,A1:A4)", "=1/0"].iter().enumerate() {
+        sheet.ensure_cell(index as u32 + 1, 1).input = (*value).into();
+    }
+    sheet.hidden_rows.insert(5);
+    sheet.ensure_cell(1, 4).input = "2".into();
+    let cases = [
+        ("AGGREGATE(9,3,$A$1:$A$7)", 18),
+        ("AGGREGATE(9,2,$A$1:$A$7)", 27),
+        ("AGGREGATE(9,7,$A$1:$A$7)", 36),
+        ("AGGREGATE(9,6,$A$1:$A$7)", 45),
+        ("AGGREGATE(3,1,$A$1:$A$7)", 5),
+        ("AGGREGATE(3,3,$A$1:$A$7)", 4),
+        ("AGGREGATE(12,3,$A$1:$A$7)", 4),
+        ("AGGREGATE(13,3,$A$1:$A$7)", 4),
+        ("AGGREGATE(14,3,$A$1:$A$7,$D$1)", 4),
+        ("AGGREGATE(15,3,$A$1:$A$7,1)", 2),
+        ("AGGREGATE(16,3,$A$1:$A$7,0.75)", 5),
+        ("AGGREGATE(17,3,$A$1:$A$7,3)", 5),
+        ("AGGREGATE(18,3,$A$1:$A$7,0.5)", 4),
+        ("AGGREGATE(19,3,$A$1:$A$7,3)", 7),
+        ("IFERROR(AGGREGATE(9,1,$A$1:$A$7),11)", 11),
+        ("IFERROR(AGGREGATE(14,3,$A$1:$A$7,20),12)", 12),
+    ];
+    for (index, (expression, _)) in cases.iter().enumerate() {
+        sheet.ensure_cell(index as u32 + 1, 3).input = format!("={expression}");
+    }
+    sheet.print.range = "OFFSET($B$1,0,0,_xlfn.AGGREGATE(9,3,$A$1:$A$7),1)".into();
+    doc.recalculate();
+    let mut saved = read(write(&doc).unwrap()).unwrap();
+    saved.recalculate();
+    for book in [&mut doc, &mut saved] {
+        let Content::Sheets(sheets) = &mut book.content else { unreachable!() };
+        assert_eq!(print_regions(None, 0, &sheets[0], sheets).unwrap().areas,
+            [PrintRegion::Cells((1, 2, 18, 2))]);
+        for (index, (expression, height)) in cases.iter().enumerate() {
+            let cell = sheets[0].cell(index as u32 + 1, 3).unwrap();
+            assert_eq!(cell.number(), Some(f64::from(*height)), "{expression}: {}", cell.display);
+            sheets[0].print.range = format!("OFFSET($B$1,0,0,{expression},1)");
+            assert_eq!(print_regions(None, 0, &sheets[0], sheets).unwrap_or_else(|e| panic!("{expression}: {e}")).areas,
+                [PrintRegion::Cells((1, 2, *height, 2))], "{expression}");
+        }
+    }
 }
 
 #[test]
