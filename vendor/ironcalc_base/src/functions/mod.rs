@@ -543,6 +543,7 @@ pub enum Function {
     Convert,
     Delta,
     Gestep,
+    Aggregate,
     Subtotal,
 
     // Database
@@ -573,6 +574,9 @@ macro_rules! impl_function_lookup {
                 let key = name.to_uppercase();
                 if matches!(key.as_str(), "DBCS" | "JIS") {
                     return Some(Function::Dbcs);
+                }
+                if key == "AGGREGATE" || key == "_XLFN.AGGREGATE" {
+                    return Some(Function::Aggregate);
                 }
                 if key == "PHONETIC" {
                     return Some(Function::Phonetic);
@@ -1585,6 +1589,7 @@ impl Function {
             Function::Convert => functions.convert.clone(),
             Function::Delta => functions.delta.clone(),
             Function::Gestep => functions.gestep.clone(),
+            Function::Aggregate => "AGGREGATE".to_owned(),
             Function::Subtotal => functions.subtotal.clone(),
             Function::Daverage => functions.daverage.clone(),
             Function::Dcount => functions.dcount.clone(),
@@ -1629,7 +1634,7 @@ impl Function {
         }
     }
 
-    pub fn into_iter() -> IntoIter<Function, 499> {
+    pub fn into_iter() -> IntoIter<Function, 500> {
         [
             Function::And,
             Function::False,
@@ -1967,6 +1972,7 @@ impl Function {
             Function::Convert,
             Function::Delta,
             Function::Gestep,
+            Function::Aggregate,
             Function::Subtotal,
             Function::Roman,
             Function::Arabic,
@@ -2153,6 +2159,7 @@ impl Function {
             Function::Sort => "_xlfn._xlws.SORT".to_string(),
             Function::Sortby => "_xlfn.SORTBY".to_string(),
             Function::Unique => "_xlfn.UNIQUE".to_string(),
+            Function::Aggregate => "_xlfn.AGGREGATE".to_string(),
             Function::Xlookup => "_xlfn.XLOOKUP".to_string(),
             Function::Xmatch => "_xlfn.XMATCH".to_string(),
             Function::Trimrange => "_xlfn.TRIMRANGE".to_string(),
@@ -2663,6 +2670,7 @@ impl<'a> Model<'a> {
             Function::Convert => self.fn_convert(args, cell),
             Function::Delta => self.fn_delta(args, cell),
             Function::Gestep => self.fn_gestep(args, cell),
+            Function::Aggregate => self.fn_aggregate(args, cell),
             Function::Subtotal => self.fn_subtotal(args, cell),
             Function::Acot => self.fn_acot(args, cell),
             Function::Acoth => self.fn_acoth(args, cell),

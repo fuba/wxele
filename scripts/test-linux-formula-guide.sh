@@ -120,6 +120,8 @@ check_formula '=dbc' '"ABC123")' ＡＢＣ１２３
 check_formula '=unich' '128512)' 😀
 check_formula '=textb' '"東京-本店","-")' 東京
 check_formula '=texta' '"東京-本店","-")' 本店
+check_formula '=agg' '14,6,C2:C5,2)' 300
+check_formula '=agg' '9,6,C2:C5,1/0)' 1000
 # With the formula committed, the same spot must offer quick aggregates again.
 xdotool key --delay 120 ctrl+Home Right Right Down Down Down Down Down
 sleep .45

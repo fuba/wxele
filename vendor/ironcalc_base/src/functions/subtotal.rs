@@ -4,7 +4,7 @@ use crate::{
     arithmetic::{ScaledDispersion, ScaledProduct, ScaledSum},
     calc_result::CalcResult,
     expressions::{
-        parser::{Node, parse_range},
+        parser::{ArrayNode, Node, parse_range},
         token::Error,
         types::CellReferenceIndex,
     },
@@ -24,7 +24,7 @@ enum SubTotalMode {
 // Inspect the expression, never string literals or the calculated value.
 fn contains_subtotal(node: &Node) -> bool {
     match node {
-        Node::FunctionKind { kind: Function::Subtotal, .. } => true,
+        Node::FunctionKind { kind: Function::Subtotal | Function::Aggregate, .. } => true,
         Node::FunctionKind { args, .. } | Node::NamedFunctionKind { args, .. } => {
             args.iter().any(contains_subtotal)
         }
@@ -123,7 +123,7 @@ impl<'a> Model<'a> {
         for arg in args {
             match arg {
                 Node::FunctionKind {
-                    kind: Function::Subtotal,
+                    kind: Function::Subtotal | Function::Aggregate,
                     args: _,
                 } => {
                     // skip
@@ -193,6 +193,142 @@ impl<'a> Model<'a> {
             }
         }
         Ok(result)
+    }
+
+    pub(crate) fn fn_aggregate(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        if args.len() < 3 {
+            return CalcResult::new_args_number_error(cell);
+        }
+        let function = match self.get_number(&args[0], cell) {
+            Ok(n) => n.trunc() as i32,
+            Err(error) => return error,
+        };
+        let option = match self.get_number(&args[1], cell) {
+            Ok(n) => n.trunc() as i32,
+            Err(error) => return error,
+        };
+        if !(1..=19).contains(&function) || !(0..=7).contains(&option)
+            || (function >= 14 && args.len() != 4)
+        {
+            return CalcResult::new_error(Error::VALUE, cell, "Invalid AGGREGATE arguments".into());
+        }
+        let mode = if option & 1 != 0 { SubTotalMode::SkipHidden } else { SubTotalMode::Full };
+        let skip_errors = option & 2 != 0;
+        let skip_nested = option & 4 == 0;
+        // Stream common totals. Only order statistics require a list of values.
+        let mut sum = ScaledSum::ZERO;
+        let mut product = ScaledProduct::ONE;
+        let mut dispersion = ScaledDispersion::default();
+        let mut extreme = 0_f64;
+        let mut count = 0usize;
+        let mut numbers = Vec::new();
+        let mut nonempty = 0usize;
+        let mut collect = |value: CalcResult| -> Result<(), CalcResult> {
+            match value {
+                CalcResult::EmptyCell | CalcResult::EmptyArg => return Ok(()),
+                CalcResult::Number(n) => {
+                    match function {
+                        1 | 9 => sum.add(n),
+                        2 | 3 => {}
+                        4 if count > 0 => extreme = extreme.max(n),
+                        5 if count > 0 => extreme = extreme.min(n),
+                        4 | 5 => extreme = n,
+                        6 => product.multiply(ScaledProduct::from_value(n)),
+                        7 | 8 | 10 | 11 => dispersion.add(n),
+                        _ => numbers.push(ArrayNode::Number(n)),
+                    }
+                    count += 1;
+                }
+                error @ CalcResult::Error { .. } => {
+                    if skip_errors { return Ok(()); }
+                    if !matches!(function, 2 | 3) { return Err(error); }
+                }
+                _ => {}
+            }
+            nonempty += 1;
+            Ok(())
+        };
+        let inputs = if function >= 14 { &args[2..3] } else { &args[2..] };
+        for arg in inputs {
+            match self.evaluate_node_with_reference(arg, cell) {
+                CalcResult::Range { left, right } => {
+                    if left.sheet != right.sheet {
+                        return CalcResult::new_error(Error::VALUE, cell, "Invalid range".into());
+                    }
+                    let excluded = match self.subtotal_excluded_rows(left.sheet, left.row..=right.row, &mode) {
+                        Ok(rows) => rows,
+                        Err(message) => return CalcResult::new_error(Error::REF, cell, message),
+                    };
+                    // Gather only occupied coordinates for whole-column references.
+                    let data = &self.workbook.worksheets[left.sheet as usize].sheet_data;
+                    let rows = if right.row - left.row > 4096 {
+                        data.rows().into_iter().filter(|r| (left.row..=right.row).contains(r)).collect()
+                    } else {
+                        (left.row..=right.row).collect::<Vec<_>>()
+                    };
+                    for row in rows {
+                        if excluded.contains(&row) { continue; }
+                        let columns: Vec<_> = self.workbook.worksheets[left.sheet as usize].sheet_data
+                            .cells_in_row_between(row, left.column, right.column)
+                            .map(|(column, _)| column).collect();
+                        for column in columns {
+                            if skip_nested && self.cell_is_subtotal(left.sheet, row, column) { continue; }
+                            let value = self.evaluate_cell(CellReferenceIndex { sheet: left.sheet, row, column });
+                            if let Err(error) = collect(value) { return error; }
+                        }
+                    }
+                }
+                CalcResult::Array(array) => {
+                    for value in array.into_iter().flatten() {
+                        let value = match value {
+                            ArrayNode::Number(n) => CalcResult::Number(n),
+                            ArrayNode::Error(e) => CalcResult::new_error(e, cell, "Array error".into()),
+                            ArrayNode::Empty => continue,
+                            ArrayNode::Boolean(b) => CalcResult::Boolean(b),
+                            ArrayNode::String(s) => CalcResult::String(s),
+                        };
+                        if let Err(error) = collect(value) { return error; }
+                    }
+                }
+                value => if let Err(error) = collect(value) { return error; },
+            }
+        }
+        let result = match function {
+            1 if count == 0 => return CalcResult::new_error(Error::DIV, cell, "Empty average".into()),
+            1 => sum.divided_by(count as f64),
+            2 => count as f64,
+            3 => nonempty as f64,
+            4 | 5 => extreme,
+            6 if count == 0 => 0.,
+            6 => product.value(),
+            9 => sum.divided_by(1.),
+            7 | 8 | 10 | 11 => {
+                let sample = matches!(function, 7 | 10);
+                if count <= usize::from(sample) {
+                    return CalcResult::new_error(Error::DIV, cell, "Insufficient data".into());
+                }
+                dispersion.result(sample, function <= 8)
+            }
+            _ => {
+                let array = Node::ArrayKind(vec![numbers]);
+                if function == 12 { return self.fn_median(&[array], cell); }
+                if function == 13 { return self.fn_mode_sngl(&[array], cell); }
+                let pair = [array, args[3].clone()];
+                return match function {
+                    14 => self.fn_large(&pair, cell),
+                    15 => self.fn_small(&pair, cell),
+                    16 => self.fn_percentile_inc(&pair, cell),
+                    17 => self.fn_quartile_inc(&pair, cell),
+                    18 => self.fn_percentile_exc(&pair, cell),
+                    _ => self.fn_quartile_exc(&pair, cell),
+                };
+            }
+        };
+        if result.is_finite() {
+            CalcResult::Number(result)
+        } else {
+            CalcResult::new_error(Error::NUM, cell, "Numeric overflow".into())
+        }
     }
 
     pub(crate) fn fn_subtotal(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
@@ -276,7 +412,7 @@ impl<'a> Model<'a> {
         for arg in args {
             match arg {
                 Node::FunctionKind {
-                    kind: Function::Subtotal,
+                    kind: Function::Subtotal | Function::Aggregate,
                     args: _,
                 } => {
                     // skip
@@ -356,7 +492,7 @@ impl<'a> Model<'a> {
         for arg in args {
             match arg {
                 Node::FunctionKind {
-                    kind: Function::Subtotal,
+                    kind: Function::Subtotal | Function::Aggregate,
                     args: _,
                 } => {
                     // skip

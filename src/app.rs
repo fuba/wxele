@@ -24709,6 +24709,62 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn auto_sum_skips_wrapped_aggregate_alongside_detail() {
+        let mut app = app();
+        app.paste_sheet("10\n30\n=ROUND(AGGREGATE(9,3,A1:A2),0)", None);
+        app.select_cells((4, 1), (4, 1));
+        app.insert_auto_sum().unwrap();
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cells["A4"].input, "=SUBTOTAL(9,A1:A3)");
+        assert_eq!(ss[0].cells["A4"].number(), Some(40.));
+    }
+
+    #[test]
+    fn aggregate_filters_errors_hidden_rows_and_nested_totals_after_xlsx_reopen() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        let sheet = &mut sheets[0];
+        for (row, value) in [
+            (1, "10"), (2, "30"), (3, "=1/0"), (4, "=ROUND(SUBTOTAL(9,A1:A2),0)"),
+            (5, "50"), (6, "=AGGREGATE(9,3,A1:A5)"), (7, "東京"),
+        ] {
+            sheet.ensure_cell(row, 1).input = value.into();
+        }
+        sheet.hidden_rows.insert(2);
+        let cases = [
+            ("=AGGREGATE(9,3,A:A)", 60.), ("=AGGREGATE(9,2,A1:A7)", 90.),
+            ("=AGGREGATE(9,6,A1:A7)", 190.), ("=AGGREGATE(9,7,A1:A7)", 160.),
+            ("=AGGREGATE(2,0,A1:A7)", 3.), ("=AGGREGATE(3,0,A1:A7)", 5.),
+            ("=AGGREGATE(3,3,A1:A7)", 3.), ("=AGGREGATE(1,3,A1:A7)", 30.),
+            ("=AGGREGATE(4,3,A1:A7)", 50.), ("=AGGREGATE(5,3,A1:A7)", 10.),
+            ("=AGGREGATE(6,3,A1:A7)", 500.), ("=ROUND(AGGREGATE(7,2,A1:A7),6)", 20.),
+            ("=AGGREGATE(8,3,A1:A7)", 20.), ("=AGGREGATE(10,2,A1:A7)", 400.),
+            ("=AGGREGATE(11,3,A1:A7)", 400.), ("=AGGREGATE(9,1,A1:A2)", 10.),
+            ("=AGGREGATE(9,4,A1:A2,A4)", 80.), ("=AGGREGATE(9,5,A1:A2,A4)", 50.),
+            ("=AGGREGATE(9,6,{1,2,3})", 6.), ("=AGGREGATE(9,6,A1:A2,1/0)", 40.),
+            ("=AGGREGATE(12,2,A1:A7)", 30.), ("=AGGREGATE(13,2,A1:A7,A5)", 50.),
+            ("=AGGREGATE(14,2,A1:A7,2)", 30.), ("=AGGREGATE(15,3,A1:A7,2)", 50.),
+            ("=AGGREGATE(16,2,A1:A7,0.25)", 20.), ("=AGGREGATE(17,2,A1:A7,3)", 40.),
+            ("=AGGREGATE(18,2,A1:A7,0.5)", 30.), ("=AGGREGATE(19,2,A1:A7,2)", 30.),
+            ("=SUBTOTAL(9,A5:A6)", 50.), ("=AGGREGATE(9,3,A1,A2,A3,A4,A5)", 60.),
+            ("=IFERROR(AGGREGATE(9,0,A1:A5),-1)", -1.),
+        ];
+        for (index, (formula, _)) in cases.iter().enumerate() {
+            sheet.ensure_cell(index as u32 + 1, 2).input = formula.to_string();
+        }
+        app.doc_mut().recalculate();
+        let mut saved = formats::xlsx::read(formats::xlsx::write(app.doc()).unwrap()).unwrap();
+        saved.recalculate();
+        for doc in [app.doc(), &saved] {
+            let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+            for (index, (formula, expected)) in cases.iter().enumerate() {
+                let cell = sheets[0].cell(index as u32 + 1, 2).unwrap();
+                assert_eq!(cell.number(), Some(*expected), "{formula} -> {}", cell.display);
+            }
+        }
+    }
+
+    #[test]
     fn xls_subtotals_skip_rounded_subtotals_when_detail_rows_are_hidden() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };

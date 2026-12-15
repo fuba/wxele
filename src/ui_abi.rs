@@ -566,6 +566,7 @@ pub const FUNCTION_GUIDES: &[(&str, &str)] = &[
     ("ROUND", "数値,桁数"),
     ("ROUNDUP", "数値,桁数"),
     ("ROUNDDOWN", "数値,桁数"),
+    ("AGGREGATE", "集計方法,オプション,参照または配列,[順位など]"),
     ("SUBTOTAL", "集計方法,参照1,…"),
     ("TEXT", "値,表示形式"),
     ("DATE", "年,月,日"),

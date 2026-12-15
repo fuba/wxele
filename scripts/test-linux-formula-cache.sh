@@ -28,9 +28,14 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
             '<c r="E1"><f t="array" ref="E1:E2">A1:A2*10</f><v>20</v></c>'
             '<c r="F1"><f t="shared" si="1" ref="F1:F2">A1*$B$1</f><v>2500</v></c>'
             '<c r="G1"><f>SUM(F1:F2)</f><v>7500</v></c>'
-            '<c r="H1"><f>SUM(E1:E2)</f><v>60</v></c></row>'
+            '<c r="H1"><f>SUM(E1:E2)</f><v>60</v></c>'
+            '<c r="I1"><f>_xlfn.AGGREGATE(9,3,A1:A5)</f><v>6</v></c>'
+            '<c r="J1"><f>_xlfn.AGGREGATE(14,6,A1:A5,2)</f><v>6</v></c></row>'
             '<row r="2"><c r="A2"><v>4</v></c><c r="E2"><v>40</v></c>'
-            '<c r="F2"><f t="shared" si="1"/><v>5000</v></c></row>')
+            '<c r="F2"><f t="shared" si="1"/><v>5000</v></c></row>'
+            '<row r="3"><c r="A3" t="e"><f>1/0</f><v>#DIV/0!</v></c></row>'
+            '<row r="4" hidden="1"><c r="A4"><v>100</v></c></row>'
+            '<row r="5"><c r="A5"><f>SUBTOTAL(9,A1:A2)</f><v>6</v></c></row>')
     z.writestr('xl/worksheets/sheet1.xml', f'<worksheet xmlns="{s}"><sheetData>{rows}</sheetData></worksheet>')
 PY
 "$1" --open "$book" &
@@ -66,6 +71,10 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     assert row["E2"].findtext("{*}v") == "50"
     assert row["H1"].findtext("{*}v") == "80"
     assert row["G1"].findtext("{*}v") == "10000"
+    for ref in ("I1", "J1"):
+        assert row[ref].findtext("{*}f").startswith("_xlfn.AGGREGATE(")
+        assert row[ref].findtext("{*}v") == "8", ref
+        assert cells[ref]["display"] == "8", ref
 assert cells["E1"]["style"]["bold"]
 assert cells["E2"]["display"] == "50"
 assert cells["H1"]["display"] == "80"

@@ -1320,6 +1320,14 @@ fn get_function_args_signature(kind: &Function, arg_count: usize) -> Vec<Signatu
         Function::Convert => args_signature_scalars(arg_count, 3, 0),
         Function::Delta => args_signature_scalars(arg_count, 1, 1),
         Function::Gestep => args_signature_scalars(arg_count, 1, 1),
+        Function::Aggregate => {
+            if arg_count < 3 {
+                return vec![Signature::Error; arg_count];
+            }
+            let mut signature = vec![Signature::Vector; arg_count];
+            signature[..2].fill(Signature::Scalar);
+            signature
+        }
         Function::Subtotal => args_signature_npv(arg_count),
         Function::Rand => args_signature_no_args(arg_count),
         Function::Randbetween => args_signature_scalars(arg_count, 2, 0),
@@ -2004,7 +2012,7 @@ fn static_analysis_on_function(kind: &Function, args: &[Node]) -> StaticResult {
         Function::Convert => not_implemented(args),
         Function::Delta => not_implemented(args),
         Function::Gestep => not_implemented(args),
-        Function::Subtotal => not_implemented(args),
+        Function::Aggregate | Function::Subtotal => not_implemented(args),
         Function::Rand => not_implemented(args),
         Function::Randbetween => scalar_arguments(args),
         Function::Eomonth => scalar_arguments(args),

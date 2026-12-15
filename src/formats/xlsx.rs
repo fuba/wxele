@@ -9124,7 +9124,9 @@ pub(crate) fn cell_contains_subtotal(formula: &str) -> bool {
         lexer::{Lexer, LexerMode},
         token::TokenType,
     };
-    if !formula.as_bytes().windows(8).any(|w| w.eq_ignore_ascii_case(b"SUBTOTAL")) {
+    if !formula.as_bytes().windows(8).any(|w| w.eq_ignore_ascii_case(b"SUBTOTAL"))
+        && !formula.as_bytes().windows(9).any(|w| w.eq_ignore_ascii_case(b"AGGREGATE"))
+    {
         return false;
     }
     let mut lexer = Lexer::new(
@@ -9135,7 +9137,9 @@ pub(crate) fn cell_contains_subtotal(formula: &str) -> bool {
     );
     loop {
         match lexer.next_token() {
-            TokenType::Ident(name) if name.eq_ignore_ascii_case("SUBTOTAL")
+            TokenType::Ident(name) if (name.eq_ignore_ascii_case("SUBTOTAL")
+                || name.eq_ignore_ascii_case("AGGREGATE")
+                || name.eq_ignore_ascii_case("_xlfn.AGGREGATE"))
                 && matches!(lexer.peek_token(), TokenType::LeftParenthesis) => return true,
             TokenType::EOF | TokenType::Illegal(_) => return false,
             _ => {}
@@ -11347,6 +11351,8 @@ fn wrapped_subtotals_do_not_inflate_grand_totals_or_print_height() {
     }
     assert!(!cell_contains_subtotal("'SUBTOTAL('!A1"));
     assert!(!cell_contains_subtotal("OtherSUBTOTAL(A1)"));
+    assert!(cell_contains_subtotal("ROUND(_xlfn.AGGREGATE(9,3,A2:A7),0)"));
+    assert!(!cell_contains_subtotal(r#"IF(A1,"AGGREGATE(9,3,A2:A7)",0)"#));
     assert!(cell_contains_subtotal("ROUND(subtotal(9,A1:A2),0)"));
 }
 
