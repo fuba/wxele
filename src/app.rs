@@ -11272,6 +11272,25 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn blank_filter_uses_selected_report_even_with_earlier_matches() {
+        use crate::formats::xlsx;
+        let mut app = app();
+        app.tabs[app.active].doc = Document::new(Kind::Spreadsheet);
+        app.sync_cell();
+        app.paste_sheet("担当\t金額\n\t100\n佐藤\t300\n\n担当\t金額\n田中\t500\n\t700", None);
+        let (saved, count) = row_filter::save(app.doc(), 0, 7, "@A{}").unwrap();
+        assert_eq!(count, 1);
+        let package = xlsx::write(&saved).unwrap();
+        let root = package.get("xl/worksheets/wxele-sheet1.xml").unwrap();
+        let filter = root.child("autoFilter").unwrap();
+        assert_eq!(filter.attr("ref"), Some("A5:B7"));
+        assert_eq!(filter.child("filterColumn").unwrap().child("filters").unwrap().attr("blank"), Some("1"));
+        let reopened = xlsx::read(package).unwrap();
+        let Content::Sheets(ss) = &reopened.content else { unreachable!() };
+        assert_eq!(ss[0].hidden_rows, [6].into());
+    }
+
+    #[test]
     fn filter_below_report_title_keeps_header_totals_and_hidden_notes() {
         use crate::formats::{pivot_cache, xlsx};
         for source in ["plain", "merged", "existing"] {

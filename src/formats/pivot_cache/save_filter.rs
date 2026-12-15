@@ -141,12 +141,19 @@ pub(crate) fn apply(
         }
         // Start inside the chosen record, even when the filtered column
         // itself is blank. A title separated by a blank row is outside it.
-        let anchor = |row| {
-            (first..=last).find(|&col| sheet.cell(row, col).is_some_and(|c| !c.input.is_empty()))
-                .map(|col| (row, col))
-        };
-        let at = anchor(active_row).filter(|_| active_row != 1)
-            .or_else(|| visible.range(2..).find_map(|&row| anchor(row)))
+        let at = criteria.keys().copied()
+            .find(|&col| active_row > 1 && sheet.cell(active_row, col).is_some_and(|c| !c.input.is_empty()))
+            .map(|col| (active_row, col))
+            .or_else(|| {
+                // Blank filters may leave no populated criterion cell. Prefer
+                // the selected record over matches in another report. Walk
+                // stored cells once, even for widely separated criteria.
+                sheet.cells.iter()
+                    .filter(|(_, c)| !c.input.is_empty())
+                    .filter_map(|(key, _)| crate::model::parse_address(key))
+                    .filter(|&(row, _)| row > 1 && (row == active_row || visible.contains(&row)))
+                    .min_by_key(|&(row, col)| (row != active_row, row, col.abs_diff(first)))
+            })
             .unwrap_or((1, first));
         let (mut header, left, bottom, right) =
             crate::sheet_clipboard::sorting::sort_region(sheet, at, limits)?;

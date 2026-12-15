@@ -51,6 +51,8 @@ def create(book, mode):
                     data = data.replace(b'</sheetData>', b'</sheetData><sheetProtection sheet="1" autoFilter="0"/>')
                 for label, region in [("日本語 🦀","東京"), ("中文 / 한국어","大阪"), ("Tiếng Việt","東京")]:
                     data = data.replace(label.encode(), region.encode())
+                if mode == 'save-report-blank':
+                    data = data.replace('東京'.encode(), b'')
                 if mode.startswith('save-report'):
                     data = report_sheet(data, mode == 'save-report-table')
             if mode == 'save-report-table' and name == '[Content_Types].xml':
@@ -74,7 +76,10 @@ def verify(book_path, mode, pdf):
         assert sheet.find("{*}sheetPr").get("filterMode") == "1"
         assert auto.get('ref') == ('A4:D7' if report else 'A1:D4')
         assert auto.find('{*}filterColumn').get('colId') == '0'
-        assert auto.find('.//{*}filter').get('val') == '東京'
+        if mode == 'save-report-blank':
+            assert auto.find('.//{*}filters').get('blank') == '1'
+        else:
+            assert auto.find('.//{*}filter').get('val') == '東京'
         assert [r.get('r') for r in sheet.findall('.//{*}row') if r.get('hidden') in ('1','true')] == (['2', '6'] if report else ['3'])
         total = sheet.find(".//{*}c[@r='D8']" if report else ".//{*}c[@r='D5']")
         assert total.findtext('{*}v') == '8600'
@@ -82,7 +87,9 @@ def verify(book_path, mode, pdf):
             assert total.findtext('{*}f') == 'SUBTOTAL(9,D5:D7)'
     pages = runpy.run_path("scripts/compare-business-prints.py")["print_pages"](Path(pdf))
     printed = "".join(op for page in pages for op in page if isinstance(op,str))
-    assert printed.count("東京") == 2 and "大阪" not in printed, printed
+    assert printed.count("東京") == (0 if mode == "save-report-blank" else 2) and "大阪" not in printed, printed
+    if mode == "save-report-blank":
+        assert all(value in printed for value in ("3600", "5000", "8600")), printed
     if report:
         assert '4月売上' in printed and '内部メモ' not in printed and '合計' in printed, printed
     print(mode, printed)

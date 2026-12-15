@@ -163,6 +163,7 @@ run_case column-filter save-sheet
 run_case column-filter save-table
 run_case column-filter save-report
 run_case column-filter save-report-table
+run_case column-filter save-report-blank
 run_case transpose xlsx
 run_case transpose xls
 run_case invoice "" xlsx calculated
