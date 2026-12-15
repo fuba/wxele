@@ -626,7 +626,7 @@ fn same_print_boolean(left: &str, right: &str) -> bool {
     )
 }
 
-fn implicit_print_attribute(name: &str, value: &str, has_page_setup: bool) -> bool {
+fn implicit_print_attribute(name: &str, value: &str, has_page_setup: bool, fit_to_page: bool) -> bool {
     let value = value.trim();
     match name {
         // An existing setup may resolve stock and orientation through its printer.
@@ -634,8 +634,9 @@ fn implicit_print_attribute(name: &str, value: &str, has_page_setup: bool) -> bo
         "paperSize" => has_page_setup || value.parse::<u32>() == Ok(0),
         "scale" => value.parse::<u32>() == Ok(100),
         "fitToWidth" => value.parse::<u32>() == Ok(1),
-        // Without a page setup the writer materializes width-only fitting.
-        "fitToHeight" => value.parse::<u32>() == Ok(u32::from(has_page_setup)),
+        // An active fit mode defaults to one page on both axes even when
+        // pageSetup is absent. With fitting off the writer emits height zero.
+        "fitToHeight" => value.parse::<u32>() == Ok(u32::from(has_page_setup || fit_to_page)),
         "pageOrder" => value == "downThenOver",
         "errors" => value == "displayed",
         "cellComments" => value == "none",
@@ -1229,6 +1230,29 @@ fn xls_conversion_distinguishes_print_defaults_from_changed_settings() {
         r#"vendorSetting="keep""#,
     ] {
         assert!(!equivalent_for_xls(&source, package(Some(setup))), "{setup}");
+    }
+}
+
+#[test]
+fn xls_conversion_checks_fit_height_when_page_setup_is_missing() {
+    let package = |fit: &str, height: Option<u32>| {
+        let mut package = Package::default();
+        let setup = height.map_or_else(String::new, |h| format!(r#"<pageSetup fitToHeight="{h}"/>"#));
+        let xml = format!(
+            r#"<worksheet xmlns="{NS}"><sheetPr><pageSetUpPr fitToPage="{fit}"/></sheetPr>{setup}</worksheet>"#
+        );
+        package.put("xl/worksheets/sheet1.xml", &super::xml::parse(xml.as_bytes()).unwrap());
+        package
+    };
+    for (fit, expected) in [("1", 1), (" true ", 1), ("false", 0), ("0", 0)] {
+        let source = package(fit, None);
+        for height in 0..=2 {
+            assert_eq!(
+                equivalent_for_xls(&source, package(fit, Some(height))),
+                height == expected,
+                "fitToPage={fit}, fitToHeight={height}"
+            );
+        }
     }
 }
 
@@ -3185,9 +3209,13 @@ pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) 
             }
             if original.child_ns("pageSetup", NS).is_none()
                 && candidate.child_ns("pageSetup", NS).is_some_and(|setup| {
+                    let fit = original.child_ns("sheetPr", NS)
+                        .and_then(|pr| pr.child_ns("pageSetUpPr", NS))
+                        .and_then(|pr| pr.attr("fitToPage"))
+                        .is_some_and(|value| same_print_boolean(value, "1"));
                     setup.children.is_empty()
                         && setup.attrs.iter().all(|(name, value)| {
-                            implicit_print_attribute(name, value, false)
+                            implicit_print_attribute(name, value, false, fit)
                         })
                 })
             {
@@ -3220,7 +3248,7 @@ pub(super) fn xls_conversion_difference(source: &Package, mut rebuilt: Package) 
                 ] {
                     match (original_setup.attr(attribute), setup.attr(attribute)) {
                         (None, Some(rebuilt))
-                            if implicit_print_attribute(attribute, rebuilt, true) =>
+                            if implicit_print_attribute(attribute, rebuilt, true, false) =>
                         {
                             setup.remove_attribute(attribute)
                         }

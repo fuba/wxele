@@ -950,6 +950,7 @@ fn qualified_local_names_keep_owner_through_conversion_and_sheet_edits() {
         ("税率", "0.5".into(), Some(1)),
         ("税率", "0.8".into(), Some(2)),
         ("範囲", format!("{qualifier}!$A$1:$A$2"), Some(1)),
+        ("先頭", format!("{qualifier}!$A$1"), Some(1)),
         ("A1_total", "9".into(), Some(1)),
         ("共有税率", format!("{qualifier}!税率"), None),
         ("共有合計", format!("SUM({qualifier}!範囲)*共有税率"), None),
@@ -986,6 +987,22 @@ fn qualified_local_names_keep_owner_through_conversion_and_sheet_edits() {
         let other = sheets.iter().find(|sheet| sheet.name == "別設定").unwrap();
         assert!((other.cells["B1"].number().unwrap() - 1.3).abs() < 1e-10);
     };
+    // ROW of the two-cell local range spills. Verify both results in XLSX
+    // and ensure the legacy export cannot silently discard the second row.
+    let mut array = document.clone();
+    array.recalculate();
+    let array_path = temp.0.join("qualified-array.xlsx");
+    formats::save(&mut array, &array_path).unwrap();
+    let mut array = formats::open(&array_path).unwrap();
+    array.recalculate();
+    check(&array, 1, 2.5);
+    assert_eq!(sheet(&array).cells["C2"].number(), Some(2.));
+    let blocked = temp.0.join("qualified-array.xls");
+    assert!(formats::save(&mut array, &blocked).unwrap_err().contains("配列数式"));
+    assert!(!blocked.exists());
+
+    // Use a single-cell local name for the editable BIFF round trips.
+    sm(&mut document).ensure_cell(1, 3).input = format!("=ROW({qualifier}!先頭)");
     let mut information = document.clone();
     let Content::Sheets(sheets) = &mut information.content else {
         unreachable!()

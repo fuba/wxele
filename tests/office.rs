@@ -2324,8 +2324,12 @@ fn xlsx_ignores_out_of_range_source_break_positions_and_preserves_xml() {
     let Content::Sheets(sheets) = &doc.content else {
         unreachable!()
     };
-    assert_eq!(sheets[0].print.row_breaks, [2]);
-    assert_eq!(sheets[0].print.column_breaks, [2]);
+    // With min and max omitted, each break covers only the first cell.
+    let span = PartialPageBreak { position: 2, first: 1, last: 1 };
+    assert!(sheets[0].print.row_breaks.is_empty());
+    assert!(sheets[0].print.column_breaks.is_empty());
+    assert_eq!(sheets[0].print.partial_row_breaks, [span]);
+    assert_eq!(sheets[0].print.partial_column_breaks, [span]);
     formats::save(&mut doc, &path).unwrap();
     let result = Package::read(&path).unwrap().get(part).unwrap();
     for name in ["rowBreaks", "colBreaks"] {
@@ -2351,6 +2355,8 @@ fn xlsx_ignores_out_of_range_source_break_positions_and_preserves_xml() {
     };
     assert!(sheets[0].print.row_breaks.is_empty());
     assert!(sheets[0].print.column_breaks.is_empty());
+    assert!(sheets[0].print.partial_row_breaks.is_empty());
+    assert!(sheets[0].print.partial_column_breaks.is_empty());
     let result = Package::read(&path).unwrap().get(part).unwrap();
     for name in ["rowBreaks", "colBreaks"] {
         let foreign = |root: &Element| {
