@@ -59,6 +59,13 @@ pub(super) struct PendingDrop {
 }
 
 impl App {
+    // A single click stores only the anchor. Use the same rectangle as the
+    // painted selection frame when checking a drop or a delayed confirmation.
+    pub(super) fn frame_source(&self) -> Option<PrintArea> {
+        let Content::Sheets(sheets) = &self.doc().content else { return None };
+        visible_fill_source(sheets.get(self.sheet)?, self.selected_range(), self.doc().sheet_cell_limits())
+    }
+
     pub(super) fn drop_confirmation(&self, pending: &PendingDrop) -> Element<'_, Message> {
         let style = ui_runtime::close_confirmation();
         let action = if pending.copy { "コピー" } else { "移動" };
@@ -83,7 +90,7 @@ impl App {
     {
         use crate::sheet_clipboard::{CopyBuffer, MAX_CELLS, move_range, paste_range_is_visible};
         if self.doc().read_only || !self.cell_clipboard_available() || self.grid_inline_edit
-            || self.selected_range() != source || source == target
+            || self.frame_source() != Some(source) || source == target
         {
             return Ok(());
         }
@@ -127,8 +134,24 @@ impl App {
             }
         }
         let intersects = |(r, c, y, x): PrintArea| r <= z && y >= a && c <= d && x >= b;
-        if crate::sheet_clipboard::merge_ranges(sheet)?.into_iter().any(intersects) {
-            return Err("移動先に結合セルがあるため変更しませんでした".into());
+        let merges = crate::sheet_clipboard::merge_ranges(sheet)?;
+        let inside_source = |&(r,c,y,x): &PrintArea| {
+            source.0 <= r && source.1 <= c && y <= source.2 && x <= source.3
+        };
+        // A moved merge vacates its old footprint, including when shifted by
+        // only one column. Other merges must match an incoming span exactly.
+        let incoming: std::collections::BTreeSet<_> = merges.iter().copied()
+            .filter(inside_source)
+            .map(|(r,c,y,x)| (a + (r-source.0), b + (c-source.1),
+                               a + (y-source.0), b + (x-source.1)))
+            .collect();
+        for area in merges.into_iter().filter(|&area| intersects(area)) {
+            if !copy && inside_source(&area) {
+                continue;
+            }
+            if !incoming.contains(&area) {
+                return Err("移動先の結合範囲が一致しないため変更しませんでした".into());
+            }
         }
         if let Some(package) = self.doc().package.as_deref()
             && formats::xlsx::has_cell_annotations_matching(package, sheet, intersects)?

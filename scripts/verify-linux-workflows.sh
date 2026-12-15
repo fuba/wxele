@@ -130,6 +130,7 @@ run_case bubble-blanks 125
 run_case bubble-blanks 150
 run_case roster names
 run_case roster kana
+run_case range-drag merged
 run_case roster multiline
 run_case roster paste
 run_case roster break

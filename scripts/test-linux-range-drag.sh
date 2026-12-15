@@ -8,7 +8,8 @@ app=
 trap 'if [[ -n "$app" ]]; then kill "$app" 2>/dev/null || true; wait "$app" || true; fi; rm -rf -- "$scratch"' EXIT
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
 book="$scratch/move.xlsx"
-python3 - "$book" <<'PY'
+kind=${2:-plain}
+python3 - "$book" "$kind" <<'PY'
 import sys, zipfile
 s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -24,7 +25,12 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
     rows = ('<row r="1"><c r="A1"><v>7</v></c><c r="B1"><f>A1*3</f><v>21</v></c>'
             '<c r="C1"><f>B1+1</f><v>22</v></c></row>'
             '<row r="2"><c r="A2" t="inlineStr"><is><t>商品</t></is></c></row>')
-    z.writestr('xl/worksheets/sheet1.xml', f'<worksheet xmlns="{s}"><sheetData>{rows}</sheetData></worksheet>')
+    merges = ""
+    if sys.argv[2] == "merged":
+        rows = ('<row r="1"><c r="A1"><v>7</v></c><c r="C1"><v>9</v></c>'
+                '<c r="G1"><f>A1*3</f><v>21</v></c></row>')
+        merges = '<mergeCells count="2"><mergeCell ref="A1:B2"/><mergeCell ref="C1:D2"/></mergeCells>'
+    z.writestr('xl/worksheets/sheet1.xml', f'<worksheet xmlns="{s}"><sheetData>{rows}</sheetData>{merges}</worksheet>')
 PY
 "$1" --open "$book" &
 app=$!
@@ -32,7 +38,11 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1440 900
 sleep 1
-xdotool key --delay 180 ctrl+Home shift+Right shift+Down
+if [[ $kind == merged ]]; then
+    xdotool mousemove --window "$window" 80 165 sleep .2 click 1
+else
+    xdotool key --delay 180 ctrl+Home shift+Right shift+Down
+fi
 sleep 0.5
 read -r hx hy < <(python3 - "$window" <<'PY'
 import ctypes as c,sys
@@ -89,7 +99,7 @@ xs=max((xs for j,xs in band),key=len)
 print((min(xs)+max(xs))//2,(band[0][0]+band[-1][0])//2)
 PY
 }
-# C1 contains a dependent formula. Escape must leave the selection intact.
+# C1 contains a value or a dependent formula. Escape must leave the selection intact.
 drag "$x" "$y" "$((x+96))" "$y"
 overwrite_button
 xdotool key Escape
@@ -107,6 +117,27 @@ for mode in replace_copy replace_move; do
     sleep .5
     save "$1" "undo_$mode"
 done
+if [[ $kind == merged ]]; then
+    # D1:E2 cuts through C1:D2 and must leave both merges intact.
+    drag "$x" "$y" "$((x+160))" "$y"
+    save "$1" partial
+    python3 - "$scratch" <<'PY'
+import json,sys,pathlib
+def verify(mode, a, c, formula, areas):
+    sheet=json.loads((pathlib.Path(sys.argv[1])/(mode+'.json')).read_text())['content']['Sheets'][0]
+    cells={k:v['input'] for k,v in sheet['cells'].items() if v['input']}
+    print(mode, cells, sheet['merges'])
+    assert sorted(sheet['merges']) == areas
+    assert cells == ({'A1':a} if a else {}) | {'C1':c, 'G1':formula}
+    assert sheet['cells']['G1']['value'] == '21'
+both=['A1:B2','C1:D2']
+for name in ('occupied', 'partial', 'undo_replace_copy', 'undo_replace_move'):
+    verify(name, '7','9','=A1*3',both)
+verify('replace_copy', '7','7','=A1*3',both)
+verify('replace_move', None,'7','=C1*3',['C1:D2'])
+PY
+    exit 0
+fi
 drag "$x" "$y" "$((x+160))" "$y" cancel
 save "$1" cancelled
 drag "$x" "$y" "$((x+160))" "$y"

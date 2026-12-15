@@ -34683,6 +34683,50 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn single_click_merged_frame_moves_copies_and_preserves_other_merges() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        let sheet = &mut sheets[0];
+        sheet.cells.remove("A2");
+        sheet.merges = vec!["A1:B2".into(), "E1:F2".into()];
+        sheet.ensure_cell(1,5).input = "置換前".into();
+        sheet.ensure_cell(1,8).input = "=A1".into();
+        app.doc_mut().recalculate();
+        app.select_cells((1,1), (1,1));
+        let source = (1,1,2,2);
+        assert_eq!(app.frame_source(), Some(source));
+        let drop = |col, copy| Message::GridFrameDrop {
+            source, target: (1,col,2,col+1), copy,
+        };
+        let history = app.tabs[0].undo.len();
+        for copy in [false, true] {
+            let _ = app.update(drop(4, copy));
+            assert!(app.status.contains("結合範囲"));
+            assert!(app.pending_drop.is_none());
+            assert_eq!(app.tabs[0].undo.len(), history);
+            let _ = app.update(drop(5, copy));
+            assert_eq!(app.pending_drop.as_ref().unwrap().count, 1);
+            let _ = app.update(Message::FrameOverwrite(true));
+            let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+            let sheet = &sheets[0];
+            assert_eq!(sheet.cells["E1"].input, "-1250.5");
+            assert_eq!(sheet.cells["H1"].input, if copy { "=A1" } else { "=E1" });
+            assert_eq!(sheet.merges.contains(&"A1:B2".into()), copy);
+            assert!(sheet.merges.contains(&"E1:F2".into()));
+            assert_eq!(sheet.merges.len(), if copy { 2 } else { 1 });
+            let _ = app.update(Message::Undo);
+            assert_eq!(app.frame_source(), Some(source));
+        }
+        let _ = app.update(drop(2, true));
+        assert!(app.status.contains("結合範囲"));
+        let _ = app.update(drop(2, false));
+        let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+        assert!(sheets[0].merges.contains(&"B1:C2".into()));
+        assert_eq!(sheets[0].cells["H1"].input, "=B1");
+        assert_eq!(sheets[0].cells["E1"].input, "置換前");
+    }
+
+    #[test]
     fn dragging_a_frame_respects_occupied_and_hidden_cells_and_undo() {
         let mut app = app();
         app.select_cells((1,1), (2,1));
@@ -53220,7 +53264,7 @@ impl App {
             Message::FrameOverwrite(accepted) => {
                 let Some(drop) = self.pending_drop.take() else { return Task::none() };
                 if accepted && self.tabs[self.active].id == drop.tab && self.sheet == drop.sheet
-                    && self.selected_range() == drop.source
+                    && self.frame_source() == Some(drop.source)
                 {
                     if let Err(error) = self.transfer_frame(drop.source, drop.target, drop.copy, true) {
                         self.status = error;
@@ -53232,7 +53276,7 @@ impl App {
             Message::GridFrameDrop { source, target, copy } => {
                 if self.cell_clipboard_available() && !self.doc().read_only
                     && !self.grid_inline_edit && !self.ruby_preedit && !self.can_begin_formula_reference()
-                    && self.selected_range() == source
+                    && self.frame_source() == Some(source)
                 {
                     if let Some(task) = self.rejected_cell_input() { return task; }
                     self.commit();
@@ -71833,13 +71877,7 @@ impl App {
                         && self.selected_picture.is_none()
                         && self.selected_shape.is_none()
                         && self.selected_group.is_none())
-                    .then(|| {
-                        visible_fill_source(
-                            sheet,
-                            self.selected_range(),
-                            self.doc().sheet_cell_limits(),
-                        )
-                    })
+                    .then(|| self.frame_source())
                     .flatten(),
                     resize_enabled: editable,
                     formula_picking: self.can_begin_formula_reference(),
