@@ -168,6 +168,8 @@
 
 ## 0.2 の現状
 
+- be34e8a7 の Windows・Linux x64 で、棒と折れ線の複合グラフを含む表に Tab で明細を追加。通常項目・階層付き項目・自動連番の3件で系列の参照式、保存値、項目ラベル、同梱フォント使用時のグラフ PDF 描画命令が一致した。再検証には Linux の仮想画面で WXELE_CHART_OUTPUT を空の出力先に設定し、scripts/test-linux-table-sort.sh の append を combo、hierarchy、ordinal で実行する。Windows の scripts/test-windows-isolated.py の出力先と合わせて `python3 -B scripts/compare-table-charts.py <Linux出力先> <Windows出力先> --linux-binary <同梱フォント付きLinux実行ファイル>` で比較できる。
+
 - 明細テーブルの行数に複合グラフの系列を追従。Linux 仮想画面の scripts/test-linux-table-sort.sh で縦棒と折れ線を組み合わせ、Tab 追加・2行貼り付け・重複削除後に PDF の項目名と保存後の軸 ID、系列参照、金額キャッシュを検証。各ケースの合計は13,000円・13,900円・8,600円。
 - 再計算できる XLSX 固定配列に対する行・列の挿入と削除。配列を分割する操作は拒否し、別シートの参照、合計、書式、保存後の範囲を検証する。scripts/test-linux-range-entry.sh に行見出しからの挿入と削除を追加。
 

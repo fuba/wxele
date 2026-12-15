@@ -43,7 +43,7 @@ elif [[ ${2:-} == append ]]; then
     xdotool type --delay 100 2500
     xdotool key --delay 350 Tab Tab
     sleep .6
-    xdotool type --delay 100 Sales
+    xdotool type --delay 100 sales
     xdotool key Tab sleep .4 key 4 sleep .3 key Tab sleep .4
     xdotool type --delay 90 100
     xdotool key Return sleep .6
@@ -59,30 +59,31 @@ save_changed_workbook "$book"
 "$1" --export-print "$book" "$scratch/chart.pdf" --chart 1 | grep '^1 pages,'
 if [[ ${3:-} =~ ^(combo|hierarchy|ordinal)$ ]]; then
     python3 -B scripts/table_combo_chart.py verify "$book" "$2" "$scratch/chart.pdf" "$3"
-    if [[ $3 == ordinal ]]; then exit 0; fi
+
 elif [[ -n ${3:-} ]]; then
     python3 scripts/table_numeric_chart.py verify "$book" "$3" "$2" "$scratch/chart.pdf"
     exit 0
 fi
-python3 - "$scratch/sales.pdf" "${2:-sort}" <<'PY'
+python3 - "$scratch/sales.pdf" "${2:-sort}" "${3:-}" <<'PY'
 import pathlib, runpy, sys
 commands = runpy.run_path('scripts/compare-business-prints.py')['commands']
 text = ''.join(s for s in commands(pathlib.Path(sys.argv[1])) if isinstance(s, str))
 total = {"paste": "13900", "append": "13000", "unique": "8600"}.get(sys.argv[2], "12600")
 chart = ''.join(s for s in commands(pathlib.Path(sys.argv[1]).with_name("chart.pdf")) if isinstance(s, str))
 print("Printed chart:", chart)
-assert "販売実績" not in chart and "日本語" in chart and "Tiếng Việt" in chart
-assert ("中文" in chart) == (sys.argv[2] != "unique")
-if sys.argv[2] == "paste":
-    assert "東京" in chart and "Việt 🦀" in chart
-elif sys.argv[2] == "append":
-    assert "Sales" in chart
+if sys.argv[3] != "ordinal":
+    assert "販売実績" not in chart and "日本語" in chart and "Tiếng Việt" in chart
+    assert ("中文" in chart) == (sys.argv[2] != "unique")
+    if sys.argv[2] == "paste":
+        assert "東京" in chart and "Việt 🦀" in chart
+    elif sys.argv[2] == "append":
+        assert "sales" in chart
 print("Printed cells:", text)
 assert text.count("販売実績") == 1 and total in text.replace(",", "") and "999" not in text
 PY
-if [[ ${3:-} != combo && ${3:-} != hierarchy ]]; then python3 scripts/table_sales_fixture.py verify "$book" "${2:-sort}"; fi
+if [[ ! ${3:-} =~ ^(combo|hierarchy|ordinal)$ ]]; then python3 scripts/table_sales_fixture.py verify "$book" "${2:-sort}"; fi
 # Preserve only verified workbooks when requested for cross-platform printing.
-if [[ -n ${3:-} && $3 != combo && $3 != hierarchy ]]; then
-    (set -C; cat "$book" >"$3")
+if [[ ${3:-} =~ ^(combo|hierarchy|ordinal)$ && -n ${WXELE_CHART_OUTPUT:-} ]]; then
+    (set -C; cat "$book" >"$WXELE_CHART_OUTPUT/$3-$2.xlsx")
 fi
 ISOLATED

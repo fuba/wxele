@@ -182,6 +182,25 @@ def verify_protected_and_filters(run, bundle, output):
     return failures
 
 
+def verify_table_charts(run, bundle, output):
+    failures = []
+    check_errors = (AssertionError, ValueError, OSError, subprocess.SubprocessError, KeyError, AttributeError)
+    for categories in ("combo", "hierarchy", "ordinal"):
+        try:
+            source = output / f"{categories}-source.xlsx"
+            table_sales_fixture.create(source, "append")
+            table_combo_chart.create(source, categories)
+            saved = run(source, categories, "--table-append") / "sales.xlsx"
+            pdf = saved.with_suffix(".pdf")
+            subprocess.run([bundle / "wxele.exe", "--portable-fonts", "--export-print",
+                            saved, pdf, "--chart", "1"],
+                           check=True, stdin=subprocess.DEVNULL, timeout=60)
+            table_combo_chart.verify(saved, "append", pdf, categories)
+        except check_errors as error:
+            failures.append(f"{categories}: {error}")
+    return failures
+
+
 def main(driver, bundle, fixtures, output, mouse):
     output.mkdir()
     def run(source, name, *flags):
@@ -240,19 +259,7 @@ def main(driver, bundle, fixtures, output, mouse):
         table_sales_fixture.verify(appended, "append")
     except check_errors as error:
         failures.append(f"table: {error}")
-    for categories in ("combo", "hierarchy", "ordinal"):
-        try:
-            source = output / f"{categories}-source.xlsx"
-            table_sales_fixture.create(source, "append")
-            table_combo_chart.create(source, categories)
-            saved = run(source, categories, "--table-append") / "sales.xlsx"
-            pdf = saved.with_suffix(".pdf")
-            subprocess.run([bundle / "wxele.exe", "--portable-fonts", "--export-print",
-                            saved, pdf, "--chart", "1"],
-                           check=True, stdin=subprocess.DEVNULL, timeout=60)
-            table_combo_chart.verify(saved, "append", pdf, categories)
-        except check_errors as error:
-            failures.append(f"{categories}: {error}")
+    failures.extend(verify_table_charts(run, bundle, output))
     # Check the actual plotted points as well as formula references and caches.
     fixture = Path(__file__).with_name("table_numeric_chart.py")
     for kind in ("scatter", "bubble"):
