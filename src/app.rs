@@ -5739,6 +5739,30 @@ mod format_editor_tests {
                 assert!(!text.contains("Old") && !text.contains("West"), "{text}");
             }
         }
+        // The live title matches too. It must not create a separate first page.
+        let _ = app.update(Message::Filter("@A{Title|East}".into()));
+        assert!(app.filter_active);
+        for scope in [PrintTarget::CurrentSheet, PrintTarget::Workbook] {
+            app.print_target = scope;
+            assert!(app.build_preview_for(false), "{}", app.status);
+            assert_eq!(app.pages.len(), 1);
+            let text: String = app.pages[0].draws.iter().filter_map(|draw| match draw {
+                layout::Draw::Glyph(g) => Some(g.unicode.as_str()),
+                _ => None,
+            }).collect();
+            assert_eq!(text.matches("Title").count(), 1, "{text}");
+            assert!(text.contains("East"), "{text}");
+        }
+        let _ = app.update(Message::Filter("@A=Title".into()));
+        assert!(app.filter_active);
+        for scope in [PrintTarget::CurrentSheet, PrintTarget::Workbook] {
+            app.print_target = scope;
+            for ignore in [false, true] {
+                app.ignore_print_area = ignore;
+                assert!(!app.build_preview_for(false));
+                assert!(app.pages.is_empty());
+            }
+        }
         let Content::Sheets(sheets) = &app.doc().content else { panic!() };
         assert_eq!(sheets[0].print.range, "A1:A3,A4");
         assert_eq!(sheets[0].print.repeat_rows, "1:1");
@@ -51981,7 +52005,19 @@ impl App {
             && self.print_target != PrintTarget::SelectedChart
         {
             if matches!(self.print_target, PrintTarget::CurrentSheet | PrintTarget::Selection) {
-                let rows = self.filtered_sheet_rows(&sheets[self.sheet]).unwrap();
+                let visible = self.filtered_sheet_rows(&sheets[self.sheet]).unwrap();
+                let rows = if self.print_target == PrintTarget::CurrentSheet {
+                    match row_filter::print_detail_rows(doc, sheets, self.sheet, &visible) {
+                        Ok(rows) => rows,
+                        Err(error) => {
+                            self.clear_preview_pages();
+                            self.status = error;
+                            return false;
+                        }
+                    }
+                } else {
+                    std::borrow::Cow::Borrowed(visible.as_ref())
+                };
                 if self.print_target == PrintTarget::CurrentSheet && !self.ignore_print_area {
                     match row_filter::matches_print_area(doc, self.sheet, sheets, &rows) {
                         Err(error) => {

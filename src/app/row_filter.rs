@@ -357,6 +357,27 @@ fn multi_filter_preserves_literals_blanks_and_other_columns() {
     );
 }
 
+// A repeated title can itself match a search or a blank-column filter.
+// It belongs on the printed page but cannot qualify a sheet or an area.
+pub(super) fn print_detail_rows<'a>(
+    doc: &super::Document,
+    sheets: &[Sheet],
+    index: usize,
+    visible: &'a BTreeSet<u32>,
+) -> crate::Result<std::borrow::Cow<'a, BTreeSet<u32>>> {
+    use std::borrow::Cow;
+    let settings = crate::formats::xlsx::worksheet_print_settings(
+        &sheets[index], sheets, doc.package.as_deref(), &doc.pivot_record_edits,
+    )?;
+    let titles = crate::model::print_title_ranges(&settings.repeat_rows, false).unwrap_or_default();
+    if !titles.iter().any(|&(a, b)| visible.range(a..=b).next().is_some()) {
+        return Ok(Cow::Borrowed(visible));
+    }
+    Ok(Cow::Owned(visible.iter().copied()
+        .filter(|row| !titles.iter().any(|&(a, b)| (a..=b).contains(row)))
+        .collect()))
+}
+
 // Use the sparse layout path so gaps between distant matches take no paper.
 // Preserve coordinates, calculated values, styles and drawing anchors.
 pub(super) fn restrict_print_rows(
@@ -430,8 +451,13 @@ pub(super) fn filtered_workbook(
             continue;
         }
         if sheet.chart_sheet_print.is_none() {
-            let matches = rows(sheet, query);
-            if matches.is_empty()
+            let visible = rows(sheet, query);
+            if visible.is_empty() {
+                omitted += 1;
+                continue;
+            }
+            let matches = print_detail_rows(doc, sheets, i, &visible)?;
+            if !matches.iter().any(|&r| r != 1 || !sheet.view_filter_header)
                 || (!ignore_print_area && !matches_print_area(doc, i, sheets, &matches)?)
             {
                 omitted += 1;

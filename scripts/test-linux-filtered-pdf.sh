@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-for scope in sheet workbook sheet-header workbook-header monthly; do
+for scope in sheet workbook sheet-header workbook-header monthly matching-title; do
 export WXELE_TEST_SCOPE="$scope"
 xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' bash -s -- "$@" <<'ISOLATED'
 set -euo pipefail
@@ -22,6 +22,28 @@ PICKER
 chmod +x "$scratch/zenity"
 if [[ $WXELE_TEST_SCOPE == monthly ]]; then
     "$1" --open examples/売上月報.xlsx --ribbon データ &
+elif [[ $WXELE_TEST_SCOPE == matching-title ]]; then
+    python3 -B - "$scratch" <<'PYTHON'
+from pathlib import Path
+import sys, zipfile
+sys.path.insert(0, "scripts")
+import column_filter_fixture
+root = Path(sys.argv[1])
+column_filter_fixture.create(root / "sales.xlsx", "save-report")
+names = ("""<definedNames>
+<definedName name="_xlnm.Print_Titles" localSheetId="0">売上集計!$1:$4</definedName>
+<definedName name="_xlnm.Print_Area" localSheetId="0">売上集計!$A$1:$D$4,売上集計!$A$5:$D$8</definedName>
+</definedNames>""").encode()
+with zipfile.ZipFile(root / "sales.xlsx") as src, zipfile.ZipFile(root / "report.xlsx", "w") as dst:
+    for name in src.namelist():
+        data = src.read(name)
+        if name == "xl/workbook.xml":
+            data = data.replace(b"<calcPr", names + b"<calcPr")
+        if name == "xl/worksheets/wxele-sheet1.xml":
+            data = data.replace("4月売上".encode(), "東京".encode())
+        dst.writestr(name, data)
+PYTHON
+    "$1" --open "$scratch/report.xlsx" --ribbon ホーム &
 else
     "$1" --open "$scratch/input.csv" --ribbon ホーム &
 fi
@@ -50,6 +72,9 @@ if [[ $WXELE_TEST_SCOPE == monthly ]]; then
     xdotool key ctrl+v
     sleep .4
     click 614 60
+elif [[ $WXELE_TEST_SCOPE == matching-title ]]; then
+    xdotool key --delay 220 ctrl+Home alt+Down End Return
+    sleep .6
 else
     choose 85 7
 fi
@@ -80,6 +105,18 @@ full, actual = pages(root / "full.pdf"), pages(root / "result.pdf")
 print("Monthly detail pages after filtering:", len(actual))
 if len(full) != 3 or actual != [full[1]]:
     raise ValueError("Expected only the second detail page, including its heading")
+PYTHON
+    exit 0
+fi
+if [[ $WXELE_TEST_SCOPE == matching-title ]]; then
+    python3 - "$scratch/result.pdf" <<'PYTHON'
+from pathlib import Path
+import runpy, sys
+pages = runpy.run_path("scripts/compare-business-prints.py")["print_pages"](Path(sys.argv[1]))
+assert len(pages) == 1, len(pages)
+text = "".join(op for op in pages[0] if isinstance(op, str))
+assert text.count("東京") == 3 and "大阪" not in text and "商品" in text, text
+print("Matching title and two detail rows on one page:", text)
 PYTHON
     exit 0
 fi
