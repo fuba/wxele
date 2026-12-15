@@ -18683,6 +18683,29 @@ mod format_editor_tests {
         app
     }
     #[test]
+    fn table_panel_edits_individual_paragraphs_and_tabs_to_the_next_cell() {
+        let mut app = vertical_table_app();
+        let xml = app.doc().word_document_xml.as_ref().unwrap().replace(
+            "<w:t>L</w:t></w:r></w:p>",
+            r#"<w:t>L</w:t></w:r></w:p><w:p><w:pPr><w:jc w:val="right"/></w:pPr><w:r><w:t>港区</w:t></w:r></w:p>"#,
+        );
+        app.doc_mut().set_text("A\nL\n港区\nR\n\nS\nZ");
+        app.doc_mut().word_document_xml = Some(std::sync::Arc::new(xml));
+        app.sync();
+        let _ = app.update(Message::WordTableCellFocus(1));
+        let _ = app.update(Message::WordTableCellFocus(2));
+        assert_eq!(app.document_paragraph_index(), Some(2));
+        let _ = app.update(Message::WordTableCellInput(2, "港区芝😀".into()));
+        assert_eq!(app.doc().text(), "A\nL\n港区芝😀\nR\n\nS\nZ");
+        let _ = app.update(Message::WordTableCellStep { backwards: false, focused: true });
+        assert_eq!(app.document_paragraph_index(), Some(3));
+        let _ = app.update(Message::WordTableCellStep { backwards: true, focused: true });
+        assert_eq!(app.document_paragraph_index(), Some(1));
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.doc().text(), "A\nL\n港区\nR\n\nS\nZ");
+    }
+
+    #[test]
     fn vertical_row_ribbon_promotes_text_and_restores_merge_structure_with_history() {
         let mut app = vertical_table_app();
         app.editor.perform(text_editor::Action::Move(

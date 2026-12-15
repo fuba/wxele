@@ -27,6 +27,8 @@ launch() {
     sleep 1
 }
 export MODE=${2:-plain}
+export PARAGRAPHS=no
+if [[ $MODE == paragraphs ]]; then PARAGRAPHS=yes; MODE=pages; fi
 export APPEND_ROW=no
 export EDIT_PARTS=no
 if [[ $MODE == parts ]]; then EDIT_PARTS=yes; MODE=multiline; fi
@@ -205,6 +207,25 @@ if [[ $MODE == pages ]]; then
 echo "$TABLE_DOC"
 PICKER
     chmod +x "$scratch/zenity"
+    if [[ $PARAGRAPHS == yes ]]; then
+        python3 - "$book" <<'PY'
+from pathlib import Path
+import sys, zipfile
+book = Path(sys.argv[1])
+tmp = book.with_suffix(".tmp")
+with zipfile.ZipFile(book) as src, zipfile.ZipFile(tmp, "w") as out:
+    for name in src.namelist():
+        data = src.read(name)
+        if name == "word/document.xml":
+            first = "明細005</w:t></w:r></w:p>".encode()
+            assert data.count(first) == 1
+            second = ('<w:p><w:pPr><w:jc w:val="right"/></w:pPr>'
+                      '<w:r><w:rPr><w:b/></w:rPr><w:t>港区</w:t></w:r></w:p>')
+            data = data.replace(first, first + second.encode())
+        out.writestr(name, data)
+tmp.replace(book)
+PY
+    fi
     cp "$book" "$scratch/edited.docx"
     launch "$book" ホーム
     xdotool key ctrl+shift+s
@@ -222,6 +243,12 @@ PICKER
     for book in "$scratch/edited.docx" "$TABLE_DOC"; do
         launch "$book" ホーム
         check_jump 244 明細005
+        if [[ $PARAGRAPHS == yes ]]; then
+            check_jump 495 港区
+            printf '港区芝' | xclip -selection clipboard -silent 2>/dev/null
+            xdotool key ctrl+v sleep .6
+            check_jump 396 明細005
+        fi
         if [[ $APPEND_ROW == yes ]]; then
             printf '東京支店\t3\t015\n大阪支店\t4\t024' | xclip -selection clipboard -silent 2>/dev/null
             xdotool mousemove --window "$window" 352 206 sleep .3 click 1 sleep .7
@@ -278,6 +305,9 @@ import json, os, sys
 rows = [p["text"] for p in json.load(sys.stdin)["content"]["Text"]]
 assert rows.count("最終明細102") == 1 and "明細102" not in rows, rows[-12:]
 assert "明細101" in rows and "😀鉛筆" in rows
+if os.environ["PARAGRAPHS"] == "yes":
+    i = rows.index("明細005")
+    assert rows[i+1] == "港区芝" and "港区" not in rows
 if os.environ["APPEND_ROW"] == "yes":
     assert "品目" in rows and "総額" in rows and "不正" not in rows
     start = rows.index("東京支店")
@@ -304,6 +334,15 @@ edited = printed("edited.docx.pdf")
 assert edited == printed("legacy.doc.pdf")
 assert edited != printed("report.pdf")
 assert "最終明細102" in "".join(op for op in edited if isinstance(op, str))
+if os.environ["PARAGRAPHS"] == "yes":
+    import zipfile, xml.etree.ElementTree as ET
+    with zipfile.ZipFile(Path(sys.argv[1]) / "edited.docx") as z:
+        rows = ET.fromstring(z.read("word/document.xml")).findall(".//{*}tbl/{*}tr")
+    ps = rows[4].findall("{*}tc")[0].findall("{*}p")
+    assert len(ps) == 2 and "right" in ps[1].find("{*}pPr/{*}jc").attrib.values()
+    assert ps[1].find(".//{*}rPr/{*}b") is not None
+    text = "".join(op for op in edited if isinstance(op, str))
+    assert "明細005" in text and "港区芝" in text
 if os.environ["APPEND_ROW"] == "yes":
     text = "".join(op for op in edited if isinstance(op, str))
     assert all(label in text for label in ("追加明細103", "東京支店", "大阪支店"))
@@ -344,6 +383,7 @@ print("Last row edited in DOCX and DOC with matching print output.")
 PY
     if [[ -n ${WXELE_EDITED_TABLE_DIR:-} ]]; then
         prefix=edited-table
+        if [[ $PARAGRAPHS == yes ]]; then prefix=paragraphs-table; fi
         if [[ $APPEND_ROW == yes ]]; then prefix=appended-table; fi
         if [[ $GROW_TABLE == yes ]]; then prefix=grown-table; fi
         if [[ $MULTILINE == yes ]]; then prefix=multiline-table; fi

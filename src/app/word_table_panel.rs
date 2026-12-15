@@ -52,11 +52,11 @@ fn cell_target(table: &Table, row: usize, cell: &Cell) -> Option<usize> {
     (!owner.paragraphs.is_empty()).then_some(owner.paragraphs.start)
 }
 
-fn inline_value<'a>(paragraphs: &'a [Paragraph], cell: &Cell) -> Option<&'a str> {
-    if cell.continuation || cell.paragraphs.len() != 1 {
+fn inline_value<'a>(paragraphs: &'a [Paragraph], cell: &Cell, target: usize) -> Option<&'a str> {
+    if cell.continuation || !cell.paragraphs.contains(&target) {
         return None;
     }
-    let value = paragraphs.get(cell.paragraphs.start)?.text.as_str();
+    let value = paragraphs.get(target)?.text.as_str();
     (!value.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t'))).then_some(value)
 }
 
@@ -146,15 +146,14 @@ impl App {
             .and_then(|table| {
                 table.rows.iter().flat_map(|row| &row.cells).find(|cell| {
                     !cell.continuation
-                        && cell.paragraphs.start == target
-                        && !cell.paragraphs.is_empty()
+                        && cell.paragraphs.contains(&target)
                 })
             })
             .filter(|_| paragraphs.len() == plan.paragraphs)
         else {
             return Task::none();
         };
-        let inline = !self.doc().read_only && inline_value(paragraphs, cell).is_some();
+        let inline = !self.doc().read_only && inline_value(paragraphs, cell, target).is_some();
         let line = paragraphs[..target]
             .iter()
             .map(|paragraph| 1 + paragraph.text.bytes().filter(|&byte| byte == b'\n').count())
@@ -185,7 +184,7 @@ impl App {
         let Some((row, column, _)) = table_near(&plan, target)
             .and_then(|table| table.rows.iter().flat_map(|r| &r.cells)
                 .find(|c| c.paragraphs.contains(&target)))
-            .and_then(|cell| inline_value(p, cell))
+            .and_then(|cell| inline_value(p, cell, target))
             .and_then(|value| cell_parts(value).nth(index))
         else { return Task::none() };
         let before = self.editor.cursor();
@@ -224,7 +223,7 @@ impl App {
                     .flat_map(|row| &row.cells)
                     .find(|cell| cell.paragraphs.contains(&target))
             })
-            .and_then(|cell| inline_value(paragraphs, cell))
+            .and_then(|cell| inline_value(paragraphs, cell, target))
             .and_then(|text| current_part(text, line, self.editor.cursor().position.column))
             .filter(|(_, _, old)| *old != value)
         else {
@@ -495,16 +494,30 @@ impl App {
         }
         if !self.doc().read_only && !self.preview && !self.browser {
             let active = table.rows[active_row].cells.iter()
-                .any(|cell| cell.paragraphs.contains(&current) && !cell.continuation);
+                .find(|cell| cell.paragraphs.contains(&current) && !cell.continuation);
             heading = heading.push(button(text("範囲貼付").size(spec.label_text_size))
                 .padding([2, 7])
                 .style(button::secondary)
-                .on_press_maybe(active.then_some(Message::PasteWordTableCells(current))));
+                .on_press_maybe(active.filter(|cell| cell.paragraphs.len() == 1)
+                    .map(|_| Message::PasteWordTableCells(current))));
+            if let Some(cell) = active.filter(|cell| cell.paragraphs.len() > 1) {
+                let first = cell.paragraphs.start;
+                let jump = |label: &'static str, target: Option<usize>| {
+                    button(text(label).size(spec.label_text_size)).padding([2, 7])
+                        .style(button::secondary)
+                        .on_press_maybe(target.filter(|i| cell.paragraphs.contains(i))
+                            .map(Message::WordTableCellFocus))
+                };
+                heading = heading.push(jump("‹ 前", current.checked_sub(1)))
+                    .push(text(format!("段落 {} / {}", current - first + 1, cell.paragraphs.len()))
+                        .size(spec.label_text_size))
+                    .push(jump("次 ›", current.checked_add(1)));
+            }
         }
         let cursor_column = self.editor.cursor().position.column;
         if !self.doc().read_only && let Some(value) = table.rows[active_row].cells.iter()
             .find(|cell| cell.paragraphs.contains(&current))
-            .and_then(|cell| inline_value(paragraphs, cell))
+            .and_then(|cell| inline_value(paragraphs, cell, current))
             && value.contains(['\n', '\t'])
             && let Some((index, _, _)) = current_part(value, line, cursor_column)
         {
@@ -550,7 +563,7 @@ impl App {
                     + spec.cell_spacing * cell.span.saturating_sub(1) as f32;
                 if selected
                     && !self.doc().read_only
-                    && let Some(value) = inline_value(paragraphs, cell)
+                    && let Some(value) = inline_value(paragraphs, cell, current)
                     && let Some((_, _, value)) = current_part(value, line, cursor_column)
                 {
                     cells = cells.push(
