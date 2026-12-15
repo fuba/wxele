@@ -12111,6 +12111,8 @@ impl App {
                 let print_control = |item, message| {
                     let spec = ui_runtime::print_button(item);
                     let (enabled, selected) = print_state(item);
+                    let enabled = enabled && !(matches!(item, PrintButton::LastDataRow | PrintButton::LastDataColumn)
+                        && self.is_legacy_xls());
                     described_command(spec, enabled.then_some(message))
                         .style(move |_, status| command_style(status, selected))
                 };
@@ -12348,12 +12350,12 @@ impl App {
                                 row![
                                     input,
                                     hint(
-                                        described_command(
-                                            ui_runtime::print_button(PrintButton::LastDataRow),
-                                            (print_state(PrintButton::LastDataRow).0 && !self.is_legacy_xls())
-                                                .then_some(Message::PrintThroughLastRow),
-                                        ),
-                                        "選択の先頭行から左端列の最終入力行まで、選択した列幅で印刷範囲を置き換えます。空欄のみなら先頭行を印刷します（XLSX）。",
+                                        print_control(PrintButton::LastDataRow, Message::PrintThroughLastRow),
+                                        "左端列の最終入力行まで、選択した列幅で印刷します。空欄のみなら先頭行を印刷します（XLSX）。",
+                                    ),
+                                    hint(
+                                        print_control(PrintButton::LastDataColumn, Message::PrintThroughLastColumn),
+                                        "先頭行の最終入力列まで、選択した行数で印刷します。空欄のみなら左端列を印刷します（XLSX）。",
                                     ),
                                     print_command(PrintButton::ApplySettings, Message::ApplyPrintRange),
                                     hint(

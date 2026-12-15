@@ -78,6 +78,7 @@ run_case print-margins xls drag
 run_case print-margins xlsx drag
 run_case print-exclude xlsx
 run_case print-exclude xlsx last-row
+run_case print-exclude xlsx last-column
 run_case print-exclude xls
 run_case print-fit preview
 run_case print-fit orientation
