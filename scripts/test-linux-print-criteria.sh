@@ -7,7 +7,7 @@ scratch=$(mktemp -d)
 app=
 trap 'if [[ -n "$app" ]]; then kill "$app" 2>/dev/null || true; wait "$app" || true; fi; rm -rf -- "$scratch"' EXIT
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
-for mode in COUNTIFS MAXIFS MINIFS LOOKUP XMATCH AGGREGATE; do
+for mode in COUNTIFS MAXIFS MINIFS LOOKUP XMATCH AGGREGATE CEILING.MATH FLOOR.PRECISE; do
 book="$scratch/$mode.xlsx"
 python3 - "$book" "$mode" <<'PY'
 import sys, zipfile
@@ -18,6 +18,10 @@ formula = 'OFFSET(帳票!$B$1,0,0,1+COUNTIFS(帳票!$C:$C,帳票!$A$1,帳票!$D:
 mode = sys.argv[2]
 if mode in ('MAXIFS', 'MINIFS'):
     formula = f'OFFSET(帳票!$B$1,0,0,_xlfn.{mode}(帳票!$E:$E,帳票!$C:$C,帳票!$A$1,帳票!$D:$D,"&gt;0"),1)'
+elif mode == 'CEILING.MATH':
+    formula = 'OFFSET(帳票!$B$1,0,0,_xlfn.CEILING.MATH(帳票!$A$1*1.5,1),1)'
+elif mode == 'FLOOR.PRECISE':
+    formula = 'OFFSET(帳票!$B$1,0,0,1+_xlfn.FLOOR.PRECISE(帳票!$A$1+0.5),1)'
 elif mode == 'AGGREGATE':
     formula = 'OFFSET(帳票!$B$1,0,0,_xlfn.AGGREGATE(9,3,帳票!$A:$A),1)'
 elif mode == 'LOOKUP':

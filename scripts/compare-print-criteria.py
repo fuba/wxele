@@ -1,4 +1,4 @@
-"""Render the 12 saved test-linux-print-criteria.sh files with two builds.
+"""Render the 16 saved test-linux-print-criteria.sh files with two builds.
 
 Run from the checkout in WSL with a relative fixtures directory so the Windows
 executable receives paths it can open. No graphical sessions are needed.
@@ -13,7 +13,8 @@ def compare(folder, binaries):
     pages = runpy.run_path(str(Path(__file__).with_name("compare-business-prints.py")))["print_pages"]
     output = folder / "rendered"
     output.mkdir()
-    for mode in ("COUNTIFS", "MAXIFS", "MINIFS", "LOOKUP", "XMATCH", "AGGREGATE"):
+    for mode in ("COUNTIFS", "MAXIFS", "MINIFS", "LOOKUP", "XMATCH", "AGGREGATE",
+                 "CEILING.MATH", "FLOOR.PRECISE"):
         for stage in ("before", "after"):
             name = f"{mode}-{stage}"
             source = folder / (name + ".xlsx")

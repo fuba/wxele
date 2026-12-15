@@ -8848,6 +8848,7 @@ fn print_aggregate(term: &str) -> Option<(&str, &str, PrintAggregate)> {
 }
 
 enum PrintScalar {
+    Multiple { ceiling: bool, allow_mode: bool },
     Unary(fn(f64) -> f64),
     Binary(fn(f64, f64) -> Option<f64>),
     Round(ironcalc_base::Rounding, Option<f64>),
@@ -8858,6 +8859,15 @@ fn print_scalar(term: &str) -> Option<(&str, &str, PrintScalar)> {
     let (name, arguments) = term.strip_suffix(')')?.split_once('(')?;
     let name = name.trim();
     let function = match name.to_ascii_uppercase().as_str() {
+        "CEILING.MATH" | "_XLFN.CEILING.MATH" | "FLOOR.MATH" | "_XLFN.FLOOR.MATH"
+        | "CEILING.PRECISE" | "_XLFN.CEILING.PRECISE" | "FLOOR.PRECISE" | "_XLFN.FLOOR.PRECISE"
+        | "ISO.CEILING" | "_XLFN.ISO.CEILING" => {
+            let upper = name.to_ascii_uppercase();
+            PrintScalar::Multiple {
+                ceiling: upper.contains("CEILING"),
+                allow_mode: upper.ends_with(".MATH"),
+            }
+        }
         "ABS" => PrintScalar::Unary(f64::abs),
         "INT" => PrintScalar::Unary(f64::floor),
         "SIGN" => PrintScalar::Unary(|value| if value == 0. { 0. } else { value.signum() }),
@@ -10198,6 +10208,26 @@ fn evaluate_print_arithmetic(
             let evaluate =
                 |argument| evaluate_print_arithmetic(argument, depth + 1, sheet, leaf, error);
             match (arguments.as_slice(), function) {
+                (args, PrintScalar::Multiple { ceiling, allow_mode }) => {
+                    if args.is_empty() || args.len() > if allow_mode { 3 } else { 2 } {
+                        return None;
+                    }
+                    let (value, dynamic) = evaluate(args[0])?;
+                    let optional = |index: usize, default| match args.get(index) {
+                        Some(arg) if !arg.trim().is_empty() => evaluate(arg),
+                        _ => Some((default, false)),
+                    };
+                    let (step, step_dynamic) = optional(1usize, 1.)?;
+                    let (mode, mode_dynamic) = optional(2usize, 0.)?;
+                    // MATH reverses direction only for negative numbers in nonzero mode.
+                    let up = ceiling ^ (value < 0. && mode != 0.);
+                    let round = if up { f64::ceil } else { f64::floor };
+                    let result = print_round_to_multiple(value, step.abs(), round, true)?;
+                    // Remove binary residue before an outer expression scales the
+                    // rounded multiple back to an integral page dimension.
+                    let result = ironcalc_base::number_format::to_excel_precision(result, 15);
+                    (result, dynamic || step_dynamic || mode_dynamic)
+                }
                 ([argument], PrintScalar::Unary(apply)) => {
                     let (number, dynamic) = evaluate(argument)?;
                     (apply(number), dynamic)
@@ -10214,7 +10244,7 @@ fn evaluate_print_arithmetic(
                         PrintScalar::Round(mode, _) => {
                             ironcalc_base::round_number(left, right, mode)
                         }
-                        PrintScalar::Unary(_) => None,
+                        PrintScalar::Unary(_) | PrintScalar::Multiple { .. } => None,
                     }?;
                     (number, dynamic_left || dynamic_right)
                 }
@@ -11349,6 +11379,43 @@ fn multiple_print_criteria_align_sparse_offsets_and_propagate_errors() {
     assert_eq!(eval(r#"IFERROR(COUNTIFS($A$1:$A$3,"東京",$D:$D,""),7)"#), Some(7));
     assert_eq!(eval(r#"IFERROR(AVERAGEIFS($B$3:$B$6,$A$1:$A$4,"京都"),9)"#), Some(9));
     assert_eq!(eval(r#"IFNA(SUMIFS($B$3:$B$6,$A$1:$A$4,"大阪"),8)"#), Some(8));
+}
+
+#[test]
+fn print_area_rounds_detail_rows_to_page_blocks_after_reopening() {
+    let mut doc = Document::new(crate::model::Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+    let formula = "OFFSET($A$1,0,0,1+_xlfn.CEILING.MATH(COUNTA($A$2:$A$50),$B$1),2)";
+    sheets[0].print.range = formula.into();
+    sheets[0].ensure_cell(1, 2).input = "5".into();
+    for row in 2..=6 {
+        sheets[0].ensure_cell(row, 1).input = "商品".into();
+    }
+    doc.recalculate();
+    let mut doc = read(write(&doc).unwrap()).unwrap();
+    for (item, block, last) in [("", "5", 6), ("追加", "5", 11), ("追加", "3", 7)] {
+        let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+        sheets[0].ensure_cell(7, 1).input = item.into();
+        sheets[0].ensure_cell(1, 2).input = block.into();
+        doc.recalculate();
+        let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+        assert_eq!(sheets[0].print.range, formula);
+        let regions = print_regions(None, 0, &sheets[0], sheets).unwrap();
+        assert_eq!(regions.areas, [PrintRegion::Cells((1, 1, last, 2))]);
+    }
+    let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+    let eval = |s: &str| dynamic_print_dimension_in_book(&sheets[0], sheets, Some(&s), 0).map(|v| v.0);
+    for (expr, expected) in [
+        ("CEILING.MATH($B$1/2)", 2), ("FLOOR.MATH($B$1/2)", 1),
+        ("_xlfn.FLOOR.PRECISE(8,-$B$1)", 6), ("ISO.CEILING(8,$B$1)", 9),
+        ("CEILING.PRECISE(8,-$B$1)", 9), ("10+CEILING.MATH(-5,$B$1,1)", 4),
+        ("10+_xlfn.FLOOR.MATH(-5,$B$1,1)", 7), ("10+FLOOR.MATH(-5,$B$1)", 4),
+        ("$B$1+CEILING.MATH(7,0)", 3), ("CEILING.MATH($B$1*0.1,0.1)*10", 3),
+    ] {
+        assert_eq!(eval(expr), Some(expected), "{expr}");
+    }
+    assert_eq!(eval("FLOOR.PRECISE($B$1,2,1)"), None);
+    assert_eq!(eval("CEILING.MATH($B$1,2,1,1)"), None);
 }
 
 #[test]
