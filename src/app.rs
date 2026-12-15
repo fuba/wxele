@@ -33109,6 +33109,31 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn protected_tab_wraps_between_visible_inputs_and_respects_selection() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        let sheet = &mut ss[0];
+        sheet.sheet_protection = Some([1, 0, 0, 0]);
+        for (r, c) in [(1, 1), (1, 3), (1, 4), (2, 1), (3, 2), (90000, 6)] {
+            sheet.ensure_cell(r, c).style.unlocked = true;
+        }
+        sheet.merges.push("C1:D1".into());
+        sheet.filtered_print_rows.insert(2);
+        sheet.hidden_columns.insert(2);
+        let tab = |backwards| Message::CommitCellAcross { backwards, focused: true };
+        for (back, expected) in [(false, (1, 3)), (false, (90000, 6)), (false, (1, 1)), (true, (90000, 6))] {
+            let _ = app.update(tab(back));
+            assert_eq!(app.selected, expected);
+        }
+        let _ = app.update(Message::Select(1, 1));
+        app.end = (3, 4);
+        for expected in [(1, 3), (1, 1)] {
+            let _ = app.update(tab(false));
+            assert_eq!(app.selected, expected);
+        }
+    }
+
+    #[test]
     fn hidden_formula_selection_and_navigation_preserve_the_stored_expression() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
@@ -54290,6 +54315,10 @@ impl App {
                     return iced::advanced::widget::operate(
                         iced::advanced::widget::operation::focusable::unfocus(),
                     );
+                }
+                if direction.1 != 0 && self.protected_tab(direction.1 < 0) {
+                    self.grid_quick_entry = true;
+                    return self.focus_cell_input();
                 }
                 if let Some((area, next)) = self.range_entry_step(direction) {
                     self.reveal_grid_cell(next);

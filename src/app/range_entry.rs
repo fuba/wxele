@@ -317,6 +317,37 @@ impl App {
         Ok(Some((next, start)))
     }
 
+    // Return true when protection owns Tab, even when no other input exists.
+    // Never fall through to table expansion or a locked adjacent cell.
+    pub(super) fn protected_tab(&mut self, backwards: bool) -> bool {
+        let Content::Sheets(sheets) = &self.doc().content else { return false };
+        let sheet = &sheets[self.sheet];
+        if !sheet.cells_protected() {
+            return false;
+        }
+        let selected = self.entry_area.unwrap_or_else(|| self.selected_range());
+        let (r, c) = self.selected;
+        let within = (selected.0 != selected.2 || selected.1 != selected.3)
+            && sheet.merged_area_at(r, c) != Some(selected);
+        let limits = self.doc().sheet_cell_limits();
+        let bounds = if within { selected } else { (1, 1, limits.0, limits.1) };
+        let visible = self.filtered_sheet_rows(sheet);
+        let Some(next) = unlocked_tab_target(sheet, bounds, self.selected, backwards, visible.as_deref()) else {
+            self.status = "ほかに入力できる表示セルがありません".into();
+            self.sync_cell();
+            self.entry_area = within.then_some(selected);
+            return true;
+        };
+        self.reveal_grid_cell(next);
+        self.selected = next;
+        if !within {
+            self.end = next;
+        }
+        self.sync_cell();
+        self.entry_area = within.then_some(selected);
+        true
+    }
+
     pub(super) fn range_entry_step(&self, (dy, dx): (i32, i32)) -> Option<(PrintArea, (u32, u32))> {
         let area @ (top, left, bottom, right) =
             self.entry_area.unwrap_or_else(|| self.selected_range());
@@ -395,6 +426,75 @@ impl App {
         }
         None
     }
+}
+
+fn unlocked_tab_target(
+    sheet: &Sheet,
+    (top, left, bottom, right): PrintArea,
+    (row, col): (u32, u32),
+    backwards: bool,
+    filtered: Option<&std::collections::BTreeSet<u32>>,
+) -> Option<(u32, u32)> {
+    use std::collections::BTreeMap;
+    if !(top..=bottom).contains(&row) || !(left..=right).contains(&col) {
+        return None;
+    }
+    let shown = |r: u32| filtered.is_none_or(|set| set.contains(&r))
+        && !sheet.filtered_print_rows.contains(&r) && sheet.row_height(r) > 0.;
+    let mut inputs = BTreeMap::<u32, Vec<u32>>::new();
+    for (address, cell) in &sheet.cells {
+        if cell.style.unlocked && let Some((r, c)) = parse_address(address)
+            && (top..=bottom).contains(&r) && (left..=right).contains(&c)
+        {
+            inputs.entry(r).or_default().push(c);
+        }
+    }
+    for (&r, style) in sheet.row_styles.range(top..=bottom) {
+        if style.unlocked {
+            inputs.entry(r).or_default();
+        }
+    }
+    let columns: Vec<_> = sheet.column_styles.range(left..=right)
+        .filter_map(|(&c, style)| (style.unlocked && sheet.column_width(c) > 0.).then_some(c))
+        .collect();
+    let next_in_row = |r: u32, lo: u32, hi: u32| {
+        if lo > hi || !shown(r) {
+            return None;
+        }
+        let valid = |&c: &u32| sheet.column_width(c) > 0.
+            && sheet.cell_style(r, c).is_some_and(|style| style.unlocked)
+            && sheet.merged_area_at(r, c).is_none_or(|(a, b, _, _)| (a, b) == (r, c));
+        let mut range = lo..=hi;
+        let target = if sheet.row_styles.get(&r).is_some_and(|style| style.unlocked) {
+            if backwards { range.rfind(valid) } else { range.find(valid) }
+        } else {
+            let candidates = inputs.get(&r).into_iter().flatten().chain(&columns)
+                .copied().filter(|c| range.contains(c)).filter(valid);
+            if backwards { candidates.max() } else { candidates.min() }
+        };
+        target.map(|c| (r, c))
+    };
+    for wrap in [false, true] {
+        let (a, b) = if backwards == wrap { (row, bottom) } else { (top, row) };
+        let mut rows: Box<dyn DoubleEndedIterator<Item = u32> + '_> = if columns.is_empty() {
+            Box::new(inputs.range(a..=b).map(|(&r, _)| r))
+        } else if let Some(set) = filtered {
+            Box::new(set.range(a..=b).copied())
+        } else if sheet.has_sparse_visible_rows() {
+            Box::new(sheet.heights.range(a..=b).map(|(&r, _)| r))
+        } else {
+            Box::new(a..=b)
+        };
+        let visit = |r| {
+            if r != row { next_in_row(r, left, right) }
+            else if backwards == wrap { next_in_row(r, col + 1, right) }
+            else { next_in_row(r, left, col - 1) }
+        };
+        if let Some(cell) = if backwards { rows.rev().find_map(visit) } else { rows.find_map(visit) } {
+            return Some(cell);
+        }
+    }
+    None
 }
 
 struct TableAppend {
