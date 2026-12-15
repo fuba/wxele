@@ -46,8 +46,10 @@ pub(super) fn create() -> Document {
             },
         );
     }
+    // Leave a single empty frame between the quotation details and the
+    // issuer so a transparent seal can be fitted without covering either.
     for range in [
-        "A1:D1", "E1:F1", "A3:D3", "E3:F3", "A4:D4", "E4:F4", "A5:D5", "E5:F5", "A6:D6", "E6:F6",
+        "C4:D6", "A1:D1", "E1:F1", "A3:D3", "E3:F3", "A4:B4", "E4:F4", "A5:B5", "E5:F5", "A6:B6", "E6:F6",
         "A7:D7", "E7:F7", "A9:B9", "C9:F9", "A10:F10", "A23:C23", "D23:E23", "A24:B24", "D24:E24",
         "A25:C25", "D25:E25", "A27:F27", "A28:F28", "A29:F29",
     ] {
@@ -201,6 +203,12 @@ fn estimate_reprices_and_round_trips_on_one_a4_page() {
     assert_eq!(s.cells["F24"].value, "14200");
     assert_eq!(s.cells["C9"].value, "156200");
     assert!(s.merges.iter().any(|m| m == "C9:F9"));
+    assert_eq!(s.merged_area_at(4, 3), Some((4, 3, 6, 4)));
+    for row in 4..=6 {
+        assert_eq!(s.merged_area_at(row, 1), Some((row, 1, row, 2)));
+        assert_eq!(s.merged_area_at(row, 5), Some((row, 5, row, 6)));
+        assert!(s.cell(row, 3).is_none_or(|c| c.input.is_empty()));
+    }
     assert!(s.cells["F14"].style.borders.bottom.is_some());
     let pages = layout::print_pages_for(
         &doc,
