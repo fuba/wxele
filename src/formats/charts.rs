@@ -3464,6 +3464,66 @@ fn resized_numeric_records(
     changed.then(|| xml.bytes())
 }
 
+// Primary series use the pending range edits below. Other plot groups store
+// both an XML reference for saving and a parsed source for immediate rendering.
+// Match by series ID, since legend order can differ from the group order.
+fn resize_combination_records(
+    chart: &Chart,
+    data: &Sheet,
+    column: impl Fn(&str) -> Option<u32>,
+    first: u32,
+    last: u32,
+) -> Option<Chart> {
+    let mut xml = super::xml::parse(chart.source_xml.as_deref()?).ok()?;
+    let plot = xml.child_ns_mut("chart", C)?.child_ns_mut("plotArea", C)?;
+    let members = combination_data_members(plot).ok()??;
+    if members.len() != chart.series.len() + chart.shared_axis_series.len() {
+        return None;
+    }
+    let mut resized = chart.clone();
+    let mut changed = false;
+    for member in &mut resized.shared_axis_series {
+        let id = member.source_id?;
+        let group = plot.elements_mut().nth(member.plot_group)?;
+        let series = group.elements_mut().find(|node| {
+            node.namespace_uri() == Some(C) && node.local() == "ser"
+                && chart_series_id(node) == Some(id)
+        })?;
+        let Some(source) = member.source.as_mut() else { continue };
+        let (Some(categories), Some(values)) = (&mut source.categories, &mut source.values)
+            else { continue };
+        let reference = |field: &str| {
+            let node = series.child_ns(field, C)?;
+            let reference = node.child_ns("strRef", C).or_else(|| node.child_ns("numRef", C))?;
+            let formula = reference.child_ns("f", C)?;
+            if formula.elements().next().is_some() {
+                return None;
+            }
+            Some((reference.local().to_owned(), column(&formula.text())?))
+        };
+        let (Some(cat), Some(val)) = (reference("cat"), reference("val")) else { continue };
+        for (field, (kind, col), range) in [("cat", cat, categories), ("val", val, values)] {
+            let node = series.child_ns_mut(field, C)?.child_ns_mut(&kind, C)?;
+            let formula = node.child_ns_mut("f", C)?;
+            range.area = (first, col, last, col);
+            formula.children.retain(|n| !matches!(n, Node::Text(_)));
+            formula.children.push(Node::Text(scatter_reference_formula(data, range.area)));
+            refresh_reference_cache(node, data);
+        }
+        if let Some(area) = &mut member.series.range
+            && let Some((top, left, _, right)) = crate::model::range(area)
+        {
+            *area = format!("{}:{}", address(top, left), address(last, right));
+        }
+        changed = true;
+    }
+    if changed {
+        resized.source_xml = Some(xml.bytes().into());
+        resized.edits.restore_source = true;
+    }
+    Some(resized)
+}
+
 /// Keep series that use exactly the table's detail rows aligned with record edits.
 /// Titles, named formulas, and intentionally shorter windows stay independent.
 pub(crate) fn resize_record_charts(
@@ -3481,11 +3541,20 @@ pub(crate) fn resize_record_charts(
         (a == first && z == last && b == d && (left..=right).contains(&b)).then_some(b)
     };
     let mut numeric = Vec::new();
+    let mut combinations = Vec::new();
     let mut updates = Vec::new();
     for (owner, sheet) in sheets.iter().enumerate() {
         for (frame, chart) in sheet.charts.iter().enumerate() {
-            if chart.prefer_cached_points || !chart.shared_axis_series.is_empty() {
+            if chart.prefer_cached_points {
                 continue;
+            }
+            if !chart.shared_axis_series.is_empty() {
+                if chart.source_part.as_deref().is_some_and(|part| !chart_part_is_unique(sheets, part)) {
+                    continue;
+                }
+                let Some(resized) = resize_combination_records(chart, data, column, first, new_last)
+                    else { continue };
+                combinations.push((owner, frame, resized));
             }
             if let Some(xml) = resized_numeric_records(chart, data, column, first, new_last) {
                 numeric.push((owner, frame, xml));
@@ -3512,6 +3581,9 @@ pub(crate) fn resize_record_charts(
                 updates.push((owner, frame, index, pie, local, area, [formula(cat), formula(val)]));
             }
         }
+    }
+    for (owner, frame, resized) in combinations {
+        sheets[owner].charts[frame] = resized;
     }
     for (owner, frame, xml) in numeric {
         let chart = &mut sheets[owner].charts[frame];

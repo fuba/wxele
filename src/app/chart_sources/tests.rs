@@ -2937,6 +2937,37 @@ fn additional_series_index_names_remain_references_when_the_rectangle_has_one_ro
 }
 
 #[test]
+fn table_resize_keeps_secondary_sources_live_and_preserves_axis_and_unknown_xml() {
+    for kind in ["lineChart", "areaChart", "barChart"] {
+        let f = fixture_axis(kind, false, true);
+        let mut doc = f.app.doc().clone();
+        for (old, last) in [(4, 6), (6, 3)] {
+            let Content::Sheets(sheets) = &mut doc.content else { panic!() };
+            formats::charts::resize_record_charts(sheets, 0, (1, 1, old, 3), last);
+            let check = |book: &Document| {
+                let Content::Sheets(sheets) = &book.content else { panic!() };
+                let chart = &sheets[0].charts[0];
+                assert_eq!(chart.range, format!("A1:B{last}"));
+                let member = &chart.shared_axis_series[0];
+                assert!(member.secondary_axis.is_some());
+                assert_eq!(member.source_id, Some(9));
+                let source = member.source.as_ref().unwrap();
+                assert_eq!(source.categories.as_ref().unwrap().area, (1, 1, last, 1));
+                assert_eq!(source.values.as_ref().unwrap().area, (1, 3, last, 3));
+            };
+            check(&doc);
+            doc.dirty = true;
+            formats::save(&mut doc, &f.path).unwrap();
+            doc = formats::open(&f.path).unwrap();
+            check(&doc);
+            let package = Package::read(&f.path).unwrap();
+            let xml = std::str::from_utf8(&package.parts[&f.part]).unwrap();
+            assert!(xml.contains("<!--保持-->") && xml.contains("e:keep="));
+        }
+    }
+}
+
+#[test]
 fn whole_combination_range_follows_global_order_and_preserves_axes_and_groups() {
     for kind in ["lineChart", "areaChart", "barChart"] {
         for secondary in [false, true] {
