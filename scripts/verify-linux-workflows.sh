@@ -62,6 +62,7 @@ run_case shape-drag single
 run_case chart-drag single
 run_case drawing-ribbon single
 run_case formula-guide mouse
+run_case formula-cache
 run_case preview-cell xlsx
 run_case preview-cell xls
 run_case preview-cell workbook

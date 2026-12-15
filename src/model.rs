@@ -8098,6 +8098,8 @@ impl Document {
         calc.set_date_system_1904(is_1904);
         let mut phonetics = std::collections::HashMap::new();
         let mut links = crate::formats::xlsx::external::OfflineLinks::default();
+        let mut future_cached = 0usize;
+        let mut future_missing = 0usize;
         let mut external_cached = 0usize;
         let mut external_missing = 0usize;
         calc.set_text_number_formatter(if is_1904 {
@@ -8134,6 +8136,21 @@ impl Document {
                     let resolved;
                     let mut value = cell.input.as_str();
                     if cell.original_input.as_deref() == Some(value)
+                        && cell.source_sheet_part.is_none()
+                        && crate::formats::xlsx::needs_saved_result(value)
+                        && let Some(saved) = cell.source_address.as_ref()
+                            .and_then(|source| sheet.saved_formula_filter_values.get(source))
+                    {
+                        // Only typed literals may enter the evaluator as cached results.
+                        match saved.as_deref() {
+                            Some(v) if v.starts_with('\'') || matches!(v, "TRUE" | "FALSE")
+                                || v.starts_with('#') || v.parse::<f64>().is_ok_and(f64::is_finite) => {
+                                future_cached += 1;
+                                value = v;
+                            }
+                            _ => future_missing += 1,
+                        }
+                    } else if cell.original_input.as_deref() == Some(value)
                         && cell.source_sheet_part.is_none()
                         && value.strip_prefix('=').and_then(crate::formats::xlsx::external_cell_operand).is_some()
                         && let Some(saved) = cell.source_address.as_ref()
@@ -8179,6 +8196,12 @@ impl Document {
             }
         }
         if input.is_none() {
+            self.warnings.retain(|w| !w.starts_with("未対応の関数: "));
+            if future_cached + future_missing > 0 {
+                self.warnings.push(format!(
+                    "未対応の関数: 保存値を使用 {future_cached} 件、値なし {future_missing} 件。参照先の変更は保存値に反映されません。Excel で再計算してください。"
+                ));
+            }
             self.warnings.retain(|w| !w.starts_with("外部ブック参照: "));
             if external_cached + external_missing > 0 {
                 self.warnings.push(format!(

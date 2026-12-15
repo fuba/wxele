@@ -14857,6 +14857,11 @@ fn write_with_print_definitions(
                 c.set("ph", "0");
             }
             c.set("r", addr);
+            let keep_result = has_source
+                && cell.original_input.as_deref() == Some(cell.input.as_str())
+                && c.child_ns("f", NS).is_some()
+                && (needs_saved_result(&cell.input)
+                    || cell.input.strip_prefix('=').and_then(external_cell_operand).is_some());
             if has_source
                 && !rebuild_phonetics
                 && !cell.rich_text_edited
@@ -14867,7 +14872,7 @@ fn write_with_print_definitions(
                 if cell.input.starts_with('=')
                     && c.child_ns("f", NS)
                         .is_some_and(|f| matches!(f.attr("t"), None | Some("normal")))
-                    && external_cell_operand(&cell.input[1..]).is_none()
+                    && !keep_result
                 {
                     formula_cache(&mut c, cell);
                 }
@@ -14897,10 +14902,12 @@ fn write_with_print_definitions(
             } else {
                 None
             };
-            c.remove_ns("f", NS);
-            c.remove_ns("v", NS);
-            c.remove_ns("is", NS);
-            c.attrs.retain(|(k, _)| k != "t");
+            if !keep_result {
+                c.remove_ns("f", NS);
+                c.remove_ns("v", NS);
+                c.remove_ns("is", NS);
+                c.attrs.retain(|(k, _)| k != "t");
+            }
             if implicit_cell_style.as_ref() == Some(&cell.style)
                 && matches!(cell.source_style.as_deref(), None | Some("0"))
             {
@@ -14921,6 +14928,10 @@ fn write_with_print_definitions(
                     n
                 };
                 c.set("s", &si.to_string());
+            }
+            if keep_result {
+                row.push(c);
+                continue;
             }
             if let Some((kind, value)) = preserved_text_storage {
                 c.set("t", kind);
@@ -17342,6 +17353,40 @@ fn explicit_normal_formulas_refresh_cached_values_and_types_without_rewriting_fo
     }
 }
 
+/// Only future Excel functions and add-in calls qualify for saved results.
+/// Ordinary defined names, quoted strings and supported functions remain live.
+pub(crate) fn needs_saved_result(input: &str) -> bool {
+    use ironcalc_base::expressions::{lexer::{Lexer, LexerMode}, token::TokenType};
+    let Some(formula) = input.strip_prefix('=') else { return false };
+    if !formula.contains("_xl") || !formula.contains('(') {
+        return false;
+    }
+    let (Ok(locale), Ok(language)) = (
+        ironcalc_base::locale::get_locale("en"),
+        ironcalc_base::language::get_language("en"),
+    ) else { return false };
+    let mut lexer = Lexer::new(formula, LexerMode::A1, locale, language);
+    loop {
+        match lexer.next_token() {
+            TokenType::EOF | TokenType::Illegal(_) => return false,
+            TokenType::Ident(name) if lexer.peek_token() == TokenType::LeftParenthesis => {
+                if name.starts_with("_xludf.") {
+                    return true;
+                }
+                if let Some(name) = name.strip_prefix("_xlfn.") {
+                    let name = name.strip_prefix("_xlws.").unwrap_or(name);
+                    if !matches!(name, "SINGLE" | "ANCHORARRAY")
+                        && language.functions.lookup(name).is_none()
+                    {
+                        return true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn formula_cache(c: &mut Element, cell: &Cell) {
     c.remove_ns("v", NS);
     c.attrs.retain(|(k, _)| k != "t");
@@ -19440,6 +19485,55 @@ fn default_style_id(
     )?;
     cache.insert(key, id);
     Ok(id)
+}
+
+#[test]
+fn future_functions_keep_typed_results_and_dependent_totals_across_edits() {
+    assert!(needs_saved_result("=IFERROR(_xlfn._xlws.WXELEFUTURE(A1),0)"));
+    assert!(!needs_saved_result("=_xlfn.IFNA(A1,0)"));
+    assert!(!needs_saved_result(r#"="_xlfn.WXELEFUTURE(A1)""#));
+    let mut package = write(&Document::new(Kind::Spreadsheet)).unwrap();
+    let part = "xl/worksheets/wxele-sheet1.xml";
+    let xml = format!(r#"<worksheet xmlns="{NS}"><sheetData><row r="1">
+      <c r="A1"><f ca="1">_xlfn.WXELEFUTURE(B1)</f><v>120.00</v></c>
+      <c r="B1"><v>2</v></c>
+      <c r="C1"><f>A1*B1</f><v>240</v></c>
+      <c r="D1" t="str"><f>_xludf.TEST(B1)</f><v>=東京😀</v></c>
+      <c r="E1" t="b"><f>_xlfn.WXELEFUTURE(B1)</f><v>1</v></c>
+      <c r="F1"><f>_xlfn.WXELEFUTURE(B1)</f></c>
+      <c r="G1"><f>_xlfn.IFNA(B1,0)</f><v>2</v></c>
+      </row></sheetData></worksheet>"#);
+    package.parts.insert(part.into(), xml.into_bytes());
+    let mut doc = read(package).unwrap();
+    let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+    sheets[0].ensure_cell(1, 1).style.bold = true;
+    sheets[0].ensure_cell(1, 2).input = "3".into();
+    doc.recalculate();
+    doc.recalculate();
+    assert_eq!(doc.warnings.iter().filter(|w| w.contains("保存値を使用 3 件、値なし 1 件")).count(), 1);
+    let package = write(&doc).unwrap();
+    let sheet = package.get(part).unwrap();
+    let row = sheet.child_ns("sheetData", NS).unwrap().child_ns("row", NS).unwrap();
+    let cells: Vec<_> = row.elements().collect();
+    assert_eq!(cells[0].child_ns("f", NS).unwrap().attr("ca"), Some("1"));
+    assert_eq!(cells[0].child_ns("v", NS).unwrap().text(), "120.00");
+    assert!(cells[5].child_ns("v", NS).is_none());
+    let mut reopened = read(package).unwrap();
+    reopened.recalculate();
+    let Content::Sheets(sheets) = &mut reopened.content else { unreachable!() };
+    let cells = &sheets[0].cells;
+    assert!(cells["A1"].style.bold);
+    assert_eq!(cells["A1"].input, "=_xlfn.WXELEFUTURE(B1)");
+    assert_eq!(cells["C1"].value, "360");
+    assert_eq!(cells["D1"].value, "=東京😀");
+    assert_eq!(cells["E1"].value, "TRUE");
+    assert_eq!(cells["G1"].value, "3");
+    sheets[0].ensure_cell(1, 1).input = "=B1+1".into();
+    reopened.recalculate();
+    let mut changed = read(write(&reopened).unwrap()).unwrap();
+    changed.recalculate();
+    let Content::Sheets(sheets) = &changed.content else { unreachable!() };
+    assert_eq!(sheets[0].cells["C1"].value, "12");
 }
 
 #[test]
