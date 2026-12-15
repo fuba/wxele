@@ -18,7 +18,9 @@ xdotool key ctrl+c
 sleep 0.5
 actual=$(timeout 3 xclip -selection clipboard -o)
 printf '%s\n' "$actual"
-if [[ ${roster_mode:-basic} == names ]]; then
+if [[ ${roster_mode:-basic} == kana ]]; then
+    test "$actual" = $'氏名\tよみ\t住所\n高野\tｺｰﾉ\t上海\n小松\tこまつ\t서울\n鈴木\tすゞき\tViệt🦀'
+elif [[ ${roster_mode:-basic} == names ]]; then
     test "$actual" = $'氏名\tよみ\t住所\n青木　優\tあおき ゆう\t上海\n佐藤 一郎\tさとう　いちろう\tViệt🦀\n山田　花子\tやまだ はなこ\t서울'
 else
     test "$actual" = $'氏名\tよみ\t住所\n青木\tあおき\t上海\n佐藤\tさとう\tViệt🦀\n山田\tやまだ\t서울'
@@ -35,7 +37,8 @@ with zipfile.ZipFile(sys.argv[1]) as book:
     shared = []
     if 'xl/sharedStrings.xml' in book.namelist():
         shared = list(ET.fromstring(book.read('xl/sharedStrings.xml')))
-    for index, reading in enumerate([None, 'あおき', 'さとう', 'やまだ'], 1):
+    readings = ['ｺｰﾉ', 'こまつ', 'すゞき'] if sys.argv[2] == 'kana' else ['あおき', 'さとう', 'やまだ']
+    for index, reading in enumerate([None, *readings], 1):
         c = sheet.find(f".//{{*}}c[@r='A{index}']")
         value = shared[int(c.findtext('{*}v'))] if c.get('t') == 's' else c
         runs = value.findall('.//{*}rPh')

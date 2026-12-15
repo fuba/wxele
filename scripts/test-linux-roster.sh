@@ -31,6 +31,8 @@ elif [[ $roster_mode == break || $roster_mode == inline ]]; then
     printf '氏名,住所,備考\n青木,%s,確認済み\n山田,大阪,不要\n' "$address" >"$scratch/input.csv"
 elif [[ $roster_mode == paste ]]; then
     printf '氏名,住所,備考\n青木,東京,確認済み\n山田,大阪,不要\n' >"$scratch/input.csv"
+elif [[ $roster_mode == kana ]]; then
+    printf '氏名,よみ,住所\n小松,こまつ,서울\n鈴木,すゞき,Việt🦀\n高野,ｺｰﾉ,上海\n' >"$scratch/input.csv"
 elif [[ $roster_mode == names ]]; then
     printf '氏名,よみ,住所\n山田　花子,やまだ はなこ,서울\n佐藤 一郎,さとう　いちろう,Việt🦀\n青木　優,あおき ゆう,上海\n' >"$scratch/input.csv"
 else

@@ -34990,6 +34990,8 @@ mod format_editor_tests {
             (2, "山田", "やまだ", "大阪"),
             (3, "青木", "ｱｵｷ", "東京"),
             (4, "青樹", "あおき", "京都"),
+            (5, "小松", "コマツ", "福岡"),
+            (6, "高野", "ｺｰﾉ", "札幌"),
         ] {
             let c = ss[0].ensure_cell(r, 1);
             c.input = name.into();
@@ -35005,7 +35007,7 @@ mod format_editor_tests {
         }
         app.doc_mut().recalculate();
         app.sync_cell();
-        app.select_cells((1, 1), (4, 2));
+        app.select_cells((1, 1), (6, 2));
         let _ = app.update(Message::SortHeader(true));
         let _ = app.update(Message::SortReading(true));
         let _ = app.update(Message::Sort(true));
@@ -35019,8 +35021,13 @@ mod format_editor_tests {
             assert_eq!(cells["B2"].input, "東京");
             assert_eq!(cells["A3"].input, "青樹");
             assert_eq!(cells["B3"].input, "京都");
-            assert_eq!(cells["A4"].phonetic_text.as_deref(), Some("やまだ"));
-            assert_eq!(cells["B4"].input, "大阪");
+            assert_eq!(cells["A4"].input, "高野");
+            assert_eq!(cells["A4"].phonetic_text.as_deref(), Some("ｺｰﾉ"));
+            assert_eq!(cells["B4"].input, "札幌");
+            assert_eq!(cells["A5"].input, "小松");
+            assert_eq!(cells["B5"].input, "福岡");
+            assert_eq!(cells["A6"].phonetic_text.as_deref(), Some("やまだ"));
+            assert_eq!(cells["B6"].input, "大阪");
         };
         check(app.doc());
         let path = std::env::temp_dir().join(format!("{}.xlsx", new_chart_id()));

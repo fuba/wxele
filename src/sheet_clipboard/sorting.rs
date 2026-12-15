@@ -503,6 +503,18 @@ fn rearrange(
     Ok(if unique { removed } else { 1 })
 }
 
+// Called after decomposition of voiced kana and expansion of small kana.
+fn kana_vowel(kana: char) -> Option<char> {
+    match kana {
+        'あ' | 'か' | 'さ' | 'た' | 'な' | 'は' | 'ま' | 'や' | 'ら' | 'わ' => Some('あ'),
+        'い' | 'き' | 'し' | 'ち' | 'に' | 'ひ' | 'み' | 'り' | 'ゐ' => Some('い'),
+        'う' | 'く' | 'す' | 'つ' | 'ぬ' | 'ふ' | 'む' | 'ゆ' | 'る' => Some('う'),
+        'え' | 'け' | 'せ' | 'て' | 'ね' | 'へ' | 'め' | 'れ' | 'ゑ' => Some('え'),
+        'お' | 'こ' | 'そ' | 'と' | 'の' | 'ほ' | 'も' | 'よ' | 'ろ' | 'を' => Some('お'),
+        _ => None,
+    }
+}
+
 // Keep unannotated parts of names. Spreadsheet phonetic offsets count UTF-16 units.
 fn reading_key(cell: &Cell) -> (String, Vec<u8>) {
     let mut value = cell.value.clone();
@@ -533,6 +545,14 @@ fn reading_key(cell: &Cell) -> (String, Vec<u8>) {
         let kana = match ch {
             'ァ'..='ヶ' | 'ヽ' | 'ヾ' => char::from_u32(ch as u32 - 0x60).unwrap(),
             _ => ch,
+        };
+        // Compare the sound of a prolonged vowel, including after a digraph.
+        // NFD represents a voiced iteration mark as ゝ followed by dakuten.
+        let prior = primary.chars().next_back();
+        let kana = match kana {
+            'ー' => prior.and_then(kana_vowel).unwrap_or(kana),
+            'ゝ' => prior.filter(|c| matches!(*c, 'あ'..='ん')).unwrap_or(kana),
+            _ => kana,
         };
         let large = match kana {
             'ぁ' => 'あ',
@@ -578,6 +598,15 @@ fn partial_reading_keys_keep_unannotated_text_and_normalize_kana() {
         })
     };
     assert_eq!(key("ｶﾞ"), key("が"));
+    assert!(key("コート") < key("コマ"));
+    assert_eq!(key("ｷｬｰ"), key("きゃあ"));
+    assert_eq!(key("シール"), key("しいる"));
+    assert_eq!(key("ヴーー"), key("ゔうう"));
+    assert_eq!(key("ケーキ"), key("けえき"));
+    assert_eq!(key("ポート"), key("ぽおと"));
+    assert_eq!(key("すゞき"), key("スズキ"));
+    assert_eq!(key("サヽキ"), key("ささき"));
+    assert_eq!(key("ーAーんー🦀ー").0, "ーaーんー🦀ー");
     assert!(key("は") < key("ば") && key("ば") < key("ぱ"));
 }
 
