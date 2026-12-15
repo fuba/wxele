@@ -48,22 +48,91 @@ with zipfile.ZipFile(sys.argv[1]) as src, zipfile.ZipFile(sys.argv[2], "w") as d
         dst.writestr(name, data)
 PY
 fi
+if [[ ${2:-} == stable-controls ]]; then
+    book="$scratch/controls.xlsx"
+    python3 - "$book" <<'PY'
+import sys, zipfile
+sheet = """<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<sheetData>
+<row r="1"><c r="A1" t="inlineStr"><is><t>商品</t></is></c></row>
+<row r="2"><c r="A2" t="inlineStr" ph="1"><is><t>鉛筆</t>
+<rPh sb="0" eb="2"><t>えんぴつ</t></rPh>
+<phoneticPr fontId="0" type="Hiragana" alignment="center"/></is></c>
+<c r="B2"><v>2</v></c><c r="C2"><v>300</v></c></row>
+<row r="3"><c r="A3" t="inlineStr"><is><t>手帳</t></is></c>
+<c r="B3"><v>3</v></c><c r="C3"><v>750</v></c></row>
+</sheetData>
+<dataValidations count="1"><dataValidation type="list" sqref="B2:B3">
+<formula1>"1,2,3"</formula1></dataValidation></dataValidations>
+</worksheet>"""
+with zipfile.ZipFile("examples/売上集計.xlsx") as src, zipfile.ZipFile(sys.argv[1], "w") as dst:
+    for name in src.namelist():
+        dst.writestr(name, sheet if name == "xl/worksheets/wxele-sheet1.xml" else src.read(name))
+PY
+fi
 "$binary" --open "$book" &
 app=$!
 trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; rm -rf -- "$scratch"' EXIT
 window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
-xdotool windowsize --sync "$window" 1460 940
+width=1460
+xdotool windowsize --sync "$window" "$width" 940
+# The right edge is independent of optional reading, note and validation buttons.
+sum_x=$((width - 40))
+aggregate_x=$((width - 126))
 sleep 1
+if [[ ${2:-} == stable-controls ]]; then
+    # Change the optional buttons repeatedly, without moving the click target.
+    for width in 1460 960; do
+        if [[ $width == 960 ]]; then
+            height=600
+            y=111
+        else
+            height=940
+            y=167
+        fi
+        xdotool windowsize --sync "$window" "$width" "$height"
+        sleep .6
+        for target in names numbers blank pair sum; do
+            case "$target" in
+                names) keys=(Down shift+Down); expected=2; option=4 ;;
+                numbers) keys=(Right Down shift+Down); expected=2.5; option=0 ;;
+                blank) keys=(Right Down Down Down); expected=2.5; option=0 ;;
+                pair) keys=(Down shift+Down shift+Right); expected=$'2\t2'; option=4 ;;
+                sum) keys=(Right Right Down Down Down); expected=1050 ;;
+            esac
+            xdotool key --delay 140 ctrl+Home "${keys[@]}"
+            sleep .35
+            if [[ $target == sum ]]; then
+                xdotool mousemove --window "$window" "$((width - 40))" "$y" sleep .2 click 1
+            else
+                xdotool mousemove --window "$window" "$((width - 126))" "$y" sleep .2 click 1
+                sleep .35
+                xdotool mousemove --window "$window" "$((width - 126))" "$((y + 25 + option * 25))" sleep .2 click 1
+            fi
+            sleep .6
+            printf 'not copied' | xclip -selection clipboard -in
+            sleep .15
+            xdotool key ctrl+c
+            sleep .4
+            actual=$(timeout 3 xclip -selection clipboard -o)
+            printf 'width=%s %s: %s\n' "$width" "$target" "$actual"
+            test "$actual" = "$expected"
+            xdotool key ctrl+z
+            sleep .45
+        done
+    done
+    exit 0
+fi
 if [[ ${2:-} == aggregate-units ]]; then
     # Average two whole-yen amounts. The result needs fractional precision.
     xdotool key --delay 190 ctrl+Home Right Down shift+Down ctrl+shift+4
     sleep 0.4
     xdotool key --delay 180 ctrl+Home ctrl+a
     sleep 0.6
-    xdotool mousemove --window "$window" 1255 167 click 1
+    xdotool mousemove --window "$window" "$aggregate_x" 167 click 1
     sleep 0.4
-    xdotool mousemove --window "$window" 1255 192
+    xdotool mousemove --window "$window" "$aggregate_x" 192
     sleep 0.3
     xdotool click 1
     sleep 0.7
@@ -84,10 +153,7 @@ PY
     exit 0
 fi
 if [[ ${2:-} == counta || ${2:-} == counta-* ]]; then
-    aggregate_x=1255
     if [[ $2 == counta-below ]]; then
-        # With a blank cell selected the column ruby action is absent.
-        aggregate_x=1350
         xdotool key --delay 180 ctrl+Home Down Down Down Down
     elif [[ $2 == counta-cleared || $2 == counta-table ]]; then
         xdotool key --delay 180 ctrl+Home shift+Down shift+Down shift+Down
@@ -149,9 +215,9 @@ if [[ ${2:-} == aggregates ]]; then
     for option in 0 1 2 3; do
         xdotool key --delay 180 ctrl+Home ctrl+a
         sleep 0.4
-        xdotool mousemove --window "$window" 1255 167 click 1
+        xdotool mousemove --window "$window" "$aggregate_x" 167 click 1
         sleep 0.4
-        xdotool mousemove --window "$window" 1255 "$((192 + option * 25))"
+        xdotool mousemove --window "$window" "$aggregate_x" "$((192 + option * 25))"
         sleep 0.25
         xdotool click 1
         sleep 0.7
@@ -248,7 +314,7 @@ xdotool mousemove --window "$window" 85 225 click 1
 sleep 0.4
 xdotool key ctrl+a
 sleep 0.4
-xdotool mousemove --window "$window" 1345 167
+xdotool mousemove --window "$window" "$sum_x" 167
 sleep 0.2
 xdotool click 1
 sleep 0.6

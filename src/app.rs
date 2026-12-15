@@ -73333,6 +73333,25 @@ impl App {
                                     container(text(signature).size(13)).padding(6).style(container::rounded_box),
                                     widget::tooltip::Position::Bottom,
                                 )),
+                            // Put contextual tools before the fixed right edge so selecting
+                            // a name, a blank or a two-column range never shifts the totals.
+                            {
+                                let (_, left, _, right) = self.selected_range();
+                                (!editing_formula && right == left + 1 && !self.doc().read_only && self.cell_clipboard_available()).then(|| {
+                                    let id = crate::ui_abi::FORMULA_RUBY_COLUMN;
+                                    widget::tooltip(
+                                        button(text(ui_runtime::formula_bar_label(id, false)).size(13))
+                                            .padding([4, 6])
+                                            .style(|_, status| ribbon::toolbar_button(status))
+                                            .on_press(Message::AddColumnRuby),
+                                        container(text(ui_runtime::formula_bar_label(id, true)).size(12))
+                                            .padding(6).style(container::rounded_box),
+                                        widget::tooltip::Position::Bottom,
+                                    )
+                                })
+                            },
+                            ruby_preview.filter(|_| !editing_formula),
+                            note_preview.filter(|_| !editing_formula),
                             (!editing_formula && editable && self.cell_clipboard_available() && !self.ruby_preedit)
                                 .then(|| self.list_choices()).flatten().map(|items| {
                                     widget::pick_list(items, None::<String>, Message::ChooseListValue)
@@ -73354,7 +73373,8 @@ impl App {
                                 )
                             }),
                             (!editing_formula).then(|| widget::tooltip(
-                                button(text("Σ 合計").size(13))
+                                button(text("Σ 合計").size(13).width(Length::Fill).align_x(iced::Alignment::Center))
+                                    .width(68)
                                     .padding([4, 6])
                                     .style(|_, status| ribbon::toolbar_button(status))
                                     .on_press_maybe((!self.doc().read_only && self.cell_clipboard_available())
@@ -73367,23 +73387,6 @@ impl App {
                                     .padding(6).style(container::rounded_box),
                                 widget::tooltip::Position::Bottom,
                             )),
-                            {
-                                let (_, left, _, right) = self.selected_range();
-                                (!editing_formula && right == left + 1 && !self.doc().read_only && self.cell_clipboard_available()).then(|| {
-                                    let id = crate::ui_abi::FORMULA_RUBY_COLUMN;
-                                    widget::tooltip(
-                                        button(text(ui_runtime::formula_bar_label(id, false)).size(13))
-                                            .padding([4, 6])
-                                            .style(|_, status| ribbon::toolbar_button(status))
-                                            .on_press(Message::AddColumnRuby),
-                                        container(text(ui_runtime::formula_bar_label(id, true)).size(12))
-                                            .padding(6).style(container::rounded_box),
-                                        widget::tooltip::Position::Bottom,
-                                    )
-                                })
-                            },
-                            ruby_preview.filter(|_| !editing_formula),
-                            note_preview.filter(|_| !editing_formula),
                         ]
                         .spacing(5)
                         .align_y(iced::Alignment::Center),
