@@ -47,6 +47,8 @@ keys() {
 printf '商品,数量,社内用\n鉛筆,12,PRIVATE\n手帳,24,OMIT\n' >"$scratch/source.csv"
 if [[ ${3:-} == last-column ]]; then
     printf '月,一月,二月,,\n数量,12,24,,37\n社内用,PRIVATE,OMIT,,\n' >"$scratch/source.csv"
+elif [[ ${3:-} == both ]]; then
+    printf '月,一月,二月,,,\n数量,12,24,,37,\n,,,,,\n,31,,,51,\n,,,,,PRIVATE\n' >"$scratch/source.csv"
 fi
 launch "$scratch/source.csv" --ribbon "ページ レイアウト"
 keys ctrl+Home shift+Right shift+Right shift+Down shift+Down
@@ -56,19 +58,27 @@ click() {
     xdotool click 1
     sleep 0.6
 }
-if [[ ${3:-} == last-column ]]; then
-    keys ctrl+Home shift+Down
-    click 1025 59
+if [[ ${3:-} == last-column || ${3:-} == both ]]; then
+    if [[ $3 == both ]]; then
+        keys ctrl+Home shift+Down shift+Right
+        click 1078 59
+    else
+        keys ctrl+Home shift+Down
+        click 1025 59
+    fi
     book="$scratch/book.xlsx"
     save_changed_workbook "$book"
     "$binary" --export-print "$book" "$scratch/before.pdf"
+    if [[ $3 == both ]]; then
+        keys ctrl+Home Down Down Down 0 Return
+    fi
     keys ctrl+Home Right Right Right Right 4 Return
     save_changed_workbook "$book"
     "$binary" --export-print "$book" "$scratch/after.pdf"
     keys ctrl+Home Right Right Right Right Delete
     save_changed_workbook "$book"
     "$binary" --export-print "$book" "$scratch/removed.pdf"
-    python3 -B - "$scratch" <<'PY'
+    python3 -B - "$scratch" "$3" <<'PY'
 from pathlib import Path
 import runpy, sys, zipfile, xml.etree.ElementTree as ET
 root = Path(sys.argv[1])
@@ -82,6 +92,9 @@ for mode in ['before', 'after', 'removed']:
     text = ''.join(v for v in commands(root/(mode+'.pdf')) if isinstance(v,str))
     print(mode, text)
     expected = '月一月二月4数量122437' if mode == 'after' else '月一月二月数量1224'
+    if sys.argv[2] == 'both':
+        assert formula.count('LOOKUP(') == 2 and 'COLUMNS(' in formula
+        expected += dict(before='', after='03151', removed='031')[mode]
     assert text == expected, text
 PY
     exit 0
@@ -122,7 +135,7 @@ click 485 79
 click 485 137
 keys ctrl+p
 click 23 270
-click 1150 59
+click 1193 59
 book="$scratch/book.$BOOK_EXT"
 save_changed_workbook "$book"
 "$binary" --inspect "$book" > "$scratch/guarded.json"
@@ -134,7 +147,7 @@ assert settings["range"] == "A1:C3", settings["range"]
 print("Repeated heading protected from exclusion.")
 PY
 click 255 243
-click 1150 59
+click 1193 59
 save_changed_workbook "$book"
 "$binary" --inspect "$book" > "$scratch/result.json"
 "$binary" --export-print "$book" "$scratch/filtered.pdf"

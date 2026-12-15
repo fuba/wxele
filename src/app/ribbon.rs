@@ -12111,7 +12111,7 @@ impl App {
                 let print_control = |item, message| {
                     let spec = ui_runtime::print_button(item);
                     let (enabled, selected) = print_state(item);
-                    let enabled = enabled && !(matches!(item, PrintButton::LastDataRow | PrintButton::LastDataColumn)
+                    let enabled = enabled && !(matches!(item, PrintButton::LastDataRow | PrintButton::LastDataColumn | PrintButton::ExpandPrintArea)
                         && self.is_legacy_xls());
                     described_command(spec, enabled.then_some(message))
                         .style(move |_, status| command_style(status, selected))
@@ -12356,6 +12356,10 @@ impl App {
                                     hint(
                                         print_control(PrintButton::LastDataColumn, Message::PrintThroughLastColumn),
                                         "先頭行の最終入力列まで、選択した行数で印刷します。空欄のみなら左端列を印刷します（XLSX）。",
+                                    ),
+                                    hint(
+                                        print_control(PrintButton::ExpandPrintArea, Message::ExpandPrintArea),
+                                        "選択範囲を残し、左端列の最終入力行と先頭行の最終入力列まで印刷範囲を自動で広げます（XLSX）。",
                                     ),
                                     print_command(PrintButton::ApplySettings, Message::ApplyPrintRange),
                                     hint(

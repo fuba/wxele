@@ -4884,6 +4884,11 @@ pub extern "C" fn print_button(index: u32, part: u32) -> u64 {
         line(13, 3, 13, 23),
         line(3, 13, 23, 13),
     ];
+    static EXPAND_PRINT_AREA_ICON: [[u8; 5]; 7] = [
+        rectangle(2, 2, 10, 10),
+        line(13, 7, 22, 7), line(18, 3, 22, 7), line(18, 11, 22, 7),
+        line(7, 13, 7, 22), line(3, 18, 7, 22), line(11, 18, 7, 22),
+    ];
     static LAST_DATA_COLUMN_ICON: [[u8; 5]; 5] = [
         rectangle(2, 3, 4, 18), line(8, 12, 18, 12),
         line(13, 7, 18, 12), line(13, 17, 18, 12), line(21, 3, 21, 21),
@@ -4931,6 +4936,7 @@ pub extern "C" fn print_button(index: u32, part: u32) -> u64 {
         ApplySettings | ApplyBreaks | ApplyRepeatTitles => "適用",
         LastDataRow => "最終行",
         LastDataColumn => "最終列",
+        ExpandPrintArea => "縦横",
         SelectionRange => "選択を指定",
         AddSelectionRange => "選択を追加",
         ExcludeSelectionRange => "選択を除外",
@@ -4960,6 +4966,7 @@ pub extern "C" fn print_button(index: u32, part: u32) -> u64 {
             ChartFillPage => return icon_descriptor(&FILL_PAGE_ICON),
             ChartProportional => return icon_descriptor(&PROPORTIONAL_ICON),
             ChartActualSize => FileCommand::NewDocument,
+            ExpandPrintArea => return icon_descriptor(&EXPAND_PRINT_AREA_ICON),
             LastDataColumn => return icon_descriptor(&LAST_DATA_COLUMN_ICON),
             LastDataRow => return icon_descriptor(&LAST_DATA_ROW_ICON),
             SelectionRange => return icon_descriptor(&RANGE_ICON),

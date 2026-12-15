@@ -1763,6 +1763,7 @@ pub enum PrintButton {
     FitOnePage,
     LastDataRow,
     LastDataColumn,
+    ExpandPrintArea,
 }
 
 impl PrintButton {
@@ -1774,7 +1775,7 @@ impl PrintButton {
     ];
     pub const HAS_BREAKS_FLAG: u32 = 1 << (2 * Self::BREAK_SELECTIONS.len());
     pub const UNSUPPORTED_TITLES_FLAG: u32 = Self::HAS_BREAKS_FLAG << 1;
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 32] = [
         Self::Scale,
         Self::ActualSize,
         Self::PaperDimensions,
@@ -1806,6 +1807,7 @@ impl PrintButton {
         Self::FitOnePage,
         Self::LastDataRow,
         Self::LastDataColumn,
+        Self::ExpandPrintArea,
     ];
 }
 

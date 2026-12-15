@@ -8356,6 +8356,36 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn expanding_print_area_keeps_selected_minimum_and_tracks_both_axes_after_save() {
+        let mut app = app();
+        let bounds = |doc: &Document| {
+            let Content::Sheets(ss) = &doc.content else { unreachable!() };
+            formats::xlsx::print_regions(doc.package.as_deref(), 0, &ss[0], ss).unwrap().areas
+        };
+        app.selected = (5, 4);
+        app.end = (3, 2);
+        let _ = app.update(Message::ExpandPrintArea);
+        assert_eq!(bounds(app.doc()), [PrintRegion::Cells((3, 2, 5, 4))], "{}", app.status);
+        let _ = app.update(Message::Undo);
+        assert!(app.settings().range.is_empty());
+        let _ = app.update(Message::Redo);
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        ss[0].ensure_cell(3, 7).input = "四月".into();
+        ss[0].ensure_cell(10, 2).input = "0".into();
+        ss[0].ensure_cell(14, 9).input = "対象外".into();
+        app.doc_mut().recalculate();
+        let mut doc = formats::xlsx::read(formats::xlsx::write(app.doc()).unwrap()).unwrap();
+        doc.recalculate();
+        assert_eq!(bounds(&doc), [PrintRegion::Cells((3, 2, 10, 7))]);
+        for (row, col, expected) in [(3, 7, (3, 2, 10, 4)), (10, 2, (3, 2, 5, 4))] {
+            let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+            ss[0].ensure_cell(row, col).set_input(String::new());
+            doc.recalculate();
+            assert_eq!(bounds(&doc), [PrintRegion::Cells(expected)]);
+        }
+    }
+
+    #[test]
     fn last_column_command_tracks_header_gaps_save_and_history() {
         let mut app = app();
         let area = |doc: &Document| {
@@ -42824,6 +42854,7 @@ pub enum Message {
     UseSelectionAsPrintRange,
     PrintThroughLastRow,
     PrintThroughLastColumn,
+    ExpandPrintArea,
     AddSelectionToPrintRange,
     ExcludeSelectionFromPrintRange,
     Header(String),
@@ -60320,7 +60351,7 @@ impl App {
                 self.persist();
             }
             Message::PrintRange(s) => self.print_range_draft = s,
-            Message::PrintThroughLastRow | Message::PrintThroughLastColumn => {
+            Message::PrintThroughLastRow | Message::PrintThroughLastColumn | Message::ExpandPrintArea => {
                 if self.doc().read_only || self.is_legacy_xls() {
                     return Task::none();
                 }
@@ -60335,29 +60366,37 @@ impl App {
                 let (top, left, bottom, right) = area;
                 let anchor = format!("${}${top}", column_heading(left, false));
                 let limits = self.doc().sheet_cell_limits();
-                // Reference both the anchor and the fixed dimension so insertions
-                // and deletions move them with the form.
-                self.print_range_draft = if matches!(message, Message::PrintThroughLastColumn) {
-                    if top == 1 && bottom == limits.0 {
-                        self.status = "印刷する行をセル範囲または行見出しで選択してください".into();
-                        return Task::none();
-                    }
-                    let row = PrintRegion::Rows(top, top).reference(true);
-                    let side = PrintRegion::Cells((top, left, bottom, left)).reference(true);
-                    format!(
-                        r#"OFFSET({anchor},0,0,ROWS({side}),MAX(1,IFERROR(LOOKUP(2,1/({row}<>""),COLUMN({row})),0)-COLUMN({anchor})+1))"#
-                    )
-                } else {
-                    if left == 1 && right == limits.1 {
-                        self.status = "印刷する列をセル範囲または列見出しで選択してください".into();
-                        return Task::none();
-                    }
+                let both = matches!(message, Message::ExpandPrintArea);
+                let grow_down = both || matches!(message, Message::PrintThroughLastRow);
+                let grow_right = both || matches!(message, Message::PrintThroughLastColumn);
+                if grow_right && top == 1 && bottom == limits.0 {
+                    self.status = "印刷する行をセル範囲または行見出しで選択してください".into();
+                    return Task::none();
+                }
+                if grow_down && left == 1 && right == limits.1 {
+                    self.status = "印刷する列をセル範囲または列見出しで選択してください".into();
+                    return Task::none();
+                }
+                // Use references so the minimum dimensions move with structural edits.
+                let side = PrintRegion::Cells((top, left, bottom, left)).reference(true);
+                let header = PrintRegion::Cells((top, left, top, right)).reference(true);
+                let mut height = format!("ROWS({side})");
+                let mut width = format!("COLUMNS({header})");
+                if grow_down {
                     let column = PrintRegion::Columns(left, left).reference(true);
-                    let header = PrintRegion::Cells((top, left, top, right)).reference(true);
-                    format!(
-                        r#"OFFSET({anchor},0,0,MAX(1,IFERROR(LOOKUP(2,1/({column}<>""),ROW({column})),0)-ROW({anchor})+1),COLUMNS({header}))"#
-                    )
-                };
+                    let minimum = if both { height.as_str() } else { "1" };
+                    height = format!(
+                        r#"MAX({minimum},IFERROR(LOOKUP(2,1/({column}<>""),ROW({column})),0)-ROW({anchor})+1)"#
+                    );
+                }
+                if grow_right {
+                    let row = PrintRegion::Rows(top, top).reference(true);
+                    let minimum = if both { width.as_str() } else { "1" };
+                    width = format!(
+                        r#"MAX({minimum},IFERROR(LOOKUP(2,1/({row}<>""),COLUMN({row})),0)-COLUMN({anchor})+1)"#
+                    );
+                }
+                self.print_range_draft = format!("OFFSET({anchor},0,0,{height},{width})");
                 return self.update(Message::ApplyPrintRange);
             }
             Message::UseSelectionAsPrintRange => {
