@@ -114,6 +114,29 @@ kill "$app"
 wait "$app" || true
 launch_saved
 check $'20\n30'
+# Copy F2:F3 to G2:G3, shifting quantity B to price C. Move the
+# result to H2:H3 without shifting that reference a second time.
+xdotool key --delay 170 ctrl+Home Down Right Right Right Right Right Right ctrl+v
+sleep 0.8
+select_array
+xdotool key --delay 140 ctrl+Home Down Right Right Right Right Right Right shift+Down
+sleep 0.4
+check $'3000\n7500'
+xdotool key ctrl+x
+sleep 0.6
+xdotool key --delay 140 ctrl+Home Down Right Right Right Right Right Right Right ctrl+v
+sleep 0.8
+save_changed_workbook "$scratch/book.xlsx"
+"$binary" --inspect "$scratch/book.xlsx" >"$scratch/moved.json"
+python3 - "$scratch/moved.json" <<'PY'
+import json, sys
+sheet = json.load(open(sys.argv[1], encoding='utf-8'))['content']['Sheets'][0]
+assert sheet['result_ranges'] == {'F2': [2,6,3,6], 'H2': [2,8,3,8]}, sheet.get('result_ranges')
+assert sheet['cells']['H2']['input'] == '=C2:C3*10'
+assert sheet['cells']['H3']['display'] == '7500'
+print("Copied and moved a complete array with adjusted references.")
+PY
+select_array
 xdotool key Delete
 sleep 0.6
 save_changed_workbook "$scratch/book.xlsx"
@@ -121,7 +144,7 @@ save_changed_workbook "$scratch/book.xlsx"
 python3 - "$scratch/cleared.json" <<'PY'
 import json, sys
 sheet = json.load(open(sys.argv[1], encoding="utf-8"))["content"]["Sheets"][0]
-assert not sheet.get("result_ranges")
+assert sheet["result_ranges"] == {"H2": [2,8,3,8]}
 for key in ("F2", "F3"):
     assert not sheet["cells"].get(key, {}).get("input")
 assert sheet["cells"]["E3"]["display"] == "1500"

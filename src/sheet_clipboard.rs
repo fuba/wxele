@@ -95,6 +95,8 @@ pub struct CopyBuffer {
     // Original coordinates for formula translation in a transposed paste.
     transpose_source: Option<(Vec<u32>, u32)>,
     compact_merges: Vec<PrintArea>,
+    arrays: Vec<PrintArea>,
+    incomplete_array: bool,
     column_widths: Vec<f32>,
     row_min_twips: Vec<u16>,
     header_rows: usize,
@@ -109,6 +111,35 @@ pub struct CopyBuffer {
     text: String,
     pub(crate) cut: bool,
     pub(crate) cut_finished: bool,
+}
+
+// A pasted array owns the whole rectangle. Its children are cached results,
+// never independent input formulas or references to source worksheet XML.
+fn attach_array(sheet: &mut Sheet, area @ (a, b, z, d): PrintArea) -> Result<()> {
+    let anchor = address(a, b);
+    for r in a..=z {
+        for c in b..=d {
+            let key = address(r, c);
+            let cell = sheet.cells.get_mut(&key).ok_or("配列数式のセルがありません")?;
+            if key == anchor && !cell.input.starts_with('=') {
+                return Err("配列数式の先頭セルが不正です".into());
+            }
+            cell.source_sheet_part = None;
+            cell.source_address = Some(key);
+            cell.original_input = Some(cell.input.clone());
+        }
+    }
+    sheet.fixed_arrays.insert(anchor.clone());
+    sheet.result_ranges.insert(anchor, area);
+    Ok(())
+}
+
+fn verify_arrays(doc: &Document, index: usize, groups: &[PrintArea]) -> Result<()> {
+    let sheet = &sheets(doc)?[index];
+    if groups.iter().any(|&(a, b, _, _)| !sheet.calculated_array_cells.contains(&address(a, b))) {
+        return Err("貼り付け先の配列数式を再計算できません。範囲や参照を確認してください".into());
+    }
+    Ok(())
 }
 
 struct FillPlacement<'a> {
@@ -677,6 +708,43 @@ fn full_paste_keeps_empty_destinations_sparse_and_clears_existing_values() {
     assert_eq!(sheet.cell(4, 1).unwrap().input, "東京");
     assert!(sheet.cell(4, 2).is_none());
     assert!(sheet.cell(5, 2).unwrap().input.is_empty());
+}
+
+#[test]
+fn fixed_arrays_survive_repeated_copies_moves_and_reopening() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(book) = &mut doc.content else { unreachable!() };
+    let sheet = &mut book[0];
+    for r in 1..=6 {
+        sheet.ensure_cell(r, 1).input = r.to_string();
+    }
+    sheet.ensure_cell(1, 2).input = "=A1:A2*10".into();
+    sheet.ensure_cell(2, 2).input = "20".into();
+    sheet.ensure_cell(1, 4).input = "=B2".into();
+    attach_array(sheet, (1, 2, 2, 2)).unwrap();
+    doc.recalculate();
+    let partial = CopyBuffer::copy(&doc, 0, (1, 2, 1, 2)).unwrap();
+    assert!(partial.paste(&mut doc, 0, (5, 2), true).is_err());
+    assert!(move_range(&mut doc, 0, (2, 2, 2, 2), (5, 2)).is_err());
+    let copy = CopyBuffer::copy(&doc, 0, (1, 2, 2, 2)).unwrap();
+    copy.paste_in_selection(&mut doc, 0, (3, 2, 6, 2), (3, 2), true, None).unwrap();
+    assert_eq!(sheets(&doc).unwrap()[0].cells["B6"].value, "60");
+    assert_eq!(sheets(&doc).unwrap()[0].cells["B3"].input, "=A3:A4*10");
+    assert!(move_range(&mut doc, 0, (1, 2, 2, 2), (2, 2)).is_err());
+    let path = std::env::temp_dir().join(format!("wxele-array-move-{}.xlsx", new_chart_id()));
+    formats::save(&mut doc, &path).unwrap();
+    move_range(&mut doc, 0, (1, 2, 2, 2), (1, 3)).unwrap();
+    move_range(&mut doc, 0, (1, 1, 2, 1), (1, 5)).unwrap();
+    formats::save(&mut doc, &path).unwrap();
+    let reopened = formats::open(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let sheet = &sheets(&reopened).unwrap()[0];
+    assert_eq!(sheet.result_ranges["C1"], (1, 3, 2, 3));
+    assert_eq!(sheet.result_ranges.len(), 3);
+    assert_eq!(sheet.cells["C1"].input, "=E1:E2*10");
+    assert_eq!(sheet.cells["D1"].input, "=C2");
+    assert_eq!(sheet.cells["D1"].value, "20");
+    assert_eq!(sheet.cells["B6"].value, "60");
 }
 
 #[test]
@@ -1267,7 +1335,28 @@ impl CopyBuffer {
         } else {
             Vec::new()
         };
+        let mut arrays = Vec::new();
+        let mut incomplete_array = false;
+        for (anchor, &group) in &s.result_ranges {
+            if !overlaps(original, group) {
+                continue;
+            }
+            let start = source_rows.partition_point(|r| *r < group.0);
+            let end = source_rows.partition_point(|r| *r <= group.2);
+            if start == end {
+                continue;
+            }
+            if !contains(original, group) || end - start != (group.2 - group.0 + 1) as usize
+                || !s.fixed_arrays.contains(anchor) || !s.calculated_array_cells.contains(anchor)
+            {
+                incomplete_array = true;
+            } else {
+                arrays.push(group);
+            }
+        }
         let mut buffer = Self {
+            arrays,
+            incomplete_array,
             row_min_twips,
             header_rows,
             area,
@@ -1293,6 +1382,8 @@ impl CopyBuffer {
     pub(crate) fn validate_cut_source(&self, doc: &Document, index: usize) -> Result<()> {
         let current = Self::copy(doc, index, self.area)?;
         if current.area != self.area
+            || current.arrays != self.arrays
+            || current.incomplete_array != self.incomplete_array
             || current.merges != self.merges
             || serde_json::to_vec(&current.cells).map_err(|e| e.to_string())?
                 != serde_json::to_vec(&self.cells).map_err(|e| e.to_string())?
@@ -1644,6 +1735,9 @@ impl CopyBuffer {
         same_document: bool,
         visible: Option<&std::collections::BTreeSet<u32>>,
     ) -> Result<PrintArea> {
+        if !self.arrays.is_empty() || self.incomplete_array {
+            return Err("配列数式の行列を入れ替えるには値のみをコピーしてください".into());
+        }
         if self.cut {
             return Err("切り取った範囲は行列を入れ替えられません".into());
         }
@@ -1893,6 +1987,16 @@ impl CopyBuffer {
             Some(rows) => row_bands(rows, left, right),
             None => vec![area],
         };
+        for &band in &bands {
+            dest.check_result_range(band)?;
+        }
+        if self.incomplete_array {
+            return Err("配列数式は範囲全体をコピーするか、値のみ貼り付けてください".into());
+        }
+        if !self.arrays.is_empty() && doc.is_legacy_xls() {
+            return Err("配列数式を XLS に貼り付けるには値のみ貼り付けてください".into());
+        }
+        let mut array_targets = Vec::new();
         let mut merges = merge_ranges(dest)?;
         let intersecting_band = |merge: PrintArea| {
             bands
@@ -2073,6 +2177,15 @@ impl CopyBuffer {
                     rule.priority = priority;
                     new_rules.push(rule);
                 }
+                for &group in self.arrays.iter().filter(|&&g| overlaps(g, slice)) {
+                    if !contains(slice, group) {
+                        return Err("貼り付け先で配列数式が分割されます".into());
+                    }
+                    array_targets.push((
+                        row + group.0 - slice.0, column + group.1 - slice.1,
+                        row + group.2 - slice.0, column + group.3 - slice.1,
+                    ));
+                }
                 for &merge in self.merges.iter().filter(|&&merge| overlaps(merge, slice)) {
                     if !contains(slice, merge) {
                         return Err("コピー先の端が結合セルの途中にあります".into());
@@ -2099,8 +2212,12 @@ impl CopyBuffer {
             s.cells.insert(a, c);
         }
         s.conditional_rules = new_rules;
+        for &group in &array_targets {
+            attach_array(s, group)?;
+        }
         next.dirty = true;
         next.recalculate();
+        verify_arrays(&next, index, &array_targets)?;
         *doc = next;
         Ok(area)
     }

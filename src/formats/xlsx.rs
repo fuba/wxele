@@ -14893,11 +14893,15 @@ fn write_with_print_definitions(
                 && cell.original_input.as_deref() == Some(cell.input.as_str());
             if calculated {
                 c.remove_ns("is", NS);
+                if !sheet.fixed_arrays.contains(addr) {
+                    c.remove_ns("f", NS);
+                }
                 if sheet.fixed_arrays.contains(addr)
                     && let Some(&(a, b, z, d)) = sheet.result_ranges.get(addr)
                     && let Some(formula) = cell.input.strip_prefix('=')
                     && !c.child_ns("f", NS).is_some_and(|f|
-                        f.attr("t") == Some("array") && f.text() == formula)
+                        f.attr("t") == Some("array") && f.text() == formula
+                            && f.attr("ref").and_then(range) == Some((a, b, z, d)))
                 {
                     formula_context.row = r as i32;
                     formula_context.column = col as i32;

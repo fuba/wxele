@@ -87,17 +87,23 @@ pub fn move_range_between(
             }
         }
     }
-    for other in ss {
-        if let Some((package, part)) = doc.package.as_deref().zip(other.source_part.as_deref())
-            && package.get(part)?.child("sheetData").is_some_and(|data| {
-                data.elements().flat_map(|row| row.elements()).any(|cell| {
-                    cell.child("f").is_some_and(|formula| {
-                        matches!(formula.attr("t"), Some("array" | "dataTable" | "shared"))
-                    })
-                })
-            })
-        {
-            return Err("配列・共有数式などがあるブックの範囲移動は未対応です".into());
+    let mut moving_arrays = Vec::new();
+    for (index, other) in ss.iter().enumerate() {
+        for (anchor, &group) in &other.result_ranges {
+            if !other.fixed_arrays.contains(anchor) || !other.calculated_array_cells.contains(anchor) {
+                return Err("保存値に依存する配列数式・データテーブルがあるため移動できません".into());
+            }
+            if index == from && overlaps(source, group) {
+                if !contains(source, group) {
+                    return Err("配列数式の一部は移動できません".into());
+                }
+                moving_arrays.push((anchor.clone(), (
+                    at.0 + group.0 - source.0, at.1 + group.1 - source.1,
+                    at.0 + group.2 - source.0, at.1 + group.3 - source.1,
+                )));
+            } else if index == to && overlaps(destination, group) {
+                return Err("移動先に配列数式があります".into());
+            }
         }
     }
     let mut kept = Vec::new();
@@ -163,6 +169,9 @@ pub fn move_range_between(
             {
                 compiler.check_cell(&input, formula_sheet, row, col)?;
             }
+            if !moving && input != cell.input && sheet.fixed_arrays.contains(&key) {
+                cell.original_input = Some(input.clone());
+            }
             cell.input = input;
             if moving {
                 if from != to && cell.source_sheet_part.is_none() {
@@ -220,7 +229,19 @@ pub fn move_range_between(
             sheet.track_cell_autofit_row(row, col);
         }
     }
+    for (anchor, _) in &moving_arrays {
+        sheets[from].result_ranges.remove(anchor);
+        sheets[from].fixed_arrays.remove(anchor);
+        sheets[from].saved_formula_filter_values.remove(anchor);
+    }
+    for &(_, area) in &moving_arrays {
+        attach_array(&mut sheets[to], area)?;
+    }
     next.recalculate();
+    for (index, sheet) in super::sheets(&next)?.iter().enumerate() {
+        let groups: Vec<_> = sheet.result_ranges.values().copied().collect();
+        verify_arrays(&next, index, &groups)?;
+    }
     move_dynamic_print_settings(doc, &mut next, ss, &formulas)?;
     move_chart_references(&mut next, &formulas)?;
     next.dirty = true;
