@@ -234,16 +234,33 @@ impl App {
         }).ok_or("貼り付け先のセルを選択してください")?;
         let height = values.len();
         let width = values[0].len();
+        let missing = (top + height).saturating_sub(table.rows.len());
+        // Stage the extension before editing runs so an invalid final cell
+        // cannot leave an empty tail or an extra undo checkpoint.
+        let mut extended;
+        let expanded;
+        let (original, plan) = if missing > 0 {
+            let last = table.rows.last().and_then(|r| r.cells.first())
+                .ok_or("表の末尾に行を追加できません")?;
+            extended = self.doc().clone();
+            formats::docx_tables::append_paste_rows(&mut extended, last.paragraphs.start, missing)?;
+            let root = formats::word_document(&extended)?.ok_or("表が見つかりません")?;
+            expanded = formats::docx_tables::read(&root)?;
+            (&extended, &expanded)
+        } else {
+            (self.doc(), plan.as_ref())
+        };
+        let table = table_near(plan, target).ok_or("貼り付け先の表がありません")?;
         let rows = table.rows.get(top..top + height).ok_or("貼り付け先の表に行が足りません")?;
-        let Content::Text(previous) = &self.doc().content else { return Ok(false) };
+        let Content::Text(previous) = &original.content else { return Ok(false) };
         if previous.len() != plan.paragraphs {
             return Err("表の段落構成が変更されています".into());
         }
         // Work on a copy and synchronize all changed runs in one pass. A field
         // or protected run in the final cell must leave earlier cells intact.
-        let mut next = self.doc().clone();
+        let mut next = original.clone();
         let Content::Text(paragraphs) = &mut next.content else { return Ok(false) };
-        let mut changed = false;
+        let mut changed = missing > 0;
         // TSV uses physical columns. A span consumes its anchor and blank
         // placeholders, never the value intended for the next visible cell.
         let scalar = height == 1 && width == 1;
@@ -281,7 +298,7 @@ impl App {
             return Ok(false);
         }
         next.dirty = true;
-        formats::docx_text_edit::synchronize_table_cells(self.doc(), &mut next)?;
+        formats::docx_text_edit::synchronize_table_cells(original, &mut next)?;
         self.checkpoint(false);
         *self.doc_mut() = next;
         self.sync();

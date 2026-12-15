@@ -264,6 +264,23 @@ pub(crate) fn edit_row(
     paragraph: usize,
     edit: crate::model::WordTableRowEdit,
 ) -> Result<usize> {
+    edit_rows(doc, paragraph, edit, None)
+}
+
+pub(crate) fn append_paste_rows(
+    doc: &mut crate::model::Document,
+    paragraph: usize,
+    count: usize,
+) -> Result<usize> {
+    edit_rows(doc, paragraph, crate::model::WordTableRowEdit::Below, Some(count))
+}
+
+fn edit_rows(
+    doc: &mut crate::model::Document,
+    paragraph: usize,
+    edit: crate::model::WordTableRowEdit,
+    paste_count: Option<usize>,
+) -> Result<usize> {
     use crate::model::*;
     let Content::Text(_) = &doc.content else {
         return Err("行の編集は文書の表で使えます".into());
@@ -284,6 +301,14 @@ pub(crate) fn edit_row(
         .ok_or("表のセルにカーソルを置いてください")?;
     let metadata = &plan.tables[table_index];
     let row = &metadata.rows[row_index];
+    if let Some(count) = paste_count {
+        if row_index + 1 != metadata.rows.len() || count == 0 {
+            return Err("表の末尾に行を追加できません".into());
+        }
+        if count > 1000 || count * row.cells.len() > 10000 {
+            return Err("一度に追加できるのは1000行、合計10000セルまでです".into());
+        }
+    }
     let mut cursor = row.cells[0].paragraphs.start;
     let mut markers = std::collections::BTreeMap::new();
     if edit == WordTableRowEdit::Delete {
@@ -414,10 +439,14 @@ pub(crate) fn edit_row(
             if edit == WordTableRowEdit::Below {
                 cursor = row.cells.last().unwrap().paragraphs.end;
             }
-            table.children.insert(
-                position + usize::from(edit == WordTableRowEdit::Below),
-                super::Node::Element(new_row),
-            );
+            if paste_count.is_some() && let Some(pr) = new_row.child_ns_mut("trPr", W) {
+                pr.remove_ns("tblHeader", W);
+                pr.remove_ns("hidden", W);
+            }
+            let at = position + usize::from(edit == WordTableRowEdit::Below);
+            table.children.splice(at..at, std::iter::repeat_n(
+                super::Node::Element(new_row), paste_count.unwrap_or(1),
+            ));
         }
     }
     read(&root)?;

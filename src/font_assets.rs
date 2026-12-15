@@ -100,7 +100,13 @@ pub(crate) fn document_sans_serif(db: &cosmic_text::fontdb::Database) -> Option<
             families: &[Family::SansSerif],
             ..Default::default()
         })
-        .or_else(|| query_named_face(db, "Arial", Query::default()))?;
+        .or_else(|| {
+            // A system database may point its generic family at an absent
+            // font even when a usable sans face is installed.
+            ["Arial", "DejaVu Sans", "Noto Sans", "Noto Sans CJK JP", "Ubuntu"]
+                .into_iter()
+                .find_map(|name| query_named_face(db, name, Query::default()))
+        })?;
     db.face(id)?.families.first().map(|(name, _)| name.as_str())
 }
 
@@ -367,6 +373,8 @@ fn packaged_cjk_face_wins_without_replacing_other_regional_faces() {
     let installed = db.push_face_info(face(Path::new("system/NotoSansCJK-Regular.ttc"), "JP"));
     let korean = db.push_face_info(face(Path::new("system/NotoSansCJK-Regular.ttc"), "KR"));
     let japanese = db.push_face_info(face(&packaged, "JP"));
+    db.set_sans_serif_family("Missing system default");
+    assert_eq!(document_sans_serif(&db), Some("Noto Sans CJK JP"));
     prefer_portable_fonts(&mut db, &[packaged]);
     assert!(db.face(installed).is_none());
     for (name, expected) in [("Noto Sans CJK JP", japanese), ("Noto Sans CJK KR", korean)] {

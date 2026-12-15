@@ -219,10 +219,21 @@ pub(super) fn default_document_font() -> Result<String> {
 }
 
 fn font_record(database: &fontdb::Database, name: &str) -> Result<Vec<u8>> {
-    let id = crate::font_assets::query_named_face(database, name, fontdb::Query::default())
-        .ok_or_else(|| {
-            format!("「{name}」のフォント情報が見つかりません。DOCX で保存してください。")
-        })?;
+    let Some(id) = crate::font_assets::query_named_face(database, name, fontdb::Query::default())
+    else {
+        // Spreadsheet clipboard runs commonly request Calibri. Preserve the
+        // family even without Carlito, without inventing PANOSE or coverage
+        // from an unrelated system font. Use regular weight and default charset.
+        if name.eq_ignore_ascii_case("Calibri") {
+            let mut record = vec![0u8; 40];
+            record[2..4].copy_from_slice(&400u16.to_le_bytes());
+            record[4] = 1;
+            record.extend(name.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+            record[0] = (record.len() - 1) as u8;
+            return Ok(record);
+        }
+        return Err(format!("「{name}」のフォント情報が見つかりません。DOCX で保存してください。"));
+    };
     database
         .with_face_data(id, |bytes, index| {
             let face = ttf_parser::Face::parse(bytes, index).map_err(|_| INVALID)?;
@@ -264,6 +275,18 @@ fn font_record(database: &fontdb::Database, name: &str) -> Result<Vec<u8>> {
             Ok(ffn)
         })
         .ok_or(INVALID)?
+}
+
+#[test]
+fn calibri_record_without_installed_metrics_preserves_family_only() {
+    let db = fontdb::Database::new();
+    let record = font_record(&db, "Calibri").unwrap();
+    assert_eq!(record.len(), usize::from(record[0]) + 1);
+    assert_eq!(&record[1..5], &[0, 144, 1, 1]);
+    assert!(record[5..40].iter().all(|&b| b == 0));
+    assert_eq!(record[40..], "Calibri".encode_utf16().chain([0])
+        .flat_map(u16::to_le_bytes).collect::<Vec<_>>());
+    assert!(font_record(&db, "Unknown family").is_err());
 }
 
 fn page_table(table: &[u8], offset: usize, size: usize) -> Result<&[u8]> {

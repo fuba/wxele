@@ -28,6 +28,8 @@ launch() {
 }
 export MODE=${2:-plain}
 export APPEND_ROW=no
+export GROW_TABLE=no
+if [[ $MODE == grow ]]; then GROW_TABLE=yes; MODE=append; fi
 if [[ $MODE == append ]]; then
     MODE=pages
     APPEND_ROW=yes
@@ -189,6 +191,10 @@ if [[ -n ${WXELE_WORKFLOW_COPY:-} ]]; then
     (set -C; cat "$book" >"$WXELE_WORKFLOW_COPY")
 fi
 if [[ $MODE == pages ]]; then
+    # Release the source file before reopening it for Save As.
+    kill "$app"
+    wait "$app" || true
+    unset 'pids[-1]'
     export PATH="$scratch:$PATH" TABLE_DOC="$scratch/legacy.doc"
     cat >"$scratch/zenity" <<'PICKER'
 #!/bin/sh
@@ -236,7 +242,10 @@ PICKER
         printf '最終明細102' | xclip -selection clipboard -silent 2>/dev/null
         xdotool key ctrl+v
         sleep .6
-        if [[ $APPEND_ROW == yes ]]; then
+        if [[ $GROW_TABLE == yes ]]; then
+            printf '最終明細102\t1\t102\n追加明細103\t2\t206\n追加明細104\t3\t0312' | xclip -selection clipboard -silent 2>/dev/null
+            xdotool mousemove --window "$window" 352 206 sleep .3 click 1 sleep .9
+        elif [[ $APPEND_ROW == yes ]]; then
             xdotool key --delay 400 Tab Tab Tab
             sleep .6
             printf '追加明細103' | xclip -selection clipboard -silent 2>/dev/null
@@ -257,7 +266,9 @@ if os.environ["APPEND_ROW"] == "yes":
     assert rows[start-3] == "明細004" and rows[start+6] == "明細007"
     i = rows.index("最終明細102")
     print("Last table cells", rows[i:i+6])
-    assert rows[i:i+6] == ["最終明細102", "1", "102", "追加明細103", "2", "206"]'
+    assert rows[i:i+6] == ["最終明細102", "1", "102", "追加明細103", "2", "206"]
+    if os.environ["GROW_TABLE"] == "yes":
+        assert rows[i+6:i+9] == ["追加明細104", "3", "0312"], rows[i:i+9]'
         "$binary" --export-print "$book" "$book.pdf"
     done
     python3 - "$scratch" <<'PY'
@@ -273,6 +284,8 @@ assert "最終明細102" in "".join(op for op in edited if isinstance(op, str))
 if os.environ["APPEND_ROW"] == "yes":
     text = "".join(op for op in edited if isinstance(op, str))
     assert all(label in text for label in ("追加明細103", "東京支店", "大阪支店"))
+    if os.environ["GROW_TABLE"] == "yes":
+        assert text.count("追加明細104") == 1 and "0312" in text
     assert "明細005" not in text and "明細006" not in text
     import zipfile, xml.etree.ElementTree as ET
     with zipfile.ZipFile(Path(sys.argv[1]) / "edited.docx") as z:
@@ -299,6 +312,7 @@ PY
     if [[ -n ${WXELE_EDITED_TABLE_DIR:-} ]]; then
         prefix=edited-table
         if [[ $APPEND_ROW == yes ]]; then prefix=appended-table; fi
+        if [[ $GROW_TABLE == yes ]]; then prefix=grown-table; fi
         (set -C
          cat "$scratch/edited.docx" >"$WXELE_EDITED_TABLE_DIR/$prefix.docx"
          cat "$TABLE_DOC" >"$WXELE_EDITED_TABLE_DIR/$prefix.doc")

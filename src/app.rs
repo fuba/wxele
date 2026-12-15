@@ -19712,7 +19712,7 @@ mod format_editor_tests {
         let _ = app.update(Message::WordTableCellFocus(5));
         let before = app.doc().text();
         let history = app.tabs[app.active].undo.len();
-        for invalid in ["a\tb\tc", "a\nb\nc", "a\tb\nc", "a\tb\nc\t\"二\n行\""] {
+        for invalid in ["a\tb\tc", "a\tb\tc\nd\te\tf\ng\th\ti", "a\tb\nc", "a\tb\nc\t\"二\n行\""] {
             assert!(app.paste_word_table_cells(5, invalid).is_err(), "{invalid}");
             assert_eq!(app.doc().text(), before);
             assert_eq!(app.tabs[app.active].undo.len(), history);
@@ -19734,6 +19734,19 @@ mod format_editor_tests {
         assert_eq!(app.doc().text(), before);
         let _ = app.update(Message::Redo);
         assert_eq!(app.doc().text(), after);
+        let _ = app.update(Message::WordTableCellFocus(5));
+        let history = app.tabs[app.active].undo.len();
+        assert!(app.paste_word_table_cells(5, "a\nb\nc\nd").unwrap());
+        assert_eq!(app.tabs[app.active].undo.len(), history + 1);
+        let Content::Text(p) = &app.doc().content else { panic!() };
+        assert_eq!(p[11].text, "c");
+        assert_eq!(p[14].text, "d");
+        assert_eq!(p[9].text, "=1+2");
+        let grown = app.doc().text();
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.doc().text(), after);
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.doc().text(), grown);
         let mut merged = vertical_table_app();
         let _ = merged.update(Message::WordTableCellFocus(1));
         let old = merged.doc().text();
