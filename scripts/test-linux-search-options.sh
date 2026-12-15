@@ -22,6 +22,13 @@ other = sheet.replace("Tokyo2","Tokyo3").replace("Tokyo","Osaka")
 for row in (5, 6):
     extra = f'<row r="{row}"><c r="A{row}" t="inlineStr"><is><t>Osaka</t></is></c></row>'
     other = other.replace("</sheetData>", extra + "</sheetData>")
+if os.environ["SEARCH_MODE"] == "visible":
+    other = other.replace('<sheetData>', '<cols><col min="2" max="2" hidden="1"/></cols><sheetData>')
+    other = other.replace('</sheetData>', """
+    <row r="7" hidden="1"><c r="A7" t="inlineStr"><is><t>Osaka</t></is></c></row>
+    <row r="8" hidden="1"><c r="A8" t="inlineStr"><is><t>Tokyo</t></is></c></row>
+    <row r="9"><c r="B9" t="inlineStr"><is><t>Tokyo</t></is></c></row>
+    </sheetData>""")
 if os.environ["SEARCH_MODE"] == "width":
     sheet = sheet.replace("<t>Tokyo", "<t>Ｔｏｋｙｏ")
     other = other.replace("<t>Osaka", "<t>Ｏｓａｋａ")
@@ -50,14 +57,15 @@ field() {
     sleep 0.3
 }
 if [[ $SEARCH_MODE == width ]]; then click 902 67; fi
+if [[ $SEARCH_MODE == visible ]]; then click 290 84; fi
 field 95 Tokyo 55
-field 340 Kyoto
+field 340 Kyoto 55
 click 713 67
 click 795 67
 click 660 67
 # Partial replacement now touches only A2. A3 and A4 contain formulas.
 click 713 67
-field 340 Osaka
+field 340 Osaka 55
 click 570 67
 # A2 now contains Osaka2. Exact workbook search must jump to Osaka on sheet two.
 click 713 67
@@ -68,11 +76,11 @@ xdotool key F3
 sleep 0.45
 xdotool key shift+F3
 sleep 0.45
-field 340 Nara
+field 340 Nara 55
 click 485 67
 xdotool key F3
 sleep 0.45
-field 340 Kobe
+field 340 Kobe 55
 click 485 67
 save_changed_workbook "$scratch/names.xlsx"
 "$binary" --inspect "$scratch/names.xlsx" >"$scratch/names.json"
@@ -87,6 +95,8 @@ other=[sheets[1]["cells"][f"A{i}"]["input"] for i in range(1,5)]
 print(other)
 assert sheets[1]["cells"]["A5"]["input"]==("Ｏｓａｋａ" if os.environ["SEARCH_MODE"]=="width" else "Osaka")
 assert sheets[1]["cells"]["A6"]["input"]=="Nara"
+if os.environ["SEARCH_MODE"] == "visible":
+    assert [sheets[1]["cells"][ref]["input"] for ref in ("A7","A8","B9")] == ["Osaka","Tokyo","Tokyo"]
 assert other==["Kobe","Ｏｓａｋａ3" if os.environ["SEARCH_MODE"]=="width" else "Osaka3",'="Osaka"','="Osaka3"']
 PY
 ISOLATED

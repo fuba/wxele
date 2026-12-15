@@ -8062,6 +8062,7 @@ mod tests {
                 (SkipFormulas as u8, true),
                 (BookSearch as u8, true),
                 (SheetWidth as u8, true),
+                (VisibleCells as u8, true),
             ]
         );
         assert_eq!(search_button(ReplaceAll).label, "全置換");

@@ -16842,6 +16842,9 @@ impl App {
                     !self.find.is_empty(),
                     self.doc().read_only,
                 ).collect();
+                let visible_cells = controls.iter().copied().find_map(|(item, enabled)| {
+                    matches!(item, S::VisibleCells).then_some(enabled)
+                });
                 let book_search = controls.iter().copied().find_map(|(item, enabled)| {
                     matches!(item, S::BookSearch).then_some(enabled)
                 });
@@ -16875,15 +16878,28 @@ impl App {
                                     query.into()
                                 }
                             }
-                            S::BookSearch => widget::Space::new().into(),
+                            S::BookSearch | S::VisibleCells => widget::Space::new().into(),
                             S::Replacement => {
                                 let spec = ui_runtime::search_field(item);
-                                text_input(&spec.label, &self.replacement)
+                                let replacement = text_input(&spec.label, &self.replacement)
                                     .on_input_maybe(enabled.then_some(Message::Replacement))
                                     .size(spec.text_size)
                                     .padding(spec.padding)
-                                    .width(spec.width)
-                                    .into()
+                                    .width(spec.width);
+                                if let Some(enabled) = visible_cells {
+                                    let spec = ui_runtime::search_field(S::VisibleCells);
+                                    column![
+                                        replacement,
+                                        hint(checkbox(self.search_visible_cells)
+                                            .label(&spec.label)
+                                            .size(spec.height)
+                                            .text_size(spec.text_size)
+                                            .on_toggle_maybe(enabled.then_some(Message::SearchVisibleCells)),
+                                            &spec.hint),
+                                    ].spacing(4).into()
+                                } else {
+                                    replacement.into()
+                                }
                             }
                             S::WholeCell | S::SkipFormulas | S::SheetWidth | S::SlideWidth => {
                                 let spec = ui_runtime::search_field(item);

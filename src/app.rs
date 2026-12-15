@@ -489,6 +489,45 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn visible_search_and_replace_respect_filters_hidden_dimensions_and_tabs() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss.push(Sheet::new("別紙"));
+        ss.push(Sheet::new("控え"));
+        ss[2].visibility = SheetVisibility::Hidden;
+        for sheet in ss {
+            for row in 2..=4 {
+                sheet.ensure_cell(row, 1).input = "東京".into();
+                sheet.ensure_cell(row, 2).input = "東京".into();
+                sheet.ensure_cell(row, 3).input = if row == 3 { "保留" } else { "確定" }.into();
+            }
+            sheet.hidden_rows.insert(2);
+            sheet.hidden_columns.insert(2);
+        }
+        app.doc_mut().recalculate();
+        app.filter = "確定".into();
+        app.filter_active = true;
+        app.find = "東京".into();
+        app.replacement = "京都".into();
+        let _ = app.update(Message::SearchVisibleCells(true));
+        let _ = app.update(Message::SearchBook(true));
+        let _ = app.update(Message::FindNext);
+        assert_eq!(app.selected, (4, 1));
+        assert!(app.status.starts_with("2 セル一致"), "{}", app.status);
+        let _ = app.update(Message::Replace);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        for (i, sheet) in ss.iter().enumerate() {
+            for address in ["A2", "B2", "A3", "B3", "A4", "B4"] {
+                let expected = if i < 2 && address == "A4" { "京都" } else { "東京" };
+                assert_eq!(sheet.cells[address].input, expected, "{i} {address}");
+            }
+        }
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert!(ss.iter().all(|s| s.cells["A4"].input == "東京"));
+    }
+
+    #[test]
     fn workbook_search_wraps_in_tab_order_and_counts_hidden_hits_without_opening_them() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
@@ -42206,6 +42245,7 @@ pub enum Message {
     SearchSlideWidth(bool),
     SearchBook(bool),
     SearchSkipFormulas(bool),
+    SearchVisibleCells(bool),
     FindNext,
     Replace,
     ReplaceArea,
@@ -43929,6 +43969,7 @@ pub struct App {
     search_slide_width: bool,
     search_book: bool,
     search_skip_formulas: bool,
+    search_visible_cells: bool,
     range: String,
     source_sheet: Option<(usize, usize)>,
     filter: String,
@@ -45118,6 +45159,7 @@ impl App {
             search_slide_width: false,
             search_book: false,
             search_skip_formulas: false,
+            search_visible_cells: false,
             range: "A1:B6".into(),
             source_sheet: None,
             filter: String::new(),
@@ -53967,6 +54009,7 @@ impl App {
             Message::SearchWholeCell(enabled) => self.search_whole_cell = enabled,
             Message::SearchSheetWidth(enabled) => self.search_sheet_width = enabled,
             Message::SearchSlideWidth(enabled) => self.search_slide_width = enabled,
+            Message::SearchVisibleCells(enabled) => self.search_visible_cells = enabled,
             Message::SearchSkipFormulas(enabled) => self.search_skip_formulas = enabled,
             Message::WordSearchControls(enabled) => {
                 self.word_search_controls = enabled;
@@ -54025,10 +54068,14 @@ impl App {
                             if local && index != self.sheet {
                                 continue;
                             }
-                            let visible = area_only.then(|| self.filtered_sheet_rows(sheet)).flatten();
+                            if self.search_visible_cells && !sheet.visibility.visible() {
+                                continue;
+                            }
+                            let restrict = area_only || self.search_visible_cells;
+                            let visible = restrict.then(|| self.filtered_sheet_rows(sheet)).flatten();
                             for (address, cell) in &sheet.cells {
-                                if area_only && !parse_address(address).is_some_and(|(r, c)| {
-                                    (top..=bottom).contains(&r) && (left..=right).contains(&c)
+                                if restrict && !parse_address(address).is_some_and(|(r, c)| {
+                                    (!area_only || ((top..=bottom).contains(&r) && (left..=right).contains(&c)))
                                         && visible.as_ref().is_none_or(|rows| rows.contains(&r))
                                         && sheet.row_height(r) > 0. && sheet.column_width(c) > 0.
                                 }) {
@@ -69542,6 +69589,8 @@ impl App {
             // Rank unwrapped matches first in either direction, independent of cell storage order.
             for (index, sheet) in ss.iter().enumerate() {
                 if !self.search_book && index != self.sheet { continue; }
+                if self.search_visible_cells && !sheet.visibility.visible() { continue; }
+                let visible = self.search_visible_cells.then(|| self.filtered_sheet_rows(sheet)).flatten();
                 for (reference, cell) in &sheet.cells {
                     if self.search_skip_formulas && cell.input.starts_with('=') {
                         continue;
@@ -69555,6 +69604,12 @@ impl App {
                         continue;
                     }
                     let Some(pos) = parse_address(reference) else { continue };
+                    if self.search_visible_cells && (sheet.row_height(pos.0) <= 0.
+                        || sheet.column_width(pos.1) <= 0.
+                        || visible.as_ref().is_some_and(|rows| !rows.contains(&pos.0)))
+                    {
+                        continue;
+                    }
                     if !sheet.visibility.visible() {
                         hidden += 1;
                         continue;
