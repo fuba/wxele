@@ -24,10 +24,14 @@ if [[ ${2:-} == saved-filter || ${2:-} == filtered-tail ]]; then
     book="$scratch/filtered.xlsx"
     python3 -B scripts/saved_filter_fixture.py create "$book" "$2"
 fi
-if [[ ${2:-} == counta-filter ]]; then
+if [[ ${2:-} == counta-* ]]; then
     book="$scratch/filtered.xlsx"
-    python3 -B scripts/saved_filter_fixture.py create "$scratch/source.xlsx" filtered-tail
-    python3 - "$scratch/source.xlsx" "$book" <<'PY'
+    if [[ $2 == counta-table ]]; then
+        python3 -B scripts/table_sales_fixture.py create "$scratch/source.xlsx" sort
+    else
+        python3 -B scripts/saved_filter_fixture.py create "$scratch/source.xlsx" filtered-tail
+    fi
+    python3 - "$scratch/source.xlsx" "$book" "$2" <<'PY'
 import re, sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as src, zipfile.ZipFile(sys.argv[2], "w") as dst:
     for name in src.namelist():
@@ -35,6 +39,12 @@ with zipfile.ZipFile(sys.argv[1]) as src, zipfile.ZipFile(sys.argv[2], "w") as d
         if name == "xl/worksheets/wxele-sheet1.xml":
             data, n = re.subn(rb'<c r="A5"[^>]*>.*?</c>', b'', data)
             assert n == 1
+            if sys.argv[3] == "counta-table":
+                data, n = re.subn(rb'<c r="A4"[^>]*>.*?</c>', b'', data)
+                assert n == 1
+            if sys.argv[3] in ("counta-cleared", "counta-below"):
+                data = re.sub(rb'<filterColumn .*?</filterColumn>', b'', data)
+                data = data.replace(b'hidden="1"', b'hidden="0"')
         dst.writestr(name, data)
 PY
 fi
@@ -73,20 +83,27 @@ assert [cells[k]['display'] for k in ('B2', 'B3')] == ['¥2', '¥3']
 PY
     exit 0
 fi
-if [[ ${2:-} == counta || ${2:-} == counta-filter ]]; then
-    if [[ $2 == counta-filter ]]; then
+if [[ ${2:-} == counta || ${2:-} == counta-* ]]; then
+    aggregate_x=1255
+    if [[ $2 == counta-below ]]; then
+        # With a blank cell selected the column ruby action is absent.
+        aggregate_x=1350
+        xdotool key --delay 180 ctrl+Home Down Down Down Down
+    elif [[ $2 == counta-cleared || $2 == counta-table ]]; then
+        xdotool key --delay 180 ctrl+Home shift+Down shift+Down shift+Down
+    elif [[ $2 == counta-filter ]]; then
         xdotool key --delay 180 ctrl+Home shift+Down shift+Down
     else
         xdotool key --delay 180 ctrl+Home Down shift+Down
     fi
     sleep .4
-    xdotool mousemove --window "$window" 1255 167 click 1
+    xdotool mousemove --window "$window" "$aggregate_x" 167 click 1
     sleep .4
-    xdotool mousemove --window "$window" 1255 292 sleep .25 click 1
+    xdotool mousemove --window "$window" "$aggregate_x" 292 sleep .25 click 1
     sleep .7
     xdotool key --delay 300 ctrl+z ctrl+y
     sleep .6
-    if [[ $2 == counta-filter ]]; then
+    if [[ $2 == counta-* ]]; then
         source scripts/linux-save-check.sh
         save_changed_workbook "$book"
     else
@@ -97,9 +114,17 @@ if [[ ${2:-} == counta || ${2:-} == counta-filter ]]; then
     "$binary" --inspect "$book" | python3 -c '
 import json, sys
 s = json.load(sys.stdin)["content"]["Sheets"][0]["cells"]
-target, expected = ("A5", "=SUBTOTAL(103,A2:A4)") if sys.argv[1]=="counta-filter" else ("A4", "=COUNTA(A2:A3)")
+target, expected, count = {
+    "counta": ("A4", "=COUNTA(A2:A3)", "2"),
+    "counta-filter": ("A5", "=SUBTOTAL(103,A2:A4)", "2"),
+    "counta-cleared": ("A5", "=COUNTA(A2:A4)", "3"),
+    "counta-below": ("A5", "=COUNTA(A2:A4)", "3"),
+    "counta-table": ("A5", "=COUNTA(A2:A4)", "2"),
+}[sys.argv[1]]
 print(target, s[target]["input"], s[target]["value"])
-assert s[target]["input"] == expected and s[target]["value"] == "2"
+assert s[target]["input"] == expected and s[target]["value"] == count
+if sys.argv[1] == "counta-table":
+    assert not s.get("A4", {}).get("input") and s["E3"]["input"] == "999"
 ' "$2"
     "$binary" --export-print "$book" "$scratch/output.pdf"
     python3 -B - "$scratch/output.pdf" "$2" <<'PY'
@@ -111,6 +136,10 @@ text = "".join(op for op in pages[0] if isinstance(op, str))
 print("Printed totals", text)
 if sys.argv[2] == "counta-filter":
     assert "中文 / 한국어5800400021012600" in text and "Tiếng Việt" not in text
+elif sys.argv[2] in ("counta-cleared", "counta-below"):
+    assert "Tiếng Việt22500500031012600" in text
+elif sys.argv[2] == "counta-table":
+    assert "Tiếng Việt" not in text and "22500500021012600" in text
 else:
     assert text.endswith("鉛筆2300手帳37502")
 PY

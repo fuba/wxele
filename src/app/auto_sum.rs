@@ -189,6 +189,7 @@ fn plan(
     (top, left, bottom, right): (u32, u32, u32, u32),
     limits: PointRC,
     formats: &mut OutputFormats,
+    body: Option<(u32, u32)>,
     visible: Option<&std::collections::BTreeSet<u32>>,
 ) -> crate::Result<(PointRC, String)> {
     let blank = |r, c| {
@@ -228,13 +229,15 @@ fn plan(
         inputs.queue_format(op, target, formats);
         inputs.formula(op, (r, c), (y, x), c == x && sheet.filtered_print_rows.range(r..=y).next().is_some())
     };
-    if visible.is_none() && top == bottom && left == right && blank(top, left) {
+    if visible.is_none() && top == bottom && left == right && blank(top, left)
+        && body.is_none_or(|(_, end)| end < top)
+    {
         check(top, left)?;
-        if let Some((first, last)) = row_filter::filtered_body(sheet, left, left, top - 1)
+        if let Some((first, last)) = body.or_else(|| row_filter::filtered_body(sheet, left, left, top - 1))
             && last == top - 1
         {
             // Do not stop at a missing value or include a numeric heading.
-            if (first..=last).any(|r| accepts(r, left)) {
+            if body.is_some() || (first..=last).any(|r| accepts(r, left)) {
                 return Ok(((top, left), formula(first, left, last, left, (top, left))));
             }
         }
@@ -254,7 +257,7 @@ fn plan(
         }
         return Err(format!("上または左に連続した{item}がありません"));
     }
-    if visible.is_none() && top == bottom && right > left {
+    if visible.is_none() && body.is_none() && top == bottom && right > left {
         let dest = if blank(top, right) { right } else { right + 1 };
         let first = (left..dest)
             .find(|&c| accepts(top, c))
@@ -283,6 +286,15 @@ fn plan(
         if accepts(r, c) {
             let first = starts.entry(c).or_insert(r);
             *first = (*first).min(r);
+        }
+    }
+    // Preserve blank records at either end of an explicitly selected table.
+    // Otherwise a missing last value would become the destination of the count.
+    if let Some((begin, end)) = body {
+        last = end;
+        for column in left..=right {
+            starts.insert(column, begin);
+            inputs.entry(column).or_default();
         }
     }
     let first = *starts.keys().next().ok_or_else(|| format!("選択範囲に{item}がありません"))?;
@@ -362,14 +374,31 @@ impl App {
         };
         let visible = self.filtered_sheet_rows(&ss[self.sheet]);
         let mut area = self.selected_range();
-        // A saved filter identifies the heading even when every entry is text.
-        // For plain ranges the selection itself defines which labels to count.
-        if op == QuickAggregate::CountA && area.0 < area.2 && ss[self.sheet]
-            .saved_filter_bodies.iter().any(|&(first, left, last, right)| {
-                first == area.0 + 1 && left <= area.1 && area.3 <= right && area.2 <= last + 1
-            })
-        {
-            area.0 += 1;
+        let sheet = &ss[self.sheet];
+        let mut body = None;
+        if op == QuickAggregate::CountA && visible.is_none() {
+            for (heading, left, bottom, right) in formats::pivot_cache::aggregate_regions(self.doc(), sheet) {
+                if area.1 < left || area.3 > right || heading >= bottom {
+                    continue;
+                }
+                let first = heading + 1;
+                let below = area.0 == bottom + 1 && area.2 == area.0 && area.1 == area.3
+                    && sheet.display_cell(area.0, area.1).is_none_or(vacant);
+                if below {
+                    body = Some((first, bottom));
+                    break;
+                }
+                if area.0 == heading && area.2 > heading && area.2 <= bottom + 1 {
+                    area.0 = first;
+                }
+                if area.0 == first && (area.2 == bottom
+                    || (area.2 == bottom + 1 && (area.1..=area.3)
+                        .all(|col| sheet.display_cell(area.2, col).is_none_or(vacant))))
+                {
+                    body = Some((first, bottom));
+                    break;
+                }
+            }
         }
         let limits = self.doc().sheet_cell_limits();
         let mut next = self.doc().clone();
@@ -378,7 +407,7 @@ impl App {
         let mut subtotal = false;
         let mut mixed = false;
         let mut formats = Vec::new();
-        if visible.is_none()
+        if visible.is_none() && body.is_none()
             && let Some((at, formulas, include_bottom)) = row_totals(op, &ss[self.sheet], area, limits, &mut formats)?
         {
             apply_formats(&mut next, self.sheet, &mut formats);
@@ -388,7 +417,7 @@ impl App {
         }
         if targets.is_empty() || both {
             let Content::Sheets(sheets) = &next.content else { unreachable!() };
-            let (at, mut formulas) = plan(op, &sheets[self.sheet], area, limits, &mut formats, visible.as_deref())?;
+            let (at, mut formulas) = plan(op, &sheets[self.sheet], area, limits, &mut formats, body, visible.as_deref())?;
             subtotal = formulas.contains(&format!("SUBTOTAL({},", 100 + op as u8));
             mixed |= formulas.contains(&format!("SUBTOTAL({},", op as u8));
             if both && (mixed || op != QuickAggregate::Sum) {

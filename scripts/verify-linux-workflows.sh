@@ -165,6 +165,9 @@ run_case unfilter protected-table
 run_case auto-sum aggregates
 run_case auto-sum counta
 run_case auto-sum counta-filter
+run_case auto-sum counta-cleared
+run_case auto-sum counta-below
+run_case auto-sum counta-table
 run_case auto-sum aggregate-units
 run_case auto-sum subtotals
 run_case auto-sum saved-filter

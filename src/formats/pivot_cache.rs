@@ -3565,6 +3565,34 @@ fn local_source<'a>(
     }
 }
 
+/// Header and records, excluding totals. Keep the range after the last
+/// condition is cleared, without marking any row as filtered or hidden.
+pub(crate) fn aggregate_regions(doc: &Document, sheet: &Sheet) -> Vec<PrintArea> {
+    let mut regions = Vec::new();
+    if let Some(xml) = &sheet.pending_auto_filter
+        && let Ok(filter) = super::xml::parse(xml.as_bytes())
+        && let Some(area) = filter.attr("ref").and_then(crate::model::range)
+    {
+        regions.push(area);
+    }
+    if let (Some(package), Some(part)) = (&doc.package, &sheet.source_part)
+        && let Ok(root) = package.get(part)
+    {
+        if regions.is_empty()
+            && let Some(filter) = root.child("autoFilter")
+            && let Some(area) = filter.attr("ref").and_then(crate::model::range)
+        {
+            regions.push(area);
+        }
+        if root.child("tableParts").is_some()
+            && let Ok(tables) = worksheet_tables(package, part, &doc.pivot_record_edits)
+        {
+            regions.extend(tables.iter().filter_map(|(_, table)| table_source_area(table)));
+        }
+    }
+    regions
+}
+
 fn table_source_area(table: &Element) -> Option<PrintArea> {
     if table.local() != "table"
         || table.attr("headerRowCount").is_some_and(|v| v.trim().parse::<u32>() != Ok(1))

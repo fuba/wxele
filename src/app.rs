@@ -11724,6 +11724,29 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn counta_after_clearing_filters_preserves_blank_records_and_skips_headers() {
+        use crate::ui_abi::QuickAggregate::CountA;
+        for (start, end) in [
+            ((1, 1), (5, 1)), ((2, 1), (5, 1)), ((6, 1), (6, 1)), ((1, 1), (6, 1)),
+        ] {
+            let mut app = app();
+            app.tabs[app.active].doc = saved_filter_workbook();
+            formats::pivot_cache::clear_saved_filters(app.doc_mut(), 0).unwrap();
+            let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+            ss[0].cells.remove("A2");
+            ss[0].cells.remove("A5");
+            app.doc_mut().recalculate();
+            app.sync_cell();
+            app.select_cells(start, end);
+            app.insert_aggregate(CountA).unwrap();
+            let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+            assert!(ss[0].cell(5, 1).is_none_or(|c| c.input.is_empty()));
+            assert_eq!(ss[0].cells["A6"].input, "=COUNTA(A2:A5)");
+            assert_eq!(ss[0].cells["A6"].number(), Some(2.));
+        }
+    }
+
+    #[test]
     fn counta_handles_empty_strings_gaps_and_temporary_filters() {
         use crate::ui_abi::QuickAggregate::CountA;
         let mut app = app();
