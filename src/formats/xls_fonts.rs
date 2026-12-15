@@ -41,6 +41,38 @@ pub(super) fn font_charset(language: Option<&str>, retained: Option<u8>) -> Opti
 }
 
 #[test]
+fn cell_protection_survives_style_edits_and_both_excel_formats() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+    let protection = [1, 1, 0, 0x0ab1];
+    sheets[0].sheet_protection = Some(protection);
+    for col in 1..=4 {
+        let cell = sheets[0].ensure_cell(1, col);
+        cell.input = "=1+2".into();
+        cell.style.unlocked = col & 1 != 0;
+        cell.style.formula_hidden = col > 2;
+    }
+    doc.recalculate();
+    let base = std::env::temp_dir().join(format!("wxele-protection-xf-{}", std::process::id()));
+    for (index, extension) in ["xls", "xlsx", "xls", "xlsx", "xlsx"].into_iter().enumerate() {
+        let path = base.with_extension(format!("{index}.{extension}"));
+        super::save(&mut doc, &path).unwrap();
+        let saved = super::open(&path);
+        std::fs::remove_file(path).unwrap();
+        doc = saved.unwrap();
+        let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+        assert_eq!(sheets[0].sheet_protection, Some(protection));
+        for col in 1..=4 {
+            let cell = sheets[0].ensure_cell(1, col);
+            assert_eq!(cell.style.unlocked, col & 1 != 0, "{extension} column {col}");
+            assert_eq!(cell.style.formula_hidden, col > 2, "{extension} column {col}");
+            assert_eq!(cell.value, "3");
+            cell.style.bold = !cell.style.bold;
+        }
+    }
+}
+
+#[test]
 fn regional_font_charsets_survive_xls_and_xlsx_saves() {
     let mut doc = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut doc.content else {
@@ -469,6 +501,13 @@ impl Fonts {
             xf
         };
         style.borders = super::xls_borders::read(&border[10..18], |i| self.color(i))?;
+        let protection = if flags & 4 == 0 && xf[9] & 0x80 == 0 {
+            self.xfs.get((flags >> 4) as usize).unwrap_or(xf)
+        } else {
+            xf
+        };
+        style.unlocked = protection[4] & 1 == 0;
+        style.formula_hidden = protection[4] & 2 != 0;
         let number = if flags & 4 == 0 && xf[9] & 4 == 0 {
             self.xfs.get((flags >> 4) as usize).unwrap_or(xf)
         } else {
@@ -545,7 +584,7 @@ impl Fonts {
 const BUILTIN_XF_COUNT: u16 = 16;
 
 type FontKey = (String, u16, bool, bool, String, bool, [u8; 3], u16, u8);
-type XfKey = (u16, [u8; 3], (u32, u16), [u8; 8], u16);
+type XfKey = (u16, [u8; 3], (u32, u16), [u8; 8], u16, u8);
 pub(super) struct Writer {
     digit_width: f64,
     keys: std::collections::BTreeMap<FontKey, u16>,
@@ -671,7 +710,8 @@ impl Writer {
                 .map(|index| if index == 0 { 64 } else { index })
         })?;
         let number = self.formats.intern(&style.number_format)?;
-        let key = (font, alignment, fill, borders, number);
+        let protection = u8::from(!style.unlocked) | (u8::from(style.formula_hidden) << 1);
+        let key = (font, alignment, fill, borders, number, protection);
         if let Some(index) = self.xf_indices.get(&key) {
             return Ok(*index);
         }
@@ -835,13 +875,13 @@ impl Writer {
         let mut default = parent;
         default[4..6].copy_from_slice(&1u16.to_le_bytes());
         rec(out, 0xe0, &default);
-        for (font, alignment, (pattern, colors), borders, number) in &self.xfs {
+        for (font, alignment, (pattern, colors), borders, number, protection) in &self.xfs {
             let mut xf = vec![0; 20];
             xf[..2].copy_from_slice(&font.to_le_bytes());
             xf[2..4].copy_from_slice(&number.to_le_bytes());
-            xf[4] = 1;
+            xf[4] = *protection;
             xf[6..9].copy_from_slice(alignment);
-            xf[9] = 0x7c;
+            xf[9] = if *protection == 1 { 0x7c } else { 0xfc };
             xf[10..18].copy_from_slice(borders);
             let lines = u32::from_le_bytes(xf[14..18].try_into().unwrap());
             xf[14..18].copy_from_slice(&(lines | (pattern << 26)).to_le_bytes());

@@ -4734,6 +4734,7 @@ pub fn read(mut p: Package) -> Result<Document> {
                     .filter_map(|e| e.attr("ref").map(str::trim).map(str::to_owned))
                     .collect();
             }
+            sheet.sheet_protection = super::xls_protection::worksheet_settings(&root);
             sheet.show_outline_symbols = outline_symbols_default(&root);
             if let Some(view) = root.child_ns("sheetViews", NS).and_then(|views| {
                 views
@@ -13773,6 +13774,34 @@ fn inherited_number_alignment_fill_and_border_survive_local_edits() {
     );
 }
 
+fn cell_protection(root: &Element, xf: &Element) -> (bool, bool) {
+    let settings = effective_xf_value(root, xf, "applyProtection", |record| {
+        record.child_ns("protection", NS)
+    });
+    let flag = |name| settings.and_then(|e| e.attr(name)).map(str::trim);
+    (
+        matches!(flag("locked"), Some("0" | "false")),
+        matches!(flag("hidden"), Some("1" | "true")),
+    )
+}
+
+#[test]
+fn cell_protection_inherits_only_when_local_settings_do_not_apply() {
+    let source = format!(r#"<styleSheet xmlns="{NS}">
+        <cellStyleXfs><xf><protection locked="false" hidden="1"/></xf></cellStyleXfs>
+        <cellXfs>
+            <xf xfId="0" applyProtection="0"><protection locked="1"/></xf>
+            <xf xfId="0" applyProtection="1"><protection locked="1"/></xf>
+            <xf xfId="0"/>
+        </cellXfs>
+    </styleSheet>"#);
+    let root = super::xml::parse(source.as_bytes()).unwrap();
+    for (i, expected) in [(0, true), (1, false), (2, true)] {
+        let xf = stylesheet_record(&root, "cellXfs", "xf", i).unwrap();
+        assert_eq!(cell_protection(&root, xf), (expected, expected));
+    }
+}
+
 fn read_style(
     root: Option<&Element>,
     index: Option<&str>,
@@ -13792,6 +13821,7 @@ fn read_style(
     if let Some(font) = effective_cell_font(root, xf) {
         read_cell_font(&mut s, font, colors);
     }
+    (s.unlocked, s.formula_hidden) = cell_protection(root, xf);
     let fill_id = effective_xf_id(root, xf, "applyFill", "fillId");
     if let Some(fill) = stylesheet_record(root, "fills", "fill", fill_id) {
         if let Some(pattern) = fill.child("patternFill") {
@@ -14981,6 +15011,9 @@ fn write_with_print_definitions(
                 );
             }
             replace_ordered(&mut root, views);
+        }
+        if let Some(settings) = sheet.sheet_protection {
+            super::xls_protection::add_worksheet_settings(&mut root, settings);
         }
         let old_data = root.child_ns("sheetData", NS).cloned();
         let mut foreign_sheet_data = BTreeMap::new();
@@ -18230,6 +18263,17 @@ fn append_style(root: &mut Element, c: &Cell, has_style_source: bool) -> Result<
             .unwrap_or(xf.children.len());
         xf.children.insert(pos, Node::Element(a));
         xf.set("applyAlignment", "1");
+    }
+    if cell_protection(root, &xf) != (style.unlocked, style.formula_hidden) {
+        let mut protection = xf.child_ns("protection", NS).cloned()
+            .unwrap_or_else(|| xf.new_child("protection"));
+        protection.set("locked", if style.unlocked { "0" } else { "1" });
+        protection.set("hidden", if style.formula_hidden { "1" } else { "0" });
+        xf.remove_ns("protection", NS);
+        let pos = xf.children.iter().position(|n| matches!(n, Node::Element(e) if e.local() == "extLst"))
+            .unwrap_or(xf.children.len());
+        xf.children.insert(pos, Node::Element(protection));
+        xf.set("applyProtection", "1");
     }
     Ok(append_item(root, "cellXfs", xf))
 }

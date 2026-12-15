@@ -2,6 +2,46 @@ use crate::{Result, model::LegacyWorkbookProtection};
 
 use super::{Element, Node, legacy::record, xls_print::next, xlsx::NS};
 
+pub(super) const SHEET_RECORDS: [u16; 4] = [0x0012, 0x0063, 0x00dd, 0x0013];
+const SHEET_FLAGS: [&str; 3] = ["sheet", "objects", "scenarios"];
+
+pub(super) fn worksheet_settings(root: &Element) -> Option<[u16; 4]> {
+    let element = root.child_ns("sheetProtection", NS)?;
+    // Additional permissions and strong hashes stay in their original package.
+    // Do not downgrade them to legacy sheet protection.
+    let mut settings = [0; 4];
+    for (key, value) in &element.attrs {
+        if key == "password" {
+            settings[3] = u16::from_str_radix(value.trim(), 16).ok()?;
+        } else if let Some(index) = SHEET_FLAGS.iter().position(|&name| name == key.as_str()) {
+            settings[index] = match value.trim() {
+                "1" | "true" => 1,
+                "0" | "false" => 0,
+                _ => return None,
+            };
+        } else if key != "xmlns" && !key.starts_with("xmlns:") {
+            return None;
+        }
+    }
+    Some(settings)
+}
+
+pub(super) fn add_worksheet_settings(root: &mut Element, settings: [u16; 4]) {
+    if root.child_ns("sheetProtection", NS).is_some() || settings == [0; 4] {
+        return;
+    }
+    let mut protection = root.new_child("sheetProtection");
+    for (flag, value) in SHEET_FLAGS.into_iter().zip(settings) {
+        if value != 0 {
+            protection.set(flag, "1");
+        }
+    }
+    if settings[3] != 0 {
+        protection.set("password", &format!("{:04X}", settings[3]));
+    }
+    super::xlsx::replace_ordered(root, protection);
+}
+
 const RECORDS: [u16; 5] = [0x0019, 0x0012, 0x0013, 0x01af, 0x01bc];
 const ATTRIBUTES: [&str; 5] = [
     "lockWindows",

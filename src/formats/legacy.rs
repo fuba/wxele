@@ -3507,6 +3507,11 @@ fn write_xls_with_notes(doc: &mut Document, path: &Path) -> Result<()> {
         index[8..12].copy_from_slice(&data_rows.iter().max().copied().unwrap_or(0).to_le_bytes());
         record(0x020b, &index, &mut b);
         saved_print_records.push(super::xls_print::write(s, doc.r1c1_headings, &mut b)?);
+        if let Some(settings) = s.sheet_protection {
+            for (kind, value) in super::xls_protection::SHEET_RECORDS.into_iter().zip(settings) {
+                record(kind, &value.to_le_bytes(), &mut b);
+            }
+        }
         let column_position = b.len();
         super::xls_columns::write(s, &mut b, &mut fonts)?;
         let (r, c) = (last_row, last_column);

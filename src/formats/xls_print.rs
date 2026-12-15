@@ -936,6 +936,13 @@ pub(super) fn read(b: &[u8], sheets: &mut [Sheet]) -> Result<WorkbookPrintMetada
                 phonetic_default_flags = Some(word(data, 2)?);
                 continue;
             }
+            if let Some(index) = super::xls_protection::SHEET_RECORDS.iter().position(|&kind| kind == id) {
+                if data.len() != 2 {
+                    return Err("XLS シート保護レコードの長さが不正です".into());
+                }
+                sheet.sheet_protection.get_or_insert([0; 4])[index] = word(data, 0)?;
+                continue;
+            }
             notes.record(id, data, b, &mut pos)?;
             fonts.cell(id, data, sheet)?;
             let mut m = p.page_margins();

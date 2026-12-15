@@ -91,6 +91,10 @@ pub enum Kind {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Style {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unlocked: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub formula_hidden: bool,
     pub font: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_language: Option<String>,
@@ -164,6 +168,8 @@ impl Style {
 impl Default for Style {
     fn default() -> Self {
         Self {
+            unlocked: false,
+            formula_hidden: false,
             font: "sans-serif".into(),
             text_language: None,
             font_charset: None,
@@ -1901,6 +1907,9 @@ pub struct Sheet {
     pub conditional_rules: Vec<ConditionalRule>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) unsupported_xls_conditional: bool,
+    // BIFF worksheet PROTECT, OBJECTPROTECT, SCENPROTECT and PASSWORD, in order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sheet_protection: Option<[u16; 4]>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) unsupported_xls_charts: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2253,6 +2262,7 @@ impl Sheet {
             merges: vec![],
             conditional_rules: vec![],
             unsupported_xls_conditional: false,
+            sheet_protection: None,
             unsupported_xls_charts: false,
             extended_conditional_xml: None,
             extended_bar_rules: vec![],
