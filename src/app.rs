@@ -5891,6 +5891,46 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn preview_address_search_finds_blank_cells_and_repeated_titles_in_output_order() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        let sheet = &mut sheets[0];
+        sheet.name = "別紙".into();
+        sheet.print.range = "A1:C3,A6:C8".into();
+        sheet.print.repeat_rows = "1:1".into();
+        sheet.ensure_cell(8,1).input = "最終行".into();
+        app.doc_mut().recalculate();
+        assert!(app.build_preview());
+        assert_eq!(app.pages.len(), 2);
+        let _ = app.update(Message::PreviewAddressMode(true));
+        let find = |app: &mut App, query: &str| {
+            let _ = app.update(Message::PreviewQuery(query.into()));
+            let _ = app.update(Message::FindPage(false));
+        };
+        find(&mut app, "'別紙'!＄Ｂ＄７");
+        assert_eq!(app.page_index, 1);
+        assert_eq!(app.page_find.hits.len(), 1);
+        let single = app.page_find.hits[0];
+        find(&mut app, "B7:C8");
+        assert!(app.page_find.hits[0].width > single.width);
+        assert!(app.page_find.hits[0].height > single.height);
+        find(&mut app, "B1");
+        assert_eq!(app.page_index, 1);
+        let _ = app.update(Message::FindPage(true));
+        assert_eq!(app.page_index, 0);
+        app.preview_page_selection = vec![0];
+        for missing in ["B7", "別表!A1", "B4", "XFE1", "B:B"] {
+            find(&mut app, missing);
+            assert!(app.page_find.hits.is_empty(), "{missing}");
+            assert_eq!(app.page_index, 0);
+        }
+        find(&mut app, "A1:XFD1048576");
+        assert_eq!(app.page_find.hits.len(), 1);
+        let _ = app.update(Message::PreviewAddressMode(false));
+        assert!(app.page_find.hits.is_empty());
+    }
+
+    #[test]
     fn preview_return_follows_repagination_and_distinguishes_repeated_titles() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
@@ -42954,6 +42994,7 @@ pub enum Message {
     Page(i32),
     PreviewQuery(String),
     FindPage(bool),
+    PreviewAddressMode(bool),
     ClosePageFind,
     PreviewPageDraft(String),
     PreviewZoom(PreviewZoom),
@@ -57194,6 +57235,16 @@ impl App {
                 };
                 if next != self.page_index {
                     self.go_to_preview_page(next);
+                }
+            }
+            Message::PreviewAddressMode(enabled) => {
+                if self.preview && self.doc().kind() == Kind::Spreadsheet {
+                    self.page_find.by_address = enabled;
+                    self.page_find.submitted = false;
+                    self.page_find.feedback.clear();
+                    self.page_find.hits.clear();
+                    return widget::operation::focus("preview-find")
+                        .chain(widget::operation::select_all("preview-find"));
                 }
             }
             Message::PreviewQuery(value) => {

@@ -10,7 +10,7 @@ scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
 export PATH="$scratch:$PATH" TABLE_TEST_OUTPUT="$scratch"
 export BOOK_EXT=${2:-xlsx}
-[[ $BOOK_EXT == xls || $BOOK_EXT == xlsx || $BOOK_EXT == workbook || $BOOK_EXT == current || $BOOK_EXT == find ]] || exit 2
+[[ $BOOK_EXT == xls || $BOOK_EXT == xlsx || $BOOK_EXT == workbook || $BOOK_EXT == current || $BOOK_EXT == find || $BOOK_EXT == address ]] || exit 2
 # Supply only the filenames. The application still handles all file I/O.
 cat >"$scratch/zenity" <<'PICKER'
 #!/bin/sh
@@ -44,7 +44,7 @@ keys() {
     xdotool key --delay 160 "$@"
     sleep 0.35
 }
-if [[ $BOOK_EXT == current || $BOOK_EXT == find ]]; then
+if [[ $BOOK_EXT == current || $BOOK_EXT == find || $BOOK_EXT == address ]]; then
     launch "${3:-examples/売上月報.xlsx}" --preview
     click_preview() {
         xdotool mousemove --window "$window" "$1" 23 click 1
@@ -62,10 +62,16 @@ if [[ $BOOK_EXT == current || $BOOK_EXT == find ]]; then
         echo "No complete PDF for $1" >&2
         return 1
     }
-    if [[ $BOOK_EXT == find ]]; then
-        # The displayed date on the last row is stored as a numeric serial.
+    if [[ $BOOK_EXT == find || $BOOK_EXT == address ]]; then
         keys ctrl+f
-        xdotool type --delay 75 '2026/04/30'
+        if [[ $BOOK_EXT == address ]]; then
+            xdotool mousemove --window "$window" 238 118 sleep .2 click 1
+            sleep .3
+            xdotool type --delay 75 'A31:D31'
+        else
+            # The displayed date on the last row is stored as a numeric serial.
+            xdotool type --delay 75 '2026/04/30'
+        fi
         keys Return
         sleep 0.5
         count_marks() {
@@ -96,7 +102,7 @@ PY
     xdotool getwindowname "$window" | grep -E '印刷プレビュー 2/[0-9]+ — Wxele$'
     click_preview 410 # Current page only
     xdotool getwindowname "$window" | grep -E '印刷プレビュー 2/[0-9]+（印刷対象 1ページ） — Wxele$'
-    if [[ $BOOK_EXT != find && -z ${3:-} ]]; then
+    if [[ $BOOK_EXT != find && $BOOK_EXT != address && -z ${3:-} ]]; then
         # Change horizontal centering without losing the single-page selection.
         xdotool mousemove --window "$window" 442 79 sleep 0.3 click 1
         sleep 0.8
@@ -111,7 +117,7 @@ PY
         xdotool mousemove --window "$window" 333 "$1" sleep .2 click 1
         sleep .7
     }
-    if [[ $BOOK_EXT == find ]]; then
+    if [[ $BOOK_EXT == find || $BOOK_EXT == address ]]; then
         python3 -B - "$scratch" <<'CHECK'
 import runpy, sys
 from pathlib import Path
@@ -120,8 +126,8 @@ folder = Path(sys.argv[1])
 all_pages = pages(folder / "all.pdf")
 assert len(all_pages) == 2 and all_pages[0] != all_pages[1]
 assert pages(folder / "highlighted.pdf") == all_pages, "highlight leaked into PDF"
-assert pages(folder / "current.pdf") == [all_pages[1]], "date search failed to navigate to page 2"
-print("Found the displayed date on page 2 and exported the matching page.")
+assert pages(folder / "current.pdf") == [all_pages[1]], "preview search failed to navigate to page 2"
+print("Found the requested content on page 2 and exported the matching page.")
 CHECK
         exit 0
     fi

@@ -403,6 +403,22 @@ pub struct SheetPreviewGrid {
 }
 
 impl SheetPreviewGrid {
+    // Project only the rows and columns actually drawn on this page, including
+    // repeated titles. Never enumerate the cells of a potentially huge range.
+    pub(crate) fn range_bounds(&self, area: crate::model::PrintArea) -> Option<[f32; 4]> {
+        let [x, y, width, height] = self.clip;
+        let span = |items: &[(u32, f32, f32)], first, last, start: f32, size: f32| {
+            items.iter().filter_map(|&(id, edge, length)| {
+                let low = edge.max(start);
+                let high = (edge + length).min(start + size);
+                (first <= id && id <= last && high > low).then_some((low, high))
+            }).reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))
+        };
+        let (l, r) = span(&self.columns, area.1, area.3, x, width)?;
+        let (t, b) = span(&self.rows, area.0, area.2, y, height)?;
+        Some([l, t, r - l, b - t])
+    }
+
     pub(crate) fn contains_cell(&self, row: u32, column: u32) -> bool {
         let [x, y, w, h] = self.clip;
         let visible = |items: &[(u32, f32, f32)], id, start, span| {

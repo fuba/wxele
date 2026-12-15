@@ -4,6 +4,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct PageFind {
     pub open: bool,
+    pub by_address: bool,
     pub query: String,
     pub submitted: bool,
     pub feedback: String,
@@ -96,18 +97,25 @@ impl App {
         if !self.page_find.open {
             return preview;
         }
-        let bar = row![
-            text_input("印刷ページ内の文字", &self.page_find.query)
+        let hint = if self.page_find.by_address { "B5、A1:C8、別紙!B5" } else { "印刷ページ内の文字" };
+        let mut bar = row![
+            text_input(hint, &self.page_find.query)
                 .id("preview-find")
                 .size(14)
                 .width(220)
                 .on_input(Message::PreviewQuery)
                 .on_submit(Message::FindPage(false)),
-            button(text("前へ").size(14)).on_press(Message::FindPage(true)),
-            button(text("次へ").size(14)).on_press(Message::FindPage(false)),
-            button(text("閉じる").size(14)).on_press(Message::ClosePageFind),
-            text(&self.page_find.feedback).size(13),
-        ].align_y(iced::Alignment::Center).spacing(6).padding(4);
+        ];
+        if self.doc().kind() == Kind::Spreadsheet {
+            bar = bar.push(checkbox(self.page_find.by_address)
+                .label("セル番地").size(16).text_size(14).on_toggle(Message::PreviewAddressMode));
+        }
+        let bar = bar
+            .push(button(text("前へ").size(14)).on_press(Message::FindPage(true)))
+            .push(button(text("次へ").size(14)).on_press(Message::FindPage(false)))
+            .push(button(text("閉じる").size(14)).on_press(Message::ClosePageFind))
+            .push(text(&self.page_find.feedback).size(13))
+            .align_y(iced::Alignment::Center).spacing(6).padding(4);
         iced::widget::column![bar, preview].into()
     }
 
@@ -126,12 +134,45 @@ impl App {
         } else {
             (self.selection_index(self.page_index).unwrap_or(0), pages.len())
         };
+        let mut sheet = None;
+        let area = if self.page_find.by_address {
+            use unicode_normalization::UnicodeNormalization;
+            let reference = if let Some((name, tail)) = crate::model::split_sheet_reference(query) {
+                sheet = Some(name.to_lowercase());
+                tail
+            } else {
+                query
+            };
+            let limits = self.doc().sheet_cell_limits();
+            let Some(area) = crate::model::range(&reference.nfkc().collect::<String>())
+                .filter(|area| area.2 <= limits.0 && area.3 <= limits.1)
+            else {
+                self.page_find.hits.clear();
+                self.page_find.feedback = "セル番地または範囲を入力してください".into();
+                return Task::none();
+            };
+            Some(area)
+        } else {
+            None
+        };
         let search = crate::text_search::Search::new(query, true).ignore_width(true);
         let skip = usize::from(self.page_find.submitted);
         let found = (skip..count + skip).find_map(|step| {
             let pos = if reverse { start + count - step } else { start + step } % count;
             let index = pages.get(pos).copied().unwrap_or(pos);
-            let hits = page_hits(self.pages.get(index)?, &search);
+            let page = self.pages.get(index)?;
+            let hits = if let Some(area) = area {
+                if sheet.as_ref().is_some_and(|name| *name != page.label.to_lowercase()) {
+                    return None;
+                }
+                page.draws.iter().filter_map(|draw| {
+                    let layout::Draw::PreviewGrid(grid) = draw else { return None };
+                    let [x, y, width, height] = grid.range_bounds(area)?;
+                    Some(Rectangle { x, y, width, height })
+                }).collect()
+            } else {
+                page_hits(page, &search)
+            };
             (!hits.is_empty()).then_some((index, hits))
         });
         self.page_find.submitted = true;
@@ -142,6 +183,8 @@ impl App {
             self.page_find.hits = hits;
             self.page_find.feedback = if repeated {
                 "該当するのはこのページのみです".into()
+            } else if area.is_some() {
+                format!("{} ページ目（{}）", index + 1, self.pages[index].label)
             } else {
                 format!("{} ページ目に一致（{} 件）", index + 1, self.page_find.hits.len())
             };
