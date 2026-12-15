@@ -10,7 +10,7 @@ scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
 export PATH="$scratch:$PATH" TABLE_TEST_OUTPUT="$scratch"
 export BOOK_EXT=${2:-xlsx}
-[[ $BOOK_EXT == xls || $BOOK_EXT == xlsx || $BOOK_EXT == workbook || $BOOK_EXT == current ]] || exit 2
+[[ $BOOK_EXT == xls || $BOOK_EXT == xlsx || $BOOK_EXT == workbook || $BOOK_EXT == current || $BOOK_EXT == find ]] || exit 2
 # Supply only the filenames. The application still handles all file I/O.
 cat >"$scratch/zenity" <<'PICKER'
 #!/bin/sh
@@ -44,7 +44,7 @@ keys() {
     xdotool key --delay 160 "$@"
     sleep 0.35
 }
-if [[ $BOOK_EXT == current ]]; then
+if [[ $BOOK_EXT == current || $BOOK_EXT == find ]]; then
     launch "${3:-examples/売上月報.xlsx}" --preview
     click_preview() {
         xdotool mousemove --window "$window" "$1" 23 click 1
@@ -62,7 +62,16 @@ if [[ $BOOK_EXT == current ]]; then
         echo "No complete PDF for $1" >&2
         return 1
     }
-    xdotool mousemove --window "$window" 687 420 click 5
+    if [[ $BOOK_EXT == find ]]; then
+        # The displayed date on the last row is stored as a numeric serial.
+        keys ctrl+f
+        xdotool type --delay 75 '2026/04/30'
+        keys Return
+        sleep 0.5
+        keys Escape
+    else
+        xdotool mousemove --window "$window" 687 420 click 5
+    fi
     sleep 0.8
     click_preview 410 # Current page only
     if [[ -z ${3:-} ]]; then
@@ -79,6 +88,19 @@ if [[ $BOOK_EXT == current ]]; then
         xdotool mousemove --window "$window" 333 "$1" sleep .2 click 1
         sleep .7
     }
+    if [[ $BOOK_EXT == find ]]; then
+        python3 -B - "$scratch" <<'CHECK'
+import runpy, sys
+from pathlib import Path
+pages = runpy.run_path("scripts/compare-business-prints.py")["print_pages"]
+folder = Path(sys.argv[1])
+all_pages = pages(folder / "all.pdf")
+assert len(all_pages) == 2 and all_pages[0] != all_pages[1]
+assert pages(folder / "current.pdf") == [all_pages[1]], "date search failed to navigate to page 2"
+print("Found the displayed date on page 2 and exported the matching page.")
+CHECK
+        exit 0
+    fi
     choose_pages 86 # Odd
     export_preview odd
     choose_pages 107 # Even

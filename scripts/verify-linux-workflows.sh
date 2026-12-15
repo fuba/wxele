@@ -66,6 +66,7 @@ run_case preview-cell xlsx
 run_case preview-cell xls
 run_case preview-cell workbook
 run_case preview-cell current
+run_case preview-cell find
 run_case preview-cell current examples/月次報告書.docx
 run_case preview-cell current examples/紹介.pptx
 run_case print-margins xlsx

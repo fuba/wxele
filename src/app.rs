@@ -12,6 +12,7 @@ mod delimited;
 mod list_validation;
 mod fill_blanks;
 mod range_drag;
+mod preview_find;
 mod range_entry;
 mod column_ruby;
 mod slide_show;
@@ -16591,6 +16592,41 @@ mod format_editor_tests {
         assert_eq!(app.doc().kind(), Kind::Document);
         assert!(app.pages.is_empty());
         assert!(app.preview_image.is_none());
+    }
+
+    #[test]
+    fn preview_find_uses_printed_text_and_only_output_pages() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Presentation));
+        for (index, title) in ["東京 ２０２６", "非公開", "大阪 2026"].iter().enumerate() {
+            if index != 0 {
+                let _ = app.update(Message::AddItem);
+            }
+            let _ = app.update(Message::SlideTitle((*title).into()));
+        }
+        let history = app.tabs[app.active].undo.len();
+        let _ = app.update(Message::PrintPagesDraft("1,3".into()));
+        let _ = app.update(Message::ApplyPrintPages);
+        let _ = app.update(Message::Key(keyboard::Key::Character("f".into()), keyboard::Modifiers::CTRL));
+        assert!(app.page_find.open);
+        let _ = app.update(Message::PreviewQuery("2026".into()));
+        let _ = app.update(Message::FindPage(false));
+        assert_eq!(app.page_index, 0);
+        assert!(app.page_find.feedback.contains("一致"));
+        let f3 = keyboard::Key::Named(keyboard::key::Named::F3);
+        let _ = app.update(Message::Key(f3.clone(), keyboard::Modifiers::empty()));
+        assert_eq!(app.page_index, 2);
+        let _ = app.update(Message::Key(f3, keyboard::Modifiers::SHIFT));
+        assert_eq!(app.page_index, 0);
+        let _ = app.update(Message::PreviewQuery("非公開".into()));
+        let _ = app.update(Message::FindPage(false));
+        assert!(app.page_find.feedback.contains("見つかりません"));
+        let _ = app.update(Message::PreviewQuery("大阪".into()));
+        let _ = app.update(Message::FindPage(true));
+        assert_eq!(app.page_index, 2);
+        let _ = app.update(Message::Key(keyboard::Key::Named(keyboard::key::Named::Escape), keyboard::Modifiers::empty()));
+        assert!(!app.page_find.open && app.preview);
+        assert_eq!(app.tabs[app.active].undo.len(), history);
     }
 
     #[test]
@@ -42220,6 +42256,9 @@ pub enum Message {
     Preview,
     PreviewTarget(PrintTarget),
     Page(i32),
+    PreviewQuery(String),
+    FindPage(bool),
+    ClosePageFind,
     PreviewPageDraft(String),
     PreviewZoom(PreviewZoom),
     PreviewScale(PreviewScale),
@@ -44143,6 +44182,7 @@ pub struct App {
     slide_print_show: Option<String>,
     pages: Vec<Page>,
     page_index: usize,
+    page_find: preview_find::PageFind,
     preview_page_draft: String,
     preview_margin_guides: bool,
     preview_zoom: PreviewZoom,
@@ -45359,6 +45399,7 @@ impl App {
             slide_print_show: None,
             pages: vec![],
             page_index: 0,
+            page_find: Default::default(),
             preview_page_draft: String::new(),
             preview_margin_guides: false,
             preview_zoom: PreviewZoom::FIT,
@@ -50455,6 +50496,7 @@ impl App {
     }
 
     fn clear_preview_pages(&mut self) {
+        self.page_find = Default::default();
         self.preview_wheel_remainder = 0.;
         self.preview_zoom_wheel_remainder = 0.;
         self.preview_scroll_offset = scrollable::RelativeOffset::START;
@@ -50817,6 +50859,7 @@ impl App {
     }
 
     fn render_page(&mut self) {
+        self.page_find.feedback.clear();
         self.preview_wheel_remainder = 0.;
         self.preview_zoom_wheel_remainder = 0.;
         self.preview_scroll_offset = scrollable::RelativeOffset::START;
@@ -56223,6 +56266,13 @@ impl App {
                     self.go_to_preview_page(next);
                 }
             }
+            Message::PreviewQuery(value) => {
+                self.page_find.query = value;
+                self.page_find.submitted = false;
+                self.page_find.feedback.clear();
+            }
+            Message::FindPage(reverse) => return self.find_page(reverse),
+            Message::ClosePageFind => self.page_find.open = false,
             Message::PreviewPageDraft(value) => self.preview_page_draft = value,
             Message::PreviewScale(preset) => self.apply_preview_scale(preset),
             Message::PreviewMargin(preset) => {
@@ -67967,8 +68017,11 @@ impl App {
                         };
                         Message::GridFill { source, target, copy_only: true }
                     }
+                    Shortcut::RepeatSearch if self.preview && !self.browser => {
+                        Message::FindPage(modifiers.shift())
+                    }
                     Shortcut::RepeatSearch => {
-                        if self.preview || self.browser {
+                        if self.browser {
                             return Task::none();
                         }
                         if self.find.is_empty() {
@@ -67978,6 +68031,11 @@ impl App {
                     }
                     Shortcut::Find if !self.preview && !self.browser && !modifiers.alt() => {
                         Message::RibbonTab("検索と置換")
+                    }
+                    Shortcut::Find if self.preview && !self.browser && !modifiers.alt() => {
+                        self.page_find.open = true;
+                        return widget::operation::focus("preview-find")
+                            .chain(widget::operation::select_all("preview-find"));
                     }
                     Shortcut::Find => return Task::none(),
                     Shortcut::FormatCells
@@ -68038,6 +68096,9 @@ impl App {
                             return Task::none();
                         }
                         if self.preview {
+                            if self.page_find.open {
+                                return self.update(Message::ClosePageFind);
+                            }
                             if self.pages.get(self.page_index).is_some() {
                                 let current = (self.page_index + 1).to_string();
                                 if self.preview_page_draft != current {
@@ -69974,7 +70035,7 @@ impl App {
         }
         let workspace = match layout.pane {
             WorkspacePane::Files => self.browser_view(),
-            WorkspacePane::PrintPreview => self.preview_view(),
+            WorkspacePane::PrintPreview => self.preview_find_view(),
             pane => self.editor_view(pane),
         };
         regions[WORKSPACE_REGION_CONTENT] = Some(
