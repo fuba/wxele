@@ -1885,6 +1885,9 @@ pub extern "C" fn keyboard_shortcut(key: u32, modifiers: u32) -> u32 {
             Shortcut::None as u32
         };
     }
+    if key == KEY_TAB && modifiers & MOD_CONTROL != 0 {
+        return Shortcut::CycleDocumentTab as u32;
+    }
     if key == KEY_TAB && modifiers & !MOD_SHIFT == 0 {
         return Shortcut::CommitCellAcross as u32;
     }
@@ -1921,6 +1924,8 @@ pub extern "C" fn keyboard_shortcut(key: u32, modifiers: u32) -> u32 {
         Some('s') if shift => Shortcut::SaveAs,
         Some('s') => Shortcut::Save,
         Some('o') => Shortcut::Open,
+        Some('n') if !shift => Shortcut::NewDocumentTab,
+        Some('w') if !shift => Shortcut::CloseDocumentTab,
         Some('z') if shift => Shortcut::Redo,
         Some('z') => Shortcut::Undo,
         Some('y') => Shortcut::Redo,

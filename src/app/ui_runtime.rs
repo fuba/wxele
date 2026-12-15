@@ -995,6 +995,9 @@ pub(super) fn keyboard_shortcut(key: u32, control: bool, command: bool, shift: b
         NextCorner,
         RevealCell,
         CollapseRange,
+        NewDocumentTab,
+        CloseDocumentTab,
+        CycleDocumentTab,
     ][action as usize]
 }
 
@@ -7079,6 +7082,10 @@ mod tests {
             ('s', false, Save),
             ('s', true, SaveAs),
             ('o', false, Open),
+            ('n', false, NewDocumentTab),
+            ('w', false, CloseDocumentTab),
+            ('n', true, None),
+            ('w', true, None),
             ('z', false, Undo),
             ('z', true, Redo),
             ('y', false, Redo),
@@ -7104,6 +7111,13 @@ mod tests {
         ] {
             assert_eq!(keyboard_shortcut(key.into(), false, true, shift), expected);
             assert_eq!(keyboard_shortcut(key.into(), false, false, shift), None);
+        }
+        for shift in [true, false] {
+            let tab = crate::ui_abi::KEY_TAB;
+            assert_eq!(keyboard_shortcut(tab, true, false, shift), CycleDocumentTab);
+            assert_eq!(keyboard_shortcut(tab, true, true, shift), CycleDocumentTab);
+            assert_eq!(keyboard_shortcut(tab, false, false, shift), CommitCellAcross);
+            assert_eq!(keyboard_shortcut(tab, false, true, shift), None);
         }
         for key in ['あ', '越', '한', '🦀'] {
             assert_eq!(keyboard_shortcut(key.into(), false, true, false), None);

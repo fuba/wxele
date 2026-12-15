@@ -17548,6 +17548,49 @@ mod format_editor_tests {
         assert!(changed.child("rPr").unwrap().child("b").is_some());
     }
     #[test]
+    fn document_shortcuts_preserve_kind_and_unsaved_tabs() {
+        let mut app = app();
+        let key = |ch: &'static str| Message::Key(
+            keyboard::Key::Character(ch.into()), keyboard::Modifiers::COMMAND,
+        );
+        let cycle = |reverse| Message::Key(
+            keyboard::Key::Named(keyboard::key::Named::Tab),
+            if reverse { keyboard::Modifiers::CTRL | keyboard::Modifiers::SHIFT }
+            else { keyboard::Modifiers::CTRL },
+        );
+        let _ = app.update(key("n"));
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.doc().kind(), Kind::Spreadsheet);
+        let _ = app.update(cycle(false));
+        assert_eq!(app.active, 0);
+        let _ = app.update(cycle(true));
+        assert_eq!(app.active, 1);
+        app.doc_mut().dirty = true;
+        let _ = app.update(key("w"));
+        assert_eq!(app.pending_close.as_ref(), Some(&app.tabs[1].id));
+        let _ = app.update(cycle(false));
+        let _ = app.update(key("n"));
+        assert_eq!((app.tabs.len(), app.active), (2, 1));
+        let _ = app.update(Message::Key(
+            keyboard::Key::Named(keyboard::key::Named::Escape), keyboard::Modifiers::empty(),
+        ));
+        assert!(app.pending_close.is_none());
+        assert!(app.doc().dirty);
+        let _ = app.update(key("w"));
+        let _ = app.update(Message::ConfirmClose);
+        assert_eq!((app.tabs.len(), app.active), (1, 0));
+        for kind in [Kind::Document, Kind::Presentation] {
+            let _ = app.update(Message::New(kind));
+            let prior = app.tabs.len();
+            let _ = app.update(key("n"));
+            assert_eq!(app.tabs.len(), prior + 1);
+            assert_eq!(app.doc().kind(), kind);
+            let _ = app.update(key("w"));
+            assert_eq!(app.tabs.len(), prior);
+        }
+    }
+
+    #[test]
     fn find_shortcut_opens_the_search_ribbon_from_a_collapsed_home() {
         let mut app = app();
         let _ = app.update(Message::ToggleRibbon);
@@ -51172,6 +51215,12 @@ impl App {
             if status == iced::event::Status::Captured && grid_navigation {
                 return Some(Message::GridQuickArrow(key, modifiers, None));
             }
+            // Holding the new/close shortcut must never fan out across documents.
+            if repeat && modifiers.command()
+                && matches!(key.as_ref(), keyboard::Key::Character("n" | "N" | "w" | "W"))
+            {
+                return None;
+            }
             // Holding Delete after removing a drawing must not clear the cell
             // when the drawing selection disappears.
             if repeat && matches!(key, keyboard::Key::Named(Named::Delete | Named::F4)) {
@@ -67776,6 +67825,12 @@ impl App {
                 }
             }
             Message::Key(key, modifiers) => {
+                if self.pending_close.is_some() && !self.ruby_preedit
+                    && modifiers.is_empty()
+                    && matches!(key.as_ref(), keyboard::Key::Named(keyboard::key::Named::Escape))
+                {
+                    return self.update(Message::CancelClose);
+                }
                 if self.doc().kind() == Kind::Presentation
                     && matches!(key, keyboard::Key::Named(keyboard::key::Named::F5))
                     && (modifiers.is_empty() || modifiers == keyboard::Modifiers::SHIFT)
@@ -67980,6 +68035,22 @@ impl App {
                     Shortcut::Save => Message::Save,
                     Shortcut::SaveAs => Message::SaveAs,
                     Shortcut::Open => Message::Open,
+                    Shortcut::NewDocumentTab | Shortcut::CloseDocumentTab | Shortcut::CycleDocumentTab => {
+                        if self.pending_close.is_some() || self.browser || self.ruby_preedit
+                            || modifiers.alt() || self.grid_context_menu.is_some() || self.sheet_tab_menu
+                        {
+                            return Task::none();
+                        }
+                        match action {
+                            Shortcut::NewDocumentTab => Message::New(self.doc().kind()),
+                            Shortcut::CloseDocumentTab => Message::Close(self.active),
+                            _ => {
+                                let count = self.tabs.len();
+                                let step = if modifiers.shift() { count - 1 } else { 1 };
+                                Message::Switch((self.active + step) % count)
+                            }
+                        }
+                    }
                     Shortcut::Undo => Message::Undo,
                     Shortcut::Redo => Message::Redo,
                     Shortcut::Preview => Message::Preview,

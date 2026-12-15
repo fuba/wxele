@@ -979,6 +979,9 @@ pub enum Shortcut {
     NextCorner,
     RevealCell,
     CollapseRange,
+    NewDocumentTab,
+    CloseDocumentTab,
+    CycleDocumentTab,
 }
 
 #[derive(Clone, Copy)]
