@@ -278,6 +278,7 @@ pub(crate) enum PastePart {
     Formula { same_document: bool },
     Style,
     Value,
+    NonBlankValue,
 }
 
 impl CopyBuffer {
@@ -406,7 +407,21 @@ pub(crate) fn paste_plain_transposed(
             column.push(value);
         }
     }
-    PartialSource::Plain(&columns).apply(document, sheet, selection, visible_rows)
+    PartialSource::Plain(&columns, false).apply(document, sheet, selection, visible_rows)
+}
+
+pub(crate) fn paste_nonblank_values(
+    document: &mut Document,
+    sheet: usize,
+    selection: PrintArea,
+    text: &str,
+    visible_rows: Option<&std::collections::BTreeSet<u32>>,
+) -> Result<Option<PrintArea>> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let rows = parse_text(text)?;
+    PartialSource::Plain(&rows, true).apply(document, sheet, selection, visible_rows)
 }
 
 pub(crate) fn paste_plain_values(
@@ -420,7 +435,7 @@ pub(crate) fn paste_plain_values(
         return Err("貼り付けるテキストがありません".into());
     }
     let rows = parse_text(text)?;
-    PartialSource::Plain(&rows).apply(document, sheet, selection, visible_rows)
+    PartialSource::Plain(&rows, false).apply(document, sheet, selection, visible_rows)
 }
 
 // Keep identifiers, formulas and numbers beyond spreadsheet precision literal.
@@ -445,7 +460,7 @@ fn plain_value_input(text: &str) -> String {
 
 enum PartialSource<'a> {
     Cells(&'a CopyBuffer, PastePart),
-    Plain(&'a [Vec<String>]),
+    Plain(&'a [Vec<String>], bool),
 }
 
 impl PartialSource<'_> {
@@ -465,7 +480,7 @@ impl PartialSource<'_> {
         let (top, left, bottom, right) = selection;
         let (source_rows, source_columns) = match self {
             Self::Cells(copy, _) => (copy.area.2 - copy.area.0 + 1, copy.area.3 - copy.area.1 + 1),
-            Self::Plain(rows) => (rows.len() as u32, rows[0].len() as u32),
+            Self::Plain(rows, _) => (rows.len() as u32, rows[0].len() as u32),
         };
         let single = top == bottom && left == right;
         let (rows, right) = if single {
@@ -508,7 +523,7 @@ impl PartialSource<'_> {
             return Ok(None);
         };
         let dates = match self {
-            Self::Cells(copy, PastePart::Value) => copy.converted_dates(document.date_system, true)?,
+            Self::Cells(copy, PastePart::Value | PastePart::NonBlankValue) => copy.converted_dates(document.date_system, true)?,
             _ => Default::default(),
         };
         let default_style = Cell::default().style;
@@ -534,10 +549,16 @@ impl PartialSource<'_> {
                     }
                     _ => {
                         let input = match self {
-                            Self::Plain(rows) => plain_value_input(
-                                &rows[(index / source_columns) as usize]
-                                    [(index % source_columns) as usize],
-                            ),
+                            Self::Plain(rows, skip_blanks) => {
+                                let text = &rows[(index / source_columns) as usize]
+                                    [(index % source_columns) as usize];
+                                if *skip_blanks && text.is_empty() {
+                                    continue;
+                                }
+                                plain_value_input(text)
+                            }
+                            Self::Cells(copy, PastePart::NonBlankValue)
+                                if copy.cells[index as usize].value.is_empty() => continue,
                             Self::Cells(_, PastePart::Formula { .. }) => {
                                 formulas.next().expect("one input per target cell")
                             }
@@ -4505,6 +4526,48 @@ fn filtered_copy_rejects_empty_ranges_and_partial_vertical_merges() {
     for area in [(1, 1, 1, 1), (4, 2, 4, 2)] {
         assert!(CopyBuffer::copy_visible(&doc, 0, area, Some(&visible)).is_err());
     }
+}
+
+#[test]
+fn nonblank_values_keep_positions_and_preserve_skipped_formulas() {
+    let mut source = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut source.content else { unreachable!() };
+    for (col, input) in [(1, "0"), (3, "=FALSE()"), (4, "=\"\""), (5, "=2+3")] {
+        ss[0].ensure_cell(1, col).input = input.into();
+    }
+    source.recalculate();
+    let copy = CopyBuffer::copy(&source, 0, (1, 1, 1, 5)).unwrap();
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    for row in 2..=4 {
+        for col in 1..=5 {
+            let cell = ss[0].ensure_cell(row, col);
+            cell.input = "=6*7".into();
+            cell.style.bold = true;
+        }
+    }
+    doc.recalculate();
+    let visible = [2, 4].into_iter().collect();
+    let area = (2, 1, 4, 5);
+    assert_eq!(copy.paste_part(&mut doc, 0, area, PastePart::NonBlankValue,
+        Some(&visible)).unwrap(), Some(area));
+    doc.recalculate();
+    let Content::Sheets(ss) = &doc.content else { unreachable!() };
+    for row in [2, 4] {
+        for (col, expected) in [(1, "0"), (2, "=6*7"), (3, "FALSE"), (4, "=6*7"), (5, "5")] {
+            let cell = ss[0].cell(row, col).unwrap();
+            assert_eq!(cell.input, expected);
+            assert!(cell.style.bold);
+            assert_eq!(ss[0].cell(3, col).unwrap().input, "=6*7");
+        }
+    }
+    let target = (3, 1, 3, 1);
+    paste_nonblank_values(&mut doc, 0, target, "001\t\t=1+1\t \t0", None).unwrap();
+    let Content::Sheets(ss) = &doc.content else { unreachable!() };
+    for (col, expected) in [(1, "'001"), (2, "=6*7"), (3, "'=1+1"), (4, "' "), (5, "0")] {
+        assert_eq!(ss[0].cell(3, col).unwrap().input, expected);
+    }
+    assert_eq!(paste_nonblank_values(&mut doc, 0, target, "\t", None).unwrap(), None);
 }
 
 #[test]

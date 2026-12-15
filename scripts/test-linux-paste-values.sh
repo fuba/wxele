@@ -132,6 +132,9 @@ if [[ ${2:-} == menu-* ]]; then
     height=800
     printf '商品,数量,単価,売上,備考\n鉛筆,3,120,,77\n定規,2,250,99,\n' >"$scratch/source.csv"
 fi
+if [[ ${2:-} == menu-nonblank* ]]; then
+    printf '商品,数量,単価,売上,備考,残数\n鉛筆,3,120,,,0\n定規,2,250,99,保持,8\n' >"$scratch/source.csv"
+fi
 launch "$scratch/source.csv"
 keys ctrl+Home Down Right Right Right
 xdotool type --delay 180 "=B2*C2"
@@ -140,6 +143,12 @@ keys ctrl+b
 if [[ ${2:-} == menu-insert-rows ]]; then
     keys ctrl+Home Down shift+Right shift+Right shift+Right ctrl+c
     keys ctrl+Home Down Down
+elif [[ ${2:-} == menu-nonblank-text ]]; then
+    printf '360\t\t0' | xclip -selection clipboard -in
+    sleep .4
+elif [[ ${2:-} == menu-nonblank ]]; then
+    keys Up shift+Right shift+Right ctrl+c
+    keys ctrl+Home Down Down Right Right Right
 elif [[ ${2:-} == menu-transpose || ${2:-} == menu-insert-columns ]]; then
     keys Up shift+Right ctrl+c
     keys ctrl+Home Down Down Right Right Right
@@ -157,6 +166,8 @@ if [[ ${2:-} == formulas || ${2:-} == menu-* ]]; then
                 menu-insert-columns) item=9 ;;
                 menu-styles) item=4 ;;
                 menu-values) item=5 ;;
+                menu-nonblank) item=10 ;;
+                menu-nonblank-text) item=5 ;;
                 menu-transpose) item=6 ;;
                 menu-formulas) item=7 ;;
                 *) exit 2 ;;
@@ -193,8 +204,13 @@ expected = {
     'menu-insert-columns': ('=B3*C3', '500', False),
     'menu-styles': ('99', '99', False),
     'menu-values': ('360', '360', True),
+    'menu-nonblank': ('360', '360', True),
+    'menu-nonblank-text': ('360', '360', True),
     'menu-transpose': ('=B3*C3', '500', False),
 }.get(sys.argv[2], ('=B3*C3', '500', True))
+if sys.argv[2].startswith('menu-nonblank'):
+    assert cells["E3"]["value"] == "保持", cells["E3"]
+    assert cells["F3"]["input"] == "0", cells["F3"]
 if sys.argv[2] == 'menu-transpose':
     assert cells["D4"]["input"] == "77"
 cell = cells["D3"]

@@ -101,7 +101,7 @@ run_case paste-values keyboard
 run_case paste-values saved-filter
 run_case paste-values date-system
 run_case paste-values formulas
-for mode in menu-styles menu-values menu-transpose menu-formulas menu-insert-rows menu-insert-columns; do
+for mode in menu-styles menu-values menu-nonblank menu-nonblank-text menu-transpose menu-formulas menu-insert-rows menu-insert-columns; do
     run_case paste-values "$mode"
 done
 run_case convert-dates tsv

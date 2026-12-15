@@ -475,6 +475,9 @@ mod format_editor_tests {
         let _ = app.update(Message::Select(2, 1));
         let menu = items(&app, true);
         assert_eq!(menu.len(), base.len() + 6);
+        assert!(base.contains(&(C::PasteNonBlankValues, true)));
+        assert_eq!(menu[10], (C::PasteNonBlankValues, true));
+        assert!(!items(&app, false).iter().any(|item| item.0 == C::PasteNonBlankValues));
         assert_eq!(menu.last(), Some(&(C::ClearFormatting, true)));
         assert_eq!(&menu[4..8], &[
             (C::PasteStyles, true), (C::PasteValues, true),
@@ -494,7 +497,9 @@ mod format_editor_tests {
         assert!(target.style.bold);
         let _ = app.update(Message::Undo);
         let _ = app.update(Message::Cut);
-        assert_eq!(items(&app, true), base);
+        let mut cut_menu = base;
+        cut_menu.retain(|item| item.0 != C::PasteNonBlankValues);
+        assert_eq!(items(&app, true), cut_menu);
     }
 
     #[test]
@@ -42880,6 +42885,7 @@ pub enum Message {
     PasteCellFormulas,
     InsertCopied(crate::sheet_edit::Axis),
     PasteCellValues,
+    PasteNonBlankValues,
     PasteTransposed,
     Pasted(Option<String>),
     PastedRich(String, Option<String>),
@@ -47045,7 +47051,14 @@ impl App {
             commands.splice(index + 1..index + 1, options.chain([
                 (C::InsertCopiedRows, insert),
                 (C::InsertCopiedColumns, insert),
+                (C::PasteNonBlankValues, true),
             ]));
+        } else if editable && axis.is_none() && self.cell_clipboard_available()
+            && self.sheet_clipboard.is_none()
+        {
+            let before_clear = commands.iter().position(|&(cmd, _)| cmd == C::Clear)
+                .unwrap_or(commands.len());
+            commands.insert(before_clear, (C::PasteNonBlankValues, true));
         }
         GridContextCommands {
             axis: axis.map(|(axis, _)| axis),
@@ -53279,6 +53292,7 @@ impl App {
                     (C::Paste, GridContextTarget::Cell(_)) => Message::Paste,
                     (C::PasteStyles, GridContextTarget::Cell(_)) => Message::PasteCellStyles,
                     (C::PasteValues, GridContextTarget::Cell(_)) => Message::PasteCellValues,
+                    (C::PasteNonBlankValues, GridContextTarget::Cell(_)) => Message::PasteNonBlankValues,
                     (C::PasteTransposed, GridContextTarget::Cell(_)) => Message::PasteTransposed,
                     (C::PasteFormulas, GridContextTarget::Cell(_)) => Message::PasteCellFormulas,
                     (C::InsertCopiedRows, GridContextTarget::Cell(_)) => Message::InsertCopied(Axis::Row),
@@ -54720,7 +54734,7 @@ impl App {
                 }
                 return iced::clipboard::read().map(Message::Pasted);
             }
-            Message::PasteCellStyles | Message::PasteCellValues | Message::PasteCellFormulas | Message::PasteTransposed | Message::InsertCopied(_) => {
+            Message::PasteCellStyles | Message::PasteCellValues | Message::PasteNonBlankValues | Message::PasteCellFormulas | Message::PasteTransposed | Message::InsertCopied(_) => {
                 use crate::sheet_clipboard::PastePart;
                 let transpose = matches!(message, Message::PasteTransposed);
                 let (part, status) = if transpose {
@@ -54729,6 +54743,8 @@ impl App {
                     let same_document = self.sheet_clipboard.as_ref()
                         .is_some_and(|(id, _, _)| id == &self.tabs[self.active].id);
                     (PastePart::Formula { same_document }, "貼り付け先の書式を残して数式と定数を貼り付けました")
+                } else if matches!(message, Message::PasteNonBlankValues) {
+                    (PastePart::NonBlankValue, "空白を除いて値を貼り付けました")
                 } else if matches!(message, Message::PasteCellValues) {
                     (PastePart::Value, "セルの値を貼り付けました")
                 } else {
@@ -54755,7 +54771,7 @@ impl App {
                     });
                     if !matches {
                         self.sheet_clipboard = None;
-                        if matches!(part, PastePart::Value) && !matches!(message, Message::InsertCopied(_)) {
+                        if matches!(part, PastePart::Value | PastePart::NonBlankValue) && !matches!(message, Message::InsertCopied(_)) {
                             external = current.map(|(text, _)| text);
                         }
                         if external.is_none() {
@@ -54783,6 +54799,8 @@ impl App {
                 let result = if let Some(text) = external {
                     let paste = if transpose {
                         crate::sheet_clipboard::paste_plain_transposed
+                    } else if matches!(part, PastePart::NonBlankValue) {
+                        crate::sheet_clipboard::paste_nonblank_values
                     } else {
                         crate::sheet_clipboard::paste_plain_values
                     };
@@ -54824,6 +54842,9 @@ impl App {
                         self.grid_quick_entry = quick_entry;
                         self.persist();
                         self.status = status.into();
+                    }
+                    Ok(None) if matches!(part, PastePart::NonBlankValue) => {
+                        self.status = "空白を除くと変更する値がありません".into();
                     }
                     Ok(None) => {}
                     Err(error) => self.status = error,
