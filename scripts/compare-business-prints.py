@@ -442,6 +442,7 @@ def main():
     parser.add_argument("--extended-reports", action="store_true")
     parser.add_argument("--linked-reports", action="store_true")
     parser.add_argument("--edited-word-picture", action="store_true")
+    parser.add_argument("--ranked-sales", action="store_true")
     parser.add_argument("--invoices", action="store_true")
     parser.add_argument("--edited-workbooks", action="store_true")
     parser.add_argument("--fit-workbooks", action="store_true")
@@ -465,6 +466,8 @@ def main():
         extra += linked
     if args.edited_word_picture:
         extra += ("edited-picture.docx",)
+    if args.ranked_sales:
+        extra += ("ranked-sales.xlsx", "ranked-sales-stale.xlsx")
     if args.invoices:
         extra += tuple(f"invoice-{ext}-{mode}.xlsx" for ext in ("xls", "xlsx")
                        for mode in ("pages", "calculated"))
@@ -519,6 +522,15 @@ def main():
             check_linked_report(name, a)
         if name == "edited-picture.docx":
             check_edited_picture(name, args.first, args.second, a)
+        if name in ("ranked-sales.xlsx", "ranked-sales-stale.xlsx"):
+            compare_workbook(name, args.first, args.second)
+            cells = json.loads((args.first / (name + ".json")).read_text(encoding="utf-8"))["content"]["Sheets"][0]["cells"]
+            amounts = [cells[key]["value"] for key in ("B2", "C2", "D2", "E2", "F2")]
+            text = "".join(op for op in a if isinstance(op, str)).replace(",", "")
+            top = 900 if name.endswith("-stale.xlsx") else 700
+            expected = [str(top), str(top), "500", "300", str(top + 800)]
+            if amounts != expected or "".join(expected) not in text:
+                failures.append(f"{name}: incorrect sales ranking or missing printed amount: {amounts}, {text}")
         if name.startswith("invoice-"):
             compare_workbook(name, args.first, args.second)
             check_invoice(name, args.first / (name + ".pdf"))

@@ -69,6 +69,10 @@
 
 ### 2026-12-15 の配布版検証
 
+- fc3c3a03 の Windows・Linux x64 配布版では、6形式、編集済みの帳票、地域別売上の上位3件と合計を含む PDF 33件の描画命令とプレビュー61枚が一致。Linux 仮想画面で売上を100から700に変更し、東地域の上位が700・500・300、合計が1,500になることを XLSX の保存値と再読込結果で確認。元データだけ900に更新して古い保存値を残した別ファイルでも両 OS が900・500・300と合計1,700を再計算し、PDF に反映した。
+- Windows 隔離デスクトップの一括検証では preview-current が初回に失敗。2ページ目を選んだ状態で横向きへの変更を試したときに縦向きの維持を確認できなかった。同じ入力ファイルと配布版で個別に3回再実行し、3回とも合格。初回の原因は未特定。
+- 再検証は `bash scripts/test-linux-ranked-sales.sh <実行ファイル> <編集済み帳票のディレクトリ>` で2ファイルを生成し、下記の配布版比較の `-EditedWorkbooks` に同じディレクトリを指定する。`verify-package-smoke.ps1` に `-RankedSales`、`compare-business-prints.py` に `--ranked-sales` を追加する。macOS は両 CPU の cargo check まで。実機印刷および Microsoft Office での比較は未確認。
+
 - 98a76060 の Windows・Linux x64 配布版で PDF 31件の描画命令とプレビュー59枚が一致。Linux 仮想画面で XLS と XLSX の見積書から作った請求書4件を含む。計算済みの明細と長い品名、追加40件の各品名と末尾、各ページの見出し、最終ページの合計・振込先を検査。Windows 隔離デスクトップで通常・小型ウィンドウの範囲選択とフィルハンドルも確認。
 - 再検証には Linux で各形式（xls、xlsx）と各モード（pages、calculated）の組み合わせで `scripts/test-linux-invoice.sh <実行ファイル> <出力先>/<形式>-<モード> <形式> <モード>` を実行する。同じ出力先を各 OS の `verify-package-smoke.ps1` に `-InvoiceDirectory <出力先> -PrintPreviews` で追加し、`compare-business-prints.py` に `--invoices --previews` を追加する。
 - Windows・Linux・macOS の x64 と ARM64 の依存監査に合格。macOS は両 CPU の cargo check まで。macOS アプリのリンク、起動、実機印刷および Microsoft Office での比較は未確認。

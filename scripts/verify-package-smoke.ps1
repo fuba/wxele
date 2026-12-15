@@ -7,6 +7,7 @@ param(
     [string]$FitWorkbooks,
     [string]$EditedWorkbooks,
     [string]$InvoiceDirectory,
+    [switch]$RankedSales,
     [switch]$PortableFonts,
     [string]$SalesTableDirectory,
     [string]$TimeWorkbookDirectory,
@@ -61,6 +62,10 @@ if ($ExtendedReports) {
 if ($LinkedReports -or $ExtendedReports) {
     if (!$EditedWorkbooks) { throw 'Specify -EditedWorkbooks with -LinkedReports or -ExtendedReports.' }
     $editedSamples += $linkedSamples
+}
+if ($RankedSales) {
+    if (!$EditedWorkbooks) { throw 'Specify -EditedWorkbooks with -RankedSales.' }
+    $editedSamples += @('ranked-sales.xlsx', 'ranked-sales-stale.xlsx')
 }
 if ($EditedWorkbooks) {
     $examples += $editedSamples
@@ -200,6 +205,7 @@ foreach ($name in $examples) {
     if ($name -in $fitSamples -or $name -in $setupSamples) {
         $expected = if ($name -like "*-one.*" -or $name -like "center-*") { "^1 pages, 0 raster pages$" } else { "^([2-9]|[1-9][0-9]+) pages, 0 raster pages$" }
     }
+    if ($name -in @('ranked-sales.xlsx', 'ranked-sales-stale.xlsx')) { $expected = '^1 pages, 0 raster pages$' }
     if ($invoices.ContainsKey($name)) {
         $expected = if ($name -like '*-pages.xlsx') { '^4 pages, 0 raster pages$' } else { '^1 pages, 0 raster pages$' }
     }
