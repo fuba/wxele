@@ -13262,6 +13262,16 @@ mod format_editor_tests {
             ));
             assert!(shift.dimension_resize.is_none());
         }
+        let mut protected_sheet = grid.sheet.clone();
+        protected_sheet.extended_sheet_lock = true;
+        protected_sheet.allow_column_formatting = true;
+        let protected_grid = Grid {
+            sheet: &protected_sheet,
+            ..grid.clone()
+        };
+        assert!(protected_grid.dimension_boundary_at(boundary, bounds).is_some());
+        assert!(protected_grid.dimension_boundary_at(row_divider, bounds).is_none());
+        assert!(protected_grid.dimension_heading_at(row_divider, bounds).is_some());
         let read_only_grid = Grid {
             resize_enabled: false,
             ..grid.clone()
@@ -25639,6 +25649,43 @@ mod format_editor_tests {
             panic!()
         };
         assert_eq!(sheets[0].column_width(1), 82.);
+    }
+
+    #[test]
+    fn protected_row_and_column_commands_obey_separate_permissions() {
+        use crate::sheet_edit::Axis::{Column, Row};
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        ss[0].extended_sheet_lock = true;
+        ss[0].allow_column_formatting = true;
+        let heights = ss[0].heights.clone();
+        let original = ss[0].default_row_height;
+        let history = app.tabs[app.active].undo.len();
+        for msg in [
+            Message::GridResizeDimension(Row, 1, 72.),
+            Message::GridAutoFit(Row, 1),
+            Message::AutoFitRows,
+            Message::SetDimensionHidden(Row, true),
+            Message::DefaultSizeDraft(Row, "42".into()),
+            Message::ApplyDefaultSize(Row),
+            Message::SetDimensionGroup(Column, true),
+        ] {
+            let _ = app.update(msg);
+        }
+        assert_eq!(app.tabs[app.active].undo.len(), history);
+        let _ = app.update(Message::GridResizeDimension(Column, 2, 137.));
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        assert_eq!(ss[0].widths.get(&2), Some(&137.));
+        assert_eq!(ss[0].heights, heights);
+        assert_eq!(ss[0].default_row_height, original);
+        assert!(!ss[0].hidden_rows.contains(&1));
+        ss[0].allow_column_formatting = false;
+        ss[0].allow_row_formatting = true;
+        let _ = app.update(Message::GridResizeDimension(Column, 2, 101.));
+        let _ = app.update(Message::GridResizeDimension(Row, 1, 46.));
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].widths.get(&2), Some(&137.));
+        assert_eq!(ss[0].heights.get(&1), Some(&46.));
     }
 
     #[test]
@@ -47237,7 +47284,7 @@ impl App {
                     Some((axis, self.dimension_command_mask(sheet, cursor))),
                     false,
                     None,
-                    !self.doc().read_only,
+                    !self.doc().read_only && sheet.can_format_dimension(axis),
                     false,
                 )
             }
@@ -47321,6 +47368,16 @@ impl App {
                 sheet.outline_summary_right,
             ),
         );
+        if sheet.cells_protected() {
+            let mut allowed = 0;
+            if sheet.allow_row_formatting {
+                allowed |= (1 << D::HideRows as u8) | (1 << D::ShowRows as u8);
+            }
+            if sheet.allow_column_formatting {
+                allowed |= (1 << D::HideColumns as u8) | (1 << D::ShowColumns as u8);
+            }
+            return mask & allowed;
+        }
         if top == 1 { mask &= !(1 << D::FormulaRows as u8); }
         if left == 1 { mask &= !(1 << D::FormulaColumns as u8); }
         mask
@@ -52279,6 +52336,33 @@ impl App {
                 Message::Exit => self.step_show(crate::ui_abi::ShowAction::Exit),
                 _ => Task::none(),
             };
+        }
+        // Check direct keyboard and grid commands as well as ribbon actions,
+        // before committing pending input or creating an undo entry.
+        if let Content::Sheets(sheets) = &self.doc().content
+            && let Some(sheet) = sheets.get(self.sheet)
+            && sheet.cells_protected()
+        {
+            use crate::sheet_edit::Axis;
+            let axis = match &message {
+                Message::AutoFitRows => Some(Axis::Row),
+                Message::AutoFitColumns => Some(Axis::Column),
+                Message::GridAutoFit(axis, _) | Message::GridResizeDimension(axis, ..)
+                | Message::ApplyCellSize(axis) | Message::ApplyDefaultSize(axis)
+                | Message::SetDimensionHidden(axis, _) => Some(*axis),
+                Message::SetDimensionGroup(..) | Message::ToggleDimensionGroup(..) => {
+                    self.status = "シート保護のためグループを変更できません".into();
+                    return Task::none();
+                }
+                _ => None,
+            };
+            if let Some(axis) = axis && !sheet.can_format_dimension(axis) {
+                self.status = match axis {
+                    Axis::Row => "シート保護のため行の書式を変更できません",
+                    Axis::Column => "シート保護のため列の書式を変更できません",
+                }.into();
+                return Task::none();
+            }
         }
         if self.sheet_list_open
             && let Message::Key(key, modifiers) | Message::GridQuickArrow(key, modifiers, _) = &message
@@ -75455,6 +75539,9 @@ impl Grid<'_> {
         let left = self.body_left();
         let right = left + bounds.width - self.heading_width();
         let axis = ui_runtime::grid_heading_region(point, corner, [left, self.body_top(), right])?;
+        if !self.sheet.can_format_dimension(axis) {
+            return None;
+        }
         let index = match axis {
             Axis::Row => ui_runtime::grid_resize_boundary(
                 &self.visible_rows(bounds.height),

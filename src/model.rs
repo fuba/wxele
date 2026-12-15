@@ -1915,6 +1915,10 @@ pub struct Sheet {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) allow_cell_formatting: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) allow_row_formatting: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) allow_column_formatting: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) unsupported_xls_charts: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     // An empty string records deletion of the source extension until save.
@@ -2269,6 +2273,8 @@ impl Sheet {
             sheet_protection: None,
             extended_sheet_lock: false,
             allow_cell_formatting: false,
+            allow_row_formatting: false,
+            allow_column_formatting: false,
             unsupported_xls_charts: false,
             extended_conditional_xml: None,
             extended_bar_rules: vec![],
@@ -2335,6 +2341,13 @@ impl Sheet {
     }
     pub(crate) fn cells_protected(&self) -> bool {
         self.extended_sheet_lock || self.sheet_protection.is_some_and(|flags| flags[0] != 0)
+    }
+
+    pub(crate) fn can_format_dimension(&self, axis: crate::sheet_edit::Axis) -> bool {
+        !self.cells_protected() || match axis {
+            crate::sheet_edit::Axis::Row => self.allow_row_formatting,
+            crate::sheet_edit::Axis::Column => self.allow_column_formatting,
+        }
     }
 
     pub(crate) fn check_cell_write(&self, row: u32, col: u32) -> crate::Result<()> {

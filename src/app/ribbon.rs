@@ -9981,7 +9981,9 @@ impl App {
                         self.on_chart_sheet(),
                         self.cell_size_drafts.each_ref().map(Option::is_some),
                     );
+                    let resize_allowed = |axis| can_resize && ss[self.sheet].can_format_dimension(axis);
                     let size_field = |axis: Axis, points: Option<f32>| {
+                        let can_resize = resize_allowed(axis);
                         let index = usize::from(axis == Axis::Column);
                         let value = points.map(|points| points.to_string());
                         let draft = if let Some(value) = &value {
@@ -10003,7 +10005,7 @@ impl App {
                                     }
                                 }))
                                 .on_submit_maybe(if points.is_some() {
-                                    can_apply[index].then_some(Message::ApplyCellSize(axis))
+                                    (can_resize && can_apply[index]).then_some(Message::ApplyCellSize(axis))
                                 } else {
                                     can_resize.then_some(Message::ApplyDefaultSize(axis))
                                 })
@@ -10394,13 +10396,13 @@ impl App {
                                 command_toggle(
                                     AutoFit,
                                     &dimensions.autofit[0],
-                                    can_resize.then_some(Message::AutoFitRows),
+                                    resize_allowed(Axis::Row).then_some(Message::AutoFitRows),
                                     false
                                 ),
                                 command_toggle(
                                     AutoFitWidth,
                                     &dimensions.autofit[1],
-                                    can_resize.then_some(Message::AutoFitColumns),
+                                    resize_allowed(Axis::Column).then_some(Message::AutoFitColumns),
                                     false
                                 )
                             ]
@@ -17540,7 +17542,8 @@ impl App {
                         sheet_home_button(
                             ui_runtime::toolbar_icon(AutoFit),
                             "行高",
-                            enabled.then_some(Message::AutoFitRows),
+                            (enabled && s.can_format_dimension(crate::sheet_edit::Axis::Row))
+                                .then_some(Message::AutoFitRows),
                             None,
                         ),
                         &spec.hint,

@@ -4738,14 +4738,15 @@ pub fn read(mut p: Package) -> Result<Document> {
             sheet.extended_sheet_lock = sheet.sheet_protection.is_none()
                 && matches!(root.child_ns("sheetProtection", NS)
                     .and_then(|node| node.attr("sheet")).map(str::trim), Some("1" | "true"));
-            // sheetProtection flags prohibit the action when true. The default
-            // for formatCells is true, even if the sheet has no password.
-            sheet.allow_cell_formatting = matches!(
-                root.child_ns("sheetProtection", NS)
-                    .and_then(|node| node.attr("formatCells"))
-                    .map(str::trim),
+            // A true flag prohibits formatting. All three restrictions default to true.
+            let protection = root.child_ns("sheetProtection", NS);
+            let permitted = |name: &str| matches!(
+                protection.and_then(|node| node.attr(name)).map(str::trim),
                 Some("0" | "false")
             );
+            sheet.allow_cell_formatting = permitted("formatCells");
+            sheet.allow_row_formatting = permitted("formatRows");
+            sheet.allow_column_formatting = permitted("formatColumns");
             sheet.show_outline_symbols = outline_symbols_default(&root);
             if let Some(view) = root.child_ns("sheetViews", NS).and_then(|views| {
                 views
@@ -16525,6 +16526,8 @@ fn protected_formatting_permission_survives_cell_edits() {
         let mut protection = root.new_child("sheetProtection").with("sheet", "1");
         if let Some(flag) = flag {
             protection.set("formatCells", flag);
+            protection.set("formatRows", flag);
+            protection.set("formatColumns", if allowed { "1" } else { "0" });
         }
         root.push(protection);
         package.put(part, &root);
@@ -16540,6 +16543,8 @@ fn protected_formatting_permission_survives_cell_edits() {
         let Content::Sheets(sheets) = &reopened.content else { unreachable!() };
         assert!(sheets[0].cells_protected());
         assert_eq!(sheets[0].allow_cell_formatting, allowed);
+        assert_eq!(sheets[0].allow_row_formatting, allowed);
+        assert_eq!(sheets[0].allow_column_formatting, flag.is_some() && !allowed);
         assert_eq!(sheets[0].cell_style(1, 1).is_some_and(|style| style.bold), allowed);
     }
 }
