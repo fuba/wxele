@@ -8311,7 +8311,7 @@ impl Document {
         for (i, sheet) in sheets.iter_mut().enumerate() {
             // The calculation engine owns spill placement and collision checks.
             // Keep follower inputs empty so editing the source can resize the result.
-            sheet.spill_ranges.clear();
+            let previous_spills = std::mem::take(&mut sheet.spill_ranges);
             let worksheet = &calc.workbook.worksheets[i];
             for (addr, master) in &sheet.cells {
                 if !master.input.starts_with('=') || sheet.result_ranges.contains_key(addr) {
@@ -8321,8 +8321,19 @@ impl Document {
                 let Some(raw) = worksheet.cell(a as i32, b as i32) else { continue };
                 let ironcalc_base::types::Cell::ArrayFormula {
                     kind: ironcalc_base::types::ArrayKind::Dynamic, r: (w, h), ..
-                } = &*raw else { continue };
-                if *w <= 0 || *h <= 0 || (*w == 1 && *h == 1) { continue; }
+                } = &*raw else {
+                    // Excel can mark even a scalar formula as a dynamic array.
+                    // Retain its metadata until the user replaces the formula.
+                    if previous_spills.contains_key(addr)
+                        && master.original_input.as_deref() == Some(master.input.as_str())
+                    {
+                        sheet.spill_ranges.insert(addr.clone(), (a, b, a, b));
+                    }
+                    continue;
+                };
+                if *w <= 0 || *h <= 0 || (*w == 1 && *h == 1 && !previous_spills.contains_key(addr)) {
+                    continue;
+                }
                 let area = (a, b, a + *h as u32 - 1, b + *w as u32 - 1);
                 sheet.spill_ranges.insert(addr.clone(), area);
             }

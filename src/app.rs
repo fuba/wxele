@@ -24747,6 +24747,34 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn dynamic_sales_rank_extent_changes_after_repeated_xlsx_saves() {
+        let mut app = app();
+        let doc = app.doc_mut();
+        let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+        ss[0].ensure_cell(1, 1).set_input("3".into());
+        ss[0].ensure_cell(1, 2).set_input("=LARGE({10,20,30,40},SEQUENCE(A1))".into());
+        ss[0].ensure_cell(3, 2).style.bold = true;
+        doc.recalculate();
+        for n in [1, 4, 2, 3] {
+            let package = formats::xlsx::write(doc).unwrap();
+            assert!(package.parts.contains_key("xl/metadata.xml"));
+            *doc = formats::xlsx::read(package).unwrap();
+            let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+            assert!(!ss[0].fixed_arrays.contains("B1"));
+            assert!(!ss[0].result_ranges.contains_key("B1"));
+            ss[0].ensure_cell(1, 1).set_input(n.to_string());
+            doc.recalculate();
+            let Content::Sheets(ss) = &doc.content else { unreachable!() };
+            assert_eq!(ss[0].spill_ranges.get("B1"), Some(&(1, 2, n, 2)));
+            for r in 1..=4 {
+                assert_eq!(ss[0].cell(r, 2).and_then(|c| c.number()),
+                    (r <= n).then_some((50 - 10 * r) as f64), "row {r}, size {n}");
+            }
+            assert!(ss[0].cells["B3"].style.bold);
+        }
+    }
+
+    #[test]
     fn ranked_sales_spill_in_requested_order_and_recalculate_after_xlsx_reopen() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };

@@ -1,4 +1,5 @@
 mod print_position;
+mod dynamic_arrays;
 pub(crate) mod external;
 use super::*;
 use crate::header_footer::decode_xml_text as decode_xstring;
@@ -4612,6 +4613,7 @@ pub fn read(mut p: Package) -> Result<Document> {
         crate::date_format::DateSystem::Excel1900
     };
     let rels = p.get("xl/_rels/workbook.xml.rels")?;
+    let dynamic_ids = dynamic_arrays::indices(&p, &rels)?;
     let (_, styles) = workbook_styles(&p, &rels)?;
     let colors = super::colors::WorkbookColors::read(&p, styles.as_ref());
     let shared_part = shared_string_part(&rels)?;
@@ -4685,6 +4687,7 @@ pub fn read(mut p: Package) -> Result<Document> {
             {
                 p.put(&part, &root);
             }
+            let mut dynamic_anchors = Vec::new();
             let mut sheet = Sheet::new(e.attr("name").unwrap_or("Sheet"));
             sheet.date_system = date_system;
             sheet.tab_color = root
@@ -4935,6 +4938,11 @@ pub fn read(mut p: Package) -> Result<Document> {
                                 .ok_or_else(|| format!("{addr}: 配列数式の範囲が不正です"))?;
                             if f.attr("t") == Some("array") && c.attr("cm").is_none() {
                                 sheet.fixed_arrays.insert(addr.to_owned());
+                            } else if f.attr("t") == Some("array")
+                                && c.attr("cm").and_then(|n| n.parse::<usize>().ok())
+                                    .is_some_and(|n| dynamic_ids.contains(&n))
+                            {
+                                dynamic_anchors.push(addr.to_owned());
                             }
                             sheet.result_ranges.insert(addr.to_owned(), area);
                         }
@@ -5446,6 +5454,7 @@ pub fn read(mut p: Package) -> Result<Document> {
                 sheet.xls_chart_print_size = chart_print_size(&root, NS);
                 sheet.chart_print_centering = chart_print_centering(&root, NS);
             }
+            dynamic_arrays::restore(&mut sheet, dynamic_anchors);
             sheets.push(sheet);
         }
     }
@@ -14470,6 +14479,11 @@ fn write_with_print_definitions(
             "http://schemas.openxmlformats.org/package/2006/relationships",
         )
     });
+    let dynamic_ids = dynamic_arrays::indices(&p, &relationships)?;
+    let install_dynamic = sheets.iter().any(|sheet| !sheet.spill_ranges.is_empty())
+        && !p.parts.contains_key("xl/metadata.xml")
+        && linked_workbook_part(&relationships, "sheetMetadata", "セルメタデータ")?.is_none();
+    let dynamic_id = if install_dynamic { Some(1) } else { dynamic_ids.first().copied() };
     let mut sheet_nodes = Vec::with_capacity(sheets.len());
     let (style_path, stylesheet) = workbook_styles(&p, &relationships)?;
     let mut styles = stylesheet
@@ -14945,6 +14959,19 @@ fn write_with_print_definitions(
                 c.set("ph", "0");
             }
             c.set("r", addr);
+            if sheet.spill_ranges.contains_key(addr) {
+                if let Some(id) = dynamic_id {
+                    c.set("cm", &id.to_string());
+                }
+            } else if !sheet.result_ranges.contains_key(addr)
+                && c.attr("cm").and_then(|n| n.parse::<usize>().ok())
+                    .is_some_and(|n| dynamic_ids.contains(&n))
+            {
+                c.remove_attribute("cm");
+                if c.child_ns("f", NS).is_some_and(|f| f.attr("t") == Some("array")) {
+                    c.remove_ns("f", NS);
+                }
+            }
             // Persist a live spill as an array with an explicit extent and cached
             // values so readers without dynamic arrays can display every result.
             let calculated = sheet.calculated_array_cells.contains(addr)
@@ -16147,6 +16174,9 @@ fn write_with_print_definitions(
             &format!("/{style_path}"),
             "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml",
         )?;
+    }
+    if install_dynamic {
+        dynamic_arrays::install(&mut p)?;
     }
     super::charts::refresh_named_chart_parts(&mut p, sheets)?;
     Ok(p)

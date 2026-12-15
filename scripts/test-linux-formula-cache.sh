@@ -31,7 +31,7 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
             '<c r="H1"><f>SUM(E1:E2)</f><v>60</v></c>'
             '<c r="I1"><f>_xlfn.AGGREGATE(9,3,A1:A5)</f><v>6</v></c>'
             '<c r="J1"><f>_xlfn.AGGREGATE(14,6,A1:A5,2)</f><v>6</v></c>'
-            '<c r="K1"><f>LARGE(A1:A2,{1,2})</f><v>4</v></c></row>'
+            '<c r="K1"><f>LARGE(A1:A2,_xlfn.SEQUENCE(1,A1-1))</f><v>4</v></c></row>'
             '<row r="2"><c r="A2"><v>4</v></c><c r="E2"><v>40</v></c>'
             '<c r="F2"><f t="shared" si="1"/><v>5000</v></c></row>'
             '<row r="3"><c r="A3" t="e"><f>1/0</f><v>#DIV/0!</v></c></row>'
@@ -72,6 +72,10 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     assert row["E2"].findtext("{*}v") == "50"
     assert row["H1"].findtext("{*}v") == "80"
     assert row["G1"].findtext("{*}v") == "10000"
+    assert row["K1"].get("cm") == "1"
+    assert row["E1"].get("cm") is None
+    metadata = ET.fromstring(z.read("xl/metadata.xml"))
+    assert metadata.find(".//{*}dynamicArrayProperties").get("fDynamic") == "1"
     assert row["K1"].find("{*}f").get("ref") == "K1:L1"
     assert row["K1"].find("{*}f").get("t") == "array"
     for ref, expected in (("K1", "5"), ("L1", "3")):
@@ -90,4 +94,37 @@ assert cells["B1"]["input"] == "=_xlfn.WXELEFUTURE(A1)"
 assert cells["D1"]["display"] == "=東京😀"
 assert cells["C1"]["display"] == "3750"
 PY
+# Reload on every iteration to catch obsolete cached followers blocking growth.
+for quantity in 2 3; do
+    kill "$app"
+    wait "$app" || true
+    "$1" --open "$book" &
+    app=$!
+    window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
+    xdotool windowfocus --sync "$window"
+    sleep 1
+    xdotool key --delay 180 ctrl+Home "$quantity" Return
+    sleep .5
+    xdotool key ctrl+s
+    sleep 1.2
+    python3 - "$book" "$quantity" <<'PY'
+import sys, zipfile, xml.etree.ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as z:
+    root = ET.fromstring(z.read("xl/worksheets/sheet1.xml"))
+    cells = {c.get("r"): c for c in root.findall(".//{*}c")}
+    assert cells["A1"].findtext("{*}v") == sys.argv[2]
+    assert cells["K1"].get("cm") == "1"
+    ref = cells["K1"].find("{*}f").get("ref")
+    assert cells["K1"].findtext("{*}v") == "5"
+    if sys.argv[2] == "2":
+        assert ref in ("K1", "K1:K1"), ref
+        assert "L1" not in cells or cells["L1"].find("{*}v") is None
+    else:
+        assert ref == "K1:L1", ref
+        assert cells["L1"].findtext("{*}v") == "3"
+    rels = ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))
+    assert sum(r.get("Type", "").endswith("/sheetMetadata") for r in rels) == 1
+    print("Saved dynamic range", ref)
+PY
+done
 ISOLATED
