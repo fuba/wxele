@@ -329,23 +329,41 @@ impl App {
                     }
                     continue;
                 }
-                if cell.paragraphs.len() != 1 {
-                    return Err("単一段落のセルに貼り付けてください".into());
-                }
-                let old = &previous[cell.paragraphs.start].text;
-                // Split the TSV first. Quoted line endings and tabs are
-                // inline Word controls, not new paragraphs or table cells.
+                let target = paragraphs.get_mut(cell.paragraphs.clone())
+                    .filter(|parts| !parts.is_empty()).ok_or("表の段落構成が変更されています")?;
                 let value = if value.contains('\r') {
                     value.replace("\r\n", "\n").replace('\r', "\n")
                 } else {
                     value
                 };
-                if old.chars().chain(value.chars()).any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t')) {
+                if target.iter().flat_map(|p| p.text.chars()).chain(value.chars())
+                    .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
+                {
                     return Err("貼り付けるセルに使用できない制御文字があります".into());
                 }
-                if &value != old {
-                    paragraphs[cell.paragraphs.start].text = value;
-                    changed = true;
+                // TSV cannot distinguish manual breaks from paragraph ends.
+                // Keep the original breaks if the line count still matches.
+                // Otherwise fill each paragraph and put excess lines in the last.
+                let same_lines = target.len() > 1 && value.split('\n').count()
+                    == target.iter().map(|p| p.text.split('\n').count()).sum::<usize>();
+                let mut rest = value.as_str();
+                let count = target.len();
+                for (index, paragraph) in target.iter_mut().enumerate() {
+                    let split = if index + 1 == count {
+                        None
+                    } else {
+                        let skip = if same_lines { paragraph.text.matches('\n').count() } else { 0 };
+                        rest.match_indices('\n').nth(skip).map(|(at, _)| at)
+                    };
+                    let (text, remaining) = match split {
+                        Some(at) => (&rest[..at], &rest[at + 1..]),
+                        None => (rest, ""),
+                    };
+                    rest = remaining;
+                    if paragraph.text != text {
+                        paragraph.text = text.to_owned();
+                        changed = true;
+                    }
                 }
             }
         }
@@ -498,8 +516,7 @@ impl App {
             heading = heading.push(button(text("範囲貼付").size(spec.label_text_size))
                 .padding([2, 7])
                 .style(button::secondary)
-                .on_press_maybe(active.filter(|cell| cell.paragraphs.len() == 1)
-                    .map(|_| Message::PasteWordTableCells(current))));
+                .on_press_maybe(active.map(|_| Message::PasteWordTableCells(current))));
             if let Some(cell) = active.filter(|cell| cell.paragraphs.len() > 1) {
                 let first = cell.paragraphs.start;
                 let jump = |label: &'static str, target: Option<usize>| {

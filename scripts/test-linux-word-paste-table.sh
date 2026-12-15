@@ -27,6 +27,8 @@ launch() {
     sleep 1
 }
 export MODE=${2:-plain}
+export PASTE_PARAGRAPHS=no
+if [[ $MODE == paste-paragraphs ]]; then PASTE_PARAGRAPHS=yes; MODE=paragraphs; fi
 export PARAGRAPHS=no
 if [[ $MODE == paragraphs ]]; then PARAGRAPHS=yes; MODE=pages; fi
 export APPEND_ROW=no
@@ -248,6 +250,12 @@ PY
             printf '港区芝' | xclip -selection clipboard -silent 2>/dev/null
             xdotool key ctrl+v sleep .6
             check_jump 396 明細005
+            if [[ $PASTE_PARAGRAPHS == yes ]]; then
+                check_jump 495 港区芝
+                printf '"東京支店\r\n芝公園\r\n本館"\t3\t015\r\n大阪支店\t4\t024' | xclip -selection clipboard -silent 2>/dev/null
+                xdotool mousemove --window "$window" 352 206 sleep .3 click 1 sleep .9
+                check_jump 396 東京支店
+            fi
         fi
         if [[ $APPEND_ROW == yes ]]; then
             printf '東京支店\t3\t015\n大阪支店\t4\t024' | xclip -selection clipboard -silent 2>/dev/null
@@ -305,7 +313,11 @@ import json, os, sys
 rows = [p["text"] for p in json.load(sys.stdin)["content"]["Text"]]
 assert rows.count("最終明細102") == 1 and "明細102" not in rows, rows[-12:]
 assert "明細101" in rows and "😀鉛筆" in rows
-if os.environ["PARAGRAPHS"] == "yes":
+if os.environ["PASTE_PARAGRAPHS"] == "yes":
+    i = rows.index("東京支店")
+    assert rows[i:i+7] == ["東京支店", "芝公園\n本館", "3", "015", "大阪支店", "4", "024"], rows[i:i+7]
+    assert rows[i-3] == "明細004" and rows[i+7] == "明細007"
+elif os.environ["PARAGRAPHS"] == "yes":
     i = rows.index("明細005")
     assert rows[i+1] == "港区芝" and "港区" not in rows
 if os.environ["APPEND_ROW"] == "yes":
@@ -342,7 +354,12 @@ if os.environ["PARAGRAPHS"] == "yes":
     assert len(ps) == 2 and "right" in ps[1].find("{*}pPr/{*}jc").attrib.values()
     assert ps[1].find(".//{*}rPr/{*}b") is not None
     text = "".join(op for op in edited if isinstance(op, str))
-    assert "明細005" in text and "港区芝" in text
+    if os.environ["PASTE_PARAGRAPHS"] == "yes":
+        assert len(ps[1].findall(".//{*}br")) == 1
+        assert all(label in text for label in ("東京支店", "芝公園", "本館", "大阪支店"))
+        assert "港区" not in text and "明細005" not in text
+    else:
+        assert "明細005" in text and "港区芝" in text
 if os.environ["APPEND_ROW"] == "yes":
     text = "".join(op for op in edited if isinstance(op, str))
     assert all(label in text for label in ("追加明細103", "東京支店", "大阪支店"))
@@ -384,6 +401,7 @@ PY
     if [[ -n ${WXELE_EDITED_TABLE_DIR:-} ]]; then
         prefix=edited-table
         if [[ $PARAGRAPHS == yes ]]; then prefix=paragraphs-table; fi
+        if [[ $PASTE_PARAGRAPHS == yes ]]; then prefix=pasted-paragraphs-table; fi
         if [[ $APPEND_ROW == yes ]]; then prefix=appended-table; fi
         if [[ $GROW_TABLE == yes ]]; then prefix=grown-table; fi
         if [[ $MULTILINE == yes ]]; then prefix=multiline-table; fi

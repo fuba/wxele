@@ -18703,6 +18703,23 @@ mod format_editor_tests {
         assert_eq!(app.document_paragraph_index(), Some(1));
         let _ = app.update(Message::Undo);
         assert_eq!(app.doc().text(), "A\nL\n港区\nR\n\nS\nZ");
+        let _ = app.update(Message::WordTableCellFocus(2));
+        let old = app.doc().text();
+        assert!(app.paste_word_table_cells(2, "\"東京\n芝\"\t12\n不正\t13").is_err());
+        assert_eq!(app.doc().text(), old);
+        let input = "\"東京\r\n芝\r\n本館\"\t012\r\n\t013";
+        assert!(app.paste_word_table_cells(2, input).unwrap());
+        let Content::Text(p) = &app.doc().content else { panic!() };
+        assert_eq!(p[1].text, "東京");
+        assert_eq!(p[2].text, "芝\n本館");
+        assert_eq!(p[3].text, "012");
+        assert_eq!(p[5].text, "013");
+        assert!(!app.paste_word_table_cells(2, input).unwrap());
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.doc().text(), old);
+        let _ = app.update(Message::WordTableCellFocus(1));
+        assert!(app.paste_word_table_cells(1, "大阪").unwrap());
+        assert_eq!(app.doc().text(), "A\n大阪\n\nR\n\nS\nZ");
     }
 
     #[test]

@@ -8395,9 +8395,18 @@ pub(in crate::formats) fn save(doc: &mut Document, path: &Path) -> Result<()> {
     let changed_paragraph_structure = matches!((&original.content, &doc.content),
         (Content::Text(old), Content::Text(new))
             if old.len() != new.len() && !new.starts_with(old));
+    // Manual breaks and tabs are binary control units. A change in their
+    // positions can invalidate the in-place edit even at the same cell count.
+    // Use the checked full writer only for our own documents with tables.
+    let changed_controls = generated && matches!((&original.content, &doc.content),
+        (Content::Text(old), Content::Text(new)) if old.iter().zip(new).any(|(a, b)| {
+            let controls = |text: &str| text.encode_utf16().enumerate()
+                .filter(|(_, unit)| matches!(*unit, 9 | 10)).collect::<Vec<_>>();
+            a.text != b.text && controls(&a.text) != controls(&b.text)
+        })) && !generated_table_shape(&original)?.is_empty();
     if (section_boundaries(&original)? != section_boundaries(doc)?
         || generated_table_shape(&original)? != generated_table_shape(doc)?
-        || changed_paragraph_structure)
+        || changed_paragraph_structure || changed_controls)
         && (generated || matches_generated_doc_without_marker(&bytes, &original, source)?)
     {
         let mut rebuilt = generated_edit_document(doc)?;

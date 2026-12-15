@@ -122,6 +122,7 @@ run_case word-paste-table grow
 run_case word-paste-table multiline
 run_case word-paste-table parts
 run_case word-paste-table paragraphs
+run_case word-paste-table paste-paragraphs
 run_case table-sort
 run_case table-sort header
 run_case table-sort unique
