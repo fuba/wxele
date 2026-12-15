@@ -294,7 +294,7 @@ def main(driver, bundle, fixtures, output, mouse):
                 ))
             except check_errors as error:
                 failures.append(f"{name}: {error}")
-        for name in ("filter", "filter-click", "filter-header", "mouse", "reverse", "handle",
+        for name in ("filter", "filter-click", "filter-header", "mouse", "mouse-buttons", "reverse", "handle",
                      "mouse-compact", "reverse-compact", "handle-compact"):
             try:
                 book = run(sample, name, "--sales-" + name) / "sales.xlsx"

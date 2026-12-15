@@ -998,6 +998,27 @@ fn normalize_pointer_pressure(pressure: u32) -> Option<Force> {
     }
 }
 
+// Button messages carry signed client coordinates, but MouseInput itself
+// does not. Deliver the endpoint before the button event when there was no
+// matching WM_MOUSEMOVE. Never read the global pointer or hold a lock across
+// event dispatch.
+fn update_button_position(window: HWND, userdata: &WindowData, lparam: LPARAM) {
+    let x = super::get_x_lparam(lparam as u32);
+    let y = super::get_y_lparam(lparam as u32);
+    let position = PhysicalPosition::new(x as f64, y as f64);
+    {
+        let mut state = userdata.window_state_lock();
+        if state.mouse.last_position == Some(position) {
+            return;
+        }
+        state.mouse.last_position = Some(position);
+    }
+    userdata.send_event(Event::WindowEvent {
+        window_id: RootWindowId(WindowId(window)),
+        event: WindowEvent::CursorMoved { device_id: DEVICE_ID, position },
+    });
+}
+
 /// Emit a `ModifiersChanged` event whenever modifiers have changed.
 /// Returns the current modifier state
 fn update_modifiers(window: HWND, userdata: &WindowData) {
@@ -1713,6 +1734,7 @@ unsafe fn public_window_callback_inner(
             use crate::event::WindowEvent::CursorLeft;
             {
                 let mut w = userdata.window_state_lock();
+                w.mouse.last_position = None;
                 w.mouse.set_cursor_flags(window, |f| f.set(CursorFlags::IN_WINDOW, false)).ok();
             }
 
@@ -1786,6 +1808,7 @@ unsafe fn public_window_callback_inner(
             unsafe { capture_mouse(window, &mut userdata.window_state_lock()) };
 
             update_modifiers(window, userdata);
+            update_button_position(window, userdata, lparam);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
@@ -1802,6 +1825,7 @@ unsafe fn public_window_callback_inner(
             unsafe { release_mouse(userdata.window_state_lock()) };
 
             update_modifiers(window, userdata);
+            update_button_position(window, userdata, lparam);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
@@ -1818,6 +1842,7 @@ unsafe fn public_window_callback_inner(
             unsafe { capture_mouse(window, &mut userdata.window_state_lock()) };
 
             update_modifiers(window, userdata);
+            update_button_position(window, userdata, lparam);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
@@ -1834,6 +1859,7 @@ unsafe fn public_window_callback_inner(
             unsafe { release_mouse(userdata.window_state_lock()) };
 
             update_modifiers(window, userdata);
+            update_button_position(window, userdata, lparam);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
@@ -1850,6 +1876,7 @@ unsafe fn public_window_callback_inner(
             unsafe { capture_mouse(window, &mut userdata.window_state_lock()) };
 
             update_modifiers(window, userdata);
+            update_button_position(window, userdata, lparam);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
@@ -1866,6 +1893,7 @@ unsafe fn public_window_callback_inner(
             unsafe { release_mouse(userdata.window_state_lock()) };
 
             update_modifiers(window, userdata);
+            update_button_position(window, userdata, lparam);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
@@ -1883,6 +1911,7 @@ unsafe fn public_window_callback_inner(
             unsafe { capture_mouse(window, &mut userdata.window_state_lock()) };
 
             update_modifiers(window, userdata);
+            update_button_position(window, userdata, lparam);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
@@ -1908,6 +1937,7 @@ unsafe fn public_window_callback_inner(
             unsafe { release_mouse(userdata.window_state_lock()) };
 
             update_modifiers(window, userdata);
+            update_button_position(window, userdata, lparam);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),

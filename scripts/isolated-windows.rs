@@ -128,6 +128,8 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     if dpi == 0 || GetClientRect(w, rect.as_mut_ptr()) == 0 {
         return false;
     }
+    let button_positions = mode == "--sales-mouse-buttons";
+    let mode = if button_positions { "--sales-mouse" } else { mode };
     let compact = mode.ends_with("-compact");
     let mode = mode.strip_suffix("-compact").unwrap_or(mode);
     if compact {
@@ -199,6 +201,11 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
                 (0x200, 1, end),
                 (0x202, 0, end), // WM_LBUTTONUP
             ] {
+                // Exercise the client coordinates carried by the button messages
+                // when no separate move was delivered at either endpoint.
+                if button_positions && message == 0x200 {
+                    continue;
+                }
                 if PostMessageW(w, message, buttons, position) == 0 {
                     eprintln!("Mouse message {message:#x}: {}", io::Error::last_os_error());
                     return false;
@@ -544,12 +551,12 @@ fn main() -> io::Result<()> {
         [_, _, _] => false,
         [_, _, _, flag] if flag == "--estimate" => true,
         [_, _, _, flag] if matches!(flag.as_str(),
-            "--sales-mouse-compact" | "--sales-handle-compact" | "--sales-reverse-compact"
+            "--sales-mouse-buttons" | "--sales-mouse-compact" | "--sales-handle-compact" | "--sales-reverse-compact"
         ) => true,
         [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
+                "Usage: check.exe bundle input new-output-directory [--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
             ))
         }
     };
