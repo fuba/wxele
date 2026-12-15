@@ -17080,6 +17080,18 @@ mod format_editor_tests {
         let _ = app.update(Message::PreviewQuery("大阪".into()));
         let _ = app.update(Message::FindPage(true));
         assert_eq!(app.page_index, 2);
+        let _ = app.update(Message::ExcludeMatchingPages);
+        assert_eq!(app.preview_page_selection, [0]);
+        assert_eq!(app.print_pages_draft, "1");
+        assert_eq!(app.page_index, 0);
+        let _ = app.update(Message::PreviewQuery("東京".into()));
+        let _ = app.update(Message::ExcludeMatchingPages);
+        assert!(app.page_find.feedback.contains("除外できません"));
+        assert_eq!(app.print_pages_draft, "1");
+        let _ = app.update(Message::PreviewQuery("大阪".into()));
+        let _ = app.update(Message::ExcludeMatchingPages);
+        assert!(app.page_find.feedback.contains("見つかりません"));
+        assert_eq!(app.preview_page_selection, [0]);
         let _ = app.update(Message::Key(keyboard::Key::Named(keyboard::key::Named::Escape), keyboard::Modifiers::empty()));
         assert!(!app.page_find.open && app.preview);
         assert!(app.page_find.hits.is_empty());
@@ -43124,6 +43136,7 @@ pub enum Message {
     PreviewQuery(String),
     FindPage(bool),
     SelectMatchingPages,
+    ExcludeMatchingPages,
     PreviewAddressMode(bool),
     ClosePageFind,
     PreviewPageDraft(String),
@@ -57410,8 +57423,9 @@ impl App {
                 self.page_find.active = 0;
                 self.page_find.feedback.clear();
             }
-            Message::FindPage(reverse) => return self.find_page(reverse, false),
-            Message::SelectMatchingPages => return self.find_page(false, true),
+            Message::FindPage(reverse) => return self.find_page(preview_find::Action::Step { reverse }),
+            Message::SelectMatchingPages => return self.find_page(preview_find::Action::Keep),
+            Message::ExcludeMatchingPages => return self.find_page(preview_find::Action::Exclude),
             Message::ClosePageFind => {
                 self.page_find.open = false;
                 self.page_find.hits.clear();

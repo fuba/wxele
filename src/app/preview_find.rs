@@ -1,6 +1,12 @@
 //! Find a printed page without changing the document's editing search.
 use super::*;
 
+pub(super) enum Action {
+    Step { reverse: bool },
+    Keep,
+    Exclude,
+}
+
 #[derive(Default)]
 pub(super) struct PageFind {
     pub open: bool,
@@ -219,6 +225,8 @@ impl App {
             .push(button(text("次へ").size(14)).on_press(Message::FindPage(false)))
             .push(button(text("一致頁のみ").size(14))
                 .on_press_maybe((!self.page_find.query.trim().is_empty()).then_some(Message::SelectMatchingPages)))
+            .push(button(text("一致頁を除外").size(14))
+                .on_press_maybe((!self.page_find.query.trim().is_empty()).then_some(Message::ExcludeMatchingPages)))
             .push(button(text("閉じる").size(14)).on_press(Message::ClosePageFind))
             .push(text(&self.page_find.feedback).size(13))
             .align_y(iced::Alignment::Center).spacing(6).padding(4);
@@ -233,7 +241,7 @@ impl App {
         self.reveal_preview_match()
     }
 
-    pub(super) fn find_page(&mut self, reverse: bool, select_all_hits: bool) -> Task<Message> {
+    pub(super) fn find_page(&mut self, action: Action) -> Task<Message> {
         if !self.preview || self.pages.is_empty() {
             return Task::none();
         }
@@ -286,7 +294,7 @@ impl App {
             };
             (!hits.is_empty()).then_some((index, hits))
         };
-        if select_all_hits {
+        let Action::Step { reverse } = action else {
             // Never broaden the applied output selection or discard a pending edit.
             let current = crate::printing::output_indices(&self.print_pages_draft, self.pages.len());
             let Ok(mut selected) = current else {
@@ -299,28 +307,33 @@ impl App {
                 self.page_find.feedback = "先に出力ページを確定してください".into();
                 return Task::none();
             }
-            selected.retain(|&index| matches(index).is_some());
-            if selected.is_empty() {
+            let exclude = matches!(action, Action::Exclude);
+            let before = selected.len();
+            selected.retain(|&index| matches(index).is_some() != exclude);
+            let found = if exclude { before - selected.len() } else { selected.len() };
+            if found == 0 {
                 self.page_find.feedback = "対象ページに見つかりません".into();
                 return Task::none();
             }
-            let reverse = selected.first() > selected.last();
-            if reverse {
-                selected.reverse();
-            }
-            let mut range = crate::printing::spool_page_ranges(&selected);
-            if reverse {
-                range.insert_str(0, "逆順 ");
-            }
-            if let Err(error) = crate::printing::page_ranges(&range, self.pages.len()) {
-                self.page_find.feedback = error;
+            if selected.is_empty() {
+                self.page_find.feedback = "全ページが一致するため除外できません".into();
                 return Task::none();
             }
-            self.print_pages_draft = range;
+            match crate::printing::filtered_page_range(&mut selected, self.pages.len()) {
+                Ok(range) => self.print_pages_draft = range,
+                Err(error) => {
+                    self.page_find.feedback = error;
+                    return Task::none();
+                }
+            }
             let task = self.update(Message::ApplyPrintPages);
-            self.page_find.feedback = format!("一致した{}ページを出力対象に設定", selected.len());
+            self.page_find.feedback = if exclude {
+                format!("{found}ページを除外、残り{}ページ", selected.len())
+            } else {
+                format!("一致した{found}ページを出力対象に設定")
+            };
             return task;
-        }
+        };
         let skip = usize::from(!self.page_find.hits.is_empty());
         if area.is_none() && skip != 0 {
             let active = self.page_find.active;

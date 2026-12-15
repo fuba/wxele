@@ -713,9 +713,40 @@ struct SpoolBatch {
     options: Vec<String>,
 }
 
-pub(crate) fn spool_page_ranges(indices: &[usize]) -> String {
+// Input is a non-empty subset of output_indices, in output order.
+pub(crate) fn filtered_page_range(indices: &mut [usize], count: usize) -> Result<String> {
+    if indices.is_empty() {
+        return Err("出力するページがありません".into());
+    }
+    let reverse = indices.first() > indices.last();
+    if reverse {
+        indices.reverse();
+    }
+    // A long odd/even selection can exceed the 128 explicit range limit.
+    let parity = indices.len() > 128 && indices.iter().all(|i| i % 2 == indices[0] % 2);
+    let mut value = if parity {
+        let filter = if indices[0] % 2 == 0 { "奇数" } else { "偶数" };
+        format!("{filter} {}", format_page_runs(indices, 2))
+    } else {
+        spool_page_ranges(indices)
+    };
+    if reverse {
+        indices.reverse();
+        value.insert_str(0, "逆順 ");
+    }
+    if output_indices(&value, count)? != indices {
+        return Err("選択した出力ページを確認してください".into());
+    }
+    Ok(value)
+}
+
+fn spool_page_ranges(indices: &[usize]) -> String {
+    format_page_runs(indices, 1)
+}
+
+fn format_page_runs(indices: &[usize], step: usize) -> String {
     let mut ranges = Vec::new();
-    for group in indices.chunk_by(|left, right| *right == *left + 1) {
+    for group in indices.chunk_by(|left, right| *right == *left + step) {
         let first = group[0] + 1;
         let last = group[group.len() - 1] + 1;
         ranges.push(if first == last {
@@ -2205,6 +2236,18 @@ mod tests {
         assert_eq!(page_ranges("even", 600).unwrap().len(), 300);
         assert_eq!(page_ranges("odd", 65535).unwrap().last(), Some(&(65535, 65535)));
         assert!(page_ranges("even", 65536).is_err());
+    }
+
+    #[test]
+    fn filtered_pages_keep_long_parity_runs_and_exclusions_in_output_order() {
+        for spec in ["逆順 偶数", "奇数"] {
+            let mut pages = output_indices(spec, 600).unwrap();
+            pages.drain(99..102);
+            let expected = pages.clone();
+            let range = filtered_page_range(&mut pages, 600).unwrap();
+            assert_eq!(output_indices(&range, 600).unwrap(), expected);
+        }
+        assert!(filtered_page_range(&mut [], 600).is_err());
     }
 
     #[test]

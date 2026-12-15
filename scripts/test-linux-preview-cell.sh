@@ -174,6 +174,21 @@ PY
         sleep .7
     }
     if [[ $BOOK_EXT == find || $BOOK_EXT == address ]]; then
+        # Export the complement without first navigating to a match.
+        sleep .7
+        keys ctrl+f
+        if [[ $BOOK_EXT == address ]]; then
+            xdotool mousemove --window "$window" 238 80 sleep .2 click 1
+            sleep .3
+            xdotool type --delay 75 'A31:D31'
+        else
+            xdotool type --delay 75 '2026/04/30'
+        fi
+        sleep .4
+        xdotool mousemove --window "$window" 563 80 sleep .2 click 1
+        sleep .7
+        xdotool getwindowname "$window" | grep -E '印刷プレビュー 1/[0-9]+（印刷対象 1ページ） — Wxele$'
+        export_preview excluded
         python3 -B - "$scratch" <<'CHECK'
 import runpy, sys
 from pathlib import Path
@@ -181,6 +196,7 @@ pages = runpy.run_path("scripts/compare-business-prints.py")["print_pages"]
 folder = Path(sys.argv[1])
 all_pages = pages(folder / "all.pdf")
 assert len(all_pages) == 2 and all_pages[0] != all_pages[1]
+assert pages(folder / "excluded.pdf") == [all_pages[0]], "excluded page leaked into PDF"
 assert pages(folder / "matches.pdf") == [all_pages[1]], "wrong search selection"
 assert pages(folder / "restored.pdf") == all_pages, "clearing matches did not restore all pages"
 assert pages(folder / "current.pdf") == [all_pages[1]], "preview search failed to navigate to page 2"
