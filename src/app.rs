@@ -19712,7 +19712,7 @@ mod format_editor_tests {
         let _ = app.update(Message::WordTableCellFocus(5));
         let before = app.doc().text();
         let history = app.tabs[app.active].undo.len();
-        for invalid in ["a\tb\tc", "a\tb\tc\nd\te\tf\ng\th\ti", "a\tb\nc", "a\tb\nc\t\"二\n行\""] {
+        for invalid in ["a\tb\tc", "a\tb\tc\nd\te\tf\ng\th\ti", "a\tb\nc", "a\tb\nc\t\"二\u{7}行\""] {
             assert!(app.paste_word_table_cells(5, invalid).is_err(), "{invalid}");
             assert_eq!(app.doc().text(), before);
             assert_eq!(app.tabs[app.active].undo.len(), history);
@@ -19758,6 +19758,32 @@ mod format_editor_tests {
         assert_eq!(merged.doc().text(), "A\n東京\n11\n\n22\nZ");
         assert!(merged.paste_word_table_cells(1, "京都").unwrap());
         assert_eq!(merged.doc().text(), "A\n京都\n11\n\n22\nZ");
+    }
+
+    #[test]
+    fn range_paste_keeps_quoted_controls_inside_single_word_table_cells() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Document));
+        let _ = app.update(Message::WordTableSize(false, "2".into()));
+        let _ = app.update(Message::WordTableSize(true, "2".into()));
+        let _ = app.update(Message::InsertWordTable);
+        let _ = app.update(Message::WordTableCellFocus(1));
+        let tsv = "\"東京\r\n港区\"\t\"A\t01\"\r\n大阪\t\"中文\rTiếng Việt\"";
+        assert!(app.paste_word_table_cells(1, tsv).unwrap());
+        assert!(!app.paste_word_table_cells(1, tsv).unwrap());
+        let Content::Text(p) = &app.doc().content else { panic!() };
+        assert_eq!(p[1].text, "東京\n港区");
+        assert_eq!(p[2].text, "A\t01");
+        assert_eq!(p[3].text, "大阪");
+        assert_eq!(p[4].text, "中文\nTiếng Việt");
+        let root = formats::word_document(app.doc()).unwrap().unwrap();
+        let plan = formats::docx_tables::read(&root).unwrap();
+        assert_eq!(plan.tables[0].rows.len(), 2);
+        assert!(plan.tables[0].rows.iter().flat_map(|r| &r.cells).all(|c| c.paragraphs.len() == 1));
+        let before = app.doc().text();
+        assert!(app.paste_word_table_cells(1, "東京\t002\n大阪\t003").unwrap());
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.doc().text(), before);
     }
 
     #[test]

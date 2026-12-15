@@ -119,6 +119,7 @@ run_case word-paste-table rich
 run_case word-paste-table pages
 run_case word-paste-table append
 run_case word-paste-table grow
+run_case word-paste-table multiline
 run_case table-sort
 run_case table-sort header
 run_case table-sort unique

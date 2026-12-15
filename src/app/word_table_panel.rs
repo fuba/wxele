@@ -284,11 +284,21 @@ impl App {
                     }
                     continue;
                 }
-                let old = inline_value(previous, cell).ok_or("単一段落のセルに貼り付けてください")?;
-                if value.chars().any(char::is_control) {
-                    return Err("セル内の改行やタブを含む範囲は貼り付けられません".into());
+                if cell.paragraphs.len() != 1 {
+                    return Err("単一段落のセルに貼り付けてください".into());
                 }
-                if value != old {
+                let old = &previous[cell.paragraphs.start].text;
+                // Split the TSV first. Quoted line endings and tabs are
+                // inline Word controls, not new paragraphs or table cells.
+                let value = if value.contains('\r') {
+                    value.replace("\r\n", "\n").replace('\r', "\n")
+                } else {
+                    value
+                };
+                if old.chars().chain(value.chars()).any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t')) {
+                    return Err("貼り付けるセルに使用できない制御文字があります".into());
+                }
+                if &value != old {
                     paragraphs[cell.paragraphs.start].text = value;
                     changed = true;
                 }
