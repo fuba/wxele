@@ -1466,6 +1466,59 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn copied_details_before_estimate_subtotal_update_both_formats_and_print() {
+        use crate::sheet_edit::Axis;
+        for ext in ["xlsx", "xls"] {
+            let mut app = app();
+            let path = std::env::temp_dir().join(format!("copied-details-{}.{ext}", new_chart_id()));
+            formats::save(&mut estimate::create(), &path).unwrap();
+            app.open_file(path.clone());
+            app.select_cells((13, 1), (14, 6));
+            let _ = app.update(Message::Copy);
+            app.select_cells((23, 1), (23, 1));
+            let _ = app.update(Message::InsertCopied(Axis::Row));
+            assert_eq!(app.selected_range(), (23, 1, 24, 6), "{ext}: {}", app.status);
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let saved = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let Content::Sheets(ss) = &saved.content else { unreachable!() };
+            let s = &ss[0];
+            assert_eq!(s.cells["F25"].number(), Some(220000.), "{ext}: {}", s.cells["F25"].input);
+            assert_eq!(s.cells["C9"].number(), Some(242000.), "{ext}");
+            assert_eq!(s.cells["A23"].number(), Some(11.));
+            assert_eq!(s.cells["A24"].number(), Some(12.));
+            assert_eq!(s.print.range, "A1:F31");
+            let pages = layout::print_pages_for(&saved, &mut layout::TextEngine::default(),
+                layout::PrintScope::Workbook).unwrap();
+            assert_eq!(pages.len(), 1);
+            let _ = app.update(Message::Undo);
+            let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+            assert_eq!(ss[0].cells["C9"].number(), Some(143000.));
+        }
+    }
+
+    #[test]
+    fn pasted_columns_include_adjacent_totals_only_inside_the_copied_band() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        for r in 1..=2 {
+            for c in 1..=2 {
+                ss[0].ensure_cell(r, c).input = "3".into();
+            }
+            ss[0].ensure_cell(r, 3).input = format!("=SUM(A{r}:B{r})");
+        }
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        app.select_cells((1, 1), (1, 2));
+        let _ = app.update(Message::Copy);
+        app.select_cells((1, 3), (1, 3));
+        let _ = app.update(Message::InsertCopied(crate::sheet_edit::Axis::Column));
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cells["E1"].number(), Some(12.));
+        assert_eq!(ss[0].cells["E2"].input, "=SUM(A2:B2)");
+    }
+
+    #[test]
     fn inserting_immediately_before_estimate_subtotal_includes_new_detail() {
         let mut app = app();
         let _ = app.update(Message::NewEstimate);
@@ -46799,8 +46852,15 @@ impl App {
         // protected cells and validation errors cannot leave empty rows behind.
         let mut next = self.doc().clone();
         crate::sheet_edit::apply(&mut next, self.sheet, axis, Action::Insert, at, count)?;
-        buffer.paste(&mut next, self.sheet, (top, left), origin == &self.tabs[self.active].id)?;
+        let same_book = origin == &self.tabs[self.active].id;
+        buffer.paste(&mut next, self.sheet, (top, left), same_book)?;
+        crate::sheet_edit::include_inserted_details(&mut next, self.sheet, axis, area)?;
         next.recalculate();
+        if axis == Axis::Row {
+            estimate::resize_pasted_details(
+                self.doc(), &mut next, self.sheet, area, same_book.then_some(buffer),
+            );
+        }
         self.validate_block_values(self.sheet, &next, area, None, false)?;
         self.checkpoint_sheet_selection();
         self.tabs[self.active].doc = next;

@@ -1072,6 +1072,53 @@ fn extend_detail_total(
     Some(format!("={function}({prefix}{start}:{col_lock}{letters}{row_lock}{row})"))
 }
 
+// Inserting at the boundary of a sum does not move its last reference.
+// Only extend a total immediately following the pasted cells in the same lane.
+pub(crate) fn include_inserted_details(
+    doc: &mut Document,
+    index: usize,
+    axis: Axis,
+    (top, left, bottom, right): PrintArea,
+) -> Result<()> {
+    let limits = doc.sheet_cell_limits();
+    let (first, last, at, end, limit) = match axis {
+        Axis::Row => (left, right, top, bottom, limits.0),
+        Axis::Column => (top, bottom, left, right, limits.1),
+    };
+    if at <= 1 || end >= limit {
+        return Ok(());
+    }
+    let Content::Sheets(ss) = &doc.content else { return Ok(()) };
+    let sheet = &ss[index];
+    let mut changes = Vec::new();
+    for lane in first..=last {
+        let position = |n| if axis == Axis::Row { (n, lane) } else { (lane, n) };
+        let (row, col) = position(end + 1);
+        let Some(total) = sheet.cell(row, col) else { continue };
+        let Some(updated) = extend_detail_total(&total.input, axis, position(at - 1), end - at + 1)
+            else { continue };
+        if sheet.fixed_arrays.contains(&address(row, col)) {
+            continue;
+        }
+        sheet.check_result_range((row, col, row, col))?;
+        changes.push((row, col, updated));
+    }
+    if changes.is_empty() {
+        return Ok(());
+    }
+    if doc.is_legacy_xls() {
+        let mut compiler = crate::formats::XlsFormulaCompiler::for_document(doc, ss)?;
+        for (r, c, formula) in &changes {
+            compiler.check_cell(formula, &sheet.name, *r, *c)?;
+        }
+    }
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    for (r, c, formula) in changes {
+        ss[index].ensure_cell(r, c).set_input(formula);
+    }
+    Ok(())
+}
+
 #[test]
 fn detail_totals_only_extend_single_aligned_ranges() {
     let rows = |s| extend_detail_total(s, Axis::Row, (5, 2), 3);

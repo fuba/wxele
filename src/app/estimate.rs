@@ -319,6 +319,36 @@ pub(super) fn resize_details(before: &Document, after: &mut Document, index: usi
     paginate_resized_details(before, after, index);
 }
 
+pub(super) fn resize_pasted_details(
+    before: &Document,
+    after: &mut Document,
+    index: usize,
+    (top, left, bottom, _): crate::model::PrintArea,
+    local_copy: Option<&crate::sheet_clipboard::CopyBuffer>,
+) {
+    let (Content::Sheets(old), Content::Sheets(new)) = (&before.content, &after.content)
+        else { return };
+    let source = &old[index];
+    let Some(subtotal) = subtotal_row(source) else { return };
+    if !(13..=subtotal).contains(&top) { return; }
+    // Renumber only template numbers copied from this form. Preserve pasted
+    // identifiers from other sheets, user-entered codes and formula-based IDs.
+    let copied_numbers = local_copy.is_some_and(|copy| {
+        copy.sheet_name == source.name && copy.area.1 == 1 && copy.area.0 >= 13
+            && copy.area.2 < subtotal
+            && (top..=bottom).all(|row| {
+                new[index].cell(row, 1).is_some_and(|cell| {
+                    cell.input == (copy.area.0 + (row - top) - 12).to_string()
+                })
+            })
+    });
+    if left > 1 || copied_numbers {
+        resize_details(before, after, index, top);
+    } else {
+        paginate_resized_details(before, after, index);
+    }
+}
+
 fn paginate_resized_details(before: &Document, after: &mut Document, index: usize) {
     let (Content::Sheets(old), Content::Sheets(new)) = (&before.content, &mut after.content)
         else { return };
