@@ -221,6 +221,17 @@ PICKER
         fi
         check_jump 125 明細003
         check_jump 82 品名
+        if [[ $APPEND_ROW == yes ]]; then
+            # The first header spans two physical columns. Do not shift the
+            # last column into the hidden position or shorten the header.
+            printf '品目\t\t総額' | xclip -selection clipboard -silent 2>/dev/null
+            xdotool mousemove --window "$window" 352 206 sleep .3 click 1 sleep .7
+            xdotool key --delay 120 ctrl+a ctrl+c
+            sleep .3
+            timeout 3 xclip -selection clipboard -o | grep -Fx 品目
+            printf '不正\t隠れた値\t不正' | xclip -selection clipboard -silent 2>/dev/null
+            xdotool mousemove --window "$window" 352 206 sleep .3 click 1 sleep .7
+        fi
         check_jump 289 明細102
         printf '最終明細102' | xclip -selection clipboard -silent 2>/dev/null
         xdotool key ctrl+v
@@ -240,6 +251,7 @@ rows = [p["text"] for p in json.load(sys.stdin)["content"]["Text"]]
 assert rows.count("最終明細102") == 1 and "明細102" not in rows, rows[-12:]
 assert "明細101" in rows and "😀鉛筆" in rows
 if os.environ["APPEND_ROW"] == "yes":
+    assert "品目" in rows and "総額" in rows and "不正" not in rows
     start = rows.index("東京支店")
     assert rows[start:start+6] == ["東京支店", "3", "015", "大阪支店", "4", "024"]
     assert rows[start-3] == "明細004" and rows[start+6] == "明細007"
@@ -262,6 +274,26 @@ if os.environ["APPEND_ROW"] == "yes":
     text = "".join(op for op in edited if isinstance(op, str))
     assert all(label in text for label in ("追加明細103", "東京支店", "大阪支店"))
     assert "明細005" not in text and "明細006" not in text
+    import zipfile, xml.etree.ElementTree as ET
+    with zipfile.ZipFile(Path(sys.argv[1]) / "edited.docx") as z:
+        header = ET.fromstring(z.read("word/document.xml")).find(".//{*}tbl/{*}tr")
+    assert header.find("{*}trPr/{*}tblHeader") is not None
+    span = header.find("{*}tc/{*}tcPr/{*}gridSpan")
+    assert span is not None and "2" in span.attrib.values()
+    assert len(header.findall("{*}tc")) == 2
+    pages = []
+    for op in edited:
+        if isinstance(op, tuple) and op[0] == "page":
+            pages.append("")
+        elif isinstance(op, str):
+            pages[-1] += op
+    details = [page for page in pages if "明細" in page]
+    assert len(details) >= 2
+    assert all(page.count("品目") == page.count("総額") == 1
+               and page.index("品目") < page.index("総額") < page.index("明細")
+               for page in details), details
+    print("Verified merged header on", len(details), "detail pages")
+    assert "不正" not in text and "隠れた値" not in text
 print("Last row edited in DOCX and DOC with matching print output.")
 PY
     if [[ -n ${WXELE_EDITED_TABLE_DIR:-} && $APPEND_ROW == no ]]; then

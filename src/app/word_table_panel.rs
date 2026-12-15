@@ -244,14 +244,28 @@ impl App {
         let mut next = self.doc().clone();
         let Content::Text(paragraphs) = &mut next.content else { return Ok(false) };
         let mut changed = false;
-        for (row, inputs) in rows.iter().zip(values) {
+        // TSV uses physical columns. A span consumes its anchor and blank
+        // placeholders, never the value intended for the next visible cell.
+        let scalar = height == 1 && width == 1;
+        for (r, (row, inputs)) in rows.iter().zip(values).enumerate() {
             let mut cells = row.cells.iter().skip_while(|cell| cell.column < left);
-            for (offset, value) in inputs.into_iter().enumerate() {
+            let mut inputs = inputs.into_iter().enumerate();
+            while let Some((offset, value)) = inputs.next() {
                 let cell = cells.next().ok_or("貼り付け先の表に列が足りません")?;
-                if cell.column != left + offset || cell.span != 1 || cell.row_span != 1
-                    || cell.continuation
+                if cell.column != left + offset
+                    || (cell.continuation && r == 0)
+                    || (!scalar && (offset + cell.span > width || r + cell.row_span > height))
                 {
-                    return Err("結合セルを含まない範囲に貼り付けてください".into());
+                    return Err("結合セル全体を含む範囲を貼り付けてください".into());
+                }
+                if !scalar && inputs.by_ref().take(cell.span - 1).any(|(_, v)| !v.is_empty()) {
+                    return Err("横結合で隠れる位置に値があるため貼り付けを中止しました".into());
+                }
+                if cell.continuation {
+                    if !value.is_empty() {
+                        return Err("縦結合で隠れる位置に値があるため貼り付けを中止しました".into());
+                    }
+                    continue;
                 }
                 let old = inline_value(previous, cell).ok_or("単一段落のセルに貼り付けてください")?;
                 if value.chars().any(char::is_control) {

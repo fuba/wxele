@@ -19498,6 +19498,12 @@ mod format_editor_tests {
         let old = merged.doc().text();
         assert!(merged.paste_word_table_cells(1, "x\ty").is_err());
         assert_eq!(merged.doc().text(), old);
+        assert!(merged.paste_word_table_cells(1, "x\ty\nz\tw").is_err());
+        assert_eq!(merged.doc().text(), old);
+        assert!(merged.paste_word_table_cells(1, "東京\t11\n\t22").unwrap());
+        assert_eq!(merged.doc().text(), "A\n東京\n11\n\n22\nZ");
+        assert!(merged.paste_word_table_cells(1, "京都").unwrap());
+        assert_eq!(merged.doc().text(), "A\n京都\n11\n\n22\nZ");
     }
 
     #[test]
