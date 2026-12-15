@@ -562,3 +562,43 @@ fn month_filters_compare_calendar_values_across_formats_and_epochs() {
         assert_eq!(change(&query, 1, None), "@B=東京");
     }
 }
+
+pub(super) fn save(doc: &super::Document, index: usize, query: &str) -> crate::Result<(super::Document, usize)> {
+    use crate::formats::pivot_cache::save_filter::{Criterion, apply};
+    let super::Content::Sheets(sheets) = &doc.content else { return Err("表を選択してください".into()) };
+    let sheet = sheets.get(index).ok_or("表を選択してください")?;
+    let error = "列のメニューで条件を指定してから保存してください";
+    let mut criteria = std::collections::BTreeMap::new();
+    for part in query.strip_prefix('@').ok_or(error)?.split(';') {
+        let c = Condition::parse(part).ok_or(error)?;
+        let criterion = match c.op {
+            "=" => Criterion::Values(vec![c.target]),
+            "{" => Criterion::Values(c.choices.into_iter().collect()),
+            "#" => Criterion::Months(c.choices.into_iter().collect()),
+            ">" | "<" | ">=" | "<=" if c.number.is_some() => {
+                let op = match c.op {
+                    ">" => "greaterThan",
+                    "<" => "lessThan",
+                    ">=" => "greaterThanOrEqual",
+                    _ => "lessThanOrEqual",
+                };
+                Criterion::Comparison(op, c.target)
+            }
+            "<>" | ":" => {
+                let literal = c.target.replace('~', "~~").replace('*', "~*").replace('?', "~?");
+                if c.op == ":" {
+                    Criterion::Comparison("equal", format!("*{literal}*"))
+                } else {
+                    Criterion::Comparison("notEqual", literal)
+                }
+            }
+            _ => return Err(error.into()),
+        };
+        if criteria.insert(c.column, criterion).is_some() {
+            return Err("同じ列に複数の条件がある場合は複数選択を使ってください".into());
+        }
+    }
+    let mut next = doc.clone();
+    let count = apply(&mut next, index, criteria, &rows(sheet, query))?;
+    Ok((next, count))
+}

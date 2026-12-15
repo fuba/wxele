@@ -16177,6 +16177,12 @@ impl App {
                         _ => unreachable!("summary control in the sorting and filtering plan"),
                     }
                 }
+                if self.filter_active && !self.doc().read_only {
+                    filter_buttons = filter_buttons.push(hint(
+                        command(Save, "条件を保存", Message::SaveFilter),
+                        "列の条件を Excel のオートフィルターに設定（Ctrl+Shift+L）",
+                    ));
+                }
                 let mut summary_fields = column![].spacing(6);
                 let mut summary_buttons = column![];
                 let mut pivot_buttons = row![];

@@ -1922,6 +1922,13 @@ pub struct Sheet {
     pub(crate) allow_auto_filter: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) worksheet_filter_active: bool,
+    // Keep pending conditions in recovery snapshots, without cloning the source package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pending_auto_filter: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) pending_table_filter: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) pending_filter_rows: BTreeSet<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) unsupported_xls_charts: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2281,6 +2288,9 @@ impl Sheet {
             allow_column_formatting: false,
             allow_auto_filter: false,
             worksheet_filter_active: false,
+            pending_auto_filter: None,
+            pending_table_filter: false,
+            pending_filter_rows: BTreeSet::new(),
             unsupported_xls_charts: false,
             extended_conditional_xml: None,
             extended_bar_rules: vec![],
@@ -8164,8 +8174,11 @@ impl Document {
             };
             calc = model;
         }
-        if let Some(package) = self.package.as_deref() {
-            let (tables, filtered_rows, bodies) = crate::formats::pivot_cache::calculation_tables(
+        let empty = crate::formats::Package::default();
+        if let Some(package) = self.package.as_deref().or_else(|| {
+            sheets.iter().any(|sheet| sheet.pending_auto_filter.is_some()).then_some(&empty)
+        }) {
+            let (tables, mut filtered_rows, bodies) = crate::formats::pivot_cache::calculation_tables(
                 package,
                 &self.pivot_record_edits,
                 sheets,
@@ -8179,6 +8192,14 @@ impl Document {
                     return BTreeMap::new();
                 };
                 calc = model;
+            }
+            // The imported cache describes the previous save, not this new filter.
+            for (index, sheet) in sheets.iter().enumerate() {
+                if !sheet.clear_saved_filter {
+                    for row in sheet.pending_filter_rows.intersection(&sheet.hidden_rows) {
+                        filtered_rows.insert((index as u32, *row as i32), true);
+                    }
+                }
             }
             for (&(sheet, row), &excluded) in &filtered_rows {
                 if input.is_none()

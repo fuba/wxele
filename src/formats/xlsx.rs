@@ -14905,6 +14905,27 @@ fn write_with_print_definitions(
         {
             root.ensure_namespace("r", OFFICE_REL);
         }
+        if let Some(xml) = &sheet.pending_auto_filter {
+            let filter = super::xml::parse(xml.as_bytes())?;
+            if let Some(existing) = root.child_ns_mut("autoFilter", NS) {
+                if existing.attr("ref").and_then(crate::model::range)
+                    != filter.attr("ref").and_then(crate::model::range)
+                {
+                    return Err("絞り込み範囲が変更されています".into());
+                }
+                super::pivot_cache::save_filter::install_columns(existing, &filter)?;
+            } else {
+                replace_ordered(&mut root, filter);
+            }
+        }
+        if !sheet.clear_saved_filter && (sheet.pending_auto_filter.is_some() || sheet.pending_table_filter) {
+            if let Some(props) = root.child_ns_mut("sheetPr", NS) {
+                props.set("filterMode", "1");
+            } else {
+                let props = root.new_child("sheetPr").with("filterMode", "1");
+                replace_ordered(&mut root, props);
+            }
+        }
         if sheet.clear_saved_filter {
             super::pivot_cache::clear_filter_conditions(&mut root);
         }

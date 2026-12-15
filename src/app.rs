@@ -11232,6 +11232,75 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn saving_column_filters_writes_excel_conditions_and_restores_history() {
+        use crate::formats::xlsx;
+        let mut app = app();
+        app.tabs[app.active].doc = Document::new(Kind::Spreadsheet);
+        app.sync_cell();
+        app.paste_sheet("地域\t金額\n東京\t10\n大阪\t500\n東京\t20\n京都\t30\n合計\t=SUBTOTAL(9,B2:B5)", None);
+        let _ = app.update(Message::Filter("@A{東京|京都};B>=20".into()));
+        let _ = app.update(Message::ApplyFilter);
+        let _ = app.update(Message::SaveFilter);
+        assert!(!app.filter_active, "{}", app.status);
+        let check = |app: &App, active| {
+            let package = xlsx::write(app.doc()).unwrap();
+            let root = package.get("xl/worksheets/wxele-sheet1.xml").unwrap();
+            assert_eq!(root.child("autoFilter").is_some(), active);
+            if active {
+                assert_eq!(root.child("autoFilter").unwrap().attr("ref"), Some("A1:B5"));
+            }
+            let mut book = xlsx::read(package).unwrap();
+            book.recalculate();
+            let Content::Sheets(ss) = &book.content else { unreachable!() };
+            assert_eq!(ss[0].hidden_rows.len(), if active { 2 } else { 0 });
+            assert_eq!(ss[0].cells["B6"].value, if active { "50" } else { "560" });
+        };
+        let mut recovered: Document = serde_json::from_slice(&serde_json::to_vec(app.doc()).unwrap()).unwrap();
+        recovered.recalculate();
+        let Content::Sheets(ss) = &recovered.content else { unreachable!() };
+        assert_eq!(ss[0].cells["B6"].value, "50");
+        assert_eq!(ss[0].filtered_print_rows.len(), 2);
+        check(&app, true);
+        let _ = app.update(Message::Undo);
+        check(&app, false);
+        let _ = app.update(Message::Redo);
+        check(&app, true);
+        let _ = app.update(Message::OpenColumnFilter(1, None));
+        let _ = app.update(Message::ColumnFilterItem(0));
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert!(ss[0].hidden_rows.is_empty());
+    }
+
+    #[test]
+    fn reusing_protected_excel_dropdown_after_clear_preserves_its_identity() {
+        use crate::formats::{pivot_cache, xlsx};
+        for flag in ["0", "1"] {
+            let mut doc = filter_workbook_with_permissions(Some("0"), false);
+            pivot_cache::clear_saved_filters(&mut doc, 0).unwrap();
+            let mut package = xlsx::write(&doc).unwrap();
+            let part = "xl/worksheets/wxele-sheet1.xml";
+            let mut root = package.get(part).unwrap();
+            root.child_mut("sheetProtection").unwrap().set("autoFilter", flag);
+            root.child_mut("autoFilter").unwrap().child_mut("filterColumn").unwrap().set("showButton", "1");
+            package.put(part, &root);
+            let mut doc = xlsx::read(package).unwrap();
+            doc.recalculate();
+            let saved = row_filter::save(&doc, 0, "@A=東京");
+            if flag == "1" {
+                assert!(saved.is_err());
+                continue;
+            }
+            let (next, _) = saved.unwrap();
+            let root = xlsx::write(&next).unwrap().get(part).unwrap();
+            let filter = root.child("autoFilter").unwrap();
+            assert_eq!(filter.elements().count(), 1);
+            let column = filter.child("filterColumn").unwrap();
+            assert_eq!(column.attr("showButton"), Some("1"));
+            assert!(column.child("filters").is_some());
+        }
+    }
+
+    #[test]
     fn protected_filter_permissions_cover_all_visible_and_hidden_records() {
         use crate::formats::{pivot_cache, xlsx};
         for flag in ["", "1", "true", "0", "false"] {
@@ -43317,6 +43386,7 @@ pub enum Message {
     Filter(String),
     FilterHeader(bool),
     ApplyFilter,
+    SaveFilter,
     Preview,
     PreviewTarget(PrintTarget),
     Page(i32),
@@ -57587,6 +57657,27 @@ impl App {
                 sheets[self.sheet].view_filter_header = keep;
                 self.reselect_after_filter();
             }
+            Message::SaveFilter => {
+                if !self.filter_active || !self.cell_clipboard_available() {
+                    return Task::none();
+                }
+                if let Some(task) = self.rejected_cell_input() {
+                    return task;
+                }
+                self.commit();
+                match row_filter::save(self.doc(), self.sheet, &self.filter) {
+                    Ok((next, count)) => {
+                        self.checkpoint_sheet_selection();
+                        self.tabs[self.active].doc = next;
+                        self.restore_view_filter();
+                        self.clear_output_pagination();
+                        self.sync_cell();
+                        self.persist();
+                        self.status = format!("Excel の条件を設定しました（非表示 {count} 行）。ブックを保存してください");
+                    }
+                    Err(error) => self.status = error,
+                }
+            }
             Message::ApplyFilter => {
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
@@ -69086,6 +69177,12 @@ impl App {
                     && (modifiers.is_empty() || modifiers == keyboard::Modifiers::SHIFT)
                 {
                     return self.start_show(modifiers.shift());
+                }
+                if modifiers == (keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT)
+                    && matches!(key.as_ref(), keyboard::Key::Character("l" | "L"))
+                    && self.filter_active && self.cell_clipboard_available()
+                {
+                    return self.update(Message::SaveFilter);
                 }
                 if modifiers == keyboard::Modifiers::ALT
                     && matches!(key.as_ref(), keyboard::Key::Character("="))

@@ -1,3 +1,4 @@
+pub(crate) mod save_filter;
 use super::{Element, Package, charts::relpath, resolve_part};
 use crate::Result;
 use crate::model::{
@@ -4253,6 +4254,18 @@ impl TableFilter {
         let format = cell
             .and_then(|cell| cell.original_style.as_ref())
             .map_or("General", |style| style.number_format.as_str());
+        self.matches_input(sheet, input, format)
+    }
+
+    fn matches_current_value(&self, sheet: &Sheet, row: u32, column: u32) -> bool {
+        let Some(cell) = sheet.cell(row, column) else {
+            return self.matches_input(sheet, "", "General");
+        };
+        let value = if cell.input.starts_with('=') { &cell.value } else { &cell.input };
+        self.matches_input(sheet, value, &cell.style.number_format)
+    }
+
+    fn matches_input(&self, sheet: &Sheet, input: &str, format: &str) -> bool {
         match self {
             Self::Values {
                 blank,
@@ -4335,9 +4348,6 @@ pub(crate) fn clear_filter_conditions(root: &mut Element) {
 pub(crate) fn clear_saved_filters(doc: &mut Document, index: usize) -> Result<usize> {
     let Content::Sheets(sheets) = &mut doc.content else { return Err("シートがありません".into()) };
     let sheet = &mut sheets[index];
-    let package = doc.package.as_deref().ok_or("元のブックがありません")?;
-    let part = sheet.source_part.as_deref().ok_or("元のシートがありません")?;
-    let worksheet = package.get(part)?;
     if doc.read_only || (sheet.cells_protected() && !sheet.allow_auto_filter) {
         return Err("保護されたシートの絞り込みは解除できません".into());
     }
@@ -4353,9 +4363,16 @@ pub(crate) fn clear_saved_filters(doc: &mut Document, index: usize) -> Result<us
         }
         Ok(true)
     };
-    let worksheet_filter = has_conditions(&worksheet)?;
+    let (worksheet_filter, tables) = match (doc.package.as_deref(), sheet.source_part.as_deref()) {
+        (Some(package), Some(part)) => (
+            sheet.pending_auto_filter.is_some() || has_conditions(&package.get(part)?)?,
+            worksheet_tables(package, part, &doc.pivot_record_edits)?,
+        ),
+        (_, None) if sheet.pending_auto_filter.is_some() => (true, Vec::new()),
+        _ => return Err("元のブックがありません".into()),
+    };
     let mut edits = Vec::new();
-    for (path, mut table) in worksheet_tables(package, part, &doc.pivot_record_edits)? {
+    for (path, mut table) in tables {
         if has_conditions(&table)? {
             clear_filter_conditions(&mut table);
             edits.push((path, String::from_utf8(table.bytes()).map_err(|e| e.to_string())?));
@@ -4406,9 +4423,6 @@ pub(crate) fn calculation_tables(
         }
     }
     for (sheet_index, sheet) in sheets.iter().enumerate() {
-        let Some(part) = sheet.source_part.as_deref() else {
-            continue;
-        };
         let mut classify_rows = |filter: &Element, bounds, headers| {
             let active = has_filter_conditions(filter);
             if active {
@@ -4437,7 +4451,16 @@ pub(crate) fn calculation_tables(
             }
             active
         };
-        if !sheet.clear_saved_filter && !sheet.hidden_rows.is_empty()
+        if !sheet.clear_saved_filter
+            && let Some(xml) = sheet.pending_auto_filter.as_ref()
+            && let Ok(filter) = super::xml::parse(xml.as_bytes())
+            && let Some(bounds) = filter.attr("ref").and_then(crate::model::range)
+        {
+            classify_rows(&filter, bounds, 1);
+        }
+        let Some(part) = sheet.source_part.as_deref() else { continue };
+        if !sheet.clear_saved_filter && sheet.pending_auto_filter.is_none()
+            && !sheet.hidden_rows.is_empty()
             && let Ok(worksheet) = package.get(part)
             && let Some(filter) = worksheet.child("autoFilter")
             && let Some(bounds) = filter.attr("ref").and_then(crate::model::range)

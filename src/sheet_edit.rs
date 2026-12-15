@@ -1151,6 +1151,11 @@ pub fn apply(
     {
         return Err("保護されたシートでは行や列を挿入・削除できません".into());
     }
+    if let Content::Sheets(sheets) = &doc.content
+        && sheets.get(sheet).is_some_and(|s| s.pending_auto_filter.is_some() || s.pending_table_filter)
+    {
+        return Err("絞り込み条件を保存してから行や列を挿入・削除してください".into());
+    }
     let isolated = crate::formats::isolate_shared_drawings(doc)?;
     let source = isolated.as_ref().unwrap_or(doc);
     let prepared = if let Content::Sheets(sheets) = &source.content

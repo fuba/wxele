@@ -159,6 +159,8 @@ run_case column-filter keyboard
 run_case column-filter sort
 run_case column-filter fill
 run_case column-filter workbook
+run_case column-filter save-sheet
+run_case column-filter save-table
 run_case transpose xlsx
 run_case transpose xls
 run_case invoice "" xlsx calculated
