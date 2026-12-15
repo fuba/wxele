@@ -1159,19 +1159,17 @@ pub fn apply(
             .filter(|n| n.starts_with("xl/worksheets/") && n.ends_with(".xml"))
         {
             let xml = package.get(name)?;
-            if xml.child("extLst").is_some()
-                || xml.child("sheetData").is_some_and(|data| {
-                    data.elements().any(|row| {
-                        row.elements().any(|cell| {
-                            cell.child("f")
-                                .is_some_and(|f| matches!(f.attr("t"), Some("array" | "dataTable")))
-                        })
-                    })
-                })
-            {
-                return Err("配列数式・拡張を含むシートの行列編集は対応中です".into());
+            if xml.child("extLst").is_some() {
+                return Err("拡張を含むシートの行列編集は対応中です".into());
             }
         }
+    }
+    // References on other sheets can change too. Cached-only groups cannot
+    // be safely rewritten by the calculation engine.
+    if sheets.iter().any(|s| s.result_ranges.keys().any(|key| {
+        !s.fixed_arrays.contains(key) || !s.calculated_array_cells.contains(key)
+    })) {
+        return Err("保存値に依存する配列数式・データテーブルがあるため行列を編集できません".into());
     }
     let edit = Edit {
         axis,
@@ -1180,6 +1178,23 @@ pub fn apply(
         delete: matches!(action, Action::Delete),
         limit,
     };
+    let mut relocated_arrays = BTreeMap::new();
+    for group @ (a, b, z, d) in target.result_ranges.values().copied() {
+        let Some(moved) = edit.rect(group) else {
+            if edit.delete {
+                // The entire group is removed along with its rows or columns.
+                continue;
+            }
+            return Err("配列数式がシートの末尾を超えるため挿入できません".into());
+        };
+        if moved.2 - moved.0 != z - a || moved.3 - moved.1 != d - b {
+            return Err(format!(
+                "配列数式 {}:{} の途中では行や列を挿入・削除できません",
+                address(a, b), address(z, d)
+            ));
+        }
+        relocated_arrays.insert(address(moved.0, moved.1), moved);
+    }
     let deleted_rows = (edit.delete && matches!(axis, Axis::Row)).then_some(at..at + count);
     let pivot_updates = crate::formats::pivot_cache::remap_sheet_ranges(
         input,
@@ -1546,6 +1561,8 @@ pub fn apply(
         unreachable!()
     };
     out[sheet].cells = cells;
+    out[sheet].fixed_arrays = relocated_arrays.keys().cloned().collect();
+    out[sheet].result_ranges = relocated_arrays;
     let mut legacy_compiler = input
         .is_legacy_xls()
         .then(|| crate::formats::XlsFormulaCompiler::for_document(input, sheets))
@@ -1582,6 +1599,9 @@ pub fn apply(
                     && let Some(compiler) = &mut legacy_compiler
                 {
                     compiler.check_cell(&moved, &s.name, r, c)?;
+                }
+                if s.fixed_arrays.contains(addr) {
+                    cell.original_input = Some(moved.clone());
                 }
                 cell.input = moved;
             }
@@ -1846,7 +1866,7 @@ pub fn apply(
         );
         let mut filled = 0;
         for (addr, source) in &target.cells {
-            if !source.input.starts_with('=') { continue; }
+            if !source.input.starts_with('=') || target.fixed_arrays.contains(addr) { continue; }
             let (r, c) = parse_address(addr).ok_or("セル位置が不正です")?;
             let along = if axis == Axis::Row { r } else { c };
             if along + 1 != at { continue; }
@@ -1867,7 +1887,8 @@ pub fn apply(
                 filled += 1;
             }
             let (tr, tc) = if axis == Axis::Row { (at + count, c) } else { (r, at + count) };
-            if let Some(total) = dest.cell(tr, tc)
+            if !dest.fixed_arrays.contains(&address(tr, tc))
+                && let Some(total) = dest.cell(tr, tc)
                 && let Some(updated) = extend_detail_total(&total.input, axis, (r, c), count)
             {
                 if let Some(compiler) = &mut legacy_compiler {
@@ -1887,6 +1908,11 @@ pub fn apply(
     next.dirty = true;
     conditional_refs::apply(&mut next, formula_names, sheet, edit)?;
     next.recalculate();
+    if let Content::Sheets(updated) = &next.content
+        && updated.iter().any(|s| s.fixed_arrays.iter().any(|key| !s.calculated_array_cells.contains(key)))
+    {
+        return Err("行列編集後の配列数式を再計算できません".into());
+    }
     if !changed_title_formulas.is_empty()
         && let Content::Sheets(sheets) = &mut next.content
     {
@@ -1936,6 +1962,67 @@ pub fn apply(
     }
     *doc = next;
     Ok(())
+}
+
+#[test]
+fn fixed_arrays_relocate_across_row_and_column_edits_without_splitting() {
+    use crate::formats::xlsx;
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    let s = &mut ss[0];
+    s.name = "明細".into();
+    for (r, c, value) in [(2, 1, "2"), (2, 2, "3"), (3, 1, "4"), (3, 2, "5")] {
+        s.ensure_cell(r, c).input = value.into();
+    }
+    s.fixed_arrays.insert("D2".into());
+    s.result_ranges.insert("D2".into(), (2, 4, 3, 5));
+    let cell = s.ensure_cell(2, 4);
+    cell.input = "=A2:B3*10".into();
+    cell.original_input = Some(cell.input.clone());
+    cell.source_address = Some("D2".into());
+    s.ensure_cell(4, 5).input = "=SUM(D2:E3)".into();
+    s.ensure_cell(3, 5).style.bold = true;
+    let mut other = Sheet::new("集計");
+    other.fixed_arrays.insert("A1".into());
+    other.result_ranges.insert("A1".into(), (1, 1, 2, 1));
+    let cell = other.ensure_cell(1, 1);
+    cell.input = "='明細'!D2:D3*2".into();
+    cell.original_input = Some(cell.input.clone());
+    cell.source_address = Some("A1".into());
+    ss.push(other);
+    doc.recalculate();
+    let reload = |doc: &Document| {
+        let mut doc = xlsx::read(xlsx::write(doc).unwrap()).unwrap();
+        doc.recalculate();
+        doc
+    };
+    let mut doc = reload(&doc);
+    for (axis, at) in [(Axis::Row, 3), (Axis::Column, 5)] {
+        for action in [Action::Insert, Action::Delete] {
+            assert!(apply(&mut doc, 0, axis, action, at, 1).unwrap_err().contains("途中"));
+        }
+    }
+    apply(&mut doc, 0, Axis::Row, Action::Insert, 2, 2).unwrap();
+    apply(&mut doc, 0, Axis::Column, Action::Insert, 4, 1).unwrap();
+    let mut doc = reload(&doc);
+    let Content::Sheets(ss) = &doc.content else { unreachable!() };
+    assert_eq!(ss[0].result_ranges["E4"], (4, 5, 5, 6));
+    assert_eq!(ss[0].cells["E4"].input, "=A4:B5*10");
+    assert!(ss[0].cells["F5"].style.bold);
+    assert_eq!(ss[0].cells["F6"].value, "140");
+    assert_eq!(ss[1].cells["A2"].value, "80");
+    apply(&mut doc, 0, Axis::Row, Action::Delete, 2, 2).unwrap();
+    apply(&mut doc, 0, Axis::Column, Action::Delete, 4, 1).unwrap();
+    let mut doc = reload(&doc);
+    let Content::Sheets(ss) = &doc.content else { unreachable!() };
+    assert_eq!(ss[0].result_ranges["D2"], (2, 4, 3, 5));
+    assert_eq!(ss[0].cells["E4"].value, "140");
+    assert_eq!(ss[1].cells["A2"].value, "80");
+    apply(&mut doc, 0, Axis::Row, Action::Delete, 2, 2).unwrap();
+    let doc = reload(&doc);
+    let Content::Sheets(ss) = &doc.content else { unreachable!() };
+    assert!(ss[0].result_ranges.is_empty());
+    assert!(ss[0].cells["E2"].input.contains("#REF!"));
 }
 
 #[test]

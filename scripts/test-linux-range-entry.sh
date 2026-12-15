@@ -136,6 +136,25 @@ assert sheet['cells']['H2']['input'] == '=C2:C3*10'
 assert sheet['cells']['H3']['display'] == '7500'
 print("Copied and moved a complete array with adjusted references.")
 PY
+# Insert a row above both arrays, then remove it using the row header.
+row_command() {
+    xdotool mousemove --window "$window" 20 244 click 3
+    sleep 0.4
+    xdotool key --delay 160 Home "$@" Return
+    sleep 0.8
+    save_changed_workbook "$scratch/book.xlsx"
+}
+row_command
+"$binary" --inspect "$scratch/book.xlsx" > "$scratch/inserted.json"
+python3 - "$scratch/inserted.json" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1], encoding='utf8'))['content']['Sheets'][0]
+print("Inserted row:", s.get("result_ranges"))
+assert s["result_ranges"] == {"F3":[3,6,4,6], "H3":[3,8,4,8]}
+assert s["cells"]["F3"]["input"] == "=B3:B4*10"
+assert s["cells"]["H4"]["value"] == "7500"
+PY
+row_command Down
 select_array
 xdotool key Delete
 sleep 0.6

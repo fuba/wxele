@@ -8342,7 +8342,7 @@ impl Document {
                             cell.value.clone()
                         };
                         cell.original_input = Some(cell.input.clone());
-                        cell.source_address = Some(addr.clone());
+                        cell.source_address.get_or_insert_with(|| addr.clone());
                     }
                     cell.display = if cell.value_type == 1 {
                         crate::number_format::numeric_in(

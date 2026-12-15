@@ -14766,7 +14766,8 @@ fn write_with_print_definitions(
         if !sheet.result_ranges.is_empty() {
             for (addr, cell) in &sheet.cells {
                 if cell.source_sheet_part.is_none()
-                    && cell.source_address.as_deref() == Some(addr.as_str())
+                    && (cell.source_address.as_deref() == Some(addr.as_str())
+                        || sheet.calculated_array_cells.contains(addr))
                     && cell.original_input.as_deref() == Some(cell.input.as_str())
                 {
                     continue;
@@ -14906,11 +14907,16 @@ fn write_with_print_definitions(
                     formula_context.row = r as i32;
                     formula_context.column = col as i32;
                     let text = xlsx_formula_text(formula, &mut binding_parser, &formula_context);
-                    c.remove_ns("f", NS);
-                    c.remove_ns("v", NS);
-                    cell_child(&mut c, Element::value("f", &text)
-                        .with("t", "array")
-                        .with("ref", &format!("{}:{}", address(a, b), address(z, d))));
+                    let reference = format!("{}:{}", address(a, b), address(z, d));
+                    if let Some(f) = c.child_ns_mut("f", NS).filter(|f| f.attr("t") == Some("array")) {
+                        f.set("ref", &reference);
+                        f.children = vec![Node::Text(text.into_owned())];
+                    } else {
+                        c.remove_ns("f", NS);
+                        c.remove_ns("v", NS);
+                        cell_child(&mut c, Element::value("f", &text)
+                            .with("t", "array").with("ref", &reference));
+                    }
                 }
                 formula_cache(&mut c, cell);
             }
