@@ -3461,3 +3461,53 @@ fn whole_combination_range_reserves_global_ids_and_prunes_deleted_legend_entries
     assert_eq!(ids(&reopened), [0]);
     assert!(formats::hidden_legend_entries(owned_chart(&reopened, 0, false), false).is_empty());
 }
+
+#[test]
+fn table_edits_resize_hierarchical_chart_labels_and_value_caches_together() {
+    for kind in ["lineChart", "areaChart", "barChart"] {
+        for primary in [true, false] {
+            let mut f = fixture(kind, true);
+            if primary {
+                let mut package = Package::read(&f.path).unwrap();
+                let mut xml = package.get(&f.part).unwrap();
+                let plot = xml.child_mut("chart").unwrap().child_mut("plotArea").unwrap();
+                plot.children.retain(|node| !matches!(node, Node::Element(group)
+                    if group.local().ends_with("Chart") && !group.elements().any(|s|
+                        s.child("idx").is_some_and(|idx| idx.attr("val") == Some("9")))));
+                plot.child_mut(kind).unwrap().child_mut("ser").unwrap()
+                    .child_mut("order").unwrap().set("val", "0");
+                package.put(&f.part, &xml);
+                package.write(&f.path).unwrap();
+                f.app.tabs[0].doc = formats::open(&f.path).unwrap();
+            }
+            for (old, end) in [(4, 5), (5, 2)] {
+                let doc = f.app.doc_mut();
+                let Content::Sheets(ss) = &mut doc.content else { panic!() };
+                ss[0].ensure_cell(5, 3).input = "105".into();
+                ss[0].ensure_cell(5, 6).input = "北部".into();
+                ss[0].ensure_cell(5, 7).input = "青森".into();
+                formats::charts::resize_record_charts(ss, 0, (1, 1, old, 7), end);
+                doc.recalculate();
+                doc.dirty = true;
+                formats::save(doc, &f.path).unwrap();
+                let xml = Package::read(&f.path).unwrap().get(&f.part).unwrap();
+                let series = series_by_id(&xml, kind, "9");
+                for (field, reference, cache, cols) in [
+                    ("cat", "multiLvlStrRef", "multiLvlStrCache", ("F", "G")),
+                    ("val", "numRef", "numCache", ("C", "C")),
+                ] {
+                    let node = series.child(field).unwrap().child(reference).unwrap();
+                    let formula = node.child("f").unwrap().text();
+                    assert!(formula.ends_with(&format!("!${}$1:${}${end}", cols.0, cols.1)),
+                        "{kind} primary={primary} {formula} end={end}");
+                    let points = node.child(cache).unwrap();
+                    assert_eq!(points.child("ptCount").unwrap().attr("val"), Some(end.to_string().as_str()));
+                    if field == "cat" {
+                        assert_eq!(String::from_utf8(points.bytes()).unwrap().contains("青森"), end == 5);
+                    }
+                }
+                f.app.tabs[0].doc = formats::open(&f.path).unwrap();
+            }
+        }
+    }
+}

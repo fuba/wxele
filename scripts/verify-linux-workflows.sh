@@ -126,6 +126,9 @@ run_case table-sort paste
 run_case table-sort append combo
 run_case table-sort paste combo
 run_case table-sort unique combo
+run_case table-sort append hierarchy
+run_case table-sort paste hierarchy
+run_case table-sort unique hierarchy
 run_case table-sort append scatter
 run_case table-sort append bubble
 run_case table-sort paste scatter

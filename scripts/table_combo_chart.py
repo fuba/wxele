@@ -9,13 +9,18 @@ import zipfile
 import table_sales_fixture
 
 
-def create(book):
+def create(book, hierarchical=False):
     tmp = book.with_suffix(".tmp")
     with zipfile.ZipFile(book) as src, zipfile.ZipFile(tmp, "x") as dst:
         for name in src.namelist():
             data = src.read(name)
             if name == "xl/charts/wxele-chart0-0.xml":
                 xml = data.decode()
+                if hierarchical:
+                    labels = ('<c:cat><c:multiLvlStrRef><c:f>売上集計!$A$2:$B$4</c:f>'
+                              '<c:multiLvlStrCache><c:ptCount val="3"/><c:lvl/><c:lvl/>'
+                              '</c:multiLvlStrCache></c:multiLvlStrRef></c:cat>')
+                    xml = re.sub("<c:cat>.*?</c:cat>", labels, xml, flags=re.S)
                 last = re.findall("<c:ser>.*?</c:ser>", xml, re.S)[-1]
                 line = ('<c:lineChart><c:grouping val="standard"/>' + last +
                         '<c:axId val="10"/><c:axId val="20"/></c:lineChart>')
@@ -24,8 +29,8 @@ def create(book):
     tmp.replace(book)
 
 
-def verify(book, mode, pdf):
-    table_sales_fixture.verify(book, mode)
+def verify(book, mode, pdf, hierarchical=False):
+    table_sales_fixture.verify(book, mode, hierarchical)
     with zipfile.ZipFile(book) as src:
         chart = ET.fromstring(src.read("xl/charts/wxele-chart0-0.xml"))
     for group, ids in [("barChart", ["0", "1"]), ("lineChart", ["2"])]:
@@ -68,14 +73,15 @@ def verify(book, mode, pdf):
     if mode == "paste":
         assert "東京" in text and "Việt 🦀" in text
     elif mode == "append":
-        label = chart.findtext(".//{*}lineChart/{*}ser/{*}cat//{*}pt[@idx='3']/{*}v")
+        label = next((v.text for v in chart.findall(".//{*}lineChart/{*}ser/{*}cat//{*}pt[@idx='3']/{*}v")
+                      if (v.text or "").casefold() == "sales"), None)
         assert label and label.casefold() == "sales" and label in text, (label, text)
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "create":
-        create(Path(sys.argv[2]))
+        create(Path(sys.argv[2]), sys.argv[-1] == "hierarchy")
     elif sys.argv[1] == "verify":
-        verify(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]))
+        verify(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]), sys.argv[-1] == "hierarchy")
     else:
         raise ValueError(sys.argv[1])

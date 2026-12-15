@@ -3471,6 +3471,7 @@ fn resize_combination_records(
     chart: &Chart,
     data: &Sheet,
     column: impl Fn(&str) -> Option<u32>,
+    hierarchy: impl Fn(&str, &str) -> Option<[String; 2]>,
     first: u32,
     last: u32,
 ) -> Option<Chart> {
@@ -3490,6 +3491,23 @@ fn resize_combination_records(
                 && chart_series_id(node) == Some(id)
         })?;
         let Some(source) = member.source.as_mut() else { continue };
+        if let (Some(levels), Some(values)) = (&mut source.category_levels, &mut source.values) {
+            let formula = |field: &str, kind: &str| {
+                let node = series.child_ns(field, C)?.child_ns(kind, C)?.child_ns("f", C)?;
+                node.elements().next().is_none().then(|| node.text())
+            };
+            let Some(ranges) = formula("cat", "multiLvlStrRef").zip(formula("val", "numRef"))
+                .and_then(|(cat, val)| hierarchy(&cat, &val)) else { continue };
+            if !levels.points_by_row { continue; }
+            update_independent_series_references(series, &ranges).ok()?;
+            refresh_reference_cache(series.child_ns_mut("val", C)?.child_ns_mut("numRef", C)?, data);
+            refresh_category_levels(series, data, &[]);
+            levels.range.area.2 = last;
+            levels.cached_levels.clear();
+            values.area.2 = last;
+            changed = true;
+            continue;
+        }
         let (Some(categories), Some(values)) = (&mut source.categories, &mut source.values)
             else { continue };
         let reference = |field: &str| {
@@ -3540,6 +3558,16 @@ pub(crate) fn resize_record_charts(
         let (a, b, z, d) = local_formula_area(formula, data)?;
         (a == first && z == last && b == d && (left..=right).contains(&b)).then_some(b)
     };
+    // Multi-level categories occupy a rectangle. Keep the full width and
+    // resize only when both axes follow the entire detail row interval.
+    let hierarchy = |categories: &str, values: &str| {
+        let (a, b, z, d) = local_formula_area(categories, data)?;
+        let val = column(values)?;
+        (a == first && z == last && left <= b && d <= right && d - b < 32).then(|| [
+            scatter_reference_formula(data, (first, b, new_last, d)),
+            scatter_reference_formula(data, (first, val, new_last, val)),
+        ])
+    };
     let mut numeric = Vec::new();
     let mut combinations = Vec::new();
     let mut updates = Vec::new();
@@ -3552,7 +3580,7 @@ pub(crate) fn resize_record_charts(
                 if chart.source_part.as_deref().is_some_and(|part| !chart_part_is_unique(sheets, part)) {
                     continue;
                 }
-                let Some(resized) = resize_combination_records(chart, data, column, first, new_last)
+                let Some(resized) = resize_combination_records(chart, data, column, hierarchy, first, new_last)
                     else { continue };
                 combinations.push((owner, frame, resized));
             }
@@ -3567,8 +3595,16 @@ pub(crate) fn resize_record_charts(
             }
             let count = if pie { 1 + chart.pie.doughnut_rings.len() } else { chart.series.len().max(1) };
             for index in 0..count {
-                let Some(([categories, values], false)) = referenced_series_ranges(chart, sheet, index)
+                let Some(([categories, values], hierarchical)) = referenced_series_ranges(chart, sheet, index)
                     else { continue };
+                if hierarchical {
+                    if !pie && index < chart.series.len()
+                        && let Some(ranges) = hierarchy(&categories, &values)
+                    {
+                        updates.push((owner, frame, index, false, false, String::new(), ranges));
+                    }
+                    continue;
+                }
                 let (Some(cat), Some(val)) = (column(&categories), column(&values)) else {
                     continue;
                 };

@@ -54,7 +54,7 @@ def create(path, mode):
         dst.writestr("xl/tables/table1.xml", f'<table xmlns="{ns}" id="1" name="Sales" displayName="Sales" ref="A1:D5" totalsRowCount="1"><autoFilter ref="A1:D4"/><tableColumns count="4">{columns}</tableColumns></table>')
 
 
-def verify(path, mode):
+def verify(path, mode, hierarchical=False):
     with zipfile.ZipFile(path) as book:
         sheet = ET.fromstring(book.read("xl/worksheets/wxele-sheet1.xml"))
         table = ET.fromstring(book.read("xl/tables/table1.xml"))
@@ -79,7 +79,10 @@ def verify(path, mode):
             for field, letter in [("cat", "A"), ("val", column)]:
                 source = item.find("{*}" + field)
                 ref = source.findtext(".//{*}f")
-                assert ref.endswith(f"!${letter}$2:${letter}${end-1}"), ref
+                last = "B" if hierarchical and field == "cat" else letter
+                if hierarchical and field == "cat":
+                    assert len(source.findall(".//{*}multiLvlStrCache/{*}lvl")) == 2
+                assert ref.endswith(f"!${letter}$2:${last}${end-1}"), ref
                 assert int(source.find(".//{*}ptCount").get("val")) == end-2
         amounts = [float(pt.findtext("{*}v")) for pt in series[2].find("{*}val").findall(".//{*}pt")]
         print("Chart amounts", amounts)
@@ -99,7 +102,14 @@ def verify(path, mode):
         return cell.findtext(".//{*}t") or cell.findtext("{*}v")
     labels = [value(f"A{row}") for row in range(2, end)]
     for item in series:
-        cached = [point.findtext("{*}v") for point in item.find("{*}cat").findall(".//{*}pt")]
+        cat = item.find("{*}cat")
+        if hierarchical:
+            detail, parent = cat.findall(".//{*}lvl")
+            assert [pt.findtext("{*}v") for pt in detail.findall("{*}pt")] == [
+                value(f"B{row}") for row in range(2, end)
+            ]
+            cat = parent
+        cached = [point.findtext("{*}v") for point in cat.findall(".//{*}pt")]
         assert cached == labels, (cached, labels)
     if paste:
         assert [value(f"{col}5") for col in "ABCD"] == ["東京", "4", "100", "400"]
