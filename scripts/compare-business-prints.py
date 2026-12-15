@@ -407,6 +407,26 @@ def print_pages(path):
     return result
 
 
+def check_invoice(name, path):
+    pages = ["".join(op for op in page if isinstance(op, str)) for page in print_pages(path)]
+    if name.endswith("-calculated.xlsx"):
+        labels = ("ITEM-02", "Annual", "inspection", "equipment", "176,000")
+        if len(pages) != 1 or not all(label in pages[0] for label in labels):
+            raise ValueError(f"{name}: missing calculated invoice detail or total")
+        return
+    if len(pages) != 4 or any(page.count("品名・内容") != 1 for page in pages):
+        raise ValueError(f"{name}: unexpected pagination or missing heading")
+    items = [f"追加作業{i:02}" for i in range(1, 41)]
+    for page in pages:
+        count = sum(page.count(item) for item in items)
+        if page.count("完了報告書") != count:
+            raise ValueError(f"{name}: missing or split item description")
+    if any("".join(pages).count(item) != 1 for item in items):
+        raise ValueError(f"{name}: lost or duplicated item")
+    if not all(label in pages[-1] for label in ("追加作業40", "小計", "消費税", "147,400", "お振込先")):
+        raise ValueError(f"{name}: incomplete final page")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("first", type=Path)
@@ -422,6 +442,7 @@ def main():
     parser.add_argument("--extended-reports", action="store_true")
     parser.add_argument("--linked-reports", action="store_true")
     parser.add_argument("--edited-word-picture", action="store_true")
+    parser.add_argument("--invoices", action="store_true")
     parser.add_argument("--edited-workbooks", action="store_true")
     parser.add_argument("--fit-workbooks", action="store_true")
     parser.add_argument("--print-layout-workbooks", action="store_true")
@@ -444,6 +465,9 @@ def main():
         extra += linked
     if args.edited_word_picture:
         extra += ("edited-picture.docx",)
+    if args.invoices:
+        extra += tuple(f"invoice-{ext}-{mode}.xlsx" for ext in ("xls", "xlsx")
+                       for mode in ("pages", "calculated"))
     if args.edited_workbooks:
         extra += tuple(EDITED)
     if args.fit_workbooks:
@@ -495,6 +519,9 @@ def main():
             check_linked_report(name, a)
         if name == "edited-picture.docx":
             check_edited_picture(name, args.first, args.second, a)
+        if name.startswith("invoice-"):
+            compare_workbook(name, args.first, args.second)
+            check_invoice(name, args.first / (name + ".pdf"))
         if name in EDITED:
             compare_workbook(name, args.first, args.second)
             check_edited(name, a)

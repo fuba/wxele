@@ -6,6 +6,7 @@ param(
     [string]$Locale,
     [string]$FitWorkbooks,
     [string]$EditedWorkbooks,
+    [string]$InvoiceDirectory,
     [switch]$PortableFonts,
     [string]$SalesTableDirectory,
     [string]$TimeWorkbookDirectory,
@@ -64,6 +65,14 @@ if ($LinkedReports -or $ExtendedReports) {
 if ($EditedWorkbooks) {
     $examples += $editedSamples
     $outputs += @($editedSamples | ForEach-Object { "$_.json" })
+}
+$invoices = @{}
+if ($InvoiceDirectory) {
+    foreach ($case in 'xls-pages', 'xlsx-pages', 'xls-calculated', 'xlsx-calculated') {
+        $invoices["invoice-$case.xlsx"] = Join-Path $InvoiceDirectory $case '請求書.xlsx'
+    }
+    $examples += $invoices.Keys
+    $outputs += @($invoices.Keys | ForEach-Object { "$_.json" })
 }
 $pictureSample = 'edited-picture.docx'
 if ($EditedWordPicture) {
@@ -164,8 +173,8 @@ foreach ($name in $examples) {
     if ($name -in $timeSamples) {
         $source = (Get-Item -LiteralPath (Join-Path $TimeWorkbookDirectory $name)).FullName
     }
-    if ($name -in $editedSamples -or $name -eq $pictureSample) {
-        $inputPath = if ($name -eq $pictureSample) { $EditedWordPicture } else { Join-Path $EditedWorkbooks $name }
+    if ($name -in $editedSamples -or $name -eq $pictureSample -or $invoices.ContainsKey($name)) {
+        $inputPath = if ($invoices.ContainsKey($name)) { $invoices[$name] } elseif ($name -eq $pictureSample) { $EditedWordPicture } else { Join-Path $EditedWorkbooks $name }
         $source = (Get-Item -LiteralPath $inputPath).FullName
         $expectedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $source).Hash
         $model = Invoke-PackagedWxele @('--inspect', $source)
@@ -191,12 +200,15 @@ foreach ($name in $examples) {
     if ($name -in $fitSamples -or $name -in $setupSamples) {
         $expected = if ($name -like "*-one.*" -or $name -like "center-*") { "^1 pages, 0 raster pages$" } else { "^([2-9]|[1-9][0-9]+) pages, 0 raster pages$" }
     }
+    if ($invoices.ContainsKey($name)) {
+        $expected = if ($name -like '*-pages.xlsx') { '^4 pages, 0 raster pages$' } else { '^1 pages, 0 raster pages$' }
+    }
     if ($summary.Trim() -notmatch $expected) {
         throw "Unexpected page count or rasterization for $name. Got $summary"
     }
     Assert-FileHeader $pdf '255044462D'
     Export-PrintPreviews $source $name $summary $scopeArgs
-    if ($name -in $editedSamples -and (Get-FileHash -Algorithm SHA256 -LiteralPath $source).Hash -cne $expectedHash) {
+    if (($name -in $editedSamples -or $invoices.ContainsKey($name)) -and (Get-FileHash -Algorithm SHA256 -LiteralPath $source).Hash -cne $expectedHash) {
         throw "Source changed during export: $name"
     }
     Write-Output "$name $($summary.Trim())"

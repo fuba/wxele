@@ -69,6 +69,10 @@
 
 ### 2026-12-15 の配布版検証
 
+- 98a76060 の Windows・Linux x64 配布版で PDF 31件の描画命令とプレビュー59枚が一致。Linux 仮想画面で XLS と XLSX の見積書から作った請求書4件を含む。計算済みの明細と長い品名、追加40件の各品名と末尾、各ページの見出し、最終ページの合計・振込先を検査。Windows 隔離デスクトップで通常・小型ウィンドウの範囲選択とフィルハンドルも確認。
+- 再検証には Linux で各形式（xls、xlsx）と各モード（pages、calculated）の組み合わせで `scripts/test-linux-invoice.sh <実行ファイル> <出力先>/<形式>-<モード> <形式> <モード>` を実行する。同じ出力先を各 OS の `verify-package-smoke.ps1` に `-InvoiceDirectory <出力先> -PrintPreviews` で追加し、`compare-business-prints.py` に `--invoices --previews` を追加する。
+- Windows・Linux・macOS の x64 と ARM64 の依存監査に合格。macOS は両 CPU の cargo check まで。macOS アプリのリンク、起動、実機印刷および Microsoft Office での比較は未確認。
+
 - e19535b3 の Windows・Linux x64 配布物で同梱フォントを使用。6形式を含む PDF 15件の描画命令とプレビュー18ページの PNG が一致。追加で COUNTIFS を使った動的印刷範囲の XLSX と、和数字を含む複数階層のリストを配置した DOCX でも PDF 2件とプレビュー3ページが一致した。
 - Linux 配布版では仮想画面で条件セルの編集から PDF 再出力、段落番号の階層変更とリスト終了、折り返しとスクロールを確認。今回の Windows 版は画面を開かずに検証。macOS 版、Microsoft Office との比較、実機印刷は未確認。
 
