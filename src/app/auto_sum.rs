@@ -477,6 +477,30 @@ impl App {
     }
 }
 
+// Return the count and extreme of each subtree. MIN/MAX of a numeric-empty
+// range is zero, so addition combines the two results exactly when at least
+// one side is empty. It also propagates errors that COUNT itself ignores.
+fn grouped_extreme(
+    op: QuickAggregate,
+    refs: &[String],
+    limit: usize,
+    mixed: bool,
+) -> (String, String) {
+    if refs.len() <= limit {
+        let range = refs.join(",");
+        return (
+            QuickAggregate::Count.expression(&range, false, mixed),
+            op.expression(&range, false, mixed),
+        );
+    }
+    let (left, right) = refs.split_at(refs.len() / 2);
+    let (lc, lv) = grouped_extreme(op, left, limit, mixed);
+    let (rc, rv) = grouped_extreme(op, right, limit, mixed);
+    // SUBTOTAL applies only at leaves. Its arguments must be references.
+    let both = op.expression(&format!("{lv},{rv}"), false, false);
+    (format!("({lc}+{rc})"), format!("IF({lc}*{rc},{both},{lv}+{rv})"))
+}
+
 fn filtered_formula(
     op: QuickAggregate,
     rows: &std::collections::BTreeSet<u32>,
@@ -510,10 +534,6 @@ fn filtered_formula(
     }
     // SUBTOTAL reserves one argument for its operation number.
     let limit = (if legacy { 30 } else { 255 }) - usize::from(mixed);
-    // Empty partial MIN/MAX groups would inject zero into the result.
-    if refs.len() > limit && matches!(op, QuickAggregate::Min | QuickAggregate::Max) {
-        return Err("集計の参照範囲が多すぎます。範囲を小さくしてください".into());
-    }
     let grouped = |operation: QuickAggregate| {
         refs.chunks(limit)
             .map(|chunk| operation.expression(&chunk.join(","), false, mixed))
@@ -524,6 +544,9 @@ fn filtered_formula(
         // Weight by live numeric counts, including after edits to blank/text cells.
         // Both parts must ignore embedded subtotals when detail rows are mixed in.
         format!("=({})/({})", grouped(QuickAggregate::Sum), grouped(QuickAggregate::Count))
+    } else if refs.len() > limit && matches!(op, QuickAggregate::Min | QuickAggregate::Max) {
+        let (_, extreme) = grouped_extreme(op, &refs, limit, mixed);
+        format!("={extreme}")
     } else {
         format!("={}", grouped(op))
     };
@@ -538,9 +561,9 @@ fn fragmented_legacy_aggregates_respect_argument_and_formula_limits() {
     use QuickAggregate::*;
     let rows = (1..=61).step_by(2).collect();
     for op in [Min, Max] {
-        assert!(filtered_formula(op, &rows, 1, 61, 2, true, false).is_err());
+        assert!(filtered_formula(op, &rows, 1, 61, 2, true, false).unwrap().starts_with("=IF(COUNT("));
         assert!(filtered_formula(op, &rows, 1, 59, 2, true, false).is_ok());
-        assert!(filtered_formula(op, &rows, 1, 59, 2, true, true).is_err());
+        assert!(filtered_formula(op, &rows, 1, 59, 2, true, true).unwrap().starts_with("=IF(SUBTOTAL(2,"));
     }
     let direct = filtered_formula(Average, &rows, 1, 59, 2, true, false).unwrap();
     assert!(direct.starts_with("=AVERAGE("));

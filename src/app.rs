@@ -11830,6 +11830,42 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn fragmented_extremes_ignore_empty_groups_after_xls_and_xlsx_edits() {
+        use crate::ui_abi::QuickAggregate::{Max, Min};
+        for (ext, limit) in [("xls", 30u32), ("xlsx", 255)] {
+            for (op, sign) in [(Min, 1.), (Max, -1.)] {
+                let mut app = app();
+                let path = std::env::temp_dir().join(format!("{}.{ext}", crate::model::new_chart_id()));
+                app.doc_mut().path = Some(path.clone());
+                let last = 2 * limit + 1;
+                let mut records = format!("East\t{}\nWest\t999\n", 5. * sign);
+                records.push_str(&"East\t未定\nWest\t999\n".repeat(limit as usize - 1));
+                records.push_str(&format!("East\t{}", 2. * sign));
+                app.paste_sheet(&records, None);
+                let _ = app.update(Message::Filter("@A=East".into()));
+                let _ = app.update(Message::ApplyFilter);
+                app.select_cells((1, 2), (last, 2));
+                app.insert_aggregate(op).unwrap();
+                let key = format!("B{}", last + 1);
+                let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+                assert_eq!(ss[0].cells[&key].number(), Some(2. * sign));
+                formats::save(&mut app.doc().clone(), &path).unwrap();
+                let mut doc = formats::open(&path).unwrap();
+                std::fs::remove_file(path).unwrap();
+                for (row, input, expected) in [
+                    (last, "未定", 5. * sign), (1, "", 0.), (last, "12", 12.), (1, "0", if op == Max { 12. } else { 0. }),
+                ] {
+                    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+                    ss[0].ensure_cell(row, 2).input = input.into();
+                    doc.recalculate();
+                    let Content::Sheets(ss) = &doc.content else { unreachable!() };
+                    assert_eq!(ss[0].cells[&key].number(), Some(expected), "{ext} {op} {row} {input}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn fragmented_filtered_average_recalculates_after_xls_and_xlsx_reload() {
         for (ext, limit) in [("xls", 30u32), ("xlsx", 255)] {
             let mut app = app();

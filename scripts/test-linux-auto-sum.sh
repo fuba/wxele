@@ -71,11 +71,18 @@ with zipfile.ZipFile("examples/売上集計.xlsx") as src, zipfile.ZipFile(sys.a
 PY
 fi
 options=()
-if [[ ${2:-} == fragmented-average ]]; then
-    python3 - "$book" <<'PY'
+if [[ ${2:-} == fragmented-* ]]; then
+    python3 - "$book" "$2" <<'PY'
 from pathlib import Path
 import sys
-Path(sys.argv[1]).write_text("East,10\nWest,999\n" * 255 + "East,266\n", encoding="utf8")
+mode = sys.argv[2]
+if mode == "fragmented-average":
+    data = "East,10\nWest,999\n" * 255 + "East,266\n"
+else:
+    sign = -1 if mode == "fragmented-max" else 1
+    data = f"East,{10 * sign}\nWest,{-999 * sign}\n" * 128
+    data += "East,未定\nWest,999\n" * 127 + "East,未定\n"
+Path(sys.argv[1]).write_text(data, encoding="utf8")
 PY
     options=(--ribbon データ)
 fi
@@ -90,7 +97,7 @@ xdotool windowsize --sync "$window" "$width" 940
 sum_x=$((width - 40))
 aggregate_x=$((width - 126))
 sleep 1
-if [[ ${2:-} == fragmented-average ]]; then
+if [[ ${2:-} == fragmented-* ]]; then
     xdotool windowsize --sync "$window" 1280 720
     sleep .6
     xdotool mousemove --window "$window" 402 51 click 1
@@ -104,19 +111,30 @@ if [[ ${2:-} == fragmented-average ]]; then
     sleep .5
     xdotool mousemove --window "$window" 1154 167 click 1
     sleep .5
-    xdotool mousemove --window "$window" 1154 192 sleep .25 click 1
+    case "$2" in
+        fragmented-average) option=192 ;;
+        fragmented-max) option=242 ;;
+        fragmented-min) option=267 ;;
+    esac
+    xdotool mousemove --window "$window" 1154 "$option" sleep .25 click 1
     sleep .7
     xdotool key --delay 300 ctrl+z ctrl+y ctrl+s
     sleep 1
     "$binary" --inspect "$scratch/book.xlsx" > "$scratch/book.json"
-    python3 - "$scratch/book.json" <<'PY'
+    python3 - "$scratch/book.json" "$2" <<'PY'
 import json,sys
 cells = json.load(open(sys.argv[1]))["content"]["Sheets"][0]["cells"]
 result = cells["B512"]
-assert result["value"] == "11", result
-refs = ",".join(f"B{i}" for i in range(1,511,2))
-assert result["input"] == f"=(SUM({refs})+SUM(B511))/(COUNT({refs})+COUNT(B511))", result
-print("256 visible groups: weighted average", result["value"])
+mode = sys.argv[2]
+expected = {"fragmented-average":"11", "fragmented-min":"10", "fragmented-max":"-10"}[mode]
+assert result["value"] == expected, result
+if mode == "fragmented-average":
+    refs = ",".join(f"B{i}" for i in range(1,511,2))
+    assert result["input"] == f"=(SUM({refs})+SUM(B511))/(COUNT({refs})+COUNT(B511))", result
+else:
+    assert result["input"].startswith("=IF(COUNT("), result
+    assert "B511" in result["input"], result
+print("256 visible groups:", mode, result["value"])
 PY
     exit 0
 fi
