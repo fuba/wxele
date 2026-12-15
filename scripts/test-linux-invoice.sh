@@ -46,6 +46,7 @@ if [[ ${4:-} == calculated ]]; then
         sleep .5
     }
     edit A14 'ITEM-02'
+    edit B14 'Annual maintenance and emergency inspection for the Tokyo office equipment'
     edit C14 '=2+4'
     edit E14 '=30000/2'
     edit C24 '=10/100'
@@ -86,7 +87,7 @@ if [[ ${4:-} == detail || ${4:-} == pages || ${4:-} == compact || ${4:-} == cont
         if [[ $4 != context ]]; then click 767 62; fi
         jump B23
         if [[ $4 == pages ]]; then
-            printf '追加作業%02d\t1\t件\t100\n' {1..40}
+            printf '追加作業%02d　東京営業所向け設備の定期点検および交換作業　完了報告書\t1\t件\t100\n' {1..40}
         else
             printf '追加作業\t3\t件\t100'
         fi | xclip -selection clipboard -silent 2>"$scratch/clip.log"
@@ -120,7 +121,10 @@ if [[ ${4:-} == calculated ]]; then
     python3 -B - "$scratch/book.json" "$OUT/請求書.pdf" <<'CHECK'
 from pathlib import Path
 import json, runpy, sys
-cells = json.loads(Path(sys.argv[1]).read_text())["content"]["Sheets"][0]["cells"]
+sheet = json.loads(Path(sys.argv[1]).read_text())["content"]["Sheets"][0]
+cells = sheet["cells"]
+assert sheet["heights"]["14"] > 27, sheet["heights"]
+assert cells["B14"]["style"]["wrap"]
 for ref, expected in [('A14', 'ITEM-02'), ('C14', '6'), ('E14', '15000'), ('C24', '0.1')]:
     print(ref, cells[ref]['input'])
     assert cells[ref]['input'] == expected
@@ -129,6 +133,7 @@ assert cells['C9']['value'] == '176000'
 ops = list(runpy.run_path("scripts/compare-business-prints.py")["commands"](Path(sys.argv[2])))
 text = ''.join(op for op in ops if isinstance(op, str))
 assert '176,000' in text and 'ITEM-02' in text, text
+assert all(word in text for word in ('Annual', 'inspection', 'equipment')), text
 CHECK
 fi
 if [[ ${4:-} == pages || ${4:-} == compact ]]; then
@@ -151,6 +156,7 @@ if sys.argv[2] == "compact":
     sys.exit(0)
 assert len(pages) >= 2, pages
 assert all(page.count("品名・内容") == 1 for page in pages), pages
+assert "".join(pages).count("完了報告書") == 40, pages
 for n in range(1, 41):
     assert "".join(pages).count(f"追加作業{n:02}") == 1, pages
 for label in ["追加作業40", "小計", "消費税", "147,400", "お振込先"]:

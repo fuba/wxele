@@ -52126,7 +52126,11 @@ impl App {
                 self.commit();
                 let doc = match message {
                     Message::New(kind) => Document::new(kind),
-                    Message::NewInvoice => match estimate::invoice(self.doc(), self.sheet) {
+                    Message::NewInvoice => match estimate::invoice_with_engine(
+                        &self.tabs[self.active].doc,
+                        self.sheet,
+                        &mut self.engine,
+                    ) {
                         Ok(doc) => doc,
                         Err(error) => { self.status = error; return Task::none(); }
                     },

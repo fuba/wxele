@@ -417,7 +417,16 @@ fn copy_reading(source: &crate::model::Cell, target: &mut crate::model::Cell) {
     }
 }
 
+#[cfg(test)]
 pub(super) fn invoice(source: &Document, index: usize) -> crate::Result<Document> {
+    invoice_with_engine(source, index, &mut crate::layout::TextEngine::default())
+}
+
+pub(super) fn invoice_with_engine(
+    source: &Document,
+    index: usize,
+    engine: &mut crate::layout::TextEngine,
+) -> crate::Result<Document> {
     let original = match &source.content {
         Content::Sheets(ss) => ss
             .get(index)
@@ -511,11 +520,35 @@ pub(super) fn invoice(source: &Document, index: usize) -> crate::Result<Document
             }
         }
     }
-    if subtotal > 23
-        && let Content::Sheets(ss) = &mut doc.content
-        && let Some(print) = form_pages(&ss[0])
-    {
-        ss[0].print = print;
+    if let Content::Sheets(ss) = &mut doc.content {
+        let sheet = &mut ss[0];
+        let mut resized = false;
+        // Measure the final invoice fonts and merged widths after calculation.
+        for (r, c, end) in [(3, 1, 5), (5, 1, 3), (4, 5, 7), (5, 5, 7), (6, 5, 7), (7, 5, 7)]
+            .into_iter()
+            .chain((13..subtotal).flat_map(|r| [2, 4].map(|c| (r, c, c + 1))))
+        {
+            let width = sheet.column_span_width(c, end);
+            let height = sheet.row_height(r);
+            let cell = sheet.ensure_cell(r, c);
+            if cell.display.is_empty() {
+                continue;
+            }
+            cell.style.wrap = true;
+            cell.style.shrink_to_fit = false;
+            let needed = crate::cells::required_height(cell, engine, width).ceil();
+            if needed > 409.5 {
+                let column = (b'A' + c as u8 - 1) as char;
+                return Err(format!("請求書の{column}{r}が行の高さの上限を超えます。内容を分けてください。"));
+            }
+            if needed > height {
+                sheet.heights.insert(r, needed);
+                resized = true;
+            }
+        }
+        if (resized || subtotal > 23) && let Some(print) = form_pages(sheet) {
+            sheet.print = print;
+        }
     }
     Ok(doc)
 }
@@ -580,6 +613,29 @@ fn invoice_freezes_formula_inputs_preserves_readings_and_recalculates_amounts() 
     saved.recalculate();
     let Content::Sheets(ss) = &saved.content else { unreachable!() };
     assert_eq!(ss[0].cells["C9"].number(), Some(143000.));
+}
+
+#[test]
+fn invoice_wraps_long_items_and_repeats_headings_after_reopen() {
+    let mut src = create();
+    let Content::Sheets(ss) = &mut src.content else { unreachable!() };
+    let item = "東京営業所向け設備の点検および交換作業".repeat(4);
+    for row in 13..=21 {
+        ss[0].ensure_cell(row, 2).set_input(item.clone());
+    }
+    ss[0].ensure_cell(5, 1).set_input("件名　保守契約\n第一期\n追加作業".into());
+    src.recalculate();
+    let bill = invoice(&src, 0).unwrap();
+    let saved = crate::formats::xlsx::read(crate::formats::xlsx::write(&bill).unwrap()).unwrap();
+    let Content::Sheets(ss) = saved.content else { unreachable!() };
+    let sheet = &ss[0];
+    let cell = sheet.cell(13, 2).unwrap();
+    assert_eq!(cell.input, item);
+    assert!(cell.style.wrap && !cell.style.shrink_to_fit);
+    assert!(sheet.row_height(13) > 27.);
+    assert!(sheet.row_height(5) > 22.);
+    assert_eq!(sheet.row_height(22), 27.);
+    assert_eq!(sheet.print.repeat_rows, "12:12");
 }
 
 #[test]
