@@ -39,9 +39,9 @@ keys() {
     xdotool key --delay 160 "$@"
     sleep 0.35
 }
-if [[ ${2:-} == protected ]]; then
+if [[ ${2:-} == protected || ${2:-} == protected-format ]]; then
     book="$scratch/protected.xlsx"
-    python3 -B scripts/protected_sheet.py "$book"
+    python3 -B scripts/protected_sheet.py "$book" "$2"
     launch "$book"
     # Copy the hidden formula while it evaluates to 30, then change its precedent.
     keys ctrl+Home Right ctrl+c
@@ -53,17 +53,21 @@ if [[ ${2:-} == protected ]]; then
     printf '8\t99' | xclip -selection clipboard -in
     sleep .4
     keys ctrl+Home ctrl+v
-    keys Escape ctrl+s
+    # Formatting permissions are independent of whether A1 or B1 accepts input.
+    keys Escape ctrl+Home shift+Right ctrl+b ctrl+s
     sleep 1
     "$binary" --inspect "$book" >"$scratch/book.json"
     "$binary" --export-print "$book" "$scratch/book.pdf"
-    python3 -B - "$scratch/book.json" "$book" "$scratch/book.pdf" <<'PY'
+    python3 -B - "$scratch/book.json" "$book" "$scratch/book.pdf" "$2" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as f:
     cells = json.load(f)["content"]["Sheets"][0]["cells"]
 sys.path.insert(0, "scripts")
 import protected_sheet
 protected_sheet.verify(sys.argv[2], cells)
+for address in ("A1", "B1"):
+    bold = cells[address]["style"].get("bold", False)
+    assert bold == (sys.argv[4] == "protected-format"), (address, bold, sys.argv[4])
 protected_sheet.verify_print(sys.argv[3])
 print("Protected input saved, locked formula recalculated and mixed paste rejected")
 PY

@@ -33150,6 +33150,34 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn protected_formatting_permission_preserves_input_and_formula_flags() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        ss[0].extended_sheet_lock = true;
+        let input = ss[0].ensure_cell(1, 1);
+        input.style.unlocked = true;
+        input.style.bold = false;
+        ss[0].ensure_cell(2, 1).style.formula_hidden = true;
+        let _ = app.update(Message::Select(1, 1));
+        app.end = (2, 1);
+        let _ = app.update(Message::Bold);
+        assert!(!app.apply_cell_number_format("0.00".into()));
+        let _ = app.update(Message::Merge);
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        assert!(ss[0].merges.is_empty());
+        assert!(!ss[0].cell(1, 1).unwrap().style.bold);
+        ss[0].allow_cell_formatting = true;
+        let _ = app.update(Message::Bold);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert!(ss[0].cell(1, 1).unwrap().style.bold);
+        let _ = app.update(Message::ClearCellFormatting);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert!(!ss[0].cell(1, 1).unwrap().style.bold);
+        assert!(ss[0].cell(1, 1).unwrap().style.unlocked);
+        assert!(ss[0].cell(2, 1).unwrap().style.formula_hidden);
+    }
+
+    #[test]
     fn protected_input_and_clear_preserve_locked_formulas_and_allow_navigation() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
@@ -48354,6 +48382,9 @@ impl App {
         if self.doc().read_only {
             return Err("読み取り専用の文書です".into());
         }
+        if sheets[self.sheet].cells_protected() {
+            return Err("保護されたシートではセルの結合や解除はできません".into());
+        }
         let selection @ (r1, c1, r2, c2) = self.selected_range();
         let mut contained = None;
         for (index, reference) in sheets[self.sheet].merges.iter().enumerate() {
@@ -48787,6 +48818,9 @@ impl App {
             return false;
         };
         let mut cell = cell.into_owned();
+        if self.reject_protected_formatting() {
+            return true;
+        }
         let Some(changed) = cell.format_inline_text(range, format) else {
             return false;
         };
@@ -48921,6 +48955,9 @@ impl App {
         }
     }
     fn apply_cell_number_format(&mut self, code: String) -> bool {
+        if self.reject_protected_formatting() {
+            return false;
+        }
         let Content::Sheets(sheets) = &self.doc().content else {
             return false;
         };
@@ -48945,6 +48982,18 @@ impl App {
 
     fn format_cells(&mut self, change: impl Fn(&mut Style)) {
         self.format_cells_with_reading(change, false);
+    }
+
+    fn reject_protected_formatting(&mut self) -> bool {
+        if let Content::Sheets(sheets) = &self.doc().content
+            && let Some(sheet) = sheets.get(self.sheet)
+            && sheet.cells_protected()
+            && !sheet.allow_cell_formatting
+        {
+            self.status = "シート保護のためセルの書式を変更できません".into();
+            return true;
+        }
+        false
     }
 
     fn selected_format_dimension(&self) -> Option<crate::sheet_edit::Axis> {
@@ -49096,6 +49145,9 @@ impl App {
     }
 
     fn format_cells_with_reading(&mut self, change: impl Fn(&mut Style), match_reading: bool) {
+        if self.reject_protected_formatting() {
+            return;
+        }
         if self.doc().read_only || self.on_chart_sheet() {
             return;
         }
@@ -56259,6 +56311,9 @@ impl App {
                 }
             }
             Message::CellBorders(preset) => {
+                if self.reject_protected_formatting() {
+                    return Task::none();
+                }
                 if self.cell_palette != Some(CellPalette::Borders) {
                     self.cell_palette = None;
                 }
@@ -57136,6 +57191,9 @@ impl App {
             }
             Message::ClearCellFormatting => {
                 self.cell_palette = None;
+                if self.reject_protected_formatting() {
+                    return Task::none();
+                }
                 if self.doc().read_only || self.on_chart_sheet() || self.preview || self.browser {
                     return Task::none();
                 }
@@ -57160,6 +57218,10 @@ impl App {
                 let clears_defaults = (clear_rows
                     && sheet.row_styles.range(top..=bottom).any(|(row, _)| allowed(row, &sheet.filtered_print_rows)))
                     || (clear_columns && sheet.column_styles.range(left..=right).next().is_some());
+                if clears_defaults && sheet.cells_protected() {
+                    self.status = "保護中は行・列の既定書式を解除できません".into();
+                    return Task::none();
+                }
                 let merge_anchors =
                     crate::cells::intersecting_merge_anchors(sheet, (top, left, bottom, right));
                 let default = Cell::default().style;
@@ -57184,7 +57246,10 @@ impl App {
                                     .filter(|_| !(clear_columns && (left..=right).contains(&col)))
                             })
                             .unwrap_or(&default);
-                        (inherited != &cell.style).then(|| (address.clone(), inherited.clone()))
+                        let mut next = inherited.clone();
+                        next.unlocked = cell.style.unlocked;
+                        next.formula_hidden = cell.style.formula_hidden;
+                        (next != cell.style).then(|| (address.clone(), next))
                     })
                     .collect::<Vec<_>>();
                 if updates.is_empty() && !clears_defaults {

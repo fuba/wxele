@@ -1913,6 +1913,8 @@ pub struct Sheet {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) extended_sheet_lock: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) allow_cell_formatting: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) unsupported_xls_charts: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     // An empty string records deletion of the source extension until save.
@@ -2266,6 +2268,7 @@ impl Sheet {
             unsupported_xls_conditional: false,
             sheet_protection: None,
             extended_sheet_lock: false,
+            allow_cell_formatting: false,
             unsupported_xls_charts: false,
             extended_conditional_xml: None,
             extended_bar_rules: vec![],

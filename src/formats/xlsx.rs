@@ -4738,6 +4738,14 @@ pub fn read(mut p: Package) -> Result<Document> {
             sheet.extended_sheet_lock = sheet.sheet_protection.is_none()
                 && matches!(root.child_ns("sheetProtection", NS)
                     .and_then(|node| node.attr("sheet")).map(str::trim), Some("1" | "true"));
+            // sheetProtection flags prohibit the action when true. The default
+            // for formatCells is true, even if the sheet has no password.
+            sheet.allow_cell_formatting = matches!(
+                root.child_ns("sheetProtection", NS)
+                    .and_then(|node| node.attr("formatCells"))
+                    .map(str::trim),
+                Some("0" | "false")
+            );
             sheet.show_outline_symbols = outline_symbols_default(&root);
             if let Some(view) = root.child_ns("sheetViews", NS).and_then(|views| {
                 views
@@ -16499,6 +16507,41 @@ fn active_selection(view: &Element) -> Option<&Element> {
     view.elements().find(|selection| {
         selection.local() == "selection" && selection.attr("pane").unwrap_or("topLeft") == pane
     })
+}
+
+#[test]
+fn protected_formatting_permission_survives_cell_edits() {
+    let part = "xl/worksheets/wxele-sheet1.xml";
+    let source = write(&Document::new(Kind::Spreadsheet)).unwrap();
+    for (flag, allowed) in [
+        (None, false),
+        (Some("1"), false),
+        (Some("true"), false),
+        (Some("0"), true),
+        (Some("false"), true),
+    ] {
+        let mut package = source.clone();
+        let mut root = package.get(part).unwrap();
+        let mut protection = root.new_child("sheetProtection").with("sheet", "1");
+        if let Some(flag) = flag {
+            protection.set("formatCells", flag);
+        }
+        root.push(protection);
+        package.put(part, &root);
+        let mut book = read(package).unwrap();
+        let Content::Sheets(sheets) = &mut book.content else { unreachable!() };
+        assert!(sheets[0].cells_protected());
+        assert_eq!(sheets[0].allow_cell_formatting, allowed, "{flag:?}");
+        sheets[0].ensure_cell(1, 1).style.bold = allowed;
+        let saved = write(&book).unwrap();
+        let root = saved.get(part).unwrap();
+        assert_eq!(root.child_ns("sheetProtection", NS).unwrap().attr("formatCells"), flag);
+        let reopened = read(saved).unwrap();
+        let Content::Sheets(sheets) = &reopened.content else { unreachable!() };
+        assert!(sheets[0].cells_protected());
+        assert_eq!(sheets[0].allow_cell_formatting, allowed);
+        assert_eq!(sheets[0].cell_style(1, 1).is_some_and(|style| style.bold), allowed);
+    }
 }
 
 #[test]

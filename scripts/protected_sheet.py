@@ -6,7 +6,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 
-def create(path):
+def create(path, allow_format=False):
     with zipfile.ZipFile("examples/売上集計.xlsx") as src, zipfile.ZipFile(path, "w") as dst:
         for name in src.namelist():
             data = src.read(name)
@@ -22,6 +22,8 @@ def create(path):
                         b'<c r="C1"><f>A1+5</f><v>8</v></c><c r="D1" s="3"/></row>'
                         b'<row r="2"><c r="E2" s="3"/></row></sheetData>'
                         b'<sheetProtection sheet="1" objects="1" password="0AB1"/></worksheet>')
+            if allow_format and name == "xl/worksheets/wxele-sheet1.xml":
+                data = data.replace(b'<sheetProtection ', b'<sheetProtection formatCells="0" ')
             dst.writestr(name, data)
 
 
@@ -45,4 +47,4 @@ def verify_print(pdf):
 
 
 if __name__ == "__main__":
-    create(sys.argv[1])
+    create(sys.argv[1], sys.argv[2:] == ["protected-format"])
