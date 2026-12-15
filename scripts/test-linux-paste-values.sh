@@ -39,6 +39,27 @@ keys() {
     xdotool key --delay 160 "$@"
     sleep 0.35
 }
+if [[ ${2:-} == protected-rapid ]]; then
+    book="$scratch/protected.xlsx"
+    python3 -B scripts/protected_sheet.py "$book"
+    launch "$book"
+    keys ctrl+Home
+    # Do not insert a focus delay between Tab and the following digit.
+    xdotool key --delay 110 6 Tab 3 0 Tab 8 Tab 7 Return
+    sleep .6
+    source scripts/linux-save-check.sh
+    save_changed_workbook "$book"
+    "$binary" --inspect "$book" >"$scratch/book.json"
+    python3 -B - "$book" "$scratch/book.json" <<'PY'
+from scripts import protected_sheet
+import json, sys
+with open(sys.argv[2], encoding="utf-8") as f:
+    cells = json.load(f)["content"]["Sheets"][0]["cells"]
+print({k: c["input"] for k, c in cells.items()})
+protected_sheet.verify(sys.argv[1], cells)
+PY
+    exit 0
+fi
 if [[ ${2:-} == protected || ${2:-} == protected-format ]]; then
     book="$scratch/protected.xlsx"
     python3 -B scripts/protected_sheet.py "$book" "$2"

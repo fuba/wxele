@@ -3,7 +3,8 @@ use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, renderer, 
 use iced::{Event, Length, Rectangle, Size, keyboard, widget::text_input};
 
 pub(super) fn entry_text<'a>(
-    key: &keyboard::Key,
+    key: &'a keyboard::Key,
+    modified_key: &keyboard::Key,
     modifiers: keyboard::Modifiers,
     text: Option<&'a str>,
 ) -> Option<&'a str> {
@@ -15,7 +16,32 @@ pub(super) fn entry_text<'a>(
     {
         return None;
     }
+    // A queued Windows key-up can precede WM_CHAR. Only recover digits
+    // that the active layout itself reports without modifiers. Never infer
+    // text from a scan code, a dead key, or a modified key.
+    if cfg!(windows) && text.is_none() && modifiers.is_empty()
+        && matches!(modified_key, keyboard::Key::Unidentified)
+        && let keyboard::Key::Character(value) = key
+        && value.len() == 1 && value.as_bytes()[0].is_ascii_digit()
+    {
+        return Some(value.as_str());
+    }
     text.filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
+}
+
+#[test]
+fn grid_entry_prefers_composed_text_and_does_not_infer_shortcuts() {
+    use keyboard::{Key, Modifiers};
+    let digit = Key::Character("7".into());
+    let unknown = Key::Unidentified;
+    let plain = Modifiers::empty();
+    assert_eq!(entry_text(&digit, &unknown, plain, Some("７")), Some("７"));
+    assert_eq!(entry_text(&digit, &unknown, plain, None), cfg!(windows).then_some("7"));
+    assert_eq!(entry_text(&digit, &digit, plain, None), None);
+    assert_eq!(entry_text(&Key::Character("a".into()), &unknown, plain, None), None);
+    for modifier in [Modifiers::CTRL, Modifiers::ALT, Modifiers::SHIFT] {
+        assert_eq!(entry_text(&digit, &unknown, modifier, None), None);
+    }
 }
 
 // Only override shaping. The editor, selection, clipboard and IME still use
@@ -128,6 +154,30 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
             shell.capture_event();
             return;
         }
+        // Resolve focus on this key event. A later widget operation can run
+        // after the next digit has already been delivered to the old cell.
+        if self.selection_text.is_some()
+            && tree.children[0].state.downcast_ref::<InputState>().is_focused()
+            && let Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::Tab),
+                modifiers,
+                ..
+            }) = event
+            && (modifiers.is_empty() || *modifiers == keyboard::Modifiers::SHIFT)
+            && self.grid_ime.is_none_or(Option::is_none)
+        {
+            // Multiple key presses may share a single view. Until it is rebuilt,
+            // route printable input to the new grid cell instead of editing
+            // the text retained by the old input widget.
+            self.cell_shortcuts = true;
+            self.completion = None;
+            shell.publish(Message::CommitCellAcross {
+                backwards: modifiers.shift(),
+                focused: true,
+            });
+            shell.capture_event();
+            return;
+        }
         if let Some(input) = self.selection_text
             && let Event::Keyboard(keyboard::Event::KeyPressed {
                 key: keyboard::Key::Named(keyboard::key::Named::Enter),
@@ -231,11 +281,12 @@ impl Widget<Message, Theme, Renderer> for GridFormulaInput<'_> {
         if cell_shortcuts
             && let Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
+                modified_key,
                 modifiers,
                 text,
                 ..
             }) = event
-            && let Some(text) = entry_text(key, *modifiers, text.as_deref())
+            && let Some(text) = entry_text(key, modified_key, *modifiers, text.as_deref())
         {
             shell.publish(Message::GridType(text.to_owned()));
             shell.capture_event();

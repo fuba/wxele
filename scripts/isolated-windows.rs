@@ -166,9 +166,9 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     };
     let press = |key, scan: isize| {
         post(0x100, key, 1 | (scan << 16));
-        delay(90);
+        delay(if mode == "--protected" { 35 } else { 90 });
         post(0x101, key, 0xc0000001 | (scan << 16));
-        delay(350);
+        delay(if mode == "--protected" { 105 } else { 350 });
     };
     let mut owner = 0;
     let tid = GetWindowThreadProcessId(w, &mut owner);
@@ -405,11 +405,6 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             (0x38, 9), (9, 15), (0x37, 8), (13, 28),
         ] {
             press(key, scan);
-            // Tab dispatches an asynchronous focus query. Wait for the next
-            // input field to receive focus on the isolated software renderer.
-            if key == 9 || key == 0x37 {
-                delay(700);
-            }
         }
     } else if mode == "--table-append" {
         // A1 -> C4, enter the price, then Tab past the calculated column.

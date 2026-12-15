@@ -52390,7 +52390,7 @@ impl App {
                 }
             }
             if status == iced::event::Status::Ignored
-                && let Some(text) = grid_formula_input::entry_text(&key, modifiers, text.as_deref())
+                && let Some(text) = grid_formula_input::entry_text(&key, &modified_key, modifiers, text.as_deref())
             {
                 return Some(Message::GridType(text.to_string()));
             }
@@ -69797,14 +69797,10 @@ impl App {
                         }
                         return Task::none();
                     }
-                    Shortcut::CommitCellAcross
-                        if self.doc().kind() == Kind::Spreadsheet
-                            && !self.preview
-                            && !self.browser =>
-                    {
-                        let backwards = modifiers.shift();
-                        return widget::operation::is_focused("cell-input")
-                            .map(move |focused| Message::CommitCellAcross { backwards, focused });
+                    // Focused spreadsheet editors process Tab in GridFormulaInput.
+                    // Never apply an ignored Tab to a subsequently focused cell.
+                    Shortcut::CommitCellAcross if self.doc().kind() == Kind::Spreadsheet => {
+                        return Task::none();
                     }
                     Shortcut::CommitCellAcross
                         if self.doc().kind() == Kind::Document
@@ -70999,10 +70995,8 @@ impl App {
     }
 
     fn focus_cell_input(&self) -> Task<Message> {
-        Task::batch([
-            widget::operation::focus("cell-input"),
-            widget::operation::select_all("cell-input"),
-        ])
+        widget::operation::focus("cell-input")
+            .chain(widget::operation::select_all("cell-input"))
     }
 
     fn close(&mut self, i: usize) {
