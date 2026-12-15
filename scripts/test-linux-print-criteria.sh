@@ -7,7 +7,7 @@ scratch=$(mktemp -d)
 app=
 trap 'if [[ -n "$app" ]]; then kill "$app" 2>/dev/null || true; wait "$app" || true; fi; rm -rf -- "$scratch"' EXIT
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
-for mode in COUNTIFS LOOKUP XMATCH; do
+for mode in COUNTIFS MAXIFS MINIFS LOOKUP XMATCH; do
 book="$scratch/$mode.xlsx"
 python3 - "$book" "$mode" <<'PY'
 import sys, zipfile
@@ -16,7 +16,9 @@ r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 rels = "http://schemas.openxmlformats.org/package/2006/relationships"
 formula = 'OFFSET(帳票!$B$1,0,0,1+COUNTIFS(帳票!$C:$C,帳票!$A$1,帳票!$D:$D,"&gt;0"),1)'
 mode = sys.argv[2]
-if mode == 'LOOKUP':
+if mode in ('MAXIFS', 'MINIFS'):
+    formula = f'OFFSET(帳票!$B$1,0,0,_xlfn.{mode}(帳票!$E:$E,帳票!$C:$C,帳票!$A$1,帳票!$D:$D,"&gt;0"),1)'
+elif mode == 'LOOKUP':
     formula = 'OFFSET(帳票!$B$1,0,0,LOOKUP(2,1/(帳票!$A:$A&lt;&gt;""),ROW(帳票!$A:$A)),1)'
 elif mode == 'XMATCH':
     formula = 'OFFSET(帳票!$B$1,0,0,_xlfn.XMATCH(TRUE,帳票!$A:$A&lt;&gt;"",0,-1),1)'
@@ -31,7 +33,8 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
     rows = ''
     for i, (label, group, amount) in enumerate([('表題',1,5), ('一',2,4), ('二',2,8), ('三',2,0)], 1):
         control = '<c r="A1"><v>1</v></c>' if i == 1 else ''
-        rows += f'<row r="{i}">{control}<c r="B{i}" t="inlineStr"><is><t>{label}</t></is></c><c r="C{i}"><v>{group}</v></c><c r="D{i}"><v>{amount}</v></c></row>'
+        height = ([2, 4, 3, 1] if mode == 'MINIFS' else [2, 1, 3, 4])[i-1]
+        rows += f'<row r="{i}">{control}<c r="B{i}" t="inlineStr"><is><t>{label}</t></is></c><c r="C{i}"><v>{group}</v></c><c r="D{i}"><v>{amount}</v></c><c r="E{i}"><v>{height}</v></c></row>'
     z.writestr('xl/worksheets/sheet1.xml', f'<worksheet xmlns="{s}"><sheetData>{rows}</sheetData></worksheet>')
 PY
 mkdir "$scratch/$mode"
@@ -42,7 +45,7 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 sleep 1
 xdotool key ctrl+Home
-if [[ "$mode" != COUNTIFS ]]; then
+if [[ "$mode" == LOOKUP || "$mode" == XMATCH ]]; then
     # A2 stays empty. A3 is numeric zero and must still extend the print area.
     xdotool key --delay 200 Down Down 0
 else
@@ -59,10 +62,10 @@ root = Path(sys.argv[1])
 mode = sys.argv[2]
 with zipfile.ZipFile(root/(mode+'.xlsx')) as z:
     sheet = ET.fromstring(z.read('xl/worksheets/sheet1.xml'))
-    cell, value = ('A1','2') if mode == 'COUNTIFS' else ('A3','0')
+    cell, value = ('A1','2') if mode.endswith('IFS') else ('A3','0')
     assert sheet.find('.//{*}c[@r="'+cell+'"]/{*}v').text == value
     assert mode+'(' in ET.fromstring(z.read('xl/workbook.xml')).find('.//{*}definedName').text
-for name, expected in [('before','表題一' if mode == 'COUNTIFS' else '表題'),('after','表題一二')]:
+for name, expected in [('before','表題一' if mode.endswith('IFS') else '表題'),('after','表題一二')]:
     text = ''.join(x for x in commands(root/mode/(name+'.pdf')) if isinstance(x,str))
     print(mode,name,text)
     assert text == expected, text

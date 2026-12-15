@@ -8992,7 +8992,10 @@ fn print_cells_with_position(
 fn print_conditional_aggregate(term: &str) -> Option<(&str, &str)> {
     let (name, arguments) = term.strip_suffix(')')?.split_once('(')?;
     let name = name.trim();
-    ["COUNTIF", "SUMIF", "AVERAGEIF", "COUNTIFS", "SUMIFS", "AVERAGEIFS"]
+    [
+        "COUNTIF", "SUMIF", "AVERAGEIF", "COUNTIFS", "SUMIFS", "AVERAGEIFS",
+        "MINIFS", "MAXIFS", "_xlfn.MINIFS", "_xlfn.MAXIFS",
+    ]
         .iter()
         .any(|function| name.eq_ignore_ascii_case(function))
         .then_some((name, arguments))
@@ -9075,6 +9078,12 @@ fn print_multiple_criteria(
         return Some(if default { f64::from(rows) * f64::from(columns) - n } else { n });
     };
     let bounds = region.bounds((1_048_576, 16_384));
+    let extremum = match name.to_ascii_uppercase().as_str() {
+        "MINIFS" | "_XLFN.MINIFS" => Some(f64::min as fn(f64, f64) -> f64),
+        "MAXIFS" | "_XLFN.MAXIFS" => Some(f64::max as fn(f64, f64) -> f64),
+        _ => None,
+    };
+    let mut best = None;
     let mut total = ironcalc_base::ScaledSum::ZERO;
     let mut count = 0_u64;
     for (row, col, cell) in print_cells_with_position(source, bounds) {
@@ -9083,7 +9092,11 @@ fn print_multiple_criteria(
         }
         match print_cell_value(cell) {
             Ok(CellValue::Number(value)) => {
-                total.add(value);
+                if let Some(select) = extremum {
+                    best = Some(best.map_or(value, |old| select(old, value)));
+                } else {
+                    total.add(value);
+                }
                 count += 1;
             }
             Ok(_) => {}
@@ -9092,6 +9105,9 @@ fn print_multiple_criteria(
                 return None;
             }
         }
+    }
+    if extremum.is_some() {
+        return Some(best.unwrap_or(0.));
     }
     let average = name.eq_ignore_ascii_case("AVERAGEIFS");
     if average && count == 0 {
@@ -11171,7 +11187,10 @@ fn multiple_print_criteria_align_sparse_offsets_and_propagate_errors() {
     doc.recalculate();
     let Content::Sheets(sheets) = &doc.content else { unreachable!() };
     let eval = |s: &str| dynamic_print_dimension_in_book(&sheets[0], sheets, Some(&s), 0).map(|v| v.0);
-    for (function, expected) in [("SUMIFS", 6), ("averageifs", 3)] {
+    for (function, expected) in [
+        ("SUMIFS", 6), ("averageifs", 3), ("MAXIFS", 4), ("minifs", 2),
+        ("_xlfn.MAXIFS", 4), ("_xlfn.MINIFS", 2),
+    ] {
         assert_eq!(eval(&format!(r#"{function}($B$3:$B$6,$A$1:$A$4,$D$1,$C$7:$C$10,"対象")"#)), Some(expected));
     }
     assert_eq!(eval(r#"COUNTIFS($A:$A,"",$D:$D,"")"#), Some(1_048_572));
@@ -11180,6 +11199,36 @@ fn multiple_print_criteria_align_sparse_offsets_and_propagate_errors() {
     assert_eq!(eval(r#"IFERROR(COUNTIFS($A$1:$A$3,"東京",$D:$D,""),7)"#), Some(7));
     assert_eq!(eval(r#"IFERROR(AVERAGEIFS($B$3:$B$6,$A$1:$A$4,"京都"),9)"#), Some(9));
     assert_eq!(eval(r#"IFNA(SUMIFS($B$3:$B$6,$A$1:$A$4,"大阪"),8)"#), Some(8));
+}
+
+#[test]
+fn maxifs_print_area_follows_last_eligible_line_after_reopening() {
+    let mut doc = Document::new(crate::model::Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+    let sheet = &mut sheets[0];
+    let formula = r#"OFFSET($A$1,0,0,1+_xlfn.MAXIFS($A:$A,$B:$B,"東京",$C:$C,"対象"),3)"#;
+    sheet.print.range = formula.into();
+    for (row, city, status) in [
+        (2, "東京", "対象"), (3, "大阪", "対象"),
+        (4, "東京", "対象"), (5, "東京", "除外"),
+    ] {
+        sheet.ensure_cell(row, 1).input = (row - 1).to_string();
+        sheet.ensure_cell(row, 2).input = city.into();
+        sheet.ensure_cell(row, 3).input = status.into();
+    }
+    doc.recalculate();
+    let mut doc = read(write(&doc).unwrap()).unwrap();
+    for (exclude, last) in [(None, 4), (Some(4), 2), (Some(2), 1)] {
+        if let Some(row) = exclude {
+            let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+            sheets[0].ensure_cell(row, 3).input = "除外".into();
+        }
+        doc.recalculate();
+        let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+        assert_eq!(sheets[0].print.range, formula);
+        let regions = print_regions(None, 0, &sheets[0], sheets).unwrap();
+        assert_eq!(regions.areas, [PrintRegion::Cells((1, 1, last, 3))]);
+    }
 }
 
 #[test]
