@@ -998,6 +998,10 @@ pub(super) fn keyboard_shortcut(key: u32, control: bool, command: bool, shift: b
         NewDocumentTab,
         CloseDocumentTab,
         CycleDocumentTab,
+        SelectSheetRows,
+        SelectSheetColumns,
+        InsertSheetDimension,
+        DeleteSheetDimension,
     ][action as usize]
 }
 

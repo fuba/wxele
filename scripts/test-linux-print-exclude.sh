@@ -58,6 +58,38 @@ click() {
     xdotool click 1
     sleep 0.6
 }
+if [[ ${3:-} == dimension-keys ]]; then
+    keys ctrl+Home shift+Down shift+Right
+    click 1078 59
+    book="$scratch/book.xlsx"
+    save_changed_workbook "$book"
+    check_position() {
+        "$binary" --export-print "$book" "$scratch/check.pdf"
+        python3 -B - "$scratch" "$1" <<'PY'
+from pathlib import Path
+import runpy, sys, zipfile, xml.etree.ElementTree as ET
+root = Path(sys.argv[1])
+with zipfile.ZipFile(root/'book.xlsx') as z:
+    names = ET.fromstring(z.read('xl/workbook.xml')).findall('.//{*}definedName')
+    formula, = [n.text for n in names if n.get('name') == '_xlnm.Print_Area']
+    print(formula)
+    assert formula.startswith('OFFSET(' + sys.argv[2]), formula
+commands = runpy.run_path('scripts/compare-business-prints.py')['commands']
+text = ''.join(v for v in commands(root/'check.pdf') if isinstance(v,str))
+print(text)
+assert text == '商品数量社内用鉛筆12PRIVATE手帳24OMIT', text
+PY
+    }
+    keys ctrl+Home shift+space ctrl+shift+equal
+    keys ctrl+Home ctrl+space ctrl+KP_Add
+    save_changed_workbook "$book"
+    check_position '$B$2'
+    keys ctrl+Home ctrl+space ctrl+minus
+    keys ctrl+Home shift+space ctrl+minus
+    save_changed_workbook "$book"
+    check_position '$A$1'
+    exit 0
+fi
 if [[ ${3:-} == last-column || ${3:-} == both ]]; then
     if [[ $3 == both ]]; then
         keys ctrl+Home shift+Down shift+Right

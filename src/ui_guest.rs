@@ -1837,6 +1837,9 @@ pub extern "C" fn keyboard_shortcut(key: u32, modifiers: u32) -> u32 {
         KEY_DELETE, KEY_ESCAPE, KEY_F1, KEY_F2, KEY_TAB, MOD_COMMAND, MOD_CONTROL, MOD_SHIFT,
         Shortcut,
     };
+    if key == u32::from(' ') && modifiers == MOD_SHIFT {
+        return Shortcut::SelectSheetRows as u32;
+    }
     if key == KEY_ESCAPE && modifiers == 0 {
         return Shortcut::CancelCellDraft as u32;
     }
@@ -1907,6 +1910,10 @@ pub extern "C" fn keyboard_shortcut(key: u32, modifiers: u32) -> u32 {
     }
     let shift = modifiers & MOD_SHIFT != 0;
     let action = match char::from_u32(key) {
+        Some(' ') if !shift => Shortcut::SelectSheetColumns,
+        Some('+') => Shortcut::InsertSheetDimension,
+        Some('=') if shift => Shortcut::InsertSheetDimension,
+        Some('-') if !shift => Shortcut::DeleteSheetDimension,
         Some('.') if !shift => Shortcut::NextCorner,
         Some(';') if !shift => Shortcut::InsertToday,
         Some(';' | ':') => Shortcut::InsertCurrentTime,

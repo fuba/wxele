@@ -35131,6 +35131,45 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn whole_axis_shortcuts_move_dynamic_print_area_and_keep_history() {
+        use iced::keyboard::{Key, Modifiers as M, key::Named};
+        let mut app = app();
+        let bounds = |app: &App| {
+            let doc = app.doc();
+            let Content::Sheets(ss) = &doc.content else { unreachable!() };
+            formats::xlsx::print_regions(doc.package.as_deref(), 0, &ss[0], ss).unwrap().areas
+        };
+        let space = |m| Message::Key(Key::Named(Named::Space), m);
+        let command = |k: &str| Message::Key(Key::Character(k.into()), M::COMMAND);
+        app.select_cells((3, 2), (5, 4));
+        let _ = app.update(Message::ExpandPrintArea);
+        let _ = app.update(command("-"));
+        assert_eq!(bounds(&app), [PrintRegion::Cells((3, 2, 5, 4))]);
+        app.select_cells((2, 1), (1, 1));
+        let _ = app.update(space(M::SHIFT));
+        assert_eq!(app.selected_range(), (1, 1, 2, 16384));
+        let _ = app.update(command("+"));
+        assert_eq!(bounds(&app), [PrintRegion::Cells((5, 2, 7, 4))], "{}", app.status);
+        app.select_cells((4, 1), (4, 1));
+        let _ = app.update(space(M::COMMAND));
+        assert_eq!(app.selected_range(), (1, 1, 1048576, 1));
+        let _ = app.update(Message::Key(Key::Character("=".into()), M::COMMAND | M::SHIFT));
+        assert_eq!(bounds(&app), [PrintRegion::Cells((5, 3, 7, 5))], "{}", app.status);
+        let _ = app.update(command("-"));
+        assert_eq!(bounds(&app), [PrintRegion::Cells((5, 2, 7, 4))]);
+        let _ = app.update(Message::Undo);
+        assert_eq!(bounds(&app), [PrintRegion::Cells((5, 3, 7, 5))]);
+        let history = app.tabs[0].undo.len();
+        app.cell_input = "=SUM(".into();
+        let _ = app.update(command("-"));
+        assert_eq!(app.cell_input, "=SUM(");
+        app.sync_cell();
+        app.doc_mut().read_only = true;
+        let _ = app.update(command("-"));
+        assert_eq!(app.tabs[0].undo.len(), history);
+    }
+
+    #[test]
     fn dimension_shortcuts_respect_drafts_selection_and_undo() {
         use iced::keyboard::{Key, Modifiers};
         let mut app = app();
@@ -51446,6 +51485,20 @@ impl App {
                 && !matches!(key, keyboard::Key::Named(Named::Escape | Named::F4))
             {
                 return None;
+            }
+            if modifiers == keyboard::Modifiers::SHIFT
+                && matches!(key.as_ref(), keyboard::Key::Named(Named::Space) | keyboard::Key::Character(" "))
+            {
+                return Some(Message::Key(key, modifiers));
+            }
+            if modifiers.command() && !modifiers.alt() {
+                // The physical key for '+' differs on Japanese and US keyboards.
+                if matches!(modified_key.as_ref(), keyboard::Key::Character("+")) {
+                    return (!repeat).then_some(Message::Key(modified_key, modifiers));
+                }
+                if repeat && matches!(key.as_ref(), keyboard::Key::Character("-" | "+" | "=")) {
+                    return None;
+                }
             }
             if status == iced::event::Status::Ignored
                 && let Some(text) = grid_formula_input::entry_text(&key, modifiers, text.as_deref())
@@ -68193,6 +68246,7 @@ impl App {
                     return Task::none();
                 }
                 let code = match key.as_ref() {
+                    keyboard::Key::Named(keyboard::key::Named::Space) => u32::from(' '),
                     keyboard::Key::Named(keyboard::key::Named::F1) => KEY_F1,
                     keyboard::Key::Named(keyboard::key::Named::Home) if !modifiers.alt() => {
                         KEY_HOME
@@ -68432,13 +68486,16 @@ impl App {
                     Shortcut::CutCells | Shortcut::CopyCells | Shortcut::PasteCells => {
                         return Task::none();
                     }
-                    Shortcut::HideRows | Shortcut::ShowRows
+                    Shortcut::SelectSheetRows | Shortcut::SelectSheetColumns
+                    | Shortcut::InsertSheetDimension | Shortcut::DeleteSheetDimension
+                    | Shortcut::HideRows | Shortcut::ShowRows
                     | Shortcut::HideColumns | Shortcut::ShowColumns
                     | Shortcut::FormatGrouped | Shortcut::FormatTime | Shortcut::FormatDate
                     | Shortcut::FormatYen | Shortcut::FormatPercent | Shortcut::FormatScientific
                     | Shortcut::InsertToday | Shortcut::InsertCurrentTime => {
                         use crate::sheet_edit::Axis;
-                        if modifiers.alt() || self.doc().read_only || !self.cell_clipboard_available()
+                        let selecting = matches!(action, Shortcut::SelectSheetRows | Shortcut::SelectSheetColumns);
+                        if modifiers.alt() || (!selecting && self.doc().read_only) || !self.cell_clipboard_available()
                             || self.grid_inline_edit || self.ruby_preedit || self.formula_edit_origin.is_some()
                         {
                             return Task::none();
@@ -68453,6 +68510,28 @@ impl App {
                             return Task::none();
                         }
                         match action {
+                            Shortcut::SelectSheetRows | Shortcut::SelectSheetColumns => {
+                                let (rows, columns) = self.doc().sheet_cell_limits();
+                                if action == Shortcut::SelectSheetRows {
+                                    self.select_cells((self.selected.0, 1), (self.end.0, columns));
+                                } else {
+                                    self.select_cells((1, self.selected.1), (rows, self.end.1));
+                                }
+                                return Task::none();
+                            }
+                            Shortcut::InsertSheetDimension | Shortcut::DeleteSheetDimension => {
+                                let (top, left, bottom, right) = self.selected_range();
+                                let (rows, columns) = self.doc().sheet_cell_limits();
+                                let delete = action == Shortcut::DeleteSheetDimension;
+                                match (left == 1 && right == columns, top == 1 && bottom == rows) {
+                                    (true, false) => Message::EditRows(delete),
+                                    (false, true) => Message::EditColumns(delete),
+                                    _ => {
+                                        self.status = "行見出しまたは列見出しで対象を選択してください".into();
+                                        return Task::none();
+                                    }
+                                }
+                            }
                             Shortcut::HideRows => Message::SetDimensionHidden(Axis::Row, true),
                             Shortcut::ShowRows => Message::SetDimensionHidden(Axis::Row, false),
                             Shortcut::HideColumns => Message::SetDimensionHidden(Axis::Column, true),

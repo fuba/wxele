@@ -982,6 +982,10 @@ pub enum Shortcut {
     NewDocumentTab,
     CloseDocumentTab,
     CycleDocumentTab,
+    SelectSheetRows,
+    SelectSheetColumns,
+    InsertSheetDimension,
+    DeleteSheetDimension,
 }
 
 #[derive(Clone, Copy)]

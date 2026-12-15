@@ -80,6 +80,7 @@ run_case print-exclude xlsx
 run_case print-exclude xlsx last-row
 run_case print-exclude xlsx last-column
 run_case print-exclude xlsx both
+run_case print-exclude xlsx dimension-keys
 run_case print-exclude xls
 run_case print-fit preview
 run_case print-fit orientation
