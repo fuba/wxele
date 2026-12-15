@@ -81,6 +81,37 @@ xdotool windowsize --sync "$window" "$width" 940
 sum_x=$((width - 40))
 aggregate_x=$((width - 126))
 sleep 1
+if [[ ${2:-} == status-details ]]; then
+    # B1:B3 includes a heading, so COUNTA and COUNT must differ.
+    xdotool key --delay 190 ctrl+Home Right shift+Down shift+Down
+    for width in 1460 960; do
+        height=940
+        offset=0
+        if [[ $width == 960 ]]; then height=600; offset=300; fi
+        xdotool windowsize --sync "$window" "$width" "$height"
+        sleep .5
+        status_click() {
+            xdotool mousemove --window "$window" "$(($1 - offset))" "$((height - 11))" click 1
+            sleep .25
+        }
+        check_value() {
+            printf pending | xclip -selection clipboard
+            status_click "$1"
+            actual=$(timeout 3 xclip -selection clipboard -o)
+            echo "width=$width $1 expected=$2 got=$actual"
+            [[ $actual == "$2" ]]
+        }
+        check_value 872 3
+        status_click 783
+        check_value 822 2
+        check_value 870 2
+        check_value 915 3
+        status_click 783
+        check_value 828 2.5
+        check_value 920 5
+    done
+    exit 0
+fi
 if [[ ${2:-} == stable-controls ]]; then
     # Change the optional buttons repeatedly, without moving the click target.
     for width in 1460 960; do

@@ -11911,6 +11911,26 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn summary_details_use_visible_numbers_and_follow_selection() {
+        let mut app = app();
+        app.paste_sheet("商品\t数量\n甲\t-2.125\n乙\t0\n丙\t=3+4", None);
+        app.select_cells((1, 1), (4, 2));
+        let captions = |app: &App| {
+            let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+            app.sheet_selection_summary(&ss[0]).unwrap()
+        };
+        assert!(captions(&app).contains("件数 8"));
+        let _ = app.update(Message::ToggleSummaryDetails);
+        assert_eq!(captions(&app), "最小 -2.125  数値 3  最大 7");
+        app.select_cells((1, 1), (4, 1));
+        assert_eq!(captions(&app), "件数 4");
+        app.select_cells((2, 2), (3, 2));
+        assert_eq!(captions(&app), "最小 -2.125  数値 2  最大 0");
+        let _ = app.update(Message::ToggleSummaryDetails);
+        assert!(captions(&app).contains("合計 -2.125"));
+    }
+
+    #[test]
     fn summary_copies_unrounded_numbers_and_preserves_small_balances() {
         let mut app = app();
         for (row, value) in [(1, "10000000000000000"), (2, "1"), (3, "-10000000000000000")] {
@@ -43284,6 +43304,7 @@ pub enum Message {
     ShowStep(crate::ui_abi::ShowAction),
     AutoSum,
     QuickAggregate(crate::ui_abi::QuickAggregate),
+    ToggleSummaryDetails,
     CopySummary(&'static str, String),
     FileRibbon(crate::ui_abi::FileCommand),
     PrintTarget(PrintTarget),
@@ -45015,6 +45036,17 @@ struct SelectionSummary {
     selection: [(u32, u32); 2],
     filter: Option<String>,
     items: Vec<SummaryItem>,
+    extremes: Vec<SummaryItem>,
+}
+
+impl SelectionSummary {
+    fn visible_items(&self, details: bool) -> Vec<SummaryItem> {
+        if details && !self.extremes.is_empty() {
+            self.extremes.clone()
+        } else {
+            self.items.clone()
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -45192,6 +45224,7 @@ pub struct App {
     show_sheet_note: bool,
     validation_cache: std::cell::RefCell<list_validation::Cache>,
     filtered_rows_cache: std::cell::RefCell<Option<FilteredSheetRows>>,
+    show_selection_extremes: bool,
     selection_summary_cache: std::cell::RefCell<Option<SelectionSummary>>,
     section_page_number_draft: Option<(usize, String)>,
     word_tab_interval_draft: Option<String>,
@@ -46874,6 +46907,7 @@ impl App {
             show_sheet_note: false,
             validation_cache: Default::default(),
             filtered_rows_cache: Default::default(),
+            show_selection_extremes: false,
             selection_summary_cache: Default::default(),
             print_range_draft: String::new(),
             repeat_title_drafts: Default::default(),
@@ -55392,6 +55426,9 @@ impl App {
                         iced::advanced::widget::operation::focusable::unfocus(),
                     );
                 }
+            }
+            Message::ToggleSummaryDetails => {
+                self.show_selection_extremes = !self.show_selection_extremes;
             }
             Message::CopySummary(label, value) => {
                 self.sheet_clipboard = None;
@@ -70632,7 +70669,7 @@ impl App {
             && summary.selection == selection
             && summary.filter.as_deref() == filter
         {
-            return Some(summary.items.clone());
+            return Some(summary.visible_items(self.show_selection_extremes));
         }
         let (top, left, bottom, right) = self.selected_range();
         let filtered = self.filtered_sheet_rows(sheet);
@@ -70691,6 +70728,7 @@ impl App {
             caption: format!("件数 {count}"),
             value: count.to_string(),
         };
+        let mut extremes = Vec::new();
         let items = if numbers > 0 && sum.is_finite() {
             let concise = |value: f64| {
                 if times && value >= 0.
@@ -70712,17 +70750,29 @@ impl App {
                 caption: format!("{label} {}", concise(value)),
                 value: value.to_string(),
             };
+            extremes = vec![
+                metric("最小", stats.min),
+                SummaryItem {
+                    label: "数値の個数",
+                    caption: format!("数値 {numbers}"),
+                    value: numbers.to_string(),
+                },
+                metric("最大", stats.max),
+            ];
             vec![metric("平均", sum / f64::from(numbers)), count_item, metric("合計", sum)]
         } else {
             vec![count_item]
         };
-        self.selection_summary_cache.replace(Some(SelectionSummary {
+        let summary = SelectionSummary {
             sheet: sheet_key,
             selection,
             filter: filter.map(str::to_owned),
-            items: items.clone(),
-        }));
-        Some(items)
+            items,
+            extremes,
+        };
+        let visible = summary.visible_items(self.show_selection_extremes);
+        self.selection_summary_cache.replace(Some(summary));
+        Some(visible)
     }
 
     fn remember_sheet_view_origin(&mut self) {
@@ -71985,6 +72035,21 @@ impl App {
                             .push(self.sheet_navigation(sheets))
                             .push(widget::rule::vertical(1));
                         if let Some(items) = self.sheet_summary_items(&sheets[self.sheet]) {
+                            if items.len() > 1 {
+                                let (label, hint) = if self.show_selection_extremes {
+                                    ("基本", "平均・件数・合計に切り替え")
+                                } else {
+                                    ("詳細", "最小値・数値の個数・最大値に切り替え")
+                                };
+                                status = status.push(widget::tooltip(
+                                    button(text(label).size(layout.status_text_size))
+                                        .padding([0, 4])
+                                        .style(button::text)
+                                        .on_press(Message::ToggleSummaryDetails),
+                                    container(text(hint).size(12)).padding(5).style(container::rounded_box),
+                                    widget::tooltip::Position::Top,
+                                ));
+                            }
                             for item in items {
                                 status = status.push(widget::tooltip(
                                     button(text(item.caption)
