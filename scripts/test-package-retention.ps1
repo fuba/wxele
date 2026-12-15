@@ -16,11 +16,20 @@ try {
     }
     # Advance time only in the temporary copy. Unix birth times can be immutable.
     $source = [IO.File]::ReadAllText($script)
-    if (!$source.Contains('UtcNow.AddDays(-10)')) { throw 'Unexpected retention period' }
-    & $script -Apply
-    if (!(Test-Path -LiteralPath $old)) { throw 'Removed a fresh archive' }
-    [IO.File]::SetLastWriteTimeUtc($recent, [datetime]::UtcNow.AddDays(2))
-    [IO.File]::WriteAllText($script, $source.Replace('UtcNow.AddDays(-10)', 'UtcNow.AddDays(1)'))
+    $stamp = [datetime]::UtcNow.AddMinutes(1)
+    [IO.File]::SetLastWriteTimeUtc($old, $stamp)
+    $stamp = [IO.File]::GetLastWriteTimeUtc($old)
+    [IO.File]::SetLastWriteTimeUtc($recent, $stamp.AddDays(2))
+    function Set-TestClock([datetime]$now) {
+        $clock = '[datetime]::new(' + $now.Ticks + ', [DateTimeKind]::Utc)'
+        [IO.File]::WriteAllText($script, $source.Replace('[datetime]::UtcNow', $clock))
+    }
+    foreach ($hours in @(239, 240)) {
+        Set-TestClock $stamp.AddHours($hours)
+        & $script -Apply
+        if (!(Test-Path -LiteralPath $old)) { throw "Removed archive at $hours hours" }
+    }
+    Set-TestClock $stamp.AddHours(241)
     & $script
     if (!(Test-Path -LiteralPath $old)) { throw 'Preview modified an archive' }
     & $script -Apply
