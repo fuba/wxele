@@ -369,6 +369,54 @@ fn paginate_resized_details(before: &Document, after: &mut Document, index: usiz
     }
 }
 
+// Freeze calculated inputs without bringing formulas, workbook links or
+// formula-looking strings into the invoice. The invoice owns its totals.
+fn invoice_input(source: &crate::model::Cell, row: u32, col: u32) -> crate::Result<String> {
+    let invalid = || format!(
+        "見積書の {} の計算結果を確認してください。請求書は作成していません",
+        crate::model::address(row, col)
+    );
+    if source.value_type == 16 {
+        return Err(invalid());
+    }
+    let literal = |text: &str| {
+        if text.is_empty() {
+            String::new()
+        } else if crate::model::Cell::needs_text_prefix(text) {
+            format!("'{text}")
+        } else {
+            text.to_owned()
+        }
+    };
+    // Preserve leading zeros and prefixes in formatted item identifiers.
+    if col == 1 && row >= 13 && source.value_type == 1 && source.display != source.value {
+        return Ok(literal(&source.display));
+    }
+    if !source.input.starts_with('=') {
+        return Ok(source.input.clone());
+    }
+    match source.value_type {
+        1 if source.value.parse::<f64>().is_ok_and(f64::is_finite) => Ok(source.value.clone()),
+        2 => Ok(literal(&source.value)),
+        4 if matches!(source.value.as_str(), "TRUE" | "FALSE") => Ok(source.value.clone()),
+        _ => Err(invalid()),
+    }
+}
+
+fn copy_reading(source: &crate::model::Cell, target: &mut crate::model::Cell) {
+    if source.has_current_phonetic() && source.input == target.input {
+        target.original_input = Some(target.input.clone());
+        target.phonetic_text.clone_from(&source.phonetic_text);
+        target.phonetic_runs.clone_from(&source.phonetic_runs);
+        target.phonetic_font.clone_from(&source.phonetic_font);
+        target.phonetic_alignment = source.phonetic_alignment;
+        target.phonetic_type = source.phonetic_type;
+        target.show_phonetic = source.show_phonetic;
+        target.phonetic_visibility = source.phonetic_visibility;
+        target.phonetic_edited = true;
+    }
+}
+
 pub(super) fn invoice(source: &Document, index: usize) -> crate::Result<Document> {
     let original = match &source.content {
         Content::Sheets(ss) => ss
@@ -425,17 +473,18 @@ pub(super) fn invoice(source: &Document, index: usize) -> crate::Result<Document
     }
     for (r, c) in [(3, 1), (5, 1), (4, 5), (5, 5), (6, 5), (7, 5), (subtotal + 1, 3)]
         .into_iter()
-        .chain((13..subtotal).flat_map(|r| (2..=5).map(move |c| (r, c))))
+        .chain((13..subtotal).flat_map(|r| (1..=5).map(move |c| (r, c))))
     {
-        if original.is_none() && r == subtotal + 1 {
+        if original.is_none() && (r == subtotal + 1 || (r >= 13 && c == 1)) {
             continue;
         }
-        let input = match original.and_then(|s| s.cell(r, c)) {
-            Some(v) if v.input.starts_with('=') => return Err(mismatch.into()),
-            Some(v) => v.input.clone(),
-            None => String::new(),
-        };
-        sheet.ensure_cell(r, c).set_input(input);
+        let target = sheet.ensure_cell(r, c);
+        if let Some(cell) = original.and_then(|s| s.cell(r, c)) {
+            target.set_input(invoice_input(cell, r, c)?);
+            copy_reading(cell, target);
+        } else {
+            target.set_input(String::new());
+        }
     }
     doc.recalculate();
     if let Some(s) = original {
@@ -454,7 +503,10 @@ pub(super) fn invoice(source: &Document, index: usize) -> crate::Result<Document
                     .map(|c| c.value.clone())
                     .unwrap_or_default()
             };
-            if val(s) != val(&ss[0]) {
+            if s.cell(r, 6).is_some_and(|cell| cell.value_type == 16)
+                || ss[0].cell(r, 6).is_some_and(|cell| cell.value_type == 16)
+                || val(s) != val(&ss[0])
+            {
                 return Err(mismatch.into());
             }
         }
@@ -489,4 +541,52 @@ fn invoice_copies_only_estimate_inputs_and_checks_prices() {
     ss[0].ensure_cell(14, 6).input = "100".into();
     src.recalculate();
     assert!(invoice(&src, 0).is_err());
+}
+
+#[test]
+fn invoice_freezes_formula_inputs_preserves_readings_and_recalculates_amounts() {
+    let mut src = create();
+    let Content::Sheets(ss) = &mut src.content else { unreachable!() };
+    let s = &mut ss[0];
+    s.ensure_cell(13, 1).style.number_format = "0000".into();
+    s.ensure_cell(14, 1).set_input("項目-A".into());
+    s.ensure_cell(14, 3).set_input("=2+4".into());
+    s.ensure_cell(14, 5).set_input("=30000/2".into());
+    s.ensure_cell(24, 3).set_input("=10/100".into());
+    s.ensure_cell(15, 2).set_input(r#"="=A1""#.into());
+    let name = s.ensure_cell(13, 2);
+    name.set_input("東京".into());
+    name.original_input = Some(name.input.clone());
+    name.phonetic_text = Some("とうきょう".into());
+    name.show_phonetic = true;
+    name.phonetic_visibility = Some(true);
+    src.recalculate();
+    let bill = invoice(&src, 0).unwrap();
+    let mut saved = crate::formats::xlsx::read(crate::formats::xlsx::write(&bill).unwrap()).unwrap();
+    saved.recalculate();
+    let Content::Sheets(ss) = &mut saved.content else { unreachable!() };
+    let s = &mut ss[0];
+    assert_eq!(s.cells["A13"].display, "0001");
+    assert_eq!(s.cells["A14"].display, "項目-A");
+    assert!(s.cells["B13"].shows_current_phonetic());
+    assert_eq!(s.cells["B13"].phonetic_text.as_deref(), Some("とうきょう"));
+    assert_eq!(s.cells["B15"].value_type, 2);
+    assert_eq!(s.cells["B15"].display, "=A1");
+    assert_eq!(s.cells["C14"].input, "6");
+    assert_eq!(s.cells["E14"].input, "15000");
+    assert_eq!(s.cells["C24"].input, "0.1");
+    assert_eq!(s.cells["C9"].number(), Some(176000.));
+    s.ensure_cell(14, 3).set_input("4".into());
+    saved.recalculate();
+    let Content::Sheets(ss) = &saved.content else { unreachable!() };
+    assert_eq!(ss[0].cells["C9"].number(), Some(143000.));
+}
+
+#[test]
+fn invoice_rejects_calculation_errors_even_when_the_line_amount_is_blank() {
+    let mut src = create();
+    let Content::Sheets(ss) = &mut src.content else { unreachable!() };
+    ss[0].ensure_cell(16, 3).set_input("=1/0".into());
+    src.recalculate();
+    assert!(invoice(&src, 0).err().unwrap().contains("C16"));
 }

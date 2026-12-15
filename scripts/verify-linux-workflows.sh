@@ -146,6 +146,8 @@ run_case column-filter fill
 run_case column-filter workbook
 run_case transpose xlsx
 run_case transpose xls
+run_case invoice "" xlsx calculated
+run_case invoice "" xls calculated
 run_case invoice "" xlsx context
 run_case invoice "" xlsx detail
 run_case invoice "" xls detail

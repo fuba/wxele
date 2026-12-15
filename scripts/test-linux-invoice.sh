@@ -23,6 +23,10 @@ if [[ ${4:-} == detail || ${4:-} == pages || ${4:-} == compact || ${4:-} == cont
     if [[ $4 == pages ]]; then amount=147400; fi
     if [[ $4 == compact ]]; then amount=33000; fi
 fi
+if [[ ${4:-} == calculated ]]; then
+    ribbon=ホーム
+    amount=176000
+fi
 cp "examples/見積書.$ext" "$scratch/source.$ext"
 "$1" --open "$scratch/source.$ext" --ribbon "$ribbon" &
 app=$!
@@ -31,6 +35,23 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1460 940
 sleep 1
+if [[ ${4:-} == calculated ]]; then
+    edit() {
+        xdotool mousemove --window "$window" 63 167 sleep .25 click 1 sleep .25 key ctrl+a
+        xdotool type --delay 90 "$1"
+        xdotool key Return
+        sleep .45
+        xdotool type --delay 100 "$2"
+        xdotool key Return
+        sleep .5
+    }
+    edit A14 'ITEM-02'
+    edit C14 '=2+4'
+    edit E14 '=30000/2'
+    edit C24 '=10/100'
+    xdotool mousemove --window "$window" 242 16 sleep .25 click 1
+    sleep .6
+fi
 if [[ ${4:-} == detail || ${4:-} == pages || ${4:-} == compact || ${4:-} == context ]]; then
     click() {
         xdotool mousemove --window "$window" "$1" "$2"
@@ -94,6 +115,22 @@ grep -Fq "お支払期限　未入力" "$scratch/book.json"
 grep -Fq "企画・構成" "$scratch/book.json"
 cmp "examples/見積書.$ext" "$scratch/source.$ext"
 "$1" --render "$OUT/請求書.xlsx" "$OUT/請求書.png" --print-layout
+if [[ ${4:-} == calculated ]]; then
+    "$1" --export-print "$OUT/請求書.xlsx" "$OUT/請求書.pdf" | grep '^1 pages,'
+    python3 -B - "$scratch/book.json" "$OUT/請求書.pdf" <<'CHECK'
+from pathlib import Path
+import json, runpy, sys
+cells = json.loads(Path(sys.argv[1]).read_text())["content"]["Sheets"][0]["cells"]
+for ref, expected in [('A14', 'ITEM-02'), ('C14', '6'), ('E14', '15000'), ('C24', '0.1')]:
+    print(ref, cells[ref]['input'])
+    assert cells[ref]['input'] == expected
+assert cells['F14']['input'].startswith('=') and cells['F14']['value'] == '90000'
+assert cells['C9']['value'] == '176000'
+ops = list(runpy.run_path("scripts/compare-business-prints.py")["commands"](Path(sys.argv[2])))
+text = ''.join(op for op in ops if isinstance(op, str))
+assert '176,000' in text and 'ITEM-02' in text, text
+CHECK
+fi
 if [[ ${4:-} == pages || ${4:-} == compact ]]; then
     "$1" --export-print "$OUT/請求書.xlsx" "$OUT/請求書.pdf"
     python3 -B - "$OUT/請求書.pdf" "$4" <<'CHECK'
