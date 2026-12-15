@@ -27,7 +27,8 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
             '<c r="D1" t="str"><f>_xludf.PriceLabel(A1)</f><v>=東京😀</v></c>'
             '<c r="E1"><f t="array" ref="E1:E2">A1:A2*10</f><v>20</v></c>'
             '<c r="F1"><f t="shared" si="1" ref="F1:F2">A1*$B$1</f><v>2500</v></c>'
-            '<c r="G1"><f>SUM(F1:F2)</f><v>7500</v></c></row>'
+            '<c r="G1"><f>SUM(F1:F2)</f><v>7500</v></c>'
+            '<c r="H1"><f>SUM(E1:E2)</f><v>60</v></c></row>'
             '<row r="2"><c r="A2"><v>4</v></c><c r="E2"><v>40</v></c>'
             '<c r="F2"><f t="shared" si="1"/><v>5000</v></c></row>')
     z.writestr('xl/worksheets/sheet1.xml', f'<worksheet xmlns="{s}"><sheetData>{rows}</sheetData></worksheet>')
@@ -43,7 +44,7 @@ xdotool key --delay 180 ctrl+Home Right Right Right Right Down Delete
 sleep 0.4
 xdotool key --delay 180 Up ctrl+b
 sleep 0.4
-xdotool key --delay 180 ctrl+Home 3 Return
+xdotool key --delay 180 ctrl+Home 3 Return 5 Return
 sleep 0.6
 xdotool key ctrl+s
 sleep 1.2
@@ -61,12 +62,15 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     assert row["D1"].findtext("{*}v") == "=東京😀"
     assert row["C1"].findtext("{*}v") == "3750"
     assert row["E1"].find("{*}f").get("ref") == "E1:E2"
-    assert row["E1"].findtext("{*}v") == "20"
-    assert row["E2"].findtext("{*}v") == "40"
-    assert row["G1"].findtext("{*}v") == "8750"
+    assert row["E1"].findtext("{*}v") == "30"
+    assert row["E2"].findtext("{*}v") == "50"
+    assert row["H1"].findtext("{*}v") == "80"
+    assert row["G1"].findtext("{*}v") == "10000"
 assert cells["E1"]["style"]["bold"]
+assert cells["E2"]["display"] == "50"
+assert cells["H1"]["display"] == "80"
 assert cells["F2"]["input"] == "=A2*$B$1"
-assert cells["G1"]["display"] == "8750"
+assert cells["G1"]["display"] == "10000"
 assert cells["B1"]["input"] == "=_xlfn.WXELEFUTURE(A1)"
 assert cells["D1"]["display"] == "=東京😀"
 assert cells["C1"]["display"] == "3750"

@@ -1810,6 +1810,10 @@ pub struct Sheet {
     pub cells: BTreeMap<String, Cell>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) result_ranges: BTreeMap<String, PrintArea>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) fixed_arrays: BTreeSet<String>,
+    #[serde(skip)]
+    pub(crate) calculated_array_cells: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) saved_formula_filter_values: BTreeMap<String, Option<String>>,
     pub widths: BTreeMap<u32, f32>,
@@ -2189,6 +2193,8 @@ impl Sheet {
             visibility: SheetVisibility::Visible,
             cells: BTreeMap::new(),
             result_ranges: BTreeMap::new(),
+            fixed_arrays: BTreeSet::new(),
+            calculated_array_cells: BTreeSet::new(),
             saved_formula_filter_values: BTreeMap::new(),
             widths: BTreeMap::new(),
             automatic_column_widths: BTreeMap::new(),
@@ -8113,7 +8119,9 @@ impl Document {
         calc.set_date_system_1904(is_1904);
         let mut phonetics = std::collections::HashMap::new();
         let mut links = crate::formats::xlsx::external::OfflineLinks::default();
-        let mut range_cached = 0usize;
+        let mut remaining_array_cells = crate::sheet_clipboard::MAX_CELLS;
+        let mut live_groups = 0usize;
+        let mut array_cells = vec![BTreeSet::new(); sheets.len()];
         let mut future_cached = 0usize;
         let mut future_missing = 0usize;
         let mut external_cached = 0usize;
@@ -8163,9 +8171,7 @@ impl Document {
                         match saved.as_deref() {
                             Some(v) if v.starts_with('\'') || matches!(v, "TRUE" | "FALSE")
                                 || v.starts_with('#') || v.parse::<f64>().is_ok_and(f64::is_finite) => {
-                                if result_anchor {
-                                    range_cached += 1;
-                                } else {
+                                if !result_anchor {
                                     future_cached += 1;
                                 }
                                 value = v;
@@ -8217,13 +8223,54 @@ impl Document {
                     }
                 }
             }
+            // Install CSE formulas after their cached children, so saved results
+            // never block the array. Leave data tables and dynamic ranges intact.
+            for anchor in &sheet.fixed_arrays {
+                let Some(&(a, b, z, d)) = sheet.result_ranges.get(anchor) else { continue };
+                let Some(master) = sheet.cells.get(anchor) else { continue };
+                let formula = &master.input;
+                if a == 0 || b == 0 || z < a || d < b || z > 1_048_576 || d > 16_384
+                    || parse_address(anchor) != Some((a, b))
+                    || !formula.starts_with('=') || formula.contains('[')
+                    || crate::formats::xlsx::needs_saved_result(formula)
+                    || master.original_input.as_ref() != Some(formula)
+                {
+                    continue;
+                }
+                let count = u64::from(z - a + 1) * u64::from(d - b + 1);
+                if count > remaining_array_cells {
+                    continue;
+                }
+                remaining_array_cells -= count;
+                let untouched = (a..=z).all(|r| (b..=d).all(|c| {
+                    let key = address(r, c);
+                    !array_cells[i].contains(&key)
+                        && (key == *anchor || !sheet.result_ranges.contains_key(&key))
+                        && sheet.cells.get(&key).is_none_or(|cell| {
+                            cell.source_sheet_part.is_none()
+                                && cell.original_input.as_deref().unwrap_or("") == cell.input
+                                && (key == *anchor || !cell.input.starts_with('='))
+                        })
+                }));
+                if untouched && calc.set_user_array_formula(
+                    i as u32, a as i32, b as i32, (d-b+1) as i32, (z-a+1) as i32, formula,
+                ).is_ok() {
+                    live_groups += 1;
+                    for r in a..=z {
+                        for c in b..=d {
+                            array_cells[i].insert(address(r, c));
+                        }
+                    }
+                }
+            }
         }
         if input.is_none() {
             self.warnings.retain(|w| !w.starts_with("配列数式・データテーブル: "));
             let groups: usize = sheets.iter().map(|s| s.result_ranges.len()).sum();
-            if groups > 0 {
+            if groups > live_groups {
+                let saved = groups - live_groups;
                 self.warnings.push(format!(
-                    "配列数式・データテーブル: {groups} 範囲の値を保護中です。先頭セルで保存値を使用 {range_cached} 件。入力変更後は Excel で再計算してください。"
+                    "配列数式・データテーブル: {live_groups} 範囲を再計算、残り {saved} 範囲は保存値に依存します。Excel で再計算してください。"
                 ));
             }
             self.warnings.retain(|w| !w.starts_with("未対応の関数: "));
@@ -8252,6 +8299,12 @@ impl Document {
             );
         }
         for (i, sheet) in sheets.iter_mut().enumerate() {
+            for addr in &array_cells[i] {
+                if !sheet.cells.contains_key(addr) && let Some((r, c)) = parse_address(addr) {
+                    sheet.ensure_cell(r, c);
+                }
+            }
+            sheet.calculated_array_cells = std::mem::take(&mut array_cells[i]);
             for (addr, cell) in &mut sheet.cells {
                 if let Some((r, c)) = parse_address(addr) {
                     cell.value = match calc.get_cell_value_by_index(i as u32, r as i32, c as i32) {
@@ -8272,13 +8325,25 @@ impl Document {
                     // IronCalc's TYPE-compatible API reports absent cells as
                     // numbers. Keep our explicit blank marker for display and
                     // overflow, distinct from a stored empty text value.
-                    cell.value_type = if cell.input.is_empty() {
+                    let calculated = sheet.calculated_array_cells.contains(addr);
+                    cell.value_type = if cell.input.is_empty() && !calculated {
                         0
                     } else {
                         calc.get_cell_type(i as u32, r as i32, c as i32)
                             .map(|t| t as u8)
                             .unwrap_or(0)
                     };
+                    if calculated && !sheet.fixed_arrays.contains(addr) {
+                        // Followers expose their latest typed result to the formula
+                        // bar and clipboard. The protected anchor owns the formula.
+                        cell.input = if cell.value_type == 2 && Cell::needs_text_prefix(&cell.value) {
+                            format!("'{}", cell.value)
+                        } else {
+                            cell.value.clone()
+                        };
+                        cell.original_input = Some(cell.input.clone());
+                        cell.source_address = Some(addr.clone());
+                    }
                     cell.display = if cell.value_type == 1 {
                         crate::number_format::numeric_in(
                             &cell.value,

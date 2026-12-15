@@ -4933,6 +4933,9 @@ pub fn read(mut p: Package) -> Result<Document> {
                         {
                             let area = range(f.attr("ref").unwrap_or(addr))
                                 .ok_or_else(|| format!("{addr}: 配列数式の範囲が不正です"))?;
+                            if f.attr("t") == Some("array") && c.attr("cm").is_none() {
+                                sheet.fixed_arrays.insert(addr.to_owned());
+                            }
                             sheet.result_ranges.insert(addr.to_owned(), area);
                         }
                         let inline_text = c.child_ns("is", NS);
@@ -14886,7 +14889,13 @@ fn write_with_print_definitions(
                 c.set("ph", "0");
             }
             c.set("r", addr);
-            let keep_result = has_source
+            let calculated = sheet.calculated_array_cells.contains(addr)
+                && cell.original_input.as_deref() == Some(cell.input.as_str());
+            if calculated {
+                c.remove_ns("is", NS);
+                formula_cache(&mut c, cell);
+            }
+            let keep_result = calculated || has_source
                 && cell.original_input.as_deref() == Some(cell.input.as_str())
                 && c.child_ns("f", NS).is_some()
                 && (sheet.result_ranges.contains_key(addr)
@@ -19518,6 +19527,48 @@ fn default_style_id(
 }
 
 #[test]
+fn fixed_arrays_recalculate_sparse_rectangles_and_typed_dependents() {
+    let mut package = write(&Document::new(Kind::Spreadsheet)).unwrap();
+    let part = "xl/worksheets/wxele-sheet1.xml";
+    let xml = format!(r#"<worksheet xmlns="{NS}"><sheetData>
+      <row r="1"><c r="A1"><v>3</v></c><c r="B1"><v>4</v></c>
+        <c r="C1"><f t="array" ref="C1:D2" ca="1">A1:B2*10</f><v>999</v></c>
+        <c r="E1"><f>SUM(C1:D2)</f><v>0</v></c>
+        <c r="F1"><f t="array" ref="F1:F2">A1:A2&gt;4</f><v>0</v></c>
+        <c r="G1"><f t="array" ref="G1:G2">_xlfn.WXELEFUTURE(A1:A2)</f><v>77</v></c>
+        <c r="H1"><f t="array" ref="H1:H1048576">A1:A1048576*2</f><v>9</v></c></row>
+      <row r="2"><c r="A2"><v>5</v></c><c r="B2"><v>6</v></c>
+        <c r="D2"><v>999</v></c><c r="G2"><v>88</v></c></row>
+      </sheetData></worksheet>"#);
+    package.parts.insert(part.into(), xml.into_bytes());
+    let mut doc = read(package).unwrap();
+    doc.recalculate();
+    let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+    assert_eq!(sheets[0].cells["E1"].value, "180");
+    sheets[0].ensure_cell(2, 2).input = "10".into();
+    doc.recalculate();
+    let saved = write(&doc).unwrap();
+    let xml = saved.get(part).unwrap();
+    let cells = index_source_cells(xml.child_ns("sheetData", NS));
+    assert_eq!(cells["C1"].child_ns("f", NS).unwrap().attr("ca"), Some("1"));
+    assert_eq!(cells["C1"].child_ns("v", NS).unwrap().text(), "30");
+    assert_eq!(cells["D2"].child_ns("v", NS).unwrap().text(), "100");
+    assert_eq!(cells["E1"].child_ns("v", NS).unwrap().text(), "220");
+    assert_eq!(cells["F2"].attr("t"), Some("b"));
+    assert_eq!(cells["F2"].child_ns("v", NS).unwrap().text(), "1");
+    assert_eq!(cells["G1"].child_ns("v", NS).unwrap().text(), "77");
+    assert_eq!(cells["H1"].child_ns("v", NS).unwrap().text(), "9");
+    assert!(!cells.contains_key("H2"));
+    let mut reopened = read(saved).unwrap();
+    reopened.recalculate();
+    let Content::Sheets(sheets) = &reopened.content else { unreachable!() };
+    assert_eq!(sheets[0].cells["D2"].input, "100");
+    assert_eq!(sheets[0].cells["E1"].value, "220");
+    assert_eq!(sheets[0].cells["F1"].value, "FALSE");
+    assert_eq!(sheets[0].cells["G2"].value, "88");
+}
+
+#[test]
 fn multi_cell_formula_results_allow_style_changes_but_reject_partial_overwrites() {
     let mut package = write(&Document::new(Kind::Spreadsheet)).unwrap();
     let part = "xl/worksheets/wxele-sheet1.xml";
@@ -19541,7 +19592,9 @@ fn multi_cell_formula_results_allow_style_changes_but_reject_partial_overwrites(
     reopened.recalculate();
     let Content::Sheets(sheets) = &reopened.content else { unreachable!() };
     let sheet = &sheets[0];
-    assert_eq!(sheet.cells["D1"].value, "170");
+    assert_eq!(sheet.cells["D1"].value, "140");
+    assert_eq!(sheet.cells["A2"].value, "0");
+    assert_eq!(sheet.cells["A3"].value, "0");
     assert_eq!(sheet.result_ranges["A1"], (1, 1, 3, 1));
     assert_eq!(sheet.result_ranges["C1"], (1, 3, 2, 3));
     assert!(sheet.cells["A1"].style.bold && sheet.cells["C1"].style.bold);
