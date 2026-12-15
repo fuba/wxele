@@ -13,6 +13,16 @@ pub mod sorting;
 pub const MAX_CELLS: u64 = 100_000;
 const MAX_TEXT: usize = 16 * 1024 * 1024;
 
+// A small clipboard can expand to gigabytes when tiled over a selection.
+// Charge UTF-8 input bytes before committing any part of the operation.
+const MAX_PASTE_INPUT: usize = 64 * 1024 * 1024;
+
+fn charge_paste_input(remaining: &mut usize, bytes: usize) -> Result<()> {
+    *remaining = remaining.checked_sub(bytes)
+        .ok_or("貼り付け後の入力が64 MiBを超えます。範囲を分けてください")?;
+    Ok(())
+}
+
 fn clipboard_css_stroke(style: &str) -> Option<&'static str> {
     Some(match style {
         "hair" | "thin" | "medium" | "thick" => "solid",
@@ -348,6 +358,7 @@ impl CopyBuffer {
         let dates = self.converted_dates(document.date_system, false)?;
         let width = self.area.3 - self.area.1 + 1;
         let mut inputs = Vec::new();
+        let mut remaining = MAX_PASTE_INPUT;
         // Resolve all references before writing. Filtered rows can be non-contiguous
         // on both sides, so use the original and destination worksheet coordinates.
         for (offset, &row) in rows.iter().enumerate() {
@@ -369,6 +380,7 @@ impl CopyBuffer {
                 if let Some(compiler) = &mut legacy {
                     compiler.check_cell(&input, &dest.name, row, column)?;
                 }
+                charge_paste_input(&mut remaining, input.len())?;
                 inputs.push(input);
             }
         }
@@ -440,10 +452,10 @@ pub(crate) fn paste_plain_values(
 }
 
 // Keep identifiers, formulas and numbers beyond spreadsheet precision literal.
-fn plain_value_input(text: &str) -> String {
+fn plain_unquoted(text: &str) -> bool {
     let unsigned = text.strip_prefix('-').unwrap_or(text);
     let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
-    if text.is_empty()
+    text.is_empty()
         || (!whole.is_empty()
             && (whole == "0" || !whole.starts_with('0'))
             && !unsigned.ends_with('.')
@@ -452,7 +464,10 @@ fn plain_value_input(text: &str) -> String {
                 .bytes()
                 .chain(fraction.bytes())
                 .all(|c| c.is_ascii_digit()))
-    {
+}
+
+fn plain_value_input(text: &str) -> String {
+    if plain_unquoted(text) {
         text.to_owned()
     } else {
         format!("'{text}")
@@ -616,7 +631,35 @@ impl PartialSource<'_> {
             _ => Default::default(),
         };
         let targets = if values {
-            Some(self.value_targets(sheet, &rows, left, right, source_rows, source_columns)?)
+            let targets = self.value_targets(sheet, &rows, left, right, source_rows, source_columns)?;
+            let width = (right - left + 1) as usize;
+            let mut remaining = MAX_PASTE_INPUT;
+            for (i, &write) in targets.iter().enumerate() {
+                if !write {
+                    continue;
+                }
+                let index = self.source_index(
+                    (i / width) as u32, (i % width) as u32, source_rows, source_columns,
+                ) as usize;
+                let bytes = match self {
+                    Self::Plain(data, _) => {
+                        let cols = source_columns as usize;
+                        let text = &data[index / cols][index % cols];
+                        text.len() + usize::from(!plain_unquoted(text))
+                    }
+                    Self::Cells(copy, _) => {
+                        let cell = &copy.cells[index];
+                        match cell.value_type {
+                            2 => cell.value.len() + 1,
+                            1 => dates.get(&index).unwrap_or(&cell.value).len(),
+                            4 | 16 => cell.value.len(),
+                            _ => 0,
+                        }
+                    }
+                };
+                charge_paste_input(&mut remaining, bytes)?;
+            }
+            Some(targets)
         } else {
             None
         };
@@ -1218,6 +1261,22 @@ fn fixed_arrays_survive_repeated_copies_moves_and_reopening() {
     assert_eq!(sheet.cells["D1"].input, "=C2");
     assert_eq!(sheet.cells["D1"].value, "20");
     assert_eq!(sheet.cells["B6"].value, "60");
+}
+
+#[test]
+fn repeated_values_check_expanded_size_before_any_write() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    ss[0].ensure_cell(1, 1).input = "元の値".into();
+    let text = "日本語".repeat(114);
+    let error = paste_plain_values(&mut doc, 0, (1, 1, 65536, 1), &text, None).unwrap_err();
+    assert!(error.to_string().contains("64 MiB"));
+    let Content::Sheets(ss) = &doc.content else { unreachable!() };
+    assert_eq!(ss[0].cell(1, 1).unwrap().input, "元の値");
+    assert!(ss[0].cell(2, 1).is_none());
+    let mut remaining = MAX_PASTE_INPUT;
+    charge_paste_input(&mut remaining, MAX_PASTE_INPUT).unwrap();
+    assert!(charge_paste_input(&mut remaining, 1).is_err());
 }
 
 #[test]
@@ -2644,6 +2703,7 @@ impl CopyBuffer {
             .transpose()?;
         let default_style = Cell::default().style;
         let mut cells = vec![];
+        let mut remaining = MAX_PASTE_INPUT;
         for (row_offset, r, c) in (0..pasted_rows).flat_map(|row_offset| {
             let row = visible_rows.map_or(top + row_offset, |rows| rows[row_offset as usize]);
             (left..=right).map(move |column| (row_offset, row, column))
@@ -2683,6 +2743,7 @@ impl CopyBuffer {
                     reject_overflow,
                 )?
             };
+            charge_paste_input(&mut remaining, input.len())?;
             if let Some(compiler) = &mut legacy_compiler {
                 compiler.check_cell(&input, &dest.name, r, c)?;
             }
