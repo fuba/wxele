@@ -39,6 +39,48 @@ keys() {
     xdotool key --delay 160 "$@"
     sleep 0.35
 }
+if [[ ${2:-} == date-system ]]; then
+    python3 - "$scratch/source.xlsx" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile('examples/売上集計.xlsx') as src, zipfile.ZipFile(sys.argv[1], 'w') as dst:
+    for name in src.namelist():
+        data = src.read(name)
+        if name == 'xl/workbook.xml':
+            data = data.replace(b'<sheets>', b'<workbookPr date1904="1"/><sheets>')
+        elif name == 'xl/styles.xml':
+            data = data.replace(b'<cellXfs count="3">', b'<cellXfs count="4">').replace(
+                b'</cellXfs>', b'<xf numFmtId="22" applyNumberFormat="1" xfId="0"/></cellXfs>')
+        elif name == 'xl/worksheets/wxele-sheet1.xml':
+            data = (b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    b'<sheetData><row r="1"><c r="A1" s="3"><v>44000.5</v></c>'
+                    b'<c r="B1" s="3"><f>A1+1</f><v>44001.5</v></c></row></sheetData></worksheet>')
+        dst.writestr(name, data)
+PY
+    launch "$scratch/source.xlsx"
+    keys ctrl+Home shift+Right ctrl+c
+    keys ctrl+n
+    keys ctrl+v
+    keys ctrl+Home Down ctrl+shift+v
+    keys ctrl+s
+    book="$scratch/book.xlsx"
+    for attempt in {1..60}; do
+        [[ -s $book ]] && break
+        sleep .15
+    done
+    python3 - "$book" <<'PY'
+import sys, zipfile, xml.etree.ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as z:
+    sheet = ET.fromstring(z.read('xl/worksheets/wxele-sheet1.xml'))
+cells = {c.get('r'): c for c in sheet.iterfind('.//{*}c')}
+for addr, expected in [('A1', 45462.5), ('A2', 45462.5), ('B2', 45463.5)]:
+    value = cells[addr].findtext('{*}v')
+    print(addr, value)
+    assert float(value) == expected
+assert cells['B1'].findtext('{*}f') == 'A1+1'
+assert cells['B2'].find('{*}f') is None
+PY
+    exit 0
+fi
 if [[ ${2:-} == saved-filter ]]; then
     source scripts/linux-save-check.sh
     book="$scratch/filtered.xlsx"

@@ -279,6 +279,37 @@ pub(crate) enum PastePart {
 }
 
 impl CopyBuffer {
+    // Resolve dates before mutating any cells, including when a selection repeats
+    // the source. A full paste keeps formulas live, a values paste freezes results.
+    fn converted_dates(
+        &self,
+        target: crate::date_format::DateSystem,
+        values_only: bool,
+    ) -> Result<std::collections::HashMap<usize, String>> {
+        let mut converted = std::collections::HashMap::new();
+        if self.date_system == target {
+            return Ok(converted);
+        }
+        for (index, cell) in self.cells.iter().enumerate() {
+            let raw = if values_only {
+                if cell.value_type != 1 {
+                    continue;
+                }
+                &cell.value
+            } else {
+                &cell.input
+            };
+            if let Ok(number) = raw.parse::<f64>()
+                && crate::number_format::is_calendar_number(number, &cell.style.number_format)
+            {
+                let serial = self.date_system.convert_serial(number, target)
+                    .ok_or("貼り付け先のブックの日付範囲を超えています")?;
+                converted.insert(index, serial.to_string());
+            }
+        }
+        Ok(converted)
+    }
+
     pub(crate) fn paste_part(
         &self,
         document: &mut Document,
@@ -407,6 +438,10 @@ impl PartialSource<'_> {
         let Some(sheet) = sheets.get_mut(sheet) else {
             return Ok(None);
         };
+        let dates = match self {
+            Self::Cells(copy, PastePart::Value) => copy.converted_dates(document.date_system, true)?,
+            _ => Default::default(),
+        };
         let default_style = Cell::default().style;
         let mut changed = false;
         for (offset, row) in rows.into_iter().enumerate() {
@@ -438,7 +473,8 @@ impl PartialSource<'_> {
                                 let source = &copy.cells[index as usize];
                                 match source.value_type {
                                     2 => format!("'{}", source.value),
-                                    1 | 4 | 16 => source.value.clone(),
+                                    1 => dates.get(&(index as usize)).unwrap_or(&source.value).clone(),
+                                    4 | 16 => source.value.clone(),
                                     _ => String::new(),
                                 }
                             }
@@ -493,6 +529,67 @@ fn wrapped_cells_fit_after_copy_partial_paste_move_and_sort() {
     let Content::Sheets(ss) = &doc.content else { unreachable!() };
     assert_eq!(ss[0].cells["B6"].display, text);
     assert!(ss[0].row_height(6) > ss[0].row_height(5));
+}
+
+#[test]
+fn internal_paste_converts_dates_and_frozen_results_but_keeps_formulas_and_times() {
+    use crate::date_format::DateSystem;
+    let mut source = Document::new(Kind::Spreadsheet);
+    source.date_system = DateSystem::Excel1904;
+    let Content::Sheets(ss) = &mut source.content else { unreachable!() };
+    for (col, input, format) in [
+        (1, "0.5", "yyyy-mm-dd hh:mm"),
+        (2, "=A1+1", "yyyy-mm-dd hh:mm"),
+        (3, "0.5", "hh:mm"),
+        (4, "2.5", "[h]:mm"),
+        (5, "100", "#,##0"),
+        (6, "'12345", "yyyy-mm-dd"),
+    ] {
+        let cell = ss[0].ensure_cell(1, col);
+        cell.input = input.into();
+        cell.style.number_format = format.into();
+    }
+    source.recalculate();
+    let copy = CopyBuffer::copy(&source, 0, (1, 1, 1, 6)).unwrap();
+    let mut dest = Document::new(Kind::Spreadsheet);
+    copy.paste(&mut dest, 0, (2, 1), false).unwrap();
+    copy.paste_part(&mut dest, 0, (3, 1, 4, 6), PastePart::Value, None).unwrap();
+    copy.paste_transposed(&mut dest, 0, (6, 1, 6, 1), (6, 1), false, None).unwrap();
+    dest.recalculate();
+    let Content::Sheets(ss) = &dest.content else { unreachable!() };
+    let cell = |r, c| ss[0].cell(r, c).unwrap();
+    assert_eq!(cell(2, 2).input, "=A2+1");
+    assert_eq!(cell(6, 1).input, "1462.5");
+    for col in 1..=6 {
+        assert_eq!(cell(2, col).display, copy.cells[col as usize - 1].display);
+    }
+    for row in [3, 4] {
+        for (i, expected) in ["1462.5", "1463.5", "0.5", "2.5", "100", "'12345"].iter().enumerate() {
+            assert_eq!(cell(row, i as u32 + 1).input, *expected);
+        }
+    }
+    let back = CopyBuffer::copy(&dest, 0, (2, 1, 2, 1)).unwrap();
+    back.paste(&mut source, 0, (5, 1), false).unwrap();
+    let Content::Sheets(ss) = &source.content else { unreachable!() };
+    assert_eq!(ss[0].cell(5, 1).unwrap().input, "0.5");
+}
+
+#[test]
+fn out_of_epoch_dates_abort_the_entire_paste() {
+    let mut source = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut source.content else { unreachable!() };
+    ss[0].ensure_cell(1, 1).input = "42".into();
+    let date = ss[0].ensure_cell(1, 2);
+    date.input = "1461".into();
+    date.style.number_format = "yyyy-mm-dd".into();
+    source.recalculate();
+    let copy = CopyBuffer::copy(&source, 0, (1, 1, 1, 2)).unwrap();
+    let mut dest = Document::new(Kind::Spreadsheet);
+    dest.date_system = crate::date_format::DateSystem::Excel1904;
+    assert!(copy.paste(&mut dest, 0, (1, 1), false).is_err());
+    assert!(copy.paste_part(&mut dest, 0, (1, 1, 1, 1), PastePart::Value, None).is_err());
+    let Content::Sheets(ss) = &dest.content else { unreachable!() };
+    assert!(ss[0].cell(1, 1).is_none());
 }
 
 #[test]
@@ -2021,6 +2118,7 @@ impl CopyBuffer {
                 names.push(s.name.clone());
             }
         }
+        let dates = self.converted_dates(doc.date_system, false)?;
         // AutoFill turns references outside the sheet into #REF!.
         let reject_overflow = fill.is_none() && doc.is_legacy_xls();
         let mut parser = formulas::Parser::with_limits(names, doc.sheet_cell_limits());
@@ -2036,7 +2134,8 @@ impl CopyBuffer {
         }) {
             let delta_row = (row_offset + phase.0) % height;
             let delta_column = (c - left + phase.1) % width;
-            let source = &self.cells[(delta_row * width + delta_column) as usize];
+            let source_index = (delta_row * width + delta_column) as usize;
+            let source = &self.cells[source_index];
             let (sr, sc) = if let Some((rows, left)) = &self.transpose_source {
                 (rows[delta_column as usize], *left + delta_row)
             } else {
@@ -2056,6 +2155,8 @@ impl CopyBuffer {
                 series.input(self.area, logical_row, c)
             }) {
                 input?
+            } else if let Some(date) = dates.get(&source_index) {
+                date.clone()
             } else {
                 parser.shift_cell(
                     &source.input,
