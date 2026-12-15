@@ -34102,6 +34102,22 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn protected_results_block_input_clear_and_transfer_before_undo() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        sheets[0].result_ranges.insert("A1".into(), (1, 1, 3, 1));
+        app.select_cells((2, 1), (2, 1));
+        let history = app.tabs[0].undo.len();
+        assert!(app.check_list_value(0, 2, 1, "9").is_err());
+        assert!(app.check_list_value(0, 3, 1, "9").is_err());
+        assert!(app.check_list_value(0, 1, 2, "9").is_ok());
+        assert!(app.validate_transfer(app.doc(), (2, 1, 3, 2), None).is_err());
+        let _ = app.update(Message::Clear);
+        assert!(app.status.contains("A1:A3"));
+        assert_eq!(app.tabs[0].undo.len(), history);
+    }
+
+    #[test]
     fn dragging_a_frame_respects_occupied_and_hidden_cells_and_undo() {
         let mut app = app();
         app.select_cells((1,1), (2,1));
@@ -56003,6 +56019,10 @@ impl App {
                 let Content::Sheets(sheets) = &self.doc().content else {
                     return Task::none();
                 };
+                if let Err(error) = sheets[si].check_result_range((top, left, bottom, right)) {
+                    self.status = error;
+                    return Task::none();
+                }
                 let filtered = self.filtered_sheet_rows(&sheets[si]);
                 let target = |address: &str, cell: &Cell, excluded: &std::collections::BTreeSet<u32>| {
                     (!cell.input.is_empty() || cell.phonetic_text.is_some())

@@ -24,7 +24,12 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
     rows = ('<row r="1"><c r="A1"><v>2</v></c>'
             '<c r="B1"><f ca="1">_xlfn.WXELEFUTURE(A1)</f><v>1250.00</v></c>'
             '<c r="C1"><f>A1*B1</f><v>2500</v></c>'
-            '<c r="D1" t="str"><f>_xludf.PriceLabel(A1)</f><v>=東京😀</v></c></row>')
+            '<c r="D1" t="str"><f>_xludf.PriceLabel(A1)</f><v>=東京😀</v></c>'
+            '<c r="E1"><f t="array" ref="E1:E2">A1:A2*10</f><v>20</v></c>'
+            '<c r="F1"><f t="shared" si="1" ref="F1:F2">A1*$B$1</f><v>2500</v></c>'
+            '<c r="G1"><f>SUM(F1:F2)</f><v>7500</v></c></row>'
+            '<row r="2"><c r="A2"><v>4</v></c><c r="E2"><v>40</v></c>'
+            '<c r="F2"><f t="shared" si="1"/><v>5000</v></c></row>')
     z.writestr('xl/worksheets/sheet1.xml', f'<worksheet xmlns="{s}"><sheetData>{rows}</sheetData></worksheet>')
 PY
 "$1" --open "$book" &
@@ -33,6 +38,11 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1440 900
 sleep 1
+# Delete must leave the follower untouched. Styling the anchor is safe.
+xdotool key --delay 180 ctrl+Home Right Right Right Right Down Delete
+sleep 0.4
+xdotool key --delay 180 Up ctrl+b
+sleep 0.4
 xdotool key --delay 180 ctrl+Home 3 Return
 sleep 0.6
 xdotool key ctrl+s
@@ -50,6 +60,13 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     assert row["D1"].get("t") == "str"
     assert row["D1"].findtext("{*}v") == "=東京😀"
     assert row["C1"].findtext("{*}v") == "3750"
+    assert row["E1"].find("{*}f").get("ref") == "E1:E2"
+    assert row["E1"].findtext("{*}v") == "20"
+    assert row["E2"].findtext("{*}v") == "40"
+    assert row["G1"].findtext("{*}v") == "8750"
+assert cells["E1"]["style"]["bold"]
+assert cells["F2"]["input"] == "=A2*$B$1"
+assert cells["G1"]["display"] == "8750"
 assert cells["B1"]["input"] == "=_xlfn.WXELEFUTURE(A1)"
 assert cells["D1"]["display"] == "=東京😀"
 assert cells["C1"]["display"] == "3750"

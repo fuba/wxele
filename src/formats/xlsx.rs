@@ -4928,6 +4928,13 @@ pub fn read(mut p: Package) -> Result<Document> {
                             .unwrap_or_else(|| phonetic_columns.contains(&column));
                         let stored_value = c.child_ns("v", NS);
                         let formula = c.child_ns("f", NS);
+                        if let Some(f) = formula
+                            && matches!(f.attr("t"), Some("array" | "dataTable"))
+                        {
+                            let area = range(f.attr("ref").unwrap_or(addr))
+                                .ok_or_else(|| format!("{addr}: 配列数式の範囲が不正です"))?;
+                            sheet.result_ranges.insert(addr.to_owned(), area);
+                        }
                         let inline_text = c.child_ns("is", NS);
                         let mut value = stored_value.map(Element::text).unwrap_or_default();
                         match c.attr("t") {
@@ -14751,6 +14758,28 @@ fn write_with_print_definitions(
         // Source addresses refer to the original worksheet, including after
         // a cross-sheet move. Borrow the XML nodes until sheetData is rebuilt.
         let source_cells = index_source_cells(old_data.as_ref());
+        // Check sparse edits and removals, including edits from non-interactive
+        // paths. Never materialize all coordinates of a whole-column array.
+        if !sheet.result_ranges.is_empty() {
+            for (addr, cell) in &sheet.cells {
+                if cell.source_sheet_part.is_none()
+                    && cell.source_address.as_deref() == Some(addr.as_str())
+                    && cell.original_input.as_deref() == Some(cell.input.as_str())
+                {
+                    continue;
+                }
+                if (!cell.input.is_empty() || source_cells.contains_key(addr.as_str()))
+                    && let Some((r, c)) = parse_address(addr)
+                {
+                    sheet.check_result_range((r, c, r, c))?;
+                }
+            }
+            for &addr in source_cells.keys() {
+                if !sheet.cells.contains_key(addr) && let Some((r, c)) = parse_address(addr) {
+                    sheet.check_result_range((r, c, r, c))?;
+                }
+            }
+        }
         let foreign_cells: BTreeMap<_, _> = foreign_sheet_data.iter()
             .map(|(&part, data)| (part, index_source_cells(data.as_ref())))
             .collect();
@@ -14860,7 +14889,8 @@ fn write_with_print_definitions(
             let keep_result = has_source
                 && cell.original_input.as_deref() == Some(cell.input.as_str())
                 && c.child_ns("f", NS).is_some()
-                && (needs_saved_result(&cell.input)
+                && (sheet.result_ranges.contains_key(addr)
+                    || needs_saved_result(&cell.input)
                     || cell.input.strip_prefix('=').and_then(external_cell_operand).is_some());
             if has_source
                 && !rebuild_phonetics
@@ -14879,8 +14909,8 @@ fn write_with_print_definitions(
                 row.push(c);
                 continue;
             }
-            if c.child_ns("f", NS)
-                .is_some_and(|f| matches!(f.attr("t"), Some("shared" | "array")))
+            if !keep_result && c.child_ns("f", NS)
+                .is_some_and(|f| matches!(f.attr("t"), Some("shared" | "array" | "dataTable")))
             {
                 return Err(
                     "共有数式・配列数式の変更は未対応です。変更を戻して保存してください。".into(),
@@ -19485,6 +19515,46 @@ fn default_style_id(
     )?;
     cache.insert(key, id);
     Ok(id)
+}
+
+#[test]
+fn multi_cell_formula_results_allow_style_changes_but_reject_partial_overwrites() {
+    let mut package = write(&Document::new(Kind::Spreadsheet)).unwrap();
+    let part = "xl/worksheets/wxele-sheet1.xml";
+    let xml = format!(r#"<worksheet xmlns="{NS}"><sheetData>
+        <row r="1"><c r="A1"><f t="array" ref="A1:A3">B1:B3*2</f><v>20</v></c>
+        <c r="B1"><v>10</v></c>
+        <c r="C1"><f t="dataTable" ref="C1:C2" r1="B1"/><v>50</v></c>
+        <c r="D1"><f>SUM(A1:A3,C1:C2)</f><v>0</v></c></row>
+        <row r="2"><c r="A2"><v>30</v></c><c r="C2"><v>70</v></c></row>
+        </sheetData></worksheet>"#);
+    package.parts.insert(part.into(), xml.into_bytes());
+    let mut doc = read(package).unwrap();
+    let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+    for col in [1, 3] {
+        sheets[0].ensure_cell(1, col).style.bold = true;
+    }
+    sheets[0].ensure_cell(2, 1).style.italic = true;
+    doc.recalculate();
+    let saved = write(&doc).unwrap();
+    let mut reopened = read(saved).unwrap();
+    reopened.recalculate();
+    let Content::Sheets(sheets) = &reopened.content else { unreachable!() };
+    let sheet = &sheets[0];
+    assert_eq!(sheet.cells["D1"].value, "170");
+    assert_eq!(sheet.result_ranges["A1"], (1, 1, 3, 1));
+    assert_eq!(sheet.result_ranges["C1"], (1, 3, 2, 3));
+    assert!(sheet.cells["A1"].style.bold && sheet.cells["C1"].style.bold);
+    assert!(sheet.cells["A2"].style.italic);
+    for (row, col) in [(1, 1), (2, 1), (3, 1), (1, 3), (2, 3)] {
+        let mut edited = reopened.clone();
+        let Content::Sheets(sheets) = &mut edited.content else { unreachable!() };
+        sheets[0].ensure_cell(row, col).input = "123".into();
+        assert!(write(&edited).err().unwrap().contains("配列数式"));
+    }
+    let Content::Sheets(sheets) = &mut reopened.content else { unreachable!() };
+    sheets[0].cells.remove("C2");
+    assert!(write(&reopened).err().unwrap().contains("データテーブル"));
 }
 
 #[test]

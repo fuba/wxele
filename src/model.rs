@@ -1809,6 +1809,8 @@ pub struct Sheet {
     pub visibility: SheetVisibility,
     pub cells: BTreeMap<String, Cell>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) result_ranges: BTreeMap<String, PrintArea>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) saved_formula_filter_values: BTreeMap<String, Option<String>>,
     pub widths: BTreeMap<u32, f32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -2083,6 +2085,18 @@ impl LegacyCellNote {
     }
 }
 impl Sheet {
+    pub(crate) fn check_result_range(&self, (top, left, bottom, right): PrintArea) -> crate::Result<()> {
+        if let Some((_, &(a, b, z, d))) = self.result_ranges.iter().find(|(_, area)| {
+            area.0 <= bottom && area.2 >= top && area.1 <= right && area.3 >= left
+        }) {
+            return Err(format!(
+                "{}:{} は配列数式またはデータテーブルの結果です。値を変更できません",
+                address(a, b), address(z, d)
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn chart_for_print(&self, (index, grouped): (usize, bool)) -> Option<&Chart> {
         if grouped {
             self.grouped_charts.get(index).map(|member| &member.chart)
@@ -2174,6 +2188,7 @@ impl Sheet {
             name: name.into(),
             visibility: SheetVisibility::Visible,
             cells: BTreeMap::new(),
+            result_ranges: BTreeMap::new(),
             saved_formula_filter_values: BTreeMap::new(),
             widths: BTreeMap::new(),
             automatic_column_widths: BTreeMap::new(),
@@ -8098,6 +8113,7 @@ impl Document {
         calc.set_date_system_1904(is_1904);
         let mut phonetics = std::collections::HashMap::new();
         let mut links = crate::formats::xlsx::external::OfflineLinks::default();
+        let mut range_cached = 0usize;
         let mut future_cached = 0usize;
         let mut future_missing = 0usize;
         let mut external_cached = 0usize;
@@ -8135,9 +8151,11 @@ impl Document {
                 if let Some((r, c)) = parse_address(addr) {
                     let resolved;
                     let mut value = cell.input.as_str();
+                    let result_anchor = sheet.result_ranges.get(addr)
+                        .is_some_and(|&(a, b, z, d)| a != z || b != d || !value.starts_with('='));
                     if cell.original_input.as_deref() == Some(value)
                         && cell.source_sheet_part.is_none()
-                        && crate::formats::xlsx::needs_saved_result(value)
+                        && (result_anchor || crate::formats::xlsx::needs_saved_result(value))
                         && let Some(saved) = cell.source_address.as_ref()
                             .and_then(|source| sheet.saved_formula_filter_values.get(source))
                     {
@@ -8145,10 +8163,15 @@ impl Document {
                         match saved.as_deref() {
                             Some(v) if v.starts_with('\'') || matches!(v, "TRUE" | "FALSE")
                                 || v.starts_with('#') || v.parse::<f64>().is_ok_and(f64::is_finite) => {
-                                future_cached += 1;
+                                if result_anchor {
+                                    range_cached += 1;
+                                } else {
+                                    future_cached += 1;
+                                }
                                 value = v;
                             }
-                            _ => future_missing += 1,
+                            _ if !result_anchor => future_missing += 1,
+                            _ => {}
                         }
                     } else if cell.original_input.as_deref() == Some(value)
                         && cell.source_sheet_part.is_none()
@@ -8196,6 +8219,13 @@ impl Document {
             }
         }
         if input.is_none() {
+            self.warnings.retain(|w| !w.starts_with("配列数式・データテーブル: "));
+            let groups: usize = sheets.iter().map(|s| s.result_ranges.len()).sum();
+            if groups > 0 {
+                self.warnings.push(format!(
+                    "配列数式・データテーブル: {groups} 範囲の値を保護中です。先頭セルで保存値を使用 {range_cached} 件。入力変更後は Excel で再計算してください。"
+                ));
+            }
             self.warnings.retain(|w| !w.starts_with("未対応の関数: "));
             if future_cached + future_missing > 0 {
                 self.warnings.push(format!(

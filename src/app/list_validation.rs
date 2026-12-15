@@ -199,6 +199,13 @@ impl App {
         c: u32,
         input: &str,
     ) -> crate::Result<Option<Box<Document>>> {
+        if let Content::Sheets(sheets) = &self.doc().content
+            && let Some(sheet) = sheets.get(index)
+            && !sheet.result_ranges.is_empty()
+            && !sheet.cell(r, c).map_or(input.is_empty(), |v| v.matches_editor(input, self.doc().date_system))
+        {
+            sheet.check_result_range((r, c, r, c))?;
+        }
         let Some(rules) = self.list_rules(index) else {
             return Ok(None);
         };
@@ -292,6 +299,11 @@ impl App {
         visible: Option<&std::collections::BTreeSet<u32>>,
         skip_hidden: bool,
     ) -> crate::Result<()> {
+        if let Content::Sheets(sheets) = &self.doc().content
+            && let Some(sheet) = sheets.get(index)
+        {
+            sheet.check_result_range((top, left, bottom, right))?;
+        }
         let Some(rules) = self.list_rules_for(next, index) else {
             return Ok(());
         };
