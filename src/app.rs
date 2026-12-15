@@ -1930,6 +1930,24 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn short_windows_keep_the_sheet_visible_until_home_rows_are_chosen() {
+        let mut app = app();
+        app.auto_home_rows = true;
+        let resize = |w, h| Message::PreviewViewport(iced::Size::new(w, h));
+        for (w, h, compact) in [(1280., 720., true), (1440., 900., true), (1600., 960., false)] {
+            let _ = app.update(resize(w, h));
+            assert_eq!(app.single_row_home, compact);
+        }
+        let _ = app.update(resize(1280., 720.));
+        let _ = app.update(Message::ToggleSingleRowHome);
+        let _ = app.update(resize(1440., 900.));
+        assert!(!app.single_row_home);
+        let _ = app.update(Message::ToggleSingleRowHome);
+        let _ = app.update(resize(1600., 960.));
+        assert!(app.single_row_home);
+    }
+
+    #[test]
     fn switching_home_rows_preserves_the_selection_and_formula_draft() {
         let mut app = app();
         let _ = app.update(Message::CellInput("=SUM(A3:A8)".into()));
@@ -44308,6 +44326,7 @@ pub struct App {
     data_page: crate::ui_abi::DataPage,
     ribbon_prioritize_print_titles: bool,
     single_row_home: bool,
+    auto_home_rows: bool,
     ribbon_collapsed: bool,
     drawing_details: bool,
     portable_next: bool,
@@ -44844,9 +44863,10 @@ impl App {
         }
         app.ribbon_collapsed = std::env::args().any(|a| a == "--collapsed")
             || (app.capture_path.is_none() && load_ribbon_preference());
-        app.single_row_home = app.capture_path.is_none()
-            && std::fs::read_to_string(recovery_path().with_file_name("sheet-home-single-row"))
-                .is_ok_and(|value| value.trim() == "true");
+        let saved_rows = std::fs::read_to_string(recovery_path().with_file_name("sheet-home-single-row"))
+            .ok().and_then(|value| value.trim().parse::<bool>().ok());
+        app.auto_home_rows = app.capture_path.is_none() && saved_rows.is_none();
+        app.single_row_home = app.capture_path.is_none() && saved_rows == Some(true);
         app.ui_scale = initial_ui_scale;
         if app.capture_path.is_none() {
             app.portable_next = Self::portable_preference();
@@ -45534,6 +45554,7 @@ impl App {
             data_page: Default::default(),
             ribbon_prioritize_print_titles: false,
             single_row_home: false,
+            auto_home_rows: false,
             ribbon_collapsed: false,
             drawing_details: false,
             portable_next: false,
@@ -51348,6 +51369,7 @@ impl App {
                 return reveal;
             }
             Message::ToggleSingleRowHome => {
+                self.auto_home_rows = false;
                 self.single_row_home = !self.single_row_home;
                 if !cfg!(test) && self.capture_path.is_none()
                     && let Err(error) = save_display_preference(
@@ -56507,6 +56529,9 @@ impl App {
             }
             Message::PreviewViewport(size) => {
                 self.grid_context_menu = None;
+                if self.auto_home_rows && size.height > 0. {
+                    self.single_row_home = size.height <= ui_runtime::ribbon_strip().single_row_max_height;
+                }
                 if self.preview_viewport != size {
                     if size.width < self.preview_viewport.width
                         || size.height < self.preview_viewport.height

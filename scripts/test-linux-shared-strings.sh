@@ -80,7 +80,7 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1280 800
 sleep 1
-xdotool mousemove --window "$window" 63 167 click 1
+xdotool mousemove --window "$window" 63 111 click 1
 sleep .3
 xdotool key ctrl+a
 xdotool type --delay 90 C13

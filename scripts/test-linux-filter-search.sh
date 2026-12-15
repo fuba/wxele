@@ -5,6 +5,9 @@ set -euo pipefail
 unset WAYLAND_DISPLAY
 scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
+# This scenario exercises the full two-row toolbar and its cell coordinates.
+mkdir -p "$XDG_STATE_HOME/wxele"
+printf false > "$XDG_STATE_HOME/wxele/sheet-home-single-row"
 for number in {1..48} {400..410}; do printf "Item%02d,東京%d\n" "$number" "$number"; done >"$scratch/input.csv"
 "$1" --open "$scratch/input.csv" --ribbon ホーム &
 app=$!

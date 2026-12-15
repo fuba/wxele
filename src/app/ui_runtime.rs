@@ -312,6 +312,7 @@ impl UiRuntime {
             .get_typed_func::<(), u64>(&store, "ribbon_strip_metrics")?
             .call(&mut store, ())?;
         let ribbon_strip = RibbonStrip {
+            single_row_max_height: f32::from((metrics >> 32) as u16),
             spacing: (metrics as u16).into(),
             height: u32::from((metrics >> 16) as u16),
         };
@@ -3079,6 +3080,7 @@ pub(super) fn ribbon_active_tab(
 
 #[derive(Clone, Copy)]
 pub(super) struct RibbonStrip {
+    pub single_row_max_height: f32,
     pub spacing: f32,
     pub height: u32,
 }

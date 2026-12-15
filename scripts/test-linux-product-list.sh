@@ -15,6 +15,9 @@ if [[ ${3:-} == filter125 || ${3:-} == header125 ]]; then
 fi
 scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
+# This scenario exercises the full two-row toolbar and its cell coordinates.
+mkdir -p "$XDG_STATE_HOME/wxele"
+printf false > "$XDG_STATE_HOME/wxele/sheet-home-single-row"
 book=$scratch/products.xlsx
 cp -- "$2" "$book"
 "$binary" --open "$book" --ribbon "$tab" &

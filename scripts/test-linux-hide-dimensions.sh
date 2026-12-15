@@ -10,7 +10,7 @@ export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BA
 trap 'if [[ -n ${app:-} ]]; then kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; fi; rm -rf -- "$scratch"' EXIT
 binary=$1
 select_range() {
-    xdotool mousemove --window "$window" 63 167 click 1
+    xdotool mousemove --window "$window" 63 111 click 1
     sleep 0.3
     xdotool key ctrl+a
     xdotool type --delay 85 "$1"

@@ -46,13 +46,27 @@ launch() {
 }
 for scale in 100 125 150; do
     export WINIT_X11_SCALE_FACTOR="$((scale / 100)).$((scale % 100))"
+    export XDG_STATE_HOME="$scratch/state-$scale"
     launch "$1"
-    standard=$(header)
-    click 1203 15
     single=$(header)
-    echo "$scale% standard=$standard single=$single"
     (( single <= 150 * scale / 100 && single >= 110 * scale / 100 ))
+    xdotool windowsize --sync "$window" "$((1440 * scale / 100))" "$((900 * scale / 100))"
+    sleep .55
+    [[ $(header) == "$single" ]]
+    xdotool windowsize --sync "$window" "$((1280 * scale / 100))" "$((915 * scale / 100))"
+    sleep .55
+    standard=$(header)
+    echo "$scale% standard=$standard single=$single"
     (( standard - single >= 32 * scale / 100 ))
+    xdotool windowsize --sync "$window" "$((1280 * scale / 100))" "$((720 * scale / 100))"
+    sleep .55
+    [[ $(header) == "$single" ]]
+    click 1203 15
+    [[ $(header) == "$standard" ]]
+    stop
+    launch "$1"
+    [[ $(header) == "$standard" ]]
+    click 1203 15
     stop
     launch "$1"
     [[ $(header) == "$single" ]]

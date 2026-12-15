@@ -3617,7 +3617,9 @@ pub extern "C" fn ribbon_strip_metrics() -> u64 {
         RIBBON_TAB_SPACING,
         u16::from(RIBBON_HEADER_BUTTON_HEIGHT) + 2 + u16::from(RIBBON_TAB_SCROLLBAR_WIDTH),
     ];
-    u64::from(spacing) | (u64::from(height) << 16)
+    // Keep more of the sheet visible on short desktop windows.
+    let single_row_max_height = 900_u64;
+    u64::from(spacing) | (u64::from(height) << 16) | (single_row_max_height << 32)
 }
 
 #[unsafe(no_mangle)]
@@ -5357,6 +5359,14 @@ pub extern "C" fn clipboard_button(index: u32, part: u32) -> u64 {
         line(3, 3, 3, 20),
         line(3, 20, 8, 20),
     ];
+    static VALUES: [[u8; 5]; 10] = [
+        rectangle(4, 5, 18, 18),
+        rectangle(9, 2, 8, 5),
+        line(7, 13, 10, 10), line(10, 10, 10, 19),
+        line(7, 19, 12, 19),
+        line(14, 11, 16, 10), line(16, 10, 19, 12),
+        line(19, 12, 19, 14), line(19, 14, 14, 19), line(14, 19, 19, 19),
+    ];
     static CUT: [[u8; 5]; 4] = [
         rectangle(3, 16, 6, 6),
         rectangle(17, 16, 6, 6),
@@ -5369,7 +5379,7 @@ pub extern "C" fn clipboard_button(index: u32, part: u32) -> u64 {
         Some(Cut) => ("切り取り", &CUT, 68, "切り取り"),
         Some(PasteStyles) => ("書式貼付", &TEXT_FORMAT_ICON, 48, "アプリでコピーしたセルの書式を貼り付けます"),
         Some(PasteTransposed) => ("行列入替", &TRANSPOSE, 48, "行と列を入れ替えて貼り付けます。外部テキストは値として貼り付けます"),
-        Some(PasteValues) => ("値貼付", &ZERO_ICON, 48, "値と計算結果、または外部のテキストを貼り付けます（Ctrl+Shift+V）"),
+        Some(PasteValues) => ("値貼付", &VALUES, 48, "値と計算結果、または外部のテキストを貼り付けます（Ctrl+Shift+V）"),
         None => return 0,
     };
     match part {

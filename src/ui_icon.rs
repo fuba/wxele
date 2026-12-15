@@ -63,6 +63,13 @@ impl Coverage {
     fn letter(&mut self, x: f32, y: f32, letter: u8) {
         // These display glyphs belong to the icon design and are independent of document fonts.
         let (paths, radius): (&[&[[f32; 2]]], f32) = match letter {
+            b'A' => (
+                &[
+                    &[[1., 21.], [7.5, 4.], [8.5, 4.], [15., 21.]],
+                    &[[4., 15.], [12., 15.]],
+                ],
+                1.1,
+            ),
             b'B' => (
                 &[
                     &[

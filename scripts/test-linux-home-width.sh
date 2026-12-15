@@ -8,6 +8,9 @@ unset WAYLAND_DISPLAY
 source "$WXELE_SAVE_HELPER"
 scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
+# This scenario exercises the full two-row toolbar and its cell coordinates.
+mkdir -p "$XDG_STATE_HOME/wxele"
+printf false > "$XDG_STATE_HOME/wxele/sheet-home-single-row"
 app=
 stop() {
     if [[ -n "$app" ]]; then
