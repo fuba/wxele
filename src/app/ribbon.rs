@@ -10116,6 +10116,7 @@ impl App {
                     sample_sheet.show_gridlines = false;
                     sample_sheet.show_zeros = sheet.show_zeros;
                     sample_sheet.show_formulas = sheet.show_formulas;
+                    sample_sheet.extended_sheet_lock = sheet.cells_protected();
                     sample_sheet.right_to_left = sheet.right_to_left;
                     sample_sheet.date_system = sheet.date_system;
                     sample_sheet.cells.insert(address(1, 1), cell);

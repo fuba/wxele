@@ -47,12 +47,15 @@ with zipfile.ZipFile("examples/売上集計.xlsx") as src, zipfile.ZipFile(sys.a
     for name in src.namelist():
         data = src.read(name)
         if name == "xl/styles.xml":
-            data = data.replace(b'<cellXfs count="3">', b'<cellXfs count="4">').replace(
-                b'</cellXfs>', b'<xf xfId="0" applyProtection="1"><protection locked="0"/></xf></cellXfs>')
+            data = data.replace(b'<cellXfs count="3">', b'<cellXfs count="5">').replace(
+                b'</cellXfs>', b'<xf xfId="0" applyProtection="1"><protection locked="0"/></xf>'
+                b'<xf xfId="0" applyProtection="1"><protection hidden="1"/></xf></cellXfs>')
         elif name == "xl/worksheets/wxele-sheet1.xml":
             data = (b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    b'<sheetViews><sheetView workbookViewId="0" showFormulas="1"/></sheetViews>'
                     b'<sheetData><row r="1"><c r="A1" s="3"><v>3</v></c>'
-                    b'<c r="B1"><f>A1*10</f><v>30</v></c></row></sheetData>'
+                    b'<c r="B1" s="4"><f>A1*10</f><v>30</v></c>'
+                    b'<c r="C1"><f>A1+5</f><v>8</v></c></row></sheetData>'
                     b'<sheetProtection sheet="1" objects="1" password="0AB1"/></worksheet>')
         dst.writestr(name, data)
 PY
@@ -66,12 +69,20 @@ PY
     keys Escape ctrl+s
     sleep 1
     "$binary" --inspect "$book" >"$scratch/book.json"
-    python3 - "$scratch/book.json" "$book" <<'PY'
+    "$binary" --export-print "$book" "$scratch/book.pdf"
+    python3 - "$scratch/book.json" "$book" "$scratch/book.pdf" <<'PY'
 import json, sys, zipfile, xml.etree.ElementTree as ET
 with open(sys.argv[1], encoding="utf-8") as f:
     cells = json.load(f)["content"]["Sheets"][0]["cells"]
 assert cells["A1"]["input"] == "7" and cells["A1"]["style"]["unlocked"]
 assert cells["B1"]["input"] == "=A1*10" and cells["B1"]["value"] == "70"
+assert cells["B1"]["style"]["formula_hidden"]
+import runpy
+from pathlib import Path
+pages = runpy.run_path("scripts/compare-business-prints.py")["print_pages"](Path(sys.argv[3]))
+printed = "".join(op for page in pages for op in page if isinstance(op, str))
+assert "70" in printed and "A1*10" not in printed and "=A1+5" in printed, printed
+print("Protected print:", printed)
 with zipfile.ZipFile(sys.argv[2]) as z:
     protection = ET.fromstring(z.read("xl/worksheets/wxele-sheet1.xml")).find("{*}sheetProtection")
     assert protection.get("sheet") == "1" and protection.get("password") == "0AB1"

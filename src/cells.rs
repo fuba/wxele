@@ -1854,6 +1854,33 @@ fn vertical_phonetic_shrink_keeps_mixed_script_ink_inside_the_cell() {
 }
 
 #[test]
+fn protected_formulas_render_results_in_grid_and_print_without_hiding_neighbors() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    let sheet = &mut ss[0];
+    sheet.sheet_protection = Some([1, 0, 0, 0]);
+    sheet.show_formulas = true;
+    sheet.ensure_cell(1, 1).input = "=123+456".into();
+    sheet.ensure_cell(1, 1).style.formula_hidden = true;
+    sheet.ensure_cell(1, 2).input = "=2+3".into();
+    doc.recalculate();
+    let Content::Sheets(ss) = &doc.content else { unreachable!() };
+    let mut engine = TextEngine::default();
+    let grid = sheet_draws(&ss[0], &[(1, 0., 32.)], &[(1, 0., 150.), (2, 150., 150.)], &mut engine, 1., false);
+    let pages = crate::layout::pages(&doc, &mut engine).unwrap();
+    for draws in [&grid, &pages[0].draws] {
+        let text: String = draws.iter().filter_map(|draw| match draw {
+            Draw::Glyph(g) => Some(g.unicode.as_str()),
+            _ => None,
+        }).collect();
+        assert!(text.contains("579") && text.contains("=2+3") && !text.contains("123+456"), "{text}");
+    }
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    ss[0].sheet_protection = None;
+    assert!(CellPrintOptions::editing(&ss[0]).displays_formula(ss[0].cell(1, 1).unwrap()));
+}
+
+#[test]
 fn opening_a_workbook_fits_visible_phonetics_in_automatic_rows() {
     let mut doc = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut doc.content else {
@@ -7136,6 +7163,7 @@ pub(crate) struct CellPrintOptions<'a> {
     pub suppress_fills: bool,
     pub hide_zeros: bool,
     pub show_formulas: bool,
+    pub protected: bool,
     pub whole_repeats: bool,
     pub default_gridline_color: [u8; 3],
     pub gridline_extent: Option<(u32, u32)>,
@@ -7148,13 +7176,14 @@ impl CellPrintOptions<'_> {
         Self {
             hide_zeros: !sheet.show_zeros,
             show_formulas: sheet.show_formulas,
+            protected: sheet.cells_protected(),
             default_gridline_color: [210, 216, 224],
             ..Self::default()
         }
     }
 
     pub(crate) fn displays_formula(self, cell: &Cell) -> bool {
-        self.show_formulas && cell.input.starts_with('=')
+        self.show_formulas && !(self.protected && cell.style.formula_hidden) && cell.input.starts_with('=')
     }
 
     pub(crate) fn shows_value(self, cell: &Cell) -> bool {
@@ -7239,6 +7268,7 @@ pub fn sheet_draws_with_print_errors(
         CellPrintOptions {
             errors,
             show_formulas: sheet.show_formulas,
+            protected: sheet.cells_protected(),
             ..Default::default()
         },
     )

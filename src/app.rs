@@ -33109,6 +33109,22 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn hidden_formula_selection_and_navigation_preserve_the_stored_expression() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        ss[0].extended_sheet_lock = true;
+        ss[0].ensure_cell(2, 1).style.formula_hidden = true;
+        let _ = app.update(Message::Select(2, 1));
+        assert!(app.hidden_formula_in_editor());
+        let _ = app.update(Message::GridDoubleClick(2, 1));
+        assert!(!app.grid_inline_edit);
+        let _ = app.update(Message::Select(1, 1));
+        assert!(!app.hidden_formula_in_editor());
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cell(2, 1).unwrap().input, "=2+3");
+    }
+
+    #[test]
     fn protected_input_and_clear_preserve_locked_formulas_and_allow_navigation() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
@@ -46748,6 +46764,18 @@ impl App {
         self.sheet_phonetic_emphasis_draft = None;
         self.sheet_phonetic_font.clear();
         self.sheet_phonetic_color.clear();
+    }
+
+    fn hidden_formula_in_editor(&self) -> bool {
+        let origin = self.formula_origin();
+        matches!(&self.doc().content, Content::Sheets(sheets)
+            if sheets.get(origin.sheet).is_some_and(|sheet| {
+                sheet.cells_protected()
+                    && sheet.cell(origin.selected.0, origin.selected.1).is_some_and(|cell| {
+                        cell.style.formula_hidden && cell.input.starts_with('=')
+                            && cell.input == self.cell_input
+                    })
+            }))
     }
 
     fn sync_cell(&mut self) {
@@ -72059,7 +72087,12 @@ impl App {
                 let active_cell_in_filter =
                     self.active_cell_passes_filter(sheet, filtered_rows.as_deref());
                 let editable = active_cell_in_filter && !self.doc().read_only;
-                let (formula_hint, formula_value) = if active_cell_in_filter {
+                // Keep the original input for change detection and save, but never
+                // pass a protected formula to either text widget.
+                let hidden_formula = self.hidden_formula_in_editor();
+                let (formula_hint, formula_value) = if hidden_formula {
+                    ("非表示の数式", "")
+                } else if active_cell_in_filter {
                     ("値または =数式", self.cell_input.as_str())
                 } else {
                     ("表示中のセルを選択", "")
@@ -72183,8 +72216,8 @@ impl App {
                     selected_group: self.selected_group,
                     selected_group_child: self.selected_group_child.as_deref(),
                 };
-                let inline = self.grid_inline_edit && editable;
-                let input_unchanged = sheet
+                let inline = self.grid_inline_edit && editable && !hidden_formula;
+                let input_unchanged = hidden_formula || sheet
                     .cell(self.selected.0, self.selected.1)
                     .map_or(formula_value.is_empty(), |cell| cell.matches_editor(formula_value, self.doc().date_system));
                 let pending_input = editable
@@ -77548,6 +77581,7 @@ impl canvas::Program<Message> for Grid<'_> {
             self.sheet.show_headings.hash(&mut hash);
             self.sheet.show_zeros.hash(&mut hash);
             self.sheet.show_formulas.hash(&mut hash);
+            self.sheet.cells_protected().hash(&mut hash);
             self.sheet.date_system.hash(&mut hash);
             bounds.width.to_bits().hash(&mut hash);
             bounds.height.to_bits().hash(&mut hash);

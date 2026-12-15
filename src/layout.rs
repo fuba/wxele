@@ -7637,6 +7637,7 @@ fn visible_print_occupancy(
         errors: settings.errors,
         hide_zeros: !sheet.show_zeros,
         show_formulas: sheet.show_formulas,
+        protected: sheet.cells_protected(),
         ..Default::default()
     };
     let merges: Vec<_> = sheet
@@ -13137,6 +13138,7 @@ fn sheet_area_pages(
             suppress_fills: settings.draft,
             hide_zeros: !sheet.show_zeros,
             show_formulas: sheet.show_formulas,
+            protected: sheet.cells_protected(),
             whole_repeats: true,
             gridline_extent,
             print_bounds: Some([m.left, m.top, m.left + clip_width, m.top + clip_height]),
