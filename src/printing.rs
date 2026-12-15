@@ -713,7 +713,7 @@ struct SpoolBatch {
     options: Vec<String>,
 }
 
-fn spool_page_ranges(indices: &[usize]) -> String {
+pub(crate) fn spool_page_ranges(indices: &[usize]) -> String {
     let mut ranges = Vec::new();
     for group in indices.chunk_by(|left, right| *right == *left + 1) {
         let first = group[0] + 1;

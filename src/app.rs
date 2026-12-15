@@ -5924,6 +5924,18 @@ mod format_editor_tests {
         assert_eq!(app.page_index, 1);
         let _ = app.update(Message::FindPage(true));
         assert_eq!(app.page_index, 0);
+        let _ = app.update(Message::PreviewQuery("別紙!B7".into()));
+        let _ = app.update(Message::SelectMatchingPages);
+        assert_eq!(app.preview_page_selection, [1]);
+        assert_eq!(app.print_pages_draft, "2");
+        assert_eq!(app.page_index, 1);
+        let _ = app.update(Message::PreviewQuery("A2".into()));
+        let _ = app.update(Message::SelectMatchingPages);
+        assert_eq!(app.preview_page_selection, [1]);
+        assert_eq!(app.print_pages_draft, "2");
+        assert!(app.page_find.feedback.contains("見つかりません"));
+        let _ = app.update(Message::ClearPrintPages);
+        app.page_index = 0;
         app.preview_page_selection = vec![0];
         for missing in ["B7", "別表!A1", "B4", "XFE1", "B:B"] {
             find(&mut app, missing);
@@ -17024,6 +17036,12 @@ mod format_editor_tests {
             let _ = app.update(Message::PreviewZoom(PreviewZoom(150)));
             assert_eq!(app.page_find.active, active);
         }
+        let _ = app.update(Message::PrintPagesDraft("逆順 奇数".into()));
+        let _ = app.update(Message::ApplyPrintPages);
+        let _ = app.update(Message::SelectMatchingPages);
+        assert_eq!(app.preview_page_selection, [2, 0]);
+        assert_eq!(crate::printing::output_indices(&app.print_pages_draft, 3).unwrap(), [2, 0]);
+        assert!(app.page_find.feedback.contains("2ページ"));
     }
 
     #[test]
@@ -43105,6 +43123,7 @@ pub enum Message {
     Page(i32),
     PreviewQuery(String),
     FindPage(bool),
+    SelectMatchingPages,
     PreviewAddressMode(bool),
     ClosePageFind,
     PreviewPageDraft(String),
@@ -57391,7 +57410,8 @@ impl App {
                 self.page_find.active = 0;
                 self.page_find.feedback.clear();
             }
-            Message::FindPage(reverse) => return self.find_page(reverse),
+            Message::FindPage(reverse) => return self.find_page(reverse, false),
+            Message::SelectMatchingPages => return self.find_page(false, true),
             Message::ClosePageFind => {
                 self.page_find.open = false;
                 self.page_find.hits.clear();

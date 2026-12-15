@@ -139,7 +139,13 @@ PY
             echo "Highlight pixels before and after zoom change $marked $resized"
             (( marked > 50 && resized > 50 && marked != resized ))
         fi
-        export_preview highlighted
+        # Select by query without relying on the current page command.
+        xdotool mousemove --window "$window" 470 118 sleep .2 click 1
+        sleep .7
+        xdotool getwindowname "$window" | grep -E '印刷プレビュー 2/[0-9]+（印刷対象 1ページ） — Wxele$'
+        export_preview matches
+        click_preview 410 # Clear
+        export_preview restored
         keys Escape
         sleep 0.5
         cleared=$(count_marks)
@@ -175,7 +181,8 @@ pages = runpy.run_path("scripts/compare-business-prints.py")["print_pages"]
 folder = Path(sys.argv[1])
 all_pages = pages(folder / "all.pdf")
 assert len(all_pages) == 2 and all_pages[0] != all_pages[1]
-assert pages(folder / "highlighted.pdf") == all_pages, "highlight leaked into PDF"
+assert pages(folder / "matches.pdf") == [all_pages[1]], "wrong search selection"
+assert pages(folder / "restored.pdf") == all_pages, "clearing matches did not restore all pages"
 assert pages(folder / "current.pdf") == [all_pages[1]], "preview search failed to navigate to page 2"
 print("Found the requested content on page 2 and exported the matching page.")
 CHECK
