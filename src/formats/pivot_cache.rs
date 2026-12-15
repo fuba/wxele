@@ -4299,6 +4299,24 @@ impl TableFilter {
     }
 }
 
+pub(crate) fn has_filter_conditions(filter: &Element) -> bool {
+    filter
+        .elements()
+        .filter(|column| column.local() == "filterColumn")
+        .flat_map(Element::elements)
+        .any(|condition| {
+            matches!(
+                condition.local(),
+                "filters"
+                    | "customFilters"
+                    | "dynamicFilter"
+                    | "top10"
+                    | "colorFilter"
+                    | "iconFilter"
+            )
+        })
+}
+
 // Keep the dropdowns, filter range, sort order and extension metadata intact.
 pub(crate) fn clear_filter_conditions(root: &mut Element) {
     let ns = super::xlsx::NS;
@@ -4320,7 +4338,7 @@ pub(crate) fn clear_saved_filters(doc: &mut Document, index: usize) -> Result<us
     let package = doc.package.as_deref().ok_or("元のブックがありません")?;
     let part = sheet.source_part.as_deref().ok_or("元のシートがありません")?;
     let worksheet = package.get(part)?;
-    if doc.read_only || worksheet.child("sheetProtection").is_some() {
+    if doc.read_only || (sheet.cells_protected() && !sheet.allow_auto_filter) {
         return Err("保護されたシートの絞り込みは解除できません".into());
     }
     let has_conditions = |root: &Element| -> Result<bool> {
@@ -4392,22 +4410,8 @@ pub(crate) fn calculation_tables(
             continue;
         };
         let mut classify_rows = |filter: &Element, bounds, headers| {
-            let active = filter
-                .elements()
-                .filter(|column| column.local() == "filterColumn")
-                .flat_map(Element::elements)
-                .any(|condition| {
-                    matches!(
-                        condition.local(),
-                        "filters"
-                            | "customFilters"
-                            | "dynamicFilter"
-                            | "top10"
-                            | "colorFilter"
-                            | "iconFilter"
-                    )
-                });
-            if active && !sheet.hidden_rows.is_empty() {
+            let active = has_filter_conditions(filter);
+            if active {
                 let (top, _, bottom, _) = bounds;
                 let filters = (headers == 1)
                     .then(|| table_filters(filter, bounds, sheet.date_system))
@@ -4415,9 +4419,7 @@ pub(crate) fn calculation_tables(
                 if let Some(first) = u32::checked_add(top, headers).filter(|&first| first <= bottom)
                 {
                     // Exclude both the header and any table totals from the data body.
-                    if sheet.hidden_rows.range(first..=bottom).next().is_some() {
-                        bodies.push((sheet_index, (first, bounds.1, bottom, bounds.3)));
-                    }
+                    bodies.push((sheet_index, (first, bounds.1, bottom, bounds.3)));
                     for &row in sheet.hidden_rows.range(first..=bottom) {
                         let filtered = !filters.as_ref().is_some_and(|filters| {
                             !filters.is_empty()

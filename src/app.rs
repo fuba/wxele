@@ -11195,14 +11195,29 @@ mod format_editor_tests {
     }
 
     fn saved_filter_workbook() -> Document {
+        filter_workbook_with_permissions(None, true)
+    }
+
+    fn filter_workbook_with_permissions(permission: Option<&str>, hide: bool) -> Document {
         use crate::formats::{Element, xlsx};
         let mut app = app();
         app.paste_sheet("地域\t金額\n東京\t10\n大阪\t500\n東京\t20\n東京\t100", None);
         let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
-        sheets[0].hidden_rows.extend([3, 5]);
+        if hide {
+            sheets[0].hidden_rows.extend([3, 5]);
+        } else {
+            sheets[0].ensure_cell(3, 1).input = "東京".into();
+        }
         let mut package = xlsx::write(app.doc()).unwrap();
         let part = "xl/worksheets/wxele-sheet1.xml";
         let mut sheet = package.get(part).unwrap();
+        if let Some(flag) = permission {
+            let mut protection = Element::new("sheetProtection").with("sheet", "1");
+            if !flag.is_empty() {
+                protection.set("autoFilter", flag);
+            }
+            sheet.push(protection);
+        }
         let mut filter = Element::new("autoFilter").with("ref", "A1:B5");
         let mut column = Element::new("filterColumn").with("colId", "0");
         let mut conditions = Element::new("filters");
@@ -11214,6 +11229,38 @@ mod format_editor_tests {
         let mut doc = xlsx::read(package).unwrap();
         doc.recalculate();
         doc
+    }
+
+    #[test]
+    fn protected_filter_permissions_cover_all_visible_and_hidden_records() {
+        use crate::formats::{pivot_cache, xlsx};
+        for flag in ["", "1", "true", "0", "false"] {
+            for hide in [true, false] {
+                let mut app = app();
+                app.tabs[app.active].doc = filter_workbook_with_permissions(Some(flag), hide);
+                app.sync_cell();
+                let allowed = matches!(flag, "0" | "false");
+                let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+                assert_eq!(ss[0].can_clear_saved_filters(), allowed);
+                let menu = app.grid_context_commands(&ss[0], GridContextTarget::Filter(1, 0), false);
+                assert_eq!(menu.commands[0].1, allowed);
+                let _ = app.update(Message::OpenColumnFilter(1, None));
+                let _ = app.update(Message::ColumnFilterItem(0));
+                assert_eq!(app.doc().dirty, allowed);
+                if !allowed {
+                    assert!(pivot_cache::clear_saved_filters(app.doc_mut(), 0).is_err());
+                }
+                let mut reopened = xlsx::read(xlsx::write(app.doc()).unwrap()).unwrap();
+                reopened.recalculate();
+                let Content::Sheets(ss) = &reopened.content else { unreachable!() };
+                assert!(ss[0].cells_protected());
+                assert_eq!(ss[0].allow_auto_filter, allowed);
+                assert_eq!(ss[0].worksheet_filter_active, !allowed);
+                assert_eq!(ss[0].hidden_rows.contains(&3), hide && !allowed);
+                assert_eq!(ss[0].hidden_rows.contains(&5), hide);
+                assert!(!ss[0].can_clear_saved_filters());
+            }
+        }
     }
 
     #[test]
@@ -47243,7 +47290,7 @@ impl App {
                     commands: (0..5 + count).map(|i| {
                         let enabled = match i {
                             0 => self.filter_active || (!self.doc().read_only
-                                && !sheet.saved_filter_bodies.is_empty()),
+                                && sheet.can_clear_saved_filters()),
                             1 => clear,
                             2 => start > 0,
                             3 => start + count < self.filter_values.len(),

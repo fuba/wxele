@@ -4747,6 +4747,11 @@ pub fn read(mut p: Package) -> Result<Document> {
             sheet.allow_cell_formatting = permitted("formatCells");
             sheet.allow_row_formatting = permitted("formatRows");
             sheet.allow_column_formatting = permitted("formatColumns");
+            sheet.allow_auto_filter = permitted("autoFilter");
+            // A saved criterion may currently match every row. Remember it even
+            // when recalculation can skip scanning the worksheet for hidden rows.
+            sheet.worksheet_filter_active = root.child_ns("autoFilter", NS)
+                .is_some_and(super::pivot_cache::has_filter_conditions);
             sheet.show_outline_symbols = outline_symbols_default(&root);
             if let Some(view) = root.child_ns("sheetViews", NS).and_then(|views| {
                 views

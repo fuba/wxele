@@ -148,6 +148,8 @@ run_case roster inline
 run_case roster range
 run_case unfilter sheet
 run_case unfilter table
+run_case unfilter protected-sheet
+run_case unfilter protected-table
 run_case auto-sum aggregates
 run_case auto-sum aggregate-units
 run_case auto-sum subtotals
