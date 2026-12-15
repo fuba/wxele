@@ -23061,11 +23061,14 @@ mod format_editor_tests {
         app.settings_mut().range = "A1:A110".into();
         assert!(app.build_preview(), "{}", app.status);
         assert!(app.pages.len() >= 2);
+        let total = app.pages.len();
+        assert!(app.title().ends_with(&format!("印刷プレビュー 1/{total} — Wxele")));
         app.go_to_preview_page(1);
         let _ = app.update(Message::SelectCurrentPrintPage);
         let _ = app.update(Message::PreviewCenterHorizontal(true));
         assert_eq!(app.print_pages_draft, "2");
         assert_eq!(app.preview_page_selection, [1]);
+        assert!(app.title().ends_with(&format!("印刷プレビュー 2/{total}（印刷対象 1ページ） — Wxele")));
         let before = serde_json::to_vec(app.doc()).unwrap();
         let history = app.tabs[0].undo.len();
         let _ = app.update(Message::PreviewScale(PreviewScale::Page));
@@ -51695,8 +51698,8 @@ impl App {
         if let Some(show) = &self.show {
             return format!("上映中 {} / {} — Wxele", show.position + 1, show.order.len());
         }
-        format!(
-            "{}{}{}{} — Wxele",
+        let mut title = format!(
+            "{}{}{}{}",
             if self.recovery_error.is_some() { "【自動復旧の保存失敗】" } else { "" },
             self.doc().title,
             if self.doc().dirty { " *" } else { "" },
@@ -51705,7 +51708,17 @@ impl App {
             } else {
                 ""
             }
-        )
+        );
+        if self.preview && self.page_index < self.pages.len() {
+            // Keep the original page number even for reversed and partial output.
+            let count = self.preview_page_selection.len();
+            title.push_str(&format!(" — 印刷プレビュー {}/{}", self.page_index + 1, self.pages.len()));
+            if count > 0 {
+                title.push_str(&format!("（印刷対象 {count}ページ）"));
+            }
+        }
+        title.push_str(" — Wxele");
+        title
     }
     fn event_message(event: iced::Event, status: iced::event::Status) -> Option<Message> {
         use iced::advanced::input_method::Event as ImeEvent;

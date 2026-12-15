@@ -93,7 +93,9 @@ PY
         xdotool mousemove --window "$window" 687 420 click 5
     fi
     sleep 0.8
+    xdotool getwindowname "$window" | grep -E '印刷プレビュー 2/[0-9]+ — Wxele$'
     click_preview 410 # Current page only
+    xdotool getwindowname "$window" | grep -E '印刷プレビュー 2/[0-9]+（印刷対象 1ページ） — Wxele$'
     if [[ $BOOK_EXT != find && -z ${3:-} ]]; then
         # Change horizontal centering without losing the single-page selection.
         xdotool mousemove --window "$window" 442 79 sleep 0.3 click 1
@@ -101,6 +103,7 @@ PY
     fi
     export_preview current
     click_preview 410 # Clear
+    xdotool getwindowname "$window" | grep -E '印刷プレビュー [0-9]+/[0-9]+ — Wxele$'
     export_preview all
     choose_pages() {
         xdotool mousemove --window "$window" 333 44 sleep .2 click 1

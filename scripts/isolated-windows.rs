@@ -257,10 +257,36 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
                 }
                 _ => true,
             };
-            if !click(513, 21)
+            // The next click must not run on the previous page. Do not retry a
+            // click: the current-page control becomes Clear after selection.
+            let wait_preview = |step: &str, page: usize, selected: bool, dirty: bool| {
+                if mode != "--preview-current" {
+                    return true;
+                }
+                let marker = format!("印刷プレビュー {page}/");
+                for _ in 0..60 {
+                    let caption = title(w);
+                    if caption.contains(&marker)
+                        && caption.contains("（印刷対象 1ページ）") == selected
+                        && caption.contains('*') == dirty
+                    {
+                        println!("{step}: {caption}");
+                        return true;
+                    }
+                    delay(80);
+                }
+                eprintln!("{step}: expected page {page}, selected={selected}, dirty={dirty}, got {}", title(w));
+                false
+            };
+            if !wait_preview("initial preview", 1, false, false)
+                || !click(513, 21)
+                || !wait_preview("next page", 2, false, false)
                 || !choose()
+                || !wait_preview("select current", 2, true, false)
                 || !click(687, 79)
+                || !wait_preview("center", 2, true, true)
                 || !click(209, 79)
+                || !wait_preview("orientation guard", 2, true, true)
             {
                 SetThreadDesktop(original);
                 return false;
