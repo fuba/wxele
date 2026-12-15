@@ -407,6 +407,56 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn insert_copied_rows_or_columns_is_one_edit_and_preserves_displaced_cells() {
+        use crate::sheet_edit::Axis;
+        for axis in [Axis::Row, Axis::Column] {
+            let mut app = app();
+            let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+            let s = &mut ss[0];
+            s.ensure_cell(1, 1).input = "4".into();
+            s.ensure_cell(1, 2).input = "=A1*2".into();
+            s.ensure_cell(1, 2).style.bold = true;
+            s.ensure_cell(2, 1).input = "3".into();
+            s.ensure_cell(3, 3).input = "既存".into();
+            s.ensure_cell(3, 4).input = "=C3".into();
+            app.doc_mut().recalculate();
+            app.sync_cell();
+            app.select_cells((1, 1), (2, 2));
+            let _ = app.update(Message::Copy);
+            app.select_cells((3, 3), (3, 3));
+            let history = app.tabs[0].undo.len();
+            let _ = app.update(Message::InsertCopied(axis));
+            assert_eq!(app.tabs[0].undo.len(), history + 1, "{}", app.status);
+            assert_eq!(app.selected_range(), (3, 3, 4, 4));
+            let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+            let cell = ss[0].cell(3, 4).unwrap();
+            assert_eq!(cell.input, "=C3*2");
+            assert_eq!(cell.number(), Some(8.));
+            assert!(cell.style.bold);
+            let (r, c) = if axis == Axis::Row { (5, 3) } else { (3, 5) };
+            assert_eq!(ss[0].cell(r, c).unwrap().input, "既存");
+            assert_eq!(ss[0].cell(r, c+1).unwrap().display, "既存");
+            let _ = app.update(Message::Undo);
+            let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+            assert_eq!(ss[0].cell(3, 3).unwrap().input, "既存");
+            assert_eq!(ss[0].cell(3, 4).unwrap().input, "=C3");
+        }
+    }
+
+    #[test]
+    fn insert_copied_rolls_back_when_the_copy_exceeds_the_last_column() {
+        let mut app = app();
+        app.select_cells((1, 1), (1, 2));
+        let _ = app.update(Message::Copy);
+        app.select_cells((1, 16384), (1, 16384));
+        let history = app.tabs[0].undo.len();
+        let _ = app.update(Message::InsertCopied(crate::sheet_edit::Axis::Row));
+        assert_eq!(app.tabs[0].undo.len(), history);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cell(1, 1).unwrap().input, "-1250.5");
+    }
+
+    #[test]
     fn copied_cell_menu_supports_special_paste_without_replacing_existing_commands() {
         use crate::ui_abi::GridContextCommand as C;
         use keyboard::key::Named;
@@ -424,7 +474,7 @@ mod format_editor_tests {
         let _ = app.update(Message::Copy);
         let _ = app.update(Message::Select(2, 1));
         let menu = items(&app, true);
-        assert_eq!(menu.len(), base.len() + 4);
+        assert_eq!(menu.len(), base.len() + 6);
         assert_eq!(menu.last(), Some(&(C::ClearFormatting, true)));
         assert_eq!(&menu[4..8], &[
             (C::PasteStyles, true), (C::PasteValues, true),
@@ -42479,6 +42529,7 @@ pub enum Message {
     Paste,
     PasteCellStyles,
     PasteCellFormulas,
+    InsertCopied(crate::sheet_edit::Axis),
     PasteCellValues,
     PasteTransposed,
     Pasted(Option<String>),
@@ -46638,7 +46689,11 @@ impl App {
                     };
                     Some((cmd, enabled))
                 });
-            commands.splice(index + 1..index + 1, options);
+            let insert = !self.filter_active && sheet.filtered_print_rows.is_empty();
+            commands.splice(index + 1..index + 1, options.chain([
+                (C::InsertCopiedRows, insert),
+                (C::InsertCopiedColumns, insert),
+            ]));
         }
         GridContextCommands {
             axis: axis.map(|(axis, _)| axis),
@@ -46723,6 +46778,43 @@ impl App {
     fn paste_crosses_saved_filter(&self, area: PrintArea) -> bool {
         let Content::Sheets(sheets) = &self.doc().content else { return false };
         sheets[self.sheet].filtered_print_rows.range(area.0..=area.2).next().is_some()
+    }
+
+    fn insert_copied(&mut self, axis: crate::sheet_edit::Axis) -> crate::Result<()> {
+        use crate::sheet_edit::{Action, Axis};
+        let (origin, _, buffer) = self.sheet_clipboard.as_ref()
+            .filter(|(_, _, b)| !b.cut)
+            .ok_or("挿入するセル範囲をコピーしてください")?;
+        let Content::Sheets(sheets) = &self.doc().content else { return Ok(()) };
+        if self.filter_active || !sheets[self.sheet].filtered_print_rows.is_empty() {
+            return Err("絞り込みを解除してから挿入してください".into());
+        }
+        let (top, left, _, _) = self.selected_range();
+        let area @ (_, _, bottom, right) = buffer.area_at((top, left))?;
+        let (at, count) = match axis {
+            Axis::Row => (top, bottom - top + 1),
+            Axis::Column => (left, right - left + 1),
+        };
+        // Stage both operations on a private document so failed translations,
+        // protected cells and validation errors cannot leave empty rows behind.
+        let mut next = self.doc().clone();
+        crate::sheet_edit::apply(&mut next, self.sheet, axis, Action::Insert, at, count)?;
+        buffer.paste(&mut next, self.sheet, (top, left), origin == &self.tabs[self.active].id)?;
+        next.recalculate();
+        self.validate_block_values(self.sheet, &next, area, None, false)?;
+        self.checkpoint_sheet_selection();
+        self.tabs[self.active].doc = next;
+        self.selected = (top, left);
+        self.end = (bottom, right);
+        self.conditional_selected = None;
+        self.refresh_automatic_sheet_dimensions();
+        self.sync_cell();
+        self.persist();
+        self.status = match axis {
+            Axis::Row => format!("{count}行を挿入して貼り付けました"),
+            Axis::Column => format!("{count}列を挿入して貼り付けました"),
+        };
+        Ok(())
     }
 
     fn paste_sheet(&mut self, text: &str, html: Option<&str>) {
@@ -52803,6 +52895,8 @@ impl App {
                     (C::PasteValues, GridContextTarget::Cell(_)) => Message::PasteCellValues,
                     (C::PasteTransposed, GridContextTarget::Cell(_)) => Message::PasteTransposed,
                     (C::PasteFormulas, GridContextTarget::Cell(_)) => Message::PasteCellFormulas,
+                    (C::InsertCopiedRows, GridContextTarget::Cell(_)) => Message::InsertCopied(Axis::Row),
+                    (C::InsertCopiedColumns, GridContextTarget::Cell(_)) => Message::InsertCopied(Axis::Column),
                     (C::Clear, GridContextTarget::Cell(_)) => Message::Clear,
                     (C::ClearFormatting, GridContextTarget::Cell(_)) => {
                         Message::ClearCellFormatting
@@ -54228,7 +54322,7 @@ impl App {
                 }
                 return iced::clipboard::read().map(Message::Pasted);
             }
-            Message::PasteCellStyles | Message::PasteCellValues | Message::PasteCellFormulas | Message::PasteTransposed => {
+            Message::PasteCellStyles | Message::PasteCellValues | Message::PasteCellFormulas | Message::PasteTransposed | Message::InsertCopied(_) => {
                 use crate::sheet_clipboard::PastePart;
                 let transpose = matches!(message, Message::PasteTransposed);
                 let (part, status) = if transpose {
@@ -54263,7 +54357,7 @@ impl App {
                     });
                     if !matches {
                         self.sheet_clipboard = None;
-                        if matches!(part, PastePart::Value) {
+                        if matches!(part, PastePart::Value) && !matches!(message, Message::InsertCopied(_)) {
                             external = current.map(|(text, _)| text);
                         }
                         if external.is_none() {
@@ -54274,6 +54368,12 @@ impl App {
                 }
                 let quick_entry = self.grid_quick_entry;
                 self.commit();
+                if let Message::InsertCopied(axis) = message {
+                    if let Err(error) = self.insert_copied(axis) {
+                        self.status = error;
+                    }
+                    return Task::none();
+                }
                 let mut next = self.doc().clone();
                 let filtered = match self.paste_rows() {
                     Ok(rows) => rows,

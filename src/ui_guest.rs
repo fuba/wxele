@@ -2405,6 +2405,8 @@ pub extern "C" fn grid_context_label(command: u32, row: i32, editable: i32) -> u
         PasteValues => "値のみ貼り付け",
         PasteTransposed => "行列入替で貼り付け",
         PasteFormulas => "数式・定数の貼付",
+        InsertCopiedRows => "行を挿入して貼付",
+        InsertCopiedColumns => "列を挿入して貼付",
         Clear => "内容を消去",
         ClearFormatting => "書式解除",
         Format => "セルの書式",

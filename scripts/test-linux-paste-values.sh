@@ -137,7 +137,10 @@ keys ctrl+Home Down Right Right Right
 xdotool type --delay 180 "=B2*C2"
 keys Return
 keys ctrl+b
-if [[ ${2:-} == menu-transpose ]]; then
+if [[ ${2:-} == menu-insert-rows ]]; then
+    keys ctrl+Home Down shift+Right shift+Right shift+Right ctrl+c
+    keys ctrl+Home Down Down
+elif [[ ${2:-} == menu-transpose || ${2:-} == menu-insert-columns ]]; then
     keys Up shift+Right ctrl+c
     keys ctrl+Home Down Down Right Right Right
 else
@@ -148,16 +151,19 @@ if [[ ${2:-} == formulas || ${2:-} == menu-* ]]; then
     case "$2" in
         formulas) xdotool mousemove --window "$window" 148 110 sleep .25 click 1 ;;
         menu-*)
+            anchor=340
             case "$2" in
+                menu-insert-rows) item=8; anchor=80 ;;
+                menu-insert-columns) item=9 ;;
                 menu-styles) item=4 ;;
                 menu-values) item=5 ;;
                 menu-transpose) item=6 ;;
                 menu-formulas) item=7 ;;
                 *) exit 2 ;;
             esac
-            xdotool mousemove --window "$window" 340 224 sleep .2 click 3
+            xdotool mousemove --window "$window" "$anchor" 224 sleep .2 click 3
             sleep .4
-            xdotool mousemove --window "$window" 395 "$((224 + 4 + 34 * item + 17))" sleep .2 click 1
+            xdotool mousemove --window "$window" "$((anchor + 55))" "$((224 + 4 + 34 * item + 17))" sleep .2 click 1
             ;;
     esac
     sleep .6
@@ -174,8 +180,17 @@ if [[ ${2:-} == formulas || ${2:-} == menu-* ]]; then
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as f:
     cells = json.load(f)["content"]["Sheets"][0]["cells"]
-assert cells["D2"]["input"] == "=B2*C2" and not cells["D2"]["style"]["bold"]
+source = "F2" if sys.argv[2] == "menu-insert-columns" else "D2"
+assert cells[source]["input"] == "=B2*C2" and not cells[source]["style"]["bold"]
+if sys.argv[2] == "menu-insert-rows":
+    assert cells["A3"]["value"] == "鉛筆" and cells["A4"]["value"] == "定規"
+    assert cells["D4"]["input"] == "99" and cells["D4"]["style"]["bold"]
+if sys.argv[2] == "menu-insert-columns":
+    assert cells["E3"]["input"] == "77" and cells["G2"]["input"] == "77"
+    assert cells["F3"]["input"] == "99" and cells["F3"]["style"]["bold"]
 expected = {
+    'menu-insert-rows': ('=B3*C3', '360', False),
+    'menu-insert-columns': ('=B3*C3', '500', False),
     'menu-styles': ('99', '99', False),
     'menu-values': ('360', '360', True),
     'menu-transpose': ('=B3*C3', '500', False),
