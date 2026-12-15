@@ -16857,6 +16857,9 @@ impl App {
                     !self.find.is_empty(),
                     self.doc().read_only,
                 ).collect();
+                let wildcard_option = controls.iter().copied().find_map(|(item, enabled)| {
+                    matches!(item, S::Wildcards).then_some(enabled)
+                });
                 let case_option = controls.iter().copied().find_map(|(item, enabled)| {
                     matches!(item, S::IgnoreCase).then_some(enabled)
                 });
@@ -16896,7 +16899,7 @@ impl App {
                                     query.into()
                                 }
                             }
-                            S::BookSearch | S::VisibleCells | S::IgnoreCase => widget::Space::new().into(),
+                            S::BookSearch | S::VisibleCells | S::IgnoreCase | S::Wildcards => widget::Space::new().into(),
                             S::Replacement => {
                                 let spec = ui_runtime::search_field(item);
                                 let replacement = text_input(&spec.label, &self.replacement)
@@ -16935,15 +16938,26 @@ impl App {
                                         .on_toggle_maybe(enabled.then_some(action)),
                                     &spec.hint,
                                 );
-                                if matches!(item, S::SheetWidth) && let Some(enabled) = case_option {
-                                    let spec = ui_runtime::search_field(S::IgnoreCase);
+                                let below = match item {
+                                    S::SheetWidth => case_option.map(|enabled| (
+                                        S::IgnoreCase, enabled, self.search_ignore_case,
+                                        Message::SearchIgnoreCase as fn(bool) -> Message,
+                                    )),
+                                    S::SkipFormulas => wildcard_option.map(|enabled| (
+                                        S::Wildcards, enabled, self.search_wildcards,
+                                        Message::SearchWildcards as fn(bool) -> Message,
+                                    )),
+                                    _ => None,
+                                };
+                                if let Some((control, enabled, checked, action)) = below {
+                                    let spec = ui_runtime::search_field(control);
                                     column![
                                         option,
-                                        hint(checkbox(self.search_ignore_case)
+                                        hint(checkbox(checked)
                                             .label(&spec.label)
                                             .size(spec.height)
                                             .text_size(spec.text_size)
-                                            .on_toggle_maybe(enabled.then_some(Message::SearchIgnoreCase)),
+                                            .on_toggle_maybe(enabled.then_some(action)),
                                             &spec.hint),
                                     ].spacing(6).into()
                                 } else {

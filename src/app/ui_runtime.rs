@@ -8083,6 +8083,7 @@ mod tests {
                 (SheetWidth as u8, true),
                 (VisibleCells as u8, true),
                 (IgnoreCase as u8, true),
+                (Wildcards as u8, true),
             ]
         );
         assert_eq!(search_button(ReplaceAll).label, "全置換");

@@ -1589,10 +1589,11 @@ pub enum SearchControl {
     SlideWidth,
     VisibleCells,
     IgnoreCase,
+    Wildcards,
 }
 
 impl SearchControl {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Query,
         Self::FindNext,
         Self::Replacement,
@@ -1610,6 +1611,7 @@ impl SearchControl {
         Self::SlideWidth,
         Self::VisibleCells,
         Self::IgnoreCase,
+        Self::Wildcards,
     ];
 }
 

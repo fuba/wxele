@@ -108,6 +108,7 @@ run_case convert-dates tsv
 run_case filtered-summary details
 run_case filtered-summary hours
 run_case search-options case
+run_case search-options wildcard
 run_case search-options visible
 run_case search-options width
 run_case single-row-home

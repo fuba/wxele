@@ -16,6 +16,7 @@ pub(crate) struct Search<'a> {
     whole: bool,
     ignore_width: bool,
     caseless: Option<regex::Regex>,
+    wildcard: Option<regex::Regex>,
 }
 
 impl<'a> Search<'a> {
@@ -25,7 +26,7 @@ impl<'a> Search<'a> {
         } else {
             Cow::Borrowed(needle)
         };
-        Self { needle, canonical, whole: false, ignore_width: false, caseless: None }
+        Self { needle, canonical, whole: false, ignore_width: false, caseless: None, wildcard: None }
     }
 
     pub(crate) fn ignore_width(mut self, enabled: bool) -> Self {
@@ -54,15 +55,81 @@ impl<'a> Search<'a> {
 
     // Compile once per search, after normalizing the literal query.
     pub(crate) fn sheet_options(
-        self, width: bool, whole: bool, ignore_case: bool,
+        self, width: bool, whole: bool, ignore_case: bool, wildcards: bool,
     ) -> Result<Self, regex::Error> {
         let mut search = self.ignore_width(width).whole_cell(whole);
-        if ignore_case {
+        if wildcards {
+            // Frame each grapheme so that ? cannot split a combining sequence
+            // or a joined emoji. Only the two wildcard operators emit regex.
+            let mut pattern = String::new();
+            if whole {
+                pattern.push_str(r"\A");
+            }
+            let mut chars = search.needle.graphemes(true).peekable();
+            while let Some(cluster) = chars.next() {
+                match cluster {
+                    "*" => {
+                        pattern.push_str(r"(?:\x00[^\x00\x02]*\x02)*");
+                        while chars.next_if_eq(&"*").is_some() {}
+                    }
+                    "?" => pattern.push_str(r"\x00[^\x00\x02]*\x02"),
+                    literal => {
+                        let literal = if literal == "~" {
+                            chars.next_if(|c| matches!(*c, "*" | "?" | "~")).unwrap_or("~")
+                        } else {
+                            literal
+                        };
+                        let mut framed = String::new();
+                        Self::frame(&mut framed, literal.chars());
+                        pattern.push_str(&regex::escape(&framed));
+                    }
+                }
+            }
+            if whole {
+                pattern.push_str(r"\z");
+            }
+            search.wildcard = Some(regex::RegexBuilder::new(&pattern)
+                .case_insensitive(ignore_case)
+                .build()?);
+        } else if ignore_case {
             search.caseless = Some(regex::RegexBuilder::new(&regex::escape(&search.needle))
                 .case_insensitive(true)
                 .build()?);
         }
         Ok(search)
+    }
+
+    fn frame(out: &mut String, chars: impl Iterator<Item = char>) {
+        out.push('\0');
+        for c in chars {
+            if c <= '\x02' {
+                out.push('\x01');
+                out.push((b'0' + c as u8) as char);
+            } else {
+                out.push(c);
+            }
+        }
+        out.push('\x02');
+    }
+
+    fn wildcard_ranges(&self, pattern: &regex::Regex, text: &str, first: bool) -> Vec<Range<usize>> {
+        let mut framed = String::with_capacity(text.len());
+        let mut offsets = Vec::new();
+        for (start, cluster) in text.grapheme_indices(true) {
+            offsets.push((framed.len(), start));
+            if self.ignore_width {
+                Self::frame(&mut framed, Self::fold_width(cluster));
+            } else {
+                Self::frame(&mut framed, cluster.nfc());
+            }
+        }
+        offsets.push((framed.len(), text.len()));
+        let original = |i| offsets.binary_search_by_key(&i, |p| p.0).ok().map(|n| offsets[n].1);
+        pattern.find_iter(&framed)
+            .filter(|m| !m.is_empty())
+            .take(if first { 1 } else { usize::MAX })
+            .filter_map(|m| Some(original(m.start())?..original(m.end())?))
+            .collect()
     }
 
     fn matches<'b>(&'b self, text: &'b str) -> impl Iterator<Item = (usize, &'b str)> + 'b {
@@ -120,6 +187,9 @@ impl<'a> Search<'a> {
         if self.needle.is_empty() {
             return Vec::new();
         }
+        if let Some(pattern) = &self.wildcard {
+            return self.wildcard_ranges(pattern, text, false);
+        }
         if self.whole {
             return self.equals(text).then_some(0..text.len()).into_iter().collect();
         }
@@ -175,6 +245,9 @@ impl<'a> Search<'a> {
         if self.needle.is_empty() {
             return false;
         }
+        if let Some(pattern) = &self.wildcard {
+            return !self.wildcard_ranges(pattern, text, true).is_empty();
+        }
         if self.whole {
             return self.equals(text);
         }
@@ -190,13 +263,13 @@ impl<'a> Search<'a> {
 
 #[test]
 fn caseless_sheet_literals_keep_unicode_source_offsets() {
-    let search = Search::new("a.+é", true).sheet_options(true, false, true).unwrap();
+    let search = Search::new("a.+é", true).sheet_options(true, false, true, false).unwrap();
     let text = "👩‍💻 Ａ．＋E\u{301} Axyé a.+é 葛\u{e0100}";
     assert_eq!(search.replace(text, "品").unwrap(), "👩‍💻 品 Axyé 品 葛\u{e0100}");
-    let whole = Search::new("σ", true).sheet_options(false, true, true).unwrap();
+    let whole = Search::new("σ", true).sheet_options(false, true, true, false).unwrap();
     assert!(whole.contains("ς"));
     assert!(!whole.contains("Σ2"));
-    let search = Search::new("s", true).sheet_options(false, false, true).unwrap();
+    let search = Search::new("s", true).sheet_options(false, false, true, false).unwrap();
     assert_eq!(search.replace("ſS商品", "s").unwrap(), "ss商品");
 }
 
@@ -225,4 +298,18 @@ fn width_matching_preserves_unrelated_compatibility_chars_and_graphemes() {
     assert!(!fold("👩").contains("👩‍💻"));
     assert!(fold("ﾊﾟﾝ").whole_cell(true).contains("パン"));
     assert_eq!(fold("Ａ ガ").replace("①A　ｶﾞ👩‍💻Ａ ガ㍿", "本").unwrap(), "①本👩‍💻本㍿");
+}
+
+#[test]
+fn sheet_wildcards_use_source_graphemes_and_literal_replacements() {
+    let query = |q, whole| Search::new(q, true).sheet_options(true, whole, true, true).unwrap();
+    let search = query("店?-?", false);
+    assert_eq!(search.replace("a店👩‍💻-ｶﾞ 店e\u{301}-Z", "$1").unwrap(), "a$1 $1");
+    assert!(query("Ａ**?Z", true).contains("a\n👩‍💻z"));
+    assert!(!query("A?Z", true).contains("a\n👩‍💻z"));
+    assert!(query("~*~?~~", true).contains("*?~"));
+    assert!(!query("?", false).contains(""));
+    assert_eq!(query("*", false).replace("東京\n大阪", "x").unwrap(), "x");
+    assert_eq!(query("?", false).replace("\0\x01\x02", "x").unwrap(), "xxx");
+    assert!(!query("a.+", false).contains("abc"));
 }

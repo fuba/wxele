@@ -22,13 +22,16 @@ other = sheet.replace("Tokyo2","Tokyo3").replace("Tokyo","Osaka")
 for row in (5, 6):
     extra = f'<row r="{row}"><c r="A{row}" t="inlineStr"><is><t>Osaka</t></is></c></row>'
     other = other.replace("</sheetData>", extra + "</sheetData>")
-if os.environ["SEARCH_MODE"] == "visible":
+if os.environ["SEARCH_MODE"] in ("visible", "wildcard"):
     other = other.replace('<sheetData>', '<cols><col min="2" max="2" hidden="1"/></cols><sheetData>')
     other = other.replace('</sheetData>', """
     <row r="7" hidden="1"><c r="A7" t="inlineStr"><is><t>Osaka</t></is></c></row>
     <row r="8" hidden="1"><c r="A8" t="inlineStr"><is><t>Tokyo</t></is></c></row>
     <row r="9"><c r="B9" t="inlineStr"><is><t>Tokyo</t></is></c></row>
     </sheetData>""")
+if os.environ["SEARCH_MODE"] == "wildcard":
+    sheet = sheet.replace("<t>Tokyo", "<t>T👩‍💻kyo")
+    other = other.replace("<t>Osaka</t>", "<t>O🇯🇵aka</t>")
 if os.environ["SEARCH_MODE"] == "width":
     sheet = sheet.replace("<t>Tokyo", "<t>Ｔｏｋｙｏ")
     other = other.replace("<t>Osaka", "<t>Ｏｓａｋａ")
@@ -56,19 +59,24 @@ field() {
     xdotool type --delay 80 "$2"
     sleep 0.3
 }
-if [[ $SEARCH_MODE == width ]]; then click 895 56; fi
-if [[ $SEARCH_MODE == visible ]]; then click 290 84; fi
+if [[ $SEARCH_MODE == width ]]; then click 921 56; fi
+if [[ $SEARCH_MODE == visible || $SEARCH_MODE == wildcard ]]; then click 290 84; fi
 tokyo=Tokyo
 osaka=Osaka
+if [[ $SEARCH_MODE == wildcard ]]; then
+    click 795 80
+    tokyo='T?k*o'
+    osaka='O?*a'
+fi
 if [[ $SEARCH_MODE == case ]]; then
-    click 895 80
+    click 921 80
     tokyo=tOKyo
     osaka=oSAka
 fi
 field 95 "$tokyo" 55
 field 340 Kyoto 55
 click 713 67
-click 795 67
+click 795 56
 click 660 67
 # Partial replacement now touches only A2. A3 and A4 contain formulas.
 click 713 67
@@ -100,10 +108,11 @@ print(actual)
 assert actual==["Kyoto","Osaka2",'="Tokyo"','="Tokyo2"']
 other=[sheets[1]["cells"][f"A{i}"]["input"] for i in range(1,5)]
 print(other)
-assert sheets[1]["cells"]["A5"]["input"]==("Ｏｓａｋａ" if os.environ["SEARCH_MODE"]=="width" else "Osaka")
+expected = {"width": "Ｏｓａｋａ", "wildcard": "O🇯🇵aka"}.get(os.environ["SEARCH_MODE"], "Osaka")
+assert sheets[1]["cells"]["A5"]["input"] == expected
 assert sheets[1]["cells"]["A6"]["input"]=="Nara"
-if os.environ["SEARCH_MODE"] == "visible":
-    assert [sheets[1]["cells"][ref]["input"] for ref in ("A7","A8","B9")] == ["Osaka","Tokyo","Tokyo"]
+if os.environ["SEARCH_MODE"] in ("visible", "wildcard"):
+    assert [sheets[1]["cells"][ref]["input"] for ref in ("A7","A8","B9")] == [expected,"Tokyo","Tokyo"]
 assert other==["Kobe","Ｏｓａｋａ3" if os.environ["SEARCH_MODE"]=="width" else "Osaka3",'="Osaka"','="Osaka3"']
 PY
 ISOLATED

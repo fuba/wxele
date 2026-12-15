@@ -593,6 +593,33 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn wildcard_replace_preserves_quoted_identifiers_and_excluded_cells() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].ensure_cell(2, 1).input = "'店👩‍💻-01".into();
+        ss[0].ensure_cell(3, 1).input = "店長-02".into();
+        ss[0].ensure_cell(4, 1).input = "=\"店長-03\"".into();
+        app.doc_mut().recalculate();
+        app.find = "店?-0*".into();
+        app.replacement = "001".into();
+        let _ = app.update(Message::FindNext);
+        assert_eq!(app.selected, (1, 1));
+        let _ = app.update(Message::SearchWildcards(true));
+        let _ = app.update(Message::SearchSkipFormulas(true));
+        let _ = app.update(Message::FindNext);
+        assert_eq!(app.selected, (2, 1));
+        let _ = app.update(Message::ReplaceSheet);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["A2"].input, "'001");
+        assert_eq!(ss[0].cells["A3"].input, "001");
+        assert_eq!(ss[0].cells["A4"].input, "=\"店長-03\"");
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["A2"].input, "'店👩‍💻-01");
+        assert_eq!(ss[0].cells["A3"].input, "店長-02");
+    }
+
+    #[test]
     fn sheet_case_normalization_requires_opt_in_and_can_be_undone() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
@@ -43441,6 +43468,7 @@ pub enum Message {
     SearchWholeCell(bool),
     SearchSheetWidth(bool),
     SearchIgnoreCase(bool),
+    SearchWildcards(bool),
     SearchSlideWidth(bool),
     SearchBook(bool),
     SearchSkipFormulas(bool),
@@ -45188,6 +45216,7 @@ pub struct App {
     search_whole_cell: bool,
     search_sheet_width: bool,
     search_ignore_case: bool,
+    search_wildcards: bool,
     search_slide_width: bool,
     search_book: bool,
     search_skip_formulas: bool,
@@ -46380,6 +46409,7 @@ impl App {
             search_whole_cell: false,
             search_sheet_width: false,
             search_ignore_case: false,
+            search_wildcards: false,
             search_slide_width: false,
             search_book: false,
             search_skip_formulas: false,
@@ -55544,6 +55574,7 @@ impl App {
             Message::SearchBook(enabled) => self.search_book = enabled,
             Message::SearchWholeCell(enabled) => self.search_whole_cell = enabled,
             Message::SearchIgnoreCase(enabled) => self.search_ignore_case = enabled,
+            Message::SearchWildcards(enabled) => self.search_wildcards = enabled,
             Message::SearchSheetWidth(enabled) => self.search_sheet_width = enabled,
             Message::SearchSlideWidth(enabled) => self.search_slide_width = enabled,
             Message::SearchVisibleCells(enabled) => self.search_visible_cells = enabled,
@@ -55581,11 +55612,12 @@ impl App {
                     Kind::Document => unreachable!(),
                 };
                 let ignore_case = self.doc().kind() == Kind::Spreadsheet && self.search_ignore_case;
-                if !self.find.is_empty() && (width || ignore_case || self.find != self.replacement) {
+                let wildcards = self.doc().kind() == Kind::Spreadsheet && self.search_wildcards;
+                if !self.find.is_empty() && (width || ignore_case || wildcards || self.find != self.replacement) {
                     let (find, replacement) = (self.find.clone(), self.replacement.clone());
                     let whole = self.doc().kind() == Kind::Spreadsheet && self.search_whole_cell;
                     let Ok(search) = crate::text_search::Search::new(&find, true)
-                        .sheet_options(width, whole, ignore_case) else {
+                        .sheet_options(width, whole, ignore_case, wildcards) else {
                         self.status = "検索語が長すぎます。短くして再検索してください".into();
                         return Task::none();
                     };
@@ -55626,7 +55658,7 @@ impl App {
                                 if self.search_skip_formulas && cell.input.starts_with('=') {
                                     continue;
                                 }
-                                let quoted = self.search_whole_cell && cell.input.starts_with('\'');
+                                let quoted = (whole || wildcards) && cell.input.starts_with('\'');
                                 let source = if quoted { &cell.input[1..] } else { &cell.input };
                                 let Some((mut input, mut ranges)) =
                                     search.replace_with_ranges(source, &replacement)
@@ -71254,7 +71286,7 @@ impl App {
         let search = crate::text_search::Search::new(&self.find, true);
         if let Content::Sheets(ss) = &self.doc().content {
             let Ok(search) = search.sheet_options(
-                self.search_sheet_width, self.search_whole_cell, self.search_ignore_case,
+                self.search_sheet_width, self.search_whole_cell, self.search_ignore_case, self.search_wildcards,
             ) else {
                 self.status = "検索語が長すぎます。短くして再検索してください".into();
                 return Task::none();
@@ -71272,7 +71304,7 @@ impl App {
                     if self.search_skip_formulas && cell.input.starts_with('=') {
                         continue;
                     }
-                    let source = if self.search_whole_cell {
+                    let source = if self.search_whole_cell || self.search_wildcards {
                         cell.input.strip_prefix('\'').unwrap_or(&cell.input)
                     } else {
                         &cell.input
