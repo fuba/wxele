@@ -217,6 +217,75 @@ impl App {
         }));
     }
 
+    pub(super) fn paste_word_table_cells(
+        &mut self, target: usize, text: &str,
+    ) -> crate::Result<bool> {
+        if self.doc().read_only || self.preview || self.browser
+            || self.document_paragraph_index() != Some(target)
+        {
+            return Err("編集できる表のセルを選択してください".into());
+        }
+        let values = crate::sheet_clipboard::rectangular_text(text)?;
+        let plan = self.word_table_plan().ok_or("表のセルを選択してください")?;
+        let table = table_near(&plan, target).ok_or("貼り付け先の表がありません")?;
+        let (top, left) = table.rows.iter().enumerate().find_map(|(index, row)| {
+            row.cells.iter().find(|c| c.paragraphs.contains(&target))
+                .map(|c| (index, c.column))
+        }).ok_or("貼り付け先のセルを選択してください")?;
+        let height = values.len();
+        let width = values[0].len();
+        let rows = table.rows.get(top..top + height).ok_or("貼り付け先の表に行が足りません")?;
+        let Content::Text(previous) = &self.doc().content else { return Ok(false) };
+        if previous.len() != plan.paragraphs {
+            return Err("表の段落構成が変更されています".into());
+        }
+        // Work on a copy and synchronize all changed runs in one pass. A field
+        // or protected run in the final cell must leave earlier cells intact.
+        let mut next = self.doc().clone();
+        let Content::Text(paragraphs) = &mut next.content else { return Ok(false) };
+        let mut changed = false;
+        for (row, inputs) in rows.iter().zip(values) {
+            let mut cells = row.cells.iter().skip_while(|cell| cell.column < left);
+            for (offset, value) in inputs.into_iter().enumerate() {
+                let cell = cells.next().ok_or("貼り付け先の表に列が足りません")?;
+                if cell.column != left + offset || cell.span != 1 || cell.row_span != 1
+                    || cell.continuation
+                {
+                    return Err("結合セルを含まない範囲に貼り付けてください".into());
+                }
+                let old = inline_value(previous, cell).ok_or("単一段落のセルに貼り付けてください")?;
+                if value.chars().any(char::is_control) {
+                    return Err("セル内の改行やタブを含む範囲は貼り付けられません".into());
+                }
+                if value != old {
+                    paragraphs[cell.paragraphs.start].text = value;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return Ok(false);
+        }
+        next.dirty = true;
+        formats::docx_text_edit::synchronize_table_cells(self.doc(), &mut next)?;
+        self.checkpoint(false);
+        *self.doc_mut() = next;
+        self.sync();
+        let line = match &self.doc().content {
+            Content::Text(p) => p[..target].iter()
+                .map(|p| 1 + p.text.bytes().filter(|&b| b == b'\n').count()).sum(),
+            _ => unreachable!(),
+        };
+        self.editor.move_to(text_editor::Cursor {
+            position: text_editor::Position { line, column: 0 },
+            selection: None,
+        });
+        self.sync_paragraph_format();
+        self.status = format!("表の {height} 行 × {width} 列に値を貼り付けました");
+        self.persist();
+        Ok(true)
+    }
+
     pub(super) fn word_table_tab_key(&self, backwards: bool) -> Task<Message> {
         widget::operation::is_focused(CELL_INPUT)
             .map(move |focused| Message::WordTableCellStep { backwards, focused })
@@ -336,6 +405,14 @@ impl App {
                     .size(spec.label_text_size))
                 .push(jump("次へ", next))
                 .push(jump("末尾", last));
+        }
+        if !self.doc().read_only && !self.preview && !self.browser {
+            let active = table.rows[active_row].cells.iter()
+                .any(|cell| cell.paragraphs.contains(&current) && !cell.continuation);
+            heading = heading.push(button(text("範囲貼付").size(spec.label_text_size))
+                .padding([2, 7])
+                .style(button::secondary)
+                .on_press_maybe(active.then_some(Message::PasteWordTableCells(current))));
         }
         let mut grid = column![].spacing(spec.cell_spacing);
         for row_number in window {

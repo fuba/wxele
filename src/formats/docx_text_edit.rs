@@ -30,6 +30,65 @@ pub(crate) fn synchronize(
 ) -> bool {
     synchronize_edit(doc, previous, None)
 }
+/// Validate a rectangular edit against the current document, including
+/// unsaved typing, before committing any change to the table.
+pub(crate) fn synchronize_table_cells(
+    original: &crate::model::Document,
+    staged: &mut crate::model::Document,
+) -> crate::Result<()> {
+    use crate::model::Content;
+    let (Content::Text(old), Content::Text(new)) = (&original.content, &staged.content) else {
+        return Err("文書の表を選択してください".into());
+    };
+    let root = super::docx::write(original)?.get("word/document.xml")?;
+    let mut source = Vec::new();
+    super::docx::body_paragraphs(root.child_ns("body", W).ok_or("文書の本文がありません")?, &mut source);
+    if source.len() != old.len() || new.len() != old.len() {
+        return Err("表の段落構成が変更されています".into());
+    }
+    let mut ranges = vec![Vec::new(); old.len()];
+    for (i, ((before, after), node)) in old.iter().zip(new).zip(source.iter()).enumerate() {
+        if before.text == after.text {
+            continue;
+        }
+        // Empty cells often have no text runs at all. Allow ordinary empty
+        // paragraphs, but never synthesize text inside a field or drawing.
+        let safe = if before.text.is_empty() {
+            node.elements().all(|e| e.namespace_uri() == Some(W) && match e.local() {
+                "pPr" => true,
+                "r" => e.elements().all(|child| child.namespace_uri() == Some(W)
+                    && matches!(child.local(), "rPr" | "t")),
+                _ => false,
+            })
+        } else {
+            editable_text(node, &before.text, false)
+        };
+        if !safe {
+            return Err("セルの書式やフィールドを保持できないため貼り付けを中止しました".into());
+        }
+        ranges[i].push(0..before.text.len());
+    }
+    if !fields_allow_replacement(&source, old, &ranges) {
+        return Err("フィールドを含む範囲には貼り付けできません".into());
+    }
+    // The regular writer can create the first run in a blank cell and
+    // preserve the existing paragraph and cell properties.
+    let package = super::docx::write(staged)?;
+    let root = package.get("word/document.xml")?;
+    let mut written = Vec::new();
+    super::docx::body_paragraphs(root.child_ns("body", W).ok_or("文書の本文がありません")?, &mut written);
+    if written.len() != new.len()
+        || written.iter().zip(new).any(|(p, model)| super::docx::paragraph_text(p) != model.text)
+    {
+        return Err("表の内容を保存できないため貼り付けを中止しました".into());
+    }
+    let bytes = package.parts.get("word/document.xml").ok_or("文書の本文がありません")?;
+    staged.word_document_xml = Some(std::sync::Arc::new(
+        String::from_utf8(bytes.clone()).map_err(|e| e.to_string())?,
+    ));
+    Ok(())
+}
+
 pub(crate) fn synchronize_edit(
     doc: &mut crate::model::Document,
     previous: &[crate::model::Paragraph],

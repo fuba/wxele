@@ -2774,6 +2774,18 @@ fn full_paste_rejects_splitting_a_vertical_merge_without_writing_cells() {
 }
 
 /// Parse quoted TSV, preserving embedded newlines, quotes and trailing empty rows.
+// An omitted field must not erase a cell in an existing report.
+pub(crate) fn rectangular_text(text: &str) -> Result<Vec<Vec<String>>> {
+    if text.is_empty() {
+        return Err("貼り付けるテキストがありません".into());
+    }
+    let rows = parse_record(text, '\t', false)?;
+    if rows.is_empty() || rows[0].is_empty() || rows.iter().any(|row| row.len() != rows[0].len()) {
+        return Err("各行の列数が同じ範囲をコピーしてください".into());
+    }
+    Ok(rows)
+}
+
 pub fn parse_text(text: &str) -> Result<Vec<Vec<String>>> {
     parse_delimited(text, '\t')
 }

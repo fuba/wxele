@@ -19460,6 +19460,47 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn word_table_range_paste_preserves_neighbors_and_undoes_in_one_step() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Document));
+        let _ = app.update(Message::WordTableSize(false, "3".into()));
+        let _ = app.update(Message::WordTableSize(true, "3".into()));
+        let _ = app.update(Message::InsertWordTable);
+        let _ = app.update(Message::WordTableCellFocus(1));
+        let _ = app.update(Message::WordTableCellInput(1, "見出し".into()));
+        let _ = app.update(Message::WordTableCellFocus(5));
+        let before = app.doc().text();
+        let history = app.tabs[app.active].undo.len();
+        for invalid in ["a\tb\tc", "a\nb\nc", "a\tb\nc", "a\tb\nc\t\"二\n行\""] {
+            assert!(app.paste_word_table_cells(5, invalid).is_err(), "{invalid}");
+            assert_eq!(app.doc().text(), before);
+            assert_eq!(app.tabs[app.active].undo.len(), history);
+        }
+        let tsv = "日本語🦀\t0012\r\nTiếng Việt\t=1+2\r\n";
+        assert!(app.paste_word_table_cells(5, tsv).unwrap());
+        assert_eq!(app.document_paragraph_index(), Some(5));
+        assert!(!app.paste_word_table_cells(5, tsv).unwrap());
+        assert_eq!(app.tabs[app.active].undo.len(), history + 1);
+        let Content::Text(p) = &app.doc().content else { unreachable!() };
+        assert_eq!(p[1].text, "見出し");
+        assert_eq!(p[5].text, "日本語🦀");
+        assert_eq!(p[6].text, "0012");
+        assert_eq!(p[7].text, "");
+        assert_eq!(p[8].text, "Tiếng Việt");
+        assert_eq!(p[9].text, "=1+2");
+        let after = app.doc().text();
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.doc().text(), before);
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.doc().text(), after);
+        let mut merged = vertical_table_app();
+        let _ = merged.update(Message::WordTableCellFocus(1));
+        let old = merged.doc().text();
+        assert!(merged.paste_word_table_cells(1, "x\ty").is_err());
+        assert_eq!(merged.doc().text(), old);
+    }
+
+    #[test]
     fn tab_at_end_of_word_table_appends_one_row_and_moves_before_trailing_text() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Document));
@@ -43216,6 +43257,7 @@ pub enum Message {
     WordTableRow(WordTableRowEdit),
     WordTableCellFocus(usize),
     WordTableCellInput(usize, String),
+    PasteWordTableCells(usize),
     WordTableCellStep {
         backwards: bool,
         focused: bool,
@@ -59193,6 +59235,30 @@ impl App {
             }
             Message::WordTableCellFocus(paragraph) => {
                 return self.jump_to_word_table_cell(paragraph);
+            }
+            Message::PasteWordTableCells(target) => {
+                if self.doc().read_only || self.preview || self.browser
+                    || self.document_paragraph_index() != Some(target)
+                {
+                    return Task::none();
+                }
+                let text = if self.capture_path.is_some() {
+                    self.sheet_clipboard.as_ref().map(|(_, _, copy)| copy.text().to_owned())
+                } else {
+                    if self.native_clipboard.is_none() {
+                        self.native_clipboard = arboard::Clipboard::new().ok();
+                    }
+                    self.native_clipboard.as_mut().and_then(|c| c.get().text().ok())
+                };
+                let Some(text) = text else {
+                    self.status = "表計算の範囲かタブ区切りの表をコピーしてください".into();
+                    return Task::none();
+                };
+                match self.paste_word_table_cells(target, &text) {
+                    Ok(true) => return self.jump_to_word_table_cell(target),
+                    Ok(false) => self.status = "貼り付け先と同じ内容です".into(),
+                    Err(error) => self.status = error,
+                }
             }
             Message::WordTableCellInput(paragraph, value) => {
                 self.edit_word_table_cell(paragraph, value);

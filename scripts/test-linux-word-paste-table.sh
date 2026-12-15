@@ -212,6 +212,13 @@ PICKER
     for book in "$scratch/edited.docx" "$TABLE_DOC"; do
         launch "$book" ホーム
         check_jump 244 明細005
+        if [[ $APPEND_ROW == yes ]]; then
+            printf '東京支店\t3\t015\n大阪支店\t4\t024' | xclip -selection clipboard -silent 2>/dev/null
+            xdotool mousemove --window "$window" 352 206 sleep .3 click 1 sleep .7
+            xdotool key --delay 120 ctrl+a ctrl+c
+            sleep .3
+            timeout 3 xclip -selection clipboard -o | grep -Fx 東京支店
+        fi
         check_jump 125 明細003
         check_jump 82 品名
         check_jump 289 明細102
@@ -233,6 +240,9 @@ rows = [p["text"] for p in json.load(sys.stdin)["content"]["Text"]]
 assert rows.count("最終明細102") == 1 and "明細102" not in rows, rows[-12:]
 assert "明細101" in rows and "😀鉛筆" in rows
 if os.environ["APPEND_ROW"] == "yes":
+    start = rows.index("東京支店")
+    assert rows[start:start+6] == ["東京支店", "3", "015", "大阪支店", "4", "024"]
+    assert rows[start-3] == "明細004" and rows[start+6] == "明細007"
     i = rows.index("最終明細102")
     print("Last table cells", rows[i:i+6])
     assert rows[i:i+6] == ["最終明細102", "1", "102", "追加明細103", "2", "206"]'
@@ -249,7 +259,9 @@ assert edited == printed("legacy.doc.pdf")
 assert edited != printed("report.pdf")
 assert "最終明細102" in "".join(op for op in edited if isinstance(op, str))
 if os.environ["APPEND_ROW"] == "yes":
-    assert "追加明細103" in "".join(op for op in edited if isinstance(op, str))
+    text = "".join(op for op in edited if isinstance(op, str))
+    assert all(label in text for label in ("追加明細103", "東京支店", "大阪支店"))
+    assert "明細005" not in text and "明細006" not in text
 print("Last row edited in DOCX and DOC with matching print output.")
 PY
     if [[ -n ${WXELE_EDITED_TABLE_DIR:-} && $APPEND_ROW == no ]]; then
