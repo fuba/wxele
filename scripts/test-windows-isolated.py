@@ -1,6 +1,8 @@
 """Run on Windows or WSL from the project root with a precompiled test driver."""
 from pathlib import Path
 import argparse
+import json
+import runpy
 import re
 import struct
 import subprocess
@@ -11,6 +13,42 @@ from verify_sales_edit import verify
 import table_sales_fixture
 import bubble_blanks
 import saved_filter_fixture
+
+
+def verify_estimate(bundle, source, saved):
+    binary = bundle / "wxele.exe"
+
+    def inspect(path):
+        data = subprocess.check_output([binary, "--portable-fonts", "--inspect", path],
+                                       stdin=subprocess.DEVNULL, timeout=60)
+        return json.loads(data)["content"]["Sheets"][0]
+
+    before, after = inspect(source), inspect(saved)
+    for field in ("print", "merges", "widths", "heights", "hidden_rows", "hidden_columns"):
+        if before[field] != after[field]:
+            raise ValueError(f"{saved}: changed {field}")
+    if before["cells"].keys() != after["cells"].keys():
+        raise ValueError(f"{saved}: changed cell set")
+    edits = {"C14": "6", "E14": "12000"}
+    for ref, cell in before["cells"].items():
+        new = after["cells"][ref]
+        if new["input"] != edits.get(ref, cell["input"]) or new["style"] != cell["style"]:
+            raise ValueError(f"{saved}: unexpected content or style at {ref}")
+    for ref, value in {"F14": "72000", "F23": "142000", "F24": "14200",
+                       "F25": "156200", "C9": "156200"}.items():
+        if after["cells"][ref]["value"] != value:
+            raise ValueError(f"{saved}: expected {value} in {ref}")
+    pdf = saved.with_suffix(".pdf")
+    subprocess.run([binary, "--portable-fonts", "--export-print", saved, pdf],
+                   check=True, stdin=subprocess.DEVNULL, timeout=60)
+    commands = runpy.run_path(str(Path(__file__).with_name("compare-business-prints.py")))["commands"]
+    ops = list(commands(pdf))
+    text = "".join(op for op in ops if isinstance(op, str))
+    if (sum(isinstance(op, tuple) and op[0] == "page" for op in ops) != 1
+            or ops[1] != b"0 0 595.28 841.89" or "¥156,200" not in text):
+        raise ValueError(f"{pdf}: expected one A4 page and updated total")
+    print(f"{saved}: recalculated total, styles, formulas and A4 print verified")
+    return text
 
 
 def verify_line_break(book):
@@ -115,6 +153,16 @@ def main(driver, bundle, fixtures, output, mouse):
 
     failures = []
     check_errors = (AssertionError, ValueError, OSError, subprocess.SubprocessError)
+    estimate_text = {}
+    for ext in ("xlsx", "xls"):
+        source = bundle / "examples" / f"見積書.{ext}"
+        try:
+            saved = run(source, "estimate-" + ext, "--estimate") / f"estimate.{ext}"
+            estimate_text[ext] = verify_estimate(bundle, source, saved)
+        except check_errors as error:
+            failures.append(f"estimate {ext}: {error}")
+    if len(set(estimate_text.values())) > 1:
+        failures.append("The repriced XLS and XLSX estimates print different text")
     dates = output / "dates.xlsx"
     date_fixture(dates)
     for mode in ("style-date", "hide-dimensions", "format-percent"):
@@ -243,7 +291,8 @@ def main(driver, bundle, fixtures, output, mouse):
                 ))
             except check_errors as error:
                 failures.append(f"{name}: {error}")
-        for name in ("filter", "filter-click", "filter-header", "mouse", "reverse", "handle"):
+        for name in ("filter", "filter-click", "filter-header", "mouse", "reverse", "handle",
+                     "mouse-compact", "reverse-compact", "handle-compact"):
             try:
                 book = run(sample, name, "--sales-" + name) / "sales.xlsx"
                 filtered = name.startswith("filter")
@@ -252,9 +301,9 @@ def main(driver, bundle, fixtures, output, mouse):
                 failures.append(f"{name}: {error}")
     if failures:
         sys.exit("\n".join(failures))
-    print("Six Windows GUI captures and twelve keyboard edits verified.")
+    print("Six Windows GUI captures, keyboard edits and both estimate formats verified.")
     if mouse:
-        print("Preview page menu, column filters, forward and reverse selection, fill handle and column resizing verified.")
+        print("Preview page menu, column filters, forward and reverse selection, fill handle and column resizing verified at default and compact sizes.")
 
 
 if __name__ == "__main__":

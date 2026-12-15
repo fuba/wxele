@@ -128,8 +128,31 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     if dpi == 0 || GetClientRect(w, rect.as_mut_ptr()) == 0 {
         return false;
     }
+    let compact = mode.ends_with("-compact");
+    let mode = mode.strip_suffix("-compact").unwrap_or(mode);
+    if compact {
+        let mut owner = 0;
+        GetWindowThreadProcessId(w, &mut owner);
+        let mut frame = [0; 4];
+        let size = [(960 * dpi / 96) as i32, (600 * dpi / 96) as i32];
+        if owner != pid || GetWindowRect(w, frame.as_mut_ptr()) == 0
+            || SetWindowPos(w, null_mut(), 0, 0,
+                frame[2] - frame[0] + size[0] - (rect[2] - rect[0]),
+                frame[3] - frame[1] + size[1] - (rect[3] - rect[1]), 0x16) == 0
+        {
+            return false;
+        }
+        delay(600);
+        if GetClientRect(w, rect.as_mut_ptr()) == 0
+            || [rect[2] - rect[0], rect[3] - rect[1]] != size
+        {
+            eprintln!("Expected client size {size:?}, got {rect:?}");
+            return false;
+        }
+    }
     let width = (rect[2] - rect[0]) as isize * 96 / dpi;
-    println!("{} dpi={dpi} width={width}", title(w));
+    let height = (rect[3] - rect[1]) as isize * 96 / dpi;
+    println!("{} dpi={dpi} width={width} height={height}", title(w));
     let post = |msg, key, data| {
         let mut owner = 0;
         GetWindowThreadProcessId(w, &mut owner);
@@ -273,6 +296,9 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             press(0x37, 8);
             press(13, 28);
         } else {
+            // The compact Home ribbon raises the column header by 56 logical px.
+            let offset: isize = if compact { 56 } else { 0 };
+            let drag = |x, y: isize, ex, ey: isize| drag(x, y - offset, ex, ey - offset);
             let mut sent = drag(292, 254, 293, 254);
             press(0x37, 8);
             press(13, 28);
@@ -292,6 +318,17 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
                 SetThreadDesktop(original);
                 return false;
             }
+        }
+    } else if mode == "--estimate" {
+        // Navigate from the merged title to C14 and edit quantity and price.
+        for _ in 0..13 {
+            press(0x28, 0x150);
+        }
+        for (key, scan) in [
+            (0x27, 0x14d), (0x27, 0x14d), (0x36, 7), (9, 15), (9, 15),
+            (0x31, 2), (0x32, 3), (0x30, 11), (0x30, 11), (0x30, 11), (13, 28),
+        ] {
+            press(key, scan);
         }
     } else if mode == "--line-break" {
         // Edit A2 and select the space immediately before the crab emoji.
@@ -389,7 +426,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         modified_key(0x11, 0x35, 0x06, true)
     } else if mode == "--style-date" {
         ctrl(0x42, 0x30)
-    } else if preview || bubble {
+    } else if preview || bubble || mode == "--estimate" {
         true
     } else if mode == "--line-break" {
         let inserted = chord(0x10, 0x25, 0x14b) && chord(0x12, 13, 28);
@@ -479,10 +516,14 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().collect();
     let editing = match &args[1..] {
         [_, _, _] => false,
+        [_, _, _, flag] if flag == "--estimate" => true,
+        [_, _, _, flag] if matches!(flag.as_str(),
+            "--sales-mouse-compact" | "--sales-handle-compact" | "--sales-reverse-compact"
+        ) => true,
         [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
+                "Usage: check.exe bundle input new-output-directory [--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
             ))
         }
     };
@@ -496,7 +537,13 @@ fn main() -> io::Result<()> {
     env::set_var("ICED_BACKEND", "tiny-skia");
     let image = out.join("view.png");
     let mut command = if editing {
-        let copy = out.join("sales.xlsx");
+        let copy = if args[4] == "--estimate" {
+            let ext = input.extension().filter(|ext| *ext == "xlsx" || *ext == "xls")
+                .ok_or_else(|| io::Error::other("Expected an XLS or XLSX estimate"))?;
+            out.join("estimate").with_extension(ext)
+        } else {
+            out.join("sales.xlsx")
+        };
         std::fs::copy(input, &copy)?;
         let tab = match args[4].as_str() {
             "--sales-filter-header" => " --ribbon データ",
