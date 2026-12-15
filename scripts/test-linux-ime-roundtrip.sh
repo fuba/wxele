@@ -5,6 +5,10 @@ exec xvfb-run -a -s '-screen 0 1600x1050x24 -nolisten tcp' dbus-run-session -- b
 set -euo pipefail
 unset WAYLAND_DISPLAY
 binary=$1
+# Optional fixtures for the Windows/Linux package comparison. Use a new
+# directory and retain a file only after the reopen and print checks pass.
+output=${2:-}
+if [[ -n $output ]]; then mkdir -- "$output"; fi
 scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
 source scripts/linux-ime-session.sh
@@ -47,5 +51,8 @@ for ext in xlsx xls docx doc pptx ppt; do
     "$binary" --inspect "$file" >"$scratch/after.json"
     "$binary" --export-print "$file" "$scratch/result.pdf"
     python3 scripts/check-ime-roundtrip.py "$scratch" "$ext"
+    if [[ -n $output ]]; then
+        (set -C; cat "$file" >"$output/edited.$ext")
+    fi
 done
 ISOLATED

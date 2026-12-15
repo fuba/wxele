@@ -27,7 +27,7 @@ else:
     expected[0] = ("東京", expected[0][1])
     actual = [(s["title"], s["body"]) for s in after["Slides"]]
 assert actual == expected, (ext, actual, expected)
-commands = runpy.run_path("scripts/compare-business-prints.py")["commands"]
-text = "".join(c for c in commands(root / "result.pdf") if isinstance(c, str))
-assert "東京" in text, (ext, text[:300])
+checks = runpy.run_path("scripts/compare-business-prints.py")
+commands = checks["commands"](root / "result.pdf")
+assert checks["has_ime_edit"](ext, commands), f"{ext}: missing printed IME edit"
 print(f"{ext}: Japanese IME replacement, same-format reopen and printed text verified")

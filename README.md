@@ -628,6 +628,19 @@ cosmic-text / HarfRust / swash によって Unicode のシェーピングとフ�
 
 Linux では Xvfb、xdotool、xclip、dbus-run-session、Fcitx 5 の XIM モジュールと Anthy を使い、`bash scripts/test-linux-japanese-ime.sh /path/to/bundle/wxele` で個別に検証できます。`WXELE_TEST_JAPANESE_IME=1` で scripts/verify-linux-workflows.sh にも追加できます。これらの検証用ツールはアプリに同梱しません。
 同じ環境で `bash scripts/test-linux-ime-roundtrip.sh /path/to/bundle/wxele` を実行すると、見積書（XLSX・XLS）、案内状（DOCX・DOC）、スライド（PPTX・PPT）のコピーを日本語 IME で編集し、同形式での再読込と PDF の文字を検査します。
+
+同じ編集結果を別の OS でも検証する場合は、Linux で第2引数に新規フォルダーを指定します。成功した形式ごとに `edited.xlsx` などのファイルを保存します。6件が揃ったら同じフォルダーを両 OS で使い、それぞれ異なる出力先を指定してください。
+
+```sh
+bash scripts/test-linux-ime-roundtrip.sh /path/to/bundle/wxele ime-inputs
+```
+
+```powershell
+pwsh -NoProfile -File scripts/verify-package-smoke.ps1 -Bundle 展開先 -ImeDirectory ime-inputs -OutputDirectory 検証出力先 -Locale ja-JP -PortableFonts -PrintPreviews -Headless
+```
+
+`-ImeDirectory` は通常の `-InputFiles` と選択して使います。見積書の A3、案内状の第2段落、先頭スライドのタイトルに「東京」があることを検査します。両方の出力を `python3 scripts/compare-business-prints.py Linux出力先 Windows出力先 --ime-edits --report --previews` で比較します。PDF は宛名やタイトルの前後も検査し、見積書の住所に含まれる「東京」と区別します。
+
 必要な CJK/ベトナム語/絵文字フォントは OS にインストールしてください。
 
 印刷プレビュー、PDF、印刷は同じ配置済みグリフ/図形リストを使用します。

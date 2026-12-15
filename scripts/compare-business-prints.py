@@ -121,6 +121,16 @@ def page_commands(objects, page, path):
             yield line
 
 
+def has_ime_edit(ext, items):
+    """Locate the edited field in the six fixed examples, not the sender's address."""
+    text = "".join(item for item in items if isinstance(item, str))
+    if ext in ("xlsx", "xls"):
+        return "東京発行日" in text
+    if ext in ("docx", "doc"):
+        return "東京青葉デザイン株式会社" in text
+    return ext in ("pptx", "ppt") and text.startswith("東京")
+
+
 def check_monthly_sales(commands, edited=False):
     pages = []
     for item in commands:
@@ -402,6 +412,8 @@ def main():
     parser.add_argument("first", type=Path)
     parser.add_argument("second", type=Path)
     parser.add_argument("--six-formats", action="store_true")
+    parser.add_argument("--ime-edits", action="store_true",
+                        help="Include all six IME fixtures and require 東京 in each PDF")
     parser.add_argument("--report", action="store_true")
     parser.add_argument("--page-parity", action="store_true")
     parser.add_argument("--time-workbooks", action="store_true")
@@ -417,7 +429,8 @@ def main():
     parser.add_argument("--page-setup-workbooks", action="store_true")
     parser.add_argument("--previews", action="store_true", help="Compare all -PrintPreviews PNGs byte for byte")
     args = parser.parse_args()
-    extra = ("xlsx", "xls", "docx", "doc", "pptx", "ppt") if args.six_formats else ()
+    formats = ("xlsx", "xls", "docx", "doc", "pptx", "ppt")
+    extra = formats if args.six_formats or args.ime_edits else ()
     failures = []
     if args.report:
         extra += ("月次報告書.docx",)
@@ -460,6 +473,8 @@ def main():
             index = next((n for n, pair in enumerate(zip(a, b)) if pair[0] != pair[1]), min(len(a),len(b)))
             failures.append(f"{name}: command {index} differs: {a[index:index+1]} vs {b[index:index+1]}")
             continue
+        if args.ime_edits and name in formats and not has_ime_edit(name, a):
+            failures.append(f"{name}: missing printed IME edit")
         if name in clocks:
             text = "".join(item for item in a if isinstance(item, str))
             missing = [value for value in clocks[name] if value not in text]

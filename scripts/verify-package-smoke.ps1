@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 param(
     [Parameter(Mandatory)][string]$Bundle,
-    [Parameter(Mandatory)][string[]]$InputFiles,
+    [Parameter(Mandatory, ParameterSetName='Files')][string[]]$InputFiles,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [string]$Locale,
     [string]$FitWorkbooks,
@@ -18,7 +18,8 @@ param(
     [string]$DraggedMargins,
     [string]$EditedWordPicture,
     [switch]$LinkedReports,
-    [switch]$ExtendedReports
+    [switch]$ExtendedReports,
+    [Parameter(Mandatory, ParameterSetName='Ime')][string]$ImeDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,6 +29,9 @@ $manifest = Get-Content -Raw -LiteralPath (Join-Path $root 'package-manifest.jso
 $program = Join-Path $root $manifest.binary
 
 $formats = @('xlsx', 'xls', 'docx', 'doc', 'pptx', 'ppt')
+if ($PSCmdlet.ParameterSetName -eq 'Ime') {
+    $InputFiles = @($formats | ForEach-Object { Join-Path $ImeDirectory "edited.$_" })
+}
 $fixtures = @{}
 foreach ($inputFile in $InputFiles) {
     $file = Get-Item -LiteralPath $inputFile
@@ -202,6 +206,15 @@ foreach ($format in $formats) {
     $inspected = Invoke-PackagedWxele @('--inspect', $fixtures[$format]) | ConvertFrom-Json -AsHashtable
     if (!$inspected.source_sha256 -or [Convert]::ToHexString([byte[]]$inspected.source_sha256) -cne $expectedHash) {
         throw "Wrong source fingerprint for $format."
+    }
+    if ($PSCmdlet.ParameterSetName -eq 'Ime') {
+        $value = switch -Wildcard ($format) {
+            'xls*' { $inspected.content.Sheets[0].cells.A3.display }
+            'doc*' { $inspected.content.Text[1].text }
+            'ppt*' { $inspected.content.Slides[0].title }
+        }
+        if ($value -cne '東京') { throw "Missing IME edit in $format." }
+        Write-Output "$format IME edit verified"
     }
     Write-Output "$format source SHA-256 verified"
     $pdf = Join-Path $output "$format.pdf"
