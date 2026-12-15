@@ -1244,6 +1244,36 @@ fn drag_fill_extends_numeric_steps_but_can_repeat_the_original_cells() {
 }
 
 #[test]
+fn single_label_fill_respects_padding_direction_and_copy_mode() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+    let labels = ["商品009", "第０９号", "ID-2026-099", "'001", "12", "2026年3月31日", "5個"];
+    for (row, label) in labels.iter().enumerate() {
+        sheets[0].ensure_cell(row as u32 + 1, 2).input = label.to_string();
+    }
+    doc.recalculate();
+    let buffer = CopyBuffer::copy(&doc, 0, (1,2,7,2)).unwrap();
+    buffer.fill_into(&mut doc, 0, (1,1,7,1), false).unwrap();
+    buffer.fill_into(&mut doc, 0, (1,3,7,4), false).unwrap();
+    buffer.fill_into(&mut doc, 0, (1,5,7,5), true).unwrap();
+    let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+    let cells = &sheets[0].cells;
+    for (key, text) in [
+        ("A1","商品008"), ("C1","商品010"), ("D1","商品011"),
+        ("A2","第０８号"), ("C2","第１０号"), ("D3","ID-2026-101"),
+    ] {
+        assert_eq!(cells[key].input, text);
+    }
+    for row in 1..=7 {
+        let seed = &cells[&format!("B{row}")].input;
+        assert_eq!(&cells[&format!("E{row}")].input, seed);
+        if row >= 4 {
+            assert_eq!(&cells[&format!("C{row}")].input, seed);
+        }
+    }
+}
+
+#[test]
 fn drag_fill_preserves_digit_width_and_suffixes_for_label_series() {
     let mut doc = Document::new(Kind::Spreadsheet);
     let Content::Sheets(sheets) = &mut doc.content else {
@@ -2227,7 +2257,20 @@ impl CopyBuffer {
                 if let Some(calendar) = calendar::detect(self.date_system, length, cell_at) {
                     return Some(calendar);
                 }
-                if length == 1 { return None; }
+                if length == 1 {
+                    let first = TextNumber::parse(cell_at(0))?;
+                    // Require a label before the counter. Pure text digits,
+                    // phone numbers, dates and quantities are not item IDs.
+                    if !first.prefix.chars().any(char::is_alphabetic)
+                        || first.prefix.contains(['/', '／', ':', '：', '.', '．'])
+                        || first.prefix.ends_with(['年', '月', '時', '分'])
+                            && first.prefix.chars().any(char::is_numeric)
+                    {
+                        return None;
+                    }
+                    let width = first.padded_width;
+                    return Some(FillLane::Text(first, 1, width));
+                }
                 if cell_at(0).value_type == 2 {
                     let values = (0..length)
                         .map(|position| TextNumber::parse(cell_at(position)))

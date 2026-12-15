@@ -8,7 +8,8 @@ app=
 trap 'if [[ -n "$app" ]]; then kill "$app" 2>/dev/null || true; wait "$app" || true; fi; rm -rf -- "$scratch"' EXIT
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
 book="$scratch/calendar.xlsx"
-python3 - "$book" <<'PY'
+kind=${2:-calendar}
+python3 - "$book" "$kind" <<'PY'
 import sys, zipfile
 s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -22,15 +23,28 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
     z.writestr('xl/_rels/workbook.xml.rels', f'<Relationships xmlns="{rels}"><Relationship Id="id1" Type="{r}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
     z.writestr('xl/workbook.xml', f'<workbook xmlns="{s}" xmlns:r="{r}"><sheets><sheet name="帳票" sheetId="1" r:id="id1"/></sheets></workbook>')
     rows = ''
-    for row in range(1,6):
+    filtered = sys.argv[2] == "filtered"
+    auto = ''
+    if filtered:
+        rows = '<row r="1">' + ''.join(f'<c r="{col}1" t="inlineStr"><is><t>{col}</t></is></c>' for col in 'ABCDEF') + '</row>'
+        auto = '<autoFilter ref="A1:F8"><filterColumn colId="5"><filters><filter val="1"/></filters></filterColumn></autoFilter>'
+    for row in (range(2,9) if filtered else range(1,6)):
         values = ''
-        if row <= 2:
+        if filtered or sys.argv[2] == "labels":
+            if row == (2 if filtered else 1):
+                for col,label in zip("ABCDE", ["商品008", "第０９号", "ID-2026-099", "5個", "月曜日"]):
+                    values += f'<c r="{col}{row}" t="inlineStr"><is><t>{label}</t></is></c>'
+        elif row <= 2:
             day, weekday = [('2024-01-31','土曜日'), ('2024-02-29','日曜日')][row-1]
             values = f'<c r="A{row}" t="d"><v>{day}</v></c><c r="B{row}" t="inlineStr"><is><t>{weekday}</t></is></c>'
             for col, label in [('C',f'{10+row}月'), ('D',f'2024年度第{2+row}四半期'), ('E',f'2024年{10+row}月')]:
                 values += f'<c r="{col}{row}" t="inlineStr"><is><t>{label}</t></is></c>'
-        rows += f'<row r="{row}">{values}<c r="F{row}"><v>{row}</v></c></row>'
-    z.writestr('xl/worksheets/sheet1.xml', f'<worksheet xmlns="{s}"><sheetData>{rows}</sheetData></worksheet>')
+        if filtered and row in (3,5):
+            rows += f'<row r="{row}" hidden="1"><c r="A{row}" t="inlineStr"><is><t>保留</t></is></c><c r="F{row}"><v>0</v></c></row>'
+        else:
+            rows += f'<row r="{row}">{values}<c r="F{row}"><v>{1 if filtered else row}</v></c></row>'
+
+    z.writestr('xl/worksheets/sheet1.xml', f'<worksheet xmlns="{s}"><sheetData>{rows}</sheetData>{auto}</worksheet>')
 PY
 "$1" --open "$book" &
 app=$!
@@ -38,7 +52,13 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1440 900
 sleep 1
-xdotool key --delay 180 ctrl+Home shift+Right shift+Right shift+Right shift+Right shift+Down
+select_seeds() {
+    xdotool key ctrl+Home
+    if [[ $kind == filtered ]]; then xdotool key Down; fi
+    xdotool key --delay 180 shift+Right shift+Right shift+Right shift+Right
+    if [[ $kind == calendar ]]; then xdotool key shift+Down; fi
+}
+select_seeds
 sleep 0.5
 read -r hx hy < <(python3 - "$window" <<'PY'
 import ctypes as c,sys
@@ -61,11 +81,23 @@ sleep 0.6
 xdotool key ctrl+s
 sleep 1
 "$1" --inspect "$book" > "$scratch/result.json"
-python3 - "$scratch/result.json" <<'PY'
+python3 - "$scratch/result.json" "$kind" <<'PY'
 import datetime,json,sys
 cells=json.load(open(sys.argv[1]))['content']['Sheets'][0]['cells']
 for i in range(1,6):
     print(i,[(cells.get(k+str(i),{}).get('input'),cells.get(k+str(i),{}).get('display')) for k in 'ABCDE'])
+if sys.argv[2] in ('labels','filtered'):
+    visible = [1,2,3,4,5]
+    if sys.argv[2] == 'filtered':
+        visible = [2,4,6,7,8]
+        for hidden in (3,5):
+            assert cells[f'A{hidden}']['input'] == '保留'
+            assert not cells.get(f'B{hidden}',{}).get('input')
+    for row,actual in enumerate(visible,1):
+        expected = [f'商品{7+row:03}', '第'+f'{8+row:02}'.translate(str.maketrans('0123456789','０１２３４５６７８９'))+'号',
+                    f'ID-2026-{98+row:03}', '5個', '月火水木金'[row-1]+'曜日']
+        assert [cells[k+str(actual)]['display'] for k in 'ABCDE'] == expected, expected
+    sys.exit(0)
 for row,day,weekday in [(3,'2024-03-31','月曜日'),(4,'2024-04-30','火曜日'),(5,'2024-05-31','水曜日')]:
     assert cells[f'B{row}']['display']==weekday
     assert cells[f'C{row}']['display']==f'{row-2}月'
@@ -74,8 +106,10 @@ for row,day,weekday in [(3,'2024-03-31','月曜日'),(4,'2024-04-30','火曜日'
     assert cells[f'A{row}']['display']==day
     assert float(cells[f'A{row}']['input'])==(datetime.date.fromisoformat(day)-datetime.date(1899,12,30)).days
 PY
-# Reuse the same two seed rows and explicitly request a plain repeated copy.
-xdotool key --delay 250 ctrl+z ctrl+Home shift+Right shift+Right shift+Right shift+Right shift+Down
+# Reuse the same seed cells and explicitly request a plain repeated copy.
+xdotool key ctrl+z
+sleep .4
+select_seeds
 sleep 0.5
 xdotool mousemove --window "$window" "$hx" "$hy"
 xdotool keydown ctrl
@@ -91,13 +125,21 @@ sleep 0.4
 xdotool key ctrl+s
 sleep 1
 "$1" --inspect "$book" > "$scratch/repeat.json"
-python3 - "$scratch/repeat.json" <<'PY'
+python3 - "$scratch/repeat.json" "$kind" <<'PY'
 import json, sys
 cells=json.load(open(sys.argv[1]))['content']['Sheets'][0]['cells']
+if sys.argv[2] == 'filtered':
+    for k in 'ABCDE':
+        for row in (4,6):
+            assert cells[f'{k}{row}']['display']==cells[k+'2']['display'], (k,row)
+        assert not cells.get(k+'7',{}).get('input')
+    assert cells['A3']['input']==cells['A5']['input']=='保留'
+    sys.exit(0)
+seeds = 1 if sys.argv[2] == 'labels' else 2
 for k in 'ABCDE':
     for row in [1,2]:
-        assert cells[f'{k}{row+2}']['display']==cells[f'{k}{row}']['display'], (k,row)
-    assert not cells.get(k+'5',{}).get('input')
-print('Undo and Ctrl-drag kept the original dates and weekdays.')
+        assert cells[f'{k}{row+seeds}']['display']==cells[f'{k}{min(row,seeds)}']['display'], (k,row)
+    assert not cells.get(k+str(seeds+3),{}).get('input')
+print('Undo and Ctrl-drag kept the original seed values.')
 PY
 ISOLATED
