@@ -49,8 +49,36 @@ impl Grid<'_> {
     }
 }
 
+pub(super) struct PendingDrop {
+    pub tab: String,
+    pub sheet: usize,
+    pub source: PrintArea,
+    pub target: PrintArea,
+    pub copy: bool,
+    pub count: usize,
+}
+
 impl App {
-    pub(super) fn transfer_frame(&mut self, source: PrintArea, target: PrintArea, copy: bool)
+    pub(super) fn drop_confirmation(&self, pending: &PendingDrop) -> Element<'_, Message> {
+        let style = ui_runtime::close_confirmation();
+        let action = if pending.copy { "コピー" } else { "移動" };
+        let area = PrintRegion::from_selection(pending.target, self.doc().sheet_cell_limits())
+            .reference(false);
+        let prompt = format!("{action}先 {area} に値または数式があるセルが {} 件あります。", pending.count);
+        let controls = row![
+            button(text("キャンセル").size(style.button_size))
+                .on_press(Message::FrameOverwrite(false)),
+            button(text(format!("上書きして{action}")).size(style.button_size))
+                .style(button::danger)
+                .on_press(Message::FrameOverwrite(true)),
+            text(prompt).size(style.prompt_size),
+        ]
+        .spacing(style.spacing)
+        .align_y(iced::Alignment::Center);
+        container(controls).padding(style.padding).into()
+    }
+
+    pub(super) fn transfer_frame(&mut self, source: PrintArea, target: PrintArea, copy: bool, overwrite: bool)
         -> crate::Result<()>
     {
         use crate::sheet_clipboard::{CopyBuffer, MAX_CELLS, move_range, paste_range_is_visible};
@@ -81,13 +109,20 @@ impl App {
         if z-a != source.2-source.0 || d-b != source.3-source.1 {
             return Err("移動先の範囲が一致しません".into());
         }
+        sheet.check_result_range(target)?;
+        let mut occupied = 0;
+        let mut first = None;
         for r in a..=z {
             for c in b..=d {
                 if !copy && (source.0..=source.2).contains(&r) && (source.1..=source.3).contains(&c) {
                     continue;
                 }
+                if !sheet.legacy_notes.is_empty() && sheet.legacy_notes.contains_key(&address(r,c)) {
+                    return Err("移動先にメモがあるため変更しませんでした".into());
+                }
                 if sheet.cell(r,c).is_some_and(|cell| !cell.input.is_empty()) {
-                    return Err(format!("{} にデータがあります。空いている範囲にドラッグしてください", address(r,c)));
+                    first.get_or_insert((r,c));
+                    occupied += 1;
                 }
             }
         }
@@ -99,6 +134,18 @@ impl App {
             && formats::xlsx::has_cell_annotations_matching(package, sheet, intersects)?
         {
             return Err("移動先にメモまたはリンクがあるため変更しませんでした".into());
+        }
+        if !overwrite && let Some((row, col)) = first {
+            self.pending_drop = Some(PendingDrop {
+                tab: self.tabs[self.active].id.clone(),
+                sheet: self.sheet,
+                source,
+                target,
+                copy,
+                count: occupied,
+            });
+            self.status = format!("{} にデータがあります。上書きするか選択してください", address(row, col));
+            return Ok(());
         }
         let mut next = self.doc().clone();
         if copy {

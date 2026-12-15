@@ -34702,7 +34702,19 @@ mod format_editor_tests {
         for copy in [true, false] {
             let _ = app.update(drop(2,copy));
             assert!(app.status.contains("B2"));
+            assert_eq!(app.pending_drop.as_ref().unwrap().count, 1);
             assert_eq!(data(&app,2,2), "既存");
+            let _ = app.update(Message::FrameOverwrite(false));
+            assert!(app.pending_drop.is_none());
+            assert_eq!(data(&app,2,2), "既存");
+            let _ = app.update(drop(2,copy));
+            let _ = app.update(Message::FrameOverwrite(true));
+            assert_eq!(app.selected_range(), (1,2,2,2));
+            assert_ne!(data(&app,2,2), "既存");
+            assert_eq!(data(&app,1,5), if copy { "=A2" } else { "=B2" });
+            let _ = app.update(Message::Undo);
+            assert_eq!(data(&app,2,2), "既存");
+            let _ = app.update(drop(2,copy));
             let _ = app.update(drop(3,copy));
             assert!(app.status.contains("非表示"));
             assert_eq!(app.tabs[0].undo.len(), history);
@@ -42621,6 +42633,7 @@ pub enum Message {
     ColumnFilterSearch(String),
     OpenColumnFilter(u32, Option<Point>),
     ColumnFilterMatches,
+    FrameOverwrite(bool),
     GridFrameDrop { source: PrintArea, target: PrintArea, copy: bool },
     GridFill {
         source: PrintArea,
@@ -44868,6 +44881,7 @@ pub struct App {
     browser_entries: Vec<(PathBuf, bool)>,
     browser_selection: Vec<PathBuf>,
     pending_close: Option<String>,
+    pending_drop: Option<range_drag::PendingDrop>,
     save_then_close: bool,
     capture_path: Option<PathBuf>,
     capture_open_count: usize,
@@ -46089,6 +46103,7 @@ impl App {
             browser_entries: vec![],
             browser_selection: Vec::new(),
             pending_close: None,
+            pending_drop: None,
             save_then_close: false,
             capture_path,
             capture_open_count: 0,
@@ -51879,6 +51894,19 @@ impl App {
         }
     }
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        // A confirmation belongs to one drop. Any new editing or navigation
+        // command cancels it, including switching tabs and changing selection.
+        if self.pending_drop.is_some() && !matches!(&message,
+            Message::FrameOverwrite(_) | Message::EndSheetTabDrag | Message::PreviewZoomModifier(_)
+            | Message::RevealNavigation | Message::RevealGridAfterLayout(..)
+            | Message::RubyPreedit(false) | Message::Noop
+        ) {
+            self.pending_drop = None;
+            self.status = "上書きをキャンセルしました".into();
+            if matches!(&message, Message::Key(keyboard::Key::Named(keyboard::key::Named::Escape), _)) {
+                return Task::none();
+            }
+        }
         if self.show.is_some() {
             return match message {
                 Message::ShowStep(action) => self.step_show(action),
@@ -53189,6 +53217,18 @@ impl App {
                 };
                 return self.update(message);
             }
+            Message::FrameOverwrite(accepted) => {
+                let Some(drop) = self.pending_drop.take() else { return Task::none() };
+                if accepted && self.tabs[self.active].id == drop.tab && self.sheet == drop.sheet
+                    && self.selected_range() == drop.source
+                {
+                    if let Err(error) = self.transfer_frame(drop.source, drop.target, drop.copy, true) {
+                        self.status = error;
+                    }
+                } else {
+                    self.status = "上書きをキャンセルしました".into();
+                }
+            }
             Message::GridFrameDrop { source, target, copy } => {
                 if self.cell_clipboard_available() && !self.doc().read_only
                     && !self.grid_inline_edit && !self.ruby_preedit && !self.can_begin_formula_reference()
@@ -53196,7 +53236,7 @@ impl App {
                 {
                     if let Some(task) = self.rejected_cell_input() { return task; }
                     self.commit();
-                    if let Err(error) = self.transfer_frame(source, target, copy) {
+                    if let Err(error) = self.transfer_frame(source, target, copy, false) {
                         self.status = error;
                     }
                 }
@@ -70972,6 +71012,9 @@ impl App {
             }
             regions[WORKSPACE_REGION_CLOSE] =
                 Some(container(controls).padding(confirmation.padding).into());
+        }
+        if let Some(drop) = &self.pending_drop {
+            regions[WORKSPACE_REGION_CLOSE] = Some(self.drop_confirmation(drop));
         }
         let workspace = match layout.pane {
             WorkspacePane::Files => self.browser_view(),

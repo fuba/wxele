@@ -70,9 +70,43 @@ save() {
 x=$((hx-1))
 y=$((hy-12))
 echo "Frame $x $y"
-# C1 contains a dependent formula. A failed drop must preserve the selection.
+# Find the red confirmation button without relying on a given font width.
+overwrite_button() {
+    python3 - "$window" <<'PY'
+import ctypes as c, sys
+x=c.CDLL('libX11.so.6')
+x.XOpenDisplay.restype=x.XGetImage.restype=c.c_void_p
+d=c.c_void_p(x.XOpenDisplay(None))
+im=c.c_void_p(x.XGetImage(d,int(sys.argv[1]),0,0,300,280,-1,2))
+assert im.value
+def red(pixel):
+    r,g,b=(pixel>>16)&255,(pixel>>8)&255,pixel&255
+    return r>140 and r>g+55 and r>b+45
+rows=[(j,[i for i in range(300) if red(x.XGetPixel(im,i,j))]) for j in range(280)]
+band=[(j,xs) for j,xs in rows if len(xs)>55]
+assert len(band)>5, 'overwrite confirmation not visible'
+xs=max((xs for j,xs in band),key=len)
+print((min(xs)+max(xs))//2,(band[0][0]+band[-1][0])//2)
+PY
+}
+# C1 contains a dependent formula. Escape must leave the selection intact.
 drag "$x" "$y" "$((x+96))" "$y"
+overwrite_button
+xdotool key Escape
+sleep .3
 save "$1" occupied
+for mode in replace_copy replace_move; do
+    if [[ $mode == replace_copy ]]; then xdotool keydown ctrl; sleep .3; fi
+    drag "$x" "$y" "$((x+96))" "$y"
+    xdotool keyup ctrl
+    read -r bx by < <(overwrite_button)
+    xdotool mousemove --window "$window" "$bx" "$by" sleep .2 click 1
+    sleep .5
+    save "$1" "$mode"
+    xdotool key ctrl+z
+    sleep .5
+    save "$1" "undo_$mode"
+done
 drag "$x" "$y" "$((x+160))" "$y" cancel
 save "$1" cancelled
 drag "$x" "$y" "$((x+160))" "$y"
@@ -95,6 +129,11 @@ def cells(mode):
     data={k:v['input'] for k,v in sheet['cells'].items() if v['input']}
     print(mode,data)
     return data
+original=cells('occupied')
+assert cells('undo_replace_move') == cells('undo_replace_copy') == original
+replacement={'C1':'7','D1':'=C1*3','C2':'商品'}
+assert cells('replace_move') == replacement
+assert cells('replace_copy') == {**original, **replacement}
 moved=cells('moved')
 copied=cells('copied')
 assert cells('undone') == moved
