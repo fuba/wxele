@@ -19780,6 +19780,17 @@ mod format_editor_tests {
         let plan = formats::docx_tables::read(&root).unwrap();
         assert_eq!(plan.tables[0].rows.len(), 2);
         assert!(plan.tables[0].rows.iter().flat_map(|r| &r.cells).all(|c| c.paragraphs.len() == 1));
+        let _ = app.update(Message::WordTableCellPart(1, 1));
+        assert_eq!(app.document_paragraph_position(), Some((1, 1)));
+        let _ = app.update(Message::WordTableCellInput(1, "港区芝😀".into()));
+        let _ = app.update(Message::WordTableCellFocus(2));
+        let _ = app.update(Message::WordTableCellPart(2, 1));
+        let _ = app.update(Message::WordTableCellInput(2, "015".into()));
+        let Content::Text(p) = &app.doc().content else { panic!() };
+        assert_eq!(p[1].text, "東京\n港区芝😀");
+        assert_eq!(p[2].text, "A\t015");
+        assert_eq!(p[3].text, "大阪");
+        let _ = app.update(Message::WordTableCellFocus(1));
         let before = app.doc().text();
         assert!(app.paste_word_table_cells(1, "東京\t002\n大阪\t003").unwrap());
         let _ = app.update(Message::Undo);
@@ -43676,6 +43687,7 @@ pub enum Message {
     DragWordPicture(f32),
     WordTableRow(WordTableRowEdit),
     WordTableCellFocus(usize),
+    WordTableCellPart(usize, usize),
     WordTableCellInput(usize, String),
     PasteWordTableCells(usize),
     WordTableCellStep {
@@ -59812,6 +59824,9 @@ impl App {
                     }
                     Err(error) => self.status = error,
                 }
+            }
+            Message::WordTableCellPart(paragraph, index) => {
+                return self.focus_table_part(paragraph, index);
             }
             Message::WordTableCellFocus(paragraph) => {
                 return self.jump_to_word_table_cell(paragraph);

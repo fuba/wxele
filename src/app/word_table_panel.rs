@@ -57,7 +57,26 @@ fn inline_value<'a>(paragraphs: &'a [Paragraph], cell: &Cell) -> Option<&'a str>
         return None;
     }
     let value = paragraphs.get(cell.paragraphs.start)?.text.as_str();
-    (!value.chars().any(char::is_control)).then_some(value)
+    (!value.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t'))).then_some(value)
+}
+
+// Keep the panel one row high. The document cursor selects the part between
+// manual breaks or tab stops. Columns in the body editor are UTF-8 offsets.
+fn cell_parts(value: &str) -> impl Iterator<Item = (usize, usize, &str)> {
+    value.split('\n').enumerate().flat_map(|(line, text)| {
+        text.split('\t').scan(0, move |column, part| {
+            let start = *column;
+            *column += part.len() + 1;
+            Some((line, start, part))
+        })
+    })
+}
+
+fn current_part(value: &str, line: usize, column: usize) -> Option<(usize, usize, &str)> {
+    cell_parts(value).enumerate().find_map(|(index, (row, start, part))| {
+        (row == line && (start..=start + part.len()).contains(&column))
+            .then_some((index, start, part))
+    })
 }
 
 fn row_target(table: &Table, row: usize, column: usize) -> Option<usize> {
@@ -155,6 +174,31 @@ impl App {
         }
     }
 
+    pub(super) fn focus_table_part(&mut self, target: usize, index: usize) -> Task<Message> {
+        if self.doc().read_only || self.preview || self.browser {
+            return Task::none();
+        }
+        let Some((current, line)) = self.document_paragraph_position() else { return Task::none() };
+        if current != target { return Task::none(); }
+        let Content::Text(p) = &self.doc().content else { return Task::none() };
+        let Some(plan) = self.word_table_plan() else { return Task::none() };
+        let Some((row, column, _)) = table_near(&plan, target)
+            .and_then(|table| table.rows.iter().flat_map(|r| &r.cells)
+                .find(|c| c.paragraphs.contains(&target)))
+            .and_then(|cell| inline_value(p, cell))
+            .and_then(|value| cell_parts(value).nth(index))
+        else { return Task::none() };
+        let before = self.editor.cursor();
+        self.editor.move_to(text_editor::Cursor {
+            position: text_editor::Position { line: before.position.line - line + row, column },
+            selection: None,
+        });
+        self.word_typing_style = None;
+        self.sync_paragraph_format();
+        self.sync_word_ruby_after_move(before);
+        widget::operation::focus(CELL_INPUT)
+    }
+
     pub(super) fn edit_word_table_cell(&mut self, target: usize, value: String) {
         if self.doc().read_only
             || value.chars().any(char::is_control)
@@ -171,7 +215,8 @@ impl App {
         else {
             return;
         };
-        let Some(old) = table_near(&plan, target)
+        let Some((_, line)) = self.document_paragraph_position() else { return };
+        let Some((_, start, old)) = table_near(&plan, target)
             .and_then(|table| {
                 table
                     .rows
@@ -180,7 +225,8 @@ impl App {
                     .find(|cell| cell.paragraphs.contains(&target))
             })
             .and_then(|cell| inline_value(paragraphs, cell))
-            .filter(|old| *old != value)
+            .and_then(|text| current_part(text, line, self.editor.cursor().position.column))
+            .filter(|(_, _, old)| *old != value)
         else {
             return;
         };
@@ -203,10 +249,10 @@ impl App {
         let replacement = &value[prefix..value.len() - suffix];
         let line = self.editor.cursor().position.line;
         self.editor.move_to(text_editor::Cursor {
-            position: text_editor::Position { line, column: end },
+            position: text_editor::Position { line, column: start + end },
             selection: (prefix != end).then_some(text_editor::Position {
                 line,
-                column: prefix,
+                column: start + prefix,
             }),
         });
         self.word_typing_style = None;
@@ -401,7 +447,7 @@ impl App {
         let Content::Text(paragraphs) = &self.doc().content else {
             return None;
         };
-        let current = self.document_paragraph_index()?;
+        let (current, line) = self.document_paragraph_position()?;
         let plan = self.word_table_plan()?;
         if paragraphs.len() != plan.paragraphs {
             return None;
@@ -455,6 +501,23 @@ impl App {
                 .style(button::secondary)
                 .on_press_maybe(active.then_some(Message::PasteWordTableCells(current))));
         }
+        let cursor_column = self.editor.cursor().position.column;
+        if !self.doc().read_only && let Some(value) = table.rows[active_row].cells.iter()
+            .find(|cell| cell.paragraphs.contains(&current))
+            .and_then(|cell| inline_value(paragraphs, cell))
+            && value.contains(['\n', '\t'])
+            && let Some((index, _, _)) = current_part(value, line, cursor_column)
+        {
+            let count = cell_parts(value).count();
+            let jump = |label: &'static str, to: Option<usize>| {
+                button(text(label).size(spec.label_text_size)).padding([2, 7])
+                    .style(button::secondary)
+                    .on_press_maybe(to.map(|i| Message::WordTableCellPart(current, i)))
+            };
+            heading = heading.push(jump("‹ 前", index.checked_sub(1)))
+                .push(text(format!("セル内 {} / {count}", index + 1)).size(spec.label_text_size))
+                .push(jump("次 ›", (index + 1 < count).then_some(index + 1)));
+        }
         let mut grid = column![].spacing(spec.cell_spacing);
         for row_number in window {
             let mut cells = row![
@@ -488,6 +551,7 @@ impl App {
                 if selected
                     && !self.doc().read_only
                     && let Some(value) = inline_value(paragraphs, cell)
+                    && let Some((_, _, value)) = current_part(value, line, cursor_column)
                 {
                     cells = cells.push(
                         container(

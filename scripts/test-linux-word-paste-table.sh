@@ -28,6 +28,8 @@ launch() {
 }
 export MODE=${2:-plain}
 export APPEND_ROW=no
+export EDIT_PARTS=no
+if [[ $MODE == parts ]]; then EDIT_PARTS=yes; MODE=multiline; fi
 export MULTILINE=no
 if [[ $MODE == multiline ]]; then MULTILINE=yes; MODE=grow; fi
 export GROW_TABLE=no
@@ -247,6 +249,18 @@ PICKER
         if [[ $MULTILINE == yes ]]; then
             printf '最終明細102\t1\t102\r\n追加明細103\t2\t206\r\n"追加明細104\r\n港区"\t"3\t個"\t0312' | xclip -selection clipboard -silent 2>/dev/null
             xdotool mousemove --window "$window" 352 206 sleep .3 click 1 sleep .9
+            if [[ $EDIT_PARTS == yes ]]; then
+                # Advance two rows to the multiline address. The final heading
+                # control moves within the cell, Tab still moves between cells.
+                xdotool key --delay 400 Tab Tab Tab Tab Tab Tab
+                sleep .6
+                check_jump 525 港区
+                printf '港区芝' | xclip -selection clipboard -silent 2>/dev/null
+                xdotool key ctrl+v sleep .5 key Tab sleep .6
+                check_jump 525 個
+                printf '箱' | xclip -selection clipboard -silent 2>/dev/null
+                xdotool key ctrl+v sleep .6
+            fi
         elif [[ $GROW_TABLE == yes ]]; then
             printf '最終明細102\t1\t102\n追加明細103\t2\t206\n追加明細104\t3\t0312' | xclip -selection clipboard -silent 2>/dev/null
             xdotool mousemove --window "$window" 352 206 sleep .3 click 1 sleep .9
@@ -272,7 +286,9 @@ if os.environ["APPEND_ROW"] == "yes":
     i = rows.index("最終明細102")
     print("Last table cells", rows[i:i+6])
     assert rows[i:i+6] == ["最終明細102", "1", "102", "追加明細103", "2", "206"]
-    if os.environ["MULTILINE"] == "yes":
+    if os.environ["EDIT_PARTS"] == "yes":
+        assert rows[i+6:i+9] == ["追加明細104\n港区芝", "3\t箱", "0312"], rows[i:i+9]
+    elif os.environ["MULTILINE"] == "yes":
         assert rows[i+6:i+9] == ["追加明細104\n港区", "3\t個", "0312"], rows[i:i+9]
     elif os.environ["GROW_TABLE"] == "yes":
         assert rows[i+6:i+9] == ["追加明細104", "3", "0312"], rows[i:i+9]'
@@ -303,7 +319,10 @@ if os.environ["APPEND_ROW"] == "yes":
             assert len(cells) == 3 and all(len(c.findall("{*}p")) == 1 for c in cells)
             assert len(cells[0].findall(".//{*}br")) == 1
             assert len(cells[1].findall(".//{*}tab")) == 1
-            assert "港区" in text and "個" in text
+            if os.environ["EDIT_PARTS"] == "yes":
+                assert "港区芝" in text and "箱" in text
+            else:
+                assert "港区" in text and "個" in text
     assert header.find("{*}trPr/{*}tblHeader") is not None
     span = header.find("{*}tc/{*}tcPr/{*}gridSpan")
     assert span is not None and "2" in span.attrib.values()
@@ -328,6 +347,7 @@ PY
         if [[ $APPEND_ROW == yes ]]; then prefix=appended-table; fi
         if [[ $GROW_TABLE == yes ]]; then prefix=grown-table; fi
         if [[ $MULTILINE == yes ]]; then prefix=multiline-table; fi
+        if [[ $EDIT_PARTS == yes ]]; then prefix=edited-parts-table; fi
         (set -C
          cat "$scratch/edited.docx" >"$WXELE_EDITED_TABLE_DIR/$prefix.docx"
          cat "$TABLE_DOC" >"$WXELE_EDITED_TABLE_DIR/$prefix.doc")
