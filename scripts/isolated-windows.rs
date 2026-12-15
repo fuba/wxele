@@ -398,6 +398,14 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         for (key, scan) in [(0x28, 0x150), (0x28, 0x150), (0x27, 0x14d)] {
             press(key, scan);
         }
+    } else if mode == "--protected" {
+        // Tab skips locked formulas and wraps from E2 to A1.
+        for (key, scan) in [
+            (0x36, 7), (9, 15), (0x33, 4), (0x30, 11), (9, 15),
+            (0x38, 9), (9, 15), (0x37, 8), (13, 28),
+        ] {
+            press(key, scan);
+        }
     } else if mode == "--table-append" {
         // A1 -> C4, enter the price, then Tab past the calculated column.
         for (key, scan) in [
@@ -508,7 +516,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         opened
     } else if mode == "--sales-subtotal" {
         chord(0x12, 0xbb, 0x0d)
-    } else if matches!(mode, "--sales-handle" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") {
+    } else if matches!(mode, "--sales-handle" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append" | "--protected") {
         true
     } else if mode == "--sales-right" {
         ctrl(0x52, 0x13)
@@ -578,10 +586,10 @@ fn main() -> io::Result<()> {
         [_, _, _, flag] if matches!(flag.as_str(),
             "--sales-mouse-buttons" | "--sales-mouse-compact" | "--sales-handle-compact" | "--sales-reverse-compact"
         ) => true,
-        [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") => true,
+        [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append" | "--protected") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
+                "Usage: check.exe bundle input new-output-directory [--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
             ))
         }
     };

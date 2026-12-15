@@ -14,6 +14,7 @@ import table_sales_fixture
 import table_combo_chart
 import bubble_blanks
 import saved_filter_fixture
+import protected_sheet
 
 
 def verify_estimate(bundle, source, saved):
@@ -155,6 +156,19 @@ def main(driver, bundle, fixtures, output, mouse):
 
     failures = []
     check_errors = (AssertionError, ValueError, OSError, subprocess.SubprocessError)
+    try:
+        source = output / "protected.xlsx"
+        protected_sheet.create(source)
+        saved = run(source, "protected", "--protected") / "sales.xlsx"
+        data = subprocess.check_output([bundle / "wxele.exe", "--portable-fonts", "--inspect", saved],
+                                       stdin=subprocess.DEVNULL, timeout=60)
+        protected_sheet.verify(saved, json.loads(data)["content"]["Sheets"][0]["cells"])
+        pdf = saved.with_suffix(".pdf")
+        subprocess.run([bundle / "wxele.exe", "--portable-fonts", "--export-print", saved, pdf],
+                       stdin=subprocess.DEVNULL, timeout=60, check=True)
+        protected_sheet.verify_print(pdf)
+    except check_errors as error:
+        failures.append(f"protected: {error}")
     estimate_text = {}
     for ext in ("xlsx", "xls"):
         source = bundle / "examples" / f"見積書.{ext}"
