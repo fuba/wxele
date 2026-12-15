@@ -166,7 +166,7 @@ pub(crate) fn insert(
     if !crate::header_footer::has_picture_at(text, align) {
         text.push_str(["&L&G", "&C&G", "&R&G"][align]);
     }
-    if text.encode_utf16().count() > 255 {
+    if crate::header_footer::field_codes(text).encode_utf16().count() > 255 {
         return Err("画像を含むヘッダー/フッターは255 UTF-16単位以内にしてください".into());
     }
     snapshot_even_images(sheet, variant, footer, align);
@@ -1299,6 +1299,49 @@ fn inserted_header_jpeg_applies_exif_rotation_before_sizing() {
 }
 
 #[test]
+fn named_logo_keeps_its_inline_slot_when_saved_and_printed() {
+    use crate::layout::{Draw, TextEngine, pages};
+    use crate::model::{Content, Document, Kind, new_chart_id};
+    use image::ImageEncoder;
+
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(&[75, 80, 190, 255], 1, 1, image::ExtendedColorType::Rgba8)
+        .unwrap();
+    let mut book = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut book.content else { unreachable!() };
+    let sheet = &mut sheets[0];
+    sheet.ensure_cell(1, 1).input = "明細".into();
+    sheet.print.header = "&L見積&[図]書&R&[Page]".into();
+    insert(sheet, Variant::Ordinary, false, 0, png.clone()).unwrap();
+    assert_eq!(sheet.print.header, "&L見積&[図]書&R&[Page]");
+    book.recalculate();
+    let mut engine = TextEngine::default();
+    for ext in ["xlsx", "xls"] {
+        let path = std::env::temp_dir().join(format!("wxele-logo-{}.{ext}", new_chart_id()));
+        crate::formats::save(&mut book.clone(), &path).unwrap();
+        let reopened = crate::formats::open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let Content::Sheets(ss) = &reopened.content else { unreachable!() };
+        assert_eq!(ss[0].print.header, "&L見積&G書&R&P", "{ext}");
+        for doc in [&book, &reopened] {
+            let output = pages(doc, &mut engine).unwrap();
+            let draws = &output[0].draws;
+            let logos = draws.iter().filter(|d| matches!(d, Draw::Image { .. })).count();
+            assert_eq!(logos, 1, "{ext}");
+        }
+    }
+    let Content::Sheets(sheets) = &mut book.content else { unreachable!() };
+    let sheet = &mut sheets[0];
+    assert!(remove(sheet, None, &[], Variant::Ordinary, false, 0).unwrap());
+    assert_eq!(sheet.print.header, "&L見積書&R&[Page]");
+    sheet.print.header = format!("&L&[Picture]{}", "a".repeat(251));
+    insert(sheet, Variant::Ordinary, false, 0, png.clone()).unwrap();
+    sheet.print.header.push('a');
+    assert!(insert(sheet, Variant::Ordinary, false, 0, png).is_err());
+}
+
+#[test]
 fn inserted_header_picture_uses_embedded_horizontal_and_vertical_density() {
     use image::ImageEncoder;
     let mut png = Vec::new();
@@ -1974,7 +2017,7 @@ pub(super) fn drawing_as_vml(
             if !crate::header_footer::has_picture_at(value, align) {
                 value.push_str(["&L&G", "&C&G", "&R&G"][align]);
             }
-            if value.encode_utf16().count() > 255 {
+            if crate::header_footer::field_codes(value).encode_utf16().count() > 255 {
                 return Err("画像を含むヘッダー/フッターは255 UTF-16単位以内にしてください".into());
             }
             let mut png = Vec::new();

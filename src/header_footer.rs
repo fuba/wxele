@@ -476,6 +476,24 @@ pub(crate) fn remove_pictures_at(value: &mut String, position: usize) -> bool {
     changed
 }
 
+// Return the code and byte count including the closing bracket. Both the
+// renderer and the image editor must recognize the same field boundaries.
+fn named_field(tail: &str) -> Option<(&'static str, usize)> {
+    let end = tail.bytes().take(48).position(|b| b == b']')?;
+    let code = match tail[..end].to_ascii_lowercase().as_str() {
+        "page" | "ページ番号" | "ページ" => "&P",
+        "pages" | "総ページ数" | "ページ数" => "&N",
+        "sheet" | "tab" | "シート名" => "&A",
+        "file" | "ファイル名" => "&F",
+        "path" | "パス" | "ファイルのパス" => "&Z",
+        "date" | "日付" => "&D",
+        "time" | "時刻" => "&T",
+        "picture" | "図" | "画像" => "&G",
+        _ => return None,
+    };
+    Some((code, end + 1))
+}
+
 fn picture_codes(value: &str, position: usize) -> impl Iterator<Item = std::ops::Range<usize>> {
     let mut chars = value.char_indices();
     let mut align = 1;
@@ -489,6 +507,14 @@ fn picture_codes(value: &str, position: usize) -> impl Iterator<Item = std::ops:
                 Some('C') => align = 1,
                 Some('R') => align = 2,
                 Some('G') if align == position => return Some(start..start + 2),
+                Some('[') => {
+                    if let Some((code, len)) = named_field(chars.as_str()) {
+                        chars.by_ref().find(|&(_, c)| c == ']');
+                        if code == "&G" && align == position {
+                            return Some(start..start + 2 + len);
+                        }
+                    }
+                }
                 Some('"') => {
                     let mut font = chars.clone();
                     if font.any(|(_, ch)| ch == '"') {
@@ -500,6 +526,20 @@ fn picture_codes(value: &str, position: usize) -> impl Iterator<Item = std::ops:
         }
         None
     })
+}
+
+#[test]
+fn named_picture_slots_preserve_literals_and_other_sections() {
+    let mut text = r#"&L&[図]&C&&[Picture]&"A&[図],Bold"&R&[pIcTuRe]&L&[画像]&[Page]"#.to_owned();
+    assert!(has_picture_at(&text, 0));
+    assert!(!has_picture_at(&text, 1));
+    assert!(has_picture_at(&text, 2));
+    assert_eq!(field_codes(&text), r#"&L&G&C&&[Picture]&"A&[図],Bold"&R&G&L&G&P"#);
+    assert!(remove_pictures_at(&mut text, 0));
+    assert_eq!(text, r#"&L&C&&[Picture]&"A&[図],Bold"&R&[pIcTuRe]&L&[Page]"#);
+    assert!(!remove_pictures_at(&mut text, 0));
+    assert!(remove_pictures_at(&mut text, 2));
+    assert_eq!(field_codes(r#"&"未閉鎖&[図]&[ファイルのパス]"#), r#"&"未閉鎖&G&Z"#);
 }
 
 #[test]
@@ -529,26 +569,18 @@ pub(crate) fn field_codes(value: &str) -> std::borrow::Cow<'_, str> {
         }
         match chars.next() {
             Some((_, '"')) => {
-                chars.by_ref().find(|&(_, c)| c == '"');
+                let mut font = chars.clone();
+                if font.any(|(_, ch)| ch == '"') {
+                    chars = font;
+                }
             }
             Some((_, '[')) => {
-                let tail = chars.as_str();
-                let Some(end) = tail.bytes().take(48).position(|b| b == b']') else {
+                let Some((code, len)) = named_field(chars.as_str()) else {
                     continue;
-                };
-                let code = match tail[..end].to_ascii_lowercase().as_str() {
-                    "page" | "ページ番号" | "ページ" => "&P",
-                    "pages" | "総ページ数" | "ページ数" => "&N",
-                    "sheet" | "tab" | "シート名" => "&A",
-                    "file" | "ファイル名" => "&F",
-                    "path" | "パス" => "&Z",
-                    "date" | "日付" => "&D",
-                    "time" | "時刻" => "&T",
-                    _ => continue,
                 };
                 out.push_str(&value[copied..start]);
                 out.push_str(code);
-                copied = start + 2 + end + 1;
+                copied = start + 2 + len;
                 chars.by_ref().find(|&(_, c)| c == ']');
             }
             _ => {}
