@@ -848,109 +848,69 @@ impl<'a> Model<'a> {
     }
 
     pub(crate) fn fn_large(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
-        if args.len() != 2 {
-            return CalcResult::new_args_number_error(cell);
-        }
-        let values = match self.evaluate_node_in_context(&args[0], cell) {
-            CalcResult::Array(array) => match self.values_from_array(array) {
-                Ok(v) => v,
-                Err(e) => {
-                    return CalcResult::Error {
-                        error: Error::VALUE,
-                        origin: cell,
-                        message: format!("Unsupported array argument: {}", e),
-                    };
-                }
-            },
-            CalcResult::Range { left, right } => match self.values_from_range(left, right) {
-                Ok(v) => v,
-                Err(e) => return e,
-            },
-            CalcResult::Boolean(value) => {
-                if !matches!(args[0], Node::ReferenceKind { .. }) {
-                    vec![Some(if value { 1.0 } else { 0.0 })]
-                } else {
-                    return CalcResult::Error {
-                        error: Error::NUM,
-                        origin: cell,
-                        message: "Unsupported argument type".to_string(),
-                    };
-                }
-            }
-            CalcResult::Number(value) => {
-                if !matches!(args[0], Node::ReferenceKind { .. }) {
-                    vec![Some(value)]
-                } else {
-                    return CalcResult::Error {
-                        error: Error::NUM,
-                        origin: cell,
-                        message: "Unsupported argument type".to_string(),
-                    };
-                }
-            }
-            CalcResult::String(value) => {
-                if !matches!(args[0], Node::ReferenceKind { .. }) {
-                    if let Some(parsed) = self.cast_number(&value) {
-                        vec![Some(parsed)]
-                    } else {
-                        return CalcResult::Error {
-                            error: Error::VALUE,
-                            origin: cell,
-                            message: "Unsupported argument type".to_string(),
-                        };
-                    }
-                } else {
-                    return CalcResult::Error {
-                        error: Error::NUM,
-                        origin: cell,
-                        message: "Unsupported argument type".to_string(),
-                    };
-                }
-            }
-            _ => {
-                return CalcResult::Error {
-                    error: Error::NIMPL,
-                    origin: cell,
-                    message: "Unsupported argument type".to_string(),
-                };
-            }
-        };
-        let k = match self.get_number_no_bools(&args[1], cell) {
-            Ok(f) => f.trunc(),
-            Err(s) => return s,
-        };
-        if k < 1.0 {
-            return CalcResult::Error {
-                error: Error::NUM,
-                origin: cell,
-                message: "K must be >= 1".to_string(),
-            };
-        }
-        let mut numeric_values: Vec<f64> = values.into_iter().flatten().collect();
-        if numeric_values.is_empty() {
-            return CalcResult::Error {
-                error: Error::NUM,
-                origin: cell,
-                message: "No numeric values for LARGE".to_string(),
-            };
-        }
-        numeric_values.sort_by(|a, b| b.partial_cmp(a).unwrap_or(Ordering::Equal));
-        let k_usize = k as usize;
-        if k_usize > numeric_values.len() {
-            return CalcResult::Error {
-                error: Error::NUM,
-                origin: cell,
-                message: "K is larger than the number of data points".to_string(),
-            };
-        }
-        CalcResult::Number(numeric_values[k_usize - 1])
+        self.order_statistic(args, cell, true)
     }
 
     pub(crate) fn fn_small(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
+        self.order_statistic(args, cell, false)
+    }
+
+    // Keep the shape of the requested ranks. Sort the input only once, even
+    // for a whole top-N list. An invalid rank affects just its own result.
+    pub(super) fn map_ranks(
+        &mut self,
+        rank: &Node,
+        cell: CellReferenceIndex,
+        allow_boolean: bool,
+        lookup: impl Fn(f64) -> CalcResult,
+    ) -> CalcResult {
+        use crate::cast::{ValueOrArray, calc_result_to_array_node};
+        let ranks = match self.evaluate_node_in_context(rank, cell) {
+            CalcResult::Range { left, right } => {
+                let height = i64::from(right.row) - i64::from(left.row) + 1;
+                let width = i64::from(right.column) - i64::from(left.column) + 1;
+                if height * width > crate::model::MAX_SPILL_CELLS {
+                    return CalcResult::new_error(Error::SPILL, cell, "Rank range too large".into());
+                }
+                ValueOrArray::Array(self.evaluate_range(left, right))
+            }
+            CalcResult::Array(array) => ValueOrArray::Array(array),
+            value => ValueOrArray::Value(value),
+        };
+        let mut apply = |value: CalcResult| {
+            if !allow_boolean && matches!(value, CalcResult::Boolean(_)) {
+                return CalcResult::new_error(Error::VALUE, cell, "Expected numeric rank".into());
+            }
+            match self.cast_to_number(value, cell) {
+                Ok(n) => lookup(n),
+                Err(error) => error,
+            }
+        };
+        match ranks {
+            ValueOrArray::Value(value) => apply(value),
+            ValueOrArray::Array(mut rows) => {
+                for item in rows.iter_mut().flatten() {
+                    let value = match std::mem::replace(item, ArrayNode::Empty) {
+                        ArrayNode::Number(n) => CalcResult::Number(n),
+                        ArrayNode::String(s) => CalcResult::String(s),
+                        ArrayNode::Boolean(b) => CalcResult::Boolean(b),
+                        ArrayNode::Empty => CalcResult::EmptyCell,
+                        ArrayNode::Error(error) => {
+                            *item = ArrayNode::Error(error);
+                            continue;
+                        }
+                    };
+                    *item = calc_result_to_array_node(apply(value));
+                }
+                CalcResult::Array(rows)
+            }
+        }
+    }
+
+    fn order_statistic(&mut self, args: &[Node], cell: CellReferenceIndex, large: bool) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
         }
-
         let values = match self.evaluate_node_in_context(&args[0], cell) {
             CalcResult::Array(array) => match self.values_from_array(array) {
                 Ok(v) => v,
@@ -1015,41 +975,14 @@ impl<'a> Model<'a> {
                 };
             }
         };
-
-        let k = match self.get_number_no_bools(&args[1], cell) {
-            Ok(f) => f.trunc(),
-            Err(s) => return s,
-        };
-
-        if k < 1.0 {
-            return CalcResult::Error {
-                error: Error::NUM,
-                origin: cell,
-                message: "K must be >= 1".to_string(),
-            };
-        }
-
-        let mut numeric_values: Vec<f64> = values.into_iter().flatten().collect();
-        if numeric_values.is_empty() {
-            return CalcResult::Error {
-                error: Error::NUM,
-                origin: cell,
-                message: "No numeric values for SMALL".to_string(),
-            };
-        }
-
-        // For SMALL, sort ascending
-        numeric_values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
-
-        let k_usize = k as usize;
-        if k_usize > numeric_values.len() {
-            return CalcResult::Error {
-                error: Error::NUM,
-                origin: cell,
-                message: "K is larger than the number of data points".to_string(),
-            };
-        }
-
-        CalcResult::Number(numeric_values[k_usize - 1])
+        let mut numbers: Vec<f64> = values.into_iter().flatten().collect();
+        numbers.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+        self.map_ranks(&args[1], cell, false, |k| {
+            let index = k.trunc() as usize;
+            if index == 0 || index > numbers.len() {
+                return CalcResult::new_error(Error::NUM, cell, "Rank out of range".into());
+            }
+            CalcResult::Number(numbers[if large { numbers.len() - index } else { index - 1 }])
+        })
     }
 }

@@ -24720,6 +24720,82 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn ranked_results_respect_occupied_and_merged_cells_and_retract() {
+        let mut app = app();
+        let doc = app.doc_mut();
+        let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+        ss[0].ensure_cell(1, 1).set_input("=LARGE({10,30,20},{1;2;3})".into());
+        ss[0].ensure_cell(2, 1).set_input("原本".into());
+        ss[0].ensure_cell(1, 3).set_input("=SMALL({10,30,20},{1;2})".into());
+        ss[0].merges.push("C2:D2".into());
+        doc.recalculate();
+        let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+        assert_eq!(ss[0].cells["A1"].display, "#SPILL!");
+        assert_eq!(ss[0].cells["A2"].display, "原本");
+        assert_eq!(ss[0].cells["C1"].display, "#SPILL!");
+        ss[0].ensure_cell(2, 1).set_input(String::new());
+        ss[0].merges.clear();
+        doc.recalculate();
+        let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+        assert_eq!(ss[0].cells["A3"].number(), Some(10.));
+        assert_eq!(ss[0].cells["C2"].number(), Some(20.));
+        ss[0].ensure_cell(1, 1).set_input("=LARGE({10,30,20},2)".into());
+        doc.recalculate();
+        let Content::Sheets(ss) = &doc.content else { unreachable!() };
+        assert_eq!(ss[0].cells["A1"].number(), Some(20.));
+        assert!(ss[0].cells["A3"].display.is_empty());
+    }
+
+    #[test]
+    fn ranked_sales_spill_in_requested_order_and_recalculate_after_xlsx_reopen() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        let sheet = &mut sheets[0];
+        for row in 1..=5 {
+            sheet.ensure_cell(row, 1).input = (row * 100).to_string();
+            sheet.ensure_cell(row, 2).input = if row % 2 == 1 { "東" } else { "西" }.into();
+        }
+        for (row, col, formula) in [
+            (1, 3, r#"=IFERROR(AGGREGATE(14,6,A1:A5/(B1:B5="東"),{1,2,3,4}),0)"#),
+            (2, 3, "=SMALL(A1:A5,{1,3;2,4})"),
+            (4, 3, "=LARGE(A1:A5,{2;1;2})"),
+            (7, 3, "=QUARTILE.INC(A1:A5,{0,2,4})"),
+            (8, 3, "=PERCENTILE.EXC(A1:A5,{0.5,0.25})"),
+            (9, 3, "=AGGREGATE(19,6,A1:A5,{1,2,3})"),
+            (10, 3, "=AGGREGATE(15,6,A1:A5,SEQUENCE(3))"),
+            (13, 3, "=IFERROR(LARGE(A1:A5,{1,0,2}),-1)"),
+            (14, 3, "=LARGE(A1:A5,G1:G2)"),
+            (1, 7, "2"), (2, 7, "1"),
+        ] {
+            sheet.ensure_cell(row, col).input = formula.into();
+        }
+        app.doc_mut().recalculate();
+        let check = |doc: &Document, largest: f64| {
+            let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+            for (row, values) in [
+                (1, vec![largest, 300., 100., 0.]), (2, vec![100., 300.]),
+                (3, vec![200., 400.]), (4, vec![400.]), (5, vec![largest]), (6, vec![400.]),
+                (7, vec![100., 300., largest]), (8, vec![300., 150.]),
+                (9, vec![150., 300., (400. + largest) / 2.]),
+                (10, vec![100.]), (11, vec![200.]), (12, vec![300.]),
+                (13, vec![largest, -1., 400.]), (14, vec![400.]), (15, vec![largest]),
+            ] {
+                for (i, expected) in values.into_iter().enumerate() {
+                    let cell = sheets[0].cell(row, 3 + i as u32);
+                    assert_eq!(cell.and_then(|c| c.number()), Some(expected),
+                        "row {row}, offset {i}: {:?}", cell.map(|c| (&c.input, &c.display)));
+                }
+            }
+        };
+        check(app.doc(), 500.);
+        let mut saved = formats::xlsx::read(formats::xlsx::write(app.doc()).unwrap()).unwrap();
+        let Content::Sheets(sheets) = &mut saved.content else { unreachable!() };
+        sheets[0].ensure_cell(5, 1).set_input("800".into());
+        saved.recalculate();
+        check(&saved, 800.);
+    }
+
+    #[test]
     fn aggregate_filters_errors_hidden_rows_and_nested_totals_after_xlsx_reopen() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };

@@ -204,6 +204,9 @@ pub enum ChartReferenceValue {
     Unsupported,
 }
 
+/// Maximum live output rectangle materialized in the editor.
+pub(crate) const MAX_SPILL_CELLS: i64 = 100_000;
+
 /// A dynamical IronCalc model.
 ///
 /// Its is composed of a `Workbook`. Everything else are dynamical quantities:
@@ -1410,6 +1413,9 @@ impl<'a> Model<'a> {
                 message.to_string(),
             ))
         };
+        if i64::from(height) * i64::from(width) > MAX_SPILL_CELLS {
+            return Ok(spill_error("Result exceeds the worksheet array limit"));
+        }
         if row + height - 1 > LAST_ROW || column + width - 1 > LAST_COLUMN {
             return Ok(spill_error("Spill would exceed worksheet bounds"));
         }

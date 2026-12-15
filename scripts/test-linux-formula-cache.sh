@@ -30,7 +30,8 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
             '<c r="G1"><f>SUM(F1:F2)</f><v>7500</v></c>'
             '<c r="H1"><f>SUM(E1:E2)</f><v>60</v></c>'
             '<c r="I1"><f>_xlfn.AGGREGATE(9,3,A1:A5)</f><v>6</v></c>'
-            '<c r="J1"><f>_xlfn.AGGREGATE(14,6,A1:A5,2)</f><v>6</v></c></row>'
+            '<c r="J1"><f>_xlfn.AGGREGATE(14,6,A1:A5,2)</f><v>6</v></c>'
+            '<c r="K1"><f>LARGE(A1:A2,{1,2})</f><v>4</v></c></row>'
             '<row r="2"><c r="A2"><v>4</v></c><c r="E2"><v>40</v></c>'
             '<c r="F2"><f t="shared" si="1"/><v>5000</v></c></row>'
             '<row r="3"><c r="A3" t="e"><f>1/0</f><v>#DIV/0!</v></c></row>'
@@ -71,6 +72,11 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     assert row["E2"].findtext("{*}v") == "50"
     assert row["H1"].findtext("{*}v") == "80"
     assert row["G1"].findtext("{*}v") == "10000"
+    assert row["K1"].find("{*}f").get("ref") == "K1:L1"
+    assert row["K1"].find("{*}f").get("t") == "array"
+    for ref, expected in (("K1", "5"), ("L1", "3")):
+        assert row[ref].findtext("{*}v") == expected, ref
+        assert cells[ref]["display"] == expected, ref
     for ref in ("I1", "J1"):
         assert row[ref].findtext("{*}f").startswith("_xlfn.AGGREGATE(")
         assert row[ref].findtext("{*}v") == "8", ref

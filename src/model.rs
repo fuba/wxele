@@ -1814,6 +1814,9 @@ pub struct Sheet {
     pub(crate) fixed_arrays: BTreeSet<String>,
     #[serde(skip)]
     pub(crate) calculated_array_cells: BTreeSet<String>,
+    /// Dynamic results are recomputed from their anchor, never fed back as input.
+    #[serde(skip)]
+    pub(crate) spill_ranges: BTreeMap<String, PrintArea>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) saved_formula_filter_values: BTreeMap<String, Option<String>>,
     pub widths: BTreeMap<u32, f32>,
@@ -2195,6 +2198,7 @@ impl Sheet {
             result_ranges: BTreeMap::new(),
             fixed_arrays: BTreeSet::new(),
             calculated_array_cells: BTreeSet::new(),
+            spill_ranges: BTreeMap::new(),
             saved_formula_filter_values: BTreeMap::new(),
             widths: BTreeMap::new(),
             automatic_column_widths: BTreeMap::new(),
@@ -8132,6 +8136,12 @@ impl Document {
             crate::number_format::date_for_text
         });
         for (i, sheet) in sheets.iter().enumerate() {
+            calc.workbook.worksheets[i].merged_cells = sheet.merges.iter()
+                .filter_map(|reference| range(reference))
+                .map(|(a, b, z, d)| ironcalc_base::types::MergedCell {
+                    row: a as i32, column: b as i32,
+                    height: (z - a + 1) as i32, width: (d - b + 1) as i32,
+                }).collect();
             if !sheet.hidden_rows.is_empty()
                 || sheet.default_rows_hidden
                 || sheet.heights.values().any(|&height| height == 0.)
@@ -8299,6 +8309,33 @@ impl Document {
             );
         }
         for (i, sheet) in sheets.iter_mut().enumerate() {
+            // The calculation engine owns spill placement and collision checks.
+            // Keep follower inputs empty so editing the source can resize the result.
+            sheet.spill_ranges.clear();
+            let worksheet = &calc.workbook.worksheets[i];
+            for (addr, master) in &sheet.cells {
+                if !master.input.starts_with('=') || sheet.result_ranges.contains_key(addr) {
+                    continue;
+                }
+                let Some((a, b)) = parse_address(addr) else { continue };
+                let Some(raw) = worksheet.cell(a as i32, b as i32) else { continue };
+                let ironcalc_base::types::Cell::ArrayFormula {
+                    kind: ironcalc_base::types::ArrayKind::Dynamic, r: (w, h), ..
+                } = &*raw else { continue };
+                if *w <= 0 || *h <= 0 || (*w == 1 && *h == 1) { continue; }
+                let area = (a, b, a + *h as u32 - 1, b + *w as u32 - 1);
+                sheet.spill_ranges.insert(addr.clone(), area);
+            }
+            let mut spill_cells = BTreeSet::new();
+            for &(a, b, z, d) in sheet.spill_ranges.values() {
+                for row in a..=z {
+                    for col in b..=d {
+                        let key = address(row, col);
+                        spill_cells.insert(key.clone());
+                        array_cells[i].insert(key);
+                    }
+                }
+            }
             for addr in &array_cells[i] {
                 if !sheet.cells.contains_key(addr) && let Some((r, c)) = parse_address(addr) {
                     sheet.ensure_cell(r, c);
@@ -8333,7 +8370,7 @@ impl Document {
                             .map(|t| t as u8)
                             .unwrap_or(0)
                     };
-                    if calculated && !sheet.fixed_arrays.contains(addr) {
+                    if calculated && !sheet.fixed_arrays.contains(addr) && !spill_cells.contains(addr) {
                         // Followers expose their latest typed result to the formula
                         // bar and clipboard. The protected anchor owns the formula.
                         cell.input = if cell.value_type == 2 && Cell::needs_text_prefix(&cell.value) {

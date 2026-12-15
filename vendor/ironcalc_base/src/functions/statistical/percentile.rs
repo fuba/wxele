@@ -63,20 +63,17 @@ impl<'a> Model<'a> {
             );
         }
 
-        let k = match self.get_number(&args[1], cell) {
-            Ok(v) => v,
-            Err(e) => return e,
-        };
+        self.map_ranks(&args[1], cell, true, |k| {
+            if !(0.0..=1.0).contains(&k) {
+                return CalcResult::new_error(
+                    Error::NUM,
+                    cell,
+                    "PERCENTILE.INC: k must be between 0 and 1".to_string(),
+                );
+            }
 
-        if !(0.0..=1.0).contains(&k) {
-            return CalcResult::new_error(
-                Error::NUM,
-                cell,
-                "PERCENTILE.INC: k must be between 0 and 1".to_string(),
-            );
-        }
-
-        CalcResult::Number(percentile_inc_impl(&sorted, k))
+            CalcResult::Number(percentile_inc_impl(&sorted, k))
+        })
     }
 
     // PERCENTILE.EXC(array, k) — k ∈ (0, 1) exclusive; k must be >= 1/(n+1) and <= n/(n+1)
@@ -102,28 +99,25 @@ impl<'a> Model<'a> {
             );
         }
 
-        let k = match self.get_number(&args[1], cell) {
-            Ok(v) => v,
-            Err(e) => return e,
-        };
+        self.map_ranks(&args[1], cell, true, |k| {
+            let n = sorted.len() as f64;
+            if k <= 0.0 || k >= 1.0 || k < 1.0 / (n + 1.0) || k > n / (n + 1.0) {
+                return CalcResult::new_error(
+                    Error::NUM,
+                    cell,
+                    "PERCENTILE.EXC: k out of valid range".to_string(),
+                );
+            }
 
-        let n = sorted.len() as f64;
-        if k <= 0.0 || k >= 1.0 || k < 1.0 / (n + 1.0) || k > n / (n + 1.0) {
-            return CalcResult::new_error(
-                Error::NUM,
-                cell,
-                "PERCENTILE.EXC: k out of valid range".to_string(),
-            );
-        }
+            // 0-indexed rank = k*(n+1) - 1
+            let rank = k * (n + 1.0) - 1.0;
+            let low = rank.floor() as usize;
+            let high = (low + 1).min(sorted.len() - 1);
+            let frac = rank - rank.floor();
+            let result = sorted[low] + frac * (sorted[high] - sorted[low]);
 
-        // 0-indexed rank = k*(n+1) - 1
-        let rank = k * (n + 1.0) - 1.0;
-        let low = rank.floor() as usize;
-        let high = (low + 1).min(sorted.len() - 1);
-        let frac = rank - rank.floor();
-        let result = sorted[low] + frac * (sorted[high] - sorted[low]);
-
-        CalcResult::Number(result)
+            CalcResult::Number(result)
+        })
     }
 
     // PERCENTRANK.INC(array, x, [significance]) — returns rank as fraction ∈ [0,1]

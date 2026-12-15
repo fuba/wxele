@@ -29,21 +29,19 @@ impl<'a> Model<'a> {
             );
         }
 
-        let quart = match self.get_number(&args[1], cell) {
-            Ok(v) => v.floor() as i64,
-            Err(e) => return e,
-        };
+        self.map_ranks(&args[1], cell, true, |k| {
+            let quart = k.floor() as i64;
+            if !(0..=4).contains(&quart) {
+                return CalcResult::new_error(
+                    Error::NUM,
+                    cell,
+                    "QUARTILE.INC: quart must be 0, 1, 2, 3, or 4".to_string(),
+                );
+            }
 
-        if !(0..=4).contains(&quart) {
-            return CalcResult::new_error(
-                Error::NUM,
-                cell,
-                "QUARTILE.INC: quart must be 0, 1, 2, 3, or 4".to_string(),
-            );
-        }
-
-        let k = quart as f64 / 4.0;
-        CalcResult::Number(percentile_inc_impl(&sorted, k))
+            let k = quart as f64 / 4.0;
+            CalcResult::Number(percentile_inc_impl(&sorted, k))
+        })
     }
 
     // QUARTILE.EXC(array, quart) — quart: 1, 2, or 3 → 25%, 50%, 75%
@@ -69,37 +67,35 @@ impl<'a> Model<'a> {
             );
         }
 
-        let quart = match self.get_number(&args[1], cell) {
-            Ok(v) => v.floor() as i64,
-            Err(e) => return e,
-        };
+        self.map_ranks(&args[1], cell, true, |k| {
+            let quart = k.floor() as i64;
+            if !(1..=3).contains(&quart) {
+                return CalcResult::new_error(
+                    Error::NUM,
+                    cell,
+                    "QUARTILE.EXC: quart must be 1, 2, or 3".to_string(),
+                );
+            }
 
-        if !(1..=3).contains(&quart) {
-            return CalcResult::new_error(
-                Error::NUM,
-                cell,
-                "QUARTILE.EXC: quart must be 1, 2, or 3".to_string(),
-            );
-        }
+            // Reuse PERCENTILE.EXC logic directly
+            let k = quart as f64 / 4.0;
+            let n = sorted.len() as f64;
 
-        // Reuse PERCENTILE.EXC logic directly
-        let k = quart as f64 / 4.0;
-        let n = sorted.len() as f64;
+            if k <= 0.0 || k >= 1.0 || k < 1.0 / (n + 1.0) || k > n / (n + 1.0) {
+                return CalcResult::new_error(
+                    Error::NUM,
+                    cell,
+                    "QUARTILE.EXC: not enough data points for this quartile".to_string(),
+                );
+            }
 
-        if k <= 0.0 || k >= 1.0 || k < 1.0 / (n + 1.0) || k > n / (n + 1.0) {
-            return CalcResult::new_error(
-                Error::NUM,
-                cell,
-                "QUARTILE.EXC: not enough data points for this quartile".to_string(),
-            );
-        }
+            let rank = k * (n + 1.0) - 1.0;
+            let low = rank.floor() as usize;
+            let high = (low + 1).min(sorted.len() - 1);
+            let frac = rank - rank.floor();
+            let result = sorted[low] + frac * (sorted[high] - sorted[low]);
 
-        let rank = k * (n + 1.0) - 1.0;
-        let low = rank.floor() as usize;
-        let high = (low + 1).min(sorted.len() - 1);
-        let frac = rank - rank.floor();
-        let result = sorted[low] + frac * (sorted[high] - sorted[low]);
-
-        CalcResult::Number(result)
+            CalcResult::Number(result)
+        })
     }
 }

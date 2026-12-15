@@ -169,6 +169,23 @@ for key in ("F2", "F3"):
 assert sheet["cells"]["E3"]["display"] == "1500"
 print("Replaced and removed the entire array without changing adjacent formulas.")
 PY
+# Rank two sales amounts in one fixed array and verify the saved result.
+select_array
+xdotool type --delay 90 '=AGGREGATE(14,6,C2:C3,{1;2})'
+sleep .4
+xdotool key ctrl+shift+Return
+sleep .7
+check $'750\n300'
+save_changed_workbook "$scratch/book.xlsx"
+"$binary" --inspect "$scratch/book.xlsx" >"$scratch/ranked.json"
+python3 - "$scratch/ranked.json" <<'PY'
+import json, sys
+sheet = json.load(open(sys.argv[1], encoding="utf-8"))["content"]["Sheets"][0]
+assert sheet["result_ranges"]["F2"] == [2,6,3,6]
+assert [sheet["cells"][key]["value"] for key in ("F2", "F3")] == ["750", "300"]
+assert "AGGREGATE(" in sheet["cells"]["F2"]["input"]
+print("Two ranked results persisted after XLSX reload.")
+PY
 kill "$app"
 wait "$app" || true
 cp examples/見積書.xls "$scratch/estimate.xls"

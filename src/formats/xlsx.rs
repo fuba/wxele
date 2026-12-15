@@ -14945,15 +14945,19 @@ fn write_with_print_definitions(
                 c.set("ph", "0");
             }
             c.set("r", addr);
+            // Persist a live spill as an array with an explicit extent and cached
+            // values so readers without dynamic arrays can display every result.
             let calculated = sheet.calculated_array_cells.contains(addr)
-                && cell.original_input.as_deref() == Some(cell.input.as_str());
+                && (sheet.spill_ranges.contains_key(addr) || cell.input.is_empty()
+                    || cell.original_input.as_deref() == Some(cell.input.as_str()));
             if calculated {
                 c.remove_ns("is", NS);
-                if !sheet.fixed_arrays.contains(addr) {
+                let anchor = sheet.fixed_arrays.contains(addr) || sheet.spill_ranges.contains_key(addr);
+                if !anchor {
                     c.remove_ns("f", NS);
                 }
-                if sheet.fixed_arrays.contains(addr)
-                    && let Some(&(a, b, z, d)) = sheet.result_ranges.get(addr)
+                if anchor
+                    && let Some(&(a, b, z, d)) = sheet.spill_ranges.get(addr).or_else(|| sheet.result_ranges.get(addr))
                     && let Some(formula) = cell.input.strip_prefix('=')
                     && !c.child_ns("f", NS).is_some_and(|f|
                         f.attr("t") == Some("array") && f.text() == formula
