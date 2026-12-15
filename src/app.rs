@@ -11830,6 +11830,38 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn fragmented_filtered_average_recalculates_after_xls_and_xlsx_reload() {
+        for (ext, limit) in [("xls", 30u32), ("xlsx", 255)] {
+            let mut app = app();
+            let path = std::env::temp_dir().join(format!("{}.{ext}", crate::model::new_chart_id()));
+            app.doc_mut().path = Some(path.clone());
+            let last = 2 * limit + 1;
+            let mut records = "East\t10\nWest\t999\n".repeat(limit as usize);
+            records.push_str(&format!("East\t{}", 11 + limit));
+            app.paste_sheet(&records, None);
+            let _ = app.update(Message::Filter("@A=East".into()));
+            let _ = app.update(Message::ApplyFilter);
+            app.select_cells((1, 2), (last, 2));
+            app.insert_aggregate(crate::ui_abi::QuickAggregate::Average).unwrap();
+            let key = format!("B{}", last + 1);
+            let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+            assert_eq!(ss[0].cells[&key].number(), Some(11.));
+            assert!(ss[0].cells[&key].input.contains(")/(COUNT("));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let mut doc = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+            ss[0].ensure_cell(last, 2).input = "未定".into();
+            doc.recalculate();
+            let Content::Sheets(ss) = &doc.content else { unreachable!() };
+            assert_eq!(ss[0].cells[&key].number(), Some(10.), "{ext}");
+            let _ = app.update(Message::Undo);
+            let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+            assert!(!ss[0].cells.contains_key(&key));
+        }
+    }
+
+    #[test]
     fn auto_sum_keeps_filtered_references_across_reload() {
         let mut app = app();
         app.paste_sheet("East\t2\t10\nWest\t8\t90\nEast\t3\t20\nEast\t4\t30\nWest\t12\t80\nWest", None);

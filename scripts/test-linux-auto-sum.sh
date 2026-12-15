@@ -70,7 +70,16 @@ with zipfile.ZipFile("examples/売上集計.xlsx") as src, zipfile.ZipFile(sys.a
         dst.writestr(name, sheet if name == "xl/worksheets/wxele-sheet1.xml" else src.read(name))
 PY
 fi
-"$binary" --open "$book" &
+options=()
+if [[ ${2:-} == fragmented-average ]]; then
+    python3 - "$book" <<'PY'
+from pathlib import Path
+import sys
+Path(sys.argv[1]).write_text("East,10\nWest,999\n" * 255 + "East,266\n", encoding="utf8")
+PY
+    options=(--ribbon データ)
+fi
+"$binary" --open "$book" "${options[@]}" &
 app=$!
 trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; rm -rf -- "$scratch"' EXIT
 window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
@@ -81,6 +90,36 @@ xdotool windowsize --sync "$window" "$width" 940
 sum_x=$((width - 40))
 aggregate_x=$((width - 126))
 sleep 1
+if [[ ${2:-} == fragmented-average ]]; then
+    xdotool windowsize --sync "$window" 1280 720
+    sleep .6
+    xdotool mousemove --window "$window" 402 51 click 1
+    sleep .4
+    printf '@A=East' | xclip -selection clipboard
+    xdotool key ctrl+v
+    sleep .4
+    xdotool mousemove --window "$window" 492 60 click 1
+    sleep .6
+    xdotool key --delay 220 ctrl+Home Right ctrl+shift+Down
+    sleep .5
+    xdotool mousemove --window "$window" 1154 167 click 1
+    sleep .5
+    xdotool mousemove --window "$window" 1154 192 sleep .25 click 1
+    sleep .7
+    xdotool key --delay 300 ctrl+z ctrl+y ctrl+s
+    sleep 1
+    "$binary" --inspect "$scratch/book.xlsx" > "$scratch/book.json"
+    python3 - "$scratch/book.json" <<'PY'
+import json,sys
+cells = json.load(open(sys.argv[1]))["content"]["Sheets"][0]["cells"]
+result = cells["B512"]
+assert result["value"] == "11", result
+refs = ",".join(f"B{i}" for i in range(1,511,2))
+assert result["input"] == f"=(SUM({refs})+SUM(B511))/(COUNT({refs})+COUNT(B511))", result
+print("256 visible groups: weighted average", result["value"])
+PY
+    exit 0
+fi
 if [[ ${2:-} == status-details ]]; then
     # B1:B3 includes a heading, so COUNTA and COUNT must differ.
     xdotool key --delay 190 ctrl+Home Right shift+Down shift+Down

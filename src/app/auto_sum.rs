@@ -510,16 +510,23 @@ fn filtered_formula(
     }
     // SUBTOTAL reserves one argument for its operation number.
     let limit = (if legacy { 30 } else { 255 }) - usize::from(mixed);
-    // An empty group returns 0 for MIN/MAX, and averaging partial means
-    // would give groups with different sample sizes equal weight.
-    if refs.len() > limit && !matches!(op, QuickAggregate::Sum | QuickAggregate::Count | QuickAggregate::CountA) {
+    // Empty partial MIN/MAX groups would inject zero into the result.
+    if refs.len() > limit && matches!(op, QuickAggregate::Min | QuickAggregate::Max) {
         return Err("集計の参照範囲が多すぎます。範囲を小さくしてください".into());
     }
-    let parts = refs
-        .chunks(limit)
-        .map(|chunk| op.expression(&chunk.join(","), false, mixed))
-        .collect::<Vec<_>>();
-    let result = format!("={}", parts.join("+"));
+    let grouped = |operation: QuickAggregate| {
+        refs.chunks(limit)
+            .map(|chunk| operation.expression(&chunk.join(","), false, mixed))
+            .collect::<Vec<_>>()
+            .join("+")
+    };
+    let result = if op == QuickAggregate::Average && refs.len() > limit {
+        // Weight by live numeric counts, including after edits to blank/text cells.
+        // Both parts must ignore embedded subtotals when detail rows are mixed in.
+        format!("=({})/({})", grouped(QuickAggregate::Sum), grouped(QuickAggregate::Count))
+    } else {
+        format!("={}", grouped(op))
+    };
     if result.len() > max_len {
         return Err("集計式が長すぎます。範囲を小さくしてください".into());
     }
@@ -527,14 +534,22 @@ fn filtered_formula(
 }
 
 #[test]
-fn fragmented_legacy_aggregates_only_split_additive_operations() {
+fn fragmented_legacy_aggregates_respect_argument_and_formula_limits() {
     use QuickAggregate::*;
     let rows = (1..=61).step_by(2).collect();
-    for op in [Average, Min, Max] {
+    for op in [Min, Max] {
         assert!(filtered_formula(op, &rows, 1, 61, 2, true, false).is_err());
         assert!(filtered_formula(op, &rows, 1, 59, 2, true, false).is_ok());
         assert!(filtered_formula(op, &rows, 1, 59, 2, true, true).is_err());
     }
+    let direct = filtered_formula(Average, &rows, 1, 59, 2, true, false).unwrap();
+    assert!(direct.starts_with("=AVERAGE("));
+    let mixed = filtered_formula(Average, &rows, 1, 59, 2, true, true).unwrap();
+    assert!(mixed.starts_with("=(SUBTOTAL(9,"));
+    assert!(mixed.contains("+SUBTOTAL(9,B59))/(SUBTOTAL(2,"));
+    assert!(mixed.ends_with("+SUBTOTAL(2,B59))"));
+    let many = (1..=401).step_by(2).collect();
+    assert!(filtered_formula(Average, &many, 1, 401, 2, true, false).is_err());
     let count = filtered_formula(Count, &rows, 1, 61, 2, true, false).unwrap();
     assert!(count.ends_with("B59)+COUNT(B61)"));
     let nonempty = filtered_formula(CountA, &rows, 1, 61, 2, true, false).unwrap();

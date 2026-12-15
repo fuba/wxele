@@ -163,6 +163,7 @@ run_case unfilter table
 run_case unfilter protected-sheet
 run_case unfilter protected-table
 run_case auto-sum aggregates
+run_case auto-sum fragmented-average
 run_case auto-sum status-details
 run_case auto-sum stable-controls
 run_case auto-sum counta
