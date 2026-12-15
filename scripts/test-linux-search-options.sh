@@ -35,11 +35,23 @@ if os.environ["SEARCH_MODE"] == "wildcard":
 if os.environ["SEARCH_MODE"] == "width":
     sheet = sheet.replace("<t>Tokyo", "<t>Ｔｏｋｙｏ")
     other = other.replace("<t>Osaka", "<t>Ｏｓａｋａ")
+if os.environ["SEARCH_MODE"] == "cross":
+    sheet = sheet.replace("Tokyo", "1👩‍💻3")
+    other = other.replace("Osaka", "1東京3")
+    other = other.replace("<sheetData>", '<cols><col min="2" max="2" hidden="1"/></cols><sheetData>')
+    other = other.replace("</sheetData>", """
+    <row r="7" hidden="1"><c r="A7" t="inlineStr"><is><t>1大阪3</t></is></c></row>
+    <row r="8"><c r="B8" t="inlineStr"><is><t>1大阪3</t></is></c></row>
+    </sheetData>""")
 with zipfile.ZipFile("examples/売上月報.xlsx") as source, zipfile.ZipFile(sys.argv[1],"w") as dest:
     for name in source.namelist():
         parts = {"xl/worksheets/wxele-sheet1.xml": sheet, "xl/worksheets/wxele-sheet2.xml": other}
         dest.writestr(name, parts[name] if name in parts else source.read(name))
 PY
+if [[ $SEARCH_MODE == cross ]]; then
+    mkdir "$WXELE_SEARCH_OUTPUT"
+    cp "$scratch/names.xlsx" "$WXELE_SEARCH_OUTPUT/source.xlsx"
+fi
 "$binary" --open "$scratch/names.xlsx" --ribbon 検索と置換 &
 app=$!
 trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; rm -rf -- "$scratch"' EXIT
@@ -59,6 +71,18 @@ field() {
     xdotool type --delay 80 "$2"
     sleep 0.3
 }
+if [[ $SEARCH_MODE == cross ]]; then
+    click 713 67
+    click 795 56
+    click 795 80
+    click 290 84
+    field 95 '1*3' 55
+    field 340 7 55
+    click 660 67
+    save_changed_workbook "$scratch/names.xlsx"
+    cp "$scratch/names.xlsx" "$WXELE_SEARCH_OUTPUT/linux.xlsx"
+    exit 0
+fi
 if [[ $SEARCH_MODE == width ]]; then click 921 56; fi
 if [[ $SEARCH_MODE == visible || $SEARCH_MODE == wildcard ]]; then click 290 84; fi
 tokyo=Tokyo

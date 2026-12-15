@@ -132,11 +132,13 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     let mode = if button_positions { "--sales-mouse" } else { mode };
     let compact = mode.ends_with("-compact");
     let mode = mode.strip_suffix("-compact").unwrap_or(mode);
-    if compact {
+    let wildcard = mode == "--sheet-wildcard";
+    if compact || wildcard {
         let mut owner = 0;
         GetWindowThreadProcessId(w, &mut owner);
         let mut frame = [0; 4];
-        let size = [(960 * dpi / 96) as i32, (600 * dpi / 96) as i32];
+        let (width, height) = if wildcard { (1100, 720) } else { (960, 600) };
+        let size = [(width * dpi / 96) as i32, (height * dpi / 96) as i32];
         if owner != pid || GetWindowRect(w, frame.as_mut_ptr()) == 0
             || SetWindowPos(w, null_mut(), 0, 0,
                 frame[2] - frame[0] + size[0] - (rect[2] - rect[0]),
@@ -182,7 +184,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     let search = matches!(mode, "--preview-match" | "--preview-exclude" | "--preview-address");
     let preview = matches!(mode, "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit");
     let bubble = matches!(mode, "--bubble-zero" | "--bubble-na");
-    if preview || bubble || matches!(mode, "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header") {
+    if wildcard || preview || bubble || matches!(mode, "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header") {
         // Let the initial workbook render finish before the first grid click.
         // A visible top-level window can still be displaying the start screen.
         delay(900);
@@ -257,7 +259,27 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             }
             press(0x1b, 1);
         }
-        if bubble {
+        if wildcard {
+            // Whole cell, skip formulas, wildcards and visible cells only.
+            if !click(713, 67) || !click(795, 56) || !click(795, 80)
+                || !click(290, 84) || !click(95, 55)
+            {
+                SetThreadDesktop(original);
+                return false;
+            }
+            press(0x31, 2);
+            press(0x6a, 55); // VK_MULTIPLY, independent of keyboard layout
+            press(0x33, 4);
+            if !click(340, 55) {
+                SetThreadDesktop(original);
+                return false;
+            }
+            press(0x37, 8);
+            if !click(660, 67) {
+                SetThreadDesktop(original);
+                return false;
+            }
+        } else if bubble {
             // Select chart, reveal Series, choose Zero, optionally include #N/A.
             if !click(480, 525) || !click(899, 19) || !click(808, 19)
                 || !click(612, 48) || !click(612, 94)
@@ -494,7 +516,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         modified_key(0x11, 0x35, 0x06, true)
     } else if mode == "--style-date" {
         ctrl(0x42, 0x30)
-    } else if preview || bubble || mode == "--estimate" {
+    } else if wildcard || preview || bubble || mode == "--estimate" {
         true
     } else if mode == "--line-break" {
         let inserted = chord(0x10, 0x25, 0x14b) && chord(0x12, 13, 28);
@@ -607,12 +629,12 @@ fn main() -> io::Result<()> {
         [_, _, _] => false,
         [_, _, _, flag] if flag == "--estimate" => true,
         [_, _, _, flag] if matches!(flag.as_str(),
-            "--sales-mouse-buttons" | "--sales-mouse-compact" | "--sales-handle-compact" | "--sales-reverse-compact"
+            "--sheet-wildcard" | "--sales-mouse-buttons" | "--sales-mouse-compact" | "--sales-handle-compact" | "--sales-reverse-compact"
         ) => true,
         [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--save-sheet" | "--save-table" | "--save-blank" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append" | "--protected") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
+                "Usage: check.exe bundle input new-output-directory [--sheet-wildcard|--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
             ))
         }
     };
@@ -635,6 +657,7 @@ fn main() -> io::Result<()> {
         };
         std::fs::copy(input, &copy)?;
         let tab = match args[4].as_str() {
+            "--sheet-wildcard" => " --ribbon 検索と置換",
             "--sales-filter-header" => " --ribbon データ",
             "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" => " --preview",
             _ => "",
