@@ -74,6 +74,11 @@
 
 復旧は src/app.rs の persist_session と起動時の Session 読み込みを使用する。復旧用のセッション保存と、上書き前のファイルを戻すバックアップは個別に確認する。
 
+### 2026-12-16 の配布版検証
+
+- 8a14de2f の Windows・Linux x64 配布版で、同梱フォントと ja-JP を使用。PDF 37件と動的な印刷範囲12件の描画命令、プレビュー PNG 71枚が一致。実機印刷・Microsoft Office・macOS は未確認。
+- Linux の仮想画面で DOCX・DOC の表に範囲貼り付け、結合見出しの変更、末尾での Tab による行追加を行い、保存・再読込後の各4ページを両OSで比較。Windows の隔離画面では XLSX の明細追加後に計算列・集計・複合グラフの折れ線4点を確認。
+
 ### 2026-12-15 の配布版検証
 
 - 1119e8df の Windows・Linux x64 配布版で、同梱フォントと ja-JP を使用。従来の PDF 35件とプレビュー63枚に加え、動的な印刷範囲の6種類の式で編集前後の12件を照合。PDF 計47件の描画命令とプレビュー63枚が一致。scripts/test-linux-print-criteria.sh の第2引数に空のフォルダを指定し、scripts/compare-print-criteria.py にそのフォルダと両実行ファイルを渡して再検証できる。

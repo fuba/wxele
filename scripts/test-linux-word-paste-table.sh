@@ -296,10 +296,12 @@ if os.environ["APPEND_ROW"] == "yes":
     assert "不正" not in text and "隠れた値" not in text
 print("Last row edited in DOCX and DOC with matching print output.")
 PY
-    if [[ -n ${WXELE_EDITED_TABLE_DIR:-} && $APPEND_ROW == no ]]; then
+    if [[ -n ${WXELE_EDITED_TABLE_DIR:-} ]]; then
+        prefix=edited-table
+        if [[ $APPEND_ROW == yes ]]; then prefix=appended-table; fi
         (set -C
-         cat "$scratch/edited.docx" >"$WXELE_EDITED_TABLE_DIR/edited-table.docx"
-         cat "$TABLE_DOC" >"$WXELE_EDITED_TABLE_DIR/edited-table.doc")
+         cat "$scratch/edited.docx" >"$WXELE_EDITED_TABLE_DIR/$prefix.docx"
+         cat "$TABLE_DOC" >"$WXELE_EDITED_TABLE_DIR/$prefix.doc")
     fi
 fi
 ISOLATED

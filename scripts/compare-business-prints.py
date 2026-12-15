@@ -217,20 +217,35 @@ def check_pasted_table(name, first, second, ops):
                 if len(baselines) < 8:
                     baselines.append(float(ops[i-1].split()[-2]))
     text = ["".join(page) for page in pages]
-    if len(text) != 4 or not all(page.count("品名合計") == 1 and "明細" in page
-                                 and page.index("品名合計") < page.index("明細") for page in text):
+    appended = name.startswith("appended-table.")
+    header = "品目総額" if appended else "品名合計"
+    if len(text) != 4 or not all(page.count(header) == 1 and "明細" in page
+                                 and page.index(header) < page.index("明細") for page in text):
         raise ValueError(f"{name}: missing repeated header or detail rows")
     if "鉛筆" not in text[0] or "えんぴつ" not in text[0]:
         raise ValueError(f"{name}: missing Japanese text or ruby")
-    edited = name.startswith("edited-table.")
+    edited = appended or name.startswith("edited-table.")
     paragraphs = [p["text"] for p in a["content"]["Text"]]
     if (paragraphs.count("最終明細102") != int(edited)
             or paragraphs.count("明細102") != int(not edited)
             or text[-1].count("最終明細102") != int(edited)):
         raise ValueError(f"{name}: unexpected last detail row in document or print")
-    if name == "edited-table.doc" and ops != list(commands(first / "edited-table.docx.pdf")):
+    if name.endswith(".doc") and ops != list(commands(first / (name + "x.pdf"))):
         raise ValueError(f"{name}: DOC and DOCX print commands differ")
-    if re.findall(r"明細[0-9]+", "".join(text)) != [f"明細{r:03}1{r}" for r in range(3, 103)]:
+    details = [f"明細{r:03}1{r}" for r in range(3, 103)]
+    if appended:
+        del details[2:4]
+        details.append("明細1032206")
+        expected = ["東京支店", "3", "015", "大阪支店", "4", "024"]
+        pos = paragraphs.index("東京支店")
+        last = paragraphs.index("最終明細102")
+        if (paragraphs[pos:pos+6] != expected
+                or paragraphs[last:last+6] != ["最終明細102", "1", "102", "追加明細103", "2", "206"]
+                or "東京支店3015大阪支店4024" not in text[0]
+                or "追加明細1032206" not in text[-1]
+                or any(bad in "".join(text) for bad in ("不正", "隠れた値"))):
+            raise ValueError(f"{name}: pasted or appended values differ")
+    if re.findall(r"明細[0-9]+", "".join(text)) != details:
         raise ValueError(f"{name}: missing or incorrect quantities or amounts")
     top, middle, bottom, following = (baselines[i] for i in (0, 5, 6, 7))
     if (abs(top - following - 72) >= 0.1 or min(top - middle, middle - bottom) <= 15
@@ -446,6 +461,7 @@ def main():
     parser.add_argument("--ranked-sales", action="store_true")
     parser.add_argument("--invoices", action="store_true")
     parser.add_argument("--edited-workbooks", action="store_true")
+    parser.add_argument("--appended-tables", action="store_true")
     parser.add_argument("--fit-workbooks", action="store_true")
     parser.add_argument("--print-layout-workbooks", action="store_true")
     parser.add_argument("--dragged-margins", action="store_true")
@@ -463,6 +479,8 @@ def main():
     if args.extended_reports:
         linked += ("refreshed.xlsx", "refreshed.xls")
         extra += ("pasted-table.docx", "edited-table.docx", "edited-table.doc")
+    if args.appended_tables:
+        extra += ("appended-table.docx", "appended-table.doc")
     if args.linked_reports or args.extended_reports:
         extra += linked
     if args.edited_word_picture:
@@ -519,7 +537,8 @@ def main():
                     failures.append(f"{name}: missing category or included totals row")
             elif text.count("販売実績") != 1 or totals[mode] not in text or "999" in text:
                 failures.append(f"{name}: incorrect total or print area")
-        if name in ("pasted-table.docx", "edited-table.docx", "edited-table.doc"):
+        if name in ("pasted-table.docx", "edited-table.docx", "edited-table.doc",
+                    "appended-table.docx", "appended-table.doc"):
             check_pasted_table(name, args.first, args.second, a)
         if name in linked:
             compare_workbook(name, args.first, args.second)

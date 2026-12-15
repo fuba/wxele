@@ -22,6 +22,7 @@ param(
     [string]$EditedWordPicture,
     [switch]$LinkedReports,
     [switch]$ExtendedReports,
+    [switch]$AppendedTables,
     [Parameter(Mandatory, ParameterSetName='Ime')][string]$ImeDirectory
 )
 
@@ -57,9 +58,13 @@ $fitSamples = @("fit-wide.xlsx", "fit-one.xlsx", "fit-actual.xlsx")
 if ($FitWorkbooks) { $examples += $fitSamples }
 $editedSamples = @('edited-estimate.xlsx', 'edited-roster.xlsx', 'edited-monthly.xlsx', 'edited-legacy.xls', 'edited-summary.xlsx')
 $linkedSamples = @('linked.xlsx', 'linked.xls')
+if ($AppendedTables -and !$ExtendedReports) {
+    throw 'Specify -ExtendedReports with -AppendedTables.'
+}
 if ($ExtendedReports) {
     $linkedSamples += @('refreshed.xlsx', 'refreshed.xls')
     $tableSamples = @('pasted-table.docx', 'edited-table.docx', 'edited-table.doc')
+    if ($AppendedTables) { $tableSamples += @('appended-table.docx', 'appended-table.doc') }
     $editedSamples += $tableSamples
 }
 if ($LinkedReports -or $ExtendedReports) {
