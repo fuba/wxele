@@ -91,7 +91,101 @@ fn page_hits(page: &layout::Page, search: &crate::text_search::Search<'_>) -> Ve
     hits
 }
 
+// Scroll after the responsive preview has its actual bounds, excluding the
+// ribbon and search bar. A keyed page change may have replaced the scrollable.
+struct RevealMatch {
+    page: usize,
+    zoom: PreviewZoom,
+    paper: [f32; 2],
+    hit: Rectangle,
+    offset: Option<scrollable::RelativeOffset>,
+}
+
+fn reveal_axis(start: f32, length: f32, current: f32, viewport: f32, content: f32) -> f32 {
+    let limit = (content - viewport).max(0.);
+    if limit == 0. || viewport <= 0. {
+        return 0.;
+    }
+    let inset = 16_f32.min(viewport / 8.);
+    let available = viewport - 2. * inset;
+    let target = if length > available {
+        // A large selection cannot fit. Show its beginning.
+        start - inset
+    } else if start >= current + inset && start + length <= current + viewport - inset {
+        current
+    } else {
+        start + (length - viewport) / 2.
+    };
+    target.clamp(0., limit)
+}
+
+impl iced::advanced::widget::Operation<Message> for RevealMatch {
+    fn traverse(
+        &mut self,
+        operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<Message>),
+    ) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&iced::advanced::widget::Id>,
+        bounds: Rectangle,
+        content: Rectangle,
+        translation: iced::Vector,
+        state: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        if id != Some(&iced::advanced::widget::Id::new(PREVIEW_SCROLL_ID)) {
+            return;
+        }
+        let layout = ui_runtime::preview_layout(self.paper, [bounds.width, bounds.height], self.zoom.0);
+        let axis = |i: usize, start: f32, length: f32, current: f32, viewport: f32, extent: f32| {
+            let scale = layout.page[i] / self.paper[i];
+            let origin = (extent - layout.page[i]) / 2.;
+            let offset = reveal_axis(origin + start * scale, length * scale, current, viewport, extent);
+            let fraction = if extent > viewport { offset / (extent - viewport) } else { 0. };
+            ((offset != current).then_some(offset), fraction)
+        };
+        let (x, fx) = axis(0, self.hit.x, self.hit.width, translation.x, bounds.width, content.width);
+        let (y, fy) = axis(1, self.hit.y, self.hit.height, translation.y, bounds.height, content.height);
+        if x.is_some() || y.is_some() {
+            state.scroll_to(scrollable::AbsoluteOffset { x, y });
+        }
+        self.offset = Some(scrollable::RelativeOffset { x: fx, y: fy });
+    }
+
+    fn finish(&self) -> iced::advanced::widget::operation::Outcome<Message> {
+        use iced::advanced::widget::operation::Outcome;
+        match self.offset {
+            Some(offset) => Outcome::Some(Message::PreviewScrolled(self.page, self.zoom, offset)),
+            None => Outcome::None,
+        }
+    }
+}
+
+#[test]
+fn reveal_search_preserves_visible_matches_and_clamps_paper_edges() {
+    assert_eq!(reveal_axis(280., 40., 210., 400., 1200.), 210.);
+    assert_eq!(reveal_axis(780., 40., 0., 400., 1200.), 600.);
+    assert_eq!(reveal_axis(0., 20., 400., 400., 1200.), 0.);
+    assert_eq!(reveal_axis(1160., 40., 0., 400., 1200.), 800.);
+    assert_eq!(reveal_axis(250., 510., 0., 400., 1200.), 234.);
+    assert_eq!(reveal_axis(20., 80., 0., 400., 300.), 0.);
+}
+
 impl App {
+    pub(super) fn reveal_preview_match(&self) -> Task<Message> {
+        let (Some(page), Some(&hit)) = (self.pages.get(self.page_index), self.page_find.hits.first())
+            else { return Task::none() };
+        iced::advanced::widget::operate(RevealMatch {
+            page: self.page_index,
+            zoom: self.preview_zoom,
+            paper: [page.width, page.height],
+            hit,
+            offset: None,
+        })
+    }
+
     pub(super) fn preview_find_view(&self) -> Element<'_, Message> {
         let preview = self.preview_view();
         if !self.page_find.open {
@@ -188,6 +282,7 @@ impl App {
             } else {
                 format!("{} ページ目に一致（{} 件）", index + 1, self.page_find.hits.len())
             };
+            return self.reveal_preview_match();
         } else {
             self.page_find.feedback = "対象ページに見つかりません".into();
         }

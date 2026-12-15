@@ -57310,6 +57310,8 @@ impl App {
                     self.render_preview_image();
                     if zoom == PreviewZoom::FIT {
                         self.preview_scroll_offset = scrollable::RelativeOffset::START;
+                    } else if self.preview && !self.page_find.hits.is_empty() {
+                        return self.reveal_preview_match();
                     } else if self.preview && offset != scrollable::RelativeOffset::START {
                         return widget::operation::snap_to(PREVIEW_SCROLL_ID, offset);
                     }

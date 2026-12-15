@@ -10,6 +10,11 @@ scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
 export PATH="$scratch:$PATH" TABLE_TEST_OUTPUT="$scratch"
 export BOOK_EXT=${2:-xlsx}
+zoom_find=false
+if [[ $BOOK_EXT == address-zoom || $BOOK_EXT == find-zoom ]]; then
+    zoom_find=true
+    BOOK_EXT=${BOOK_EXT%-zoom}
+fi
 [[ $BOOK_EXT == xls || $BOOK_EXT == xlsx || $BOOK_EXT == workbook || $BOOK_EXT == current || $BOOK_EXT == find || $BOOK_EXT == address ]] || exit 2
 # Supply only the filenames. The application still handles all file I/O.
 cat >"$scratch/zenity" <<'PICKER'
@@ -63,6 +68,12 @@ if [[ $BOOK_EXT == current || $BOOK_EXT == find || $BOOK_EXT == address ]]; then
         return 1
     }
     if [[ $BOOK_EXT == find || $BOOK_EXT == address ]]; then
+        if $zoom_find; then
+            xdotool mousemove --window "$window" 690 420 keydown ctrl
+            xdotool click --repeat 5 --delay 450 4
+            xdotool keyup ctrl
+            sleep .7
+        fi
         keys ctrl+f
         if [[ $BOOK_EXT == address ]]; then
             xdotool mousemove --window "$window" 238 118 sleep .2 click 1
@@ -89,6 +100,15 @@ print(sum(amber(x.XGetPixel(image, i, j)) for j in range(740) for i in range(110
 PY
         }
         marked=$(count_marks)
+        if $zoom_find; then
+            # Rebuilding the keyed scrollable for another magnification must
+            # also keep the result on screen.
+            xdotool mousemove --window "$window" 690 420 keydown ctrl sleep .2 click 5 keyup ctrl
+            sleep .8
+            resized=$(count_marks)
+            echo "Highlight pixels before and after zoom change $marked $resized"
+            (( marked > 50 && resized > 50 && marked != resized ))
+        fi
         export_preview highlighted
         keys Escape
         sleep 0.5
