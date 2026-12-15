@@ -79,7 +79,14 @@ if [[ ${2:-} == keyboard ]]; then
 fi
 if [[ ${2:-} == save-* ]]; then
     # The table total label 販売実績 sorts after 東京, while 合計 sorts before it.
-    if [[ $2 == save-table ]]; then choose 85 7; else choose 85 8; fi
+    if [[ $2 == save-report* ]]; then
+        xdotool key --delay 220 ctrl+Home alt+Down End Return
+        sleep .6
+    elif [[ $2 == save-table ]]; then
+        choose 85 7
+    else
+        choose 85 8
+    fi
     check 85 東京
     xdotool key --delay 180 ctrl+shift+l
     sleep .6

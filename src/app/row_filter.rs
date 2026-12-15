@@ -563,7 +563,7 @@ fn month_filters_compare_calendar_values_across_formats_and_epochs() {
     }
 }
 
-pub(super) fn save(doc: &super::Document, index: usize, query: &str) -> crate::Result<(super::Document, usize)> {
+pub(super) fn save(doc: &super::Document, index: usize, active_row: u32, query: &str) -> crate::Result<(super::Document, usize)> {
     use crate::formats::pivot_cache::save_filter::{Criterion, apply};
     let super::Content::Sheets(sheets) = &doc.content else { return Err("表を選択してください".into()) };
     let sheet = sheets.get(index).ok_or("表を選択してください")?;
@@ -599,6 +599,6 @@ pub(super) fn save(doc: &super::Document, index: usize, query: &str) -> crate::R
         }
     }
     let mut next = doc.clone();
-    let count = apply(&mut next, index, criteria, &rows(sheet, query))?;
+    let count = apply(&mut next, index, active_row, criteria, &rows(sheet, query))?;
     Ok((next, count))
 }

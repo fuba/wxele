@@ -11272,6 +11272,47 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn filter_below_report_title_keeps_header_totals_and_hidden_notes() {
+        use crate::formats::{pivot_cache, xlsx};
+        for source in ["plain", "merged", "existing"] {
+            let mut app = app();
+            app.tabs[app.active].doc = Document::new(Kind::Spreadsheet);
+            app.sync_cell();
+            app.paste_sheet("月報\n原価メモ\n\n地域\t金額\n大阪\t400\n東京\t200\n合計\t=SUBTOTAL(9,B5:B6)", None);
+            let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+            ss[0].hidden_rows.insert(2);
+            if source == "merged" {
+                ss[0].ensure_cell(3, 1).input = "売上".into();
+                ss[0].merges.push("A3:B3".into());
+            }
+            let mut package = xlsx::write(app.doc()).unwrap();
+            let part = "xl/worksheets/wxele-sheet1.xml";
+            if source == "existing" {
+                let mut root = package.get(part).unwrap();
+                let filter = root.new_child("autoFilter").with("ref", "A4:B6");
+                xlsx::replace_ordered(&mut root, filter);
+                package.put(part, &root);
+            }
+            let mut doc = xlsx::read(package).unwrap();
+            doc.recalculate();
+            let (saved, count) = row_filter::save(&doc, 0, 6, "@A=東京").unwrap();
+            assert_eq!(count, 1);
+            let package = xlsx::write(&saved).unwrap();
+            let root = package.get(part).unwrap();
+            assert_eq!(root.child("autoFilter").unwrap().attr("ref"), Some("A4:B6"), "{source}");
+            let mut reopened = xlsx::read(package).unwrap();
+            reopened.recalculate();
+            let Content::Sheets(ss) = &reopened.content else { unreachable!() };
+            assert_eq!(ss[0].hidden_rows, [2, 5].into());
+            assert_eq!(ss[0].cells["B7"].value, "200");
+            pivot_cache::clear_saved_filters(&mut reopened, 0).unwrap();
+            let Content::Sheets(ss) = &reopened.content else { unreachable!() };
+            assert_eq!(ss[0].hidden_rows, [2].into());
+            assert_eq!(ss[0].cells["B7"].value, "600");
+        }
+    }
+
+    #[test]
     fn reusing_protected_excel_dropdown_after_clear_preserves_its_identity() {
         use crate::formats::{pivot_cache, xlsx};
         for flag in ["0", "1"] {
@@ -11285,7 +11326,7 @@ mod format_editor_tests {
             package.put(part, &root);
             let mut doc = xlsx::read(package).unwrap();
             doc.recalculate();
-            let saved = row_filter::save(&doc, 0, "@A=東京");
+            let saved = row_filter::save(&doc, 0, 2, "@A=東京");
             if flag == "1" {
                 assert!(saved.is_err());
                 continue;
@@ -57665,7 +57706,7 @@ impl App {
                     return task;
                 }
                 self.commit();
-                match row_filter::save(self.doc(), self.sheet, &self.filter) {
+                match row_filter::save(self.doc(), self.sheet, self.selected.0, &self.filter) {
                     Ok((next, count)) => {
                         self.checkpoint_sheet_selection();
                         self.tabs[self.active].doc = next;

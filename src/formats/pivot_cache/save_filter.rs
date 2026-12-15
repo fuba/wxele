@@ -65,6 +65,7 @@ pub(crate) fn install_columns(target: &mut Element, filter: &Element) -> Result<
 pub(crate) fn apply(
     doc: &mut Document,
     index: usize,
+    active_row: u32,
     criteria: std::collections::BTreeMap<u32, Criterion>,
     visible: &std::collections::BTreeSet<u32>,
 ) -> Result<usize> {
@@ -95,18 +96,37 @@ pub(crate) fn apply(
         (_, None) => (Element::new("worksheet"), Vec::new()),
         _ => return Err("元のシートを復元できません".into()),
     };
-    let mut table = None;
+    let mut candidates = Vec::new();
     let mut other_tables = Vec::new();
     for (path, xml) in tables {
         let area = xml.attr("ref").and_then(crate::model::range).ok_or("テーブル範囲が不明です")?;
-        if area.0 == 1 && area.1 <= first && last <= area.3 {
-            if table.is_some() || xml.child_ns("autoFilter", xlsx::NS).is_none() {
+        if area.1 <= first && last <= area.3 {
+            candidates.push((area, path, xml));
+        } else {
+            other_tables.push(area);
+        }
+    }
+    let worksheet_area = root.child_ns("autoFilter", xlsx::NS)
+        .and_then(|node| node.attr("ref")).and_then(crate::model::range);
+    let in_worksheet = worksheet_area.is_some_and(|(top, left, bottom, right)| {
+        left <= first && last <= right && (top..=bottom).contains(&active_row)
+    });
+    let mut table = None;
+    let multiple = candidates.len() > 1 || worksheet_area.is_some();
+    for (area, path, xml) in candidates {
+        if !multiple || (area.0..=area.2).contains(&active_row) {
+            if in_worksheet || table.is_some() || xml.child_ns("autoFilter", xlsx::NS).is_none() {
                 return Err("テーブルの絞り込み範囲を確認してください".into());
             }
             table = Some((path, xml));
         } else {
             other_tables.push(area);
         }
+    }
+    if multiple && table.is_none() && !in_worksheet && !other_tables.is_empty()
+        && other_tables.iter().any(|&(_, l, _, r)| l <= first && last <= r)
+    {
+        return Err("絞り込む表の中のセルを選択してください".into());
     }
     let host = table.as_ref().map_or(&root, |(_, xml)| xml);
     let existing = host.child_ns("autoFilter", xlsx::NS);
@@ -119,15 +139,33 @@ pub(crate) fn apply(
         if sheet.cells_protected() {
             return Err("保護中は既存のオートフィルターだけを変更できます".into());
         }
-        crate::sheet_clipboard::sorting::sort_region(sheet, (1, first), limits)?
+        // Start inside the chosen record, even when the filtered column
+        // itself is blank. A title separated by a blank row is outside it.
+        let anchor = |row| {
+            (first..=last).find(|&col| sheet.cell(row, col).is_some_and(|c| !c.input.is_empty()))
+                .map(|col| (row, col))
+        };
+        let at = anchor(active_row).filter(|_| active_row != 1)
+            .or_else(|| visible.range(2..).find_map(|&row| anchor(row)))
+            .unwrap_or((1, first));
+        let (mut header, left, bottom, right) =
+            crate::sheet_clipboard::sorting::sort_region(sheet, at, limits)?;
+        // A title merged across the entire report is not a column heading.
+        for area in &sheet.merges {
+            let Some((top, l, end, r)) = crate::model::range(area) else { continue };
+            if left < right && l == left && r == right && top >= header && end < at.0 {
+                header = end + 1;
+            }
+        }
+        (header, left, bottom, right)
     };
-    if top != 1 || bottom <= top || bottom > limits.0 || right > limits.1
+    if top == 0 || bottom <= top || bottom > limits.0 || right > limits.1
         || first < left || last > right
-        || other_tables.iter().any(|&(a,b,_,d)| a <= bottom && b <= right && d >= left)
+        || other_tables.iter().any(|&(a, b, z, d)| a <= bottom && z >= top && b <= right && d >= left)
     {
-        return Err("1行目の見出しと明細を含む1つの表で指定してください".into());
+        return Err("見出しと明細を含む1つの表で指定してください".into());
     }
-    if sheet.hidden_rows.range(2..=bottom).next().is_some() {
+    if sheet.hidden_rows.range(top + 1..=bottom).next().is_some() {
         return Err("表の非表示行を再表示してから条件を保存してください".into());
     }
     // A standalone fragment cannot depend on a prefix declared on the
@@ -140,7 +178,7 @@ pub(crate) fn apply(
     let conditions = table_filters(&filter, (top, left, bottom, right), sheet.date_system)
         .ok_or("Excel の絞り込み条件に変換できません")?;
     let mut hidden = Vec::new();
-    for row in 2..=bottom {
+    for row in top + 1..=bottom {
         let matched = conditions.iter().all(|(col, c)| c.matches_current_value(sheet, row, *col));
         if matched != visible.contains(&row) {
             return Err(format!("Excel の条件では {row} 行目の表示が変わるため保存できません"));
