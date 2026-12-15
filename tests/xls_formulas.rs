@@ -190,8 +190,8 @@ fn xls_phonetic_survives_shared_string_continuations_and_resave() {
         );
         let base = &cells[&format!("A{row}")];
         assert_eq!(base.style.size, 18.);
-        // BIFF stores the default 2.52 pt size in twentieths of a point.
-        let expected_ruby_size = if index == 0 { 2.5 } else { 9. };
+        // 18 pt at 42% reaches the 7.5 pt default cap. Explicit sizes survive.
+        let expected_ruby_size = if index == 0 { 7.5 } else { 9. };
         assert_eq!(base.phonetic_font.as_ref().unwrap().size, expected_ruby_size);
         assert_eq!(&cells[&format!("B{row}")].value, reading);
     }

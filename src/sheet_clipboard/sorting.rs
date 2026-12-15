@@ -517,22 +517,8 @@ fn kana_vowel(kana: char) -> Option<char> {
 
 // Keep unannotated parts of names. Spreadsheet phonetic offsets count UTF-16 units.
 fn reading_key(cell: &Cell) -> (String, Vec<u8>) {
-    let mut value = cell.value.clone();
-    if cell.has_current_phonetic() {
-        let base = cell.input.strip_prefix('\'').unwrap_or(&cell.input);
-        let runs = cell.effective_phonetic_runs(base);
-        if !runs.is_empty() {
-            let units: Vec<_> = base.encode_utf16().collect();
-            let mut offset = 0;
-            value.clear();
-            for run in runs.iter() {
-                value.push_str(&String::from_utf16_lossy(&units[offset..run.start]));
-                value.push_str(&run.text);
-                offset = run.end;
-            }
-            value.push_str(&String::from_utf16_lossy(&units[offset..]));
-        }
-    }
+    let reading = cell.phonetic_value();
+    let value = reading.as_deref().unwrap_or(&cell.value);
     let mut primary = String::new();
     let mut marks = Vec::new();
     for ch in value.nfkc().flat_map(char::to_lowercase).nfd() {

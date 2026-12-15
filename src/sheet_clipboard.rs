@@ -4137,7 +4137,7 @@ mod tests {
         assert_eq!(pasted.phonetic_font, copy.cells[0].phonetic_font);
         assert_eq!(pasted.phonetic_alignment, copy.cells[0].phonetic_alignment);
         assert_eq!(pasted.phonetic_type, Some(PhoneticType::HalfWidthKatakana));
-        assert_eq!(sheets[0].cells["E2"].display, "かんじ<&");
+        assert_eq!(sheets[0].cells["E2"].display, "👩‍💻ｶﾝｼﾞ<&&");
         assert!(pasted.shows_current_phonetic());
         let hidden = &sheets[0].cells["B2"];
         let hidden_only = &sheets[0].cells["B1"];
@@ -4151,7 +4151,7 @@ mod tests {
         assert_eq!(hidden.phonetic_font, pasted.phonetic_font);
         assert_eq!(hidden.phonetic_type, pasted.phonetic_type);
         assert_eq!(hidden.phonetic_alignment, pasted.phonetic_alignment);
-        assert_eq!(sheets[0].cells["F2"].display, "かんじ<&");
+        assert_eq!(sheets[0].cells["F2"].display, "👩‍💻ｶﾝｼﾞ<&&");
         assert!(!sheets[0].cells["A3"].has_current_phonetic());
         assert!(!sheets[0].cells["B3"].has_current_phonetic());
         assert_eq!(sheets[0].cells["A4"].phonetic_type, None);

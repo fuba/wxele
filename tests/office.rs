@@ -11994,7 +11994,7 @@ fn xlsx_phonetic_reads_shared_and_inline_text_and_survives_formatting() {
         };
         assert_eq!(sheets[0].cells["A1"].input, "東京🙂都");
         assert_eq!(sheets[0].cells["A2"].input, "大阪");
-        assert_eq!(sheets[0].cells["B1"].value, "トウキョウト");
+        assert_eq!(sheets[0].cells["B1"].value, "トウキョウ🙂ト");
         assert_eq!(sheets[0].cells["B2"].value, "オオサカ");
         sheets[0].ensure_cell(1, 1).style.bold = true;
         sheets[0].ensure_cell(2, 1).style.bold = true;
@@ -12018,6 +12018,7 @@ fn xlsx_phonetic_reads_shared_and_inline_text_and_survives_formatting() {
         panic!()
     };
     assert!(sheets[0].cell(1, 1).unwrap().show_phonetic);
+    assert_eq!(sheets[0].cells["B1"].value, "とうきょう🙂と");
     assert_eq!(
         sheets[0].cell(1, 1).unwrap().phonetic_type,
         Some(PhoneticType::Hiragana)
@@ -12036,6 +12037,7 @@ fn xlsx_phonetic_reads_shared_and_inline_text_and_survives_formatting() {
     let Content::Sheets(sheets) = &converted.content else {
         panic!()
     };
+    assert_eq!(sheets[0].cells["B1"].value, "とうきょう🙂と");
     assert_eq!(
         sheets[0].cell(1, 1).unwrap().phonetic_type,
         Some(PhoneticType::Hiragana)
@@ -12152,7 +12154,7 @@ fn xlsx_phonetic_reads_shared_and_inline_text_and_survives_formatting() {
     let Content::Sheets(sheets) = &doc.content else {
         unreachable!()
     };
-    assert_eq!(sheets[0].cells["B1"].value, "トウキョウト");
+    assert_eq!(sheets[0].cells["B1"].value, "トウキョウ🙂ト");
     let Content::Sheets(sheets) = &mut doc.content else {
         unreachable!()
     };

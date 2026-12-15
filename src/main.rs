@@ -4361,7 +4361,7 @@ mod demo_tests {
             assert_eq!(cell.phonetic_runs[0].text, "にほん");
             let extracted = sheets[0].cell(2, 2).unwrap();
             assert_eq!(extracted.input, "=PHONETIC(A2)");
-            assert_eq!(extracted.value, "にほんご");
+            assert_eq!(extracted.value, "🦀 にほんご");
             let pages = layout::pages(&doc, &mut engine).unwrap();
             assert_eq!(pages.len(), 1);
             assert!(pages[0].draws.iter().any(|draw| matches!(draw,

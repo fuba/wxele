@@ -1264,6 +1264,31 @@ impl Cell {
         self.phonetic_text.is_some() && self.original_input.as_deref() == Some(self.input.as_str())
     }
 
+    // PHONETIC and reading-order sort use the entire cell, even for hidden
+    // guides. Only convert annotated spans. Offsets count UTF-16 code units.
+    pub(crate) fn phonetic_value(&self) -> Option<String> {
+        if !self.has_current_phonetic() {
+            return None;
+        }
+        let base = self.input.strip_prefix('\'').unwrap_or(&self.input);
+        let runs = self.effective_phonetic_runs(base);
+        let first = runs.first()?;
+        let kind = self.phonetic_type.unwrap_or(PhoneticType::NoConversion);
+        if runs.len() == 1 && first.start == 0 && first.end == base.encode_utf16().count() {
+            return Some(kind.display(&first.text));
+        }
+        let units: Vec<_> = base.encode_utf16().collect();
+        let mut value = String::with_capacity(base.len());
+        let mut offset = 0;
+        for run in runs.iter() {
+            value.push_str(&String::from_utf16_lossy(&units[offset..run.start]));
+            value.push_str(&kind.display(&run.text));
+            offset = run.end;
+        }
+        value.push_str(&String::from_utf16_lossy(&units[offset..]));
+        Some(value)
+    }
+
     pub(crate) fn default_phonetic_font(&self) -> Style {
         self.default_phonetic_font_with_parent_size().0
     }
@@ -8219,16 +8244,14 @@ impl Document {
                         value = &resolved;
                     }
                     let _ = calc.set_user_input(i as u32, r as i32, c as i32, value.to_owned());
-                    if cell.original_input.as_deref() == Some(cell.input.as_str())
-                        && let Some(reading) = &cell.phonetic_text
-                    {
+                    if let Some(reading) = cell.phonetic_value() {
                         phonetics.insert(
                             ironcalc_base::expressions::types::CellReferenceIndex {
                                 sheet: i as u32,
                                 row: r as i32,
                                 column: c as i32,
                             },
-                            reading.clone(),
+                            reading,
                         );
                     }
                 }

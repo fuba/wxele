@@ -4251,12 +4251,14 @@ mod format_editor_tests {
             let Content::Sheets(sheets) = &app.doc().content else {
                 panic!()
             };
-            assert_eq!(sheets[0].cell(1, 2).unwrap().value, reading);
+            assert_eq!(sheets[0].cell(1, 2).unwrap().value, format!("🙂{reading}"));
         }
         let path = std::env::temp_dir().join(format!("wxele-phonetic-{}.xlsx", new_chart_id()));
         formats::save(app.doc_mut(), &path).unwrap();
         let _ = app.update(Message::SheetPhoneticAlignment(PhoneticAlignment::Left));
         let _ = app.update(Message::SheetPhoneticType(PhoneticType::Hiragana));
+        let Content::Sheets(current) = &app.doc().content else { panic!() };
+        assert_eq!(current[0].cells["B1"].value, "🙂とうきょう");
         formats::save(app.doc_mut(), &path).unwrap();
         let saved = formats::open(&path).unwrap();
         let Content::Sheets(sheets) = &saved.content else {
@@ -4360,7 +4362,7 @@ mod format_editor_tests {
         let Content::Sheets(sheets) = &app.doc().content else {
             panic!()
         };
-        assert_eq!(sheets[0].cell(1, 2).unwrap().value, "トウキョウ");
+        assert_eq!(sheets[0].cell(1, 2).unwrap().value, "🙂とうきょう");
         assert_eq!(sheets[0].cell(1, 1).unwrap().phonetic_runs.len(), 1);
         let _ = app.update(Message::RemoveSheetPhonetic);
         let Content::Sheets(sheets) = &app.doc().content else {
@@ -67937,6 +67939,9 @@ impl App {
                             sheet.track_cell_autofit_row(row, col);
                         }
                     }
+                }
+                if matches!(message, Message::SheetPhoneticType(_)) {
+                    self.doc_mut().recalculate();
                 }
                 self.refresh_sheet_dimensions(Some(index));
                 self.clear_output_pagination();
