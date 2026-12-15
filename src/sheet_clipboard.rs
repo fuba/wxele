@@ -97,6 +97,7 @@ pub struct CopyBuffer {
     compact_merges: Vec<PrintArea>,
     arrays: Vec<PrintArea>,
     incomplete_array: bool,
+    spill_anchors: Vec<usize>,
     column_widths: Vec<f32>,
     row_min_twips: Vec<u16>,
     header_rows: usize,
@@ -927,6 +928,51 @@ fn full_paste_keeps_empty_destinations_sparse_and_clears_existing_values() {
 }
 
 #[test]
+fn partial_spill_copies_keep_typed_values_and_complete_copies_recalculate() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    ss[0].ensure_cell(1, 1).input = "=LARGE({10,20,30},{1;2;3})".into();
+    ss[0].ensure_cell(2, 1).style.bold = true;
+    ss[0].ensure_cell(1, 2).input = r#"={"地域";"001";"=A1"}"#.into();
+    doc.recalculate();
+    let partial = (2, 1, 3, 2);
+    let copied = CopyBuffer::copy(&doc, 0, partial).unwrap();
+    assert!(CopyBuffer::copy_selection(&doc, 0, partial, None, true).is_err());
+    assert!(move_range(&mut doc, 0, partial, (6, 1)).is_err());
+    copied.paste(&mut doc, 0, (6, 1), true).unwrap();
+    let all = CopyBuffer::copy(&doc, 0, (1, 1, 3, 1)).unwrap();
+    all.paste(&mut doc, 0, (1, 4), true).unwrap();
+    all.paste_transposed(&mut doc, 0, (9, 1, 9, 1), (9, 1), true, None).unwrap();
+    move_range(&mut doc, 0, (1, 1, 3, 1), (2, 1)).unwrap();
+    assert_eq!(sheets(&doc).unwrap()[0].cells["A4"].number(), Some(10.));
+    move_range(&mut doc, 0, (2, 1, 4, 1), (1, 1)).unwrap();
+    let filtered = CopyBuffer::copy_selection(&doc, 0, (1, 1, 3, 1),
+        Some(&[1, 3].into_iter().collect()), false).unwrap();
+    filtered.paste(&mut doc, 0, (6, 4), true).unwrap();
+    doc.recalculate();
+    let mut saved = formats::xlsx::read(formats::xlsx::write(&doc).unwrap()).unwrap();
+    saved.recalculate();
+    for book in [&doc, &saved] {
+        let sheet = &sheets(book).unwrap()[0];
+        assert!(sheet.cells["A6"].style.bold);
+        assert_eq!(sheet.cells["A6"].number(), Some(20.));
+        assert_eq!(sheet.cells["A7"].number(), Some(10.));
+        assert_eq!(sheet.cells["B6"].display, "001");
+        assert_eq!(sheet.cells["B7"].display, "=A1");
+        assert_eq!(sheet.cells["B7"].value_type, 2);
+        assert!(sheet.cells["D1"].input.starts_with("=LARGE("));
+        assert_eq!(sheet.cells["D3"].number(), Some(10.));
+        assert_eq!(sheet.cells["D6"].input, "30");
+        assert_eq!(sheet.cells["D7"].input, "10");
+        assert!(!sheet.spill_ranges.contains_key("D6"));
+        assert!(sheet.cells["A9"].input.starts_with("=TRANSPOSE("));
+        assert_eq!(sheet.cells["B9"].number(), Some(20.));
+        assert_eq!(sheet.cells["C9"].number(), Some(10.));
+        assert!(sheet.cell(10, 1).is_none_or(|c| c.display.is_empty()));
+    }
+}
+
+#[test]
 fn fixed_arrays_survive_repeated_copies_moves_and_reopening() {
     let mut doc = Document::new(Kind::Spreadsheet);
     let Content::Sheets(book) = &mut doc.content else { unreachable!() };
@@ -1311,6 +1357,58 @@ fn overlaps(a: PrintArea, b: PrintArea) -> bool {
 fn contains(a: PrintArea, b: PrintArea) -> bool {
     a.0 <= b.0 && a.1 <= b.1 && a.2 >= b.2 && a.3 >= b.3
 }
+fn check_spill_move(sheet: &Sheet, area: PrintArea, vacated: Option<PrintArea>) -> Result<()> {
+    if let Some(&group) = sheet.spill_ranges.values()
+        .find(|&&group| overlaps(area, group) && !contains(area, group)
+            && !vacated.is_some_and(|source| contains(source, group)))
+    {
+        return Err(format!("{} は動的配列です。範囲全体を移動するか、必要な値をコピーしてください",
+            rect_text(group)));
+    }
+    Ok(())
+}
+
+// A spill follower has no input of its own. When a selection omits part of
+// the result, snapshot only the visible values, including numeric text.
+fn snapshot_partial_spills(
+    sheet: &Sheet, area: PrintArea, rows: &[u32], cells: &mut [Cell],
+) -> Vec<usize> {
+    let mut anchors = Vec::new();
+    let width = (area.3 - area.1 + 1) as usize;
+    for &group @ (top, left, bottom, right) in sheet.spill_ranges.values() {
+        if !overlaps(area, group) {
+            continue;
+        }
+        let first = rows.partition_point(|&row| row < top);
+        let end = rows.partition_point(|&row| row <= bottom);
+        if first == end {
+            continue;
+        }
+        if contains(area, group) && end - first == (bottom - top + 1) as usize {
+            anchors.push(first * width + (left - area.1) as usize);
+            continue;
+        }
+        let start_col = left.max(area.1);
+        let end_col = right.min(area.3);
+        // Copying just the anchor is the usual way to reuse a formula.
+        if rows[first] == top && start_col == left && area.2.min(bottom) == top && start_col == end_col {
+            anchors.push(first * width + (left - area.1) as usize);
+            continue;
+        }
+        for index in first..end {
+            for col in start_col..=end_col {
+                let cell = &mut cells[index * width + (col - area.1) as usize];
+                cell.input = match cell.value_type {
+                    2 => format!("'{}", cell.value),
+                    1 | 4 | 16 => cell.value.clone(),
+                    _ => String::new(),
+                };
+            }
+        }
+    }
+    anchors
+}
+
 fn rect_text((a, b, z, d): PrintArea) -> String {
     format!("{}:{}", address(a, b), address(z, d))
 }
@@ -1459,6 +1557,9 @@ impl CopyBuffer {
         let excluded = (visible.is_none() && !sheet.filtered_print_rows.is_empty())
             .then_some(&sheet.filtered_print_rows);
         let original = Self::expand_visible(sheet, area, doc.sheet_cell_limits(), visible, excluded)?;
+        if cut {
+            check_spill_move(sheet, original, None)?;
+        }
         if cut && (visible.is_some_and(|rows| !paste_range_is_visible(rows, original))
             || excluded.is_some_and(|rows| rows.range(original.0..=original.2).next().is_some()))
         {
@@ -1526,6 +1627,7 @@ impl CopyBuffer {
             }
             lines.push(row.join("\t"));
         }
+        let spill_anchors = snapshot_partial_spills(s, original, &source_rows, &mut cells);
         // Word can repeat only a leading block of rows. Count the rows actually
         // copied, since a filter can omit rows from either end of the titles.
         let titles = crate::model::print_title_ranges(&s.print.repeat_rows, false)
@@ -1573,6 +1675,7 @@ impl CopyBuffer {
         let mut buffer = Self {
             arrays,
             incomplete_array,
+            spill_anchors,
             row_min_twips,
             header_rows,
             area,
@@ -1600,6 +1703,7 @@ impl CopyBuffer {
         if current.area != self.area
             || current.arrays != self.arrays
             || current.incomplete_array != self.incomplete_array
+            || current.spill_anchors != self.spill_anchors
             || current.merges != self.merges
             || serde_json::to_vec(&current.cells).map_err(|e| e.to_string())?
                 != serde_json::to_vec(&self.cells).map_err(|e| e.to_string())?
@@ -1969,6 +2073,14 @@ impl CopyBuffer {
         rotated.row_min_twips.clear();
         let rows = std::mem::replace(&mut rotated.source_rows, (1..=width).collect());
         rotated.transpose_source = Some((rows, left));
+        // Rotating only the blank follower entries would let the source formula
+        // spill along its old axis and overwrite the intended shape.
+        for &index in &self.spill_anchors {
+            let anchor = &mut rotated.cells[index];
+            if let Some(formula) = anchor.input.strip_prefix('=') {
+                anchor.input = format!("=TRANSPOSE({formula})");
+            }
+        }
         let mut cells = std::mem::take(&mut rotated.cells);
         rotated.cells.reserve(cells.len());
         for c in 0..width {
@@ -2209,7 +2321,7 @@ impl CopyBuffer {
         if self.incomplete_array {
             return Err("配列数式は範囲全体をコピーするか、値のみ貼り付けてください".into());
         }
-        if !self.arrays.is_empty() && doc.is_legacy_xls() {
+        if (!self.arrays.is_empty() || !self.spill_anchors.is_empty()) && doc.is_legacy_xls() {
             return Err("配列数式を XLS に貼り付けるには値のみ貼り付けてください".into());
         }
         let mut array_targets = Vec::new();

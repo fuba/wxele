@@ -127,4 +127,23 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     print("Saved dynamic range", ref)
 PY
 done
+# Copy only L1, the second rank. Its input is empty but its numeric result is 3.
+xdotool key --delay 110 ctrl+Home Right Right Right Right Right Right Right Right Right Right Right ctrl+c
+sleep .5
+xdotool key --delay 140 Right Right ctrl+v
+sleep .5
+xdotool key --delay 140 Down ctrl+shift+v
+sleep .5
+xdotool key ctrl+s
+sleep 1.2
+"$1" --inspect "$book" > "$scratch/partial.json"
+python3 - "$scratch/partial.json" <<'PY'
+import json, sys
+cells = json.load(open(sys.argv[1], encoding="utf8"))["content"]["Sheets"][0]["cells"]
+for key in ("N1", "N2"):
+    cell = cells.get(key, {})
+    print(key, cell.get("input"), cell.get("value"))
+    assert cell.get("input") == "3" and cell.get("value_type") == 1
+assert "LARGE(" in cells["K1"]["input"]
+PY
 ISOLATED

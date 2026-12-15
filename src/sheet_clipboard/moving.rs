@@ -39,6 +39,8 @@ pub fn move_range_between(
     if from == to && source == destination {
         return Ok(destination);
     }
+    check_spill_move(original, source, None)?;
+    check_spill_move(target, destination, (from == to).then_some(source))?;
     if original.chart_sheet_print.is_some() || target.chart_sheet_print.is_some() {
         return Err("グラフシートにはセル範囲がありません".into());
     }
