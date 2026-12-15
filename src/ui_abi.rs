@@ -1061,13 +1061,14 @@ pub enum GridContextCommand {
     InsertCopiedRows,
     InsertCopiedColumns,
     PasteNonBlankValues,
+    PasteTransposedValues,
 }
 
 impl GridContextCommand {
     pub const CODE_BITS: u32 = 6;
     pub const ENABLED: u64 = 1 << (Self::CODE_BITS - 1);
     pub const INDEX_MASK: u64 = Self::ENABLED - 1;
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::Edit,
         Self::Cut,
         Self::Copy,
@@ -1096,6 +1097,7 @@ impl GridContextCommand {
         Self::InsertCopiedRows,
         Self::InsertCopiedColumns,
         Self::PasteNonBlankValues,
+        Self::PasteTransposedValues,
     ];
 }
 

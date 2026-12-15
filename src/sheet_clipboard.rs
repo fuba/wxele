@@ -279,6 +279,7 @@ pub(crate) enum PastePart {
     Style,
     Value,
     NonBlankValue,
+    TransposedValue,
 }
 
 impl CopyBuffer {
@@ -464,6 +465,15 @@ enum PartialSource<'a> {
 }
 
 impl PartialSource<'_> {
+    // Both merge validation and the write must address the same source cell.
+    fn source_index(&self, row: u32, col: u32, rows: u32, columns: u32) -> u32 {
+        if matches!(self, Self::Cells(_, PastePart::TransposedValue)) {
+            (col % columns) * rows + row % rows
+        } else {
+            (row % rows) * columns + col % columns
+        }
+    }
+
     // Compute the complete write set before changing any cell. A merged
     // rectangle has one writable position, even when a scalar tiles the grid.
     fn value_targets(
@@ -482,7 +492,9 @@ impl PartialSource<'_> {
             let r = offset % source_rows as usize;
             let c = ((col - left) % source_columns) as usize;
             match self {
-                Self::Cells(copy, _) => copy.cells[r * source_columns as usize + c].value.is_empty(),
+                Self::Cells(copy, _) => copy.cells[
+                    self.source_index(r as u32, c as u32, source_rows, source_columns) as usize
+                ].value.is_empty(),
                 Self::Plain(text, _) => text[r][c].is_empty(),
             }
         };
@@ -542,6 +554,7 @@ impl PartialSource<'_> {
         }
         let (top, left, bottom, right) = selection;
         let (source_rows, source_columns) = match self {
+            Self::Cells(copy, PastePart::TransposedValue) => (copy.area.3 - copy.area.1 + 1, copy.area.2 - copy.area.0 + 1),
             Self::Cells(copy, _) => (copy.area.2 - copy.area.0 + 1, copy.area.3 - copy.area.1 + 1),
             Self::Plain(rows, _) => (rows.len() as u32, rows[0].len() as u32),
         };
@@ -599,7 +612,7 @@ impl PartialSource<'_> {
             return Ok(None);
         };
         let dates = match self {
-            Self::Cells(copy, PastePart::Value | PastePart::NonBlankValue) => copy.converted_dates(document.date_system, true)?,
+            Self::Cells(copy, PastePart::Value | PastePart::NonBlankValue | PastePart::TransposedValue) => copy.converted_dates(document.date_system, true)?,
             _ => Default::default(),
         };
         let targets = if values {
@@ -616,8 +629,7 @@ impl PartialSource<'_> {
                 {
                     continue;
                 }
-                let index =
-                    offset as u32 % source_rows * source_columns + (column - left) % source_columns;
+                let index = self.source_index(offset as u32, column - left, source_rows, source_columns);
                 match self {
                     Self::Cells(copy, PastePart::Style) => {
                         let source = &copy.cells[index as usize];
@@ -706,6 +718,30 @@ fn wrapped_cells_fit_after_copy_partial_paste_move_and_sort() {
 }
 
 #[test]
+fn transpose_values_tiles_visible_rows_and_checks_the_rotated_merge_follower() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    for (r, c, input) in [(1, 1, "=2+3"), (1, 3, "7"), (2, 1, "8"), (2, 2, "9"), (2, 3, "10")] {
+        ss[0].ensure_cell(r, c).input = input.into();
+    }
+    ss[0].ensure_cell(4, 1).input = "保持".into();
+    ss[0].merges.push("A4:B4".into());
+    doc.recalculate();
+    let copy = CopyBuffer::copy(&doc, 0, (1, 1, 2, 3)).unwrap();
+    let part = PastePart::TransposedValue;
+    assert!(copy.paste_part(&mut doc, 0, (4, 1, 4, 1), part, None).is_err());
+    let visible = [5, 7, 8].into_iter().collect();
+    copy.paste_part(&mut doc, 0, (5, 1, 8, 4), part, Some(&visible)).unwrap();
+    let Content::Sheets(ss) = &doc.content else { unreachable!() };
+    let input = |r, c| ss[0].cell(r, c).map_or("", |cell| cell.input.as_str());
+    assert_eq!(input(4, 1), "保持");
+    for col in [1, 3] {
+        assert_eq!([input(5, col), input(6, col), input(7, col), input(8, col)], ["5", "", "", "7"]);
+        assert_eq!([input(5, col + 1), input(7, col + 1), input(8, col + 1)], ["8", "9", "10"]);
+    }
+}
+
+#[test]
 fn internal_paste_converts_dates_and_frozen_results_but_keeps_formulas_and_times() {
     use crate::date_format::DateSystem;
     let mut source = Document::new(Kind::Spreadsheet);
@@ -728,12 +764,14 @@ fn internal_paste_converts_dates_and_frozen_results_but_keeps_formulas_and_times
     let mut dest = Document::new(Kind::Spreadsheet);
     copy.paste(&mut dest, 0, (2, 1), false).unwrap();
     copy.paste_part(&mut dest, 0, (3, 1, 4, 6), PastePart::Value, None).unwrap();
+    copy.paste_part(&mut dest, 0, (12, 1, 12, 1), PastePart::TransposedValue, None).unwrap();
     copy.paste_transposed(&mut dest, 0, (6, 1, 6, 1), (6, 1), false, None).unwrap();
     dest.recalculate();
     let Content::Sheets(ss) = &dest.content else { unreachable!() };
     let cell = |r, c| ss[0].cell(r, c).unwrap();
     assert_eq!(cell(2, 2).input, "=A2+1");
     assert_eq!(cell(6, 1).input, "1462.5");
+    assert_eq!(cell(13, 1).input, "1463.5");
     for col in 1..=6 {
         assert_eq!(cell(2, col).display, copy.cells[col as usize - 1].display);
     }

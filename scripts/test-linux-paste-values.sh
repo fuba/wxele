@@ -149,7 +149,7 @@ elif [[ ${2:-} == menu-nonblank-text ]]; then
 elif [[ ${2:-} == menu-nonblank ]]; then
     keys Up shift+Right shift+Right ctrl+c
     keys ctrl+Home Down Down Right Right Right
-elif [[ ${2:-} == menu-transpose || ${2:-} == menu-insert-columns ]]; then
+elif [[ ${2:-} == menu-transpose* || ${2:-} == menu-insert-columns ]]; then
     keys Up shift+Right ctrl+c
     keys ctrl+Home Down Down Right Right Right
 else
@@ -168,6 +168,7 @@ if [[ ${2:-} == formulas || ${2:-} == menu-* ]]; then
                 menu-values) item=5 ;;
                 menu-nonblank) item=10 ;;
                 menu-nonblank-text) item=5 ;;
+                menu-transpose-values) item=11 ;;
                 menu-transpose) item=6 ;;
                 menu-formulas) item=7 ;;
                 *) exit 2 ;;
@@ -206,12 +207,13 @@ expected = {
     'menu-values': ('360', '360', True),
     'menu-nonblank': ('360', '360', True),
     'menu-nonblank-text': ('360', '360', True),
+    'menu-transpose-values': ('360', '360', True),
     'menu-transpose': ('=B3*C3', '500', False),
 }.get(sys.argv[2], ('=B3*C3', '500', True))
 if sys.argv[2].startswith('menu-nonblank'):
     assert cells["E3"]["value"] == "保持", cells["E3"]
     assert cells["F3"]["input"] == "0", cells["F3"]
-if sys.argv[2] == 'menu-transpose':
+if sys.argv[2].startswith('menu-transpose'):
     assert cells["D4"]["input"] == "77"
 cell = cells["D3"]
 actual = (cell["input"], cell["value"], cell["style"]["bold"])

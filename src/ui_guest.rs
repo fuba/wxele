@@ -2403,6 +2403,7 @@ pub extern "C" fn grid_context_label(command: u32, row: i32, editable: i32) -> u
         Paste => "貼り付け",
         PasteStyles => "書式のみ貼り付け",
         PasteValues => "値のみ貼り付け",
+        PasteTransposedValues => "行列入替で値貼付",
         PasteNonBlankValues => "空白を除き値貼付",
         PasteTransposed => "行列入替で貼り付け",
         PasteFormulas => "数式・定数の貼付",
