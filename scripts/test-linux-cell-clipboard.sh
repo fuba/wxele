@@ -11,7 +11,7 @@ fi
 binary=$1
 sample=$2
 key=${3:-ctrl+c}
-case "$key" in ctrl+c|ctrl+x|menu-copy|menu-cut|menu-padding-clear|drag-copy) ;; *) exit 2 ;; esac
+case "$key" in ctrl+c|ctrl+x|menu-copy|menu-cut|menu-padding-clear|menu-padding-clear-text|drag-copy) ;; *) exit 2 ;; esac
 scratch=$(mktemp -d)
 export XDG_CONFIG_HOME="$scratch/config"
 export XDG_STATE_HOME="$scratch/state"
@@ -25,6 +25,7 @@ app=$!
 trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; rm -rf -- "$scratch"' EXIT
 window=$(timeout 15s xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
+if [[ "$key" == menu-padding-clear* ]]; then xdotool windowsize --sync "$window" 1460 940; fi
 sleep 0.5
 
 # Centers of the fixture's first three rows at 96 dpi.
@@ -52,13 +53,16 @@ click_menu_item() {
 
 # Return to the first cell before clicking the fixture's source row.
 xdotool key ctrl+Home
-if [[ "$key" == menu-padding-clear ]]; then
+if [[ "$key" == menu-padding-clear* ]]; then
     open_menu "$source_y"
     # Clear Contents must remain clickable after pressing the menu padding.
     xdotool mousemove --window "$window" 82 "$((source_y + 2))"
     sleep 0.15
     xdotool click 1
-    click_menu_item "$source_y" 5
+    # Text cells also offer the phonetic editor.
+    item=8
+    if [[ "$key" == menu-padding-clear-text ]]; then item=9; fi
+    click_menu_item "$source_y" "$item"
 elif [[ "$key" == menu-* ]]; then
     # Cut and Copy are the second and third rows of the cell menu.
     item=2
@@ -80,7 +84,7 @@ else
     xdotool mousemove --window "$window" 80 "$source_y" click 1 key "$key"
 fi
 sleep 0.3
-if [[ "$key" == menu-padding-clear ]]; then
+if [[ "$key" == menu-padding-clear* ]]; then
     :
 elif [[ "$key" == menu-* ]]; then
     # Paste is the fourth row of the destination cell menu.

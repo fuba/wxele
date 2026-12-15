@@ -201,6 +201,9 @@ keys ctrl+b
 if [[ ${2:-} == menu-insert-rows ]]; then
     keys ctrl+Home Down shift+Right shift+Right shift+Right ctrl+c
     keys ctrl+Home Down Down
+elif [[ ${2:-} == menu-values-text || ${2:-} == menu-transpose-text ]]; then
+    printf '360\t77\t00123\r\n=2+3\t"東京\n本店"\t-15.25\r\n' | xclip -selection clipboard -in
+    sleep .4
 elif [[ ${2:-} == menu-nonblank-text ]]; then
     printf '360\t\t0' | xclip -selection clipboard -in
     sleep .4
@@ -225,7 +228,9 @@ if [[ ${2:-} == formulas || ${2:-} == menu-* ]]; then
                 menu-styles) item=4 ;;
                 menu-values) item=5 ;;
                 menu-nonblank) item=10 ;;
+                menu-values-text) item=4 ;;
                 menu-nonblank-text) item=5 ;;
+                menu-transpose-text) item=6 ;;
                 menu-transpose-values) item=11 ;;
                 menu-transpose) item=6 ;;
                 menu-formulas) item=7 ;;
@@ -265,6 +270,8 @@ expected = {
     'menu-values': ('360', '360', True),
     'menu-nonblank': ('360', '360', True),
     'menu-nonblank-text': ('360', '360', True),
+    'menu-values-text': ('360', '360', True),
+    'menu-transpose-text': ('360', '360', True),
     'menu-transpose-values': ('360', '360', True),
     'menu-transpose': ('=B3*C3', '500', False),
 }.get(sys.argv[2], ('=B3*C3', '500', True))
@@ -273,6 +280,12 @@ if sys.argv[2].startswith('menu-nonblank'):
     assert cells["F3"]["input"] == "0", cells["F3"]
 if sys.argv[2].startswith('menu-transpose'):
     assert cells["D4"]["input"] == "77"
+if sys.argv[2] in ("menu-values-text", "menu-transpose-text"):
+    coords = ("E3", "F3", "D4", "E4", "F4") if sys.argv[2] == "menu-values-text" else (
+        "D4", "D5", "E3", "E4", "E5"
+    )
+    for address, kind, value in zip(coords, (1, 2, 2, 2, 1), ("77", "00123", "=2+3", "東京\n本店", "-15.25")):
+        assert (cells[address]["value_type"], cells[address]["value"]) == (kind, value), cells[address]
 cell = cells["D3"]
 actual = (cell["input"], cell["value"], cell["style"]["bold"])
 print(sys.argv[2], actual)

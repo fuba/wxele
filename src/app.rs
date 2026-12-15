@@ -474,8 +474,13 @@ mod format_editor_tests {
         let _ = app.update(Message::Copy);
         let _ = app.update(Message::Select(2, 1));
         let menu = items(&app, true);
-        assert_eq!(menu.len(), base.len() + 7);
-        assert!(base.contains(&(C::PasteNonBlankValues, true)));
+        assert_eq!(menu.len(), base.len() + 5);
+        assert_eq!(&base[3..7], &[
+            (C::Paste, true),
+            (C::PasteValues, true),
+            (C::PasteNonBlankValues, true),
+            (C::PasteTransposedValues, true),
+        ]);
         assert_eq!(menu[11], (C::PasteTransposedValues, true));
         assert_eq!(menu[10], (C::PasteNonBlankValues, true));
         assert!(!items(&app, false).iter().any(|item| item.0 == C::PasteNonBlankValues));
@@ -499,7 +504,9 @@ mod format_editor_tests {
         let _ = app.update(Message::Undo);
         let _ = app.update(Message::Cut);
         let mut cut_menu = base;
-        cut_menu.retain(|item| item.0 != C::PasteNonBlankValues);
+        cut_menu.retain(|item| !matches!(
+            item.0, C::PasteValues | C::PasteNonBlankValues | C::PasteTransposedValues
+        ));
         assert_eq!(items(&app, true), cut_menu);
     }
 
@@ -47611,10 +47618,14 @@ impl App {
             ]));
         } else if editable && axis.is_none() && self.cell_clipboard_available()
             && self.sheet_clipboard.is_none()
+            && let Some(index) = commands.iter().position(|&(cmd, _)| cmd == C::Paste)
         {
-            let before_clear = commands.iter().position(|&(cmd, _)| cmd == C::Clear)
-                .unwrap_or(commands.len());
-            commands.insert(before_clear, (C::PasteNonBlankValues, true));
+            // The external clipboard is read only when the user picks a command.
+            commands.splice(index + 1..index + 1, [
+                (C::PasteValues, true),
+                (C::PasteNonBlankValues, true),
+                (C::PasteTransposedValues, true),
+            ]);
         }
         GridContextCommands {
             axis: axis.map(|(axis, _)| axis),
