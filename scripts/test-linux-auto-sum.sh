@@ -136,6 +136,9 @@ else:
     assert "B511" in result["input"], result
 print("256 visible groups:", mode, result["value"])
 PY
+    if [[ -n ${3:-} ]]; then
+        (set -C; cat "$scratch/book.xlsx" > "$3/$2.xlsx")
+    fi
     exit 0
 fi
 if [[ ${2:-} == status-details ]]; then

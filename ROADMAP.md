@@ -78,6 +78,8 @@
 
 ### 2026-12-16 の配布版検証
 
+- 7b05a1ea の Windows・Linux x64 配布版で、同梱フォント・ja-JP による帳票37件と動的印刷範囲20件の描画命令、プレビュー71枚が一致。Linux 仮想画面でステータスバーの基本・詳細から6項目ずつを2画面サイズでコピー。scripts/test-linux-auto-sum.sh の第2引数を fragmented-min、fragmented-max、fragmented-average とし、第3引数に同じ空の出力先を指定して順に実行。保存した3冊を scripts/compare-filtered-aggregates.py で両OSの配布版に読み込ませ、B511 の変更と B512 のキャッシュ除去後も同じ式で最小値 10→−7、最大値 −10→7、平均 11→10 を確認。Windows のステータスバー操作、実機印刷、macOS はこの検証に含めていない。
+
 - `3091532e` の Windows / Linux x64 配布版で、業務帳票等37件、条件式等12件、複合グラフ3件、表編集済みの文書6件、ワイルドカード置換後のブック1件の印刷描画が一致。プレビューPNGは71枚一致。
   `scripts/test-linux-search-options.sh` の `cross` と `scripts/compare-search-edits.py` で両OSの専用画面から同じ2シートを別々に編集。完全一致・数式除外・表示セルのみで `1*3` を `7` にブック置換し、5セルの更新、数式4件、非表示セル2件、部分一致の1件の保持と印刷2ページを照合。外部テキストの値貼付・行列入替は Linux 配布版で確認。macOS・実機印刷・Microsoft Office は今回の比較対象外。
 
