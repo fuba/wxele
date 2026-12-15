@@ -57,6 +57,7 @@ fi
 run_case previous-formats "$fixtures"
 run_case sheet-duplicate
 run_case sheet-tab-copy
+run_case frozen-xls-chart "" expanded
 run_case shape-drag textbox
 run_case shape-drag single
 run_case chart-drag single

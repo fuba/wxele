@@ -71098,6 +71098,9 @@ impl App {
                     && self.cell_clipboard_available()
                     && !self.ruby_preedit
                     && (inline || self.formula_edit_origin.is_some() || !input_unchanged);
+                // Keep completion at the right edge while editing a formula. Adjacent
+                // aggregate actions commit the draft before starting a new calculation.
+                let editing_formula = pending_input && formula_value.starts_with('=');
                 let functions = if pending_input {
                     formula_guide::suggestions(formula_value, self.formula_cursor)
                 } else {
@@ -71600,12 +71603,12 @@ impl App {
                                     container(text(signature).size(13)).padding(6).style(container::rounded_box),
                                     widget::tooltip::Position::Bottom,
                                 )),
-                            (editable && self.cell_clipboard_available() && !self.ruby_preedit)
+                            (!editing_formula && editable && self.cell_clipboard_available() && !self.ruby_preedit)
                                 .then(|| self.list_choices()).flatten().map(|items| {
                                     widget::pick_list(items, None::<String>, Message::ChooseListValue)
                                         .placeholder(ui_runtime::formula_bar_label(crate::ui_abi::FORMULA_LIST_CHOICE, false)).width(82).text_size(13).padding([4, 6])
                                 }),
-                            (editable && self.cell_clipboard_available() && !self.ruby_preedit).then(|| {
+                            (!editing_formula && editable && self.cell_clipboard_available() && !self.ruby_preedit).then(|| {
                                 use crate::ui_abi::{FORMULA_AGGREGATE, QuickAggregate::*};
                                 widget::tooltip(
                                     widget::pick_list(
@@ -71620,7 +71623,7 @@ impl App {
                                     widget::tooltip::Position::Bottom,
                                 )
                             }),
-                            widget::tooltip(
+                            (!editing_formula).then(|| widget::tooltip(
                                 button(text("Σ 合計").size(13))
                                     .padding([4, 6])
                                     .style(|_, status| ribbon::toolbar_button(status))
@@ -71633,10 +71636,10 @@ impl App {
                                 }).size(12))
                                     .padding(6).style(container::rounded_box),
                                 widget::tooltip::Position::Bottom,
-                            ),
+                            )),
                             {
                                 let (_, left, _, right) = self.selected_range();
-                                (right == left + 1 && !self.doc().read_only && self.cell_clipboard_available()).then(|| {
+                                (!editing_formula && right == left + 1 && !self.doc().read_only && self.cell_clipboard_available()).then(|| {
                                     let id = crate::ui_abi::FORMULA_RUBY_COLUMN;
                                     widget::tooltip(
                                         button(text(ui_runtime::formula_bar_label(id, false)).size(13))
@@ -71649,8 +71652,8 @@ impl App {
                                     )
                                 })
                             },
-                            ruby_preview,
-                            note_preview,
+                            ruby_preview.filter(|_| !editing_formula),
+                            note_preview.filter(|_| !editing_formula),
                         ]
                         .spacing(5)
                         .align_y(iced::Alignment::Center),

@@ -71,7 +71,7 @@ for scale in 100 125 150; do
     launch "$1"
     [[ $(header) == "$single" ]]
     # At each breakpoint the complete command row must fit without a scrollbar.
-    for width in 1024 1240 1280 1440; do
+    for width in 960 1024 1240 1280 1440; do
         xdotool windowsize --sync "$window" "$((width * scale / 100))" "$((720 * scale / 100))"
         sleep .45
         [[ $(header) == "$single" ]]

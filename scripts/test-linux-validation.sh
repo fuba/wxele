@@ -43,17 +43,17 @@ select_range() {
     sleep 0.4
 }
 select_range E2
-click 1355 167
-click 1350 218
+click 1255 167
+click 1250 218
 select_range E3
-click 1355 167
-click 1350 267
+click 1255 167
+click 1250 267
 select_range E4
-click 1355 167
-click 1350 291
+click 1255 167
+click 1250 291
 select_range F2
-click 1355 167
-click 1350 218
+click 1255 167
+click 1250 218
 select_range E2
 xdotool type --delay 80 'Unknown'
 xdotool key Return

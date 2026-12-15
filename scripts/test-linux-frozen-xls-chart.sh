@@ -13,6 +13,14 @@ sample=${2:-research/compatibility-fixtures/apache-poi/SimpleScatterChart.xls}
 scratch=$(mktemp -d)
 export XDG_CONFIG_HOME="$scratch/config"
 export XDG_STATE_HOME="$scratch/state"
+# At 960x600 the default chart ribbon takes one row. Also verify the
+# expanded ribbon with the same document and pointer movement distances.
+offset=56
+if [[ ${3:-} == expanded ]]; then
+    mkdir -p "$XDG_STATE_HOME/wxele"
+    printf false > "$XDG_STATE_HOME/wxele/sheet-home-single-row"
+    offset=0
+fi
 export ICED_BACKEND=tiny-skia
 unset WAYLAND_DISPLAY
 book="$scratch/frozen.xls"
@@ -69,11 +77,11 @@ printf ','
 "$binary" --export-print "$book" "$scratch/edited-chart.pdf" --chart 1 >&2
 
 # Resize from the lower-right corner while the top edge is clipped.
-xdotool mousemove --window "$window" 515 338
+xdotool mousemove --window "$window" 515 "$((338 - offset))"
 sleep .25
 xdotool mousedown 1
 sleep .2
-xdotool mousemove --window "$window" 615 378
+xdotool mousemove --window "$window" 615 "$((378 - offset))"
 sleep .4
 xdotool mouseup 1
 sleep .4
@@ -82,14 +90,14 @@ sleep .6
 "$binary" --inspect "$book" >"$scratch/resized.json"
 xdotool key --delay 250 ctrl+z ctrl+s
 sleep .6
-xdotool mousemove --window "$window" 200 310 click 1
+xdotool mousemove --window "$window" 200 "$((310 - offset))" click 1
 sleep .5
 # Move the partly visible chart in a frozen worksheet. One undo must restore it.
-xdotool mousemove --window "$window" 200 310
+xdotool mousemove --window "$window" 200 "$((310 - offset))"
 sleep .25
 xdotool mousedown 1
 sleep .2
-xdotool mousemove --window "$window" 300 350
+xdotool mousemove --window "$window" 300 "$((350 - offset))"
 sleep .4
 xdotool mouseup 1
 sleep .4
@@ -103,7 +111,7 @@ sleep .6
 "$binary" --inspect "$book" >"$scratch/undone.json"
 
 # Removing the embedded chart must save back to XLS without removing Chart1.
-xdotool mousemove --window "$window" 200 310 click 1
+xdotool mousemove --window "$window" 200 "$((310 - offset))" click 1
 sleep .3
 xdotool key Delete
 sleep .25

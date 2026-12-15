@@ -17087,6 +17087,9 @@ impl App {
         let sheet_home = self.doc().kind() == Kind::Spreadsheet;
         let single = sheet_home && self.single_row_home;
         let short_row = single && narrow;
+        if short_row {
+            groups = groups.spacing(2);
+        }
         let narrow = narrow || single;
         let clipboard = ui_runtime::clipboard_commands(
                     self.doc().kind(), self.doc().read_only, cut_available, copied_cells,
@@ -17279,7 +17282,7 @@ impl App {
                 .map(|style| style.color)
                 .or_else(|| formatting.and_then(|format| format.font_color));
             let colors = [fill_color, text_color];
-            let mut font_actions = row![].spacing(3).align_y(iced::Alignment::Center).extend(
+            let mut font_actions = row![].spacing(if short_row { 2 } else { 3 }).align_y(iced::Alignment::Center).extend(
                 ui_runtime::ribbon_home_formats(kind, if single {
                     HomeFormatGroup::SingleRowFont
                 } else {
@@ -17324,7 +17327,7 @@ impl App {
                 )
                 .size(RIBBON_FIELD_TEXT_SIZE)
                 .padding(RIBBON_FIELD_PADDING)
-                .width(if narrow { 102 } else { 156 }),
+                .width(if short_row { 88 } else if narrow { 102 } else { 156 }),
                 (!self.doc().read_only).then(|| {
                     let spec = ui_runtime::home_font_search_spec();
                     widget::combo_box(
@@ -17570,13 +17573,13 @@ impl App {
                 .text_size(spec.field.text_size)
                 .padding(spec.field.padding)
                 .style(toolbar_picker)
-                .width(if narrow { 104 } else { 148 })
+                .width(if short_row { 90 } else if narrow { 104 } else { 148 })
                 .into()
             } else {
                 text_input(format_placeholder, format_label.unwrap_or(""))
                     .size(spec.field.text_size)
                     .padding(spec.field.padding)
-                    .width(if narrow { 104 } else { 148 })
+                    .width(if short_row { 90 } else if narrow { 104 } else { 148 })
                     .into()
             };
             let format_control = if let Some(code) = custom_format {

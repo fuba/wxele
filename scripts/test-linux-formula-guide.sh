@@ -41,6 +41,7 @@ xdotool key Tab
 sleep 0.4
 if [[ ${2:-} == mouse ]]; then
     paste 'su'
+    # In formula mode the rightmost menu holds completion, not quick aggregates.
     for y in 159 232; do
         xdotool mousemove --window "$window" 870 "$y"
         sleep 0.3
@@ -119,4 +120,15 @@ check_formula '=dbc' '"ABC123")' ＡＢＣ１２３
 check_formula '=unich' '128512)' 😀
 check_formula '=textb' '"東京-本店","-")' 東京
 check_formula '=texta' '"東京-本店","-")' 本店
+# With the formula committed, the same spot must offer quick aggregates again.
+xdotool key --delay 120 ctrl+Home Right Right Down Down Down Down Down
+sleep .45
+for y in 159 182; do
+    xdotool mousemove --window "$window" 870 "$y"
+    sleep .3
+    xdotool click 1
+    sleep .45
+done
+xdotool key ctrl+c
+expect_copy 250
 ISOLATED

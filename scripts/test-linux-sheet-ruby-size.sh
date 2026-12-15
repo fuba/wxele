@@ -93,6 +93,12 @@ save_and_inspect() {
     "$binary" --inspect "$book"
 }
 
+# Short windows start in one-row mode. Open the two-row size controls.
+if ((height <= 900)); then
+    move_pointer 885 17
+    xdotool click 1
+    sleep .5
+fi
 # Select the second fixture row.
 move_pointer 100 286
 xdotool click 1
