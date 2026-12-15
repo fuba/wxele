@@ -6,13 +6,13 @@ pub(super) struct PageFind {
     pub open: bool,
     pub by_address: bool,
     pub query: String,
-    pub submitted: bool,
+    pub active: usize,
     pub feedback: String,
     pub hits: Vec<Rectangle>,
 }
 
 // Keep these in paper coordinates, separate from the raster cache and print data.
-pub(super) struct Highlights<'a>(pub &'a [Rectangle], pub [f32; 2]);
+pub(super) struct Highlights<'a>(pub &'a [Rectangle], pub [f32; 2], pub usize);
 
 impl canvas::Program<Message> for Highlights<'_> {
     type State = ();
@@ -34,6 +34,16 @@ impl canvas::Program<Message> for Highlights<'_> {
                 iced::Size::new(hit.width * sx, hit.height * sy),
                 Color::from_rgba8(255, 186, 0, 0.52),
             );
+        }
+        if self.0.len() > 1 {
+            if let Some(hit) = self.0.get(self.2) {
+                let outline = canvas::Path::rectangle(
+                    Point::new(hit.x * sx - 1., hit.y * sy - 1.),
+                    iced::Size::new(hit.width * sx + 2., hit.height * sy + 2.),
+                );
+                frame.stroke(&outline, canvas::Stroke::default()
+                    .with_width(2.).with_color(Color::from_rgb8(173, 72, 0)));
+            }
         }
         vec![frame.into_geometry()]
     }
@@ -175,7 +185,7 @@ fn reveal_search_preserves_visible_matches_and_clamps_paper_edges() {
 
 impl App {
     pub(super) fn reveal_preview_match(&self) -> Task<Message> {
-        let (Some(page), Some(&hit)) = (self.pages.get(self.page_index), self.page_find.hits.first())
+        let (Some(page), Some(&hit)) = (self.pages.get(self.page_index), self.page_find.hits.get(self.page_find.active))
             else { return Task::none() };
         iced::advanced::widget::operate(RevealMatch {
             page: self.page_index,
@@ -211,6 +221,14 @@ impl App {
             .push(text(&self.page_find.feedback).size(13))
             .align_y(iced::Alignment::Center).spacing(6).padding(4);
         iced::widget::column![bar, preview].into()
+    }
+
+    fn show_text_match(&mut self) -> Task<Message> {
+        self.page_find.feedback = format!(
+            "{} ページ目の一致 {}/{} 件",
+            self.page_index + 1, self.page_find.active + 1, self.page_find.hits.len()
+        );
+        self.reveal_preview_match()
     }
 
     pub(super) fn find_page(&mut self, reverse: bool) -> Task<Message> {
@@ -250,7 +268,15 @@ impl App {
             None
         };
         let search = crate::text_search::Search::new(query, true).ignore_width(true);
-        let skip = usize::from(self.page_find.submitted);
+        let skip = usize::from(!self.page_find.hits.is_empty());
+        if area.is_none() && skip != 0 {
+            let active = self.page_find.active;
+            let next = if reverse { active.checked_sub(1) } else { Some(active + 1) };
+            if let Some(next) = next.filter(|&i| i < self.page_find.hits.len()) {
+                self.page_find.active = next;
+                return self.show_text_match();
+            }
+        }
         let found = (skip..count + skip).find_map(|step| {
             let pos = if reverse { start + count - step } else { start + step } % count;
             let index = pages.get(pos).copied().unwrap_or(pos);
@@ -269,18 +295,20 @@ impl App {
             };
             (!hits.is_empty()).then_some((index, hits))
         });
-        self.page_find.submitted = true;
+
         self.page_find.hits.clear();
         if let Some((index, hits)) = found {
             let repeated = skip == 1 && index == self.page_index;
             self.go_to_preview_page(index);
+            self.page_find.active = if reverse && area.is_none() { hits.len() - 1 } else { 0 };
             self.page_find.hits = hits;
+            if area.is_none() && (!repeated || self.page_find.hits.len() > 1) {
+                return self.show_text_match();
+            }
             self.page_find.feedback = if repeated {
                 "該当するのはこのページのみです".into()
-            } else if area.is_some() {
-                format!("{} ページ目（{}）", index + 1, self.pages[index].label)
             } else {
-                format!("{} ページ目に一致（{} 件）", index + 1, self.page_find.hits.len())
+                format!("{} ページ目（{}）", index + 1, self.pages[index].label)
             };
             return self.reveal_preview_match();
         } else {

@@ -75,6 +75,36 @@ if [[ $BOOK_EXT == current || $BOOK_EXT == find || $BOOK_EXT == address ]]; then
             sleep .7
         fi
         keys ctrl+f
+        if [[ $BOOK_EXT == find ]] && ! $zoom_find; then
+            # Nine April dates match on page one. Track the active outline,
+            # not just the unchanged set of yellow search results.
+            active_row() {
+                python3 - "$window" <<'ROW'
+import ctypes as c, sys
+x = c.CDLL("libX11.so.6")
+x.XOpenDisplay.restype = x.XGetImage.restype = c.c_void_p
+display = c.c_void_p(x.XOpenDisplay(None))
+image = c.c_void_p(x.XGetImage(display, int(sys.argv[1]), 180, 150, 1100, 740, -1, 2))
+assert image.value
+def outline(pixel):
+    r, g, b = pixel >> 16 & 255, pixel >> 8 & 255, pixel & 255
+    return abs(r - 173) < 5 and abs(g - 72) < 5 and b < 5
+rows = [j for j in range(740) for i in range(0, 1100, 2) if outline(x.XGetPixel(image, i, j))]
+assert len(rows) >= 10, "No active search outline"
+print(sum(rows) // len(rows))
+ROW
+            }
+            xdotool type --delay 75 '2026/04/0'
+            keys Return
+            first=$(active_row)
+            keys F3
+            second=$(active_row)
+            keys shift+F3
+            back=$(active_row)
+            echo "Active match rows $first -> $second -> $back"
+            (( second > first && back == first ))
+            keys ctrl+f ctrl+a
+        fi
         if [[ $BOOK_EXT == address ]]; then
             xdotool mousemove --window "$window" 238 118 sleep .2 click 1
             sleep .3

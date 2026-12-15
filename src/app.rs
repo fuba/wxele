@@ -16994,6 +16994,33 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn preview_find_steps_between_occurrences_and_wraps_in_both_directions() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Presentation));
+        for title in ["東京 東京", "非公開 東京", "東京 東京 東京"] {
+            if title != "東京 東京" {
+                let _ = app.update(Message::AddItem);
+            }
+            let _ = app.update(Message::SlideTitle(title.into()));
+        }
+        let _ = app.update(Message::PrintPagesDraft("1,3".into()));
+        let _ = app.update(Message::ApplyPrintPages);
+        let _ = app.update(Message::PreviewQuery("東京".into()));
+        for (reverse, page, active, count) in [
+            (false, 0, 0, 2), (false, 0, 1, 2), (false, 2, 0, 3),
+            (true, 0, 1, 2), (true, 0, 0, 2), (true, 2, 2, 3),
+            (true, 2, 1, 3), (false, 2, 2, 3), (false, 0, 0, 2),
+        ] {
+            let _ = app.update(Message::FindPage(reverse));
+            assert_eq!((app.page_index, app.page_find.active, app.page_find.hits.len()),
+                (page, active, count));
+            assert!(app.page_find.feedback.contains(&format!("{}/{count}", active + 1)));
+            let _ = app.update(Message::PreviewZoom(PreviewZoom(150)));
+            assert_eq!(app.page_find.active, active);
+        }
+    }
+
+    #[test]
     fn preview_find_uses_printed_text_and_only_output_pages() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Presentation));
@@ -57240,7 +57267,7 @@ impl App {
             Message::PreviewAddressMode(enabled) => {
                 if self.preview && self.doc().kind() == Kind::Spreadsheet {
                     self.page_find.by_address = enabled;
-                    self.page_find.submitted = false;
+                    self.page_find.active = 0;
                     self.page_find.feedback.clear();
                     self.page_find.hits.clear();
                     return widget::operation::focus("preview-find")
@@ -57250,7 +57277,7 @@ impl App {
             Message::PreviewQuery(value) => {
                 self.page_find.query = value;
                 self.page_find.hits.clear();
-                self.page_find.submitted = false;
+                self.page_find.active = 0;
                 self.page_find.feedback.clear();
             }
             Message::FindPage(reverse) => return self.find_page(reverse),
@@ -71393,7 +71420,9 @@ impl App {
                 let picture: Element<'_, Message> = if self.page_find.hits.is_empty() {
                     picture.into()
                 } else {
-                    let marks = preview_find::Highlights(&self.page_find.hits, dimensions);
+                    let marks = preview_find::Highlights(
+                        &self.page_find.hits, dimensions, self.page_find.active,
+                    );
                     widget::stack([Element::from(picture)])
                         .push(canvas(marks).width(width).height(height)).into()
                 };
