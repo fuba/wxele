@@ -26,7 +26,7 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
             '<c r="C1"><f>B1+1</f><v>22</v></c></row>'
             '<row r="2"><c r="A2" t="inlineStr"><is><t>商品</t></is></c></row>')
     merges = ""
-    if sys.argv[2] == "merged":
+    if sys.argv[2] in ("merged", "paste"):
         rows = ('<row r="1"><c r="A1"><v>7</v></c><c r="C1"><v>9</v></c>'
                 '<c r="G1"><f>A1*3</f><v>21</v></c></row>')
         merges = '<mergeCells count="2"><mergeCell ref="A1:B2"/><mergeCell ref="C1:D2"/></mergeCells>'
@@ -38,6 +38,32 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1440 900
 sleep 1
+if [[ $kind == paste ]]; then
+    source scripts/linux-save-check.sh
+    # Two incoming values cannot share C1:D2. Neither may be committed.
+    xdotool mousemove --window "$window" 203 165 sleep .2 click 1
+    printf '31\t47' | xclip -selection clipboard -in
+    sleep .4
+    xdotool key ctrl+shift+v sleep .7
+    # A single value anywhere inside A1:B2 belongs to the top-left cell.
+    xdotool mousemove --window "$window" 137 184 sleep .2 click 1
+    printf '11' | xclip -selection clipboard -in
+    sleep .4
+    xdotool key ctrl+shift+v sleep .7 key ctrl+z sleep .4 key ctrl+y sleep .4
+    save_changed_workbook "$book"
+    python3 - "$book" <<'PY'
+import sys, zipfile, xml.etree.ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as z:
+    root = ET.fromstring(z.read("xl/worksheets/sheet1.xml"))
+refs = [m.get("ref") for m in root.findall(".//{*}mergeCell")]
+values = {c.get("r"): c.findtext("{*}v") for c in root.findall(".//{*}c") if c.find("{*}v") is not None}
+print("Merged paste", refs, values)
+assert refs == ["A1:B2", "C1:D2"]
+assert values == {"A1": "11", "C1": "9", "G1": "33"}
+assert root.findtext(".//{*}c[@r='G1']/{*}f") == "A1*3"
+PY
+    exit 0
+fi
 if [[ $kind == merged ]]; then
     xdotool mousemove --window "$window" 80 165 sleep .2 click 1
 else

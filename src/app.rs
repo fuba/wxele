@@ -54829,9 +54829,16 @@ impl App {
                             return Task::none();
                         }
                         next.recalculate();
-                        if !matches!(part, PastePart::Style)
-                            && let Err(error) = self.validate_transfer(&next, area, filtered.as_deref())
-                        {
+                        // Values and formulas already checked the exact destination
+                        // cells, excluding filtered rows and skipped blanks.
+                        let validation = match part {
+                            PastePart::Style => Ok(()),
+                            _ if transpose => self.validate_transfer(&next, area, filtered.as_deref()),
+                            _ => self.validate_block_values(
+                                self.sheet, &next, area, filtered.as_deref(), false,
+                            ),
+                        };
+                        if let Err(error) = validation {
                             self.status = error;
                             return Task::none();
                         }

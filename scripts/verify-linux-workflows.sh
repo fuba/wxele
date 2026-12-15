@@ -137,6 +137,7 @@ run_case bubble-blanks 150
 run_case roster names
 run_case roster kana
 run_case range-drag merged
+run_case range-drag paste
 run_case calendar-fill labels
 run_case calendar-fill filtered
 run_case roster multiline

@@ -464,6 +464,69 @@ enum PartialSource<'a> {
 }
 
 impl PartialSource<'_> {
+    // Compute the complete write set before changing any cell. A merged
+    // rectangle has one writable position, even when a scalar tiles the grid.
+    fn value_targets(
+        &self,
+        sheet: &Sheet,
+        rows: &[u32],
+        left: u32,
+        right: u32,
+        source_rows: u32,
+        source_columns: u32,
+    ) -> Result<Vec<bool>> {
+        let width = (right - left + 1) as usize;
+        let scalar = source_rows == 1 && source_columns == 1;
+        let mut targets = vec![true; rows.len() * width];
+        let blank = |offset: usize, col: u32| {
+            let r = offset % source_rows as usize;
+            let c = ((col - left) % source_columns) as usize;
+            match self {
+                Self::Cells(copy, _) => copy.cells[r * source_columns as usize + c].value.is_empty(),
+                Self::Plain(text, _) => text[r][c].is_empty(),
+            }
+        };
+        if matches!(self, Self::Plain(_, true) | Self::Cells(_, PastePart::NonBlankValue)) {
+            for (i, target) in targets.iter_mut().enumerate() {
+                *target = !blank(i / width, left + (i % width) as u32);
+            }
+        }
+        let positions = |(a, b, z, d): PrintArea| {
+            let first = rows.partition_point(|&r| r < a);
+            let end = rows.partition_point(|&r| r <= z);
+            (first..end).flat_map(move |offset| {
+                (left.max(b)..=right.min(d)).map(move |col| (offset, col))
+            })
+        };
+        for area @ (top, start, _, _) in merge_ranges(sheet)? {
+            if start > right || area.3 < left {
+                continue;
+            }
+            let includes_anchor = start >= left && rows.binary_search(&top).is_ok();
+            for (offset, col) in positions(area) {
+                if (rows[offset], col) == (top, start) {
+                    continue;
+                }
+                let target = &mut targets[offset * width + (col - left) as usize];
+                if *target && !(scalar && includes_anchor) && !blank(offset, col) {
+                    return Err(format!(
+                        "結合セル {}:{} に複数の値や途中からの貼り付けはできません",
+                        address(top, start), address(area.2, area.3)
+                    ));
+                }
+                *target = false;
+            }
+        }
+        for &area in sheet.result_ranges.values() {
+            if area.1 <= right && left <= area.3 && positions(area)
+                .any(|(offset, col)| targets[offset * width + (col - left) as usize])
+            {
+                sheet.check_result_range(area)?;
+            }
+        }
+        Ok(targets)
+    }
+
     fn apply(
         &self,
         document: &mut Document,
@@ -481,6 +544,19 @@ impl PartialSource<'_> {
         let (source_rows, source_columns) = match self {
             Self::Cells(copy, _) => (copy.area.2 - copy.area.0 + 1, copy.area.3 - copy.area.1 + 1),
             Self::Plain(rows, _) => (rows.len() as u32, rows[0].len() as u32),
+        };
+        let values = !matches!(self, Self::Cells(_, PastePart::Style | PastePart::Formula { .. }));
+        let (top, left, bottom, right) = if values && source_rows == 1 && source_columns == 1
+            && top == bottom && left == right
+            && let Some((row, col, _, _)) = sheets(document)?.get(sheet)
+                .and_then(|s| s.merged_area_at(top, left))
+        {
+            if visible_rows.is_some_and(|visible| !visible.contains(&row)) {
+                return Err("結合セルの先頭行が絞り込みで非表示です".into());
+            }
+            (row, col, row, col)
+        } else {
+            selection
         };
         let single = top == bottom && left == right;
         let (rows, right) = if single {
@@ -526,10 +602,20 @@ impl PartialSource<'_> {
             Self::Cells(copy, PastePart::Value | PastePart::NonBlankValue) => copy.converted_dates(document.date_system, true)?,
             _ => Default::default(),
         };
+        let targets = if values {
+            Some(self.value_targets(sheet, &rows, left, right, source_rows, source_columns)?)
+        } else {
+            None
+        };
         let default_style = Cell::default().style;
         let mut changed = false;
         for (offset, row) in rows.into_iter().enumerate() {
             for column in left..=right {
+                if let Some(mask) = &targets
+                    && !mask[offset * (right - left + 1) as usize + (column - left) as usize]
+                {
+                    continue;
+                }
                 let index =
                     offset as u32 % source_rows * source_columns + (column - left) % source_columns;
                 match self {
@@ -549,16 +635,11 @@ impl PartialSource<'_> {
                     }
                     _ => {
                         let input = match self {
-                            Self::Plain(rows, skip_blanks) => {
+                            Self::Plain(rows, _) => {
                                 let text = &rows[(index / source_columns) as usize]
                                     [(index % source_columns) as usize];
-                                if *skip_blanks && text.is_empty() {
-                                    continue;
-                                }
                                 plain_value_input(text)
                             }
-                            Self::Cells(copy, PastePart::NonBlankValue)
-                                if copy.cells[index as usize].value.is_empty() => continue,
                             Self::Cells(_, PastePart::Formula { .. }) => {
                                 formulas.next().expect("one input per target cell")
                             }
@@ -4525,6 +4606,32 @@ fn filtered_copy_rejects_empty_ranges_and_partial_vertical_merges() {
     let visible = [2, 4].into_iter().collect();
     for area in [(1, 1, 1, 1), (4, 2, 4, 2)] {
         assert!(CopyBuffer::copy_visible(&doc, 0, area, Some(&visible)).is_err());
+    }
+}
+
+#[test]
+fn value_paste_checks_merged_and_array_targets_before_writing() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    ss[0].merges.push("B2:C3".into());
+    ss[0].ensure_cell(2, 1).input = "99".into();
+    ss[0].ensure_cell(2, 2).input = "7".into();
+    ss[0].result_ranges.insert("D2".into(), (2, 4, 3, 4));
+    let start = (2, 1, 2, 1);
+    assert!(paste_plain_values(&mut doc, 0, start, "1\t2\t3", None).is_err());
+    assert!(paste_plain_values(&mut doc, 0, start, "1\t2\t\t4", None).is_err());
+    let Content::Sheets(ss) = &doc.content else { unreachable!() };
+    assert_eq!(ss[0].cell(2, 1).unwrap().input, "99");
+    assert_eq!(ss[0].cell(2, 2).unwrap().input, "7");
+    paste_nonblank_values(&mut doc, 0, start, "1\t2\t\t\t5", None).unwrap();
+    paste_plain_values(&mut doc, 0, (2, 2, 3, 3), "8", None).unwrap();
+    assert_eq!(paste_plain_values(&mut doc, 0, (3, 3, 3, 3), "9", None).unwrap(),
+        Some((2, 2, 2, 2)));
+    let Content::Sheets(ss) = &doc.content else { unreachable!() };
+    assert_eq!(ss[0].cell(2, 2).unwrap().input, "9");
+    assert_eq!(ss[0].cell(2, 5).unwrap().input, "5");
+    for (r, c) in [(2, 3), (3, 2), (3, 3), (2, 4)] {
+        assert!(ss[0].cell(r, c).is_none());
     }
 }
 
