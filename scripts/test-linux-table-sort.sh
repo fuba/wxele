@@ -11,23 +11,7 @@ book="$scratch/sales.xlsx"
 trap 'if [[ -n ${app:-} ]]; then kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; fi; rm -rf -- "$scratch"' EXIT
 python3 scripts/table_sales_fixture.py create "$book" "${2:-sort}"
 if [[ ${3:-} == combo ]]; then
-    python3 - "$book" <<'PY'
-from pathlib import Path
-import re, sys, zipfile
-book = Path(sys.argv[1])
-tmp = book.with_suffix(".tmp")
-with zipfile.ZipFile(book) as src, zipfile.ZipFile(tmp, "x") as dst:
-    for name in src.namelist():
-        data = src.read(name)
-        if name == "xl/charts/wxele-chart0-0.xml":
-            xml = data.decode()
-            last = re.findall("<c:ser>.*?</c:ser>", xml, re.S)[-1]
-            line = ('<c:lineChart><c:grouping val="standard"/>' + last +
-                    '<c:axId val="10"/><c:axId val="20"/></c:lineChart>')
-            data = xml.replace(last, "").replace("</c:barChart>", "</c:barChart>" + line).encode()
-        dst.writestr(name, data)
-tmp.replace(book)
-PY
+    python3 -B scripts/table_combo_chart.py create "$book"
 elif [[ -n ${3:-} ]]; then python3 scripts/table_numeric_chart.py create "$book" "$3" "$2"; fi
 "$1" --open "$book" --ribbon データ &
 app=$!
@@ -74,15 +58,7 @@ save_changed_workbook "$book"
 "$1" --export-print "$book" "$scratch/sales.pdf" | grep '^1 pages,'
 "$1" --export-print "$book" "$scratch/chart.pdf" --chart 1 | grep '^1 pages,'
 if [[ ${3:-} == combo ]]; then
-    python3 - "$book" <<'PY'
-import sys, zipfile, xml.etree.ElementTree as ET
-with zipfile.ZipFile(sys.argv[1]) as src:
-    chart = ET.fromstring(src.read("xl/charts/wxele-chart0-0.xml"))
-for group, ids in [("barChart", ["0", "1"]), ("lineChart", ["2"])]:
-    node = chart.find(".//{*}" + group)
-    assert [a.get("val") for a in node.findall("{*}axId")] == ["10", "20"]
-    assert [s.find("{*}idx").get("val") for s in node.findall("{*}ser")] == ids
-PY
+    python3 -B scripts/table_combo_chart.py verify "$book" "$2" "$scratch/chart.pdf"
 elif [[ -n ${3:-} ]]; then
     python3 scripts/table_numeric_chart.py verify "$book" "$3" "$2" "$scratch/chart.pdf"
     exit 0
@@ -103,7 +79,7 @@ elif sys.argv[2] == "append":
 print("Printed cells:", text)
 assert text.count("販売実績") == 1 and total in text.replace(",", "") and "999" not in text
 PY
-python3 scripts/table_sales_fixture.py verify "$book" "${2:-sort}"
+if [[ ${3:-} != combo ]]; then python3 scripts/table_sales_fixture.py verify "$book" "${2:-sort}"; fi
 # Preserve only verified workbooks when requested for cross-platform printing.
 if [[ -n ${3:-} && $3 != combo ]]; then
     (set -C; cat "$book" >"$3")

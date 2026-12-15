@@ -97,6 +97,10 @@ def verify(path, mode):
         if cell.get("t") == "s":
             cell = shared[int(cell.findtext("{*}v"))]
         return cell.findtext(".//{*}t") or cell.findtext("{*}v")
+    labels = [value(f"A{row}") for row in range(2, end)]
+    for item in series:
+        cached = [point.findtext("{*}v") for point in item.find("{*}cat").findall(".//{*}pt")]
+        assert cached == labels, (cached, labels)
     if paste:
         assert [value(f"{col}5") for col in "ABCD"] == ["東京", "4", "100", "400"]
         assert [value(f"{col}6") for col in "ABCD"] == ["Việt 🦀", "6", "150", "900"]

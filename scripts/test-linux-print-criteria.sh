@@ -46,6 +46,7 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
     z.writestr('xl/worksheets/sheet1.xml', f'<worksheet xmlns="{s}"><sheetData>{rows}</sheetData></worksheet>')
 PY
 mkdir "$scratch/$mode"
+if [[ -n ${2:-} ]]; then cp "$book" "$scratch/$mode/original.xlsx"; fi
 "$1" --export-print "$book" "$scratch/$mode/before.pdf"
 "$1" --open "$book" &
 app=$!
@@ -81,5 +82,10 @@ PY
 kill "$app"
 wait "$app" || true
 app=
+# Keep both versions for independent rendering by other builds on request.
+if [[ -n ${2:-} ]]; then
+    (set -C; cat "$scratch/$mode/original.xlsx" > "$2/$mode-before.xlsx"
+     cat "$book" > "$2/$mode-after.xlsx")
+fi
 done
 ISOLATED
