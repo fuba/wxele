@@ -405,6 +405,11 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             (0x38, 9), (9, 15), (0x37, 8), (13, 28),
         ] {
             press(key, scan);
+            // Tab dispatches an asynchronous focus query. Wait for the next
+            // input field to receive focus on the isolated software renderer.
+            if key == 9 || key == 0x37 {
+                delay(700);
+            }
         }
     } else if mode == "--table-append" {
         // A1 -> C4, enter the price, then Tab past the calculated column.
@@ -417,7 +422,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         ] {
             press(key, scan);
         }
-    } else if mode == "--sales-filter-key" {
+    } else if matches!(mode, "--sales-filter-key" | "--save-sheet" | "--save-table") {
         // Start at A1. Open the menu after setting up the private key state.
     } else if matches!(mode, "--sales-filter-clear" | "--sales-filter-fill") {
         // Start at C2. Shift+Down will extend to C4 across hidden row 3.
@@ -507,6 +512,16 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             press(0x2e, 0x153);
             selected
         }
+    } else if matches!(mode, "--save-sheet" | "--save-table") {
+        let opened = chord(0x12, 0x28, 0x150);
+        // 東京 sorts last, except when the table has the 販売実績 totals label.
+        press(0x23, 0x14f);
+        if mode == "--save-table" {
+            press(0x26, 0x148);
+        }
+        press(13, 28);
+        delay(500);
+        opened && modified_key(0x11, 0x4c, 0x26, true)
     } else if mode == "--sales-filter-key" {
         let opened = chord(0x12, 0x28, 0x150);
         // Home, Down, Enter chooses Tiếng Việt. Edit its quantity in B4.
@@ -516,7 +531,12 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         opened
     } else if mode == "--sales-subtotal" {
         chord(0x12, 0xbb, 0x0d)
-    } else if matches!(mode, "--sales-handle" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append" | "--protected") {
+    } else if mode == "--protected" {
+        // Enter is queued, but the modifier chords are sent synchronously.
+        // Allow the editor to commit and restore grid focus before Ctrl+Home.
+        delay(1000);
+        ctrl(0x24, 0x147) && chord(0x10, 0x27, 0x14d) && ctrl(0x42, 0x30)
+    } else if matches!(mode, "--sales-handle" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") {
         true
     } else if mode == "--sales-right" {
         ctrl(0x52, 0x13)
@@ -586,10 +606,10 @@ fn main() -> io::Result<()> {
         [_, _, _, flag] if matches!(flag.as_str(),
             "--sales-mouse-buttons" | "--sales-mouse-compact" | "--sales-handle-compact" | "--sales-reverse-compact"
         ) => true,
-        [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append" | "--protected") => true,
+        [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--save-sheet" | "--save-table" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append" | "--protected") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
+                "Usage: check.exe bundle input new-output-directory [--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
             ))
         }
     };

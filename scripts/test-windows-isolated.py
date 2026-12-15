@@ -15,6 +15,7 @@ import table_combo_chart
 import bubble_blanks
 import saved_filter_fixture
 import protected_sheet
+import column_filter_fixture
 
 
 def verify_estimate(bundle, source, saved):
@@ -146,6 +147,40 @@ def verify_date_edit(book, hide, percent=False):
     print(f"{book}: date, bold, hidden rows and columns verified")
 
 
+def verify_protected_and_filters(run, bundle, output):
+    failures = []
+    check_errors = (AssertionError, ValueError, OSError, subprocess.SubprocessError, KeyError, AttributeError)
+    for mode in ("protected", "protected-format"):
+        try:
+            source = output / (mode + ".xlsx")
+            protected_sheet.create(source, mode == "protected-format")
+            saved = run(source, mode, "--protected") / "sales.xlsx"
+            data = subprocess.check_output([bundle / "wxele.exe", "--portable-fonts", "--inspect", saved],
+                                           stdin=subprocess.DEVNULL, timeout=60)
+            cells = json.loads(data)["content"]["Sheets"][0]["cells"]
+            protected_sheet.verify(saved, cells)
+            for address in ("A1", "B1"):
+                assert cells[address]["style"].get("bold", False) == (mode == "protected-format"), address
+            pdf = saved.with_suffix(".pdf")
+            subprocess.run([bundle / "wxele.exe", "--portable-fonts", "--export-print", saved, pdf],
+                           stdin=subprocess.DEVNULL, timeout=60, check=True)
+            protected_sheet.verify_print(pdf)
+        except check_errors as error:
+            failures.append(f"{mode}: {error}")
+    for mode in ("save-sheet", "save-table"):
+        try:
+            source = output / (mode + ".xlsx")
+            column_filter_fixture.create(source, mode)
+            saved = run(source, mode, "--" + mode) / "sales.xlsx"
+            pdf = saved.with_suffix(".pdf")
+            subprocess.run([bundle / "wxele.exe", "--portable-fonts", "--export-print", saved, pdf],
+                           stdin=subprocess.DEVNULL, timeout=60, check=True)
+            column_filter_fixture.verify(saved, mode, pdf)
+        except check_errors as error:
+            failures.append(f"{mode}: {error}")
+    return failures
+
+
 def main(driver, bundle, fixtures, output, mouse):
     output.mkdir()
     def run(source, name, *flags):
@@ -156,19 +191,7 @@ def main(driver, bundle, fixtures, output, mouse):
 
     failures = []
     check_errors = (AssertionError, ValueError, OSError, subprocess.SubprocessError)
-    try:
-        source = output / "protected.xlsx"
-        protected_sheet.create(source)
-        saved = run(source, "protected", "--protected") / "sales.xlsx"
-        data = subprocess.check_output([bundle / "wxele.exe", "--portable-fonts", "--inspect", saved],
-                                       stdin=subprocess.DEVNULL, timeout=60)
-        protected_sheet.verify(saved, json.loads(data)["content"]["Sheets"][0]["cells"])
-        pdf = saved.with_suffix(".pdf")
-        subprocess.run([bundle / "wxele.exe", "--portable-fonts", "--export-print", saved, pdf],
-                       stdin=subprocess.DEVNULL, timeout=60, check=True)
-        protected_sheet.verify_print(pdf)
-    except check_errors as error:
-        failures.append(f"protected: {error}")
+    failures.extend(verify_protected_and_filters(run, bundle, output))
     estimate_text = {}
     for ext in ("xlsx", "xls"):
         source = bundle / "examples" / f"見積書.{ext}"

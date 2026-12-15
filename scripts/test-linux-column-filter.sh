@@ -11,26 +11,7 @@ printf false > "$XDG_STATE_HOME/wxele/sheet-home-single-row"
 if [[ ${2:-} == workbook || ${2:-} == save-* ]]; then
     source scripts/linux-save-check.sh
     book="$scratch/sales.xlsx"
-    python3 -B - "$book" "${2:-}" <<'PY'
-from pathlib import Path
-import sys, zipfile
-source = Path('examples/売上集計.xlsx')
-if sys.argv[2] == 'save-table':
-    from scripts import table_sales_fixture
-    source = Path(sys.argv[1]).with_name('table.xlsx')
-    table_sales_fixture.create(source, 'append')
-with zipfile.ZipFile(source) as src, zipfile.ZipFile(sys.argv[1], "w") as dst:
-    for name in src.namelist():
-        data = src.read(name)
-        if name == "xl/worksheets/wxele-sheet1.xml":
-            if sys.argv[2].startswith('save-'):
-                data = data.replace(b'SUM(D2:D4)', b'SUBTOTAL(9,D2:D4)')
-            if sys.argv[2] == 'save-table':
-                data = data.replace(b'</sheetData>', b'</sheetData><sheetProtection sheet="1" autoFilter="0"/>')
-            for label, region in [("日本語 🦀","東京"), ("中文 / 한국어","大阪"), ("Tiếng Việt","東京")]:
-                data = data.replace(label.encode(), region.encode())
-        dst.writestr(name, data)
-PY
+    python3 -B scripts/column_filter_fixture.py "$book" "$2"
 else
     printf '地域,金額\n大阪,500\n東京,1000\n大阪,900\n東京,3000\n大阪,500\n' >"$scratch/input.csv"
     # Automate the output path only; all filtering and file writes use Wxele.
@@ -104,27 +85,10 @@ if [[ ${2:-} == save-* ]]; then
     sleep .6
     save_changed_workbook "$book"
     "$1" --export-print "$book" "$scratch/filtered.pdf"
-    python3 -B - "$book" "$2" "$scratch/filtered.pdf" <<'PY'
-import runpy, sys, zipfile, xml.etree.ElementTree as ET
-from pathlib import Path
-with zipfile.ZipFile(sys.argv[1]) as book:
-    sheet = ET.fromstring(book.read('xl/worksheets/wxele-sheet1.xml'))
-    host = sheet
-    if sys.argv[2] == 'save-table':
-        assert sheet.find('{*}sheetProtection').get('autoFilter') == '0'
-        assert sheet.find('{*}autoFilter') is None
-        host = ET.fromstring(book.read('xl/tables/table1.xml'))
-    auto = host.find('{*}autoFilter')
-    assert auto.get('ref') == 'A1:D4'
-    assert auto.find('{*}filterColumn').get('colId') == '0'
-    assert auto.find('.//{*}filter').get('val') == '東京'
-    assert [r.get('r') for r in sheet.findall('.//{*}row') if r.get('hidden') in ('1','true')] == ['3']
-    assert sheet.find(".//{*}c[@r='D5']").findtext('{*}v') == '8600'
-pages = runpy.run_path("scripts/compare-business-prints.py")["print_pages"](Path(sys.argv[3]))
-printed = "".join(op for page in pages for op in page if isinstance(op,str))
-assert "東京" in printed and "大阪" not in printed, printed
-print(sys.argv[2], printed)
-PY
+    python3 -B scripts/column_filter_fixture.py "$book" "$2" "$scratch/filtered.pdf"
+    if [[ -n ${WXELE_FILTER_OUTPUT:-} ]]; then
+        cp "$book" "$WXELE_FILTER_OUTPUT/$2.xlsx"
+    fi
     exit 0
 fi
 if [[ ${2:-} == workbook ]]; then
