@@ -164,11 +164,13 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             }
         }
     };
+    // Keep the short Tab/edit sequence available for input timing diagnostics.
+    let rapid = mode == "--protected" && std::env::var_os("WXELE_TEST_RAPID_TAB").is_some();
     let press = |key, scan: isize| {
         post(0x100, key, 1 | (scan << 16));
-        delay(if mode == "--protected" { 35 } else { 90 });
+        delay(if rapid { 35 } else { 90 });
         post(0x101, key, 0xc0000001 | (scan << 16));
-        delay(if mode == "--protected" { 105 } else { 350 });
+        delay(if rapid { 105 } else { 350 });
     };
     let mut owner = 0;
     let tid = GetWindowThreadProcessId(w, &mut owner);
@@ -417,7 +419,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
         ] {
             press(key, scan);
         }
-    } else if matches!(mode, "--sales-filter-key" | "--save-sheet" | "--save-table") {
+    } else if matches!(mode, "--sales-filter-key" | "--save-sheet" | "--save-table" | "--save-blank") {
         // Start at A1. Open the menu after setting up the private key state.
     } else if matches!(mode, "--sales-filter-clear" | "--sales-filter-fill") {
         // Start at C2. Shift+Down will extend to C4 across hidden row 3.
@@ -507,12 +509,18 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             press(0x2e, 0x153);
             selected
         }
-    } else if matches!(mode, "--save-sheet" | "--save-table") {
+    } else if matches!(mode, "--save-sheet" | "--save-table" | "--save-blank") {
         let opened = chord(0x12, 0x28, 0x150);
-        // 東京 sorts last, except when the table has the 販売実績 totals label.
-        press(0x23, 0x14f);
-        if mode == "--save-table" {
-            press(0x26, 0x148);
+        if mode == "--save-blank" {
+            // Home selects multi-select. The first value is blank.
+            press(0x24, 0x147);
+            press(0x28, 0x150);
+        } else {
+            // 東京 sorts last, except when the table has the 販売実績 totals label.
+            press(0x23, 0x14f);
+            if mode == "--save-table" {
+                press(0x26, 0x148);
+            }
         }
         press(13, 28);
         delay(500);
@@ -601,10 +609,10 @@ fn main() -> io::Result<()> {
         [_, _, _, flag] if matches!(flag.as_str(),
             "--sales-mouse-buttons" | "--sales-mouse-compact" | "--sales-handle-compact" | "--sales-reverse-compact"
         ) => true,
-        [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--save-sheet" | "--save-table" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append" | "--protected") => true,
+        [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--save-sheet" | "--save-table" | "--save-blank" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append" | "--protected") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
+                "Usage: check.exe bundle input new-output-directory [--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--save-sheet|--save-table|--save-blank|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append|--protected]",
             ))
         }
     };

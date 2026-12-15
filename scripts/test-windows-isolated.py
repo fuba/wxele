@@ -167,11 +167,11 @@ def verify_protected_and_filters(run, bundle, output):
             protected_sheet.verify_print(pdf)
         except check_errors as error:
             failures.append(f"{mode}: {error}")
-    for mode in ("save-sheet", "save-table", "save-report", "save-report-table"):
+    for mode in ("save-sheet", "save-table", "save-report", "save-report-table", "save-report-blank"):
         try:
             source = output / (mode + ".xlsx")
             column_filter_fixture.create(source, mode)
-            flag = "--save-table" if mode == "save-table" else "--save-sheet"
+            flag = {"save-table": "--save-table", "save-report-blank": "--save-blank"}.get(mode, "--save-sheet")
             saved = run(source, mode, flag) / "sales.xlsx"
             pdf = saved.with_suffix(".pdf")
             subprocess.run([bundle / "wxele.exe", "--portable-fonts", "--export-print", saved, pdf],
