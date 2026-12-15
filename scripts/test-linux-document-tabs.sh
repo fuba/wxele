@@ -45,6 +45,13 @@ for original in examples/見積書.{xlsx,xls} examples/案内状.{docx,doc} exam
     xdotool windowfocus --sync "$window"
     expect_title "$source"
     sleep .7
+    if [[ $source == *.docx || $source == *.doc ]]; then
+        xdotool mousemove --window "$window" 700 350 click 1
+        xdotool key --delay 180 ctrl+Home shift+Right shift+Right shift+Right ctrl+c
+        sleep .4
+        selected=$(timeout 3 xclip -selection clipboard -o)
+        test -n "$selected"
+    fi
     xdotool key ctrl+n
     expect_title "$blank"
     xdotool key ctrl+Tab
@@ -53,6 +60,15 @@ for original in examples/見積書.{xlsx,xls} examples/案内状.{docx,doc} exam
     expect_title "$blank"
     xdotool key ctrl+w
     expect_title "$source"
+    if [[ $source == *.docx || $source == *.doc ]]; then
+        printf 'cleared' | xclip -selection clipboard -i
+        sleep .3
+        xdotool key ctrl+c
+        sleep .4
+        actual=$(timeout 3 xclip -selection clipboard -o)
+        test "$actual" = "$selected"
+        echo "Restored ${#actual} characters"
+    fi
     if [[ $source == *.xlsx ]]; then
         xdotool key --delay 180 ctrl+Home Down Down
         xdotool type --delay 100 'Draft'

@@ -16584,6 +16584,40 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn document_tabs_restore_text_selection_slide_and_notes_on_switch_and_close() {
+        let mut app = app();
+        let edit = || text_editor::Action::Edit(text_editor::Edit::Insert('字'));
+        let _ = app.update(Message::New(Kind::Document));
+        let word = app.active;
+        let _ = app.update(Message::Editor(edit()));
+        app.editor.perform(text_editor::Action::SelectAll);
+        assert_eq!(app.editor.selection().as_deref(), Some("字"));
+        let _ = app.update(Message::New(Kind::Presentation));
+        let deck = app.active;
+        let _ = app.update(Message::AddItem);
+        let index = app.slide;
+        assert!(index > 0);
+        let _ = app.update(Message::SlideBody(edit()));
+        let _ = app.update(Message::ToggleSlideNotes);
+        let _ = app.update(Message::SlideNotes(edit()));
+        app.slide_editor.perform(text_editor::Action::SelectAll);
+        app.slide_notes_editor.perform(text_editor::Action::SelectAll);
+        let body = app.slide_editor.selection().unwrap();
+        let notes = app.slide_notes_editor.selection().unwrap();
+
+        let _ = app.update(Message::Switch(word));
+        assert_eq!(app.editor.selection().as_deref(), Some("字"));
+        let _ = app.update(Message::Switch(deck));
+        let _ = app.update(Message::New(Kind::Spreadsheet));
+        let _ = app.update(Message::Close(app.active));
+        assert_eq!(app.active, deck);
+        assert_eq!(app.slide, index);
+        assert!(app.show_slide_notes);
+        assert_eq!(app.slide_editor.selection(), Some(body));
+        assert_eq!(app.slide_notes_editor.selection(), Some(notes));
+    }
+
+    #[test]
     fn changing_documents_reveals_the_available_ribbon_tab() {
         let mut app = app();
         app.tabs.push(Tab::new(Document::new(Kind::Document)));
@@ -43239,8 +43273,21 @@ struct Snapshot {
     package: Option<std::sync::Arc<formats::Package>>,
     indexed_colors: Vec<[u8; 3]>,
 }
+// Keep the native editor while its document is hidden. Its selection, scroll
+// position and shaping cache belong to this tab, never to the saved file.
+enum SuspendedEditor {
+    Word(text_editor::Content),
+    Slides {
+        index: usize,
+        show_notes: bool,
+        body: text_editor::Content,
+        notes: text_editor::Content,
+    },
+}
+
 struct Tab {
     id: String,
+    suspended: Option<Box<SuspendedEditor>>,
     preview_return: Option<PreviewReturn>,
     doc: Document,
     show_slide_canvas: bool,
@@ -43283,6 +43330,7 @@ impl Tab {
         let show_slide_canvas = doc.kind() == Kind::Presentation && doc.path.is_some();
         Self {
             id: new_chart_id(),
+            suspended: None,
             preview_return: None,
             doc,
             show_slide_canvas,
@@ -45706,6 +45754,26 @@ impl App {
         self.ribbon_tab = name;
     }
 
+    fn suspend_editor(&mut self) {
+        let state = match self.doc().kind() {
+            Kind::Spreadsheet => return,
+            Kind::Document => SuspendedEditor::Word(std::mem::take(&mut self.editor)),
+            Kind::Presentation => SuspendedEditor::Slides {
+                index: self.slide,
+                show_notes: self.show_slide_notes,
+                body: std::mem::take(&mut self.slide_editor),
+                notes: std::mem::take(&mut self.slide_notes_editor),
+            },
+        };
+        self.tabs[self.active].suspended = Some(Box::new(state));
+    }
+
+    fn activate_tab(&mut self, index: usize) {
+        self.suspend_editor();
+        self.active = index;
+        self.sync();
+    }
+
     fn sync(&mut self) {
         self.word_picture_panel = None;
         self.source_sheet = None;
@@ -45777,10 +45845,32 @@ impl App {
         self.sheet = self.doc().active_sheet_index().unwrap_or(0);
         self.slide = 0;
         self.restore_sheet_cursor();
-        self.editor = text_editor::Content::with_text(&self.doc().text());
+        let mut suspended = self.tabs[self.active].suspended.take().map(|state| *state);
+        let text = self.doc().text();
+        self.editor = match suspended.take() {
+            Some(SuspendedEditor::Word(editor)) if editor.text() == text => editor,
+            other => {
+                suspended = other;
+                text_editor::Content::with_text(&text)
+            }
+        };
         self.refresh_word_editor();
         self.sync_paragraph_format();
-        self.sync_slide();
+        if let Some(SuspendedEditor::Slides { index, show_notes, body, notes }) = suspended {
+            self.slide = index;
+            self.show_slide_notes = show_notes;
+            self.sync_slide();
+            if self.slide == index {
+                if self.slide_editor.text() == body.text() {
+                    self.slide_editor = body;
+                }
+                if self.slide_notes_editor.text() == notes.text() {
+                    self.slide_notes_editor = notes;
+                }
+            }
+        } else {
+            self.sync_slide();
+        }
         self.sync_cell();
         self.break_input = self
             .settings()
@@ -46982,8 +47072,7 @@ impl App {
     fn open_file(&mut self, path: PathBuf) {
         if let Some(i) = self.tab_for_path(&path) {
             if self.active != i {
-                self.active = i;
-                self.sync();
+                self.activate_tab(i);
             }
             self.browser = false;
             self.status = "開いている文書に切り替えました".into();
@@ -46999,6 +47088,7 @@ impl App {
                     self.tabs[0] = Tab::new(d);
                     self.active = 0;
                 } else {
+                    self.suspend_editor();
                     self.tabs.push(Tab::new(d));
                     self.active = self.tabs.len() - 1;
                 }
@@ -51730,8 +51820,7 @@ impl App {
                     _ => estimate::create(),
                 };
                 self.tabs.push(Tab::new(doc));
-                self.active = self.tabs.len() - 1;
-                self.sync();
+                self.activate_tab(self.tabs.len() - 1);
                 self.status = "新規ファイルを作成しました".into();
                 self.persist()
             }
@@ -51743,8 +51832,7 @@ impl App {
                         return task;
                     }
                     self.commit();
-                    self.active = i;
-                    self.sync();
+                    self.activate_tab(i);
                 }
             }
             Message::Close(i) => {
@@ -51782,8 +51870,7 @@ impl App {
                         return task;
                     }
                     self.commit();
-                    self.active = index;
-                    self.sync();
+                    self.activate_tab(index);
                 }
                 self.save_then_close = true;
                 return self.update(Message::Save);
