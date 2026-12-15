@@ -330,7 +330,12 @@ impl ClusterFallback {
             matches!(c, '🀄' | '🃏' | '\u{1f300}'..='\u{1faff}')
         });
         let pictograph = emoji_base && second.is_none();
-        let emoji_sequence = cluster.contains('\u{fe0f}')
+        // These BMP symbols also take skin tones without an emoji selector.
+        // Leave the unmodified text symbols in the document's own typeface.
+        let toned_symbol = matches!(first, Some('☝' | '⛹' | '✊'..='✍'))
+            && matches!(second, Some('\u{1f3fb}'..='\u{1f3ff}'));
+        let emoji_sequence = toned_symbol
+            || cluster.contains('\u{fe0f}')
             || (emoji_base
                 && cluster
                     .chars()
@@ -983,6 +988,9 @@ mod tests {
             "🃏",
             "👩‍💻",
             "👍🏽",
+            "☝🏽",
+            "✌🏿",
+            "⛹🏻",
             "🇯🇵",
             "👨‍👩‍👧‍👦",
             "1\u{fe0f}\u{20e3}",
@@ -1358,7 +1366,9 @@ mod tests {
         let family = fallback.family(&fonts, "🇯🇵", &style);
         if has_fixture || ClusterFallback::query(&fonts, "Noto Color Emoji", &style).is_some() {
             assert_eq!(family.as_deref(), Some("Noto Color Emoji"));
-            for sequence in ["❤️", "✈️", "👩‍💻", "👨‍👩‍👧‍👦", "👍🏽"]
+            for sequence in [
+                "❤️", "✈️", "👩‍💻", "👨‍👩‍👧‍👦", "👍🏽", "☝🏽", "⛹🏻", "✊🏽", "✋🏼", "✌🏿", "✍🏾",
+            ]
             {
                 assert_eq!(
                     fallback.family(&fonts, sequence, &style).as_deref(),
@@ -1370,6 +1380,9 @@ mod tests {
             assert_eq!(family, None);
         }
         assert_eq!(fallback.family(&fonts, "🇯", &style), None);
+        for symbol in ["☝", "⛹", "✊", "✋", "✌", "✍"] {
+            assert_eq!(fallback.family(&fonts, symbol, &style), None, "{symbol}");
+        }
         let missing_family = Style {
             font: "wxele test missing family".into(),
             ..style
