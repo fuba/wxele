@@ -14893,6 +14893,21 @@ fn write_with_print_definitions(
                 && cell.original_input.as_deref() == Some(cell.input.as_str());
             if calculated {
                 c.remove_ns("is", NS);
+                if sheet.fixed_arrays.contains(addr)
+                    && let Some(&(a, b, z, d)) = sheet.result_ranges.get(addr)
+                    && let Some(formula) = cell.input.strip_prefix('=')
+                    && !c.child_ns("f", NS).is_some_and(|f|
+                        f.attr("t") == Some("array") && f.text() == formula)
+                {
+                    formula_context.row = r as i32;
+                    formula_context.column = col as i32;
+                    let text = xlsx_formula_text(formula, &mut binding_parser, &formula_context);
+                    c.remove_ns("f", NS);
+                    c.remove_ns("v", NS);
+                    cell_child(&mut c, Element::value("f", &text)
+                        .with("t", "array")
+                        .with("ref", &format!("{}:{}", address(a, b), address(z, d))));
+                }
                 formula_cache(&mut c, cell);
             }
             let keep_result = calculated || has_source

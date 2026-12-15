@@ -304,6 +304,17 @@ impl App {
         {
             sheet.check_result_range((top, left, bottom, right))?;
         }
+        self.validate_block_values(index, next, (top, left, bottom, right), visible, skip_hidden)
+    }
+
+    pub(super) fn validate_block_values(
+        &self,
+        index: usize,
+        next: &Document,
+        (top, left, bottom, right): PrintArea,
+        visible: Option<&std::collections::BTreeSet<u32>>,
+        skip_hidden: bool,
+    ) -> crate::Result<()> {
         let Some(rules) = self.list_rules_for(next, index) else {
             return Ok(());
         };

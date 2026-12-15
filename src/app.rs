@@ -875,6 +875,39 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn array_entry_replaces_only_whole_groups_and_undo_restores_results() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].ensure_cell(1, 1).input = "2".into();
+        ss[0].ensure_cell(2, 1).input = "5".into();
+        ss[0].ensure_cell(2, 2).style.bold = true;
+        app.select_cells((1, 2), (2, 2));
+        app.cell_input = "=A1:A2*3".into();
+        app.commit_array(false).unwrap();
+        let value = |app: &App| {
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            ss[0].cells["B2"].value.clone()
+        };
+        assert_eq!(value(&app), "15");
+        app.select_cells((2, 2), (2, 2));
+        let _ = app.update(Message::Clear);
+        assert_eq!(value(&app), "15");
+        app.select_cells((1, 2), (2, 2));
+        app.cell_input = "=A1:A2*4".into();
+        app.commit_array(false).unwrap();
+        assert_eq!(value(&app), "20");
+        let _ = app.update(Message::Clear);
+        assert_eq!(value(&app), "");
+        let _ = app.update(Message::Undo);
+        assert_eq!(value(&app), "20");
+        let _ = app.update(Message::Undo);
+        assert_eq!(value(&app), "15");
+        app.select_cells((1, 1), (2, 1));
+        app.cell_input = "=B1:B2".into();
+        assert!(app.commit_array(false).unwrap_err().contains("A1"));
+    }
+
+    #[test]
     fn range_entry_preserves_selection_styles_and_hidden_rows() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
@@ -42065,6 +42098,7 @@ pub enum Message {
     CommitUp,
     ApplyCellDraft,
     CommitRange,
+    CommitArray,
     CancelCellDraft,
     ToggleSheetNote,
     Editor(text_editor::Action),
@@ -53105,11 +53139,16 @@ impl App {
                     );
                 }
             }
-            Message::CommitRange => {
+            Message::CommitRange | Message::CommitArray => {
                 if self.ruby_preedit || !self.cell_clipboard_available() || self.doc().read_only {
                     return Task::none();
                 }
-                if let Err(error) = self.commit_range() {
+                let result = if matches!(message, Message::CommitArray) {
+                    self.commit_array(false)
+                } else {
+                    self.commit_range()
+                };
+                if let Err(error) = result {
                     self.status = error;
                     return Task::none();
                 }
@@ -56019,6 +56058,15 @@ impl App {
                 let Content::Sheets(sheets) = &self.doc().content else {
                     return Task::none();
                 };
+                let anchor = address(top, left);
+                if sheets[si].fixed_arrays.contains(&anchor)
+                    && sheets[si].result_ranges.get(&anchor) == Some(&(top, left, bottom, right))
+                {
+                    if let Err(error) = self.commit_array(true) {
+                        self.status = error;
+                    }
+                    return self.resume_grid_entry(quick_entry);
+                }
                 if let Err(error) = sheets[si].check_result_range((top, left, bottom, right)) {
                     self.status = error;
                     return Task::none();

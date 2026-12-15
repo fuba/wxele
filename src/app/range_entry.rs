@@ -35,6 +35,99 @@ impl App {
         (self.selected, self.end)
     }
 
+    pub(super) fn commit_array(&mut self, clear: bool) -> crate::Result<()> {
+        self.restore_formula_origin();
+        let doc = self.doc();
+        if doc.is_legacy_xls() || doc.read_only {
+            return Err("配列数式の編集には書き込み可能な XLSX が必要です".into());
+        }
+        let index = self.sheet;
+        let Content::Sheets(sheets) = &doc.content else { return Ok(()) };
+        let sheet = &sheets[index];
+        let area @ (a, b, z, d) = self.selected_range();
+        let anchor = address(a, b);
+        let replacing = sheet.fixed_arrays.contains(&anchor)
+            && sheet.result_ranges.get(&anchor) == Some(&area);
+        if !replacing {
+            sheet.check_result_range(area)?;
+        }
+        if clear && !replacing {
+            return Err("配列数式の範囲全体を選んでください".into());
+        }
+        let count = u64::from(z-a+1) * u64::from(d-b+1);
+        if count > crate::sheet_clipboard::MAX_CELLS {
+            return Err("配列数式の範囲は10万セル以内にしてください".into());
+        }
+        let formula = self.cell_input.trim();
+        if !clear && !formula.strip_prefix('=').is_some_and(|f| !f.trim().is_empty()) {
+            return Err("配列数式は = から入力してください".into());
+        }
+        let filtered = self.filtered_sheet_rows(sheet);
+        if self.paste_crosses_saved_filter(area)
+            || filtered.as_ref().is_some_and(|rows| !crate::sheet_clipboard::paste_range_is_visible(rows, area))
+            || (a..=z).any(|r| sheet.row_height(r) <= 0.)
+            || (b..=d).any(|c| sheet.column_width(c) <= 0.)
+        {
+            return Err("非表示の行や列を含む範囲には配列数式を設定できません".into());
+        }
+        if crate::sheet_clipboard::merge_ranges(sheet)?.iter()
+            .any(|&(r, c, y, x)| r <= z && y >= a && c <= d && x >= b)
+        {
+            return Err("配列数式の範囲に結合セルがあります".into());
+        }
+        if !replacing {
+            for r in a..=z {
+                for c in b..=d {
+                    if sheet.cell(r, c).is_some_and(|cell| !cell.input.is_empty()) {
+                        return Err(format!("{} にデータがあります。空の範囲を選んでください", address(r, c)));
+                    }
+                }
+            }
+        }
+        let mut next = doc.clone();
+        let Content::Sheets(out) = &mut next.content else { unreachable!() };
+        let target = &mut out[index];
+        if clear {
+            target.fixed_arrays.remove(&anchor);
+            target.result_ranges.remove(&anchor);
+            target.saved_formula_filter_values.remove(&anchor);
+            for r in a..=z {
+                for c in b..=d {
+                    if let Some(cell) = target.cells.get_mut(&address(r, c)) {
+                        cell.set_input(String::new());
+                        cell.original_input = None;
+                        cell.source_address = None;
+                    }
+                }
+            }
+        } else {
+            target.fixed_arrays.insert(anchor.clone());
+            target.result_ranges.insert(anchor.clone(), area);
+            target.saved_formula_filter_values.remove(&anchor);
+            let cell = target.ensure_cell(a, b);
+            cell.set_input(formula.to_owned());
+            cell.original_input = Some(formula.to_owned());
+            cell.source_address = Some(anchor.clone());
+        }
+        next.recalculate();
+        let Content::Sheets(out) = &next.content else { unreachable!() };
+        if !clear && !out[index].calculated_array_cells.contains(&anchor) {
+            return Err("この配列数式を計算できません。参照と範囲の大きさを確認してください".into());
+        }
+        self.validate_block_values(index, &next, area, None, false)?;
+        next.dirty = true;
+        self.checkpoint_sheet_selection();
+        self.tabs[self.active].doc = next;
+        self.refresh_automatic_sheet_dimensions();
+        self.formula_reference = None;
+        self.grid_text_selection = None;
+        self.sync_cell();
+        self.persist();
+        self.status = if clear { "配列数式を削除しました".into() }
+            else { format!("{anchor}:{} に配列数式を設定しました", address(z, d)) };
+        Ok(())
+    }
+
     pub(super) fn commit_range(&mut self) -> crate::Result<()> {
         if self.doc().is_legacy_xls() {
             self.check_xls_cell_input()?;
@@ -56,6 +149,7 @@ impl App {
             self.sync_cell();
             return Ok(());
         }
+        sheet.check_result_range((top, left, bottom, right))?;
         let filter = self.filtered_sheet_rows(sheet);
         let columns: Vec<_> = (left..=right)
             .filter(|&c| sheet.column_width(c) > 0.)

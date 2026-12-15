@@ -3208,6 +3208,11 @@ fn xls_frozen_panes_keep_origin_and_active_cell_through_round_trip() {
 }
 
 pub fn write_xls(doc: &mut Document, path: &Path) -> Result<()> {
+    if let Content::Sheets(sheets) = &doc.content
+        && sheets.iter().any(|sheet| !sheet.result_ranges.is_empty())
+    {
+        return Err("配列数式・データテーブルを保持するには XLSX で保存してください".into());
+    }
     if doc.package.is_none() {
         return write_xls_with_notes(doc, path);
     }

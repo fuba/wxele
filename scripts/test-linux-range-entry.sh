@@ -57,12 +57,76 @@ xdotool key ctrl+z
 sleep 0.5
 xdotool key ctrl+y
 sleep 0.5
+select_array() {
+    xdotool key --delay 100 ctrl+Home Down Right Right Right Right Right shift+Down
+    sleep 0.4
+}
+select_array
+xdotool type --delay 90 '=B2:B3*C2:C3'
+sleep 0.3
+xdotool key ctrl+shift+Return
+sleep 0.7
+check $'600\n2250'
+xdotool key Delete
+sleep 0.5
+xdotool key ctrl+z
+sleep 0.5
+select_array
+check $'600\n2250'
 save_changed_workbook "$scratch/book.xlsx"
 "$binary" --inspect "$scratch/book.xlsx" >"$scratch/book.json"
 for ref in B2 C2 B3 C3; do
     grep -Fq "\"input\": \"=$ref*2\"" "$scratch/book.json"
 done
-echo 'Four relative formulas survived undo, redo and XLSX reload.'
+python3 - "$scratch/book.xlsx" "$scratch/book.json" <<'PY'
+import json, sys, zipfile, xml.etree.ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as z:
+    sheet = next(p for p in z.namelist() if p.startswith('xl/worksheets/') and p.endswith('.xml'))
+    xml = ET.fromstring(z.read(sheet))
+    cells = {c.get('r'): c for c in xml.findall('.//{*}c')}
+    master = cells['F2'].find('{*}f')
+    assert master.get('t') == 'array' and master.get('ref') == 'F2:F3'
+    assert master.text == 'B2:B3*C2:C3'
+    assert cells['F3'].find('{*}f') is None
+    assert cells['F3'].findtext('{*}v') == '2250'
+cells = json.load(open(sys.argv[2], encoding='utf-8'))['content']['Sheets'][0]['cells']
+assert cells['F2']['display'] == '600' and cells['F3']['display'] == '2250'
+print('Both individual formulas and an array survived undo and XLSX reload.')
+PY
+kill "$app"
+wait "$app" || true
+launch_saved() {
+    "$binary" --open "$scratch/book.xlsx" &
+    app=$!
+    window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
+    xdotool windowfocus --sync "$window"
+    sleep 1
+    select_array
+}
+launch_saved
+xdotool type --delay 90 '=B2:B3*10'
+sleep 0.4
+xdotool key ctrl+shift+Return
+sleep 0.7
+check $'20\n30'
+save_changed_workbook "$scratch/book.xlsx"
+kill "$app"
+wait "$app" || true
+launch_saved
+check $'20\n30'
+xdotool key Delete
+sleep 0.6
+save_changed_workbook "$scratch/book.xlsx"
+"$binary" --inspect "$scratch/book.xlsx" >"$scratch/cleared.json"
+python3 - "$scratch/cleared.json" <<'PY'
+import json, sys
+sheet = json.load(open(sys.argv[1], encoding="utf-8"))["content"]["Sheets"][0]
+assert not sheet.get("result_ranges")
+for key in ("F2", "F3"):
+    assert not sheet["cells"].get(key, {}).get("input")
+assert sheet["cells"]["E3"]["display"] == "1500"
+print("Replaced and removed the entire array without changing adjacent formulas.")
+PY
 kill "$app"
 wait "$app" || true
 cp examples/見積書.xls "$scratch/estimate.xls"
