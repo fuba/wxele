@@ -24,6 +24,20 @@ if [[ ${2:-} == saved-filter || ${2:-} == filtered-tail ]]; then
     book="$scratch/filtered.xlsx"
     python3 -B scripts/saved_filter_fixture.py create "$book" "$2"
 fi
+if [[ ${2:-} == counta-filter ]]; then
+    book="$scratch/filtered.xlsx"
+    python3 -B scripts/saved_filter_fixture.py create "$scratch/source.xlsx" filtered-tail
+    python3 - "$scratch/source.xlsx" "$book" <<'PY'
+import re, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as src, zipfile.ZipFile(sys.argv[2], "w") as dst:
+    for name in src.namelist():
+        data = src.read(name)
+        if name == "xl/worksheets/wxele-sheet1.xml":
+            data, n = re.subn(rb'<c r="A5"[^>]*>.*?</c>', b'', data)
+            assert n == 1
+        dst.writestr(name, data)
+PY
+fi
 "$binary" --open "$book" &
 app=$!
 trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; rm -rf -- "$scratch"' EXIT
@@ -56,6 +70,49 @@ assert cells['B4']['input'] == '=AVERAGE(B2:B3)'
 assert cells['B4']['value'] == '2.5'
 assert cells['B4']['display'] == '¥2.50'
 assert [cells[k]['display'] for k in ('B2', 'B3')] == ['¥2', '¥3']
+PY
+    exit 0
+fi
+if [[ ${2:-} == counta || ${2:-} == counta-filter ]]; then
+    if [[ $2 == counta-filter ]]; then
+        xdotool key --delay 180 ctrl+Home shift+Down shift+Down
+    else
+        xdotool key --delay 180 ctrl+Home Down shift+Down
+    fi
+    sleep .4
+    xdotool mousemove --window "$window" 1255 167 click 1
+    sleep .4
+    xdotool mousemove --window "$window" 1255 292 sleep .25 click 1
+    sleep .7
+    xdotool key --delay 300 ctrl+z ctrl+y
+    sleep .6
+    if [[ $2 == counta-filter ]]; then
+        source scripts/linux-save-check.sh
+        save_changed_workbook "$book"
+    else
+        xdotool key ctrl+s
+        book="$scratch/book.xlsx"
+        sleep 1
+    fi
+    "$binary" --inspect "$book" | python3 -c '
+import json, sys
+s = json.load(sys.stdin)["content"]["Sheets"][0]["cells"]
+target, expected = ("A5", "=SUBTOTAL(103,A2:A4)") if sys.argv[1]=="counta-filter" else ("A4", "=COUNTA(A2:A3)")
+print(target, s[target]["input"], s[target]["value"])
+assert s[target]["input"] == expected and s[target]["value"] == "2"
+' "$2"
+    "$binary" --export-print "$book" "$scratch/output.pdf"
+    python3 -B - "$scratch/output.pdf" "$2" <<'PY'
+from pathlib import Path
+import runpy, sys
+pages = runpy.run_path("scripts/compare-business-prints.py")["print_pages"](Path(sys.argv[1]))
+assert len(pages) == 1
+text = "".join(op for op in pages[0] if isinstance(op, str))
+print("Printed totals", text)
+if sys.argv[2] == "counta-filter":
+    assert "中文 / 한국어5800400021012600" in text and "Tiếng Việt" not in text
+else:
+    assert text.endswith("鉛筆2300手帳37502")
 PY
     exit 0
 fi

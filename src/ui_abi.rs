@@ -545,6 +545,7 @@ pub const FORMULA_AGGREGATE: u8 = 6;
 pub enum QuickAggregate {
     Average = 1,
     Count = 2,
+    CountA = 3,
     Max = 4,
     Min = 5,
     Sum = 9,

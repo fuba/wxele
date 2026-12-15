@@ -11679,7 +11679,7 @@ mod format_editor_tests {
     fn quick_aggregates_use_detail_for_two_way_results_and_roundtrip() {
         use crate::ui_abi::QuickAggregate::*;
         for (op, name, expected) in [
-            (Average, "AVERAGE", 8.), (Count, "COUNT", 3.),
+            (Average, "AVERAGE", 8.), (Count, "COUNT", 3.), (CountA, "COUNTA", 4.),
             (Max, "MAX", 18.), (Min, "MIN", 2.),
         ] {
             let mut app = app();
@@ -11706,9 +11706,41 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn counta_uses_text_records_without_overwriting_existing_totals() {
+        use crate::ui_abi::QuickAggregate::CountA;
+        let mut app = app();
+        app.tabs[app.active].doc = saved_filter_workbook();
+        app.sync_cell();
+        app.select_cells((1, 1), (4, 1));
+        app.insert_aggregate(CountA).unwrap();
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cells["A6"].input, "=SUBTOTAL(103,A2:A5)");
+        assert_eq!(ss[0].cells["A6"].number(), Some(2.));
+        app.select_cells((2, 1), (4, 1));
+        assert!(app.insert_aggregate(CountA).is_err());
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert!(ss[0].cell(6, 1).is_none_or(|v| v.input.is_empty()));
+    }
+
+    #[test]
+    fn counta_handles_empty_strings_gaps_and_temporary_filters() {
+        use crate::ui_abi::QuickAggregate::CountA;
+        let mut app = app();
+        app.paste_sheet("東\t東京\n西\t大阪\n東\t\n東\t=\"\"\n東\t0", None);
+        let _ = app.update(Message::Filter("@A=東".into()));
+        let _ = app.update(Message::ApplyFilter);
+        app.select_cells((1, 2), (5, 2));
+        app.insert_aggregate(CountA).unwrap();
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cells["B6"].input, "=COUNTA(B1,B3:B5)");
+        assert_eq!(ss[0].cells["B6"].number(), Some(3.));
+    }
+
+    #[test]
     fn quick_aggregates_use_visible_records_and_skip_subtotals() {
         use crate::ui_abi::QuickAggregate::*;
-        for (op, code, expected) in [(Average, 1, 15.), (Count, 2, 2.), (Max, 4, 20.), (Min, 5, 10.)] {
+        for (op, code, expected) in [(Average, 1, 15.), (Count, 2, 2.), (CountA, 3, 2.), (Max, 4, 20.), (Min, 5, 10.)] {
             let mut app = app();
             app.tabs[app.active].doc = saved_filter_workbook();
             app.sync_cell();
@@ -73287,7 +73319,7 @@ impl App {
                                 use crate::ui_abi::{FORMULA_AGGREGATE, QuickAggregate::*};
                                 widget::tooltip(
                                     widget::pick_list(
-                                        [Average, Count, Max, Min],
+                                        [Average, Count, Max, Min, CountA],
                                         None::<crate::ui_abi::QuickAggregate>,
                                         Message::QuickAggregate,
                                     )

@@ -9,6 +9,14 @@ impl std::fmt::Display for QuickAggregate {
 }
 
 impl QuickAggregate {
+    fn accepts(self, cell: &Cell) -> bool {
+        if self == Self::CountA {
+            !vacant(cell)
+        } else {
+            cell.number().is_some()
+        }
+    }
+
     fn expression(self, refs: &str, filtered: bool, mixed: bool) -> String {
         if filtered || mixed {
             let code = self as u8 + if filtered { 100 } else { 0 };
@@ -17,6 +25,7 @@ impl QuickAggregate {
         let name = match self {
             Self::Average => "AVERAGE",
             Self::Count => "COUNT",
+            Self::CountA => "COUNTA",
             Self::Max => "MAX",
             Self::Min => "MIN",
             Self::Sum => "SUM",
@@ -38,7 +47,7 @@ struct Inputs<'a> {
 }
 
 impl<'a> Inputs<'a> {
-    fn include(&mut self, cell: &'a Cell) {
+    fn include(&mut self, cell: &'a Cell, op: QuickAggregate) {
         if cell.number().is_some() {
             let code = cell.style.number_format.as_str();
             if let Some(previous) = self.common {
@@ -53,7 +62,7 @@ impl<'a> Inputs<'a> {
         }
         if cell.input.strip_prefix('=').is_some_and(formats::xlsx::cell_contains_subtotal) {
             self.subtotal = true;
-        } else if cell.number().is_some() {
+        } else if op.accepts(cell) {
             self.detail = true;
         }
     }
@@ -61,7 +70,7 @@ impl<'a> Inputs<'a> {
     fn output_format(self, op: QuickAggregate) -> Option<&'a str> {
         use QuickAggregate::*;
         let code = self.common?;
-        if op == Count {
+        if matches!(op, Count | CountA) {
             return None;
         }
         if self.times_only && (op == Sum || code.is_empty()) {
@@ -147,8 +156,8 @@ fn row_totals(
             continue;
         }
         occupied = occupied.max(r);
-        row_inputs.entry(r).or_default().include(cell);
-        if cell.number().is_some() {
+        row_inputs.entry(r).or_default().include(cell, op);
+        if op.accepts(cell) {
             rows.insert(r);
             first = first.min(c);
             last = last.max(c);
@@ -187,7 +196,8 @@ fn plan(
             .display_cell(r, c)
             .is_none_or(vacant)
     };
-    let numeric = |r, c| sheet.display_cell(r, c).and_then(Cell::number).is_some();
+    let accepts = |r, c| sheet.display_cell(r, c).is_some_and(|cell| op.accepts(cell));
+    let item = if op == QuickAggregate::CountA { "データ" } else { "数値" };
     let check = |r, c| -> crate::Result<()> {
         if r > limits.0 || c > limits.1 {
             return Err("集計式を入れる空きセルがありません".into());
@@ -211,7 +221,7 @@ fn plan(
         for row in r..=y {
             for col in c..=x {
                 if let Some(cell) = sheet.display_cell(row, col) {
-                    inputs.include(cell);
+                    inputs.include(cell, op);
                 }
             }
         }
@@ -224,31 +234,31 @@ fn plan(
             && last == top - 1
         {
             // Do not stop at a missing value or include a numeric heading.
-            if (first..=last).any(|r| numeric(r, left)) {
+            if (first..=last).any(|r| accepts(r, left)) {
                 return Ok(((top, left), formula(first, left, last, left, (top, left))));
             }
         }
         let mut start = top;
-        while start > 1 && numeric(start - 1, left) {
+        while start > 1 && accepts(start - 1, left) {
             start -= 1;
         }
         if start < top {
             return Ok(((top, left), formula(start, left, top - 1, left, (top, left))));
         }
         let mut start = left;
-        while start > 1 && numeric(top, start - 1) {
+        while start > 1 && accepts(top, start - 1) {
             start -= 1;
         }
         if start < left {
             return Ok(((top, left), formula(top, start, top, left - 1, (top, left))));
         }
-        return Err("上または左に連続した数値がありません".into());
+        return Err(format!("上または左に連続した{item}がありません"));
     }
     if visible.is_none() && top == bottom && right > left {
         let dest = if blank(top, right) { right } else { right + 1 };
         let first = (left..dest)
-            .find(|&c| numeric(top, c))
-            .ok_or("数値がありません")?;
+            .find(|&c| accepts(top, c))
+            .ok_or_else(|| format!("{item}がありません"))?;
         check(top, dest)?;
         return Ok(((top, dest), formula(top, first, top, dest - 1, (top, dest))));
     }
@@ -268,14 +278,14 @@ fn plan(
             continue;
         }
         if let Some(cell) = sheet.display_cell(r, c) {
-            inputs.entry(c).or_default().include(cell);
+            inputs.entry(c).or_default().include(cell, op);
         }
-        if numeric(r, c) {
+        if accepts(r, c) {
             let first = starts.entry(c).or_insert(r);
             *first = (*first).min(r);
         }
     }
-    let first = *starts.keys().next().ok_or("選択範囲に数値がありません")?;
+    let first = *starts.keys().next().ok_or_else(|| format!("選択範囲に{item}がありません"))?;
     // A filtered selection can end before the last underlying record.
     // Never put a total into a blank amount cell belonging to a hidden record.
     if visible.is_none()
@@ -321,7 +331,7 @@ fn plan(
     let mut formulas = Vec::new();
     for (column, start) in starts {
         if column != first + formulas.len() as u32 {
-            return Err("数値の列を連続して選択してください".into());
+            return Err(format!("{item}の列を連続して選択してください"));
         }
         check(dest, column)?;
         inputs[&column].queue_format(op, (dest, column), formats);
@@ -351,7 +361,16 @@ impl App {
             unreachable!()
         };
         let visible = self.filtered_sheet_rows(&ss[self.sheet]);
-        let area = self.selected_range();
+        let mut area = self.selected_range();
+        // A saved filter identifies the heading even when every entry is text.
+        // For plain ranges the selection itself defines which labels to count.
+        if op == QuickAggregate::CountA && area.0 < area.2 && ss[self.sheet]
+            .saved_filter_bodies.iter().any(|&(first, left, last, right)| {
+                first == area.0 + 1 && left <= area.1 && area.3 <= right && area.2 <= last + 1
+            })
+        {
+            area.0 += 1;
+        }
         let limits = self.doc().sheet_cell_limits();
         let mut next = self.doc().clone();
         let mut targets = Vec::new();
@@ -464,7 +483,7 @@ fn filtered_formula(
     let limit = (if legacy { 30 } else { 255 }) - usize::from(mixed);
     // An empty group returns 0 for MIN/MAX, and averaging partial means
     // would give groups with different sample sizes equal weight.
-    if refs.len() > limit && !matches!(op, QuickAggregate::Sum | QuickAggregate::Count) {
+    if refs.len() > limit && !matches!(op, QuickAggregate::Sum | QuickAggregate::Count | QuickAggregate::CountA) {
         return Err("集計の参照範囲が多すぎます。範囲を小さくしてください".into());
     }
     let parts = refs
@@ -489,4 +508,6 @@ fn fragmented_legacy_aggregates_only_split_additive_operations() {
     }
     let count = filtered_formula(Count, &rows, 1, 61, 2, true, false).unwrap();
     assert!(count.ends_with("B59)+COUNT(B61)"));
+    let nonempty = filtered_formula(CountA, &rows, 1, 61, 2, true, false).unwrap();
+    assert!(nonempty.ends_with("B59)+COUNTA(B61)"));
 }

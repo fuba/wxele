@@ -163,6 +163,8 @@ run_case unfilter table
 run_case unfilter protected-sheet
 run_case unfilter protected-table
 run_case auto-sum aggregates
+run_case auto-sum counta
+run_case auto-sum counta-filter
 run_case auto-sum aggregate-units
 run_case auto-sum subtotals
 run_case auto-sum saved-filter
