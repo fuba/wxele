@@ -1049,13 +1049,17 @@ pub enum GridContextCommand {
     ToggleGroup,
     FilterColumn,
     InsertFormulas,
+    PasteStyles,
+    PasteValues,
+    PasteTransposed,
+    PasteFormulas,
 }
 
 impl GridContextCommand {
     pub const CODE_BITS: u32 = 6;
     pub const ENABLED: u64 = 1 << (Self::CODE_BITS - 1);
     pub const INDEX_MASK: u64 = Self::ENABLED - 1;
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 25] = [
         Self::Edit,
         Self::Cut,
         Self::Copy,
@@ -1077,6 +1081,10 @@ impl GridContextCommand {
         Self::ToggleGroup,
         Self::FilterColumn,
         Self::InsertFormulas,
+        Self::PasteStyles,
+        Self::PasteValues,
+        Self::PasteTransposed,
+        Self::PasteFormulas,
     ];
 }
 

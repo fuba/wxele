@@ -32,7 +32,7 @@ launch() {
     app=$!
     window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
     xdotool windowfocus --sync "$window"
-    xdotool windowsize --sync "$window" 1460 940
+    xdotool windowsize --sync "$window" 1460 "${height:-940}"
     sleep 1
 }
 keys() {
@@ -128,15 +128,38 @@ PY
     exit 0
 fi
 printf '商品,数量,単価,売上\n鉛筆,3,120,\n定規,2,250,\n' >"$scratch/source.csv"
+if [[ ${2:-} == menu-* ]]; then
+    height=800
+    printf '商品,数量,単価,売上,備考\n鉛筆,3,120,,77\n定規,2,250,99,\n' >"$scratch/source.csv"
+fi
 launch "$scratch/source.csv"
 keys ctrl+Home Down Right Right Right
 xdotool type --delay 180 "=B2*C2"
 keys Return
 keys ctrl+b
-keys Up ctrl+c
-keys Down
-if [[ ${2:-} == formulas ]]; then
-    xdotool mousemove --window "$window" 148 110 sleep .25 click 1
+if [[ ${2:-} == menu-transpose ]]; then
+    keys Up shift+Right ctrl+c
+    keys ctrl+Home Down Down Right Right Right
+else
+    keys Up ctrl+c
+    keys Down
+fi
+if [[ ${2:-} == formulas || ${2:-} == menu-* ]]; then
+    case "$2" in
+        formulas) xdotool mousemove --window "$window" 148 110 sleep .25 click 1 ;;
+        menu-*)
+            case "$2" in
+                menu-styles) item=4 ;;
+                menu-values) item=5 ;;
+                menu-transpose) item=6 ;;
+                menu-formulas) item=7 ;;
+                *) exit 2 ;;
+            esac
+            xdotool mousemove --window "$window" 340 224 sleep .2 click 3
+            sleep .4
+            xdotool mousemove --window "$window" 395 "$((224 + 4 + 34 * item + 17))" sleep .2 click 1
+            ;;
+    esac
     sleep .6
     keys ctrl+z
     keys ctrl+y
@@ -147,15 +170,22 @@ if [[ ${2:-} == formulas ]]; then
         sleep .15
     done
     "$binary" --inspect "$book" >"$scratch/book.json"
-    python3 - "$scratch/book.json" <<'PY'
+    python3 - "$scratch/book.json" "$2" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as f:
     cells = json.load(f)["content"]["Sheets"][0]["cells"]
-for key, formula, value in [('D2', '=B2*C2', '360'), ('D3', '=B3*C3', '500')]:
-    cell = cells[key]
-    print(key, cell["input"], cell["value"], cell["style"]["bold"])
-    assert cell["input"] == formula and cell["value"] == value
-    assert cell["style"]["bold"] == (key == 'D3')
+assert cells["D2"]["input"] == "=B2*C2" and not cells["D2"]["style"]["bold"]
+expected = {
+    'menu-styles': ('99', '99', False),
+    'menu-values': ('360', '360', True),
+    'menu-transpose': ('=B3*C3', '500', False),
+}.get(sys.argv[2], ('=B3*C3', '500', True))
+if sys.argv[2] == 'menu-transpose':
+    assert cells["D4"]["input"] == "77"
+cell = cells["D3"]
+actual = (cell["input"], cell["value"], cell["style"]["bold"])
+print(sys.argv[2], actual)
+assert actual == expected, expected
 PY
     exit 0
 fi

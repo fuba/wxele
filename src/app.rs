@@ -407,6 +407,47 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn copied_cell_menu_supports_special_paste_without_replacing_existing_commands() {
+        use crate::ui_abi::GridContextCommand as C;
+        use keyboard::key::Named;
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        ss[0].ensure_cell(1, 1).input = "=B1+1".into();
+        ss[0].ensure_cell(2, 1).style.bold = true;
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        let items = |app: &App, editable| {
+            let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+            app.grid_context_commands(&ss[0], GridContextTarget::Cell((2, 1)), editable).commands
+        };
+        let base = items(&app, true);
+        let _ = app.update(Message::Copy);
+        let _ = app.update(Message::Select(2, 1));
+        let menu = items(&app, true);
+        assert_eq!(menu.len(), base.len() + 4);
+        assert_eq!(menu.last(), Some(&(C::ClearFormatting, true)));
+        assert_eq!(&menu[4..8], &[
+            (C::PasteStyles, true), (C::PasteValues, true),
+            (C::PasteTransposed, true), (C::PasteFormulas, true),
+        ]);
+        assert!(!items(&app, false).iter().any(|item| item.0 == C::PasteFormulas));
+        let key = |k| Message::Key(keyboard::Key::Named(k), keyboard::Modifiers::empty());
+        let _ = app.update(key(Named::ContextMenu));
+        for _ in 0..7 {
+            let _ = app.update(key(Named::ArrowDown));
+        }
+        let _ = app.update(key(Named::Enter));
+        assert!(app.grid_context_menu.is_none());
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        let target = ss[0].cell(2, 1).unwrap();
+        assert_eq!(target.input, "=B2+1");
+        assert!(target.style.bold);
+        let _ = app.update(Message::Undo);
+        let _ = app.update(Message::Cut);
+        assert_eq!(items(&app, true), base);
+    }
+
+    #[test]
     fn grid_context_menu_keyboard_selects_commands_without_moving_cells() {
         use crate::ui_abi::GridContextCommand as Command;
         use keyboard::key::Named;
@@ -46470,17 +46511,33 @@ impl App {
                 )
             }
         };
+        use crate::ui_abi::{ClipboardButton as B, GridContextCommand as C};
+        let mut commands: Vec<_> = ui_runtime::grid_context_commands(
+            editable, text_cell, axis, phonetics_visible, pivot_value,
+        ).collect();
+        // The base menu already fills its Wasm word with ten commands. Reuse
+        // the ribbon plan for the optional paste commands, in the same order.
+        if editable && axis.is_none() && self.cell_clipboard_available()
+            && self.sheet_clipboard.as_ref().is_some_and(|(_, _, buffer)| !buffer.cut)
+            && let Some(index) = commands.iter().position(|&(cmd, _)| cmd == C::Paste)
+        {
+            let options = ui_runtime::clipboard_commands(Kind::Spreadsheet, false, true, true)
+                .filter_map(|(item, enabled)| {
+                    let cmd = match item {
+                        B::PasteStyles => C::PasteStyles,
+                        B::PasteValues => C::PasteValues,
+                        B::PasteTransposed => C::PasteTransposed,
+                        B::PasteFormulas => C::PasteFormulas,
+                        _ => return None,
+                    };
+                    Some((cmd, enabled))
+                });
+            commands.splice(index + 1..index + 1, options);
+        }
         GridContextCommands {
             axis: axis.map(|(axis, _)| axis),
             editable,
-            commands: ui_runtime::grid_context_commands(
-                editable,
-                text_cell,
-                axis,
-                phonetics_visible,
-                pivot_value,
-            )
-            .collect(),
+            commands,
         }
     }
 
@@ -52622,6 +52679,10 @@ impl App {
                     (C::Cut, GridContextTarget::Cell(_)) => Message::Cut,
                     (C::Copy, GridContextTarget::Cell(_)) => Message::Copy,
                     (C::Paste, GridContextTarget::Cell(_)) => Message::Paste,
+                    (C::PasteStyles, GridContextTarget::Cell(_)) => Message::PasteCellStyles,
+                    (C::PasteValues, GridContextTarget::Cell(_)) => Message::PasteCellValues,
+                    (C::PasteTransposed, GridContextTarget::Cell(_)) => Message::PasteTransposed,
+                    (C::PasteFormulas, GridContextTarget::Cell(_)) => Message::PasteCellFormulas,
                     (C::Clear, GridContextTarget::Cell(_)) => Message::Clear,
                     (C::ClearFormatting, GridContextTarget::Cell(_)) => {
                         Message::ClearCellFormatting
