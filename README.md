@@ -1108,6 +1108,8 @@ Windows で上の Python コマンドに `--mouse` を追加すると、専用�
 
 2環境の検査結果は `python3 scripts/compare-business-prints.py 出力先1 出力先2` で比較できます。同梱の見積書・請求書・案内状5例の1ページPDFを対象に、用紙寸法、Unicode に戻した文字、サイズ、位置、罫線や色などの描画指示を照合します。`--six-formats` を追加すると、同じ編集済み6形式から出力した xlsx.pdf、xls.pdf、docx.pdf、doc.pdf、pptx.pdf、ppt.pdf も比較します。ページ順、絵文字などの画像グリフの画素と透明度も対象です。指定書体の有無によって文字位置が異なる場合も不一致として報告します。埋め込みフォントの字形や実機の印刷結果は別途確認してください。
 
+同梱の「セルのふりがな」も検証するには、両方の環境で検証時に `-PhoneticSamples -PrintPreviews`、比較時に `--phonetic-samples --previews` を加えます。XLS と XLSX それぞれについて、親文字、ふりがなの表示、PHONETIC の式と計算結果、印刷された文字を確認し、環境間で PDF の描画命令とプレビューを比較します。
+
 表計算の判定用7件は、Linux の仮想画面で `bash scripts/collect-linux-workbooks.sh 展開先/wxele 新規出力先` を実行して作成します。日本語 IME テストと同じ Xvfb・fcitx5・Anthy などの環境を使います。透過画像を配置した見積書、ルビ付き名簿、売上月報、旧 XLS 見積書、白紙から作った集計表、連動合計の XLSX・XLS の計7ファイルをそのまま各 OS に渡してください。両環境で `verify-package-smoke.ps1` に `-EditedWorkbooks 新規出力先 -LinkedReports -PortableFonts -PrintPreviews` を追加し、比較時に `--edited-workbooks --linked-reports --previews` を指定すると、元ファイルの SHA-256 と両 OS で読み取ったセル・書式・画像・グラフ・印刷設定を比較します。さらに印刷時の金額・氏名と読みの順序・月報の反復見出し・画像の寸法と透過マスクを検査します。検査結果には各ブックの内容とローカルパスを含む JSON が残ります。連動合計は「集計」シートを指定し、全3ページの見出し、62項目の並びと合計額を検証します。以前の5ファイルだけを使う場合は両方の連動合計オプションを省いてください。
 
 連動更新した XLSX・XLS、表を貼り付けた DOCX、最終行を編集した DOCX・DOC を確認するには、`bash scripts/collect-linux-workbooks.sh 展開先/wxele 新規出力先 --extended` を使います。両 OS の検証で `-LinkedReports` を `-ExtendedReports` に、比較で `--linked-reports` を `--extended-reports` に変更します。元の7件に加えて、更新後の集計表で63項目の順序と合計額、3件の文書で見出し反復・100件の明細・ルビ・行高72 pt・文字の縦位置を確認します。編集後は「最終明細102」が本文と最終ページの両方に残り、DOCX と DOC の PDF 描画命令が一致することも確認します。比較時はどちらの OS にも同じ入力ファイルを渡してください。

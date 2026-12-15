@@ -8,6 +8,7 @@ param(
     [string]$EditedWorkbooks,
     [string]$InvoiceDirectory,
     [switch]$RankedSales,
+    [switch]$PhoneticSamples,
     [switch]$PortableFonts,
     [string]$SalesTableDirectory,
     [string]$TimeWorkbookDirectory,
@@ -49,6 +50,8 @@ if ($fixtures.Count -ne $formats.Count) {
 $output = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
 $outputs = @($formats | ForEach-Object { "$_.pdf" })
 $examples = @('見積書.xlsx','見積書.xls','請求書.xlsx','案内状.docx','案内状.doc','月次報告書.docx')
+$phoneticBooks = @('セルのふりがな.xls','セルのふりがな.xlsx')
+if ($PhoneticSamples) { $examples += $phoneticBooks }
 if ($MonthlySales -or $PageParity) { $examples += "売上月報.xlsx" }
 $fitSamples = @("fit-wide.xlsx", "fit-one.xlsx", "fit-actual.xlsx")
 if ($FitWorkbooks) { $examples += $fitSamples }
@@ -175,6 +178,15 @@ function Export-PrintPreviews([string]$SourceFile, [string]$Sample, [string]$Sum
 $localeArguments = @(if ($Locale) { '--locale'; $Locale })
 foreach ($name in $examples) {
     $source = Join-Path $root 'examples' $name
+    if ($name -in $phoneticBooks) {
+        $book = Invoke-PackagedWxele @('--inspect', $source) | ConvertFrom-Json -AsHashtable
+        $cells = $book.content.Sheets[0].cells
+        if ($cells.A2.input -cne '🦀 日本語' -or $cells.B2.input -cne '=PHONETIC(A2)' -or
+            $cells.B2.value -cne '🦀 にほんご' -or !$cells.A2.show_phonetic) {
+            throw "Invalid phonetic sample $name, B2=$($cells.B2.value)"
+        }
+        Write-Host "$name PHONETIC verified"
+    }
     if ($name -in $timeSamples) {
         $source = (Get-Item -LiteralPath (Join-Path $TimeWorkbookDirectory $name)).FullName
     }

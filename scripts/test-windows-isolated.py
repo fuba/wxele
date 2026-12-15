@@ -274,8 +274,11 @@ def main(driver, bundle, fixtures, output, mouse):
                 if expected > 1:
                     with zipfile.ZipFile(saved) as archive:
                         xml = ET.fromstring(archive.read("xl/charts/wxele-chart0-0.xml"))
-                    assert xml.find(".//{*}sizeRepresents").get("val") == "w"
-                    assert xml.find(".//{*}showNegBubbles").get("val") == "1"
+                    for tag, value in (("sizeRepresents", "w"), ("showNegBubbles", "1")):
+                        node = xml.find(f".//{{*}}{tag}")
+                        actual = node.get("val") if node is not None else None
+                        if actual != value:
+                            raise ValueError(f"{saved}: expected {tag}={value}, found {actual!r}")
             except check_errors as error:
                 failures.append(f"{name}: {error}")
         source = output / "preview.xlsx"

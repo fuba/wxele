@@ -442,6 +442,7 @@ def main():
     parser.add_argument("--extended-reports", action="store_true")
     parser.add_argument("--linked-reports", action="store_true")
     parser.add_argument("--edited-word-picture", action="store_true")
+    parser.add_argument("--phonetic-samples", action="store_true")
     parser.add_argument("--ranked-sales", action="store_true")
     parser.add_argument("--invoices", action="store_true")
     parser.add_argument("--edited-workbooks", action="store_true")
@@ -466,6 +467,9 @@ def main():
         extra += linked
     if args.edited_word_picture:
         extra += ("edited-picture.docx",)
+    phonetic_books = ("セルのふりがな.xls", "セルのふりがな.xlsx")
+    if args.phonetic_samples:
+        extra += phonetic_books
     if args.ranked_sales:
         extra += ("ranked-sales.xlsx", "ranked-sales-stale.xlsx")
     if args.invoices:
@@ -522,6 +526,10 @@ def main():
             check_linked_report(name, a)
         if name == "edited-picture.docx":
             check_edited_picture(name, args.first, args.second, a)
+        if name in phonetic_books:
+            text = "".join(op for op in a if isinstance(op, str))
+            if "🦀 にほんご" not in text or "🦀 日本語" not in text or "とうきょうおおさか" not in text:
+                failures.append(f"{name}: missing printed base or extracted reading: {text}")
         if name in ("ranked-sales.xlsx", "ranked-sales-stale.xlsx"):
             compare_workbook(name, args.first, args.second)
             cells = json.loads((args.first / (name + ".json")).read_text(encoding="utf-8"))["content"]["Sheets"][0]["cells"]
