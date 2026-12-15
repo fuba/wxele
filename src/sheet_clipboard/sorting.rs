@@ -202,6 +202,9 @@ fn equivalent_unicode_keys_keep_input_order_and_original_text() {
     }
 }
 pub(crate) fn source_guard(doc: &Document, sheet: &Sheet, area: PrintArea) -> Result<()> {
+    if sheet.cells_protected() {
+        return Err("保護されたシートでは並べ替えや重複削除はできません".into());
+    }
     if let Some((package, part)) = doc.package.as_ref().zip(sheet.source_part.as_ref()) {
         let xml = package.get(part)?;
         if let Some(data) = xml.child("sheetData") {

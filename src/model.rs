@@ -1911,6 +1911,8 @@ pub struct Sheet {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) sheet_protection: Option<[u16; 4]>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) extended_sheet_lock: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) unsupported_xls_charts: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     // An empty string records deletion of the source extension until save.
@@ -2263,6 +2265,7 @@ impl Sheet {
             conditional_rules: vec![],
             unsupported_xls_conditional: false,
             sheet_protection: None,
+            extended_sheet_lock: false,
             unsupported_xls_charts: false,
             extended_conditional_xml: None,
             extended_bar_rules: vec![],
@@ -2327,6 +2330,17 @@ impl Sheet {
             .or_else(|| self.row_style_cells.get(&r))
             .or_else(|| self.column_style_cells.get(&c))
     }
+    pub(crate) fn cells_protected(&self) -> bool {
+        self.extended_sheet_lock || self.sheet_protection.is_some_and(|flags| flags[0] != 0)
+    }
+
+    pub(crate) fn check_cell_write(&self, row: u32, col: u32) -> crate::Result<()> {
+        if self.cells_protected() && !self.cell_style(row, col).is_some_and(|s| s.unlocked) {
+            return Err(format!("シート保護のため {}!{} は編集できません", self.name, address(row, col)));
+        }
+        Ok(())
+    }
+
     pub(crate) fn cell_style(&self, row: u32, col: u32) -> Option<&Style> {
         self.cell(row, col)
             .map(|cell| &cell.style)

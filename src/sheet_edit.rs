@@ -1146,6 +1146,11 @@ pub fn apply(
     if at == 0 || count == 0 || at > limit || count > limit - at + 1 {
         return Err("行列の操作範囲が不正です".into());
     }
+    if let Content::Sheets(sheets) = &doc.content
+        && sheets.get(sheet).is_some_and(|s| s.cells_protected())
+    {
+        return Err("保護されたシートでは行や列を挿入・削除できません".into());
+    }
     let isolated = crate::formats::isolate_shared_drawings(doc)?;
     let source = isolated.as_ref().unwrap_or(doc);
     let prepared = if let Content::Sheets(sheets) = &source.content

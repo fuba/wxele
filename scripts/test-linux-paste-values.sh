@@ -39,6 +39,46 @@ keys() {
     xdotool key --delay 160 "$@"
     sleep 0.35
 }
+if [[ ${2:-} == protected ]]; then
+    book="$scratch/protected.xlsx"
+    python3 - "$book" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile("examples/売上集計.xlsx") as src, zipfile.ZipFile(sys.argv[1], "w") as dst:
+    for name in src.namelist():
+        data = src.read(name)
+        if name == "xl/styles.xml":
+            data = data.replace(b'<cellXfs count="3">', b'<cellXfs count="4">').replace(
+                b'</cellXfs>', b'<xf xfId="0" applyProtection="1"><protection locked="0"/></xf></cellXfs>')
+        elif name == "xl/worksheets/wxele-sheet1.xml":
+            data = (b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    b'<sheetData><row r="1"><c r="A1" s="3"><v>3</v></c>'
+                    b'<c r="B1"><f>A1*10</f><v>30</v></c></row></sheetData>'
+                    b'<sheetProtection sheet="1" objects="1" password="0AB1"/></worksheet>')
+        dst.writestr(name, data)
+PY
+    launch "$book"
+    keys ctrl+Home 7 Return
+    keys ctrl+Home Right 9 Return Escape
+    keys ctrl+Home shift+Right Delete Escape
+    printf '8\t99' | xclip -selection clipboard -in
+    sleep .4
+    keys ctrl+Home ctrl+v
+    keys Escape ctrl+s
+    sleep 1
+    "$binary" --inspect "$book" >"$scratch/book.json"
+    python3 - "$scratch/book.json" "$book" <<'PY'
+import json, sys, zipfile, xml.etree.ElementTree as ET
+with open(sys.argv[1], encoding="utf-8") as f:
+    cells = json.load(f)["content"]["Sheets"][0]["cells"]
+assert cells["A1"]["input"] == "7" and cells["A1"]["style"]["unlocked"]
+assert cells["B1"]["input"] == "=A1*10" and cells["B1"]["value"] == "70"
+with zipfile.ZipFile(sys.argv[2]) as z:
+    protection = ET.fromstring(z.read("xl/worksheets/wxele-sheet1.xml")).find("{*}sheetProtection")
+    assert protection.get("sheet") == "1" and protection.get("password") == "0AB1"
+print("Protected input saved, locked formula recalculated and mixed paste rejected")
+PY
+    exit 0
+fi
 if [[ ${2:-} == date-system ]]; then
     python3 - "$scratch/source.xlsx" <<'PY'
 import sys, zipfile

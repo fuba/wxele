@@ -33109,6 +33109,30 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn protected_input_and_clear_preserve_locked_formulas_and_allow_navigation() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };
+        ss[0].extended_sheet_lock = true;
+        ss[0].ensure_cell(1, 1).style.unlocked = true;
+        let _ = app.update(Message::Select(2, 1));
+        let _ = app.update(Message::GridType("new".into()));
+        assert!(!app.grid_inline_edit);
+        assert_eq!(app.cell_input, "=2+3");
+        let _ = app.update(Message::CellInput("bad".into()));
+        assert!(app.status.contains("A2"));
+        assert_eq!(app.cell_input, "=2+3");
+        let _ = app.update(Message::Select(1, 1));
+        let _ = app.update(Message::CellInput("42".into()));
+        app.commit();
+        app.end = (2, 1);
+        let _ = app.update(Message::Clear);
+        assert!(app.status.contains("A2"));
+        let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+        assert_eq!(ss[0].cell(1, 1).unwrap().input, "42");
+        assert_eq!(ss[0].cell(2, 1).unwrap().input, "=2+3");
+    }
+
+    #[test]
     fn releasing_over_another_widget_cancels_sheet_tab_drag() {
         let mut app = app();
         for status in [iced::event::Status::Captured, iced::event::Status::Ignored] {
@@ -53020,6 +53044,12 @@ impl App {
                     self.open_pivot_detail_sheet(detail);
                     return Task::none();
                 }
+                if let Content::Sheets(sheets) = &self.doc().content
+                    && let Err(error) = sheets[self.sheet].check_cell_write(row, column)
+                {
+                    self.status = error;
+                    return Task::none();
+                }
                 self.grid_quick_entry = false;
                 if self.selected != (row, column) {
                     self.select_cells((row, column), (row, column));
@@ -53884,6 +53914,14 @@ impl App {
             }
             Message::CellInput(s) => {
                 if !self.doc().read_only {
+                    let origin = self.formula_origin();
+                    if let Content::Sheets(sheets) = &self.doc().content
+                        && let Some(sheet) = sheets.get(origin.sheet)
+                        && let Err(error) = sheet.check_cell_write(origin.selected.0, origin.selected.1)
+                    {
+                        self.status = error;
+                        return Task::none();
+                    }
                     self.grid_text_selection = None;
                     self.formula_cursor = None;
                     self.formula_reference = None;
@@ -55087,6 +55125,12 @@ impl App {
                                 else {
                                     continue;
                                 };
+                                if let Some((r, c)) = parse_address(address)
+                                    && let Err(error) = sheet.check_cell_write(r, c)
+                                {
+                                    self.status = error;
+                                    return Task::none();
+                                }
                                 if quoted {
                                     if !input.is_empty() { input.insert(0, '\''); }
                                     for range in &mut ranges {
@@ -57146,6 +57190,17 @@ impl App {
                                 && filtered.as_ref().is_none_or(|rows| rows.contains(&row))
                         })
                 };
+                if sheets[si].cells_protected() {
+                    for (key, cell) in &sheets[si].cells {
+                        if target(key, cell, &sheets[si].filtered_print_rows)
+                            && let Some((r, c)) = parse_address(key)
+                            && let Err(error) = sheets[si].check_cell_write(r, c)
+                        {
+                            self.status = error;
+                            return Task::none();
+                        }
+                    }
+                }
                 if !sheets[si]
                     .cells
                     .iter()

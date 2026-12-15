@@ -620,6 +620,19 @@ impl PartialSource<'_> {
         } else {
             None
         };
+        if sheet.cells_protected() {
+            if matches!(self, Self::Cells(_, PastePart::Style)) {
+                return Err("保護されたシートには書式を貼り付けられません".into());
+            }
+            for (offset, &row) in rows.iter().enumerate() {
+                for col in left..=right {
+                    let i = offset * (right - left + 1) as usize + (col - left) as usize;
+                    if targets.as_ref().is_none_or(|mask| mask[i]) {
+                        sheet.check_cell_write(row, col)?;
+                    }
+                }
+            }
+        }
         let default_style = Cell::default().style;
         let mut changed = false;
         for (offset, row) in rows.into_iter().enumerate() {
@@ -1869,6 +1882,9 @@ impl CopyBuffer {
         Ok(buffer)
     }
     pub(crate) fn validate_cut_source(&self, doc: &Document, index: usize) -> Result<()> {
+        if sheets(doc)?.get(index).is_some_and(Sheet::cells_protected) {
+            return Err("保護されたシートからは切り取りできません".into());
+        }
         let current = Self::copy(doc, index, self.area)?;
         if current.area != self.area
             || current.arrays != self.arrays
@@ -2546,6 +2562,7 @@ impl CopyBuffer {
             let row = visible_rows.map_or(top + row_offset, |rows| rows[row_offset as usize]);
             (left..=right).map(move |column| (row_offset, row, column))
         }) {
+            dest.check_cell_write(r, c)?;
             let delta_row = (row_offset + phase.0) % height;
             let delta_column = (c - left + phase.1) % width;
             let source_index = (delta_row * width + delta_column) as usize;
@@ -2615,11 +2632,21 @@ impl CopyBuffer {
                                 .and_then(|c| c.original_input.clone())
                         }),
                     input,
-                    style: source.style.clone(),
-                    source_style: compatible.then(|| source.source_style.clone()).flatten(),
-                    original_style: (compatible && phonetic.is_none())
-                        .then(|| source.original_style.clone())
-                        .flatten(),
+                    style: if dest.cells_protected() {
+                        dest.cell_style(r, c).cloned().unwrap_or_default()
+                    } else {
+                        source.style.clone()
+                    },
+                    source_style: if dest.cells_protected() {
+                        old.and_then(|c| c.source_style.clone())
+                    } else {
+                        compatible.then(|| source.source_style.clone()).flatten()
+                    },
+                    original_style: if dest.cells_protected() {
+                        old.and_then(|c| c.original_style.clone())
+                    } else {
+                        (compatible && phonetic.is_none()).then(|| source.original_style.clone()).flatten()
+                    },
                     source_address: old.and_then(|c| c.source_address.clone()),
                     source_sheet_part: old.and_then(|c| c.source_sheet_part.clone()),
                     rich_text_runs: rich.unwrap_or_default().to_vec(),
@@ -3758,6 +3785,13 @@ pub(crate) fn paste_external_cells(
         (at.0..=bottom).collect()
     };
     let area = (at.0, at.1, *destination_rows.last().unwrap(), right);
+    if dest.cells_protected() {
+        for &row in &destination_rows {
+            for col in at.1..=right {
+                dest.check_cell_write(row, col)?;
+            }
+        }
+    }
     let mut replaced_merges = Vec::new();
     if rows.len() > 1 || rows[0].len() > 1 {
         for (index, &(top, left, bottom, merge_right)) in merges.iter().enumerate() {
@@ -4657,6 +4691,38 @@ fn filtered_copy_rejects_empty_ranges_and_partial_vertical_merges() {
     for area in [(1, 1, 1, 1), (4, 2, 4, 2)] {
         assert!(CopyBuffer::copy_visible(&doc, 0, area, Some(&visible)).is_err());
     }
+}
+
+#[test]
+fn protected_paste_validates_actual_targets_before_any_changes() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    let sheet = &mut ss[0];
+    sheet.sheet_protection = Some([1, 0, 0, 0]);
+    sheet.ensure_cell(1, 1).style.unlocked = true;
+    sheet.ensure_cell(1, 1).input = "old".into();
+    sheet.ensure_cell(1, 2).input = "=1+1".into();
+    sheet.ensure_cell(2, 1).input = "new".into();
+    sheet.ensure_cell(2, 2).input = "bad".into();
+    sheet.column_styles.insert(3, Style { unlocked: true, ..Default::default() });
+    doc.recalculate();
+    let both = CopyBuffer::copy(&doc, 0, (2, 1, 2, 2)).unwrap();
+    assert!(both.paste(&mut doc, 0, (1, 1), true).unwrap_err().contains("B1"));
+    assert!(paste_text(&mut doc, 0, (1, 1), "new\tbad").unwrap_err().contains("B1"));
+    for part in [PastePart::Value, PastePart::Formula { same_document: true }] {
+        assert!(both.paste_part(&mut doc, 0, (1, 1, 1, 1), part, None).unwrap_err().contains("B1"));
+    }
+    assert_eq!(sheets(&doc).unwrap()[0].cell(1, 1).unwrap().input, "old");
+    let one = CopyBuffer::copy(&doc, 0, (2, 1, 2, 1)).unwrap();
+    one.paste(&mut doc, 0, (1, 1), true).unwrap();
+    let first = sheets(&doc).unwrap()[0].cell(1, 1).unwrap();
+    assert_eq!(first.input, "new");
+    assert!(first.style.unlocked);
+    paste_nonblank_values(&mut doc, 0, (1, 1, 1, 1), "7\t\t8", None).unwrap();
+    let sheet = &sheets(&doc).unwrap()[0];
+    assert_eq!(sheet.cell(1, 1).unwrap().input, "7");
+    assert_eq!(sheet.cell(1, 2).unwrap().input, "=1+1");
+    assert_eq!(sheet.cell(1, 3).unwrap().input, "8");
 }
 
 #[test]

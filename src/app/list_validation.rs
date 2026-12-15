@@ -201,9 +201,10 @@ impl App {
     ) -> crate::Result<Option<Box<Document>>> {
         if let Content::Sheets(sheets) = &self.doc().content
             && let Some(sheet) = sheets.get(index)
-            && !sheet.result_ranges.is_empty()
+            && (sheet.cells_protected() || !sheet.result_ranges.is_empty())
             && !sheet.cell(r, c).map_or(input.is_empty(), |v| v.matches_editor(input, self.doc().date_system))
         {
+            sheet.check_cell_write(r, c)?;
             sheet.check_result_range((r, c, r, c))?;
         }
         let Some(rules) = self.list_rules(index) else {

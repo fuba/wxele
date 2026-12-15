@@ -58,6 +58,13 @@ impl App {
         if count > crate::sheet_clipboard::MAX_CELLS {
             return Err("配列数式の範囲は10万セル以内にしてください".into());
         }
+        if sheet.cells_protected() {
+            for row in a..=z {
+                for col in b..=d {
+                    sheet.check_cell_write(row, col)?;
+                }
+            }
+        }
         let formula = self.cell_input.trim();
         if !clear && !formula.strip_prefix('=').is_some_and(|f| !f.trim().is_empty()) {
             return Err("配列数式は = から入力してください".into());
@@ -174,6 +181,7 @@ impl App {
                 return Err("一括入力は表示中の10万セルまでです".into());
             }
             for &c in &columns {
+                sheet.check_cell_write(r, c)?;
                 if sheet.merged_area_at(r, c).is_some() {
                     return Err("一括入力する範囲のセル結合を解除してください".into());
                 }

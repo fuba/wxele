@@ -36,6 +36,9 @@ pub fn move_range_between(
     let ss = sheets(doc)?;
     let original = ss.get(from).ok_or("移動元のシートがありません")?;
     let target = ss.get(to).ok_or("移動先のシートがありません")?;
+    if original.cells_protected() || target.cells_protected() {
+        return Err("保護されたシートではセルを移動できません".into());
+    }
     if from == to && source == destination {
         return Ok(destination);
     }

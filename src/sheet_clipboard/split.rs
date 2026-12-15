@@ -48,6 +48,9 @@ pub(crate) fn split_column(
         let end = left + fields.len() as u32 - 1;
         last = last.max(end);
         validate((top, left, bottom, last), doc.sheet_cell_limits())?;
+        for col in left..=end {
+            sheet.check_cell_write(row, col)?;
+        }
         for col in left + 1..=end {
             if sheet.cell(row, col).is_some_and(|c| !c.input.is_empty()) {
                 return Err(format!(

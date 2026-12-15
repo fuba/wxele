@@ -116,6 +116,9 @@ impl App {
         if z-a != source.2-source.0 || d-b != source.3-source.1 {
             return Err("移動先の範囲が一致しません".into());
         }
+        if sheet.cells_protected() {
+            return Err("保護されたシートでは選択枠をドラッグできません".into());
+        }
         sheet.check_result_range(target)?;
         let mut occupied = 0;
         let mut first = None;

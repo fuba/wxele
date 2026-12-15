@@ -4735,6 +4735,9 @@ pub fn read(mut p: Package) -> Result<Document> {
                     .collect();
             }
             sheet.sheet_protection = super::xls_protection::worksheet_settings(&root);
+            sheet.extended_sheet_lock = sheet.sheet_protection.is_none()
+                && matches!(root.child_ns("sheetProtection", NS)
+                    .and_then(|node| node.attr("sheet")).map(str::trim), Some("1" | "true"));
             sheet.show_outline_symbols = outline_symbols_default(&root);
             if let Some(view) = root.child_ns("sheetViews", NS).and_then(|views| {
                 views
