@@ -68,13 +68,33 @@ if [[ $BOOK_EXT == current || $BOOK_EXT == find ]]; then
         xdotool type --delay 75 '2026/04/30'
         keys Return
         sleep 0.5
+        count_marks() {
+            python3 - "$window" <<'PY'
+import ctypes as c, sys
+x = c.CDLL('libX11.so.6')
+x.XOpenDisplay.restype = x.XGetImage.restype = c.c_void_p
+display = c.c_void_p(x.XOpenDisplay(None))
+image = c.c_void_p(x.XGetImage(display, int(sys.argv[1]), 180, 160, 1100, 740, -1, 2))
+assert image.value
+def amber(pixel):
+    r, g, b = pixel >> 16 & 255, pixel >> 8 & 255, pixel & 255
+    return r >= 245 and 205 <= g <= 230 and 110 <= b <= 135
+print(sum(amber(x.XGetPixel(image, i, j)) for j in range(740) for i in range(1100)))
+PY
+        }
+        marked=$(count_marks)
+        export_preview highlighted
         keys Escape
+        sleep 0.5
+        cleared=$(count_marks)
+        echo "Highlight pixels with search open $marked and closed $cleared"
+        (( marked > cleared + 50 ))
     else
         xdotool mousemove --window "$window" 687 420 click 5
     fi
     sleep 0.8
     click_preview 410 # Current page only
-    if [[ -z ${3:-} ]]; then
+    if [[ $BOOK_EXT != find && -z ${3:-} ]]; then
         # Change horizontal centering without losing the single-page selection.
         xdotool mousemove --window "$window" 442 79 sleep 0.3 click 1
         sleep 0.8
@@ -96,6 +116,7 @@ pages = runpy.run_path("scripts/compare-business-prints.py")["print_pages"]
 folder = Path(sys.argv[1])
 all_pages = pages(folder / "all.pdf")
 assert len(all_pages) == 2 and all_pages[0] != all_pages[1]
+assert pages(folder / "highlighted.pdf") == all_pages, "highlight leaked into PDF"
 assert pages(folder / "current.pdf") == [all_pages[1]], "date search failed to navigate to page 2"
 print("Found the displayed date on page 2 and exported the matching page.")
 CHECK

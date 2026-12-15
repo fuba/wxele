@@ -16613,6 +16613,11 @@ mod format_editor_tests {
         let _ = app.update(Message::FindPage(false));
         assert_eq!(app.page_index, 0);
         assert!(app.page_find.feedback.contains("一致"));
+        assert_eq!(app.page_find.hits.len(), 1);
+        let hit = app.page_find.hits[0];
+        assert!(hit.width > hit.height && hit.x >= 0. && hit.y >= 0.);
+        let _ = app.update(Message::PreviewZoom(PreviewZoom(150)));
+        assert_eq!(app.page_find.hits, [hit]);
         let f3 = keyboard::Key::Named(keyboard::key::Named::F3);
         let _ = app.update(Message::Key(f3.clone(), keyboard::Modifiers::empty()));
         assert_eq!(app.page_index, 2);
@@ -16621,11 +16626,13 @@ mod format_editor_tests {
         let _ = app.update(Message::PreviewQuery("非公開".into()));
         let _ = app.update(Message::FindPage(false));
         assert!(app.page_find.feedback.contains("見つかりません"));
+        assert!(app.page_find.hits.is_empty());
         let _ = app.update(Message::PreviewQuery("大阪".into()));
         let _ = app.update(Message::FindPage(true));
         assert_eq!(app.page_index, 2);
         let _ = app.update(Message::Key(keyboard::Key::Named(keyboard::key::Named::Escape), keyboard::Modifiers::empty()));
         assert!(!app.page_find.open && app.preview);
+        assert!(app.page_find.hits.is_empty());
         assert_eq!(app.tabs[app.active].undo.len(), history);
     }
 
@@ -50860,6 +50867,7 @@ impl App {
 
     fn render_page(&mut self) {
         self.page_find.feedback.clear();
+        self.page_find.hits.clear();
         self.preview_wheel_remainder = 0.;
         self.preview_zoom_wheel_remainder = 0.;
         self.preview_scroll_offset = scrollable::RelativeOffset::START;
@@ -56268,11 +56276,16 @@ impl App {
             }
             Message::PreviewQuery(value) => {
                 self.page_find.query = value;
+                self.page_find.hits.clear();
                 self.page_find.submitted = false;
                 self.page_find.feedback.clear();
             }
             Message::FindPage(reverse) => return self.find_page(reverse),
-            Message::ClosePageFind => self.page_find.open = false,
+            Message::ClosePageFind => {
+                self.page_find.open = false;
+                self.page_find.hits.clear();
+                self.page_find.feedback.clear();
+            }
             Message::PreviewPageDraft(value) => self.preview_page_draft = value,
             Message::PreviewScale(preset) => self.apply_preview_scale(preset),
             Message::PreviewMargin(preset) => {
@@ -70310,6 +70323,13 @@ impl App {
                     ui_runtime::preview_layout(dimensions, [size.width, size.height], zoom.0);
                 let [width, height] = layout.page;
                 let picture = image(handle.clone()).width(width).height(height);
+                let picture: Element<'_, Message> = if self.page_find.hits.is_empty() {
+                    picture.into()
+                } else {
+                    let marks = preview_find::Highlights(&self.page_find.hits, dimensions);
+                    widget::stack([Element::from(picture)])
+                        .push(canvas(marks).width(width).height(height)).into()
+                };
                 let content: Element<'_, Message> = if let Some(grid) = &grid {
                     let clicks = preview_wheel_zoom::CellClicks { page_index, dimensions, grid: grid.clone(), guides };
                     widget::stack([Element::from(picture)])
