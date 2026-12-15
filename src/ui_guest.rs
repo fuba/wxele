@@ -6226,7 +6226,7 @@ pub extern "C" fn ribbon_search(kind: i32, has_query: i32, read_only: i32) -> u6
     ui_abi::SearchControl::ALL
         .into_iter()
         .filter(|item| match item {
-            ReplaceArea | ReplaceSheet | ReplaceBook | WholeCell | SkipFormulas | BookSearch | SheetWidth | VisibleCells => kind == 0,
+            ReplaceArea | ReplaceSheet | ReplaceBook | WholeCell | SkipFormulas | BookSearch | SheetWidth | VisibleCells | IgnoreCase => kind == 0,
             ReplaceAll => kind != 0,
             SlideWidth => kind == 2,
             ReplaceSelection | WordControls | WordWidth => kind == 1,
@@ -6237,7 +6237,7 @@ pub extern "C" fn ribbon_search(kind: i32, has_query: i32, read_only: i32) -> u6
                 FindNext => has_query != 0,
                 Replacement => read_only == 0,
                 ReplaceSelection | ReplaceAll | ReplaceArea | ReplaceSheet | ReplaceBook => read_only == 0 && has_query != 0,
-                Query | WordControls | WordWidth | SheetWidth | SlideWidth | WholeCell | SkipFormulas | BookSearch | VisibleCells => true,
+                Query | WordControls | WordWidth | SheetWidth | SlideWidth | WholeCell | SkipFormulas | BookSearch | VisibleCells | IgnoreCase => true,
             };
             // Two bits per control in ABI order: absent, disabled, enabled.
             plan | ((1 + u64::from(enabled)) << (item as u32 * 2))
@@ -6258,10 +6258,11 @@ pub extern "C" fn search_button(index: u32, part: u32) -> u64 {
     let (label, icon): (&str, &[[u8; 5]]) = match item {
         Query => return input("検索する文字列"),
         Replacement => return input("置換後の文字列"),
-        WholeCell | SkipFormulas | BookSearch | WordWidth | SheetWidth | SlideWidth | VisibleCells => {
+        WholeCell | SkipFormulas | BookSearch | WordWidth | SheetWidth | SlideWidth | VisibleCells | IgnoreCase => {
             let (label, hint) = match item {
                 WordWidth | SheetWidth | SlideWidth => ("全半角を無視", "英数字・記号・空白・カタカナの全角と半角を同じ文字として検索・置換します"),
                 BookSearch => ("ブック内を検索", "表示シートを順に検索します。非表示シートは一致数だけを表示します"),
+                IgnoreCase => ("大小文字を無視", "英字などの大文字と小文字を区別せずに検索・置換します"),
                 VisibleCells => ("表示セルのみ", "非表示のシート・行・列と絞り込みで隠れた行を検索・置換から除きます"),
                 WholeCell => ("完全一致", "セル全体が一致する場合だけ検索・置換します"),
                 _ => ("数式を除外", "数式とその計算結果を検索・置換の対象から外します"),

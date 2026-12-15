@@ -489,6 +489,30 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn sheet_case_normalization_requires_opt_in_and_can_be_undone() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].ensure_cell(2, 1).input = "pR-3".into();
+        ss[0].ensure_cell(3, 1).input = "PR-30".into();
+        app.doc_mut().recalculate();
+        app.find = "PR-3".into();
+        app.replacement = app.find.clone();
+        let _ = app.update(Message::SearchWholeCell(true));
+        let _ = app.update(Message::FindNext);
+        assert_eq!(app.selected, (1, 1));
+        let _ = app.update(Message::SearchIgnoreCase(true));
+        let _ = app.update(Message::FindNext);
+        assert_eq!(app.selected, (2, 1));
+        let _ = app.update(Message::ReplaceSheet);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["A2"].input, "PR-3");
+        assert_eq!(ss[0].cells["A3"].input, "PR-30");
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["A2"].input, "pR-3");
+    }
+
+    #[test]
     fn visible_search_and_replace_respect_filters_hidden_dimensions_and_tabs() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
@@ -42242,6 +42266,7 @@ pub enum Message {
     WordSearchWidth(bool),
     SearchWholeCell(bool),
     SearchSheetWidth(bool),
+    SearchIgnoreCase(bool),
     SearchSlideWidth(bool),
     SearchBook(bool),
     SearchSkipFormulas(bool),
@@ -43966,6 +43991,7 @@ pub struct App {
     word_search_width: bool,
     search_whole_cell: bool,
     search_sheet_width: bool,
+    search_ignore_case: bool,
     search_slide_width: bool,
     search_book: bool,
     search_skip_formulas: bool,
@@ -45156,6 +45182,7 @@ impl App {
             word_search_width: false,
             search_whole_cell: false,
             search_sheet_width: false,
+            search_ignore_case: false,
             search_slide_width: false,
             search_book: false,
             search_skip_formulas: false,
@@ -54007,6 +54034,7 @@ impl App {
             Message::Replacement(s) => self.replacement = s,
             Message::SearchBook(enabled) => self.search_book = enabled,
             Message::SearchWholeCell(enabled) => self.search_whole_cell = enabled,
+            Message::SearchIgnoreCase(enabled) => self.search_ignore_case = enabled,
             Message::SearchSheetWidth(enabled) => self.search_sheet_width = enabled,
             Message::SearchSlideWidth(enabled) => self.search_slide_width = enabled,
             Message::SearchVisibleCells(enabled) => self.search_visible_cells = enabled,
@@ -54043,13 +54071,18 @@ impl App {
                     Kind::Presentation => self.search_slide_width,
                     Kind::Document => unreachable!(),
                 };
-                if !self.find.is_empty() && (width || self.find != self.replacement) {
+                let ignore_case = self.doc().kind() == Kind::Spreadsheet && self.search_ignore_case;
+                if !self.find.is_empty() && (width || ignore_case || self.find != self.replacement) {
                     let (find, replacement) = (self.find.clone(), self.replacement.clone());
-                    let search = crate::text_search::Search::new(&find, true).ignore_width(width);
+                    let whole = self.doc().kind() == Kind::Spreadsheet && self.search_whole_cell;
+                    let Ok(search) = crate::text_search::Search::new(&find, true)
+                        .sheet_options(width, whole, ignore_case) else {
+                        self.status = "検索語が長すぎます。短くして再検索してください".into();
+                        return Task::none();
+                    };
                     let mut sheet_changes = Vec::new();
                     let mut slide_changes = Vec::new();
                     if let Content::Sheets(sheets) = &self.doc().content {
-                        let search = search.whole_cell(self.search_whole_cell);
                         let mut compiler = match self
                             .is_legacy_xls()
                             .then(|| {
@@ -69581,7 +69614,12 @@ impl App {
         }
         let search = crate::text_search::Search::new(&self.find, true);
         if let Content::Sheets(ss) = &self.doc().content {
-            let search = search.ignore_width(self.search_sheet_width).whole_cell(self.search_whole_cell);
+            let Ok(search) = search.sheet_options(
+                self.search_sheet_width, self.search_whole_cell, self.search_ignore_case,
+            ) else {
+                self.status = "検索語が長すぎます。短くして再検索してください".into();
+                return Task::none();
+            };
             let current = (self.sheet, self.selected);
             let mut count = 0usize;
             let mut hidden = 0usize;

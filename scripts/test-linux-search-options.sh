@@ -56,9 +56,16 @@ field() {
     xdotool type --delay 80 "$2"
     sleep 0.3
 }
-if [[ $SEARCH_MODE == width ]]; then click 902 67; fi
+if [[ $SEARCH_MODE == width ]]; then click 895 56; fi
 if [[ $SEARCH_MODE == visible ]]; then click 290 84; fi
-field 95 Tokyo 55
+tokyo=Tokyo
+osaka=Osaka
+if [[ $SEARCH_MODE == case ]]; then
+    click 895 80
+    tokyo=tOKyo
+    osaka=oSAka
+fi
+field 95 "$tokyo" 55
 field 340 Kyoto 55
 click 713 67
 click 795 67
@@ -70,7 +77,7 @@ click 570 67
 # A2 now contains Osaka2. Exact workbook search must jump to Osaka on sheet two.
 click 713 67
 click 45 84
-field 95 Osaka 55
+field 95 "$osaka" 55
 # From A1, reverse wraps to A6. Moving forward by mistake would reach A5.
 xdotool key F3
 sleep 0.45

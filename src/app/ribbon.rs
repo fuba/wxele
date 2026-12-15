@@ -16842,6 +16842,9 @@ impl App {
                     !self.find.is_empty(),
                     self.doc().read_only,
                 ).collect();
+                let case_option = controls.iter().copied().find_map(|(item, enabled)| {
+                    matches!(item, S::IgnoreCase).then_some(enabled)
+                });
                 let visible_cells = controls.iter().copied().find_map(|(item, enabled)| {
                     matches!(item, S::VisibleCells).then_some(enabled)
                 });
@@ -16878,7 +16881,7 @@ impl App {
                                     query.into()
                                 }
                             }
-                            S::BookSearch | S::VisibleCells => widget::Space::new().into(),
+                            S::BookSearch | S::VisibleCells | S::IgnoreCase => widget::Space::new().into(),
                             S::Replacement => {
                                 let spec = ui_runtime::search_field(item);
                                 let replacement = text_input(&spec.label, &self.replacement)
@@ -16909,14 +16912,28 @@ impl App {
                                     S::SlideWidth => (self.search_slide_width, Message::SearchSlideWidth),
                                     _ => (self.search_skip_formulas, Message::SearchSkipFormulas),
                                 };
-                                hint(
+                                let option = hint(
                                     checkbox(checked)
                                         .label(&spec.label)
                                         .size(spec.height)
                                         .text_size(spec.text_size)
                                         .on_toggle_maybe(enabled.then_some(action)),
                                     &spec.hint,
-                                )
+                                );
+                                if matches!(item, S::SheetWidth) && let Some(enabled) = case_option {
+                                    let spec = ui_runtime::search_field(S::IgnoreCase);
+                                    column![
+                                        option,
+                                        hint(checkbox(self.search_ignore_case)
+                                            .label(&spec.label)
+                                            .size(spec.height)
+                                            .text_size(spec.text_size)
+                                            .on_toggle_maybe(enabled.then_some(Message::SearchIgnoreCase)),
+                                            &spec.hint),
+                                    ].spacing(6).into()
+                                } else {
+                                    option
+                                }
                             }
                             S::WordControls | S::WordWidth => {
                                 let width = matches!(item, S::WordWidth);

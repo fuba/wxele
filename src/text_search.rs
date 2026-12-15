@@ -15,6 +15,7 @@ pub(crate) struct Search<'a> {
     canonical: bool,
     whole: bool,
     ignore_width: bool,
+    caseless: Option<regex::Regex>,
 }
 
 impl<'a> Search<'a> {
@@ -24,7 +25,7 @@ impl<'a> Search<'a> {
         } else {
             Cow::Borrowed(needle)
         };
-        Self { needle, canonical, whole: false, ignore_width: false }
+        Self { needle, canonical, whole: false, ignore_width: false, caseless: None }
     }
 
     pub(crate) fn ignore_width(mut self, enabled: bool) -> Self {
@@ -51,7 +52,38 @@ impl<'a> Search<'a> {
         self
     }
 
+    // Compile once per search, after normalizing the literal query.
+    pub(crate) fn sheet_options(
+        self, width: bool, whole: bool, ignore_case: bool,
+    ) -> Result<Self, regex::Error> {
+        let mut search = self.ignore_width(width).whole_cell(whole);
+        if ignore_case {
+            search.caseless = Some(regex::RegexBuilder::new(&regex::escape(&search.needle))
+                .case_insensitive(true)
+                .build()?);
+        }
+        Ok(search)
+    }
+
+    fn matches<'b>(&'b self, text: &'b str) -> impl Iterator<Item = (usize, &'b str)> + 'b {
+        let exact = self.caseless.is_none().then(|| text.match_indices(self.needle.as_ref()));
+        exact.into_iter().flatten().chain(self.caseless.iter().flat_map(move |pattern| {
+            pattern.find_iter(text).map(|m| (m.start(), m.as_str()))
+        }))
+    }
+
     fn equals(&self, text: &str) -> bool {
+        if let Some(pattern) = &self.caseless {
+            let normalized: Cow<'_, str> = if self.ignore_width {
+                Cow::Owned(Self::fold_width(text).collect())
+            } else if self.canonical && !is_nfc(text) {
+                Cow::Owned(text.nfc().collect())
+            } else {
+                Cow::Borrowed(text)
+            };
+            return pattern.find(&normalized)
+                .is_some_and(|m| m.start() == 0 && m.end() == normalized.len());
+        }
         if self.ignore_width {
             return Self::fold_width(text).eq(self.needle.chars());
         }
@@ -93,8 +125,7 @@ impl<'a> Search<'a> {
         }
         let complete = |range: &Range<usize>| !self.canonical || complete_graphemes(text, range);
         if !self.ignore_width && (!self.canonical || is_nfc(text)) {
-            return text
-                .match_indices(self.needle.as_ref())
+            return self.matches(text)
                 .map(|(start, value)| start..start + value.len())
                 .filter(complete)
                 .collect();
@@ -132,8 +163,7 @@ impl<'a> Search<'a> {
                 original.end + offset - normalized.end
             })
         };
-        normalized
-            .match_indices(self.needle.as_ref())
+        self.matches(&normalized)
             .filter_map(|(start, value)| {
                 Some(source_offset(start)?..source_offset(start + value.len())?)
             })
@@ -149,14 +179,25 @@ impl<'a> Search<'a> {
             return self.equals(text);
         }
         if !self.ignore_width && (!self.canonical || is_nfc(text)) {
-            return text
-                .match_indices(self.needle.as_ref())
+            return self.matches(text)
                 .any(|(start, value)| {
                     !self.canonical || complete_graphemes(text, &(start..start + value.len()))
                 });
         }
         !self.ranges(text).is_empty()
     }
+}
+
+#[test]
+fn caseless_sheet_literals_keep_unicode_source_offsets() {
+    let search = Search::new("a.+é", true).sheet_options(true, false, true).unwrap();
+    let text = "👩‍💻 Ａ．＋E\u{301} Axyé a.+é 葛\u{e0100}";
+    assert_eq!(search.replace(text, "品").unwrap(), "👩‍💻 品 Axyé 品 葛\u{e0100}");
+    let whole = Search::new("σ", true).sheet_options(false, true, true).unwrap();
+    assert!(whole.contains("ς"));
+    assert!(!whole.contains("Σ2"));
+    let search = Search::new("s", true).sheet_options(false, false, true).unwrap();
+    assert_eq!(search.replace("ſS商品", "s").unwrap(), "ss商品");
 }
 
 #[test]
