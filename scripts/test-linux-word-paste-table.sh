@@ -27,6 +27,11 @@ launch() {
     sleep 1
 }
 export MODE=${2:-plain}
+export APPEND_ROW=no
+if [[ $MODE == append ]]; then
+    MODE=pages
+    APPEND_ROW=yes
+fi
 if [[ $MODE == rich || $MODE == pages ]]; then
 # Supply known UTF-16 reading offsets and a merged heading in the source XLSX.
 python3 - "$scratch/table.xlsx" <<'PY'
@@ -213,17 +218,29 @@ PICKER
         printf '最終明細102' | xclip -selection clipboard -silent 2>/dev/null
         xdotool key ctrl+v
         sleep .6
+        if [[ $APPEND_ROW == yes ]]; then
+            xdotool key --delay 400 Tab Tab Tab
+            sleep .6
+            printf '追加明細103' | xclip -selection clipboard -silent 2>/dev/null
+            xdotool key ctrl+v sleep .5 key Tab sleep .4 key 2 sleep .4 key Tab sleep .4
+            xdotool type --delay 100 '206'
+            sleep .6
+        fi
         save_changed_workbook "$book"
         "$binary" --inspect "$book" | python3 -c '
-import json, sys
+import json, os, sys
 rows = [p["text"] for p in json.load(sys.stdin)["content"]["Text"]]
 assert rows.count("最終明細102") == 1 and "明細102" not in rows, rows[-12:]
-assert "明細101" in rows and "😀鉛筆" in rows'
+assert "明細101" in rows and "😀鉛筆" in rows
+if os.environ["APPEND_ROW"] == "yes":
+    i = rows.index("最終明細102")
+    print("Last table cells", rows[i:i+6])
+    assert rows[i:i+6] == ["最終明細102", "1", "102", "追加明細103", "2", "206"]'
         "$binary" --export-print "$book" "$book.pdf"
     done
     python3 - "$scratch" <<'PY'
 from pathlib import Path
-import runpy, sys
+import os, runpy, sys
 commands = runpy.run_path("scripts/compare-business-prints.py")["commands"]
 def printed(name):
     return list(commands(Path(sys.argv[1]) / name))
@@ -231,9 +248,11 @@ edited = printed("edited.docx.pdf")
 assert edited == printed("legacy.doc.pdf")
 assert edited != printed("report.pdf")
 assert "最終明細102" in "".join(op for op in edited if isinstance(op, str))
+if os.environ["APPEND_ROW"] == "yes":
+    assert "追加明細103" in "".join(op for op in edited if isinstance(op, str))
 print("Last row edited in DOCX and DOC with matching print output.")
 PY
-    if [[ -n ${WXELE_EDITED_TABLE_DIR:-} ]]; then
+    if [[ -n ${WXELE_EDITED_TABLE_DIR:-} && $APPEND_ROW == no ]]; then
         (set -C
          cat "$scratch/edited.docx" >"$WXELE_EDITED_TABLE_DIR/edited-table.docx"
          cat "$TABLE_DOC" >"$WXELE_EDITED_TABLE_DIR/edited-table.doc")

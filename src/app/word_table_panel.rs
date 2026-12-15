@@ -1,7 +1,7 @@
 use super::{App, Message, ui_runtime};
 use crate::formats;
 use crate::formats::docx_tables::{Cell, Table, Tables};
-use crate::model::{Content, Paragraph};
+use crate::model::{Content, Paragraph, WordTableRowEdit};
 use iced::widget::{
     self, button, column, container, row, scrollable, text, text_editor, text_input,
 };
@@ -232,11 +232,59 @@ impl App {
         let Some(plan) = self.word_table_plan() else {
             return Task::none();
         };
-        match table_near(&plan, current).and_then(|table| adjacent_cell(table, current, backwards))
-        {
-            Some(target) => self.jump_to_word_table_cell(target),
-            None => self.word_editor_focus(),
+        let Some(table) = table_near(&plan, current) else {
+            return Task::none();
+        };
+        if let Some(target) = adjacent_cell(table, current, backwards) {
+            return self.jump_to_word_table_cell(target);
         }
+        // Only the focused last physical row can grow the table. A paragraph
+        // preceding a table and trailing vertical continuations are not anchors.
+        if !backwards && table.rows.last().is_some_and(|row| {
+            row.cells.iter().any(|cell| !cell.continuation && cell.paragraphs.contains(&current))
+        }) {
+            if self.apply_word_table_row(WordTableRowEdit::Below) {
+                return widget::operation::focus(CELL_INPUT);
+            }
+            return Task::none();
+        }
+        self.word_editor_focus()
+    }
+
+    pub(super) fn apply_word_table_row(&mut self, edit: WordTableRowEdit) -> bool {
+        if self.doc().read_only || self.preview || self.browser {
+            return false;
+        }
+        let Some(index) = self.document_paragraph_index() else {
+            return false;
+        };
+        let mut next = self.doc().clone();
+        let cell = match formats::edit_word_table_row(&mut next, index, edit) {
+            Ok(cell) => cell,
+            Err(error) => {
+                self.status = error;
+                return false;
+            }
+        };
+        let Content::Text(p) = &next.content else { return false };
+        let line = p[..cell].iter()
+            .map(|p| p.text.bytes().filter(|b| *b == b'\n').count() + 1)
+            .sum();
+        self.checkpoint(false);
+        *self.doc_mut() = next;
+        self.sync();
+        self.editor.move_to(text_editor::Cursor {
+            position: text_editor::Position { line, column: 0 },
+            selection: None,
+        });
+        self.sync_paragraph_format();
+        self.status = match edit {
+            WordTableRowEdit::Above => "行を上に追加しました",
+            WordTableRowEdit::Below => "行を下に追加しました",
+            WordTableRowEdit::Delete => "行を削除しました",
+        }.into();
+        self.persist();
+        true
     }
 
     pub(super) fn word_table_panel(&self) -> Option<Element<'_, Message>> {

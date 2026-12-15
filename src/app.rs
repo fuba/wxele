@@ -19447,7 +19447,7 @@ mod format_editor_tests {
         let history = app.tabs[app.active].undo.len();
         for (backwards, focused, target) in [
             (true, false, 6),
-            (false, true, 6),
+            (false, false, 6),
             (true, true, 5),
             (true, true, 4),
             (true, true, 3),
@@ -19457,6 +19457,35 @@ mod format_editor_tests {
             assert_eq!(app.document_paragraph_index(), Some(target));
         }
         assert_eq!(app.tabs[app.active].undo.len(), history);
+    }
+
+    #[test]
+    fn tab_at_end_of_word_table_appends_one_row_and_moves_before_trailing_text() {
+        let mut app = app();
+        let _ = app.update(Message::New(Kind::Document));
+        let _ = app.update(Message::WordTableSize(false, "2".into()));
+        let _ = app.update(Message::WordTableSize(true, "2".into()));
+        let _ = app.update(Message::InsertWordTable);
+        let step = |backwards| Message::WordTableCellStep { backwards, focused: true };
+        let _ = app.update(Message::WordTableCellFocus(1));
+        let _ = app.update(step(true));
+        assert_eq!(app.document_paragraph_index(), Some(1));
+        let _ = app.update(Message::WordTableCellFocus(4));
+        let _ = app.update(Message::WordTableCellInput(4, "明細末尾".into()));
+        let history = app.tabs[app.active].undo.len();
+        let _ = app.update(step(false));
+        assert_eq!(app.tabs[app.active].undo.len(), history + 1);
+        assert_eq!(app.document_paragraph_index(), Some(5));
+        assert!(matches!(&app.doc().content, Content::Text(p) if p.len() == 8
+            && p[4].text == "明細末尾" && p[5].text.is_empty() && p[6].text.is_empty()));
+        let _ = app.update(Message::Undo);
+        assert!(matches!(&app.doc().content, Content::Text(p) if p.len() == 6 && p[4].text == "明細末尾"));
+        let _ = app.update(Message::Redo);
+        assert!(matches!(&app.doc().content, Content::Text(p) if p.len() == 8));
+        let _ = app.update(Message::WordTableCellFocus(6));
+        app.doc_mut().read_only = true;
+        let _ = app.update(step(false));
+        assert!(matches!(&app.doc().content, Content::Text(p) if p.len() == 8));
     }
 
     #[test]
@@ -59173,42 +59202,7 @@ impl App {
             }
             Message::WordTableCellReturnToBody => return self.word_editor_focus(),
             Message::WordTableRow(edit) => {
-                let Some(index) = self.document_paragraph_index() else {
-                    return Task::none();
-                };
-                let mut next = self.doc().clone();
-                match formats::edit_word_table_row(&mut next, index, edit) {
-                    Ok(cell) => {
-                        self.checkpoint(false);
-                        *self.doc_mut() = next;
-                        self.preview = false;
-                        self.sync();
-                        let lines = if let Content::Text(p) = &self.doc().content {
-                            p[..cell]
-                                .iter()
-                                .map(|p| p.text.bytes().filter(|b| *b == b'\n').count() + 1)
-                                .sum()
-                        } else {
-                            0
-                        };
-                        self.editor.perform(text_editor::Action::Move(
-                            text_editor::Motion::DocumentStart,
-                        ));
-                        for _ in 0..lines {
-                            self.editor
-                                .perform(text_editor::Action::Move(text_editor::Motion::Down));
-                        }
-                        self.sync_paragraph_format();
-                        self.status = match edit {
-                            WordTableRowEdit::Above => "行を上に追加しました",
-                            WordTableRowEdit::Below => "行を下に追加しました",
-                            WordTableRowEdit::Delete => "行を削除しました",
-                        }
-                        .into();
-                        self.persist();
-                    }
-                    Err(error) => self.status = error,
-                }
+                self.apply_word_table_row(edit);
             }
             Message::WordTableColumn(edit) => {
                 let Some(index) = self.document_paragraph_index() else {
