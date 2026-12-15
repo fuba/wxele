@@ -55,12 +55,15 @@ with zipfile.ZipFile("examples/売上集計.xlsx") as src, zipfile.ZipFile(sys.a
                     b'<sheetViews><sheetView workbookViewId="0" showFormulas="1"/></sheetViews>'
                     b'<sheetData><row r="1"><c r="A1" s="3"><v>3</v></c>'
                     b'<c r="B1" s="4"><f>A1*10</f><v>30</v></c>'
-                    b'<c r="C1"><f>A1+5</f><v>8</v></c></row></sheetData>'
+                    b'<c r="C1"><f>A1+5</f><v>8</v></c><c r="D1" s="3"/></row></sheetData>'
                     b'<sheetProtection sheet="1" objects="1" password="0AB1"/></worksheet>')
         dst.writestr(name, data)
 PY
     launch "$book"
-    keys ctrl+Home 7 Return
+    # Copy the hidden formula while it evaluates to 30, then change its precedent.
+    keys ctrl+Home Right ctrl+c
+    keys Right Right ctrl+v
+    keys Escape ctrl+Home 7 Return
     keys ctrl+Home Right 9 Return Escape
     keys ctrl+Home shift+Right Delete Escape
     printf '8\t99' | xclip -selection clipboard -in
@@ -77,6 +80,7 @@ with open(sys.argv[1], encoding="utf-8") as f:
 assert cells["A1"]["input"] == "7" and cells["A1"]["style"]["unlocked"]
 assert cells["B1"]["input"] == "=A1*10" and cells["B1"]["value"] == "70"
 assert cells["B1"]["style"]["formula_hidden"]
+assert cells["D1"]["input"] == "30" and cells["D1"]["style"]["unlocked"], cells.get("D1")
 import runpy
 from pathlib import Path
 pages = runpy.run_path("scripts/compare-business-prints.py")["print_pages"](Path(sys.argv[3]))

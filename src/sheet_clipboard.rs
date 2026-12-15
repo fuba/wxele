@@ -1081,6 +1081,64 @@ fn full_paste_keeps_empty_destinations_sparse_and_clears_existing_values() {
 }
 
 #[test]
+fn protected_copy_freezes_only_hidden_formulas_and_preserves_text_types() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    let sheet = &mut ss[0];
+    sheet.extended_sheet_lock = true;
+    for (col, input) in [(1, "=123+456"), (2, r#"="=A1""#), (3, "=A1+1")] {
+        let cell = sheet.ensure_cell(1, col);
+        cell.input = input.into();
+        cell.original_input = Some(input.into());
+        cell.style.formula_hidden = col != 3;
+    }
+    doc.recalculate();
+    let area = (1, 1, 1, 3);
+    assert!(CopyBuffer::copy_selection(&doc, 0, area, None, true).is_err());
+    let copy = CopyBuffer::copy_selection(&doc, 0, area, None, false).unwrap();
+    assert!(!copy.html("test").contains("123+456"));
+    assert!(!copy.text().contains("123+456"));
+    assert_eq!(copy.cells[0].original_input, None);
+    let mut out = Document::new(Kind::Spreadsheet);
+    copy.paste(&mut out, 0, (2, 1), false).unwrap();
+    copy.paste_part(&mut out, 0, (3, 1, 3, 1), PastePart::Formula { same_document: false }, None).unwrap();
+    out.recalculate();
+    for row in [2, 3] {
+        let sheet = &sheets(&out).unwrap()[0];
+        assert_eq!(sheet.cell(row, 1).unwrap().input, "579");
+        assert_eq!(sheet.cell(row, 2).unwrap().input, "'=A1");
+        assert_eq!(sheet.cell(row, 3).unwrap().input, format!("=A{row}+1"));
+    }
+    assert_eq!(sheets(&doc).unwrap()[0].cells["A1"].input, "=123+456");
+}
+
+#[test]
+fn protected_array_copy_keeps_all_results_without_recreating_an_anchor() {
+    let mut doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+    let sheet = &mut ss[0];
+    sheet.sheet_protection = Some([1, 0, 0, 0]);
+    sheet.ensure_cell(1, 1).input = r#"={"001";"=A1"}"#.into();
+    sheet.ensure_cell(1, 2).input = "=C1:C2*10".into();
+    sheet.ensure_cell(2, 2).input = "30".into();
+    sheet.ensure_cell(1, 3).input = "2".into();
+    sheet.ensure_cell(2, 3).input = "3".into();
+    for col in [1, 2] {
+        sheet.ensure_cell(1, col).style.formula_hidden = true;
+    }
+    attach_array(sheet, (1, 2, 2, 2)).unwrap();
+    doc.recalculate();
+    let copy = CopyBuffer::copy(&doc, 0, (1, 1, 2, 2)).unwrap();
+    assert!(copy.spill_anchors.is_empty() && copy.arrays.is_empty());
+    let mut out = Document::new(Kind::Spreadsheet);
+    copy.paste_transposed(&mut out, 0, (1, 1, 1, 1), (1, 1), false, None).unwrap();
+    let cells = &sheets(&out).unwrap()[0].cells;
+    for (key, value) in [("A1", "'001"), ("B1", "'=A1"), ("A2", "20"), ("B2", "30")] {
+        assert_eq!(cells[key].input, value, "{key}");
+    }
+}
+
+#[test]
 fn partial_spill_copies_keep_typed_values_and_complete_copies_recalculate() {
     let mut doc = Document::new(Kind::Spreadsheet);
     let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
@@ -1553,6 +1611,22 @@ fn check_spill_move(sheet: &Sheet, area: PrintArea, vacated: Option<PrintArea>) 
 
 // A spill follower has no input of its own. When a selection omits part of
 // the result, snapshot only the visible values, including numeric text.
+fn freeze_result(cell: &mut Cell) {
+    cell.input = match cell.value_type {
+        2 => format!("'{}", cell.value),
+        1 | 4 | 16 => cell.value.clone(),
+        _ => String::new(),
+    };
+    // A pasted constant must not reuse the original formula XML on save.
+    cell.original_input = None;
+    cell.source_address = None;
+    cell.source_sheet_part = None;
+}
+
+fn hidden_anchor(sheet: &Sheet, row: u32, col: u32) -> bool {
+    sheet.cells_protected() && sheet.cell(row, col).is_some_and(|cell| cell.style.formula_hidden)
+}
+
 fn snapshot_partial_spills(
     sheet: &Sheet, area: PrintArea, rows: &[u32], cells: &mut [Cell],
 ) -> Vec<usize> {
@@ -1567,25 +1641,22 @@ fn snapshot_partial_spills(
         if first == end {
             continue;
         }
-        if contains(area, group) && end - first == (bottom - top + 1) as usize {
+        let hidden = hidden_anchor(sheet, top, left);
+        if !hidden && contains(area, group) && end - first == (bottom - top + 1) as usize {
             anchors.push(first * width + (left - area.1) as usize);
             continue;
         }
         let start_col = left.max(area.1);
         let end_col = right.min(area.3);
         // Copying just the anchor is the usual way to reuse a formula.
-        if rows[first] == top && start_col == left && area.2.min(bottom) == top && start_col == end_col {
+        if !hidden && rows[first] == top && start_col == left && area.2.min(bottom) == top && start_col == end_col {
             anchors.push(first * width + (left - area.1) as usize);
             continue;
         }
         for index in first..end {
             for col in start_col..=end_col {
                 let cell = &mut cells[index * width + (col - area.1) as usize];
-                cell.input = match cell.value_type {
-                    2 => format!("'{}", cell.value),
-                    1 | 4 | 16 => cell.value.clone(),
-                    _ => String::new(),
-                };
+                freeze_result(cell);
             }
         }
     }
@@ -1741,6 +1812,9 @@ impl CopyBuffer {
             .then_some(&sheet.filtered_print_rows);
         let original = Self::expand_visible(sheet, area, doc.sheet_cell_limits(), visible, excluded)?;
         if cut {
+            if sheet.cells_protected() {
+                return Err("保護されたシートからは切り取りできません".into());
+            }
             check_spill_move(sheet, original, None)?;
         }
         if cut && (visible.is_some_and(|rows| !paste_range_is_visible(rows, original))
@@ -1788,7 +1862,10 @@ impl CopyBuffer {
         for &r in &source_rows {
             let mut row = vec![];
             for c in area.1..=area.3 {
-                let cell = effective(s, r, c);
+                let mut cell = effective(s, r, c);
+                if s.cells_protected() && cell.style.formula_hidden && cell.input.starts_with('=') {
+                    freeze_result(&mut cell);
+                }
                 let display = if spans[cells.len()].is_some() {
                     cell.display.as_str()
                 } else {
@@ -1845,6 +1922,15 @@ impl CopyBuffer {
             let start = source_rows.partition_point(|r| *r < group.0);
             let end = source_rows.partition_point(|r| *r <= group.2);
             if start == end {
+                continue;
+            }
+            if hidden_anchor(s, group.0, group.1) {
+                let width = (original.3 - original.1 + 1) as usize;
+                for row in start..end {
+                    for col in original.1.max(group.1)..=original.3.min(group.3) {
+                        freeze_result(&mut cells[row * width + (col - original.1) as usize]);
+                    }
+                }
                 continue;
             }
             if !contains(original, group) || end - start != (group.2 - group.0 + 1) as usize
