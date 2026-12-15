@@ -177,7 +177,8 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     if owner != pid || original.is_null() || SetThreadDesktop(desk) == 0 {
         return false;
     }
-    let preview = matches!(mode, "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit");
+    let search = matches!(mode, "--preview-match" | "--preview-exclude" | "--preview-address");
+    let preview = matches!(mode, "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit");
     let bubble = matches!(mode, "--bubble-zero" | "--bubble-na");
     if preview || bubble || matches!(mode, "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header") {
         // Let the initial workbook render finish before the first grid click.
@@ -203,7 +204,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             ] {
                 // Exercise the client coordinates carried by the button messages
                 // when no separate move was delivered at either endpoint.
-                if button_positions && message == 0x200 {
+                if (button_positions || search) && message == 0x200 {
                     continue;
                 }
                 if PostMessageW(w, message, buttons, position) == 0 {
@@ -214,6 +215,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             delay(if preview { 800 } else { 450 });
             true
         };
+        let click = |x, y| drag(x, y, x, y);
         if preview || bubble {
             // Use the minimum logical width for preview and chart commands.
             let mut outer = [0; 4];
@@ -228,7 +230,31 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             }
             delay(650);
         }
-        let click = |x, y| drag(x, y, x, y);
+        if search {
+            let exclude = mode == "--preview-exclude";
+            press(0x72, 61); // F3 opens and focuses the empty search field.
+            if mode == "--preview-address" {
+                if !click(238, 148) {
+                    SetThreadDesktop(original);
+                    return false;
+                }
+                press(0x44, 32); // D2
+                press(0x32, 3);
+            } else {
+                // The portrait fixture has 111 in the first header and 999 in the last.
+                let (key, scan) = if exclude { (0x31, 2) } else { (0x39, 10) };
+                for _ in 0..3 {
+                    press(key, scan);
+                }
+            }
+            press(13, 28);
+            println!("found: {}", title(w));
+            if !click(if exclude { 563 } else { 470 }, 148) {
+                SetThreadDesktop(original);
+                return false;
+            }
+            press(0x1b, 1);
+        }
         if bubble {
             // Select chart, reveal Series, choose Zero, optionally include #N/A.
             if !click(480, 525) || !click(899, 19) || !click(808, 19)
@@ -267,7 +293,7 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
             // The next click must not run on the previous page. Do not retry a
             // click: the current-page control becomes Clear after selection.
             let wait_preview = |step: &str, page: usize, selected: bool, dirty: bool| {
-                if mode != "--preview-current" {
+                if mode != "--preview-current" && !search {
                     return true;
                 }
                 let marker = format!("印刷プレビュー {page}/");
@@ -285,9 +311,8 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
                 eprintln!("{step}: expected page {page}, selected={selected}, dirty={dirty}, got {}", title(w));
                 false
             };
-            if !wait_preview("initial preview", 1, false, false)
-                || !click(513, 21)
-                || !wait_preview("next page", 2, false, false)
+            if (!search && !wait_preview("initial preview", 1, false, false))
+                || (!search && (!click(513, 21) || !wait_preview("next page", 2, false, false)))
                 || !choose()
                 || !wait_preview("select current", 2, true, false)
                 || !click(687, 79)
@@ -553,10 +578,10 @@ fn main() -> io::Result<()> {
         [_, _, _, flag] if matches!(flag.as_str(),
             "--sales-mouse-buttons" | "--sales-mouse-compact" | "--sales-handle-compact" | "--sales-reverse-compact"
         ) => true,
-        [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") => true,
+        [_, _, _, flag] if matches!(flag.as_str(), "--hide-dimensions" | "--style-date" | "--format-percent" | "--bubble-zero" | "--bubble-na" | "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" | "--line-break" | "--sales-filter-fill" | "--sales-filter-clear" | "--sales-filter-key" | "--sales-subtotal" | "--sales" | "--sales-right" | "--sales-chain" | "--sales-clear" | "--sales-mouse" | "--sales-handle" | "--sales-reverse" | "--sales-filter" | "--sales-filter-click" | "--sales-filter-header" | "--table-append") => true,
         _ => {
             return Err(io::Error::other(
-                "Usage: check.exe bundle input new-output-directory [--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
+                "Usage: check.exe bundle input new-output-directory [--estimate|--hide-dimensions|--style-date|--format-percent|--bubble-zero|--bubble-na|--preview-match|--preview-exclude|--preview-address|--preview-current|--preview-all|--preview-even|--preview-clear|--preview-menu-even|--preview-menu-both|--preview-menu-from|--preview-menu-through|--preview-menu-omit|--line-break|--sales-filter-fill|--sales-filter-clear|--sales-filter-key|--sales-subtotal|--sales|--sales-right|--sales-chain|--sales-clear|--sales-mouse|--sales-handle|--sales-reverse|--sales-mouse-buttons|--sales-mouse-compact|--sales-handle-compact|--sales-reverse-compact|--sales-filter|--sales-filter-click|--sales-filter-header|--table-append]",
             ))
         }
     };
@@ -580,7 +605,7 @@ fn main() -> io::Result<()> {
         std::fs::copy(input, &copy)?;
         let tab = match args[4].as_str() {
             "--sales-filter-header" => " --ribbon データ",
-            "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" => " --preview",
+            "--preview-match" | "--preview-exclude" | "--preview-address" | "--preview-current" | "--preview-all" | "--preview-even" | "--preview-clear" | "--preview-menu-even" | "--preview-menu-both" | "--preview-menu-from" | "--preview-menu-through" | "--preview-menu-omit" => " --preview",
             _ => "",
         };
         wide(&format!(

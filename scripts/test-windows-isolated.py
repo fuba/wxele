@@ -85,6 +85,7 @@ def preview_fixture(path):
             data = source.read(part)
             if part == "xl/worksheets/wxele-sheet1.xml":
                 data = re.sub(rb"<rowBreaks.*?</rowBreaks>", b"", data)
+                data = data.replace("日付".encode(), b"111").replace("金額".encode(), b"999")
                 data = data.replace(b'width="20"', b'width="35"')
             elif part == "xl/workbook.xml":
                 data = data.replace(b"$D$31", b"$D$20")
@@ -296,14 +297,14 @@ def main(driver, bundle, fixtures, output, mouse):
                 failures.append(f"{name}: {error}")
         source = output / "preview.xlsx"
         preview_fixture(source)
-        cases = ["preview-all", "preview-current", "preview-even", "preview-clear"]
+        cases = ["preview-match", "preview-exclude", "preview-address", "preview-all", "preview-current", "preview-even", "preview-clear"]
         cases.extend(["preview-menu-even", "preview-menu-both", "preview-menu-from",
                       "preview-menu-through", "preview-menu-omit"])
         for name in cases:
             try:
                 book = run(source, name, "--" + name) / "sales.xlsx"
                 verify_preview(book, requires_second_page=name in (
-                    "preview-current", "preview-even", "preview-menu-even", "preview-menu-from", "preview-menu-through"
+                    "preview-match", "preview-exclude", "preview-address", "preview-current", "preview-even", "preview-menu-even", "preview-menu-from", "preview-menu-through"
                 ))
             except check_errors as error:
                 failures.append(f"{name}: {error}")
