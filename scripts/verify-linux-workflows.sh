@@ -176,6 +176,7 @@ run_case range-drag freeze-print
 run_case range-drag freeze-dynamic
 run_case range-drag edge
 run_case range-drag merged
+run_case range-drag covered
 run_case range-drag paste
 run_case calendar-fill edge
 run_case calendar-fill labels

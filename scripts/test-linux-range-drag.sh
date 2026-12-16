@@ -42,10 +42,14 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
             rows = rows.replace('<c r="A1" t="inlineStr"><is><t>A1</t></is></c>', '<c r="A1"><v>1</v></c>')
         merges = ('<rowBreaks count="1" manualBreakCount="1"><brk id="3" min="0" max="16383" man="1"/></rowBreaks>'
                   '<colBreaks count="1" manualBreakCount="1"><brk id="3" min="0" max="1048575" man="1"/></colBreaks>')
-    if sys.argv[2] in ("merged", "paste"):
+    if sys.argv[2] in ("merged", "paste", "covered"):
         rows = ('<row r="1"><c r="A1"><v>7</v></c><c r="C1"><v>9</v></c>'
                 '<c r="G1"><f>A1*3</f><v>21</v></c></row>')
         merges = '<mergeCells count="2"><mergeCell ref="A1:B2"/><mergeCell ref="C1:D2"/></mergeCells>'
+    if sys.argv[2] == "covered":
+        rows = ('<row r="1"><c r="A1"><v>7</v></c><c r="B1"><v>100</v></c>'
+                '<c r="C1"><v>9</v></c><c r="D1"><v>500</v></c></row>'
+                '<row r="2"><c r="A2"><f>3+4</f><v>7</v></c></row>')
     if sys.argv[2] in ("heights", "heights-heading", "layout", "resize"):
         rows = ('<row r="1" ht="30" customHeight="1"><c r="A1"><v>5</v></c></row>'
                 '<row r="2" ht="21" customHeight="1"><c r="A2"><v>6</v></c></row>'
@@ -273,6 +277,34 @@ PY
     verify_split "$1" 2 2
     freeze_item 165 201 8
     verify_split "$1" 2 0
+    exit 0
+fi
+if [[ $kind == covered ]]; then
+    source scripts/linux-save-check.sh
+    xdotool mousemove --window "$window" 88 163 sleep .25 mousedown 1 sleep .2 \
+        mousemove --window "$window" 247 181 sleep .35 mouseup 1 sleep .6
+    xdotool mousemove --window "$window" 854 891 click 1 sleep .4
+    total=$(timeout 3 xclip -selection clipboard -o)
+    echo "Visible selection total: $total"
+    test "$total" = 16
+    xdotool key Delete sleep .6
+    save_changed_workbook "$book"
+    "$1" --inspect "$book" >"$scratch/cleared.json"
+    xdotool key ctrl+z sleep .6
+    save_changed_workbook "$book"
+    "$1" --inspect "$book" >"$scratch/restored.json"
+    python3 - "$scratch" <<'PY'
+import json, pathlib, sys
+for name in ("cleared", "restored"):
+    sheet = json.loads((pathlib.Path(sys.argv[1]) / (name + ".json")).read_text())["content"]["Sheets"][0]
+    assert sorted(sheet["merges"]) == ["A1:B2", "C1:D2"]
+    inputs = {addr: cell["input"] for addr, cell in sheet["cells"].items() if cell["input"]}
+    expected = {"B1":"100", "D1":"500", "A2":"=3+4"}
+    if name == "restored":
+        expected.update(A1="7", C1="9")
+    assert inputs == expected, (name, inputs)
+    print(name, inputs)
+PY
     exit 0
 fi
 if [[ $kind == paste ]]; then

@@ -12370,6 +12370,44 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn dragged_merge_summary_and_delete_ignore_covered_cells_in_dense_and_sparse_ranges() {
+        for end in [(1, 3), (100_000, 3)] {
+            let mut app = app();
+            let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+            let sheet = &mut ss[0];
+            sheet.merges = vec!["C1:D2".into(), "A1:B2".into()];
+            sheet.sheet_protection = Some([1, 0, 0, 0]);
+            for (row, col, input) in [(1, 1, "7"), (1, 3, "9"), (1, 2, "100"),
+                (2, 1, "=3+4"), (2, 4, "500")] {
+                let cell = sheet.ensure_cell(row, col);
+                cell.input = input.into();
+                cell.style.unlocked = (row, col) == (1, 1) || (row, col) == (1, 3);
+            }
+            sheet.ensure_cell(1, 4).input = "保管".into();
+            for col in 1..=4 { sheet.ensure_cell(2, col); }
+            app.doc_mut().recalculate();
+            app.sync_cell();
+            let _ = app.update(Message::GridSelect(1, 1));
+            let _ = app.update(Message::GridDragCell(end.0, end.1));
+            let _ = app.update(Message::GridFinishDrag(Some(end)));
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            assert_eq!(app.sheet_selection_summary(&ss[0]).as_deref(), Some("平均 8  件数 2  合計 16"));
+            let _ = app.update(Message::Clear);
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            for key in ["A1", "C1"] {
+                assert!(ss[0].cells[key].input.is_empty(), "{}", app.status);
+            }
+            for (key, value) in [("B1", "100"), ("A2", "=3+4"), ("D2", "500")] {
+                assert_eq!(ss[0].cells[key].input, value);
+            }
+            let _ = app.update(Message::Undo);
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            assert_eq!(ss[0].cells["A1"].input, "7");
+            assert_eq!(ss[0].cells["C1"].input, "9");
+        }
+    }
+
+    #[test]
     fn selection_summary_counts_cells_and_uses_underlying_numeric_values() {
         let mut app = app();
         for (row, value) in [(1, "2"), (2, "=4+2"), (3, "'100")] {
@@ -59184,11 +59222,13 @@ impl App {
                     return Task::none();
                 }
                 let filtered = self.filtered_sheet_rows(&sheets[si]);
+                let covered = crate::cells::merge_cover(&sheets[si], (top, left, bottom, right));
                 let target = |address: &str, cell: &Cell, excluded: &std::collections::BTreeSet<u32>| {
                     (!cell.input.is_empty() || cell.phonetic_text.is_some())
                         && parse_address(address).is_some_and(|(row, col)| {
                             (top..=bottom).contains(&row)
                                 && (left..=right).contains(&col)
+                                && !covered(row, col)
                                 && !excluded.contains(&row)
                                 && filtered.as_ref().is_none_or(|rows| rows.contains(&row))
                         })
@@ -72106,6 +72146,7 @@ impl App {
         }
         let (top, left, bottom, right) = self.selected_range();
         let filtered = self.filtered_sheet_rows(sheet);
+        let covered = crate::cells::merge_cover(sheet, (top, left, bottom, right));
         let mut count = 0;
         let mut stats = NumericSummary::default();
         let mut times = true;
@@ -72139,7 +72180,7 @@ impl App {
                     continue;
                 }
                 for column in left..=right {
-                    if sheet.column_width(column) > 0. {
+                    if sheet.column_width(column) > 0. && !covered(row, column) {
                         observe(sheet.display_cell(row, column));
                     }
                 }
@@ -72156,6 +72197,7 @@ impl App {
                     && (left..=right).contains(&column)
                     && row_visible(row)
                     && sheet.column_width(column) > 0.
+                    && !covered(row, column)
                 {
                     observe(sheet.display_cell_at_address(row, column, key));
                 }

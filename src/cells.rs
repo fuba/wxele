@@ -7412,6 +7412,31 @@ fn cell_gradient(
     }]
 }
 
+/// Index intersecting merges for sparse, unordered cell visits. Keep only
+/// rectangles, even for selections spanning a whole column or sheet.
+pub(crate) fn merge_cover(
+    sheet: &Sheet,
+    (top, left, bottom, right): PrintArea,
+) -> impl Fn(u32, u32) -> bool + use<> {
+    let mut spans: Vec<_> = sheet.merges.iter()
+        .filter_map(|reference| range(reference))
+        .filter(|&(a, b, z, d)| a <= bottom && b <= right && z >= top && d >= left)
+        .map(|area| (area, 0))
+        .collect();
+    spans.sort_unstable_by_key(|(area, _)| area.0);
+    let mut max_end = 0;
+    for (area, through) in &mut spans {
+        max_end = max_end.max(area.2);
+        *through = max_end;
+    }
+    move |row, col| {
+        let end = spans.partition_point(|(area, _)| area.0 <= row);
+        spans[..end].iter().rev()
+            .take_while(|(_, through)| *through >= row)
+            .any(|&((a, b, z, d), _)| row <= z && (b..=d).contains(&col) && (row, col) != (a, b))
+    }
+}
+
 /// Sweep only the merges intersecting each rendered row. Keep source order so
 /// ambiguous, overlapping merges resolve as they did in the source list.
 pub(crate) struct MergeRows {
