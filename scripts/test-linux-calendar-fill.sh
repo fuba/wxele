@@ -30,7 +30,10 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
         auto = '<autoFilter ref="A1:F8"><filterColumn colId="5"><filters><filter val="1"/></filters></filterColumn></autoFilter>'
     for row in (range(2,9) if filtered else range(1,6)):
         values = ''
-        if filtered or sys.argv[2] == "labels":
+        if sys.argv[2] == "edge":
+            if row == 1:
+                values = '<c r="A1" t="inlineStr"><is><t>商品008</t></is></c><c r="B1"><f>ROW(A1)+$F$1</f><v>2</v></c>'
+        elif filtered or sys.argv[2] == "labels":
             if row == (2 if filtered else 1):
                 for col,label in zip("ABCDE", ["商品008", "第０９号", "ID-2026-099", "5個", "月曜日"]):
                     values += f'<c r="{col}{row}" t="inlineStr"><is><t>{label}</t></is></c>'
@@ -55,6 +58,7 @@ sleep 1
 select_seeds() {
     xdotool key ctrl+Home
     if [[ $kind == filtered ]]; then xdotool key Down; fi
+    if [[ $kind == edge ]]; then xdotool key shift+Right; return; fi
     xdotool key --delay 180 shift+Right shift+Right shift+Right shift+Right
     if [[ $kind == calendar ]]; then xdotool key shift+Down; fi
 }
@@ -76,7 +80,29 @@ PY
 echo "Fill handle $hx $hy"
 xdotool mousemove --window "$window" "$hx" "$hy"
 sleep 0.3
-xdotool click --repeat 2 --delay 100 1
+if [[ $kind == edge ]]; then
+    xdotool mousedown 1 sleep .2 mousemove --window "$window" "$hx" 400 sleep .2 mousemove --window "$window" "$hx" 890
+    sleep 4
+    # Confirm the address tag is painted above the bottom edge, with visible ink.
+    python3 - "$window" "$hx" <<'PY'
+import ctypes as c,sys
+x=c.CDLL('libX11.so.6')
+x.XOpenDisplay.restype=x.XGetImage.restype=c.c_void_p
+d=c.c_void_p(x.XOpenDisplay(None))
+im=c.c_void_p(x.XGetImage(d,int(sys.argv[1]),int(sys.argv[2]),780,180,110,-1,2))
+assert im.value
+pixels={(i,j):x.XGetPixel(im,i,j)&0xffffff for j in range(110) for i in range(180)}
+tag=[p for p,color in pixels.items() if color==0x156548]
+assert len(tag)>700, len(tag)
+xs,ys=zip(*tag)
+assert any(pixels[i,j]==0xffffff for i in range(min(xs)+3,max(xs)-3) for j in range(min(ys)+3,max(ys)-3))
+PY
+    xdotool mouseup 1
+    sleep 1
+    xdotool key --delay 450 ctrl+z ctrl+y
+else
+    xdotool click --repeat 2 --delay 100 1
+fi
 sleep 0.6
 xdotool key ctrl+s
 sleep 1
@@ -84,6 +110,15 @@ sleep 1
 python3 - "$scratch/result.json" "$kind" <<'PY'
 import datetime,json,sys
 cells=json.load(open(sys.argv[1]))['content']['Sheets'][0]['cells']
+if sys.argv[2] == 'edge':
+    last=max(int(k[1:]) for k in cells if k.startswith("B") and cells[k]["input"])
+    print("Filled through row",last)
+    assert last>90
+    for row in range(1,last+1):
+        assert cells[f'A{row}']['display']==f'商品{row+7:03}', row
+        formula=cells[f'B{row}']
+        assert formula['input']==f'=ROW(A{row})+$F$1' and formula['value']==str(row+1), formula
+    sys.exit(0)
 for i in range(1,6):
     print(i,[(cells.get(k+str(i),{}).get('input'),cells.get(k+str(i),{}).get('display')) for k in 'ABCDE'])
 if sys.argv[2] in ('labels','filtered'):
@@ -106,6 +141,7 @@ for row,day,weekday in [(3,'2024-03-31','月曜日'),(4,'2024-04-30','火曜日'
     assert cells[f'A{row}']['display']==day
     assert float(cells[f'A{row}']['input'])==(datetime.date.fromisoformat(day)-datetime.date(1899,12,30)).days
 PY
+if [[ $kind == edge ]]; then exit 0; fi
 # Reuse the same seed cells and explicitly request a plain repeated copy.
 xdotool key ctrl+z
 sleep .4

@@ -106,6 +106,34 @@ save() {
 x=$((hx-1))
 y=$((hy-12))
 echo "Frame $x $y"
+if [[ $kind == edge ]]; then
+    # Drop inside the grid after scrolling. Outside releases deliberately cancel.
+    xdotool mousemove --window "$window" "$x" "$y" sleep .3 mousedown 1 sleep .2
+    xdotool mousemove --window "$window" "$x" 890 sleep 4
+    xdotool mousemove --window "$window" "$x" 790 sleep .3 mouseup 1 sleep .6
+    save "$1" moved
+    xdotool key ctrl+z
+    sleep .6
+    save "$1" undone
+    python3 - "$scratch" <<'PY'
+import json,sys
+from pathlib import Path
+def cells(name):
+    return json.loads((Path(sys.argv[1])/(name+".json")).read_text())["content"]["Sheets"][0]["cells"]
+moved = cells("moved")
+row, = [int(key[1:]) for key,c in moved.items() if key.startswith("A") and c["input"]=="7"]
+print("Moved to row",row)
+assert row>90 and not moved.get("A1",{}).get("input")
+assert moved[f"A{row+1}"]["input"]=="商品"
+assert moved[f"B{row}"]["input"]==f"=A{row}*3"
+assert moved["C1"]["input"]==f"=B{row}+1" and moved["C1"]["value"]=="22"
+original = cells("undone")
+assert original["A1"]["input"]=="7" and original["A2"]["input"]=="商品"
+assert original["B1"]["input"]=="=A1*3" and original["C1"]["input"]=="=B1+1"
+assert not original.get(f"A{row}",{}).get("input")
+PY
+    exit 0
+fi
 # Find the red confirmation button without relying on a given font width.
 overwrite_button() {
     python3 - "$window" <<'PY'

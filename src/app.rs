@@ -76851,6 +76851,10 @@ impl GridState {
         self.edge_scroll_at = Some(now + Self::EDGE_SCROLL_INTERVAL);
         if let Message::GridExtendAtEdge { scroll, .. } | Message::GridDragDimension { scroll, .. } = &mut message {
             *scroll = self.held_selection_scroll(*scroll, now);
+        } else if self.fill_drag.is_some()
+            && let Message::Scroll(rows, columns) = &mut message
+        {
+            (*rows, *columns) = self.held_selection_scroll((*rows, *columns), now);
         }
         if self.fill_drag.is_some()
             || self.break_drag.is_some()
@@ -79653,6 +79657,45 @@ impl canvas::Program<Message> for Grid<'_> {
                 });
             }
             geometry.push(overlay.into_geometry());
+        }
+        if let Some((_, Some((top, left, bottom, right)))) = state.fill_drag
+            && let Some(pointer) = cursor.position()
+        {
+            let mut label = address(top, left);
+            if (top, left) != (bottom, right) {
+                label.push(':');
+                label.push_str(&address(bottom, right));
+            }
+            let width = 18. + 9. * label.len() as f32;
+            let height = 23.;
+            if bounds.width >= width + 4. && bounds.height >= height + 4. {
+                let px = pointer.x - bounds.x;
+                let py = pointer.y - bounds.y;
+                let x = if px + 16. + width <= bounds.width {
+                    px + 14.
+                } else {
+                    px - width - 14.
+                };
+                let y = if py >= height + 14. { py - height - 12. } else { py + 14. };
+                let x = x.clamp(2., bounds.width - width - 2.);
+                let y = y.clamp(2., bounds.height - height - 2.);
+                let mut overlay = canvas::Frame::new(renderer, bounds.size());
+                static TARGET_BACKGROUND: std::sync::OnceLock<image::Handle> = std::sync::OnceLock::new();
+                overlay.draw_image(
+                    Rectangle::new(Point::new(x, y), iced::Size::new(width, height)),
+                    TARGET_BACKGROUND.get_or_init(|| image::Handle::from_rgba(1, 1, vec![21, 101, 72, 255])),
+                );
+                overlay.fill_text(canvas::Text {
+                    content: label,
+                    position: Point::new(x + width / 2., y + height / 2.),
+                    align_x: iced::advanced::text::Alignment::Center,
+                    align_y: iced::alignment::Vertical::Center,
+                    size: 12.into(),
+                    color: Color::WHITE,
+                    ..Default::default()
+                });
+                geometry.push(overlay.into_geometry());
+            }
         }
         geometry
     }
