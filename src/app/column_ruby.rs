@@ -35,6 +35,10 @@ fn aligned_runs(base: &str, reading: &str) -> Vec<PhoneticRun> {
 
 impl App {
     pub(super) fn add_column_ruby(&mut self) -> crate::Result<()> {
+        self.apply_column_ruby(false)
+    }
+
+    pub(super) fn apply_column_ruby(&mut self, update: bool) -> crate::Result<()> {
         if !self.cell_clipboard_available() || self.doc().read_only {
             return Ok(());
         }
@@ -59,6 +63,7 @@ impl App {
             None => sheet.visible_row_bounds(top, bottom).map(|(row, _)| row),
         };
         let mut changes = Vec::new();
+        let mut unmatched = 0;
         for (key, cell) in &sheet.cells {
             let Some((row, col)) = parse_address(key) else {
                 continue;
@@ -67,7 +72,7 @@ impl App {
                 || !(top..=bottom).contains(&row)
                 || cell.value_type != 2
                 || cell.input.starts_with('=')
-                || cell.has_current_phonetic()
+                || cell.has_current_phonetic() != update
                 || sheet.row_height(row) <= 0.
                 || visible.as_ref().is_some_and(|rows| !rows.contains(&row))
             {
@@ -96,6 +101,22 @@ impl App {
                 continue;
             }
             let runs = aligned_runs(base, reading);
+            if update {
+                // A whole-cell reading may have no explicit offsets in BIFF.
+                let same_spans = if cell.phonetic_runs.is_empty() {
+                    runs.len() == 1 && runs[0].start == 0 && runs[0].end == base.encode_utf16().count()
+                } else {
+                    runs.iter().map(|r| (r.start, r.end))
+                        .eq(cell.phonetic_runs.iter().map(|r| (r.start, r.end)))
+                };
+                if !same_spans {
+                    unmatched += 1;
+                    continue;
+                }
+                if cell.phonetic_runs == runs || whole_cell_phonetic(cell) == Some(reading) {
+                    continue;
+                }
+            }
             let units: usize = runs.iter().map(|run| run.text.encode_utf16().count()).sum();
             if !valid_sheet_phonetic_reading(reading)
                 || (legacy && 10 + 6 * runs.len() + 2 * units > usize::from(u16::MAX))
@@ -114,6 +135,9 @@ impl App {
             changes.push((row, runs));
         }
         let count = changes.len();
+        if count == 0 && update {
+            return Err(format!("更新できるルビがありません（親文字の範囲が異なるセル {unmatched} 件）"));
+        }
         if count == 0 {
             return Err("追加できるルビがありません。左列に未設定の文字列、右列に読み仮名を用意してください".into());
         }
@@ -129,14 +153,16 @@ impl App {
             cell.xls_phonetic_extension = None;
             cell.phonetic_text = Some(runs.iter().map(|run| run.text.as_str()).collect());
             cell.phonetic_runs = runs;
-            if let Some(defaults) = defaults.clone() {
-                defaults.apply_to_new_reading(cell);
+            if !update {
+                if let Some(defaults) = defaults.clone() {
+                    defaults.apply_to_new_reading(cell);
+                }
+                if legacy && cell.phonetic_font.is_none() {
+                    cell.phonetic_font = Some(cell.default_phonetic_font());
+                }
+                cell.show_phonetic = true;
+                cell.phonetic_visibility = Some(true);
             }
-            if legacy && cell.phonetic_font.is_none() {
-                cell.phonetic_font = Some(cell.default_phonetic_font());
-            }
-            cell.show_phonetic = true;
-            cell.phonetic_visibility = Some(true);
             cell.phonetic_edited = true;
             sheet.track_cell_autofit_row(row, left);
         }
@@ -145,7 +171,13 @@ impl App {
         self.refresh_sheet_dimensions(Some(index));
         self.clear_output_pagination();
         self.persist();
-        self.status = format!("{count} 件のルビを追加しました");
+        self.status = if !update {
+            format!("{count} 件のルビを追加しました")
+        } else if unmatched > 0 {
+            format!("{count} 件更新、親文字の範囲が異なる {unmatched} 件は変更しませんでした")
+        } else {
+            format!("{count} 件のルビを更新しました")
+        };
         Ok(())
     }
 }

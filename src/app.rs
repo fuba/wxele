@@ -4586,6 +4586,58 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn roster_updates_only_matching_readings_in_both_excel_formats() {
+        for ext in ["xls", "xlsx"] {
+            let mut app = app();
+            app.paste_sheet("氏名\tよみ\n𠮷野　花子\tよしの はな\n大阪\tおおさか\n青木\tあおき\n東京\tとうきょう\n京都\t", None);
+            app.add_column_ruby().unwrap();
+            let path = std::env::temp_dir().join(format!("{}.{ext}", new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            app.tabs[0].doc = formats::open(&path).unwrap();
+            app.sync();
+            let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+            let sheet = &mut ss[0];
+            sheet.ensure_cell(2, 2).set_input("よしの はなこ".into());
+            sheet.ensure_cell(3, 2).set_input("おおざか".into());
+            sheet.ensure_cell(4, 2).set_input("変更不可".into());
+            sheet.ensure_cell(5, 2).set_input("非表示".into());
+            sheet.ensure_cell(6, 2).set_input("きょうと".into());
+            sheet.ensure_cell(4, 1).phonetic_runs[0].end = 1;
+            sheet.hidden_rows.insert(5);
+            let cell = sheet.ensure_cell(3, 1);
+            cell.show_phonetic = false;
+            cell.phonetic_visibility = Some(false);
+            let font = cell.phonetic_font.clone();
+            app.doc_mut().recalculate();
+            app.select_cells((1, 1), (6, 2));
+            let _ = app.update(Message::UpdateColumnRuby);
+            assert!(app.status.contains("2 件更新"), "{ext}: {}", app.status);
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            let cells = &ss[0].cells;
+            assert_eq!(cells["A3"].phonetic_font, font);
+            assert!(!cells["A3"].show_phonetic);
+            assert_eq!(cells["A4"].phonetic_runs[0].text, "あおき");
+            assert_eq!(cells["A5"].phonetic_runs[0].text, "とうきょう");
+            assert!(!cells["A6"].has_current_phonetic());
+            let history = app.tabs[0].undo.len();
+            let _ = app.update(Message::UpdateColumnRuby);
+            assert_eq!(app.tabs[0].undo.len(), history);
+            let _ = app.update(Message::Undo);
+            let Content::Sheets(ss) = &app.doc().content else { panic!() };
+            assert_eq!(ss[0].cells["A2"].phonetic_runs[1].text, "はな");
+            assert_eq!(ss[0].cells["A3"].phonetic_runs[0].text, "おおさか");
+            let _ = app.update(Message::Redo);
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let reopened = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let Content::Sheets(ss) = &reopened.content else { panic!() };
+            let runs = &ss[0].cells["A2"].phonetic_runs;
+            assert_eq!((runs[1].start, runs[1].end, runs[1].text.as_str()), (4, 6, "はなこ"));
+            assert_eq!(ss[0].cells["A3"].phonetic_runs[0].text, "おおざか");
+        }
+    }
+
+    #[test]
     fn roster_column_ruby_roundtrip() {
         let mut app = app();
         app.paste_sheet("氏名\tよみ\n山田\tやまだ\n青木🦀\tあおき", None);
@@ -45353,6 +45405,7 @@ pub enum Message {
     SheetPhoneticOccurrenceDraft(String),
     ChooseListValue(String),
     AddColumnRuby,
+    UpdateColumnRuby,
     ApplySheetPhonetic,
     RemoveSheetPhonetic,
     SheetShowFormulas(bool),
@@ -70905,6 +70958,11 @@ impl App {
                     return self.update(Message::ApplyCellDraft);
                 }
             }
+            Message::UpdateColumnRuby => {
+                if let Err(error) = self.apply_column_ruby(true) {
+                    self.status = error;
+                }
+            }
             Message::AddColumnRuby => {
                 if let Err(error) = self.add_column_ruby() {
                     self.status = error;
@@ -75984,16 +76042,19 @@ impl App {
                             {
                                 let (_, left, _, right) = self.selected_range();
                                 (!editing_formula && right == left + 1 && !self.doc().read_only && self.cell_clipboard_available()).then(|| {
-                                    let id = crate::ui_abi::FORMULA_RUBY_COLUMN;
-                                    widget::tooltip(
+                                    let action = |id, message| widget::tooltip(
                                         button(text(ui_runtime::formula_bar_label(id, false)).size(13))
                                             .padding([4, 6])
                                             .style(|_, status| ribbon::toolbar_button(status))
-                                            .on_press(Message::AddColumnRuby),
+                                            .on_press(message),
                                         container(text(ui_runtime::formula_bar_label(id, true)).size(12))
                                             .padding(6).style(container::rounded_box),
                                         widget::tooltip::Position::Bottom,
-                                    )
+                                    );
+                                    row![
+                                        action(crate::ui_abi::FORMULA_RUBY_UPDATE, Message::UpdateColumnRuby),
+                                        action(crate::ui_abi::FORMULA_RUBY_COLUMN, Message::AddColumnRuby),
+                                    ].spacing(2)
                                 })
                             },
                             ruby_preview.filter(|_| !editing_formula),

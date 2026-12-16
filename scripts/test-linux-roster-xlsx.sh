@@ -33,9 +33,35 @@ for mode in short tall; do
         xdotool windowsize --sync "$window" 1460 940
     fi
     sleep 1
+    if [[ ${2:-} == update ]]; then
+        xdotool key --delay 140 ctrl+Home Right Down
+        printf 'こまづ' | xclip -selection clipboard -i
+        xdotool key ctrl+v sleep .5 key Escape
+    fi
     xdotool key --delay 140 ctrl+Home shift+Down shift+Down shift+Down shift+Right
     sleep .5
     if [[ $mode == short ]]; then click 974 111; else click 1154 158; fi
+    if [[ ${2:-} == update ]]; then
+        xdotool key --delay 140 ctrl+Home Right Down
+        printf 'こまつ' | xclip -selection clipboard -i
+        xdotool key ctrl+v sleep .5 key Escape
+        xdotool key --delay 140 ctrl+Home shift+Down shift+Down shift+Down shift+Right
+        sleep .5
+        if [[ $mode == short ]]; then click 890 111; else click 1070 158; fi
+        xdotool key --delay 300 ctrl+z ctrl+y
+        sleep .6
+        save_changed_workbook "$book"
+        python3 -B - "$book" <<'CHECK'
+import sys, zipfile, xml.etree.ElementTree as ET
+from roster_fixture import SHEET
+with zipfile.ZipFile(sys.argv[1]) as book:
+    cell = ET.fromstring(book.read(SHEET)).find(".//{*}c[@r='A2']")
+    if cell.get("t") == "s":
+        cell = ET.fromstring(book.read("xl/sharedStrings.xml"))[int(cell.findtext("{*}v"))]
+    readings = [run.findtext("{*}t") for run in cell.findall(".//{*}rPh")]
+    assert readings == ["こまつ"], readings
+CHECK
+    fi
     xdotool key --delay 140 ctrl+Home shift+Down shift+Down shift+Down shift+Right shift+Right
     sleep .5
     click 357 71

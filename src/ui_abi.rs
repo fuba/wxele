@@ -539,6 +539,8 @@ pub const FORMULA_RUBY_HIDDEN: u8 = 3;
 pub const FORMULA_RUBY_COLUMN: u8 = 4;
 pub const FORMULA_LIST_CHOICE: u8 = 5;
 pub const FORMULA_AGGREGATE: u8 = 6;
+// IDs after FORMULA_AGGREGATE include the SUBTOTAL function offsets.
+pub const FORMULA_RUBY_UPDATE: u8 = 20;
 // The discriminant doubles as the Excel SUBTOTAL function number.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

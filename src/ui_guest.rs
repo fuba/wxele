@@ -2688,6 +2688,8 @@ pub extern "C" fn formula_bar_label(mode: u32, detail: i32) -> u64 {
         (id, _) if id == ui_abi::FORMULA_AGGREGATE + ui_abi::QuickAggregate::Max as u8 => "最大値",
         (id, _) if id == ui_abi::FORMULA_AGGREGATE + ui_abi::QuickAggregate::Min as u8 => "最小値",
         (id, _) if id == ui_abi::FORMULA_AGGREGATE + ui_abi::QuickAggregate::Sum as u8 => "合計",
+        (ui_abi::FORMULA_RUBY_UPDATE, false) => "ルビ更新",
+        (ui_abi::FORMULA_RUBY_UPDATE, true) => "右列の読みで既存のルビを更新します。空欄・非表示行・親文字の範囲が異なるセルは変更しません",
         (ui_abi::FORMULA_RUBY_COLUMN, false) => "右列からルビ",
         (ui_abi::FORMULA_RUBY_COLUMN, true) => "右列の読みを左列に追加します。既存のルビと非表示行は保持します",
         (FORMULA_RUBY_ADD, false) => "ルビを追加",

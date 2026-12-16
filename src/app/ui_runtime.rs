@@ -1362,6 +1362,8 @@ fn formula_ruby_preview_keeps_readings_visible_during_editing() {
     );
     assert_eq!(formula_bar_label(FORMULA_RUBY_HIDDEN, true), "表示");
     assert_eq!(formula_bar_label(FORMULA_RUBY_VISIBLE, true), "隠す");
+    assert_eq!(formula_bar_label(crate::ui_abi::FORMULA_RUBY_UPDATE, false), "ルビ更新");
+    assert_eq!(formula_bar_label(crate::ui_abi::FORMULA_AGGREGATE + 1, false), "平均");
 }
 
 pub(super) fn grid_fill_handle(
