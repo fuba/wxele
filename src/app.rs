@@ -21037,6 +21037,57 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn word_table_paste_fills_only_needed_trailing_omissions() {
+        for (values, columns, remaining) in [
+            ("東京\t0012", 3, 1),
+            ("東京\t0012\t本\t40", 4, 0),
+            ("東京\t0012\t本\t40\n大阪\t0013\t箱\t50", 4, 0),
+        ] {
+            let mut app = app();
+            let _ = app.update(Message::New(Kind::Document));
+            app.doc_mut().set_text("見出し\n明細\n後続");
+            app.doc_mut().word_document_xml = Some(std::sync::Arc::new(String::from(
+                r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                <w:body><w:tbl><w:tblGrid><w:gridCol w:w="1440"/><w:gridCol w:w="1440"/><w:gridCol w:w="1440"/></w:tblGrid>
+                <w:tr><w:trPr><w:gridAfter w:val="2"/></w:trPr><w:tc><w:p><w:r><w:t>見出し</w:t></w:r></w:p></w:tc></w:tr>
+                <w:tr><w:trPr><w:gridAfter w:val="2"/><w:wAfter w:type="dxa" w:w="2880"/></w:trPr>
+                <w:tc><w:tcPr><w:shd w:fill="ABCDEF"/></w:tcPr><w:p><w:r><w:t>明細</w:t></w:r></w:p></w:tc></w:tr>
+                </w:tbl><w:p><w:r><w:t>後続</w:t></w:r></w:p></w:body></w:document>"#,
+            )));
+            app.sync();
+            let _ = app.update(Message::WordTableCellFocus(1));
+            let before = app.doc().text();
+            assert!(app.paste_word_table_cells(1, values).unwrap());
+            let after = app.doc().text();
+            assert_eq!(after, format!("見出し\n{}\n後続", values.replace('\t', "\n")));
+            assert_eq!(app.document_paragraph_index(), Some(1));
+            assert!(!app.paste_word_table_cells(1, values).unwrap());
+            let path = std::env::temp_dir().join(format!("{}.docx", crate::model::new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let doc = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(doc.text(), after);
+            let root = formats::word_document(&doc).unwrap().unwrap();
+            let plan = formats::docx_tables::read(&root).unwrap();
+            let table = &plan.tables[0];
+            assert_eq!(table.grid.len(), columns);
+            assert_eq!(table.rows[0].grid_after, columns - 1);
+            assert_eq!(table.rows.len(), 1 + values.lines().count());
+            for row in &table.rows[1..] {
+                assert_eq!(row.grid_after, remaining);
+                assert_eq!(row.cells.len(), columns - remaining);
+                for cell in &row.cells {
+                    assert_eq!(cell.fill.and_then(|f| f.background), Some([0xab, 0xcd, 0xef]));
+                }
+            }
+            let _ = app.update(Message::Undo);
+            assert_eq!(app.doc().text(), before);
+            let _ = app.update(Message::Redo);
+            assert_eq!(app.doc().text(), after);
+        }
+    }
+
+    #[test]
     fn word_table_range_paste_preserves_neighbors_and_undoes_in_one_step() {
         let mut app = app();
         let _ = app.update(Message::New(Kind::Document));

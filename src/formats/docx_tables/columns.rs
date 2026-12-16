@@ -136,15 +136,37 @@ pub(crate) fn edit_column(
     edit_columns(doc, paragraph, edit, None)
 }
 
-pub(crate) fn append_paste_columns(doc: &mut Document, paragraph: usize, count: usize) -> Result<()> {
-    edit_columns(doc, paragraph, WordTableColumnEdit::Right, Some(count)).map(|_| ())
+pub(crate) struct PasteColumns {
+    pub rows: Range<usize>,
+    pub right: usize,
+}
+
+impl PasteColumns {
+    pub fn added_cells(&self, table: &Table, index: usize, row: &Row) -> usize {
+        if self.rows.contains(&index) {
+            self.right.saturating_sub(table.grid.len() - row.grid_after)
+        } else if row.grid_after == 0 {
+            self.right.saturating_sub(table.grid.len())
+        } else {
+            // Keep omitted edges outside the pasted rectangle empty.
+            0
+        }
+    }
+}
+
+pub(crate) fn append_paste_columns(
+    doc: &mut Document,
+    paragraph: usize,
+    paste: PasteColumns,
+) -> Result<()> {
+    edit_columns(doc, paragraph, WordTableColumnEdit::Right, Some(paste)).map(|_| ())
 }
 
 fn edit_columns(
     doc: &mut Document,
     paragraph: usize,
     edit: WordTableColumnEdit,
-    paste_count: Option<usize>,
+    paste: Option<PasteColumns>,
 ) -> Result<usize> {
     if !matches!(doc.content, Content::Text(_)) {
         return Err("列の編集は文書の表で使えます".into());
@@ -172,12 +194,8 @@ fn edit_columns(
     let metadata = &plan.tables[ti];
     let selected = &metadata.rows[ri].cells[ci];
     let start = selected.column;
-    let end = start + selected.span;
-    if paste_count.is_some()
-        && (end != metadata.grid.len() || metadata.rows.iter().any(|r| r.grid_after != 0))
-    {
-        return Err("右端に省略セルがある表には列を自動追加できません".into());
-    }
+    let paste_count = paste.as_ref().map(|p| p.right.saturating_sub(metadata.grid.len()));
+    let end = if paste.is_some() { metadata.grid.len() } else { start + selected.span };
     let mut all = std::collections::BTreeMap::new();
     if edit == WordTableColumnEdit::Delete {
         range_markers(&root, &mut all);
@@ -192,7 +210,20 @@ fn edit_columns(
         *table = empty_paragraph(table, table)?;
         target_column = 0;
     } else {
-        let (width, mut grid) = crate::layout::word_table_columns(doc, metadata)?;
+        let (mut width, mut grid) = crate::layout::word_table_columns(doc, metadata)?;
+        // An entirely omitted trailing column contributes no text to autofit.
+        // Use the stored grid for its first real cells, within the page width.
+        if paste.is_some() && metadata.autofit && metadata.width.is_none()
+            && metadata.rows.iter().all(|row| row.grid_after > 0)
+        {
+            let available = super::super::docx::table_inline_extent(doc, metadata.paragraphs.start)?;
+            let (preferred, mut stored) = metadata.column_widths(available)?;
+            width = width.max(preferred.min(available));
+            for column in &mut stored {
+                *column *= width / preferred;
+            }
+            grid = stored;
+        }
         let boundary = if edit == WordTableColumnEdit::Right {
             end
         } else {
@@ -257,12 +288,22 @@ fn edit_columns(
                 .cells
                 .iter()
                 .any(|c| c.column < boundary && boundary < c.column + c.span);
-            let template_column = if edit == WordTableColumnEdit::Right {
+            // A row may end before the grid edge. Only materialize omitted
+            // cells touched by the paste, using the last real cell's format.
+            let append = paste.as_ref().map(|p| p.added_cells(metadata, row_number, row_meta));
+            if paste_count == Some(0) && append == Some(0) {
+                continue;
+            }
+            let template_column = if append.is_some() {
+                last - 1
+            } else if edit == WordTableColumnEdit::Right {
                 end - 1
             } else {
                 start
             };
-            let (before, after) = if edit == WordTableColumnEdit::Delete {
+            let (before, after) = if let Some(count) = append {
+                (first, widths.len() - last - count)
+            } else if edit == WordTableColumnEdit::Delete {
                 if start <= first && end >= last {
                     return Err("列を削除するとセルがなくなる行があります".into());
                 }
@@ -277,6 +318,7 @@ fn edit_columns(
                 )
             };
             let mut new_cell = if edit != WordTableColumnEdit::Delete
+                && append != Some(0)
                 && !inside
                 && (first..last).contains(&template_column)
             {
@@ -326,7 +368,9 @@ fn edit_columns(
                             deleted.push(cell);
                             continue;
                         }
-                        patch_cell(&mut cell, column, span, &widths);
+                        if paste_count != Some(0) {
+                            patch_cell(&mut cell, column, span, &widths);
+                        }
                         row.push(cell);
                         column += span;
                     } else {
@@ -337,7 +381,7 @@ fn edit_columns(
                 }
             }
             if let Some(template) = new_cell {
-                for _ in 0..paste_count.unwrap_or(1) {
+                for _ in 0..append.unwrap_or(1) {
                     let mut inserted = template.clone();
                     patch_cell(&mut inserted, column, 1, &widths);
                     row.push(inserted);
@@ -359,91 +403,94 @@ fn edit_columns(
         if edit == WordTableColumnEdit::Delete {
             validate_removal(&deleted, &all)?;
         }
-        if table.child_ns("tblGrid", W).is_none() {
-            let position=table.children.iter().position(|n|matches!(n,Node::Element(e) if e.local()=="tblPr"&&e.namespace_uri()==Some(W))).map_or(0,|p|p+1);
-            table
-                .children
-                .insert(position, Node::Element(table.new_child("tblGrid")));
-        }
-        let grid_node = table.child_ns_mut("tblGrid", W).unwrap();
-        grid_node.children.retain(
-            |n| !matches!(n,Node::Element(e) if e.namespace_uri()==Some(W)&&e.local()=="gridCol"),
-        );
-        for (i, w) in widths.iter().enumerate() {
-            grid_node.children.insert(
-                i,
-                Node::Element(grid_node.new_child("gridCol").with("w:w", &w.to_string())),
-            );
-        }
-        if table.child_ns("tblPr", W).is_none() {
-            table
-                .children
-                .insert(0, Node::Element(table.new_child("tblPr")));
-        }
-        let mut row_width_updated = false;
-        if metadata.width.is_none()
-            && let Some(preferred) = table
-                .elements_mut()
-                .find(|row| row.namespace_uri() == Some(W) && row.local() == "tr")
-                .and_then(|row| row.child_ns_mut("tblPrEx", W))
-                .and_then(|properties| properties.child_ns_mut("tblW", W))
-        {
-            preferred.set("w:type", "dxa");
-            preferred.set("w:w", &total.to_string());
-            row_width_updated = true;
-        }
-        let properties = table.child_ns_mut("tblPr", W).unwrap();
-        properties.remove_ns("tblLayout", W);
-        properties.push(properties.new_child("tblLayout").with("w:type", "fixed"));
-        if metadata.width.is_none()
-            && !row_width_updated
-            && properties
-                .child_ns("tblW", W)
-                .is_none_or(|w| !matches!(w.attr("w:type"), Some("dxa" | "pct")))
-        {
-            properties.remove_ns("tblW", W);
-            properties.push(
-                properties
-                    .new_child("tblW")
-                    .with("w:type", "dxa")
-                    .with("w:w", &total.to_string()),
-            );
-        }
-        super::super::docx::order_table_properties(properties);
-        let check = read_styled(&root, &styles)?;
-        let updated = &check.tables[ti];
-        if let Some(widths) = fit_column_insets(updated, &widths, metadata.autofit)? {
-            let table = table_at(&mut root, &mut ti.clone()).ok_or("表が見つかりません")?;
-            let grid = table.child_ns_mut("tblGrid", W).unwrap();
-            for (column, width) in grid
-                .elements_mut()
-                .filter(|col| col.namespace_uri() == Some(W) && col.local() == "gridCol")
-                .zip(&widths)
-            {
-                column.set("w:w", &width.to_string());
+        // Filling a gap within the current grid must not force a fixed table width.
+        if paste_count != Some(0) {
+            if table.child_ns("tblGrid", W).is_none() {
+                let position=table.children.iter().position(|n|matches!(n,Node::Element(e) if e.local()=="tblPr"&&e.namespace_uri()==Some(W))).map_or(0,|p|p+1);
+                table
+                    .children
+                    .insert(position, Node::Element(table.new_child("tblGrid")));
             }
-            for (row, meta) in table
-                .elements_mut()
-                .filter(|row| row.namespace_uri() == Some(W) && row.local() == "tr")
-                .zip(&updated.rows)
-            {
-                for (cell, info) in row
-                    .elements_mut()
-                    .filter(|cell| cell.namespace_uri() == Some(W) && cell.local() == "tc")
-                    .zip(&meta.cells)
-                {
-                    patch_cell(cell, info.column, info.span, &widths);
-                }
-                let before = meta.cells[0].column;
-                let after = meta.grid_after;
-                patch_omission(row, "gridBefore", "wBefore", before, &widths[..before]);
-                patch_omission(
-                    row,
-                    "gridAfter",
-                    "wAfter",
-                    after,
-                    &widths[widths.len() - after..],
+            let grid_node = table.child_ns_mut("tblGrid", W).unwrap();
+            grid_node.children.retain(
+                |n| !matches!(n,Node::Element(e) if e.namespace_uri()==Some(W)&&e.local()=="gridCol"),
+            );
+            for (i, w) in widths.iter().enumerate() {
+                grid_node.children.insert(
+                    i,
+                    Node::Element(grid_node.new_child("gridCol").with("w:w", &w.to_string())),
                 );
+            }
+            if table.child_ns("tblPr", W).is_none() {
+                table
+                    .children
+                    .insert(0, Node::Element(table.new_child("tblPr")));
+            }
+            let mut row_width_updated = false;
+            if metadata.width.is_none()
+                && let Some(preferred) = table
+                    .elements_mut()
+                    .find(|row| row.namespace_uri() == Some(W) && row.local() == "tr")
+                    .and_then(|row| row.child_ns_mut("tblPrEx", W))
+                    .and_then(|properties| properties.child_ns_mut("tblW", W))
+            {
+                preferred.set("w:type", "dxa");
+                preferred.set("w:w", &total.to_string());
+                row_width_updated = true;
+            }
+            let properties = table.child_ns_mut("tblPr", W).unwrap();
+            properties.remove_ns("tblLayout", W);
+            properties.push(properties.new_child("tblLayout").with("w:type", "fixed"));
+            if metadata.width.is_none()
+                && !row_width_updated
+                && properties
+                    .child_ns("tblW", W)
+                    .is_none_or(|w| !matches!(w.attr("w:type"), Some("dxa" | "pct")))
+            {
+                properties.remove_ns("tblW", W);
+                properties.push(
+                    properties
+                        .new_child("tblW")
+                        .with("w:type", "dxa")
+                        .with("w:w", &total.to_string()),
+                );
+            }
+            super::super::docx::order_table_properties(properties);
+            let check = read_styled(&root, &styles)?;
+            let updated = &check.tables[ti];
+            if let Some(widths) = fit_column_insets(updated, &widths, metadata.autofit)? {
+                let table = table_at(&mut root, &mut ti.clone()).ok_or("表が見つかりません")?;
+                let grid = table.child_ns_mut("tblGrid", W).unwrap();
+                for (column, width) in grid
+                    .elements_mut()
+                    .filter(|col| col.namespace_uri() == Some(W) && col.local() == "gridCol")
+                    .zip(&widths)
+                {
+                    column.set("w:w", &width.to_string());
+                }
+                for (row, meta) in table
+                    .elements_mut()
+                    .filter(|row| row.namespace_uri() == Some(W) && row.local() == "tr")
+                    .zip(&updated.rows)
+                {
+                    for (cell, info) in row
+                        .elements_mut()
+                        .filter(|cell| cell.namespace_uri() == Some(W) && cell.local() == "tc")
+                        .zip(&meta.cells)
+                    {
+                        patch_cell(cell, info.column, info.span, &widths);
+                    }
+                    let before = meta.cells[0].column;
+                    let after = meta.grid_after;
+                    patch_omission(row, "gridBefore", "wBefore", before, &widths[..before]);
+                    patch_omission(
+                        row,
+                        "gridAfter",
+                        "wAfter",
+                        after,
+                        &widths[widths.len() - after..],
+                    );
+                }
             }
         }
     }

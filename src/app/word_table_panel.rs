@@ -422,9 +422,13 @@ impl App {
         let height = values.len();
         let width = values[0].len();
         let missing = (top + height).saturating_sub(table.rows.len());
-        let extra = (left + width).saturating_sub(table.grid.len());
         let anchor = table.paragraphs.start;
-        let grow = missing > 0 || extra > 0;
+        let columns = formats::docx_tables::PasteColumns { rows: top..top + height, right: left + width };
+        let added_columns = table.rows.iter().enumerate()
+            .map(|(i, row)| columns.added_cells(table, i, row))
+            .sum::<usize>();
+        let grow_columns = added_columns > 0;
+        let grow = missing > 0 || grow_columns;
         // Stage both dimensions before writing text. Earlier rows gain
         // paragraphs too, so recover the cursor by grid position afterwards.
         let mut extended;
@@ -433,8 +437,9 @@ impl App {
             if left + width > 63 {
                 return Err("表は63列までです".into());
             }
-            let added = missing * table.rows.last().map_or(0, |r| r.cells.len())
-                + extra * (table.rows.len() + missing);
+            let added = added_columns + missing * table.rows.last().map_or(0, |row| {
+                row.cells.len() + columns.added_cells(table, table.rows.len(), row)
+            });
             if added > 10000 {
                 return Err("一度に追加できるのは10000セルまでです".into());
             }
@@ -444,10 +449,8 @@ impl App {
                     .ok_or("表の末尾に行を追加できません")?;
                 formats::docx_tables::append_paste_rows(&mut extended, last.paragraphs.start, missing)?;
             }
-            if extra > 0 {
-                let edge = table.rows.first().and_then(|r| r.cells.last())
-                    .ok_or("表の右端に列を追加できません")?;
-                formats::docx_tables::append_paste_columns(&mut extended, edge.paragraphs.start, extra)?;
+            if grow_columns {
+                formats::docx_tables::append_paste_columns(&mut extended, target, columns)?;
             }
             let root = formats::word_document(&extended)?.ok_or("表が見つかりません")?;
             expanded = formats::docx_tables::read(&root)?;
@@ -456,7 +459,7 @@ impl App {
             (self.doc(), plan.as_ref())
         };
         let table = table_near(plan, anchor).ok_or("貼り付け先の表がありません")?;
-        let target = if extra > 0 {
+        let target = if grow_columns {
             table.rows.get(top).and_then(|row| row.cells.iter().find(|c| c.column == left))
                 .ok_or("貼り付け先のセルが見つかりません")?.paragraphs.start
         } else {
