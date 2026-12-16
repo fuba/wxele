@@ -45,14 +45,15 @@ def compare(root, windows):
             if cell_output is not None and after != cell_output:
                 raise ValueError(f"{mode}: cell and heading menus printed differently")
             cell_output = after
-            output = folder / "windows.pdf"
-            if output.exists():
-                raise FileExistsError(output)
-            subprocess.run([windows, "--portable-fonts", "--export-print",
-                            folder / "linux.xlsx", output], check=True,
-                           stdin=subprocess.DEVNULL, timeout=60)
-            if pages(output) != [after]:
-                raise ValueError(f"{mode}: Windows and Linux print commands differ")
+            for stage, name in (("source", "windows-source.pdf"), ("linux", "windows.pdf")):
+                output = folder / name
+                if output.exists():
+                    raise FileExistsError(output)
+                subprocess.run([windows, "--portable-fonts", "--export-print",
+                                folder / f"{stage}.xlsx", output], check=True,
+                               stdin=subprocess.DEVNULL, timeout=60)
+                if pages(output) != pages(folder / f"{stage}.pdf"):
+                    raise ValueError(f"{mode} {stage}: Windows and Linux print commands differ")
             print(f"{mode}: E5 moved right {dx:.2f} pt, down {dy:.2f} pt, matching print commands")
 
 

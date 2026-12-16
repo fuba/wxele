@@ -154,6 +154,7 @@ run_case range-drag widths
 run_case range-drag widths-heading
 run_case range-drag heights
 run_case range-drag heights-heading
+run_case range-drag implicit
 run_case range-drag freeze
 run_case range-drag freeze-print
 run_case range-drag freeze-dynamic

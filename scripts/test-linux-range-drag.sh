@@ -29,6 +29,9 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
     rows = ('<row r="1"><c r="A1"><v>7</v></c><c r="B1"><f>A1*3</f><v>21</v></c>'
             '<c r="C1"><f>B1+1</f><v>22</v></c></row>'
             '<row r="2"><c r="A2" t="inlineStr"><is><t>商品</t></is></c></row>')
+    if sys.argv[2] == "implicit":
+        for i, text in enumerate(("東京", "报价", "견적", "Việt", "😀", "END"), 3):
+            rows += f'<row r="{i}"><c r="A{i}" t="inlineStr"><is><t>{text}</t></is></c></row>'
     merges = ""
     if dynamic or sys.argv[2] == "freeze-print":
         rows = ""
@@ -126,7 +129,12 @@ print(f"E5 moved right {dx:.2f} pt, down {dy:.2f} pt")
 PY
     exit 0
 fi
-if [[ $kind == freeze || $kind == freeze-print || $kind == freeze-dynamic ]]; then
+if [[ $kind == implicit || $kind == freeze || $kind == freeze-print || $kind == freeze-dynamic ]]; then
+    fonts=()
+    if [[ -n ${3:-} ]]; then fonts=(--portable-fonts); fi
+    if [[ $kind == implicit && -z ${3:-} ]]; then
+        set -- "$1" "$kind" "$scratch/layout"
+    fi
     if [[ -n ${3:-} ]]; then
         mkdir "$3"
         cp "$book" "$3/source.xlsx"
@@ -204,6 +212,13 @@ PY
     freeze_item 165 201 7
     verify_split "$1" 2 2
     if [[ -n ${3:-} ]]; then cp "$book" "$3/linux.xlsx"; fi
+    if [[ $kind == implicit ]]; then
+        for stage in source linux; do
+            "$1" "${fonts[@]}" --export-print "$3/$stage.xlsx" "$3/$stage.pdf"
+        done
+        python3 -B scripts/compare-implicit-styles.py "$3"
+        exit 0
+    fi
     read_address() {
         printf pending | xclip -selection clipboard
         xdotool mousemove --window "$window" 62 167 click 1 sleep .3 key --delay 130 ctrl+a ctrl+c
