@@ -15,6 +15,7 @@ stop() {
 }
 trap 'stop; rm -rf -- "$scratch"' EXIT
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
+export STAMP_SAVE=revised.xlsx
 export OUT="${2:-$scratch}" PATH="$scratch:$PATH"
 mkdir -p "$OUT"
 OUT=$(realpath "$OUT")
@@ -43,13 +44,13 @@ PY
 cat >"$scratch/zenity" <<'PICKER'
 #!/bin/sh
 for arg do
-    if [ "$arg" = "--save" ]; then echo "$OUT/revised.xlsx"; exit 0; fi
+    if [ "$arg" = "--save" ]; then echo "$OUT/${STAMP_SAVE:-revised.xlsx}"; exit 0; fi
 done
 echo "$OUT/見本.png"
 PICKER
 chmod +x "$scratch/zenity"
 launch() {
-    "$binary" --open "$OUT/original.xlsx" --ribbon "$1" &
+    "$binary" --open "$OUT/${2:-original.xlsx}" --ribbon "$1" &
     app=$!
     window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
     xdotool windowfocus --sync "$window"
@@ -139,4 +140,51 @@ for ref,cell in before['cells'].items():
 for ref,val in {'C9':'156200','F14':'72000','F23':'142000','F24':'14200','F25':'156200'}.items():
     assert after['cells'][ref]['value']==val,ref
 PY
+if [[ ${3:-} == xls ]]; then
+    source scripts/linux-save-check.sh
+    export STAMP_SAVE=legacy.xls
+    book="$OUT/$STAMP_SAVE"
+    [[ ! -e $book && ! -L $book ]]
+    launch ホーム revised.xlsx
+    xdotool key ctrl+shift+s
+    for i in {1..80}; do [[ -s $book ]] && break; sleep .15; done
+    test -s "$book"
+    sleep .6
+    stop
+    launch ホーム legacy.xls
+    select_cell C14
+    xdotool type --delay 130 '7'
+    xdotool key Return
+    sleep .5
+    save_changed_workbook "$book"
+    stop
+    "$binary" --inspect "$book" >"$scratch/legacy.json"
+    "$binary" --export-print "$book" "$scratch/legacy.pdf" | grep '^1 pages,'
+    python3 -B - "$OUT" "$scratch" <<'CHECK'
+from pathlib import Path
+import json, runpy, sys
+out, tmp = map(Path, sys.argv[1:])
+raw = (out/"legacy.xls").read_bytes()
+# For this small fixture the blip fits in one BIFF record. Check the original
+# PNG independently of the app's decoder, plus the required Obj subrecords.
+assert raw.count((out/"見本.png").read_bytes()) == 1
+obj = raw.index(bytes.fromhex("150012000800"))
+assert raw[obj+22:obj+38] == bytes.fromhex("07000200ffff08000200010000000000")
+sheet = json.loads((tmp/"legacy.json").read_text())["content"]["Sheets"][0]
+assert len(sheet["pictures"]) == 1 and sheet["pictures"][0]["name"] == "見本.png"
+assert "C4:D6" in sheet["merges"]
+assert sheet["cells"]["F25"]["value"] == "169400"
+commands = runpy.run_path("scripts/compare-business-prints.py")["commands"]
+def stamp(path):
+    ops = list(commands(path))
+    assert ops[1] == b"0 0 595.28 841.89"
+    i, = [k for k, op in enumerate(ops) if isinstance(op, tuple) and op[0] == "picture"]
+    return list(map(float, ops[i-1].split()[:-1])), ops[i]
+before, seal = stamp(out/"revised.pdf")
+after, printed = stamp(tmp/"legacy.pdf")
+assert seal == printed and seal[3] is not None
+assert max(abs(a-b) for a,b in zip(before, after)) < .25, (before, after)
+print("XLS resave: verified A4, transparency, placement and 169400 total", after)
+CHECK
+fi
 ISOLATED

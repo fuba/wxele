@@ -235,6 +235,7 @@ pub(crate) fn materialize_sheet_edit(doc: &Document) -> Result<Document> {
         for sheet in current {
             if let Some(source) = previous.iter().find(|source| source.name == sheet.name) {
                 sheet.unsupported_xls_charts = source.unsupported_xls_charts;
+                sheet.unsupported_xls_pictures = source.unsupported_xls_pictures;
             }
         }
     }
@@ -261,6 +262,7 @@ pub(crate) fn reload_sheet_edit(doc: &Document, package: Package) -> Result<Docu
                         .is_some_and(|(a, b)| a == b)
             }) {
                 sheet.unsupported_xls_charts = source.unsupported_xls_charts;
+                sheet.unsupported_xls_pictures = source.unsupported_xls_pictures;
             }
         }
     }

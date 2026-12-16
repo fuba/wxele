@@ -22,7 +22,9 @@ struct NoteBody {
 #[derive(Default)]
 pub(super) struct Notes {
     pending: Option<u16>,
-    drawing: Vec<u8>,
+    pub(super) drawing: Vec<u8>,
+    pub(super) picture_objects: BTreeMap<usize, bool>,
+    pub(super) unsupported_picture_object: bool,
     drawing_continues: bool,
     drawing_objects: BTreeMap<usize, u16>,
     bodies: BTreeMap<u16, NoteBody>,
@@ -46,6 +48,17 @@ impl Notes {
             }
             0x005d => {
                 self.pending = None;
+                if data.starts_with(&[0x15, 0, 0x12, 0, 8, 0]) {
+                    // A linked or embedded OLE object can carry a preview bitmap.
+                    // Rendering the preview does not preserve the object's data.
+                    let simple = data.len() == 38
+                        && data[22..26] == [7, 0, 2, 0]
+                        && data[28..32] == [8, 0, 2, 0]
+                        && word(data, 32)? & !1 == 0
+                        && data[34..] == [0; 4];
+                    let old = self.picture_objects.insert(self.drawing.len(), word(data, 8)? & 0x10 == 0);
+                    self.unsupported_picture_object |= !simple || !follows_drawing || old.is_some();
+                }
                 if data.starts_with(&[0x15, 0, 0x12, 0, 0x19, 0]) {
                     let object = word(data, 6)?;
                     self.pending = Some(object);
@@ -370,7 +383,7 @@ pub(super) fn drawing_anchors(
         .collect()
 }
 
-fn sheet_anchor(data: &[u8], sheet: &Sheet) -> Option<DrawingAnchor> {
+pub(super) fn sheet_anchor(data: &[u8], sheet: &Sheet) -> Option<DrawingAnchor> {
     let point = |i| {
         let column = u32::from(word(data, i).ok()?) + 1;
         let row = u32::from(word(data, i + 4).ok()?) + 1;

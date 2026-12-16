@@ -9,6 +9,8 @@ pub(in crate::formats) struct Writer {
     drawings: u16,
     shapes: u32,
     last_id: u32,
+    images: Vec<(std::sync::Arc<Vec<u8>>, u32)>,
+    image_ids: std::collections::HashMap<std::sync::Arc<Vec<u8>>, u32>,
 }
 
 fn words(values: impl IntoIterator<Item = u16>) -> Vec<u8> {
@@ -32,9 +34,9 @@ fn art(version: u16, kind: u16, payload: &[u8]) -> Vec<u8> {
 }
 
 impl Writer {
-    pub(in crate::formats) fn global(&self, out: &mut Vec<u8>) {
+    pub(in crate::formats) fn global(&self, out: &mut Vec<u8>) -> Result<()> {
         if self.drawings == 0 {
-            return;
+            return Ok(());
         }
         let mut drawing_group = dwords([
             self.last_id + 1,
@@ -45,10 +47,84 @@ impl Writer {
         for &(drawing, count) in &self.clusters {
             drawing_group.extend(dwords([drawing, count]));
         }
-        let data = art(0xf, 0xf000, &art(0, 0xf006, &drawing_group));
+        let mut group = art(0, 0xf006, &drawing_group);
+        if !self.images.is_empty() {
+            let mut store = Vec::new();
+            for (image, refs) in &self.images {
+                store.extend(crate::formats::xls_print::header_pictures::write::blip(image, *refs)?);
+            }
+            group.extend(art((self.images.len() as u16) << 4 | 0xf, 0xf001, &store));
+        }
+        let data = art(0xf, 0xf000, &group);
         for (index, chunk) in data.chunks(LIMIT).enumerate() {
             record(if index == 0 { 0x00eb } else { 0x003c }, chunk, out);
         }
+        Ok(())
+    }
+
+    fn picture_shape(&mut self, sheet: &Sheet, picture: &Picture, id: u32) -> Result<Vec<u8>> {
+        if picture.grayscale == Some(true) || picture.color_pipeline.is_some()
+            || !picture.alpha_effects.is_empty() || !picture.alpha_multipliers.is_empty()
+            || !picture.bilevel_thresholds.is_empty()
+        {
+            return Err("画像の色・透明度の効果を保持するには XLSX で保存してください".into());
+        }
+        let index = if let Some(&index) = self.image_ids.get(&picture.data) {
+            self.images[index as usize - 1].1 += 1;
+            index
+        } else {
+            if self.images.len() >= 4095 {
+                return Err("XLS の画像数が上限を超えています".into());
+            }
+            crate::pictures::dimensions(&picture.data)?;
+            self.images.push((picture.data.clone(), 1));
+            let index = self.images.len() as u32;
+            self.image_ids.insert(picture.data.clone(), index);
+            index
+        };
+        let flags = 0xa00 | u32::from(picture.flip_horizontal) << 6
+            | u32::from(picture.flip_vertical) << 7;
+        let mut shape = art(0x4b2, 0xf00a, &dwords([id, flags]));
+        let name: Vec<_> = picture.name.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+        let mut props = Vec::new();
+        let mut property = |key: u16, value: u32| {
+            props.extend(key.to_le_bytes());
+            props.extend(value.to_le_bytes());
+        };
+        if !picture.rotation.is_finite() || picture.crop.iter().any(|v| !v.is_finite() || v.abs() >= 32768.) {
+            return Err("XLS の画像の回転・トリミングが不正です".into());
+        }
+        if picture.rotation != 0. {
+            property(4, (picture.rotation.rem_euclid(360.) * 65536.).round() as u32);
+        }
+        for (key, side) in (256..=259).zip([1, 3, 0, 2]) {
+            if picture.crop[side] != 0. {
+                property(key, (picture.crop[side] * 65536.).round() as i32 as u32);
+            }
+        }
+        property(0x4104, index);
+        property(0x8380, name.len() as u32);
+        property(0x03bf, 0x0002_0000 | (u32::from(picture.hidden) << 1));
+        let count = props.len() as u16 / 6;
+        props.extend(name);
+        shape.extend(art((count << 4) | 3, 0xf00b, &props));
+        let points = crate::formats::xls_charts::embedded_anchor(sheet, picture.anchor.clone())?;
+        let mut anchor = client_anchor(sheet, points)?;
+        anchor[0] = match picture.anchor {
+            DrawingAnchor::TwoCell { .. } => 0,
+            DrawingAnchor::OneCell { .. } => 2,
+            DrawingAnchor::Absolute { .. } => 3,
+        };
+        if super::sheet_anchor(&anchor, sheet).is_none() {
+            return Err("画像の配置を XLS の精度で表現できません".into());
+        }
+        shape.extend(art(0, 0xf010, &anchor));
+        shape.extend(art(0, 0xf011, &[]));
+        let result = art(0xf, 0xf004, &shape);
+        if result.len() > LIMIT - 128 {
+            return Err("XLS の画像名が長すぎます".into());
+        }
+        Ok(result)
     }
 
     pub(in crate::formats) fn sheet(
@@ -58,10 +134,10 @@ impl Writer {
         charts: &[crate::formats::xls_charts::EmbeddedChart],
         out: &mut Vec<u8>,
     ) -> Result<()> {
-        if sheet.legacy_notes.is_empty() && charts.is_empty() {
+        if sheet.legacy_notes.is_empty() && charts.is_empty() && sheet.pictures.is_empty() {
             return super::super::xls_print::write_header_pictures(&sheet.xls_header_pictures, out);
         }
-        let count = u16::try_from(sheet.legacy_notes.len() + charts.len())
+        let count = u16::try_from(sheet.legacy_notes.len() + charts.len() + sheet.pictures.len())
             .map_err(|_| "XLS の描画オブジェクト数が上限を超えています")?;
         if self.drawings >= 0xffe {
             return Err("XLS の注釈付きシート数が上限を超えています".into());
@@ -127,7 +203,16 @@ impl Writer {
             payload.extend(art(0, 0xf011, &[]));
             chart_shapes.push(art(0xf, 0xf004, &payload));
         }
+        let mut pictures: Vec<_> = sheet.pictures.iter().collect();
+        pictures.sort_by_key(|p| p.z_order);
+        let mut picture_shapes = Vec::new();
+        for (index, picture) in pictures.into_iter().enumerate() {
+            let object = (sheet.legacy_notes.len() + charts.len() + index + 1) as u16;
+            let shape = self.picture_shape(sheet, picture, first + u32::from(object))?;
+            picture_shapes.push((object, picture.skip_print, shape));
+        }
         let group_len = root.len()
+            + picture_shapes.iter().map(|(_, _, shape)| shape.len()).sum::<usize>()
             + chart_shapes.iter().map(Vec::len).sum::<usize>()
             + shapes
                 .iter()
@@ -165,6 +250,17 @@ impl Writer {
             obj.resize(26, 0);
             record(0x005d, &obj, out);
             out.extend(records);
+        }
+        for (object, skip_print, shape) in picture_shapes {
+            prefix.extend(shape);
+            record(0x00ec, &prefix, out);
+            prefix.clear();
+            let flags = 0x4001 | (u16::from(!skip_print) << 4);
+            let mut obj = words([0x15, 0x12, 8, object, flags]);
+            obj.resize(22, 0);
+            // FtCf, FtPioGrbit (embedded picture, no link), FtEnd.
+            obj.extend(words([7, 2, 0xffff, 8, 2, 1, 0, 0]));
+            record(0x005d, &obj, out);
         }
         super::super::xls_print::write_header_pictures(&sheet.xls_header_pictures, out)?;
         out.extend(metadata);

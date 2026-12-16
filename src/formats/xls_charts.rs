@@ -3068,7 +3068,7 @@ impl BinaryChart {
 
 pub(super) type EmbeddedChart = ([AnchorPoint; 2], bool, Vec<u8>);
 
-fn embedded_anchor(sheet: &Sheet, anchor: DrawingAnchor) -> Result<[AnchorPoint; 2]> {
+pub(super) fn embedded_anchor(sheet: &Sheet, anchor: DrawingAnchor) -> Result<[AnchorPoint; 2]> {
     let [x, y, width, height] = anchor.bounds(sheet).ok_or("XLS グラフの配置が不正です")?;
     if let DrawingAnchor::TwoCell { from, to } = anchor {
         return Ok([from, to]);

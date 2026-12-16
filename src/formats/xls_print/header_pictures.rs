@@ -1,5 +1,6 @@
 //! Embedded OfficeArt images used by BIFF8 HFPicture records.
 pub(in crate::formats) mod write;
+pub(super) mod sheet;
 use crate::header_footer::InlineImage;
 use crate::model::HeaderImageEdit;
 
@@ -69,7 +70,7 @@ fn image_bytes(mut entry: Record<'_>) -> Option<&[u8]> {
     entry.data.get(offset..)
 }
 
-fn property_values(record: Record<'_>, strict: bool) -> Option<(String, usize, f32, [i32; 4])> {
+fn property_values(record: Record<'_>, strict: bool, worksheet: bool) -> Option<(String, usize, f32, [i32; 4])> {
     let (table, mut complex) = record
         .data
         .split_at_checked(6 * usize::from(record.instance))?;
@@ -88,7 +89,7 @@ fn property_values(record: Record<'_>, strict: bool) -> Option<(String, usize, f
         if flags & 0x8000 != 0 {
             let (data, rest) = complex.split_at_checked(value as usize)?;
             complex = rest;
-            if id == 896 && data.len() % 2 == 0 {
+            if (id == 896 || worksheet && id == 261 && name.is_none()) && data.len() % 2 == 0 {
                 let units: Vec<u16> = data
                     .chunks_exact(2)
                     .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
@@ -107,7 +108,7 @@ fn property_values(record: Record<'_>, strict: bool) -> Option<(String, usize, f
             crop[side] = value as i32;
         }
     }
-    Some((name?, blip?, rotation, crop))
+    Some((name.unwrap_or_default(), blip?, rotation, crop))
 }
 
 struct Picture<'a> {
@@ -172,7 +173,7 @@ fn parse_picture<'a>(
     while !data.is_empty() {
         let child = next(&mut data)?;
         match child.kind {
-            PROPERTIES if values.is_none() => values = property_values(child, strict),
+            PROPERTIES if values.is_none() => values = property_values(child, strict, false),
             HEADER_ANCHOR if size.is_none() && child.data.len() == 8 => {
                 let width = i32::from_le_bytes(child.data[..4].try_into().ok()?);
                 let height = i32::from_le_bytes(child.data[4..].try_into().ok()?);

@@ -353,6 +353,9 @@
 
 ## 0.3 の現状
 
+- 2026-12-17 Linux 仮想画面で見積書 C4:D6 に透過印影を挿入し、XLSX 別名保存、XLS 変換、再読込、数量変更、XLS 上書きを確認。税込169,400円、A4 1ページ、透過マスク一致。印影の幅は64.350 ptから64.328 ptに丸められた。再検査は `bash scripts/test-linux-stamped-estimate.sh 実行ファイル "" xls`。Windows・macOSと実機印刷は未確認。
+- [Apache POI の SimpleWithImages.xls](https://github.com/apache/poi/blob/f66927954a29cf1f5b86614fdf1816e6321c8aea/test-data/spreadsheet/SimpleWithImages.xls) を使い、`python3 scripts/check-xls-pictures.py 実行ファイル SimpleWithImages.xls` で JPEG・PNG の元データ、セルに追従する配置と未対応の WMF・EMF の警告を確認。外部ブックは配布物に含めない。
+
 - 58546ade の Windows・Linux x64 配布版で、同梱フォントと ja-JP を使い、PDF 61件の描画命令とプレビュー画像184枚が一致。別途、XLSX の B4:J131 で非表示行・列を除く先頭2行・2列を反復し、21行目とG列の後で手動改ページした8ページの描画命令も両OSで一致。Linux の scripts/test-linux-print-fit.sh の selection-titles で全セルの出力順と22・23行目の非表示を検証。実機印刷と macOS はこの確認に含まない。
 
 - b15381e2 の Windows・Linux x64 ビルドで、同じフォントと ja-JP を使い scripts/compare-print-criteria.py を実行。動的印刷範囲の編集前後16件と5行単位で印刷する帳票4件で、各OSのPDF計24ページの描画命令が一致。明細5・6・10・11件で1・2・2・3ページになり、各ページに見出しを反復し、範囲外の行が含まれないことも確認。実機での印刷と macOS は未検証。

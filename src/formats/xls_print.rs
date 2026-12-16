@@ -779,9 +779,15 @@ pub(super) fn read(b: &[u8], sheets: &mut [Sheet]) -> Result<WorkbookPrintMetada
     let mut primary_window = None;
     let mut warnings = Vec::new();
     let mut header_picture_groups = Vec::new();
+    let mut drawing_group = Vec::new();
+    let mut in_group = false;
     loop {
         let (id, data) = next(b, &mut pos)?;
         fonts.global(id, data)?;
+        in_group = id == 0x00eb || (in_group && id == 0x003c);
+        if in_group {
+            drawing_group.extend_from_slice(data);
+        }
         if id == 0x0809 && word(data, 0)? != 0x0600 {
             return Ok((
                 vec![],
@@ -831,6 +837,8 @@ pub(super) fn read(b: &[u8], sheets: &mut [Sheet]) -> Result<WorkbookPrintMetada
             break;
         }
     }
+    let assets = header_pictures::sheet::images(&drawing_group);
+    drop(drawing_group);
     let active_sheet = primary_window
         .and_then(|(_, index, _)| offsets.get(index))
         .filter(|(_, kind, _)| matches!(*kind, 0 | 2))
@@ -1341,6 +1349,11 @@ pub(super) fn read(b: &[u8], sheets: &mut [Sheet]) -> Result<WorkbookPrintMetada
             .active_cell
             .zip(selection_area)
             .and_then(|(active, area)| grid_selection_endpoint(sheet, active, area, (65_536, 256)));
+        header_pictures::sheet::load(sheet, &assets, &notes.drawing, &notes.picture_objects);
+        sheet.unsupported_xls_pictures |= notes.unsupported_picture_object;
+        if sheet.unsupported_xls_pictures {
+            warnings.push(format!("{}: 一部の画像または画像効果を再現できません。元の XLS は保存できません。", sheet.name));
+        }
         sheet.legacy_notes = notes.finish(sheet, &fonts)?;
         if sheet.view_origin == Some((1, 1)) && sheet.active_cell.unwrap_or((1, 1)) == (1, 1) {
             sheet.view_origin = None;

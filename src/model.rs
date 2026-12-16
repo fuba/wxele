@@ -2035,6 +2035,8 @@ pub struct Sheet {
     pub(crate) pending_filter_rows: BTreeSet<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) unsupported_xls_charts: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) unsupported_xls_pictures: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     // An empty string records deletion of the source extension until save.
     pub(crate) extended_conditional_xml: Option<String>,
@@ -2397,6 +2399,7 @@ impl Sheet {
             pending_table_filter: false,
             pending_filter_rows: BTreeSet::new(),
             unsupported_xls_charts: false,
+            unsupported_xls_pictures: false,
             extended_conditional_xml: None,
             extended_bar_rules: vec![],
             conditional_cells: std::sync::Arc::new(BTreeMap::new()),

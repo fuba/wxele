@@ -3378,9 +3378,11 @@ fn write_xls_with_notes(doc: &mut Document, path: &Path) -> Result<()> {
     if sheets.iter().any(Sheet::has_extended_conditional) {
         return Err("条件付き書式を保持するには XLSX で保存してください。".into());
     }
+    if let Some(sheet) = sheets.iter().find(|sheet| sheet.unsupported_xls_pictures) {
+        return Err(format!("{}: 元の画像や画像効果を保持できないため XLS 保存を中止しました。", sheet.name));
+    }
     if sheets.iter().any(|sheet| {
-        !sheet.pictures.is_empty()
-            || !sheet.shapes.is_empty()
+        !sheet.shapes.is_empty()
             || !sheet.grouped_charts.is_empty()
             || !sheet.grouped_pictures.is_empty()
             || !sheet.grouped_shapes.is_empty()
@@ -3828,7 +3830,7 @@ fn write_xls_with_notes(doc: &mut Document, path: &Path) -> Result<()> {
     }) {
         super::xls_print::write_header_pictures(&doc.xls_header_picture_groups, &mut global)?;
     }
-    notes.global(&mut global);
+    notes.global(&mut global)?;
     strings.write(&mut global);
     record(0x000A, &[], &mut global);
     let mut off = global.len();

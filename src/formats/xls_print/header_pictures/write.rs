@@ -36,13 +36,13 @@ fn fragments(kind: u8, data: &[u8]) -> Vec<Vec<u8>> {
         .collect()
 }
 
-fn blip(data: &[u8], refs: u32) -> Result<Vec<u8>> {
+pub(in crate::formats) fn blip(data: &[u8], refs: u32) -> Result<Vec<u8>> {
     let (format, kind, flags) = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
         (6, 0xf01e, 0x6e00)
     } else if data.starts_with(b"\xff\xd8\xff") {
         (5, 0xf01d, 0x46a0)
     } else {
-        return Err("XLS のヘッダー／フッター画像は PNG または JPEG で指定してください".into());
+        return Err("XLS の画像は PNG または JPEG で指定してください".into());
     };
     let uid = Md4::digest(data);
     let mut bytes = Vec::from(uid.as_slice());
