@@ -78,6 +78,9 @@
 
 ### 2026-12-16 の配布版検証
 
+- 99a4f999 の Windows・Linux x64 配布版で G2# の印刷範囲を検証。SEQUENCE の連番と、2表を VSTACK・SORT・TAKE でまとめる多言語の売上表で、A1 を 4 から 2 に変更。Windows は4行の保存版を開き直してから2行に変更。両 OS で XLSX の数式、展開領域、計算値、縮小後の不要な値の消去を確認。4ケースの PDF 描画命令とプレビュー PNG が一致。既存比較の PDF 37件と PNG 71枚も一致。数式バーの Tab 補完は Linux で確認。macOS と他社製品での再現性は未検証。
+  - WSL で `kind=sequence` と `kind=sales` それぞれに新規の出力先を用意し、`bash scripts/test-linux-spill-print.sh "$linux" "$kind" "$folder"` の後に `python3 -B scripts/compare-spill-print.py windows "$kind" "$folder" "$bundle" "$driver"` を実行。出力先、展開した Windows 版、isolated-windows.rs の実行ファイルはチェックアウトからの相対パスを指定。
+
 - 24794b97 の Windows・Linux x64 配布版で、列幅と行高を連続ドラッグしてから2回取り消し、2回やり直す操作を検証。旧版 59b98b89 では一度で両方戻る現象を両 OS で再現。修正版で保存した XLSX の A 列幅と1行目の高さは (25,48) → (25,30) → (21,30) → (25,30) → (25,48)。C3 の数式を保持し、E5 の印刷位置と各段階の PDF 描画命令も両 OS で一致。既存の印刷比較37件・プレビュー71枚も一致。macOS は未検証。
   - 再検証は WSL で `bash scripts/test-linux-range-drag.sh "$linux" resize "$folder"` を実行後、`python3 -B scripts/compare-resize-history.py "$folder" "$bundle" "$driver"`。Windows 側は独立したウィンドウステーションで実行し、各段階を元のブックから再現する。新規の出力先、Windows 版の展開先、isolated-windows.rs の実行ファイルはチェックアウトからの相対パスを指定する。
 
