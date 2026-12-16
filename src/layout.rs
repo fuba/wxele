@@ -2948,18 +2948,21 @@ fn build_pages(
                     settings.repeat_rows.clear();
                     settings.repeat_columns.clear();
                     if let PrintScope::ScaledSelection { repeat: [rows, cols], .. } = scope {
-                        if rows > 5 || cols > 5 || u32::from(rows) > bottom - top
-                            || u32::from(cols) > right - left
-                        {
-                            return Err("繰り返し見出しは選択範囲の明細を残して5行・5列まで指定できます".into());
-                        }
                         if rows > 0 {
-                            settings.repeat_rows = PrintRegion::Rows(top, top + u32::from(rows) - 1)
-                                .reference(false);
+                            let visible = |&row: &u32| s.row_height(row) > 0.;
+                            let (first, last) = if s.has_sparse_visible_rows() {
+                                let indices = s.heights.range(top..=bottom).map(|(&row, _)| row);
+                                selection_title_span(indices.filter(visible), rows)?
+                            } else {
+                                selection_title_span((top..=bottom).filter(visible), rows)?
+                            };
+                            settings.repeat_rows = PrintRegion::Rows(first, last).reference(false);
                         }
                         if cols > 0 {
-                            settings.repeat_columns = PrintRegion::Columns(left, left + u32::from(cols) - 1)
-                                .reference(false);
+                            let visible = (left..=right).filter(|&col| !s.column_hidden(col));
+                            let (first, last) = selection_title_span(visible, cols)?;
+                            settings.repeat_columns =
+                                PrintRegion::Columns(first, last).reference(false);
                         }
                     }
                     settings.unsupported_print_titles.clear();
@@ -8787,6 +8790,23 @@ fn print_selection_counts_visible_cells_after_expanding_all_merges() {
         selection_area(&sheet, selected, limits).unwrap(),
         (1, 1, 1001, 1000),
     );
+}
+
+fn selection_title_span(
+    mut visible: impl Iterator<Item = u32>,
+    count: u8,
+) -> Result<(u32, u32)> {
+    const ERROR: &str = "表示中の明細を残して、繰り返し見出しを5行・5列まで指定できます";
+    if !(1..=5).contains(&count) {
+        return Err(ERROR.into());
+    }
+    let first = visible.next().ok_or(ERROR)?;
+    let mut last = first;
+    for _ in 1..count {
+        last = visible.next().ok_or(ERROR)?;
+    }
+    visible.next().ok_or(ERROR)?;
+    Ok((first, last))
 }
 
 pub(crate) fn selection_area(

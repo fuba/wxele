@@ -24851,6 +24851,48 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn selection_titles_skip_hidden_rows_and_columns_and_require_visible_detail() {
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+        let sheet = &mut sheets[0];
+        sheet.print.fit_width = false;
+        sheet.hidden_rows.extend([4, 6]);
+        sheet.hidden_columns.extend([3, 5]);
+        for (r, c, label) in [
+            (4, 4, "隠行"), (5, 3, "隠列"), (6, 6, "隠行"), (7, 5, "隠列"),
+            (5, 4, "甲"), (5, 6, "乙"), (7, 4, "丙"), (7, 6, "丁"), (140, 20, "末尾"),
+        ] {
+            sheet.ensure_cell(r, c).input = label.into();
+        }
+        app.doc_mut().recalculate();
+        app.sync_cell();
+        app.select_cells((4, 3), (140, 20));
+        let _ = app.update(Message::PreviewTarget(PrintTarget::Selection));
+        let _ = app.update(Message::SelectionTitles(false, 2));
+        let _ = app.update(Message::SelectionTitles(true, 2));
+        assert_eq!(app.selection_titles, [2, 2]);
+        assert!(app.pages.len() > 3);
+        for page in &app.pages {
+            let text = page.draws.iter().filter_map(|draw| match draw {
+                layout::Draw::Glyph(glyph) => Some(glyph.unicode.as_str()),
+                _ => None,
+            }).collect::<String>();
+            assert!(!text.contains('隠'));
+            for label in ['甲', '乙', '丙', '丁'] {
+                assert_eq!(text.matches(label).count(), 1, "{text}");
+            }
+        }
+        app.select_cells((4, 3), (8, 7));
+        let _ = app.update(Message::PreviewTarget(PrintTarget::Selection));
+        let _ = app.update(Message::SelectionTitles(false, 2));
+        let _ = app.update(Message::SelectionTitles(true, 2));
+        assert_eq!(app.selection_titles, [2, 2]);
+        let _ = app.update(Message::SelectionTitles(false, 3));
+        let _ = app.update(Message::SelectionTitles(true, 3));
+        assert_eq!(app.selection_titles, [2, 2]);
+    }
+
+    #[test]
     fn selection_paper_is_transient_for_print_and_pdf() {
         for read_only in [false, true] {
             let mut app = app();

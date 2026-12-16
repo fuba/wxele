@@ -109,7 +109,7 @@ CHECK_PAPER
             "$binary" --export-print "$book" "$scratch/$area.pdf" --selection "$area" \
                 --selection-repeat-rows 1 --selection-repeat-columns 1
         done
-        python3 - "$scratch" <<'CHECK_TITLES'
+        python3 - "$scratch" "$binary" "$book" <<'CHECK_TITLES'
 from pathlib import Path
 import runpy, sys
 root = Path(sys.argv[1])
@@ -125,6 +125,44 @@ assert len(offset) >= 4 and all(s.startswith("R003C02") for s in offset)
 assert all("C01" not in s and "項目" not in s for s in offset)
 assert "R130C02" in offset[-1] and offset[-1].endswith("R130C10")
 print("Repeated selection titles verified on", len(printed), "and", len(offset), "pages")
+book = Path(sys.argv[3])
+if book.suffix == ".xlsx":
+    import subprocess, zipfile
+    from xml.etree import ElementTree as ET
+    hidden = root / "hidden.xlsx"
+    with zipfile.ZipFile(book) as src, zipfile.ZipFile(hidden, "w") as dst:
+        for name in src.namelist():
+            data = src.read(name)
+            if name == "xl/worksheets/wxele-sheet1.xml":
+                ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+                ET.register_namespace("", ns)
+                sheet = ET.fromstring(data)
+                rows = sheet.find(f"{{{ns}}}sheetData")
+                for n in (4, 6):
+                    rows.find(f'{{{ns}}}row[@r="{n}"]').set("hidden", "1")
+                cols = ET.Element(f"{{{ns}}}cols")
+                sheet.insert(list(sheet).index(rows), cols)
+                for n in ("2", "4"):
+                    ET.SubElement(cols, f"{{{ns}}}col", min=n, max=n, hidden="1")
+                ET.SubElement(cols, f"{{{ns}}}col", min="6", max="10", width="22", customWidth="1")
+                data = ET.tostring(sheet, encoding="utf-8")
+            dst.writestr(name, data)
+    export = [sys.argv[2], "--export-print", hidden]
+    subprocess.run(export + [root / "visible.pdf", "--selection", "B4:J131",
+                   "--selection-repeat-rows", "2", "--selection-repeat-columns", "2"], check=True)
+    visible = read("visible")
+    assert len(visible) >= 4 and visible[-1].endswith("R130C10")
+    for page in visible:
+        for title in ("R004C03", "R004C05", "R006C03", "R006C05"):
+            assert page.count(title) == 1, (title, page[:90])
+        assert not any(x in page for x in ("R003C", "R005C", "C01", "C02", "C04", "項目"))
+    for axis in ("rows", "columns"):
+        invalid = root / "invalid.pdf"
+        result = subprocess.run(export + [invalid, "--selection", "B4:E7",
+                                "--selection-repeat-" + axis, "2"], capture_output=True)
+        assert result.returncode and not invalid.exists(), axis
+    print("Visible selection titles verified on", len(visible), "pages")
+
 CHECK_TITLES
         sha256sum -c "$scratch/before"
         exit 0
