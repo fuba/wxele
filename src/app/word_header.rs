@@ -64,7 +64,7 @@ impl App {
         }
     }
     pub(super) fn reset_word_header_group(&mut self) {
-        self.tabs[self.active].last_edit = Instant::now() - std::time::Duration::from_secs(3);
+        self.tabs[self.active].last_grouped_edit = None;
     }
     pub(super) fn word_header_target(&self) -> Target {
         Target {

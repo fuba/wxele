@@ -88,7 +88,7 @@ impl App {
         self.preview = false;
         // The next insertion starts a new history group, without modifying the
         // document or creating an empty undo step for a toolbar-only action.
-        self.tabs[self.active].last_edit = Instant::now() - std::time::Duration::from_secs(3);
+        self.tabs[self.active].last_grouped_edit = None;
         self.sync_paragraph_format();
         self.status = "次に入力する文字の書式を設定しました".into();
     }

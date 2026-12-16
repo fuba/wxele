@@ -26465,6 +26465,50 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn resizing_after_paste_undoes_each_drag_on_the_original_sheet() {
+        use crate::sheet_edit::Axis::{Column, Row};
+        let mut app = app();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { unreachable!() };
+        sheets.push(Sheet::new("別シート"));
+        let original = (sheets[0].widths.clone(), sheets[0].heights.clone());
+        let _ = app.update(Message::GridSelect(4, 2));
+        let _ = app.update(Message::Pasted(Some("東京".into())));
+        let history = app.tabs[app.active].undo.len();
+        let _ = app.update(Message::GridResizeDimension(Column, 2, 137.));
+        let _ = app.update(Message::GridResizeDimension(Row, 4, 46.));
+        let _ = app.update(Message::GridResizeDimension(Row, 4, 46.));
+        assert_eq!(app.tabs[app.active].undo.len(), history + 2);
+        let _ = app.update(Message::SlideSelect(1));
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.sheet, 0);
+        let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+        assert_eq!(sheets[0].heights, original.1);
+        assert_eq!(sheets[0].widths.get(&2), Some(&137.));
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+        assert_eq!(sheets[0].widths, original.0);
+        assert_eq!(sheets[0].cell(4, 2).unwrap().input, "東京");
+        let _ = app.update(Message::Redo);
+        let _ = app.update(Message::Redo);
+        let Content::Sheets(sheets) = &app.doc().content else { unreachable!() };
+        assert_eq!(sheets[0].widths.get(&2), Some(&137.));
+        assert_eq!(sheets[0].heights.get(&4), Some(&46.));
+    }
+
+    #[test]
+    fn grouped_edits_stop_at_save_and_standalone_commands() {
+        let mut tab = Tab::new(Document::new(Kind::Spreadsheet));
+        tab.checkpoint(false);
+        tab.checkpoint(true);
+        tab.checkpoint(true);
+        assert_eq!(tab.undo.len(), 2);
+        tab.doc.dirty = false;
+        tab.checkpoint(true);
+        assert_eq!(tab.undo.len(), 3);
+        assert!(tab.doc.dirty);
+    }
+
+    #[test]
     fn dragging_a_selected_column_boundary_resizes_visible_columns_in_one_undo() {
         use crate::sheet_edit::Axis;
         let mut app = app();
@@ -32599,6 +32643,19 @@ mod format_editor_tests {
         assert!(app.build_preview_for(false), "{}", app.status);
         assert!(has(&app, "先"));
         assert!(!has(&app, "前"));
+    }
+
+    #[test]
+    fn rejected_legacy_header_code_leaves_history_and_saved_state_untouched() {
+        let mut app = app();
+        app.doc_mut().path = Some(PathBuf::from("headers.xls"));
+        app.settings_mut().header = "表".repeat(254);
+        app.doc_mut().dirty = false;
+        let history = app.tabs[0].undo.len();
+        let _ = app.update(Message::HeaderCode("&B"));
+        assert_eq!(app.settings().header, "表".repeat(254));
+        assert_eq!(app.tabs[0].undo.len(), history);
+        assert!(!app.doc().dirty);
     }
 
     #[test]
@@ -44888,7 +44945,7 @@ struct Tab {
     pivot_page_draft: Option<(PivotPageTarget, Vec<usize>)>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
-    last_edit: Instant,
+    last_grouped_edit: Option<Instant>,
 }
 #[derive(Debug, Clone)]
 struct PreviewReturn {
@@ -44931,7 +44988,7 @@ impl Tab {
             pivot_page_draft: None,
             undo: vec![],
             redo: vec![],
-            last_edit: Instant::now() - std::time::Duration::from_secs(3),
+            last_grouped_edit: None,
         }
     }
     fn snapshot(&self) -> Snapshot {
@@ -44968,14 +45025,17 @@ impl Tab {
         }
     }
     fn checkpoint(&mut self, group: bool) {
-        if !group || self.last_edit.elapsed().as_millis() > 700 {
+        // Only consecutive grouped edits may share a snapshot. Saving ends a group.
+        let continuing = group && self.doc.dirty
+            && self.last_grouped_edit.is_some_and(|last| last.elapsed().as_millis() <= 700);
+        if !continuing {
             self.undo.push(self.snapshot());
             if self.undo.len() > 64 {
                 self.undo.remove(0);
             }
         }
         self.redo.clear();
-        self.last_edit = Instant::now();
+        self.last_grouped_edit = group.then(Instant::now);
         self.doc.dirty = true;
     }
 }
@@ -55789,7 +55849,7 @@ impl App {
                     tab.doc.slide_size = s.slide_size;
                     tab.doc.slide_right_to_left = s.slide_right_to_left;
                     tab.doc.dirty = true;
-                    tab.last_edit = Instant::now() - std::time::Duration::from_secs(3);
+                    tab.last_grouped_edit = None;
                     tab.doc.recalculate();
                     let origin_id = tab.id.clone();
                     if let Some(index) = active_sheet {
@@ -71673,7 +71733,7 @@ impl App {
         }) {
             return;
         }
-        self.checkpoint(true);
+        self.checkpoint_sheet_selection();
         let sheet = self.sheet;
         if let Content::Sheets(sheets) = &mut self.doc_mut().content {
             let sheet = &mut sheets[sheet];
@@ -72224,8 +72284,8 @@ impl App {
             self.status = "ヘッダー/フッターが64KiBを超えます".into();
             return Task::none();
         }
-        // Start a new undo step for each ribbon insertion.
-        self.checkpoint(false);
+        // The header handler takes a snapshot only after validating the new text.
+        self.tabs[self.active].last_grouped_edit = None;
         let _ = self.update(if self.header_edit_footer {
             Message::Footer(value)
         } else {
