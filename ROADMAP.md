@@ -80,6 +80,9 @@
 
 ### 2026-12-16 の配布版検証
 
+- a43ee7c8 の Windows・Linux x64 配布版を同梱フォント、ja-JP で照合。PDF 61件の描画命令、印刷プレビュー PNG 184枚が一致。Linux 配布版の仮想画面では表示セルのコピーと値貼付、保存済みフィルター、結合欄の一括入力、結合裏の値を含む選択集計と削除、結合セルと保護シートの検索・置換を確認。
+- Windows の専用ウィンドウステーションで `scripts/test-windows-isolated.py --merged-entry-only` 相当のテストを実施。61acaa64 では編集が確定せず、a43ee7c8 では見積書 A3:F7 の XLSX 11欄・XLS 10欄に Ctrl+Enter で 7 を入力し、保存後に再読込。2回成功し、A4 縦1ページの PDF では入力した個数と税込143,000円を確認。Windows で保存した同じファイルを Linux で PDF 出力し、XLSX 2,802件、XLS 2,916件の描画命令が一致した。Windows での相対参照の一括入力、macOS、Excel での再読込、実機印刷は未確認。
+
 - 501f8b06 の Windows x64・Linux x64 配布版で印刷命令61件、プレビュー184枚が一致。Linux の仮想画面で空の出力先を `WXELE_EDITED_TABLE_DIR` に設定し、`bash scripts/test-linux-auto-sum.sh 実行ファイル separated` と `bash scripts/test-linux-word-paste-table.sh 実行ファイル widen` で検査用の3ファイルを作る。編集済み資料に加え、配布版検査に `-SeparatedSums -WidenedTables`、比較に `--separated-sums --widened-tables` を指定する。XLSX は離れた列の合計式、数量5、金額1050、間の「税込」を確認。DOCX・DOC は102行の表を3列から5列に広げ、前後の明細、担当者名、ルビ、反復見出し、4ページの印刷命令を照合した。Windows は画面を開かずに検査。macOS、実機印刷、Microsoft Office との照合は未確認。
 
 - 01e1179e の Windows x64・Linux x64 配布版で印刷命令58件とプレビュー175枚が一致。下記の倍率検査に、配布版検査の `-SelectionTitles` と比較の `--selection-titles` を追加した。選択範囲の先頭1行・1列を原寸で繰り返し、XLSX 2冊各6ページと XLS 1冊8ページで見出し、明細順、改ページを確認。Linux 配布版の仮想画面で XLSX・XLS の選択範囲を縦8ページから横6ページに出力し原本のハッシュが一致。Alt+Page Down で B2 から幅1460では R2、1060では M2 に移動し、Shift を併用した逆方向の選択と往復も確認。Windows の今回の検査は画面を開かずに実施。macOS、実機印刷、Office との照合は未確認。
@@ -211,7 +214,7 @@
 ## 0.2 の現状
 
 - 表示セルの一括更新は部分対応。Linux 仮想画面の `scripts/test-linux-visible-copy.sh` で、XLSX・XLS の見積書から非表示の2行・2列を除いて値をコピーし、内部コピーと外部 TSV を表示セルに貼り付けて保存・再読込。元の数式と税込143,000円を維持。`scripts/test-linux-paste-values.sh` の `saved-filter` で、明細の表示行が足りないときに合計行へはみ出さず、直前の変更を1回で取り消せることを確認。
-- 結合欄の Ctrl+Enter は部分対応。Linux 仮想画面の `scripts/test-linux-merged-entry.sh` で、見積書 A3:F7 の XLSX 11欄・XLS 10欄に相対参照の数式を入力し、保存・再読込、結合と入力欄の書式維持、PDF 1ページ、1回の取り消し後の再保存を確認。結合の一部だけが非表示の場合は一括入力を中止。これらの更新操作は Windows・macOS での実操作と Microsoft Excel での再読込が未確認。
+- 結合欄の Ctrl+Enter は部分対応。Linux 仮想画面の `scripts/test-linux-merged-entry.sh` で、見積書 A3:F7 の XLSX 11欄・XLS 10欄に相対参照の数式を入力し、保存・再読込、結合と入力欄の書式維持、PDF 1ページ、1回の取り消し後の再保存を確認。結合の一部だけが非表示の場合は一括入力を中止。Windows の定数入力は上記の配布版検証を参照。macOS での実操作と Microsoft Excel での再読込は未確認。
 
 - be34e8a7 の Windows・Linux x64 で、棒と折れ線の複合グラフを含む表に Tab で明細を追加。通常項目・階層付き項目・自動連番の3件で系列の参照式、保存値、項目ラベル、同梱フォント使用時のグラフ PDF 描画命令が一致した。再検証には Linux の仮想画面で WXELE_CHART_OUTPUT を空の出力先に設定し、scripts/test-linux-table-sort.sh の append を combo、hierarchy、ordinal で実行する。Windows の scripts/test-windows-isolated.py の出力先と合わせて `python3 -B scripts/compare-table-charts.py <Linux出力先> <Windows出力先> --linux-binary <同梱フォント付きLinux実行ファイル>` で比較できる。
 

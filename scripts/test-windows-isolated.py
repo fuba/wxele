@@ -18,6 +18,42 @@ import protected_sheet
 import column_filter_fixture
 
 
+def verify_merged_entry(bundle, source, saved):
+    binary = bundle / "wxele.exe"
+
+    def inspect(path):
+        data = subprocess.check_output([binary, "--portable-fonts", "--inspect", path],
+                                       stdin=subprocess.DEVNULL, timeout=60)
+        return json.loads(data)["content"]["Sheets"][0]
+
+    before, after = inspect(source), inspect(saved)
+    targets = {f"{col}{row}" for col in "AE" for row in range(3, 8)}
+    if source.suffix == ".xlsx":
+        targets.add("C4")
+    expected = {ref: cell["input"] for ref, cell in before["cells"].items() if cell["input"]}
+    expected.update({ref: "7" for ref in targets})
+    actual = {ref: cell["input"] for ref, cell in after["cells"].items() if cell["input"]}
+    if expected != actual:
+        diff = sorted(ref for ref in expected.keys() | actual.keys() if expected.get(ref) != actual.get(ref))
+        raise ValueError(f"{saved}: unexpected edits or missing fields at {diff[:20]}")
+    for ref in targets:
+        if ref in before["cells"] and before["cells"][ref]["style"] != after["cells"][ref]["style"]:
+            raise ValueError(f"{saved}: changed style at {ref}")
+    if sorted(before["merges"]) != sorted(after["merges"]) or after["cells"]["C9"]["value"] != "143000":
+        raise ValueError(f"{saved}: changed merges or total")
+    pdf = saved.with_suffix(".pdf")
+    subprocess.run([binary, "--portable-fonts", "--export-print", saved, pdf],
+                   check=True, stdin=subprocess.DEVNULL, timeout=60)
+    commands = runpy.run_path(str(Path(__file__).with_name("compare-business-prints.py")))["commands"]
+    ops = list(commands(pdf))
+    if sum(isinstance(op, tuple) and op[0] == "page" for op in ops) != 1 or ops[1] != b"0 0 595.28 841.89":
+        raise ValueError(f"{saved}: expected a single A4 page")
+    text = "".join(op for op in ops if isinstance(op, str))
+    if "2026-001" + "7" * len(targets) + "お見積金額（税込）¥143,000" not in text:
+        raise ValueError(f"{saved}: printed header values or total do not match")
+    print(f"{saved}: {len(targets)} merged fields, source expressions, styles and A4 verified")
+
+
 def verify_estimate(bundle, source, saved):
     binary = bundle / "wxele.exe"
 
@@ -201,7 +237,7 @@ def verify_table_charts(run, bundle, output):
     return failures
 
 
-def main(driver, bundle, fixtures, output, mouse):
+def main(driver, bundle, fixtures, output, mouse, merged_entry_only=False):
     output.mkdir()
     def run(source, name, *flags):
         destination = output / name
@@ -211,6 +247,17 @@ def main(driver, bundle, fixtures, output, mouse):
 
     failures = []
     check_errors = (AssertionError, ValueError, OSError, subprocess.SubprocessError)
+    for ext in ("xlsx", "xls"):
+        source = bundle / "examples" / f"見積書.{ext}"
+        try:
+            saved = run(source, "merged-" + ext, "--merged-entry") / f"estimate.{ext}"
+            verify_merged_entry(bundle, source, saved)
+        except check_errors as error:
+            failures.append(f"merged entry {ext}: {error}")
+    if merged_entry_only:
+        if failures:
+            raise SystemExit("\n".join(failures))
+        return
     failures.extend(verify_protected_and_filters(run, bundle, output))
     estimate_text = {}
     for ext in ("xlsx", "xls"):
@@ -373,6 +420,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("driver", "bundle", "fixtures", "output"):
         parser.add_argument(arg, type=Path)
+    parser.add_argument("--merged-entry-only", action="store_true", help="Only check merged estimate fields")
     parser.add_argument("--mouse", action="store_true", help="Also test synthetic mouse gestures")
     parser.add_argument("--preview-menu", dest="mouse", action="store_true",
                         help="Alias for --mouse, which now includes preview menus")

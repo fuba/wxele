@@ -1132,6 +1132,8 @@ rustc --edition 2021 -O scripts/isolated-windows.rs -o isolated-windows.exe
 python -B scripts/test-windows-isolated.py ./isolated-windows.exe ./wxele-0.1.0-windows-x64 ./fixtures ./windows-gui-check
 ```
 
+結合欄の一括入力だけを確認するには、上の Python コマンドの末尾に `--merged-entry-only` を付けます。この場合は fixtures のファイルを読みません。テスト専用のウィンドウステーションとデスクトップで同梱の見積書のコピーを開き、A3:F7 に Ctrl+Enter で 7 を入力します。再読込後に XLSX の11欄・XLS の10欄、その他のセル入力、結合範囲、元の欄の書式を照合し、A4 縦1ページの PDF に同じ個数の 7 と税込143,000円があることを確認します。
+
 Windows の隔離テストでは配布版に同梱した XLSX・XLS の見積書をそれぞれコピーし、キーボードで数量を 6、単価を 12,000 円に変更します。同形式で保存して開き直し、税込 156,200 円、元の数式・書式・印刷設定の維持、A4 縦 1 ページ、両形式の PDF の文字列一致を確認します。罫線位置や字形の一致はこのテストの判定に含みません。
 
 Windows の隔離テストは、書式ファイルを別のフォルダーに移した日付表も使います。B3 を太字にする操作と、B3:C4 を選んで行・列を隠す操作を別々のコピーで行い、保存された数式、日付書式、太字、非表示の範囲を照合します。
