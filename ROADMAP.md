@@ -208,6 +208,9 @@
 
 ## 0.2 の現状
 
+- 表示セルの一括更新は部分対応。Linux 仮想画面の `scripts/test-linux-visible-copy.sh` で、XLSX・XLS の見積書から非表示の2行・2列を除いて値をコピーし、内部コピーと外部 TSV を表示セルに貼り付けて保存・再読込。元の数式と税込143,000円を維持。`scripts/test-linux-paste-values.sh` の `saved-filter` で、明細の表示行が足りないときに合計行へはみ出さず、直前の変更を1回で取り消せることを確認。
+- 結合欄の Ctrl+Enter は部分対応。Linux 仮想画面の `scripts/test-linux-merged-entry.sh` で、見積書 A3:F7 の XLSX 11欄・XLS 10欄に相対参照の数式を入力し、保存・再読込、結合と入力欄の書式維持、PDF 1ページ、1回の取り消し後の再保存を確認。結合の一部だけが非表示の場合は一括入力を中止。これらの更新操作は Windows・macOS での実操作と Microsoft Excel での再読込が未確認。
+
 - be34e8a7 の Windows・Linux x64 で、棒と折れ線の複合グラフを含む表に Tab で明細を追加。通常項目・階層付き項目・自動連番の3件で系列の参照式、保存値、項目ラベル、同梱フォント使用時のグラフ PDF 描画命令が一致した。再検証には Linux の仮想画面で WXELE_CHART_OUTPUT を空の出力先に設定し、scripts/test-linux-table-sort.sh の append を combo、hierarchy、ordinal で実行する。Windows の scripts/test-windows-isolated.py の出力先と合わせて `python3 -B scripts/compare-table-charts.py <Linux出力先> <Windows出力先> --linux-binary <同梱フォント付きLinux実行ファイル>` で比較できる。
 
 - 明細テーブルの行数に複合グラフの系列を追従。Linux 仮想画面の scripts/test-linux-table-sort.sh で縦棒と折れ線を組み合わせ、Tab 追加・2行貼り付け・重複削除後に PDF の項目名と保存後の軸 ID、系列参照、金額キャッシュを検証。各ケースの合計は13,000円・13,900円・8,600円。

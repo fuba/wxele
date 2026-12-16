@@ -1,5 +1,68 @@
 use super::*;
 
+// Resolve each merged field once, before checking protection or translating
+// formulas. Covered cells can contain independent data in imported workbooks.
+fn range_entry_targets(
+    sheet: &Sheet,
+    (top, left, bottom, right): PrintArea,
+    filter: Option<&std::collections::BTreeSet<u32>>,
+) -> crate::Result<Vec<(u32, u32)>> {
+    let columns: Vec<_> = (left..=right).filter(|&c| !sheet.column_hidden(c)).collect();
+    if columns.is_empty() {
+        return Err("表示中のセルを選択してください".into());
+    }
+    let limit = crate::sheet_clipboard::MAX_CELLS as usize / columns.len();
+    let shown = |r: &u32| !sheet.row_hidden(*r) && !sheet.filtered_print_rows.contains(r);
+    let rows: Vec<_> = match filter {
+        Some(mask) => mask.range(top..=bottom).copied().filter(shown).take(limit + 1).collect(),
+        None => (top..=bottom).filter(shown).take(limit + 1).collect(),
+    };
+    if rows.is_empty() {
+        return Err("表示中のセルを選択してください".into());
+    }
+    if rows.len() > limit {
+        return Err("一括入力は表示中の10万セルまでです".into());
+    }
+    let span = |axis: &[u32], start, end| {
+        axis.partition_point(|&v| v < start)..axis.partition_point(|&v| v <= end)
+    };
+    for &area in sheet.result_ranges.values() {
+        let (a, b, z, d) = area;
+        if !span(&rows, a, z).is_empty() && !span(&columns, b, d).is_empty() {
+            sheet.check_result_range(area)?;
+        }
+    }
+    let mut covered = vec![false; rows.len() * columns.len()];
+    for (a, b, z, d) in crate::sheet_clipboard::merge_ranges(sheet)? {
+        let ys = span(&rows, a, z);
+        let xs = span(&columns, b, d);
+        if ys.is_empty() || xs.is_empty() {
+            continue;
+        }
+        if ys.len() as u32 != z - a + 1 || xs.len() as u32 != d - b + 1 {
+            return Err(format!("結合セル {}:{} の全体を表示して選択してください",
+                address(a, b), address(z, d)));
+        }
+        for y in ys {
+            for x in xs.clone() {
+                if rows[y] != a || columns[x] != b {
+                    covered[y * columns.len() + x] = true;
+                }
+            }
+        }
+    }
+    let mut targets = Vec::with_capacity(covered.len());
+    for (y, row) in rows.into_iter().enumerate() {
+        for (x, &col) in columns.iter().enumerate() {
+            if !covered[y * columns.len() + x] {
+                sheet.check_cell_write(row, col)?;
+                targets.push((row, col));
+            }
+        }
+    }
+    Ok(targets)
+}
+
 impl App {
     /// Keep opposite endpoints so copying and formatting still use the entire range.
     pub(super) fn next_range_corner(&self) -> ((u32, u32), (u32, u32)) {
@@ -148,19 +211,14 @@ impl App {
         let sheet = &sheets[index];
         let (top, left, bottom, right) = self.selected_range();
         let anchor = self.selected;
-        if self.selected == self.end
-            || sheet.merged_area_at(top, left) == Some((top, left, bottom, right))
-        {
+        if self.selected == self.end {
             self.check_cell_input()?;
             self.commit();
             self.sync_cell();
             return Ok(());
         }
-        sheet.check_result_range((top, left, bottom, right))?;
         let filter = self.filtered_sheet_rows(sheet);
-        let columns: Vec<_> = (left..=right)
-            .filter(|&c| sheet.column_width(c) > 0.)
-            .collect();
+        let targets = range_entry_targets(sheet, (top, left, bottom, right), filter.as_deref())?;
         let mut parser = crate::sheet_clipboard::formulas::Parser::with_limits(
             sheets.iter().map(|s| s.name.clone()).collect(),
             doc.sheet_cell_limits(),
@@ -170,52 +228,35 @@ impl App {
             .transpose()?;
         let mut changes = Vec::new();
 
-        let mut count = 0u64;
         let mut bytes = 0usize;
-        for r in top..=bottom {
-            if filter.as_ref().is_some_and(|rows| !rows.contains(&r)) || sheet.row_height(r) <= 0. {
+        for (r, c) in targets {
+            let input = if (r, c) == anchor {
+                self.cell_input.clone()
+            } else {
+                parser.shift_cell(
+                    &self.cell_input,
+                    (&sheet.name, anchor.0, anchor.1),
+                    (&sheet.name, r, c),
+                    true,
+                    doc.is_legacy_xls(),
+                )?
+            };
+            if sheet
+                .cell(r, c)
+                .map_or(input.is_empty(), |cell| cell.matches_editor(&input, doc.date_system))
+            {
                 continue;
             }
-            count += columns.len() as u64;
-            if count > crate::sheet_clipboard::MAX_CELLS {
-                return Err("一括入力は表示中の10万セルまでです".into());
-            }
-            for &c in &columns {
-                sheet.check_cell_write(r, c)?;
-                if sheet.merged_area_at(r, c).is_some() {
-                    return Err("一括入力する範囲のセル結合を解除してください".into());
-                }
-                let input = if (r, c) == anchor {
-                    self.cell_input.clone()
-                } else {
-                    parser.shift_cell(
-                        &self.cell_input,
-                        (&sheet.name, anchor.0, anchor.1),
-                        (&sheet.name, r, c),
-                        true,
-                        doc.is_legacy_xls(),
-                    )?
-                };
-                if sheet
-                    .cell(r, c)
-                    .map_or(input.is_empty(), |cell| cell.matches_editor(&input, doc.date_system))
-                {
-                    continue;
-                }
 
-                if let Some(compiler) = &mut legacy {
-                    compiler.check_cell(&input, &sheet.name, r, c)?;
-                }
-                bytes += input.len();
-                if bytes > 32 * 1024 * 1024 {
-                    return Err("一括入力する文字量が多すぎます。範囲を小さくしてください".into());
-                }
-                let date = self.entry_date(index, r, c, &input);
-                changes.push((r, c, input, date));
+            if let Some(compiler) = &mut legacy {
+                compiler.check_cell(&input, &sheet.name, r, c)?;
             }
-        }
-        if count == 0 {
-            return Err("表示中のセルを選択してください".into());
+            bytes += input.len();
+            if bytes > 32 * 1024 * 1024 {
+                return Err("一括入力する文字量が多すぎます。範囲を小さくしてください".into());
+            }
+            let date = self.entry_date(index, r, c, &input);
+            changes.push((r, c, input, date));
         }
         let changed = changes.len();
         if changed > 0 {
@@ -245,7 +286,7 @@ impl App {
             if self.has_validation_in(area) {
                 let mut next = doc.clone();
                 apply(&mut next);
-                self.validate_block(index, &next, area, filter.as_deref(), true)?;
+                self.validate_block_values(index, &next, area, filter.as_deref(), true)?;
                 self.checkpoint_sheet_selection();
                 next.dirty = true;
                 self.tabs[self.active].doc = next;
@@ -609,4 +650,23 @@ pub(super) fn prepare_table_paste(
         }
     }
     Ok(extended)
+}
+
+#[test]
+fn range_targets_check_protection_and_array_results_only_on_visible_fields() {
+    let doc = Document::new(Kind::Spreadsheet);
+    let Content::Sheets(mut sheets) = doc.content else { unreachable!() };
+    let sheet = &mut sheets[0];
+    sheet.sheet_protection = Some([1, 0, 0, 0]);
+    sheet.merges.push("A1:B1".into());
+    sheet.ensure_cell(1, 1).style.unlocked = true;
+    sheet.result_ranges.insert("A2".into(), (2, 1, 2, 3));
+    let visible = [1].into_iter().collect();
+    let area = (1, 1, 2, 3);
+    let error = range_entry_targets(sheet, area, Some(&visible)).unwrap_err();
+    assert!(error.contains("C1"), "{error}");
+    sheet.ensure_cell(1, 3).style.unlocked = true;
+    assert_eq!(range_entry_targets(sheet, area, Some(&visible)).unwrap(), [(1, 1), (1, 3)]);
+    let error = range_entry_targets(sheet, area, None).unwrap_err();
+    assert!(error.contains("A2:C2"), "{error}");
 }

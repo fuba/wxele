@@ -1262,6 +1262,53 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn range_entry_updates_each_merged_field_once_and_preserves_covered_inputs() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        let s = &mut ss[0];
+        s.merges = vec!["B1:C2".into(), "D1:E1".into()];
+        s.ensure_cell(1, 3).input = "裏側".into();
+        s.ensure_cell(2, 2).style.bold = true;
+        s.ensure_cell(1, 1).input = "5".into();
+        s.ensure_cell(1, 6).input = "非表示".into();
+        s.hidden_columns.insert(6);
+        app.select_cells((1, 2), (2, 6));
+        let _ = app.update(Message::CellInput("=A1+$A$1".into()));
+        app.commit_range().unwrap();
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        let s = &ss[0];
+        assert_eq!(s.cells["B1"].input, "=A1+$A$1");
+        assert_eq!(s.cells["D1"].input, "=C1+$A$1");
+        assert_eq!(s.cells["E2"].input, "=D2+$A$1");
+        assert_eq!(s.cells["C1"].input, "裏側");
+        assert_eq!(s.cells["F1"].input, "非表示");
+        assert!(s.cells["B2"].input.is_empty() && s.cells["B2"].style.bold);
+        assert_eq!(s.merges.len(), 2);
+        let _ = app.update(Message::Undo);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        for (r, c) in [(1, 2), (1, 4), (2, 4), (2, 5)] {
+            assert!(ss[0].cell(r, c).is_none_or(|v| v.input.is_empty()));
+        }
+        assert_eq!(ss[0].cells["C1"].input, "裏側");
+    }
+
+    #[test]
+    fn range_entry_rejects_a_partly_hidden_merge_without_writing_other_fields() {
+        let mut app = app();
+        let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
+        ss[0].merges.push("C1:D2".into());
+        ss[0].hidden_rows.insert(2);
+        let original = ss[0].cells["A1"].input.clone();
+        app.select_cells((1, 1), (3, 4));
+        let _ = app.update(Message::CellInput("一括".into()));
+        let before = app.tabs[app.active].undo.len();
+        assert!(app.commit_range().unwrap_err().contains("C1:D2"));
+        assert_eq!(app.tabs[app.active].undo.len(), before);
+        let Content::Sheets(ss) = &app.doc().content else { panic!() };
+        assert_eq!(ss[0].cells["A1"].input, original);
+    }
+
+    #[test]
     fn range_entry_preserves_selection_styles_and_hidden_rows() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { panic!() };
