@@ -9016,6 +9016,7 @@ fn print_comparison_cell<'a>(
 #[derive(Clone, Copy)]
 enum PrintLogic {
     If,
+    Ifs,
     IfNa,
     IfError,
     And,
@@ -9034,6 +9035,7 @@ fn print_logic(term: &str) -> Option<(&str, &str, PrintLogic)> {
     let (name, arguments) = term.strip_suffix(')')?.split_once('(')?;
     let function = match name.trim().to_ascii_uppercase().as_str() {
         "IF" => PrintLogic::If,
+        "IFS" | "_XLFN.IFS" => PrintLogic::Ifs,
         "IFNA" | "_XLFN.IFNA" => PrintLogic::IfNa,
         "IFERROR" | "_XLFN.IFERROR" => PrintLogic::IfError,
         "AND" => PrintLogic::And,
@@ -10132,6 +10134,32 @@ fn evaluate_print_arithmetic(
                         evaluate(selected)?
                     };
                     (result, dynamic_condition || dynamic_branch)
+                }
+                (PrintLogic::Ifs, pairs)
+                    if (2..=254).contains(&pairs.len()) && pairs.len() % 2 == 0 =>
+                {
+                    // Only preceding conditions and the chosen result affect
+                    // the height. An error in a later branch must not hide it.
+                    let mut dynamic = false;
+                    let mut selected = None;
+                    for pair in pairs.chunks_exact(2) {
+                        let (test, depends_on_cell) = evaluate(pair[0])?;
+                        dynamic |= depends_on_cell;
+                        if test != 0. {
+                            selected = Some(pair[1]);
+                            break;
+                        }
+                    }
+                    let Some(branch) = selected else {
+                        error.set(Some(Error::NA));
+                        return None;
+                    };
+                    let (value, depends_on_cell) = if branch.is_empty() {
+                        (0., false)
+                    } else {
+                        evaluate(branch)?
+                    };
+                    (value, dynamic || depends_on_cell)
                 }
                 (PrintLogic::IfNa | PrintLogic::IfError, [argument, fallback]) => {
                     use ironcalc_base::{cell::CellValue, expressions::token::Error};
@@ -11379,6 +11407,24 @@ fn multiple_criteria_drive_print_height_after_reopening_and_editing() {
     sheets[1].ensure_cell(4, 2).input = "1".into();
     doc.recalculate();
     assert_eq!(printed(&doc), "HeaderOneTwoThree");
+}
+
+#[test]
+fn print_ifs_selects_first_match_and_preserves_error_kinds() {
+    let mut doc = Document::new(crate::model::Kind::Spreadsheet);
+    let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+    sheets[0].ensure_cell(1, 1).input = "対象".into();
+    doc.recalculate();
+    let Content::Sheets(sheets) = &doc.content else { unreachable!() };
+    let eval = |s: &str| {
+        dynamic_print_dimension_in_book(&sheets[0], sheets, Some(&s), 0).map(|v| v.0)
+    };
+    assert_eq!(eval("IFS(ISTEXT($A$1),3,TRUE,1/0)"), Some(3));
+    assert_eq!(eval("_xlfn.IFS(ISTEXT($A$1),3,1/0,9)"), Some(3));
+    assert_eq!(eval("IFNA(IFS(ISNUMBER($A$1),3),2)"), Some(2));
+    assert_eq!(eval("IFNA(IFS(ISTEXT($A$1),1/0),2)"), None);
+    assert_eq!(eval("IFERROR(IFS(ISTEXT($A$1),1/0),4)"), Some(4));
+    assert_eq!(eval("IFS(ISTEXT($A$1),3,TRUE)"), None);
 }
 
 #[test]

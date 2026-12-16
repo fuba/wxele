@@ -445,6 +445,7 @@ fn readable_name_expression(node: &Node) -> bool {
                     | "COUNTBLANK"
                     | "IFERROR"
                     | "_xlfn.IFNA"
+                    | "_xlfn.IFS"
             ) && args.iter().all(readable_name_expression)
         }
         Node::OpSumKind { left, right, .. }

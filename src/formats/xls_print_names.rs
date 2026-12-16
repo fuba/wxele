@@ -606,6 +606,46 @@ fn xls_print_formulas_keep_named_control_cells_on_other_sheets() {
 }
 
 #[test]
+fn conditional_print_height_tracks_detail_count_on_paper_after_reopening() {
+    use crate::{
+        formats,
+        layout::{Draw, PrintScope, TextEngine, pages_for},
+    };
+
+    let mut engine = TextEngine::default();
+    for ext in ["xlsx", "xls"] {
+        let mut doc = Document::new(Kind::Spreadsheet);
+        let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+        let sheet = &mut sheets[0];
+        sheet.print.range =
+            "OFFSET($A$1,0,0,_xlfn.IFNA(_xlfn.IFS($B$1>=2,3,$B$1>=1,2),1),1)".into();
+        for (row, text) in [(1, "甲"), (2, "乙"), (3, "丙"), (4, "丁")] {
+            sheet.ensure_cell(row, 1).input = text.into();
+        }
+        sheet.ensure_cell(1, 2).input = "1".into();
+        doc.recalculate();
+        let path = std::env::temp_dir().join(format!("wxele-ifs-print-{}.{ext}", new_chart_id()));
+        formats::save(&mut doc, &path).unwrap();
+        let reopened = formats::open(&path);
+        std::fs::remove_file(path).unwrap();
+        let mut doc = reopened.unwrap();
+        for count in [1, 2, 0, 1] {
+            let Content::Sheets(sheets) = &mut doc.content else { unreachable!() };
+            sheets[0].ensure_cell(1, 2).input = count.to_string();
+            doc.recalculate();
+            let pages = pages_for(&doc, &mut engine, PrintScope::Sheet(0)).unwrap();
+            assert_eq!(pages.len(), 1);
+            for (index, text) in ["甲", "乙", "丙", "丁"].iter().enumerate() {
+                let drawn = pages[0].draws.iter().any(|draw| {
+                    matches!(draw, Draw::Glyph(glyph) if glyph.unicode == *text)
+                });
+                assert_eq!(drawn, index <= count, "{ext} {count} {text}");
+            }
+        }
+    }
+}
+
+#[test]
 fn xls_conditional_print_area_preserves_error_fallback_after_save() {
     use crate::{
         formats::{self, xlsx},
