@@ -34456,7 +34456,9 @@ mod format_editor_tests {
             sheets[0].ensure_cell(1, 4).input = rows.to_string();
             app.doc_mut().recalculate();
             app.sync_cell();
+            app.grid_quick_entry = true;
             let _ = app.update(Message::RefreshPivotTable);
+            assert!(app.grid_quick_entry);
             assert_eq!(
                 named_pivot_source_values(app.doc()),
                 expected,
@@ -68619,6 +68621,7 @@ impl App {
                 if let Some(task) = self.rejected_cell_input() {
                     return task;
                 }
+                let quick_entry = self.grid_quick_entry;
                 self.commit();
                 let plan = match message {
                     Message::RefreshAllPivotTables => {
@@ -68702,6 +68705,7 @@ impl App {
                         self.sync_cell();
                         self.status = "ピボットテーブルとキャッシュを再集計しました".into();
                         self.persist();
+                        return self.resume_grid_entry(quick_entry);
                     }
                     Ok(_) => self.status = "ピボットテーブルは最新です".into(),
                     Err(error) => self.status = error,

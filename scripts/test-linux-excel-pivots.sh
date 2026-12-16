@@ -47,11 +47,11 @@ select_cell() {
 }
 click 195 930
 if [[ ${3:-} == spill ]]; then
-    previous=4
     for rows in 5 4; do
-        select_cell N1 "$previous"
-        xdotool key --delay 140 F2 ctrl+a "$rows" Return
-        previous=$rows
+        # Navigate back from N2 after Enter, including after refreshing the pivot.
+        xdotool key --delay 140 ctrl+Home
+        xdotool key --delay 100 --repeat 13 Right
+        xdotool key --delay 140 "$rows" Return
         sleep .5
         xdotool key --delay 140 ctrl+shift+F5
         sleep .8

@@ -39,6 +39,8 @@ def check(book, rows):
         def xml(part):
             return ET.fromstring(z.read(part))
         sheet = xml("xl/worksheets/sheet1.xml")
+        assert sheet.findtext(".//{*}c[@r='N1']/{*}v") == str(rows)
+        assert sheet.find(".//{*}c[@r='N2']/{*}v") is None
         assert sheet.find(".//{*}c[@r='J1']/{*}f").get("ref") == f"J1:L{rows}"
         cache = xml(definition)
         assert cache.find(".//{*}worksheetSource").get("name") == source_name
