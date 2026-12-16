@@ -3344,7 +3344,7 @@ impl App {
                         let active = if current.is_empty() { options[0].clone() } else { current.clone() };
                         let picker = pick_list(options, Some(active), move |value: String| {
                             if frozen_option.as_ref() == Some(&value) {
-                                return Message::PreviewTitles(column, frozen.clone().unwrap_or_default());
+                                return Message::PreviewFrozenTitles(column);
                             }
                             Message::PreviewTitles(column, if value == "なし" { String::new() } else { value })
                         })

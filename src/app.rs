@@ -24009,6 +24009,45 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn frozen_titles_pin_matching_formula_results_on_one_axis_only() {
+        for preview in [false, true] {
+            let mut app = app();
+            let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+            let sheet = &mut sheets[0];
+            sheet.frozen_panes = Some((1, 1));
+            sheet.ensure_cell(1, 3).input = "1".into();
+            sheet.print.range = "A1:H120".into();
+            sheet.print.repeat_rows = "1:1".into();
+            sheet.print.repeat_columns = "A:A".into();
+            let original = "OFFSET($1:$1,$C$1-1,0),OFFSET($A:$A,0,$C$1-1)";
+            sheet.print.print_title_formula = Some(original.into());
+            app.doc_mut().recalculate();
+            if preview { assert!(app.build_preview(), "{}", app.status); }
+            for _ in 0..2 {
+                let _ = app.update(if preview {
+                    Message::PreviewFrozenTitles(false)
+                } else {
+                    Message::RepeatTitlesFromFrozen(false)
+                });
+            }
+            assert_eq!(app.tabs[0].undo.len(), 1, "{}", app.status);
+            assert_eq!(app.settings().print_title_formula.as_deref(),
+                Some("OFFSET($A:$A,0,$C$1-1),'Sheet1'!$1:$1"));
+            if preview { app.clear_preview_pages(); }
+            let _ = app.update(Message::Undo);
+            assert_eq!(app.settings().print_title_formula.as_deref(), Some(original));
+            let _ = app.update(Message::Redo);
+            let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+            sheets[0].ensure_cell(1, 3).input = "2".into();
+            app.doc_mut().recalculate();
+            let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+            let print = formats::xlsx::print_title_settings(&sheets[0], sheets, None).unwrap();
+            assert_eq!(print.repeat_rows, "1:1");
+            assert_eq!(print.repeat_columns, "B:B");
+        }
+    }
+
+    #[test]
     fn preview_titles_preserve_formula_on_other_axis_and_allow_undo() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
@@ -44056,6 +44095,7 @@ pub enum Message {
     RepeatTitlesFromSelection(bool),
     RepeatTitlesFromFrozen(bool),
     PreviewTitles(bool, String),
+    PreviewFrozenTitles(bool),
     ClearUnsupportedPrintTitles,
     RowBreaks(String),
     PartialBreakDraft(String),
@@ -61494,6 +61534,7 @@ impl App {
             Message::ApplyRepeatTitles(column)
             | Message::RepeatTitlesFromSelection(column)
             | Message::RepeatTitlesFromFrozen(column)
+            | Message::PreviewFrozenTitles(column)
             | Message::PreviewTitles(column, _) => {
                 if self.doc().read_only || self.doc().kind() != Kind::Spreadsheet {
                     return Task::none();
@@ -61502,7 +61543,9 @@ impl App {
                     Message::PreviewTitles(_, value) => Some(value.as_str()),
                     _ => None,
                 };
-                let target = if preview_input.is_some() {
+                let preview = preview_input.is_some() || matches!(message, Message::PreviewFrozenTitles(_));
+                let frozen = matches!(message, Message::RepeatTitlesFromFrozen(_) | Message::PreviewFrozenTitles(_));
+                let target = if preview {
                     let Some(target) = self.preview_setup_sheet() else { return Task::none() };
                     target
                 } else {
@@ -61520,7 +61563,7 @@ impl App {
                 let selected;
                 let input = if let Some(input) = preview_input {
                     input
-                } else if matches!(message, Message::RepeatTitlesFromFrozen(_)) {
+                } else if frozen {
                     let Some(band) = Self::frozen_title_band(&sheets[target], column) else {
                         return Task::none();
                     };
@@ -61579,7 +61622,9 @@ impl App {
                 } else {
                     &settings.repeat_rows
                 };
-                if current != &value {
+                // The resolved range can match today but still move after recalculation.
+                let pin = frozen || matches!(message, Message::RepeatTitlesFromSelection(_));
+                if current != &value || (pin && settings.print_title_formula.is_some()) {
                     let formula = match formats::xlsx::replace_print_title_axis(
                         &sheets[target],
                         sheets,
@@ -61594,6 +61639,9 @@ impl App {
                             return Task::none();
                         }
                     };
+                    if current == &value && formula == settings.print_title_formula {
+                        return Task::none();
+                    }
                     let (rows, columns) = (
                         settings.repeat_rows.clone(),
                         settings.repeat_columns.clone(),
@@ -61609,7 +61657,7 @@ impl App {
                             settings.repeat_rows = value.clone();
                         }
                     };
-                    if preview_input.is_some() {
+                    if preview {
                         self.apply_preview_page_setup(apply);
                         return Task::none();
                     }
@@ -61619,7 +61667,7 @@ impl App {
                     self.status = "繰り返し見出しを適用しました".into();
                     self.persist();
                 }
-                if preview_input.is_some() { return Task::none(); }
+                if preview { return Task::none(); }
                 self.repeat_title_drafts[index] = value;
                 self.repeat_title_draft_dirty[index] = false;
             }

@@ -21,16 +21,22 @@ with zipfile.ZipFile(sys.argv[1], 'x', zipfile.ZIP_DEFLATED) as z:
     <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>''')
     z.writestr('_rels/.rels', f'<Relationships xmlns="{rels}"><Relationship Id="id1" Type="{r}/officeDocument" Target="xl/workbook.xml"/></Relationships>')
     z.writestr('xl/_rels/workbook.xml.rels', f'<Relationships xmlns="{rels}"><Relationship Id="id1" Type="{r}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
-    z.writestr('xl/workbook.xml', f'<workbook xmlns="{s}" xmlns:r="{r}"><sheets><sheet name="帳票" sheetId="1" r:id="id1"/></sheets></workbook>')
+    dynamic = sys.argv[2] == "freeze-dynamic"
+    names = ('<definedNames><definedName name="_xlnm.Print_Titles" localSheetId="0">'
+             'OFFSET($1:$2,$A$1-1,0),OFFSET($A:$B,0,$A$1-1)'
+             '</definedName></definedNames>') if dynamic else ""
+    z.writestr('xl/workbook.xml', f'<workbook xmlns="{s}" xmlns:r="{r}"><sheets><sheet name="帳票" sheetId="1" r:id="id1"/></sheets>{names}</workbook>')
     rows = ('<row r="1"><c r="A1"><v>7</v></c><c r="B1"><f>A1*3</f><v>21</v></c>'
             '<c r="C1"><f>B1+1</f><v>22</v></c></row>'
             '<row r="2"><c r="A2" t="inlineStr"><is><t>商品</t></is></c></row>')
     merges = ""
-    if sys.argv[2] == "freeze-print":
+    if dynamic or sys.argv[2] == "freeze-print":
         rows = ""
         for row in range(1,5):
             values = "".join(f'<c r="{col}{row}" t="inlineStr"><is><t>{col}{row}</t></is></c>' for col in "ABCD")
             rows += f'<row r="{row}">{values}</row>'
+        if dynamic:
+            rows = rows.replace('<c r="A1" t="inlineStr"><is><t>A1</t></is></c>', '<c r="A1"><v>1</v></c>')
         merges = ('<rowBreaks count="1" manualBreakCount="1"><brk id="3" min="0" max="16383" man="1"/></rowBreaks>'
                   '<colBreaks count="1" manualBreakCount="1"><brk id="3" min="0" max="1048575" man="1"/></colBreaks>')
     if sys.argv[2] in ("merged", "paste"):
@@ -45,7 +51,7 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1440 900
 sleep 1
-if [[ $kind == freeze || $kind == freeze-print ]]; then
+if [[ $kind == freeze || $kind == freeze-print || $kind == freeze-dynamic ]]; then
     if [[ -n ${3:-} ]]; then
         mkdir "$3"
         cp "$book" "$3/source.xlsx"
@@ -58,7 +64,7 @@ if [[ $kind == freeze || $kind == freeze-print ]]; then
         xdotool mousemove --window "$window" "$(($1 + 65))" "$(($2 + 21 + 34 * $3))" sleep .2 click 1
         sleep .5
     }
-    if [[ $kind == freeze-print ]]; then
+    if [[ $kind == freeze-print || $kind == freeze-dynamic ]]; then
         freeze_item 28 252 6
         freeze_item 165 201 7
         freeze_item 28 252 8
@@ -66,12 +72,20 @@ if [[ $kind == freeze || $kind == freeze-print ]]; then
         # Remove both on-screen splits. The repeated print bands must remain.
         freeze_item 28 252 7
         freeze_item 165 201 8
+        if [[ $kind == freeze-dynamic ]]; then
+            # Both source formulas would now move their bands by one.
+            xdotool key ctrl+Home
+            sleep .3
+            xdotool key 2 Return
+            sleep .4
+        fi
         xdotool key ctrl+s
         sleep 1
         "$1" --inspect "$book" >"$scratch/frozen.json"
         "$1" --export-print "$book" "$scratch/bands.pdf"
-        python3 -B - "$scratch" <<'PY'
-import json,runpy,sys
+        python3 -B - "$scratch" "$kind" <<'PY'
+import json,runpy,sys,zipfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 folder=Path(sys.argv[1])
 sheet=json.loads((folder/"frozen.json").read_text())["content"]["Sheets"][0]
@@ -82,6 +96,13 @@ pages=runpy.run_path("scripts/compare-business-prints.py")["print_pages"](folder
 actual=["".join(op for op in page if isinstance(op,str)) for page in pages]
 expected=["".join(f"{c}{r}" for r in rows for c in cols)
           for rows in ("123","124") for cols in ("ABC","ABD")]
+if sys.argv[2] == "freeze-dynamic":
+    with zipfile.ZipFile(folder/"move.xlsx") as book:
+        names=ET.fromstring(book.read("xl/workbook.xml"))
+    titles=names.find("./{*}definedNames/{*}definedName[@name='_xlnm.Print_Titles']")
+    assert titles is not None
+    assert titles.text=="'帳票'!$1:$2,'帳票'!$A:$B", titles.text
+    expected=[page.replace("A1","2") for page in expected]
 print("Repeated headings",actual)
 assert sorted(actual)==sorted(expected), expected
 PY
