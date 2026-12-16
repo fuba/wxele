@@ -66,6 +66,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut sheet: Option<&str> = None;
         let mut included_sheets = Vec::new();
         let mut selection: Option<&str> = None;
+        let mut selection_scale: Option<&str> = None;
         let mut chart: Option<(&str, bool)> = None;
         let mut page_range: Option<&str> = None;
         let mut render_page = None;
@@ -132,6 +133,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "--copies" if print_cups || verify_printer => &mut copies,
                 "--sheet" => &mut sheet,
                 "--selection" => &mut selection,
+                "--selection-scale" => &mut selection_scale,
                 "--locale" => &mut locale,
                 "--page" if args[1] == "--render" => &mut render_page,
                 "--pages"
@@ -151,6 +153,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if saved_show && show_name.is_some() {
             return Err("--saved-show と --show は同時に指定できません".into());
+        }
+        if selection_scale.is_some() && selection.is_none() {
+            return Err("--selection-scale には --selection が必要です".into());
         }
         let mut sheet_indices = Vec::new();
         let scope = if !included_sheets.is_empty() {
@@ -201,7 +206,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             } else if let Some(area) = selection {
-                layout::PrintScope::Selection {
+                layout::PrintScope::ScaledSelection {
+                    scale: match selection_scale {
+                        None | Some("sheet") => layout::PreviewScale::Sheet,
+                        Some("actual") => layout::PreviewScale::Actual,
+                        Some("width") => layout::PreviewScale::Width,
+                        Some("page") => layout::PreviewScale::Page,
+                        Some(_) => return Err("選択倍率は sheet / actual / width / page で指定してください".into()),
+                    },
                     sheet: index,
                     area: doc.selection_bounds(area).ok_or("選択範囲が不正です")?,
                 }

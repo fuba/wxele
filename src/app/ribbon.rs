@@ -3236,6 +3236,28 @@ impl App {
                 ));
             }
             header = header.push(scope);
+            let selection = self.print_target == PrintTarget::Selection;
+            if selection {
+                use super::PreviewScale;
+                let picker = pick_list(
+                    [PreviewScale::Sheet, PreviewScale::Actual, PreviewScale::Width, PreviewScale::Page],
+                    Some(self.selection_scale),
+                    Message::PreviewScale,
+                )
+                .text_size(ui_runtime::preview_toolbar(kind, 0).text_size)
+                .padding([4, 6])
+                .width(126)
+                .style(toolbar_picker);
+                let label = hint(
+                    text("選択倍率").size(13),
+                    "選択範囲だけの印刷・PDF倍率です。シートの印刷設定は変更しません",
+                );
+                header = header.push(
+                    row![widget::Space::new().width(6), label, picker]
+                        .spacing(4)
+                        .align_y(iced::Alignment::Center),
+                );
+            }
             if let Some(index) = self.preview_setup_sheet()
                 && let Content::Sheets(sheets) = &self.doc().content
             {
@@ -3260,14 +3282,16 @@ impl App {
                 .padding([4, 6])
                 .width(126)
                 .style(toolbar_picker);
+                if !selection {
+                    header = header.push(
+                        row![widget::Space::new().width(6), text("印刷倍率").size(13), picker]
+                            .spacing(4)
+                            .align_y(iced::Alignment::Center),
+                    );
+                }
                 header = header.push(
-                    row![
-                        widget::Space::new().width(6), text("印刷倍率").size(13), picker,
-                        print_checkbox(PrintToggle::Landscape, settings.landscape)
-                            .on_toggle(Message::PreviewLandscape),
-                    ]
-                        .spacing(4)
-                        .align_y(iced::Alignment::Center),
+                    print_checkbox(PrintToggle::Landscape, settings.landscape)
+                        .on_toggle(Message::PreviewLandscape),
                 );
                 let stock = if settings.custom_paper.is_some() {
                     "ユーザー定義".to_owned()

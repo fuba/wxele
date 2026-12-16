@@ -65,6 +65,62 @@ click() {
     xdotool click 1
     sleep 0.6
 }
+if [[ $route == selection ]]; then
+    keys ctrl+s
+    sleep .8
+    stop
+    sha256sum "$book" > "$scratch/before"
+    launch "$book"
+    keys ctrl+Home ctrl+shift+End ctrl+p
+    sleep .8
+    click 890 29
+    click 940 140
+    for mode in sheet width page; do
+        if [[ $mode != sheet ]]; then
+            click 1190 30
+            if [[ $mode == width ]]; then click 1190 115; else click 1190 143; fi
+        fi
+        click 105 28
+        for attempt in {1..60}; do
+            [[ -s $scratch/preview.pdf ]] && break
+            sleep .15
+        done
+        mv "$scratch/preview.pdf" "$scratch/$mode.pdf"
+        "$binary" --export-print "$book" "$scratch/$mode-cli.pdf" --selection A1:J131 --selection-scale "$mode"
+    done
+    sha256sum -c "$scratch/before"
+    python3 - "$scratch" <<'CHECK_SELECTION'
+from pathlib import Path
+import runpy, sys
+pages = runpy.run_path("scripts/compare-business-prints.py")["print_pages"]
+root = Path(sys.argv[1])
+counts = []
+for mode in ("sheet", "width", "page"):
+    preview = pages(root / (mode + ".pdf"))
+    direct = pages(root / (mode + "-cli.pdf"))
+    if (root / "book.xls").exists():
+        # Use the same BIFF8 column rounding bound as the sheet-scale test.
+        delta = 0.
+        for left, right in zip(preview, direct, strict=True):
+            for a, b in zip(left, right, strict=True):
+                if a == b:
+                    continue
+                assert isinstance(a, bytes) and isinstance(b, bytes), (a, b)
+                for x, y in zip(a.split(), b.split(), strict=True):
+                    if x != y:
+                        delta = max(delta, abs(float(x) - float(y)))
+        assert delta <= 0.02, (mode, delta)
+        print(mode, "maximum XLS difference", delta)
+    else:
+        assert preview == direct, (mode, len(preview), len(direct))
+    printed = "".join(op for page in preview for op in page if isinstance(op, str))
+    assert "R001C01" in printed and "R130C10" in printed, mode
+    counts.append(len(preview))
+assert counts[0] > counts[1] > counts[2] == 1, counts
+print("Selection output verified", counts)
+CHECK_SELECTION
+    exit 0
+fi
 check_print() {
     if [[ $route != layout ]]; then
         keys ctrl+p

@@ -107,17 +107,13 @@ impl std::fmt::Display for PreviewMargin {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PreviewScale {
-    Actual,
-    Width,
-    Page,
-}
+pub use crate::layout::PreviewScale;
 
 impl std::fmt::Display for PreviewScale {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         use crate::ui_abi::PrintButton;
         let item = match self {
+            Self::Sheet => return f.write_str("シート設定"),
             Self::Actual => PrintButton::ActualSize,
             Self::Width => PrintButton::FitOneWide,
             Self::Page => PrintButton::FitOnePage,
@@ -24461,6 +24457,47 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn selection_scale_is_transient_even_for_read_only_workbooks() {
+        for read_only in [false, true] {
+            let mut app = app();
+            let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+            sheets[0].ensure_cell(1, 1).input = "見出し".into();
+            sheets[0].ensure_cell(135, 16).input = "総額".into();
+            sheets[0].print.fit_width = false;
+            sheets[0].print.scale = 1.;
+            sheets[0].print.range = "A1:B2".into();
+            app.doc_mut().recalculate();
+            app.sync_cell();
+            app.select_cells((1, 1), (135, 16));
+            assert!(!app.doc().dirty);
+            app.doc_mut().read_only = read_only;
+            let original = app.settings().clone();
+            let _ = app.update(Message::PreviewTarget(PrintTarget::Selection));
+            let actual = app.pages.len();
+            assert!(actual > 1);
+            app.print_pages_draft = "2".into();
+            let _ = app.update(Message::PreviewScale(PreviewScale::Width));
+            assert!(app.pages.len() > 1 && app.pages.len() < actual);
+            assert!(app.print_pages_draft.is_empty());
+            let _ = app.update(Message::PreviewScale(PreviewScale::Page));
+            assert_eq!(app.pages.len(), 1);
+            assert!(app.build_preview_for(false));
+            assert_eq!(app.pages.len(), 1);
+            let _ = app.update(Message::PreviewScale(PreviewScale::Actual));
+            assert_eq!(app.pages.len(), actual);
+            assert!(!app.preview_physical);
+            let _ = app.update(Message::PreviewScale(PreviewScale::Width));
+            assert!(app.pages.len() < actual);
+            assert!(app.build_preview_for(true));
+            let _ = app.update(Message::PreviewScale(PreviewScale::Sheet));
+            assert_eq!(app.pages.len(), actual);
+            assert_eq!(app.settings(), &original);
+            assert!(!app.doc().dirty);
+            assert!(app.tabs[0].undo.is_empty());
+        }
+    }
+
+    #[test]
     fn preview_scale_changes_only_displayed_sheet_and_keeps_preview_open() {
         let mut app = app();
         let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
@@ -46297,6 +46334,7 @@ pub struct App {
     preview_physical: bool,
     print_target: PrintTarget,
     ignore_print_area: bool,
+    selection_scale: PreviewScale,
     print_sheet_names: std::collections::BTreeSet<String>,
     include_hidden_slides: bool,
     slide_print_target: SlidePrintTarget,
@@ -47514,6 +47552,7 @@ impl App {
             preview_physical: false,
             print_target: PrintTarget::CurrentSheet,
             ignore_print_area: false,
+            selection_scale: PreviewScale::Sheet,
             print_sheet_names: Default::default(),
             include_hidden_slides: false,
             slide_print_target: SlidePrintTarget::All,
@@ -47689,6 +47728,7 @@ impl App {
         self.print_pages_draft.clear();
         self.print_sheet_names.clear();
         self.ignore_print_area = false;
+        self.selection_scale = PreviewScale::Sheet;
         if matches!(
             self.print_target,
             PrintTarget::ChosenSheets | PrintTarget::SelectedChart
@@ -52754,7 +52794,18 @@ impl App {
     }
 
     fn apply_preview_scale(&mut self, preset: PreviewScale) {
+        if self.print_target == PrintTarget::Selection {
+            if !self.preview || self.selection_scale == preset {
+                return;
+            }
+            let previous = std::mem::replace(&mut self.selection_scale, preset);
+            if !self.refresh_sheet_print_scope(false) {
+                self.selection_scale = previous;
+            }
+            return;
+        }
         self.apply_preview_page_setup(|settings| match preset {
+            PreviewScale::Sheet => {}
             PreviewScale::Actual => {
                 settings.fit_width = false;
                 settings.scale = 1.;
@@ -52833,7 +52884,8 @@ impl App {
                 .count();
             (label.to_owned(), ordinal)
         });
-        let rebuilt = self.build_preview_with_anchor(true, self.page_index, anchor, true);
+        let physical = self.print_target != PrintTarget::Selection || self.preview_physical;
+        let rebuilt = self.build_preview_with_anchor(physical, self.page_index, anchor, true);
         if !rebuilt && let Some(range) = previous_range {
             self.print_pages_draft = range;
         }
@@ -52857,6 +52909,7 @@ impl App {
     }
 
     fn clear_output_pagination(&mut self) {
+        self.selection_scale = PreviewScale::Sheet;
         self.print_pages_draft.clear();
         self.clear_preview_pages();
     }
@@ -52897,7 +52950,8 @@ impl App {
                     }
                     layout::PrintScope::Sheets(&chosen_sheets)
                 }
-                PrintTarget::Selection => layout::PrintScope::Selection {
+                PrintTarget::Selection => layout::PrintScope::ScaledSelection {
+                    scale: self.selection_scale,
                     sheet: self.sheet,
                     area: self.selected_range(),
                 },

@@ -2491,11 +2491,20 @@ fn raster_clip_mask(
     Some(mask)
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewScale {
+    Actual,
+    Width,
+    Page,
+    Sheet,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrintScope<'a> {
     Workbook,
     Sheet(usize),
     Sheets(&'a [usize]),
     Selection { sheet: usize, area: PrintArea },
+    ScaledSelection { sheet: usize, area: PrintArea, scale: PreviewScale },
     Chart { sheet: usize, chart: usize },
     GroupedChart { sheet: usize, chart: usize },
 }
@@ -2791,6 +2800,7 @@ fn build_pages(
                 PrintScope::Workbook => None,
                 PrintScope::Sheet(i)
                 | PrintScope::Selection { sheet: i, .. }
+                | PrintScope::ScaledSelection { sheet: i, .. }
                 | PrintScope::Chart { sheet: i, .. }
                 | PrintScope::GroupedChart { sheet: i, .. } => Some(std::slice::from_ref(i)),
                 PrintScope::Sheets([]) => {
@@ -2878,7 +2888,7 @@ fn build_pages(
                     out.push(page);
                     page_scales.push(1.);
                 } else if s.chart_sheet_print.is_some() {
-                    if matches!(scope, PrintScope::Selection { .. }) {
+                    if matches!(scope, PrintScope::Selection { .. } | PrintScope::ScaledSelection { .. }) {
                         return Err("グラフシートにセル範囲はありません".into());
                     }
                     if s.charts.len() != 1 {
@@ -2889,7 +2899,8 @@ fn build_pages(
                     page.label.clone_from(&s.name);
                     out.push(page);
                     page_scales.push(1.);
-                } else if let PrintScope::Selection { sheet, area } = scope
+                } else if let PrintScope::Selection { sheet, area }
+                    | PrintScope::ScaledSelection { sheet, area, .. } = scope
                     && sheet == i
                 {
                     let (rows, columns) = doc.sheet_cell_limits();
@@ -2916,6 +2927,19 @@ fn build_pages(
                         }
                     };
                     let mut settings = s.print.clone();
+                    if let PrintScope::ScaledSelection { scale, .. } = scope {
+                        match scale {
+                            PreviewScale::Sheet => {}
+                            PreviewScale::Actual => {
+                                settings.fit_width = false;
+                                settings.scale = 1.;
+                            }
+                            PreviewScale::Width | PreviewScale::Page => {
+                                settings.fit_width = true;
+                                settings.fit_pages = Some([1, u32::from(scale == PreviewScale::Page)]);
+                            }
+                        }
+                    }
                     settings.repeat_rows.clear();
                     settings.repeat_columns.clear();
                     settings.unsupported_print_titles.clear();
