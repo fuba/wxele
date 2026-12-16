@@ -169,6 +169,17 @@ if [[ ${2:-} == status-details ]]; then
         status_click 783
         check_value 828 2.5
         check_value 920 5
+        # Whole-yen inputs display a fractional mean. Copy only the raw number.
+        xdotool key --delay 190 ctrl+Home Right Down shift+Down ctrl+shift+4
+        sleep .5
+        check_value 832 2.5
+        check_value 925 5
+        status_click 770
+        check_value 824 2
+        check_value 921 3
+        status_click 778
+        xdotool key --delay 190 ctrl+z ctrl+Home Right shift+Down shift+Down
+        sleep .5
     done
     exit 0
 fi

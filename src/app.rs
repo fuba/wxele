@@ -11979,6 +11979,38 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn selection_summary_tracks_formats_but_copies_raw_values() {
+        let mut app = app();
+        app.paste_sheet("金額\n1\n2", None);
+        app.select_cells((1, 1), (3, 1));
+        let mut summary = |first: &str, second: &str, details: bool| {
+            app.show_selection_extremes = details;
+            let doc = app.doc_mut();
+            doc.date_system = crate::date_format::DateSystem::Excel1904;
+            let Content::Sheets(ss) = &mut doc.content else { unreachable!() };
+            ss[0].ensure_cell(2, 1).style.number_format = first.into();
+            ss[0].ensure_cell(3, 1).style.number_format = second.into();
+            let Content::Sheets(ss) = &app.doc().content else { unreachable!() };
+            app.sheet_summary_items(&ss[0]).unwrap()
+        };
+        let date = "yyyy-mm-dd";
+        let items = summary(date, date, true);
+        assert_eq!(items[0].caption, "最小 1904-01-02");
+        assert_eq!(items[2].caption, "最大 1904-01-03");
+        assert_eq!(items[2].value, "2");
+        assert_eq!(summary(date, date, false)[2].caption, "合計 3");
+        let yen = "[$¥-411]#,##0";
+        assert_eq!(summary(yen, yen, false)[0].caption, "平均 ¥1.50");
+        let items = summary("0.0%", "0.0%", false);
+        assert_eq!(items[0].caption, "平均 150.0%");
+        assert_eq!(items[0].value, "1.5");
+        assert_eq!(items[2].caption, "合計 300.0%");
+        assert_eq!(summary("¥#,##0", "¥#,##0", false)[2].caption, "合計 ¥3");
+        assert_eq!(summary("0%", "General", false)[0].caption, "平均 1.5");
+        assert_eq!(summary(";;;", ";;;", true)[0].caption, "最小 1");
+    }
+
+    #[test]
     fn summary_details_use_visible_numbers_and_follow_selection() {
         let mut app = app();
         app.paste_sheet("商品\t数量\n甲\t-2.125\n乙\t0\n丙\t=3+4", None);
@@ -70718,7 +70750,7 @@ impl App {
             .map(|item| item.caption).collect::<Vec<_>>().join("  "))
     }
 
-    fn sheet_summary_items(&self, sheet: &Sheet) -> Option<Vec<SummaryItem>> {
+    fn sheet_summary_items<'a>(&self, sheet: &'a Sheet) -> Option<Vec<SummaryItem>> {
         if self.grid_selection_dragging
             || self.selected == self.end
             || sheet.chart_sheet_print.is_some()
@@ -70744,15 +70776,22 @@ impl App {
         let mut count = 0;
         let mut stats = NumericSummary::default();
         let mut times = true;
+        let mut common: Option<&str> = None;
         let row_visible = |row| {
             filtered.as_deref().is_none_or(|rows| rows.contains(&row)) && sheet.row_height(row) > 0.
         };
-        let mut observe = |cell: Option<&Cell>| {
+        let mut observe = |cell: Option<&'a Cell>| {
             if let Some(cell) = cell
                 && (!cell.input.is_empty() || !cell.display.is_empty())
             {
                 count += 1;
                 if let Some(number) = cell.number() {
+                    let code = cell.style.number_format.as_str();
+                    common = Some(match common {
+                        None => code,
+                        Some(previous) if previous == code => previous,
+                        _ => "",
+                    });
                     if times {
                         times = crate::date_format::is_time_format(&cell.style.number_format);
                     }
@@ -70798,7 +70837,8 @@ impl App {
         };
         let mut extremes = Vec::new();
         let items = if numbers > 0 && sum.is_finite() {
-            let concise = |value: f64| {
+            use crate::ui_abi::QuickAggregate::{self, Average, Max, Min, Sum};
+            let concise = |value: f64, op: QuickAggregate| {
                 if times && value >= 0.
                     && let Some(text) = crate::date_format::format_date(
                         value, "[h]:mm:ss", self.doc().date_system,
@@ -70807,27 +70847,42 @@ impl App {
                 {
                     return text;
                 }
+                // Calendar serials can be averaged and compared, but their sum
+                // is not itself a date. Keep custom formats within the status bar.
+                if !times && let Some(code) = common.and_then(|code| auto_sum::aggregate_format(op, code))
+                {
+                    let formatted = crate::number_format::numeric_in(
+                        &value.to_string(), code, self.doc().date_system,
+                    );
+                    let text = formatted.trim();
+                    if text.chars().any(|c| c.is_ascii_digit())
+                        && !text.chars().any(char::is_control)
+                        && text.chars().count() <= 19
+                    {
+                        return text.to_owned();
+                    }
+                }
                 if value != 0. && !(1e-9..1e12).contains(&value.abs()) {
                     format!("{value:.6e}")
                 } else {
                     crate::number_format::numeric(&value.to_string(), "General")
                 }
             };
-            let metric = |label: &'static str, value: f64| SummaryItem {
+            let metric = |label: &'static str, value: f64, op: QuickAggregate| SummaryItem {
                 label,
-                caption: format!("{label} {}", concise(value)),
+                caption: format!("{label} {}", concise(value, op)),
                 value: value.to_string(),
             };
             extremes = vec![
-                metric("最小", stats.min),
+                metric("最小", stats.min, Min),
                 SummaryItem {
                     label: "数値の個数",
                     caption: format!("数値 {numbers}"),
                     value: numbers.to_string(),
                 },
-                metric("最大", stats.max),
+                metric("最大", stats.max, Max),
             ];
-            vec![metric("平均", sum / f64::from(numbers)), count_item, metric("合計", sum)]
+            vec![metric("平均", sum / f64::from(numbers), Average), count_item, metric("合計", sum, Sum)]
         } else {
             vec![count_item]
         };
@@ -72119,6 +72174,7 @@ impl App {
                                 ));
                             }
                             for item in items {
+                                let hint = format!("{} をコピー", item.value);
                                 status = status.push(widget::tooltip(
                                     button(text(item.caption)
                                         .size(layout.status_text_size)
@@ -72126,7 +72182,7 @@ impl App {
                                         .padding([0, 4])
                                         .style(button::text)
                                         .on_press(Message::CopySummary(item.label, item.value)),
-                                    container(text("数値をコピー").size(12))
+                                    container(text(hint).size(12)).max_width(260)
                                         .padding(5)
                                         .style(container::rounded_box),
                                     widget::tooltip::Position::Top,

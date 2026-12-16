@@ -36,6 +36,23 @@ impl QuickAggregate {
 
 type PointRC = (u32, u32);
 
+pub(super) fn aggregate_format(op: QuickAggregate, code: &str) -> Option<&str> {
+    use QuickAggregate::*;
+    if code.is_empty() || code == "@" || code.eq_ignore_ascii_case("General")
+        || (op == Sum && crate::number_format::has_calendar_section(code))
+    {
+        return None;
+    }
+    // Whole-unit input does not imply a whole-unit mean.
+    Some(match (op, code) {
+        (Average, "0") => "0.00",
+        (Average, "#,##0") => "#,##0.00",
+        (Average, "0%") => "0.00%",
+        (Average, "[$¥-411]#,##0") => "[$¥-411]#,##0.00",
+        _ => code,
+    })
+}
+
 // A selection made solely of subtotal values is itself a summary table.
 // Only skip nested totals when the selection also contains numeric detail.
 #[derive(Default, Clone, Copy)]
@@ -76,19 +93,7 @@ impl<'a> Inputs<'a> {
         if self.times_only && (op == Sum || code.is_empty()) {
             return Some("[h]:mm:ss");
         }
-        if code.is_empty() || code == "@" || code.eq_ignore_ascii_case("General")
-            || (op == Sum && crate::number_format::has_calendar_section(code))
-        {
-            return None;
-        }
-        // Whole-unit input does not imply a whole-unit mean.
-        Some(match (op, code) {
-            (Average, "0") => "0.00",
-            (Average, "#,##0") => "#,##0.00",
-            (Average, "0%") => "0.00%",
-            (Average, "[$¥-411]#,##0") => "[$¥-411]#,##0.00",
-            _ => code,
-        })
+        aggregate_format(op, code)
     }
 
     fn queue_format(self, op: QuickAggregate, target: PointRC, formats: &mut OutputFormats) {
