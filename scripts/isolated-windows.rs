@@ -646,15 +646,17 @@ unsafe fn edit(desk: Handle, pid: u32, mode: &str) -> bool {
     let filled = if mode == "--grid-links" {
         // Resolve the brackets on the application's keyboard layout (JIS or US).
         let layout = GetKeyboardLayout(tid);
-        let bracket = |ch: u8| {
+        let bracket = |ch: u8, shift| {
             let key = VkKeyScanExW(ch as u16, layout);
             if !(0..=255).contains(&key) { return false; }
             let scan = MapVirtualKeyExW(key as u32, 0, layout) as isize;
-            scan != 0 && ctrl(key as usize, scan)
+            scan != 0 && modified_key(0x11, key as usize, scan, shift, false)
         };
-        // Bold the named source, italicize the dependent, then underline A1:B2.
-        if !ctrl(0x24, 0x147) || !bracket(b'[') || !ctrl(0x42, 0x30)
-            || !bracket(b']') || !ctrl(0x49, 0x17) || !ctrl(0x24, 0x147) {
+        // Mark the second reference B1, then retrace to the named source and its dependent.
+        let second = || ctrl(0x24, 0x147) && bracket(b'[', false) && bracket(b']', true);
+        if !second() || !ctrl(0x49, 0x17)
+            || !second() || !bracket(b'[', true) || !ctrl(0x42, 0x30)
+            || !bracket(b']', false) || !ctrl(0x49, 0x17) || !ctrl(0x24, 0x147) {
             return false;
         }
         press(0x77, 0x42);
