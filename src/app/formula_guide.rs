@@ -401,3 +401,90 @@ fn ime_shortcuts_fold_only_the_function_being_completed() {
         assert!(suggestions(text, None).is_empty(), "{text}");
     }
 }
+
+/// Convert an explicitly requested draft only. Keep strings, quoted sheet
+/// names and bracketed references verbatim, including escaped delimiters.
+pub(super) fn narrow_formula(input: &str) -> Option<String> {
+    if !input.starts_with(['=', '＝']) || input.is_ascii() {
+        return None;
+    }
+    fn narrow(c: char) -> char {
+        match c {
+            'Ａ'..='Ｚ' | 'ａ'..='ｚ' | '０'..='９' | '＝' | '＋' | '－' | '＊'
+            | '／' | '％' | '＾' | '＆' | '＜' | '＞' | '（' | '）' | '，' | '．'
+            | '：' | '；' | '＄' | '！' | '｛' | '｝' | '＃' | '＠' | '＿' =>
+                char::from_u32(c as u32 - 0xfee0).unwrap(),
+            '、' => ',',
+            '。' => '.',
+            '−' => '-',
+            '　' => ' ',
+            _ => c,
+        }
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        let end = match c {
+            '"' | '\'' | '＂' | '＇' => Some(c),
+            '“' => Some('”'),
+            '‘' => Some('’'),
+            _ => None,
+        };
+        if let Some(end) = end {
+            let delimiter = if matches!(c, '"' | '＂' | '“') { '"' } else { '\'' };
+            out.push(delimiter);
+            loop {
+                let (_, ch) = chars.next()?;
+                if ch == end {
+                    out.push(delimiter);
+                    if chars.next_if(|&(_, next)| next == end).is_none() {
+                        break;
+                    }
+                    out.push(delimiter);
+                } else {
+                    if ch == delimiter {
+                        out.push(delimiter);
+                    }
+                    out.push(ch);
+                }
+            }
+        } else if c == '[' {
+            let mut depth = 1;
+            while depth > 0 {
+                match chars.next()?.1 {
+                    '[' => depth += 1,
+                    ']' => depth -= 1,
+                    '\'' => { chars.next()?; }
+                    _ => {}
+                }
+            }
+            let end = chars.peek().map_or(input.len(), |&(pos, _)| pos);
+            out.push_str(&input[i..end]);
+        } else if c.is_alphanumeric() || matches!(c, '_' | '＿' | '.' | '．') {
+            while chars.next_if(|&(_, ch)| ch.is_alphanumeric() || matches!(ch, '_' | '＿' | '.' | '．')).is_some() {}
+            let end = chars.peek().map_or(input.len(), |&(pos, _)| pos);
+            let token = &input[i..end];
+            // Unquoted sheet and table identifiers can contain full-width ASCII.
+            if input[end..].starts_with(['!', '！', '[']) {
+                out.push_str(token);
+            } else {
+                out.extend(token.chars().map(narrow));
+            }
+        } else {
+            out.push(narrow(c));
+        }
+    }
+    (out != input).then_some(out)
+}
+
+#[test]
+fn narrow_ime_formula_keeps_literals_and_qualified_references() {
+    assert_eq!(narrow_formula("＝ＳＵＭ（＄Ａ＄１：Ａ３、１２。５）").unwrap(), "=SUM($A$1:A3,12.5)");
+    assert_eq!(narrow_formula("＝ＩＦ（売上１！Ｂ２＞０，＂Ａ１、🦀＂，＇本社Ａ＇！Ｃ２）").unwrap(),
+        r#"=IF(売上１!B2>0,"Ａ１、🦀",'本社Ａ'!C2)"#);
+    assert_eq!(narrow_formula(r#"=SUM(表１[[#Data],[金額２]],'西''Ａ'!Ａ２)&"Ｘ""Ｙ""#).unwrap(),
+        r#"=SUM(表１[[#Data],[金額２]],'西''Ａ'!A2)&"Ｘ""Ｙ""#);
+    for input in ["Ａ１", "'＝Ａ１", "=A1", "＝Ａ１+＂未確定", "=表[列１", r#"="Ａ１""#] {
+        assert!(narrow_formula(input).is_none(), "{input}");
+    }
+}

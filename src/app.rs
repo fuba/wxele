@@ -3332,6 +3332,22 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn narrowing_formula_is_explicit_and_does_not_commit_the_draft() {
+        let mut app = app();
+        let _ = app.update(Message::GridSelect(1, 4));
+        let _ = app.update(Message::CellInput("＝ＳＵＭ（１２、３）".into()));
+        assert_eq!(app.cell_input, "＝ＳＵＭ（１２、３）");
+        let _ = app.update(Message::NarrowFormula);
+        assert_eq!(app.cell_input, "=SUM(12,3)");
+        assert_eq!(app.selected, (1, 4));
+        let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+        assert!(sheets[0].cell(1, 4).is_none_or(|cell| cell.input.is_empty()));
+        app.commit();
+        let Content::Sheets(sheets) = &app.doc().content else { panic!() };
+        assert_eq!(sheets[0].cell(1, 4).unwrap().value, "15");
+    }
+
+    #[test]
     fn replace_formula_range_inside_existing_expression() {
         use text_input::cursor::State;
         let mut app = app();
@@ -45580,6 +45596,7 @@ pub enum Message {
     Extend(u32, u32),
     GridDragCell(u32, u32),
     CompleteFunction(&'static str),
+    NarrowFormula,
     FormulaCursor(text_input::Cursor),
     GridTextSelection(String, Option<(usize, usize)>),
     GridShiftSelect(u32, u32),
@@ -57118,6 +57135,18 @@ impl App {
                         self.show_formula_sheet(sheet);
                         return self.focus_formula_reference();
                     }
+                }
+            }
+            Message::NarrowFormula => {
+                if !self.doc().read_only && !self.ruby_preedit && self.cell_clipboard_available()
+                    && let Some(draft) = formula_guide::narrow_formula(&self.cell_input)
+                {
+                    use unicode_segmentation::UnicodeSegmentation;
+                    let position = draft.graphemes(true).count();
+                    let _ = self.update(Message::CellInput(draft));
+                    self.formula_cursor = Some(text_input::cursor::State::Index(position));
+                    return widget::operation::focus("cell-input")
+                        .chain(widget::operation::move_cursor_to("cell-input", position));
                 }
             }
             Message::CompleteFunction(name) => {
@@ -75881,7 +75910,10 @@ impl App {
                     Vec::new()
                 };
                 let completion = functions.first().copied();
-                let editing_formula = completion.is_some() || (pending_input && formula_value.starts_with('='));
+                let narrow = (pending_input && completion.is_none())
+                    .then(|| formula_guide::narrow_formula(formula_value)).flatten();
+                let editing_formula = completion.is_some() || narrow.is_some()
+                    || (pending_input && formula_value.starts_with('='));
                 let text_cell = active_cell_in_filter
                     .then(|| self.formula_ruby_cell(sheet))
                     .flatten();
@@ -76372,7 +76404,14 @@ impl App {
                                 widget::pick_list(functions, None::<&'static str>, Message::CompleteFunction)
                                     .placeholder(format!("{first}  Tab")).width(152).text_size(13).padding([4, 6])
                             }),
-                            (pending_input && completion.is_none()).then(|| formula_guide::at_cursor(formula_value, self.formula_cursor)).flatten()
+                            narrow.as_ref().map(|draft| widget::tooltip(
+                                button(text("数式を半角に").size(13)).padding([4, 8])
+                                    .on_press(Message::NarrowFormula),
+                                container(text(draft.clone()).size(13)).max_width(480)
+                                    .padding(6).style(container::rounded_box),
+                                widget::tooltip::Position::Bottom,
+                            )),
+                            (pending_input && completion.is_none() && narrow.is_none()).then(|| formula_guide::at_cursor(formula_value, self.formula_cursor)).flatten()
                                 .map(|(label, signature)| widget::tooltip(
                                     text(label).size(13).color(Color::from_rgb8(24, 98, 69)),
                                     container(text(signature).size(13)).padding(6).style(container::rounded_box),

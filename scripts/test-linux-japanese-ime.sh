@@ -60,6 +60,17 @@ keys h e i k i n n Return
 keys Tab
 fcitx5-remote -c
 xdotool type --delay 120 'A4,77)'
+keys Return F2 equal
+fcitx5-remote -s anthy
+sleep 0.4
+keys g o u k e i Return
+keys Tab
+# Anthy produces a Japanese comma. Convert the draft explicitly, then commit.
+keys 1 2 comma 3 shift+0 Return
+fcitx5-remote -c
+sleep 0.5
+xdotool mousemove --window "$window" 1400 166 click 1
+sleep 0.5
 keys Return ctrl+s
 for attempt in {1..60}; do
     [[ -s $scratch/book.xlsx ]] && break
@@ -73,6 +84,7 @@ values = {key: cell["input"] for key, cell in cells.items()}
 print(values)
 assert values["A1"] == "開始日"
 assert [values.get(f"A{i}") for i in range(2, 5)] == ["東京", "東京", "123"]
+assert values["B4"] == "=SUM(12,3)" and cells["B4"]["value"] == "15"
 assert values["B2"] == "=SUM(A4,77)" and cells["B2"]["value"] == "200"
 assert values["B3"] == "=AVERAGE(A4,77)" and cells["B3"]["value"] == "100"
 PY
