@@ -37717,6 +37717,55 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn sorting_and_removing_duplicates_keep_record_hyperlinks_after_save_and_undo() {
+        use crate::formats::{Element, xlsx};
+        for unique in [false, true] {
+            let mut app = app();
+            app.paste_sheet("番号\t資料\n30\t甲\n10\t乙\n30\t丙\n20\t丁", None);
+            let mut package = xlsx::write(app.doc()).unwrap();
+            let part = "xl/worksheets/wxele-sheet1.xml";
+            let mut root = package.get(part).unwrap();
+            let mut links = Element::new("hyperlinks");
+            for (reference, target) in [
+                ("A2", "G2"), ("A3", "G3"), ("A4", "G4"), ("A5", "G5"), ("B2:C3", "H1"),
+            ] {
+                links.push(Element::new("hyperlink").with("ref", reference)
+                    .with("location", target).with("tooltip", "明細"));
+            }
+            root.push(links);
+            package.put(part, &root);
+            app.tabs[app.active].doc = xlsx::read(package).unwrap();
+            app.doc_mut().recalculate();
+            app.sync_cell();
+            app.select_cells((1, 1), (5, 2));
+            let _ = app.update(Message::SortHeader(true));
+            let _ = app.update(Message::SortColumn("A".into()));
+            let refs = |doc: &Document| {
+                let package = xlsx::write(doc).unwrap();
+                let sheet = package.get(part).unwrap();
+                let mut refs: Vec<_> = sheet.child("hyperlinks").unwrap().elements().map(|link| {
+                    assert_eq!(link.attr("tooltip"), Some("明細"));
+                    format!("{}={}", link.attr("ref").unwrap(), link.attr("location").unwrap())
+                }).collect();
+                refs.sort();
+                refs
+            };
+            let before = refs(app.doc());
+            let _ = app.update(if unique { Message::RemoveDuplicates } else { Message::Sort(true) });
+            let after = refs(app.doc());
+            if unique {
+                assert_eq!(after, ["A2=G2", "A3=G3", "A4=G5", "B2:C3=H1"]);
+            } else {
+                assert_eq!(after, ["A2=G3", "A3=G5", "A4=G2", "A5=G4", "B2=H1", "B4=H1", "C2:C3=H1"]);
+            }
+            let _ = app.update(Message::Undo);
+            assert_eq!(refs(app.doc()), before);
+            let _ = app.update(Message::Redo);
+            assert_eq!(refs(app.doc()), after);
+        }
+    }
+
+    #[test]
     fn duplicates_keep_first_row_and_shift_relative_formulas() {
         let mut app = app();
         let Content::Sheets(ss) = &mut app.doc_mut().content else { unreachable!() };

@@ -1,6 +1,6 @@
 use super::formulas::Parser;
 use super::*;
-fn intersect(a: PrintArea, b: PrintArea) -> Option<PrintArea> {
+pub(super) fn intersect(a: PrintArea, b: PrintArea) -> Option<PrintArea> {
     overlaps(a, b).then_some((a.0.max(b.0), a.1.max(b.1), a.2.min(b.2), a.3.min(b.3)))
 }
 fn areas(r: &ConditionalRule) -> Result<Vec<PrintArea>> {
@@ -198,7 +198,7 @@ pub(super) fn shift_tile(
     )
     .map(Some)
 }
-fn subtract(a: PrintArea, cut: PrintArea) -> Vec<PrintArea> {
+pub(super) fn subtract(a: PrintArea, cut: PrintArea) -> Vec<PrintArea> {
     let Some(i) = intersect(a, cut) else {
         return vec![a];
     };

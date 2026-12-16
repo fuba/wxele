@@ -29,6 +29,28 @@ PY
 else
     python3 scripts/table_sales_fixture.py create "$book" "${2:-sort}"
 fi
+if [[ ${2:-} == saved-filter || ${2:-} == cleared-unique ]]; then
+    python3 - "$book" <<'PY'
+import io, sys, zipfile
+from pathlib import Path
+path = Path(sys.argv[1])
+ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+with zipfile.ZipFile(io.BytesIO(path.read_bytes())) as src, zipfile.ZipFile(path, "w") as dst:
+    for name in src.namelist():
+        data = src.read(name)
+        if name == "xl/worksheets/wxele-sheet1.xml":
+            links = (f'<hyperlinks xmlns:r="{ns}"><hyperlink ref="A2" location="G2"/>'
+                     '<hyperlink ref="A3" location="G3"/>'
+                     '<hyperlink ref="A4" r:id="record4" tooltip="詳細"/></hyperlinks>')
+            data = data.replace(b"<pageMargins", links.encode() + b"<pageMargins")
+            assert b"record4" in data
+        dst.writestr(name, data)
+    dst.writestr("xl/worksheets/_rels/wxele-sheet1.xml.rels",
+                 '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                 f'<Relationship Id="record4" Type="{ns}/hyperlink" TargetMode="External" '
+                 'Target="https://example.invalid/item/4"/></Relationships>')
+PY
+fi
 if [[ ${3:-} =~ ^(combo|hierarchy|ordinal)$ ]]; then
     python3 -B scripts/table_combo_chart.py create "$book" "$3"
 elif [[ -n ${3:-} ]]; then python3 scripts/table_numeric_chart.py create "$book" "$3" "$2"; fi
@@ -38,12 +60,33 @@ window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app")
 xdotool windowfocus --sync "$window"
 xdotool windowsize --sync "$window" 1280 850
 sleep 1
+verify_record_links() {
+    python3 - "$book" "$1" <<'PY'
+import sys, zipfile, xml.etree.ElementTree as ET
+with zipfile.ZipFile(sys.argv[1]) as book:
+    sheet = ET.fromstring(book.read("xl/worksheets/wxele-sheet1.xml"))
+    rels = ET.fromstring(book.read("xl/worksheets/_rels/wxele-sheet1.xml.rels"))
+links = {link.get("ref"): link for link in sheet.findall(".//{*}hyperlink")}
+target = "A2" if sys.argv[2] == "saved-filter" else "A3"
+assert set(links) == ({"A2", "A3", "A4"} if target == "A2" else {"A2", "A3"}), links
+external = links[target]
+rid = external.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id")
+assert external.get("tooltip") == "詳細" and rid, external.attrib
+assert any(r.get("Id") == rid and r.get("Target") == "https://example.invalid/item/4"
+           and r.get("TargetMode") == "External" for r in rels)
+assert links["A4" if target == "A2" else "A2"].get("location") == "G2"
+if target == "A2":
+    assert links["A3"].get("location") == "G3"
+print("Record hyperlinks verified", sys.argv[2])
+PY
+}
 if [[ ${2:-} == saved-filter ]]; then
     # Sort on quantity from B2. Hidden row 3 must not move into row 4.
     xdotool key --delay 160 ctrl+Home Right Down
     xdotool mousemove --window "$window" 273 63 sleep .3 click 1 sleep .7
     xdotool key ctrl+z sleep .6 key ctrl+y sleep .6
     save_changed_workbook "$book"
+    verify_record_links "$2"
     "$1" --export-print "$book" "$scratch/sales.pdf" | grep '^1 pages,'
     python3 -B - "$book" <<'PY'
 import sys, zipfile, xml.etree.ElementTree as ET
@@ -72,6 +115,7 @@ if [[ ${2:-} == cleared-unique ]]; then
     xdotool mousemove --window "$window" 683 60 sleep .3 click 1 sleep .7
     xdotool key ctrl+z sleep .6 key ctrl+y sleep .6
     save_changed_workbook "$book"
+    verify_record_links "$2"
     "$1" --export-print "$book" "$scratch/sales.pdf" | grep '^1 pages,'
     python3 - "$book" <<'PY'
 import sys, zipfile, xml.etree.ElementTree as ET

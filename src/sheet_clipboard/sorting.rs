@@ -468,6 +468,11 @@ fn rearrange(
             Ok(mapped_row(row, col).map(|r| (r, col)))
         })?;
     }
+    if let Some(package) = next.package.as_mut()
+        && let Some(part) = sorted_sheet.source_part.as_deref()
+    {
+        remap_sorted_hyperlinks(package, part, area, mapped_row)?;
+    }
     for (cell, mut note) in std::mem::take(&mut sorted_sheet.legacy_notes) {
         let (row, col) = parse_address(&cell).ok_or("XLS 注釈のセル番地が不正です")?;
         let Some(target) = mapped_row(row, col) else {
@@ -507,6 +512,60 @@ fn rearrange(
     }
     *doc = next;
     Ok(if unique { removed } else { 1 })
+}
+
+// Only the link's placement changes. Its relationship, destination, tooltip
+// and display text travel with the record, including across filtered gaps.
+fn remap_sorted_hyperlinks(
+    package: &mut Arc<formats::Package>,
+    part: &str,
+    area: PrintArea,
+    mapped_row: impl Fn(u32, u32) -> Option<u32>,
+) -> Result<()> {
+    use formats::{Node, xlsx::NS};
+    let mut root = package.get(part)?;
+    let Some(links) = root.child_ns_mut("hyperlinks", NS) else { return Ok(()) };
+    let mut children = Vec::new();
+    let mut changed = false;
+    let mut remaining = 1_000_000usize;
+    for node in std::mem::take(&mut links.children) {
+        if let Node::Element(link) = &node
+            && link.local() == "hyperlink" && link.namespace_uri() == Some(NS)
+        {
+            let source = link.attr("ref").and_then(range).ok_or("リンク元の範囲が不正です")?;
+            if let Some((top, left, bottom, right)) = rules::intersect(source, area) {
+                remaining = remaining.checked_sub((bottom - top + 1) as usize)
+                    .ok_or("並べ替え対象のリンク範囲が大きすぎます")?;
+                let mut rows: Vec<_> = (top..=bottom).filter_map(|r| mapped_row(r, left)).collect();
+                rows.sort_unstable();
+                if !rows.iter().copied().eq(top..=bottom) {
+                    changed = true;
+                    let mut pieces = rules::subtract(source, area);
+                    pieces.extend(row_bands(&rows, left, right));
+                    for piece in pieces {
+                        let mut updated = link.clone();
+                        let reference = if piece.0 == piece.2 && piece.1 == piece.3 {
+                            address(piece.0, piece.1)
+                        } else {
+                            rect_text(piece)
+                        };
+                        updated.set("ref", &reference);
+                        children.push(Node::Element(updated));
+                    }
+                    continue;
+                }
+            }
+        }
+        children.push(node);
+    }
+    if changed {
+        links.children = children;
+        if links.elements().next().is_none() {
+            root.remove_ns("hyperlinks", NS);
+        }
+        Arc::make_mut(package).put(part, &root);
+    }
+    Ok(())
 }
 
 // Called after decomposition of voiced kana and expansion of small kana.
