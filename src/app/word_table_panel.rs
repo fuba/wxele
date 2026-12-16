@@ -423,7 +423,7 @@ impl App {
         let width = values[0].len();
         let missing = (top + height).saturating_sub(table.rows.len());
         let anchor = table.paragraphs.start;
-        let columns = formats::docx_tables::PasteColumns { rows: top..top + height, right: left + width };
+        let columns = formats::docx_tables::PasteColumns { rows: top..top + height, left, right: left + width };
         let added_columns = table.rows.iter().enumerate()
             .map(|(i, row)| columns.added_cells(table, i, row))
             .sum::<usize>();

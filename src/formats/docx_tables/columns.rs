@@ -138,19 +138,29 @@ pub(crate) fn edit_column(
 
 pub(crate) struct PasteColumns {
     pub rows: Range<usize>,
+    pub left: usize,
     pub right: usize,
 }
 
 impl PasteColumns {
-    pub fn added_cells(&self, table: &Table, index: usize, row: &Row) -> usize {
+    // Each row must cover a continuous interval of grid columns. If a paste
+    // stops before the first real cell, bridge the intervening gap with blanks.
+    fn growth(&self, table: &Table, index: usize, row: &Row) -> (usize, usize) {
         if self.rows.contains(&index) {
-            self.right.saturating_sub(table.grid.len() - row.grid_after)
+            (
+                row.cells[0].column.saturating_sub(self.left),
+                self.right.saturating_sub(table.grid.len() - row.grid_after),
+            )
         } else if row.grid_after == 0 {
-            self.right.saturating_sub(table.grid.len())
+            (0, self.right.saturating_sub(table.grid.len()))
         } else {
-            // Keep omitted edges outside the pasted rectangle empty.
-            0
+            (0, 0)
         }
+    }
+
+    pub fn added_cells(&self, table: &Table, index: usize, row: &Row) -> usize {
+        let (prepend, append) = self.growth(table, index, row);
+        prepend + append
     }
 }
 
@@ -288,10 +298,11 @@ fn edit_columns(
                 .cells
                 .iter()
                 .any(|c| c.column < boundary && boundary < c.column + c.span);
-            // A row may end before the grid edge. Only materialize omitted
-            // cells touched by the paste, using the last real cell's format.
-            let append = paste.as_ref().map(|p| p.added_cells(metadata, row_number, row_meta));
-            if paste_count == Some(0) && append == Some(0) {
+            let (prepend, append) = paste.as_ref().map_or((0, None), |p| {
+                let (left, right) = p.growth(metadata, row_number, row_meta);
+                (left, Some(right))
+            });
+            if paste_count == Some(0) && prepend == 0 && append == Some(0) {
                 continue;
             }
             let template_column = if append.is_some() {
@@ -302,7 +313,7 @@ fn edit_columns(
                 start
             };
             let (before, after) = if let Some(count) = append {
-                (first, widths.len() - last - count)
+                (first - prepend, widths.len() - last - count)
             } else if edit == WordTableColumnEdit::Delete {
                 if start <= first && end >= last {
                     return Err("列を削除するとセルがなくなる行があります".into());
@@ -343,6 +354,15 @@ fn edit_columns(
             for node in std::mem::take(&mut row.children) {
                 if let Node::Element(mut cell) = node {
                     if cell.namespace_uri() == Some(W) && cell.local() == "tc" {
+                        if cell_index == 0 && prepend > 0 {
+                            let template = blank_cell(row, &cell)?;
+                            for _ in 0..prepend {
+                                let mut inserted = template.clone();
+                                patch_cell(&mut inserted, column, 1, &widths);
+                                row.push(inserted);
+                                column += 1;
+                            }
+                        }
                         let meta = &row_meta.cells[cell_index];
                         cell_index += 1;
                         if edit != WordTableColumnEdit::Delete

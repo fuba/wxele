@@ -21037,6 +21037,58 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn word_table_paste_into_omitted_leading_columns_keeps_physical_positions() {
+        for (values, expected) in [
+            ("品番\n0012", vec![vec!["0012", "", "原文"]]),
+            ("品番\t単位\t数量\t金額\n0012\t本\t3\t900\n0013\t箱\t2\t500",
+                vec![vec!["0012", "本", "3", "900"], vec!["0013", "箱", "2", "500"]]),
+        ] {
+            let mut app = app();
+            let _ = app.update(Message::New(Kind::Document));
+            app.doc_mut().set_text("A\nB\nC\nD\n原文\n後続");
+            app.doc_mut().word_document_xml = Some(std::sync::Arc::new(String::from(
+                r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                <w:body><w:tbl><w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr>
+                <w:tblGrid><w:gridCol w:w="1440"/><w:gridCol w:w="1440"/><w:gridCol w:w="1440"/><w:gridCol w:w="1440"/></w:tblGrid>
+                <w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc>
+                <w:tc><w:p><w:r><w:t>C</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>D</w:t></w:r></w:p></w:tc></w:tr>
+                <w:tr><w:trPr><w:gridBefore w:val="3"/><w:wBefore w:type="dxa" w:w="4320"/></w:trPr>
+                <w:tc><w:tcPr><w:shd w:fill="123456"/></w:tcPr><w:p><w:r><w:t>原文</w:t></w:r></w:p></w:tc></w:tr>
+                </w:tbl><w:p><w:r><w:t>後続</w:t></w:r></w:p></w:body></w:document>"#,
+            )));
+            app.sync();
+            let _ = app.update(Message::WordTableCellFocus(1));
+            let before = app.doc().text();
+            assert!(app.paste_word_table_cells(1, values).unwrap());
+            let after = app.doc().text();
+            assert!(!app.paste_word_table_cells(1, values).unwrap());
+            let path = std::env::temp_dir().join(format!("{}.docx", crate::model::new_chart_id()));
+            formats::save(&mut app.doc().clone(), &path).unwrap();
+            let doc = formats::open(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let root = formats::word_document(&doc).unwrap().unwrap();
+            let plan = formats::docx_tables::read(&root).unwrap();
+            let table = &plan.tables[0];
+            let Content::Text(parts) = &doc.content else { panic!() };
+            assert_eq!(parts[0].text, "A");
+            assert_eq!(parts.last().unwrap().text, "後続");
+            assert_eq!(table.rows.len(), expected.len() + 1);
+            for (row, texts) in table.rows[1..].iter().zip(expected) {
+                assert_eq!(row.cells.len(), texts.len());
+                for (i, (cell, text)) in row.cells.iter().zip(texts).enumerate() {
+                    assert_eq!(cell.column, i + 1);
+                    assert_eq!(parts[cell.paragraphs.start].text, text);
+                    assert_eq!(cell.fill.and_then(|f| f.background), Some([0x12, 0x34, 0x56]));
+                }
+            }
+            let _ = app.update(Message::Undo);
+            assert_eq!(app.doc().text(), before);
+            let _ = app.update(Message::Redo);
+            assert_eq!(app.doc().text(), after);
+        }
+    }
+
+    #[test]
     fn word_table_paste_fills_only_needed_trailing_omissions() {
         for (values, columns, remaining) in [
             ("東京\t0012", 3, 1),
