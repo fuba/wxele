@@ -5664,6 +5664,7 @@ fn drawing_nonvisual(shape: &Element) -> Option<&Element> {
 }
 
 pub(crate) struct SlideEditableObject {
+    pub picture: bool,
     pub id: u32,
     pub label: String,
     pub guides: Vec<(&'static str, i32)>,
@@ -5771,6 +5772,7 @@ pub(crate) fn slide_editable_objects(doc: &Document, index: usize) -> Vec<SlideE
                 .attr("name")
                 .unwrap_or("図形");
             Some(SlideEditableObject {
+                picture: replaceable_picture(shape),
                 id,
                 label: format!("{name} ({id})"),
                 guides,
@@ -5938,12 +5940,25 @@ fn put_edited_slide(doc: &mut Document, part: &str, root: &Element) {
     doc.dirty = true;
 }
 
+fn replaceable_picture(shape: &Element) -> bool {
+    shape.local() == "pic"
+        && shape.child_ns("nvPicPr", P).and_then(|nv| nv.child_ns("nvPr", P))
+            .is_some_and(|nv| nv.elements().all(|e| e.local() == "ph"))
+        && shape.child_ns("blipFill", P).and_then(|f| f.child_ns("blip", A))
+            .is_some_and(|b| b.attr("r:embed").is_some() && b.attr("r:link").is_none()
+                && b.child_ns("extLst", A).is_none_or(|ext| {
+                    // Office may store an alternative SVG or an editable image here.
+                    ext.elements().all(|e| e.elements().all(|v| v.local() == "useLocalDpi"))
+                }))
+}
+
 /// Attach a standalone image so the deck does not depend on the source workbook.
-pub(crate) fn insert_slide_picture(
+pub(crate) fn put_slide_picture(
     doc: &mut Document,
     index: usize,
     data: Vec<u8>,
     chart: bool,
+    replace: Option<u32>,
 ) -> Result<u32> {
     if doc.read_only {
         return Err("読み取り専用の文書です".into());
@@ -5984,29 +5999,53 @@ pub(crate) fn insert_slide_picture(
         .find(|name| !source.parts.contains_key(name)).unwrap();
     rels.push(rels.new_child("Relationship").with("Id", &rid)
         .with("Type", &format!("{R}/image")).with("Target", &format!("/{media}")));
-    let sw = f64::from(doc.slide_size.width);
-    let sh = f64::from(doc.slide_size.height);
-    let scale = (sw * 0.9 / f64::from(w)).min(sh * 0.7 / f64::from(h));
-    let cx = (f64::from(w) * scale).round().max(1.);
-    let cy = (f64::from(h) * scale).round().max(1.);
-    let x = ((sw - cx) / 2.).round();
-    let y = (sh * 0.57 - cy / 2.).round();
-    let name = if chart { "グラフ" } else { "画像" };
-    let pic = super::xml::parse(format!(r#"<p:pic xmlns:p="{P}" xmlns:a="{A}" xmlns:r="{R}">
-        <p:nvPicPr><p:cNvPr id="{id}" name="{name} {id}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>
-        <p:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>
-        <p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>
-        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>"#).as_bytes())?;
-    let tree = root.child_ns_mut("cSld", P).and_then(|s| s.child_ns_mut("spTree", P))
-        .ok_or("スライドに図形の格納先がありません")?;
-    let at = tree.children.iter().position(|n| matches!(n, Node::Element(e)
-        if e.namespace_uri() == Some(P) && e.local() == "extLst")).unwrap_or(tree.children.len());
-    tree.children.insert(at, Node::Element(pic));
+    let previous = if let Some(target) = replace {
+        if ids.iter().filter(|e| e.attr("id").and_then(|v| v.parse::<u32>().ok()) == Some(target)).count() != 1 {
+            return Err("画像を一意に特定できません".into());
+        }
+        let shape = editable_slide_object(&mut root, target)?;
+        if !replaceable_picture(shape) {
+            return Err("差し替え可能な埋め込み画像を選んでください".into());
+        }
+        let fill = shape.child_ns_mut("blipFill", P).ok_or("画像がありません")?;
+        embedded_image_part(&rels, part, fill)
+            .filter(|p| p.starts_with("ppt/media/") && source.parts.contains_key(p))
+            .ok_or("元の画像を確認できません")?;
+        let blip = fill.child_ns_mut("blip", A).ok_or("画像がありません")?;
+        let old = blip.attr("r:embed").ok_or("埋め込み画像がありません")?.to_owned();
+        blip.set("r:embed", &rid);
+        Some(old)
+    } else {
+        let sw = f64::from(doc.slide_size.width);
+        let sh = f64::from(doc.slide_size.height);
+        let scale = (sw * 0.9 / f64::from(w)).min(sh * 0.7 / f64::from(h));
+        let cx = (f64::from(w) * scale).round().max(1.);
+        let cy = (f64::from(h) * scale).round().max(1.);
+        let x = ((sw - cx) / 2.).round();
+        let y = (sh * 0.57 - cy / 2.).round();
+        let name = if chart { "グラフ" } else { "画像" };
+        let pic = super::xml::parse(format!(r#"<p:pic xmlns:p="{P}" xmlns:a="{A}" xmlns:r="{R}">
+            <p:nvPicPr><p:cNvPr id="{id}" name="{name} {id}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>
+            <p:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>
+            <p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>
+            <a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>"#).as_bytes())?;
+        let tree = root.child_ns_mut("cSld", P).and_then(|s| s.child_ns_mut("spTree", P))
+            .ok_or("スライドに図形の格納先がありません")?;
+        let at = tree.children.iter().position(|n| matches!(n, Node::Element(e)
+            if e.namespace_uri() == Some(P) && e.local() == "extLst")).unwrap_or(tree.children.len());
+        tree.children.insert(at, Node::Element(pic));
+        None
+    };
     let mut package = source.clone();
     add_type(&mut package, &format!("/{media}"), mime)?;
     package.parts.insert(media, data);
     package.put(&path, &rels);
     package.put(part, &root);
+    if let Some(old) = previous {
+        super::charts::remove_unused_drawing_assets(
+            &mut package, part, &std::collections::BTreeSet::from([old.as_str()]), &root, &["image"],
+        )?;
+    }
     if let Some(generated) = generated {
         let (Content::Slides(slides), Content::Slides(parts)) = (&mut doc.content, generated.content)
             else { return Err("スライドがありません".into()) };
@@ -6019,7 +6058,7 @@ pub(crate) fn insert_slide_picture(
     }
     doc.package = Some(package.into());
     doc.dirty = true;
-    Ok(id)
+    Ok(replace.unwrap_or(id))
 }
 
 pub(crate) fn edit_slide_shape_coordinate(

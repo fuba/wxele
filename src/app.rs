@@ -1514,8 +1514,21 @@ mod format_editor_tests {
         let id2 = app.slide_selected_object.unwrap();
         assert_ne!(id, id2);
         assert!(app.slide_preview.is_some());
+        let replacement = include_bytes!("../examples/透過画像.png").to_vec();
+        app.chart_picture = Some(replacement.clone());
+        let _ = app.update(Message::SlideEditableObject(id));
+        let _ = app.update(Message::ReplaceSlidePicture { chart: true });
+        let contains = |doc: &Document| doc.package.as_ref().unwrap().parts.values().any(|v| v == &replacement);
+        assert!(contains(app.doc()), "{}", app.status);
+        let _ = app.update(Message::Undo);
+        assert!(!contains(app.doc()));
+        let _ = app.update(Message::Redo);
+        assert!(contains(app.doc()));
         formats::save(app.doc_mut(), &path).unwrap();
         let again = formats::open(&path).unwrap();
+        assert!(contains(&again));
+        assert_eq!(find(&again).unwrap().bounds, shape.bounds);
+        assert_eq!(again.package.as_ref().unwrap().parts.values().filter(|v| *v == &png).count(), 1);
         std::fs::remove_file(path).unwrap();
         let pages = layout::pages(&again, &mut app.engine).unwrap();
         assert_eq!(pages[0].draws.iter().filter(|d| matches!(d, layout::Draw::Image { .. })).count(), 2);
@@ -45952,6 +45965,7 @@ pub enum Message {
     CopyChartPicture,
     PasteChartPicture,
     InsertSlidePicture,
+    ReplaceSlidePicture { chart: bool },
     BrowseWordPicture(i32),
     CloseWordPicture,
     EditWordPictureWidth(String),
@@ -62534,13 +62548,19 @@ impl App {
                     Err(error) => error,
                 };
             }
-            Message::InsertSlidePicture | Message::PasteChartPicture
+            Message::InsertSlidePicture | Message::ReplaceSlidePicture { .. } | Message::PasteChartPicture
                 if self.doc().kind() == Kind::Presentation =>
             {
                 if self.doc().read_only || self.browser || self.preview {
                     return Task::none();
                 }
-                let chart = matches!(message, Message::PasteChartPicture);
+                let (chart, replace) = match message {
+                    Message::ReplaceSlidePicture { chart } => {
+                        let Some(id) = self.slide_selected_object else { return Task::none() };
+                        (chart, Some(id))
+                    }
+                    _ => (matches!(message, Message::PasteChartPicture), None),
+                };
                 let data = if chart {
                     let Some(data) = self.chart_picture.clone() else {
                         self.status = "表計算のグラフで「図をコピー」を押してください".into();
@@ -62558,7 +62578,7 @@ impl App {
                     }
                 };
                 let mut next = self.doc().clone();
-                match formats::pptx::insert_slide_picture(&mut next, self.slide, data, chart) {
+                match formats::pptx::put_slide_picture(&mut next, self.slide, data, chart, replace) {
                     Ok(id) => {
                         self.checkpoint(false);
                         *self.doc_mut() = next;
@@ -62568,12 +62588,16 @@ impl App {
                         self.slide_preset_draft = None;
                         self.refresh_slide_preview();
                         self.persist();
-                        self.status = "スライドに画像を挿入しました。PPTX で保存してください".into();
+                        self.status = if replace.is_some() {
+                            "画像を差し替えました。PPTX で保存してください"
+                        } else {
+                            "スライドに画像を挿入しました。PPTX で保存してください"
+                        }.into();
                     }
                     Err(error) => self.status = error,
                 }
             }
-            Message::InsertSlidePicture => {}
+            Message::InsertSlidePicture | Message::ReplaceSlidePicture { .. } => {}
             Message::InsertWordPicture | Message::PasteChartPicture => {
                 if self.doc().read_only || self.doc().kind() != Kind::Document {
                     return Task::none();

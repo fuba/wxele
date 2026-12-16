@@ -13434,6 +13434,25 @@ impl App {
                                     .on_submit_maybe((!self.doc().read_only).then_some(Message::InsertSlidePicture))
                                     .size(12).padding(4).width(175),
                             ].spacing(4).align_y(iced::Alignment::Center)));
+                        let pictures: Vec<_> = formats::pptx::slide_editable_objects(self.doc(), self.slide)
+                            .into_iter().filter(|s| s.picture).collect();
+                        if !pictures.is_empty() {
+                            let names: Vec<_> = pictures.iter().map(|s| s.label.clone()).collect();
+                            let selected = pictures.iter().find(|s| Some(s.id) == self.slide_selected_object)
+                                .map(|s| s.label.clone());
+                            let enabled = selected.is_some() && !self.doc().read_only;
+                            groups = groups.push(separator()).push(group("画像の差し替え", row![
+                                pick_list(names, selected, move |name| {
+                                    pictures.iter().find(|s| s.label == name)
+                                        .map_or(Message::Noop, |s| Message::SlideEditableObject(s.id))
+                                }).placeholder("画像を選択").text_size(12).width(150),
+                                command_toggle(Picture, "ファイルから",
+                                    enabled.then_some(Message::ReplaceSlidePicture { chart: false }), false),
+                                command_toggle(Chart, "グラフから",
+                                    (enabled && self.chart_picture.is_some())
+                                        .then_some(Message::ReplaceSlidePicture { chart: true }), false),
+                            ].spacing(4).align_y(iced::Alignment::Center)));
+                        }
                     } else if let Content::Sheets(sheets) = &self.doc().content {
                         use crate::ui_abi::ItemStructureButton as Button;
                         let other_visible = self.sheet < sheets.len()
