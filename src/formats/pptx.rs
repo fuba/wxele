@@ -5938,6 +5938,90 @@ fn put_edited_slide(doc: &mut Document, part: &str, root: &Element) {
     doc.dirty = true;
 }
 
+/// Attach a standalone image so the deck does not depend on the source workbook.
+pub(crate) fn insert_slide_picture(
+    doc: &mut Document,
+    index: usize,
+    data: Vec<u8>,
+    chart: bool,
+) -> Result<u32> {
+    if doc.read_only {
+        return Err("読み取り専用の文書です".into());
+    }
+    if doc.path.as_ref().and_then(|p| p.extension()).is_some_and(|e| e.eq_ignore_ascii_case("ppt")) {
+        return Err("画像を追加するには、先に PPTX で別名保存してください".into());
+    }
+    let (w, h) = crate::pictures::dimensions(&data)?;
+    let (ext, mime) = if data.starts_with(b"\x89PNG") {
+        ("png", "image/png")
+    } else {
+        ("jpg", "image/jpeg")
+    };
+    // A new slide has no package part until serialization. Adopt just the
+    // generated part references, keeping the live editor text and notes.
+    let generated = if slide_source(doc, index).is_none() {
+        Some(read(write(doc)?)?)
+    } else {
+        None
+    };
+    let (source, part) = slide_source(generated.as_ref().unwrap_or(doc), index)
+        .ok_or("スライドが見つかりません")?;
+    let mut root = source.get(part)?;
+    let mut ids = Vec::new();
+    root.all("cNvPr", &mut ids);
+    let used = ids.iter().filter_map(|e| e.attr("id")?.parse::<u32>().ok())
+        .collect::<std::collections::HashSet<_>>();
+    let id = (1..=u32::MAX).find(|n| !used.contains(n)).ok_or("図形番号が不足しています")?;
+    let path = relationship_part(part);
+    let mut rels = if source.parts.contains_key(&path) {
+        source.get(&path)?
+    } else {
+        Element::new("Relationships").with("xmlns", OPC_REL)
+    };
+    let rid = (1..).map(|n| format!("rId{n}"))
+        .find(|id| !rels.elements().any(|e| e.attr("Id") == Some(id))).unwrap();
+    let media = (1..).map(|n| format!("ppt/media/wxele-picture-{n}.{ext}"))
+        .find(|name| !source.parts.contains_key(name)).unwrap();
+    rels.push(rels.new_child("Relationship").with("Id", &rid)
+        .with("Type", &format!("{R}/image")).with("Target", &format!("/{media}")));
+    let sw = f64::from(doc.slide_size.width);
+    let sh = f64::from(doc.slide_size.height);
+    let scale = (sw * 0.9 / f64::from(w)).min(sh * 0.7 / f64::from(h));
+    let cx = (f64::from(w) * scale).round().max(1.);
+    let cy = (f64::from(h) * scale).round().max(1.);
+    let x = ((sw - cx) / 2.).round();
+    let y = (sh * 0.57 - cy / 2.).round();
+    let name = if chart { "グラフ" } else { "画像" };
+    let pic = super::xml::parse(format!(r#"<p:pic xmlns:p="{P}" xmlns:a="{A}" xmlns:r="{R}">
+        <p:nvPicPr><p:cNvPr id="{id}" name="{name} {id}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>
+        <p:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>
+        <p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>
+        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>"#).as_bytes())?;
+    let tree = root.child_ns_mut("cSld", P).and_then(|s| s.child_ns_mut("spTree", P))
+        .ok_or("スライドに図形の格納先がありません")?;
+    let at = tree.children.iter().position(|n| matches!(n, Node::Element(e)
+        if e.namespace_uri() == Some(P) && e.local() == "extLst")).unwrap_or(tree.children.len());
+    tree.children.insert(at, Node::Element(pic));
+    let mut package = source.clone();
+    add_type(&mut package, &format!("/{media}"), mime)?;
+    package.parts.insert(media, data);
+    package.put(&path, &rels);
+    package.put(part, &root);
+    if let Some(generated) = generated {
+        let (Content::Slides(slides), Content::Slides(parts)) = (&mut doc.content, generated.content)
+            else { return Err("スライドがありません".into()) };
+        if slides.len() != parts.len() {
+            return Err("スライドの枚数が変わりました".into());
+        }
+        for (slide, part) in slides.iter_mut().zip(parts) {
+            slide.source_part = part.source_part;
+        }
+    }
+    doc.package = Some(package.into());
+    doc.dirty = true;
+    Ok(id)
+}
+
 pub(crate) fn edit_slide_shape_coordinate(
     doc: &mut Document,
     index: usize,

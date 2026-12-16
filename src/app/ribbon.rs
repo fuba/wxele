@@ -13421,7 +13421,19 @@ impl App {
                         groups = groups
                             .push(group("追加", items))
                             .push(separator())
-                            .push(group("スライドの順序", order));
+                            .push(group("スライドの順序", order))
+                            .push(separator())
+                            .push(group("画像", row![
+                                command_toggle(Picture, "画像",
+                                    (!self.doc().read_only).then_some(Message::InsertSlidePicture), false),
+                                command_toggle(Chart, "グラフ貼付",
+                                    (!self.doc().read_only && self.chart_picture.is_some())
+                                        .then_some(Message::PasteChartPicture), false),
+                                text_input("PNG / JPEG のパス", &self.picture_path)
+                                    .on_input_maybe((!self.doc().read_only).then_some(Message::PicturePath))
+                                    .on_submit_maybe((!self.doc().read_only).then_some(Message::InsertSlidePicture))
+                                    .size(12).padding(4).width(175),
+                            ].spacing(4).align_y(iced::Alignment::Center)));
                     } else if let Content::Sheets(sheets) = &self.doc().content {
                         use crate::ui_abi::ItemStructureButton as Button;
                         let other_visible = self.sheet < sheets.len()

@@ -6,8 +6,12 @@ set -euo pipefail
 unset WAYLAND_DISPLAY
 scratch=$(mktemp -d)
 export XDG_STATE_HOME="$scratch/state" XDG_CONFIG_HOME="$scratch/config" ICED_BACKEND=tiny-skia
-export PATH="$scratch:$PATH" REPORT="$scratch/report.docx"
-cp examples/案内状.docx "$REPORT"
+export PATH="$scratch:$PATH"
+case ${2:-word} in
+    word) export REPORT="$scratch/report.docx"; cp examples/案内状.docx "$REPORT" ;;
+    slides|slide-image) export REPORT="$scratch/report.pptx"; cp examples/紹介.pptx "$REPORT" ;;
+    *) exit 2 ;;
+esac
 cp examples/グラフ配置.xlsx "$scratch/chart.xlsx"
 printf '%s\n' '#!/bin/sh' 'echo "$REPORT"' > "$scratch/zenity"
 chmod +x "$scratch/zenity"
@@ -22,32 +26,58 @@ click 700 370
 click 930 66
 xdotool key ctrl+o
 sleep 2
-xdotool getwindowname "$w" | grep -F "report.docx"
+xdotool getwindowname "$w" | grep -F "${REPORT##*/}"
 click 470 17
-click 50 185
-xdotool key Home Right Right
-click 530 86
-xdotool type --delay 80 101.6
-click 670 76
+if [[ ${2:-word} == slide-image ]]; then
+    cp examples/透過画像.png "$scratch/image.png"
+    printf '%s\n' '#!/bin/sh' 'echo "${REPORT%/*}/image.png"' >"$scratch/zenity"
+    click 486 76
+elif [[ $REPORT == *.pptx ]]; then
+    click 560 76
+else
+    click 50 185
+    xdotool key Home Right Right
+    click 530 86
+    xdotool type --delay 80 101.6
+    click 670 76
+fi
 xdotool key ctrl+s
 sleep 1
 "$1" --export-print "$REPORT" "$scratch/report.pdf"
-python3 - "$REPORT" "$scratch/report.pdf" <<'PY'
+python3 - "$REPORT" "$scratch/report.pdf" "${2:-word}" <<'PY'
 import runpy, struct, sys, zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
+slides = sys.argv[1].endswith(".pptx")
 with zipfile.ZipFile(sys.argv[1]) as doc:
-    root = ET.fromstring(doc.read("word/document.xml"))
-    png = doc.read("word/media/wxele-picture-1.png")
+    png = doc.read(("ppt" if slides else "word") + "/media/wxele-picture-1.png")
     w, h = struct.unpack(">II", png[16:24])
-    assert w > 300 and h > 150, (w, h)
-    extent, = root.findall(".//{*}inline/{*}extent")
-    assert int(extent.get("cx")) == 3657600, extent.attrib
+    if sys.argv[3] == "slide-image":
+        assert png == Path("examples/透過画像.png").read_bytes()
+    else:
+        assert w > 300 and h > 150, (w, h)
+    if slides:
+        root = ET.fromstring(doc.read("ppt/slides/wxele-slide1.xml"))
+        pic, = root.findall(".//{*}pic")
+        extent = pic.find("{*}spPr/{*}xfrm/{*}ext")
+        assert abs(int(extent.get("cx")) / int(extent.get("cy")) - w / h) < .001
+        assert not ET.fromstring(doc.read("ppt/slides/wxele-slide2.xml")).findall(".//{*}pic")
+        with zipfile.ZipFile("examples/紹介.pptx") as original:
+            for i in (1, 2):
+                def texts(package):
+                    part = ET.fromstring(package.read(f"ppt/slides/wxele-slide{i}.xml"))
+                    return [t.text for t in part.findall(".//{*}t")]
+                assert texts(original) == texts(doc)
+    else:
+        root = ET.fromstring(doc.read("word/document.xml"))
+        extent, = root.findall(".//{*}inline/{*}extent")
+        assert int(extent.get("cx")) == 3657600, extent.attrib
 commands = runpy.run_path("scripts/compare-business-prints.py")["commands"]
 ops = list(commands(Path(sys.argv[2])))
 i, = [i for i, op in enumerate(ops) if isinstance(op, tuple) and op[0] == "picture"]
-assert abs(float(ops[i-1].split()[0]) - 288) < .01
+if not slides:
+    assert abs(float(ops[i-1].split()[0]) - 288) < .01
 assert f"/Width {w} ".encode() in ops[i][1] and f"/Height {h} ".encode() in ops[i][1]
-print(f"Verified embedded {w} x {h} chart and 101.6 mm PDF width")
+print(f"Verified embedded {w} x {h} picture in {Path(sys.argv[1]).suffix} and PDF")
 PY
 ISOLATED

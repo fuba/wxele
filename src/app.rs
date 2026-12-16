@@ -1462,6 +1462,66 @@ mod format_editor_tests {
     }
 
     #[test]
+    fn chart_snapshot_joins_existing_slide_objects_and_prints_after_reopen() {
+        let mut app = app();
+        app.range = "A1:B3".into();
+        let Content::Sheets(sheets) = &mut app.doc_mut().content else { panic!() };
+        for (r, label, value) in [(1, "地域", "売上"), (2, "東京", "250"), (3, "大阪", "150")] {
+            sheets[0].ensure_cell(r, 1).input = label.into();
+            sheets[0].ensure_cell(r, 2).input = value.into();
+        }
+        app.doc_mut().recalculate();
+        let _ = app.update(Message::Chart);
+        let _ = app.update(Message::CopyChartPicture);
+        let png = app.chart_picture.clone().unwrap();
+        let _ = app.update(Message::New(Kind::Presentation));
+        let Content::Slides(slides) = &mut app.doc_mut().content else { panic!() };
+        slides[0].notes = "四半期報告🌸".into();
+        app.sync_slide();
+        let _ = app.update(Message::PasteChartPicture);
+        let id = app.slide_selected_object.expect("new chart selected");
+        let find = |doc: &Document| formats::pptx::slide_editable_objects(doc, 0)
+            .into_iter().find(|s| s.id == id);
+        let shape = find(app.doc()).unwrap();
+        assert!(shape.label.starts_with("グラフ"));
+        assert!(shape.bounds[0] > 0. && shape.bounds[1] > 0.);
+        let (w, h) = crate::pictures::dimensions(&png).unwrap();
+        assert!((shape.bounds[2] / shape.bounds[3] - w as f64 / h as f64).abs() < 0.001);
+        let _ = app.update(Message::Undo);
+        assert!(find(app.doc()).is_none());
+        let _ = app.update(Message::Redo);
+        assert!(find(app.doc()).is_some());
+        let _ = app.update(Message::SlideEditableObject(id));
+        let _ = app.update(Message::SlideShapeCoordinateChoice(SlideShapeCoordinate::Left));
+        let _ = app.update(Message::SlideShapeCoordinateDraft("36".into()));
+        let _ = app.update(Message::ApplySlideShapeCoordinate);
+        let _ = app.update(Message::SlideShapeCoordinateChoice(SlideShapeCoordinate::Width));
+        let _ = app.update(Message::SlideShapeCoordinateDraft("270".into()));
+        let _ = app.update(Message::ApplySlideShapeCoordinate);
+        let path = std::env::temp_dir().join(format!("{}.pptx", new_chart_id()));
+        formats::save(&mut app.doc().clone(), &path).unwrap();
+        let saved = formats::open(&path).unwrap();
+        let shape = find(&saved).unwrap();
+        assert_eq!([shape.bounds[0], shape.bounds[2]], [36., 270.]);
+        assert!(saved.package.as_ref().unwrap().parts.values().any(|data| data == &png));
+        let Content::Slides(slides) = &saved.content else { panic!() };
+        assert_eq!(slides[0].notes, "四半期報告🌸");
+        let pages = layout::pages(&saved, &mut app.engine).unwrap();
+        assert!(pages[0].draws.iter().any(|d| matches!(d, layout::Draw::Image { .. })));
+        *app.doc_mut() = saved;
+        app.show_slide_canvas = true;
+        let _ = app.update(Message::PasteChartPicture);
+        let id2 = app.slide_selected_object.unwrap();
+        assert_ne!(id, id2);
+        assert!(app.slide_preview.is_some());
+        formats::save(app.doc_mut(), &path).unwrap();
+        let again = formats::open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let pages = layout::pages(&again, &mut app.engine).unwrap();
+        assert_eq!(pages[0].draws.iter().filter(|d| matches!(d, layout::Draw::Image { .. })).count(), 2);
+    }
+
+    #[test]
     fn chart_picture_snapshot_pastes_prints_and_survives_docx_reopen() {
         let mut app = app();
         app.range = "A1:B3".into();
@@ -45891,6 +45951,7 @@ pub enum Message {
     InsertWordPicture,
     CopyChartPicture,
     PasteChartPicture,
+    InsertSlidePicture,
     BrowseWordPicture(i32),
     CloseWordPicture,
     EditWordPictureWidth(String),
@@ -62468,11 +62529,51 @@ impl App {
                 self.status = match self.render_chart_picture() {
                     Ok(png) => {
                         self.chart_picture = Some(png);
-                        "グラフを図としてコピーしました。文書の「挿入」→「グラフ貼付」で貼り付けられます".into()
+                        "グラフを図としてコピーしました。文書やスライドの「挿入」→「グラフ貼付」で貼り付けられます".into()
                     }
                     Err(error) => error,
                 };
             }
+            Message::InsertSlidePicture | Message::PasteChartPicture
+                if self.doc().kind() == Kind::Presentation =>
+            {
+                if self.doc().read_only || self.browser || self.preview {
+                    return Task::none();
+                }
+                let chart = matches!(message, Message::PasteChartPicture);
+                let data = if chart {
+                    let Some(data) = self.chart_picture.clone() else {
+                        self.status = "表計算のグラフで「図をコピー」を押してください".into();
+                        return Task::none();
+                    };
+                    data
+                } else {
+                    let Some(path) = self.choose_picture_path() else { return Task::none() };
+                    match crate::pictures::read_file(&path) {
+                        Ok(data) => data,
+                        Err(error) => {
+                            self.status = error;
+                            return Task::none();
+                        }
+                    }
+                };
+                let mut next = self.doc().clone();
+                match formats::pptx::insert_slide_picture(&mut next, self.slide, data, chart) {
+                    Ok(id) => {
+                        self.checkpoint(false);
+                        *self.doc_mut() = next;
+                        self.slide_selected_object = Some(id);
+                        self.slide_shape_coordinate_draft = None;
+                        self.slide_preset_guide = None;
+                        self.slide_preset_draft = None;
+                        self.refresh_slide_preview();
+                        self.persist();
+                        self.status = "スライドに画像を挿入しました。PPTX で保存してください".into();
+                    }
+                    Err(error) => self.status = error,
+                }
+            }
+            Message::InsertSlidePicture => {}
             Message::InsertWordPicture | Message::PasteChartPicture => {
                 if self.doc().read_only || self.doc().kind() != Kind::Document {
                     return Task::none();
