@@ -81,6 +81,12 @@
 
 復旧は src/app.rs の persist_session と起動時の Session 読み込みを使用する。復旧用のセッション保存と、上書き前のファイルを戻すバックアップは個別に確認する。
 
+### 2026-12-17 の配布版検証
+
+- 872ca3f5 の Windows・Linux x64 配布版を展開して検証。同梱フォント使用時、業務サンプルの PDF 61件の描画命令とプレビュー184ページの PNG が両 OS で一致。既存の IME 入力済みファイルを使い、変換操作自体は今回未確認。
+- Linux の仮想画面で scripts/test-linux-chart-picture.sh の6通りを実行。グラフ・画像の挿入と差し替え後の DOCX 2件、PPTX 4件を両 OS で開き、PDF 6件の描画命令とプレビュー10ページの PNG が一致。グラフは静止画で、元ブックには連動しない。
+- scripts/test-linux-formula-guide.sh の mouse モードで、日本語による関数候補、引数の範囲選択、F4、計算結果を Linux 配布版で確認。日本語は貼り付けで入力。Windows の対話操作、macOS、Microsoft Office での再読込、実機印刷は今回未確認。
+
 ### 2026-12-16 の配布版検証
 
 - a43ee7c8 の Windows・Linux x64 で見積書の結合欄 A3:F7 に `=A13*2` を Ctrl+Enter で一括入力。XLSX 11欄、XLS 10欄の数式と印刷結果を確認。OS ごとに編集した PDF と Windows 保存版を Linux で開き直した PDF で、XLSX 2,868件、XLS 2,982件の描画命令が一致。Windows 検証プログラムの記号入力を修正し、修正前に `=A132` と誤入力した両形式のファイルを検査で検出できることも確認。
